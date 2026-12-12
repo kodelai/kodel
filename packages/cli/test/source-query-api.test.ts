@@ -246,6 +246,25 @@ describe("nxkz the routes of a source's selection", () => {
     expect(await settingsText()).not.toContain("select:");
   });
 
+  test("nxkz_api_service_reopened_after_a_change_outside_the_web", async () => {
+    await writeGitHubCredential(state, {
+      token: fake.token as string,
+      login: "someone",
+      scope: "repo read:org",
+      set_by: "local",
+      set_at: 1,
+    });
+    const { call } = await setup();
+    expect(
+      (await call("POST", "/v1/projects/a/plugins", { folder: "builtin:github" })).status,
+    ).toBe(200);
+    const asked = () => call("POST", "/v1/projects/a/source-query/fields", { source: "github" });
+    expect((await asked()).status).toBe(200);
+    // Removed at the command line, not through the web: the form's kept service must not answer for it any more.
+    await removePluginSource(await pluginPlace(root, env()), "github");
+    expect((await asked()).status).not.toBe(200);
+  }, 30_000);
+
   test("nxkz_doctor_reports_missing_field", async () => {
     await writeGitHubCredential(state, {
       token: fake.token as string,

@@ -76,8 +76,9 @@ Its policies (who creates tasks there, who moves them, which start on their own)
   Type and Milestone, the organization's issue fields (single and multiple choice filter and sort, numbers and dates
   only sort), and Created, Updated and Comments to sort by; `@me` is the node's GitHub login. The plugin narrows the
   listing with what GitHub filters itself (one assignee, author, milestone and type, labels all present) and checks
-  every condition again on what it read; issue fields filter and sort in the plugin, since GitHub sorts by none. A read
-  set serves the pages of a list for a minute (a change made through kodel is seen at once). The count of the open
+  every condition again on what it read; issue fields filter and sort in the plugin, since GitHub sorts by none. The first
+  page of a list reads GitHub anew; the set read serves the pages after it for a minute. Priority and type are shown
+  and filter and order a list, but kodel does not set them: `task_schema` names them in `read_only`. The count of the open
   issues comes from GitHub's search (30 calls a minute), kept five minutes; when the search refuses, the issues read
   are counted and the count says it is not exact. A task kodel creates in a source whose selection takes the issues
   assigned to `@me` is assigned to the node's login. Reading the issue types and fields needs the scope `read:org` of

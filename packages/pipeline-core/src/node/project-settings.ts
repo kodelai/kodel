@@ -209,7 +209,16 @@ const limit = z.number().int().min(1).max(AGENT_LIMIT_MAX);
 
 const blockSchema = z.record(z.unknown());
 
-const snapshotName = z.string().min(1).max(TASK_LIMITS.name);
+/**
+ * A name a selection keeps of what the tracker called a field or a value, shown later in a terminal
+ * (`kodel plugin policy`): tracker text, so no control character (C0, DEL or C1) is kept that could drive the terminal.
+ */
+const snapshotName = z
+  .string()
+  .min(1)
+  .max(TASK_LIMITS.name)
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this refuses.
+  .refine((name) => !/[\u0000-\u001f\u007f-\u009f]/.test(name), "has control characters");
 
 /** The shape first (its keys named on a refusal); the limits and the values by the task contract's own checks. */
 const selectSchema = z
