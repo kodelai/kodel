@@ -262,6 +262,7 @@ const settingRow = z
       .strict()
       .optional(),
     device: z.literal(true).optional(),
+    required: z.literal(true).optional(),
     was: settingValue.optional(),
     was_stored: z.boolean().optional(),
     to: settingValue.optional(),

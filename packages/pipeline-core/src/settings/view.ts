@@ -77,6 +77,8 @@ export interface ProposalRowView {
   requires?: { when: unknown; settings: readonly string[] };
   /** `device`: the window applies it on its own device and knows what it was. */
   device?: true;
+  /** Not a line of the proposal: a setting another line requires; the window shows it when that line needs it. */
+  required?: true;
   /** What it is now (`null`: not set); absent for a credential, a button and a device setting. */
   was?: unknown;
   /** A credential: whether one is stored now. */

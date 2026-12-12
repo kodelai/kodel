@@ -621,7 +621,45 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
       }
       group.rows.push(row);
     }
-    // Requirements a proposal did not name are shown under their line's group, for the person to fill.
+    // The settings a line requires that the proposal does not name: shown when the person's choice needs them.
+    if (waiting) {
+      const named = new Set(items.map((i) => i.item.id));
+      for (const { item } of items) {
+        for (const need of item.def.requires?.settings ?? []) {
+          if (named.has(need)) continue;
+          const found = resolveSetting(need);
+          if (found === undefined || found.def.kind !== "value") continue;
+          named.add(need);
+          const required: Resolved = { def: found.def, params: found.params, id: need };
+          const now = (await readValues(ctx, [required])).get(need);
+          const row: ProposalRowView = {
+            setting: need,
+            label: found.def.label,
+            help: found.def.help,
+            effect: found.def.effect,
+            kind: found.def.kind,
+            control: found.def.control,
+            ...(found.def.optional ? { optional: true as const } : {}),
+            required: true,
+            was: nullable(effective(found.def, now)),
+          };
+          const owner = found.def.scope === "project" ? (proposal.project ?? "") : "";
+          const group = groups.find(
+            (g) => g.scope === found.def.scope && g.owner === owner && g.section === found.def.section,
+          );
+          if (group !== undefined) group.rows.push(row);
+          else {
+            groups.push({
+              scope: found.def.scope,
+              owner,
+              section: found.def.section,
+              section_label: SECTION_LABELS[found.def.section] ?? found.def.section,
+              rows: [row],
+            });
+          }
+        }
+      }
+    }
     return groups;
   }
 

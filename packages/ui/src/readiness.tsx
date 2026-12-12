@@ -23,8 +23,10 @@ import {
   slotsOf,
   slotsSummary,
 } from "./readiness-model";
+import { SettingsForm } from "./settings-form";
 import { SectionHead, SettingsFrame } from "./settings-frame";
-import { type NodeSection, nodeSection } from "./settings-menu";
+import { CATALOG_SECTIONS, NODE_SECTIONS, type NodeSection, nodeSection } from "./settings-menu";
+import { SettingsProposalsSection as ProposalsSection } from "./settings-proposals";
 import { VoiceSettingsSection } from "./voice-settings";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -56,6 +58,15 @@ export function ReadinessScreen(props: { section?: string; project?: string; pro
     >
       <div id="ws-readiness" data-section={section}>
         {section === "readiness" ? <ReadinessSection /> : null}
+        {section === "proposals" ? <ProposalsSection /> : null}
+        {Object.hasOwn(CATALOG_SECTIONS, section) ? (
+          <SettingsForm
+            scope="node"
+            section={section}
+            title={NODE_SECTIONS.find((s) => s.id === section)?.label ?? section}
+            lead={CATALOG_SECTIONS[section] ?? ""}
+          />
+        ) : null}
         {section === "github" ? <NodeSettingsSection part="github" /> : null}
         {section === "folder" ? <NodeSettingsSection part="folder" /> : null}
         {section === "devices" ? <PairDevice /> : null}

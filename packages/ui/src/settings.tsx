@@ -14,8 +14,14 @@ import { PluginsSection } from "./plugins";
 import { PLAIN_TEXT } from "./prompt";
 import { RepositoriesSection } from "./repositories";
 import { SecretsSection } from "./secrets";
+import { SettingsForm } from "./settings-form";
 import { InfoTip, SectionHead, SettingsFrame } from "./settings-frame";
-import { FORM_SECTIONS, PROJECT_SECTIONS, type ProjectSection } from "./settings-menu";
+import {
+  CATALOG_SECTIONS,
+  FORM_SECTIONS,
+  PROJECT_SECTIONS,
+  type ProjectSection,
+} from "./settings-menu";
 import {
   agentsProblem,
   draftOf,
@@ -146,6 +152,9 @@ export function ProjectSettingsScreen(props: {
     sources: "",
     pipelines: "Where the project's pipelines are kept.",
     agents: "How many agents of this project work at once.",
+    runs: CATALOG_SECTIONS.runs ?? "",
+    rights: CATALOG_SECTIONS.rights ?? "",
+    history: CATALOG_SECTIONS.history ?? "",
     repositories: "",
     workspaces: "",
     secrets: "",
@@ -348,6 +357,15 @@ export function ProjectSettingsScreen(props: {
         {section === "repositories" ? <RepositoriesSection project={project} /> : null}
         {section === "workspaces" ? <WorkspacesSection project={project} /> : null}
         {section === "connectors" ? <ProjectConnectorsSection project={project} /> : null}
+        {Object.hasOwn(CATALOG_SECTIONS, section) ? (
+          <SettingsForm
+            scope="project"
+            project={project}
+            section={section}
+            title={title}
+            lead={lead[section]}
+          />
+        ) : null}
         {section === "remove" ? (
           <RemoveSection
             project={project}
