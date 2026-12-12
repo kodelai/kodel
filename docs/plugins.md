@@ -166,7 +166,17 @@ trust and its policies (the project's secrets stay), `kodel plugin ls` and `kode
 `kodel plugin doctor` checks each source: its trust, its options, its secrets, the node's GitHub sign-in when the plugin
 uses it, and the tracker's own `verify` (a trusted plugin is started for it). `--json` gives the report the window reads
 from `GET /v1/projects/{id}/plugins/doctor`: when a source has a problem, the project's board shows a banner with a link
-to its plugin settings.
+to its plugin settings. It also checks a source's selection against its tracker's fields (`select` problems: a field
+the tracker no longer has, `@me` with nobody signed in).
+
+**The selection of a source** (TASK-NXKZ, `docs/tasks.md`, "Which tasks a source brings") is the person's too. The
+form asks the node for the tracker's fields, the values of a long list and the count of what the conditions take
+(`POST /v1/projects/{id}/source-query/fields`, `…/values`, `…/count`; the body names `source`, one of the project's,
+or `draft`, the source being added, for a plugin bundled with kodel only: other code runs only once it is trusted).
+A count is kept a minute per source and conditions. `POST /v1/projects/{id}/sources/{source}/selection` saves it
+(checked against the fields, written to the audit), an empty one takes it away, and `POST …/plugins` takes `select`
+so a new source starts with it. No command changes it: the window, or `settings.yaml` by hand. `kodel plugin policy`
+shows it under each source.
 
 ## Developing a plugin on the node
 

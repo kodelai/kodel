@@ -182,3 +182,59 @@ async function openPluginSource(
 /** Where the task files of the `local` adapter are, under the folder it keeps them in. */
 
 export const tasksFolder = (storeRoot: string): string => join(storeRoot, "tasks");
+
+/**
+ * Stop what the adapters of a service started (the processes of plugin sources). A service a caller opened for a
+ * short look (the form of a source, its count) is closed with it; one the tools hold lives as long as they do.
+ */
+export async function closeTaskService(service: TaskService): Promise<void> {
+  await Promise.all(
+    service.sources.map((source) =>
+      (source.adapter as { close?: () => Promise<void> }).close?.().catch(() => undefined),
+    ),
+  );
+}
+
+/** A source that is not in the settings yet: the form of a new one asks it for its fields and its count. */
+export interface DraftTaskSource {
+  /** `plugin:<id>`. */
+  kind: string;
+  /** Only a plugin bundled with kodel (`builtin:<id>`): any other code runs only after the person trusted it. */
+  from: string;
+  options?: Record<string, unknown>;
+}
+
+/**
+ * A service over one draft source of the project in `root` (TASK-NXKZ), named `draft`, for the form of a new source.
+ * Refused for a plugin that is not bundled with kodel (`PLUGIN_UNTRUSTED`): its code has not been trusted yet.
+ */
+export async function openDraftTaskService(input: {
+  root: string;
+  env?: Record<string, string | undefined>;
+  draft: DraftTaskSource;
+}): Promise<TaskService> {
+  const { draft } = input;
+  if (!draft.kind.startsWith("plugin:") || !draft.from.startsWith("builtin:")) {
+    throw new KodelError(
+      "PLUGIN_UNTRUSTED",
+      "a source that is not bundled with kodel shows its fields once it is added and trusted",
+    );
+  }
+  const home = await projectHome(input.root, input.env);
+  const policies = effectivePolicies(undefined, { create: "off", transition: "off" }, "off");
+  const adapter = await openPluginSource(
+    {
+      kind: draft.kind,
+      name: "draft",
+      prefix: "DRAFT",
+      options: draft.options ?? {},
+      create: "off",
+      transition: "off",
+      from: draft.from,
+    },
+    home,
+    input.env,
+    policies,
+  );
+  return new TaskService([{ name: "draft", adapter, prefix: "DRAFT", create: "off" }]);
+}

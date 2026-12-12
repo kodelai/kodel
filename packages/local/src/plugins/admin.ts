@@ -411,6 +411,8 @@ export interface SourcePolicyView {
   name: string;
   kind: string;
   policies: EffectivePolicies;
+  /** Which of its open tasks it brings and in what order (TASK-NXKZ); absent: all of them. */
+  select?: StoredSelection;
 }
 
 /** The policies of every task source of the project, the local one included. */
@@ -421,7 +423,48 @@ export async function sourcePolicyViews(place: PluginPlace): Promise<SourcePolic
     name: source.name,
     kind: source.kind,
     policies: effectivePolicies(kept.sources[source.kind], source, defaultAutostart(source.kind)),
+    ...(source.select === undefined ? {} : { select: source.select }),
   }));
+}
+
+/**
+ * A person's change of the selection of the task source named `name` (TASK-NXKZ): the key `select` of its entry, and
+ * nothing else of the file; `undefined` takes it away. The settings check its shape and limits as they are written;
+ * the caller checks it against the tracker's fields first.
+ */
+export async function setSourceSelection(
+  place: PluginPlace,
+  name: string,
+  selection: StoredSelection | undefined,
+): Promise<SourcePolicyView> {
+  await updateProjectSettings(place.home, (settings) => {
+    const source = settings.tasks.sources.find((s) => s.name === name);
+    if (source === undefined) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        `no task source of this project is named "${name}"`,
+      );
+    }
+    const empty =
+      selection === undefined ||
+      ((selection.where?.length ?? 0) === 0 && (selection.order?.length ?? 0) === 0);
+    return {
+      ...settings,
+      tasks: {
+        ...settings.tasks,
+        sources: settings.tasks.sources.map((s) => {
+          if (s.name !== name) return s;
+          const { select: _old, ...rest } = s;
+          return empty ? rest : { ...rest, select: selection };
+        }),
+      },
+    };
+  });
+  const view = (await sourcePolicyViews(place)).find((s) => s.name === name);
+  if (view === undefined) {
+    throw new KodelError("INVALID_ARGUMENTS", `no task source of this project is named "${name}"`);
+  }
+  return view;
 }
 
 /**

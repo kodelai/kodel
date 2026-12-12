@@ -967,6 +967,33 @@ export function checkOrder(what: string, value: unknown): SortKey[] {
   });
 }
 
+/**
+ * What makes a selection unusable with a tracker's fields, in words: a field it does not have or that does not take
+ * the operator, `@me` with nobody signed in, a sort key it cannot sort by. Empty when it fits.
+ */
+export function selectionProblems(selection: SourceSelection, fields: QueryFields): string[] {
+  const known = new Map(fields.fields.map((f) => [f.id, f]));
+  const out: string[] = [];
+  for (const condition of selection.where ?? []) {
+    const field = known.get(condition.field);
+    if (field === undefined) {
+      out.push(`the selection filters on "${condition.field}", a field the tracker does not have`);
+    } else if (!field.ops.includes(condition.op)) {
+      out.push(`"${field.name}" does not take ${condition.op}`);
+    } else if (condition.values.includes(QUERY_ME) && fields.me === undefined) {
+      out.push(
+        `"${field.name}" is filtered by the signed-in user, and nobody is signed in to the tracker`,
+      );
+    }
+  }
+  for (const key of selection.order ?? []) {
+    if ((known.get(key.field)?.sort?.length ?? 0) === 0) {
+      out.push(`the tracker cannot sort by "${key.field}"`);
+    }
+  }
+  return out;
+}
+
 /** The text two selections are compared by: conditions and values in a fixed order. */
 export function canonicalSelection(selection: SourceSelection): string {
   const where = [...(selection.where ?? [])]
