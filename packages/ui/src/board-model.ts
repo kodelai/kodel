@@ -373,3 +373,27 @@ export function queueHead(projects: readonly BoardProject[], all: boolean): Queu
     ...(why === undefined ? {} : { line: why, detail: why }),
   };
 }
+
+/**
+ * Whether the board shows "Where do your tasks come from?" in place of its columns (TASK-NXKZ): it is narrowed to one
+ * project, and that project has read its tasks and has none in any state, no run or session, and no source but
+ * kodel's own. A board of every project never shows it, even when one of them is empty.
+ */
+export function boardIsEmpty(input: {
+  all: boolean;
+  tasks: readonly unknown[] | undefined;
+  sessions: number;
+  sources: readonly { kind: string }[] | undefined;
+}): boolean {
+  return (
+    !input.all &&
+    input.tasks !== undefined &&
+    input.tasks.length === 0 &&
+    input.sessions === 0 &&
+    input.sources !== undefined &&
+    input.sources.every((s) => s.kind === "local")
+  );
+}
+
+/** Where the board leaves the kind of source the person picked, for the settings to open its form with. */
+export const PENDING_SOURCE_KEY = "kodel.pendingSource";

@@ -16,6 +16,7 @@ import { TASKS_CHANGED_EVENT } from "./approve";
 import {
   BOARD_COLUMN,
   type BoardProject,
+  boardIsEmpty,
   boardOf,
   type Card,
   COLUMNS,
@@ -30,6 +31,7 @@ import {
   queueHead,
   taskOfCard,
 } from "./board-model";
+import { BoardStart } from "./board-start";
 import { useClient } from "./context";
 import { useDraft } from "./draft";
 import { Icon } from "./icons";
@@ -115,6 +117,40 @@ export function useTasks(
       setAsked((n) => n + 1);
     },
   ];
+}
+
+/**
+ * Whether the board shows where the tasks come from in place of its columns: one project, no task, no run, no
+ * source but kodel's own (`boardIsEmpty`). The sources are read only once the rest says the project is empty.
+ */
+function useEmptyBoard(
+  data: NodeData,
+  filter: ProjectFilter,
+  tasks: ReadonlyMap<string, TaskRow[] | undefined>,
+): boolean {
+  const api = useClient();
+  const project = filter.all ? undefined : filter.project;
+  const rows = project === undefined ? undefined : tasks.get(project);
+  const sessions = project === undefined ? 0 : (data.runs.get(project)?.sessions.length ?? 0);
+  const maybe = project !== undefined && rows !== undefined && rows.length === 0 && sessions === 0;
+  const [sources, setSources] = useState<{ project: string; kinds: { kind: string }[] }>();
+  useEffect(() => {
+    if (!maybe || project === undefined) return;
+    let live = true;
+    api.plugins(project).then(
+      (v) => live && setSources({ project, kinds: v.sources ?? [{ kind: "local" }] }),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [maybe, project]);
+  return boardIsEmpty({
+    all: filter.all,
+    tasks: rows,
+    sessions,
+    sources: sources !== undefined && sources.project === project ? sources.kinds : undefined,
+  });
 }
 
 /** Whether a task of a project is among `refs`. */
@@ -830,6 +866,7 @@ export function Home(props: {
     .filter((p) => isServed(p) && (filter.all || p.id === filter.project))
     .map((p) => p.id);
   const [tasks] = useTasks(data, projects);
+  const startsEmpty = useEmptyBoard(data, filter, tasks);
   // A new task goes to the project the board is narrowed to, else to the open one.
   const target = filter.all ? data.project : filter.project;
   const canCreate = data.me?.canCreateTask === true && target !== undefined;
@@ -897,13 +934,17 @@ export function Home(props: {
       </header>
       <div class="ws-homebody">
         <PluginBanners projects={projects} />
-        <Board
-          data={data}
-          filter={filter}
-          tasks={tasks}
-          view={shown}
-          {...(mode === "manager" && data.managers !== null ? { pick: { refs, toggle } } : {})}
-        />
+        {startsEmpty && !filter.all ? (
+          <BoardStart project={filter.project} />
+        ) : (
+          <Board
+            data={data}
+            filter={filter}
+            tasks={tasks}
+            view={shown}
+            {...(mode === "manager" && data.managers !== null ? { pick: { refs, toggle } } : {})}
+          />
+        )}
       </div>
       {mode === "manager" ? <VoicePanel manager={VOICE_NEW} /> : null}
       <Composer

@@ -1175,6 +1175,8 @@ export interface PluginView {
   policies?: SourcePoliciesView;
   /** Whether its tracker keeps labels, which an `autostart` condition by labels needs; absent when unread. */
   labels?: boolean;
+  /** Its tracker filters and orders: the card has Filters and Order (TASK-NXKZ). */
+  query?: boolean;
 }
 
 /**

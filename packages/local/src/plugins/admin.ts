@@ -117,6 +117,8 @@ export interface PluginStatus {
   policies?: EffectivePolicies;
   /** Whether its tracker keeps labels (an `autostart` condition by labels needs them); absent when unread. */
   labels?: boolean;
+  /** Whether its tracker filters and orders (a selection, TASK-NXKZ); absent when unread. */
+  query?: boolean;
 }
 
 const entryOf = (source: TaskSourceSettings): PluginEntry => ({
@@ -167,6 +169,7 @@ export async function pluginStatuses(place: PluginPlace): Promise<PluginStatus[]
       const manifest = (await inspectPlugin(place.store.sourceDir(id, from), id)).manifest;
       if (manifest.options) status.options_schema = manifest.options;
       status.labels = manifest.tasks?.capabilities.labels === true;
+      status.query = manifest.tasks?.capabilities.query === true;
       status.secrets = await place.secrets.status(manifest.env);
     } catch {
       // said below, by the full inspection
