@@ -142,6 +142,53 @@ describe("the service applies the selection of a source", () => {
     expect(answer.problems[0]?.message).toContain("nobody is signed in");
   });
 
+  test("nxkz_fields_without_sign_in_are_not_cached", async () => {
+    // A sign-in that failed once (or one made since) must not hide the source's open tasks until the cache expires.
+    const options: MemoryTaskOptions = { capabilities: { query: true } };
+    const tracker = new MemoryTaskAdapter(options);
+    let clock = 0;
+    const service = new TaskService(
+      [
+        {
+          name: "tracker",
+          adapter: tracker,
+          select: { where: [{ field: "assignee", op: "is", values: ["@me"] }] },
+        },
+      ],
+      { now: () => clock },
+    );
+    await tracker.create({ title: "mine" }, o());
+    expect(keysOf(await service.list({ limit: 50 }))).toEqual([]);
+    options.me = "octodev";
+    clock += 1000;
+    expect(keysOf(await service.list({ limit: 50 }))).toEqual(["tracker:mine"]);
+  });
+
+  test("nxkz_cursor_of_a_removed_selection_refused", async () => {
+    const first = await serviceWith({ order: [{ field: "priority", dir: "desc" }] });
+    for (const n of [1, 2, 3]) await first.tracker.create({ title: `t${n}` }, o());
+    const page = (await first.service.list({ source: "tracker", limit: 1 })) as unknown as {
+      next?: string;
+    };
+    const plain = new TaskService([
+      { name: "tracker", adapter: first.tracker, prefix: "MEM" },
+      { name: "other", adapter: first.other, prefix: "OTH" },
+    ]);
+    const refused = await plain.list({ source: "tracker", limit: 1, cursor: page.next as string });
+    expect(refused.ok).toBe(false);
+    expect((refused as { message?: string }).message).toContain("another selection");
+    // And the other way: a cursor made with no selection is not taken under one.
+    const bare = (await plain.list({ source: "tracker", limit: 1 })) as unknown as {
+      next?: string;
+    };
+    const back = await first.service.list({
+      source: "tracker",
+      limit: 1,
+      cursor: bare.next as string,
+    });
+    expect(back.ok).toBe(false);
+  });
+
   test("nxkz_me_lists_the_tasks_of_the_signed_in_user", async () => {
     const { service, tracker } = await serviceWith({
       where: [{ field: "assignee", op: "is", values: ["@me"] }],

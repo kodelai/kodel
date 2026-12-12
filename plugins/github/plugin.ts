@@ -345,6 +345,12 @@ class IssueTracker {
         ...(t.description ? { description: t.description } : {}),
       }));
     }
+    // Listed so a list can be read and ordered by them, but kodel does not set them yet (READ_ONLY).
+    const readOnly = [
+      ...(out.priorities !== undefined ? ["priority" as const] : []),
+      ...(out.types !== undefined ? ["type" as const] : []),
+    ];
+    if (readOnly.length > 0) out.read_only = readOnly;
     return out;
   }
 
@@ -543,10 +549,11 @@ class IssueTracker {
     state: "open" | "closed" | "all",
     narrow: string,
     o: CallOptions,
+    fresh = false,
   ): Promise<{ items: Json[]; truncated: boolean }> {
     const path = `${this.base()}/issues?state=${state}&sort=created&direction=desc${narrow}`;
     const hit = this.readCache.get(path);
-    if (hit !== undefined && Date.now() - hit.at < READ_TTL_MS) return hit;
+    if (!fresh && hit !== undefined && Date.now() - hit.at < READ_TTL_MS) return hit;
     const { items, truncated } = await this.gh.pages("TASK", path, o);
     const issues = items.filter(
       (i): i is Json => isRecord(i) && i.pull_request === undefined && typeof i.number === "number",
@@ -612,13 +619,16 @@ class IssueTracker {
     const where = filter.where ?? [];
     const order = filter.order ?? [];
     const me = await this.me(where, o);
+    // The first page reads GitHub anew: a change made by another process (an agent's server, the node) or on GitHub
+    // itself shows at once. The pages after it go on from the same set, kept a while.
+    const fresh = filter.cursor === undefined;
     // The conditions hold for the open issues only: the closed ones of the same call are read without them.
     const reads: { items: Json[]; truncated: boolean }[] = [];
     if (where.length === 0) {
-      reads.push(await this.read(open && closed ? "all" : open ? "open" : "closed", "", o));
+      reads.push(await this.read(open && closed ? "all" : open ? "open" : "closed", "", o, fresh));
     } else {
-      if (open) reads.push(await this.read("open", this.narrowing(where, me), o));
-      if (closed) reads.push(await this.read("closed", "", o));
+      if (open) reads.push(await this.read("open", this.narrowing(where, me), o, fresh));
+      if (closed) reads.push(await this.read("closed", "", o, fresh));
     }
     const truncated = reads.some((r) => r.truncated);
     // The issues first, then what their fields mean (kept a while): a list with no selection needs it only to order

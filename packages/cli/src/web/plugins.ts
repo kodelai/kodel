@@ -20,6 +20,7 @@ import {
   pluginDoctor,
   pluginPlace,
   pluginStatuses,
+  projectStamp,
   readGitHubCredential,
   readRegistry,
   removePluginSource,
@@ -192,6 +193,8 @@ const COUNT_TTL_MS = 60_000;
 const COUNT_KEPT = 200;
 /** How long the task service of a project stays open between two questions of its form. */
 const SERVICE_IDLE_MS = 120_000;
+/** The longest a project's task service is kept, however often it is asked. */
+const SERVICE_MAX_MS = 600_000;
 
 /** Refuse a selection that does not fit its tracker's fields; the settings check its shape when it is written. */
 export function checkSelectionAgainst(selection: StoredSelection, fields: QueryFields): void {
@@ -309,23 +312,39 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
       );
     return s;
   };
-  const opened = new Map<
-    string,
-    { service: Promise<TaskService>; timer?: ReturnType<typeof setTimeout> }
-  >();
+  interface HeldService {
+    service: Promise<TaskService>;
+    stamp: string | undefined;
+    at: number;
+    timer?: ReturnType<typeof setTimeout>;
+  }
+  const opened = new Map<string, HeldService>();
   const counts = new Map<string, { at: number; count: SourceCountView }>();
   /** Close the service of a project (its plugin processes); the next question opens it anew. */
-  const drop = (project: string) => {
+  const drop = (project: string, only?: HeldService) => {
     const held = opened.get(project);
-    if (held === undefined) return;
+    if (held === undefined || (only !== undefined && held !== only)) return;
     opened.delete(project);
     if (held.timer !== undefined) clearTimeout(held.timer);
     void held.service.then(closeTaskService).catch(() => undefined);
     for (const key of counts.keys()) if (key.startsWith(`${project}\u0000`)) counts.delete(key);
   };
-  /** The project's task service, kept open a while: the form asks it again and again as the person edits. */
-  const serviceOf = (project: string, p: PluginPlace): Promise<TaskService> => {
+  /**
+   * The project's task service, kept open a while: the form asks it again and again as the person edits. It is opened
+   * again when the project's settings or trust records changed since (a plugin untrusted or removed at the command
+   * line, a hand edit), and at the latest after `SERVICE_MAX_MS`, so a form that keeps asking never keeps a plugin the
+   * person took away.
+   */
+  const serviceOf = async (project: string, p: PluginPlace): Promise<TaskService> => {
+    const stamp = await projectStamp(p.root, o.base).catch(() => undefined);
     let held = opened.get(project);
+    if (
+      held !== undefined &&
+      (stamp === undefined || held.stamp !== stamp || Date.now() - held.at >= SERVICE_MAX_MS)
+    ) {
+      drop(project);
+      held = undefined;
+    }
     if (held === undefined) {
       const service = (async () => {
         const located = await locateProject(p.root, { explicit: p.root, env: o.env });
@@ -335,14 +354,17 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
           await openTaskService({ storeRoot: located.dataDir, root: located.root, env: o.env })
         ).service;
       })();
-      held = { service };
-      opened.set(project, held);
-      service.catch(() => opened.delete(project));
+      const fresh: HeldService = { service, stamp, at: Date.now() };
+      held = fresh;
+      opened.set(project, fresh);
+      // A service that failed to open is forgotten with its timer, and never closes one opened after it.
+      service.catch(() => drop(project, fresh));
     }
-    if (held.timer !== undefined) clearTimeout(held.timer);
-    held.timer = setTimeout(() => drop(project), SERVICE_IDLE_MS);
-    held.timer.unref?.();
-    return held.service;
+    const current = held;
+    if (current.timer !== undefined) clearTimeout(current.timer);
+    current.timer = setTimeout(() => drop(project, current), SERVICE_IDLE_MS);
+    current.timer.unref?.();
+    return current.service;
   };
   /** The service and the source name of a target; a draft's service is the caller's to close. */
   const target = async (

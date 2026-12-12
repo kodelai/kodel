@@ -133,6 +133,28 @@ describe("the selection in settings.yaml", () => {
     ).toContain('"b" is not one of its values');
   });
 
+  test("nxkz_settings_select_names_refuse_control_characters", () => {
+    // The names come from the tracker and are printed in a terminal by `kodel plugin policy`.
+    const named = (name: string) =>
+      messageOf(() =>
+        parseProjectSettings(
+          github({
+            where: [{ field: "milestone", op: "is", values: ["m1"], labels: { m1: name } }],
+          }),
+        ),
+      );
+    expect(named("\u001b[2Jgone")).toContain("control characters");
+    expect(named("\u009b31m")).toContain("control characters");
+    expect(named("Sprint 4")).toBe("");
+    expect(
+      messageOf(() =>
+        parseProjectSettings(
+          github({ order: [{ field: "updated", dir: "desc", name: "a\u0007" }] }),
+        ),
+      ),
+    ).toContain("control characters");
+  });
+
   test("nxkz_settings_writes_keep_select", () => {
     const select = {
       where: [{ field: "label", op: "none_of", values: ["wontfix"] }],

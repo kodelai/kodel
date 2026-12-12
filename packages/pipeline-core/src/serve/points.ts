@@ -7,6 +7,7 @@
  * - The work-source point says where the queue's candidates come from. Today they are the tasks of the project's
  *   tracker; later a schedule or an event may be another source of the same queue.
  */
+import type { PriorityPlaces } from "../schedule/rank";
 import type { ServeApproval, ServeStartRule, ServeTaskView } from "./plan";
 
 /** Whether a task may enter the queue, under the approval setting of the rule that takes it. */
@@ -30,8 +31,10 @@ export interface WorkBatch {
   complete: boolean;
   /** Sources whose read had a problem: none of their tasks starts in this cycle, the others' do. */
   incomplete_sources?: string[];
-  /** Most urgent first. */
+  /** Most urgent first. With several sources a name may stand twice, once for each source's place. */
   priorities: string[];
+  /** Where each source's priorities stand in `priorities`, when several sources have them. */
+  priority_places?: PriorityPlaces;
   /** Every open item, read without the rules' filter, when an item has links: the order counts them all. */
   graph?: ServeTaskView[];
 }

@@ -12,7 +12,7 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
-import type { SlotGrant, SlotReport } from "@kodel-ai/pipeline-core";
+import type { PriorityPlaces, SlotGrant, SlotReport } from "@kodel-ai/pipeline-core";
 import {
   autostartAdmits,
   type Caller,
@@ -210,10 +210,16 @@ export interface ServeTasksPort {
   get(key: string): Promise<Task | undefined>;
   /** A comment through the service, so it is redacted like any other. */
   comment(key: string, text: string): Promise<void>;
-  /** The tracker's priorities, most urgent first. */
-  priorities(): Promise<string[]>;
+  /** The tracker's priorities, most urgent first, and where each source's stand when several have them. */
+  priorities(): Promise<PriorityLadder>;
   /** The `autostart` of each source by its name, as the node keeps it; every task of every source when absent. */
   autostart?(): Record<string, SourceAutostart>;
+}
+
+/** The priorities of every source in one ladder, most urgent first (`ServeTasksPort.priorities`). */
+export interface PriorityLadder {
+  names: string[];
+  places?: PriorityPlaces;
 }
 
 const failed = (answer: ToolFailure): KodelError => new KodelError(answer.code, answer.message);
@@ -259,8 +265,8 @@ export function serveTasksOf(service: TaskService): ServeTasksPort {
       if (!answer.ok) throw failed(answer);
     },
     // One ladder of every source's priorities, most urgent first. A priority stands by its place in its own source's
-    // list (0 the first, 1 the last), not by its name: "High" of one tracker is not "high" of another (TASK-NXKZ). A
-    // tie goes to the source listed first in the settings.
+    // list (0 the first, 1 the last), not by its name: "High" of one tracker is not "high" of another, and "high" of
+    // one is not "high" of another either (TASK-NXKZ). A tie goes to the source listed first in the settings.
     async priorities() {
       const placed: { name: string; at: number; source: number }[] = [];
       for (const [n, source] of service.sources.entries()) {
@@ -275,9 +281,19 @@ export function serveTasksOf(service: TaskService): ServeTasksPort {
         });
       }
       placed.sort((a, b) => a.at - b.at || a.source - b.source);
-      const out: string[] = [];
-      for (const p of placed) if (!out.includes(p.name)) out.push(p.name);
-      return out;
+      if (new Set(placed.map((p) => p.source)).size <= 1) {
+        const names: string[] = [];
+        for (const p of placed) if (!names.includes(p.name)) names.push(p.name);
+        return { names };
+      }
+      const places: Record<string, Record<string, number>> = {};
+      placed.forEach((p, i) => {
+        const name = (service.sources[p.source] as { name: string }).name;
+        const own = places[name] ?? Object.create(null);
+        places[name] = own;
+        if (!Object.hasOwn(own, p.name)) own[p.name] = i;
+      });
+      return { names: placed.map((p) => p.name), places };
     },
   };
 }
@@ -753,6 +769,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         complete: boolean;
         incomplete_sources?: string[];
         priorities: string[];
+        priority_places?: PriorityPlaces;
         graph?: ServeTaskView[];
       }
     | { ok: false; reason: string }
@@ -809,11 +826,13 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         }
         cursor = answer.next;
       }
-      const priorities = await tasks.priorities();
+      const ladder = await tasks.priorities();
+      const priorities = ladder.names;
+      const placesOf = ladder.places === undefined ? {} : { priority_places: ladder.places };
       // Only when a link exists: a project without links is read exactly as before. The order counts
       // every open task, so they are read without the rule filter, under the same cap.
       if (caps.links !== true || !list.some(hasLinks)) {
-        return { ok: true, list, complete, priorities, ...sourcesNote() };
+        return { ok: true, list, complete, priorities, ...placesOf, ...sourcesNote() };
       }
       const graph: ServeTaskView[] = [];
       const open = {
@@ -838,7 +857,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         }
         cursor = answer.next;
       }
-      return { ok: true, list, complete, priorities, graph, ...sourcesNote() };
+      return { ok: true, list, complete, priorities, ...placesOf, graph, ...sourcesNote() };
     } catch (error) {
       return { ok: false, reason: `the task list cannot be read: ${messageOf(error)}` };
     }
@@ -877,6 +896,9 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
               ? {}
               : { incomplete_sources: listed.incomplete_sources }),
             priorities: listed.priorities,
+            ...(listed.priority_places === undefined
+              ? {}
+              : { priority_places: listed.priority_places }),
             ...(listed.graph === undefined ? {} : { graph: listed.graph }),
           };
         } else {

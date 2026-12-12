@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   type KodelError,
+  rank,
   type SourceSelection,
   type TaskAdapter,
   TaskService,
@@ -151,6 +152,8 @@ describe("the GitHub source's selection", () => {
       const schema = await t.schema({}, o());
       expect(schema.types?.map((x) => x.name)).toEqual(["Bug", "Feature"]);
       expect(schema.priorities?.map((x) => x.name)).toEqual(["Urgent", "High", "Medium", "Low"]);
+      // Shown, not settable: the schema says so before a create is refused.
+      expect(schema.read_only).toEqual(["priority", "type"]);
       expect(fake.state.requests).toContain("GET /orgs/acme/issue-types");
     } finally {
       await t.close();
@@ -277,6 +280,24 @@ describe("the GitHub source's selection", () => {
     }
   });
 
+  test("nxkz_github_first_page_reads_changes_made_elsewhere", async () => {
+    // The read cache serves the pages after the first: an issue closed by another process or on GitHub shows at once.
+    fake.reset();
+    seed([{ title: "one" }, { title: "two" }]);
+    const t = await tracker();
+    try {
+      const first = await t.list({ state: ["todo"], limit: 1 }, o());
+      expect(first.tasks).toHaveLength(1);
+      const issue = fake.state.issues[0];
+      if (issue === undefined) throw new Error("no issue");
+      issue.state = "closed";
+      const again = await t.list({ state: ["todo"], limit: 50 }, o());
+      expect(titles(again.tasks)).toEqual(["two"]);
+    } finally {
+      await t.close();
+    }
+  });
+
   test("nxkz_github_count_uses_total_count", async () => {
     fake.reset();
     seed([
@@ -321,6 +342,7 @@ describe("the GitHub source's selection", () => {
       expect(fields?.groups.map((g) => g.id)).toEqual(["issue"]);
       const schema = await t.schema({}, o());
       expect(schema.priorities).toBeUndefined();
+      expect(schema.read_only).toEqual(["type"]);
     } finally {
       await t.close();
     }
@@ -355,7 +377,7 @@ describe("priorities of several sources", () => {
       { name: "local", adapter: localLike(), prefix: "KDL" },
       { name: "tracker", adapter: local, prefix: "MEM" },
     ]);
-    expect(await serveTasksOf(service).priorities()).toEqual([
+    expect((await serveTasksOf(service).priorities()).names).toEqual([
       "high",
       "Highest",
       "High",
@@ -365,10 +387,36 @@ describe("priorities of several sources", () => {
       "Low",
     ]);
   });
+
+  test("nxkz_same_priority_name_keeps_its_place_in_each_source", async () => {
+    // Both have "high": second of four in one, first of two in the other. Each keeps its own place.
+    const four = localLike(["urgent", "high", "normal", "low"]);
+    const two = localLike(["high", "low"]);
+    const service = new TaskService([
+      { name: "a", adapter: four, prefix: "AAA" },
+      { name: "b", adapter: two, prefix: "BBB" },
+    ]);
+    const ladder = await serveTasksOf(service).priorities();
+    expect(ladder.names).toEqual(["urgent", "high", "high", "normal", "low", "low"]);
+    expect(ladder.places?.a?.high).toBe(2);
+    expect(ladder.places?.b?.high).toBe(1);
+    const ranks = rank(
+      [
+        { key: "AAA-1", state: "todo", priority: "urgent", source: "a", created_at: "2" },
+        { key: "AAA-2", state: "todo", priority: "high", source: "a", created_at: "1" },
+        { key: "BBB-1", state: "todo", priority: "high", source: "b", created_at: "3" },
+      ],
+      ladder.names,
+      ladder.places,
+    );
+    expect(ranks.get("AAA-1")?.place).toBe(0);
+    expect(ranks.get("BBB-1")?.place).toBe(1);
+    expect(ranks.get("AAA-2")?.place).toBe(2);
+  });
 });
 
 /** A tracker whose priorities are high, normal and low, like the local one. */
-function localLike(): TaskAdapter {
+function localLike(priorities: string[] = ["high", "normal", "low"]): TaskAdapter {
   const inner = new MemoryTaskAdapter({});
   return {
     ...inner,
@@ -382,7 +430,7 @@ function localLike(): TaskAdapter {
     update: inner.update.bind(inner),
     schema: async () => ({
       statuses: [{ name: "todo", state: "todo" }],
-      priorities: [{ name: "high" }, { name: "normal" }, { name: "low" }],
+      priorities: priorities.map((name) => ({ name })),
       fields: [],
     }),
   };

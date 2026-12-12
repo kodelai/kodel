@@ -151,6 +151,9 @@ const PREFIX_OF = /^([A-Za-z][A-Za-z0-9_]*)-/;
 const CURSOR = /^([a-z][a-z0-9_-]{0,31}):(.*)$/s;
 
 /** A short tag of a selection (FNV-1a): a cursor made under one selection is not taken under another. */
+/** The cursor tag of a list read with no selection; a selection's own tag is `s` and its hash, so never this. */
+const NO_SELECTION_TAG = "s";
+
 function selectionTag(selection: SourceSelection): string {
   let hash = 0x811c9dc5;
   for (const char of canonicalSelection(selection)) {
@@ -275,6 +278,10 @@ function limitSchema(schema: TaskSchema): TaskSchema {
   if (schema.priorities) out.priorities = cap(schema.priorities).map(described);
   if (schema.types) out.types = cap(schema.types).map(described);
   if (schema.transitions) out.transitions = cap(schema.transitions);
+  const readOnly = (schema.read_only ?? []).filter(
+    (name): name is "priority" | "type" => name === "priority" || name === "type",
+  );
+  if (readOnly.length > 0) out.read_only = [...new Set(readOnly)];
   if (truncated) out.truncated = true;
   return out;
 }
@@ -932,12 +939,14 @@ export class TaskService {
         problems: selected.problems.map((p) => ({ ...p, source: source.name })),
       };
     }
-    const tag = selected.tag;
-    if (tag !== undefined && own.cursor !== undefined) {
+    // A cursor carries the selection it was made under, and "s" for none: a cursor from a selection added, removed or
+    // refused since is refused too, never handed to the tracker as its own (it would start over or fail there).
+    const tag = selected.tag ?? NO_SELECTION_TAG;
+    if (own.cursor !== undefined) {
       if (!own.cursor.startsWith(`${tag}.`)) {
         throw new KodelError(
           "INVALID_TASK",
-          `the cursor was made under another selection of ${this.label(source)}; list again from the start`,
+          `the cursor was made under another selection of ${this.label(source)}, or is not one of its cursors; list again from the start`,
         );
       }
       own.cursor = own.cursor.slice(tag.length + 1);
@@ -950,12 +959,7 @@ export class TaskService {
     const marked = this.kept(source)
       ? await Promise.all(kept.map((task) => this.summaryWithRecord(source, task)))
       : kept;
-    const next =
-      answer.next !== undefined && !over
-        ? tag === undefined
-          ? answer.next
-          : `${tag}.${answer.next}`
-        : undefined;
+    const next = answer.next !== undefined && !over ? `${tag}.${answer.next}` : undefined;
     return {
       tasks: marked.map((task) => this.withBlocked(source, task)),
       truncated: answer.truncated || over,
@@ -1067,7 +1071,11 @@ export class TaskService {
     const read = source.adapter.queryFields;
     if (read === undefined) throw this.unsupported(source, "filters");
     const fields = await this.call(source, (o) => read.call(source.adapter, o));
-    if (now !== undefined) this.queryCache.set(source.name, { at: now(), fields });
+    // Fields with nobody signed in are not kept: a sign-in that failed once, or one made since, must not hide the
+    // open tasks of a selection by "me" until the cache expires.
+    if (now !== undefined && fields.me !== undefined) {
+      this.queryCache.set(source.name, { at: now(), fields });
+    }
     return fields;
   }
 

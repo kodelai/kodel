@@ -541,8 +541,10 @@ function MatchCounter(props: {
   const [error, setError] = useState<string | undefined>(undefined);
   const asked = useRef(0);
   useEffect(() => {
-    if (!props.valid) return;
+    // Every change ends the question before it, a half-edited form too: an answer still on its way would show the
+    // count of filters that are no longer there.
     const id = ++asked.current;
+    if (!props.valid) return;
     const timer = setTimeout(() => {
       api.sourceQueryCount(props.project, props.target, where).then(
         (c) => {
@@ -560,7 +562,7 @@ function MatchCounter(props: {
   }, [key, props.valid, JSON.stringify(props.target)]);
   return (
     <span
-      class={`ws-src-count${error !== undefined ? " stale" : ""}`}
+      class={`ws-src-count${error !== undefined || !props.valid ? " stale" : ""}`}
       id="ws-source-count"
       title={error ?? ""}
     >
