@@ -66,6 +66,22 @@ Its policies (who creates tasks there, who moves them, which start on their own)
   Such a mark counts only in a comment written by the node's own GitHub login: anyone can write the same text in a
   comment of their own, and it ties no run to the task. The list reads the newest 1000 issues of the repository (and
   says so when there are more).
+- **Priority and type** (TASK-NXKZ): a task's priority is the value of the organization's issue field named
+  Priority, its type the issue type; `task_schema` lists them, most important first, and the list is ordered by them
+  like any tracker's. They are read only in kodel for now: a priority or a type given to `task_create` or
+  `task_update` is refused (`TASK_UNSUPPORTED`); set them in GitHub. An owner that is a person, or a server without
+  issue fields (GitHub Enterprise before 3.23), has none. With more than one source, `kodel daemon` ranks a priority by
+  its place in its own source's list, not by its name.
+- **Selection** (`capabilities.query`, `docs/tasks.md`, "Which tasks a source brings"): Assignee, Author, Label,
+  Type and Milestone, the organization's issue fields (single and multiple choice filter and sort, numbers and dates
+  only sort), and Created, Updated and Comments to sort by; `@me` is the node's GitHub login. The plugin narrows the
+  listing with what GitHub filters itself (one assignee, author, milestone and type, labels all present) and checks
+  every condition again on what it read; issue fields filter and sort in the plugin, since GitHub sorts by none. A read
+  set serves the pages of a list for a minute (a change made through kodel is seen at once). The count of the open
+  issues comes from GitHub's search (30 calls a minute), kept five minutes; when the search refuses, the issues read
+  are counted and the count says it is not exact. A task kodel creates in a source whose selection takes the issues
+  assigned to `@me` is assigned to the node's login. Reading the issue types and fields needs the scope `read:org` of
+  the node's sign-in (`docs/daemon.md`, "Connect GitHub"); without it the source has no issue fields.
 - **Code host**: pull requests, their checks and merges (below) for every remote on `github.com`, with no source to
   add: when no trusted plugin of the project names the host of a remote, the bundled one serves `github.com`.
 - It uses the node's GitHub sign-in at every request (`credentials: ["github"]`), sent only to the API's own origin.

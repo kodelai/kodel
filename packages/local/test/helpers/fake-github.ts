@@ -18,6 +18,20 @@ export interface FakeIssue {
   html_url: string;
   pull_request?: Json;
   comments: { id: number; body: string; created_at: string; user: { login: string } }[];
+  user?: { login: string };
+  assignees?: { login: string }[];
+  type?: { id: number; name: string } | null;
+  milestone?: { number: number; title: string } | null;
+  /** As GitHub answers them: `{ issue_field_id, issue_field_name, data_type, value, single_select_option }`. */
+  issue_field_values?: Json[];
+}
+
+/** An issue field of the organization, as `GET /orgs/{org}/issue-fields` answers it. */
+export interface FakeIssueField {
+  id: number;
+  name: string;
+  data_type: "single_select" | "multi_select" | "text" | "number" | "date";
+  options: { id: number; name: string }[] | null;
 }
 
 export interface FakePull {
@@ -54,7 +68,40 @@ export interface FakeGitHubState {
   rateLimited?: string;
   /** The answer of the merge endpoint, when a test wants another than a merge. */
   mergeAnswer?: { status: number; body: Json };
+  /** The organization's issue types and issue fields; `forbidden` answers 403 (a sign-in without read:org). */
+  issueTypes: { id: number; name: string; description: string | null; is_enabled: boolean }[];
+  issueFields: FakeIssueField[] | "forbidden";
+  /** The users an issue may be assigned to, and the repository's labels and milestones. */
+  assignable: string[];
+  repoLabels: string[];
+  milestones: { number: number; title: string }[];
   requests: string[];
+}
+
+/** Set the value of an issue field on an issue, as the window of GitHub would. */
+export function setIssueField(
+  fake: FakeGitHub,
+  number: number,
+  field: string,
+  value: string,
+): void {
+  const fields = fake.state.issueFields;
+  if (fields === "forbidden") throw new Error("the fields are forbidden");
+  const def = fields.find((f) => f.name === field);
+  const issue = fake.state.issues.find((i) => i.number === number);
+  if (def === undefined || issue === undefined) throw new Error(`no ${field} or #${number}`);
+  const option = def.options?.find((o) => o.name === value);
+  const entry: Json = {
+    issue_field_id: def.id,
+    issue_field_name: def.name,
+    data_type: def.data_type,
+    value,
+    single_select_option: option === undefined ? null : { id: option.id, name: option.name },
+  };
+  issue.issue_field_values = [
+    ...(issue.issue_field_values ?? []).filter((v) => v.issue_field_id !== def.id),
+    entry,
+  ];
 }
 
 export interface FakeGitHub {
@@ -78,6 +125,29 @@ const fresh = (): FakeGitHubState => ({
   workflowRuns: {},
   jobLogs: {},
   reruns: [],
+  issueTypes: [
+    { id: 1, name: "Bug", description: "Something is broken", is_enabled: true },
+    { id: 2, name: "Feature", description: null, is_enabled: true },
+    { id: 3, name: "Old", description: null, is_enabled: false },
+  ],
+  issueFields: [
+    {
+      id: 11,
+      name: "Priority",
+      data_type: "single_select",
+      options: [
+        { id: 111, name: "Urgent" },
+        { id: 112, name: "High" },
+        { id: 113, name: "Medium" },
+        { id: 114, name: "Low" },
+      ],
+    },
+    { id: 12, name: "Target date", data_type: "date", options: null },
+    { id: 13, name: "Notes", data_type: "text", options: null },
+  ],
+  assignable: ["someone", "octodev"],
+  repoLabels: ["bug", "design", "wontfix"],
+  milestones: [{ number: 1, title: "Beta" }],
   requests: [],
 });
 
@@ -143,6 +213,24 @@ export function startFakeGitHub(): FakeGitHub {
     }
     // The sign-in is the one who writes the comments (and so the marks of runs).
     if (path === "/user" && req.method === "GET") return json(200, { login: "someone" });
+    if (path === `/orgs/${s.owner}/issue-types` && req.method === "GET") {
+      return json(200, s.issueTypes);
+    }
+    if (path === `/orgs/${s.owner}/issue-fields` && req.method === "GET") {
+      if (s.issueFields === "forbidden") return json(403, { message: "Must have admin rights" });
+      return json(200, s.issueFields);
+    }
+    if (path === "/search/issues" && req.method === "GET") {
+      const q = url.searchParams.get("q") ?? "";
+      if (q !== `repo:${s.owner}/${s.repo} is:issue is:open`) {
+        return json(422, { message: "Validation Failed" });
+      }
+      return json(200, {
+        total_count: s.issues.filter((i) => i.state === "open").length,
+        incomplete_results: false,
+        items: [],
+      });
+    }
     const prefix = `/repos/${s.owner}/${s.repo}`;
     if (!path.startsWith(prefix)) return notFound();
     const rest = path.slice(prefix.length);
@@ -175,17 +263,55 @@ export function startFakeGitHub(): FakeGitHub {
         updated_at: at,
         html_url: `https://github.com/${s.owner}/${s.repo}/issues/${n}`,
         comments: [],
+        user: { login: "someone" },
+        assignees: Array.isArray(body?.assignees)
+          ? (body.assignees as string[]).map((login) => ({ login }))
+          : [],
+        type: null,
+        milestone: null,
+        issue_field_values: [],
       };
       s.issues.push(issue);
       return json(201, issueOut(issue));
     }
     if (rest === "/issues" && req.method === "GET") {
       const state = url.searchParams.get("state") ?? "open";
+      const p = url.searchParams;
+      const assignee = p.get("assignee");
+      const creator = p.get("creator");
+      const labels = p.get("labels")?.split(",") ?? [];
+      const milestone = p.get("milestone");
+      const type = p.get("type");
       const list = s.issues
         .filter((i) => state === "all" || i.state === state)
+        .filter(
+          (i) =>
+            (assignee === null ||
+              (assignee === "none"
+                ? (i.assignees ?? []).length === 0
+                : (i.assignees ?? []).some((a) => a.login === assignee))) &&
+            (creator === null || i.user?.login === creator) &&
+            labels.every((l) => i.labels.some((x) => x.name === l)) &&
+            (milestone === null ||
+              (milestone === "none" ? !i.milestone : String(i.milestone?.number) === milestone)) &&
+            (type === null || (type === "none" ? !i.type : i.type?.name === type)),
+        )
         .sort((a, b) => a.number - b.number);
       return json(200, paged(list).map(issueOut));
     }
+    if (rest === "/assignees" && req.method === "GET") {
+      return json(
+        200,
+        s.assignable.map((login) => ({ login })),
+      );
+    }
+    if (rest === "/labels" && req.method === "GET") {
+      return json(
+        200,
+        s.repoLabels.map((name) => ({ name, description: null })),
+      );
+    }
+    if (rest === "/milestones" && req.method === "GET") return json(200, s.milestones);
     let m = /^\/issues\/(\d+)$/.exec(rest);
     if (m) {
       const issue = s.issues.find((i) => i.number === Number(m?.[1]));

@@ -359,7 +359,9 @@ To sign in:
 
 What the node does with it:
 
-- It asks for the scope `repo`: read and push to the repositories the account can reach, private ones included.
+- It asks for the scopes `repo` and `read:org`: read and push to the repositories the account can reach, private ones
+  included, and read the issue types and issue fields of their organizations (what a GitHub task source filters by).
+  A node signed in before `read:org` was asked for does not see the issue fields: connect GitHub again.
 - The token is kept in `<state base>/secrets/node/github.json`, mode 0600, beside the projects' secrets and outside
   every repository and the history base. No answer of the API holds it, it is not in the audit, and the node redacts
   it, as a literal, from everything it writes, as it does a project's secret.
