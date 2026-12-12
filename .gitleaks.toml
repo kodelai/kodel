@@ -78,6 +78,8 @@ paths = [
   '''^packages/cli/test/plugin-proposals\.test\.ts$''',
   '''^packages/local/test/cards-notes\.test\.ts$''',
   '''^packages/local/test/cards-holder\.test\.ts$''',
+  # The same made-up checkout key in the test of the sdk holder's MCP bridge.
+  '''^packages/local/test/sdk-holder-bridge\.review\.test\.ts$''',
 ]
 regexes = ['''sk-test-abcd1234''', '''AKIAABCDEFGHIJKLMNOP''', '''abcdef012345''']
 
