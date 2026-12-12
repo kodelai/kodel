@@ -1041,7 +1041,10 @@ export class LocalTaskAdapter implements TaskAdapter {
     if (query.field !== "label") {
       const field = QUERY_FIELDS.fields.find((f) => f.id === query.field);
       if (field === undefined) throw invalid(`the local tracker has no field "${query.field}"`);
-      return (field.values ?? []).slice(0, query.limit);
+      const typed = query.q.trim().toLowerCase();
+      return (field.values ?? [])
+        .filter((v) => v.name.toLowerCase().includes(typed))
+        .slice(0, query.limit);
     }
     const loaded = await this.load();
     const wanted = query.q.trim().toLowerCase();

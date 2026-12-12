@@ -135,6 +135,12 @@ export const SCOPE = [
   // outside a plugin's trust and only a person changes.
   { method: "GET", path: `${P}/plugins/doctor`, auth: "device" },
   { method: "POST", path: `${P}/sources/{source}/policies`, auth: "device" },
+  // The selection of a task source (TASK-NXKZ): the fields, values and count its form asks for (POST: the body may
+  // carry a source that is not added yet), and the person's change of it.
+  { method: "POST", path: `${P}/source-query/fields`, auth: "device" },
+  { method: "POST", path: `${P}/source-query/values`, auth: "device" },
+  { method: "POST", path: `${P}/source-query/count`, auth: "device" },
+  { method: "POST", path: `${P}/sources/{source}/selection`, auth: "device" },
   // The secrets of a project (TASK-PSBC): written by the person, used by name, never sent back.
   { method: "GET", path: `${P}/secrets`, auth: "device" },
   { method: "POST", path: `${P}/secrets`, auth: "device" },
@@ -301,6 +307,10 @@ export const PLUGIN_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   `POST ${P}/plugins/{plugin}/untrust`,
   `GET ${P}/plugins/doctor`,
   `POST ${P}/sources/{source}/policies`,
+  `POST ${P}/source-query/fields`,
+  `POST ${P}/source-query/values`,
+  `POST ${P}/source-query/count`,
+  `POST ${P}/sources/{source}/selection`,
   `GET ${P}/secrets`,
   `POST ${P}/secrets`,
   `DELETE ${P}/secrets/{name}`,

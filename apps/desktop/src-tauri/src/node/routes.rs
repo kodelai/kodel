@@ -132,6 +132,11 @@ pub const ROUTES: &[Route] = &[
     // outside a plugin's trust and only a person changes.
     json("GET", "/v1/projects/{id}/plugins/doctor"),
     json("POST", "/v1/projects/{id}/sources/{source}/policies"),
+    // The selection of a task source (TASK-NXKZ): what its form asks for, and the person's change of it.
+    json("POST", "/v1/projects/{id}/source-query/fields"),
+    json("POST", "/v1/projects/{id}/source-query/values"),
+    json("POST", "/v1/projects/{id}/source-query/count"),
+    json("POST", "/v1/projects/{id}/sources/{source}/selection"),
     // The secrets of a project (TASK-PSBC): set and removed from the window, never read back.
     json("GET", "/v1/projects/{id}/secrets"),
     json("POST", "/v1/projects/{id}/secrets"),
