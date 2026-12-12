@@ -11,6 +11,10 @@ import {
   KodelError,
   type NewTask,
   needsApproval,
+  QUERY_NONE,
+  QUERY_OPS,
+  type QueryFields,
+  SORT_DIRS,
   TASK_CONTRACT,
   TASK_LIMITS,
   type Task,
@@ -56,6 +60,19 @@ async function rejection(work: Promise<unknown>, what: string): Promise<KodelErr
     return error;
   }
   throw new Error(`conformance: ${what} did not fail`);
+}
+
+/**
+ * A tracker may keep priorities it only reads (they are written in the tracker, not through kodel): it then refuses a
+ * priority given to it with `TASK_UNSUPPORTED`, and the cases that need to give one are skipped.
+ */
+async function readOnlyPriority<T>(work: Promise<T>): Promise<T | undefined> {
+  try {
+    return await work;
+  } catch (error) {
+    if (error instanceof KodelError && error.code === "TASK_UNSUPPORTED") return undefined;
+    throw error;
+  }
 }
 
 export function taskAdapterContract(
@@ -290,7 +307,12 @@ export function taskAdapterContract(
         first && badStatus.message.includes(first.name),
         "the message does not list the allowed statuses",
       );
-      if (schema.priorities?.[0]) {
+      const writable =
+        schema.priorities?.[0] !== undefined &&
+        (await readOnlyPriority(
+          adapter.update(task.key, { priority: schema.priorities[0].name }, o()),
+        )) !== undefined;
+      if (writable && schema.priorities?.[0]) {
         const bad = await rejection(
           adapter.update(task.key, { priority: "No Such Priority" }, o()),
           "unknown priority",
@@ -525,7 +547,8 @@ export function taskAdapterContract(
       const first = names[0];
       const last = names[names.length - 1];
       if (first === undefined || last === undefined || first === last) return;
-      const lowOld = await create("Low and old", { priority: last });
+      const lowOld = await readOnlyPriority(create("Low and old", { priority: last }));
+      if (lowOld === undefined) return;
       const highOld = await create("High and old", { priority: first });
       const highNew = await create("High and new", { priority: first });
       const keys = (await listAll(adapter)).tasks.map((t) => t.key);
@@ -909,6 +932,195 @@ export function taskAdapterContract(
       );
     },
   );
+
+  // ── selection (capabilities.query) ─────────────────────────────────────────
+
+  const fieldsOf = async (adapter: TaskAdapter): Promise<QueryFields | undefined> => {
+    if (adapter.capabilities.query !== true) return undefined;
+    assert(adapter.queryFields !== undefined, "capabilities.query without queryFields");
+    return adapter.queryFields(o());
+  };
+
+  /** The priorities of the schema, most important first, when the adapter filters by them; at least two. */
+  const priorityQuery = async (adapter: TaskAdapter): Promise<string[] | undefined> => {
+    const fields = await fieldsOf(adapter);
+    const field = fields?.fields.find((f) => f.id === "priority");
+    if (field === undefined || !adapter.capabilities.priority) return undefined;
+    const names = (await adapter.schema({}, o())).priorities?.map((p) => p.name) ?? [];
+    return names.length >= 2 ? names : undefined;
+  };
+
+  const listOpen = async (adapter: TaskAdapter, filter: Partial<TaskFilter>) => {
+    const out: TaskSummary[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 50; page += 1) {
+      const answer = await adapter.list(
+        {
+          state: ["todo", "progress"],
+          limit: 2,
+          ...filter,
+          ...(cursor === undefined ? {} : { cursor }),
+        },
+        o(),
+      );
+      out.push(...answer.tasks);
+      if (answer.next === undefined) return out;
+      cursor = answer.next;
+    }
+    throw new Error("conformance: paging did not end");
+  };
+
+  add("query: the fields describe themselves soundly", async ({ adapter }) => {
+    const fields = await fieldsOf(adapter);
+    if (fields === undefined) return;
+    const ids = fields.fields.map((f) => f.id);
+    assert(new Set(ids).size === ids.length, "two query fields have one id");
+    for (const field of fields.fields) {
+      assert(
+        field.ops.every((op) => (QUERY_OPS as readonly string[]).includes(op)),
+        `the field ${field.id} offers an operator that is not one of ${QUERY_OPS.join(", ")}`,
+      );
+      assert(
+        (field.sort ?? []).every((s) => (SORT_DIRS as readonly string[]).includes(s.dir)),
+        `the field ${field.id} sorts in a direction that is not asc or desc`,
+      );
+      if (field.group !== undefined) {
+        assert(
+          fields.groups.some((g) => g.id === field.group),
+          `the field ${field.id} names a group that is not listed`,
+        );
+      }
+    }
+  });
+
+  add(
+    "query: is, any_of and none_of hold for open tasks, and the done ones of the call come without them",
+    async ({ adapter }, { create }) => {
+      const names = await priorityQuery(adapter);
+      if (names === undefined) return;
+      const [first, second] = names as [string, string];
+      const a = await readOnlyPriority(create("First priority", { priority: first }));
+      if (a === undefined) return;
+      const b = await create("Second priority", { priority: second });
+      const c = await create("Closed, first priority", { priority: first });
+      const done = (await adapter.schema({}, o())).statuses.find((st) => st.state === "done");
+      let closed = false;
+      if (done !== undefined) {
+        closed = await adapter
+          .update(c.key, { status: done.name }, o())
+          .then((r) => r !== undefined)
+          .catch(() => false);
+      }
+      const keys = async (where: TaskFilter["where"], state = ALL_STATES) =>
+        (await listAll(adapter, { state, where })).tasks.map((t) => t.key).sort();
+      const is = await keys([{ field: "priority", op: "is", values: [first] }]);
+      assert(is.includes(a.key) && !is.includes(b.key), "is did not pick the tasks of one value");
+      if (closed) assert(is.includes(c.key), "a done task was filtered by the conditions");
+      const openOnly = await keys(
+        [{ field: "priority", op: "is", values: [second] }],
+        ["todo", "progress"],
+      );
+      assert(
+        openOnly.length === 1 && openOnly[0] === b.key,
+        "is over open tasks did not give exactly the one task",
+      );
+      const any = await keys([{ field: "priority", op: "any_of", values: [first, second] }]);
+      assert(any.includes(a.key) && any.includes(b.key), "any_of left out a task of a value");
+      const none = await keys([{ field: "priority", op: "none_of", values: [first] }]);
+      assert(none.includes(b.key) && !none.includes(a.key), "none_of kept a task of the value");
+      const both = await keys([
+        { field: "priority", op: "any_of", values: [first, second] },
+        { field: "priority", op: "none_of", values: [second] },
+      ]);
+      assert(both.includes(a.key) && !both.includes(b.key), "conditions are not joined by AND");
+    },
+  );
+
+  add("query: @none finds the open tasks with no value", async ({ adapter }, { create }) => {
+    const fields = await fieldsOf(adapter);
+    const field = fields?.fields.find((f) => f.id === "priority");
+    if (field?.none_value !== true) return;
+    const names = await priorityQuery(adapter);
+    if (names === undefined) return;
+    const bare = await create("No priority");
+    const cleared = await adapter
+      .update(bare.key, { clear: ["priority"] }, o())
+      .then((r) => r !== undefined && r.task.priority === undefined)
+      .catch(() => false);
+    if (!cleared) return;
+    const set = await readOnlyPriority(create("With a priority", { priority: names[0] as string }));
+    if (set === undefined) return;
+    const found = (
+      await listOpen(adapter, { where: [{ field: "priority", op: "is", values: [QUERY_NONE] }] })
+    ).map((t) => t.key);
+    assert(found.includes(bare.key), "@none did not find a task without a value");
+    assert(!found.includes(set.key), "@none found a task with a value");
+    const none = (
+      await listOpen(adapter, {
+        where: [{ field: "priority", op: "none_of", values: [names[0] as string] }],
+      })
+    ).map((t) => t.key);
+    assert(none.includes(bare.key), "none_of left out a task without a value");
+  });
+
+  add(
+    "query: an order is total, and its pages neither repeat nor skip a task",
+    async ({ adapter }, { create }) => {
+      const fields = await fieldsOf(adapter);
+      const names = await priorityQuery(adapter);
+      const sortable = fields?.fields.find((f) => f.id === "priority")?.sort?.length ?? 0;
+      if (names === undefined || sortable === 0) return;
+      const made: string[] = [];
+      for (let n = 0; n < 7; n += 1) {
+        const task = await readOnlyPriority(
+          create(`Ordered ${n}`, { priority: names[n % 2] as string }),
+        );
+        if (task === undefined) return;
+        made.push(task.key);
+      }
+      const order = [{ field: "priority", dir: "desc" as const }];
+      const once = await listOpen(adapter, { order });
+      const again = await listOpen(adapter, { order });
+      const keys = once.map((t) => t.key);
+      assert(new Set(keys).size === keys.length, "a page repeated a task");
+      assert(
+        made.every((key) => keys.includes(key)),
+        "the pages skipped a task",
+      );
+      assert(
+        keys.join(" ") === again.map((t) => t.key).join(" "),
+        "the same order gave two different lists",
+      );
+      const rank = (t: TaskSummary) => names.indexOf(t.priority ?? "");
+      for (let n = 1; n < once.length; n += 1) {
+        const before = once[n - 1] as TaskSummary;
+        const at = once[n] as TaskSummary;
+        if (before.priority === undefined || at.priority === undefined) continue;
+        assert(rank(before) <= rank(at), "desc by priority put a less important task first");
+      }
+    },
+  );
+
+  add("query: count agrees with the list", async ({ adapter }, { create }) => {
+    const names = await priorityQuery(adapter);
+    if (names === undefined || adapter.count === undefined) return;
+    if (
+      (await readOnlyPriority(create("Counted", { priority: names[0] as string }))) === undefined
+    ) {
+      return;
+    }
+    await create("Not counted", { priority: names[1] as string });
+    const where = [{ field: "priority", op: "is" as const, values: [names[0] as string] }];
+    const counted = await adapter.count({ where }, o());
+    const listed = await listOpen(adapter, { where });
+    const all = await listOpen(adapter, {});
+    if (counted.exact) {
+      assert(counted.matched === listed.length, "count.matched differs from the list");
+      assert(counted.total === all.length, "count.total differs from the open tasks");
+    } else {
+      assert(counted.matched <= listed.length, "an inexact count is more than the list");
+    }
+  });
 
   return cases;
 }

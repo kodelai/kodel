@@ -478,6 +478,7 @@ describe("the list", () => {
       priority: true,
       types: false,
       provenance: true,
+      query: true,
       links: true,
       moves: true,
       labels: true,

@@ -50,6 +50,7 @@ const PROBLEM_WORDS: Record<PluginDoctorEntryView["problems"][number]["kind"], s
   secrets: "misses a secret",
   sign_in: "needs the node's GitHub sign-in",
   verify: "is not working",
+  select: "has filters that need attention",
 };
 
 /** The banner of a project's board, or `undefined` when every plugin source is fine. */

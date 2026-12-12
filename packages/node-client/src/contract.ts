@@ -1225,6 +1225,8 @@ export interface PluginView {
   policies?: SourcePoliciesView;
   /** Whether its tracker keeps labels, which an `autostart` condition by labels needs; absent when unread. */
   labels?: boolean;
+  /** Its tracker filters and orders: the card has Filters and Order (TASK-NXKZ). */
+  query?: boolean;
 }
 
 /**
@@ -1250,7 +1252,68 @@ export interface SourcePolicyView {
   name: string;
   kind: string;
   policies: SourcePoliciesView;
+  /** Which of its open tasks it brings and in what order (TASK-NXKZ); absent: all of them. */
+  select?: SourceSelectionView;
 }
+
+/** A condition of a source's selection: a field of the tracker, how it compares, and the values' ids. */
+export interface SelectConditionView {
+  field: string;
+  op: "is" | "any_of" | "none_of";
+  /** The tracker's ids; `@me` is the signed-in user, `@none` "no value". */
+  values: string[];
+  /** The names the field and the values had when it was saved, to show it while the tracker cannot be asked. */
+  name?: string;
+  labels?: Record<string, string>;
+}
+
+export interface SelectSortKeyView {
+  field: string;
+  dir: "asc" | "desc";
+  name?: string;
+}
+
+/** The selection of a task source (`select` of its settings). */
+export interface SourceSelectionView {
+  where?: SelectConditionView[];
+  order?: SelectSortKeyView[];
+}
+
+/** A field a selection may filter or sort by, as the tracker describes it (`POST …/source-query/fields`). */
+export interface SourceQueryFieldView {
+  id: string;
+  name: string;
+  group?: string;
+  kind: "user" | "option" | "label" | "milestone" | "state" | "date" | "number" | "text";
+  multi: boolean;
+  /** Empty: the field only sorts. */
+  ops: ("is" | "any_of" | "none_of")[];
+  values?: { id: string; name: string; description?: string }[];
+  /** Its values are found with `…/source-query/values`. */
+  search_values?: boolean;
+  none_value?: boolean;
+  sort?: { dir: "asc" | "desc"; label: string }[];
+  native: { filter: boolean; sort: boolean };
+}
+
+export interface SourceQueryFieldsView {
+  groups: { id: string; name: string }[];
+  fields: SourceQueryFieldView[];
+  me?: { id: string; name: string };
+  total_hint?: number;
+}
+
+/** How many open tasks meet the conditions, of how many; `exact: false` is "at least". */
+export interface SourceCountView {
+  matched: number;
+  total: number;
+  exact: boolean;
+}
+
+/** Which source a question of the form is about: one of the project's, or the bundled one it is adding. */
+export type SourceQueryTargetInput =
+  | { source: string }
+  | { draft: { kind: string; from: string; options?: Record<string, unknown> } };
 
 /** A person's change of a task source's policies (`POST /v1/projects/{id}/sources/{source}/policies`). */
 export interface SourcePoliciesInput {
@@ -1268,7 +1331,7 @@ export interface PluginDoctorEntryView {
   /** Its tracker answered `verify` with nothing wrong; absent when it was not asked. */
   verified?: boolean;
   problems: {
-    kind: "broken" | "untrusted" | "secrets" | "sign_in" | "verify";
+    kind: "broken" | "untrusted" | "secrets" | "sign_in" | "verify" | "select";
     message: string;
     /** The person's command that fixes it, where there is one. */
     command?: string;
@@ -1314,6 +1377,8 @@ export interface AddPluginInput {
   options?: Record<string, unknown>;
   create?: TaskSourcePolicy;
   transition?: TaskSourcePolicy;
+  /** The selection it starts with (TASK-NXKZ). */
+  select?: SourceSelectionView;
 }
 
 /** A connector's transport as the catalog keeps it: secrets by name (`${secret:NAME}`), never a value (TASK-YX58). */
@@ -1776,6 +1841,8 @@ export interface PipelineCheckSpec {
 export interface PipelineNodeSpec {
   slug: string;
   name?: string;
+  /** One line on what the step does, as the pipeline says it; absent when it says none. */
+  description?: string;
   kind: PipelineNodeKind;
   /** Kind-specific: `prompt`, `command`, `instructions`, `model`, `engine`, `fresh_context`, `outcomes`, `results`. */
   params: Record<string, unknown>;

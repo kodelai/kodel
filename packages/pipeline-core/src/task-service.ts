@@ -26,14 +26,24 @@ import { failure, type ToolResult } from "./service";
 import { defaultAutostart, type SourceAutostart } from "./task-autostart";
 import {
   type CallOptions,
+  type Condition,
+  canonicalSelection,
+  checkConditions,
   checkKeyInput,
   checkName,
   checkResolvedKey,
+  conditionHolds,
   type FieldValue,
   LINK_LISTS,
   type NewTask,
   needsApproval,
   OPEN_STATES,
+  QUERY_ME,
+  type QueryCount,
+  type QueryFields,
+  type QueryValue,
+  type SourceSelection,
+  summaryValues,
   TASK_LIMITS,
   type Task,
   type TaskAdapter,
@@ -81,6 +91,8 @@ export interface TaskSource {
   transition?: TaskSourcePolicy;
   /** Which of its tasks the node may start on its own (`task-autostart.ts`); `defaultAutostart` of its kind when absent. */
   autostart?: SourceAutostart;
+  /** Which of its open tasks it brings and in what order (`select` of its settings); all of them when absent. */
+  select?: SourceSelection;
 }
 
 /** Who asks: a person's command or screen, or an agent's tool (and the engine's own move of a run's task). */
@@ -103,6 +115,8 @@ export interface TaskSourceInfo {
   autostart: SourceAutostart;
   /** What the source sets itself (`type`, `priority`, `fields.<name>`); absent when nothing. */
   forced?: string[];
+  /** Its selection, as the settings give it; absent when it brings every open task. */
+  select?: SourceSelection;
 }
 
 const RUNS_ORDER = ["none", "attach", "full"] as const;
@@ -129,11 +143,45 @@ export function unionCapabilities(
   if (any((c) => c.links)) out.links = true;
   if (any((c) => c.moves)) out.moves = true;
   if (any((c) => c.labels)) out.labels = true;
+  if (any((c) => c.query)) out.query = true;
   return out;
 }
 
 const PREFIX_OF = /^([A-Za-z][A-Za-z0-9_]*)-/;
 const CURSOR = /^([a-z][a-z0-9_-]{0,31}):(.*)$/s;
+
+/** A short tag of a selection (FNV-1a): a cursor made under one selection is not taken under another. */
+function selectionTag(selection: SourceSelection): string {
+  let hash = 0x811c9dc5;
+  for (const char of canonicalSelection(selection)) {
+    hash ^= char.charCodeAt(0);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `s${hash.toString(36)}`;
+}
+
+/** The selection takes only the tasks assigned to the signed-in user: a task made through kodel is assigned to it. */
+const takesOnlyMine = (selection: SourceSelection | undefined): boolean =>
+  (selection?.where ?? []).some(
+    (c) =>
+      c.field === "assignee" &&
+      c.op !== "none_of" &&
+      c.values.length === 1 &&
+      c.values[0] === QUERY_ME,
+  );
+
+const hasSelection = (selection: SourceSelection | undefined): selection is SourceSelection =>
+  selection !== undefined &&
+  ((selection.where?.length ?? 0) > 0 || (selection.order?.length ?? 0) > 0);
+
+/** One page of one source, with what its selection did to it. */
+interface SourcePage {
+  tasks: TaskSummary[];
+  next?: string;
+  truncated: boolean;
+  problems: TaskProblem[];
+  narrowed?: { source: string; conditions: number };
+}
 
 export const DEFAULT_TASK_TIMEOUT_MS = 30_000;
 export const DEFAULT_SCHEMA_TTL_MS = 5 * 60_000;
@@ -152,6 +200,7 @@ function cleanProblems(problems: TaskProblem[]): TaskProblem[] {
       message: message.length > 300 ? `${message.slice(0, 299)}…` : message,
     };
     if (p.key !== undefined) clean.key = redactText(p.key).slice(0, TASK_LIMITS.key);
+    if (p.source !== undefined) clean.source = p.source;
     return clean;
   });
   if (problems.length > MAX_PROBLEMS) {
@@ -230,9 +279,28 @@ function limitSchema(schema: TaskSchema): TaskSchema {
   return out;
 }
 
+/** Bound what a tracker says of its fields: a long list is cut, not trusted. */
+function boundFields(fields: QueryFields): QueryFields {
+  const cut = <T>(list: T[] | undefined, max: number): T[] | undefined =>
+    list === undefined ? undefined : list.slice(0, max);
+  return {
+    groups: (cut(fields.groups, TASK_LIMITS.queryFields) ?? []).map((g) => ({
+      id: g.id,
+      name: g.name,
+    })),
+    fields: (cut(fields.fields, TASK_LIMITS.queryFields) ?? []).map((f) => ({
+      ...f,
+      ...(f.values === undefined ? {} : { values: cut(f.values, TASK_LIMITS.queryValues) }),
+    })),
+    ...(fields.me === undefined ? {} : { me: { id: fields.me.id, name: fields.me.name } }),
+    ...(typeof fields.total_hint === "number" ? { total_hint: fields.total_hint } : {}),
+  };
+}
+
 export class TaskService {
   private readonly timeoutMs: number;
   private readonly cache = new Map<string, { at: number; schema: TaskSchema }>();
+  private readonly queryCache = new Map<string, { at: number; fields: QueryFields }>();
   /** The sources in the order of the settings. */
   readonly sources: readonly TaskSource[];
   /** The source `create` uses when it names none. */
@@ -283,6 +351,7 @@ export class TaskService {
       transition: source.transition ?? "agent",
       autostart: source.autostart ?? defaultAutostart(source.adapter.kind),
       ...(source.adapter.forced?.length ? { forced: [...source.adapter.forced] } : {}),
+      ...(hasSelection(source.select) ? { select: source.select } : {}),
     }));
   }
 
@@ -390,7 +459,10 @@ export class TaskService {
 
   /** What an adapter said about the allowed values may have changed; ask it again next time. */
   private dropSchema(error: unknown): void {
-    if (error instanceof KodelError && error.code === "INVALID_TASK") this.cache.clear();
+    if (error instanceof KodelError && error.code === "INVALID_TASK") {
+      this.cache.clear();
+      this.queryCache.clear();
+    }
   }
 
   private unsupported(source: TaskSource, what: string): KodelError {
@@ -755,6 +827,10 @@ export class TaskService {
       if (task.parent !== undefined)
         next.parent = await this.resolveIn(source, "parent", task.parent);
       await this.resolveLinkPatch(source, task, next);
+      delete next.assign_me;
+      if (source.adapter.capabilities.query === true && takesOnlyMine(source.select)) {
+        next.assign_me = true;
+      }
       try {
         const made = await this.call(source, (o) => source.adapter.create(next, o));
         if (actor === "agent") {
@@ -783,6 +859,7 @@ export class TaskService {
       if (input.parent !== undefined) filter.parent = input.parent;
       if (input.top_level !== undefined) filter.top_level = input.top_level;
       if (input.cursor !== undefined) filter.cursor = input.cursor;
+      if (input.select === false) filter.select = false;
       validateFilter(filter);
       let sources: readonly TaskSource[] =
         input.source === undefined ? this.sources : [this.named("source", input.source)];
@@ -826,7 +903,10 @@ export class TaskService {
       });
       const answer =
         sources.length === 1 && !this.several
-          ? await this.listOne(sources[0] as TaskSource, filter)
+          ? await this.listOne(sources[0] as TaskSource, filter).then((page) => ({
+              ...page,
+              narrowed: page.narrowed === undefined ? [] : [page.narrowed],
+            }))
           : await this.listMany(sources, filter);
       answer.problems.unshift(...skipped);
       const out: Record<string, unknown> = {
@@ -835,29 +915,160 @@ export class TaskService {
         problems: cleanProblems(answer.problems),
       };
       if (answer.next !== undefined) out.next = answer.next;
+      if (answer.narrowed.length > 0) out.narrowed_by = answer.narrowed;
       return ok(out);
     });
   }
 
-  private async listOne(
-    source: TaskSource,
-    filter: TaskFilter,
-  ): Promise<{ tasks: TaskSummary[]; next?: string; truncated: boolean; problems: TaskProblem[] }> {
+  private async listOne(source: TaskSource, filter: TaskFilter): Promise<SourcePage> {
     const own: TaskFilter = { ...filter };
+    delete own.select;
     if (own.top_level !== undefined && !source.adapter.capabilities.subtasks) delete own.top_level;
+    const selected = await this.selection(source, filter, own);
+    if (selected.skip) {
+      return {
+        tasks: [],
+        truncated: false,
+        problems: selected.problems.map((p) => ({ ...p, source: source.name })),
+      };
+    }
+    const tag = selected.tag;
+    if (tag !== undefined && own.cursor !== undefined) {
+      if (!own.cursor.startsWith(`${tag}.`)) {
+        throw new KodelError(
+          "INVALID_TASK",
+          `the cursor was made under another selection of ${this.label(source)}; list again from the start`,
+        );
+      }
+      own.cursor = own.cursor.slice(tag.length + 1);
+    }
     const answer = await this.call(source, (o) => source.adapter.list(own, o));
     // An adapter that hands back more than it was asked for is bounded, not trusted.
     const over = answer.tasks.length > filter.limit;
-    const kept = over ? answer.tasks.slice(0, filter.limit) : answer.tasks;
+    let kept = over ? answer.tasks.slice(0, filter.limit) : answer.tasks;
+    if (own.where !== undefined) kept = kept.filter((task) => this.meets(task, own.where ?? []));
     const marked = this.kept(source)
       ? await Promise.all(kept.map((task) => this.summaryWithRecord(source, task)))
       : kept;
+    const next =
+      answer.next !== undefined && !over
+        ? tag === undefined
+          ? answer.next
+          : `${tag}.${answer.next}`
+        : undefined;
     return {
       tasks: marked.map((task) => this.withBlocked(source, task)),
       truncated: answer.truncated || over,
-      problems: [...answer.problems],
-      ...(answer.next !== undefined && !over ? { next: answer.next } : {}),
+      problems: [...selected.problems, ...answer.problems].map((p) => ({
+        ...p,
+        source: source.name,
+      })),
+      ...(next !== undefined ? { next } : {}),
+      ...(own.where !== undefined && own.where.length > 0
+        ? { narrowed: { source: source.name, conditions: own.where.length } }
+        : {}),
     };
+  }
+
+  /**
+   * The core checks again what it can see itself: a condition on a field the summary carries (labels, type, priority,
+   * status), for a task in an open state. A tracker that answered more than its selection is not trusted.
+   */
+  private meets(task: TaskSummary, where: readonly Condition[]): boolean {
+    if (!OPEN_STATES.includes(task.state)) return true;
+    return where.every((condition) => {
+      if (condition.values.includes(QUERY_ME)) return true;
+      const values = summaryValues(task, condition.field);
+      return values === undefined || conditionHolds(condition, values);
+    });
+  }
+
+  /**
+   * Put the source's selection into `own` (its `where` and `order`), for the open states of the call. What makes the
+   * selection unusable (a tracker with no filters, a field it no longer has, `@me` with nobody signed in) is fail
+   * closed: the open tasks of this source are left out with a problem, its done ones still come, and every other
+   * source is read as usual. `skip`: nothing is left to ask the source.
+   */
+  private async selection(
+    source: TaskSource,
+    filter: TaskFilter,
+    own: TaskFilter,
+  ): Promise<{ skip: boolean; problems: TaskProblem[]; tag?: string }> {
+    const selection = source.select;
+    if (
+      !hasSelection(selection) ||
+      filter.select === false ||
+      filter.run !== undefined ||
+      filter.parent !== undefined ||
+      !filter.state.some((state) => OPEN_STATES.includes(state))
+    ) {
+      return { skip: false, problems: [] };
+    }
+    const refuse = (message: string) => {
+      own.state = own.state.filter((state) => !OPEN_STATES.includes(state));
+      return { skip: own.state.length === 0, problems: [{ message }] };
+    };
+    if (source.adapter.capabilities.query !== true || source.adapter.queryFields === undefined) {
+      return refuse(
+        `${this.label(source)} has no filters, but its settings give it select; its open tasks are not listed until select is removed`,
+      );
+    }
+    let fields: QueryFields;
+    try {
+      fields = await this.loadQueryFields(source);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return refuse(
+        `the fields of ${this.label(source)} cannot be read, so its selection cannot be checked: ${message}`,
+      );
+    }
+    const known = new Map(fields.fields.map((field) => [field.id, field]));
+    for (const condition of selection.where ?? []) {
+      const field = known.get(condition.field);
+      if (field === undefined) {
+        return refuse(
+          `the selection filters on "${condition.field}", a field ${this.label(source)} no longer has; its open tasks are not listed until the selection is changed`,
+        );
+      }
+      if (!field.ops.includes(condition.op)) {
+        return refuse(
+          `the selection filters on "${field.name}" with ${condition.op}, which ${this.label(source)} does not offer for it`,
+        );
+      }
+      if (condition.values.includes(QUERY_ME) && fields.me === undefined) {
+        return refuse(
+          `the selection filters on "${field.name}" by the signed-in user, and nobody is signed in to ${this.label(source)}`,
+        );
+      }
+    }
+    for (const key of selection.order ?? []) {
+      const field = known.get(key.field);
+      if (field?.sort === undefined || field.sort.length === 0) {
+        return refuse(
+          `the selection orders by "${key.field}", which ${this.label(source)} cannot sort by; its open tasks are not listed until the order is changed`,
+        );
+      }
+    }
+    if (selection.where !== undefined && selection.where.length > 0) {
+      own.where = [...(own.where ?? []), ...selection.where];
+    }
+    if (selection.order !== undefined && selection.order.length > 0) own.order = selection.order;
+    return { skip: false, problems: [], tag: selectionTag(selection) };
+  }
+
+  /** The fields of a source's selection, kept like a schema when the host gave a clock. */
+  private async loadQueryFields(source: TaskSource): Promise<QueryFields> {
+    const now = this.options.now;
+    if (now !== undefined) {
+      const hit = this.queryCache.get(source.name);
+      const ttl = this.options.schemaTtlMs ?? DEFAULT_SCHEMA_TTL_MS;
+      if (hit && now() - hit.at < ttl) return hit.fields;
+    }
+    const read = source.adapter.queryFields;
+    if (read === undefined) throw this.unsupported(source, "filters");
+    const fields = await this.call(source, (o) => read.call(source.adapter, o));
+    if (now !== undefined) this.queryCache.set(source.name, { at: now(), fields });
+    return fields;
   }
 
   /**
@@ -867,7 +1078,13 @@ export class TaskService {
   private async listMany(
     sources: readonly TaskSource[],
     filter: TaskFilter,
-  ): Promise<{ tasks: TaskSummary[]; next?: string; truncated: boolean; problems: TaskProblem[] }> {
+  ): Promise<{
+    tasks: TaskSummary[];
+    next?: string;
+    truncated: boolean;
+    problems: TaskProblem[];
+    narrowed: { source: string; conditions: number }[];
+  }> {
     let from = 0;
     let inner: string | undefined;
     if (filter.cursor !== undefined) {
@@ -881,32 +1098,107 @@ export class TaskService {
     }
     const tasks: TaskSummary[] = [];
     const problems: TaskProblem[] = [];
+    const narrowed: { source: string; conditions: number }[] = [];
     let truncated = false;
     for (let at = from; at < sources.length; at += 1) {
       const source = sources[at] as TaskSource;
       const left = filter.limit - tasks.length;
-      if (left <= 0) return { tasks, truncated, problems, next: `${source.name}:` };
+      if (left <= 0) return { tasks, truncated, problems, narrowed, next: `${source.name}:` };
       const own: TaskFilter = { ...filter, limit: left };
       delete own.cursor;
       if (at === from && inner !== undefined) own.cursor = inner;
-      let page: Awaited<ReturnType<TaskService["listOne"]>>;
+      let page: SourcePage;
       try {
         page = await this.listOne(source, own);
       } catch (error) {
+        // A cursor that is not this source's to go on from is the caller's mistake, not the source's.
+        if (
+          own.cursor !== undefined &&
+          error instanceof KodelError &&
+          error.code === "INVALID_TASK"
+        ) {
+          throw error;
+        }
         const message = error instanceof Error ? error.message : String(error);
-        problems.push({ message: `source ${source.name}: ${message}` });
+        problems.push({ message: `source ${source.name}: ${message}`, source: source.name });
         continue;
       }
       tasks.push(...page.tasks);
       truncated ||= page.truncated;
+      if (page.narrowed !== undefined) narrowed.push(page.narrowed);
       problems.push(
         ...page.problems.map((p) => ({ ...p, message: `source ${source.name}: ${p.message}` })),
       );
       if (page.next !== undefined) {
-        return { tasks, truncated, problems, next: `${source.name}:${page.next}` };
+        return { tasks, truncated, problems, narrowed, next: `${source.name}:${page.next}` };
       }
     }
-    return { tasks, truncated, problems };
+    return { tasks, truncated, problems, narrowed };
+  }
+
+  /** What a source's selection may filter and sort by (the form of a source in the window). */
+  queryFields(input: { source: string }): Promise<ToolResult> {
+    return this.guarded(async () => {
+      const source = this.queryable(input.source);
+      const fields = await this.call(source, (o) =>
+        (source.adapter.queryFields as NonNullable<TaskAdapter["queryFields"]>).call(
+          source.adapter,
+          o,
+        ),
+      );
+      return ok({ source: source.name, ...redactDeep(boundFields(fields)) });
+    });
+  }
+
+  /** The values of a field with `search_values` whose name has `q`. */
+  queryValues(input: {
+    source: string;
+    field: string;
+    q?: string;
+    limit?: number;
+  }): Promise<ToolResult> {
+    return this.guarded(async () => {
+      const source = this.queryable(input.source);
+      const read = source.adapter.queryValues;
+      if (read === undefined) throw this.unsupported(source, "a search of values");
+      const field = checkName("field", input.field, TASK_LIMITS.queryField);
+      const q = input.q === undefined || input.q === "" ? "" : checkName("q", input.q);
+      const limit = Math.min(
+        Math.max(1, input.limit ?? TASK_LIMITS.queryValues),
+        TASK_LIMITS.queryValues,
+      );
+      const values: QueryValue[] = await this.call(source, (o) =>
+        read.call(source.adapter, { field, q, limit }, o),
+      );
+      return ok({ source: source.name, values: redactDeep(values.slice(0, limit)) });
+    });
+  }
+
+  /** How many open tasks of a source meet `where`, of how many open ones. */
+  count(input: { source: string; where: unknown }): Promise<ToolResult> {
+    return this.guarded(async () => {
+      const source = this.queryable(input.source);
+      const where = checkConditions("where", input.where);
+      const read = source.adapter.count;
+      if (read === undefined) throw this.unsupported(source, "counting tasks");
+      const counted: QueryCount = await this.call(source, (o) =>
+        read.call(source.adapter, { where }, o),
+      );
+      return ok({
+        source: source.name,
+        matched: counted.matched,
+        total: counted.total,
+        exact: counted.exact === true,
+      });
+    });
+  }
+
+  private queryable(name: string): TaskSource {
+    const source = this.named("source", name);
+    if (source.adapter.capabilities.query !== true || source.adapter.queryFields === undefined) {
+      throw this.unsupported(source, "filters");
+    }
+    return source;
   }
 
   get(input: { key: string }): Promise<ToolResult> {

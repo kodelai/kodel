@@ -56,6 +56,7 @@ import {
   MANAGER_IDLE_STOP_S,
   MANAGER_INSTRUCTIONS_BYTES,
   PROJECT_ID_PATTERN,
+  type StoredSelection,
 } from "@kodel-ai/pipeline-core/node";
 import type { RunFeedAnswer } from "@kodel-ai/run-feed";
 import { z } from "zod";
@@ -102,7 +103,7 @@ import { ForwardRefusal, type WebForwards } from "./forwards-api";
 import type { NodeMcpAccess } from "./mcp-access";
 import type { NodeWebSource, SettleStatus } from "./node-web";
 import { redactDeep, type WebPipelines } from "./pipelines";
-import type { AddPluginBody, NodePlugins, PolicyBody } from "./plugins";
+import type { AddPluginBody, NodePlugins, PolicyBody, SourceQueryTarget } from "./plugins";
 import type { WebRepositories } from "./repositories";
 import type { RunFeedStream } from "./run-feed";
 import {
@@ -663,6 +664,40 @@ const addPluginBody = z
     options: z.record(z.unknown()).optional(),
     create: policy.optional(),
     transition: policy.optional(),
+    select: z.record(z.unknown()).optional(),
+  })
+  .strict();
+/** The source a question of a form is about: one of the project's, or the bundled one it is adding (TASK-NXKZ). */
+const queryTarget = {
+  source: z
+    .string()
+    .regex(/^[a-z][a-z0-9_-]{0,31}$/)
+    .optional(),
+  draft: z
+    .object({
+      kind: z.string().regex(/^plugin:[a-z][a-z0-9-]{1,30}$/),
+      from: z.string().min(1).max(2_000),
+      options: z.record(z.unknown()).optional(),
+    })
+    .strict()
+    .optional(),
+};
+const oneTarget = (b: { source?: string; draft?: unknown }) =>
+  (b.source === undefined) !== (b.draft === undefined);
+const queryFieldsBody = z.object(queryTarget).strict().refine(oneTarget);
+const queryValuesBody = z
+  .object({ ...queryTarget, field: z.string().min(1).max(100), q: z.string().max(100).optional() })
+  .strict()
+  .refine(oneTarget);
+const queryCountBody = z
+  .object({ ...queryTarget, where: z.array(z.unknown()).max(20) })
+  .strict()
+  .refine(oneTarget);
+/** The selection as the form saves it; the settings check its shape and limits when it is written. */
+const selectionBody = z
+  .object({
+    where: z.array(z.record(z.unknown())).max(20).optional(),
+    order: z.array(z.record(z.unknown())).max(5).optional(),
   })
   .strict();
 const updatePluginBody = z.object({ ref: z.string().min(1).max(200).optional() }).strict();
@@ -1577,6 +1612,8 @@ function projectRoutes(
           ...(body.reason === undefined || body.reason === "" ? {} : { reason: body.reason }),
           ...(body.comments === undefined ? {} : { comments: body.comments }),
           ...(body.head === undefined ? {} : { head: body.head }),
+          // A page approves the commit it showed: a gate a merge stands on is not approved without it.
+          headRequired: true,
           ...(isLocal(device) ? { source: "local" as const } : {}),
         };
         const result = await api.check(runId, decision);
@@ -2135,6 +2172,18 @@ function projectRoutes(
         if (!api.pipelines) return noPipelines();
         const body = parse(proposalAcceptBody, request.body);
         if (!body) return fail(400, "bad_request", "Say which version of the proposal you accept.");
+        // A proposal shown redacted is not what would be written: it is accepted where its text is seen whole.
+        const found = await api.pipelines.proposal(params.name ?? "");
+        if (found !== undefined) {
+          const shown = redactDeep(found, redact);
+          if (shown.yaml !== found.yaml || shown.base_yaml !== found.base_yaml) {
+            return fail(
+              409,
+              "redacted",
+              `This proposal holds text that is shown redacted here: look at it and accept it at the node's machine with "kodel pipeline proposals apply ${params.name ?? ""}".`,
+            );
+          }
+        }
         const done = await api.pipelines.accept(params.name ?? "", body.hash);
         if (!done.ok) return fail(409, "refused", redact(done.message));
         audit(`${whoOf(device)} accepted the proposed pipeline ${params.name ?? ""}`);
@@ -3116,6 +3165,44 @@ export function createHandler(options: HandlerOptions): Handler {
             ? `changed the policies of the task source ${source}: ${Object.keys(body)
                 .filter((k) => (body as Record<string, unknown>)[k] !== undefined)
                 .join(", ")}`
+            : undefined,
+        );
+      }
+      case "POST /v1/projects/{id}/source-query/fields": {
+        const body = parseStrict(queryFieldsBody, request.body);
+        if (!body) return bad();
+        return answer(await plugins.queryFields(id, body as SourceQueryTarget));
+      }
+      case "POST /v1/projects/{id}/source-query/values": {
+        const body = parseStrict(queryValuesBody, request.body);
+        if (!body) return bad();
+        const { field, q, ...rest } = body;
+        return answer(await plugins.queryValues(id, rest as SourceQueryTarget, field, q ?? ""));
+      }
+      case "POST /v1/projects/{id}/source-query/count": {
+        const body = parseStrict(queryCountBody, request.body);
+        if (!body) return bad();
+        const { where, ...rest } = body;
+        return answer(await plugins.count(id, rest as SourceQueryTarget, where));
+      }
+      case "POST /v1/projects/{id}/sources/{source}/selection": {
+        const source = params.source ?? "";
+        if (!SOURCE_NAME_PATTERN.test(source))
+          return fail(404, "not_found", "No such task source.");
+        const body = parseStrict(selectionBody, request.body);
+        if (!body) return bad();
+        const empty = (body.where?.length ?? 0) + (body.order?.length ?? 0) === 0;
+        const r = await plugins.selection(
+          id,
+          source,
+          empty ? undefined : (body as unknown as StoredSelection),
+        );
+        return answer(
+          r,
+          r.ok
+            ? empty
+              ? `took away the selection of the task source ${source}`
+              : `changed the selection of the task source ${source}: ${body.where?.length ?? 0} conditions, ${body.order?.length ?? 0} sort keys`
             : undefined,
         );
       }

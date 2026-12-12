@@ -51,6 +51,8 @@ describe("a manager session", () => {
     await browser.execute(() => {
       location.hash = "#/";
     });
+    // As at the start: the engines come from the node after the reloaded page has loaded.
+    await $("#ws-new-engine").waitForExist();
     await expect($("#ws-new-engine")).toHaveAttribute("data-value", "codex");
     await browser.execute(() => localStorage.removeItem("kodel.manager.choice"));
   });

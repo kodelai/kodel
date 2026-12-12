@@ -8,7 +8,11 @@
 
 import {
   addPluginSource,
+  closeTaskService,
+  locateProject,
   NodeSecrets,
+  openDraftTaskService,
+  openTaskService,
   type PluginDoctorReport,
   type PluginPlace,
   type PluginStatus,
@@ -24,6 +28,7 @@ import {
   secretNameProblem,
   secretValuesOf,
   setPluginOptions,
+  setSourceSelection,
   setSuppliedVariables,
   setTaskSourcePolicies,
   setWithheldVariables,
@@ -34,8 +39,22 @@ import {
   VoiceSecrets,
   withheldRulesOf,
 } from "@kodel-ai/local";
-import { KodelError, setKnownSecrets } from "@kodel-ai/pipeline-core";
-import type { TaskSourcePolicy } from "@kodel-ai/pipeline-core/node";
+import {
+  canonicalSelection,
+  checkConditions,
+  checkOrder,
+  KodelError,
+  type QueryFields,
+  selectionProblems,
+  setKnownSecrets,
+  type TaskService,
+  type ToolResult,
+} from "@kodel-ai/pipeline-core";
+import {
+  type StoredSelection,
+  selectionOf,
+  type TaskSourcePolicy,
+} from "@kodel-ai/pipeline-core/node";
 import type { TrustHashes, TrustVia } from "@kodel-ai/pipeline-core/plugins";
 import type { AdminResult } from "./admin";
 
@@ -60,6 +79,22 @@ export interface AddPluginBody {
   options?: Record<string, unknown>;
   create?: TaskSourcePolicy;
   transition?: TaskSourcePolicy;
+  /** The selection the source starts with (TASK-NXKZ): written with it, in one write of the settings. */
+  select?: StoredSelection;
+}
+
+/** Which source a question of the form is about: one of the project's, or the bundled one being added. */
+export type SourceQueryTarget =
+  | { source: string }
+  | { draft: { kind: string; from: string; options?: Record<string, unknown> } };
+
+/** What a source's selection may filter and sort by, and who `@me` is. */
+export type SourceFieldsView = QueryFields;
+
+export interface SourceCountView {
+  matched: number;
+  total: number;
+  exact: boolean;
 }
 
 /** A secret of a project as the window shows it (TASK-PSBC): never its value. */
@@ -126,6 +161,42 @@ export interface NodePlugins {
     body: PolicyBody,
     by: string,
   ): Promise<AdminResult<{ source: SourcePolicyView }>>;
+  /** The fields a selection of the source may filter and sort by (TASK-NXKZ). */
+  queryFields(
+    project: string,
+    target: SourceQueryTarget,
+  ): Promise<AdminResult<{ fields: SourceFieldsView }>>;
+  /** The values of a field with a long list (users, labels), those whose name has `q`. */
+  queryValues(
+    project: string,
+    target: SourceQueryTarget,
+    field: string,
+    q: string,
+  ): Promise<AdminResult<{ values: { id: string; name: string; description?: string }[] }>>;
+  /** How many open tasks meet `where`, of how many open ones; kept a minute per source and conditions. */
+  count(
+    project: string,
+    target: SourceQueryTarget,
+    where: unknown,
+  ): Promise<AdminResult<{ count: SourceCountView }>>;
+  /** A person's change of the selection of a source, checked against its fields; `undefined` takes it away. */
+  selection(
+    project: string,
+    source: string,
+    selection: StoredSelection | undefined,
+  ): Promise<AdminResult<{ source: SourcePolicyView }>>;
+}
+
+/** How long a count of the form is kept, and how many are kept at most. */
+const COUNT_TTL_MS = 60_000;
+const COUNT_KEPT = 200;
+/** How long the task service of a project stays open between two questions of its form. */
+const SERVICE_IDLE_MS = 120_000;
+
+/** Refuse a selection that does not fit its tracker's fields; the settings check its shape when it is written. */
+export function checkSelectionAgainst(selection: StoredSelection, fields: QueryFields): void {
+  const problems = selectionProblems(selectionOf(selection) ?? {}, fields);
+  if (problems.length > 0) throw new KodelError("INVALID_ARGUMENTS", problems.join("; "));
 }
 
 const STATUS: Partial<Record<string, number>> = {
@@ -238,6 +309,75 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
       );
     return s;
   };
+  const opened = new Map<
+    string,
+    { service: Promise<TaskService>; timer?: ReturnType<typeof setTimeout> }
+  >();
+  const counts = new Map<string, { at: number; count: SourceCountView }>();
+  /** Close the service of a project (its plugin processes); the next question opens it anew. */
+  const drop = (project: string) => {
+    const held = opened.get(project);
+    if (held === undefined) return;
+    opened.delete(project);
+    if (held.timer !== undefined) clearTimeout(held.timer);
+    void held.service.then(closeTaskService).catch(() => undefined);
+    for (const key of counts.keys()) if (key.startsWith(`${project}\u0000`)) counts.delete(key);
+  };
+  /** The project's task service, kept open a while: the form asks it again and again as the person edits. */
+  const serviceOf = (project: string, p: PluginPlace): Promise<TaskService> => {
+    let held = opened.get(project);
+    if (held === undefined) {
+      const service = (async () => {
+        const located = await locateProject(p.root, { explicit: p.root, env: o.env });
+        if (located === undefined)
+          throw new KodelError("CONFIG_INVALID", "the project cannot be found");
+        return (
+          await openTaskService({ storeRoot: located.dataDir, root: located.root, env: o.env })
+        ).service;
+      })();
+      held = { service };
+      opened.set(project, held);
+      service.catch(() => opened.delete(project));
+    }
+    if (held.timer !== undefined) clearTimeout(held.timer);
+    held.timer = setTimeout(() => drop(project), SERVICE_IDLE_MS);
+    held.timer.unref?.();
+    return held.service;
+  };
+  /** The service and the source name of a target; a draft's service is the caller's to close. */
+  const target = async (
+    project: string,
+    p: PluginPlace,
+    t: SourceQueryTarget,
+  ): Promise<{ service: TaskService; source: string; draft: boolean }> => {
+    if ("source" in t)
+      return { service: await serviceOf(project, p), source: t.source, draft: false };
+    const service = await openDraftTaskService({ root: p.root, env: o.env, draft: t.draft });
+    return { service, source: "draft", draft: true };
+  };
+  const ask = async <T>(
+    project: string,
+    t: SourceQueryTarget,
+    work: (service: TaskService, source: string) => Promise<ToolResult>,
+    pick: (answer: Record<string, unknown>) => T,
+  ): Promise<AdminResult<T>> =>
+    guarded(project, async (p) => {
+      const { service, source, draft } = await target(project, p, t);
+      try {
+        const answer = await work(service, source);
+        if (!answer.ok) {
+          return {
+            ok: false,
+            status: answer.code === "TASK_RATE_LIMITED" ? 429 : 422,
+            code: answer.code.toLowerCase(),
+            message: answer.message,
+          };
+        }
+        return { ok: true, ...pick(answer as unknown as Record<string, unknown>) };
+      } finally {
+        if (draft) await closeTaskService(service);
+      }
+    });
   const changed = () => refreshWithheldVariables(o.base, o.env).catch(() => undefined);
   const guarded = async <T>(project: string, work: (p: PluginPlace) => Promise<AdminResult<T>>) => {
     try {
@@ -272,7 +412,9 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
           ...(body.options ? { options: body.options } : {}),
           ...(body.create ? { create: body.create } : {}),
           ...(body.transition ? { transition: body.transition } : {}),
+          ...(body.select ? { select: body.select } : {}),
         });
+        drop(project);
         await changed();
         return { ok: true, plugin };
       }),
@@ -297,18 +439,21 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
           },
           prefix,
         });
+        drop(project);
         await changed();
         return { ok: true, plugin };
       }),
     remove: (project, id) =>
       guarded(project, async (p) => {
         await removePluginSource(p, id);
+        drop(project);
         await changed();
         return { ok: true };
       }),
     options: (project, id, options) =>
       guarded(project, async (p) => {
         const plugin = await setPluginOptions(p, id, options);
+        drop(project);
         await changed();
         return { ok: true, plugin };
       }),
@@ -340,6 +485,7 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
           at: (o.now?.() ?? new Date()).getTime(),
         });
         // A plugin, the next agent and the node's redaction take it at once.
+        drop(project);
         await changed();
         const secret = (await secretViews(p)).find((v) => v.name === input.name);
         if (!secret) throw new KodelError("INVALID_ARGUMENTS", `${input.name} was not kept`);
@@ -348,6 +494,7 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
     removeSecret: (project, name) =>
       guarded(project, async (p) => {
         const removed = await p.secrets.remove(name);
+        drop(project);
         await changed();
         return { ok: true, removed };
       }),
@@ -357,14 +504,86 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
           ? { kind: "local" }
           : { kind: "device", device: caller.device };
         await trustPluginSource(p, id, via, o.now?.() ?? new Date(), hashes);
+        drop(project);
         await changed();
         return { ok: true, plugin: await status(p, id) };
       }),
     untrust: (project, id) =>
       guarded(project, async (p) => {
         await untrustPluginSource(p, id);
+        drop(project);
         await changed();
         return { ok: true };
+      }),
+    queryFields: (project, t) =>
+      ask(
+        project,
+        t,
+        (service, source) => service.queryFields({ source }),
+        ({ ok: _ok, source: _source, ...fields }) => ({
+          fields: fields as unknown as SourceFieldsView,
+        }),
+      ),
+    queryValues: (project, t, field, q) =>
+      ask(
+        project,
+        t,
+        (service, source) => service.queryValues({ source, field, q }),
+        (a) => ({ values: a.values as { id: string; name: string; description?: string }[] }),
+      ),
+    count: async (project, t, where) => {
+      let conditions: ReturnType<typeof checkConditions>;
+      try {
+        conditions = checkConditions("where", where);
+      } catch (e) {
+        return failure(e);
+      }
+      const key = `${project}\u0000${JSON.stringify(t)}\u0000${canonicalSelection({ where: conditions })}`;
+      const hit = counts.get(key);
+      const now = Date.now();
+      if (hit !== undefined && now - hit.at < COUNT_TTL_MS) return { ok: true, count: hit.count };
+      const r = await ask(
+        project,
+        t,
+        (service, source) => service.count({ source, where: conditions }),
+        (a) => ({
+          count: {
+            matched: a.matched as number,
+            total: a.total as number,
+            exact: a.exact === true,
+          },
+        }),
+      );
+      if (r.ok) {
+        counts.set(key, { at: now, count: r.count });
+        while (counts.size > COUNT_KEPT) counts.delete(counts.keys().next().value as string);
+      }
+      return r;
+    },
+    selection: (project, source, selection) =>
+      guarded<{ source: SourcePolicyView }>(project, async (p) => {
+        if (selection !== undefined) {
+          if (selection.where !== undefined) checkConditions("where", selection.where);
+          if (selection.order !== undefined) checkOrder("order", selection.order);
+          const service = await serviceOf(project, p);
+          const answer = await service.queryFields({ source });
+          if (!answer.ok) {
+            const empty = (selection.where?.length ?? 0) + (selection.order?.length ?? 0) === 0;
+            if (!empty) {
+              return {
+                ok: false,
+                status: 422,
+                code: answer.code.toLowerCase(),
+                message: answer.message,
+              };
+            }
+          } else {
+            checkSelectionAgainst(selection, answer as unknown as QueryFields);
+          }
+        }
+        const view = await setSourceSelection(p, source, selection);
+        drop(project);
+        return { ok: true, source: view };
       }),
     doctor: (project) =>
       guarded(project, async (p) => ({ ok: true, doctor: await pluginDoctor(p, { env: o.env }) })),

@@ -362,8 +362,9 @@ describe("the GitHub tracker", () => {
     const q = query(h.seen[0] as Seen);
     expect(q.get("state")).toBe("open");
     expect(q.get("per_page")).toBe("100");
-    // Two pages for the 150 items (the second is short), per list call.
-    expect(h.calls().filter((c) => c === "GET /repos/acme/app/issues")).toHaveLength(4);
+    // Two pages for the 150 items (the second is short); the second page of the list is cut from the same read
+    // (TASK-NXKZ: a read set serves the pages of a list for a minute).
+    expect(h.calls().filter((c) => c === "GET /repos/acme/app/issues")).toHaveLength(2);
   });
 
   test("review_github_list_asks_for_the_state_the_filter_names", async () => {
@@ -389,11 +390,12 @@ describe("the GitHub tracker", () => {
     expect(progress.tasks.map((t) => t.key)).toEqual(["GH-2"]);
     expect((progress.tasks[0] as { labels?: string[] }).labels).toEqual(["kodel"]);
     const both = await h.tracker.list({ state: ["todo", "done"], status: "Open", limit: 10 }, o());
-    expect(query(h.seen[2] as Seen).get("state")).toBe("all");
+    const reads = h.seen.filter((r) => r.path.startsWith("/repos/acme/app/issues?"));
+    expect(query(reads[2] as Seen).get("state")).toBe("all");
     expect(both.tasks.map((t) => t.key)).toEqual(["GH-1"]);
-    // Nothing can match a run, a parent or a priority: no request at all.
+    // Nothing can match a run or a parent: no request at all. (A priority is an issue field now, TASK-NXKZ.)
     const before = h.seen.length;
-    for (const extra of [{ run: "r_1" }, { parent: "GH-1" }, { priority: "high" }]) {
+    for (const extra of [{ run: "r_1" }, { parent: "GH-1" }]) {
       const r = await h.tracker.list({ state: ["todo"], limit: 10, ...extra }, o());
       expect(r.tasks).toEqual([]);
     }
@@ -411,8 +413,8 @@ describe("the GitHub tracker", () => {
     expect(r.problems).toEqual([
       { message: "only the newest 1000 issues of the repository are read" },
     ]);
-    // Ten pages and no more.
-    expect(h.seen).toHaveLength(10);
+    // Ten pages and no more (besides the organization's issue types and fields, TASK-NXKZ).
+    expect(h.seen.filter((r) => r.path.startsWith("/repos/acme/app/issues?"))).toHaveLength(10);
   });
 
   test("review_github_list_of_more_than_1000_issues_keeps_the_newest", async () => {
@@ -542,8 +544,9 @@ describe("the GitHub tracker", () => {
   test("review_github_unsupported_input_is_refused_before_any_request", async () => {
     const h = harness(() => ({ body: {} }));
     const cases: [Record<string, unknown>, string][] = [
-      [{ priority: "high" }, "INVALID_TASK"],
-      [{ type: "bug" }, "INVALID_TASK"],
+      // Read only in kodel for now (TASK-NXKZ).
+      [{ priority: "high" }, "TASK_UNSUPPORTED"],
+      [{ type: "bug" }, "TASK_UNSUPPORTED"],
       [{ fields: { x: 1 } }, "TASK_UNSUPPORTED"],
       [{ parent: "GH-1" }, "TASK_UNSUPPORTED"],
       [{ depends_on: ["GH-1"] }, "TASK_UNSUPPORTED"],

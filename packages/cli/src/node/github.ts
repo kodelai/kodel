@@ -19,8 +19,11 @@ import type { AdminFailure, AdminResult } from "../web/admin";
 
 export const GITHUB_WEB = "https://github.com";
 export const GITHUB_API = "https://api.github.com";
-/** What the node asks for: the repositories the account can read and push to, private ones included. */
-export const GITHUB_SCOPE = "repo";
+/**
+ * What the node asks for: the repositories the account can read and push to, private ones included (`repo`), and the
+ * organizations' issue types and issue fields, which a task source filters by (`read:org`, TASK-NXKZ).
+ */
+export const GITHUB_SCOPE = "repo read:org";
 const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 const CALL_TIMEOUT_MS = 15_000;
 /** At most this many pages of 100 repositories. */

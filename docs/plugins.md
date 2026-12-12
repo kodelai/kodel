@@ -44,8 +44,11 @@ tasks:
 Kodel ships one plugin of its own, `github` (`plugins/github/` in this repository, `dist/plugins/github/` beside the
 built `kodel.js`, its entry turned into JavaScript there: npm puts kodel under `node_modules`, where Node strips no
 types). It is a plugin like any other (its own process, its manifest, the same contract), but its code is
-trusted with kodel: a source `from: builtin:github` needs no trust record, and the trust summary says
-`bundled with kodel <version>`.
+trusted with kodel: a source `from: builtin:github` without options needs no trust record, and the trust summary says
+`bundled with kodel <version>`. A source of it that gives options (`api_url`, `web_host`) says where it talks and where
+the node's GitHub sign-in goes, so the person trusts that source like any other (`kodel plugin trust github`, or the
+Review step of the window); its record pins the source, not kodel's code, and a change of its options turns it off until
+it is trusted again. A GitHub Enterprise source added before this rule is untrusted until the person trusts it.
 
 ```yaml
     - kind: plugin:github
@@ -60,10 +63,30 @@ Its policies (who creates tasks there, who moves them, which start on their own)
   there is no `repo` option. Statuses Open, In progress (the label `in progress`), Closed and Not planned; the other
   labels are the task's labels (`capabilities.labels`: a task is created and changed with them, the list filters by
   one, and the source's Autostart can wait for one); the runs of a task are comments marked `<!-- kodel:run … -->`.
+  Such a mark counts only in a comment written by the node's own GitHub login: anyone can write the same text in a
+  comment of their own, and it ties no run to the task. The list reads the newest 1000 issues of the repository (and
+  says so when there are more).
+- **Priority and type** (TASK-NXKZ): a task's priority is the value of the organization's issue field named
+  Priority, its type the issue type; `task_schema` lists them, most important first, and the list is ordered by them
+  like any tracker's. They are read only in kodel for now: a priority or a type given to `task_create` or
+  `task_update` is refused (`TASK_UNSUPPORTED`); set them in GitHub. An owner that is a person, or a server without
+  issue fields (GitHub Enterprise before 3.23), has none. With more than one source, `kodel daemon` ranks a priority by
+  its place in its own source's list, not by its name.
+- **Selection** (`capabilities.query`, `docs/tasks.md`, "Which tasks a source brings"): Assignee, Author, Label,
+  Type and Milestone, the organization's issue fields (single and multiple choice filter and sort, numbers and dates
+  only sort), and Created, Updated and Comments to sort by; `@me` is the node's GitHub login. The plugin narrows the
+  listing with what GitHub filters itself (one assignee, author, milestone and type, labels all present) and checks
+  every condition again on what it read; issue fields filter and sort in the plugin, since GitHub sorts by none. A read
+  set serves the pages of a list for a minute (a change made through kodel is seen at once). The count of the open
+  issues comes from GitHub's search (30 calls a minute), kept five minutes; when the search refuses, the issues read
+  are counted and the count says it is not exact. A task kodel creates in a source whose selection takes the issues
+  assigned to `@me` is assigned to the node's login. Reading the issue types and fields needs the scope `read:org` of
+  the node's sign-in (`docs/daemon.md`, "Connect GitHub"); without it the source has no issue fields.
 - **Code host**: pull requests, their checks and merges (below) for every remote on `github.com`, with no source to
   add: when no trusted plugin of the project names the host of a remote, the bundled one serves `github.com`.
-- It uses the node's GitHub sign-in at every request (`credentials: ["github"]`). Options: `api_url` and `web_host`
-  for a GitHub Enterprise server.
+- It uses the node's GitHub sign-in at every request (`credentials: ["github"]`), sent only to the API's own origin.
+  Options: `api_url` and `web_host` for a GitHub Enterprise server; `api_url` must be an `https` address, and a source
+  with options needs the person's trust (above).
 - Added as a task source like any plugin, with `builtin:github` for its place: `kodel plugin add builtin:github
   --prefix GH`, or the folder `builtin:github` in the window's add form.
 
@@ -143,7 +166,17 @@ trust and its policies (the project's secrets stay), `kodel plugin ls` and `kode
 `kodel plugin doctor` checks each source: its trust, its options, its secrets, the node's GitHub sign-in when the plugin
 uses it, and the tracker's own `verify` (a trusted plugin is started for it). `--json` gives the report the window reads
 from `GET /v1/projects/{id}/plugins/doctor`: when a source has a problem, the project's board shows a banner with a link
-to its plugin settings.
+to its plugin settings. It also checks a source's selection against its tracker's fields (`select` problems: a field
+the tracker no longer has, `@me` with nobody signed in).
+
+**The selection of a source** (TASK-NXKZ, `docs/tasks.md`, "Which tasks a source brings") is the person's too. The
+form asks the node for the tracker's fields, the values of a long list and the count of what the conditions take
+(`POST /v1/projects/{id}/source-query/fields`, `…/values`, `…/count`; the body names `source`, one of the project's,
+or `draft`, the source being added, for a plugin bundled with kodel only: other code runs only once it is trusted).
+A count is kept a minute per source and conditions. `POST /v1/projects/{id}/sources/{source}/selection` saves it
+(checked against the fields, written to the audit), an empty one takes it away, and `POST …/plugins` takes `select`
+so a new source starts with it. No command changes it: the window, or `settings.yaml` by hand. `kodel plugin policy`
+shows it under each source.
 
 ## Developing a plugin on the node
 
@@ -196,13 +229,17 @@ it, the next ones continue it; idle, it frees its process, and a message continu
 
 - **It runs in the node's sandbox**, its area the plugin's working folder (`docs/sandbox.md`, "The working folder of a
   plugin"): it reads and writes that folder and nothing else of the state base. With `executor.sandbox.mode: none` it
-  runs as any session there does.
-- **Its tools:** the file tools and a shell (claude's `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`), and the tools of
-  `kodel mcp --role plugin-dev --plugin <id>`, which its holder runs outside the sandbox:
+  runs as any session there does, but **without a shell**: nothing would hold a command to the working folder, so
+  `Bash` is not given and is refused (its file tools stay, and are not held to the folder either).
+- **Its tools:** the file tools and, in the sandbox, a shell (claude's `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`),
+  and the tools of `kodel mcp --role plugin-dev --plugin <id>`, which its holder runs outside the sandbox:
   - `plugin_check`: the folder as accepting it now would read it (the next version, the files changed, what it reads,
     where it talks, its tools), or why it cannot be accepted; no code runs;
   - `plugin_try_tool`: one tool of the folder as it is, with the arguments given, in the plugin's own process under
-    Node's `--permission`, with no secret (`kodel plugin test --tool` does the same at a terminal);
+    Node's `--permission`, with no secret. It runs a private copy of the folder, made for that one try, inside the
+    node's sandbox (the session's own code is not trusted, so the try is not either), and it is refused while the
+    node's sandbox is off (`executor.sandbox.mode: none`): then `kodel plugin test --tool` at a terminal is the
+    person's way to try it;
   - `plugin_versions`: the versions the person accepted.
 
   It has no subagent, no web tool, no decision tool, and the person's commands are refused to its shell.
@@ -266,7 +303,7 @@ starts; **Dismiss** is done with it. The calls: `GET /v1/node/plugins/proposals`
 ## Trust
 
 A plugin runs only after a person trusted its **exact code, manifest and source entry** (`from`, `prefix`, `options`;
-not its policies, above). Any change of any of them turns it off until it is trusted again; `trust` then shows what
+not its policies, above, and not its selection, `select`). Any change of any of them turns it off until it is trusted again; `trust` then shows what
 changed, and the files that changed.
 
 - From a terminal on the node's machine: `kodel plugin trust <id>`. From the window: the button, on this machine's
@@ -376,6 +413,14 @@ export default {
 - A tracker that keeps labels declares `"labels": true` among its capabilities: it then returns `labels` on its tasks
   and summaries, takes `labels` in `create` and `update` (the whole list) and filters `list` by `label`. A source's
   `autostart` condition by labels needs it.
+- A tracker that filters and orders declares `"query": true` (TASK-NXKZ, `docs/tasks.md`, "Which tasks a source
+  brings"). It then provides `queryFields()` (the fields a selection filters and sorts by, and `me`, the signed-in
+  user), `queryValues({ field, q, limit })` for a field with `search_values`, and `count({ where })`
+  (`{ matched, total, exact }`), and `list` honours `where` and `order`: `where` holds for the tasks in `todo` and
+  `progress` only, the done ones of the same call come without it, and the last tie of an order goes to the key.
+  The ids of the values of `label`, `type` and `priority` are the text the task's summary carries, so Kodel checks
+  those conditions again on what it gets. A kodel from before this flag refuses the manifest. A tracker without it
+  shows no Filters or Order in the window.
 - `host.prefix` is the source's `prefix` (`ENG` of `ENG-12`): the keys the tracker makes carry it, since Kodel
   routes a key to the source that owns its prefix.
 - `provide` takes a plain object or an instance of a class (methods on its prototype count); an own function that is

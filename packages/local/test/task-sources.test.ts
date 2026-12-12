@@ -308,7 +308,9 @@ describe("task_8hwk_list_merges_the_sources", () => {
     okOf(await service.create({ title: "a" }));
     const answer = okOf(await service.list({}));
     expect((answer.tasks as TaskSummary[]).map((t) => t.title)).toEqual(["a"]);
-    expect(answer.problems).toEqual([{ message: "source tracker: the tracker is down" }]);
+    expect(answer.problems).toEqual([
+      { message: "source tracker: the tracker is down", source: "tracker" },
+    ]);
   });
 });
 
