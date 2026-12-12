@@ -79,8 +79,8 @@ again at every look, and the sandbox at every start.
 An optional block holds what the person set for the manager conversations of the node (below): the connectors granted
 to them (`docs/connectors.md`), the person's `instructions` every conversation is told (at most 8 KiB), `idle_stop_s`
 (how long an idle conversation keeps its process, 60 s to a week) and `wake` (`false` turns the wake-up off). Settings →
-Manager in the window writes the last three (`GET`/`POST /v1/node/manager`, a paired device's only, audited with the length of
-the instructions only). The engine, the model and the effort are not in it: they are chosen per conversation
+Manager in the window writes the last three as settings of the node (`node.manager.*`, `POST /v1/settings`,
+`docs/settings.md`; a paired device's only, audited by the settings' names, never the words of the instructions). The engine, the model and the effort are not in it: they are chosen per conversation
 in the window, which keeps the last choice on the device. `kodel project add|rm|serve` keep the block word for word (a wrong one too:
 it is yours):
 
@@ -122,7 +122,7 @@ POST /v1/managers/{id}/options     {model?, effort?}   from the next turn on; ke
 POST /v1/managers/{id}/interrupt   ends the turn that runs
 POST /v1/managers/{id}/stop        ends the conversation's session
 GET  /v1/node/manager              the person's settings of the conversations: {instructions, idle_stop_s, wake, ...}
-POST /v1/node/manager              {instructions?, idle_stop_s?: number | null, wake?}   a key left out stays
+(changed through POST /v1/settings: node.manager.instructions, node.manager.idle_stop_s, node.manager.wake)
 GET  /v1/events                    also `event: managers` when the list changed
 ```
 
@@ -132,7 +132,8 @@ They are a paired device's only (a person's); an MCP token opens none of them. E
 - **Rights.** In a project the manager may do what the manager server of that project may, by the keys of
   `decisions.agent` **as committed** (a key on only in the working copy gives nothing, a project whose config is not in git
   gives nothing): `manager_start_task` and `manager_stop_agent` need their key, `manager_exec` needs `exec`, and `force`
-  the word of the person in the conversation. What no agent can do (`ack`, trust, `seal`, `task approve`, applying a pipeline proposal) is not
+  the word of the person in the conversation. What no agent can do (`ack`, trust, `seal`, `task approve`, applying a pipeline proposal, applying a proposal of
+  settings) is not
   there. One check reads the rights, at every call.
 - **Sessions started by hand.** The manager sees and drives the sessions of the Worker mode (`kx-<wid>`, `docs/web.md`)
   of every project: `manager_sessions` lists them (the ones this conversation opened say `yours: true`) and

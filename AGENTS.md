@@ -40,6 +40,10 @@ This repository adds these rules:
   the person whether to change it now, and then use `pipeline_propose_change`; the run stops at the end of
   its current step until the person accepts the change. A pipeline file edited by hand is noticed all the
   same and waits for the person in the same way, but the tool is the way to do it.
+- A manager of the node changes no setting of the node or a project: it reads them with `settings_docs` and
+  `settings_get`, and when the person agrees to a change it calls `settings_propose_change`, which shows a card the
+  person accepts, edits or discards (`docs/settings.md`). It never asks for a credential in the chat: it proposes the
+  line, and the card has a field for it. Never write `<base>/settings/` (the proposals, the history) yourself.
 - To add a pipeline, or to change one outside a run, use `pipeline_propose_change` without `run_id`; never
   write a pipeline file yourself (in `.kodel/pipelines/`, or in the project's folder under the state base). The
   proposal waits in `.kodel/proposals/` (with `storage: home`, in the project's folder under `~/.kodel`; do not edit
@@ -116,7 +120,7 @@ This repository adds these rules:
   here is the rule.
 - Eight calls of the node's API are the person's commands, like `kodel project add|rm`: `GET /v1/engines`,
   `POST /v1/projects/check`, `POST /v1/projects/clone`, `POST /v1/projects`, `DELETE /v1/projects/{id}`,
-  `GET /v1/projects/{id}/settings` and `POST /v1/projects/{id}/settings`
+  `GET /v1/projects/{id}/settings` and `POST /v1/projects/{id}/task-sources`
   (`docs/web.md`, "Projects of this machine").
   They are open to the socket and to every paired device (a device is the person, TASK-PSBC), and so is
   `POST /v1/pair/code`, which makes a pairing code for another device; the socket and these calls are
@@ -124,8 +128,9 @@ This repository adds these rules:
   and `.kodel/config.yaml` in a folder, register it, and change where its tasks are kept, which is the person's
   to decide. The calls of the node's own settings, of its sign-in to GitHub (`/v1/node/settings`,
   `/v1/node/github`, `/v1/node/github/connect|disconnect|repos`) and of the update of its own kodel
-  (`/v1/node/update`, `docs/daemon.md`, "Updating the node") and of the manager's settings (`/v1/node/manager`, the
-  `manager:` block of the registry) are the person's in the same way: never make one, and so
+  (`/v1/node/update`, `docs/daemon.md`, "Updating the node"), of the manager's settings (`/v1/node/manager`, the
+  `manager:` block of the registry) and of the settings of the node and its projects (`/v1/settings…`,
+  `docs/settings.md`: every setting, a proposal's accept and discard) are the person's in the same way: never make one, and so
   are the calls of a project's repositories (`/v1/projects/{id}/repositories…`, `docs/workspaces.md`) and of the
   node's voice providers and their keys (`/v1/node/voice…`, `docs/voice.md`); never read or write their files
   (`voice/` and `secrets/voice.json` in the state base) either.

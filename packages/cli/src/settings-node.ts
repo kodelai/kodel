@@ -48,8 +48,8 @@ async function readVoice(base: string): Promise<VoiceSettings> {
   }
 }
 
-const refusal = (result: { ok: false; message: string }) =>
-  new KodelError("SETTINGS_INVALID", result.message);
+const refusal = (result: { ok: false; code: string; message: string }) =>
+  new KodelError("SETTINGS_INVALID", result.message, undefined, { reason: result.code });
 
 /** The node's voice: read from its file, written through `NodeVoice`, one provider's values at a time. */
 function voiceStore(options: NodeSettingsOptions): ValueStore {
@@ -58,7 +58,7 @@ function voiceStore(options: NodeSettingsOptions): ValueStore {
       const settings = await readVoice(options.base);
       return paths.map((path) => settingAt(settings, path));
     },
-    async write(_ctx, changes) {
+    async write(_ctx, changes, credentials = []) {
       const voice = options.voice;
       if (voice === undefined)
         throw new KodelError("SETTINGS_INVALID", "only the node writes its voice");
@@ -68,18 +68,36 @@ function voiceStore(options: NodeSettingsOptions): ValueStore {
         .filter((c) => !sameSettingValue(c.from, c.now));
       if (changed.length > 0) throw settingsChanged(changed);
       const patches = new Map<string, Record<string, unknown>>();
+      let defaultTo: { to: string | undefined } | undefined;
       for (const change of changes) {
         if (change.path[0] === "default") {
-          const result = await voice.setDefault((change.to as string | undefined) ?? null);
-          if (!result.ok) throw refusal(result);
+          defaultTo = { to: change.to as string | undefined };
           continue;
         }
         const provider = change.path[1] as string;
         const key = change.path[2] as string;
         patches.set(provider, { ...(patches.get(provider) ?? {}), [key]: change.to ?? null });
       }
+      // A key goes in the same save as its provider's values: a new provider is made with them, its key checked first.
+      for (const credential of credentials) {
+        if (credential.action === "remove") {
+          throw new KodelError(
+            "SETTINGS_INVALID",
+            "a voice provider's key is taken away with the provider, in Voice of the node's settings",
+          );
+        }
+        patches.set(credential.name, {
+          ...(patches.get(credential.name) ?? {}),
+          key: credential.value ?? "",
+        });
+      }
       for (const [provider, patch] of patches) {
-        const result = await voice.save(provider, patch, "settings");
+        const by = credentials.find((c) => c.name === provider)?.by ?? "settings";
+        const result = await voice.save(provider, patch, by);
+        if (!result.ok) throw refusal(result);
+      }
+      if (defaultTo !== undefined) {
+        const result = await voice.setDefault(defaultTo.to ?? null);
         if (!result.ok) throw refusal(result);
       }
     },
@@ -89,7 +107,7 @@ function voiceStore(options: NodeSettingsOptions): ValueStore {
 /** The keys of the voice providers: a key is checked with its provider when it is stored, and it makes the provider. */
 function voiceKeys(options: NodeSettingsOptions): CredentialStore {
   return {
-    first: true,
+    via: "voice",
     async stored(_ctx, names) {
       const status = await new VoiceSecrets(options.base).status(names.map(voiceKeyName));
       return names.map((name) => status[voiceKeyName(name)] === true);

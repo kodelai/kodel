@@ -81,7 +81,7 @@ export const CATALOG_SECTIONS: Readonly<Record<string, string>> = {
 };
 
 /** The sections of the project's settings that are one form, saved together. */
-export const FORM_SECTIONS: ReadonlySet<ProjectSection> = new Set(["tasks", "pipelines", "agents"]);
+export const FORM_SECTIONS: ReadonlySet<ProjectSection> = new Set(["tasks", "pipelines"]);
 
 /** The section an address names, else the first one. */
 export function projectSection(section: string | undefined): ProjectSection {

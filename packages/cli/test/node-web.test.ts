@@ -27,6 +27,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { runCli } from "../src/cli";
 import type { ManagerNodeToken } from "../src/manager-node-server";
+import { nodeSettingsService } from "../src/settings-node";
 import type { GateDetail, Session } from "../src/tui/session";
 import type { CardSlot, TasksLoad } from "../src/tui/tasks-load";
 import type { AgentStream } from "../src/web/agent";
@@ -449,20 +450,16 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/managers/{manager}/interrupt device",
       "POST /v1/managers/{manager}/options device",
       "GET /v1/node/manager device",
-      "POST /v1/node/manager device",
       "POST /v1/managers/{manager}/stop device",
       "GET /v1/managers/{manager}/voice device",
       "GET /v1/voice device",
       "GET /v1/managers/{manager}/voice/talks device",
       "GET /v1/node/voice device",
-      "POST /v1/node/voice device",
-      "POST /v1/node/voice/{provider} device",
       "DELETE /v1/node/voice/{provider} device",
       "POST /v1/node/voice/{provider}/sample device",
       "POST /v1/node/voice/{provider}/models device",
       "GET /v1/engines device",
       "GET /v1/node/settings device",
-      "POST /v1/node/settings device",
       "GET /v1/node/github device",
       "POST /v1/node/github/connect device",
       "POST /v1/node/github/disconnect device",
@@ -474,7 +471,7 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/projects device",
       "DELETE /v1/projects/{id} device",
       "GET /v1/projects/{id}/settings device",
-      "POST /v1/projects/{id}/settings device",
+      "POST /v1/projects/{id}/task-sources device",
       "GET /v1/projects/{id}/plugins device",
       "POST /v1/projects/{id}/plugins device",
       "DELETE /v1/projects/{id}/plugins/{plugin} device",
@@ -589,7 +586,6 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/projects/{id}/tasks/{key}/approve device",
       "POST /v1/projects/{id}/tasks/{key}/start device",
       "GET /v1/node/mcp-access device",
-      "POST /v1/node/mcp-access device",
       "POST /v1/node/mcp-tokens device",
       "POST /v1/node/mcp-tokens/{token} device",
       "DELETE /v1/node/mcp-tokens/{token} device",
@@ -823,6 +819,7 @@ async function node(
     port: 0,
     mcp,
     ...(managerMcp === undefined ? {} : { managerMcp }),
+    settings: nodeSettingsService({ base: dir, mcpFlag: mcp }),
     pollMs: 30,
     keepAliveMs: 60_000,
     assets: ASSETS,
@@ -1242,15 +1239,19 @@ describe("jegn the node's web server on a socket", () => {
         const endpoint = `${base}/v1/node/mcp`;
         // Off (no --mcp, never switched): not found, a token or not.
         expect((await post(endpoint, { authorization: `Bearer ${full}` })).status).toBe(404);
-        // The person switches it on from the window.
-        const on = await fetch(`${base}/v1/node/mcp-access`, {
+        // The person switches it on from the window (TASK-9W9E: a setting of the node like any other).
+        const on = await fetch(`${base}/v1/settings`, {
           method: "POST",
           headers: { cookie: n.cookie, "content-type": "application/json", origin: base },
-          body: JSON.stringify({ enabled: true }),
+          body: JSON.stringify({
+            scope: "node",
+            values: [{ setting: "node.mcp.enabled", from: false, to: true }],
+          }),
         });
         expect(on.status).toBe(200);
+        const access = await fetch(`${base}/v1/node/mcp-access`, { headers: { cookie: n.cookie } });
         expect(
-          ((await on.json()) as { access: { enabled: boolean; url: string } }).access,
+          ((await access.json()) as { access: { enabled: boolean; url: string } }).access,
         ).toMatchObject({
           enabled: true,
           url: endpoint,
@@ -1286,10 +1287,13 @@ describe("jegn the node's web server on a socket", () => {
           ).toBe(401);
         }
         // Off again: the endpoint is gone at the next call.
-        await fetch(`${base}/v1/node/mcp-access`, {
+        await fetch(`${base}/v1/settings`, {
           method: "POST",
           headers: { cookie: n.cookie, "content-type": "application/json", origin: base },
-          body: JSON.stringify({ enabled: false }),
+          body: JSON.stringify({
+            scope: "node",
+            values: [{ setting: "node.mcp.enabled", from: true, to: false }],
+          }),
         });
         expect((await post(endpoint, { authorization: `Bearer ${full}` })).status).toBe(404);
       } finally {

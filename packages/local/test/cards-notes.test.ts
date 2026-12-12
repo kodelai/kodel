@@ -8,7 +8,6 @@ import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
   type CardNote,
-  type RunCardNote,
   cardNotesText,
   createFrameDecoder,
   decodeEvents,
@@ -18,6 +17,7 @@ import {
   FRAME,
   type Frame,
   parseBye,
+  type RunCardNote,
   type SessionEvent,
 } from "@kodel-ai/pipeline-core";
 import { FakeEngineAdapter, type FakeEngineTurn } from "../../testkit/src/fake-engine-adapter";

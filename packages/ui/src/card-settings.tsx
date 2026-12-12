@@ -27,9 +27,9 @@ import {
   isEdited,
   isNeeded,
   outcomeWords,
+  rowValue,
   toggleDropped,
   typeCredential,
-  valueOf,
 } from "./card-settings-model";
 import type { CardProps } from "./cards";
 import { useClient } from "./context";
@@ -243,7 +243,7 @@ function WaitingRow(props: {
         ? "set"
         : "not set"
       : settingValueText(row.control, row.was);
-  const value = valueOf(row, draft);
+  const value = rowValue(row, draft);
   return (
     <div
       class={`uc-setrow${edited ? " edited" : ""}${dropped ? " dropped" : ""}`}

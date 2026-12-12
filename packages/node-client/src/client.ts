@@ -409,11 +409,6 @@ export function createNodeClient(options: NodeClientOptions) {
     /** The node's own settings: where clones go, and its GitHub sign-in (never the token). */
     nodeSettings: () =>
       call<{ settings: NodeSettingsView }>("GET", "/v1/node/settings").then((r) => r.settings),
-    /** Change where clones go by default; `null` goes back to `~/Projects`. */
-    setNodeSettings: (patch: { projects_folder: string | null }) =>
-      call<{ settings: NodeSettingsView }>("POST", "/v1/node/settings", patch).then(
-        (r) => r.settings,
-      ),
     /** Where the node's sign-in to GitHub stands, a device sign-in under way included. */
     github: () => call<{ github: GitHubView }>("GET", "/v1/node/github").then((r) => r.github),
     /** Start a GitHub device sign-in: the person types the code at GitHub; the node waits for it. */
@@ -473,12 +468,15 @@ export function createNodeClient(options: NodeClientOptions) {
         "GET",
         `/v1/projects/${encodeURIComponent(id)}/settings`,
       ).then(({ ok: _ok, ...view }) => view as ProjectSettingsView),
-    /** The node rebuilds the project at its next look and says nothing of it: read the tasks again until they answer. */
-    setProjectSettings: (id: string, patch: ProjectSettingsPatch) =>
+    /**
+     * The task sources of the project, a list (the rest of its settings changes through `changeSettings`). The node
+     * rebuilds the project at its next look and says nothing of it: read the tasks again until they answer.
+     */
+    setTaskSources: (id: string, sources: readonly unknown[]) =>
       call<ProjectSettingsView & { ok: true }>(
         "POST",
-        `/v1/projects/${encodeURIComponent(id)}/settings`,
-        patch,
+        `/v1/projects/${encodeURIComponent(id)}/task-sources`,
+        { sources },
       ).then(({ ok: _ok, ...view }) => view as ProjectSettingsView),
     /** The pipelines of the open project, where they are kept, and the agent's proposals that wait. */
     pipelines: (project?: string) =>
@@ -629,10 +627,6 @@ export function createNodeClient(options: NodeClientOptions) {
     /** The node's MCP access: whether `/v1/node/mcp` is served, its address, the groups a token may allow, the tokens. */
     mcpAccess: () =>
       call<{ access: McpAccessView }>("GET", "/v1/node/mcp-access").then((r) => r.access),
-    setMcpAccess: (enabled: boolean) =>
-      call<{ access: McpAccessView }>("POST", "/v1/node/mcp-access", { enabled }).then(
-        (r) => r.access,
-      ),
     /** A token for one MCP client; its secret comes back here once and never again. */
     addMcpToken: (input: { name: string; rights: McpTokenRights; projects: "all" | string[] }) =>
       call<{ token: string; info: McpTokenView }>("POST", "/v1/node/mcp-tokens", input),
@@ -749,18 +743,6 @@ export function createNodeClient(options: NodeClientOptions) {
     /** The node's voice providers and the default one (`docs/voice.md`); never a key. */
     voiceSettings: () =>
       call<{ settings: VoiceSettingsView }>("GET", "/v1/node/voice").then((r) => r.settings),
-    /** The provider talks go through; `null` leaves none. */
-    setVoiceDefault: (id: string | null) =>
-      call<{ settings: VoiceSettingsView }>("POST", "/v1/node/voice", { default: id }).then(
-        (r) => r.settings,
-      ),
-    /** Adds a provider or changes its settings; a key given is checked before it is kept. */
-    saveVoiceProvider: (id: string, patch: VoiceProviderPatch) =>
-      call<{ settings: VoiceSettingsView }>(
-        "POST",
-        `/v1/node/voice/${encodeURIComponent(id)}`,
-        patch,
-      ).then((r) => r.settings),
     removeVoiceProvider: (id: string) =>
       call<{ settings: VoiceSettingsView }>(
         "DELETE",
@@ -1000,10 +982,6 @@ export function createNodeClient(options: NodeClientOptions) {
     /** The person's settings of the node's manager conversations. */
     managerSettings: () =>
       call<{ settings: ManagerSettingsView }>("GET", "/v1/node/manager").then((r) => r.settings),
-    setManagerSettings: (change: ManagerSettingsChange) =>
-      call<{ settings: ManagerSettingsView }>("POST", "/v1/node/manager", change).then(
-        (r) => r.settings,
-      ),
     /** As `agentEvents`: `agent` (the view), unnamed `SessionEvent`s and `end`; the feed runs through every session of the conversation. */
     managerEvents: (id: string, handlers: EventHandlers) =>
       events(`${managerApi(id)}/events`, handlers),

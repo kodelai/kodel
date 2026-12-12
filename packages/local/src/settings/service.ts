@@ -15,7 +15,7 @@
  * are the person's, behind a paired device or the node's own socket.
  */
 import { randomBytes } from "node:crypto";
-import { KodelError, redactText } from "@kodel-ai/pipeline-core";
+import { KodelError, redactDeep, redactText } from "@kodel-ai/pipeline-core";
 import {
   encodeSettingsHistoryLine,
   MAX_PROPOSAL_SUMMARY,
@@ -39,6 +39,7 @@ import {
   settingValueProblem,
   settingView,
 } from "@kodel-ai/pipeline-core/settings";
+import { bringPipelines, pipelinePlace } from "../pipeline-store";
 import { readProjectSettings } from "../project-settings";
 import {
   appendHistory,
@@ -123,6 +124,8 @@ export interface AcceptInput {
 export interface ChangeInput {
   scope: "node" | "project";
   project?: string;
+  /** At a change of where the pipelines are kept: copy them from the place left into the new one, when it has none. */
+  follow?: { bring_pipelines?: boolean };
   values?: readonly { setting: string; from: unknown; to: unknown }[];
   credentials?: readonly { setting: string; action: "set" | "remove"; value?: string }[];
   by: string;
@@ -385,12 +388,21 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
       ctx,
       changes.map((c) => c.item),
     );
-    changes = changes.map((c) => {
-      const stored = raw.get(c.item.id);
-      return stored === undefined && sameValue(effective(c.item.def, undefined), c.from)
-        ? { ...c, from: undefined }
-        : c;
-    });
+    const normalized: (typeof changes)[number][] = [];
+    for (const c of changes) {
+      if (raw.get(c.item.id) !== undefined) {
+        normalized.push(c);
+        continue;
+      }
+      // Not stored: in force is the store's fallback (the node's flag) or the catalog's default.
+      const fallback = await values[c.item.def.store]?.fallback?.(
+        ctx,
+        settingPath(c.item.def, c.item.params),
+      );
+      const inForce = fallback !== undefined ? fallback.value : effective(c.item.def, undefined);
+      normalized.push(sameValue(inForce, c.from) ? { ...c, from: undefined } : c);
+    }
+    changes = normalized;
     // 1. Checked whole, and the history's line encoded, before anything is written.
     for (const change of changes) {
       const problem = settingValueProblem(change.item.def, nullable(change.to));
@@ -406,6 +418,16 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
       const problem = credentials[s.item.def.store]?.problem?.(name, s.value);
       if (problem !== undefined)
         throw new KodelError("SETTINGS_INVALID", `${s.item.def.label}: ${problem}`);
+    }
+    // A value the redaction would change looks like a credential: it is not kept as a setting, nor in the history.
+    for (const change of changes) {
+      const to = nullable(change.to);
+      if (JSON.stringify(redactDeep(to)) !== JSON.stringify(to)) {
+        throw new KodelError(
+          "SETTINGS_INVALID",
+          `${change.item.def.label}: the value looks like a credential and is not kept as a setting; a credential goes in a secret`,
+        );
+      }
     }
     const scopes: SettingScope[] = ["node", "project"];
     const finals = new Map(changes.map((c) => [c.item.id, nullable(c.to)]));
@@ -430,7 +452,7 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
         (s): Applied => ({ setting: s.item.id, stored: s.action === "set" ? "set" : "removed" }),
       ),
     ];
-    const line: SettingsHistoryLine = {
+    const line: SettingsHistoryLine = redactDeep({
       v: 1,
       at: now(),
       by: meta.by,
@@ -441,7 +463,7 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
       outcome: "applied",
       changes: applied,
       ...(meta.dropped && meta.dropped.length > 0 ? { dropped: [...meta.dropped] } : {}),
-    };
+    } as SettingsHistoryLine);
     try {
       encodeSettingsHistoryLine(line);
     } catch (error) {
@@ -449,6 +471,19 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
         "SETTINGS_INVALID",
         `a value looks like a credential and is not kept as a setting (${error instanceof Error ? error.message : String(error)}); a credential goes in a secret`,
       );
+    }
+
+    // Every store takes its part, parsed whole, before anything is written or marked.
+    for (const store of VALUE_ORDER) {
+      const mine = changes
+        .filter((c) => c.item.def.store === store)
+        .map((c) => ({
+          setting: c.item.id,
+          path: settingPath(c.item.def, c.item.params),
+          from: absent(c.from),
+          to: absent(c.to),
+        }));
+      if (mine.length > 0) await values[store]?.check?.(ctx, mine);
     }
 
     // 2. The stores one by one, each against what the change was made from.
@@ -469,21 +504,23 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
         if (adapter === undefined) {
           throw new KodelError("SETTINGS_INVALID", `this node does not keep ${s.item.def.store}`);
         }
-        await adapter.store(ctx, {
-          setting: s.item.id,
-          name: settingPath(s.item.def, s.item.params)[0] ?? "",
-          action: s.action,
-          ...(s.value === undefined ? {} : { value: s.value }),
-          by: meta.by,
-          at: line.at,
-        });
+        await adapter.store(ctx, storedChange(s));
         if (!touched.includes(s.item.def.store)) touched.push(s.item.def.store);
       }
     };
-    const early = stored.filter((s) => credentials[s.item.def.store]?.first === true);
-    const late = stored.filter((s) => credentials[s.item.def.store]?.first !== true);
+    const storedChange = (s: (typeof stored)[number]) => ({
+      setting: s.item.id,
+      name: settingPath(s.item.def, s.item.params)[0] ?? "",
+      action: s.action,
+      ...(s.value === undefined ? {} : { value: s.value }),
+      by: meta.by,
+      at: line.at,
+    });
+    // A credential written through a value store goes with that store's values (a voice provider's key).
+    const through = (store: SettingStore) =>
+      stored.filter((s) => credentials[s.item.def.store]?.via === store);
+    const late = stored.filter((s) => credentials[s.item.def.store]?.via === undefined);
     try {
-      await writeStored(early);
       for (const store of VALUE_ORDER) {
         const mine = changes
           .filter((c) => c.item.def.store === store)
@@ -493,13 +530,16 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
             from: absent(c.from),
             to: absent(c.to),
           }));
-        if (mine.length === 0) continue;
+        const withThem = through(store);
+        if (mine.length === 0 && withThem.length === 0) continue;
         const adapter = values[store];
         if (adapter === undefined)
           throw new KodelError("SETTINGS_INVALID", `this node does not keep ${store}`);
-        await adapter.write(ctx, mine);
+        await adapter.write(ctx, mine, withThem.map(storedChange));
         written.push({ store, changes: mine });
         touched.push(store);
+        for (const s of withThem)
+          if (!touched.includes(s.item.def.store)) touched.push(s.item.def.store);
       }
       // 4. Credentials last: a value typed in the card is not taken back once stored.
       await writeStored(late);
@@ -645,7 +685,8 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
           };
           const owner = found.def.scope === "project" ? (proposal.project ?? "") : "";
           const group = groups.find(
-            (g) => g.scope === found.def.scope && g.owner === owner && g.section === found.def.section,
+            (g) =>
+              g.scope === found.def.scope && g.owner === owner && g.section === found.def.section,
           );
           if (group !== undefined) group.rows.push(row);
           else {
@@ -779,6 +820,13 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
             continue;
           lines.push({ kind: "value", setting: item.id, from: nullable(from), to: given.to });
         }
+      }
+      // A value the redaction would change is one that looks like a credential: it is never kept as a setting.
+      if (JSON.stringify(redactDeep(lines)) !== JSON.stringify(lines)) {
+        throw new KodelError(
+          "INVALID_ARGUMENTS",
+          'a value looks like a credential: propose a credential\'s line ({ setting, stored: "set" }) and the person types it in the card',
+        );
       }
       if (lines.length === 0)
         throw new KodelError("NOTHING_TO_CHANGE", "every value is already what you propose");
@@ -1001,10 +1049,23 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
       }
       if (changes.length + stored.length === 0)
         throw new KodelError("NOTHING_TO_CHANGE", "nothing to change");
-      return apply(ctx, input.scope, changes, stored, {
+      const moving = changes.find((c) => c.item.id === "project.pipelines.store");
+      const before =
+        input.follow?.bring_pipelines === true && moving !== undefined && ctx.project !== undefined
+          ? await pipelinePlace(ctx.project.home.root, { home: ctx.project.home })
+          : undefined;
+      const applied = await apply(ctx, input.scope, changes, stored, {
         by: input.by,
         ...(input.via === undefined ? {} : { via: input.via }),
       });
+      const to = moving?.to;
+      if (before !== undefined && (to === "home" || to === "project") && to !== before.store) {
+        await bringPipelines(
+          before.store === "home" ? before.homeDir : before.projectDir,
+          to === "home" ? before.homeDir : before.projectDir,
+        );
+      }
+      return applied;
     },
 
     interrupted: () => readPending(deps.base),

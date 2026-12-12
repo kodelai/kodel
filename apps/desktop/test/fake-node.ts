@@ -42,6 +42,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  resolveSetting,
+  settingsOf,
+  settingValueProblem,
+  settingView,
+} from "../../../packages/pipeline-core/src/settings/index.ts";
+import {
   decideFakeGate,
   type FakeFeed,
   fakeAgentTurn,
@@ -415,6 +421,64 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     },
   };
 
+  /** A setting of the catalog the fake keeps apart from its other state (TASK-9W9E). */
+  const values = new Map<string, unknown>();
+  const projectTasks = (id: string) =>
+    state.settings.get(id) ?? {
+      store: "home" as const,
+      sources: [{ kind: "local", name: "local", options: {} }],
+      default_create: "local",
+    };
+  /** What is stored of a setting, as the node reads it; `undefined` when nothing is (its default is in force). */
+  const settingNow = (setting: string, project: string): unknown => {
+    switch (setting) {
+      case "project.tasks.store":
+        return state.settings.get(project)?.store;
+      case "project.tasks.default_create":
+        return state.settings.get(project)?.default_create;
+      case "project.agents.max":
+        return state.limits.get(project)?.max;
+      case "project.agents.max_runs":
+        return state.limits.get(project)?.max_runs;
+      case "project.agents.max_parallel":
+        return state.limits.get(project)?.max_parallel;
+      case "node.projects_folder":
+        return state.projectsFolder === "~/Projects" ? undefined : state.projectsFolder;
+      default:
+        return values.get(`${project}\0${setting}`);
+    }
+  };
+  const settingInForce = (setting: string, project: string): unknown =>
+    settingNow(setting, project) ?? resolveSetting(setting)?.def.default;
+  const setSetting = (setting: string, project: string, to: unknown) => {
+    const limits = state.limits.get(project) ?? { max_runs: 1, max_parallel: 8 };
+    switch (setting) {
+      case "project.tasks.store":
+        state.settings.set(project, { ...projectTasks(project), store: to as "home" | "project" });
+        return;
+      case "project.tasks.default_create":
+        state.settings.set(project, { ...projectTasks(project), default_create: String(to) });
+        return;
+      case "project.agents.max": {
+        const { max: _was, ...rest } = limits;
+        state.limits.set(project, to === null ? rest : { ...rest, max: Number(to) });
+        return;
+      }
+      case "project.agents.max_runs":
+        state.limits.set(project, { ...limits, max_runs: Number(to) });
+        return;
+      case "project.agents.max_parallel":
+        state.limits.set(project, { ...limits, max_parallel: Number(to) });
+        return;
+      case "node.projects_folder":
+        state.projectsFolder = to === null ? "~/Projects" : String(to);
+        return;
+      default:
+        if (to === null) values.delete(`${project}\0${setting}`);
+        else values.set(`${project}\0${setting}`, to);
+    }
+  };
+
   const send = (res: ServerResponse, event: string, data: unknown) => {
     eventId += 1;
     res.write(`id: ${eventId}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -693,10 +757,59 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     if (path === "/v1/node/settings" && req.method === "GET") {
       return json(200, { ok: true, settings: nodeSettings() });
     }
-    if (path === "/v1/node/settings" && req.method === "POST") {
-      const body = (await readBody(req)) as { projects_folder?: string | null } | undefined;
-      state.projectsFolder = body?.projects_folder ?? "~/Projects";
-      return json(200, { ok: true, settings: nodeSettings() });
+    // The settings of the node and its projects (TASK-9W9E), from the real catalog over the fake's own state.
+    if (path === "/v1/settings" && req.method === "GET") {
+      const scope = url.searchParams.get("scope") === "project" ? "project" : "node";
+      const id = url.searchParams.get("project") ?? "";
+      const section = url.searchParams.get("section") ?? undefined;
+      const defs = settingsOf({ scope, ...(section === undefined ? {} : { section }) }).filter(
+        (def) => def.kind === "value" && def.params === undefined,
+      );
+      return json(200, {
+        ok: true,
+        settings: defs.map((def) => {
+          const value = settingNow(def.id, id);
+          return settingView(def, def.id, {
+            ...(value === undefined
+              ? def.default === undefined
+                ? {}
+                : { value: def.default }
+              : { value }),
+            source: value === undefined ? "default" : "file",
+          });
+        }),
+      });
+    }
+    if (path === "/v1/settings" && req.method === "POST") {
+      const body = ((await readBody(req)) ?? {}) as {
+        scope?: "node" | "project";
+        project?: string;
+        values?: { setting: string; from: unknown; to: unknown }[];
+      };
+      const id = body.project ?? "";
+      const changed = (body.values ?? [])
+        .map((v) => ({ setting: v.setting, from: v.from, now: settingInForce(v.setting, id) }))
+        .filter((c) => JSON.stringify(c.from ?? null) !== JSON.stringify(c.now ?? null));
+      if (changed.length > 0) {
+        return json(409, {
+          ok: false,
+          code: "settings_changed",
+          message: "changed since",
+          changed,
+        });
+      }
+      for (const v of body.values ?? []) {
+        const found = resolveSetting(v.setting);
+        if (found === undefined) return fail(400, "bad_request", `no setting ${v.setting}`);
+        const problem = settingValueProblem(found.def, v.to);
+        if (problem !== undefined)
+          return fail(422, "settings_invalid", `${found.def.label}: ${problem}`);
+      }
+      for (const v of body.values ?? []) setSetting(v.setting, id, v.to);
+      return json(200, { ok: true, applied: body.values ?? [] });
+    }
+    if (path === "/v1/settings/proposals" && req.method === "GET") {
+      return json(200, { ok: true, proposals: [] });
     }
     if (path === "/v1/node/github" && req.method === "GET") {
       return json(200, { ok: true, github: githubView() });
@@ -994,55 +1107,30 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
           };
         };
         if (req.method === "GET") return json(200, view());
-        if (req.method === "POST") {
-          const body = ((await readBody(req)) ?? {}) as {
-            tasks?: {
-              store?: "home" | "project";
-              sources?: {
-                kind: string;
-                name?: string;
-                prefix?: string;
-                options?: Record<string, unknown>;
-              }[];
-              default_create?: string;
-            };
-            agents?: { max?: number | null; max_runs?: number; max_parallel?: number };
-          };
-          const was = view().settings.tasks;
-          const limits = view().settings.agents;
-          const bounded = (n: unknown) =>
-            n === undefined || (Number.isInteger(n) && (n as number) >= 1 && (n as number) <= 64);
-          const asked = body.agents ?? {};
-          if (
-            !bounded(asked.max ?? undefined) ||
-            !bounded(asked.max_runs) ||
-            !bounded(asked.max_parallel)
-          ) {
-            return fail(400, "bad_request", "agents: each limit is 1 to 64");
-          }
-          const max = asked.max === undefined ? limits.max : (asked.max ?? undefined);
-          state.limits.set(id, {
-            ...(max === undefined ? {} : { max }),
-            max_runs: asked.max_runs ?? limits.max_runs,
-            max_parallel: asked.max_parallel ?? limits.max_parallel,
-          });
-          const prefix = body.tasks?.sources?.find((s) => s.kind === "local")?.prefix;
-          if (prefix !== undefined && !/^[A-Z][A-Z0-9]{1,9}$/.test(String(prefix))) {
-            return fail(422, "settings_invalid", "tasks.sources (the local source): not a prefix");
-          }
-          state.settings.set(id, {
-            store: body.tasks?.store ?? was.store,
-            sources:
-              body.tasks?.sources?.map((s) => ({
-                kind: s.kind,
-                name: s.name ?? s.kind,
-                ...(s.prefix === undefined ? {} : { prefix: s.prefix }),
-                options: s.options ?? {},
-              })) ?? was.sources,
-            default_create: body.tasks?.default_create ?? was.default_create,
-          });
-          return json(200, view());
+      }
+      if (project[2] === "task-sources" && req.method === "POST") {
+        const body = ((await readBody(req)) ?? {}) as {
+          sources?: {
+            kind: string;
+            name?: string;
+            prefix?: string;
+            options?: Record<string, unknown>;
+          }[];
+        };
+        const prefix = body.sources?.find((s) => s.kind === "local")?.prefix;
+        if (prefix !== undefined && !/^[A-Z][A-Z0-9]{1,9}$/.test(String(prefix))) {
+          return fail(422, "settings_invalid", "tasks.sources (the local source): not a prefix");
         }
+        state.settings.set(id, {
+          ...projectTasks(id),
+          sources: (body.sources ?? []).map((s) => ({
+            kind: s.kind,
+            name: s.name ?? s.kind,
+            ...(s.prefix === undefined ? {} : { prefix: s.prefix }),
+            options: s.options ?? {},
+          })),
+        });
+        return json(200, { ok: true });
       }
       if (project[2] === "workers" && req.method === "GET") {
         return json(200, { ok: true, workers: workerList(id) });

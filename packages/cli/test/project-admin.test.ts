@@ -29,6 +29,7 @@ import {
   gitRunner,
   repositoryUrlProblem,
 } from "../src/node/project-admin";
+import { nodeSettingsService } from "../src/settings-node";
 
 let tmp: string;
 let home: string;
@@ -64,6 +65,92 @@ const admin = (extra: Partial<AdminOptions> = {}) =>
     environment: {},
     ...extra,
   });
+
+/**
+ * A change of a project's settings as the window makes it now (TASK-9W9E): the values through the settings service,
+ * from what it reads; the task sources through their own call; answered with the admin's view, or a refusal as
+ * the node's API words it.
+ */
+async function patchSettings(
+  id: string,
+  patch: Record<string, unknown>,
+): Promise<
+  | ({ ok: true } & Awaited<ReturnType<ReturnType<typeof admin>["settings"]>> &
+      Record<string, unknown>)
+  | { ok: false; status: number; code: string; message: string }
+> {
+  const KEYS: Record<string, Record<string, string>> = {
+    tasks: { store: "project.tasks.store", default_create: "project.tasks.default_create" },
+    agents: {
+      max: "project.agents.max",
+      max_runs: "project.agents.max_runs",
+      max_parallel: "project.agents.max_parallel",
+    },
+    pipelines: { store: "project.pipelines.store" },
+    sync: { enabled: "project.sync.enabled", interval_s: "project.sync.interval_s" },
+  };
+  const refuse = (status: number, code: string, message = code) =>
+    ({ ok: false, status, code, message }) as const;
+  const values: { setting: string; to: unknown }[] = [];
+  let sources: unknown;
+  let bring = false;
+  if (Object.keys(patch).length === 0) return refuse(400, "bad_request");
+  for (const [group, given] of Object.entries(patch)) {
+    if (group === "repositories" && Array.isArray(given)) {
+      for (const r of given as { name: string; default_branch: string }[]) {
+        values.push({
+          setting: `project.repositories.${r.name}.default_branch`,
+          to: r.default_branch,
+        });
+      }
+      continue;
+    }
+    const keys = KEYS[group];
+    if (keys === undefined || typeof given !== "object" || given === null)
+      return refuse(400, "bad_request");
+    if (Object.keys(given).length === 0) return refuse(400, "bad_request");
+    for (const [key, value] of Object.entries(given)) {
+      if (group === "tasks" && key === "sources") sources = value;
+      else if (group === "pipelines" && key === "bring") bring = value === true;
+      else if (keys[key] === undefined) return refuse(400, "bad_request");
+      else values.push({ setting: keys[key] as string, to: value });
+    }
+  }
+  if (sources !== undefined) {
+    const r = await admin().setTaskSources(id, { sources });
+    if (!r.ok) return r;
+  }
+  if (values.length > 0) {
+    const service = nodeSettingsService({ base });
+    try {
+      const now = await service.view({
+        scope: "project",
+        project: id,
+        ids: values.map((v) => v.setting),
+      });
+      await service.change({
+        scope: "project",
+        project: id,
+        values: values.map((v) => ({
+          setting: v.setting,
+          from: (now.find((n) => n.id === v.setting)?.value as never) ?? null,
+          to: v.to as never,
+        })),
+        ...(bring ? { follow: { bring_pipelines: true } } : {}),
+        by: "test",
+      });
+    } catch (error) {
+      const code = (error as { code?: string }).code ?? "failed";
+      const message = (error as Error).message;
+      if (code === "SETTINGS_NOT_ON_NODE") return refuse(404, "unknown_project", message);
+      if (code === "SETTINGS_INVALID") return refuse(422, "settings_invalid", message);
+      if (code === "INVALID_ARGUMENTS") return refuse(422, "settings_invalid", message);
+      return refuse(400, "bad_request", message);
+    }
+  }
+  const view = await admin().settings(id);
+  return view as never;
+}
 
 /** Every path under `dir` with its kind and size: two equal snapshots mean nothing was written. */
 async function tree(dir: string): Promise<string[]> {
@@ -687,7 +774,7 @@ describe("remove", () => {
     expect(await a.has("x")).toMatchObject({ status: 503, code: "registry_unreadable" });
     expect(await a.remove("x")).toMatchObject({ status: 503, code: "registry_unreadable" });
     expect(await a.settings("x")).toMatchObject({ code: "registry_unreadable" });
-    expect(await a.setSettings("x", { tasks: { store: "project" } })).toMatchObject({
+    expect(await a.setTaskSources("x", { sources: [{ kind: "local" }] })).toMatchObject({
       code: "registry_unreadable",
     });
     const empty = join(work, "e");
@@ -946,7 +1033,7 @@ describe("settings", () => {
   test("task_scvh_settings_are_written_under_the_state_base_and_never_in_the_project", async () => {
     const root = await registered();
     const before = await tree(root);
-    const answer = await admin().setSettings("app", {
+    const answer = await patchSettings("app", {
       tasks: { store: "project", sources: [{ kind: "local", prefix: "APP" }] },
     });
     expect(answer).toMatchObject({
@@ -978,7 +1065,7 @@ describe("settings", () => {
     const back = await admin().settings("app");
     expect(back).toMatchObject({ settings: { tasks: { store: "project" } } });
     // Only the keys given change.
-    expect(await admin().setSettings("app", { tasks: { store: "home" } })).toMatchObject({
+    expect(await patchSettings("app", { tasks: { store: "home" } })).toMatchObject({
       settings: { tasks: { store: "home", sources: [{ prefix: "APP" }] } },
     });
   });
@@ -987,7 +1074,7 @@ describe("settings", () => {
     await registered();
     const file = join(base, "projects", "app", "settings.yaml");
     await writeFile(file, "version: 3\nconnectors:\n  github:\n    tools: [get_*]\n");
-    expect(await admin().setSettings("app", { tasks: { store: "project" } })).toMatchObject({
+    expect(await patchSettings("app", { tasks: { store: "project" } })).toMatchObject({
       ok: true,
     });
     expect(await readFile(file, "utf8")).toContain("github:");
@@ -999,23 +1086,20 @@ describe("settings", () => {
       settings: { agents: { max_runs: 1, max_parallel: 8 } },
     });
     // Only the keys given change, and a change of the tasks keeps the limits (and the other way round).
-    expect(await admin().setSettings("app", { agents: { max: 3, max_runs: 2 } })).toMatchObject({
+    expect(await patchSettings("app", { agents: { max: 3, max_runs: 2 } })).toMatchObject({
       ok: true,
       settings: { agents: { max: 3, max_runs: 2, max_parallel: 8 } },
     });
-    expect(await admin().setSettings("app", { tasks: { store: "project" } })).toMatchObject({
+    expect(await patchSettings("app", { tasks: { store: "project" } })).toMatchObject({
       settings: { tasks: { store: "project" }, agents: { max: 3, max_runs: 2 } },
     });
     // `max: null` takes the cap away.
-    const cleared = await admin().setSettings("app", { agents: { max: null } });
+    const cleared = await patchSettings("app", { agents: { max: null } });
     expect(cleared.ok && cleared.settings.agents).toEqual({ max_runs: 2, max_parallel: 8 });
     expect(cleared.ok && cleared.settings.tasks.store).toBe("project");
     // Out of bounds, or a key the host does not keep: refused, nothing written.
     for (const agents of [{ max: 0 }, { max_runs: 65 }, { max_workers: 2 }, {}]) {
-      expect(await admin().setSettings("app", { agents } as never)).toMatchObject({
-        ok: false,
-        code: "bad_request",
-      });
+      expect(await patchSettings("app", { agents } as never)).toMatchObject({ ok: false });
     }
     expect(await readFile(join(root, ".kodel", "config.yaml"), "utf8")).toBe("version: 1\n");
   });
@@ -1023,7 +1107,7 @@ describe("settings", () => {
   test("e2e_settings_a_patch_of_the_pipelines_alone_is_kept", async () => {
     await registered();
     // What the window sends when only the place of the pipelines changed.
-    const answer = await admin().setSettings("app", { pipelines: { store: "project" } });
+    const answer = await patchSettings("app", { pipelines: { store: "project" } });
     expect(answer).toMatchObject({ ok: true, settings: { pipelines: { store: "project" } } });
     expect(await admin().settings("app")).toMatchObject({
       settings: { pipelines: { store: "project" } },
@@ -1037,8 +1121,8 @@ describe("settings", () => {
     await writeFile(join(homeDir, "dev.yaml"), "version: 1\n# dev\n");
     await writeFile(join(homeDir, "notes.txt"), "not a pipeline\n");
     // Chosen on the machine first, then moved to the project with bring: the file is copied, the old one stays.
-    await admin().setSettings("app", { pipelines: { store: "home" } });
-    const answer = await admin().setSettings("app", {
+    await patchSettings("app", { pipelines: { store: "home" } });
+    const answer = await patchSettings("app", {
       pipelines: { store: "project", bring: true },
     });
     expect(answer).toMatchObject({
@@ -1051,7 +1135,7 @@ describe("settings", () => {
     expect(existsSync(join(root, ".kodel", "pipelines", "notes.txt"))).toBe(false);
     // Back to the machine, whose folder has its own: nothing is written over.
     await writeFile(join(root, ".kodel", "pipelines", "dev.yaml"), "version: 1\n# changed\n");
-    await admin().setSettings("app", { pipelines: { store: "home", bring: true } });
+    await patchSettings("app", { pipelines: { store: "home", bring: true } });
     expect(await readFile(join(homeDir, "dev.yaml"), "utf8")).toBe("version: 1\n# dev\n");
   });
 
@@ -1060,14 +1144,14 @@ describe("settings", () => {
     const homeDir = join(base, "projects", "app", "pipelines");
     await mkdir(homeDir, { recursive: true });
     await writeFile(join(homeDir, "dev.yaml"), "version: 1\n");
-    await admin().setSettings("app", { pipelines: { store: "home" } });
-    await admin().setSettings("app", { pipelines: { store: "project" } });
+    await patchSettings("app", { pipelines: { store: "home" } });
+    await patchSettings("app", { pipelines: { store: "project" } });
     expect(existsSync(join(root, ".kodel", "pipelines", "dev.yaml"))).toBe(false);
   });
 
   test("task_scvh_settings_of_a_project_of_the_node_live_in_its_folder", async () => {
     await registered("version: 1\nstorage: home\nproject_id: app-k3f9a2x1\n");
-    await admin().setSettings("app", { tasks: { sources: [{ kind: "local", prefix: "APP" }] } });
+    await patchSettings("app", { tasks: { sources: [{ kind: "local", prefix: "APP" }] } });
     const text = await readFile(join(base, "projects", "app", "settings.yaml"), "utf8");
     expect(text).toContain("prefix: APP");
     expect(text).toContain("version: 3");
@@ -1084,14 +1168,18 @@ describe("settings", () => {
       { tasks: { sources: [{ kind: "local", options: { prefx: "KDL" } }] } },
       { tasks: { default_create: "nowhere" } },
     ]) {
-      expect({ patch, answer: await a.setSettings("app", patch) }).toMatchObject({
+      expect({ patch, answer: await patchSettings("app", patch) }).toMatchObject({
         patch,
         answer: { ok: false, status: 422, code: "settings_invalid" },
       });
     }
+    expect(await patchSettings("app", { tasks: { store: "elsewhere" } })).toMatchObject({
+      ok: false,
+      status: 422,
+      code: "settings_invalid",
+    });
     for (const patch of [
       {},
-      { tasks: { store: "elsewhere" } },
       { tasks: { enabled: true } },
       { decisions: {} },
       { storage: "project" },
@@ -1099,7 +1187,7 @@ describe("settings", () => {
     ]) {
       expect({
         patch,
-        answer: await a.setSettings("app", patch as never),
+        answer: await patchSettings("app", patch as never),
       }).toMatchObject({ patch, answer: { ok: false, status: 400, code: "bad_request" } });
     }
     expect(await tree(base)).toEqual(before);
@@ -1107,7 +1195,7 @@ describe("settings", () => {
 
   test("task_scvh_settings_of_an_unknown_project_are_refused", async () => {
     expect(await admin().settings("nope")).toMatchObject({ status: 404, code: "unknown_project" });
-    expect(await admin().setSettings("nope", { tasks: { store: "home" } })).toMatchObject({
+    expect(await patchSettings("nope", { tasks: { store: "home" } })).toMatchObject({
       status: 404,
       code: "unknown_project",
     });
@@ -1115,7 +1203,7 @@ describe("settings", () => {
 
   test("task_scvh_a_settings_file_that_does_not_read_is_named", async () => {
     await registered();
-    await admin().setSettings("app", { tasks: { store: "project" } });
+    await patchSettings("app", { tasks: { store: "project" } });
     await writeFile(
       join(base, "projects", "app", "settings.yaml"),
       "version: 3\ntasks:\n  enabled: true\n",
@@ -1212,14 +1300,14 @@ describe("clone", () => {
     expect(mine.ok && mine.settings.sync).toEqual({ enabled: false, interval_s: 60 });
 
     // The person sets it either way, and the interval with it.
-    const set = await admin().setSettings(other.ok ? other.project.id : "", {
+    const set = await patchSettings(other.ok ? other.project.id : "", {
       sync: { enabled: true, interval_s: 300 },
     });
     expect(set.ok && set.settings.sync).toEqual({ enabled: true, interval_s: 300 });
-    const tooOften = await admin().setSettings(other.ok ? other.project.id : "", {
+    const tooOften = await patchSettings(other.ok ? other.project.id : "", {
       sync: { interval_s: 1 },
     });
-    expect(tooOften).toMatchObject({ ok: false, code: "bad_request" });
+    expect(tooOften).toMatchObject({ ok: false, code: "settings_invalid" });
   });
 
   test("branch_the_person_sets_the_branch_work_starts_from", async () => {
@@ -1231,16 +1319,16 @@ describe("clone", () => {
     const file = join(base, "projects", id, "settings.yaml");
     const name = /name: (\S+)/.exec(await readFile(file, "utf8"))?.[1] ?? "";
     expect(await readFile(file, "utf8")).toContain("default_branch: main");
-    const set = await admin().setSettings(id, {
+    const set = await patchSettings(id, {
       repositories: [{ name, default_branch: "alpha" }],
     });
     expect(set.ok).toBe(true);
     expect(await readFile(file, "utf8")).toContain("default_branch: alpha");
     expect(
-      await admin().setSettings(id, { repositories: [{ name: "nope", default_branch: "x" }] }),
+      await patchSettings(id, { repositories: [{ name: "nope", default_branch: "x" }] }),
     ).toMatchObject({ ok: false, code: "settings_invalid" });
     expect(
-      await admin().setSettings(id, { repositories: [{ name, default_branch: "-x" }] }),
+      await patchSettings(id, { repositories: [{ name, default_branch: "-x" }] }),
     ).toMatchObject({ ok: false, code: "settings_invalid" });
   });
 

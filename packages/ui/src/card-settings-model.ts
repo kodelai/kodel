@@ -26,7 +26,7 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stri
 export const rowsOf = (view: ProposalView): ProposalRowView[] => view.groups.flatMap((g) => g.rows);
 
 /** The value a row shows: the person's, else the proposed one, else (a required row) what it is now. */
-export function valueOf(row: ProposalRowView, draft: CardDraft): SettingValue {
+export function rowValue(row: ProposalRowView, draft: CardDraft): SettingValue {
   if (Object.hasOwn(draft.overrides, row.setting))
     return draft.overrides[row.setting] as SettingValue;
   if (row.required) return (row.was as SettingValue) ?? null;
@@ -50,7 +50,7 @@ export function isNeeded(row: ProposalRowView, view: ProposalView, draft: CardDr
       !isDropped(other, draft) &&
       other.requires !== undefined &&
       other.requires.settings.includes(row.setting) &&
-      same(valueOf(other, draft), other.requires.when),
+      same(rowValue(other, draft), other.requires.when),
   );
 }
 
@@ -82,7 +82,7 @@ export function appliedCount(view: ProposalView, draft: CardDraft): number {
     (row) =>
       row.kind !== "plate" &&
       !isDropped(row, draft) &&
-      (!row.required || (isNeeded(row, view, draft) && !same(valueOf(row, draft), row.was))),
+      (!row.required || (isNeeded(row, view, draft) && !same(rowValue(row, draft), row.was))),
   ).length;
 }
 
@@ -102,11 +102,11 @@ export function acceptProblem(view: ProposalView, draft: CardDraft): string | un
   }
   for (const row of rowsOf(view)) {
     if (!row.required || !isNeeded(row, view, draft)) continue;
-    if (valueOf(row, draft) === null) return `${row.label} is needed: fill it in.`;
+    if (rowValue(row, draft) === null) return `${row.label} is needed: fill it in.`;
   }
   for (const row of rowsOf(view)) {
     if (row.kind !== "value" || row.required || isDropped(row, draft)) continue;
-    if (valueOf(row, draft) === null && row.optional !== true)
+    if (rowValue(row, draft) === null && row.optional !== true)
       return `${row.label} cannot be empty.`;
   }
   return undefined;
@@ -120,7 +120,7 @@ export function acceptBody(view: ProposalView, draft: CardDraft, via?: string): 
     if (row.kind !== "value" || row.device || isDropped(row, draft)) continue;
     if (row.required) {
       if (!isNeeded(row, view, draft)) continue;
-      const value = valueOf(row, draft);
+      const value = rowValue(row, draft);
       if (same(value, row.was)) continue;
       overrides[row.setting] = value;
       seen[row.setting] = (row.was as SettingValue) ?? null;
@@ -151,7 +151,7 @@ export function deviceChanges(
 ): { setting: string; value: SettingValue }[] {
   return rowsOf(view)
     .filter((row) => row.device && !isDropped(row, draft))
-    .map((row) => ({ setting: row.setting, value: valueOf(row, draft) }));
+    .map((row) => ({ setting: row.setting, value: rowValue(row, draft) }));
 }
 
 /** The words of the outcome of a decided proposal. */

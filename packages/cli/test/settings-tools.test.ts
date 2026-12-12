@@ -54,9 +54,9 @@ describe("TASK-9W9E settings tools of the manager", () => {
   test("9w9e_settings_docs_lists_topics_and_reads_one", async () => {
     const index = await callManagerNodeTool(deps(), "settings_docs", {});
     expect(index).toMatchObject({ ok: true });
-    expect((index as unknown as { topics: { topic: string }[] }).topics.map((t) => t.topic)).toContain(
-      "isolation",
-    );
+    expect(
+      (index as unknown as { topics: { topic: string }[] }).topics.map((t) => t.topic),
+    ).toContain("isolation");
     const one = await callManagerNodeTool(deps(), "settings_docs", { topic: "isolation" });
     expect((one as unknown as { text: string }).text).toContain("Own worktree for each run");
     expect(await callManagerNodeTool(deps(), "settings_docs", { topic: "nope" })).toMatchObject({
@@ -71,8 +71,9 @@ describe("TASK-9W9E settings tools of the manager", () => {
       project: "etude",
       topic: "isolation",
     });
-    const rows = (answer as unknown as { settings: { id: string; value?: unknown; source: string }[] })
-      .settings;
+    const rows = (
+      answer as unknown as { settings: { id: string; value?: unknown; source: string }[] }
+    ).settings;
     expect(rows.find((r) => r.id === "project.worktree.mode")).toMatchObject({
       value: "off",
       source: "file",

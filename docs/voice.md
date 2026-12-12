@@ -35,9 +35,11 @@ writes). A window is told a key's last four characters, never the key. `GET /v1/
 `voice: { provider, model, recording? }` when the default provider is on and has a key, and the readiness of the node
 has a line for it.
 
-These are the person's calls, like the node's own settings: `GET` and `POST /v1/node/voice` (the settings, the
-default), `POST` and `DELETE /v1/node/voice/{provider}`, `POST /v1/node/voice/{provider}/models` and
-`POST /v1/node/voice/{provider}/sample` (both take a key not kept yet). No agent has a
+These are the person's calls, like the node's own settings: `GET /v1/node/voice` (the settings, the default),
+`DELETE /v1/node/voice/{provider}`, `POST /v1/node/voice/{provider}/models` and `POST /v1/node/voice/{provider}/sample`
+(both take a key not kept yet). The default and a provider's values and key are settings of the node
+(`node.voice.default`, `node.voice.providers.{provider}.…`), changed through `POST /v1/settings` (`docs/settings.md`):
+a key goes in the same call as its provider's values and is checked with the provider before it is kept. No agent has a
 tool for them.
 
 ## Talking

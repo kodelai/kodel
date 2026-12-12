@@ -1916,6 +1916,8 @@ export interface SettingsAnswer {
 export interface SettingsChangeBody {
   scope: "node" | "project";
   project?: string;
+  /** At a change of where the pipelines are kept: copy them from the place left into the new one. */
+  follow?: { bring_pipelines?: boolean };
   values?: { setting: string; from: SettingValue; to: SettingValue }[];
   credentials?: { setting: string; action: "set" | "remove"; value?: string }[];
 }

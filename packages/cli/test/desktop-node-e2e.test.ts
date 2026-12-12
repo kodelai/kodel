@@ -154,9 +154,7 @@ describe("the desktop window's path against a real node", () => {
         sync: { enabled: false, interval_s: 60 },
       });
       // A change of them opens the project again at the node's next look: made before it first opens it.
-      const set = await node.setProjectSettings("app", {
-        tasks: { sources: [{ kind: "local", prefix: "APP" }] },
-      });
+      const set = await node.setTaskSources("app", [{ kind: "local", prefix: "APP" }]);
       expect(set.settings.tasks.sources).toEqual([
         {
           kind: "local",

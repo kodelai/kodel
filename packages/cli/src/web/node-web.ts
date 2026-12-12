@@ -205,7 +205,8 @@ export function adminOnceReady(admin: NodeAdmin, ready: () => boolean): NodeAdmi
     planDelete: (id) => (ready() ? admin.planDelete(id) : Promise.resolve(NOT_YET)),
     deleteFiles: (plan) => (ready() ? admin.deleteFiles(plan) : Promise.resolve(NOT_YET)),
     settings: (id) => (ready() ? admin.settings(id) : Promise.resolve(NOT_YET)),
-    setSettings: (id, patch) => (ready() ? admin.setSettings(id, patch) : Promise.resolve(NOT_YET)),
+    setTaskSources: (id, body) =>
+      ready() ? admin.setTaskSources(id, body) : Promise.resolve(NOT_YET),
     has: (id) => (ready() ? admin.has(id) : Promise.resolve(NOT_YET)),
   };
 }

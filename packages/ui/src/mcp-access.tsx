@@ -160,7 +160,15 @@ export function McpAccessSection() {
                   label="Serve MCP on this node"
                   checked={view.enabled}
                   disabled={busy}
-                  onChange={(on) => void act(() => api.setMcpAccess(on))}
+                  onChange={(on) =>
+                    void act(async () => {
+                      await api.changeSettings({
+                        scope: "node",
+                        values: [{ setting: "node.mcp.enabled", from: view.enabled, to: on }],
+                      });
+                      return api.mcpAccess();
+                    })
+                  }
                 />
               </span>
             </div>

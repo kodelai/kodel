@@ -100,15 +100,27 @@ export function ManagerSettingsSection() {
     setBusy(true);
     setError(undefined);
     try {
-      take(
-        await api.setManagerSettings({
+      await api.changeSettings({
+        scope: "node",
+        values: [
           ...(draft.instructions !== saved.instructions
-            ? { instructions: draft.instructions }
-            : {}),
-          ...(draft.idle !== saved.idle_stop_s ? { idle_stop_s: draft.idle } : {}),
-          ...(draft.wake !== saved.wake ? { wake: draft.wake } : {}),
-        }),
-      );
+            ? [
+                {
+                  setting: "node.manager.instructions",
+                  from: saved.instructions === "" ? null : saved.instructions,
+                  to: draft.instructions.trim() === "" ? null : draft.instructions,
+                },
+              ]
+            : []),
+          ...(draft.idle !== saved.idle_stop_s
+            ? [{ setting: "node.manager.idle_stop_s", from: saved.idle_stop_s, to: draft.idle }]
+            : []),
+          ...(draft.wake !== saved.wake
+            ? [{ setting: "node.manager.wake", from: saved.wake, to: draft.wake }]
+            : []),
+        ],
+      });
+      take(await api.managerSettings());
     } catch (e) {
       setError(messageOf(e));
     } finally {

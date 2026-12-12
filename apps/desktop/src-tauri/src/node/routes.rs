@@ -64,7 +64,6 @@ pub const ROUTES: &[Route] = &[
     json("DELETE", "/v1/projects/{id}"),
     // The node's own settings (the folder clones go into) and its sign-in to GitHub: a person's, like the above.
     json("GET", "/v1/node/settings"),
-    json("POST", "/v1/node/settings"),
     json("GET", "/v1/node/github"),
     json("POST", "/v1/node/github/connect"),
     json("POST", "/v1/node/github/disconnect"),
@@ -74,7 +73,7 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/node/update"),
     // The person's settings of a project, kept by the node.
     json("GET", "/v1/projects/{id}/settings"),
-    json("POST", "/v1/projects/{id}/settings"),
+    json("POST", "/v1/projects/{id}/task-sources"),
     // The plugins of a project (TASK-PC62): added, set up and turned on from the window.
     json("GET", "/v1/projects/{id}/plugins"),
     json("POST", "/v1/projects/{id}/plugins"),
@@ -94,7 +93,6 @@ pub const ROUTES: &[Route] = &[
     json("DELETE", "/v1/node/connectors/{connector}/manager"),
     // The node's MCP access: its switch and the tokens of MCP clients, made, changed and revoked from the window.
     json("GET", "/v1/node/mcp-access"),
-    json("POST", "/v1/node/mcp-access"),
     json("POST", "/v1/node/mcp-tokens"),
     json("POST", "/v1/node/mcp-tokens/{token}"),
     json("DELETE", "/v1/node/mcp-tokens/{token}"),
@@ -233,13 +231,10 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/managers/{manager}/interrupt"),
     json("POST", "/v1/managers/{manager}/options"),
     json("GET", "/v1/node/manager"),
-    json("POST", "/v1/node/manager"),
     json("POST", "/v1/managers/{manager}/stop"),
     // The voice of manager conversations (docs/voice.md): what was said with it, and the node's providers.
     json("GET", "/v1/managers/{manager}/voice/talks"),
     json("GET", "/v1/node/voice"),
-    json("POST", "/v1/node/voice"),
-    json("POST", "/v1/node/voice/{provider}"),
     json("DELETE", "/v1/node/voice/{provider}"),
     json("POST", "/v1/node/voice/{provider}/sample"),
     json("POST", "/v1/node/voice/{provider}/models"),
@@ -504,7 +499,8 @@ mod tests {
         for (method, target) in [
             ("POST", "/v1/projects/clone"),
             ("POST", "/v1/projects"),
-            ("POST", "/v1/projects/etude/settings"),
+            ("POST", "/v1/projects/etude/task-sources"),
+            ("POST", "/v1/settings"),
             ("POST", "/v1/projects/etude/secrets"),
             ("DELETE", "/v1/projects/etude/secrets/GITHUB_TOKEN"),
             ("POST", "/v1/projects/etude/plugins/github-issues/trust"),

@@ -11,6 +11,7 @@ import { SettingControl } from "./setting-control";
 import {
   changesOf,
   type FormDraft,
+  fieldId,
   formProblem,
   shownValue,
   sourceWords,
@@ -97,12 +98,13 @@ export function SettingsForm(props: {
       }}
     >
       <SectionHead title={props.title} lead={props.lead}>
-        <span class="ws-faint">
+        <span class="ws-faint" id="ws-set-saved">
           {saved && changes.length === 0 ? "Saved." : changes.length > 0 ? "Not saved yet" : ""}
         </span>
         <button
           type="submit"
           class="ws-btn primary"
+          id="ws-set-save"
           disabled={changes.length === 0 || problem !== undefined || busy}
           title={changes.length === 0 ? "Nothing changed" : (problem ?? "")}
         >
@@ -133,7 +135,7 @@ export function SettingsForm(props: {
                 </div>
                 <div class="ws-srow-val">
                   <SettingControl
-                    id={`ws-set-${view.id}`}
+                    id={fieldId(view.id)}
                     label={view.label}
                     control={view.control}
                     value={value}
@@ -158,7 +160,9 @@ export function SettingsForm(props: {
             );
           })}
           {problem !== undefined && changes.length > 0 ? (
-            <p class="ws-bad ws-set-note">{problem}</p>
+            <p class="ws-bad ws-set-note" id="ws-set-problem">
+              {problem}
+            </p>
           ) : null}
         </section>
       )}

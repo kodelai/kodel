@@ -288,6 +288,7 @@ Two groups, the same for the monitor and for `manager_watch`, with no flag and n
 | `paused` | yes | a run stopped at a limit, or after its step as the person asked (`kodel run stop`); only the person resumes it |
 | `pipeline_change` | yes | a change of a run's pipeline waits to be accepted |
 | `proposal` | yes | a pipeline proposed outside a run waits to be accepted |
+| `settings_proposal` | yes | a change of settings a manager proposed waits to be accepted or discarded (`docs/settings.md`); one of the node is listed in each of its projects, with the same id |
 | `unreadable` (`modified`, `newer_format`, `cannot_read`) | yes | a run stands until the person accepts the changed state or upgrades kodel |
 | `task_approval` | yes | a task an agent made or changed, which the daemon does not start without `kodel task approve` |
 | `task_open` | yes | a run ended, its task is open and the project asks the person to close it |
@@ -360,6 +361,7 @@ with a new cursor version.
 | `paused` | run id; step; reason; the number of the journal line `run_paused` |
 | `pipeline_change` | run id; hash of the change; the number of the journal line that proposed it (empty for a file edited by hand) |
 | `proposal` | name; time it was proposed |
+| `settings_proposal` | id of the proposal (`sp_…`) |
 | `unreadable` | run id; reason; hash of the raw state file (empty when there is none) |
 | `task_approval` | task key; time of the agent's last edit, else of its creation by an agent |
 | `task_open` | run id; task key |
@@ -530,6 +532,10 @@ format, no journal event, no config key. `tools_hash` and the instructions' hash
 `review_notes` on a gate's `waiting` answer; and the decision tool `pipeline_answer_question` under `decisions.agent.answer_question`. `manager_inbox` and
 `kodel monitor` list an open question as kind `question`.
 
+The settings (TASK-9W9E, `docs/settings.md`): the node manager's tools `settings_docs`, `settings_get` and
+`settings_propose_change`, the card `show_settings_proposal`, the inbox kind `settings_proposal`, and the codes
+`SETTINGS_CHANGED`, `SETTINGS_INVALID`, `SETTINGS_WRITE_FAILED`, `SETTINGS_NOT_ON_NODE` and `NOTHING_TO_CHANGE`.
+
 ## Limits
 
 - The descriptions of the tools follow the role and the flags. A single tool removed with `mcp.roles` is not
@@ -559,6 +565,12 @@ differences are meant:
 - `manager_propose_plugin` proposes a plugin for the person to develop (`docs/plugins.md`, "When an agent proposes a
   plugin"); it needs no right of a project, since nothing is created or started by it, and shows the proposal as a
   card (`show_plugin_proposal` shows it again);
+- `settings_docs` and `settings_get` read the docs of the settings and their values, of the node or of a project
+  (`docs/settings.md`); a credential shows only whether it is stored. `settings_propose_change` keeps a proposal of
+  settings and shows it as a card (`show_settings_proposal` shows it again), where the person changes values, leaves
+  lines out, types a credential the agent never sees, and accepts or discards it; it takes no credential's value and
+  needs no right of a project, since it applies nothing. No tool applies a setting. Over HTTP the three need a token
+  that sees every project for the node's settings, and `settings_propose_change` the group `propose`;
 - the acting tools are always listed, and every call is checked against `decisions.agent` **as committed** in that project
   (the manager project server reads the working copy once, at its start); a project whose config is not in git gives the
   manager no rights; the refusal names the project and the key;

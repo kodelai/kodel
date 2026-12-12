@@ -3,6 +3,8 @@
  * the draft from what the node says, whether it changed, and the change to send. Pure, so a test reads it.
  */
 import type {
+  SettingsChangeBody,
+  SettingValue,
   VoiceProviderPatch,
   VoiceProviderState,
   VoiceProviderView,
@@ -73,6 +75,50 @@ export function patchOf(
   if (kept === undefined || draft.record !== kept.record) patch.record = draft.record;
   if (draft.key.trim() !== "") patch.key = draft.key.trim();
   return patch;
+}
+
+const PROVIDER_KEYS = [
+  "enabled",
+  "model",
+  "voice",
+  "language",
+  "limit",
+  "mic",
+  "patience",
+  "record",
+] as const;
+
+/**
+ * The change of one provider as the settings of the node take it (TASK-9W9E): each value with what the screen showed,
+ * and the key typed, which goes to the node in the same call and is checked with the provider before it is kept.
+ */
+export function voiceChangeOf(
+  id: string,
+  patch: VoiceProviderPatch,
+  kept: VoiceProviderView | undefined,
+): SettingsChangeBody {
+  const values: NonNullable<SettingsChangeBody["values"]> = [];
+  for (const key of PROVIDER_KEYS) {
+    if (!Object.hasOwn(patch, key)) continue;
+    const was = kept === undefined ? null : ((kept[key] as SettingValue | undefined) ?? null);
+    values.push({
+      setting: `node.voice.providers.${id}.${key}`,
+      from: was,
+      to: (patch[key] as SettingValue | undefined) ?? null,
+    });
+  }
+  const typed = patch.key?.trim();
+  return {
+    scope: "node",
+    values,
+    ...(typed === undefined || typed === ""
+      ? {}
+      : {
+          credentials: [
+            { setting: `node.voice.providers.${id}.key`, action: "set" as const, value: typed },
+          ],
+        }),
+  };
 }
 
 export const changed = (draft: VoiceDraft, kept: VoiceProviderView | undefined): boolean =>

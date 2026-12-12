@@ -57,7 +57,17 @@ function ProjectsFolder(props: {
     setBusy(true);
     setError(undefined);
     try {
-      const next = await api.setNodeSettings({ projects_folder: folder });
+      await api.changeSettings({
+        scope: "node",
+        values: [
+          {
+            setting: "node.projects_folder",
+            from: props.settings.projects_folder_default ? null : props.settings.projects_folder,
+            to: folder,
+          },
+        ],
+      });
+      const next = await api.nodeSettings();
       props.onChange(next);
       setValue(next.projects_folder);
     } catch (e) {

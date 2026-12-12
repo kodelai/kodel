@@ -29,7 +29,11 @@ export function changesOf(
   return out;
 }
 
-/** Why the form cannot be saved yet, or undefined: a required value left empty. */
+/** The id of a setting's field in the page: the setting's id, made safe for a selector. */
+export const fieldId = (setting: string): string =>
+  `ws-set-${setting.replace(/[^A-Za-z0-9_-]/g, "-")}`;
+
+/** Why the form cannot be saved yet, or undefined: a required value left empty, a number out of its bounds. */
 export function formProblem(
   views: readonly SettingValueView[],
   draft: FormDraft,
@@ -38,6 +42,14 @@ export function formProblem(
     const value = shownValue(view, draft);
     if (value === null && view.optional !== true && Object.hasOwn(draft, view.id)) {
       return `${view.label} cannot be empty.`;
+    }
+    const control = view.control;
+    if (control.kind === "number" && typeof value === "number") {
+      const low = control.min ?? Number.NEGATIVE_INFINITY;
+      const high = control.max ?? Number.POSITIVE_INFINITY;
+      if (value < low || value > high) {
+        return `${view.label} is ${control.min ?? "…"} to ${control.max ?? "…"}.`;
+      }
     }
     const requires = view.requires;
     if (requires !== undefined && JSON.stringify(value) === JSON.stringify(requires.when)) {

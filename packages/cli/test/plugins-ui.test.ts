@@ -14,7 +14,7 @@ import {
   sourceTitle,
   summaryLines,
 } from "../../ui/src/plugins-model";
-import { draftOf, patchOf } from "../../ui/src/settings-model";
+import { changeOf, draftOf } from "../../ui/src/settings-model";
 
 const schema: PluginOptionsSchema = {
   type: "object",
@@ -84,8 +84,8 @@ describe("plugins in the window", () => {
       agents: { max_runs: 1, max_parallel: 8 },
       pipelines: { store: "home" as const, chosen: false },
     };
-    const patch = patchOf(saved, { ...draftOf(saved), prefix: "KDL" });
-    expect(patch.tasks?.sources?.[1]).toMatchObject({ from: "git:x#y" });
+    const change = changeOf(saved, { ...draftOf(saved), prefix: "KDL" });
+    expect(change.sources?.[1]).toMatchObject({ from: "git:x#y" });
   });
 });
 

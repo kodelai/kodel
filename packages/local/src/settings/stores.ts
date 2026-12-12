@@ -16,6 +16,7 @@ import {
   projectSettingsText,
   registryText,
 } from "@kodel-ai/pipeline-core/node";
+import type { SettingStore } from "@kodel-ai/pipeline-core/settings";
 import { parse, parseDocument } from "yaml";
 import { parseConfigText } from "../config";
 import { withFileLock } from "../file-lock";
@@ -61,7 +62,14 @@ export interface StoredChange {
 
 export interface ValueStore {
   read(ctx: StoreContext, paths: readonly (readonly string[])[]): Promise<unknown[]>;
-  write(ctx: StoreContext, changes: readonly ValueChange[]): Promise<void>;
+  /** `credentials`: those of a credential store written through this one (`CredentialStore.via`), in the same save. */
+  write(
+    ctx: StoreContext,
+    changes: readonly ValueChange[],
+    credentials?: readonly StoredChange[],
+  ): Promise<void>;
+  /** Whether the store would take the change (parsed whole), before anything of it is written. */
+  check?(ctx: StoreContext, changes: readonly ValueChange[]): Promise<void>;
   /** A value that is not in the store, and what it is then (`MCP access` without its file: the node's flag). */
   fallback?(
     ctx: StoreContext,
@@ -75,10 +83,10 @@ export interface CredentialStore {
   /** Why `value` cannot be stored under `name`, before anything is written. */
   problem?(name: string, value: string): string | undefined;
   /**
-   * Written before the values, not after: a voice provider's key makes the provider (its other values need it).
-   * Such a credential, once stored, stays when a later value fails.
+   * The value store this credential is written through, in one save with its values: a voice provider's key makes the
+   * provider, so the key and the provider's other values go to the node's voice together.
    */
-  first?: true;
+  via?: SettingStore;
 }
 
 /** A conflict: keys whose value is not what the change was made against. */
@@ -194,27 +202,39 @@ export const projectConfigStore: ValueStore = {
   async write(ctx, changes) {
     const file = join(needProject(ctx).home.folder, CONFIG_FILE);
     await withFileLock(file, async () => {
-      const text = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return "version: 1\n";
-        throw error;
-      });
-      const doc = parseDocument(text, { keepSourceTokens: true });
-      if (doc.errors.length > 0) throw invalid(doc.errors[0]);
-      compare(doc.toJS(), changes);
-      for (const change of changes) {
-        if (change.to === undefined) doc.deleteIn([...change.path]);
-        else doc.setIn([...change.path], doc.createNode(change.to));
-      }
-      const next = doc.toString({ lineWidth: 0 });
-      try {
-        parseConfigText(next, file);
-      } catch (error) {
-        throw invalid(error);
-      }
-      await writeAtomic(file, next);
+      await writeAtomic(file, await nextConfig(file, changes, true));
     });
   },
+  async check(ctx, changes) {
+    await nextConfig(join(needProject(ctx).home.folder, CONFIG_FILE), changes, false);
+  },
 };
+
+/** The text of the config with the changes made, checked whole; against what each was made from when `compare`. */
+async function nextConfig(
+  file: string,
+  changes: readonly ValueChange[],
+  against: boolean,
+): Promise<string> {
+  const text = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return "version: 1\n";
+    throw error;
+  });
+  const doc = parseDocument(text, { keepSourceTokens: true });
+  if (doc.errors.length > 0) throw invalid(doc.errors[0]);
+  if (against) compare(doc.toJS(), changes);
+  for (const change of changes) {
+    if (change.to === undefined) doc.deleteIn([...change.path]);
+    else doc.setIn([...change.path], doc.createNode(change.to));
+  }
+  const next = doc.toString({ lineWidth: 0 });
+  try {
+    parseConfigText(next, file);
+  } catch (error) {
+    throw invalid(error);
+  }
+  return next;
+}
 
 const settingsFileRaw = async (home: ProjectHome): Promise<unknown> => {
   const text = await readFile(home.file, "utf8").catch((error: NodeJS.ErrnoException) => {
@@ -234,21 +254,29 @@ export const projectSettingsStore: ValueStore = {
     const { home } = needProject(ctx);
     await withSettingsLock(home, async () => {
       compare(await settingsFileRaw(home), changes);
-      const raw = parse(projectSettingsText(await readProjectSettings(home))) as Record<
-        string,
-        unknown
-      >;
-      for (const change of changes) setAt(raw, change.path, change.to);
-      let next: ReturnType<typeof parseProjectSettings>;
-      try {
-        next = parseProjectSettings(raw);
-      } catch (error) {
-        throw invalid(error);
-      }
-      await writeProjectSettings(home, next);
+      await writeProjectSettings(home, await nextSettings(home, changes));
     });
   },
+  async check(ctx, changes) {
+    await nextSettings(needProject(ctx).home, changes);
+  },
 };
+
+async function nextSettings(
+  home: ProjectHome,
+  changes: readonly ValueChange[],
+): Promise<ReturnType<typeof parseProjectSettings>> {
+  const raw = parse(projectSettingsText(await readProjectSettings(home))) as Record<
+    string,
+    unknown
+  >;
+  for (const change of changes) setAt(raw, change.path, change.to);
+  try {
+    return parseProjectSettings(raw);
+  } catch (error) {
+    throw invalid(error);
+  }
+}
 
 /** The node's registry (`projects.yaml`): written through its own lock and its guard of the `manager:` block. */
 export const registryStore: ValueStore = {
@@ -257,24 +285,33 @@ export const registryStore: ValueStore = {
     return paths.map((path) => getAt(raw, path));
   },
   async write(ctx, changes) {
-    await updateRegistry(ctx.base, (current) => {
-      if (current.managerProblem !== undefined && changes.some((c) => c.path[0] === "manager")) {
-        throw new KodelError(
-          "SETTINGS_INVALID",
-          `the manager: block of projects.yaml is not used (${current.managerProblem}); fix it first`,
-        );
-      }
-      const raw = parse(registryText(current)) as Record<string, unknown>;
-      compare(raw, changes);
-      for (const change of changes) setAt(raw, change.path, change.to);
-      try {
-        return parseRegistry(raw);
-      } catch (error) {
-        throw invalid(error);
-      }
-    });
+    await updateRegistry(ctx.base, (current) => nextRegistry(current, changes, true));
+  },
+  async check(ctx, changes) {
+    nextRegistry(await readRegistry(ctx.base), changes, false);
   },
 };
+
+function nextRegistry(
+  current: Awaited<ReturnType<typeof readRegistry>>,
+  changes: readonly ValueChange[],
+  against: boolean,
+): ReturnType<typeof parseRegistry> {
+  if (current.managerProblem !== undefined && changes.some((c) => c.path[0] === "manager")) {
+    throw new KodelError(
+      "SETTINGS_INVALID",
+      `the manager: block of projects.yaml is not used (${current.managerProblem}); fix it first`,
+    );
+  }
+  const raw = parse(registryText(current)) as Record<string, unknown>;
+  if (against) compare(raw, changes);
+  for (const change of changes) setAt(raw, change.path, change.to);
+  try {
+    return parseRegistry(raw);
+  } catch (error) {
+    throw invalid(error);
+  }
+}
 
 const secretsOf = (ctx: StoreContext): ProjectSecrets => {
   const { home } = needProject(ctx);

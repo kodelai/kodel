@@ -23,7 +23,10 @@ config cannot be read (a typo in a key, for example), the server starts with eve
 dialog off, without an error; a command that reads the config names the problem. Projects and their settings are changed only by the person, never by an agent's tool (`docs/daemon.md`, "Projects from
 the window"); `decisions.agent` does not reach them. Only the person edits this block:
 a project should tell its agent not to (this repository does, in `AGENTS.md`), since a switch the agent
-can turn on for itself protects nothing.
+can turn on for itself protects nothing. In a project of the node the person changes it in Settings › Agent rights,
+or by accepting a proposal of a manager in its card (`docs/settings.md`): the manager may propose a switch, never turn
+it on, and the card says what each one lets an agent do. The config of a project of the node lives under the state
+base, which the agents' sandbox does not open, so a change there takes effect from the agent's next call.
 
 ## Comments at a gate
 
