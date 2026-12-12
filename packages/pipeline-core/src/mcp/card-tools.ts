@@ -84,6 +84,8 @@ export interface CardReads {
   many(projects: readonly string[] | undefined): Promise<CardProject[]>;
   /** A plugin's proposal as the node keeps it, or nothing when it is gone; absent where the node keeps none. */
   pluginProposal?(id: string): Promise<CardSnapshot<"show_plugin_proposal"> | undefined>;
+  /** A proposal of settings as its card shows it (TASK-9W9E), or nothing when there is none. */
+  settingsProposal?(id: string): Promise<CardSnapshot<"show_settings_proposal"> | undefined>;
   signal?: AbortSignal;
 }
 
@@ -726,6 +728,46 @@ async function proposalCard(
   };
 }
 
+async function settingsCard(
+  args: CardArgs<"show_settings_proposal">,
+  reads: CardReads,
+): Promise<Answer> {
+  if (reads.settingsProposal === undefined) {
+    return {
+      ok: false,
+      failure: failure("HISTORY_UNAVAILABLE", "this node keeps no proposals of settings"),
+    };
+  }
+  const found = await reads.settingsProposal(args.proposal);
+  if (found === undefined) {
+    return {
+      ok: false,
+      failure: failure("INVALID_ARGUMENTS", `there is no settings proposal ${args.proposal}`),
+    };
+  }
+  const snapshot = checkCardSnapshot("show_settings_proposal", found);
+  if (!snapshot.ok) {
+    return { ok: false, failure: failure("INVALID_ARGUMENTS", snapshot.message, snapshot.issues) };
+  }
+  const rows = snapshot.value.groups.reduce((n, g) => n + g.rows.length, 0);
+  return {
+    ok: true,
+    resolved: {
+      show: {
+        tool: "show_settings_proposal",
+        uri: CARD_URIS.show_settings_proposal,
+        args,
+        snapshot: snapshot.value,
+      },
+      text:
+        snapshot.value.state === "waits"
+          ? `Shown to the person: the settings proposal ${args.proposal} (${rows} line${rows === 1 ? "" : "s"}). They change values, leave lines out and accept or discard it in the card; nothing changes until they accept.`
+          : `Shown to the person: the settings proposal ${args.proposal}, ${snapshot.value.state}.`,
+      structured: { rows },
+    },
+  };
+}
+
 /**
  * One call of a card's tool, resolved: the arguments checked strictly, the things they name found, the snapshot
  * taken. Never throws for a bad call; a `KodelError` of the reads (an unknown project) is the caller's to shape.
@@ -756,6 +798,9 @@ export async function resolveCard(
       break;
     case "show_plugin_proposal":
       answer = await proposalCard(checked.value as CardArgs<"show_plugin_proposal">, reads);
+      break;
+    case "show_settings_proposal":
+      answer = await settingsCard(checked.value as CardArgs<"show_settings_proposal">, reads);
       break;
   }
   return answer.ok ? answer : answer.failure;

@@ -19,8 +19,10 @@ import {
   type FollowEnd,
   followEvents,
   type LocalPipelineHost,
+  listSettingsProposals,
   loadConfig,
   monitorDeps,
+  nodeProjectOf,
   openTaskService,
   resolveBase,
   type StoragePlace,
@@ -441,8 +443,16 @@ export async function openMonitorSource(input: {
       off: `an agent that goes quiet is not reported as stalled: the project config cannot be read (${error instanceof Error ? error.message : String(error)})`,
     }),
   );
+  // The settings proposals of this project of the node, and the node's own (TASK-9W9E).
+  const nodeId = (await nodeProjectOf(base, root).catch(() => undefined))?.id;
+  const settingsProposals = async () => {
+    return (await listSettingsProposals(base)).filter(
+      (p) => p.decision === undefined && (p.scope !== "project" || p.project === nodeId),
+    );
+  };
   return createEventSource({
     project: input.place.projectId ?? root,
+    settingsProposals,
     host: input.host,
     ...(tasks === undefined ? {} : { tasks }),
     ...(trackerKind === undefined ? {} : { trackerKind }),

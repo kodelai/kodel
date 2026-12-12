@@ -463,7 +463,27 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
       changes: { setting: string; path: string[]; from: unknown; to: unknown }[];
     }[] = [];
     const touched: SettingStore[] = [];
+    const writeStored = async (list: typeof stored) => {
+      for (const s of list) {
+        const adapter = credentials[s.item.def.store];
+        if (adapter === undefined) {
+          throw new KodelError("SETTINGS_INVALID", `this node does not keep ${s.item.def.store}`);
+        }
+        await adapter.store(ctx, {
+          setting: s.item.id,
+          name: settingPath(s.item.def, s.item.params)[0] ?? "",
+          action: s.action,
+          ...(s.value === undefined ? {} : { value: s.value }),
+          by: meta.by,
+          at: line.at,
+        });
+        if (!touched.includes(s.item.def.store)) touched.push(s.item.def.store);
+      }
+    };
+    const early = stored.filter((s) => credentials[s.item.def.store]?.first === true);
+    const late = stored.filter((s) => credentials[s.item.def.store]?.first !== true);
     try {
+      await writeStored(early);
       for (const store of VALUE_ORDER) {
         const mine = changes
           .filter((c) => c.item.def.store === store)
@@ -482,20 +502,7 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
         touched.push(store);
       }
       // 4. Credentials last: a value typed in the card is not taken back once stored.
-      for (const s of stored) {
-        const adapter = credentials[s.item.def.store];
-        if (adapter === undefined)
-          throw new KodelError("SETTINGS_INVALID", `this node does not keep ${s.item.def.store}`);
-        await adapter.store(ctx, {
-          setting: s.item.id,
-          name: settingPath(s.item.def, s.item.params)[0] ?? "",
-          action: s.action,
-          ...(s.value === undefined ? {} : { value: s.value }),
-          by: meta.by,
-          at: line.at,
-        });
-        if (!touched.includes(s.item.def.store)) touched.push(s.item.def.store);
-      }
+      await writeStored(late);
     } catch (error) {
       // 3. Set back what was written, newest first; a store that cannot be set back leaves the mark of the change.
       let undone = true;

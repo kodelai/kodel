@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   type CardNote,
+  type RunCardNote,
   cardNotesText,
   SessionError,
   type SessionEvent,
@@ -489,7 +490,7 @@ describe("jegn manager conversations (stage 4)", () => {
 const CARD = "0190a000-0000-7000-8000-00000000c0de";
 const RUN = "r_0mxaxhwbv_3och";
 
-const noteOf = (over: Partial<CardNote> = {}): CardNote => ({
+const noteOf = (over: Partial<RunCardNote> = {}): RunCardNote => ({
   card: CARD,
   kind: "gate",
   outcome: "approved",

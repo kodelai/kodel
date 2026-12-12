@@ -2504,7 +2504,7 @@ export function createHandler(options: HandlerOptions): Handler {
         const told = await source.managers?.()?.note(note);
         if (told === "told" || told === "kept") {
           options.audit(
-            `told the manager that showed card ${note.card} of ${note.outcome} ${note.run} ${note.node} (${told})`,
+            `told the manager that showed card ${note.card} of ${note.outcome} ${note.kind === "settings" ? note.proposal : `${note.run} ${note.node}`} (${told})`,
             project.id,
           );
         }

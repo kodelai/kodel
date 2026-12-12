@@ -2006,6 +2006,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             ...(input.session === undefined ? {} : { session: input.session }),
           },
         }),
+      // Read and proposed here; only the node's own process writes a setting (TASK-9W9E).
+      settings: (await import("./settings-node")).nodeSettingsService({ base }),
     };
   }
 

@@ -1,4 +1,9 @@
-export { historyFile, MAX_WAITING_PROPOSALS, type PendingChange } from "./records-file";
+export {
+  historyFile,
+  listProposals as listSettingsProposals,
+  MAX_WAITING_PROPOSALS,
+  type PendingChange,
+} from "./records-file";
 export {
   type AcceptInput as SettingsAcceptInput,
   type Applied,

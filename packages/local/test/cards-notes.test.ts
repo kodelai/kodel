@@ -8,6 +8,7 @@ import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
   type CardNote,
+  type RunCardNote,
   cardNotesText,
   createFrameDecoder,
   decodeEvents,
@@ -29,7 +30,7 @@ import { shortDir, uid } from "./helpers/socket-env";
 const RUN = "r_0mxaxhwbv_3och";
 const AT = Date.UTC(2026, 11, 7, 12, 40);
 
-const noteOf = (over: Partial<CardNote> = {}): CardNote => ({
+const noteOf = (over: Partial<RunCardNote> = {}): RunCardNote => ({
   card: "0190a000-0000-7000-8000-00000000c0de",
   kind: "gate",
   outcome: "approved",

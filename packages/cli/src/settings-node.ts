@@ -1,0 +1,201 @@
+/**
+ * The settings service of a node (TASK-9W9E, `docs/settings.md`): the stores of `@kodel-ai/local` and the two the
+ * CLI keeps, the voice (through the node's `NodeVoice`, which caches what it read and checks a key with its
+ * provider) and the MCP access (its switch). The node's own process writes through it; a manager's process reads
+ * and proposes, and has no `NodeVoice`: a write of the voice there is refused.
+ */
+import { execFile } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  type CredentialStore,
+  createSettingsService,
+  nodeProjectFolder,
+  ProjectSecrets,
+  readRegistry,
+  type SettingsService,
+  sameSettingValue,
+  settingAt,
+  settingsChanged,
+  type ValueStore,
+  VoiceSecrets,
+} from "@kodel-ai/local";
+import { decodeVoiceSettings, KodelError, type VoiceSettings } from "@kodel-ai/pipeline-core";
+import type { NodeVoice } from "./voice/node-voice";
+import { VOICE_PROVIDERS, voiceKeyName } from "./voice/providers";
+import { McpSwitch } from "./web/mcp-access";
+
+export interface NodeSettingsOptions {
+  base: string;
+  /** The node's voice; only the node's process has it, and only it writes the voice. */
+  voice?: NodeVoice;
+  /** The `--mcp` flag the node was started with: MCP access when the person never switched it. */
+  mcpFlag?: boolean;
+  /** After a credential changed: the node's redaction takes the new value. */
+  secretsChanged?: () => Promise<void>;
+  /** Whether Docker answers (a test gives its own). */
+  docker?: () => Promise<boolean>;
+}
+
+const voiceFile = (base: string) => join(base, "voice", "settings.json");
+
+async function readVoice(base: string): Promise<VoiceSettings> {
+  try {
+    return decodeVoiceSettings(JSON.parse(await readFile(voiceFile(base), "utf8")));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { providers: {} };
+    throw error;
+  }
+}
+
+const refusal = (result: { ok: false; message: string }) =>
+  new KodelError("SETTINGS_INVALID", result.message);
+
+/** The node's voice: read from its file, written through `NodeVoice`, one provider's values at a time. */
+function voiceStore(options: NodeSettingsOptions): ValueStore {
+  return {
+    async read(_ctx, paths) {
+      const settings = await readVoice(options.base);
+      return paths.map((path) => settingAt(settings, path));
+    },
+    async write(_ctx, changes) {
+      const voice = options.voice;
+      if (voice === undefined)
+        throw new KodelError("SETTINGS_INVALID", "only the node writes its voice");
+      const settings = await readVoice(options.base);
+      const changed = changes
+        .map((c) => ({ setting: c.setting, from: c.from, now: settingAt(settings, c.path) }))
+        .filter((c) => !sameSettingValue(c.from, c.now));
+      if (changed.length > 0) throw settingsChanged(changed);
+      const patches = new Map<string, Record<string, unknown>>();
+      for (const change of changes) {
+        if (change.path[0] === "default") {
+          const result = await voice.setDefault((change.to as string | undefined) ?? null);
+          if (!result.ok) throw refusal(result);
+          continue;
+        }
+        const provider = change.path[1] as string;
+        const key = change.path[2] as string;
+        patches.set(provider, { ...(patches.get(provider) ?? {}), [key]: change.to ?? null });
+      }
+      for (const [provider, patch] of patches) {
+        const result = await voice.save(provider, patch, "settings");
+        if (!result.ok) throw refusal(result);
+      }
+    },
+  };
+}
+
+/** The keys of the voice providers: a key is checked with its provider when it is stored, and it makes the provider. */
+function voiceKeys(options: NodeSettingsOptions): CredentialStore {
+  return {
+    first: true,
+    async stored(_ctx, names) {
+      const status = await new VoiceSecrets(options.base).status(names.map(voiceKeyName));
+      return names.map((name) => status[voiceKeyName(name)] === true);
+    },
+    async store(_ctx, change) {
+      const voice = options.voice;
+      if (voice === undefined)
+        throw new KodelError("SETTINGS_INVALID", "only the node writes its voice");
+      if (change.action === "remove") {
+        throw new KodelError(
+          "SETTINGS_INVALID",
+          "a voice provider's key is taken away with the provider, in Voice of the node's settings",
+        );
+      }
+      const result = await voice.save(change.name, { key: change.value ?? "" }, change.by);
+      if (!result.ok) throw refusal(result);
+    },
+    problem: (_name, value) => (value.trim() === "" ? "paste the key" : undefined),
+  };
+}
+
+/** The MCP access of the node: its switch, and the flag the node was started with when it was never switched. */
+function mcpStore(options: NodeSettingsOptions): ValueStore {
+  const file = join(options.base, "web", "mcp.json");
+  const readSwitch = async (): Promise<boolean | undefined> => {
+    let text: string;
+    try {
+      text = await readFile(file, "utf8");
+    } catch {
+      return undefined;
+    }
+    try {
+      const data = JSON.parse(text) as { v?: unknown; enabled?: unknown };
+      return data.v === 1 && typeof data.enabled === "boolean" ? data.enabled : false;
+    } catch {
+      return false;
+    }
+  };
+  return {
+    async read(_ctx, paths) {
+      const enabled = await readSwitch();
+      return paths.map(() => enabled);
+    },
+    async fallback() {
+      return options.mcpFlag === undefined ? undefined : { value: options.mcpFlag, source: "flag" };
+    },
+    async write(_ctx, changes) {
+      const now = await readSwitch();
+      const changed = changes
+        .filter((c) => !sameSettingValue(c.from, now))
+        .map((c) => ({ setting: c.setting, from: c.from, now }));
+      if (changed.length > 0) throw settingsChanged(changed);
+      const last = changes.at(-1);
+      await new McpSwitch(join(options.base, "web"), options.mcpFlag ?? false).set(
+        last?.to === true,
+      );
+    },
+  };
+}
+
+const dockerAnswers = () =>
+  new Promise<boolean>((resolve) => {
+    execFile("docker", ["info", "--format", "{{.ServerVersion}}"], { timeout: 3_000 }, (error) =>
+      resolve(error === null),
+    );
+  });
+
+export function nodeSettingsService(options: NodeSettingsOptions): SettingsService {
+  const base = options.base;
+  return createSettingsService({
+    base,
+    async project(id) {
+      const entry = (await readRegistry(base)).projects.find((p) => p.id === id);
+      if (entry === undefined) return undefined;
+      const folder = nodeProjectFolder(base, id);
+      return { id, home: { root: entry.path, folder, file: join(folder, "settings.yaml") } };
+    },
+    values: { voice: voiceStore(options), "mcp-access": mcpStore(options) },
+    credentials: { "voice-keys": voiceKeys(options) },
+    async params(param, ctx) {
+      if (param === "provider") {
+        const known = VOICE_PROVIDERS.filter((p) => p.available).map((p) => p.id);
+        const set = Object.keys((await readVoice(base)).providers);
+        return { valid: known, listed: set };
+      }
+      if (param === "secret" && ctx.project !== undefined) {
+        const key = join("projects", ctx.project.id).split("\\").join("/");
+        const names = (await new ProjectSecrets(base, key).list()).map((s) => s.name);
+        return { valid: "any", listed: names };
+      }
+      return undefined;
+    },
+    async hint(check) {
+      if (check !== "docker_ready") return undefined;
+      const ok = await (options.docker ?? dockerAnswers)();
+      return ok
+        ? { ok: true, text: "Docker is running on this machine." }
+        : {
+            ok: false,
+            text: "Docker does not answer on this machine: start it before you choose it.",
+          };
+    },
+    async changed(stores) {
+      if (stores.some((s) => s === "project-secrets" || s === "voice-keys")) {
+        await options.secretsChanged?.();
+      }
+    },
+  });
+}

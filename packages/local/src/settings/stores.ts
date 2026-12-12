@@ -74,6 +74,11 @@ export interface CredentialStore {
   store(ctx: StoreContext, change: StoredChange): Promise<void>;
   /** Why `value` cannot be stored under `name`, before anything is written. */
   problem?(name: string, value: string): string | undefined;
+  /**
+   * Written before the values, not after: a voice provider's key makes the provider (its other values need it).
+   * Such a credential, once stored, stays when a later value fails.
+   */
+  first?: true;
 }
 
 /** A conflict: keys whose value is not what the change was made against. */
