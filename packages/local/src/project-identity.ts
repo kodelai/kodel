@@ -5,7 +5,6 @@
  * (without a credential in it) and its default branch.
  */
 import { randomBytes } from "node:crypto";
-import { lstat, mkdir, unlink, writeFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { KodelError, newProjectIdentity, type ProjectIdentity } from "@kodel-ai/pipeline-core";
 import { git } from "./git";
@@ -13,6 +12,7 @@ import {
   type ProjectHome,
   projectHome,
   readProjectSettings,
+  withSettingsLock,
   writeProjectSettings,
 } from "./project-settings";
 
@@ -59,42 +59,6 @@ export async function checkoutFacts(
     ...(cloneUrl === undefined ? {} : { cloneUrl }),
     ...(defaultBranch === undefined ? {} : { defaultBranch }),
   };
-}
-
-const LOCK_WAIT_MS = 3_000;
-const LOCK_STALE_MS = 15_000;
-
-/** One maker of the identity at a time: two first readers at once must not make two uuids. */
-export async function withSettingsLock<T>(home: ProjectHome, work: () => Promise<T>): Promise<T> {
-  await mkdir(home.folder, { recursive: true, mode: 0o700 });
-  const lock = `${home.file}.lock`;
-  const deadline = Date.now() + LOCK_WAIT_MS;
-  for (;;) {
-    try {
-      await writeFile(lock, String(process.pid), { flag: "wx", mode: 0o600 });
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      const held = await lstat(lock).catch(() => undefined);
-      if (!held) continue;
-      if (Date.now() - held.mtimeMs > LOCK_STALE_MS) {
-        await unlink(lock).catch(() => undefined);
-        continue;
-      }
-      if (Date.now() > deadline) {
-        throw new KodelError(
-          "STATE_LOCKED",
-          `${home.file} is being changed by another process; try again in a moment`,
-        );
-      }
-      await new Promise((resolve) => setTimeout(resolve, 10 + Math.random() * 20));
-    }
-  }
-  try {
-    return await work();
-  } finally {
-    await unlink(lock).catch(() => undefined);
-  }
 }
 
 /** The identity of a project when its settings hold one; never makes it. */

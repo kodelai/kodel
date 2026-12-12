@@ -13,11 +13,13 @@
  * used, so a person who signs in again is seen by the next plugin, agent and redaction, and a node that signed out
  * gives none.
  */
-import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { KodelError } from "@kodel-ai/pipeline-core";
 import { ENV_NAME } from "@kodel-ai/pipeline-core/plugins";
+import { withFileLock } from "./file-lock";
 import { githubToken } from "./github-credential";
+import { writeAtomic } from "./pipeline-store";
 
 export const SECRETS_VERSION = 1;
 const MAX_VALUE = 16 * 1024;
@@ -131,10 +133,14 @@ export class ProjectSecrets {
   private async write(data: SecretsFile): Promise<void> {
     const file = this.file;
     await mkdir(join(file, ".."), { recursive: true, mode: 0o700 });
-    const tmp = `${file}.tmp-${process.pid}`;
-    await writeFile(tmp, `${JSON.stringify(data)}\n`, { mode: 0o600 });
-    await chmod(tmp, 0o600);
-    await rename(tmp, file);
+    await writeAtomic(file, `${JSON.stringify(data)}\n`);
+  }
+
+  /** One writer of the file at a time, across processes: a change is read, made and written under the lock. */
+  private locked<T>(work: () => Promise<T>): Promise<T> {
+    return mkdir(join(this.file, ".."), { recursive: true, mode: 0o700 }).then(() =>
+      withFileLock(this.file, work),
+    );
   }
 
   /** Every secret, without its value, by name. */
@@ -162,40 +168,54 @@ export class ProjectSecrets {
         `the value of ${name} must be one line of at most ${MAX_VALUE} characters`,
       );
     }
-    const data = await this.read();
-    const before = data.secrets[name];
-    if (before === undefined && value === undefined && link === undefined) {
-      throw new KodelError("INVALID_ARGUMENTS", `${name} is not set: give its value`);
-    }
-    if (before === undefined && Object.keys(data.secrets).length >= MAX_SECRETS) {
-      throw new KodelError("INVALID_ARGUMENTS", `a project keeps at most ${MAX_SECRETS} secrets`);
-    }
-    const expires =
-      change.expires_at === undefined ? before?.expires_at : (change.expires_at ?? undefined);
-    const fresh = value !== undefined || link !== undefined;
-    const keptLink = fresh ? link : before?.link;
-    const next: StoredSecret = {
-      value: fresh ? (value ?? "") : (before?.value ?? ""),
-      ...(keptLink === undefined ? {} : { link: keptLink }),
-      // A new value is a new secret: who set it and when; a change of the rest keeps them.
-      set_by: !fresh && before ? before.set_by : change.by,
-      set_at: !fresh && before ? before.set_at : change.at,
-      ...(expires === undefined ? {} : { expires_at: expires }),
-      agents: change.agents ?? before?.agents ?? false,
-    };
-    data.secrets[name] = next;
-    await this.write(data);
-    const { value: _, ...shown } = next;
-    return { name, ...shown };
+    return this.locked(async () => {
+      const data = await this.read();
+      const before = data.secrets[name];
+      if (before === undefined && value === undefined && link === undefined) {
+        throw new KodelError("INVALID_ARGUMENTS", `${name} is not set: give its value`);
+      }
+      if (before === undefined && Object.keys(data.secrets).length >= MAX_SECRETS) {
+        throw new KodelError("INVALID_ARGUMENTS", `a project keeps at most ${MAX_SECRETS} secrets`);
+      }
+      const expires =
+        change.expires_at === undefined ? before?.expires_at : (change.expires_at ?? undefined);
+      const fresh = value !== undefined || link !== undefined;
+      const keptLink = fresh ? link : before?.link;
+      const next: StoredSecret = {
+        value: fresh ? (value ?? "") : (before?.value ?? ""),
+        ...(keptLink === undefined ? {} : { link: keptLink }),
+        // A new value is a new secret: who set it and when; a change of the rest keeps them.
+        set_by: !fresh && before ? before.set_by : change.by,
+        set_at: !fresh && before ? before.set_at : change.at,
+        ...(expires === undefined ? {} : { expires_at: expires }),
+        agents: change.agents ?? before?.agents ?? false,
+      };
+      data.secrets[name] = next;
+      await this.write(data);
+      const { value: _, ...shown } = next;
+      return { name, ...shown };
+    });
   }
 
   /** Whether there was one. */
   async remove(name: string): Promise<boolean> {
-    const data = await this.read();
-    if (data.secrets[name] === undefined) return false;
-    delete data.secrets[name];
-    await this.write(data);
-    return true;
+    return this.locked(async () => {
+      const data = await this.read();
+      if (data.secrets[name] === undefined) return false;
+      delete data.secrets[name];
+      await this.write(data);
+      return true;
+    });
+  }
+
+  /** Why `value` cannot be the value of the secret `name`, checked before anything is written; or undefined. */
+  static valueProblem(name: string, value: string): string | undefined {
+    const problem = secretNameProblem(name);
+    if (problem !== undefined) return problem;
+    if (value === "" || value.length > MAX_VALUE || /[\r\n\0]/.test(value)) {
+      return `the value of ${name} must be one line of at most ${MAX_VALUE} characters`;
+    }
+    return undefined;
   }
 
   /** Which of the names are set here; never the values. */

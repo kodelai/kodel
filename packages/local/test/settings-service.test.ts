@@ -1,0 +1,337 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { KodelError } from "@kodel-ai/pipeline-core";
+import {
+  createSettingsService,
+  readRegistry,
+  type SettingsService,
+  type ValueStore,
+  writeProjectSettings,
+} from "../src";
+import { readProjectSettings } from "../src/project-settings";
+
+let base: string;
+let root: string;
+let folder: string;
+
+const home = () => ({ root, folder, file: join(folder, "settings.yaml") });
+
+const service = (
+  over: Partial<Parameters<typeof createSettingsService>[0]> = {},
+): SettingsService =>
+  createSettingsService({
+    base,
+    now: () => 1_000,
+    project: async (id) => (id === "etude" ? { id, home: home() } : undefined),
+    ...over,
+  });
+
+beforeEach(async () => {
+  base = await mkdtemp(join(tmpdir(), "kodel-settings-"));
+  root = join(base, "checkout");
+  folder = join(base, "projects", "etude");
+  await mkdir(root, { recursive: true });
+  await mkdir(folder, { recursive: true });
+  await writeFile(
+    join(folder, "config.yaml"),
+    "# the person's notes\nversion: 1\nworktree:\n  mode: off # off for now\n",
+  );
+  await writeFile(join(base, "projects.yaml"), "version: 3\nprojects: []\n");
+});
+
+afterEach(async () => {
+  await rm(base, { recursive: true, force: true });
+});
+
+const codeOf = async (work: Promise<unknown>): Promise<string> => {
+  try {
+    await work;
+  } catch (error) {
+    if (error instanceof KodelError) return error.code;
+    throw error;
+  }
+  return "none";
+};
+
+/** Every file under the state base, read whole: a credential must be in one place only. */
+async function everyFile(dir: string): Promise<{ path: string; text: string }[]> {
+  const out: { path: string; text: string }[] = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...(await everyFile(path)));
+    else out.push({ path, text: await readFile(path, "utf8") });
+  }
+  return out;
+}
+
+describe("the settings service (TASK-9W9E)", () => {
+  test("9w9e_view_names_the_source_and_never_a_credential", async () => {
+    const s = service();
+    const views = await s.view({ scope: "project", project: "etude", section: "runs" });
+    const mode = views.find((v) => v.id === "project.worktree.mode");
+    expect(mode).toMatchObject({ value: "off", source: "file" });
+    const uncommitted = views.find((v) => v.id === "project.pipeline.uncommitted");
+    expect(uncommitted).toMatchObject({ value: "ask", source: "default" });
+    await s.change({
+      scope: "project",
+      project: "etude",
+      credentials: [{ setting: "project.secrets.API_KEY", action: "set", value: "s3cr3t-value" }],
+      by: "laptop",
+    });
+    const [secret] = await s.view({
+      scope: "project",
+      project: "etude",
+      ids: ["project.secrets.API_KEY"],
+    });
+    expect(secret).toMatchObject({ kind: "stored", stored: true });
+    expect(JSON.stringify(secret)).not.toContain("s3cr3t-value");
+  });
+
+  test("9w9e_a_checkout_project_is_refused", async () => {
+    expect(await codeOf(service().view({ scope: "project", project: "elsewhere" }))).toBe(
+      "SETTINGS_NOT_ON_NODE",
+    );
+  });
+
+  test("9w9e_project_config_keeps_its_comments_and_a_change_is_parsed_whole", async () => {
+    await service().change({
+      scope: "project",
+      project: "etude",
+      values: [{ setting: "project.worktree.mode", from: "off", to: "auto" }],
+      by: "laptop",
+    });
+    const text = await readFile(join(folder, "config.yaml"), "utf8");
+    expect(text).toContain("# the person's notes");
+    expect(text).toContain("mode: auto");
+  });
+
+  test("9w9e_a_change_of_another_key_in_the_same_file_is_not_a_conflict", async () => {
+    const s = service();
+    await writeProjectSettings(home(), {
+      ...(await readProjectSettings(home())),
+      sync: { enabled: true, interval_s: 60 },
+    });
+    // The person saw max_runs at its default; sync was changed since by someone else.
+    await s.change({
+      scope: "project",
+      project: "etude",
+      values: [{ setting: "project.agents.max_runs", from: 1, to: 2 }],
+      by: "laptop",
+    });
+    const settings = await readProjectSettings(home());
+    expect(settings.agents.max_runs).toBe(2);
+    expect(settings.sync.enabled).toBe(true);
+  });
+
+  test("9w9e_a_changed_key_is_refused_with_its_from_and_now", async () => {
+    let caught: KodelError | undefined;
+    try {
+      await service().change({
+        scope: "project",
+        project: "etude",
+        values: [{ setting: "project.worktree.mode", from: "auto", to: "off" }],
+        by: "laptop",
+      });
+    } catch (error) {
+      caught = error as KodelError;
+    }
+    expect(caught?.code).toBe("SETTINGS_CHANGED");
+    expect(caught?.details?.changed).toEqual([
+      { setting: "project.worktree.mode", from: "auto", now: "off" },
+    ]);
+  });
+
+  test("9w9e_docker_without_an_image_is_refused_and_with_one_is_written", async () => {
+    const s = service();
+    expect(
+      await codeOf(
+        s.change({
+          scope: "node",
+          values: [{ setting: "node.sandbox.mode", from: "disk", to: "docker" }],
+          by: "laptop",
+        }),
+      ),
+    ).toBe("SETTINGS_INVALID");
+    await s.change({
+      scope: "node",
+      values: [
+        { setting: "node.sandbox.mode", from: "disk", to: "docker" },
+        { setting: "node.sandbox.docker.image", from: null, to: "kodel/agent:1" },
+      ],
+      by: "laptop",
+    });
+    expect((await readRegistry(base)).executor?.sandbox?.mode).toBe("docker");
+  });
+
+  test("9w9e_a_value_shaped_like_a_token_is_refused_before_any_write", async () => {
+    const before = await readFile(join(folder, "config.yaml"), "utf8");
+    expect(
+      await codeOf(
+        service().change({
+          scope: "project",
+          project: "etude",
+          values: [
+            { setting: "project.worktree.mode", from: "off", to: "auto" },
+            {
+              setting: "project.worktree.dir",
+              from: null,
+              to: "/w/ghp_0123456789abcdefghijABCDEFGHIJ012345",
+            },
+          ],
+          by: "laptop",
+        }),
+      ),
+    ).toBe("SETTINGS_INVALID");
+    expect(await readFile(join(folder, "config.yaml"), "utf8")).toBe(before);
+  });
+
+  test("9w9e_a_failure_in_a_later_store_sets_the_earlier_one_back", async () => {
+    const broken: ValueStore = {
+      read: async (_ctx, paths) => paths.map(() => undefined),
+      write: async () => {
+        throw new Error("the disk is full");
+      },
+    };
+    // The config is written first; the settings of the machine fail; the config is set back.
+    const twoStores = createSettingsService({
+      base,
+      now: () => 1,
+      project: async (id) => (id === "etude" ? { id, home: home() } : undefined),
+      values: { "project-settings": broken },
+    });
+    expect(
+      await codeOf(
+        twoStores.change({
+          scope: "project",
+          project: "etude",
+          values: [
+            { setting: "project.worktree.mode", from: "off", to: "auto" },
+            { setting: "project.agents.max_runs", from: null, to: 3 },
+          ],
+          by: "laptop",
+        }),
+      ),
+    ).toBe("SETTINGS_WRITE_FAILED");
+    expect(await readFile(join(folder, "config.yaml"), "utf8")).toContain("mode: off");
+    expect(await twoStores.interrupted()).toBeUndefined();
+  });
+
+  test("9w9e_a_proposal_is_accepted_with_an_edit_and_a_dropped_line", async () => {
+    const s = service();
+    const { proposal } = await s.propose({
+      scope: "project",
+      project: "etude",
+      title: "Isolate the runs",
+      summary: "you asked",
+      lines: [
+        { setting: "project.worktree.mode", to: "auto" },
+        { setting: "node.sandbox.mode", to: "disk" },
+        { setting: "project.agents.max_runs", to: 2 },
+        { setting: "project.secrets.API_KEY", stored: "set" },
+        { setting: "node.mcp.token", plate: true },
+      ],
+      by: { session: "km-1" },
+    });
+    // the sandbox is disk by default already: that line is not kept
+    expect(proposal.lines.map((l) => l.setting)).toEqual([
+      "project.worktree.mode",
+      "project.agents.max_runs",
+      "project.secrets.API_KEY",
+      "node.mcp.token",
+    ]);
+    const view = await s.proposal(proposal.id);
+    expect(view?.groups.map((g) => g.section)).toEqual(["runs", "agents", "secrets", "mcp"]);
+    expect(await codeOf(s.accept(proposal.id, { by: "laptop", dropped: [] }))).toBe(
+      "SETTINGS_INVALID",
+    );
+    const { applied } = await s.accept(proposal.id, {
+      by: "laptop",
+      via: "card:0198f0a2-0000-7000-8000-000000000000",
+      overrides: { "project.agents.max_runs": 3 },
+      dropped: ["project.worktree.mode"],
+      credentials: { "project.secrets.API_KEY": "s3cr3t-value" },
+    });
+    expect(applied).toEqual([
+      { setting: "project.agents.max_runs", from: null, to: 3, edited: true, proposed: 2 },
+      { setting: "project.secrets.API_KEY", stored: "set" },
+    ]);
+    expect((await readProjectSettings(home())).agents.max_runs).toBe(3);
+    expect(await readFile(join(folder, "config.yaml"), "utf8")).toContain("mode: off");
+    const decided = await s.record(proposal.id);
+    expect(decided?.decision).toMatchObject({
+      outcome: "applied",
+      edited: ["project.agents.max_runs"],
+      dropped: ["project.worktree.mode"],
+    });
+    expect(await codeOf(s.accept(proposal.id, { by: "laptop" }))).toBe("INVALID_ARGUMENTS");
+    const files = await everyFile(base);
+    const holders = files.filter((f) => f.text.includes("s3cr3t-value")).map((f) => f.path);
+    expect(holders).toEqual([join(base, "secrets", "projects", "projects%2Fetude.json")]);
+    const history = await readFile(join(base, "settings", "history.jsonl"), "utf8");
+    expect(history).toContain('"proposal":"' + proposal.id);
+    expect(history).toContain('"stored":"set"');
+  });
+
+  test("9w9e_a_proposal_refuses_a_credential_value_and_an_unknown_setting", async () => {
+    const s = service();
+    const propose = (lines: Parameters<SettingsService["propose"]>[0]["lines"]) =>
+      s.propose({ scope: "project", project: "etude", title: "t", summary: "", lines, by: {} });
+    expect(await codeOf(propose([{ setting: "project.secrets.API_KEY", to: "s3cr3t" }]))).toBe(
+      "INVALID_ARGUMENTS",
+    );
+    expect(await codeOf(propose([{ setting: "project.nope", to: 1 }]))).toBe("INVALID_ARGUMENTS");
+    expect(await codeOf(propose([{ setting: "node.sandbox.mode", to: "docker" }]))).toBe(
+      "SETTINGS_INVALID",
+    );
+    expect(await codeOf(propose([{ setting: "project.worktree.mode", to: "off" }]))).toBe(
+      "NOTHING_TO_CHANGE",
+    );
+  });
+
+  test("9w9e_a_new_proposal_of_the_same_keys_replaces_the_old", async () => {
+    const s = service();
+    const first = await s.propose({
+      scope: "project",
+      project: "etude",
+      title: "one",
+      summary: "",
+      lines: [{ setting: "project.worktree.mode", to: "auto" }],
+      by: { session: "km-1" },
+    });
+    const second = await s.propose({
+      scope: "project",
+      project: "etude",
+      title: "two",
+      summary: "",
+      lines: [{ setting: "project.worktree.mode", to: "auto" }],
+      by: { session: "km-1" },
+    });
+    expect(second.replaced).toEqual([first.proposal.id]);
+    expect((await s.record(first.proposal.id))?.decision?.outcome).toBe("replaced");
+    expect((await s.proposals()).map((p) => p.id)).toEqual([second.proposal.id]);
+  });
+
+  test("9w9e_a_proposal_file_edited_by_hand_with_an_unknown_setting_shows_no_row", async () => {
+    const s = service();
+    const { proposal } = await s.propose({
+      scope: "project",
+      project: "etude",
+      title: "t",
+      summary: "",
+      lines: [{ setting: "project.worktree.mode", to: "auto" }],
+      by: {},
+    });
+    const file = join(base, "settings", "proposals", `${proposal.id}.json`);
+    const raw = JSON.parse(await readFile(file, "utf8"));
+    raw.lines.push({ kind: "value", setting: "project.storage", from: null, to: "home" });
+    await writeFile(file, JSON.stringify(raw));
+    const view = await s.proposal(proposal.id);
+    expect(view?.groups.flatMap((g) => g.rows.map((r) => r.setting))).toEqual([
+      "project.worktree.mode",
+    ]);
+    await s.accept(proposal.id, { by: "laptop" });
+    expect(await readFile(join(folder, "config.yaml"), "utf8")).not.toContain("storage");
+  });
+});

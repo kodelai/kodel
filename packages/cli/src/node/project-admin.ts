@@ -44,6 +44,7 @@ import {
   SAFE_CONFIG,
   setProjectsFolder,
   taskStoreRoot,
+  updateProjectSettings,
   writeProjectSettings,
 } from "@kodel-ai/local";
 import {
@@ -911,11 +912,10 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
           const found = await homeOf(entry.id);
           if (!found.ok) throw new Error(found.message);
           const { home } = found;
-          const current = await readProjectSettings(home);
-          await writeProjectSettings(home, {
+          await updateProjectSettings(home, (current) => ({
             ...current,
             sync: { ...current.sync, enabled: true },
-          });
+          }));
         } catch {
           // The project is added all the same; the person turns sync on in its settings.
         }

@@ -72,6 +72,11 @@ export const ERROR_CODES = [
   "AMBIGUOUS_STEP",
   "FINDINGS_UNANSWERED",
   "RECHECK_NOT_ALLOWED",
+  "SETTINGS_CHANGED",
+  "SETTINGS_INVALID",
+  "SETTINGS_WRITE_FAILED",
+  "SETTINGS_NOT_ON_NODE",
+  "NOTHING_TO_CHANGE",
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];
