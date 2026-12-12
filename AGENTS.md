@@ -71,8 +71,13 @@ This repository adds these rules:
   node such as kodel-box) with its own state base (`KODEL_STATE_DIR` in that folder). There you may play the person
   and run the person's commands (`answer`, `gate`, `resume`, ...) through a pseudo-terminal (`script -q /dev/null
   kodel ...` with the answers on its input), so that the test goes the person's way and the journal says `person`.
-  Never sign an engine in for someone (`agent login` takes their credentials), never add a way around the terminal
-  check to kodel itself, and say in your report which decisions you made as the person.
+  To check the window of such a node you may pair a browser of your own with it, as the person: open the `#pair=` link
+  the node prints when it starts, or one `kodel web pair` makes for it through a pseudo-terminal, and press Pair. Only
+  with a node of a throwaway state base (`try-node`'s `/tmp/kodel-try/…`, or one you made in a temporary folder),
+  never with the person's node, kodel-box or any node whose state base is not yours to throw away; the pairing goes
+  with that state base when it is removed. Never sign an engine in for someone (`agent login` takes their credentials),
+  never add a way around the terminal check to kodel itself, and say in your report which decisions you made as the
+  person, a pairing included.
 - A connector (an outside MCP server, `docs/connectors.md`) is the person's: never write the node's catalog
   (`connectors/` in the state base), its approvals (`trust/connectors/`), the node's secrets (`secrets/node.json`) or
   the `connectors` grants of a project's settings, and never make a call of the node's API for them
