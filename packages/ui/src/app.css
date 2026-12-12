@@ -9341,6 +9341,263 @@ a.ws-btn {
   opacity: 0.55;
   cursor: default;
 }
+a.ws-src-kind {
+  text-decoration: none;
+}
+/* The form of a task source (TASK-NXKZ): blocks with a head each, Filters and Order as rows. */
+.ws-src-blocks {
+  border-top: 0;
+}
+.ws-src-block {
+  display: grid;
+  gap: 8px;
+  padding: 12px 0;
+  border-top: 1px solid var(--ws-line);
+}
+.ws-src-blockhead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ws-src-blockhead h4 {
+  margin: 0 0 2px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ws-ink);
+}
+.ws-src-rightshead {
+  padding-top: 12px;
+  border-top: 1px solid var(--ws-line);
+}
+.ws-src-rows {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ws-src-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  background: var(--ws-bg);
+}
+.ws-src-num {
+  flex: none;
+  width: 18px;
+  color: var(--ws-muted);
+  text-align: right;
+}
+.ws-src-rowname {
+  flex: none;
+  min-width: 90px;
+  font-weight: 500;
+  color: var(--ws-ink);
+}
+.ws-src-row .ws-src-pick.ws-src-rowop {
+  width: 160px;
+  flex: none;
+}
+.ws-src-row .ws-src-pick.ws-src-rowfield {
+  width: 220px;
+  flex: none;
+}
+.ws-src-row .ws-src-pick.ws-src-rowdir {
+  width: 240px;
+  flex: none;
+}
+.ws-src-chips {
+  display: flex;
+  flex: 1 1 200px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.ws-src-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 8px;
+  border-radius: 999px;
+  background: var(--ws-sunk);
+  color: var(--ws-ink);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.ws-src-chip button {
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--ws-muted);
+  cursor: pointer;
+  padding: 0 4px;
+}
+.ws-src-chip.add {
+  padding: 2px 9px;
+  border: 1px dashed var(--ws-line-2);
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  color: var(--ws-muted);
+  cursor: pointer;
+}
+.ws-src-chip.add:hover,
+.ws-src-chip button:hover {
+  color: var(--ws-ink);
+}
+.ws-src-x {
+  flex: none;
+  margin-left: auto;
+  border: 0;
+  background: none;
+  font-size: 16px;
+  line-height: 1;
+  color: var(--ws-muted);
+  cursor: pointer;
+  padding: 2px 6px;
+}
+.ws-src-x:hover {
+  color: var(--ws-fail);
+}
+.ws-src-rowbad {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 12px;
+}
+.ws-src-rownote {
+  flex-basis: 100%;
+  padding-left: 98px;
+}
+.ws-src-addrow {
+  justify-self: start;
+}
+.ws-src-count {
+  flex: none;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--ws-sunk);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ws-ink);
+  white-space: nowrap;
+}
+.ws-src-count.stale {
+  color: var(--ws-muted);
+}
+.ws-src-pop-anchor {
+  position: relative;
+  display: inline-block;
+}
+.ws-src-pop {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 260px;
+  max-width: min(420px, 80vw);
+  padding: 10px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-bg);
+  box-shadow: var(--ws-shadow);
+}
+.ws-src-pop.wide {
+  min-width: 320px;
+}
+.ws-src-popcol {
+  display: grid;
+  gap: 6px;
+  max-height: 360px;
+  overflow: auto;
+}
+.ws-src-popstep {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ws-muted);
+}
+.ws-src-popgroup {
+  display: grid;
+  gap: 2px;
+}
+.ws-src-popgroupname {
+  margin: 6px 0 2px;
+  font-size: 12px;
+  color: var(--ws-faint);
+}
+.ws-src-popitem {
+  display: grid;
+  gap: 1px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  color: var(--ws-ink);
+  cursor: pointer;
+}
+.ws-src-popitem:hover {
+  background: var(--ws-hover);
+}
+.ws-src-popnote {
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.ws-src-values {
+  display: grid;
+  gap: 8px;
+}
+.ws-src-valuelist {
+  display: grid;
+  gap: 2px;
+  max-height: 240px;
+  overflow: auto;
+}
+.ws-src-value {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.ws-src-value:hover {
+  background: var(--ws-hover);
+}
+.ws-src-value .ws-src-popnote {
+  margin-left: auto;
+}
+.ws-src-value input {
+  flex: none;
+  width: auto;
+  margin: 0;
+}
+.ws-src-picker {
+  display: grid;
+  gap: 10px;
+}
+.ws-src-pickfoot {
+  font-size: 13px;
+}
+.ws-linkish {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--ws-accent);
+  cursor: pointer;
+}
+.ws-linkish:hover {
+  text-decoration: underline;
+}
 @media (max-width: 640px) {
   .ws-src-field {
     grid-template-columns: minmax(0, 1fr);
@@ -10409,4 +10666,23 @@ body:has(.ws.phone) {
 .ws-mgs-limit .ws-ring-bar {
   display: inline-block;
   width: 46px;
+}
+
+/* The board of a project with no task yet (board-start.tsx, TASK-NXKZ). */
+.ws-boardstart {
+  display: grid;
+  gap: 12px;
+  max-width: 720px;
+  margin: 32px auto;
+  padding: 20px 24px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 12px;
+  background: var(--ws-bg);
+  font-size: 13px;
+}
+.ws-boardstart h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--ws-ink);
 }
