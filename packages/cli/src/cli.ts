@@ -2979,6 +2979,14 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
               }),
               voice,
               talks,
+              // The settings of the node and its projects (TASK-9W9E): this process is the one that writes them.
+              settings: (await import("./settings-node")).nodeSettingsService({
+                base,
+                voice,
+                mcpFlag: opts.mcp === true,
+                secretsChanged: async () =>
+                  (await import("./web/plugins")).refreshWithheldVariables(base, environment),
+              }),
               connectors: nodeConnectors({
                 base,
                 env: environment,

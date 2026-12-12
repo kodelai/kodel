@@ -231,6 +231,14 @@ export const SCOPE = [
   { method: "POST", path: "/v1/node/mcp-tokens", auth: "device" },
   { method: "POST", path: "/v1/node/mcp-tokens/{token}", auth: "device" },
   { method: "DELETE", path: "/v1/node/mcp-tokens/{token}", auth: "device" },
+  // The settings of the node and its projects (TASK-9W9E, `docs/settings.md`): the person's, from the window; a
+  // manager only proposes, through its own tools.
+  { method: "GET", path: "/v1/settings", auth: "device" },
+  { method: "POST", path: "/v1/settings", auth: "device" },
+  { method: "GET", path: "/v1/settings/proposals", auth: "device" },
+  { method: "GET", path: "/v1/settings/proposals/{proposal}", auth: "device" },
+  { method: "POST", path: "/v1/settings/proposals/{proposal}/accept", auth: "device" },
+  { method: "POST", path: "/v1/settings/proposals/{proposal}/discard", auth: "device" },
   // The node's manager over MCP: a token and nothing else, served while MCP access is on.
   { method: "POST", path: "/v1/node/mcp", auth: "token" },
   { method: "GET", path: "/v1/node/mcp", auth: "token" },
@@ -347,6 +355,16 @@ export const MCP_ACCESS_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "POST /v1/node/mcp-tokens",
   "POST /v1/node/mcp-tokens/{token}",
   "DELETE /v1/node/mcp-tokens/{token}",
+]);
+
+/** The routes of the settings (TASK-9W9E): answered by the node's settings service. */
+export const SETTINGS_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  "GET /v1/settings",
+  "POST /v1/settings",
+  "GET /v1/settings/proposals",
+  "GET /v1/settings/proposals/{proposal}",
+  "POST /v1/settings/proposals/{proposal}/accept",
+  "POST /v1/settings/proposals/{proposal}/discard",
 ]);
 
 export type RouteMatch =

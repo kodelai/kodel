@@ -79,6 +79,7 @@ import type {
   ProjectSettingsPatch,
   ProjectSettingsView,
   ProjectView,
+  ProposalView,
   PublishedTask,
   QuestionAnswerInput,
   ReadinessGroup,
@@ -87,6 +88,10 @@ import type {
   RunLinkView,
   RunStopView,
   Session,
+  SettingsAcceptBody,
+  SettingsAnswer,
+  SettingsApplied,
+  SettingsChangeBody,
   SourcePoliciesInput,
   SourcePolicyView,
   StartResultView,
@@ -174,6 +179,8 @@ export class ApiError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    /** What else the refusal carries (`changed` of `settings_changed`). */
+    readonly data: Record<string, unknown> = {},
   ) {
     super(message);
   }
@@ -236,7 +243,8 @@ export function createNodeClient(options: NodeClientOptions) {
       throw new ApiError(res.status, "bad_answer", `The server answered ${res.status}.`);
     }
     if (!res.ok || data.ok === false) {
-      throw new ApiError(res.status, data.code ?? "failed", data.message ?? `Error ${res.status}`);
+      const { ok: _ok, code, message, ...rest } = data;
+      throw new ApiError(res.status, code ?? "failed", message ?? `Error ${res.status}`, rest);
     }
     return data as T;
   }
@@ -525,6 +533,35 @@ export function createNodeClient(options: NodeClientOptions) {
         "POST",
         `${projectApi(project)}/proposals/${encodeURIComponent(name)}/discard`,
         {},
+      ),
+    /** The settings of the node or a project, as the catalog names them (TASK-9W9E). */
+    settings: (query: { scope: "node" | "project"; project?: string; section?: string }) => {
+      const params = new URLSearchParams({ scope: query.scope });
+      if (query.project !== undefined) params.set("project", query.project);
+      if (query.section !== undefined) params.set("section", query.section);
+      return call<SettingsAnswer>("GET", `/v1/settings?${params.toString()}`);
+    },
+    /** A change made on a settings screen; a key changed since `from` is an `ApiError` `settings_changed` with `changed`. */
+    changeSettings: (body: SettingsChangeBody) =>
+      call<{ applied: SettingsApplied[] }>("POST", "/v1/settings", body),
+    settingsProposals: () =>
+      call<{ proposals: ProposalView[] }>("GET", "/v1/settings/proposals").then((r) => r.proposals),
+    settingsProposal: (id: string) =>
+      call<{ proposal: ProposalView }>(
+        "GET",
+        `/v1/settings/proposals/${encodeURIComponent(id)}`,
+      ).then((r) => r.proposal),
+    acceptSettingsProposal: (id: string, body: SettingsAcceptBody) =>
+      call<{ applied: SettingsApplied[]; proposal?: ProposalView }>(
+        "POST",
+        `/v1/settings/proposals/${encodeURIComponent(id)}/accept`,
+        body,
+      ),
+    discardSettingsProposal: (id: string, via?: string) =>
+      call<{ proposal?: ProposalView }>(
+        "POST",
+        `/v1/settings/proposals/${encodeURIComponent(id)}/discard`,
+        via === undefined ? {} : { via },
       ),
     /** The plugin sources of a project (TASK-PC62): trusted or not, what changed, which secrets are set. */
     plugins: (id: string) =>
