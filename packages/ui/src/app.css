@@ -7547,6 +7547,8 @@ select.pl-select.sm {
   line-height: 1.45;
   min-width: 0;
   overflow: hidden;
+  /* A card in a scrolling feed keeps its height: with overflow hidden it would shrink to its border. */
+  flex: none;
 }
 :root[data-theme="dark"] .uc {
   --uc-wait-soft: #33281a;
@@ -7923,7 +7925,9 @@ a.uc-item:hover {
 .uc-hint.bad {
   color: var(--ws-fail);
 }
+/* The note of the whole card, in the card's one column: `uc-warn` alone spans the columns of a row. */
 .uc-setnote {
+  grid-column: 1 / -1;
   margin-top: 2px;
 }
 .uc-secret {

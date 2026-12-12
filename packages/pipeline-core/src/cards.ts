@@ -239,6 +239,45 @@ const group = <R extends z.ZodTypeAny>(row: R) =>
 /** A value of a setting in a card: what the catalog's controls hold (a switch, a choice, a number, a line). */
 const settingValue = z.union([z.boolean(), z.number(), z.string().max(8_192), z.null()]);
 const settingRef = z.string().min(1).max(200);
+const controlText = z.string().max(300);
+
+/**
+ * The catalog's control of a row, spelled out: an event's reader rebuilds every object of a card with only the keys
+ * its schema names (`loosen` in `sessions/events.ts`), so a passthrough here would lose the options of a choice.
+ */
+const settingControl = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("switch") }).strict(),
+  z
+    .object({
+      kind: z.literal("choice"),
+      options: z
+        .array(
+          z
+            .object({ value: z.string().max(200), label: controlText, note: controlText.optional() })
+            .strict(),
+        )
+        .max(50),
+      as: z.enum(["seg", "picker"]),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("number"),
+      min: z.number().optional(),
+      max: z.number().optional(),
+      empty: controlText.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("text"),
+      multiline: z.boolean().optional(),
+      empty: controlText.optional(),
+    })
+    .strict(),
+  z.object({ kind: z.literal("stored") }).strict(),
+  z.object({ kind: z.literal("plate"), opens: z.string().max(500), label: controlText }).strict(),
+]);
 
 const settingRow = z
   .object({
@@ -253,9 +292,7 @@ const settingRow = z
       .optional(),
     effect: z.enum(["now", "next_run", "next_agent", "node_restart"]),
     kind: z.enum(["value", "stored", "plate"]),
-    control: z
-      .object({ kind: z.enum(["switch", "choice", "number", "text", "stored", "plate"]) })
-      .passthrough(),
+    control: settingControl,
     optional: z.literal(true).optional(),
     requires: z
       .object({ when: settingValue, settings: z.array(settingRef).max(10) })

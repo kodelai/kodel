@@ -165,6 +165,17 @@ describe("the settings service (TASK-9W9E)", () => {
     expect((await readRegistry(base)).executor?.sandbox?.mode).toBe("docker");
   });
 
+  test("9w9e_an_image_alone_makes_the_sandbox_block_with_its_default_mode", async () => {
+    await service().change({
+      scope: "node",
+      values: [{ setting: "node.sandbox.docker.image", from: null, to: "kodel/agent:2" }],
+      by: "laptop",
+    });
+    const sandbox = (await readRegistry(base)).executor?.sandbox;
+    expect(sandbox?.mode).toBe("disk");
+    expect(sandbox?.docker?.image).toBe("kodel/agent:2");
+  });
+
   test("9w9e_a_value_shaped_like_a_token_is_refused_before_any_write", async () => {
     const before = await readFile(join(folder, "config.yaml"), "utf8");
     expect(
@@ -270,7 +281,7 @@ describe("the settings service (TASK-9W9E)", () => {
     const holders = files.filter((f) => f.text.includes("s3cr3t-value")).map((f) => f.path);
     expect(holders).toEqual([join(base, "secrets", "projects", "projects%2Fetude.json")]);
     const history = await readFile(join(base, "settings", "history.jsonl"), "utf8");
-    expect(history).toContain('"proposal":"' + proposal.id);
+    expect(history).toContain(`"proposal":"${proposal.id}`);
     expect(history).toContain('"stored":"set"');
   });
 

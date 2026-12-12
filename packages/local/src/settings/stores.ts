@@ -16,7 +16,7 @@ import {
   projectSettingsText,
   registryText,
 } from "@kodel-ai/pipeline-core/node";
-import type { SettingStore } from "@kodel-ai/pipeline-core/settings";
+import { SETTINGS, type SettingStore } from "@kodel-ai/pipeline-core/settings";
 import { parse, parseDocument } from "yaml";
 import { parseConfigText } from "../config";
 import { withFileLock } from "../file-lock";
@@ -299,6 +299,30 @@ async function nextSettings(
   return next;
 }
 
+/**
+ * The settings of a store with a default whose block is not in the file yet. A change that makes such a block (the
+ * Docker image of a node that never chose a sandbox) gets the block's other keys at their defaults, so a key the
+ * block requires is not left out of it.
+ */
+function missingBlocks(raw: Record<string, unknown>, store: SettingStore) {
+  return SETTINGS.filter(
+    (def) =>
+      def.store === store &&
+      def.default !== undefined &&
+      def.path.length > 1 &&
+      !def.path.some((key) => key.includes("{")) &&
+      getAt(raw, def.path.slice(0, -1)) === undefined,
+  );
+}
+
+function fillDefaults(raw: Record<string, unknown>, defs: ReturnType<typeof missingBlocks>): void {
+  for (const def of defs) {
+    if (isRecord(getAt(raw, def.path.slice(0, -1))) && getAt(raw, def.path) === undefined) {
+      setAt(raw, def.path, def.default);
+    }
+  }
+}
+
 /** The node's registry (`projects.yaml`): written through its own lock and its guard of the `manager:` block. */
 export const registryStore: ValueStore = {
   async read(ctx, paths) {
@@ -326,7 +350,9 @@ function nextRegistry(
   }
   const raw = parse(registryText(current)) as Record<string, unknown>;
   if (against) compare(raw, changes);
+  const blocks = missingBlocks(raw, "registry");
   for (const change of changes) setAt(raw, change.path, change.to);
+  fillDefaults(raw, blocks);
   try {
     return parseRegistry(raw);
   } catch (error) {
