@@ -160,6 +160,16 @@ function selectionTag(selection: SourceSelection): string {
   return `s${hash.toString(36)}`;
 }
 
+/** The selection takes only the tasks assigned to the signed-in user: a task made through kodel is assigned to it. */
+const takesOnlyMine = (selection: SourceSelection | undefined): boolean =>
+  (selection?.where ?? []).some(
+    (c) =>
+      c.field === "assignee" &&
+      c.op !== "none_of" &&
+      c.values.length === 1 &&
+      c.values[0] === QUERY_ME,
+  );
+
 const hasSelection = (selection: SourceSelection | undefined): selection is SourceSelection =>
   selection !== undefined &&
   ((selection.where?.length ?? 0) > 0 || (selection.order?.length ?? 0) > 0);
@@ -817,6 +827,10 @@ export class TaskService {
       if (task.parent !== undefined)
         next.parent = await this.resolveIn(source, "parent", task.parent);
       await this.resolveLinkPatch(source, task, next);
+      delete next.assign_me;
+      if (source.adapter.capabilities.query === true && takesOnlyMine(source.select)) {
+        next.assign_me = true;
+      }
       try {
         const made = await this.call(source, (o) => source.adapter.create(next, o));
         if (actor === "agent") {

@@ -258,18 +258,25 @@ export function serveTasksOf(service: TaskService): ServeTasksPort {
       const answer = await service.update({ key, comment: text });
       if (!answer.ok) throw failed(answer);
     },
-    // Each source's priorities, most urgent first, the sources in the order of the settings.
+    // One ladder of every source's priorities, most urgent first. A priority stands by its place in its own source's
+    // list (0 the first, 1 the last), not by its name: "High" of one tracker is not "high" of another (TASK-NXKZ). A
+    // tie goes to the source listed first in the settings.
     async priorities() {
-      const out: string[] = [];
-      for (const source of service.sources) {
+      const placed: { name: string; at: number; source: number }[] = [];
+      for (const [n, source] of service.sources.entries()) {
         if (!source.adapter.capabilities.priority) continue;
         const answer = await service.schema(
           service.sources.length > 1 ? { source: source.name } : {},
         );
         if (!answer.ok) throw failed(answer);
         const list = (answer as { priorities?: { name: string }[] }).priorities ?? [];
-        for (const p of list) if (!out.includes(p.name)) out.push(p.name);
+        list.forEach((p, i) => {
+          placed.push({ name: p.name, at: list.length > 1 ? i / (list.length - 1) : 0, source: n });
+        });
       }
+      placed.sort((a, b) => a.at - b.at || a.source - b.source);
+      const out: string[] = [];
+      for (const p of placed) if (!out.includes(p.name)) out.push(p.name);
       return out;
     },
   };

@@ -62,6 +62,19 @@ async function rejection(work: Promise<unknown>, what: string): Promise<KodelErr
   throw new Error(`conformance: ${what} did not fail`);
 }
 
+/**
+ * A tracker may keep priorities it only reads (they are written in the tracker, not through kodel): it then refuses a
+ * priority given to it with `TASK_UNSUPPORTED`, and the cases that need to give one are skipped.
+ */
+async function readOnlyPriority<T>(work: Promise<T>): Promise<T | undefined> {
+  try {
+    return await work;
+  } catch (error) {
+    if (error instanceof KodelError && error.code === "TASK_UNSUPPORTED") return undefined;
+    throw error;
+  }
+}
+
 export function taskAdapterContract(
   make: () => Promise<ContractSubject> | ContractSubject,
 ): ContractCase[] {
@@ -294,7 +307,12 @@ export function taskAdapterContract(
         first && badStatus.message.includes(first.name),
         "the message does not list the allowed statuses",
       );
-      if (schema.priorities?.[0]) {
+      const writable =
+        schema.priorities?.[0] !== undefined &&
+        (await readOnlyPriority(
+          adapter.update(task.key, { priority: schema.priorities[0].name }, o()),
+        )) !== undefined;
+      if (writable && schema.priorities?.[0]) {
         const bad = await rejection(
           adapter.update(task.key, { priority: "No Such Priority" }, o()),
           "unknown priority",
@@ -529,7 +547,8 @@ export function taskAdapterContract(
       const first = names[0];
       const last = names[names.length - 1];
       if (first === undefined || last === undefined || first === last) return;
-      const lowOld = await create("Low and old", { priority: last });
+      const lowOld = await readOnlyPriority(create("Low and old", { priority: last }));
+      if (lowOld === undefined) return;
       const highOld = await create("High and old", { priority: first });
       const highNew = await create("High and new", { priority: first });
       const keys = (await listAll(adapter)).tasks.map((t) => t.key);
@@ -980,7 +999,8 @@ export function taskAdapterContract(
       const names = await priorityQuery(adapter);
       if (names === undefined) return;
       const [first, second] = names as [string, string];
-      const a = await create("First priority", { priority: first });
+      const a = await readOnlyPriority(create("First priority", { priority: first }));
+      if (a === undefined) return;
       const b = await create("Second priority", { priority: second });
       const c = await create("Closed, first priority", { priority: first });
       const done = (await adapter.schema({}, o())).statuses.find((st) => st.state === "done");
@@ -1028,7 +1048,8 @@ export function taskAdapterContract(
       .then((r) => r !== undefined && r.task.priority === undefined)
       .catch(() => false);
     if (!cleared) return;
-    const set = await create("With a priority", { priority: names[0] as string });
+    const set = await readOnlyPriority(create("With a priority", { priority: names[0] as string }));
+    if (set === undefined) return;
     const found = (
       await listOpen(adapter, { where: [{ field: "priority", op: "is", values: [QUERY_NONE] }] })
     ).map((t) => t.key);
@@ -1051,7 +1072,11 @@ export function taskAdapterContract(
       if (names === undefined || sortable === 0) return;
       const made: string[] = [];
       for (let n = 0; n < 7; n += 1) {
-        made.push((await create(`Ordered ${n}`, { priority: names[n % 2] as string })).key);
+        const task = await readOnlyPriority(
+          create(`Ordered ${n}`, { priority: names[n % 2] as string }),
+        );
+        if (task === undefined) return;
+        made.push(task.key);
       }
       const order = [{ field: "priority", dir: "desc" as const }];
       const once = await listOpen(adapter, { order });
@@ -1079,7 +1104,11 @@ export function taskAdapterContract(
   add("query: count agrees with the list", async ({ adapter }, { create }) => {
     const names = await priorityQuery(adapter);
     if (names === undefined || adapter.count === undefined) return;
-    await create("Counted", { priority: names[0] as string });
+    if (
+      (await readOnlyPriority(create("Counted", { priority: names[0] as string }))) === undefined
+    ) {
+      return;
+    }
     await create("Not counted", { priority: names[1] as string });
     const where = [{ field: "priority", op: "is" as const, values: [names[0] as string] }];
     const counted = await adapter.count({ where }, o());

@@ -26,9 +26,10 @@
       "runs": "attach",
       "comment": "append",
       "fields": false,
-      "priority": false,
-      "types": false,
-      "labels": true
+      "priority": true,
+      "types": true,
+      "labels": true,
+      "query": true
     }
   },
   "code": { "hosts": ["github.com"] }

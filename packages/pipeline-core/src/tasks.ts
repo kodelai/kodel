@@ -277,6 +277,12 @@ export interface NewTask {
   conflicts_with?: string[];
   /** Set by the caller of the service (the task tools), never taken from a tool's input. */
   created_by?: "agent";
+  /**
+   * Assign the task to the user signed in to the tracker: set by the service when the source's selection takes only
+   * the tasks of that user (`@me`), so a task made through kodel is not left out of its own source. Never taken from
+   * a tool's input.
+   */
+  assign_me?: true;
 }
 
 /** `undefined` leaves a field alone; `null` is never used: clearing is the explicit `clear`. */
@@ -796,6 +802,9 @@ export function validateNewTask(input: NewTask): void {
   if (input.conflicts_with !== undefined) checkLinkKeys("conflicts_with", input.conflicts_with);
   if (input.created_by !== undefined && input.created_by !== "agent") {
     throw invalid('created_by can only be "agent"');
+  }
+  if (input.assign_me !== undefined && input.assign_me !== true) {
+    throw invalid("assign_me can only be true");
   }
 }
 
