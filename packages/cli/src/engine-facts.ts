@@ -50,6 +50,8 @@ async function factsNow(options: EngineFactsOptions): Promise<Record<string, Eng
   await Promise.all(
     found.map(async (engine) => {
       let signed: EngineFactsView["signed_in"] = "unknown";
+      const profile = agentProfile(engine.name);
+      const login = boxed ? `kodel agent login ${engine.name}` : profile?.auth.login;
       if (engine.found && boxed) {
         // opencode may sign in by a provider's key the person keeps elsewhere: kodel cannot tell.
         signed = engineSignedIn(options.base, engine.name, options.environment)
@@ -58,7 +60,6 @@ async function factsNow(options: EngineFactsOptions): Promise<Record<string, Eng
             ? "unknown"
             : "no";
       } else if (engine.found) {
-        const profile = agentProfile(engine.name);
         if (profile !== undefined && profile.signIn === undefined) {
           const probe = await profile
             .authProbe(exec, options.clock ?? Date.now)
@@ -70,6 +71,7 @@ async function factsNow(options: EngineFactsOptions): Promise<Record<string, Eng
         installed: engine.found,
         ...(engine.version === undefined ? {} : { version: engine.version }),
         signed_in: signed,
+        ...(login === undefined ? {} : { login }),
       };
     }),
   );

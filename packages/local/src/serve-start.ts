@@ -61,13 +61,14 @@ function ruleOf(rule: ServeStartRule): ServeStartRule {
 }
 
 /**
- * Replace the rules of the config in `folder`: `[]` is written as it is (start nothing), `null` takes the key away
- * (no rule: `docs/serve.md`, "No `start` at all"). Returns them as read back.
+ * The text the config in `folder` would have with these rules, checked by the parser of the config, and the rules as
+ * read back from it: `[]` is written as it is (start nothing), `null` takes the key away (no rule: `docs/serve.md`,
+ * "No `start` at all"). Writes nothing; throws `CONFIG_INVALID` for rules the config does not take.
  */
-export async function writeServeStart(
+export async function serveStartText(
   folder: string,
   rules: ServeStartRule[] | null,
-): Promise<ServeStartRule[] | undefined> {
+): Promise<{ text: string; rules: ServeStartRule[] | undefined }> {
   const file = join(folder, CONFIG_FILE);
   const text = (await textOf(file)) ?? "version: 1\n";
   const doc = parseDocument(text);
@@ -75,6 +76,10 @@ export async function writeServeStart(
   const serve = doc.get("serve", true);
   if (serve !== undefined && serve !== null && !isMap(serve)) {
     throw invalid(`${file}: serve is not a mapping`);
+  }
+  // No rule to take away: the file stays as it is (an empty file is not rewritten as `{}`).
+  if (rules === null && !(isMap(serve) && serve.has("start"))) {
+    return { text, rules: rulesOf(text, file) };
   }
   if (rules === null) {
     if (isMap(serve)) {
@@ -93,9 +98,20 @@ export async function writeServeStart(
     }
     doc.setIn(["serve", "start"], list);
   }
-  const next = doc.toString({ lineWidth: 0, flowCollectionPadding: true });
+  const written = doc.toString({ lineWidth: 0, flowCollectionPadding: true });
+  // A file written with CRLF keeps its line ends.
+  const next = text.includes("\r\n") ? written.replace(/\r?\n/g, "\r\n") : written;
   // The one parser of the config decides: a rule it refuses is not written.
-  const read = rulesOf(next, file);
+  return { text: next, rules: rulesOf(next, file) };
+}
+
+/** Replace the rules of the config in `folder` (see `serveStartText`). Returns them as read back. */
+export async function writeServeStart(
+  folder: string,
+  rules: ServeStartRule[] | null,
+): Promise<ServeStartRule[] | undefined> {
+  const file = join(folder, CONFIG_FILE);
+  const { text: next, rules: read } = await serveStartText(folder, rules);
   const info = await lstat(folder);
   if (info.isSymbolicLink() || !info.isDirectory())
     throw invalid(`${folder} is not a folder of its own`);

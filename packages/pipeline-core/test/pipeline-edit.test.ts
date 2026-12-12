@@ -177,6 +177,19 @@ describe("pscr_e a step duplicated from the form", () => {
     ]);
   });
 
+  test("pscr_e_a_copied_way_is_written_as_a_value_and_adds_no_other_edge", () => {
+    const label = "failed\n  - from: look\n    to: write";
+    const text = TEXT.replace(
+      "  - { from: build, to: write, when: failed }",
+      `  - { from: build, to: write, when: ${JSON.stringify(label)} }`,
+    );
+    const out = editPipelineText(text, [{ op: "duplicate_step", slug: "build" }]);
+    const edges = (parse(out) as { edges: { from: string; to: string; when?: string }[] }).edges;
+    expect(edges).toHaveLength(6);
+    expect(edges).toContainEqual({ from: "build-copy", to: "write", when: label });
+    expect(edges.filter((e) => e.from === "look")).toHaveLength(1);
+  });
+
   test("pscr_e_a_duplicate_that_does_not_fit_is_refused", () => {
     expect(() => editPipelineText(TEXT, [{ op: "duplicate_step", slug: "nope" }])).toThrow(
       'no step "nope"',

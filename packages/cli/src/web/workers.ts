@@ -334,8 +334,12 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
 
   /** The facts of each engine: the probe's, else whether it is installed with the sign-in unknown. */
   const factsOf = async (names: string[]): Promise<Record<string, EngineFactsView>> => {
-    const installed = deps.installed === undefined ? undefined : new Set(await deps.installed());
     const probed = (await deps.facts?.().catch(() => undefined)) ?? {};
+    // The probe of the PATH runs again only for an engine the facts do not say.
+    const installed =
+      deps.installed === undefined || names.every((name) => probed[name] !== undefined)
+        ? undefined
+        : new Set(await deps.installed());
     return Object.fromEntries(
       names.map((name) => [
         name,
@@ -429,11 +433,12 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
         const why = !known.installed
           ? `${name} is not installed on the node's machine`
           : known.signed_in === "no"
-            ? `${name} is not signed in: run \`kodel agent login ${name}\``
+            ? `${name} is not signed in: run \`${known.login ?? `kodel agent login ${name}`}\``
             : undefined;
         return {
           name,
           ...(asking.has(name) ? { needs_confirm: true as const } : {}),
+          ...(known.login === undefined ? {} : { login: known.login }),
           installed: known.installed,
           ...(known.version === undefined ? {} : { version: known.version }),
           signed_in: known.signed_in,

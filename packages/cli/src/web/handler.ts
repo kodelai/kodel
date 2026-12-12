@@ -388,6 +388,9 @@ const newTaskBody = z.object({
 
 const TASK_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 
+/** How long the list of a project's engines waits for the models the engines are being asked for. */
+const MODELS_WAIT_MS = 1_500;
+
 /** A pipeline's text as the window sends it: at most what an agent may propose. */
 const PIPELINE_TEXT = z
   .string()
@@ -2150,9 +2153,16 @@ function projectRoutes(
         const found = await api.workers.engines();
         if (!found.ok) return fail(409, "refused", redact(found.reason));
         // The models each engine listed to the node: the probe of the managers, the same program and account.
-        const listed = await managers?.()
-          ?.engines()
-          .catch(() => undefined);
+        // Only what is known by now: a model probe that runs is not waited for long, the list comes back without it.
+        let timer: Parameters<typeof clearTimeout>[0];
+        const listed = await Promise.race([
+          managers?.()
+            ?.engines()
+            .catch(() => undefined),
+          new Promise<undefined>((resolve) => {
+            timer = setTimeout(resolve, MODELS_WAIT_MS);
+          }),
+        ]).finally(() => clearTimeout(timer));
         return json(200, {
           ok: true,
           engines: found.engines.map((engine) => {

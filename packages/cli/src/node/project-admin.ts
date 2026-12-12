@@ -32,6 +32,7 @@ import {
   hasMarker,
   localRegistry,
   locateProject,
+  nodeProjectFolder,
   pipelinePlace,
   projectHome,
   readProjectSettings,
@@ -43,6 +44,7 @@ import {
   resolveBase,
   SAFE_CONFIG,
   type ServeStartRule,
+  serveStartText,
   setProjectsFolder,
   taskStoreRoot,
   writeProjectSettings,
@@ -1353,11 +1355,21 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         const before = await pipelinePlace(home.root, { home });
         const rules = parsed.data.serve?.start;
         if (rules !== undefined) {
-          const refused = await serveStartProblem(home, before, next, rules);
+          // The rules name pipelines of the place they are kept in: a move of that place is a save of its own.
+          if (parsed.data.pipelines !== undefined) {
+            return fail(
+              422,
+              "settings_invalid",
+              "change where the pipelines are kept and the serve.start rules in two saves",
+            );
+          }
+          const refused = await serveStartProblem(id, home, before, next, rules);
           if (refused !== undefined) return refused;
-          await writeServeStart(home.folder, rules);
+          // Checked by the parser of the config before anything is written.
+          await serveStartText(home.folder, rules);
         }
         const written = await writeProjectSettings(home, next);
+        if (rules !== undefined) await writeServeStart(home.folder, rules);
         // At the person's word, the pipelines of the place left are copied into the new one when it has none.
         const to = parsed.data.pipelines?.store;
         if (parsed.data.pipelines?.bring === true && to !== undefined && to !== before.store) {
@@ -1625,13 +1637,16 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
    * file of the checkout), a pipeline the project does not have, a source it does not keep.
    */
   async function serveStartProblem(
+    id: string,
     home: Awaited<ReturnType<typeof projectHome>>,
     place: Awaited<ReturnType<typeof pipelinePlace>>,
     next: ProjectSettings,
     rules: ServeStartRule[] | null,
   ): Promise<AdminFailure | undefined> {
+    // Only the project's own folder of the node: a home found another way (a `project_id` in the checkout's config)
+    // is not the place the person's rules of this project are kept.
     if (
-      !isInside(await realOrSelf(join(options.base, "projects")), await realOrSelf(home.folder))
+      (await realOrSelf(home.folder)) !== (await realOrSelf(nodeProjectFolder(options.base, id)))
     ) {
       return fail(
         409,

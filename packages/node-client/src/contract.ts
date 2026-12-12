@@ -658,6 +658,8 @@ export interface EngineFactsView {
   version?: string;
   /** Signed in: for the sandbox of the agents when there is one, else the engine's own sign-in. */
   signed_in: "yes" | "no" | "unknown";
+  /** The command that signs it in for what `signed_in` checked: `kodel agent login <engine>` or the engine's own. */
+  login?: string;
 }
 
 /**

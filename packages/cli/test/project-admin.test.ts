@@ -8,6 +8,7 @@ import {
   readdir,
   readFile,
   realpath,
+  rename,
   rm,
   stat,
   symlink,
@@ -1088,7 +1089,46 @@ describe("settings", () => {
         serve: { start: [{ pipeline: "dev", match: { colour: ["red"] } }] },
       } as never),
     ).toMatchObject({ ok: false, status: 400 });
+    // The rules name pipelines of a place: a move of the place is a save of its own.
+    expect(
+      await admin().setSettings("app", {
+        pipelines: { store: "project" },
+        serve: { start: [{ pipeline: "dev" }] },
+      }),
+    ).toMatchObject({ ok: false, status: 422 });
     expect(await nodeConfig()).toBe(was);
+  });
+
+  test("pscr_e_the_serve_start_rules_change_no_other_block_of_the_config", async () => {
+    const others = [
+      "engines:",
+      "  claude: { worker: sdk }",
+      "decisions:",
+      "  agent: { start_task: false }",
+      "commands:",
+      "  test: bun test",
+      "",
+    ].join("\n");
+    await registered(`${SERVE}${others}`);
+    await withPipelines("fix", "dev");
+    expect(
+      await admin().setSettings("app", { serve: { start: [{ pipeline: "dev" }] } }),
+    ).toMatchObject({ ok: true });
+    expect(await nodeConfig()).toContain(others);
+  });
+
+  test("pscr_e_serve_start_is_written_only_in_the_projects_own_folder_of_the_node", async () => {
+    await registered(SERVE);
+    await withPipelines("fix", "dev");
+    // The folder of the project under the state base is a link elsewhere: the rules are not written through it.
+    const folder = join(base, "projects", "app");
+    const moved = join(tmp, "elsewhere");
+    await rename(folder, moved);
+    await symlink(moved, folder);
+    const was = await readFile(join(moved, "config.yaml"), "utf8");
+    const answer = await admin().setSettings("app", { serve: { start: [{ pipeline: "dev" }] } });
+    expect(answer.ok).toBe(false);
+    expect(await readFile(join(moved, "config.yaml"), "utf8")).toBe(was);
   });
 
   test("yx58_a_save_of_the_settings_keeps_the_grants_of_connectors", async () => {

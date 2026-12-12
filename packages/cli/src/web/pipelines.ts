@@ -191,7 +191,8 @@ export function webPipelines(host: LocalPipelineHost): WebPipelines {
 
   return {
     async proposals() {
-      return (await proposalsOf()).map((p) => ({
+      // A read that fails throws: the stream then skips its tick rather than say every proposal went away.
+      return ((await host.pipelineProposals()) ?? []).map((p) => ({
         name: p.name,
         kind: p.kind,
         hash: hashSource(p.yaml),
@@ -273,7 +274,7 @@ export function webPipelines(host: LocalPipelineHost): WebPipelines {
       let yaml = given;
       if (edits !== undefined && edits.length > 0) {
         try {
-          yaml = editPipelineText(given, edits);
+          yaml = editPipelineText(given, edits, (node) => labelsOf(host.registry, node));
         } catch (error) {
           if (!(error instanceof KodelError)) throw error;
           return { yaml: given, ok: false, issues: [{ message: error.message, path: [] }] };

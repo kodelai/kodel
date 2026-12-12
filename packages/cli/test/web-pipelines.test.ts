@@ -152,6 +152,61 @@ describe("pe1 the pipelines through the node's API", () => {
     expect(check.yaml).toContain("{ from: write-again, to: look }");
   });
 
+  test("pscr_e_a_step_of_any_kind_is_duplicated_by_its_own_labels", async () => {
+    const { call } = await paired(await withPipelines());
+    const example = (name: string) =>
+      readFile(
+        join(import.meta.dir, "..", "..", "..", "examples", "pipelines", `${name}.yaml`),
+        "utf8",
+      );
+    const check = async (yaml: string, slug: string) =>
+      json(
+        await call("POST", "/pipelines/check", {
+          yaml,
+          edits: [{ op: "duplicate_step", slug }],
+        }),
+      ).check;
+    // A ci step succeeds with its own labels: the copy takes its ways on, and no fork comes of it.
+    const github = await example("github");
+    const ci = await check(github, "ci");
+    expect(ci.issues).toEqual([]);
+    expect(ci.ok).toBe(true);
+    // The step a fork starts from: its copy starts the fork, the ways to it are one.
+    const fork = await example("fork");
+    const impl = await check(fork, "impl");
+    expect(impl.issues).toEqual([]);
+    expect(impl.ok).toBe(true);
+    expect(impl.yaml).toContain("{ from: impl, to: impl-copy }");
+    expect(impl.yaml.match(/from: impl, to: impl-copy/g)).toHaveLength(1);
+    // Where the branches meet is not copied here.
+    const meet = await call("POST", "/pipelines/check", {
+      yaml: fork,
+      edits: [{ op: "duplicate_step", slug: "fix" }],
+    });
+    expect(json(meet).check.ok).toBe(false);
+    expect(json(meet).check.issues[0].message).toContain("fork meet");
+  });
+
+  test("pscr_e_a_comment_that_closes_a_step_stays_out_of_its_copy", async () => {
+    const { call } = await paired(await withPipelines());
+    const text = pipeline("review").replace(
+      "    prompt: write it\n",
+      "    prompt: write it\n    # the first draft\n",
+    );
+    const check = json(
+      await call("POST", "/pipelines/check", {
+        yaml: text,
+        edits: [{ op: "duplicate_step", slug: "write" }],
+      }),
+    ).check;
+    expect(check.issues).toEqual([]);
+    expect(check.spec.nodes.map((n: { slug: string }) => n.slug)).toEqual([
+      "write",
+      "write-copy",
+      "look",
+    ]);
+  });
+
   test("pe1_a_save_over_a_text_that_changed_is_refused_and_a_secret_is_never_written", async () => {
     const { call } = await paired(await withPipelines());
     await call("POST", "/pipelines", { yaml: pipeline("review") });

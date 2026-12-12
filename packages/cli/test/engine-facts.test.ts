@@ -23,8 +23,17 @@ describe("pscr_e the facts of the engines", () => {
           throw new Error("not run under the sandbox");
         },
       });
-      expect(facts.claude).toEqual({ installed: true, version: "1.2.3", signed_in: "yes" });
-      expect(facts.codex).toEqual({ installed: false, signed_in: "unknown" });
+      expect(facts.claude).toEqual({
+        installed: true,
+        version: "1.2.3",
+        signed_in: "yes",
+        login: "kodel agent login claude",
+      });
+      expect(facts.codex).toEqual({
+        installed: false,
+        signed_in: "unknown",
+        login: "kodel agent login codex",
+      });
       // opencode may sign in by a key kodel cannot see.
       expect(facts.opencode?.signed_in).toBe("unknown");
     } finally {
@@ -49,6 +58,9 @@ describe("pscr_e the facts of the engines", () => {
       // A probe that does not answer leaves the sign-in unknown, never "no".
       expect(facts.claude).toMatchObject({ installed: true, signed_in: "unknown" });
       expect(asked.some((line) => line.startsWith("claude"))).toBe(true);
+      // Without a sandbox the sign-in is the engine's own, and so is the command that fixes it.
+      expect(facts.claude?.login).toBeDefined();
+      expect(facts.claude?.login).not.toContain("kodel agent login");
     } finally {
       await rm(base, { recursive: true, force: true });
     }
