@@ -4,6 +4,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LocalPipelineHost } from "@kodel-ai/local";
@@ -11,6 +12,7 @@ import { demoApi } from "../src/web/command";
 import { DeviceStore } from "../src/web/devices";
 import { createHandler, type WebApi, type WebResponse } from "../src/web/handler";
 import { stripOf, webPipelines } from "../src/web/pipelines";
+import { startWebServer } from "../src/web/server";
 import { at, sourceOf } from "./web-source";
 
 const HOST = "127.0.0.1:4317";
@@ -88,7 +90,7 @@ async function paired(api: WebApi) {
       body: body === undefined ? "" : JSON.stringify(body),
       ip: "127.0.0.1",
     });
-  return { call, audit };
+  return { call, audit, web, cookie };
 }
 
 const json = (r: WebResponse) => JSON.parse(String(r.body));
@@ -135,6 +137,74 @@ describe("pe1 the pipelines through the node's API", () => {
       }),
     ).check;
     expect(changed).toMatchObject({ ok: true, changes: [{ slug: "write", changes: ["work"] }] });
+  });
+
+  test("pscr_e_the_check_duplicates_a_step_from_the_form", async () => {
+    const { call } = await paired(await withPipelines());
+    const check = json(
+      await call("POST", "/pipelines/check", {
+        yaml: pipeline("review"),
+        edits: [{ op: "duplicate_step", slug: "write", as: "write-again" }],
+      }),
+    ).check;
+    expect(check.ok).toBe(true);
+    expect(check.yaml).toContain("  - slug: write-again\n    kind: agent\n    prompt: write it\n");
+    expect(check.yaml).toContain("{ from: write-again, to: look }");
+  });
+
+  test("pscr_e_a_step_of_any_kind_is_duplicated_by_its_own_labels", async () => {
+    const { call } = await paired(await withPipelines());
+    const example = (name: string) =>
+      readFile(
+        join(import.meta.dir, "..", "..", "..", "examples", "pipelines", `${name}.yaml`),
+        "utf8",
+      );
+    const check = async (yaml: string, slug: string) =>
+      json(
+        await call("POST", "/pipelines/check", {
+          yaml,
+          edits: [{ op: "duplicate_step", slug }],
+        }),
+      ).check;
+    // A ci step succeeds with its own labels: the copy takes its ways on, and no fork comes of it.
+    const github = await example("github");
+    const ci = await check(github, "ci");
+    expect(ci.issues).toEqual([]);
+    expect(ci.ok).toBe(true);
+    // The step a fork starts from: its copy starts the fork, the ways to it are one.
+    const fork = await example("fork");
+    const impl = await check(fork, "impl");
+    expect(impl.issues).toEqual([]);
+    expect(impl.ok).toBe(true);
+    expect(impl.yaml).toContain("{ from: impl, to: impl-copy }");
+    expect(impl.yaml.match(/from: impl, to: impl-copy/g)).toHaveLength(1);
+    // Where the branches meet is not copied here.
+    const meet = await call("POST", "/pipelines/check", {
+      yaml: fork,
+      edits: [{ op: "duplicate_step", slug: "fix" }],
+    });
+    expect(json(meet).check.ok).toBe(false);
+    expect(json(meet).check.issues[0].message).toContain("fork meet");
+  });
+
+  test("pscr_e_a_comment_that_closes_a_step_stays_out_of_its_copy", async () => {
+    const { call } = await paired(await withPipelines());
+    const text = pipeline("review").replace(
+      "    prompt: write it\n",
+      "    prompt: write it\n    # the first draft\n",
+    );
+    const check = json(
+      await call("POST", "/pipelines/check", {
+        yaml: text,
+        edits: [{ op: "duplicate_step", slug: "write" }],
+      }),
+    ).check;
+    expect(check.issues).toEqual([]);
+    expect(check.spec.nodes.map((n: { slug: string }) => n.slug)).toEqual([
+      "write",
+      "write-copy",
+      "look",
+    ]);
   });
 
   test("pe1_a_save_over_a_text_that_changed_is_refused_and_a_secret_is_never_written", async () => {
@@ -196,7 +266,9 @@ describe("pe1 the pipelines through the node's API", () => {
     const { call, audit } = await paired(await withPipelines());
     await host.proposePipeline({ yaml: pipeline("review"), summary: "a review pipeline" });
     const list = json(await call("GET", "/pipelines"));
-    expect(list.proposals).toEqual([{ name: "review", kind: "new", summary: "a review pipeline" }]);
+    expect(list.proposals).toMatchObject([
+      { name: "review", kind: "new", summary: "a review pipeline" },
+    ]);
     const proposal = json(await call("GET", "/proposals/review")).proposal;
     expect(proposal).toMatchObject({ name: "review", kind: "new", yaml: pipeline("review") });
     expect((await call("POST", "/proposals/review/accept", { hash: "nope" })).status).toBe(409);
@@ -239,4 +311,76 @@ describe("pe1 the pipelines through the node's API", () => {
     const found = await host.pipelineFile("fork");
     expect(found && stripOf(found.spec)).toEqual(["agent", ["agent", "agent"], "agent"]);
   });
+});
+
+const loopback = await new Promise<string | undefined>((resolve) => {
+  const probe = createServer();
+  probe.once("error", (error) =>
+    resolve(`a loopback port cannot be bound here (${error.message})`),
+  );
+  probe.listen(0, "127.0.0.1", () => probe.close(() => resolve(undefined)));
+});
+if (loopback !== undefined) console.log(`skipped: the proposals on the node's stream: ${loopback}`);
+
+describe("pscr_e the proposals on the node's stream", () => {
+  test.skipIf(loopback !== undefined)(
+    "pscr_e_a_proposed_pipeline_reaches_the_node_stream_with_its_hash",
+    async () => {
+      const api = await withPipelines();
+      const { web, cookie } = await paired(api);
+      const server = startWebServer({
+        handler: web,
+        source: sourceOf([{ api }]),
+        keepAliveMs: 60_000,
+        pollMs: 30,
+      });
+      await new Promise<void>((resolve) => server.server.listen(0, "127.0.0.1", () => resolve()));
+      try {
+        const address = server.server.address();
+        const port = typeof address === "object" && address !== null ? address.port : 0;
+        const res = await fetch(`http://127.0.0.1:${port}/v1/events`, {
+          headers: { cookie, host: HOST },
+        });
+        const reader = res.body?.getReader();
+        if (!reader) throw new Error("no stream");
+        const decoder = new TextDecoder();
+        const box = { text: "" };
+        void (async () => {
+          for (;;) {
+            const chunk = await reader.read().catch(() => undefined);
+            if (chunk === undefined || chunk.done) return;
+            box.text += decoder.decode(chunk.value, { stream: true });
+          }
+        })();
+        const frames = () =>
+          box.text
+            .split("\n\n")
+            .filter((f) => f.startsWith("event: pipeline_proposals\n"))
+            .map((f) => JSON.parse(f.slice(f.indexOf("data: ") + 6)));
+        const until = async (done: () => boolean) => {
+          const end = Date.now() + 5_000;
+          while (!done() && Date.now() < end) await new Promise((r) => setTimeout(r, 10));
+        };
+        await host.proposePipeline({ yaml: pipeline("review"), summary: "a review pipeline" });
+        await until(() => frames().some((f) => f.proposals.length > 0));
+        const proposal = (await api.pipelines?.proposal("review"))?.hash;
+        expect(frames().at(-1)).toMatchObject({
+          project: api.project,
+          proposals: [{ name: "review", kind: "new", hash: proposal }],
+        });
+        // A proposal replaced under the same name is sent again, with its new hash.
+        await host.proposePipeline({
+          yaml: pipeline("review", "write it twice"),
+          summary: "again",
+        });
+        await until(() => frames().at(-1)?.proposals[0]?.hash !== proposal);
+        const again = (await api.pipelines?.proposal("review"))?.hash;
+        expect(again).not.toBe(proposal);
+        expect(frames().at(-1)?.proposals).toMatchObject([{ name: "review", hash: again }]);
+        await reader.cancel().catch(() => undefined);
+      } finally {
+        await server.close(100);
+      }
+    },
+  );
 });

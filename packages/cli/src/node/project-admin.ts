@@ -32,20 +32,25 @@ import {
   hasMarker,
   localRegistry,
   locateProject,
+  nodeProjectFolder,
   pipelinePlace,
   projectHome,
   readProjectSettings,
   readRegistry,
+  readServeStart,
   readSourcePolicies,
   realPath,
   removeProject,
   resolveBase,
   SAFE_CONFIG,
+  type ServeStartRule,
+  serveStartText,
   setProjectsFolder,
   taskStoreRoot,
   updateProjectSettings,
   withSettingsLock,
   writeProjectSettings,
+  writeServeStart,
 } from "@kodel-ai/local";
 import {
   type EngineView,
@@ -333,6 +338,33 @@ const settingsPatchSchema = z
       .strict()
       .refine((sync) => Object.keys(sync).length > 0)
       .optional(),
+    // The keys of a rule are the config's own; its values are checked by the parser of the config when it is written.
+    serve: z
+      .object({
+        start: z
+          .array(
+            z
+              .object({
+                pipeline: z.string().min(1).max(64),
+                engine: z.string().min(1).max(32).optional(),
+                match: z
+                  .object({
+                    source: z.array(z.string().max(32)).optional(),
+                    status: z.array(z.string().max(64)).optional(),
+                    priority: z.array(z.string().max(64)).optional(),
+                    parent: z.string().max(64).optional(),
+                    approval: z.enum(["required", "any"]).optional(),
+                  })
+                  .strict()
+                  .optional(),
+              })
+              .strict(),
+          )
+          .max(64)
+          .nullable(),
+      })
+      .strict()
+      .optional(),
   })
   .strict()
   .refine(
@@ -341,7 +373,8 @@ const settingsPatchSchema = z
       patch.agents !== undefined ||
       patch.pipelines !== undefined ||
       patch.repositories !== undefined ||
-      patch.sync !== undefined,
+      patch.sync !== undefined ||
+      patch.serve !== undefined,
   );
 
 const addSchema = z.object({ path: z.string(), id: z.string().optional() }).strict();
@@ -1236,7 +1269,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         return fail(
           400,
           "bad_request",
-          `only tasks.store (home or project), tasks.sources, tasks.default_create, agents.max, agents.max_runs, agents.max_parallel (1 to 64; max may be null), pipelines.store (home or project, with bring to copy the pipelines over), repositories (each name with its default_branch), sync.enabled and sync.interval_s (${SYNC_INTERVAL_MIN_S} to ${SYNC_INTERVAL_MAX_S}) can be set here`,
+          `only tasks.store (home or project), tasks.sources, tasks.default_create, agents.max, agents.max_runs, agents.max_parallel (1 to 64; max may be null), pipelines.store (home or project, with bring to copy the pipelines over), repositories (each name with its default_branch), sync.enabled and sync.interval_s (${SYNC_INTERVAL_MIN_S} to ${SYNC_INTERVAL_MAX_S}) and serve.start (rules of pipeline, engine and match) can be set here`,
         );
       }
       const found = await homeOf(id);
@@ -1325,7 +1358,23 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
             }
           }
           const before = await pipelinePlace(home.root, { home });
+          const rules = parsed.data.serve?.start;
+          if (rules !== undefined) {
+            // The rules name pipelines of the place they are kept in: a move of that place is a save of its own.
+            if (parsed.data.pipelines !== undefined) {
+              return fail(
+                422,
+                "settings_invalid",
+                "change where the pipelines are kept and the serve.start rules in two saves",
+              );
+            }
+            const refused = await serveStartProblem(id, home, before, next, rules);
+            if (refused !== undefined) return refused;
+            // Checked by the parser of the config before anything is written.
+            await serveStartText(home.folder, rules);
+          }
           const written = await writeProjectSettings(home, next);
+          if (rules !== undefined) await writeServeStart(home.folder, rules);
           // At the person's word, the pipelines of the place left are copied into the new one when it has none.
           const to = parsed.data.pipelines?.store;
           if (parsed.data.pipelines?.bring === true && to !== undefined && to !== before.store) {
@@ -1571,6 +1620,12 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         agents: settings.agents,
         pipelines: { store: place.store, chosen: place.chosen },
         sync: settings.sync,
+        serve: await readServeStart(home.folder).then(
+          (start) => (start === undefined ? {} : { start }),
+          (error: unknown) => ({
+            problem: redactText(error instanceof Error ? error.message : String(error)),
+          }),
+        ),
       },
       folder: tilde(home.root),
       tasks_folder: tilde(folder),
@@ -1581,6 +1636,54 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       },
       adapters: createTaskRegistry(home.folder).kinds(),
     };
+  }
+
+  /**
+   * Why the window may not write these `serve.start` rules: a project whose config is not the node's own (it would be a
+   * file of the checkout), a pipeline the project does not have, a source it does not keep.
+   */
+  async function serveStartProblem(
+    id: string,
+    home: Awaited<ReturnType<typeof projectHome>>,
+    place: Awaited<ReturnType<typeof pipelinePlace>>,
+    next: ProjectSettings,
+    rules: ServeStartRule[] | null,
+  ): Promise<AdminFailure | undefined> {
+    // Only the project's own folder of the node: a home found another way (a `project_id` in the checkout's config)
+    // is not the place the person's rules of this project are kept.
+    if (
+      (await realOrSelf(home.folder)) !== (await realOrSelf(nodeProjectFolder(options.base, id)))
+    ) {
+      return fail(
+        409,
+        "config_in_checkout",
+        "the serve block of this project is in its checkout's .kodel/config.yaml: change it there",
+      );
+    }
+    const pipelines = new Set(
+      (await readdir(place.dir).catch(() => [] as string[]))
+        .filter((n) => n.endsWith(".yaml") || n.endsWith(".yml"))
+        .map((n) => n.replace(/\.ya?ml$/, "")),
+    );
+    const sources = new Set(next.tasks.sources.map((s) => s.name));
+    for (const [n, rule] of (rules ?? []).entries()) {
+      if (!pipelines.has(rule.pipeline)) {
+        return fail(
+          422,
+          "settings_invalid",
+          `serve.start.${n}: the project has no pipeline "${rule.pipeline}"`,
+        );
+      }
+      const unknown = rule.match?.source?.find((name) => !sources.has(name));
+      if (unknown !== undefined) {
+        return fail(
+          422,
+          "settings_invalid",
+          `serve.start.${n}.match.source: the project has no task source "${unknown}"`,
+        );
+      }
+    }
+    return undefined;
   }
 
   /** A refusal of the settings in kodel's words (a CONFIG_INVALID names the file and the key, nothing else). */
