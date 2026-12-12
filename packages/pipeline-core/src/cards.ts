@@ -391,6 +391,7 @@ const SNAPSHOTS = {
       scope: z.enum(["node", "project", "app"]),
       project: projectId.optional(),
       state: z.enum(["waits", "applied", "discarded", "replaced"]),
+      by: z.enum(["manager", "mcp"]),
       groups: z
         .array(
           z

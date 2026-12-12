@@ -72,6 +72,8 @@ function ProjectsFolder(props: {
       setValue(next.projects_folder);
     } catch (e) {
       setError(messageOf(e));
+      const now = await api.nodeSettings().catch(() => undefined);
+      if (now !== undefined) props.onChange(now);
     } finally {
       setBusy(false);
     }

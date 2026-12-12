@@ -27,9 +27,11 @@ import { ProjectSecrets } from "../project-secrets";
 import {
   type ProjectHome,
   readProjectSettings,
+  taskStoreRoot,
   withSettingsLock,
   writeProjectSettings,
 } from "../project-settings";
+import { createTaskRegistry } from "../tasks";
 
 /** A project the settings are of: its id on the node and its folder under the state base. */
 export interface SettingsProject {
@@ -271,11 +273,30 @@ async function nextSettings(
     unknown
   >;
   for (const change of changes) setAt(raw, change.path, change.to);
+  let next: ReturnType<typeof parseProjectSettings>;
   try {
-    return parseProjectSettings(raw);
+    next = parseProjectSettings(raw);
   } catch (error) {
     throw invalid(error);
   }
+  // Where the tasks are kept moved: each source is checked as the tracker reads it there, before anything is written.
+  if (changes.some((c) => c.path.join(".") === "tasks.store")) {
+    const kinds = createTaskRegistry(taskStoreRoot(home, next));
+    for (const source of next.tasks.sources) {
+      if (source.kind.startsWith("plugin:") && source.from !== undefined) continue;
+      try {
+        await kinds.create(source.kind, {
+          options: source.options,
+          ...(source.prefix === undefined ? {} : { prefix: source.prefix }),
+          clock: Date.now,
+          random: Math.random,
+        });
+      } catch (error) {
+        throw invalid(new Error(`tasks.sources (${source.name}): ${(error as Error).message}`));
+      }
+    }
+  }
+  return next;
 }
 
 /** The node's registry (`projects.yaml`): written through its own lock and its guard of the `manager:` block. */

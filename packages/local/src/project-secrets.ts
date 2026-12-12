@@ -221,7 +221,7 @@ export class ProjectSecrets {
   /** Which of the names are set here; never the values. */
   async status(names: readonly string[]): Promise<Record<string, boolean>> {
     const { secrets } = await this.read();
-    return Object.fromEntries(names.map((n) => [n, secrets[n] !== undefined]));
+    return Object.fromEntries(names.map((n) => [n, Object.hasOwn(secrets, n)]));
   }
 
   /** The value a secret stands for now: its own, or the node's sign-in it links to (none when signed out). */

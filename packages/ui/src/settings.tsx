@@ -106,7 +106,7 @@ export function ProjectSettingsScreen(props: {
     setError(undefined);
     try {
       const { values, sources, bring } = changeOf(view.settings, draft);
-      if (sources !== undefined) await api.setTaskSources(project, sources);
+      // The values first: they are what may have changed elsewhere since; the list of sources after them.
       if (values.length > 0) {
         await api.changeSettings({
           scope: "project",
@@ -115,12 +115,16 @@ export function ProjectSettingsScreen(props: {
           ...(bring ? { follow: { bring_pipelines: true } } : {}),
         });
       }
+      if (sources !== undefined) await api.setTaskSources(project, sources);
       const next = await api.projectSettings(project);
       setView(next);
       setDraft(draftOf(next.settings));
       setSaved(true);
     } catch (e) {
       setError(messageOf(e));
+      // What the node holds now: a second save is made from it, not from what was shown before.
+      const next = await api.projectSettings(project).catch(() => undefined);
+      if (next !== undefined) setView(next);
     } finally {
       setBusy(false);
     }

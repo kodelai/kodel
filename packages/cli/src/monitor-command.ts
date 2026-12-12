@@ -446,9 +446,11 @@ export async function openMonitorSource(input: {
   // The settings proposals of this project of the node, and the node's own (TASK-9W9E).
   const nodeId = (await nodeProjectOf(base, root).catch(() => undefined))?.id;
   const settingsProposals = async () => {
-    return (await listSettingsProposals(base)).filter(
-      (p) => p.decision === undefined && (p.scope !== "project" || p.project === nodeId),
-    );
+    // A proposal of the node is listed in each project with words of kodel's, not the proposer's title: a client that
+    // sees only this project learns no more of the node than that a change of it waits.
+    return (await listSettingsProposals(base))
+      .filter((p) => p.decision === undefined && (p.scope !== "project" || p.project === nodeId))
+      .map((p) => (p.scope === "project" ? p : { ...p, title: "a change of the node's settings" }));
   };
   return createEventSource({
     project: input.place.projectId ?? root,

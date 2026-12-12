@@ -171,7 +171,10 @@ export function VoiceSettingsSection() {
                     values: [{ setting: "node.voice.default", from: view.default ?? null, to: id }],
                   })
                   .then(() => api.voiceSettings())
-                  .then(setView, (e: unknown) => setError(messageOf(e)))
+                  .then(setView, (e: unknown) => {
+                    setError(messageOf(e));
+                    void api.voiceSettings().then(setView, () => undefined);
+                  })
               }
             />
           </div>
@@ -339,6 +342,9 @@ function ProviderCard(props: {
     } catch (e) {
       if (codeOf(e) === "voice_key_refused") setKeyError(messageOf(e));
       else setError(messageOf(e));
+      // What the node holds now: a second save is made from it.
+      const now = await api.voiceSettings().catch(() => undefined);
+      if (now !== undefined) props.onView(now);
       return false;
     } finally {
       setBusy(false);

@@ -21,6 +21,7 @@ const view: ProposalView = {
   scope: "project",
   project: "etude",
   state: "waits",
+  by: "manager",
   proposed_at: 1,
   groups: [
     {

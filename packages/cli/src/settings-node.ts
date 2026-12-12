@@ -91,14 +91,26 @@ function voiceStore(options: NodeSettingsOptions): ValueStore {
           key: credential.value ?? "",
         });
       }
+      // One save a provider: when one fails after another was saved, the change is said to be partly written.
+      let saved = 0;
+      const partly = (result: { ok: false; code: string; message: string }) =>
+        saved === 0
+          ? refusal(result)
+          : new KodelError(
+              "SETTINGS_WRITE_FAILED",
+              `${result.message}; what was saved of the voice before it stays: see Voice in the node's settings`,
+              undefined,
+              { reason: result.code },
+            );
       for (const [provider, patch] of patches) {
         const by = credentials.find((c) => c.name === provider)?.by ?? "settings";
         const result = await voice.save(provider, patch, by);
-        if (!result.ok) throw refusal(result);
+        if (!result.ok) throw partly(result);
+        saved++;
       }
       if (defaultTo !== undefined) {
         const result = await voice.setDefault(defaultTo.to ?? null);
-        if (!result.ok) throw refusal(result);
+        if (!result.ok) throw partly(result);
       }
     },
   };
@@ -177,6 +189,14 @@ const dockerAnswers = () =>
 
 export function nodeSettingsService(options: NodeSettingsOptions): SettingsService {
   const base = options.base;
+  // Asked of Docker once in a while, not for every line of every proposal shown.
+  let docker: { at: number; ok: Promise<boolean> } | undefined;
+  const dockerNow = () => {
+    if (docker === undefined || Date.now() - docker.at > 15_000) {
+      docker = { at: Date.now(), ok: (options.docker ?? dockerAnswers)() };
+    }
+    return docker.ok;
+  };
   return createSettingsService({
     base,
     async project(id) {
@@ -202,7 +222,7 @@ export function nodeSettingsService(options: NodeSettingsOptions): SettingsServi
     },
     async hint(check) {
       if (check !== "docker_ready") return undefined;
-      const ok = await (options.docker ?? dockerAnswers)();
+      const ok = await dockerNow();
       return ok
         ? { ok: true, text: "Docker is running on this machine." }
         : {

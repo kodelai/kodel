@@ -3446,7 +3446,10 @@ export function createHandler(options: HandlerOptions): Handler {
             ...(project === undefined ? {} : { project }),
             ...(section === undefined ? {} : { section }),
           });
-          const interrupted = await settings.interrupted();
+          const interrupted = await settings.interrupted({
+            scope,
+            ...(project === undefined ? {} : { project }),
+          });
           return json(200, {
             ok: true,
             settings: views,

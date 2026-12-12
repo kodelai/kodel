@@ -157,6 +157,7 @@ export async function callSettingsTool(
     if (typeof named === "object") return named;
     const views = await settings.view({
       scope: parsed.data.scope,
+      node: context.everyProject,
       ...(named === undefined ? {} : { project: named }),
       ...(parsed.data.section === undefined ? {} : { section: parsed.data.section }),
       ...(parsed.data.topic === undefined ? {} : { topic: parsed.data.topic }),
@@ -179,6 +180,7 @@ export async function callSettingsTool(
     if (typeof named === "object") return named;
     const { proposal, replaced } = await settings.propose({
       scope: parsed.data.scope,
+      node: context.everyProject,
       ...(named === undefined ? {} : { project: named }),
       title: parsed.data.title,
       summary: parsed.data.summary,

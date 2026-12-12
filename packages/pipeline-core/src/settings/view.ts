@@ -106,6 +106,8 @@ export interface ProposalView {
   scope: SettingScope;
   project?: string;
   state: "waits" | "applied" | "discarded" | "replaced";
+  /** Who proposed it: a manager conversation of the node, or an MCP client over HTTP. */
+  by: "manager" | "mcp";
   groups: ProposalGroupView[];
   proposed_at: number;
   decided_at?: number;

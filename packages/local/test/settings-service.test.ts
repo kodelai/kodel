@@ -215,7 +215,7 @@ describe("the settings service (TASK-9W9E)", () => {
       ),
     ).toBe("SETTINGS_WRITE_FAILED");
     expect(await readFile(join(folder, "config.yaml"), "utf8")).toContain("mode: off");
-    expect(await twoStores.interrupted()).toBeUndefined();
+    expect(await twoStores.interrupted({ scope: "project", project: "etude" })).toBeUndefined();
   });
 
   test("9w9e_a_proposal_is_accepted_with_an_edit_and_a_dropped_line", async () => {
@@ -333,5 +333,110 @@ describe("the settings service (TASK-9W9E)", () => {
     ]);
     await s.accept(proposal.id, { by: "laptop" });
     expect(await readFile(join(folder, "config.yaml"), "utf8")).not.toContain("storage");
+  });
+
+  test("9w9e_a_value_is_kept_as_its_schema_reads_it", async () => {
+    await service().change({
+      scope: "node",
+      values: [
+        { setting: "node.sandbox.mode", from: "disk", to: "docker" },
+        { setting: "node.sandbox.docker.image", from: null, to: "  kodel/agent:1  " },
+      ],
+      by: "laptop",
+    });
+    expect((await readRegistry(base)).executor?.sandbox?.docker?.image).toBe("kodel/agent:1");
+  });
+
+  test("9w9e_a_connection_that_does_not_see_every_project_gets_no_node_setting", async () => {
+    const s = service();
+    const views = await s.view({
+      scope: "project",
+      project: "etude",
+      topic: "isolation",
+      node: false,
+    });
+    expect(views.some((v) => v.id.startsWith("node."))).toBe(false);
+    expect(
+      await codeOf(
+        s.view({ scope: "project", project: "etude", ids: ["node.autostart"], node: false }),
+      ),
+    ).toBe("INVALID_ARGUMENTS");
+    expect(
+      await codeOf(
+        s.propose({
+          scope: "project",
+          project: "etude",
+          title: "t",
+          summary: "",
+          lines: [{ setting: "node.sandbox.mode", to: "none" }],
+          by: { access: "mcp" },
+          node: false,
+        }),
+      ),
+    ).toBe("INVALID_ARGUMENTS");
+  });
+
+  test("9w9e_mcp_clients_fill_no_more_than_their_share_of_the_waiting_proposals", async () => {
+    const s = service();
+    const one = (n: number) =>
+      s.propose({
+        scope: "project",
+        project: "etude",
+        title: `t${n}`,
+        summary: "",
+        lines: [{ setting: "project.agents.max_runs", to: n + 2 }],
+        by: { access: "mcp" },
+      });
+    for (let n = 0; n < 5; n++) await one(n);
+    expect(await codeOf(one(5))).toBe("INVALID_ARGUMENTS");
+    expect((await s.proposals())[0]?.by).toBe("mcp");
+  });
+
+  test("9w9e_a_proposal_of_a_project_the_node_no_longer_serves_is_still_listed", async () => {
+    const s = service();
+    await s.propose({
+      scope: "project",
+      project: "etude",
+      title: "t",
+      summary: "",
+      lines: [{ setting: "project.worktree.mode", to: "auto" }],
+      by: {},
+    });
+    const gone = service({ project: async () => undefined });
+    const list = await gone.proposals();
+    expect(list).toHaveLength(1);
+    expect(list[0]?.groups[0]?.rows[0]).toMatchObject({
+      setting: "project.worktree.mode",
+      was: "off",
+    });
+  });
+
+  test("9w9e_one_proposal_is_accepted_once_at_a_time_and_a_secret_name_is_checked", async () => {
+    const s = service();
+    const { proposal } = await s.propose({
+      scope: "project",
+      project: "etude",
+      title: "t",
+      summary: "",
+      lines: [{ setting: "project.worktree.mode", to: "auto" }],
+      by: {},
+    });
+    const both = await Promise.allSettled([
+      s.accept(proposal.id, { by: "a" }),
+      s.accept(proposal.id, { by: "b" }),
+    ]);
+    expect(both.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(
+      await codeOf(
+        s.propose({
+          scope: "project",
+          project: "etude",
+          title: "t",
+          summary: "",
+          lines: [{ setting: "project.secrets.__proto__", stored: "remove" }],
+          by: {},
+        }),
+      ),
+    ).toBe("INVALID_ARGUMENTS");
   });
 });

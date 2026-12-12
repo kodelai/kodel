@@ -28,7 +28,9 @@ const KEEP_DECIDED = 50;
 const folder = (base: string) => join(base, "settings");
 const proposalsDir = (base: string) => join(folder(base), "proposals");
 export const historyFile = (base: string) => join(folder(base), "history.jsonl");
-const pendingFile = (base: string) => join(folder(base), "pending.json");
+/** One mark per place a change is made in: the node, or a project, so a change of one never clears another's. */
+const pendingFile = (base: string, key: string) =>
+  join(folder(base), `pending-${encodeURIComponent(key)}.json`);
 
 export async function readProposal(
   base: string,
@@ -97,19 +99,32 @@ export interface PendingChange {
 }
 
 /** Mark a change as being written; the mark stays only when the process dies in the middle. */
+const keyOf = (pending: { scope: string; project?: string }) =>
+  pending.scope === "project" && pending.project !== undefined
+    ? `project-${pending.project}`
+    : "node";
+
 export async function markPending(base: string, pending: PendingChange): Promise<void> {
   await mkdir(folder(base), { recursive: true, mode: 0o700 });
-  await writeAtomic(pendingFile(base), `${JSON.stringify({ v: 1, ...pending })}\n`);
+  await writeAtomic(pendingFile(base, keyOf(pending)), `${JSON.stringify({ v: 1, ...pending })}\n`);
 }
 
-export async function clearPending(base: string): Promise<void> {
-  await rm(pendingFile(base), { force: true });
+export async function clearPending(
+  base: string,
+  where: { scope: string; project?: string },
+): Promise<void> {
+  await rm(pendingFile(base, keyOf(where)), { force: true });
 }
 
 /** A change a process left half written, if one did. */
-export async function readPending(base: string): Promise<PendingChange | undefined> {
+export async function readPending(
+  base: string,
+  where: { scope: string; project?: string },
+): Promise<PendingChange | undefined> {
   try {
-    const raw = JSON.parse(await readFile(pendingFile(base), "utf8")) as Partial<PendingChange>;
+    const raw = JSON.parse(
+      await readFile(pendingFile(base, keyOf(where)), "utf8"),
+    ) as Partial<PendingChange>;
     if (typeof raw.at !== "number" || !Array.isArray(raw.settings)) return undefined;
     return {
       at: raw.at,

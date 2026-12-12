@@ -105,6 +105,29 @@ describe("TASK-9W9E settings tools of the manager", () => {
     expect(
       await callManagerNodeTool(limited, "settings_get", { scope: "project", project: "etude" }),
     ).toMatchObject({ ok: true });
+    // Nor through the project: its ids, its topic, a line of the node in a project's proposal.
+    expect(
+      await callManagerNodeTool(limited, "settings_get", {
+        scope: "project",
+        project: "etude",
+        ids: ["node.sandbox.mode"],
+      }),
+    ).toMatchObject({ ok: false });
+    const topic = await callManagerNodeTool(limited, "settings_get", {
+      scope: "project",
+      project: "etude",
+      topic: "isolation",
+    });
+    expect(JSON.stringify(topic)).not.toContain("node.sandbox.mode");
+    expect(
+      await callManagerNodeTool(limited, "settings_propose_change", {
+        scope: "project",
+        project: "etude",
+        title: "t",
+        summary: "",
+        changes: [{ setting: "node.sandbox.mode", to: "none" }],
+      }),
+    ).toMatchObject({ ok: false });
   });
 
   test("9w9e_propose_keeps_a_proposal_and_shows_its_card", async () => {

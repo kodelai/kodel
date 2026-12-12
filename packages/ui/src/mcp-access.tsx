@@ -117,6 +117,7 @@ export function McpAccessSection() {
       await load();
     } catch (e) {
       setError(messageOf(e));
+      await load().catch(() => undefined);
     } finally {
       setBusy(false);
     }

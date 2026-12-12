@@ -1039,6 +1039,7 @@ describe("TASK-9W9E the card of a settings proposal", () => {
     scope: "project",
     project: PROJECT,
     state: "waits",
+    by: "manager",
     proposed_at: NOW,
     groups: [
       {

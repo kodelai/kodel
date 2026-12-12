@@ -423,6 +423,8 @@ export async function callManagerNodeTool(
       return await callSettingsTool(deps.settings, name, raw, {
         projects: projects.map((p) => p.id),
         everyProject: access === undefined || access.projects === "all",
+        // A client over HTTP: its proposals say so, and are held to their own cap.
+        ...(access === undefined ? {} : { access: "mcp" }),
         ...(deps.session?.() === undefined ? {} : { session: deps.session?.() as string }),
         showCard: async (proposal) =>
           (await callCardTool(deps, projects, "show_settings_proposal", { proposal }, signal)).ok,

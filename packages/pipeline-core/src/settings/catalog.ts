@@ -123,6 +123,7 @@ const projectConfig: SettingDef[] = [
     label: "Own worktree for each run",
     help: "On: each run works in a git worktree of its own. Off: runs work in the project's checkout.",
     warning: "Off: runs change the files of your checkout directly.",
+    widens: true,
     effect: "next_run",
     kind: "value",
     control: choice(["auto", "off"], { auto: "On", off: "Off" }),
@@ -138,6 +139,9 @@ const projectConfig: SettingDef[] = [
     optional: true,
     label: "Where the worktrees are made",
     help: "Relative to the repository or absolute. Empty: in the node's folder of workspaces.",
+    warning:
+      "Runs work where this says: a folder outside the workspaces is not cleaned and may be shared.",
+    widens: true,
     effect: "next_run",
     kind: "value",
     control: { kind: "text", empty: "the node's folder of workspaces" },
@@ -153,6 +157,9 @@ const projectConfig: SettingDef[] = [
     default: "ask",
     label: "A pipeline with changes not committed",
     help: "What a run uses when its pipeline file has changes that are not committed.",
+    warning:
+      "The file as it is: a run uses changes of the pipeline nobody committed, an agent's too.",
+    widens: true,
     effect: "next_run",
     kind: "value",
     control: choice(["ask", "working", "committed"], {
@@ -561,6 +568,8 @@ const registry: SettingDef[] = [
     optional: true,
     label: "Folder of workspaces",
     help: "Where the node makes the workspaces of tasks. Empty: ~/kodel-workspaces.",
+    warning: "Agents work and write in this folder.",
+    widens: true,
     effect: "next_run",
     kind: "value",
     control: { kind: "text", empty: "~/kodel-workspaces" },
@@ -609,6 +618,7 @@ const registry: SettingDef[] = [
     path: ["manager", "instructions"],
     schema: z
       .string()
+      .refine((value) => value.trim() !== "", "empty: take them away instead")
       .refine(
         (value) => new TextEncoder().encode(value).length <= MANAGER_INSTRUCTIONS_BYTES,
         `at most ${MANAGER_INSTRUCTIONS_BYTES} bytes`,
@@ -616,6 +626,8 @@ const registry: SettingDef[] = [
     optional: true,
     label: "Instructions to every manager",
     help: "Told to every manager conversation of the node, after kodel's rules.",
+    warning: "Every manager conversation is told this: it steers what the managers do.",
+    widens: true,
     effect: "now",
     kind: "value",
     control: { kind: "text", multiline: true, empty: "none" },
@@ -880,3 +892,15 @@ export const SECTION_LABELS: Readonly<Record<string, string>> = {
   voice: "Voice",
   mcp: "MCP access",
 };
+
+/** The value as the setting keeps it (trimmed where its schema trims), or why it cannot be one. */
+export function settingValueOf(
+  def: SettingDef,
+  value: unknown,
+): { ok: true; value: unknown } | { ok: false; problem: string } {
+  const problem = settingValueProblem(def, value);
+  if (problem !== undefined) return { ok: false, problem };
+  if (value === null) return { ok: true, value: null };
+  const parsed = def.schema.safeParse(value);
+  return parsed.success ? { ok: true, value: parsed.data } : { ok: true, value };
+}

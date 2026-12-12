@@ -99,6 +99,8 @@ export function SettingsProposalBody(props: {
   }, [props.view.id]);
 
   const waits = view.state === "waits";
+  // Said above the lines, whatever the title says: the rows that let agents do more.
+  const widening = view.groups.flatMap((g) => g.rows.filter((r) => r.widens).map((r) => r.label));
   const problem = waits ? acceptProblem(view, draft) : undefined;
   const count = appliedCount(view, draft);
 
@@ -154,6 +156,7 @@ export function SettingsProposalBody(props: {
             {waits ? "!" : view.state === "applied" ? "✓" : "·"}
           </span>
           <span>{waits ? "Settings proposed" : "Settings"}</span>
+          <span>· by {view.by === "mcp" ? "an MCP client" : "the manager"}</span>
           {waits ? null : (
             <span>
               ·{" "}
@@ -165,8 +168,13 @@ export function SettingsProposalBody(props: {
           <span class="uc-ref">{view.id}</span>
         </div>
         <div class="uc-gtitle">
-          <span>{view.title}</span>
+          <span title="In the words of whoever proposed it: the lines below are what changes">
+            {view.title}
+          </span>
         </div>
+        {waits && widening.length > 0 ? (
+          <div class="uc-warn uc-setnote">Widens what agents may do: {widening.join(", ")}.</div>
+        ) : null}
         <div class="uc-setgroups">
           {view.groups.map((group) => {
             const rows = group.rows.filter((row) =>

@@ -36,10 +36,12 @@ import {
   settingId,
   settingPath,
   settingsOf,
+  settingValueOf,
   settingValueProblem,
   settingView,
 } from "@kodel-ai/pipeline-core/settings";
 import { bringPipelines, pipelinePlace } from "../pipeline-store";
+import { secretNameProblem } from "../project-secrets";
 import { readProjectSettings } from "../project-settings";
 import {
   appendHistory,
@@ -91,6 +93,8 @@ export interface SettingsQuery {
   section?: string;
   topic?: string;
   ids?: readonly string[];
+  /** A connection that does not see every project reads no setting of the node (default: it may). */
+  node?: boolean;
 }
 
 /** A line of a proposal as a manager gives it. */
@@ -106,7 +110,12 @@ export interface ProposeInput {
   summary: string;
   lines: readonly ProposeLine[];
   by: { session?: string; access?: string };
+  /** A connection that does not see every project proposes no setting of the node (default: it may). */
+  node?: boolean;
 }
+
+/** The most proposals of MCP clients (no conversation of the node) that wait at once, so they never fill the node's. */
+export const MAX_WAITING_REMOTE_PROPOSALS = 5;
 
 export interface AcceptInput {
   /** A value the person chose in place of the proposed one (`null` empties an optional one). */
@@ -170,7 +179,11 @@ export interface SettingsService {
   ): Promise<{ proposal: SettingsProposal; applied: Applied[] }>;
   discard(id: string, by: string): Promise<SettingsProposal>;
   change(input: ChangeInput): Promise<Applied[]>;
-  interrupted(): Promise<PendingChange | undefined>;
+  /** A change of this place (the node, or a project) that a process left half written. */
+  interrupted(where: {
+    scope: "node" | "project";
+    project?: string;
+  }): Promise<PendingChange | undefined>;
 }
 
 export function createSettingsService(deps: SettingsServiceDeps): SettingsService {
@@ -233,6 +246,10 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
     }
     for (const param of found.def.params ?? []) {
       const value = found.params[param] ?? "";
+      if (param === "secret") {
+        const problem = secretNameProblem(value);
+        if (problem !== undefined) throw new KodelError("INVALID_ARGUMENTS", `${id}: ${problem}`);
+      }
       const known = await paramsOf(param, ctx);
       if (known.valid !== "any" && !known.valid.includes(value)) {
         throw new KodelError("INVALID_ARGUMENTS", `${id}: there is no ${param} ${value}`);
@@ -345,6 +362,16 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
   /** What a setting is now: its stored value, or its default. */
   const effective = (def: SettingDef, stored: unknown): unknown => stored ?? def.default;
 
+  /** What is in force: the stored value, else the store's fallback (the node's flag), else the default. */
+  async function inForce(ctx: StoreContext, item: Resolved, stored: unknown): Promise<unknown> {
+    if (stored !== undefined) return stored;
+    const fallback = await values[item.def.store]?.fallback?.(
+      ctx,
+      settingPath(item.def, item.params),
+    );
+    return fallback !== undefined ? fallback.value : item.def.default;
+  }
+
   /** The settings a value requires that have none, given the other values of the change. */
   async function missingRequired(
     ctx: StoreContext,
@@ -403,12 +430,14 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
       normalized.push(sameValue(inForce, c.from) ? { ...c, from: undefined } : c);
     }
     changes = normalized;
-    // 1. Checked whole, and the history's line encoded, before anything is written.
-    for (const change of changes) {
-      const problem = settingValueProblem(change.item.def, nullable(change.to));
-      if (problem !== undefined)
-        throw new KodelError("SETTINGS_INVALID", `${change.item.def.label}: ${problem}`);
-    }
+    // 1. Checked whole, and the history's line encoded, before anything is written; a value is kept as its schema
+    // reads it (a line trimmed).
+    changes = changes.map((change) => {
+      const checked = settingValueOf(change.item.def, nullable(change.to));
+      if (!checked.ok)
+        throw new KodelError("SETTINGS_INVALID", `${change.item.def.label}: ${checked.problem}`);
+      return { ...change, to: absent(checked.value) };
+    });
     for (const s of stored) {
       if (s.action !== "set") continue;
       if (s.value === undefined || s.value === "") {
@@ -556,7 +585,11 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
           undone = false;
         }
       }
-      if (undone) await clearPending(deps.base);
+      if (undone)
+        await clearPending(deps.base, {
+          scope,
+          ...(ctx.project === undefined ? {} : { project: ctx.project.id }),
+        });
       if (written.length > 0 && touched.length > 0)
         await deps.changed?.(touched, ctx).catch(() => undefined);
       if (
@@ -569,7 +602,10 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
         `${error instanceof Error ? error.message : String(error)}${undone ? "; what was written before it was set back" : "; some of it may be written: see the settings"}`,
       );
     }
-    await clearPending(deps.base);
+    await clearPending(deps.base, {
+      scope,
+      ...(ctx.project === undefined ? {} : { project: ctx.project.id }),
+    });
     await deps.changed?.(touched, ctx).catch(() => undefined);
     // 5. The history; the change stands even when its line cannot be appended.
     await appendHistory(deps.base, line).catch(() => undefined);
@@ -579,6 +615,7 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
   async function rowsOf(
     proposal: SettingsProposal,
     ctx: StoreContext,
+    reads = true,
   ): Promise<ProposalGroupView[]> {
     const waiting = proposal.decision === undefined;
     const items: { line: ProposalLine; item: Resolved }[] = [];
@@ -593,18 +630,20 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
         continue;
       items.push({ line, item: { def: found.def, params: found.params, id: line.setting } });
     }
-    const now = waiting
-      ? await readValues(
-          ctx,
-          items.map((i) => i.item),
-        )
-      : new Map<string, unknown>();
-    const storedNow = waiting
-      ? await readStored(
-          ctx,
-          items.map((i) => i.item),
-        )
-      : new Map<string, boolean>();
+    const now =
+      waiting && reads
+        ? await readValues(
+            ctx,
+            items.map((i) => i.item),
+          )
+        : new Map<string, unknown>();
+    const storedNow =
+      waiting && reads
+        ? await readStored(
+            ctx,
+            items.map((i) => i.item),
+          )
+        : new Map<string, boolean>();
     const result = new Map((proposal.decision?.applied ?? []).map((a) => [a.setting, a]));
     const groups: ProposalGroupView[] = [];
     for (const { line, item } of items) {
@@ -622,10 +661,14 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
         ...(def.requires === undefined ? {} : { requires: def.requires }),
       };
       if (line.kind === "value") {
-        row.was = nullable(waiting ? effective(def, now.get(item.id)) : line.from);
+        row.was = nullable(
+          waiting && reads
+            ? await inForce(ctx, item, now.get(item.id))
+            : effective(def, absent(line.from)),
+        );
         row.to = nullable(line.to);
       } else if (line.kind === "stored") {
-        row.was_stored = waiting ? storedNow.get(item.id) === true : line.was_stored;
+        row.was_stored = waiting && reads ? storedNow.get(item.id) === true : line.was_stored;
         row.action = line.action;
       } else if (line.kind === "device") {
         row.device = true;
@@ -662,7 +705,7 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
       group.rows.push(row);
     }
     // The settings a line requires that the proposal does not name: shown when the person's choice needs them.
-    if (waiting) {
+    if (waiting && reads) {
       const named = new Set(items.map((i) => i.item.id));
       for (const { item } of items) {
         for (const need of item.def.requires?.settings ?? []) {
@@ -705,17 +748,23 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
   }
 
   async function viewOf(proposal: SettingsProposal): Promise<ProposalView> {
+    // A proposal of a project the node no longer serves is shown as it was proposed, without reads.
+    let reads = true;
     const ctx = await contextOf(
       proposal.scope === "app" ? "node" : proposal.scope,
       proposal.project,
-    ).catch(() => ({ base: deps.base }) as StoreContext);
+    ).catch(() => {
+      reads = false;
+      return { base: deps.base } as StoreContext;
+    });
     return {
       id: proposal.id,
       title: proposal.title,
       scope: proposal.scope,
       ...(proposal.project === undefined ? {} : { project: proposal.project }),
       state: proposal.decision?.outcome ?? "waits",
-      groups: await rowsOf(proposal, ctx),
+      by: proposal.by.session === undefined && proposal.by.access !== undefined ? "mcp" : "manager",
+      groups: await rowsOf(proposal, ctx, reads),
       proposed_at: proposal.proposed_at,
       ...(proposal.decision === undefined ? {} : { decided_at: proposal.decision.at }),
     } as ProposalView;
@@ -734,6 +783,114 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
     return proposal;
   }
 
+  async function acceptOne(
+    id: string,
+    input: AcceptInput,
+  ): Promise<{ proposal: SettingsProposal; applied: Applied[] }> {
+    const proposal = await waiting(id);
+    const ctx = await contextOf(
+      proposal.scope === "app" ? "node" : proposal.scope,
+      proposal.project,
+    );
+    const scopes: SettingScope[] = ["project", "node"];
+    const dropped = new Set(input.dropped ?? []);
+    const overrides = input.overrides ?? {};
+    const changes: {
+      item: Resolved;
+      from: unknown;
+      to: unknown;
+      edited?: true;
+      proposed?: unknown;
+    }[] = [];
+    const stored: { item: Resolved; action: "set" | "remove"; value?: string }[] = [];
+    const decided: SettingsProposal["lines"] = [];
+    const named = new Set<string>();
+    for (const line of proposal.lines) {
+      named.add(line.setting);
+      if (dropped.has(line.setting) || line.kind === "plate" || line.kind === "device") continue;
+      // Untrusted: the file is checked against the catalog again; a line it does not take is not applied.
+      const found = resolveSetting(line.setting);
+      if (found === undefined) continue;
+      const item = await resolve(line.setting, scopes, ctx);
+      if (line.kind === "stored") {
+        if (item.def.kind !== "stored") continue;
+        const value = input.credentials?.[line.setting];
+        stored.push({ item, action: line.action, ...(value === undefined ? {} : { value }) });
+        decided.push(line);
+        continue;
+      }
+      if (item.def.kind !== "value" || item.def.store === "device") continue;
+      const edited =
+        Object.hasOwn(overrides, line.setting) && !sameValue(overrides[line.setting], line.to);
+      const to = edited ? overrides[line.setting] : line.to;
+      const from = Object.hasOwn(input.seen ?? {}, line.setting)
+        ? input.seen?.[line.setting]
+        : line.from;
+      changes.push({
+        item,
+        from,
+        to,
+        ...(edited ? { edited: true as const, proposed: line.to } : {}),
+      });
+    }
+    // A value the card asked for because a line requires it (the image of Docker) comes as an override too.
+    for (const [setting, to] of Object.entries(overrides)) {
+      if (named.has(setting)) continue;
+      const required = proposal.lines.some((l) =>
+        resolveSetting(l.setting)?.def.requires?.settings.includes(setting),
+      );
+      if (!required)
+        throw new KodelError("INVALID_ARGUMENTS", `${setting} is not a line of this proposal`);
+      const item = await resolve(setting, scopes, ctx);
+      const from = Object.hasOwn(input.seen ?? {}, setting)
+        ? input.seen?.[setting]
+        : (await readValues(ctx, [item])).get(setting);
+      changes.push({ item, from, to, edited: true });
+    }
+    const applied =
+      changes.length + stored.length === 0
+        ? []
+        : await apply(
+            ctx,
+            proposal.scope,
+            changes.map((c) => ({ ...c, from: absent(c.from) })),
+            stored,
+            {
+              by: input.by,
+              ...(input.via === undefined ? {} : { via: input.via }),
+              proposal: proposal.id,
+              dropped: [...dropped],
+            },
+          );
+    const device = proposal.lines.filter((l) => l.kind === "device" && !dropped.has(l.setting));
+    const next: SettingsProposal = {
+      ...proposal,
+      decision: {
+        outcome: "applied",
+        at: now(),
+        by: input.by,
+        edited: applied.filter((a) => a.edited).map((a) => a.setting),
+        dropped: [...dropped].filter((d) => named.has(d)),
+        applied: [
+          ...applied.map((a) => ({
+            setting: a.setting,
+            ...(a.to === undefined ? {} : { to: a.to }),
+            ...(a.stored === undefined ? {} : { stored: a.stored }),
+          })),
+          ...device.map((l) => ({
+            setting: l.setting,
+            ...(l.kind === "device" ? { to: l.to } : {}),
+          })),
+        ],
+      },
+    };
+    await withProposals(deps.base, () => writeProposal(deps.base, next));
+    return { proposal: next, applied };
+  }
+
+  /** The proposals being accepted now: a second accept of one waits for nothing and is refused. */
+  const accepting = new Set<string>();
+
   return {
     async view(query) {
       const ctx = await contextOf(query.scope, query.project);
@@ -742,14 +899,19 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
         ...(query.section === undefined ? {} : { section: query.section }),
         ...(query.topic === undefined ? {} : { topic: query.topic }),
       });
-      if (query.topic !== undefined && query.scope === "project") {
+      if (query.topic !== undefined && query.scope === "project" && query.node !== false) {
         // A topic spans the node too (the sandbox of isolation): its node settings come with it.
         defs = [...defs, ...settingsOf({ scope: "node", topic: query.topic })];
       }
       let items = await expand(defs, ctx);
       if (query.ids !== undefined) {
         const wanted = new Set(query.ids);
-        const scopes: SettingScope[] = query.scope === "project" ? ["project", "node"] : ["node"];
+        const scopes: SettingScope[] =
+          query.scope === "project"
+            ? query.node === false
+              ? ["project"]
+              : ["project", "node"]
+            : ["node"];
         items = [];
         for (const id of wanted) items.push(await resolve(id, scopes, ctx));
       }
@@ -759,7 +921,11 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
     async propose(input) {
       const ctx = await contextOf(input.scope, input.project);
       const scopes: SettingScope[] =
-        input.scope === "project" ? ["project", "node", "app"] : ["node", "app"];
+        input.scope === "project"
+          ? input.node === false
+            ? ["project", "app"]
+            : ["project", "node", "app"]
+          : ["node", "app"];
       const title = redactText(input.title.trim()).slice(0, MAX_PROPOSAL_TITLE);
       if (title === "") throw new KodelError("INVALID_ARGUMENTS", "give the proposal a title");
       const summary = redactText(input.summary.trim()).slice(0, MAX_PROPOSAL_SUMMARY);
@@ -785,9 +951,11 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
               `${item.id} is ${def.kind === "stored" ? 'a credential: propose { setting, stored: "set" } and the person types it in the card' : "a button: propose { setting, plate: true }"}`,
             );
           }
-          const problem = settingValueProblem(def, given.to);
-          if (problem !== undefined)
-            throw new KodelError("INVALID_ARGUMENTS", `${item.id}: ${problem}`);
+          const checked = settingValueOf(def, given.to);
+          if (!checked.ok)
+            throw new KodelError("INVALID_ARGUMENTS", `${item.id}: ${checked.problem}`);
+          items.push({ item, given: { setting: given.setting, to: checked.value } });
+          continue;
         }
         items.push({ item, given });
       }
@@ -843,11 +1011,23 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
         const replaced: SettingsProposal[] = all.filter(
           (p) =>
             p.decision === undefined &&
+            !accepting.has(p.id) &&
             input.by.session !== undefined &&
             p.by.session === input.by.session &&
             p.lines.some((l) => mine.has(l.setting)),
         );
         const waitingNow = all.filter((p) => p.decision === undefined).length - replaced.length;
+        if (input.by.session === undefined) {
+          const remote = all.filter(
+            (p) => p.decision === undefined && p.by.session === undefined,
+          ).length;
+          if (remote >= MAX_WAITING_REMOTE_PROPOSALS) {
+            throw new KodelError(
+              "INVALID_ARGUMENTS",
+              `${MAX_WAITING_REMOTE_PROPOSALS} proposals of MCP clients already wait for the person; ask them to decide those first`,
+            );
+          }
+        }
         if (waitingNow >= MAX_WAITING_PROPOSALS) {
           throw new KodelError(
             "INVALID_ARGUMENTS",
@@ -914,108 +1094,24 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
     },
 
     async accept(id, input) {
-      const proposal = await waiting(id);
-      const ctx = await contextOf(
-        proposal.scope === "app" ? "node" : proposal.scope,
-        proposal.project,
-      );
-      const scopes: SettingScope[] = ["project", "node"];
-      const dropped = new Set(input.dropped ?? []);
-      const overrides = input.overrides ?? {};
-      const changes: {
-        item: Resolved;
-        from: unknown;
-        to: unknown;
-        edited?: true;
-        proposed?: unknown;
-      }[] = [];
-      const stored: { item: Resolved; action: "set" | "remove"; value?: string }[] = [];
-      const decided: SettingsProposal["lines"] = [];
-      const named = new Set<string>();
-      for (const line of proposal.lines) {
-        named.add(line.setting);
-        if (dropped.has(line.setting) || line.kind === "plate" || line.kind === "device") continue;
-        // Untrusted: the file is checked against the catalog again; a line it does not take is not applied.
-        const found = resolveSetting(line.setting);
-        if (found === undefined) continue;
-        const item = await resolve(line.setting, scopes, ctx);
-        if (line.kind === "stored") {
-          if (item.def.kind !== "stored") continue;
-          const value = input.credentials?.[line.setting];
-          stored.push({ item, action: line.action, ...(value === undefined ? {} : { value }) });
-          decided.push(line);
-          continue;
-        }
-        if (item.def.kind !== "value" || item.def.store === "device") continue;
-        const edited =
-          Object.hasOwn(overrides, line.setting) && !sameValue(overrides[line.setting], line.to);
-        const to = edited ? overrides[line.setting] : line.to;
-        const from = Object.hasOwn(input.seen ?? {}, line.setting)
-          ? input.seen?.[line.setting]
-          : line.from;
-        changes.push({
-          item,
-          from,
-          to,
-          ...(edited ? { edited: true as const, proposed: line.to } : {}),
-        });
-      }
-      // A value the card asked for because a line requires it (the image of Docker) comes as an override too.
-      for (const [setting, to] of Object.entries(overrides)) {
-        if (named.has(setting)) continue;
-        const required = proposal.lines.some((l) =>
-          resolveSetting(l.setting)?.def.requires?.settings.includes(setting),
+      if (accepting.has(id)) {
+        throw new KodelError(
+          "INVALID_ARGUMENTS",
+          `the settings proposal ${id} is being accepted already`,
         );
-        if (!required)
-          throw new KodelError("INVALID_ARGUMENTS", `${setting} is not a line of this proposal`);
-        const item = await resolve(setting, scopes, ctx);
-        const from = Object.hasOwn(input.seen ?? {}, setting)
-          ? input.seen?.[setting]
-          : (await readValues(ctx, [item])).get(setting);
-        changes.push({ item, from, to, edited: true });
       }
-      const applied =
-        changes.length + stored.length === 0
-          ? []
-          : await apply(
-              ctx,
-              proposal.scope,
-              changes.map((c) => ({ ...c, from: absent(c.from) })),
-              stored,
-              {
-                by: input.by,
-                ...(input.via === undefined ? {} : { via: input.via }),
-                proposal: proposal.id,
-                dropped: [...dropped],
-              },
-            );
-      const device = proposal.lines.filter((l) => l.kind === "device" && !dropped.has(l.setting));
-      const next: SettingsProposal = {
-        ...proposal,
-        decision: {
-          outcome: "applied",
-          at: now(),
-          by: input.by,
-          edited: applied.filter((a) => a.edited).map((a) => a.setting),
-          dropped: [...dropped].filter((d) => named.has(d)),
-          applied: [
-            ...applied.map((a) => ({
-              setting: a.setting,
-              ...(a.to === undefined ? {} : { to: a.to }),
-              ...(a.stored === undefined ? {} : { stored: a.stored }),
-            })),
-            ...device.map((l) => ({
-              setting: l.setting,
-              ...(l.kind === "device" ? { to: l.to } : {}),
-            })),
-          ],
-        },
-      };
-      await withProposals(deps.base, () => writeProposal(deps.base, next));
-      return { proposal: next, applied };
+      accepting.add(id);
+      try {
+        return await acceptOne(id, input);
+      } finally {
+        accepting.delete(id);
+      }
     },
 
     async discard(id, by) {
+      if (accepting.has(id)) {
+        throw new KodelError("INVALID_ARGUMENTS", `the settings proposal ${id} is being accepted`);
+      }
       const proposal = await waiting(id);
       const next: SettingsProposal = {
         ...proposal,
@@ -1024,7 +1120,6 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
       await withProposals(deps.base, () => writeProposal(deps.base, next));
       return next;
     },
-
     async change(input) {
       const ctx = await contextOf(input.scope, input.project);
       const scopes: SettingScope[] = input.scope === "project" ? ["project"] : ["node"];
@@ -1068,6 +1163,6 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
       return applied;
     },
 
-    interrupted: () => readPending(deps.base),
+    interrupted: (where) => readPending(deps.base, where),
   };
 }

@@ -481,6 +481,12 @@ function RepositorySettings(props: {
       if (branchChanged) props.onSaved();
     } catch (e) {
       setError(messageOf(e));
+      // What the node holds now: the repository's branch and the sync are shown again from it.
+      props.onSaved();
+      if (props.withSync) {
+        const view = await api.projectSettings(props.project).catch(() => undefined);
+        if (view !== undefined) takeSync(view.settings.sync);
+      }
     } finally {
       setBusy(false);
     }
