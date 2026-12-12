@@ -277,7 +277,7 @@ starts; **Dismiss** is done with it. The calls: `GET /v1/node/plugins/proposals`
 ## Trust
 
 A plugin runs only after a person trusted its **exact code, manifest and source entry** (`from`, `prefix`, `options`;
-not its policies, above). Any change of any of them turns it off until it is trusted again; `trust` then shows what
+not its policies, above, and not its selection, `select`). Any change of any of them turns it off until it is trusted again; `trust` then shows what
 changed, and the files that changed.
 
 - From a terminal on the node's machine: `kodel plugin trust <id>`. From the window: the button, on this machine's
@@ -387,6 +387,14 @@ export default {
 - A tracker that keeps labels declares `"labels": true` among its capabilities: it then returns `labels` on its tasks
   and summaries, takes `labels` in `create` and `update` (the whole list) and filters `list` by `label`. A source's
   `autostart` condition by labels needs it.
+- A tracker that filters and orders declares `"query": true` (TASK-NXKZ, `docs/tasks.md`, "Which tasks a source
+  brings"). It then provides `queryFields()` (the fields a selection filters and sorts by, and `me`, the signed-in
+  user), `queryValues({ field, q, limit })` for a field with `search_values`, and `count({ where })`
+  (`{ matched, total, exact }`), and `list` honours `where` and `order`: `where` holds for the tasks in `todo` and
+  `progress` only, the done ones of the same call come without it, and the last tie of an order goes to the key.
+  The ids of the values of `label`, `type` and `priority` are the text the task's summary carries, so Kodel checks
+  those conditions again on what it gets. A kodel from before this flag refuses the manifest. A tracker without it
+  shows no Filters or Order in the window.
 - `host.prefix` is the source's `prefix` (`ENG` of `ENG-12`): the keys the tracker makes carry it, since Kodel
   routes a key to the source that owns its prefix.
 - `provide` takes a plain object or an instance of a class (methods on its prototype count); an own function that is

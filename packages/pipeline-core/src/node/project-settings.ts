@@ -14,7 +14,14 @@ import { z } from "zod";
 import { type ConnectorGrants, connectorGrantsSchema } from "../connector-catalog";
 import { KodelError } from "../errors";
 import { type ProjectIdentity, parseProjectIdentity } from "../project";
-import { TASK_SOURCE_POLICIES, type TaskSourcePolicy } from "../tasks";
+import {
+  checkConditions,
+  checkOrder,
+  type SourceSelection,
+  TASK_LIMITS,
+  TASK_SOURCE_POLICIES,
+  type TaskSourcePolicy,
+} from "../tasks";
 
 export const PROJECT_SETTINGS_VERSION = 3;
 export const PROJECT_SETTINGS_FILE = "settings.yaml";
@@ -66,6 +73,44 @@ export interface TaskSourceSettings {
   transition: TaskSourcePolicy;
   /** For a `plugin:<id>` source: where its code is, a folder or `git:<url>#<commit>` (TASK-PC62). */
   from?: string;
+  /** Which of its open tasks it brings and in what order; absent: all of them, in the tracker's order. */
+  select?: StoredSelection;
+}
+
+/**
+ * A condition as the settings keep it: what the tracker is given, and the names its values and field had when it was
+ * saved (`labels`, `name`), so the window can show it while the tracker cannot be asked. Nothing is decided by them.
+ */
+export interface SelectCondition {
+  field: string;
+  op: "is" | "any_of" | "none_of";
+  values: string[];
+  name?: string;
+  labels?: Record<string, string>;
+}
+
+export interface SelectSortKey {
+  field: string;
+  dir: "asc" | "desc";
+  name?: string;
+}
+
+export interface StoredSelection {
+  where?: SelectCondition[];
+  order?: SelectSortKey[];
+}
+
+/** The selection as a tracker is given it: the names kept for the window are left out. */
+export function selectionOf(stored: StoredSelection | undefined): SourceSelection | undefined {
+  if (stored === undefined) return undefined;
+  const out: SourceSelection = {};
+  if (stored.where !== undefined && stored.where.length > 0) {
+    out.where = stored.where.map((c) => ({ field: c.field, op: c.op, values: [...c.values] }));
+  }
+  if (stored.order !== undefined && stored.order.length > 0) {
+    out.order = stored.order.map((k) => ({ field: k.field, dir: k.dir }));
+  }
+  return out.where === undefined && out.order === undefined ? undefined : out;
 }
 
 export interface TaskSettings {
@@ -164,6 +209,32 @@ const limit = z.number().int().min(1).max(AGENT_LIMIT_MAX);
 
 const blockSchema = z.record(z.unknown());
 
+const snapshotName = z.string().min(1).max(TASK_LIMITS.name);
+
+/** The shape first (its keys named on a refusal); the limits and the values by the task contract's own checks. */
+const selectSchema = z
+  .object({
+    where: z
+      .array(
+        z
+          .object({
+            field: z.string(),
+            op: z.string(),
+            values: z.array(z.string()),
+            name: snapshotName.optional(),
+            labels: z.record(snapshotName).optional(),
+          })
+          .strict(),
+      )
+      .optional(),
+    order: z
+      .array(
+        z.object({ field: z.string(), dir: z.string(), name: snapshotName.optional() }).strict(),
+      )
+      .optional(),
+  })
+  .strict();
+
 const sourceSchema = z
   .object({
     kind: z
@@ -184,6 +255,7 @@ const sourceSchema = z
     create: z.enum(TASK_SOURCE_POLICIES).optional(),
     transition: z.enum(TASK_SOURCE_POLICIES).optional(),
     from: z.string().min(1).max(2_000).optional(),
+    select: selectSchema.optional(),
   })
   .strict();
 
@@ -323,10 +395,15 @@ function taskSources(
         create?: TaskSourcePolicy;
         transition?: TaskSourcePolicy;
         from?: string;
+        select?: z.infer<typeof selectSchema>;
       }[]
     | undefined,
 ): TaskSourceSettings[] {
-  const listed: TaskSourceSettings[] = (raw ?? []).map((source) => {
+  const listed: TaskSourceSettings[] = (raw ?? []).map((source, n) => {
+    const select =
+      source.select === undefined
+        ? undefined
+        : storedSelection(`tasks.sources[${n}].select`, source.select);
     const plugin = source.kind.startsWith("plugin:");
     if (!plugin && source.from !== undefined) {
       throw invalid(
@@ -341,6 +418,7 @@ function taskSources(
       create: source.create ?? defaultSourcePolicy(source.kind),
       transition: source.transition ?? defaultSourcePolicy(source.kind),
       ...(source.from === undefined ? {} : { from: source.from }),
+      ...(select === undefined ? {} : { select }),
     };
   });
   const locals = listed.filter((source) => source.kind === LOCAL_SOURCE);
@@ -373,6 +451,50 @@ function taskSources(
     }
   }
   return sources;
+}
+
+/** A selection as the settings keep it, checked by the task contract's rules; empty lists are left out. */
+function storedSelection(
+  at: string,
+  raw: z.infer<typeof selectSchema>,
+): StoredSelection | undefined {
+  const check = <T>(work: () => T): T => {
+    try {
+      return work();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw invalid(message.startsWith(at) ? message : `${at}: ${message}`);
+    }
+  };
+  const out: StoredSelection = {};
+  if (raw.where !== undefined && raw.where.length > 0) {
+    const checked = check(() => checkConditions(`${at}.where`, raw.where));
+    out.where = checked.map((condition, n) => {
+      const given = raw.where?.[n];
+      const labels = given?.labels;
+      if (labels !== undefined) {
+        const extra = Object.keys(labels).find((value) => !condition.values.includes(value));
+        if (extra !== undefined) {
+          throw invalid(`${at}.where[${n}].labels: "${extra}" is not one of its values`);
+        }
+      }
+      return {
+        ...condition,
+        ...(given?.name === undefined ? {} : { name: given.name }),
+        ...(labels === undefined || Object.keys(labels).length === 0
+          ? {}
+          : { labels: { ...labels } }),
+      };
+    });
+  }
+  if (raw.order !== undefined && raw.order.length > 0) {
+    const checked = check(() => checkOrder(`${at}.order`, raw.order));
+    out.order = checked.map((key, n) => {
+      const name = raw.order?.[n]?.name;
+      return name === undefined ? key : { ...key, name };
+    });
+  }
+  return out.where === undefined && out.order === undefined ? undefined : out;
 }
 
 /** The `agents` block as written: only what differs from the defaults. */
@@ -415,6 +537,7 @@ export function projectSettingsText(settings: ProjectSettings): string {
           ? {}
           : { transition: source.transition }),
         ...(source.from === undefined ? {} : { from: source.from }),
+        ...(source.select === undefined ? {} : { select: source.select }),
       })),
       default_create: checked.tasks.default_create,
     },

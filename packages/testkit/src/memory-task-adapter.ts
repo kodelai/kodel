@@ -10,6 +10,9 @@ import {
   blockedBy,
   type CallOptions,
   type Comment,
+  type Condition,
+  compareByOrder,
+  conditionHolds,
   dependencyRefs,
   type FieldInfo,
   type FieldValue,
@@ -18,6 +21,10 @@ import {
   KodelError,
   type NewTask,
   needsApproval,
+  OPEN_STATES,
+  type QueryCount,
+  type QueryFields,
+  type QueryValue,
   type StatusInfo,
   type SubtaskRef,
   spellCycle,
@@ -69,7 +76,66 @@ export interface MemoryTaskOptions {
   clock?: () => number;
   /** Fields the source sets on every new task itself (a space, a component), as a tracker plugin does from its options. */
   forcedFields?: Record<string, FieldValue>;
+  /** With `capabilities.query`: the signed-in user `@me` stands for; nobody is signed in when absent. */
+  me?: string;
+  /** With `capabilities.query`: an extra field its `queryFields` lists (one the tracker has and a test removes). */
+  extraFields?: string[];
 }
+
+/** What a selection of this tracker filters and sorts by, by the tracker's own names. */
+const QUERY_FIELDS: QueryFields = {
+  groups: [{ id: "issue", name: "Issue" }],
+  fields: [
+    {
+      id: "status",
+      name: "Status",
+      group: "issue",
+      kind: "option",
+      multi: false,
+      ops: ["is", "any_of", "none_of"],
+      values: STATUSES.filter((s) => s.state !== "done").map((s) => ({ id: s.name, name: s.name })),
+      native: { filter: true, sort: false },
+    },
+    {
+      id: "priority",
+      name: "Priority",
+      group: "issue",
+      kind: "option",
+      multi: false,
+      ops: ["is", "any_of", "none_of"],
+      values: PRIORITIES.map((p) => ({ id: p.name, name: p.name })),
+      none_value: true,
+      sort: [
+        { dir: "desc", label: "Highest first" },
+        { dir: "asc", label: "Lowest first" },
+      ],
+      native: { filter: true, sort: true },
+    },
+    {
+      id: "assignee",
+      name: "Assignee",
+      group: "issue",
+      kind: "user",
+      multi: false,
+      ops: ["is", "none_of"],
+      search_values: true,
+      native: { filter: true, sort: false },
+    },
+    {
+      id: "created",
+      name: "Created",
+      group: "issue",
+      kind: "date",
+      multi: false,
+      ops: [],
+      sort: [
+        { dir: "desc", label: "Newest first" },
+        { dir: "asc", label: "Oldest first" },
+      ],
+      native: { filter: false, sort: true },
+    },
+  ],
+};
 
 interface Row {
   seq: number;
@@ -397,6 +463,77 @@ export class MemoryTaskAdapter implements TaskAdapter {
     return { task: this.toTask(row), subtasks };
   }
 
+  /** The values of a row for a field of a condition; `assignee` is the signed-in user on every task of an odd seq. */
+  private valuesOf(row: Row, field: string): string[] {
+    switch (field) {
+      case "status":
+        return [row.status];
+      case "priority":
+        return row.priority === undefined ? [] : [row.priority];
+      case "assignee":
+        return this.options.me !== undefined && row.seq % 2 === 1 ? [this.options.me] : [];
+      default:
+        throw invalid(`this tracker cannot filter by "${field}"`);
+    }
+  }
+
+  private meets(row: Row, where: readonly Condition[]): boolean {
+    return where.every((c) => conditionHolds(c, this.valuesOf(row, c.field), this.options.me));
+  }
+
+  private requireQuery(): void {
+    if (this.capabilities.query !== true) {
+      throw new KodelError("TASK_UNSUPPORTED", "this tracker has no filters");
+    }
+  }
+
+  async queryFields(o: CallOptions): Promise<QueryFields> {
+    await this.enter("queryFields", o);
+    this.requireQuery();
+    const extra = (this.options.extraFields ?? []).map((id) => ({
+      id,
+      name: id,
+      kind: "text" as const,
+      multi: false,
+      ops: ["is" as const],
+      native: { filter: true, sort: false },
+    }));
+    return {
+      ...QUERY_FIELDS,
+      fields: [...QUERY_FIELDS.fields, ...extra],
+      ...(this.options.me === undefined
+        ? {}
+        : { me: { id: this.options.me, name: this.options.me } }),
+      total_hint: [...this.rows.values()].filter((r) => OPEN_STATES.includes(this.stateOf(r)))
+        .length,
+    };
+  }
+
+  async queryValues(
+    query: { field: string; q: string; limit: number },
+    o: CallOptions,
+  ): Promise<QueryValue[]> {
+    await this.enter("queryValues", o);
+    this.requireQuery();
+    if (query.field !== "assignee") throw invalid(`"${query.field}" has no values to search`);
+    const users = this.options.me === undefined ? [] : [this.options.me];
+    return users
+      .filter((u) => u.toLowerCase().includes(query.q.toLowerCase()))
+      .slice(0, query.limit)
+      .map((u) => ({ id: u, name: u }));
+  }
+
+  async count(query: { where: Condition[] }, o: CallOptions): Promise<QueryCount> {
+    await this.enter("count", o);
+    this.requireQuery();
+    const open = [...this.rows.values()].filter((r) => OPEN_STATES.includes(this.stateOf(r)));
+    return {
+      matched: open.filter((r) => this.meets(r, query.where)).length,
+      total: open.length,
+      exact: true,
+    };
+  }
+
   private order(a: Row, b: Row): number {
     return this.rank(a) - this.rank(b) || a.seq - b.seq;
   }
@@ -415,6 +552,37 @@ export class MemoryTaskAdapter implements TaskAdapter {
       rows = rows.filter((r) => r.parent !== undefined && r.parent === parent);
     }
     if (filter.top_level === true) rows = rows.filter((r) => r.parent === undefined);
+    if (filter.where !== undefined || filter.order !== undefined) this.requireQuery();
+    const where = filter.where ?? [];
+    if (where.length > 0) {
+      rows = rows.filter((r) => !OPEN_STATES.includes(this.stateOf(r)) || this.meets(r, where));
+    }
+    if (filter.order !== undefined && filter.order.length > 0) {
+      // A cursor is the place in the ordered list after the last key given out (an offset by key).
+      const compare = compareByOrder<Row>(filter.order, (row, field) =>
+        field === "priority"
+          ? row.priority === undefined
+            ? undefined
+            : PRIORITIES.length - this.rank(row)
+          : field === "created"
+            ? row.seq
+            : undefined,
+      );
+      rows.sort(compare);
+      if (filter.cursor !== undefined) {
+        const after = rows.findIndex((r) => `k.${r.key}` === filter.cursor);
+        if (after < 0) throw invalid("that cursor is not one of mine");
+        rows = rows.slice(after + 1);
+      }
+      const page = rows.slice(0, filter.limit);
+      const last = page[page.length - 1];
+      return {
+        tasks: page.map((r) => this.summary(r)),
+        truncated: false,
+        problems: [],
+        ...(rows.length > page.length && last ? { next: `k.${last.key}` } : {}),
+      };
+    }
     rows.sort((a, b) => this.order(a, b));
     if (filter.cursor !== undefined) {
       const [rank, seq] = filter.cursor.split(".").map(Number) as [number, number];

@@ -17,6 +17,7 @@ import {
 import {
   LOCAL_SOURCE,
   type ProjectSettings,
+  type StoredSelection,
   type TaskSourcePolicy,
   type TaskSourceSettings,
 } from "@kodel-ai/pipeline-core/node";
@@ -199,6 +200,8 @@ export interface AddPlugin {
   prefix?: string;
   name?: string;
   options?: Record<string, unknown>;
+  /** Which open tasks the source brings and in what order; the source's own is kept when absent. */
+  select?: StoredSelection;
   create?: TaskSourcePolicy;
   transition?: TaskSourcePolicy;
   autostart?: SourceAutostart;
@@ -273,6 +276,8 @@ async function addedSource(
     options: input.options ?? previous?.options ?? {},
     from: formatFrom(from),
   };
+  const select = input.select ?? previous?.select;
+  if (select !== undefined) next.select = select;
   // Check the plugin before anything is written; options that do not fit yet are written all the same, so the
   // window can draw their form from the manifest, and the plugin cannot be trusted until they fit.
   try {
