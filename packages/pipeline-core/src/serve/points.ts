@@ -28,6 +28,8 @@ export const personApproval: AdmissionPoint = {
 export interface WorkBatch {
   list: ServeTaskView[];
   complete: boolean;
+  /** Sources whose read had a problem: none of their tasks starts in this cycle, the others' do. */
+  incomplete_sources?: string[];
   /** Most urgent first. */
   priorities: string[];
   /** Every open item, read without the rules' filter, when an item has links: the order counts them all. */

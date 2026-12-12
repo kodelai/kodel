@@ -29,6 +29,9 @@ export const TASK_METHODS = [
   "update",
   "verify",
   "approve",
+  "queryFields",
+  "queryValues",
+  "count",
 ] as const;
 export type TaskMethod = (typeof TASK_METHODS)[number];
 

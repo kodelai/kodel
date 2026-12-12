@@ -15,7 +15,7 @@ import {
   TaskService,
   type TaskSource,
 } from "@kodel-ai/pipeline-core";
-import { LOCAL_SOURCE, type TaskSettings } from "@kodel-ai/pipeline-core/node";
+import { LOCAL_SOURCE, selectionOf, type TaskSettings } from "@kodel-ai/pipeline-core/node";
 import { type EffectivePolicies, effectivePolicies } from "@kodel-ai/pipeline-core/plugins";
 import { loadConfig, type TasksConfig } from "../config";
 import { nodeProjectOfFolder } from "../node-roots";
@@ -122,7 +122,9 @@ export async function openTaskService(options: OpenTasksOptions): Promise<Opened
     }
     // The local source routes the keys it makes even when the person kept its default prefix.
     const prefix = source.prefix ?? (source.kind === LOCAL_SOURCE ? DEFAULT_PREFIX : undefined);
+    const select = selectionOf(source.select);
     sources.push({
+      ...(select === undefined ? {} : { select }),
       name: source.name,
       adapter,
       ...(prefix === undefined ? {} : { prefix }),

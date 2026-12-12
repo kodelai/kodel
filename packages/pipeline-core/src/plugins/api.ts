@@ -5,7 +5,11 @@
 import type { CodeHost } from "../code";
 import type {
   CallOptions,
+  Condition,
   NewTask,
+  QueryCount,
+  QueryFields,
+  QueryValue,
   SubtaskRef,
   Task,
   TaskFilter,
@@ -35,6 +39,13 @@ export interface PluginTracker {
   ): Promise<{ task: Task; open_subtasks?: number } | undefined>;
   verify?(o: CallOptions): Promise<TaskProblem[]>;
   approve?(key: string, seen: string, o: CallOptions): Promise<Task | undefined>;
+  /** With `capabilities.query`: what a source's selection may filter and sort by. */
+  queryFields?(o: CallOptions): Promise<QueryFields>;
+  queryValues?(
+    query: { field: string; q: string; limit: number },
+    o: CallOptions,
+  ): Promise<QueryValue[]>;
+  count?(query: { where: Condition[] }, o: CallOptions): Promise<QueryCount>;
 }
 
 /** A code host: the code host contract without what Kodel adds (the contract). */

@@ -72,6 +72,16 @@ export const TASK_LIMITS = {
   /** Labels on one task, and the length of one (an adapter with `capabilities.labels`). */
   labels: 20,
   label: 50,
+  /** A source's selection (`select`): conditions, values in one condition, the length of a value, sort keys. */
+  conditions: 20,
+  conditionValues: 50,
+  conditionValue: 200,
+  orderKeys: 5,
+  /** A field id of a query (`assignee`, `field:<node id>`). */
+  queryField: 100,
+  /** What `queryFields` and `queryValues` return at most. */
+  queryFields: 100,
+  queryValues: 100,
 } as const;
 
 /** What `clear` may name: the optional scalar fields, and `fields.<name>`. */
@@ -305,6 +315,101 @@ export interface TaskPatch {
   by_agent?: boolean;
 }
 
+// ── selection: conditions and order (an adapter with `capabilities.query`) ───
+
+/**
+ * How a condition compares: `is` (the task's value is the one given, or among its values when it has several),
+ * `any_of` (at least one of them), `none_of` (none of them; a task with no value passes). Conditions are joined by
+ * AND.
+ */
+export const QUERY_OPS = ["is", "any_of", "none_of"] as const;
+export type QueryOp = (typeof QUERY_OPS)[number];
+
+/** The value that stands for the signed-in user of the tracker: the adapter puts the user in at each call. */
+export const QUERY_ME = "@me";
+/** The value that stands for "the task has no value". */
+export const QUERY_NONE = "@none";
+
+/** One condition of a selection, as a tracker is given it: a field id and value ids of its `queryFields`. */
+export interface Condition {
+  field: string;
+  op: QueryOp;
+  values: string[];
+}
+
+export const SORT_DIRS = ["asc", "desc"] as const;
+export type SortDir = (typeof SORT_DIRS)[number];
+
+/** One key of an order; ties go to the next key, and the last tie to the task's key. */
+export interface SortKey {
+  field: string;
+  dir: SortDir;
+}
+
+export const QUERY_FIELD_KINDS = [
+  "user",
+  "option",
+  "label",
+  "milestone",
+  "state",
+  "date",
+  "number",
+  "text",
+] as const;
+export type QueryFieldKind = (typeof QUERY_FIELD_KINDS)[number];
+
+export interface QueryValue {
+  id: string;
+  name: string;
+  description?: string;
+}
+
+/** A field a selection may filter or sort by, as the tracker describes it. */
+export interface QueryField {
+  /** Stable: `assignee`, `label`, `type`, `priority`, `field:<id>`. For `label`, `type` and `priority` a value's id is the text the task's summary carries. */
+  id: string;
+  name: string;
+  /** The id of a group of `QueryFields.groups`. */
+  group?: string;
+  kind: QueryFieldKind;
+  /** A task may have several values (labels, assignees). */
+  multi: boolean;
+  /** Empty: the field only sorts. */
+  ops: QueryOp[];
+  /** A short closed list of values (a priority, a type). */
+  values?: QueryValue[];
+  /** A long list (users, labels): its values are found with `queryValues`. */
+  search_values?: boolean;
+  /** `@none` ("no value") may be chosen. */
+  none_value?: boolean;
+  /** How it sorts, each direction with its words ("Urgent first"); absent: it does not sort. */
+  sort?: { dir: SortDir; label: string }[];
+  /** Whether the tracker filters and sorts by it itself; otherwise the adapter does, after paging. */
+  native: { filter: boolean; sort: boolean };
+}
+
+export interface QueryFields {
+  groups: { id: string; name: string }[];
+  fields: QueryField[];
+  /** The signed-in user (`@me`); absent when the tracker has none or nobody is signed in. */
+  me?: { id: string; name: string };
+  /** How many open tasks there are without any condition, when the tracker knows it cheaply. */
+  total_hint?: number;
+}
+
+/** What `count` answers: how many open tasks meet the conditions, of how many open ones; `exact: false` is "at least". */
+export interface QueryCount {
+  matched: number;
+  total: number;
+  exact: boolean;
+}
+
+/** The selection of a source (`select` of its settings): which open tasks it brings and in what order. */
+export interface SourceSelection {
+  where?: Condition[];
+  order?: SortKey[];
+}
+
 export interface TaskFilter {
   state: TaskState[];
   /** An exact status name from the schema. */
@@ -318,11 +423,25 @@ export interface TaskFilter {
   limit: number;
   /** Opaque: the `next` of the previous page. */
   cursor?: string;
+  /**
+   * Conditions an adapter with `capabilities.query` applies to the tasks in `todo` and `progress` only: tasks in
+   * `done` of the same call come without them. Joined by AND with the fields above.
+   */
+  where?: Condition[];
+  /** The order of the answer; ties go to the task's key. Without it the contract's order holds. */
+  order?: SortKey[];
+  /**
+   * `false`: the service does not apply the source's selection (the engine's own reads: approvals, the graph of
+   * links). Never taken from a tool's input; an adapter never sees it.
+   */
+  select?: false;
 }
 
 export interface TaskProblem {
   key?: string;
   message: string;
+  /** The source whose read it is (set by the service): what cannot be read there holds back that source alone. */
+  source?: string;
 }
 
 /**
@@ -383,6 +502,11 @@ export interface TaskAdapterCapabilities {
    * `autostart` condition by labels needs it. Off unless `true`.
    */
   labels?: boolean;
+  /**
+   * The tracker filters and orders by conditions (`TaskFilter.where`, `order`) and describes its fields
+   * (`queryFields`, `queryValues`, `count`). Off unless `true`.
+   */
+  query?: boolean;
 }
 
 export interface CallOptions {
@@ -425,6 +549,15 @@ export interface TaskAdapter {
    * shown: a task that changed since is refused, not approved. `undefined` for an unknown key.
    */
   approve?(key: string, seen: string, o: CallOptions): Promise<Task | undefined>;
+  /** What a selection may filter and sort by (`capabilities.query`). */
+  queryFields?(o: CallOptions): Promise<QueryFields>;
+  /** The values of a field with `search_values` whose name contains `q` (all of them when `q` is empty). */
+  queryValues?(
+    query: { field: string; q: string; limit: number },
+    o: CallOptions,
+  ): Promise<QueryValue[]>;
+  /** How many open tasks meet `where`, of how many open ones. */
+  count?(query: { where: Condition[] }, o: CallOptions): Promise<QueryCount>;
 }
 
 /**
@@ -758,6 +891,147 @@ export function validateFilter(filter: TaskFilter): void {
       throw invalid("cursor must be the `next` of a previous answer");
     }
   }
+  if (filter.where !== undefined) checkConditions("where", filter.where);
+  if (filter.order !== undefined) checkOrder("order", filter.order);
+  if (filter.select !== undefined && filter.select !== false) {
+    throw invalid("select can only be false");
+  }
+}
+
+function queryText(what: string, value: unknown, max: number): string {
+  const typed = checkName(what, value, max);
+  if (typed !== typed.trim()) throw invalid(`${what} has spaces at its ends`);
+  return typed;
+}
+
+/** Conditions as a caller or the settings gave them: bounded, known operators, values that are names. */
+export function checkConditions(what: string, value: unknown): Condition[] {
+  if (!Array.isArray(value) || value.length > TASK_LIMITS.conditions) {
+    throw invalid(`${what} must be a list of at most ${TASK_LIMITS.conditions} conditions`);
+  }
+  return value.map((raw, n) => {
+    const at = `${what}[${n}]`;
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+      throw invalid(`${at} must be { field, op, values }`);
+    }
+    const { field, op, values } = raw as Record<string, unknown>;
+    queryText(`${at}.field`, field, TASK_LIMITS.queryField);
+    if (typeof op !== "string" || !(QUERY_OPS as readonly string[]).includes(op)) {
+      throw invalid(`${at}.op must be one of ${QUERY_OPS.join(", ")}`);
+    }
+    if (!Array.isArray(values) || values.length === 0) {
+      throw invalid(`${at}.values must name at least one value`);
+    }
+    if (values.length > TASK_LIMITS.conditionValues) {
+      throw invalid(`${at}.values has more than ${TASK_LIMITS.conditionValues} values`);
+    }
+    const seen = new Set<string>();
+    for (const item of values) {
+      const typed = queryText(`a value of ${at}`, item, TASK_LIMITS.conditionValue);
+      if (seen.has(typed)) throw invalid(`"${typed}" is listed twice in ${at}.values`);
+      seen.add(typed);
+    }
+    return { field: field as string, op: op as QueryOp, values: [...(values as string[])] };
+  });
+}
+
+/** An order as a caller or the settings gave it: at most `orderKeys` keys, none twice. */
+export function checkOrder(what: string, value: unknown): SortKey[] {
+  if (!Array.isArray(value) || value.length > TASK_LIMITS.orderKeys) {
+    throw invalid(`${what} must be a list of at most ${TASK_LIMITS.orderKeys} sort keys`);
+  }
+  const seen = new Set<string>();
+  return value.map((raw, n) => {
+    const at = `${what}[${n}]`;
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+      throw invalid(`${at} must be { field, dir }`);
+    }
+    const { field, dir } = raw as Record<string, unknown>;
+    queryText(`${at}.field`, field, TASK_LIMITS.queryField);
+    if (typeof dir !== "string" || !(SORT_DIRS as readonly string[]).includes(dir)) {
+      throw invalid(`${at}.dir must be asc or desc`);
+    }
+    if (seen.has(field as string))
+      throw invalid(`"${String(field)}" is sorted by twice in ${what}`);
+    seen.add(field as string);
+    return { field: field as string, dir: dir as SortDir };
+  });
+}
+
+/** The text two selections are compared by: conditions and values in a fixed order. */
+export function canonicalSelection(selection: SourceSelection): string {
+  const where = [...(selection.where ?? [])]
+    .map((c) => ({ field: c.field, op: c.op, values: [...c.values].sort() }))
+    .sort((a, b) =>
+      `${a.field}\u0000${a.op}\u0000${a.values.join("\u0001")}`.localeCompare(
+        `${b.field}\u0000${b.op}\u0000${b.values.join("\u0001")}`,
+      ),
+    );
+  const order = (selection.order ?? []).map((k) => ({ field: k.field, dir: k.dir }));
+  return JSON.stringify({ where, order });
+}
+
+/**
+ * Whether the values a task has for a field meet a condition. `values` is empty when the task has none; `me` is
+ * what `@me` stands for (no condition with `@me` holds when it is absent).
+ */
+export function conditionHolds(
+  condition: Condition,
+  values: readonly string[],
+  me?: string,
+): boolean {
+  const wanted = condition.values.map((value) => (value === QUERY_ME ? me : value));
+  const hit = (value: string | undefined) =>
+    value === QUERY_NONE ? values.length === 0 : value !== undefined && values.includes(value);
+  switch (condition.op) {
+    case "is":
+    case "any_of":
+      return wanted.some(hit);
+    case "none_of":
+      return !wanted.some(hit);
+  }
+}
+
+/** The fields a summary carries itself, whose value ids are the text in it: what the core can check on its own. */
+export const SUMMARY_QUERY_FIELDS = ["label", "type", "priority", "status"] as const;
+
+/** The values of a summary field as a condition reads them; `undefined` for a field the summary does not carry. */
+export function summaryValues(task: TaskSummary, field: string): string[] | undefined {
+  switch (field) {
+    case "label":
+      return task.labels ?? [];
+    case "type":
+      return task.type === undefined ? [] : [task.type];
+    case "priority":
+      return task.priority === undefined ? [] : [task.priority];
+    case "status":
+      return [task.status];
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Compare two tasks by an order: each key in turn (`value` gives a key's value: a number or text, `undefined` sorts
+ * last whatever the direction), then the key of the task, so that the order is total and pages do not overlap.
+ */
+export function compareByOrder<T extends { key: string }>(
+  order: readonly SortKey[],
+  value: (task: T, field: string) => string | number | undefined,
+): (a: T, b: T) => number {
+  return (a, b) => {
+    for (const key of order) {
+      const x = value(a, key.field);
+      const y = value(b, key.field);
+      if (x === y) continue;
+      if (x === undefined) return 1;
+      if (y === undefined) return -1;
+      const less = typeof x === "number" && typeof y === "number" ? x < y : String(x) < String(y);
+      const sign = key.dir === "asc" ? 1 : -1;
+      return (less ? -1 : 1) * sign;
+    }
+    return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+  };
 }
 
 // ── provenance kept by kodel ────────────────────────────────────────────────

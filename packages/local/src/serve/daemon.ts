@@ -204,6 +204,8 @@ export interface ServeTasksPort {
     parent?: string;
     limit: number;
     cursor?: string;
+    /** `false`: without the sources' selections (the graph of links counts every open task). */
+    select?: false;
   }): Promise<{ tasks: TaskSummary[]; next?: string; truncated: boolean; problems: TaskProblem[] }>;
   get(key: string): Promise<Task | undefined>;
   /** A comment through the service, so it is redacted like any other. */
@@ -742,12 +744,26 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         ok: true;
         list: ServeTaskView[];
         complete: boolean;
+        incomplete_sources?: string[];
         priorities: string[];
         graph?: ServeTaskView[];
       }
     | { ok: false; reason: string }
   > => {
     const tasks = deps.tasks as ServeTasksPort;
+    // A problem of one source holds back that source alone (TASK-NXKZ): a filter of a tracker that broke must not stop
+    // the local tasks. A problem that names no source, and a cut list, hold back everything.
+    const incomplete = new Set<string>();
+    const noteProblems = (problems: readonly TaskProblem[]): boolean => {
+      let whole = true;
+      for (const problem of problems) {
+        if (problem.source === undefined) whole = false;
+        else incomplete.add(problem.source);
+      }
+      return whole;
+    };
+    const sourcesNote = () =>
+      incomplete.size === 0 ? {} : { incomplete_sources: [...incomplete].sort() };
     const caps = tasks.capabilities;
     // With several rules a filter of one would hide the tasks of the others: the plan matches them all.
     const match = start.length === 1 ? start[0]?.match : undefined;
@@ -779,7 +795,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         const answer = await tasks.list(cursor === undefined ? filter : { ...filter, cursor });
         // A task of a source that cannot attach a run or keep the mark of an agent's task is never started.
         list.push(...answer.tasks.filter((task) => startable(tasks, task.source)).map(taskViewOf));
-        if (answer.problems.length > 0) complete = false;
+        if (!noteProblems(answer.problems)) complete = false;
         if (answer.next === undefined) {
           if (answer.truncated) complete = false;
           break;
@@ -790,10 +806,14 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       // Only when a link exists: a project without links is read exactly as before. The order counts
       // every open task, so they are read without the rule filter, under the same cap.
       if (caps.links !== true || !list.some(hasLinks)) {
-        return { ok: true, list, complete, priorities };
+        return { ok: true, list, complete, priorities, ...sourcesNote() };
       }
       const graph: ServeTaskView[] = [];
-      const open = { state: ["todo", "progress"] as TaskState[], limit: SERVE_TASK_PAGE };
+      const open = {
+        state: ["todo", "progress"] as TaskState[],
+        limit: SERVE_TASK_PAGE,
+        select: false as const,
+      };
       cursor = undefined;
       for (let page = 0; ; page++) {
         if (page >= SERVE_TASK_PAGES) {
@@ -804,14 +824,14 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         }
         const answer = await tasks.list(cursor === undefined ? open : { ...open, cursor });
         graph.push(...answer.tasks.map(taskViewOf));
-        if (answer.problems.length > 0) complete = false;
+        if (!noteProblems(answer.problems)) complete = false;
         if (answer.next === undefined) {
           if (answer.truncated) complete = false;
           break;
         }
         cursor = answer.next;
       }
-      return { ok: true, list, complete, priorities, graph };
+      return { ok: true, list, complete, priorities, graph, ...sourcesNote() };
     } catch (error) {
       return { ok: false, reason: `the task list cannot be read: ${messageOf(error)}` };
     }
@@ -846,6 +866,9 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
           tasks = {
             list: listed.list,
             complete: listed.complete,
+            ...(listed.incomplete_sources === undefined
+              ? {}
+              : { incomplete_sources: listed.incomplete_sources }),
             priorities: listed.priorities,
             ...(listed.graph === undefined ? {} : { graph: listed.graph }),
           };

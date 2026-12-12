@@ -297,6 +297,18 @@ describe("t44 starting tasks", () => {
     ]);
   });
 
+  test("t44_nxkz_daemon_starts_other_sources_when_one_source_selection_fails", () => {
+    const plan = planServe(
+      input({
+        rules: rules({ max_workers: 9, max_runs: 9 }),
+        tasks: tasks([task("GH-1", { source: "github" }), task("T-A", { source: "local" })], {
+          incomplete_sources: ["github"],
+        }),
+      }),
+    );
+    expect(startsOf(plan.actions)).toEqual(["T-A"]);
+  });
+
   test("t44_incomplete_list_starts_nothing", () => {
     const plan = planServe(input({ tasks: tasks([task("T-A")], { complete: false }) }));
     expect(startsOf(plan.actions)).toEqual([]);
