@@ -196,8 +196,11 @@ export const commonNodeShape = {
   name: nonEmpty.optional().describe("A title for people; the slug is used if absent."),
   description: z
     .string()
-    .min(1)
-    .max(MAX_NODE_DESCRIPTION, `description must be at most ${MAX_NODE_DESCRIPTION} characters`)
+    .regex(/\S/, "description must not be blank")
+    .refine(
+      (text) => [...text].length <= MAX_NODE_DESCRIPTION,
+      `description must be at most ${MAX_NODE_DESCRIPTION} characters`,
+    )
     .refine((text) => !/[\r\n]/.test(text), "description must be one line")
     .refine(
       (text) => hiddenCharacterProblem(text) === undefined,
@@ -441,6 +444,11 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
         `unknown node kind "${kind}" (registered: ${registry.nodeKinds().join(", ")})`,
       );
       return;
+    }
+    const redefined = Object.keys(handler.shape).find((key) => key in commonNodeShape);
+    // A kind's own field of that name would be validated by the kind and then dropped from its params.
+    if (redefined !== undefined) {
+      throw new Error(`node kind "${kind}" redefines the common node field "${redefined}"`);
     }
     const shape = {
       ...commonNodeShape,

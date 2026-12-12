@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { z } from "zod";
 import {
   canonicalNode,
   canonicalPipeline,
@@ -94,6 +95,49 @@ describe("pscr_a the one-line description of a step", () => {
         "verify",
       ).description,
     ).toHaveLength(200);
+  });
+
+  test("pscr_a_a_blank_description_is_refused", () => {
+    expect(refusal(TEXT.replace("description: Runs the tests.", 'description: "   "'))).toContain(
+      "blank",
+    );
+  });
+
+  test("pscr_a_the_limit_counts_characters_not_code_units", () => {
+    // 150 emoji are 300 UTF-16 code units and 150 characters.
+    const line = "\u{1F600}".repeat(150);
+    expect(
+      node(TEXT.replace("description: Runs the tests.", `description: ${line}`), "verify")
+        .description,
+    ).toBe(line);
+    expect(() =>
+      parsePipeline(
+        TEXT.replace("description: Runs the tests.", `description: ${"\u{1F600}".repeat(201)}`),
+      ),
+    ).toThrow(KodelError);
+  });
+
+  test("pscr_a_an_escape_sequence_is_refused", () => {
+    const text = TEXT.replace(
+      "    description: Runs the tests.",
+      '    description: "Runs the tests\\u001b[2J"',
+    );
+    expect(refusal(text)).toContain("not shown to a person");
+  });
+
+  test("pscr_a_a_kind_that_redefines_a_common_field_is_refused", () => {
+    const registry = defaultRegistry();
+    const agent = registry.node("agent");
+    if (!agent) throw new Error("no agent kind");
+    registry.registerNode({
+      ...agent,
+      kind: "ticket",
+      shape: { ...agent.shape, description: z.string() },
+    });
+    const text = TEXT.replace("kind: agent", "kind: ticket");
+    expect(() => parsePipeline(text, { registry })).toThrow(
+      'node kind "ticket" redefines the common node field "description"',
+    );
   });
 
   test("pscr_a_a_description_with_a_hidden_character_is_refused", () => {
