@@ -13,6 +13,9 @@ import type {
   ActionAnswer,
   AddPluginInput,
   AgentView,
+  AnalysisTaskView,
+  AnalysisView,
+  AnalyzerSettingsPatch,
   AnswerCheck,
   AskRef,
   AskThread,
@@ -908,6 +911,30 @@ export function createNodeClient(options: NodeClientOptions) {
         ...(via === undefined ? {} : { via }),
         ...(head === undefined ? {} : { head }),
       }),
+    /** What the analyzer of `project` keeps of its Backlog (TASK-JVAR). */
+    analysis: (project: string) =>
+      call<{ analysis: AnalysisView }>("GET", `${projectApi(project)}/analysis`).then(
+        (r) => r.analysis,
+      ),
+    /** What the analyzer keeps of one task of `project`. */
+    analysisOf: (key: string, project: string) =>
+      call<AnalysisTaskView & { ok: true }>(
+        "GET",
+        `${projectApi(project)}/analysis/${encodeURIComponent(key)}`,
+      ).then(({ ok: _ok, ...view }) => view),
+    /** Asks the analyzer of `project` to read these tasks, or the whole Backlog, first. */
+    analyze: (keys: "all" | string[], project: string) =>
+      call<{ analysis: AnalysisView }>("POST", `${projectApi(project)}/analysis`, {
+        analyze: keys,
+      }).then((r) => r.analysis),
+    /** A person's change of the analyzer's settings of `project`. */
+    setAnalyzer: (settings: AnalyzerSettingsPatch, project: string) =>
+      call<{ analysis: AnalysisView }>("POST", `${projectApi(project)}/analysis`, {
+        settings,
+      }).then((r) => r.analysis),
+    /** Stops the analyzer's call in `project` and forgets what was asked. */
+    stopAnalysis: (project: string) =>
+      call<{ ok: true }>("POST", `${projectApi(project)}/analysis/stop`).then(() => undefined),
     /** The tasks of the open project, or of `project` (a board of every project reads each without opening it). */
     tasks: (project?: string) =>
       call<{ tasks: TasksLoad }>("GET", tasksApi(project)).then((r) => r.tasks),

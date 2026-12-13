@@ -2046,3 +2046,82 @@ export interface PipelineProposalView {
   refused?: string;
   redacted?: boolean;
 }
+
+// The analyzer of a project (TASK-JVAR, `docs/analyzer.md`).
+
+/** The analyzer's settings, as the node keeps them. */
+export interface AnalyzerSettingsView {
+  v: number;
+  enabled: boolean;
+  engine: "claude" | "codex" | "opencode";
+  model?: string;
+  effort?: Effort;
+  /** How many tasks at the top of the Backlog it keeps analyzed. */
+  ahead: number;
+  /** The person's prompt; absent: kodel's default. */
+  prompt?: string;
+  changed_at?: string;
+  changed_by?: string;
+}
+
+/** A person's change of the analyzer's settings; `null` clears `model`, `effort` or `prompt`. */
+export interface AnalyzerSettingsPatch {
+  enabled?: boolean;
+  engine?: AnalyzerSettingsView["engine"];
+  model?: string | null;
+  effort?: Effort | null;
+  ahead?: number;
+  prompt?: string | null;
+}
+
+/** One task of the Backlog as the analyzer sees it. */
+export interface AnalysisMark {
+  key: string;
+  /** `changed`: its tracker says it changed since it was read, not yet compared; `stale`: its text is about an older task. */
+  status: "none" | "done" | "stale" | "failed" | "changed";
+  /** Inside the top `ahead`. */
+  window: boolean;
+  analyzed_at?: string;
+  other_prompt?: boolean;
+  /** The first lines of the text. */
+  peek?: string;
+  last_failure?: { at: string; problem: string };
+}
+
+export interface AnalysisView {
+  settings: AnalyzerSettingsView;
+  default_prompt: string;
+  signed_in?: boolean;
+  sandbox: "none" | "disk" | "docker";
+  backlog: number;
+  ready: number;
+  not_analyzed: number;
+  marks: AnalysisMark[];
+  running?: string;
+  queued: string[];
+  stopped?: { kind: "broken" | "cap"; why: string; at: string };
+  calls_24h: number;
+  cap: number;
+  usd_per_call?: number;
+  tasks_unreadable?: boolean;
+}
+
+/** What the analyzer keeps of one task. */
+export interface AnalysisRecordView {
+  status: "done" | "pending" | "failed";
+  text?: string;
+  analyzed_at?: string;
+  commit?: string;
+  trigger?: "auto" | "manual";
+  engine?: AnalyzerSettingsView["engine"];
+  model?: string;
+  effort?: Effort;
+  usage?: { input?: number; output?: number; total?: number; usd?: number; estimated?: boolean };
+  last_failure?: { at: string; problem: string; kind: "engine" | "task" };
+}
+
+export interface AnalysisTaskView {
+  record?: AnalysisRecordView;
+  fresh: boolean;
+  other_prompt: boolean;
+}

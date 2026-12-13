@@ -62,8 +62,8 @@ The text is rendered as Markdown without HTML, and a link shows its address.
 
 ## Limits
 
-- A task it read by itself is not read again by itself within an hour, and a task whose call failed not within 24
-  hours.
+- A task it read by itself is not read again by itself within an hour, and a task whose own call failed (a time-out,
+  a text too long) not within 24 hours. A failure of the engine (no sign-in) holds no task back.
 - At most `10 × ahead` calls of its own in 24 hours. Then it stops by itself and says so in the Backlog's head until
   you change its settings or ask for an analysis.
 - Three engine failures in a row stop it the same way.

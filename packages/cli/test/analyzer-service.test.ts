@@ -180,6 +180,19 @@ describe("jvar the node's analyzer", () => {
     await w.service.close();
   });
 
+  test("jvar_engine_failure_does_not_hold_the_task_a_day", async () => {
+    let broken = true;
+    const w = world(1, () => (broken ? failed("engine") : done("ok")));
+    await w.turnOn(1);
+    await w.settle();
+    broken = false;
+    w.advance(ANALYZER_COOLDOWN_MS + 1);
+    await w.settle();
+    expect(w.calls).toEqual(["T-1", "T-1"]);
+    expect((await w.service.view("p1")).marks[0]?.status).toBe("done");
+    await w.service.close();
+  });
+
   test("jvar_three_engine_failures_stop_it_until_the_person_looks", async () => {
     const w = world(5, () => failed("engine"));
     await w.turnOn(5);
