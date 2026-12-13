@@ -11411,3 +11411,36 @@ i.r-later {
   cursor: pointer;
   text-decoration: underline;
 }
+.pl-pad {
+  padding-left: 24px;
+  padding-right: 24px;
+}
+.pl-starts {
+  padding-top: 14px;
+  max-width: 980px;
+}
+.pl-titleinp {
+  font: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ws-ink);
+  background: transparent;
+  border: 0;
+  border-bottom: 1px dashed var(--ws-line-2);
+  padding: 2px 0;
+  min-width: 140px;
+  width: 22ch;
+}
+.pl-titleinp:focus {
+  outline: none;
+  border-bottom-color: var(--ws-ink);
+}
+.pl-place.new .pl-newhelp {
+  margin: 10px 0 0;
+}
+@media (max-width: 760px) {
+  .pl-pad {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+}

@@ -5,13 +5,18 @@
  * form or as YAML, checked by the engine as it is typed) and its save, an agent's proposal with what it changes, and
  * a new pipeline from a template or designed by the agent. The person decides: the agent only proposes.
  */
-import type { PipelineProposalView, PipelineSpecView } from "@kodel-ai/node-client";
+import type {
+  PipelineListView,
+  PipelineProposalView,
+  PipelineSpecView,
+} from "@kodel-ai/node-client";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 
 import { useClient } from "./context";
 import { useDraft } from "./draft";
 import { EngineIcon } from "./icons";
 import { type Changes, Diagram, Roles } from "./pipeline-diagram";
+import { LeadAgent } from "./pipeline-lead";
 import {
   changeDraft,
   draftChanged,
@@ -20,10 +25,12 @@ import {
   loadPipeline,
   type PipelineSession,
   selectStep,
+  sessionOf,
   startDraft,
   updateSession,
   usePipelineSession,
 } from "./pipeline-session";
+import { type Start, Starts, startText } from "./pipeline-starts";
 import {
   askToChange,
   choiceWords,
@@ -33,8 +40,11 @@ import {
   lineDiff,
   newSlug,
   ordinal,
+  PIPELINE_NAME,
+  renamed,
   shortDuration,
   type Takes,
+  TEMPLATES,
   takesOf,
   unchangedSteps,
 } from "./pipelines-model";
@@ -43,16 +53,17 @@ import {
   autostartStop,
   type Data,
   engineDefault,
+  Field,
   messageOf,
   openStepWindow,
   plural,
+  projectsOf,
   useLead,
   useServe,
 } from "./pipelines-shared";
 import { PLAIN_TEXT } from "./prompt";
-import { pipelineHash } from "./workspace-model";
+import { type ProjectFilter, pipelineHash } from "./workspace-model";
 
-export { NewPipelineScreen } from "./pipeline-new";
 export { StepWindow } from "./pipeline-step";
 export { PipelinesScreen } from "./pipelines-list";
 export { proposalsWaiting, STEP_WINDOW_EVENT, type StepWindowDetail } from "./pipelines-shared";
@@ -77,30 +88,88 @@ function badSteps(s: PipelineSession): Set<string> {
   return out;
 }
 
+/** The draft of a new pipeline from one start, kept under a name no pipeline can take until it is created. */
+const newKey = (start: Start) => `+new-${start.replace(/[^a-z0-9-]/g, "-")}`;
+/** The drafts a new pipeline of each project has, one per start: Create and Discard drop them all. */
+const newDrafts = new Map<string, Set<string>>();
+function dropNewDrafts(project: string) {
+  for (const key of newDrafts.get(project) ?? []) dropDraft(project, key);
+  newDrafts.delete(project);
+}
+
+/** A new pipeline: the pipeline's own screen, with its starts over it, its name in the head, and Create. */
+export function NewPipelineScreen(props: {
+  project?: string;
+  template?: string;
+  data: Data;
+  filter: ProjectFilter;
+}) {
+  const projects = projectsOf(props.data, props.filter);
+  const [project, setProject] = useState(props.project ?? props.data.project ?? projects[0] ?? "");
+  if (project === "") return <p class="ws-faint ws-pad">No project is served here.</p>;
+  return (
+    <PipelineScreen
+      key={project}
+      project={project}
+      data={props.data}
+      isNew={{
+        ...(props.template === undefined ? {} : { template: props.template }),
+        projects,
+        onProject: setProject,
+      }}
+    />
+  );
+}
+
 export function PipelineScreen(props: {
   project: string;
-  name: string;
+  /** Absent for a new pipeline (`isNew`). */
+  name?: string;
   data: Data;
   fresh?: boolean;
+  /** A pipeline not created yet: it starts from a template and is named in the head. */
+  isNew?: { template?: string; projects: string[]; onProject: (project: string) => void };
 }) {
   const api = useClient();
-  const { project, name, data } = props;
-  const s = usePipelineSession(project, name);
+  const { project, data } = props;
+  const isNew = props.isNew !== undefined;
+  const [pick, setPick] = useState<Start>(
+    TEMPLATES.find((t) => t.name === props.isNew?.template)?.name ?? TEMPLATES[0]?.name ?? "empty",
+  );
+  const key = isNew ? newKey(pick) : (props.name ?? "");
+  const s = usePipelineSession(project, key);
   const [view, setView] = useState<View>("steps");
+  const [list, setList] = useState<PipelineListView | undefined>();
+  const [typed, setTyped] = useState<string | undefined>();
+  const [busy, setBusy] = useState(false);
+  const [saveError, setSaveError] = useState<string | undefined>();
   const editing = s.draft !== undefined;
 
   useEffect(() => {
-    // A new pipeline that was not saved yet has nothing on the node to read.
-    if (s.draft !== undefined && s.draft.base === undefined) return;
-    void loadPipeline(api, project, name);
-  }, [project, name]);
+    // A new pipeline has nothing on the node to read; nor has a draft of a name not saved yet.
+    if (isNew || (s.draft !== undefined && s.draft.base === undefined)) return;
+    void loadPipeline(api, project, key);
+  }, [project, key]);
   // A draft read back from the page's storage is checked again.
   useEffect(() => {
     // A draft the form just started is being checked with its edits: a second check of the bare text would win.
     if (s.draft !== undefined && s.check === undefined && s.checking !== true) {
-      void changeDraft(api, project, name, s.draft.text);
+      void changeDraft(api, project, key, s.draft.text);
     }
-  }, [project, name, s.draft !== undefined]);
+  }, [project, key, s.draft !== undefined]);
+  // A new pipeline: the names taken, and the draft of its first start.
+  useEffect(() => {
+    if (!isNew) return;
+    let live = true;
+    api.pipelines(project).then(
+      (v) => live && setList(v),
+      () => undefined,
+    );
+    begin(pick);
+    return () => {
+      live = false;
+    };
+  }, [project]);
 
   const spec = (editing ? s.spec : s.view?.spec) ?? s.view?.spec;
   const stats = useMemo(
@@ -108,40 +177,109 @@ export function PipelineScreen(props: {
     [s.view?.stats],
   );
   const changes: Changes = useMemo(
-    () => new Map((editing ? (s.check?.changes ?? []) : []).map((c) => [c.slug, c.changes])),
+    () =>
+      new Map((editing && !isNew ? (s.check?.changes ?? []) : []).map((c) => [c.slug, c.changes])),
     [editing, s.check?.changes],
   );
-  const fresh = props.fresh === true || (editing && s.draft?.base === undefined);
-  const lead = useLead(project, name);
+  const fresh = !isNew && (props.fresh === true || (editing && s.draft?.base === undefined));
+  const chosen = TEMPLATES.find((t) => t.name === pick);
+  // The name of a new pipeline: the person's, else its start's, made free.
+  const taken = new Set(list?.pipelines.map((p) => p.name) ?? []);
+  const free = (base: string) => {
+    let final = base;
+    for (let n = 2; taken.has(final); n++) final = `${base}-${n}`;
+    return final;
+  };
+  const name = isNew
+    ? (typed ??
+      free(chosen?.name ?? (pick.startsWith("copy:") ? `${pick.slice(5)}-copy` : "pipeline")))
+    : (props.name ?? "");
+  const nameProblem = !isNew
+    ? undefined
+    : name === ""
+      ? "Give it a name."
+      : !PIPELINE_NAME.test(name)
+        ? "Lowercase letters, digits and dashes: it is also the file's name."
+        : taken.has(name)
+          ? `There is a pipeline named ${name} already.`
+          : undefined;
+  const lead = useLead(project, isNew ? undefined : name);
   const bad = badSteps(s);
   const select = (slug: string) => {
-    selectStep(project, name, slug);
-    openStepWindow(project, name, slug);
+    selectStep(project, key, slug);
+    openStepWindow(project, key, slug);
   };
   const edit = () => {
     if (!s.view) return;
-    startDraft(project, name, draftOf(s.view));
-    void changeDraft(api, project, name, s.view.yaml);
+    startDraft(project, key, draftOf(s.view));
+    void changeDraft(api, project, key, s.view.yaml);
+  };
+  // A start of a new pipeline: its own draft, kept when the person comes back to it.
+  function begin(start: Start, yaml?: string) {
+    setPick(start);
+    const k = newKey(start);
+    newDrafts.set(project, (newDrafts.get(project) ?? new Set()).add(k));
+    const kept = sessionOf(project, k).draft;
+    if (kept !== undefined && yaml === undefined) {
+      if (sessionOf(project, k).check === undefined) void changeDraft(api, project, k, kept.text);
+      return;
+    }
+    const text = yaml ?? startText(start, "pipeline");
+    if (text === undefined) return;
+    startDraft(project, k, { text, baseText: text });
+    void changeDraft(api, project, k, text);
+  }
+  const reset = () => {
+    const text = s.draft?.baseText;
+    if (text === undefined) return;
+    startDraft(project, key, { text, baseText: text });
+    void changeDraft(api, project, key, text);
   };
   // A step added from the diagram: the draft starts if it has not, and the new step's window opens.
   const add = (after: string, kind: string) => {
     const text = s.draft?.text ?? s.view?.yaml;
     if (text === undefined || !spec) return;
-    if (!editing && s.view) startDraft(project, name, draftOf(s.view));
+    if (!editing && s.view) startDraft(project, key, draftOf(s.view));
     const slug = newSlug(kind, new Set(spec.nodes.map((n) => n.slug)));
     const back = failureWayOf(spec, after, slug, kind);
-    void changeDraft(api, project, name, text, [
+    void changeDraft(api, project, key, text, [
       { op: "add_step", after, slug, kind },
       ...(back ? [back] : []),
     ]).then(() => select(slug));
   };
   const discard = () => {
-    dropDraft(project, name);
+    if (isNew) {
+      dropNewDrafts(project);
+      location.hash = "#/pipelines";
+      return;
+    }
+    dropDraft(project, key);
     setView("steps");
     if (fresh) location.hash = "#/pipelines";
   };
+  // Create saves the first version at once: the screen is then the pipeline's own.
+  const create = async () => {
+    const text = s.draft?.text;
+    if (text === undefined || nameProblem !== undefined) return;
+    setBusy(true);
+    setSaveError(undefined);
+    try {
+      const saved = await api.savePipeline({ yaml: renamed(text, name) }, project);
+      if (!saved.ok) {
+        setSaveError(saved.message);
+        return;
+      }
+      dropNewDrafts(project);
+      data.notify(`${saved.name} is created.`, true);
+      location.hash = pipelineHash(project, saved.name);
+    } catch (e) {
+      setSaveError(messageOf(e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
-  if (s.error !== undefined && !editing) {
+  if (!isNew && s.error !== undefined && !editing) {
     return (
       <div class="ws-view pl-place">
         <header class="ws-head" data-tauri-drag-region>
@@ -158,7 +296,7 @@ export function PipelineScreen(props: {
       </div>
     );
   }
-  if (!editing && s.view === undefined) {
+  if (!isNew && !editing && s.view === undefined) {
     return (
       <p class="ws-faint ws-pad">
         {props.fresh ? "Nothing to edit: start a new pipeline again." : "Reading the pipeline…"}
@@ -168,17 +306,46 @@ export function PipelineScreen(props: {
 
   const place = s.view?.place;
   const lastVersion = s.view?.versions.at(-1)?.n;
+  const changed = isNew && draftChanged(s);
+  const skill = isNew && chosen?.skill === true;
   return (
     <div
-      class={`ws-view pl-place${editing ? " editing" : ""}`}
-      id="ws-pipeline"
+      class={`ws-view pl-place${editing ? " editing" : ""}${isNew ? " new" : ""}`}
+      id={isNew ? "ws-pipeline-new" : "ws-pipeline"}
       data-pipeline={name}
       data-editing={editing ? "" : undefined}
     >
       <header class="ws-head" data-tauri-drag-region>
-        <h1>{name}</h1>
+        {isNew ? (
+          <input
+            class="pl-titleinp"
+            id="pl-new-name"
+            aria-label="Name of the new pipeline"
+            value={name}
+            {...PLAIN_TEXT}
+            onInput={(e) => setTyped((e.target as HTMLInputElement).value.trim().toLowerCase())}
+          />
+        ) : (
+          <h1>{name}</h1>
+        )}
+        {isNew && (props.isNew?.projects.length ?? 0) > 1 ? (
+          <select
+            class="pl-select"
+            aria-label="Project"
+            value={project}
+            onChange={(e) => props.isNew?.onProject((e.target as HTMLSelectElement).value)}
+          >
+            {props.isNew?.projects.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+        ) : isNew ? (
+          <span class="ws-faint">{project}</span>
+        ) : null}
         {editing ? (
-          <span class="pl-badge mine">{fresh ? "new · not saved" : "editing"}</span>
+          <span class="pl-badge mine">{isNew || fresh ? "new · not saved" : "editing"}</span>
         ) : place ? (
           <span class="ws-faint pl-file">
             {place.store === "home" ? "on this machine" : s.view?.file}
@@ -188,7 +355,7 @@ export function PipelineScreen(props: {
         <span class="ws-sp" />
         {view !== "review" ? (
           <fieldset class="ws-chips" aria-label="View of the pipeline">
-            {(["steps", "yaml", ...(fresh ? [] : ["history"])] as View[]).map((v) => (
+            {(["steps", "yaml", ...(fresh || isNew ? [] : ["history"])] as View[]).map((v) => (
               <button
                 key={v}
                 type="button"
@@ -218,19 +385,57 @@ export function PipelineScreen(props: {
       <div class="pl-scroll" id="pl-scroll">
         {view === "steps" ? (
           <>
-            <div class="pl-sub">
-              <span>{spec?.description ?? ""}</span>
-              <span class="ws-sp" />
-              {s.view && s.view.going > 0 ? (
-                <span class="pl-going">
-                  <span class="ws-dot d-run" />
-                  {plural(s.view.going, "run")} going
-                </span>
-              ) : null}
-            </div>
-            <Bars project={project} name={name} data={data} />
-            {spec ? <Summary spec={spec} s={s} editing={editing} /> : null}
-            {spec ? (
+            {nameProblem ? (
+              <p class="ws-bad pl-nameerr pl-pad" id="pl-name-problem">
+                {nameProblem}
+              </p>
+            ) : null}
+            {isNew ? (
+              <div class="pl-pad">
+                <Starts
+                  project={project}
+                  data={data}
+                  list={list}
+                  pick={pick}
+                  onPick={(start, yaml) => begin(start, yaml)}
+                />
+              </div>
+            ) : (
+              <div class="pl-sub">
+                <span>{spec?.description ?? ""}</span>
+                <span class="ws-sp" />
+                {s.view && s.view.going > 0 ? (
+                  <span class="pl-going">
+                    <span class="ws-dot d-run" />
+                    {plural(s.view.going, "run")} going
+                  </span>
+                ) : null}
+              </div>
+            )}
+            <Bars project={project} name={name} data={data} isNew={isNew} />
+            {spec && !skill ? <Summary spec={spec} s={s} editing={editing} /> : null}
+            {isNew && !skill ? (
+              <p class="ws-faint pl-small pl-pad pl-newhelp">
+                Click a step to see what it does and change it; + between steps adds one.
+                {changed ? (
+                  <>
+                    {" "}
+                    <b>{chosen?.title ?? "The start"} with your changes</b> ·{" "}
+                    <button
+                      type="button"
+                      class="pl-link pl-linkbtn"
+                      id="pl-new-reset"
+                      onClick={reset}
+                    >
+                      Reset to the template
+                    </button>
+                  </>
+                ) : null}
+              </p>
+            ) : null}
+            {skill ? (
+              <SkillText project={project} name={key} s={s} />
+            ) : spec ? (
               <Diagram
                 spec={spec}
                 lead={lead}
@@ -243,19 +448,21 @@ export function PipelineScreen(props: {
               />
             ) : (
               <p class="ws-faint ws-pad">
-                The engine cannot read the draft: see the problems in YAML.
+                {editing
+                  ? "The engine cannot read the draft: see the problems in YAML."
+                  : "Reading the template…"}
               </p>
             )}
-            <Roles />
+            {skill ? null : <Roles />}
           </>
         ) : view === "yaml" ? (
-          <YamlView project={project} name={name} s={s} />
+          <YamlView project={project} name={key} s={s} />
         ) : view === "history" ? (
-          <HistoryView project={project} name={name} s={s} />
+          <HistoryView project={project} name={key} s={s} />
         ) : (
           <ReviewView
             project={project}
-            name={name}
+            name={key}
             s={s}
             data={data}
             fresh={fresh}
@@ -263,7 +470,17 @@ export function PipelineScreen(props: {
           />
         )}
       </div>
-      {view === "review" ? null : (
+      {view === "review" ? null : isNew ? (
+        <NewDock
+          name={name}
+          s={s}
+          problem={nameProblem}
+          busy={busy}
+          error={saveError}
+          onDiscard={discard}
+          onCreate={() => void create()}
+        />
+      ) : (
         <Dock
           project={project}
           name={name}
@@ -274,6 +491,99 @@ export function PipelineScreen(props: {
           onReview={() => setView("review")}
         />
       )}
+    </div>
+  );
+}
+
+/** The one text of a pipeline started as a skill: the prompt of its one step, after the task. */
+function SkillText(props: { project: string; name: string; s: PipelineSession }) {
+  const api = useClient();
+  const prompt = String(props.s.spec?.nodes[0]?.params.prompt ?? "");
+  const own = prompt.replace(/^Task:\s*\{\{task\}\}\s*\n?/, "").trim();
+  return (
+    <div class="pl-skill pl-pad" id="pl-skill">
+      <label class="pl-flabel" for="pl-skill-text">
+        Skill text
+      </label>
+      <Field
+        key={props.name}
+        id="pl-skill-text"
+        value={own}
+        placeholder="How the agent works a task here: what to read first, how to test, what to never touch…"
+        onCommit={(v) => {
+          const text = props.s.draft?.text;
+          if (text === undefined) return;
+          void changeDraft(api, props.project, props.name, text, [
+            {
+              op: "set",
+              path: ["nodes", 0, "prompt"],
+              value: v.trim() === "" ? "Task: {{task}}\n" : `Task: {{task}}\n\n${v.trim()}\n`,
+            },
+          ]);
+        }}
+      />
+      <p class="ws-faint pl-small">
+        It becomes the prompt of the one step, after the task. A text that looks like a secret (a
+        key, a token) is refused when you create it.
+      </p>
+    </div>
+  );
+}
+
+/** The bottom of a new pipeline: what is wrong with it, Discard, and Create, which saves its first version. */
+function NewDock(props: {
+  name: string;
+  s: PipelineSession;
+  problem: string | undefined;
+  busy: boolean;
+  error: string | undefined;
+  onDiscard: () => void;
+  onCreate: () => void;
+}) {
+  const { s } = props;
+  const problems = s.check && !s.check.ok ? s.check.issues.length : 0;
+  const why =
+    props.problem ??
+    (problems > 0
+      ? `Fix ${plural(problems, "problem")} first: see them on the steps and in YAML`
+      : s.checking
+        ? "The engine is checking it"
+        : undefined);
+  return (
+    <div class="ws-composer tf-dock pl-dock">
+      <div class="ws-comp">
+        <div class={`tf-pin pl-draft${problems ? " bad" : ""}`} id="pl-draft">
+          <div class="tf-pin-bar">
+            {s.checking ? (
+              <span class="tf-st running">…</span>
+            ) : problems ? (
+              <span class="tf-st failed">✕</span>
+            ) : (
+              <span class="tf-st passed">✓</span>
+            )}
+            <span class="tf-pin-name">
+              New pipeline <b>{props.name || "…"}</b>
+              {problems ? <span class="t-bad"> · {plural(problems, "problem")}</span> : null}
+              {props.error ? <span class="t-bad"> · {props.error}</span> : null}
+            </span>
+            <span class="tf-pin-acts">
+              <button type="button" class="ws-btn" id="pl-discard" onClick={props.onDiscard}>
+                Discard
+              </button>
+              <button
+                type="button"
+                class="ws-btn primary"
+                id="pl-create"
+                disabled={why !== undefined || props.busy}
+                title={why}
+                onClick={props.onCreate}
+              >
+                {props.busy ? "Creating…" : "Create"}
+              </button>
+            </span>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -965,12 +1275,13 @@ function Summary(props: { spec: PipelineSpecView; s: PipelineSession; editing: b
 }
 
 /** Runs with and Takes a task: what the project's rules say of this pipeline. Read only in this version. */
-function Bars(props: { project: string; name: string; data: Data }) {
+function Bars(props: { project: string; name: string; data: Data; isNew?: boolean }) {
   const api = useClient();
   const serve = useServe(props.project);
   const lead = useLead(props.project, props.name);
   const [names, setNames] = useState<string[] | undefined>();
-  const [open, setOpen] = useState(false);
+  // What a click opened: the engines to lead it (a new pipeline), or the project's rules.
+  const [open, setOpen] = useState<"lead" | "rules" | undefined>();
   useEffect(() => {
     let live = true;
     api.pipelines(props.project).then(
@@ -994,11 +1305,16 @@ function Bars(props: { project: string; name: string; data: Data }) {
   const mine = takes.rules.filter((r) => r.pipeline === props.name);
   const first = mine[0];
   const stop = autostartStop(props.data, props.project);
-  const toggle = () => setOpen(!open);
+  const toggle = (what: "lead" | "rules") => setOpen(open === what ? undefined : what);
   return (
     <>
       <div class="pl-runs" id="pl-bars">
-        <button type="button" id="pl-runs-with" aria-expanded={open} onClick={toggle}>
+        <button
+          type="button"
+          id="pl-runs-with"
+          aria-expanded={open !== undefined}
+          onClick={() => toggle(props.isNew ? "lead" : "rules")}
+        >
           <span class="k">Runs with</span>
           <span class="v">
             <EngineIcon engine={first?.engine ?? "claude"} />
@@ -1009,14 +1325,21 @@ function Bars(props: { project: string; name: string; data: Data }) {
             </small>
           </span>
           <span class="h">
-            {first === undefined
-              ? "No rule starts it: a run you start uses claude"
-              : first.defaultEngine
-                ? "The rule names no engine: claude"
-                : `As rule ${first.index + 1} says`}
+            {props.isNew
+              ? "Click to see the engines, their models and reasoning"
+              : first === undefined
+                ? "No rule starts it: a run you start uses claude"
+                : first.defaultEngine
+                  ? "The rule names no engine: claude"
+                  : `As rule ${first.index + 1} says`}
           </span>
         </button>
-        <button type="button" id="pl-takes" aria-expanded={open} onClick={toggle}>
+        <button
+          type="button"
+          id="pl-takes"
+          aria-expanded={open === "rules"}
+          onClick={() => toggle("rules")}
+        >
           <span class="k">Takes a task</span>
           <span class="v">
             {first ? mine.map((r) => r.words).join("; or ") : "none on its own"}
@@ -1032,7 +1355,13 @@ function Bars(props: { project: string; name: string; data: Data }) {
           </span>
         </button>
       </div>
-      {open ? (
+      {open === "lead" ? (
+        <div class="pl-rules" id="pl-lead">
+          <h3>The agent that leads its runs</h3>
+          <LeadAgent project={props.project} />
+        </div>
+      ) : null}
+      {open === "rules" ? (
         <div class="pl-rules" id="pl-rules">
           <h3>Which pipeline takes a task · the first that fits</h3>
           {serve.problem ? <p class="ws-bad pl-small">{serve.problem}</p> : null}
