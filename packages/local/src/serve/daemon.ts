@@ -495,6 +495,18 @@ function linksOf(
 const hasLinks = (task: ServeTaskView): boolean =>
   task.depends_on !== undefined || task.conflicts_with !== undefined || task.blocks !== undefined;
 
+/**
+ * The sources the daemon reads (TASK-DRME): those it may start a task of, with an autostart that is not off. Undefined
+ * when every source is read (all of them qualify, or the port does not say its sources), so the list is one call.
+ */
+export function readableSources(tasks: ServeTasksPort): string[] | undefined {
+  const autostart = tasks.autostart?.();
+  if (autostart === undefined) return undefined;
+  const names = Object.keys(autostart);
+  const read = names.filter((name) => autostart[name] !== "off" && startable(tasks, name));
+  return read.length === names.length ? undefined : read;
+}
+
 /** Whether the daemon may start a task of this source: it can attach the run and keep the mark of an agent's task. */
 function startable(tasks: ServeTasksPort, source: string | undefined): boolean {
   const caps =
@@ -807,24 +819,44 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     };
     const list: ServeTaskView[] = [];
     let complete = true;
-    let cursor: string | undefined;
-    try {
-      for (let page = 0; ; page++) {
-        if (page >= SERVE_TASK_PAGES) {
-          return {
-            ok: false,
-            reason: `more than ${SERVE_TASK_PAGE * SERVE_TASK_PAGES} candidates; narrow the rules (serve.start[].match)`,
-          };
+    // Only the sources the node may start a task of are read (TASK-DRME): a source it cannot start (no run attached,
+    // no mark of an agent's task) or whose autostart is off adds nothing to start, and a tracker's list may be dear.
+    const reading = readableSources(tasks);
+    /** Every page of a filter, source by source when only some are read; false when the pages ran out. */
+    const pages = async (
+      base: Parameters<ServeTasksPort["list"]>[0],
+      take: (answer: Awaited<ReturnType<ServeTasksPort["list"]>>) => void,
+    ): Promise<boolean> => {
+      let page = 0;
+      for (const one of reading === undefined || base.source !== undefined
+        ? [undefined]
+        : reading) {
+        let cursor: string | undefined;
+        const filter = one === undefined ? base : { ...base, source: one };
+        for (;;) {
+          if (page++ >= SERVE_TASK_PAGES) return false;
+          const answer = await tasks.list(cursor === undefined ? filter : { ...filter, cursor });
+          take(answer);
+          if (!noteProblems(answer.problems)) complete = false;
+          if (answer.next === undefined) {
+            if (answer.truncated) complete = false;
+            break;
+          }
+          cursor = answer.next;
         }
-        const answer = await tasks.list(cursor === undefined ? filter : { ...filter, cursor });
+      }
+      return true;
+    };
+    try {
+      const listed = await pages(filter, (answer) => {
         // A task of a source that cannot attach a run or keep the mark of an agent's task is never started.
         list.push(...answer.tasks.filter((task) => startable(tasks, task.source)).map(taskViewOf));
-        if (!noteProblems(answer.problems)) complete = false;
-        if (answer.next === undefined) {
-          if (answer.truncated) complete = false;
-          break;
-        }
-        cursor = answer.next;
+      });
+      if (!listed) {
+        return {
+          ok: false,
+          reason: `more than ${SERVE_TASK_PAGE * SERVE_TASK_PAGES} candidates; narrow the rules (serve.start[].match)`,
+        };
       }
       const ladder = await tasks.priorities();
       const priorities = ladder.names;
@@ -840,22 +872,14 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         limit: SERVE_TASK_PAGE,
         select: false as const,
       };
-      cursor = undefined;
-      for (let page = 0; ; page++) {
-        if (page >= SERVE_TASK_PAGES) {
-          return {
-            ok: false,
-            reason: `more than ${SERVE_TASK_PAGE * SERVE_TASK_PAGES} open tasks and some have links; close tasks or remove the links`,
-          };
-        }
-        const answer = await tasks.list(cursor === undefined ? open : { ...open, cursor });
+      const read = await pages(open, (answer) => {
         graph.push(...answer.tasks.map(taskViewOf));
-        if (!noteProblems(answer.problems)) complete = false;
-        if (answer.next === undefined) {
-          if (answer.truncated) complete = false;
-          break;
-        }
-        cursor = answer.next;
+      });
+      if (!read) {
+        return {
+          ok: false,
+          reason: `more than ${SERVE_TASK_PAGE * SERVE_TASK_PAGES} open tasks and some have links; close tasks or remove the links`,
+        };
       }
       return { ok: true, list, complete, priorities, ...placesOf, graph, ...sourcesNote() };
     } catch (error) {
