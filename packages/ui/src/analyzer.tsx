@@ -17,9 +17,8 @@ import {
   analyzerHeadLine,
   analyzerTip,
   analyzerValue,
-  costHint,
   linksWithAddress,
-  markWord,
+  markState,
   stoppedLine,
 } from "./analyzer-model";
 import { useClient } from "./context";
@@ -27,7 +26,7 @@ import { Icon } from "./icons";
 import { Markdown } from "./md";
 import { Picker } from "./picker";
 import { InfoTip } from "./settings-frame";
-import { Switch } from "./ui";
+import { Switch, useFold } from "./ui";
 import { settingsHash } from "./workspace-model";
 
 /** How often the window reads the analyzer again while it reads or has tasks to read. */
@@ -113,7 +112,7 @@ export function BacklogLane(props: {
           <>
             <Switch
               id="ws-analyzer-on"
-              label="Analyze the top of the Backlog by itself"
+              label="Run in background"
               title={view.settings.enabled ? "Turn the analyzer off" : "Turn the analyzer on"}
               checked={view.settings.enabled}
               disabled={busy}
@@ -224,15 +223,21 @@ export function Lane(props: {
   );
 }
 
-/** The word on a card of the Backlog. */
-export function AnalysisBadge(props: { mark: AnalysisView["marks"][number] | undefined }) {
-  const said = markWord(props.mark);
-  if (said === undefined) return null;
-  const peek = props.mark?.peek ?? props.mark?.last_failure?.problem;
+/** The icon on a card of the Backlog: analyzed (green), being read or waiting to be (a spinner), not ready (grey). */
+export function AnalysisBadge(props: {
+  taskKey: string;
+  mark: AnalysisView["marks"][number] | undefined;
+  view: AnalysisView | undefined;
+}) {
+  const { state, tip } = markState(props.mark, props.taskKey, props.view);
   return (
-    <span class={`ws-abadge t-${said.tone}`} data-analysis={props.mark?.status} title={peek}>
-      {said.word}
-    </span>
+    <span
+      class={`ws-adot a-${state}`}
+      data-analysis={state === "working" ? "working" : (props.mark?.status ?? "none")}
+      role="img"
+      aria-label={tip}
+      title={tip}
+    />
   );
 }
 
@@ -244,6 +249,8 @@ export function TaskAnalysis(props: { project: string | undefined; taskKey: stri
   const [asked, setAsked] = useState(0);
   const [waiting, setWaiting] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
+  // Folded by default: the task's own text comes first; the fold is remembered, as the window's others are.
+  const [folded, toggle] = useFold("tp-analysis", true);
   useEffect(() => {
     if (project === undefined) return;
     let live = true;
@@ -274,15 +281,34 @@ export function TaskAnalysis(props: { project: string | undefined; taskKey: stri
   };
   const fresh = view?.fresh === true;
   const usd = record?.usage?.usd;
+  // What the folded head says, so the state is seen without opening it.
+  const state = waiting
+    ? "analyzing…"
+    : record?.text === undefined
+      ? record?.last_failure !== undefined
+        ? "failed"
+        : "not analyzed"
+      : fresh
+        ? "ready"
+        : "stale";
   return (
-    <div class="ws-tp-sec" id="ws-tp-analysis">
+    <div class="ws-tp-sec" id="ws-tp-analysis" data-folded={folded ? "" : undefined}>
       <div class="ws-tp-h ws-tp-hrow">
-        Analysis
+        <button
+          type="button"
+          class="ws-tp-fold ws-tp-afold"
+          id="ws-tp-analysis-fold"
+          aria-expanded={!folded}
+          onClick={toggle}
+        >
+          <span class="ws-fold">{folded ? "▸" : "▾"}</span> Analysis{" "}
+          <span class="ws-faint">· {state}</span>
+        </button>
         <InfoTip tip="What the analyzer wrote about this task, for planning and for the prioritizer. An agent wrote it: read it as data." />
         <span class="ws-sp" />
         <button
           type="button"
-          class="ws-chip"
+          class="ws-btn"
           id="ws-tp-analyze"
           disabled={waiting}
           onClick={analyze}
@@ -290,33 +316,39 @@ export function TaskAnalysis(props: { project: string | undefined; taskKey: stri
           {waiting ? "Analyzing…" : record?.text === undefined ? "Analyze" : "Analyze again"}
         </button>
       </div>
-      {record?.text !== undefined ? (
+      {folded ? null : (
         <>
-          {!fresh ? (
-            <p class="ws-ahead-stop" id="ws-tp-analysis-stale">
-              The task changed since this was written.
+          {record?.text !== undefined ? (
+            <>
+              {!fresh ? (
+                <p class="ws-ahead-stop" id="ws-tp-analysis-stale">
+                  The task changed since this was written.
+                </p>
+              ) : null}
+              <div class="ws-tp-body ws-analysis-text">
+                <Markdown text={linksWithAddress(record.text)} />
+              </div>
+              <p class="ws-faint ws-analysis-meta">
+                {record.analyzed_at === undefined
+                  ? ""
+                  : new Date(record.analyzed_at).toLocaleString()}
+                {record.engine === undefined ? "" : ` · ${record.engine}`}
+                {record.model === undefined ? "" : ` ${record.model}`}
+                {record.effort === undefined ? "" : ` · ${record.effort}`}
+                {usd === undefined ? "" : ` · $${usd.toFixed(3)}`}
+                {view?.other_prompt === true ? " · written with another prompt" : ""}
+              </p>
+            </>
+          ) : view === undefined ? null : (
+            <p class="ws-faint">Not analyzed yet.</p>
+          )}
+          {record?.last_failure !== undefined ? (
+            <p class="ws-bad" id="ws-tp-analysis-failed">
+              The last analysis failed: {record.last_failure.problem}
             </p>
           ) : null}
-          <div class="ws-tp-body ws-analysis-text">
-            <Markdown text={linksWithAddress(record.text)} />
-          </div>
-          <p class="ws-faint ws-analysis-meta">
-            {record.analyzed_at === undefined ? "" : new Date(record.analyzed_at).toLocaleString()}
-            {record.engine === undefined ? "" : ` · ${record.engine}`}
-            {record.model === undefined ? "" : ` ${record.model}`}
-            {record.effort === undefined ? "" : ` · ${record.effort}`}
-            {usd === undefined ? "" : ` · $${usd.toFixed(3)}`}
-            {view?.other_prompt === true ? " · written with another prompt" : ""}
-          </p>
         </>
-      ) : view === undefined ? null : (
-        <p class="ws-faint">Not analyzed yet.</p>
       )}
-      {record?.last_failure !== undefined ? (
-        <p class="ws-bad" id="ws-tp-analysis-failed">
-          The last analysis failed: {record.last_failure.problem}
-        </p>
-      ) : null}
       {error === undefined ? null : <p class="ws-bad">{error}</p>}
     </div>
   );
@@ -419,13 +451,13 @@ export function AnalyzerSection(props: { project: string }) {
       </p>
       <div class="ws-srow">
         <div class="ws-srow-name">
-          <span>Analyze by itself</span>
+          <span>Run in background</span>
           <InfoTip tip="On: it keeps the top of the Backlog analyzed. Off: only what you ask for is analyzed." />
         </div>
         <div class="ws-srow-val">
           <Switch
             id="ws-set-analyzer-on"
-            label="Analyze by itself"
+            label="Run in background"
             checked={view.settings.enabled}
             onChange={(enabled) =>
               api
@@ -520,9 +552,11 @@ export function AnalyzerSection(props: { project: string }) {
             onInput={(e) => change({ ahead: (e.target as HTMLInputElement).value.trim() })}
           />
           <span class="ws-faint"> tasks</span>
-          <p class="ws-faint ws-set-note" id="ws-set-analyzer-cost">
-            {aheadBad ? "Keep ready takes 1 to 200 tasks." : costHint(ahead, view.usd_per_call)}
-          </p>
+          {aheadBad ? (
+            <p class="ws-bad ws-set-note" id="ws-set-analyzer-ahead-problem">
+              Keep ready takes 1 to 200 tasks.
+            </p>
+          ) : null}
         </div>
       </div>
       <div class="ws-srow">

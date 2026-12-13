@@ -32,21 +32,39 @@ export function analyzerTip(view: AnalysisView): string {
     : "Off: nothing is analyzed by itself. Turn it on to keep the top of the Backlog analyzed for the prioritizer; Analyze all reads every task now.";
 }
 
-/** The word on a card of the Backlog, and its tone; none for a task with no analysis. */
-export function markWord(
+/** What a card of the Backlog shows of its analysis: done (green), being read or waiting to be (a spinner), or not
+ * ready (grey), with words for its hint. */
+export function markState(
   mark: AnalysisMark | undefined,
-): { word: string; tone: "ok" | "warn" | "bad" } | undefined {
+  key: string,
+  view: AnalysisView | undefined,
+): { state: "done" | "working" | "idle"; tip: string } {
+  const working =
+    view !== undefined &&
+    (view.running === key || view.queued.includes(key) || (view.due ?? []).includes(key));
+  if (working) {
+    return {
+      state: "working",
+      tip: view?.running === key ? "Being analyzed now" : "Waits to be analyzed",
+    };
+  }
   switch (mark?.status) {
     case "done":
-      return { word: "Analyzed", tone: "ok" };
-    case "changed":
-      return { word: "May have changed", tone: "warn" };
+      return {
+        state: "done",
+        tip: mark.peek === undefined ? "Analyzed" : `Analyzed:\n${mark.peek}`,
+      };
     case "stale":
-      return { word: "Stale", tone: "warn" };
+      return { state: "idle", tip: "The task changed since it was analyzed" };
+    case "changed":
+      return { state: "idle", tip: "The task may have changed since it was analyzed" };
     case "failed":
-      return { word: "Analysis failed", tone: "bad" };
+      return {
+        state: "idle",
+        tip: `The analysis failed${mark.last_failure === undefined ? "" : `: ${mark.last_failure.problem}`}`,
+      };
     default:
-      return undefined;
+      return { state: "idle", tip: "Not analyzed" };
   }
 }
 
@@ -62,14 +80,6 @@ export function stoppedLine(view: AnalysisView): string | undefined {
 /** A Markdown link shows its address beside its words: the agent chose the words. */
 export const linksWithAddress = (text: string): string =>
   text.replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, "$1 ($2)");
-
-/** The cost hint of the settings: what keeping `ahead` tasks ready costs. */
-export function costHint(ahead: number, usdPerCall: number | undefined): string {
-  const per = usdPerCall ?? 0.07;
-  const fill = (ahead * per).toFixed(2);
-  const source = usdPerCall === undefined ? "an estimate" : "the mean of its last calls";
-  return `≈ $${fill} to fill ${ahead}, then ≈ $${per.toFixed(2)} for each task that leaves the Backlog or is edited (${source})`;
-}
 
 /**
  * The Backlog lane's line: with the analyzer on, how many of the top `ahead` tasks are ready; off, how many of the

@@ -4,9 +4,8 @@ import type { AnalysisView } from "@kodel-ai/node-client";
 import {
   analyzerHeadLine,
   analyzerValue,
-  costHint,
   linksWithAddress,
-  markWord,
+  markState,
   stoppedLine,
 } from "../../ui/src/analyzer-model";
 
@@ -52,11 +51,31 @@ describe("jvar the analyzer in the window", () => {
     expect(analyzerHeadLine(view({ tasks_unreadable: true }))).toBe("The tasks cannot be read now");
   });
 
-  test("jvar_card_words_and_the_stop", () => {
-    expect(markWord(undefined)).toBe(undefined);
-    expect(markWord({ key: "A", status: "none", window: true })).toBe(undefined);
-    expect(markWord({ key: "A", status: "stale", window: true })?.word).toBe("Stale");
-    expect(markWord({ key: "A", status: "failed", window: true })?.tone).toBe("bad");
+  test("jvar_card_icon_by_state_and_the_stop", () => {
+    const done = { key: "A", status: "done" as const, window: true, peek: "- `a.ts`" };
+    expect(markState(done, "A", view()).state).toBe("done");
+    expect(markState(done, "A", view()).tip).toContain("`a.ts`");
+    expect(markState(undefined, "B", view())).toEqual({ state: "idle", tip: "Not analyzed" });
+    expect(markState({ key: "C", status: "stale", window: true }, "C", view()).state).toBe("idle");
+    expect(
+      markState(
+        {
+          key: "D",
+          status: "failed",
+          window: true,
+          last_failure: { at: "x", problem: "timed out" },
+        },
+        "D",
+        view(),
+      ).tip,
+    ).toContain("timed out");
+    // Being read, asked for or due by itself: the spinner, whatever the mark says.
+    expect(markState(done, "A", view({ running: "A" }))).toEqual({
+      state: "working",
+      tip: "Being analyzed now",
+    });
+    expect(markState(undefined, "B", view({ queued: ["B"] })).state).toBe("working");
+    expect(markState(undefined, "E", view({ due: ["E"] })).state).toBe("working");
     expect(stoppedLine(view())).toBe(undefined);
     expect(
       stoppedLine(
@@ -70,13 +89,6 @@ describe("jvar the analyzer in the window", () => {
       "see the fix (https://evil.example/x) now",
     );
     expect(linksWithAddress("[local](./a.ts)")).toBe("[local](./a.ts)");
-  });
-
-  test("jvar_cost_hint", () => {
-    expect(costHint(20, 0.065)).toBe(
-      "≈ $1.30 to fill 20, then ≈ $0.07 for each task that leaves the Backlog or is edited (the mean of its last calls)",
-    );
-    expect(costHint(10, undefined)).toContain("an estimate");
   });
 
   test("jvar_lane_value_counts_ready_or_analyzed", () => {

@@ -229,9 +229,24 @@ describe("jvar the node's analyzer", () => {
     expect(w.calls).toEqual(["T-4", "T-3"]);
     await w.service.request("p1", { analyze: "all" }, "test");
     await w.service.idle();
-    expect(w.calls).toEqual(["T-4", "T-3", "T-1", "T-2", "T-3", "T-4"]);
+    // All: only the tasks with no fresh text.
+    expect(w.calls).toEqual(["T-4", "T-3", "T-1", "T-2"]);
     const ledger = await readLedger(w.base, FOLDER);
     expect(ledger.every((l) => l.trigger === "manual")).toBe(true);
+    await w.service.close();
+  });
+
+  test("jvar_analyze_all_reads_only_what_has_no_fresh_text", async () => {
+    const w = world(3);
+    await w.service.request("p1", { analyze: ["T-1"] }, "test");
+    await w.service.idle();
+    await w.service.request("p1", { analyze: ["T-2"] }, "test");
+    await w.service.idle();
+    w.edit("T-1", "edited");
+    await w.service.request("p1", { analyze: "all" }, "test");
+    await w.service.idle();
+    // T-1 changed since it was read, T-3 was never read; T-2 is fresh and is not read again.
+    expect(w.calls).toEqual(["T-1", "T-2", "T-1", "T-3"]);
     await w.service.close();
   });
 

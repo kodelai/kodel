@@ -125,6 +125,8 @@ export interface AnalysisView {
   running?: string;
   /** The tasks a person asked for, still to be read. */
   queued: string[];
+  /** The tasks it will read by itself next, in order. */
+  due: string[];
   stopped?: AnalyzerStop;
   /** Calls of its own in the last 24 hours, and how many it may make. */
   calls_24h: number;
@@ -496,6 +498,7 @@ export function createAnalyzerService(deps: AnalyzerServiceDeps): AnalyzerServic
       marks,
       ...(current?.job.project === id ? { running: current.job.key } : {}),
       queued: [...state.manual],
+      due: due.filter((j) => j.project === id).map((j) => j.key),
       ...(state.stopped === undefined ? {} : { stopped: state.stopped }),
       calls_24h: autoCalls(ledger, now),
       cap: ANALYZER_CAP_FACTOR * settings.ahead,
@@ -548,7 +551,18 @@ export function createAnalyzerService(deps: AnalyzerServiceDeps): AnalyzerServic
       }
       let keys: string[];
       if (request.analyze === "all") {
-        keys = ((await project.backlog()) ?? []).map((t) => t.key);
+        // Every task of the Backlog that has no fresh text; one that is analyzed is asked for by its key.
+        const folder = await project.folder();
+        keys = [];
+        for (const t of (await project.backlog()) ?? []) {
+          const record = await readAnalysisRecord(deps.base, folder, ANALYSIS_SOURCE, t.key);
+          const seen = t.changedAt === undefined ? undefined : iso(t.changedAt);
+          const fresh =
+            record !== undefined &&
+            analysisIsFresh(record) &&
+            (seen === undefined || record.seen_updated_at === seen);
+          if (!fresh) keys.push(t.key);
+        }
       } else {
         // A task outside the Backlog too (one in the Queue, say): the call reads it if it is there.
         keys = request.analyze;

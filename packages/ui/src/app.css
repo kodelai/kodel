@@ -10695,22 +10695,36 @@ body:has(.ws.phone) {
   color: var(--ws-wait);
   white-space: normal;
 }
-.ws-abadge {
+/* The analyzer's icon on a card of the Backlog: green when analyzed, a yellow spinner while it is read or waits to
+   be, grey when it is not ready; its words are in the hint. */
+.ws-adot {
+  flex: none;
   display: inline-block;
-  max-width: 100%;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 11px;
-  border: 1px solid currentColor;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  box-sizing: border-box;
 }
-.ws-abadge.t-ok {
-  color: var(--ws-done);
+.ws-adot.a-done {
+  background: var(--ws-done);
 }
-.ws-abadge.t-warn {
-  color: var(--ws-wait);
+.ws-adot.a-idle {
+  border: 1.5px solid var(--ws-faint);
 }
-.ws-abadge.t-bad {
-  color: var(--ws-fail);
+.ws-adot.a-working {
+  border: 2px solid var(--ws-wait);
+  border-right-color: transparent;
+  animation: ws-adot-spin 0.9s linear infinite;
+}
+@keyframes ws-adot-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ws-adot.a-working {
+    animation: none;
+  }
 }
 .ws-analysis-text {
   border-left: 2px solid var(--ws-line);

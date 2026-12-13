@@ -2099,6 +2099,8 @@ export interface AnalysisView {
   marks: AnalysisMark[];
   running?: string;
   queued: string[];
+  /** The tasks it will read by itself next; absent from an older node. */
+  due?: string[];
   stopped?: { kind: "broken" | "cap"; why: string; at: string };
   calls_24h: number;
   cap: number;

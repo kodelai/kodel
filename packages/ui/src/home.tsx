@@ -6,6 +6,7 @@
 
 import type {
   AnalysisMark,
+  AnalysisView,
   ManagerEngine,
   ManagerRef,
   TaskRow,
@@ -172,6 +173,8 @@ function CardView(props: {
   restartable?: boolean;
   /** What the analyzer keeps of the card's task (a card of the Backlog on a board of one project). */
   mark?: AnalysisMark;
+  /** What the analyzer of the card's project keeps now: given, a card of the Backlog shows its icon. */
+  analysis?: AnalysisView;
 }) {
   const { card, pick } = props;
   const err = cardError(card) ? " err" : "";
@@ -247,7 +250,9 @@ function CardView(props: {
         <span class={`ws-pill p-${cardTone(card)}${err}`} title={cardNoteHint(card)}>
           {cardNote(card)}
         </span>
-        <AnalysisBadge mark={props.mark} />
+        {props.analysis === undefined || task === undefined ? null : (
+          <AnalysisBadge taskKey={task} mark={props.mark} view={props.analysis} />
+        )}
         {start ?? (open ? <span class="ws-cacts">{open}</span> : <span />)}
       </div>
     );
@@ -271,7 +276,9 @@ function CardView(props: {
             <span class={`ws-pill p-${cardTone(card)}${err}`} title={cardNoteHint(card)}>
               {cardNote(card)}
             </span>
-            <AnalysisBadge mark={props.mark} />
+            {props.analysis === undefined || task === undefined ? null : (
+              <AnalysisBadge taskKey={task} mark={props.mark} view={props.analysis} />
+            )}
           </span>
         ) : null}
       </a>
@@ -341,6 +348,9 @@ function Board(props: {
   const marks = useMemo(() => new Map((analysis?.marks ?? []).map((m) => [m.key, m])), [analysis]);
   const markOf = (card: Card) =>
     card.kind === "task" && card.column === "backlog" ? marks.get(card.task.key) : undefined;
+  // Only a card of the Backlog shows the analyzer's icon, and only on a board of one project.
+  const analysisOf = (card: Card) =>
+    card.kind === "task" && card.column === "backlog" && one !== undefined ? analysis : undefined;
   const backlogLane = (
     <BacklogLane
       project={one}
@@ -382,7 +392,7 @@ function Board(props: {
                       onOpened={opened}
                       restartable={restartable}
                       row
-                      {...withMark(markOf(card))}
+                      {...withMark(markOf(card), analysisOf(card))}
                     />
                   ))}
             </section>
@@ -431,7 +441,7 @@ function Board(props: {
                 onOpened={opened}
                 restartable={restartable}
                 {...(props.pick ? { pick: props.pick } : {})}
-                {...withMark(markOf(card))}
+                {...withMark(markOf(card), analysisOf(card))}
               />
             ))}
           </section>
@@ -567,7 +577,10 @@ const LANE_WHO: Record<Exclude<Column, "backlog">, { who: string; tip: string }>
   done: { who: "Today", tip: "What finished last: runs, and tasks closed without a run." },
 };
 
-const withMark = (mark: AnalysisMark | undefined) => (mark === undefined ? {} : { mark });
+const withMark = (mark: AnalysisMark | undefined, analysis: AnalysisView | undefined) => ({
+  ...(mark === undefined ? {} : { mark }),
+  ...(analysis === undefined ? {} : { analysis }),
+});
 
 type Mode = "manager" | "worker";
 
