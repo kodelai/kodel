@@ -180,6 +180,7 @@ import {
   formatTask,
   formatTaskTable,
 } from "./task-format";
+import { PAIRING_NO_LIMIT_MS } from "./web/devices";
 import { workerGoneLine, workerRunOf } from "./worker-launcher";
 import { workerStatusOf } from "./worker-launcher-session";
 
@@ -2717,6 +2718,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     )
     .option("--demo", "serve sample runs on the page; reads and writes no registry and no record")
     .option(
+      "--pairing-ttl <minutes>",
+      'how long the pairing code shown at the start lives, in minutes, or "never" (still one use); 5 by default',
+    )
+    .option(
       "--self-update <channel>",
       "let a paired device update this node's kodel from npm (alpha, beta or stable); only under a service manager that starts it again after exit 75",
     )
@@ -2729,13 +2734,25 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         mcp?: boolean;
         demo?: boolean;
         selfUpdate?: string;
+        pairingTtl?: string;
       }) => {
         const environment = env.environment ?? process.env;
         const platform = (env.platform ?? process.platform) as NodeJS.Platform;
+        const pairingTtlMs =
+          opts.pairingTtl === undefined
+            ? undefined
+            : opts.pairingTtl === "never"
+              ? PAIRING_NO_LIMIT_MS
+              : /^[1-9][0-9]{0,6}$/.test(opts.pairingTtl)
+                ? Number(opts.pairingTtl) * 60_000
+                : Number.NaN;
         const refuse = (message: string) => {
           env.err(`kodel: ${plain(message)}\n`);
           exitCode = NODE_EXIT_REFUSED;
         };
+        if (pairingTtlMs !== undefined && Number.isNaN(pairingTtlMs)) {
+          return refuse(`--pairing-ttl takes minutes (1 or more) or never, not ${opts.pairingTtl}`);
+        }
         // An agent cannot start a node of its own (Principle 6): the mark and the session say so.
         if (environment.KODEL_ENGINE !== undefined) {
           return refuse(
@@ -2989,6 +3006,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                   })();
             const opened = await startNodeWeb(io, {
               ...listen,
+              ...(pairingTtlMs === undefined ? {} : { pairingTtlMs }),
               ...(selfUpdate === undefined ? {} : { selfUpdate }),
               ...(analysis === undefined ? {} : { analysis }),
               // The node's record is held by now, so no other node is judging this socket; not on Windows.

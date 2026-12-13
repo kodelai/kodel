@@ -43,7 +43,8 @@ kodel web pair
 ```
 
 prints a one-time code as a QR code and a link (so does `kodel daemon run` at a terminal, at each start). The code
-works once, for five minutes. Opening it asks
+works once, for five minutes (`kodel daemon run --pairing-ttl <minutes|never>` changes that for the code shown at
+its start; `scripts/try-node.ts` passes `never` for an isolated stand). Opening it asks
 for a name for the device and pairs it: the browser keeps a long random token in a cookie (`HttpOnly`,
 `SameSite=Strict`, `Secure` when the address is `https:`). There are no passwords.
 
