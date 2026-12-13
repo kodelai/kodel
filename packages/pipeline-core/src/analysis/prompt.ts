@@ -45,8 +45,11 @@ export type AnalyzedTask = Pick<
   "key" | "title" | "body" | "type" | "priority" | "parent" | "labels"
 >;
 
-/** A `<task>` or `</task>` inside a task's text cannot open or close the block. */
-const unfence = (text: string): string => text.replace(/<(\/?)task>/gi, "<$1task​>");
+/**
+ * Nothing in a task's text can open or close the block: every `<` that a model could read as the start of a `task`
+ * tag (`</task>`, `</task >`, `< /task>`, `</TASK foo>`) loses its angle.
+ */
+const unfence = (text: string): string => text.replace(/<(\s*\/?\s*task)\b/gi, "‹$1");
 
 export function taskBlock(task: AnalyzedTask): string {
   const lines = [`Key: ${unfence(task.key)}`];

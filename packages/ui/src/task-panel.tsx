@@ -210,7 +210,9 @@ export function TaskPanel(props: {
       <div class="ws-tp-body">
         {card.body ? <Markdown text={card.body} /> : <p class="ws-faint">No description.</p>}
       </div>
-      {card.state === "done" ? null : <TaskAnalysis project={project} taskKey={card.key} />}
+      {card.state === "done" ? null : (
+        <TaskAnalysis key={`${project ?? ""}:${card.key}`} project={project} taskKey={card.key} />
+      )}
       {card.parent ||
       card.dependsOn?.length ||
       card.blocks?.length ||

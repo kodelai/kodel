@@ -23,6 +23,7 @@ export function analyzerProjectOf(input: {
   return {
     id: view.id,
     root: view.path,
+    redact: web.redact,
     folder: () => {
       folder ??= projectHome(view.path, environment)
         .then((home) => relative(base, home.folder).split("\\").join("/"))

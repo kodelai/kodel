@@ -13,7 +13,16 @@
  * Every record is decoded again when read: a file that does not decode is treated as absent, never trusted.
  */
 import { createHash } from "node:crypto";
-import { appendFile, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { KodelError } from "@kodel-ai/pipeline-core";
 import {
@@ -103,7 +112,10 @@ export async function setAnalyzerSettings(
   by: string,
   now: Date,
 ): Promise<AnalyzerSettings> {
-  const was = await readAnalyzerSettings(base, project);
+  // Settings that cannot be read are written over from the defaults: the person's change is how they are repaired.
+  const was = await readAnalyzerSettings(base, project).catch(() => ({
+    ...DEFAULT_ANALYZER_SETTINGS,
+  }));
   const next = applyAnalyzerSettingsPatch(was, patch, { at: now.toISOString(), by });
   let text: string;
   try {
@@ -142,6 +154,21 @@ async function readRecordFile(
   if (source !== undefined && read.record.source !== source) return undefined;
   if (key !== undefined && read.record.key !== key) return undefined;
   return read.record;
+}
+
+/** When the record of a task was last written and its size, as one stamp; nothing when there is none. */
+export async function analysisRecordStamp(
+  base: string,
+  project: string,
+  source: string,
+  key: string,
+): Promise<string | undefined> {
+  try {
+    const info = await stat(analysisRecordFile(base, project, source, key));
+    return `${info.mtimeMs}:${info.size}`;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function writeAnalysisRecord(
@@ -204,7 +231,19 @@ export async function appendLedgerLine(
   const file = analysisLedgerFile(base, project);
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
   await appendFile(file, encodeLedgerLine(line), { mode: 0o600 });
+  const size = await stat(file).then(
+    (info) => info.size,
+    () => 0,
+  );
+  if (size <= LEDGER_MAX_BYTES) return;
+  // Past its size the ledger keeps only its last two days: what the cap, the rests and the cost are counted from.
+  const since = new Date(Date.parse(line.at) - LEDGER_KEEP_MS).toISOString();
+  const kept = await readLedger(base, project, since);
+  await writeAtomic(file, kept.map((l) => encodeLedgerLine(l)).join(""));
 }
+
+export const LEDGER_MAX_BYTES = 1024 * 1024;
+const LEDGER_KEEP_MS = 2 * 24 * 60 * 60_000;
 
 /** The ledger's lines at or after `since` (ISO 8601), oldest first; lines this engine cannot read are skipped. */
 export async function readLedger(

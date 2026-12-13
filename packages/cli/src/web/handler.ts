@@ -68,7 +68,7 @@ import type { WebWorkspaces } from "../manager-workspaces";
 import type { ManualRestartResult } from "../manual-restart";
 import type { ManualCheck, ManualStartResult } from "../manual-start";
 import type { ManualStopResult } from "../manual-stop";
-import type { AnalyzerService } from "../node/analyzer";
+import { type AnalyzerService, NoSuchProject } from "../node/analyzer";
 import type { SelfUpdate } from "../node/self-update";
 import { plain } from "../plain";
 import type { DecisionRequest } from "../tui/decide";
@@ -3682,18 +3682,38 @@ export function createHandler(options: HandlerOptions): Handler {
     request: WebRequest,
     device: Device,
     params: Record<string, string>,
+    redact: (text: string) => string,
   ): Promise<WebResponse> => {
     const analysis = options.analysis;
     if (!analysis) return fail(404, "not_found", "This node has no analyzer.");
     const id = params.id ?? "";
     const who = callerOf(device, request);
+    try {
+      return await analysisAnswer(analysis, key, request, id, params, who, redact);
+    } catch (error) {
+      if (error instanceof NoSuchProject) {
+        return fail(404, "unknown_project", "The node does not serve this project now.");
+      }
+      throw error;
+    }
+  };
+
+  const analysisAnswer = async (
+    analysis: AnalyzerService,
+    key: RouteKey,
+    request: WebRequest,
+    id: string,
+    params: Record<string, string>,
+    who: string,
+    redact: (text: string) => string,
+  ): Promise<WebResponse> => {
     switch (key) {
       case "GET /v1/projects/{id}/analysis":
-        return json(200, { ok: true, analysis: await analysis.view(id) });
+        return json(200, { ok: true, analysis: redactAll(await analysis.view(id), redact) });
       case "GET /v1/projects/{id}/analysis/{key}": {
         const taskKey = params.key ?? "";
         if (!TASK_KEY.test(taskKey)) return fail(400, "bad_request", "Which task?");
-        return json(200, { ok: true, ...(await analysis.task(id, taskKey)) });
+        return json(200, { ok: true, ...redactAll(await analysis.task(id, taskKey), redact) });
       }
       case "POST /v1/projects/{id}/analysis/stop":
         await analysis.stop(id);
@@ -3715,8 +3735,9 @@ export function createHandler(options: HandlerOptions): Handler {
               : `${who} asked the analyzer for ${body.analyze === "all" ? "the whole Backlog" : `${body.analyze.length} task(s)`}`,
             id,
           );
-          return json(200, { ok: true, analysis: view });
+          return json(200, { ok: true, analysis: redactAll(view, redact) });
         } catch (error) {
+          if (error instanceof NoSuchProject) throw error;
           return fail(409, "refused", redactText(messageOf(error)));
         }
       }
@@ -3770,7 +3791,9 @@ export function createHandler(options: HandlerOptions): Handler {
       if (PLUGIN_DEV_ROUTES.has(key)) return await pluginDevRoute(key, request, device, params);
       if (!project) return fail(404, "unknown_project", "No project is served under this id.");
       own = project.redact;
-      if (ANALYSIS_ROUTES.has(key)) return await analysisRoute(key, request, device, params);
+      if (ANALYSIS_ROUTES.has(key)) {
+        return await analysisRoute(key, request, device, params, project.redact);
+      }
       return await routesOf(project)(key, request, device, params);
     } catch (error) {
       const text = messageOf(error);

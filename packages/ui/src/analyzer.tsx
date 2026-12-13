@@ -177,7 +177,11 @@ export function BacklogLane(props: {
               href={settingsHash(project, "analyzer")}
               title={stopped}
             >
-              Stopped: {view.stopped?.kind === "cap" ? "too many calls" : "the engine fails"}
+              {view.stopped?.kind === "cap"
+                ? "Waits: too many calls today"
+                : view.stopped?.kind === "held"
+                  ? "Stopped by you"
+                  : "Stopped: the engine fails"}
             </a>
           )}
           {view.settings.enabled && view.signed_in === false ? (
@@ -278,7 +282,8 @@ export function TaskAnalysis(props: { project: string | undefined; taskKey: stri
   const { project, taskKey } = props;
   const [view, setView] = useState<AnalysisTaskView | undefined | "none">(undefined);
   const [asked, setAsked] = useState(0);
-  const [waiting, setWaiting] = useState(false);
+  // Asked here and not yet seen by the node's answer; what the node says (running, waiting) is what counts after it.
+  const [sent, setSent] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   // Folded by default: the task's own text comes first; the fold is remembered, as the window's others are.
   const [folded, toggle] = useFold("tp-analysis", true);
@@ -293,22 +298,25 @@ export function TaskAnalysis(props: { project: string | undefined; taskKey: stri
       live = false;
     };
   }, [project, taskKey, asked]);
+  const known = view === undefined || view === "none" ? undefined : view;
+  const busy = known !== undefined && (known.running || known.waiting);
+  const waiting = sent || busy;
   useEffect(() => {
     if (!waiting) return;
     const t = setInterval(() => setAsked((n) => n + 1), BUSY_POLL_MS);
     return () => clearInterval(t);
   }, [waiting]);
-  const record = view === undefined || view === "none" ? undefined : view.record;
-  const seenAt = record?.analyzed_at;
-  useEffect(() => setWaiting(false), [seenAt, record?.last_failure?.at]);
+  const record = known?.record;
   if (project === undefined || view === "none") return null;
   const analyze = () => {
     setError(undefined);
-    setWaiting(true);
-    api.analyze([taskKey], project).catch((e: unknown) => {
-      setWaiting(false);
-      setError(messageOf(e));
-    });
+    setSent(true);
+    api
+      .analyze([taskKey], project)
+      .then(() => setAsked((n) => n + 1))
+      .catch((e: unknown) => setError(messageOf(e)))
+      // The node's answer now says whether it runs or waits: the window follows it from here.
+      .finally(() => setSent(false));
   };
   const fresh = view?.fresh === true;
   const usd = record?.usage?.usd;
@@ -447,7 +455,9 @@ export function AnalyzerSection(props: { project: string }) {
   const aheadBad = !Number.isInteger(ahead) || ahead < 1 || ahead > 200;
   const opencodeBad =
     draft.engine === "opencode" && draft.effort !== "" && !draft.model.includes("/");
-  const changed = JSON.stringify(was) !== JSON.stringify(draft);
+  // Settings the node cannot read are shown as the defaults: saving them is the repair, so it counts as a change.
+  const changed =
+    JSON.stringify(was) !== JSON.stringify(draft) || view.settings_problem !== undefined;
   const patch = (): AnalyzerSettingsPatch => {
     const p: AnalyzerSettingsPatch = {};
     if (draft.engine !== was.engine) p.engine = draft.engine;
@@ -510,6 +520,12 @@ export function AnalyzerSection(props: { project: string }) {
           {saving ? "Saving…" : "Save"}
         </button>
       </SectionHead>
+      {view.settings_problem === undefined ? null : (
+        <p class="ws-bad ws-set-note" id="ws-set-analyzer-unreadable">
+          The analyzer's settings on the node cannot be read ({view.settings_problem}). The defaults
+          are shown; Save writes them over.
+        </p>
+      )}
       <section class="ws-set-sec" id="ws-set-analyzer">
         <div class="ws-srow">
           <div class="ws-srow-name">

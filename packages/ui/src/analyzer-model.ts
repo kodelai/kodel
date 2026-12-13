@@ -16,8 +16,10 @@ export function analyzerHeadLine(view: AnalysisView): string {
   }
   const failed = view.marks.filter((m) => m.window && m.status === "failed").length;
   if (view.settings.enabled && failed > 0) parts.push(`${failed} failed`);
-  const rest =
-    view.not_analyzed - (view.settings.enabled ? Math.max(0, top - view.ready - failed) : 0);
+  // On: the tasks below the top it keeps; off: every task. Either way, those with no fresh text.
+  const rest = view.marks.filter(
+    (m) => m.status !== "done" && (!view.settings.enabled || !m.window),
+  ).length;
   if (rest > 0) parts.push(`${rest} ${view.settings.enabled ? "more " : ""}not analyzed`);
   if (parts.length === 0)
     parts.push(view.backlog === 0 ? "Nothing to analyze" : "Every task is analyzed");
@@ -76,9 +78,14 @@ export function markState(
 export function stoppedLine(view: AnalysisView): string | undefined {
   const stop = view.stopped;
   if (stop === undefined) return undefined;
-  return stop.kind === "cap"
-    ? `The analyzer stopped: ${stop.why}. Change its settings or ask for an analysis to go on.`
-    : `The analyzer stopped: ${stop.why}. Check the engine, then change its settings or ask for an analysis.`;
+  switch (stop.kind) {
+    case "cap":
+      return `The analyzer waits: ${stop.why}. Raise Keep ready to give it more.`;
+    case "held":
+      return "You stopped the analyzer. Analyze all, or a change of its settings, starts it again.";
+    default:
+      return `The analyzer stopped: ${stop.why}. Check the engine, then change its settings or ask for an analysis.`;
+  }
 }
 
 /** A Markdown link shows its address beside its words: the agent chose the words. */

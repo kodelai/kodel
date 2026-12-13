@@ -2101,11 +2101,13 @@ export interface AnalysisView {
   queued: string[];
   /** The tasks it will read by itself next; absent from an older node. */
   due?: string[];
-  stopped?: { kind: "broken" | "cap"; why: string; at: string };
+  stopped?: { kind: "broken" | "cap" | "held"; why: string; at: string };
   calls_24h: number;
   cap: number;
   usd_per_call?: number;
   tasks_unreadable?: boolean;
+  /** The settings on disk cannot be read: these are the defaults, and a save writes over them. */
+  settings_problem?: string;
 }
 
 /** What the analyzer keeps of one task. */
@@ -2126,4 +2128,8 @@ export interface AnalysisTaskView {
   record?: AnalysisRecordView;
   fresh: boolean;
   other_prompt: boolean;
+  /** Being read now. */
+  running: boolean;
+  /** Waits its turn: asked for, or due by itself. */
+  waiting: boolean;
 }

@@ -19,6 +19,7 @@ import {
   ANALYZER_COOLDOWN_MS,
   type AnalyzerProject,
   createAnalyzerService,
+  NoSuchProject,
 } from "../src/node/analyzer";
 
 const FOLDER = "projects/p1";
@@ -180,13 +181,14 @@ describe("jvar the node's analyzer", () => {
     await w.service.close();
   });
 
-  test("jvar_engine_failure_does_not_hold_the_task_a_day", async () => {
+  test("jvar_engine_failure_does_not_hold_the_task", async () => {
     let broken = true;
     const w = world(1, () => (broken ? failed("engine") : done("ok")));
     await w.turnOn(1);
     await w.settle();
     broken = false;
-    w.advance(ANALYZER_COOLDOWN_MS + 1);
+    // No hour of rest after an engine failure: the next look reads it again.
+    w.advance(60_000);
     await w.settle();
     expect(w.calls).toEqual(["T-1", "T-1"]);
     expect((await w.service.view("p1")).marks[0]?.status).toBe("done");
@@ -297,6 +299,129 @@ describe("jvar the node's analyzer", () => {
     expect(view.queued).toEqual([]);
     release();
     await service.close();
+  });
+});
+
+describe("jvar the analyzer after review", () => {
+  test("jvar_stop_holds_until_the_person_asks_again", async () => {
+    const w = world(3);
+    await w.turnOn(3);
+    await w.service.stop("p1");
+    await w.settle();
+    expect(w.calls).toEqual([]);
+    expect((await w.service.view("p1")).stopped?.kind).toBe("held");
+    await w.service.request("p1", { analyze: ["T-1"] }, "test");
+    await w.service.idle();
+    await w.settle();
+    expect(w.calls).toEqual(["T-1", "T-2", "T-3"]);
+    await w.service.close();
+  });
+
+  test("jvar_cap_rolls_and_is_never_sticky", async () => {
+    const w = world(30);
+    await w.turnOn(1);
+    for (let i = 0; i < 12; i++) {
+      await w.settle();
+      w.tasks.shift();
+    }
+    expect(w.calls).toHaveLength(10);
+    expect((await w.service.view("p1")).stopped?.kind).toBe("cap");
+    // A change of the settings does not lift the cap; raising ahead gives room.
+    await w.service.request("p1", { settings: { ahead: 2 } }, "test");
+    await w.service.idle();
+    await w.settle();
+    expect(w.calls.length).toBeGreaterThan(10);
+    expect(w.calls.length).toBeLessThanOrEqual(20);
+    await w.service.close();
+  });
+
+  test("jvar_due_task_analyzed_by_a_request_is_not_paid_twice", async () => {
+    let release: () => void = () => undefined;
+    let first = true;
+    const w = world(3, () => done("ok"));
+    const calls: string[] = [];
+    const service = createAnalyzerService({
+      base: w.base,
+      env: {},
+      now: () => Date.parse("2026-12-13T10:00:00.000Z"),
+      log: () => undefined,
+      tickMs: 3_600_000,
+      projects: () => [
+        {
+          id: "p1",
+          root: "/repo",
+          folder: async () => FOLDER,
+          backlog: async () => w.tasks.map((t) => ({ key: t.key, changedAt: t.changedAt })),
+          task: async (key) => ({ key, title: key, body: "b" }),
+        },
+      ],
+      analyze: (input) => {
+        calls.push(input.task.key);
+        if (first) {
+          first = false;
+          return new Promise((resolve) => {
+            release = () => resolve(done("ok"));
+          });
+        }
+        return Promise.resolve(done("ok"));
+      },
+    });
+    await setAnalyzerSettings(w.base, FOLDER, { enabled: true, ahead: 3 }, "t", new Date());
+    await service.tick();
+    // T-1 runs; T-2 and T-3 are due. A person asks for T-2: it is theirs, and read once.
+    await service.request("p1", { analyze: ["T-2"] }, "test");
+    release();
+    await service.idle();
+    expect(calls.sort()).toEqual(["T-1", "T-2", "T-3"]);
+    await service.close();
+  });
+
+  test("jvar_task_failure_is_lifted_by_an_edit", async () => {
+    let fail = true;
+    const w = world(1, () => (fail ? failed("task") : done("ok")));
+    await w.turnOn(1);
+    await w.settle();
+    fail = false;
+    w.advance(ANALYZER_COOLDOWN_MS + 1);
+    await w.settle();
+    expect(w.calls).toEqual(["T-1"]);
+    w.edit("T-1", "now it says more");
+    await w.settle();
+    expect(w.calls).toEqual(["T-1", "T-1"]);
+    await w.service.close();
+  });
+
+  test("jvar_project_redaction_applies_before_write", async () => {
+    const w = world(1, () => done("the key is hunter2"));
+    const service = createAnalyzerService({
+      base: w.base,
+      env: {},
+      now: Date.now,
+      log: () => undefined,
+      tickMs: 3_600_000,
+      projects: () => [
+        {
+          id: "p1",
+          root: "/repo",
+          folder: async () => FOLDER,
+          backlog: async () => [{ key: "T-1" }],
+          task: async (key) => ({ key, title: key }),
+          redact: (text) => text.replaceAll("hunter2", "[project secret]"),
+        },
+      ],
+      analyze: async () => done("the key is hunter2"),
+    });
+    await service.request("p1", { analyze: ["T-1"] }, "test");
+    await service.idle();
+    const record = await readAnalysisRecord(w.base, FOLDER, ANALYSIS_SOURCE, "T-1");
+    expect(record?.text).toBe("the key is [project secret]");
+    await service.close();
+  });
+
+  test("jvar_unknown_project_is_no_such_project", async () => {
+    const w = world(1);
+    await expect(w.service.view("nope")).rejects.toBeInstanceOf(NoSuchProject);
+    await w.service.close();
   });
 });
 

@@ -117,7 +117,8 @@ export const ledgerLineSchema = z
     source: z.string().min(1).max(200),
     key: z.string().min(1).max(300),
     trigger: z.enum(["auto", "manual"]),
-    outcome: z.enum(["done", "failed"]),
+    /** `stopped`: a person stopped the call halfway; it was paid for and counts like the others. */
+    outcome: z.enum(["done", "failed", "stopped"]),
     /** With `failed`: whether the engine or the task failed (only engine failures count toward the pause). */
     failure: z.enum(["engine", "task"]).optional(),
     engine: z.enum(ANALYZER_ENGINES),
