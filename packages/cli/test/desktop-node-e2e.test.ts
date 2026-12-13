@@ -222,7 +222,7 @@ describe("the desktop window's path against a real node", () => {
         name,
         installed: false,
         login,
-        signed_in: "unknown",
+        signed_in: "unknown" as const,
         ready: false,
         why: `${name} is not installed on the node's machine`,
       });
