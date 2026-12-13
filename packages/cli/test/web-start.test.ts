@@ -219,7 +219,8 @@ describe("mstart the web UI's start and stop", () => {
         warnings: [
           {
             why: "full",
-            reason: "the project's agents.max_runs is reached: 1 of 1 runs with an agent are open",
+            reason:
+              "the project's agents.max_waiting is reached: 1 of 1 runs with an agent are open",
           },
           { why: "conflict", reason: "T-1 conflicts with T-9, which has a run" },
         ],
@@ -237,7 +238,7 @@ describe("mstart the web UI's start and stop", () => {
       check: {
         ok: true,
         pipelines: ["dev"],
-        warnings: [{ why: "full", reason: "the project's agents.max_runs is reached" }],
+        warnings: [{ why: "full", reason: "the project's agents.max_waiting is reached" }],
       },
     });
     const { call } = await paired(f.api);
@@ -261,7 +262,11 @@ describe("mstart the web UI's start and stop", () => {
 
   test("mstart_web_a_new_warning_at_the_second_call_is_an_answer", async () => {
     const f = await fakes({
-      start: { status: "refused", why: "full", reason: "the project's agents.max_runs is reached" },
+      start: {
+        status: "refused",
+        why: "full",
+        reason: "the project's agents.max_waiting is reached",
+      },
     });
     const { call, audit } = await paired(f.api);
     const flow = bodyOf(await call("POST", "/tasks/T-1/start", {})).flow;

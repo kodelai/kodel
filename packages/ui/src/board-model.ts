@@ -305,8 +305,8 @@ export const pauseLine = (node: boolean, pause: AutostartPause, clock: (at: numb
   `${node ? "Node paused" : "Paused"} · ${clock(pause.at)}`;
 
 const fullWords = (f: NonNullable<AutostartView["full"]>): string =>
-  f.runs >= f.max_runs
-    ? `limit reached: ${f.runs} of ${f.max_runs} open runs`
+  f.waiting >= f.max_waiting
+    ? `waits for you: ${f.waiting} of ${f.max_waiting} runs are open`
     : `limit reached: ${f.workers} of ${f.max_workers} agents at work`;
 
 /**

@@ -75,9 +75,9 @@ describe("a session started by hand beside the runs", () => {
           ...(worker === undefined ? {} : { worker }),
         },
       ]),
-    ).toEqual({ workers: 1, runs: [RUN] });
+    ).toEqual({ workers: 1, waiting: [] });
     // and with no run at all the daemon has nothing to count, however many hand sessions run
-    expect(servePlaces([])).toEqual({ workers: 0, runs: [] });
+    expect(servePlaces([])).toEqual({ workers: 0, waiting: [] });
   });
 
   test("wrk_monitor_and_tui_handle_kx_sessions", async () => {

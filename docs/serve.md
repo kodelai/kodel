@@ -262,19 +262,21 @@ where they belong, never in the repository's config, so neither a commit nor an 
 | Limit | Where | Default | What it bounds |
 | --- | --- | --- | --- |
 | `executor.max_agents` | the node's registry, `projects.yaml` (`docs/daemon.md`) | 4 | agents at work at once on this machine, over every project and every kind of start |
-| `agents.max` | the project's settings at the host (`docs/tasks.md`, "Where tasks are kept"; the page's project settings) | none | the project's agents at work at once, under the executor's limit |
-| `agents.max_runs` | the project's settings at the host | 1 | open runs of the project that have an agent, waiting ones too: how many gates may pile up |
+| `agents.max` | the project's settings at the host (`docs/tasks.md`, "Where tasks are kept"; the page's project settings) | 1 agent of a run | the project's agents at work at once, under the executor's limit; unset, the sessions you start by hand do not count against it, set, they do |
+| `agents.max_waiting` | the project's settings at the host | 1 | open runs of the project whose agent waits for you (a gate, a pause, a question): no new task starts while this many wait |
 | `agents.max_parallel` | the project's settings at the host | 8 | steps of one fork held at once by the subagents of one session (`pipeline_take_step` answers `queued` past it) |
 
-They replace `serve.max_workers`, `serve.max_runs` and `agents.max_parallel` of the project config. The settings file is
+They replace `serve.max_workers`, `serve.max_runs` and `agents.max_parallel` of the project config. `agents.max_runs`
+(open runs at work and waiting together) is no longer read: `agents.max_waiting` replaces it, and `agents.max` now
+defaults to one agent (TASK-NBWQ). The settings file is
 written by the page (`POST /v1/projects/{id}/settings` with `agents`) or by hand:
 
 ```yaml
 # <state base>/checkouts/<key>/settings.yaml, or <state base>/projects/<project_id>/settings.yaml
 version: 2
 agents:
-  max: 3            # 1..64; absent: only the executor's max_agents holds
-  max_runs: 4       # 1..64, default 1
+  max: 3            # 1..64; absent: one agent of a run, sessions started by hand not counted
+  max_waiting: 2    # 1..64, default 1
   max_parallel: 8   # 1..64, default 8
 ```
 
@@ -297,23 +299,26 @@ Two points of the queue are kept apart for later work, each with the one behavio
 **work-source point** (the candidates come from the project's tracker; later a schedule or an event may be another
 source). Nothing else is plugged into them yet.
 
-In the plan and the record the two limits keep their names: `max_runs` is the project's `agents.max_runs`, and
-`max_workers` is the places the host gave the cycle. They mean two things: `max_runs` is how many reviews may pile up
-(and how many agent processes may be alive), `max_workers` is how many agents work at once.
+In the plan and the record `max_waiting` is the project's `agents.max_waiting`, and `max_workers` is the places the
+host gave the cycle. They mean two things: `max_waiting` is how many reviews may pile up, `max_workers` is how many
+agents work at once.
 
-- `max_runs` counts open runs that have a worker, waiting ones too, from the start until the run ends or its worker is gone
-  for good. A run waiting at a gate keeps its place. So does a run you have decided but the daemon does not
-  resume because an agent moved it on since your decision, a run whose worker exited at a wait you have
-  not decided yet: each keeps its place until the run ends (or you remove its worker records). With
-  `max_runs: 1` such a run blocks every start; continue it with any agent (`pipeline_next_step`) or end it.
-  A run whose worker died before a wait, or stopped at a wait that another agent then took the run on from
-  (that worker is not counted or noted as dead), frees its place: the daemon never resumes that worker.
+- `max_waiting` counts the open runs whose worker waits for you: it holds its run (from the start until the run ends
+  or its worker is gone for good) and is not at work. A run waiting at a gate counts. So does a run you have decided but
+  the daemon does not resume because an agent moved it on since your decision, and a run whose worker exited at a wait
+  you have not decided yet: each counts until the run ends (or you remove its worker records). With `max_waiting: 1`
+  such a run blocks every start; continue it with any agent (`pipeline_next_step`) or end it. A run whose worker died
+  before a wait, or stopped at a wait that another agent then took the run on from, does not count: the daemon never
+  resumes that worker. A run that cannot be read and whose worker may live counts (fail closed). One function,
+  `waitingRuns`, counts them for the plan and for the board.
 - `max_workers` counts agents that are working: a live worker whose run does not only wait for you. A
   terminal or sdk worker that is alive while its run only waits for you (a gate, a pause) holds **no** `max_workers`
   place, and is not `stalled` there; in a fork with a step left for the agent it holds one. A print worker, a worker whose state cannot
   be read, a live worker of a run that cannot be read, and a worker still finishing after its run ended
-  each hold one. So with `agents.max: 1` and `agents.max_runs: 3` a second task starts while the first waits at
-  its gate, and with three open runs none does.
+  each hold one. So with `agents.max: 1` and `agents.max_waiting: 3` a second task starts while the first waits at
+  its gate, and with three runs waiting none does.
+- The decision to start is taken on the runs that wait now. If two agents work and both reach a gate, `max_waiting`
+  is passed by two: at most by `agents.max`.
 
 **A worker your decision wakes goes on even when `max_workers` is full**: nothing is done against it. The
 count also goes over the limit when you start an agent by hand, or lower `agents.max` or `max_agents` while agents work.
@@ -328,9 +333,9 @@ without a holder; stop it: kodel agent stop <id>`, and the card says the same. (
 started is gone and only others of its process group are left, that command signals none of them: it names
 them, and you end them yourself; see below.) After your stop the worker
 reads `stopped` (`stopped (after timeout)`, say, when its holder had recorded another end before you stopped
-what it left) and holds no `max_workers` place. Its `max_runs` place goes by where your stop found it. At work:
-it is a session that is over, the place is free at once and nothing resumes it. At a wait you have not decided:
-the run keeps its place, like any run whose worker ended there, until you decide; from your decision on the
+what it left) and holds no `max_workers` place. Whether its run counts among those that wait goes by where your stop found it. At work:
+it is a session that is over, nothing counts and nothing resumes it. At a wait you have not decided:
+the run counts, like any run whose worker ended there, until you decide; from your decision on the
 place is free and the daemon leaves the worker to you (`s` in the TUI resumes it), unless an agent moved the
 run on since your decision, which keeps the place until the run ends, as for any worker. Where the
 process table cannot be read (a sandbox), only the process the holder started is looked at, and the daemon
@@ -339,7 +344,7 @@ says once `cannot read the process table: an agent left behind a dead wrapper wo
 A start needs room in both; a resume needs room in `max_workers` only. When `max_workers` is full, resumes
 wait, oldest decision first, and every waiting resume goes before any new start. A start you make by hand (`s` on a task in the TUI, Start in the web UI, a manager's
 `manager_start_task`) counts the same places, but is a warning, not a bar: it says `full` and which limit is reached
-(`the project's agents.max_runs is reached`, `the project's agents.max is reached`, `the executor is full: N of
+(`the project's agents.max_waiting is reached`, `the project's agents.max is reached`, `the executor is full: N of
 max_agents M agents are at work over every project`, with the counts), and goes ahead only when you confirm it (a manager passes `force: true`, which an
 agent is told to do only when you said so). The count then goes over the limit and the daemon starts nothing new until
 the counts are under them (see "Starting by hand" below). With an active daemon the TUI leaves resumes to it (the card says `kodel daemon resumes it`), so they keep
@@ -354,14 +359,13 @@ You do not need the daemon to start a task. `s` on a task in the TUI, Start in t
 one agent for it, with the same rule of admission as the daemon, and they work while the queue is paused, with
 `autostart` off, and with `start: []`, a project that starts nothing on its own and only resumes (as this repository does).
 
-- **The limits are the same** (`agents.max_runs`, `agents.max` and the executor's `max_agents`, above). A start by
+- **The limits are the same** (`agents.max_waiting`, `agents.max` and the executor's `max_agents`, above). A start by
   hand never waits in the queue: it takes a place at once, so the starts the node makes on its own have fewer left.
   Inside the node the executor's load is the queue's; a start from the TUI, which runs apart from the node, reads it
   from the node's record (each project's agents at work at its last cycle, `docs/daemon.md`), so it may be up to a
-  cycle old. The places are counted as the daemon counts them, so **a live agent that waits at a gate holds a `max_runs` place** and the next start by hand says
-  `full` until that run ends or its agent is gone. An agent that was **stopped while working** frees its place
-  (the session is over and nothing resumes it); one stopped at a wait you have not decided keeps its `max_runs` place
-  until you decide.
+  cycle old. The places are counted as the daemon counts them, so **a live agent that waits at a gate counts among the runs that wait** and the next start by hand
+  says `full` while `agents.max_waiting` of them wait. An agent that was **stopped while working** frees its place
+  (the session is over and nothing resumes it); one stopped at a wait you have not decided still counts until you decide.
 - **The limits and the task's links are warnings.** `full`, `blocked` (a task it waits for is not done) and `conflict`
   (a task it conflicts with has a run) are shown and can be confirmed (`start it anyway?` in the TUI, the confirmation of
   the web UI, `force: true` of the tool); the journal records which were gone past (`run_started.origin.forced`). A
@@ -406,7 +410,7 @@ holder that a signal ended (`SIGTERM` or `SIGHUP`: a shutdown, a closed login) i
 its record says `killed` with the signal, and the worker is resumed.
 
 **A terminal worker that ended after it had gone on** (it ended after your decision, and the journal has an
-agent's line after that decision) is a dead worker: noted, counted, its `max_runs` place freed; the card says
+agent's line after that decision) is a dead worker: noted, counted, no longer among the runs that wait; the card says
 `agent died after your decision`. A worker that ended at the wait before your decision, whose run another
 agent then took on, is neither resumed nor a death. A `lost` worker has no known end (its record says when
 the loss was noticed), so it counts as ended after your decision only when it printed something after it.
@@ -456,8 +460,8 @@ stopped is not noted. The note changes no state and no route; a run of format 1 
 changed (the daemon logs the death instead). A note the run does not take (its record's time is ahead of the
 run's clock, say) is logged once as `not noted: …`. See `docs/history.md` and `docs/run-formats.md`.
 
-A terminal or sdk worker that ended while its run waited for you is not gone: no note, no count, it keeps its
-`max_runs` place and is resumed after your decision (above). A worker whose process still runs without a
+A terminal or sdk worker that ended while its run waited for you is not gone: no note, no count, it still counts
+among the runs that wait and is resumed after your decision (above). A worker whose process still runs without a
 holder is not gone either.
 
 `kodel monitor`, `manager_watch` and `manager_inbox` (`docs/mcp-roles.md`, "The watch") name the same worker
@@ -620,12 +624,12 @@ monitor` read it. Its `pid` is the node's. It is machine-local state, not histor
   "root": "/home/me/code/my-app",
   "state_base": "/home/me/.kodel",
   "build": "0.1.0",
-  "counts": { "workers": 1, "alive": 2, "max_workers": 1, "runs": 2, "max_runs": 3 }
+  "counts": { "workers": 1, "alive": 2, "max_workers": 1, "waiting": 2, "max_waiting": 3 }
 }
 ```
 
 `counts.workers` is the worker places used (the agents that are working, what is shown beside
-`max_workers`, which is the places the host gave the last cycle, and `max_runs`, the project's `agents.max_runs`); `counts.alive` is every live worker process, waiting ones too, and one whose record cannot be
+`max_workers`, which is the places the host gave the last cycle, and `counts.waiting` of `max_waiting`, the runs that wait for you and the project's `agents.max_waiting`); `counts.alive` is every live worker process, waiting ones too, and one whose record cannot be
 read. `alive` is an optional field added without a change of `v`: a record from before it has none, and an
 older reader ignores it.
 
@@ -727,7 +731,7 @@ builds with this change:
   is started by the daemon without a `kodel task approve` after that, unless the rule that matched it says
   `approval: any` (a change of the task's links is not such a change: T-45);
 - after an act of the daemon more agents are working than `max_workers`, unless the excess are workers a
-  person's decision woke, or more open worker runs than `max_runs` exist;
+  person's decision woke;
 - a decided run whose worker ended at the wait is not resumed within two cycles of a free worker place with no
   TUI open (except a worker a person stopped with `kodel agent stop`: the daemon leaves that one to the
   person's `s` in the TUI, and resuming it is the refutation), or is resumed twice for one decision without a person removing a record; or a decided run whose

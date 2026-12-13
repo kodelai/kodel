@@ -82,11 +82,11 @@ interface Setup {
   config?: string[];
 }
 
-const LIMIT = /^ {2}(max_workers|max_runs): (\d+)$/;
+const LIMIT = /^ {2}(max_workers|max_waiting|max_runs): (\d+)$/;
 
 /**
- * The config of a setup. The limits are the host's now (the project's settings): a `max_workers` or `max_runs` line
- * of a setup's `serve` block is written there (`agents.max`, `agents.max_runs`), 1 and 1 when it gives none, as the
+ * The config of a setup. The limits are the host's now (the project's settings): a `max_workers` or `max_waiting` line
+ * of a setup's `serve` block is written there (`agents.max`, `agents.max_waiting`), 1 and 1 when it gives none, as the
  * block's defaults were.
  */
 function configText(setup: Setup): string {
@@ -95,10 +95,13 @@ function configText(setup: Setup): string {
 }
 
 async function writeLimits(setup: Setup): Promise<void> {
-  const limits: Record<string, number> = { max_workers: 1, max_runs: 1 };
+  const limits: Record<string, number> = { max_workers: 1, max_waiting: 1 };
   for (const line of setup.serve ?? []) {
     const found = LIMIT.exec(line);
-    if (found?.[1] !== undefined) limits[found[1]] = Number(found[2]);
+    // A setup's `max_runs` (open runs at work and waiting) is the nearest of `max_waiting` (TASK-NBWQ).
+    if (found?.[1] !== undefined) {
+      limits[found[1] === "max_runs" ? "max_waiting" : found[1]] = Number(found[2]);
+    }
   }
   const home = await projectHome(dir);
   const settings = await readProjectSettings(home);
@@ -107,7 +110,7 @@ async function writeLimits(setup: Setup): Promise<void> {
     agents: {
       ...settings.agents,
       max: limits.max_workers ?? 1,
-      max_runs: limits.max_runs ?? 1,
+      max_waiting: limits.max_waiting ?? 1,
     },
   });
 }
@@ -415,7 +418,7 @@ describe("kodel serve on the local host (T-44)", () => {
     expect(notes[0]).toMatchObject({ worker: `kw-${runId}`, reason: "not_started" });
     // The places are free and the task is not started again.
     const status = await w.daemon.plan();
-    expect(status.config === "ok" && status.plan.counts).toMatchObject({ workers: 0, runs: [] });
+    expect(status.config === "ok" && status.plan.counts).toMatchObject({ workers: 0, waiting: [] });
     tick(61_000);
     await w.daemon.cycle();
     expect(starts(w.launcher)).toHaveLength(1);
@@ -2191,7 +2194,7 @@ describe("kodel serve with workers that stay alive at a wait (T-47)", () => {
     const plan = await daemon.plan();
     if (plan.config !== "ok") throw new Error("no plan");
     expect(plan.plan.counts).toMatchObject({ workers: 0, alive: 1 });
-    expect(plan.plan.counts.runs).toContain(runId);
+    expect(plan.plan.counts.waiting).toContain(runId);
     // A read that fails keeps both places, and the run is said to be unreadable.
     counted.state.failInspect = true;
     tick();
@@ -2199,7 +2202,7 @@ describe("kodel serve with workers that stay alive at a wait (T-47)", () => {
     const broken = await daemon.plan();
     if (broken.config !== "ok") throw new Error("no plan");
     expect(broken.plan.counts).toMatchObject({ workers: 1, alive: 1 });
-    expect(broken.plan.counts.runs).toContain(runId);
+    expect(broken.plan.counts.waiting).toContain(runId);
     expect(lines.some((l) => l.startsWith(`unreadable: run ${runId}:`))).toBe(true);
     expect(finishes(terminal)).toEqual([]);
     // And is read again when it reads again.
@@ -2438,7 +2441,7 @@ describe("kodel serve with workers that stay alive at a wait (T-47)", () => {
     expect(notesOf(await w.journal(runId))).toEqual([]);
     const plan = await w.daemon.plan();
     if (plan.config !== "ok") throw new Error("no plan");
-    expect(plan.plan.counts).toMatchObject({ workers: 1, alive: 1, runs: [runId] });
+    expect(plan.plan.counts).toMatchObject({ workers: 1, alive: 1, waiting: [] });
     // The agent ends at last (it was at its gate, decided since): resumed once.
     record.childAlive = false;
     tick();
@@ -2859,7 +2862,7 @@ describe("ph1exec the serve cycle within the host's places", () => {
     const reports: SlotReport[] = [];
     let give = 0;
     const slots: ServeSlotsPort = {
-      limits: async () => ({ max: 4, max_runs: 4, max_parallel: 8 }),
+      limits: async () => ({ max: 4, max_waiting: 4, max_parallel: 8 }),
       sessions: async () => 1,
       grant: (report) => {
         reports.push(report);
@@ -2887,6 +2890,26 @@ describe("ph1exec the serve cycle within the host's places", () => {
     await w.daemon.cycle();
     expect(starts(w.launcher)).toHaveLength(1);
     expect((await w.daemon.plan()).config).toBe("ok");
+  });
+
+  test("t44_nbwq_hand_started_session_does_not_take_the_default_place", async () => {
+    // No agents.max: one agent of a run by default, and a session a person started by hand takes no place of it.
+    await project({ serve: ["serve:", "  start:", "    - pipeline: gated"] });
+    const reports: SlotReport[] = [];
+    const slots: ServeSlotsPort = {
+      limits: async () => ({ max_waiting: 1, max_parallel: 8 }),
+      sessions: async () => 1,
+      grant: (report) => {
+        reports.push(report);
+        return { granted: report.wanted, max: report.working + report.wanted, max_agents: 4 };
+      },
+    };
+    const w = await world({ deps: { slots } });
+    await w.make("Task A", { priority: "high" });
+    await w.make("Task B", { priority: "normal" });
+    await w.daemon.cycle();
+    expect(starts(w.launcher)).toHaveLength(1);
+    expect(reports[0]).toEqual({ working: 0, wanted: 1, cap: 1 });
   });
 
   test("t44_ph1exec_settings_that_cannot_be_read_start_nothing", async () => {

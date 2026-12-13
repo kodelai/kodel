@@ -218,7 +218,7 @@ const SETTINGS_VIEW = {
       ],
       default_create: "local",
     },
-    agents: { max_runs: 1, max_parallel: 8 },
+    agents: { max_waiting: 1, max_parallel: 8 },
     pipelines: { store: "home" as const, chosen: false },
   },
   folder: "~/k",
@@ -694,7 +694,7 @@ describe("onboard what the calls answer and audit", () => {
       '{"tasks":{"store":"project"}}',
       '{"tasks":{"store":"home"}}',
       // The window's Agents section: how many runs and agents at once.
-      '{"agents":{"max_runs":2}}',
+      '{"agents":{"max_waiting":2}}',
     ]) {
       expect([ok, (await set(ok)).status]).toEqual([ok, 200]);
     }

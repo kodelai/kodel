@@ -47,8 +47,9 @@ export const serveRecordSchema = z
         workers: count,
         alive: count.optional(),
         max_workers: count,
-        runs: count,
-        max_runs: count,
+        /** Open runs whose agent waits for the person (TASK-NBWQ). */
+        waiting: count,
+        max_waiting: count,
       })
       .strict()
       .optional(),

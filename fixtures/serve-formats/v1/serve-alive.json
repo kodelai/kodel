@@ -15,7 +15,7 @@
     "workers": 1,
     "alive": 2,
     "max_workers": 1,
-    "runs": 2,
-    "max_runs": 3
+    "waiting": 2,
+    "max_waiting": 3
   }
 }

@@ -37,7 +37,7 @@ describe("review manualLimits reads the limits of a start by hand", () => {
     });
     expect(limits.sessions).toBe(2);
     expect(limits.executor).toEqual({ max_agents: maxAgentsOf(emptyRegistry()), others: 0 });
-    expect(limits.project.max_runs).toBeGreaterThan(0);
+    expect(limits.project.max_waiting).toBeGreaterThan(0);
   });
 
   test("review_manual_limits_count_no_session_when_the_records_cannot_be_listed", async () => {
