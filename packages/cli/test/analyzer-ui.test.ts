@@ -69,13 +69,21 @@ describe("jvar the analyzer in the window", () => {
         view(),
       ).tip,
     ).toContain("timed out");
-    // Being read, asked for or due by itself: the spinner, whatever the mark says.
+    // Being read, asked for or due by itself: the spinner or the ring, whatever the mark says.
     expect(markState(done, "A", view({ running: "A" }))).toEqual({
       state: "working",
       tip: "Being analyzed now",
     });
-    expect(markState(undefined, "B", view({ queued: ["B"] })).state).toBe("working");
-    expect(markState(undefined, "E", view({ due: ["E"] })).state).toBe("working");
+    expect(markState(undefined, "B", view({ queued: ["B"] }))).toEqual({
+      state: "waiting",
+      tip: "Waits to be analyzed: next",
+    });
+    expect(
+      markState(undefined, "E", view({ running: "A", queued: ["B"], due: ["C", "E"] })),
+    ).toEqual({
+      state: "waiting",
+      tip: "Waits to be analyzed: 3 before it",
+    });
     expect(stoppedLine(view())).toBe(undefined);
     expect(
       stoppedLine(

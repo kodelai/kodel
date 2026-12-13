@@ -9705,6 +9705,11 @@ a.ws-src-kind {
   gap: 8px 16px;
   margin-bottom: 6px;
 }
+/* A long line under the title wraps beside the actions: Save stays on the right, where every section has it. */
+.ws-cfg-head > div:first-child {
+  flex: 1 1 0;
+  min-width: 220px;
+}
 .ws-cfg-main .ws-set-h,
 .ws-cfg-head .ws-set-h {
   margin: 0 0 4px;
@@ -10695,8 +10700,8 @@ body:has(.ws.phone) {
   color: var(--ws-wait);
   white-space: normal;
 }
-/* The analyzer's icon on a card of the Backlog: green when analyzed, a yellow spinner while it is read or waits to
-   be, grey when it is not ready; its words are in the hint. */
+/* The analyzer's icon on a card of the Backlog: green when analyzed, a yellow spinner while it is read, a pale yellow
+   ring while it waits its turn, grey when it is not ready; its words are in the hint. */
 .ws-adot {
   flex: none;
   display: inline-block;
@@ -10710,6 +10715,10 @@ body:has(.ws.phone) {
 }
 .ws-adot.a-idle {
   border: 1.5px solid var(--ws-faint);
+}
+.ws-adot.a-waiting {
+  border: 2px solid var(--ws-wait);
+  opacity: 0.55;
 }
 .ws-adot.a-working {
   border: 2px solid var(--ws-wait);

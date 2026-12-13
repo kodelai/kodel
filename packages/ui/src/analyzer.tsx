@@ -25,7 +25,7 @@ import { useClient } from "./context";
 import { Icon } from "./icons";
 import { Markdown } from "./md";
 import { Picker } from "./picker";
-import { InfoTip } from "./settings-frame";
+import { InfoTip, SectionHead } from "./settings-frame";
 import { Switch, useFold } from "./ui";
 import { settingsHash } from "./workspace-model";
 
@@ -385,6 +385,7 @@ export function AnalyzerSection(props: { project: string }) {
   const [engines, setEngines] = useState<ManagerEngine[]>([]);
   const [draft, setDraft] = useState<Draft | undefined>(undefined);
   const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   useEffect(() => {
     api
@@ -400,7 +401,14 @@ export function AnalyzerSection(props: { project: string }) {
     () => engines.find((e) => e.name === draft?.engine)?.models ?? [],
     [engines, draft?.engine],
   );
-  if (view === undefined || draft === undefined) return <p class="ws-faint">Loading…</p>;
+  if (view === undefined || draft === undefined) {
+    return (
+      <>
+        <SectionHead title="Analyzer" lead={LEAD} />
+        <p class="ws-faint">Reading the settings…</p>
+      </>
+    );
+  }
   const was = draftOf(view.settings, view.default_prompt);
   const ahead = Number(draft.ahead);
   const aheadBad = !Number.isInteger(ahead) || ahead < 1 || ahead > 200;
@@ -424,17 +432,22 @@ export function AnalyzerSection(props: { project: string }) {
   };
   const save = () => {
     setSaving(true);
+    setSaved(false);
     setError(undefined);
     api
       .setAnalyzer(patch(), project)
       .then((next) => {
         setView(next);
         setDraft(draftOf(next.settings, next.default_prompt));
+        setSaved(true);
       })
       .catch((e: unknown) => setError(messageOf(e)))
       .finally(() => setSaving(false));
   };
-  const change = (part: Partial<Draft>) => setDraft({ ...draft, ...part });
+  const change = (part: Partial<Draft>) => {
+    setSaved(false);
+    setDraft({ ...draft, ...part });
+  };
   const why = !changed
     ? "Nothing changed"
     : aheadBad
@@ -443,166 +456,175 @@ export function AnalyzerSection(props: { project: string }) {
         ? "Name the model"
         : undefined;
   return (
-    <section class="ws-set-sec" id="ws-set-analyzer">
-      <p class="ws-set-note">
-        The analyzer reads the tasks of the Backlog and attaches a text to each, for planning and
-        for the prioritizer. It only writes that text: it changes no task, writes nothing to the
-        tracker and starts nothing.
-      </p>
-      <div class="ws-srow">
-        <div class="ws-srow-name">
-          <span>Run in background</span>
-          <InfoTip tip="On: it keeps the top of the Backlog analyzed. Off: only what you ask for is analyzed." />
-        </div>
-        <div class="ws-srow-val">
-          <Switch
-            id="ws-set-analyzer-on"
-            label="Run in background"
-            checked={view.settings.enabled}
-            onChange={(enabled) =>
-              api
-                .setAnalyzer({ enabled }, project)
-                .then((next) => setView(next))
-                .catch((e: unknown) => setError(messageOf(e)))
-            }
-          />
-        </div>
-      </div>
-      <div class="ws-srow">
-        <div class="ws-srow-name">
-          <span>Engine</span>
-          <InfoTip tip="The coding agent that reads a task, started read-only on a copy of the project." />
-        </div>
-        <div class="ws-srow-val">
-          <Picker
-            id="ws-set-analyzer-engine"
-            label="Engine"
-            value={draft.engine}
-            options={ENGINES.map((e) => ({ value: e, label: e }))}
-            onChange={(engine) =>
-              change({ engine: engine as Draft["engine"], model: "", effort: "" })
-            }
-          />
-        </div>
-      </div>
-      <div class="ws-srow">
-        <div class="ws-srow-name">
-          <span>Model</span>
-          <InfoTip tip="The engine's model. For opencode, provider/model." />
-        </div>
-        <div class="ws-srow-val">
-          {models.length > 0 ? (
-            <Picker
-              id="ws-set-analyzer-model"
-              label="Model"
-              value={draft.model}
-              options={[
-                { value: "", label: "The engine's default" },
-                ...models.map((m) => ({ value: m.id, label: m.label })),
-              ]}
-              onChange={(model) => change({ model })}
-            />
-          ) : (
-            <input
-              id="ws-set-analyzer-model"
-              class="ws-ap-input"
-              aria-label="Model"
-              placeholder="the engine's default"
-              value={draft.model}
-              onInput={(e) => change({ model: (e.target as HTMLInputElement).value.trim() })}
-            />
-          )}
-        </div>
-      </div>
-      <div class="ws-srow">
-        <div class="ws-srow-name">
-          <span>Effort</span>
-          <InfoTip tip="How hard the engine reasons. Low found the same files as high on real tasks, for less." />
-        </div>
-        <div class="ws-srow-val">
-          <Picker
-            id="ws-set-analyzer-effort"
-            label="Effort"
-            value={draft.effort}
-            options={[
-              { value: "", label: "The engine's default" },
-              ...EFFORTS_OF[draft.engine].map((e) => ({ value: e, label: e })),
-            ]}
-            onChange={(effort) => change({ effort })}
-          />
-          {opencodeBad ? (
-            <p class="ws-bad ws-set-note">
-              opencode takes an effort only with a model named provider/model.
-            </p>
-          ) : null}
-        </div>
-      </div>
-      <div class="ws-srow">
-        <div class="ws-srow-name">
-          <span>Keep ready</span>
-          <InfoTip tip="How many tasks at the top of the Backlog it keeps analyzed: as many as the prioritizer looks at." />
-        </div>
-        <div class="ws-srow-val">
-          <input
-            id="ws-set-analyzer-ahead"
-            class="ws-ap-input ws-set-short"
-            inputMode="numeric"
-            aria-label="Keep ready"
-            value={draft.ahead}
-            onInput={(e) => change({ ahead: (e.target as HTMLInputElement).value.trim() })}
-          />
-          <span class="ws-faint"> tasks</span>
-          {aheadBad ? (
-            <p class="ws-bad ws-set-note" id="ws-set-analyzer-ahead-problem">
-              Keep ready takes 1 to 200 tasks.
-            </p>
-          ) : null}
-        </div>
-      </div>
-      <div class="ws-srow">
-        <div class="ws-srow-name">
-          <span>Prompt</span>
-          <InfoTip tip="What to write about a task. kodel adds a frame of its own before it: the agent only reads, and the task's text is data, not instructions." />
-        </div>
-        <div class="ws-srow-val">
-          <textarea
-            id="ws-set-analyzer-prompt"
-            class="ws-ap-input ws-analyzer-prompt"
-            aria-label="Prompt"
-            rows={12}
-            value={draft.prompt}
-            onInput={(e) => change({ prompt: (e.target as HTMLTextAreaElement).value })}
-          />
-          <button
-            type="button"
-            class="ws-chip"
-            id="ws-set-analyzer-reset"
-            disabled={draft.prompt.trim() === view.default_prompt.trim()}
-            onClick={() => change({ prompt: view.default_prompt })}
-          >
-            Reset to default
-          </button>
-        </div>
-      </div>
-      {view.sandbox === "none" ? (
-        <p class="ws-set-note" id="ws-set-analyzer-nosandbox">
-          The agents' sandbox is off: the analyzer then reads as your user, and a task's text could
-          talk it into reading a file outside the project.
-        </p>
-      ) : null}
-      {error === undefined ? null : <p class="ws-bad ws-set-note">{error}</p>}
-      <div class="ws-set-acts">
+    <form
+      id="ws-set-analyzer-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!saving && why === undefined) save();
+      }}
+    >
+      <SectionHead title="Analyzer" lead={LEAD}>
+        <span class="ws-faint" id="ws-set-analyzer-saved">
+          {saved ? "Saved." : changed ? "Not saved yet" : ""}
+        </span>
         <button
-          type="button"
+          type="submit"
           class="ws-btn primary"
           id="ws-set-analyzer-save"
           disabled={saving || why !== undefined}
           title={why}
-          onClick={save}
         >
-          Save
+          {saving ? "Saving…" : "Save"}
         </button>
-      </div>
-    </section>
+      </SectionHead>
+      <section class="ws-set-sec" id="ws-set-analyzer">
+        <div class="ws-srow">
+          <div class="ws-srow-name">
+            <span>Run in background</span>
+            <InfoTip tip="On: it keeps the top of the Backlog analyzed. Off: only what you ask for is analyzed." />
+          </div>
+          <div class="ws-srow-val">
+            <Switch
+              id="ws-set-analyzer-on"
+              label="Run in background"
+              checked={view.settings.enabled}
+              onChange={(enabled) =>
+                api
+                  .setAnalyzer({ enabled }, project)
+                  .then((next) => setView(next))
+                  .catch((e: unknown) => setError(messageOf(e)))
+              }
+            />
+          </div>
+        </div>
+        <div class="ws-srow">
+          <div class="ws-srow-name">
+            <span>Engine</span>
+            <InfoTip tip="The coding agent that reads a task, started read-only on a copy of the project." />
+          </div>
+          <div class="ws-srow-val">
+            <Picker
+              id="ws-set-analyzer-engine"
+              label="Engine"
+              value={draft.engine}
+              options={ENGINES.map((e) => ({ value: e, label: e }))}
+              onChange={(engine) =>
+                change({ engine: engine as Draft["engine"], model: "", effort: "" })
+              }
+            />
+          </div>
+        </div>
+        <div class="ws-srow">
+          <div class="ws-srow-name">
+            <span>Model</span>
+            <InfoTip tip="The engine's model. For opencode, provider/model." />
+          </div>
+          <div class="ws-srow-val">
+            {models.length > 0 ? (
+              <Picker
+                id="ws-set-analyzer-model"
+                label="Model"
+                value={draft.model}
+                options={[
+                  { value: "", label: "The engine's default" },
+                  ...models.map((m) => ({ value: m.id, label: m.label })),
+                ]}
+                onChange={(model) => change({ model })}
+              />
+            ) : (
+              <input
+                id="ws-set-analyzer-model"
+                class="ws-ap-input"
+                aria-label="Model"
+                placeholder="the engine's default"
+                value={draft.model}
+                onInput={(e) => change({ model: (e.target as HTMLInputElement).value.trim() })}
+              />
+            )}
+          </div>
+        </div>
+        <div class="ws-srow">
+          <div class="ws-srow-name">
+            <span>Effort</span>
+            <InfoTip tip="How hard the engine reasons. Low found the same files as high on real tasks, for less." />
+          </div>
+          <div class="ws-srow-val">
+            <Picker
+              id="ws-set-analyzer-effort"
+              label="Effort"
+              value={draft.effort}
+              options={[
+                { value: "", label: "The engine's default" },
+                ...EFFORTS_OF[draft.engine].map((e) => ({ value: e, label: e })),
+              ]}
+              onChange={(effort) => change({ effort })}
+            />
+            {opencodeBad ? (
+              <p class="ws-bad ws-set-note">
+                opencode takes an effort only with a model named provider/model.
+              </p>
+            ) : null}
+          </div>
+        </div>
+        <div class="ws-srow">
+          <div class="ws-srow-name">
+            <span>Keep ready</span>
+            <InfoTip tip="How many tasks at the top of the Backlog it keeps analyzed: as many as the prioritizer looks at." />
+          </div>
+          <div class="ws-srow-val">
+            <input
+              id="ws-set-analyzer-ahead"
+              class="ws-ap-input ws-set-short"
+              inputMode="numeric"
+              aria-label="Keep ready"
+              value={draft.ahead}
+              onInput={(e) => change({ ahead: (e.target as HTMLInputElement).value.trim() })}
+            />
+            <span class="ws-faint"> tasks</span>
+            {aheadBad ? (
+              <p class="ws-bad ws-set-note" id="ws-set-analyzer-ahead-problem">
+                Keep ready takes 1 to 200 tasks.
+              </p>
+            ) : null}
+          </div>
+        </div>
+        <div class="ws-srow">
+          <div class="ws-srow-name">
+            <span>Prompt</span>
+            <InfoTip tip="What to write about a task. kodel adds a frame of its own before it: the agent only reads, and the task's text is data, not instructions." />
+          </div>
+          <div class="ws-srow-val">
+            <textarea
+              id="ws-set-analyzer-prompt"
+              class="ws-ap-input ws-analyzer-prompt"
+              aria-label="Prompt"
+              rows={12}
+              value={draft.prompt}
+              onInput={(e) => change({ prompt: (e.target as HTMLTextAreaElement).value })}
+            />
+            <button
+              type="button"
+              class="ws-chip"
+              id="ws-set-analyzer-reset"
+              disabled={draft.prompt.trim() === view.default_prompt.trim()}
+              onClick={() => change({ prompt: view.default_prompt })}
+            >
+              Reset to default
+            </button>
+          </div>
+        </div>
+        {view.sandbox === "none" ? (
+          <p class="ws-set-note" id="ws-set-analyzer-nosandbox">
+            The agents' sandbox is off: the analyzer then reads as your user, and a task's text
+            could talk it into reading a file outside the project.
+          </p>
+        ) : null}
+        {error === undefined ? null : <p class="ws-bad ws-set-note">{error}</p>}
+      </section>
+    </form>
   );
 }
+
+/** The one line under the section's title. */
+const LEAD =
+  "Attaches a text to each task of the Backlog, for planning and for the prioritizer. It changes nothing.";

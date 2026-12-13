@@ -32,20 +32,24 @@ export function analyzerTip(view: AnalysisView): string {
     : "Off: nothing is analyzed by itself. Turn it on to keep the top of the Backlog analyzed for the prioritizer; Analyze all reads every task now.";
 }
 
-/** What a card of the Backlog shows of its analysis: done (green), being read or waiting to be (a spinner), or not
- * ready (grey), with words for its hint. */
+/** What a card of the Backlog shows of its analysis: done (green), being read now (a spinner), waiting its turn in
+ * this run of the analyzer (a ring), or not ready (grey), with words for its hint. */
 export function markState(
   mark: AnalysisMark | undefined,
   key: string,
   view: AnalysisView | undefined,
-): { state: "done" | "working" | "idle"; tip: string } {
-  const working =
-    view !== undefined &&
-    (view.running === key || view.queued.includes(key) || (view.due ?? []).includes(key));
-  if (working) {
+): { state: "done" | "working" | "waiting" | "idle"; tip: string } {
+  if (view !== undefined && view.running === key)
+    return { state: "working", tip: "Being analyzed now" };
+  // One task is read at a time: what a person asked for first, then what it reads by itself.
+  const line = view === undefined ? [] : [...view.queued, ...(view.due ?? [])];
+  const place = line.indexOf(key);
+  if (place >= 0) {
+    const before = place + (view?.running === undefined ? 0 : 1);
     return {
-      state: "working",
-      tip: view?.running === key ? "Being analyzed now" : "Waits to be analyzed",
+      state: "waiting",
+      tip:
+        before === 0 ? "Waits to be analyzed: next" : `Waits to be analyzed: ${before} before it`,
     };
   }
   switch (mark?.status) {
