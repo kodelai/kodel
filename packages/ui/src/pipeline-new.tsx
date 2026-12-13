@@ -9,11 +9,21 @@ import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { EngineIcon, engineName } from "./icons";
 import { Diagram } from "./pipeline-diagram";
-import { changeDraft, sessionOf, startDraft } from "./pipeline-session";
+import {
+  changeDraft,
+  draftChanged,
+  dropDraft,
+  selectStep,
+  sessionOf,
+  startDraft,
+  usePipelineSession,
+} from "./pipeline-session";
 import {
   askToDesign,
   defaultChoice,
   emptyPipeline,
+  failureWayOf,
+  newSlug,
   PIPELINE_NAME,
   renamed,
   TEMPLATES,
@@ -22,6 +32,7 @@ import {
   AskAgent,
   type Data,
   facts,
+  openStepWindow,
   projectsOf,
   Strip,
   useLead,
@@ -29,6 +40,12 @@ import {
 } from "./pipelines-shared";
 import { PLAIN_TEXT } from "./prompt";
 import { type ProjectFilter, pipelineHash } from "./workspace-model";
+
+/**
+ * The draft of the diagram while the new pipeline has no name yet: kept under a name no pipeline can take, so the
+ * window of a step opens on it like on any draft. Its `baseText` is the template it started from.
+ */
+export const NEW_DRAFT = "+new";
 
 export function NewPipelineScreen(props: {
   project?: string;
@@ -98,7 +115,51 @@ export function NewPipelineScreen(props: {
     void changeDraft(api, project, final, text, edits);
     location.hash = pipelineHash(project, final);
   };
-  const spec = chosen ? specs.get(chosen.name) : undefined;
+  const s = usePipelineSession(project, NEW_DRAFT);
+  // The diagram starts from the chosen template; a draft of the same template (a step changed, the page read again)
+  // is kept, another template starts it over.
+  const restart = () => {
+    if (chosen === undefined || chosen.skill) return;
+    startDraft(project, NEW_DRAFT, { text: chosen.yaml, baseText: chosen.yaml });
+    void changeDraft(api, project, NEW_DRAFT, chosen.yaml);
+  };
+  useEffect(() => {
+    if (project === "" || chosen === undefined || chosen.skill) return;
+    if (s.draft?.baseText === chosen.yaml) {
+      if (s.check === undefined && s.checking !== true) {
+        void changeDraft(api, project, NEW_DRAFT, s.draft.text);
+      }
+      return;
+    }
+    restart();
+  }, [project, pick]);
+  const ours = s.draft !== undefined && s.draft.baseText === chosen?.yaml;
+  const spec = (ours ? s.spec : undefined) ?? (chosen ? specs.get(chosen.name) : undefined);
+  const changed = ours && draftChanged(s);
+  const problems = ours && s.check && !s.check.ok ? s.check.issues : [];
+  const select = (slug: string) => {
+    selectStep(project, NEW_DRAFT, slug);
+    openStepWindow(project, NEW_DRAFT, slug);
+  };
+  const add = (after: string, kind: string) => {
+    const text = s.draft?.text;
+    if (text === undefined || spec === undefined) return;
+    const slug = newSlug(kind, new Set(spec.nodes.map((n) => n.slug)));
+    const back = failureWayOf(spec, after, slug, kind);
+    void changeDraft(api, project, NEW_DRAFT, text, [
+      { op: "add_step", after, slug, kind },
+      ...(back ? [back] : []),
+    ]).then(() => select(slug));
+  };
+  const create = () => {
+    if (chosen === undefined) return;
+    if (chosen.skill) {
+      begin(chosen.yaml, named, skill);
+      return;
+    }
+    begin(ours && s.draft ? s.draft.text : chosen.yaml, named);
+    dropDraft(project, NEW_DRAFT);
+  };
   return (
     <div class="ws-view pl-place" id="ws-pipeline-new">
       <header class="ws-head" data-tauri-drag-region>
@@ -170,7 +231,38 @@ export function NewPipelineScreen(props: {
               </p>
             </div>
           ) : spec ? (
-            <Diagram spec={spec} lead={lead} preview />
+            <div class="pl-newdia" id="pl-new-diagram">
+              <p class="ws-faint pl-small pl-newhelp">
+                Click a step to see what it does and change it; + between steps adds one.
+                {changed ? (
+                  <>
+                    {" "}
+                    <b>{chosen?.title} with your changes</b> ·{" "}
+                    <button
+                      type="button"
+                      class="pl-link pl-linkbtn"
+                      id="pl-new-reset"
+                      onClick={restart}
+                    >
+                      Reset to the template
+                    </button>
+                  </>
+                ) : null}
+              </p>
+              <Diagram
+                spec={spec}
+                lead={lead}
+                selected={ours ? s.selected : undefined}
+                onSelect={ours ? select : undefined}
+                {...(ours ? { onAdd: add } : {})}
+              />
+              {problems.length > 0 ? (
+                <p class="ws-bad pl-small" id="pl-new-problems">
+                  {problems[0]?.message}
+                  {problems.length > 1 ? ` (and ${problems.length - 1} more)` : ""}
+                </p>
+              ) : null}
+            </div>
           ) : (
             <p class="ws-faint pl-small">Reading the template…</p>
           )}
@@ -208,9 +300,12 @@ export function NewPipelineScreen(props: {
               type="button"
               class="ws-btn primary"
               id="pl-create"
-              disabled={problem !== undefined || chosen === undefined}
-              title={problem}
-              onClick={() => chosen && begin(chosen.yaml, named, chosen.skill ? skill : undefined)}
+              disabled={problem !== undefined || chosen === undefined || problems.length > 0}
+              title={
+                problem ??
+                (problems.length > 0 ? "Fix the problem of the diagram first" : undefined)
+              }
+              onClick={create}
             >
               Create
             </button>

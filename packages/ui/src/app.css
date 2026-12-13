@@ -11397,3 +11397,17 @@ i.r-later {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+.pl-newdia .pl-dia {
+  padding: 4px 0 0;
+}
+.pl-newhelp {
+  margin: 0 0 6px;
+}
+.pl-linkbtn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+}

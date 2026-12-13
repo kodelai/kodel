@@ -87,7 +87,8 @@ replaces (`before`). The versions are under the project's folder of the state ba
 - **New pipeline**, a few steps: where it starts from (**Plan first**, the base: a plan reviewed by a second agent and
   approved by the person, then the change with the project's check and a reviewer, its pull request and CI, and the
   person's look; **Quick fix**, the same without the plan; **Careful**, with two reviewers of each; **Just a skill**,
-  one agent step whose prompt is the person's own text), with a preview of its diagram; the lead agent (the engines of
+  one agent step whose prompt is the person's own text), with its diagram, changed there as on a pipeline's page (a
+  step's window on the right, a `+` between steps, Reset to the template); the lead agent (the engines of
   the node, ready or not, their models and reasoning: shown, not kept yet, until a pipeline keeps its lead agent); and
   its name. Designed by the agent (`/kodel-design`, a session of its own), empty, or a copy of one of the project's
   are folded under it. It is a draft until saved. The check command of a template is an example to replace.
