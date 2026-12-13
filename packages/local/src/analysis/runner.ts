@@ -48,6 +48,13 @@ export const ANALYSIS_TEXT_MAX_BYTES = 256 * 1024;
 /** The longest problem kept about a failed call. */
 const PROBLEM_MAX = 500;
 
+/** A folder without its trailing slashes; a loop, not a regular expression, whatever the folder's shape. */
+const trimSlashes = (folder: string): string => {
+  let end = folder.length;
+  while (end > 1 && folder[end - 1] === "/") end--;
+  return folder.slice(0, end);
+};
+
 const quote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
 
 /**
@@ -66,7 +73,7 @@ export function analyzerCommand(
     case "claude": {
       // `--tools` leaves the engine only these tools (`--allowedTools` would only approve them); a deny of `Read`
       // holds for Grep and Glob too. Without the sandbox they are what keeps it out of the person's files.
-      const deny = closed.map((folder) => `Read(/${folder.replace(/\/+$/, "")}/**)`);
+      const deny = closed.map((folder) => `Read(/${trimSlashes(folder)}/**)`);
       const settings = JSON.stringify({ permissions: { deny } });
       return (
         `claude -p --output-format json --strict-mcp-config --mcp-config '{"mcpServers":{}}'` +
@@ -246,8 +253,7 @@ async function answerFile(
  * environment is a file there). A folder that holds the copy is not closed: the copy must stay readable.
  */
 export function closedFolders(copy: string, stateBase: string, home: string | undefined): string[] {
-  const inside = (folder: string) =>
-    copy === folder || copy.startsWith(`${folder.replace(/\/+$/, "")}/`);
+  const inside = (folder: string) => copy === folder || copy.startsWith(`${trimSlashes(folder)}/`);
   const folders = [home, stateBase, process.platform === "linux" ? "/proc" : undefined];
   return [
     ...new Set(folders.filter((f): f is string => f !== undefined && f !== "" && !inside(f))),

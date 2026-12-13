@@ -205,6 +205,11 @@ describe("jvar the prompt", () => {
       const b = taskBlock({ ...TASK, body: `x ${fence} y` });
       expect(b.match(/<\s*\/?\s*task\b/gi)?.length).toBe(2);
     }
+    // Linear in the text: a crafted run of spaces after `<` costs nothing.
+    const crafted = `<${" ".repeat(50_000)}`.repeat(4);
+    const started = performance.now();
+    taskBlock({ ...TASK, body: crafted });
+    expect(performance.now() - started).toBeLessThan(500);
     expect(taskBlock({ ...TASK, body: "" })).toContain("(empty)");
     const long = taskBlock({ ...TASK, body: "x".repeat(ANALYZER_TASK_BODY_MAX + 10) });
     expect(long).toContain("10 more characters, left out");
