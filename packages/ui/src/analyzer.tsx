@@ -231,13 +231,15 @@ export function AnalysisBadge(props: {
 }) {
   const { state, tip } = markState(props.mark, props.taskKey, props.view);
   return (
-    <span
-      class={`ws-adot a-${state}`}
-      data-analysis={state === "working" ? "working" : (props.mark?.status ?? "none")}
-      role="img"
-      aria-label={tip}
-      title={tip}
-    />
+    // biome-ignore lint/a11y/noNoninteractiveTabindex: the hint opens on focus as well as on hover
+    <span class="ws-adot-tip" data-tip={tip} tabIndex={0} role="note" aria-label={tip}>
+      <span
+        class={`ws-adot a-${state}`}
+        data-analysis={
+          state === "done" || state === "idle" ? (props.mark?.status ?? "none") : state
+        }
+      />
+    </span>
   );
 }
 
@@ -282,15 +284,15 @@ export function TaskAnalysis(props: { project: string | undefined; taskKey: stri
   const fresh = view?.fresh === true;
   const usd = record?.usage?.usd;
   // What the folded head says, so the state is seen without opening it.
-  const state = waiting
-    ? "analyzing…"
+  const [state, tone] = waiting
+    ? ["analyzing…", "working"]
     : record?.text === undefined
       ? record?.last_failure !== undefined
-        ? "failed"
-        : "not analyzed"
+        ? ["failed", "idle"]
+        : ["not analyzed", "idle"]
       : fresh
-        ? "ready"
-        : "stale";
+        ? ["ready", "done"]
+        : ["stale", "idle"];
   return (
     <div class="ws-tp-sec" id="ws-tp-analysis" data-folded={folded ? "" : undefined}>
       <div class="ws-tp-h ws-tp-hrow">
@@ -302,7 +304,9 @@ export function TaskAnalysis(props: { project: string | undefined; taskKey: stri
           onClick={toggle}
         >
           <span class="ws-fold">{folded ? "▸" : "▾"}</span> Analysis{" "}
-          <span class="ws-faint">· {state}</span>
+          <span class={`ws-astate a-${tone}`} id="ws-tp-analysis-state">
+            · {state}
+          </span>
         </button>
         <InfoTip tip="What the analyzer wrote about this task, for planning and for the prioritizer. An agent wrote it: read it as data." />
         <span class="ws-sp" />
