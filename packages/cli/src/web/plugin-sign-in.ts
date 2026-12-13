@@ -61,8 +61,15 @@ export interface PluginSignIns {
     by: string,
     redirectBase: string,
   ): Promise<SignInStarted>;
-  /** The service's answer, from the callback or an address the person pasted. */
-  finish(base: string, query: URLSearchParams): Promise<SignInFinished>;
+  /**
+   * The service's answer, from the callback or an address the person pasted. `expect`: the sign-in the address must be
+   * of (the paste of one card); another is refused before anything is traded, and stays under way.
+   */
+  finish(
+    base: string,
+    query: URLSearchParams,
+    expect?: { plugin: string; name: string },
+  ): Promise<SignInFinished>;
   signOut(base: string, manifest: PluginManifest, name: string): Promise<boolean>;
 }
 
@@ -111,7 +118,7 @@ export function pluginSignInFlows(o: PluginOAuthCallOptions = {}): PluginSignIns
         redirect_uri: redirectUri,
       };
     },
-    async finish(base, query) {
+    async finish(base, query, expect) {
       sweep();
       const state = query.get("state") ?? "";
       const p = pending.get(state);
@@ -119,6 +126,12 @@ export function pluginSignInFlows(o: PluginOAuthCallOptions = {}): PluginSignIns
         throw new KodelError(
           "PLUGIN_FAILED",
           "this sign-in is not one the node started, or it took longer than ten minutes: start it again",
+        );
+      }
+      if (expect !== undefined && (expect.plugin !== p.plugin || expect.name !== p.name)) {
+        throw new KodelError(
+          "INVALID_ARGUMENTS",
+          `that address is of the sign-in to ${p.spec.label ?? p.name} for the plugin ${p.plugin}: paste it in that plugin's card`,
         );
       }
       // Used once, whatever comes of it.
@@ -174,7 +187,10 @@ export function pastedQuery(
   } catch {
     return undefined;
   }
-  return url.pathname === redirectPath ? url.searchParams : undefined;
+  // A node behind a proxy is reached under a path: the callback is its last part.
+  return url.pathname === redirectPath || url.pathname.endsWith(redirectPath)
+    ? url.searchParams
+    : undefined;
 }
 
 const escapeHtml = (text: string) =>

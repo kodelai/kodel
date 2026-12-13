@@ -3057,12 +3057,16 @@ export function createHandler(options: HandlerOptions): Handler {
    * address the window reached it at when that is this machine, else this machine at the same port (the browser may not
    * get there: the person then pastes the address it shows).
    */
-  const signInRedirectBase = (request: WebRequest): string => {
-    if (options.publicUrl !== undefined) return options.publicUrl.origin;
+  const signInRedirectBase = (request: WebRequest): string | undefined => {
+    // Behind a proxy that serves the node under a path, the path is part of where the browser comes back.
+    if (options.publicUrl !== undefined) {
+      return `${options.publicUrl.origin}${options.publicUrl.pathname.replace(/\/+$/, "")}`;
+    }
     const host = request.headers.host ?? "";
     if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$/i.test(host)) return `http://${host}`;
     const port = /:(\d{1,5})$/.exec(host)?.[1];
-    return `http://127.0.0.1${port === undefined ? "" : `:${port}`}`;
+    // With no port to name (a call on the node's socket) there is no address the browser could come back to.
+    return port === undefined ? undefined : `http://127.0.0.1:${port}`;
   };
 
   /** The browser back from a plugin's own service: kodel's page, never the service's words. */
@@ -3197,7 +3201,15 @@ export function createHandler(options: HandlerOptions): Handler {
         }
         if (key === "POST /v1/projects/{id}/plugins/{plugin}/sign-in/{name}") {
           if (parseStrict(emptyBody, request.body ?? "{}") === undefined) return bad();
-          const r = await plugins.signIn(id, plugin, name, by, signInRedirectBase(request));
+          const redirect = signInRedirectBase(request);
+          if (redirect === undefined) {
+            return fail(
+              400,
+              "no_callback_address",
+              "Start the sign-in from the window: the node needs the address the browser reaches it at.",
+            );
+          }
+          const r = await plugins.signIn(id, plugin, name, by, redirect);
           return answer(r, r.ok ? `started a sign-in to ${name} for plugin ${plugin}` : undefined);
         }
         const body = parseStrict(pastedBody, request.body);
@@ -3209,9 +3221,8 @@ export function createHandler(options: HandlerOptions): Handler {
             "Paste the whole address the browser shows after you allowed Kodel (it ends in /v1/oauth/callback?…).",
           );
         }
-        const r = await plugins.signInFinish(query);
-        if (r.ok && r.plugin !== plugin)
-          return fail(409, "plugin_mismatch", "That sign-in is of another plugin.");
+        // The address must be of this card's sign-in: another is refused before its code is traded.
+        const r = await plugins.signInFinish(query, { plugin, name });
         return answer(r, r.ok ? `signed in to ${name} for plugin ${plugin}` : undefined);
       }
       case "GET /v1/projects/{id}/plugins/doctor":

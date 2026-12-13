@@ -206,7 +206,10 @@ export interface NodePlugins {
     redirectBase: string,
   ): Promise<AdminResult<SignInStarted>>;
   /** The service's answer: the callback's query, or the address the person pasted. */
-  signInFinish(query: URLSearchParams): Promise<AdminResult<SignInFinished>>;
+  signInFinish(
+    query: URLSearchParams,
+    expect?: { plugin: string; name: string },
+  ): Promise<AdminResult<SignInFinished>>;
   signOut(
     project: string,
     plugin: string,
@@ -451,9 +454,9 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
         const manifest = await trustedPluginManifest(p, plugin);
         return { ok: true, ...(await flows.start(o.base, manifest, name, by, redirectBase)) };
       }),
-    signInFinish: async (query) => {
+    signInFinish: async (query, expect) => {
       try {
-        const done = await flows.finish(o.base, query);
+        const done = await flows.finish(o.base, query, expect);
         await changed();
         return { ok: true, ...done };
       } catch (e) {

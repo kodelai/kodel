@@ -187,8 +187,20 @@ export async function removePluginOAuth(
 ): Promise<boolean> {
   const file = pluginOAuthFile(base, plugin, name, spec);
   bump(file);
-  const had = await readPluginOAuth(base, plugin, name, spec).catch(() => undefined);
-  await rm(file, { force: true });
+  // A renewal of any process of the node holds the lock beside the file and writes under it: the sign-out waits for
+  // it, so the tokens it read are the last ones, and nothing writes them back after (a renewal checks the file still
+  // holds the token it renewed). Past the wait the file is removed all the same.
+  await mkdir(pluginOAuthDir(base), { recursive: true, mode: 0o700 });
+  const lock = `${file}.lock`;
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const locked = await takeLock(lock, sleep);
+  let had: PluginOAuthRecord | undefined;
+  try {
+    had = await readPluginOAuth(base, plugin, name, spec).catch(() => undefined);
+    await rm(file, { force: true });
+  } finally {
+    if (locked) await rm(lock, { recursive: true, force: true });
+  }
   if (had !== undefined && spec.revoke !== undefined) {
     for (const token of [had.refresh_token, had.token]) {
       if (token === undefined) continue;
@@ -257,6 +269,20 @@ async function post(
   return { status: response.status, body: parsed };
 }
 
+/** The client ids the node was given, by service and callback address; none when the file is missing or unreadable. */
+async function readClients(file: string): Promise<Record<string, string>> {
+  try {
+    const raw = JSON.parse(await readFile(file, "utf8")) as {
+      v?: number;
+      clients?: Record<string, string>;
+    };
+    if (raw.v === 1 && raw.clients !== undefined) return raw.clients;
+  } catch {
+    // none yet
+  }
+  return {};
+}
+
 /**
  * The client id to sign in with at `redirectUri`: the manifest's, or the one the service gave the node when it
  * registered for that address (kept, so a client is registered once per address), or a new registration.
@@ -272,16 +298,7 @@ export async function pluginOAuthClient(
     throw new KodelError("PLUGIN_INVALID", "the sign-in names no way to register");
   }
   const file = join(pluginOAuthDir(base), CLIENTS_FILE);
-  let kept: Record<string, string> = {};
-  try {
-    const raw = JSON.parse(await readFile(file, "utf8")) as {
-      v?: number;
-      clients?: Record<string, string>;
-    };
-    if (raw.v === 1 && raw.clients !== undefined) kept = raw.clients;
-  } catch {
-    // none yet
-  }
+  const kept = await readClients(file);
   const key = sha(`${spec.register}\n${redirectUri}`);
   const known = kept[key];
   if (known !== undefined) return known;
@@ -313,11 +330,22 @@ export async function pluginOAuthClient(
       `the service refused to register the node (${answer.status})`,
     );
   }
-  kept[key] = id;
+  // Another registration may have written since the file was read: it is read again under a lock and the two merged.
   await mkdir(pluginOAuthDir(base), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
-  await writeFile(tmp, `${JSON.stringify({ v: 1, clients: kept })}\n`, { mode: 0o600 });
-  await rename(tmp, file);
+  const lock = `${file}.lock`;
+  const locked = await takeLock(
+    lock,
+    o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))),
+  );
+  try {
+    const now = await readClients(file);
+    now[key] = id;
+    const tmp = `${file}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+    await writeFile(tmp, `${JSON.stringify({ v: 1, clients: now })}\n`, { mode: 0o600 });
+    await rename(tmp, file);
+  } finally {
+    if (locked) await rm(lock, { recursive: true, force: true });
+  }
   return id;
 }
 

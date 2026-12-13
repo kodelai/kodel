@@ -393,3 +393,36 @@ test("drme_doctor_says_nothing_of_the_sign_in_of_a_plugin_that_is_off", async ()
     "sign_in",
   );
 });
+
+test("drme_a_pasted_address_of_another_sign_in_is_refused_before_any_trade", async () => {
+  const { call, trust, service, signIns } = await setup();
+  await trust();
+  const started = bodyOf(await call("POST", "/v1/projects/a/plugins/trk/sign-in/tracker", {}));
+  const back = service.allow(String(started.authorize_url));
+  const wrong = await call("POST", "/v1/projects/a/plugins/trk/sign-in/other/finish", {
+    url: back,
+  });
+  expect(wrong.status).toBe(400);
+  expect(service.calls.filter((c) => c.path === "/oauth/token")).toEqual([]);
+  expect(await signIns()).toMatchObject([{ connected: false }]);
+  // The sign-in stays under way: the right card still finishes it.
+  const right = bodyOf(
+    await call("POST", "/v1/projects/a/plugins/trk/sign-in/tracker/finish", { url: back }),
+  );
+  expect(right.ok).toBe(true);
+});
+
+test("drme_a_public_address_under_a_path_keeps_its_path_and_a_paste_of_it_finishes", async () => {
+  const { call, trust, service } = await setup({
+    publicUrl: new URL("https://box.example.test/kodel/"),
+  });
+  await trust();
+  const started = bodyOf(await call("POST", "/v1/projects/a/plugins/trk/sign-in/tracker", {}));
+  expect(started.redirect_uri).toBe("https://box.example.test/kodel/v1/oauth/callback");
+  const done = bodyOf(
+    await call("POST", "/v1/projects/a/plugins/trk/sign-in/tracker/finish", {
+      url: service.allow(String(started.authorize_url)),
+    }),
+  );
+  expect(done.ok).toBe(true);
+});

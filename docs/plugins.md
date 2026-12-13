@@ -381,7 +381,7 @@ authorization code and PKCE (S256), the node a public client.
 }
 ```
 
-- Every address is `https` on a host of `network`, so the trust names where the person's sign-in goes and what it
+- Every address is `https` (or `http` to this machine, `localhost` or `127.0.0.1`, for a test) on a host of `network`, so the trust names where the person's sign-in goes and what it
   asks for ("your sign-in to Tracker at tracker.example.com, asking for tasks:read"). A change of them is a change of
   the manifest: the plugin is off until it is trusted again. `register` is dynamic client registration (RFC 7591): the
   node registers itself once for each address it is called back at; a service without it gives a `client_id`.
@@ -389,8 +389,8 @@ authorization code and PKCE (S256), the node a public client.
   service in the browser; the person allows Kodel there, and the service sends the browser back to the node
   (`GET /v1/oauth/callback`, open to anyone: only the one-time `state` the node made, kept ten minutes, does anything).
   The node trades the code for the tokens and keeps them in `<state base>/secrets/node/oauth/`, mode 0600, outside
-  every repository and the history base. The service is called back at the node's public address when it has one,
-  else at the address the window reached it at on this machine. A browser that cannot reach that address shows an
+  every repository and the history base. The service is called back at the node's public address when it has one
+  (with its path, behind a proxy), else at the address the window reached it at on this machine. A browser that cannot reach that address shows an
   error page: its address, pasted into the card, finishes the sign-in all the same.
 - The plugin asks for the token at each call (`await host.credentials.get("tracker")`); the node renews it first when
   it is about to expire (with a refresh token that may rotate: one renewal at a time), and redacts every token it keeps
