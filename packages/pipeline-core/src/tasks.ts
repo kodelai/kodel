@@ -138,8 +138,11 @@ export interface TaskSchema {
   fields: FieldInfo[];
   /** Only when a key was given. */
   transitions?: TransitionInfo[];
-  /** What the tracker shows but kodel cannot set: a create or update that gives it is refused. */
-  read_only?: ("priority" | "type")[];
+  /**
+   * What the tracker shows but kodel cannot set: a create or update that gives it is refused. `links`: the tracker
+   * reads `depends_on` and the rest of the links (`capabilities.links`) but keeps them itself.
+   */
+  read_only?: ("priority" | "type" | "links")[];
   truncated?: boolean;
 }
 

@@ -11,6 +11,7 @@ const PROFILES: [string, MemoryTaskOptions][] = [
   ],
   ["a tracker without priorities", { capabilities: { priority: false } }],
   ["a tracker without links", { capabilities: { links: false } }],
+  ["a tracker that keeps its links itself (TASK-DRME)", { readOnlyLinks: true }],
   ["a tracker with filters (TASK-NXKZ)", { capabilities: { query: true }, me: "octodev" }],
   [
     "no subtasks, no fields, runs only attachable, no comments",
