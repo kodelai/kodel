@@ -2960,9 +2960,37 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 now: Date.now,
               });
             }
+            // The node's analyzer (TASK-JVAR): it reads the projects through their pages' own sources.
+            let analysisChanged: ((id: string) => void) | undefined;
+            const analysis =
+              platform === "win32"
+                ? undefined
+                : await (async () => {
+                    const { createAnalyzerService } = await import("./node/analyzer");
+                    const { analyzerProjectOf } = await import("./node/analyzer-projects");
+                    const { commandSandbox } = await import("@kodel-ai/local");
+                    const sandboxOf = commandSandbox({ stateBase: base, env: environment });
+                    return createAnalyzerService({
+                      base,
+                      env: environment,
+                      now: Date.now,
+                      sandbox: () => sandboxOf(),
+                      log: (line) => io.out(`${new Date().toISOString()} ${plain(line)}\n`),
+                      changed: (id) => analysisChanged?.(id),
+                      projects: () =>
+                        (node()?.projects() ?? []).flatMap((view) => {
+                          const web = webs.get(view.id);
+                          const open = view.state === "active" || view.state === "idle";
+                          return open && web !== undefined
+                            ? [analyzerProjectOf({ view, web, base, environment })]
+                            : [];
+                        }),
+                    });
+                  })();
             const opened = await startNodeWeb(io, {
               ...listen,
               ...(selfUpdate === undefined ? {} : { selfUpdate }),
+              ...(analysis === undefined ? {} : { analysis }),
               // The node's record is held by now, so no other node is judging this socket; not on Windows.
               ...(platform === "win32" ? {} : { localSignIn: { platform } }),
               admin: adminOnceReady(
@@ -3089,6 +3117,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
               },
             });
             url = opened.url;
+            analysisChanged = (id) => opened.projectChanged(id);
             return opened;
           },
         });
