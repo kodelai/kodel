@@ -96,8 +96,17 @@ test("tasknshz_the_open_nodes_state_comes_from_what_the_shell_found", () => {
 });
 
 test("tasknshz_the_build_hint_this_machine_and_new_windows_ride_with_the_menu", () => {
-  const hint = { update: "node" as const, text: "This node runs kodel 0.1.0-beta.2" };
-  expect(nodeMenu(input({ hint })).hint).toEqual(hint);
+  const hint = {
+    update: "node" as const,
+    theirs: "0.1.0-beta.2",
+    mine: "0.1.0-beta.3",
+    text: "The node runs an older kodel (0.1.0-beta.2)",
+  };
+  const update = () => {};
+  const withHint = nodeMenu(input({ hint, update }));
+  expect(withHint.hint).toEqual(hint);
+  expect(withHint.update).toBe(update);
+  expect("update" in nodeMenu(input({ update }))).toBe(false);
   expect("hint" in nodeMenu(input())).toBe(false);
   const off = nodeMenu(input({ list: { ...LIST, setup: { ...LIST.setup, local: "off" } } }));
   expect(off.local).toBe("off");

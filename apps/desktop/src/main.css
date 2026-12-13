@@ -503,3 +503,24 @@ button.ssh-way[data-on="false"] {
 button.ssh-way[data-on="false"]:hover {
   border-color: var(--ws-faint);
 }
+
+/* The app's own part of the node's settings: its version and its update. */
+.app-update-sec #app-version {
+  margin: 0 0 10px;
+}
+.app-update-sec #app-version[data-skew="true"] {
+  color: var(--ws-wait);
+}
+.app-update-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.app-update-row #update-text {
+  flex: 1;
+  min-width: 0;
+}
+.app-update-sec #update-note {
+  margin: 8px 0 0;
+}

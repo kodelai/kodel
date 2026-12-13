@@ -36,6 +36,8 @@ export interface NodeMenu {
   local?: "on" | "off" | "unknown";
   /** A word on the open node, under it in the menu (the desktop: it runs another release of kodel than the app). */
   hint?: { text: string; update: string };
+  /** Opens the screen where the hint's side is updated (the node's kodel, or the app). */
+  update?(): void;
   /** Opens a node in this window. Without it the switch has nothing to switch to. */
   select?(id: string): void;
   /** Opens the settings of a node (its readiness, forgetting it). */

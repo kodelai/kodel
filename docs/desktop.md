@@ -151,10 +151,11 @@ The version of the API (`Kodel-Api`, one constant in `@kodel-ai/node-client`: `N
 first release, while the API itself changes without keeping the old one working: an app and a node of two releases
 may both speak `1` and still not understand each other. So once a node is `ready` the window also reads its build
 (`GET /v1/node`, `<version>+<commit>`) and compares its release with the kodel the app runs (`src/node/build.ts`). When
-they differ, the node switch at the top of the left column says which side to update under the node's name
-(`#node-build-flag`), and its menu says the whole of it (`#node-build-hint`): "This node runs kodel 0.1.0-beta.2, and
-this app 0.1.0-beta.3", and which side to update (the older one; a release that is no semantic version is the node's to
-update). The node opens all the same. Commits do not count: two builds of one release from source are the same.
+they differ, a yellow mark stands at the node switch at the top of the left column (`#node-build-flag`) and at the
+node in its menu (`#node-build-hint`). On hover it says both releases and which side is older (a release that is no
+semantic version is the node's to update); a click opens where that side is updated: the node's Kodel section
+(`#/node/kodel`) or the app's own section of the node's settings, This app (`#/node/app`), which shows the app's
+release against the node's and checks for a newer app at once. The node opens all the same. Commits do not count: two builds of one release from source are the same.
 
 From `ready` on the shared screens do the rest, as in the web UI: the projects, their runs, the inbox, the node's
 stream. One client serves every project (`setProject`), and the `Platform` of `src/platform.ts` gives them system

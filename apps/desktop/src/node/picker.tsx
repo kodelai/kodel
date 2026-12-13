@@ -15,7 +15,6 @@ export function NodeForget(props: { node: NodeEntry; onForget(id: string): Promi
   const [error, setError] = useState<string | undefined>();
   return (
     <section class="ws-set-sec node-forget-sec">
-      <h2 class="ws-set-h ws-rd-title">This app</h2>
       {asking ? (
         <div class="node-forget" id="node-forget">
           {node.kind === "ssh" ? (

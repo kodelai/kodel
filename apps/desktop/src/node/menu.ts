@@ -47,6 +47,8 @@ export interface MenuInput {
   /** The open node's screens show it. */
   openReady: boolean;
   hint?: BuildHint | undefined;
+  /** Opens where the hint's side is updated. */
+  update?(): void;
   select(id: string): void;
   settings(id: string): void;
   add(): void;
@@ -83,6 +85,7 @@ export function nodeMenu(input: MenuInput): NodeMenu {
     open: list.current,
     local: list.setup.local,
     ...(input.hint ? { hint: input.hint } : {}),
+    ...(input.hint && input.update ? { update: input.update } : {}),
     select: input.select,
     settings: input.settings,
     add: input.add,

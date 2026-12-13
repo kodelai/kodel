@@ -1,6 +1,7 @@
 /**
- * The shell tells when the open node runs another release of kodel than the app (`node/build.ts`): a word under the node
- * switch at the top of the left column, the hint in its menu, and the node's screens open all the same.
+ * The shell tells when the open node runs another release of kodel than the app (`node/build.ts`): a yellow mark at the
+ * node switch at the top of the left column and at the node in its menu, which says what differs on hover and opens the
+ * screen where the older side is updated; the node's screens open all the same.
  */
 import "./setup-window.ts";
 import { installMiniDom } from "./mini-dom.ts";
@@ -97,14 +98,16 @@ test("a node of an older release is told under the node switch, and its screens 
   render(h(Shell, null), root);
   await until("the flag", () => body.find("#node-build-flag") !== undefined);
   expect(state()).toBe("ready");
-  expect(body.find("#node-build-flag")?.textContent).toBe("Update the node");
-  body.find("#ws-node-switch")?.fire("click");
-  await until("the hint", () => body.find("#node-build-hint") !== undefined);
-  const hint = body.find("#node-build-hint");
-  expect(hint?.getAttribute("data-update")).toBe("node");
-  expect(hint?.textContent).toContain(
-    "This node runs kodel 0.1.0-beta.2, and this app 0.1.0-beta.3",
+  expect(body.find("#node-build-flag")?.getAttribute("data-update")).toBe("node");
+  expect(body.find("#node-build-flag")?.getAttribute("title")).toContain(
+    "The node runs an older kodel (0.1.0-beta.2) than this app (0.1.0-beta.3)",
   );
+  body.find("#ws-node-switch")?.fire("click");
+  await until("the mark in the menu", () => body.find("#node-build-hint") !== undefined);
+  expect(body.find("#node-build-hint")?.getAttribute("data-update")).toBe("node");
+  body.find("#node-build-hint")?.fire("click");
+  expect(location.hash).toBe("#/node/kodel");
+  location.hash = "#/";
 });
 
 test("a node of the app's own release is not told about", async () => {

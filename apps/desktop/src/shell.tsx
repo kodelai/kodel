@@ -45,7 +45,7 @@ import { type CliView, cliView, loadStatus, type Status, statusText } from "./ko
 import { AddNode } from "./node/add-node.tsx";
 import { API_VERSION, type NodeState, probeNode } from "./node/api.ts";
 import { AutoStart } from "./node/autostart.ts";
-import { buildHint } from "./node/build.ts";
+import { type BuildHint, buildHint } from "./node/build.ts";
 import { ChooseNode } from "./node/choose.tsx";
 import { ipcFetch, NODE_ORIGIN } from "./node/ipc-fetch.ts";
 import { type NodeCounts, nodeMenu, openStateOf } from "./node/menu.ts";
@@ -125,65 +125,143 @@ function CliCommand(props: { quiet?: boolean }) {
   );
 }
 
-/**
- * A newer release of the app, when one is out: "Install and restart" where the app replaces itself, a link to the
- * release where it is a deb (`update.ts`). Says nothing otherwise.
- */
-function UpdateLine() {
+/** The app's update: its state, a check now, and the install on the person's click (`update.ts`). */
+function useAppUpdate(scheduled: boolean) {
   const [state, setState] = useState<UpdateState>({ kind: "none" });
+  const [checked, setChecked] = useState(false);
   const installing = useRef(false);
-  useEffect(
-    () =>
-      scheduleChecks(() => {
-        if (installing.current) return;
-        void settle(updateCheck()).then((check) => {
-          if (!installing.current) setState(afterCheck(check));
-        });
-      }),
-    [],
-  );
-  const view = updateView(state);
-  if (view === null) return null;
+  const check = useCallback(() => {
+    if (installing.current) return;
+    setChecked(false);
+    void settle(updateCheck()).then((answer) => {
+      if (installing.current) return;
+      setState(afterCheck(answer));
+      setChecked(true);
+    });
+  }, []);
+  useEffect(() => {
+    if (scheduled) return scheduleChecks(check);
+    check();
+    return undefined;
+  }, [scheduled, check]);
   const install = async () => {
     if (state.kind !== "available" && state.kind !== "failed") return;
-    const check = state.check;
+    const found = state.check;
     installing.current = true;
-    setState({ kind: "installing", check, progress: null });
+    setState({ kind: "installing", check: found, progress: null });
     const channel = new Channel<UpdateProgress>();
-    channel.onmessage = (progress) => setState({ kind: "installing", check, progress });
+    channel.onmessage = (progress) => setState({ kind: "installing", check: found, progress });
     const done = await settle(updateInstall(channel));
     // On success the app restarts before this; anything that comes back is a failure.
     installing.current = false;
     setState({
       kind: "failed",
-      check,
+      check: found,
       error: isCommandError(done)
         ? done
         : { code: "UPDATE_FAILED", message: "the app did not restart" },
     });
   };
+  return { state, view: updateView(state), checked, check, install };
+}
+
+/** What the person can do with a newer release: install and restart, download it, try again. */
+function UpdateActions(props: { update: ReturnType<typeof useAppUpdate>; settings?: boolean }) {
+  const { view, install } = props.update;
+  const primary = props.settings ? "ws-btn primary" : "btn primary";
+  if (view === null) return null;
+  return (
+    <>
+      {view.action === "install" || view.action === "retry" ? (
+        <button
+          type="button"
+          id="update-install"
+          class={primary}
+          onClick={() => void install()}
+        >
+          {view.action === "retry" ? "Try again" : "Install and restart"}
+        </button>
+      ) : null}
+      {view.action === "download" && view.page ? (
+        <a
+          id="update-download"
+          class={props.settings ? "ws-btn" : undefined}
+          href={view.page}
+          target="_blank"
+          rel="noreferrer"
+        >
+          Download
+        </a>
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * A newer release of the app, when one is out: "Install and restart" where the app replaces itself, a link to the
+ * release where it is a deb (`update.ts`). Says nothing otherwise.
+ */
+function UpdateLine() {
+  const update = useAppUpdate(true);
+  const { view, state } = update;
+  if (view === null) return null;
   return (
     <div id="update" class="hint update-line" data-state={state.kind}>
       <p>
-        <span id="update-text">{view.text}</span>{" "}
-        {view.action === "install" || view.action === "retry" ? (
-          <button
-            type="button"
-            id="update-install"
-            class="btn primary"
-            onClick={() => void install()}
-          >
-            {view.action === "retry" ? "Try again" : "Install and restart"}
-          </button>
-        ) : null}
-        {view.action === "download" && view.page ? (
-          <a id="update-download" href={view.page} target="_blank" rel="noreferrer">
-            Download
-          </a>
-        ) : null}
+        <span id="update-text">{view.text}</span> <UpdateActions update={update} />
       </p>
       {view.note ? <p id="update-note">{view.note}</p> : null}
     </div>
+  );
+}
+
+/**
+ * The app in the node's settings ("This app"): the kodel it runs, against the node's when they differ, and its update,
+ * checked when the section opens. The yellow mark at the node switch opens it when the app is the older side.
+ */
+function AppSection(props: { app: string | undefined; hint: BuildHint | undefined }) {
+  const update = useAppUpdate(false);
+  const { view, state, checked } = update;
+  return (
+    <section class="ws-set-sec app-update-sec" id="app-update" data-state={state.kind}>
+      <h2 class="ws-set-h ws-rd-title">This app</h2>
+      <p id="app-version" data-skew={props.hint?.update === "app"}>
+        This app runs kodel {props.app ?? "(not known yet)"}
+        {props.hint?.update === "app" ? (
+          <>
+            , and this node {props.hint.theirs}: some screens may not work until both are the same.
+          </>
+        ) : (
+          "."
+        )}
+      </p>
+      <div class="app-update-row">
+        <span id="update-text">
+          {view !== null
+            ? view.text
+            : checked
+              ? "No newer release of the app is out on its channel."
+              : "Checking for a newer release…"}
+        </span>
+        <UpdateActions update={update} settings />
+        {state.kind === "none" ? (
+          <button
+            type="button"
+            class="ws-btn"
+            id="update-check"
+            disabled={!checked}
+            onClick={update.check}
+          >
+            Check again
+          </button>
+        ) : null}
+      </div>
+      {view?.note ? (
+        <p class="muted" id="update-note">
+          {view.note}
+        </p>
+      ) : null}
+    </section>
   );
 }
 
@@ -539,6 +617,9 @@ export function Shell() {
         counts,
         openReady: ready,
         hint,
+        update: () => {
+          location.hash = hint?.update === "node" ? "#/node/kodel" : "#/node/app";
+        },
         select: (id) => void choose(id),
         settings: (id) => {
           location.hash = "#/node";
@@ -583,9 +664,12 @@ export function Shell() {
         />
       ),
       ...(current ? { nodeName: current.name } : {}),
-      ...(remote && current
-        ? { nodeSettings: <NodeForget node={current} onForget={forget} /> }
-        : {}),
+      nodeSettings: (
+        <>
+          <AppSection app={appRelease} hint={hint} />
+          {remote && current ? <NodeForget node={current} onForget={forget} /> : null}
+        </>
+      ),
       // A remote node's projects are added on its own machine.
       ...(remote && current ? { remoteNode: current.address } : {}),
       // A forwarded port opens in the person's browser: as its link says on this machine's node, through a tunnel
@@ -610,7 +694,7 @@ export function Shell() {
         </>
       ),
     }),
-    [menu, remote, current, forget, paired, kodel],
+    [menu, remote, current, forget, paired, kodel, appRelease, hint],
   );
 
   // One client for the open node, its calls over the IPC: the screens pick the project themselves. A call or the stream

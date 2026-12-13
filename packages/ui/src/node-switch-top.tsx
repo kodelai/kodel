@@ -28,6 +28,31 @@ const dotOf = (row: NodeRow): string =>
         ? "d-wait"
         : "d-off";
 
+/**
+ * The yellow mark of a node that runs another release of kodel than the app: what differs on hover, and a click opens
+ * the screen where the older side is updated.
+ */
+function UpdateMark(props: { menu: NodeMenu; id?: string; then?: (go: () => void) => void }) {
+  const { hint } = props.menu;
+  if (hint === undefined) return null;
+  const label = hint.update === "node" ? "Update the node" : "Update this app";
+  const go = () => props.menu.update?.();
+  return (
+    <button
+      type="button"
+      class="ws-nswupd"
+      id={props.id}
+      data-update={hint.update}
+      title={hint.text}
+      aria-label={`${label}: ${hint.text}`}
+      disabled={props.menu.update === undefined}
+      onClick={() => (props.then ? props.then(go) : go())}
+    >
+      <Icon name="update" size={15} />
+    </button>
+  );
+}
+
 export function NodeSwitchTop(props: { menu: NodeMenu }) {
   const { menu } = props;
   const [open, setOpen] = useState(false);
@@ -101,7 +126,14 @@ export function NodeSwitchTop(props: { menu: NodeMenu }) {
     items[(next + items.length) % items.length]?.focus();
   };
   return (
-    <div class="ws-nsw" id="ws-node" data-state={row.state} data-node={row.id} ref={box}>
+    <div
+      class="ws-nsw"
+      id="ws-node"
+      data-state={row.state}
+      data-node={row.id}
+      data-update={menu.hint ? menu.hint.update : undefined}
+      ref={box}
+    >
       <button
         type="button"
         id="ws-node-switch"
@@ -153,6 +185,9 @@ export function NodeSwitchTop(props: { menu: NodeMenu }) {
                     </span>
                     {r.waiting ? <span class="ws-count">{r.waiting}</span> : null}
                   </button>
+                  {r.id === menu.open ? (
+                    <UpdateMark menu={menu} id="node-build-hint" then={close} />
+                  ) : null}
                   <button
                     type="button"
                     class="ws-nswgear"
@@ -164,11 +199,6 @@ export function NodeSwitchTop(props: { menu: NodeMenu }) {
                     <Icon name="gear" size={14} />
                   </button>
                 </div>
-                {r.id === menu.open && menu.hint ? (
-                  <p id="node-build-hint" class="ws-nswhint" data-update={menu.hint.update}>
-                    {menu.hint.text}
-                  </p>
-                ) : null}
               </Fragment>
             );
           })}
@@ -191,11 +221,7 @@ export function NodeSwitchTop(props: { menu: NodeMenu }) {
           ) : null}
         </div>
       ) : null}
-      {menu.hint && !open ? (
-        <span class="ws-nswflag" id="node-build-flag" data-update={menu.hint.update}>
-          {menu.hint.update === "node" ? "Update the node" : "Update the app"}
-        </span>
-      ) : null}
+      {open ? null : <UpdateMark menu={menu} id="node-build-flag" />}
     </div>
   );
 }
