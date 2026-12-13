@@ -640,6 +640,20 @@ export function createNodeClient(options: NodeClientOptions) {
         `/v1/projects/${encodeURIComponent(id)}/sources/${encodeURIComponent(source)}/selection`,
         selection,
       ).then((r) => r.source),
+    /** The spaces or projects a tracker's source could hold, by key prefix (TASK-DRME). */
+    sourcePrefixOptions: (id: string, source: string) =>
+      call<{ options: { id: string; name: string }[] }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(id)}/source-query/prefixes`,
+        { source },
+      ).then((r) => r.options),
+    /** Save which of them the source holds: `prefix` first, the others after. */
+    setPluginPrefixes: (id: string, plugin: string, prefix: string, prefixes: string[]) =>
+      call<{ plugin: PluginView }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(id)}/plugins/${encodeURIComponent(plugin)}/prefixes`,
+        { prefix, prefixes },
+      ).then((r) => r.plugin),
     /** Start a sign-in to a plugin's own service (TASK-DRME): open `authorize_url` in the browser. */
     signInPlugin: (id: string, plugin: string, name: string) =>
       call<PluginSignInStartView>(

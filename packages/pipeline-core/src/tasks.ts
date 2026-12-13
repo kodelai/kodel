@@ -518,6 +518,11 @@ export interface TaskAdapterCapabilities {
    * (`queryFields`, `queryValues`, `count`). Off unless `true`.
    */
   query?: boolean;
+  /**
+   * The tracker holds more than one space or project, each with its own key prefix (TASK-DRME): the person picks
+   * which in the source's settings (`prefixes`), from `keyPrefixOptions`. Off unless `true`.
+   */
+  prefixes?: boolean;
 }
 
 export interface CallOptions {
@@ -562,6 +567,8 @@ export interface TaskAdapter {
   approve?(key: string, seen: string, o: CallOptions): Promise<Task | undefined>;
   /** What a selection may filter and sort by (`capabilities.query`). */
   queryFields?(o: CallOptions): Promise<QueryFields>;
+  /** With `capabilities.prefixes`: the spaces or projects the source could hold, each by its key prefix (`id`). */
+  keyPrefixOptions?(o: CallOptions): Promise<QueryValue[]>;
   /** The values of a field with `search_values` whose name contains `q` (all of them when `q` is empty). */
   queryValues?(
     query: { field: string; q: string; limit: number },

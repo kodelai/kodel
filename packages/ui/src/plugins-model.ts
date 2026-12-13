@@ -172,7 +172,14 @@ export function sourceTitle(source: { name: string; kind: string }, plugin?: Plu
 export function sourceOrigin(source: { name: string; kind: string }, plugin?: PluginView): string {
   if (source.kind === "local") return "Kept by kodel, with the project";
   const prefix = plugin?.summary?.source.prefix;
-  const keys = typeof prefix === "string" ? ` · keys ${prefix}-12` : "";
+  const all = plugin?.key_prefixes ?? (typeof prefix === "string" ? [prefix] : []);
+  // Several spaces of one tracker (TASK-DRME): their prefixes, as the keys start.
+  const keys =
+    all.length === 0
+      ? ""
+      : all.length === 1
+        ? ` · keys ${all[0]}-12`
+        : ` · keys ${all.slice(0, 4).join("-, ")}-${all.length > 4 ? ` and ${all.length - 4} more` : ""}`;
   if (plugin === undefined) return source.kind;
   if (plugin.from === BUILTIN_GITHUB) return `Built into kodel${keys}`;
   const version = plugin.summary?.version ? ` ${plugin.summary.version}` : "";

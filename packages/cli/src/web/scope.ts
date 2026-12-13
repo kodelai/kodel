@@ -148,6 +148,9 @@ export const SCOPE = [
   { method: "POST", path: `${P}/source-query/values`, auth: "device" },
   { method: "POST", path: `${P}/source-query/count`, auth: "device" },
   { method: "POST", path: `${P}/sources/{source}/selection`, auth: "device" },
+  // The spaces or projects a source of a tracker could hold, and the person's choice of them (TASK-DRME).
+  { method: "POST", path: `${P}/source-query/prefixes`, auth: "device" },
+  { method: "POST", path: `${P}/plugins/{plugin}/prefixes`, auth: "device" },
   // The secrets of a project (TASK-PSBC): written by the person, used by name, never sent back.
   { method: "GET", path: `${P}/secrets`, auth: "device" },
   { method: "POST", path: `${P}/secrets`, auth: "device" },
@@ -321,6 +324,8 @@ export const PLUGIN_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   `POST ${P}/source-query/values`,
   `POST ${P}/source-query/count`,
   `POST ${P}/sources/{source}/selection`,
+  `POST ${P}/source-query/prefixes`,
+  `POST ${P}/plugins/{plugin}/prefixes`,
   `GET ${P}/secrets`,
   `POST ${P}/secrets`,
   `DELETE ${P}/secrets/{name}`,

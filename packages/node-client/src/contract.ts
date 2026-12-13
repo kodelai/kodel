@@ -1229,6 +1229,10 @@ export interface PluginView {
   query?: boolean;
   /** The sign-ins of its own its manifest describes, and whether you signed in to each (TASK-DRME). */
   sign_ins?: PluginSignInView[];
+  /** Its tracker holds several spaces or projects, each a key prefix you pick (TASK-DRME). */
+  multi_prefix?: boolean;
+  /** Every prefix of the source now: its own, then the others. */
+  key_prefixes?: string[];
 }
 
 /** A sign-in of a plugin to its own service (TASK-DRME): the node keeps the tokens; never shown. */

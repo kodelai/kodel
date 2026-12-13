@@ -32,6 +32,7 @@ export const TASK_METHODS = [
   "queryFields",
   "queryValues",
   "count",
+  "keyPrefixOptions",
 ] as const;
 export type TaskMethod = (typeof TASK_METHODS)[number];
 

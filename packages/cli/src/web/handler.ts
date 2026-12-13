@@ -695,6 +695,13 @@ const queryCountBody = z
   .object({ ...queryTarget, where: z.array(z.unknown()).max(20) })
   .strict()
   .refine(oneTarget);
+/** The prefixes of a source as its form saves them (TASK-DRME): the settings check them when they are written. */
+const prefixesBody = z
+  .object({
+    prefix: z.string().regex(/^[A-Z][A-Z0-9_]{0,31}$/),
+    prefixes: z.array(z.string().regex(/^[A-Z][A-Z0-9_]{0,31}$/)).max(20),
+  })
+  .strict();
 /** The selection as the form saves it; the settings check its shape and limits when it is written. */
 const selectionBody = z
   .object({
@@ -3241,6 +3248,22 @@ export function createHandler(options: HandlerOptions): Handler {
             ? `changed the policies of the task source ${source}: ${Object.keys(body)
                 .filter((k) => (body as Record<string, unknown>)[k] !== undefined)
                 .join(", ")}`
+            : undefined,
+        );
+      }
+      case "POST /v1/projects/{id}/source-query/prefixes": {
+        const body = parseStrict(queryFieldsBody, request.body);
+        if (!body || body.source === undefined) return bad();
+        return answer(await plugins.prefixOptions(id, body.source));
+      }
+      case "POST /v1/projects/{id}/plugins/{plugin}/prefixes": {
+        const body = parseStrict(prefixesBody, request.body);
+        if (!body) return bad();
+        const r = await plugins.prefixes(id, plugin, body);
+        return answer(
+          r,
+          r.ok
+            ? `set the key prefixes of plugin ${plugin}: ${[body.prefix, ...body.prefixes].join(", ")}`
             : undefined,
         );
       }

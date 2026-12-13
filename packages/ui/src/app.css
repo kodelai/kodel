@@ -10686,3 +10686,27 @@ body:has(.ws.phone) {
   font-weight: 600;
   color: var(--ws-ink);
 }
+
+/* The spaces of a tracker a source holds (TASK-DRME): one per line, its key prefix first. */
+.ws-src-spaces {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 4px 12px;
+}
+.ws-src-space {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+.ws-src-space input {
+  flex: none;
+  width: auto;
+  margin: 0;
+}
+.ws-src-space > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

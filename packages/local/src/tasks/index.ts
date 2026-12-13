@@ -128,6 +128,7 @@ export async function openTaskService(options: OpenTasksOptions): Promise<Opened
       name: source.name,
       adapter,
       ...(prefix === undefined ? {} : { prefix }),
+      ...(source.prefixes === undefined ? {} : { prefixes: source.prefixes }),
       create: policies.create,
       transition: policies.transition,
       autostart: policies.autostart,

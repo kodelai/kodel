@@ -28,6 +28,7 @@ const TASK_METHODS = [
   "queryFields",
   "queryValues",
   "count",
+  "keyPrefixOptions",
 ];
 const CODE_METHODS = [
   "resolveRepo",
@@ -166,6 +167,12 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
     options: Object.freeze({ ...options }),
     project: Object.freeze({ repos: Object.freeze(repos) }),
     ...(typeof params.prefix === "string" ? { prefix: params.prefix } : {}),
+    prefixes: Object.freeze([
+      ...(typeof params.prefix === "string" ? [params.prefix] : []),
+      ...(Array.isArray(params.prefixes)
+        ? (params.prefixes as unknown[]).filter((p): p is string => typeof p === "string")
+        : []),
+    ]),
     env: (name: string): string | undefined =>
       declaredEnv.includes(name) ? process.env[name] : undefined,
     fetch: globalThis.fetch,

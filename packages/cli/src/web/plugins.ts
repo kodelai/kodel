@@ -30,6 +30,7 @@ import {
   secretNameProblem,
   secretValuesOf,
   setPluginOptions,
+  setSourcePrefixes,
   setSourceSelection,
   setSuppliedVariables,
   setTaskSourcePolicies,
@@ -194,6 +195,17 @@ export interface NodePlugins {
     source: string,
     selection: StoredSelection | undefined,
   ): Promise<AdminResult<{ source: SourcePolicyView }>>;
+  /** The spaces or projects a tracker's source could hold, by key prefix (TASK-DRME). */
+  prefixOptions(
+    project: string,
+    source: string,
+  ): Promise<AdminResult<{ options: { id: string; name: string }[] }>>;
+  /** The person's choice of a plugin source's prefixes; one another source has is refused. */
+  prefixes(
+    project: string,
+    plugin: string,
+    input: { prefix: string; prefixes: string[] },
+  ): Promise<AdminResult<{ plugin: PluginStatus }>>;
   /**
    * Start a person's sign-in to a trusted plugin's own service (TASK-DRME): the address to open, and where the service
    * calls the node back (`redirectBase` and `/v1/oauth/callback`).
@@ -594,6 +606,20 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
         drop(project);
         await changed();
         return { ok: true };
+      }),
+    prefixOptions: (project, source) =>
+      ask(
+        project,
+        { source },
+        (service, name) => service.keyPrefixOptions({ source: name }),
+        (answer) => ({ options: answer.options as { id: string; name: string }[] }),
+      ),
+    prefixes: (project, id, input) =>
+      guarded(project, async (p) => {
+        const plugin = await setSourcePrefixes(p, id, input);
+        drop(project);
+        await changed();
+        return { ok: true, plugin };
       }),
     queryFields: (project, t) =>
       ask(

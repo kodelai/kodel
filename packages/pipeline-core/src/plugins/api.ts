@@ -46,6 +46,8 @@ export interface PluginTracker {
     o: CallOptions,
   ): Promise<QueryValue[]>;
   count?(query: { where: Condition[] }, o: CallOptions): Promise<QueryCount>;
+  /** With `capabilities.prefixes`: the spaces or projects the source could hold, by key prefix (TASK-DRME). */
+  keyPrefixOptions?(o: CallOptions): Promise<QueryValue[]>;
 }
 
 /** A code host: the code host contract without what Kodel adds (the contract). */
@@ -56,6 +58,12 @@ export interface PluginHost {
   readonly options: Readonly<Record<string, unknown>>;
   /** The prefix of the task source this plugin serves (`ABC` of `ABC-12`): the keys it makes carry it. */
   readonly prefix?: string;
+  /**
+   * Every prefix of the source (TASK-DRME): `prefix` and the others the person chose, a tracker's spaces or projects.
+   * The source holds the tasks of these and no other: their keys carry one of them, and a key with another source's
+   * prefix is left out by Kodel.
+   */
+  readonly prefixes: readonly string[];
   /** A variable the manifest declares in `env`; undefined for any other name. */
   env(name: string): string | undefined;
   fetch: typeof fetch;

@@ -52,6 +52,22 @@ export const TASK_SOURCE_PREFIX = /^[A-Z][A-Z0-9_]{0,31}$/;
 /** The source that is always there: the tracker kodel keeps itself. */
 export const LOCAL_SOURCE = "local";
 
+/** The prefix of the local tracker's keys when the settings give none. */
+export const LOCAL_DEFAULT_PREFIX = "TASK";
+
+/** How many more prefixes a source may have (`prefixes`, TASK-DRME): the spaces or projects of one tracker. */
+export const SOURCE_PREFIXES_MAX = 20;
+
+/** Every prefix of a source: its `prefix` (the local tracker's default when it has none) and its `prefixes`. */
+export const sourcePrefixes = (source: {
+  kind: string;
+  prefix?: string;
+  prefixes?: readonly string[];
+}): string[] => {
+  const own = source.prefix ?? (source.kind === LOCAL_SOURCE ? LOCAL_DEFAULT_PREFIX : undefined);
+  return [...(own === undefined ? [] : [own]), ...(source.prefixes ?? [])];
+};
+
 export { TASK_SOURCE_POLICIES, type TaskSourcePolicy };
 
 /** The policies of a source the person did not set: the local tracker lets the agent, another one only the person. */
@@ -65,6 +81,11 @@ export interface TaskSourceSettings {
   name: string;
   /** The prefix of its keys; for `local`, the prefix of the keys it makes (its default when absent). */
   prefix?: string;
+  /**
+   * More prefixes of its keys (TASK-DRME): one tracker's spaces or projects in one source. A key with any of them goes
+   * to this source; the tracker is given them all and knows no task outside them.
+   */
+  prefixes?: string[];
   /** The block of the adapter, unchecked here: the adapter checks its own. */
   options: Record<string, unknown>;
   /** Who may create tasks here; `agent` for the local source and `person` for another by default. */
@@ -260,6 +281,17 @@ const sourceSchema = z
         "must be capital letters, digits or _, starting with a letter (the part of a key before the dash)",
       )
       .optional(),
+    prefixes: z
+      .array(
+        z
+          .string()
+          .regex(
+            TASK_SOURCE_PREFIX,
+            "must be capital letters, digits or _, starting with a letter (the part of a key before the dash)",
+          ),
+      )
+      .max(SOURCE_PREFIXES_MAX)
+      .optional(),
     options: blockSchema.optional(),
     create: z.enum(TASK_SOURCE_POLICIES).optional(),
     transition: z.enum(TASK_SOURCE_POLICIES).optional(),
@@ -400,6 +432,7 @@ function taskSources(
         kind: string;
         name?: string;
         prefix?: string;
+        prefixes?: string[];
         options?: Record<string, unknown>;
         create?: TaskSourcePolicy;
         transition?: TaskSourcePolicy;
@@ -419,10 +452,18 @@ function taskSources(
         `tasks.sources: from is for a plugin's source (kind: plugin:<id>), not ${source.kind}`,
       );
     }
+    if (source.prefixes !== undefined && source.kind === LOCAL_SOURCE) {
+      throw invalid(
+        "tasks.sources: the local source has one prefix; prefixes are for a tracker's spaces",
+      );
+    }
     return {
       kind: source.kind,
       name: source.name ?? sourceNameOfKind(source.kind),
       ...(source.prefix === undefined ? {} : { prefix: source.prefix }),
+      ...(source.prefixes === undefined || source.prefixes.length === 0
+        ? {}
+        : { prefixes: source.prefixes }),
       options: source.options ?? {},
       create: source.create ?? defaultSourcePolicy(source.kind),
       transition: source.transition ?? defaultSourcePolicy(source.kind),
@@ -450,13 +491,23 @@ function taskSources(
       );
     }
   }
-  for (const [n, source] of sources.entries()) {
-    for (const other of sources.slice(n + 1)) {
-      if (source.prefix !== undefined && source.prefix === other.prefix) {
+  // Every prefix of every source is one source's (TASK-DRME): the local tracker's default counts though it is not
+  // written, and a source may not name one prefix twice either.
+  const owner = new Map<string, string>();
+  for (const source of sources) {
+    for (const prefix of sourcePrefixes(source)) {
+      const other = owner.get(prefix);
+      if (other === source.name) {
         throw invalid(
-          `tasks.sources: the sources "${source.name}" and "${other.name}" both have the prefix ${source.prefix}; a key would not say whose it is`,
+          `tasks.sources: the source "${source.name}" names the prefix ${prefix} twice`,
         );
       }
+      if (other !== undefined) {
+        throw invalid(
+          `tasks.sources: the sources "${other}" and "${source.name}" both have the prefix ${prefix}; a key would not say whose it is`,
+        );
+      }
+      owner.set(prefix, source.name);
     }
   }
   return sources;
@@ -540,6 +591,7 @@ export function projectSettingsText(settings: ProjectSettings): string {
         kind: source.kind,
         ...(source.name === sourceNameOfKind(source.kind) ? {} : { name: source.name }),
         ...(source.prefix === undefined ? {} : { prefix: source.prefix }),
+        ...(source.prefixes === undefined ? {} : { prefixes: source.prefixes }),
         ...(Object.keys(source.options).length === 0 ? {} : { options: source.options }),
         ...(source.create === defaultSourcePolicy(source.kind) ? {} : { create: source.create }),
         ...(source.transition === defaultSourcePolicy(source.kind)

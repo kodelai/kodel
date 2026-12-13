@@ -105,6 +105,8 @@ export interface PluginProcessOptions {
   repos?: ProjectRepo[];
   /** The prefix of the task source the plugin serves (`ABC` of `ABC-12`), which its keys must carry. */
   prefix?: string;
+  /** Its other prefixes (TASK-DRME): the tracker's spaces or projects the source holds. */
+  prefixes?: readonly string[];
   /** The node's sign-ins the manifest declares; the plugin may ask for these and no other. */
   credentials?: readonly string[];
   /** The current token of one of them, read when the plugin asks; undefined when the node is not signed in. */
@@ -228,6 +230,7 @@ export class PluginProcess {
           env: Object.keys(o.env),
           credentials: [...(o.credentials ?? [])],
           ...(o.prefix === undefined ? {} : { prefix: o.prefix }),
+          ...(o.prefixes === undefined ? {} : { prefixes: [...o.prefixes] }),
         },
         o.startTimeoutMs ?? PROTOCOL_LIMITS.startMs,
       )) as InitializeResult | undefined;
