@@ -518,6 +518,9 @@ const EVERY = (element: FixedElement): Partial<Record<WorkerMechanism, FixedElem
   sdk: element,
 });
 
+/** The efforts claude takes, as a value of `--effort` in an argv. */
+const CLAUDE_EFFORT = new RegExp(`^(${(ENGINE_EFFORTS.claude ?? []).join("|")})$`);
+
 /** kodel's own elements of a worker argv, by the mechanism they belong to: how many values follow, and which. */
 const FIXED: Readonly<Record<string, Partial<Record<WorkerMechanism, FixedElement>>>> = {
   // A print worker's prompt follows `-p`; an sdk worker's comes over its input.
@@ -542,10 +545,7 @@ const FIXED: Readonly<Record<string, Partial<Record<WorkerMechanism, FixedElemen
   // A terminal worker's `--model` is the person's flag of `terminal.command`, read by its grammar below.
   "--model": { sdk: { values: 1, only: /^[^-]/ } },
   // kodel's own in every mechanism; in a terminal a person's may stand in its place, never beside it.
-  "--effort": EVERY({
-    values: 1,
-    only: new RegExp(`^(${(ENGINE_EFFORTS.claude ?? []).join("|")})$`),
-  }),
+  "--effort": EVERY({ values: 1, only: CLAUDE_EFFORT }),
   "--allowedTools": EVERY({ values: 1 }),
   "--disallowedTools": EVERY({ values: 1 }),
 };
@@ -605,8 +605,13 @@ export function workerArgvProblem(
       const pair = eq < 0 ? argv.slice(i, i + 2) : [element];
       const read = parseTerminalCommand([expected.program, ...pair], TERMINAL_FLAGS);
       if (read.ok) {
-        if (read.command.pairs.some((p) => p.flag === "--effort")) {
+        const effort = read.command.pairs.find((p) => p.flag === "--effort");
+        if (effort !== undefined) {
           if (seen.has("--effort")) return "the effort is given twice";
+          // read as kodel's own `--effort` is: one claude takes
+          if (!CLAUDE_EFFORT.test(effort.value)) {
+            return `${at(i)} is not a value kodel gives --effort`;
+          }
           seen.add("--effort");
         }
         i += pair.length;

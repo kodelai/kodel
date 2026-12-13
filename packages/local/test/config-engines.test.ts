@@ -132,7 +132,9 @@ describe("t42 the worker keys of a profile", () => {
       expect(error.message, command).toContain(said);
     }
     for (const flag of WORKER_ENGINES.claude?.terminalFlags ?? []) {
-      for (const pair of [`${flag}, v`, `${flag}=v`]) {
+      // an effort is one claude takes (PSCR-C1); the other flags take any word
+      const v = flag === "--effort" ? "high" : "v";
+      for (const pair of [`${flag}, ${v}`, `${flag}=${v}`]) {
         await write(`engines:\n  claude:\n    terminal:\n      command: [wrap, ${pair}]\n`);
         expect((await loadConfig(dir)).engines.claude?.terminal?.command?.[0], pair).toBe("wrap");
       }
@@ -756,6 +758,25 @@ describe("pscr_c1 the effort of an engine", () => {
         "engines.claude.effort: the effort is given twice, by engines.claude.effort and by --effort in engines.claude.terminal.command; keep one",
       );
     }
+  });
+
+  test("pscr_c1_engines_config_terminal_command_effort_is_one_claude_takes", async () => {
+    for (const flags of ["--effort, minimal", "--effort=minimal"]) {
+      const error = await refusal(
+        `engines:\n  claude:\n    worker: terminal\n    terminal:\n      command: [claude, ${flags}]\n`,
+      );
+      expect(error.message, flags).toContain(
+        "engines.claude.terminal.command: claude does not take the effort minimal",
+      );
+    }
+  });
+
+  test("pscr_c1_engines_config_effort_twice_only_for_a_terminal_worker", async () => {
+    // terminal.command is not used by an sdk or print agent: the two do not meet
+    await write(
+      "engines:\n  claude:\n    worker: sdk\n    effort: high\n    terminal:\n      command: [claude, --effort, low]\n",
+    );
+    expect((await loadConfig(dir)).engines?.claude?.effort).toBe("high");
   });
 
   test("pscr_c1_engines_config_opencode_effort_without_model_refused", async () => {

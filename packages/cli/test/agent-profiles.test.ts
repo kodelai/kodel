@@ -665,6 +665,18 @@ describe("pscr_c1 the effort in a claude argv", () => {
     );
   });
 
+  test("pscr_c1_claude_terminal_argv_reads_both_forms_of_effort_alike", () => {
+    const terminal = { mechanism: "terminal", program: "claude" } as const;
+    for (const command of [
+      ["claude", "--effort=minimal"],
+      ["claude", "--effort", "minimal"],
+    ]) {
+      const argv = build("terminal");
+      argv.splice(argv.indexOf("--"), 0, ...command.slice(1));
+      expect(claude().workerArgvProblem(argv, terminal), command.join(" ")).toBeDefined();
+    }
+  });
+
   test("pscr_c1_claude_terminal_argv_refuses_effort_twice", () => {
     for (const command of [
       ["claude", "--effort=high"],

@@ -429,8 +429,9 @@ engines:
   one the model has not fails the agent's first turn with opencode's words (`Variant unavailable for …`), in the
   feed. A change of the model keeps the variant.
 - claude in a terminal: an effort given both by kodel (the config's or a start's) and by `--effort` in
-  `terminal.command` is refused (`the effort is given twice`); keep one. A `--effort` of `terminal.command` alone
-  stays yours.
+  `terminal.command` of a `worker: terminal` profile is refused (`the effort is given twice`); keep one. A `--effort`
+  of `terminal.command` alone stays yours, and is held to the same list in either form (`--effort high`,
+  `--effort=high`).
 - **The effort is the run's.** It is kept in the record of the agent (`agent.json`, `effort`), and every later
   session of the run (a resume after your decision, a question at a gate, a restart, a continued session started by
   hand) takes it from there, whatever the config says by then: a change of `engines.<name>.effort` acts on new runs.

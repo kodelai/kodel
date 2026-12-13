@@ -286,7 +286,9 @@ export const enginesSchema = z
           (name === "opencode" && profile.model === undefined
             ? OPENCODE_EFFORT_NEEDS_MODEL
             : undefined) ??
-          (terminalEffort(profile.terminal?.command, engine.terminalFlags)
+          // terminal.command is used by a terminal agent only
+          (profile.worker === "terminal" &&
+          terminalEffort(profile.terminal?.command, engine.terminalFlags)
             ? `the effort is given twice, by engines.${name}.effort and by --effort in engines.${name}.terminal.command; keep one`
             : undefined);
         if (problem !== undefined) {
@@ -315,6 +317,18 @@ export const enginesSchema = z
           path: [name, "terminal", "command"],
           message: `engines.${name}.terminal.command: ${parsed.problem}`,
         });
+        continue;
+      }
+      // A person's own effort, in either form, is one the engine takes, as kodel's is.
+      for (const pair of parsed.command.pairs) {
+        const problem = pair.flag === "--effort" ? effortProblem(name, pair.value) : undefined;
+        if (problem !== undefined) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [name, "terminal", "command"],
+            message: `engines.${name}.terminal.command: ${problem}`,
+          });
+        }
       }
     }
   });
