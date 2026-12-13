@@ -230,9 +230,26 @@ export function AnalysisBadge(props: {
   view: AnalysisView | undefined;
 }) {
   const { state, tip } = markState(props.mark, props.taskKey, props.view);
+  // The hint opens up when the room below it, inside the board's scrolling area, is short: opened down past the
+  // edge it would grow the area, move the card from under the pointer and flicker.
+  const [up, setUp] = useState(false);
+  const place = (e: Event) => {
+    const el = e.currentTarget as HTMLElement;
+    const box = scrollBoxOf(el).getBoundingClientRect();
+    const me = el.getBoundingClientRect();
+    setUp(box.bottom - me.bottom < HINT_ROOM && me.top - box.top > box.bottom - me.bottom);
+  };
   return (
-    // biome-ignore lint/a11y/noNoninteractiveTabindex: the hint opens on focus as well as on hover
-    <span class="ws-adot-tip" data-tip={tip} tabIndex={0} role="note" aria-label={tip}>
+    <span
+      class={`ws-adot-tip${up ? " up" : ""}`}
+      data-tip={tip}
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: the hint opens on focus as well as on hover
+      tabIndex={0}
+      role="note"
+      aria-label={tip}
+      onMouseEnter={place}
+      onFocus={place}
+    >
       <span
         class={`ws-adot a-${state}`}
         data-analysis={
@@ -241,6 +258,18 @@ export function AnalysisBadge(props: {
       />
     </span>
   );
+}
+
+/** About the height of a hint of a few lines: less room than this below, and it opens up. */
+const HINT_ROOM = 170;
+
+/** The nearest ancestor that scrolls, else the page. */
+function scrollBoxOf(el: HTMLElement): HTMLElement {
+  for (let at = el.parentElement; at !== null; at = at.parentElement) {
+    const overflow = getComputedStyle(at).overflowY;
+    if (overflow === "auto" || overflow === "scroll") return at;
+  }
+  return document.documentElement;
 }
 
 /** The section of a task's panel with what the analyzer wrote about it. */

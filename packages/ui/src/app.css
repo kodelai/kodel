@@ -10794,6 +10794,11 @@ body:has(.ws.phone) {
 .ws-adot-tip:focus-visible {
   outline: none;
 }
+.ws-adot-tip.up:hover::after,
+.ws-adot-tip.up:focus-visible::after {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
 .ws-analysis-text {
   border-left: 2px solid var(--ws-line);
   padding-left: 8px;
