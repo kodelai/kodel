@@ -37,7 +37,7 @@ import {
   type Start,
   startText,
   startTitle,
-  TemplateChooser,
+  TemplateCards,
 } from "./pipeline-starts";
 import {
   askToChange,
@@ -117,7 +117,6 @@ export function NewPipelineScreen(props: {
   if (project === "") return <p class="ws-faint ws-pad">No project is served here.</p>;
   const where = { project, projects, onProject: setProject };
   if (props.template === undefined) return <NewChooser {...where} />;
-  if (props.template === "template") return <TemplateChooser {...where} />;
   if (props.template === "agent") return <DesignWithAgent {...where} data={props.data} />;
   return (
     <PipelineScreen
@@ -145,13 +144,16 @@ export function PipelineScreen(props: {
   const api = useClient();
   const { project, data } = props;
   const isNew = props.isNew !== undefined;
-  // The start a new pipeline was opened with: it is changed by going back to the choice.
-  const pick: Start =
+  // The start a new pipeline was opened with. A template is changed in the cards over the diagram; another start
+  // (from scratch, a skill) by going back to the choice.
+  const [pick, setPick] = useState<Start>(
     props.isNew?.template === "empty"
       ? "empty"
       : (TEMPLATES.find((t) => t.name === props.isNew?.template)?.name ??
-        TEMPLATES[0]?.name ??
-        "empty");
+          TEMPLATES[0]?.name ??
+          "empty"),
+  );
+  const fromTemplate = TEMPLATES.some((t) => t.name === pick && !t.skill);
   const key = isNew ? newKey(pick) : (props.name ?? "");
   const s = usePipelineSession(project, key);
   const [view, setView] = useState<View>("steps");
@@ -233,6 +235,7 @@ export function PipelineScreen(props: {
   };
   // A start of a new pipeline: its own draft, kept when the person comes back to it.
   function begin(start: Start, yaml?: string) {
+    setPick(start);
     const k = newKey(start);
     newDrafts.set(project, (newDrafts.get(project) ?? new Set()).add(k));
     const kept = sessionOf(project, k).draft;
@@ -362,12 +365,14 @@ export function PipelineScreen(props: {
         ) : null}
         {isNew ? (
           <span class="pl-startof">
-            <a class="pl-link" id="pl-start-change" href={chooserHash(project, pick)}>
-              {startTitle(pick)} · change
-            </a>
+            {fromTemplate ? null : (
+              <a class="pl-link" id="pl-start-change" href={chooserHash(project, pick)}>
+                {startTitle(pick)} · change
+              </a>
+            )}
             {changed ? (
               <>
-                {" · changed · "}
+                {fromTemplate ? "changed · " : " · changed · "}
                 <button type="button" class="pl-link pl-linkbtn" id="pl-new-reset" onClick={reset}>
                   Reset
                 </button>
@@ -446,6 +451,7 @@ export function PipelineScreen(props: {
                     <LeadAgent project={project} engine={lead?.engine} />
                   </div>
                 ) : null}
+                {fromTemplate ? <TemplateCards pick={pick} onPick={(t) => begin(t)} /> : null}
               </div>
             ) : (
               <div class="pl-sub">

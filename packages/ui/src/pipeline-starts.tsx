@@ -4,10 +4,8 @@
  * four ways (from a template, with the agent, from scratch, a skill), then, from a template, which one. The pipeline's
  * screen opens on the choice; the agent's way is a message to the agent, whose proposal waits in Pipelines.
  */
-import type { PipelineSpecView } from "@kodel-ai/node-client";
-import { stepOrder } from "./pipeline-diagram";
-import { askToDesign, emptyPipeline, roleOf, TEMPLATES } from "./pipelines-model";
-import { AskAgent, type Data, useTemplateSpecs } from "./pipelines-shared";
+import { askToDesign, emptyPipeline, TEMPLATES } from "./pipelines-model";
+import { AskAgent, type Data } from "./pipelines-shared";
 
 /** The start a draft of a new pipeline came from: a template's name (`skill` among them) or `empty`. */
 export type Start = string;
@@ -90,52 +88,33 @@ export function NewChooser(props: Where) {
   );
 }
 
-/** The templates kodel ships, as big cards: what each does, and its steps in a line. */
-export function TemplateChooser(props: Where) {
-  const specs = useTemplateSpecs(props.project);
+/**
+ * The templates kodel ships, as big cards over the diagram of a new pipeline, on a ground of their own so they do not
+ * read as its steps. A click starts from that template; each keeps its own changes.
+ */
+export function TemplateCards(props: { pick: Start; onPick: (template: string) => void }) {
   return (
-    <div class="ws-view pl-place" id="ws-pipeline-new">
-      <Head title="New pipeline · from a template" back={hashOf(props.project)} {...props} />
-      <div class="pl-scroll">
-        <div class="pl-col pl-choose">
-          <p class="ws-faint pl-intro">
-            Plan first is the base; the others say how they differ. You change any step once it is
-            open.
-          </p>
-          <div class="pl-tplbig">
-            {TEMPLATES.filter((t) => !t.skill).map((t) => (
-              <a
-                key={t.name}
-                class="pl-way"
-                data-template={t.name}
-                href={hashOf(props.project, t.name)}
-              >
-                <b>
-                  {t.title}
-                  {t.recommended ? <span class="pl-base">recommended</span> : null}
-                </b>
-                <span>{t.note}</span>
-                <Mini spec={specs.get(t.name)} />
-              </a>
-            ))}
-          </div>
-        </div>
+    <section class="pl-tplzone" id="pl-templates" aria-label="Start from a template">
+      <h2 class="pl-zoneh">Start from</h2>
+      <div class="pl-tplbig">
+        {TEMPLATES.filter((t) => !t.skill).map((t) => (
+          <button
+            key={t.name}
+            type="button"
+            class="pl-way"
+            data-template={t.name}
+            aria-pressed={t.name === props.pick}
+            onClick={() => props.onPick(t.name)}
+          >
+            <b>
+              {t.title}
+              {t.recommended ? <span class="pl-base">recommended</span> : null}
+            </b>
+            <span>{t.note}</span>
+          </button>
+        ))}
       </div>
-    </div>
-  );
-}
-
-/** A template's steps in a line, coloured by who does each. */
-function Mini(props: { spec: PipelineSpecView | undefined }) {
-  if (props.spec === undefined) return <span class="pl-mini" />;
-  return (
-    <span class="pl-mini" aria-hidden="true">
-      {stepOrder(props.spec).map(({ node }) => (
-        <i key={node.slug} class={`r-${roleOf(node.kind)}`}>
-          {node.name ?? node.slug}
-        </i>
-      ))}
-    </span>
+    </section>
   );
 }
 

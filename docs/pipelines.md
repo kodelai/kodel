@@ -85,13 +85,14 @@ replaces (`before`). The versions are under the project's folder of the state ba
   diff; **Accept** writes it as shown, **Discard** drops it, **Edit first** opens it as the person's draft.
 - **Asking the agent**: the box under a pipeline starts a session of the agent in the project (the Worker mode,
   `docs/web.md`) that proposes the change with `pipeline_propose_change`; the proposal then waits in the list.
-- **New pipeline** starts with a choice of four ways, as big cards: **From a template** (then the templates as big
-  cards, each with what it does and its steps in a line: **Plan first**, the base; **Quick fix**, without the plan;
-  **Careful**, with two reviewers of each), **With the agent** (what the agent will do, and the message to it at the
+- **New pipeline** starts with a choice of four ways, as big cards: **From a template** (the pipeline's screen with the
+  templates as big cards over the diagram, on a ground of their own: **Plan first**, the base; **Quick fix**, without
+  the plan; **Careful**, with two reviewers of each; a click starts from another one, and each keeps its changes), **With the agent** (what the agent will do, and the message to it at the
   bottom of the screen, as on the manager's screens; its proposal waits in Pipelines), **From scratch** (one step)
   and **A skill** (one agent step whose prompt is the person's own text, written in a field instead of the diagram).
   The choice opens the pipeline's own screen in its new state: the head holds the name (a field, its start's name
-  until the person writes one), the start with a link back to the choice (and Reset when it was changed), and the
+  until the person writes one), for a start that is not a template a link back to the choice, Reset when the start
+  was changed, and the
   lead agent (`claude · <model> · <reasoning>`; a click shows the engines of the node with their models and
   reasoning: shown, not kept yet, until a pipeline keeps its lead agent). Then the diagram, changed as on any pipeline;
   a template's check says its command as an example to replace. There are no bars and no summary yet. Each start keeps

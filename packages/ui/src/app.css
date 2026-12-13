@@ -11742,3 +11742,28 @@ i.r-later {
   font-size: 12px;
   resize: vertical;
 }
+/* the templates over a new pipeline's diagram: a ground of their own, then room before the pipeline */
+.pl-tplzone {
+  margin: 14px 0 28px;
+  padding: 12px 14px 14px;
+  border-radius: 16px;
+  background: var(--ws-side);
+  border: 1px solid var(--ws-line);
+}
+.pl-zoneh {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ws-muted);
+  font-weight: 600;
+  margin: 0 0 10px;
+}
+.pl-tplzone .pl-way {
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.pl-tplzone .pl-way[aria-pressed="true"] {
+  border-color: var(--ws-ink);
+  box-shadow: 0 0 0 3px var(--ws-sunk);
+}
