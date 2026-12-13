@@ -752,10 +752,11 @@ function Center(props: {
     case "pipeline-new":
       return (
         <NewPipelineScreen
-          key={route.project ?? ""}
+          key={`${route.project ?? ""}/${route.template ?? ""}`}
           data={data}
           filter={props.filter}
           {...(route.project === undefined ? {} : { project: route.project })}
+          {...(route.template === undefined ? {} : { template: route.template })}
         />
       );
     case "readiness": {

@@ -46,3 +46,64 @@ export function Icon(props: { name: IconName; size?: number }) {
     </svg>
   );
 }
+
+/**
+ * The mark of an engine: a plain sign, not its maker's logo (those need the makers' brand rules). An engine kodel does
+ * not know gets a dot.
+ */
+export function EngineIcon(props: { engine: string; size?: number }) {
+  const size = props.size ?? 14;
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true" class="pl-ei">
+      {engineMark(props.engine)}
+    </svg>
+  );
+}
+
+function engineMark(engine: string) {
+  switch (engine) {
+    case "claude":
+      return (
+        <g stroke="#d97757" stroke-width="1.9" stroke-linecap="round">
+          <path d="M8 1.6v12.8M1.6 8h12.8M3.5 3.5l9 9M12.5 3.5l-9 9" />
+        </g>
+      );
+    case "codex":
+      return (
+        <>
+          <rect x="1" y="1" width="14" height="14" rx="4" fill="currentColor" />
+          <path
+            d="M4.6 5.4 7.2 8l-2.6 2.6M8.6 10.8h3"
+            stroke="var(--ws-bg)"
+            stroke-width="1.5"
+            fill="none"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </>
+      );
+    case "opencode":
+      return (
+        <>
+          <rect
+            x="1.6"
+            y="1.6"
+            width="12.8"
+            height="12.8"
+            rx="2"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.4"
+          />
+          <rect x="5.2" y="5.2" width="5.6" height="5.6" fill="currentColor" />
+        </>
+      );
+    default:
+      return <circle cx="8" cy="8" r="4" fill="currentColor" />;
+  }
+}
+
+/** The name an engine is shown under. */
+export function engineName(engine: string): string {
+  return engine === "claude" ? "Claude Code" : engine === "codex" ? "Codex" : engine;
+}
