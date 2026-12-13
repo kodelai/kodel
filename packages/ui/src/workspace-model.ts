@@ -24,7 +24,7 @@ export type WsRoute =
   /** The pipelines of the projects the filter shows; one pipeline; a new one; an agent's proposal. */
   | { kind: "pipelines" }
   | { kind: "pipeline"; project: string; name: string }
-  | { kind: "pipeline-new"; project?: string }
+  | { kind: "pipeline-new"; project?: string; template?: string }
   | { kind: "proposal"; project: string; name: string }
   /** The plugins developed on the node; one of them, at one of its conversations or at the latest. */
   | { kind: "plugins"; proposal?: string }
@@ -149,11 +149,15 @@ export function targetOf(hash: string): WsTarget {
       };
     }
   }
-  const fresh = /^#\/pipeline-new(?:\/([^/]+))?$/.exec(hash);
+  const fresh = /^#\/pipeline-new(?:\/([^/]+)(?:\/([a-z0-9-]+))?)?$/.exec(hash);
   if (fresh) {
     const project = fresh[1] === undefined ? undefined : decode(fresh[1]);
+    const template = fresh[2];
     return {
-      route: project === undefined ? { kind: "pipeline-new" } : { kind: "pipeline-new", project },
+      route:
+        project === undefined
+          ? { kind: "pipeline-new" }
+          : { kind: "pipeline-new", project, ...(template === undefined ? {} : { template }) },
     };
   }
   const settings = /^#\/settings\/([^/]+)(?:\/([a-z-]+))?$/.exec(hash);
@@ -222,7 +226,7 @@ export function hashOf(route: WsRoute): string {
     case "pipeline-new":
       return route.project === undefined
         ? "#/pipeline-new"
-        : `#/pipeline-new/${encodeURIComponent(route.project)}`;
+        : `#/pipeline-new/${encodeURIComponent(route.project)}${route.template === undefined ? "" : `/${route.template}`}`;
     case "plugins":
       return route.proposal === undefined ? pluginsHash() : pluginProposalHash(route.proposal);
     case "plugin":

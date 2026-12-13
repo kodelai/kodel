@@ -1,9 +1,21 @@
 /** @jsxImportSource preact */
-/** The window of one step of a pipeline, on the right of its diagram (`docs/pipelines.md`, "The window"). */
-import type { PipelineEdit, PipelineNodeSpec, PipelineSpecView } from "@kodel-ai/node-client";
-import { Fragment } from "preact";
-import { useState } from "preact/hooks";
+/**
+ * The window of one step of a pipeline, on the right of its diagram (`docs/pipelines.md`, "The window"), in tabs by
+ * the step's kind: an agent's Basics, Prompt, Report, Reviewers and Checks; a person's Basics, Message and Answer; a
+ * command's Basics and Checks; kodel's own steps (`pr`, `ci`, `merge`) and a plugin's kinds only their Basics. A change
+ * is an edit of the draft, checked by the engine as it is made; the window opens the draft if there is none.
+ */
+import type {
+  PipelineCheckSpec,
+  PipelineEdit,
+  PipelineNodeSpec,
+  PipelineSpecView,
+  WorkerEngine,
+} from "@kodel-ai/node-client";
+import { type ComponentChildren, Fragment } from "preact";
+import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
+import { EngineIcon, engineName } from "./icons";
 import {
   changeDraft,
   draftOf,
@@ -15,17 +27,23 @@ import {
 import {
   checkWords,
   failRate,
+  failureWayOf,
   failWhenAll,
-  holderOf,
+  KNOWN_KINDS,
+  kodelWords,
   PIPELINE_NAME,
+  plainChecksOf,
+  reportsOf,
+  reviewersOf,
+  roleOf,
+  type StepTab,
   shortDuration,
-  workOf,
+  stepTabs,
 } from "./pipelines-model";
-
 import { Field } from "./pipelines-shared";
-import { PLAIN_TEXT } from "./prompt";
 
-// ── the window of a step ─────────────────────────────────────────────────────
+type Set_ = (path: (string | number)[], value: unknown) => void;
+const NEXT_STAGE = "Coming in the next stage";
 
 export function StepWindow(props: { project: string; pipeline: string; slug: string }) {
   const api = useClient();
@@ -69,18 +87,35 @@ export function StepWindow(props: { project: string; pipeline: string; slug: str
         </p>
       ) : null}
       <StepBody
+        key={slug}
         spec={spec}
         node={node}
         index={index}
         s={s}
-        editing={editing && !s.view?.redacted && !unread}
+        editing={!s.view?.redacted && !unread}
         set={set}
         edit={edit}
         project={project}
-        pipeline={pipeline}
       />
     </div>
   );
+}
+
+/** The engines a step or a reviewer may name, as the node lists them for the project. */
+function useEngines(project: string): WorkerEngine[] {
+  const api = useClient();
+  const [engines, setEngines] = useState<WorkerEngine[]>([]);
+  useEffect(() => {
+    let live = true;
+    api.workerEngines(project).then(
+      (list) => live && setEngines(list),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [project]);
+  return engines;
 }
 
 function StepBody(props: {
@@ -89,39 +124,26 @@ function StepBody(props: {
   index: number;
   s: PipelineSession;
   editing: boolean;
-  set: (path: (string | number)[], value: unknown) => void;
+  set: Set_;
   edit: (edits: PipelineEdit[]) => void;
   project: string;
-  pipeline: string;
 }) {
-  const { spec, node, s, editing, set, edit } = props;
-  const work = workOf(node);
-  const ways = spec.edges.map((e, i) => ({ ...e, i })).filter((e) => e.from === node.slug);
-  const stats = s.view?.stats.nodes.find((n) => n.node === node.slug);
-  const rate = failRate(stats);
-  const model = typeof node.params.model === "string" ? node.params.model : undefined;
-  const engine = typeof node.params.engine === "string" ? node.params.engine : undefined;
-  const fresh = node.params.fresh_context === true;
-  const others = spec.nodes.map((n) => n.slug).filter((x) => x !== node.slug);
+  const { node, s } = props;
+  const tabs = stepTabs(node);
+  const [tab, setTab] = useState<StepTab["id"]>("basics");
+  const engines = useEngines(props.project);
   const issues = (s.check?.issues ?? []).filter(
     (i) =>
       (i.path[0] === "nodes" && i.path[1] === props.index) || i.message.includes(`"${node.slug}"`),
   );
+  const role = roleOf(node.kind);
   return (
     <>
       <div class="pl-shead">
-        <span class={`pl-holder big${node.kind === "human" ? " you" : ""}`}>
-          {holderOf(node.kind)}
+        <span class={`pl-holder big r-${role}`}>
+          {role === "agent" ? "the agent does" : role === "you" ? "you decide" : "kodel does"}
         </span>
-        {fresh ? <span class="pl-tag">fresh context</span> : null}
-        {node.join ? <span class="pl-tag">join: all</span> : null}
-        <span class="ws-sp" />
-        {node.kind === "agent" ? (
-          <span class="ws-faint">
-            {engine ? `runs as ${engine}` : "the run's agent"}
-            {model ? ` · ${model}` : " · its choice of model"}
-          </span>
-        ) : null}
+        <span class="ws-faint mono">{node.slug}</span>
       </div>
       {issues.length > 0 ? (
         <div class="pl-err" id="pl-step-issues">
@@ -130,165 +152,302 @@ function StepBody(props: {
           ))}
         </div>
       ) : null}
-      {work ? (
-        <section class="tf-sec">
-          <h3>
-            {work.field === "prompt"
-              ? node.kind === "human"
-                ? "The question"
-                : "Prompt"
-              : work.field === "command"
-                ? "Command"
-                : "Instructions"}
-          </h3>
+      {tabs.length > 1 ? (
+        <div class="pl-ptabs" role="tablist">
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              id={`pl-tab-${t.id}`}
+              aria-selected={tab === t.id}
+              onClick={() => setTab(t.id)}
+            >
+              {t.label}
+              {t.count !== undefined ? <span>{t.count}</span> : null}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {tab === "basics" ? (
+        <Basics {...props} engines={engines} tabs={tabs} onTab={setTab} />
+      ) : tab === "prompt" ? (
+        <Text
+          title="What the agent is told"
+          help="{{task}} is the task's text."
+          value={String(node.params.prompt ?? "")}
+          editing={props.editing}
+          id="pl-step-prompt"
+          k={`${node.slug}:prompt`}
+          onCommit={(v) => props.set(["prompt"], v)}
+        />
+      ) : tab === "report" ? (
+        <Reports node={node} editing={props.editing} set={props.set} />
+      ) : tab === "reviewers" ? (
+        <Reviewers node={node} editing={props.editing} set={props.set} engines={engines} />
+      ) : tab === "checks" ? (
+        <Checks node={node} editing={props.editing} set={props.set} />
+      ) : tab === "message" ? (
+        <>
+          <Text
+            title="What you are asked"
+            help="The question of the gate: you approve or send back."
+            value={String(node.params.prompt ?? "")}
+            editing={props.editing}
+            id="pl-step-question"
+            k={`${node.slug}:prompt`}
+            onCommit={(v) => props.set(["prompt"], v)}
+          />
+          <Text
+            title="What you are shown"
+            help="What the agent's message at the gate holds and in which order; the agent says it in its own words."
+            value={typeof node.params.instructions === "string" ? node.params.instructions : ""}
+            editing={props.editing}
+            id="pl-step-instructions"
+            k={`${node.slug}:instructions`}
+            placeholder="Nothing beyond the question"
+            onCommit={(v) => props.set(["instructions"], v.trim() === "" ? undefined : v)}
+          />
+        </>
+      ) : (
+        <Answer node={node} />
+      )}
+    </>
+  );
+}
+
+/** A text of the step: a field while the person can edit, else the text as it is. */
+function Text(props: {
+  title: string;
+  help?: string;
+  value: string;
+  editing: boolean;
+  id: string;
+  k: string;
+  mono?: boolean;
+  placeholder?: string;
+  onCommit: (v: string) => void;
+}) {
+  return (
+    <section class="tf-sec">
+      <h3 title={props.help}>{props.title}</h3>
+      {props.editing ? (
+        <Field
+          key={props.k}
+          id={props.id}
+          value={props.value}
+          mono={props.mono}
+          placeholder={props.placeholder}
+          onCommit={props.onCommit}
+        />
+      ) : props.value ? (
+        <div class={`pl-prompt${props.mono ? " mono" : ""}`}>{props.value}</div>
+      ) : (
+        <p class="ws-faint pl-small">{props.placeholder ?? "Nothing."}</p>
+      )}
+    </section>
+  );
+}
+
+function Row(props: { label: string; children: ComponentChildren; help?: string }) {
+  return (
+    <div class="pl-row">
+      <div class="pl-rname" title={props.help}>
+        {props.label}
+      </div>
+      <div class="pl-rval">{props.children}</div>
+    </div>
+  );
+}
+
+function Basics(props: {
+  spec: PipelineSpecView;
+  node: PipelineNodeSpec;
+  s: PipelineSession;
+  editing: boolean;
+  set: Set_;
+  edit: (edits: PipelineEdit[]) => void;
+  engines: WorkerEngine[];
+  tabs: StepTab[];
+  onTab: (t: StepTab["id"]) => void;
+}) {
+  const { spec, node, s, editing, set, edit } = props;
+  const ways = spec.edges.map((e, i) => ({ ...e, i })).filter((e) => e.from === node.slug);
+  const stats = s.view?.stats.nodes.find((n) => n.node === node.slug);
+  const rate = failRate(stats);
+  const model = typeof node.params.model === "string" ? node.params.model : undefined;
+  const engine = typeof node.params.engine === "string" ? node.params.engine : undefined;
+  const fresh = node.params.fresh_context === true;
+  const others = spec.nodes.map((n) => n.slug).filter((x) => x !== node.slug);
+  const known = KNOWN_KINDS.has(node.kind);
+  const models = props.engines.find((e) => e.name === engine)?.models ?? [];
+  const glance = props.tabs.filter((t) => t.id !== "basics");
+  return (
+    <>
+      <section class="tf-sec pl-form">
+        <Row label="Name">
           {editing ? (
             <Field
-              key={`${node.slug}:${work.field}`}
-              id="pl-step-work"
-              value={work.text}
-              mono={work.field === "command"}
-              onCommit={(v) => set([work.field], v)}
+              key={`${node.slug}:name`}
+              id="pl-step-name"
+              line
+              value={node.name ?? ""}
+              placeholder={node.slug}
+              onCommit={(v) => set(["name"], v.trim() === "" ? undefined : v.trim())}
             />
           ) : (
-            <div class={`pl-prompt${work.field === "command" ? " mono" : ""}`}>{work.text}</div>
+            <span>{node.name ?? node.slug}</span>
           )}
-        </section>
-      ) : null}
-      {node.kind === "human" &&
-      typeof node.params.instructions === "string" &&
-      work?.field !== "instructions" ? (
-        <section class="tf-sec">
-          <h3>Instructions to the agent</h3>
+        </Row>
+        <Row label="What it does" help="One line under the step's title on the diagram.">
           {editing ? (
             <Field
-              key={`${node.slug}:instructions`}
-              value={node.params.instructions}
-              onCommit={(v) => set(["instructions"], v)}
+              key={`${node.slug}:description`}
+              id="pl-step-description"
+              line
+              value={node.description ?? ""}
+              placeholder="One line on the diagram"
+              onCommit={(v) => set(["description"], v.trim() === "" ? undefined : v.trim())}
             />
           ) : (
-            <div class="pl-prompt">{node.params.instructions}</div>
+            <span class={node.description ? undefined : "ws-faint"}>{node.description ?? "—"}</span>
           )}
-        </section>
-      ) : null}
-      {editing && node.kind === "agent" ? (
-        <section class="tf-sec pl-form">
-          <div class="pl-row">
-            <div class="pl-rname">Context</div>
-            <div class="pl-rval">
-              <fieldset class="ws-seg" aria-label="Context of the step">
-                <button
-                  type="button"
-                  aria-pressed={!fresh}
-                  onClick={() => set(["fresh_context"], undefined)}
+        </Row>
+        {node.kind === "agent" ? (
+          <>
+            <Row
+              label="Engine"
+              help="Without one, the run's own agent does the step. An engine of its own starts that program for this step only."
+            >
+              {editing ? (
+                <select
+                  class="pl-select"
+                  id="pl-step-engine"
+                  value={engine ?? ""}
+                  onChange={(e) => {
+                    const v = (e.target as HTMLSelectElement).value;
+                    set(["engine"], v === "" ? undefined : v);
+                  }}
                 >
-                  Continues the run
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={fresh}
-                  id="pl-fresh"
-                  onClick={() => set(["fresh_context"], true)}
-                >
-                  Fresh
-                </button>
-              </fieldset>
-            </div>
-          </div>
-          <div class="pl-row">
-            <div class="pl-rname">Model</div>
-            <div class="pl-rval">
-              <Field
-                key={`${node.slug}:model`}
-                id="pl-step-model"
-                line
-                value={model ?? ""}
-                placeholder="the agent's choice"
-                list="pl-models"
-                onCommit={(v) => set(["model"], v.trim() === "" ? undefined : v.trim())}
-              />
+                  <option value="">the run's agent</option>
+                  {props.engines.map((e) => (
+                    <option key={e.name} value={e.name}>
+                      {engineName(e.name)}
+                    </option>
+                  ))}
+                  {engine && !props.engines.some((e) => e.name === engine) ? (
+                    <option value={engine}>{engine}</option>
+                  ) : null}
+                </select>
+              ) : (
+                <span>
+                  {engine ? <EngineIcon engine={engine} /> : null} {engine ?? "the run's agent"}
+                </span>
+              )}
+            </Row>
+            <Row label="Model">
+              {editing ? (
+                <Field
+                  key={`${node.slug}:model`}
+                  id="pl-step-model"
+                  line
+                  value={model ?? ""}
+                  placeholder={engine ? "the engine's default" : "the run's choice"}
+                  list="pl-models"
+                  onCommit={(v) => set(["model"], v.trim() === "" ? undefined : v.trim())}
+                />
+              ) : (
+                <span>{model ?? (engine ? "the engine's default" : "the run's choice")}</span>
+              )}
               <datalist id="pl-models">
-                {["fable", "opus", "sonnet", "haiku"].map((m) => (
+                {(models.length > 0
+                  ? models.map((m) => m.id)
+                  : ["fable", "opus", "sonnet", "haiku"]
+                ).map((m) => (
                   <option key={m} value={m} />
                 ))}
               </datalist>
-            </div>
-          </div>
-        </section>
-      ) : null}
-      {node.checks.length > 0 || editing ? (
+              {engine ? null : (
+                <p class="ws-faint pl-small">
+                  A request to the run's agent: Claude Code hands the step to a subagent on that
+                  model; codex and opencode do it themselves.
+                </p>
+              )}
+            </Row>
+            <Row label="Reasoning">
+              <span class="ws-faint" title={NEXT_STAGE}>
+                as the run · {NEXT_STAGE.toLowerCase()}
+              </span>
+            </Row>
+            <Row label="Context">
+              {editing ? (
+                <fieldset class="ws-seg" aria-label="Context of the step">
+                  <button
+                    type="button"
+                    aria-pressed={!fresh}
+                    onClick={() => set(["fresh_context"], undefined)}
+                  >
+                    Continues the run
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={fresh}
+                    id="pl-fresh"
+                    onClick={() => set(["fresh_context"], true)}
+                  >
+                    Fresh
+                  </button>
+                </fieldset>
+              ) : (
+                <span>{fresh ? "Fresh" : "Continues the run"}</span>
+              )}
+            </Row>
+          </>
+        ) : null}
+        {node.kind === "human" ? (
+          <p class="ws-faint pl-small">
+            The run waits for you here: you approve, or send it back with what to change.
+          </p>
+        ) : null}
+        {node.kind === "command" ? (
+          <Row label="Command">
+            {editing ? (
+              <Field
+                key={`${node.slug}:command`}
+                id="pl-step-work"
+                value={String(node.params.command ?? "")}
+                mono
+                onCommit={(v) => set(["command"], v)}
+              />
+            ) : (
+              <div class="pl-prompt mono">{String(node.params.command ?? "")}</div>
+            )}
+          </Row>
+        ) : null}
+        {kodelWords(node) ? <p class="pl-note">{kodelWords(node)}</p> : null}
+        {node.kind !== "agent" && node.kind !== "human" && node.kind !== "command" ? (
+          <ParamsList node={node} known={known} />
+        ) : null}
+        {node.join ? (
+          <p class="ws-faint pl-small">Waits for all its branches (join: all).</p>
+        ) : null}
+        {Array.isArray(node.params.outcomes) ? (
+          <Row label="Outcomes">
+            <span>{(node.params.outcomes as unknown[]).map(String).join(", ")}</span>
+          </Row>
+        ) : null}
+      </section>
+      {glance.length > 0 ? (
         <section class="tf-sec">
-          <h3>Done when</h3>
-          {node.checks.length === 0 ? (
-            <p class="ws-faint pl-small">
-              {node.kind === "human"
-                ? "You decide."
-                : node.kind === "command"
-                  ? "The command ends with 0."
-                  : "The agent hands it in: no check."}
-            </p>
-          ) : null}
-          {node.checks.map((c, ci) => {
-            const fws = failWhenAll(c);
-            return (
-              <div class="pl-check" key={ci}>
-                <span class="pl-ck">{c.kind}</span>
-                <span class="pl-cwords">
-                  {c.kind === "command" && editing ? (
-                    <Field
-                      key={`${node.slug}:check:${ci}`}
-                      value={String(c.params.command ?? "")}
-                      mono
-                      onCommit={(v) => set(["checks", ci, "command"], v)}
-                    />
-                  ) : (
-                    <span class={c.kind === "command" ? "mono" : undefined}>{checkWords(c)}</span>
-                  )}
-                  {fws.length > 0 ? (
-                    <span class="pl-fails">
-                      {fws.map((fw, fi) => (
-                        <Fragment key={fw.column}>
-                          <span class="ws-faint">
-                            {fi === 0 ? "fails on " : " or "}
-                            {fws.length > 1 ? `${fw.column} ` : ""}
-                          </span>
-                          {(fw.values.length > 0 ? fw.values : fw.failing).map((v) => {
-                            const on = fw.failing.includes(v);
-                            return editing ? (
-                              <button
-                                key={v}
-                                type="button"
-                                class={`pl-pill${on ? " on" : ""}`}
-                                aria-pressed={on}
-                                onClick={() => {
-                                  const next = on
-                                    ? fw.failing.filter((x) => x !== v)
-                                    : [...fw.failing, v];
-                                  set(
-                                    ["checks", ci, "fail_when", fw.column],
-                                    next.length > 0 ? next : undefined,
-                                  );
-                                }}
-                              >
-                                {v}
-                              </button>
-                            ) : on ? (
-                              <span key={v} class="pl-pill on">
-                                {v}
-                              </span>
-                            ) : null;
-                          })}
-                        </Fragment>
-                      ))}
-                      {c.on_fail !== "failed" ? <span class="ws-faint"> → {c.on_fail}</span> : null}
-                    </span>
-                  ) : c.on_fail !== "failed" ? (
-                    <span class="ws-faint"> → {c.on_fail}</span>
-                  ) : null}
-                </span>
-              </div>
-            );
-          })}
-          {editing ? <p class="ws-faint pl-small">Other changes of the checks: in YAML.</p> : null}
+          <h3>At a glance</h3>
+          <div class="pl-glance">
+            {glance.map((t) => (
+              <button key={t.id} type="button" onClick={() => props.onTab(t.id)}>
+                <b>{t.label}</b>
+                <span>{glanceOf(t.id, node)}</span>
+              </button>
+            ))}
+          </div>
         </section>
       ) : null}
       <section class="tf-sec">
@@ -296,9 +455,9 @@ function StepBody(props: {
         {ways.length === 0 ? <p class="ws-faint pl-small">The run ends here.</p> : null}
         {ways.map((w) => {
           const good = node.emits.success.includes(w.when);
-          const known = good || node.emits.failure.includes(w.when);
+          const fits = good || node.emits.failure.includes(w.when);
           return (
-            <div class={`pl-route${known ? "" : " bad"}`} key={w.i}>
+            <div class={`pl-route${fits ? "" : " bad"}`} key={w.i}>
               <span class={`pl-when ${good ? "ok" : "bad"}`}>{w.when}</span>
               <span class="pl-arrow">→</span>
               {editing ? (
@@ -376,20 +535,394 @@ function StepBody(props: {
           <AddStep
             slug={node.slug}
             taken={new Set(spec.nodes.map((n) => n.slug))}
-            onAdd={(slug, kind) => edit([{ op: "add_step", after: node.slug, slug, kind }])}
+            onAdd={(slug, kind) => {
+              const back = failureWayOf(spec, node.slug, slug, kind);
+              edit([{ op: "add_step", after: node.slug, slug, kind }, ...(back ? [back] : [])]);
+            }}
           />
+          <button
+            type="button"
+            class="ws-btn"
+            id="pl-duplicate-step"
+            onClick={() => edit([{ op: "duplicate_step", slug: node.slug }])}
+          >
+            Duplicate
+          </button>
+          <button type="button" class="ws-btn" disabled title={NEXT_STAGE}>
+            Move
+          </button>
+          <button type="button" class="ws-btn" disabled title={NEXT_STAGE}>
+            Reset to the template
+          </button>
           <button
             type="button"
             class="ws-btn danger"
             id="pl-remove-step"
             disabled={spec.nodes.length < 2}
+            title={spec.nodes.length < 2 ? "A pipeline needs a step" : undefined}
             onClick={() => edit([{ op: "remove_step", slug: node.slug }])}
           >
             Remove the step
           </button>
+          <p class="ws-faint pl-small">
+            Move and Reset to the template: {NEXT_STAGE.toLowerCase()}.
+          </p>
         </section>
       ) : null}
     </>
+  );
+}
+
+/** What a tab holds, in a few words, for the glance of Basics. */
+function glanceOf(tab: StepTab["id"], node: PipelineNodeSpec): string {
+  switch (tab) {
+    case "prompt":
+      return (
+        String(node.params.prompt ?? "")
+          .split("\n")
+          // The task's own line says nothing of the step: the first line after it does.
+          .find((l) => l.trim() !== "" && !/^Task:\s*\{\{task\}\}$/.test(l.trim())) ?? "—"
+      );
+    case "report": {
+      const r = reportsOf(node);
+      return r.length === 0 ? "none" : r.map((x) => x.name).join(", ");
+    }
+    case "reviewers": {
+      const r = reviewersOf(node);
+      return r.length === 0 ? "none" : `${r.length}, each in rounds`;
+    }
+    case "checks": {
+      const c = plainChecksOf(node);
+      return c.length === 0
+        ? "none"
+        : c.map((x) => checkWords(x.check) || x.check.kind).join(" · ");
+    }
+    case "message":
+      return String(node.params.prompt ?? "");
+    case "answer":
+      return "approve, or send back with comments";
+    default:
+      return "";
+  }
+}
+
+/** The settings of a step kodel does itself, or of a kind the window does not know, as they are. */
+function ParamsList(props: { node: PipelineNodeSpec; known: boolean }) {
+  const entries = Object.entries(props.node.params).filter(([, v]) => v !== undefined);
+  if (entries.length === 0) return null;
+  return (
+    <div class="tf-kv" id="pl-step-params">
+      {entries.map(([k, v]) => (
+        <Fragment key={k}>
+          <span>{k}</span>
+          <span class="mono">{typeof v === "string" ? v : JSON.stringify(v)}</span>
+        </Fragment>
+      ))}
+      {props.known ? null : (
+        <span class="ws-faint pl-small pl-span2">A step of a plugin: change it in YAML.</span>
+      )}
+    </div>
+  );
+}
+
+function Reports(props: { node: PipelineNodeSpec; editing: boolean; set: Set_ }) {
+  const reports = reportsOf(props.node);
+  const { editing, set } = props;
+  return (
+    <section class="tf-sec" id="pl-step-reports">
+      <h3>The report you get</h3>
+      <p class="ws-faint pl-small">
+        A file the agent keeps with the run, shown to you at the gates. Its format is a
+        recommendation in the step's text, not a check.
+      </p>
+      {reports.length === 0 ? <p class="ws-faint pl-small">No report.</p> : null}
+      {reports.map((r, i) => (
+        <div class="pl-card2" key={`${i}:${r.name}`}>
+          <Row label="File">
+            {editing ? (
+              <Field
+                key={`report:${i}:name`}
+                line
+                value={r.name}
+                onCommit={(v) => v.trim() !== "" && set(["reports", i, "name"], v.trim())}
+              />
+            ) : (
+              <span class="mono">{r.name}</span>
+            )}
+          </Row>
+          <Row label="Language">
+            {editing ? (
+              <Field
+                key={`report:${i}:language`}
+                line
+                value={r.language ?? ""}
+                placeholder="as the agent writes"
+                onCommit={(v) =>
+                  set(["reports", i, "language"], v.trim() === "" ? undefined : v.trim())
+                }
+              />
+            ) : (
+              <span>{r.language ?? "as the agent writes"}</span>
+            )}
+          </Row>
+          <Row label="Format">
+            {editing ? (
+              <Field
+                key={`report:${i}:format`}
+                value={r.format ?? ""}
+                mono
+                placeholder={"## Goal\n## Steps"}
+                onCommit={(v) => set(["reports", i, "format"], v.trim() === "" ? undefined : v)}
+              />
+            ) : r.format ? (
+              <div class="pl-prompt mono">{r.format}</div>
+            ) : (
+              <span class="ws-faint">free</span>
+            )}
+          </Row>
+          {editing ? (
+            <button
+              type="button"
+              class="ws-btn danger"
+              onClick={() => set(["reports", i], undefined)}
+            >
+              Remove the report
+            </button>
+          ) : null}
+        </div>
+      ))}
+      {editing ? (
+        <button
+          type="button"
+          class="ws-btn"
+          id="pl-add-report"
+          onClick={() =>
+            set(
+              ["reports"],
+              [
+                ...reports,
+                { name: reports.length === 0 ? "report.md" : `report-${reports.length + 1}.md` },
+              ],
+            )
+          }
+        >
+          + Add a report
+        </button>
+      ) : null}
+    </section>
+  );
+}
+
+function Reviewers(props: {
+  node: PipelineNodeSpec;
+  editing: boolean;
+  set: Set_;
+  engines: WorkerEngine[];
+}) {
+  const { node, editing, set } = props;
+  const list = reviewersOf(node);
+  return (
+    <section class="tf-sec" id="pl-step-reviewers">
+      <h3>Who reviews it</h3>
+      <p class="ws-faint pl-small">
+        A second agent looks at the work when the step is handed in; its findings send the step
+        back, in rounds. When the rounds run out, you decide. Without an engine, the run's own
+        engine reviews.
+      </p>
+      {list.length === 0 ? <p class="ws-faint pl-small">No reviewer.</p> : null}
+      {list.map(({ check, at }) => (
+        <div class="pl-card2" key={at} data-reviewer={at}>
+          <Text
+            title="What it checks"
+            value={String(check.params.prompt ?? "")}
+            editing={editing}
+            id={`pl-rev-${at}-prompt`}
+            k={`${node.slug}:rev:${at}:prompt`}
+            onCommit={(v) => set(["checks", at, "prompt"], v)}
+          />
+          <Row label="Engine">
+            {editing ? (
+              <select
+                class="pl-select"
+                value={typeof check.params.engine === "string" ? check.params.engine : ""}
+                onChange={(e) => {
+                  const v = (e.target as HTMLSelectElement).value;
+                  set(["checks", at, "engine"], v === "" ? undefined : v);
+                }}
+              >
+                <option value="">the run's engine</option>
+                {props.engines.map((e) => (
+                  <option key={e.name} value={e.name}>
+                    {engineName(e.name)}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span>{String(check.params.engine ?? "the run's engine")}</span>
+            )}
+          </Row>
+          <Row label="Model">
+            {editing ? (
+              <Field
+                key={`${node.slug}:rev:${at}:model`}
+                line
+                value={typeof check.params.model === "string" ? check.params.model : ""}
+                placeholder="the engine's default"
+                onCommit={(v) =>
+                  set(["checks", at, "model"], v.trim() === "" ? undefined : v.trim())
+                }
+              />
+            ) : (
+              <span>{String(check.params.model ?? "the engine's default")}</span>
+            )}
+          </Row>
+          <Row
+            label="Rounds"
+            help={`At most; fewer than the step's ${node.max_attempts} attempts.`}
+          >
+            {editing ? (
+              <Field
+                key={`${node.slug}:rev:${at}:rounds`}
+                line
+                value={String(check.params.max_rounds ?? "")}
+                placeholder="3"
+                onCommit={(v) => {
+                  const n = Number.parseInt(v, 10);
+                  set(["checks", at, "max_rounds"], Number.isFinite(n) && n > 0 ? n : undefined);
+                }}
+              />
+            ) : (
+              <span>{String(check.params.max_rounds ?? 3)}</span>
+            )}
+          </Row>
+          <Row label="Reasoning">
+            <span class="ws-faint">the engine's default · {NEXT_STAGE.toLowerCase()}</span>
+          </Row>
+          <FailsOn check={check} at={at} editing={editing} set={set} />
+          {editing ? (
+            <button
+              type="button"
+              class="ws-btn danger"
+              onClick={() => set(["checks", at], undefined)}
+            >
+              Remove the reviewer
+            </button>
+          ) : null}
+        </div>
+      ))}
+      <button type="button" class="ws-btn" disabled title={NEXT_STAGE}>
+        + Add a reviewer
+      </button>
+      <p class="ws-faint pl-small">
+        Adding a reviewer here: {NEXT_STAGE.toLowerCase()}; in YAML now.
+      </p>
+    </section>
+  );
+}
+
+/** The values of a column that fail a check, as pills the person turns on and off. */
+function FailsOn(props: { check: PipelineCheckSpec; at: number; editing: boolean; set: Set_ }) {
+  const fws = failWhenAll(props.check);
+  if (fws.length === 0) return null;
+  return (
+    <span class="pl-fails">
+      {fws.map((fw, fi) => (
+        <Fragment key={fw.column}>
+          <span class="ws-faint">
+            {fi === 0 ? "sends back on " : " or "}
+            {fws.length > 1 ? `${fw.column} ` : ""}
+          </span>
+          {(fw.values.length > 0 ? fw.values : fw.failing).map((v) => {
+            const on = fw.failing.includes(v);
+            return props.editing ? (
+              <button
+                key={v}
+                type="button"
+                class={`pl-pill${on ? " on" : ""}`}
+                aria-pressed={on}
+                onClick={() => {
+                  const next = on ? fw.failing.filter((x) => x !== v) : [...fw.failing, v];
+                  props.set(
+                    ["checks", props.at, "fail_when", fw.column],
+                    next.length > 0 ? next : undefined,
+                  );
+                }}
+              >
+                {v}
+              </button>
+            ) : on ? (
+              <span key={v} class="pl-pill on">
+                {v}
+              </span>
+            ) : null;
+          })}
+        </Fragment>
+      ))}
+    </span>
+  );
+}
+
+function Checks(props: { node: PipelineNodeSpec; editing: boolean; set: Set_ }) {
+  const { node, editing, set } = props;
+  const list =
+    node.kind === "agent" ? plainChecksOf(node) : node.checks.map((check, at) => ({ check, at }));
+  return (
+    <section class="tf-sec" id="pl-step-checks">
+      <h3>Done when</h3>
+      <p class="ws-faint pl-small">kodel checks these itself when the step is handed in.</p>
+      {list.length === 0 ? (
+        <p class="ws-faint pl-small">
+          {node.kind === "command"
+            ? "The command ends with 0."
+            : "The agent hands it in: no check."}
+        </p>
+      ) : null}
+      {list.map(({ check: c, at }) => (
+        <div class="pl-check" key={at}>
+          <span class="pl-ck">{c.kind}</span>
+          <span class="pl-cwords">
+            {c.kind === "command" && editing ? (
+              <Field
+                key={`${node.slug}:check:${at}`}
+                value={String(c.params.command ?? "")}
+                mono
+                onCommit={(v) => set(["checks", at, "command"], v)}
+              />
+            ) : (
+              <span class={c.kind === "command" ? "mono" : undefined}>{checkWords(c)}</span>
+            )}
+            <FailsOn check={c} at={at} editing={editing} set={set} />
+            {c.on_fail !== "failed" ? <span class="ws-faint"> → {c.on_fail}</span> : null}
+          </span>
+        </div>
+      ))}
+      {editing ? <p class="ws-faint pl-small">Other changes of the checks: in YAML.</p> : null}
+    </section>
+  );
+}
+
+/** How the person answers at a gate: approve, or send back with comments in the gate's columns. */
+function Answer(props: { node: PipelineNodeSpec }) {
+  const results = props.node.params.results as { columns?: Record<string, unknown> } | undefined;
+  const columns = Object.keys(results?.columns ?? { location: 1, description: 1 });
+  return (
+    <section class="tf-sec" id="pl-step-answer">
+      <h3>How you answer</h3>
+      <div class="pl-glance">
+        <button type="button" disabled>
+          <b>Approve</b>
+          <span>The run goes on.</span>
+        </button>
+        <button type="button" disabled>
+          <b>Send back</b>
+          <span>With your comments: the step it goes back to gets them.</span>
+        </button>
+      </div>
+      <p class="ws-faint pl-small">
+        Your comments are kept in columns: {columns.join(", ")}
+        {results ? "" : " (the default)"}. Changing them: in YAML.
+      </p>
+    </section>
   );
 }
 
@@ -404,7 +937,7 @@ function AddStep(props: {
   if (!open) {
     return (
       <button type="button" class="ws-btn" id="pl-add-step" onClick={() => setOpen(true)}>
-        + Step after {props.slug}
+        + Step after this
       </button>
     );
   }
@@ -424,7 +957,6 @@ function AddStep(props: {
         placeholder="slug"
         aria-label="Slug of the new step"
         value={slug}
-        {...PLAIN_TEXT}
         onInput={(e) => setSlug((e.target as HTMLInputElement).value.trim().toLowerCase())}
       />
       <select
@@ -433,9 +965,9 @@ function AddStep(props: {
         value={kind}
         onChange={(e) => setKind((e.target as HTMLSelectElement).value)}
       >
-        <option value="agent">agent</option>
-        <option value="command">command</option>
-        <option value="human">you decide</option>
+        <option value="agent">Agent step</option>
+        <option value="command">Check by kodel</option>
+        <option value="human">Your approval</option>
       </select>
       <button
         type="button"

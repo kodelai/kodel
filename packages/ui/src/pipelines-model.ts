@@ -1,18 +1,21 @@
 /**
- * What the pipeline screens work out without drawing (`docs/pipelines.md`, "The window"): where each step of a
- * pipeline stands in its diagram, which ways are drawn as lines and which are a step's way back, what a step says in a
- * few words, and the differences between two texts. Pure, so a test reads it without a browser.
+ * What the pipeline screens work out without drawing (`docs/pipelines.md`, "The window"): the order a run goes
+ * through the steps, which ways are a step's way back, what a step says in a few words, the templates a new pipeline
+ * starts from, the project's rules of who takes a task in words, the tabs of a step's window, and the differences
+ * between two texts. Pure, so a test reads it without a browser.
  *
- * The diagram goes from the top down. The main path (the first step, then each step's way on its success) is the
+ * The layout reads the steps as a run goes. The main path (the first step, then each step's way on its success) is the
  * first column; a fork puts its other branches beside it on the same rows; a step reached only on another outcome
  * (a way out on a failure, a step's own outcome) stands in a column to the right, below the step it comes from. A way
- * to a step above is a way back: not a line, a mark on the step (`↺ impl`), drawn as a line for the chosen step only.
+ * to a step above is a way back. The diagram lays the rows out one after another, left to right (`pipeline-diagram.tsx`).
  */
 import type {
   PipelineEdgeSpec,
+  PipelineEdit,
   PipelineNodeSpec,
   PipelineNodeStats,
   PipelineSpecView,
+  ServeStartRule,
 } from "@kodel-ai/node-client";
 
 export interface PlacedNode {
@@ -236,9 +239,9 @@ export interface FailWhen {
   failing: string[];
 }
 
-/** Every column of a result check's `fail_when`, in the order of the file. */
+/** Every column of the `fail_when` of a result check or a reviewer, in the order of the file. */
 export function failWhenAll(check: { kind: string; params: Record<string, unknown> }): FailWhen[] {
-  if (check.kind !== "result") return [];
+  if (check.kind !== "result" && check.kind !== "agent") return [];
   const columns = check.params.columns as Record<string, unknown> | undefined;
   const when = check.params.fail_when as Record<string, unknown> | undefined;
   if (!columns || !when) return [];
@@ -356,129 +359,186 @@ export function diffCounts(lines: DiffLine[]): { add: number; del: number } {
 
 // ── templates ────────────────────────────────────────────────────────────────
 
-/** The pipelines a new one may start from, as text the person changes before saving. */
-export const TEMPLATES: { name: string; title: string; text: string; yaml: string }[] = [
-  {
-    name: "feature",
-    title: "feature",
-    text: "Plan, a gate on the plan, implement, test, review, and your final look.",
-    yaml: `version: 1
-name: feature
-description: Plan, implement and verify a feature, with a gate on the plan and on the result.
+/** A start of a new pipeline (`docs/pipelines.md`, "The window"): Plan first is the base, the others say how they differ. */
+export interface PipelineTemplate {
+  name: string;
+  title: string;
+  /** One line on the card. */
+  text: string;
+  /** How it differs from the base, under the preview. */
+  note: string;
+  recommended?: true;
+  /** A one-step pipeline whose prompt is a text the person writes: no diagram is shown for it. */
+  skill?: true;
+  yaml: string;
+}
 
-nodes:
-  - slug: plan
+// The check command of a template is an example: kodel cannot know the project's own.
+const CHECK_COMMAND = "bun test";
+
+const REVIEW_COLUMNS = `        columns:
+          severity: { enum: [blocker, major, minor] }
+          location: location
+          description: text
+        fail_when: { severity: [blocker, major] }`;
+
+const reviewer = (prompt: string, rounds: number): string => `      - kind: agent
+        prompt: |
+          ${prompt}
+        max_rounds: ${rounds}
+        carry_findings: true
+${REVIEW_COLUMNS}`;
+
+const PLAN = (reviewers: string[]): string => `  - slug: plan
+    name: Plan
+    description: The agent reads the code and writes a plan of the task.
     kind: agent
     prompt: |
       Task: {{task}}
-      Explore the repository and write an implementation plan: goal, affected files, steps, test
-      strategy, risks. Keep it with the run as the attachment plan.md; change no file of the project.
+      Read the code this task touches and write a plan: the goal, the files it changes, the steps, how it is
+      tested, the risks. Do not change any file of the project.
+    reports:
+      - name: plan.md
+        format: |
+          ## Goal
+          ## Files
+          ## Steps
+          ## Tests
+          ## Risks
     checks:
-      - { kind: attachment, name: plan.md, min_lines: 10 }
+${reviewers.join("\n")}
 
   - slug: plan-approval
+    name: Review & approve plan
+    description: You read the plan and approve it, or send it back with what to change.
     kind: human
-    prompt: Review the plan. Approve to start implementation, or reject with a reason.
+    prompt: Read the plan (plan.md). Approve it, or send it back with what to change.
+`;
 
-  - slug: impl
+const IMPL = (planned: boolean, reviewers: string[]): string => `  - slug: impl
+    name: Implement
+    description: The agent makes the change with tests; kodel runs the project's check.
     kind: agent
     prompt: |
-      Implement the approved plan (the attachment plan.md). Add or update tests for the changed behavior.
-
-  - slug: test
-    kind: command
-    command: "npm test"
-    timeout: 900
-
-  - slug: review
-    kind: agent
-    fresh_context: true
-    prompt: Review the changes against the plan. Report every problem as a finding.
+      Task: {{task}}
+${planned ? "      Implement the approved plan (read plan.md with pipeline_attachment_read), with tests for the changed\n      behaviour." : "      Make the change, with tests for the changed behaviour."}
+      Commit it on the run's branch. Do not push: the engine pushes.
     checks:
-      - kind: result
-        columns:
-          severity: { enum: [blocker, critical, major, minor, info] }
-          location: location
-          description: text
-        fail_when: { severity: [blocker, critical, major] }
-        on_fail: blocking_findings
+      # An example: replace it with your project's check.
+      - { kind: command, command: ${CHECK_COMMAND} }
+${reviewers.join("\n")}
+`;
+
+// CI comes before the person's look: a \`ci\` step cannot end a run (each of its outcomes needs a way on), and the
+// person approves a change whose checks they can see.
+const END = `  - slug: pr
+    name: Pull request
+    description: kodel pushes the branch and opens its pull request.
+    kind: pr
+    title: "{{task}}"
+
+  - slug: ci
+    name: Wait for CI
+    description: kodel waits for the checks of the pull request; a red check goes back to the agent.
+    kind: ci
 
   - slug: final-approval
+    name: Review & approve result
+    description: You look at the pull request with its checks and approve it, or send it back.
     kind: human
-    prompt: Try the change. Approve to finish, or reject with what is wrong.
+    prompt: Look at the pull request, its checks and the reviewers' notes. Approve it, or send it back with what to change.
+`;
 
-edges:
-  - { from: plan, to: plan-approval }
-  - { from: plan-approval, to: impl, when: approved }
-  - { from: plan-approval, to: plan, when: rejected }
-  - { from: impl, to: test }
-  - { from: test, to: review }
-  - { from: test, to: impl, when: failed }
-  - { from: review, to: final-approval }
-  - { from: review, to: impl, when: blocking_findings }
+const END_EDGES = `  - { from: impl, to: pr }
+  - { from: pr, to: ci }
+  - { from: pr, to: impl, when: conflicts }
+  - { from: pr, to: impl, when: failed }
+  - { from: ci, to: final-approval }
+  - { from: ci, to: impl, when: failed }
   - { from: final-approval, to: impl, when: rejected }
-`,
-  },
-  {
-    name: "hotfix",
-    title: "hotfix",
-    text: "Implement, test, one look before it is done.",
-    yaml: `version: 1
-name: hotfix
-description: A small fix without a plan, with one look before it is done.
+`;
+
+const PLAN_EDGES = `  - { from: plan, to: plan-approval }
+  - { from: plan-approval, to: impl }
+  - { from: plan-approval, to: plan, when: rejected }
+`;
+
+const PLAN_REVIEW = reviewer(
+  "Critique the plan (plan.md) against the task and the code: missing steps, wrong assumptions, risks it does not name.",
+  2,
+);
+const CODE_REVIEW = reviewer(
+  "Review the change against the task and the plan: bugs, missing tests, changes the task did not ask for.",
+  3,
+);
+
+const head = (name: string, description: string) => `version: 1
+name: ${name}
+description: ${JSON.stringify(description)}
 
 nodes:
-  - slug: impl
+`;
+
+export const TEMPLATES: PipelineTemplate[] = [
+  {
+    name: "plan-first",
+    title: "Plan first",
+    text: "You approve a plan before any code, and the result with its pull request and CI.",
+    note: "The base: the agent plans, a second agent reviews the plan, you approve it; then the change with its check and review, the pull request and CI, and your look.",
+    recommended: true,
+    yaml: `${head("plan-first", "You approve a plan before any code, and the result with its pull request and CI.")}${PLAN([PLAN_REVIEW])}
+${IMPL(true, [CODE_REVIEW])}
+${END}
+edges:
+${PLAN_EDGES}${END_EDGES}`,
+  },
+  {
+    name: "quick-fix",
+    title: "Quick fix",
+    text: "Plan first without the plan: for small, clear tasks.",
+    note: "Plan first without Plan and Review & approve plan, and without a reviewer: the agent starts from the task.",
+    yaml: `${head("quick-fix", "A small, clear change: the agent makes it, kodel opens its pull request, you approve it.")}${IMPL(false, [])}
+${END}
+edges:
+${END_EDGES}`,
+  },
+  {
+    name: "careful",
+    title: "Careful",
+    text: "Plan first with second agents reviewing the plan and the code.",
+    note: "Plan first + a second reviewer of the plan and a second reviewer of the code, each in rounds. Slower and dearer, fewer returns at your review.",
+    yaml: `${head("careful", "Plan first with two reviewers of the plan and two of the code.")}${PLAN(
+      [
+        PLAN_REVIEW,
+        reviewer(
+          "Check that the plan (plan.md) can be done as written: each step names its files, the tests prove the task, nothing is left unsaid.",
+          2,
+        ),
+      ],
+    )}
+${IMPL(true, [
+  CODE_REVIEW,
+  reviewer(
+    "Look for what the change could break: callers of what it changed, errors it does not handle, secrets or data it exposes.",
+    2,
+  ),
+])}
+${END}
+edges:
+${PLAN_EDGES}${END_EDGES}`,
+  },
+  {
+    name: "skill",
+    title: "Just a skill",
+    text: "No diagram: the agent works the task by your instructions, as without a pipeline.",
+    note: "One instruction instead of steps. kodel checks nothing on the way and nobody waits for you in between: you see the result at the end. Add steps later, when you know which you want.",
+    skill: true,
+    yaml: `${head("skill", "The agent works the task by one instruction.")}  - slug: work
+    name: Work
+    description: The agent works the task by your instructions.
     kind: agent
     prompt: |
       Task: {{task}}
-      Fix it with the smallest change that does it, and add a test that shows the fix.
-
-  - slug: test
-    kind: command
-    command: "npm test"
-    timeout: 900
-
-  - slug: approval
-    kind: human
-    prompt: Look at the fix. Approve to finish, or reject with what is wrong.
-
-edges:
-  - { from: impl, to: test }
-  - { from: test, to: approval }
-  - { from: test, to: impl, when: failed }
-  - { from: approval, to: impl, when: rejected }
-`,
-  },
-  {
-    name: "review-only",
-    title: "review-only",
-    text: "The agent reviews a change; you read the findings.",
-    yaml: `version: 1
-name: review-only
-description: The agent reviews a change and reports its findings; the person reads them.
-
-nodes:
-  - slug: review
-    kind: agent
-    fresh_context: true
-    prompt: |
-      Task: {{task}}
-      Review the change the task names. Report every problem as a finding; change no file.
-    checks:
-      - kind: result
-        columns:
-          severity: { enum: [blocker, critical, major, minor, info] }
-          location: location
-          description: text
-
-  - slug: read
-    kind: human
-    prompt: Read the findings. Approve to close, or reject to have the review done again.
-
-edges:
-  - { from: review, to: read }
-  - { from: read, to: review, when: rejected }
 `,
   },
 ];
@@ -536,4 +596,234 @@ export function unchangedSteps(
   total: number,
 ): number {
   return Math.max(0, total - changes.filter((c) => !c.changes.includes("removed")).length);
+}
+
+// ── which pipeline takes a task (`serve.start`, `docs/serve.md`) ─────────────
+
+/** One rule of `serve.start` as the window reads it: its place in the order and what it takes, in words. */
+export interface TakeRule {
+  /** 0-based place among the project's rules. */
+  index: number;
+  pipeline: string;
+  /** The engine of the agents it starts: the rule's, else claude. */
+  engine: string;
+  /** The rule names no engine. */
+  defaultEngine: boolean;
+  /** What tasks it takes, in words: `approved tasks · source github · priority high`. */
+  words: string;
+}
+
+const listWords = (name: string, values: readonly string[] | undefined): string | undefined =>
+  values === undefined || values.length === 0 ? undefined : `${name} ${values.join(" or ")}`;
+
+/** A rule's `match` in words. */
+export function matchWords(rule: ServeStartRule): string {
+  const m = rule.match ?? {};
+  const parts = [
+    m.approval === "any" ? "any task" : "approved tasks",
+    listWords("source", m.source),
+    listWords("status", m.status),
+    listWords("priority", m.priority),
+    m.parent !== undefined ? `under ${m.parent}` : undefined,
+  ].filter((x): x is string => x !== undefined);
+  return parts.join(" · ");
+}
+
+/** The rules of a project in their order, in words. */
+export function takeRules(start: readonly ServeStartRule[]): TakeRule[] {
+  return start.map((rule, index) => ({
+    index,
+    pipeline: rule.pipeline,
+    engine: rule.engine ?? "claude",
+    defaultEngine: rule.engine === undefined,
+    words: matchWords(rule),
+  }));
+}
+
+/**
+ * What the node starts on its own in a project, by its pipelines: `start` absent is no rule at all (one pipeline takes
+ * every approved task; several take none), `[]` is "nothing on its own".
+ */
+export interface Takes {
+  /** The rules in order, with a rule of the window's own making when the config writes none and one pipeline takes all. */
+  rules: TakeRule[];
+  /** What happens to a task no rule takes. */
+  leftover: string;
+  /** The config writes no rule. */
+  implicit: boolean;
+}
+
+export function takesOf(
+  start: readonly ServeStartRule[] | undefined,
+  pipelines: readonly string[],
+): Takes {
+  if (start === undefined) {
+    const only = pipelines.length === 1 ? pipelines[0] : undefined;
+    if (only !== undefined) {
+      return {
+        rules: [
+          {
+            index: 0,
+            pipeline: only,
+            engine: "claude",
+            defaultEngine: true,
+            words: "approved tasks",
+          },
+        ],
+        leftover: "No rule is written: the one pipeline takes every approved task.",
+        implicit: true,
+      };
+    }
+    return {
+      rules: [],
+      leftover:
+        pipelines.length === 0
+          ? "No pipeline yet: the node starts nothing on its own."
+          : `${pipelines.length} pipelines and no rule: the node starts nothing on its own until a rule says which takes a task.`,
+      implicit: true,
+    };
+  }
+  if (start.length === 0) {
+    return {
+      rules: [],
+      leftover: "The rules say the node starts nothing on its own.",
+      implicit: false,
+    };
+  }
+  return {
+    rules: takeRules(start),
+    leftover: "A task that fits no rule waits for you to start it.",
+    implicit: false,
+  };
+}
+
+/** The ordinal a rule's place is said with: `1st`, `2nd`, `3rd`, `4th`. */
+export function ordinal(n: number): string {
+  const tens = n % 100;
+  if (tens >= 11 && tens <= 13) return `${n}th`;
+  return `${n}${["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
+}
+
+// ── the window of a step ─────────────────────────────────────────────────────
+
+/** A tab of a step's window: its name and, where it lists things, how many. */
+export interface StepTab {
+  id: "basics" | "prompt" | "report" | "reviewers" | "checks" | "message" | "answer";
+  label: string;
+  count?: number;
+}
+
+/** The kinds of step the window knows; any other (a plugin's) shows its Basics only. */
+export const KNOWN_KINDS = new Set(["agent", "human", "command", "pr", "ci", "merge"]);
+
+/** The reviewers of a step: its checks of kind `agent`, with their place among the checks. */
+export function reviewersOf(
+  node: PipelineNodeSpec,
+): { check: PipelineNodeSpec["checks"][number]; at: number }[] {
+  return node.checks.map((check, at) => ({ check, at })).filter((c) => c.check.kind === "agent");
+}
+
+/** The other checks of a step: every one that is not a reviewer. */
+export function plainChecksOf(
+  node: PipelineNodeSpec,
+): { check: PipelineNodeSpec["checks"][number]; at: number }[] {
+  return node.checks.map((check, at) => ({ check, at })).filter((c) => c.check.kind !== "agent");
+}
+
+/** The reports a step is asked to keep with the run (`params.reports`). */
+export function reportsOf(
+  node: PipelineNodeSpec,
+): { name: string; format?: string; language?: string }[] {
+  const r = node.params.reports;
+  if (!Array.isArray(r)) return [];
+  return r.filter(
+    (x): x is { name: string; format?: string; language?: string } =>
+      x !== null && typeof x === "object" && typeof (x as { name?: unknown }).name === "string",
+  );
+}
+
+/**
+ * The tabs of a step's window by its kind. An agent with its own `engine:` takes no reviewers and no reports (the
+ * engine refuses them there), so it has no such tabs.
+ */
+export function stepTabs(node: PipelineNodeSpec): StepTab[] {
+  switch (node.kind) {
+    case "agent": {
+      const own = typeof node.params.engine === "string";
+      return own
+        ? [
+            { id: "basics", label: "Basics" },
+            { id: "prompt", label: "Prompt" },
+            { id: "checks", label: "Checks", count: node.checks.length },
+          ]
+        : [
+            { id: "basics", label: "Basics" },
+            { id: "prompt", label: "Prompt" },
+            { id: "report", label: "Report", count: reportsOf(node).length },
+            { id: "reviewers", label: "Reviewers", count: reviewersOf(node).length },
+            { id: "checks", label: "Checks", count: plainChecksOf(node).length },
+          ];
+    }
+    case "human":
+      return [
+        { id: "basics", label: "Basics" },
+        { id: "message", label: "Message" },
+        { id: "answer", label: "Answer" },
+      ];
+    case "command":
+      return [
+        { id: "basics", label: "Basics" },
+        { id: "checks", label: "Checks", count: node.checks.length },
+      ];
+    default:
+      return [{ id: "basics", label: "Basics" }];
+  }
+}
+
+/** Who does a step, as its block says it: `agent`, `you` or `kodel` (a command or the code host). */
+export function roleOf(kind: string): "agent" | "you" | "kodel" {
+  return kind === "agent" ? "agent" : kind === "human" ? "you" : "kodel";
+}
+
+/** What a step of kodel's own does, in words, for the steps that have no text of their own. */
+export function kodelWords(node: PipelineNodeSpec): string | undefined {
+  switch (node.kind) {
+    case "pr":
+      return "kodel pushes the run's branch and opens its pull request on the code host.";
+    case "ci":
+      return "kodel waits for the checks of the pull request.";
+    case "merge":
+      return `kodel merges the pull request the person approved at ${String(node.params.approval ?? "the gate")}.`;
+    default:
+      return undefined;
+  }
+}
+
+/** A free slug for a step the diagram adds: `step`, `check`, `approval`, then `-2`, `-3`. */
+export function newSlug(kind: string, taken: ReadonlySet<string>): string {
+  const base = kind === "human" ? "approval" : kind === "command" ? "check" : "step";
+  let slug = base;
+  for (let n = 2; taken.has(slug); n++) slug = `${base}-${n}`;
+  return slug;
+}
+
+/**
+ * The way a step the diagram adds goes on a failure: a command (`failed`) or the person's approval (`rejected`) needs
+ * one, and it goes back to the step it was added after. The edit appends it after the ways `add_step` writes, so its
+ * place is counted as `add_step` counts them (`pipeline-edit.ts`): the ways on from `after` on its success now leave
+ * the new step, one per label, and a step with none gets one way to the new step.
+ */
+export function failureWayOf(
+  spec: PipelineSpecView,
+  after: string,
+  slug: string,
+  kind: string,
+): PipelineEdit | undefined {
+  const when = kind === "command" ? "failed" : kind === "human" ? "rejected" : undefined;
+  if (when === undefined) return undefined;
+  const success = successOf(spec.nodes.find((n) => n.slug === after));
+  const onward = spec.edges.filter((e) => e.from === after && e.when === success);
+  const labels = new Set(onward.map((e) => e.when)).size;
+  const count = spec.edges.length - (onward.length - labels) + Math.max(onward.length, 1);
+  return { op: "set", path: ["edges", count], value: { from: slug, to: after, when } };
 }

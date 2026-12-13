@@ -4,11 +4,17 @@
  * window event, the strip of a card, a message to the agent and a text field the person edits.
  */
 
-import type { Me, PipelineSummaryView } from "@kodel-ai/node-client";
+import type {
+  Me,
+  PipelineSpecView,
+  PipelineSummaryView,
+  ServeStartRule,
+} from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { useDraft } from "./draft";
 import type { NodeData } from "./node-data";
+import { TEMPLATES } from "./pipelines-model";
 import { PLAIN_TEXT } from "./prompt";
 import { type ProjectFilter, stepWinId, workerHash } from "./workspace-model";
 
@@ -186,6 +192,7 @@ export function Field(props: {
       id={props.id}
       rows={Math.min(12, Math.max(3, text.split("\n").length + 1))}
       value={text}
+      placeholder={props.placeholder}
       {...PLAIN_TEXT}
       onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
       onBlur={commit}
@@ -194,4 +201,65 @@ export function Field(props: {
       }}
     />
   );
+}
+
+/**
+ * What the node starts in a project on its own (`serve.start`, `docs/serve.md`): the rules as the project's settings
+ * keep them, read once per project and screen. `undefined` while it reads; a string when it cannot.
+ */
+export function useServe(
+  project: string,
+): { start?: ServeStartRule[]; problem?: string } | string | undefined {
+  const api = useClient();
+  const [serve, setServe] = useState<
+    { start?: ServeStartRule[]; problem?: string } | string | undefined
+  >();
+  useEffect(() => {
+    if (project === "") return;
+    let live = true;
+    setServe(undefined);
+    api.projectSettings(project).then(
+      (v) => live && setServe(v.settings.serve ?? {}),
+      (e) => live && setServe(messageOf(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [project]);
+  return serve;
+}
+
+/** Why the node starts nothing in a project now (its autostart off, a queue paused), in kodel's words. */
+export function autostartStop(data: NodeData, project: string): string | undefined {
+  const why = data.projects.find((p) => p.id === project)?.autostart?.why?.trim();
+  if (why === undefined || why === "") return undefined;
+  const sentence = `${why.charAt(0).toUpperCase()}${why.slice(1)}`;
+  return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
+}
+
+const templateSpecs = new Map<string, PipelineSpecView>();
+
+/** The steps of each template, as the engine of the project's node reads them: for the previews of the templates. */
+export function useTemplateSpecs(project: string): Map<string, PipelineSpecView> {
+  const api = useClient();
+  const [specs, setSpecs] = useState(() => new Map(templateSpecs));
+  useEffect(() => {
+    if (project === "") return;
+    let live = true;
+    for (const t of TEMPLATES) {
+      if (templateSpecs.has(t.name)) continue;
+      api.checkPipeline(t.yaml, undefined, undefined, project).then(
+        (c) => {
+          if (c.spec === undefined) return;
+          templateSpecs.set(t.name, c.spec);
+          if (live) setSpecs(new Map(templateSpecs));
+        },
+        () => undefined,
+      );
+    }
+    return () => {
+      live = false;
+    };
+  }, [project]);
+  return specs;
 }

@@ -5,12 +5,13 @@
  * form or as YAML, checked by the engine as it is typed) and its save, an agent's proposal with what it changes, and
  * a new pipeline from a template or designed by the agent. The person decides: the agent only proposes.
  */
-import type { PipelineProposalView } from "@kodel-ai/node-client";
+import type { PipelineProposalView, PipelineSpecView } from "@kodel-ai/node-client";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 
 import { useClient } from "./context";
 import { useDraft } from "./draft";
-import { type Changes, Graph, Legend } from "./pipeline-diagram";
+import { EngineIcon } from "./icons";
+import { type Changes, Diagram, Roles } from "./pipeline-diagram";
 import {
   changeDraft,
   draftChanged,
@@ -26,12 +27,25 @@ import {
 import {
   askToChange,
   diffCounts,
+  failureWayOf,
   hunks,
-  layoutPipeline,
   lineDiff,
+  newSlug,
+  ordinal,
+  shortDuration,
+  type Takes,
+  takesOf,
   unchangedSteps,
 } from "./pipelines-model";
-import { AskAgent, type Data, messageOf, openStepWindow, plural } from "./pipelines-shared";
+import {
+  AskAgent,
+  autostartStop,
+  type Data,
+  messageOf,
+  openStepWindow,
+  plural,
+  useServe,
+} from "./pipelines-shared";
 import { PLAIN_TEXT } from "./prompt";
 import { pipelineHash } from "./workspace-model";
 
@@ -70,7 +84,6 @@ export function PipelineScreen(props: {
   const { project, name, data } = props;
   const s = usePipelineSession(project, name);
   const [view, setView] = useState<View>("steps");
-  const [showStats, setShowStats] = useState(true);
   const editing = s.draft !== undefined;
 
   useEffect(() => {
@@ -80,13 +93,13 @@ export function PipelineScreen(props: {
   }, [project, name]);
   // A draft read back from the page's storage is checked again.
   useEffect(() => {
-    if (s.draft !== undefined && s.check === undefined) {
+    // A draft the form just started is being checked with its edits: a second check of the bare text would win.
+    if (s.draft !== undefined && s.check === undefined && s.checking !== true) {
       void changeDraft(api, project, name, s.draft.text);
     }
   }, [project, name, s.draft !== undefined]);
 
   const spec = (editing ? s.spec : s.view?.spec) ?? s.view?.spec;
-  const layout = useMemo(() => (spec ? layoutPipeline(spec) : undefined), [spec]);
   const stats = useMemo(
     () => new Map((s.view?.stats.nodes ?? []).map((n) => [n.node, n])),
     [s.view?.stats],
@@ -105,6 +118,18 @@ export function PipelineScreen(props: {
     if (!s.view) return;
     startDraft(project, name, draftOf(s.view));
     void changeDraft(api, project, name, s.view.yaml);
+  };
+  // A step added from the diagram: the draft starts if it has not, and the new step's window opens.
+  const add = (after: string, kind: string) => {
+    const text = s.draft?.text ?? s.view?.yaml;
+    if (text === undefined || !spec) return;
+    if (!editing && s.view) startDraft(project, name, draftOf(s.view));
+    const slug = newSlug(kind, new Set(spec.nodes.map((n) => n.slug)));
+    const back = failureWayOf(spec, after, slug, kind);
+    void changeDraft(api, project, name, text, [
+      { op: "add_step", after, slug, kind },
+      ...(back ? [back] : []),
+    ]).then(() => select(slug));
   };
   const discard = () => {
     dropDraft(project, name);
@@ -168,7 +193,7 @@ export function PipelineScreen(props: {
                 aria-pressed={view === v}
                 onClick={() => setView(v)}
               >
-                {v === "steps" ? "Steps" : v === "yaml" ? "YAML" : "History"}
+                {v === "steps" ? "Diagram" : v === "yaml" ? "YAML" : "History"}
               </button>
             ))}
           </fieldset>
@@ -198,46 +223,25 @@ export function PipelineScreen(props: {
                   {plural(s.view.going, "run")} going
                 </span>
               ) : null}
-              {s.view && s.view.stats.runs > 0 ? (
-                <button
-                  type="button"
-                  class="ws-chip"
-                  id="pl-stats"
-                  aria-pressed={showStats}
-                  onClick={() => setShowStats(!showStats)}
-                  title={`Over ${plural(s.view.stats.runs, "run")} of this version`}
-                >
-                  History on steps
-                </button>
-              ) : null}
             </div>
-            {editing ? (
-              <div class="pl-sub">
-                <span class="ws-faint">
-                  Choose a step to change it in its window; the engine checks the draft as you go.
-                </span>
-              </div>
-            ) : (
-              <Legend />
-            )}
-            {spec && layout ? (
-              <div class="pl-gwrap">
-                <Graph
-                  spec={spec}
-                  layout={layout}
-                  stats={stats}
-                  showStats={showStats && !editing}
-                  selected={s.selected}
-                  changes={changes}
-                  bad={bad}
-                  onSelect={select}
-                />
-              </div>
+            <Bars project={project} name={name} data={data} />
+            {spec ? <Summary spec={spec} s={s} editing={editing} /> : null}
+            {spec ? (
+              <Diagram
+                spec={spec}
+                stats={editing ? undefined : stats}
+                selected={s.selected}
+                changes={changes}
+                bad={bad}
+                onSelect={select}
+                {...(s.view?.redacted ? {} : { onAdd: add })}
+              />
             ) : (
               <p class="ws-faint ws-pad">
                 The engine cannot read the draft: see the problems in YAML.
               </p>
             )}
+            <Roles />
           </>
         ) : view === "yaml" ? (
           <YamlView project={project} name={name} s={s} />
@@ -912,3 +916,138 @@ export function ProposalScreen(props: { project: string; name: string; data: Dat
 /** Why a proposal with a part hidden by the redaction is not accepted in the window. */
 const REDACTED_ACCEPT =
   "Part of this text looks like a secret and is hidden here, so it is accepted at a terminal in the project's folder, where it is shown whole";
+
+// ── what stands over the diagram ─────────────────────────────────────────────
+
+/** Where the person is needed, and how long a run usually takes. */
+function Summary(props: { spec: PipelineSpecView; s: PipelineSession; editing: boolean }) {
+  const { spec, s } = props;
+  const gates = spec.nodes.filter((n) => n.kind === "human");
+  const reviewers = spec.nodes.reduce(
+    (n, node) => n + node.checks.filter((c) => c.kind === "agent").length,
+    0,
+  );
+  const stats = s.view?.stats;
+  const waits = stats
+    ? stats.nodes
+        .filter((n) => gates.some((g) => g.slug === n.node))
+        .reduce((t, n) => t + n.median_s, 0)
+    : 0;
+  return (
+    <div class="pl-sum" id="pl-summary">
+      <div>
+        <b>{gates.length}</b>
+        <span>{gates.length === 1 ? "place where you decide" : "places where you decide"}</span>
+      </div>
+      <div>
+        <b>
+          {stats && stats.runs > 0 && !props.editing ? `~${shortDuration(stats.median_s)}` : "—"}
+        </b>
+        <span>
+          {stats && stats.runs > 0 && !props.editing
+            ? `a usual run${waits > 0 ? `, ~${shortDuration(waits)} of it waits for you` : ""}`
+            : props.editing
+              ? "times show on the saved version"
+              : "not run yet"}
+        </span>
+      </div>
+      <div>
+        <b>{reviewers}</b>
+        <span>{reviewers === 1 ? "reviewer" : "reviewers"} of the agent's work</span>
+      </div>
+    </div>
+  );
+}
+
+/** Runs with and Takes a task: what the project's rules say of this pipeline. Read only in this version. */
+function Bars(props: { project: string; name: string; data: Data }) {
+  const api = useClient();
+  const serve = useServe(props.project);
+  const [names, setNames] = useState<string[] | undefined>();
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    let live = true;
+    api.pipelines(props.project).then(
+      (l) => live && setNames(l.pipelines.map((p) => p.name)),
+      () => live && setNames([]),
+    );
+    return () => {
+      live = false;
+    };
+  }, [props.project]);
+  if (serve === undefined || names === undefined) {
+    return <p class="ws-faint pl-small">Reading the project's rules…</p>;
+  }
+  if (typeof serve === "string") {
+    return <p class="ws-bad pl-small">The project's rules cannot be read: {serve}</p>;
+  }
+  const takes: Takes = takesOf(
+    serve.start,
+    names.includes(props.name) ? names : [...names, props.name],
+  );
+  const mine = takes.rules.filter((r) => r.pipeline === props.name);
+  const first = mine[0];
+  const stop = autostartStop(props.data, props.project);
+  const toggle = () => setOpen(!open);
+  return (
+    <>
+      <div class="pl-runs" id="pl-bars">
+        <button type="button" id="pl-runs-with" aria-expanded={open} onClick={toggle}>
+          <span class="k">Runs with</span>
+          <span class="v">
+            <EngineIcon engine={first?.engine ?? "claude"} />
+            {first?.engine ?? "claude"}
+            <small>model and reasoning: the engine's default</small>
+          </span>
+          <span class="h">
+            {first === undefined
+              ? "No rule starts it: a run you start uses claude"
+              : first.defaultEngine
+                ? "The rule names no engine: claude"
+                : `As rule ${first.index + 1} says`}
+          </span>
+        </button>
+        <button type="button" id="pl-takes" aria-expanded={open} onClick={toggle}>
+          <span class="k">Takes a task</span>
+          <span class="v">
+            {first ? mine.map((r) => r.words).join("; or ") : "none on its own"}
+          </span>
+          <span class="h">
+            {serve.problem
+              ? "The rules do not read"
+              : stop && first
+                ? stop
+                : first
+                  ? `${ordinal(first.index + 1)} of ${takes.rules.length} ${takes.rules.length === 1 ? "rule" : "rules"}, the first that fits takes it`
+                  : takes.leftover}
+          </span>
+        </button>
+      </div>
+      {open ? (
+        <div class="pl-rules" id="pl-rules">
+          <h3>Which pipeline takes a task · the first that fits</h3>
+          {serve.problem ? <p class="ws-bad pl-small">{serve.problem}</p> : null}
+          {stop ? <p class="pl-banner">{stop}</p> : null}
+          {takes.rules.length === 0 ? <p class="ws-faint pl-small">No rule.</p> : null}
+          {takes.rules.map((r) => (
+            <div key={r.index} class={`pl-rule${r.pipeline === props.name ? " me" : ""}`}>
+              <i>{r.index + 1}</i>
+              <b>{r.pipeline}</b>
+              <span>
+                <EngineIcon engine={r.engine} size={12} /> {r.engine}
+                {r.defaultEngine ? " (the rule names none)" : ""} · takes {r.words}
+              </span>
+            </div>
+          ))}
+          <p class="ws-faint pl-small">{takes.leftover}</p>
+          <p class="pl-note">
+            These are the <span class="mono">serve.start</span> rules of the project's config
+            {takes.implicit ? " (none is written: this is what the node does without them)" : ""}.
+            Change them in the config for now: the engine of a rule counts only once committed.
+            Changing them here comes in the next stage.
+          </p>
+        </div>
+      ) : null}
+    </>
+  );
+}

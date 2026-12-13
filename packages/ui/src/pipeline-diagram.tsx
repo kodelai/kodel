@@ -1,229 +1,295 @@
 /** @jsxImportSource preact */
-/** The diagram of a pipeline's steps (`docs/pipelines.md`, "The window"). */
-import type { PipelineNodeStats, PipelineSpecView } from "@kodel-ai/node-client";
-import type { ComponentChildren } from "preact";
-import { backMark, failRate, holderOf, type Layout, shortDuration } from "./pipelines-model";
+/**
+ * The diagram of a pipeline (`docs/pipelines.md`, "The window"): one block per step, in the order a run goes, left
+ * to right and wrapping. A block says who does the step (the agent, you, kodel), what it does in one line, and what
+ * stands around it (its engine and model, its reviewers, kodel's checks, its report, how long it takes). The ways
+ * back and the ways taken only on an outcome are said in words under the blocks. While the person edits, a `+`
+ * between two blocks adds a step there.
+ */
+import type { PipelineNodeSpec, PipelineNodeStats, PipelineSpecView } from "@kodel-ai/node-client";
+import { useState } from "preact/hooks";
+import { EngineIcon } from "./icons";
+import {
+  failRate,
+  kodelWords,
+  layoutPipeline,
+  plainChecksOf,
+  reportsOf,
+  reviewersOf,
+  roleOf,
+  shortDuration,
+  stepLineOf,
+} from "./pipelines-model";
 
-// ── the diagram ──────────────────────────────────────────────────────────────
-
-const COLS = [272, 192, 192, 192];
-const COL_GAP = 22;
-const PITCH = 52;
-const H = 34;
-const PADL = 40;
-const PADT = 12;
-
-const colX = (c: number) =>
-  PADL +
-  COLS.slice(0, c).reduce((a, w) => a + w + COL_GAP, 0) +
-  (c >= COLS.length ? (c - COLS.length + 1) * 214 : 0);
-const colW = (c: number) => COLS[c] ?? 192;
-const rowY = (r: number) => PADT + r * PITCH;
-
+/** What the draft changed, by step: `added`, `work`, `checks`, `routing`. */
 export type Changes = Map<string, string[]>;
 
-export function Graph(props: {
-  spec: PipelineSpecView;
-  layout: Layout;
-  stats: Map<string, PipelineNodeStats>;
-  showStats: boolean;
-  selected: string | undefined;
-  changes: Changes;
-  bad: Set<string>;
-  onSelect: (slug: string) => void;
-}) {
-  const { spec, layout, stats, showStats, selected, changes, bad } = props;
-  const at = new Map(layout.nodes.map((n) => [n.slug, n]));
-  const kinds = new Map(spec.nodes.map((n) => [n.slug, n]));
-  const width = colX(layout.cols - 1) + colW(layout.cols - 1) + 8;
-  const height = rowY(layout.rows - 1) + H + 12;
-  const paths: ComponentChildren[] = [];
-  const labels: ComponentChildren[] = [];
-  // Two ways between the same steps are one line: the way on success, if one of them is.
-  const drawn = new Set<string>();
-  const pairs = new Set(layout.edges.filter((e) => e.main).map((e) => `${e.from}>${e.to}`));
-  layout.edges.forEach((e, i) => {
-    const a = at.get(e.from);
-    const b = at.get(e.to);
-    if (!a || !b) return;
-    const pair = `${e.from}>${e.to}`;
-    if (e.way !== "back") {
-      if (drawn.has(pair) || (!e.main && pairs.has(pair))) return;
-      drawn.add(pair);
-    }
-    const hot = e.way === "back" && e.from === selected;
-    if (e.way === "back" && !hot) return;
-    const cls = `pl-e${e.main ? "" : " dash"}${hot ? " hot" : ""}`;
-    const key = `${e.from}>${e.to}>${e.when}>${i}`;
-    if (e.way === "back") {
-      const gx = PADL - 18;
-      const y1 = rowY(a.row) + H / 2;
-      const y2 = rowY(b.row) + H / 2;
-      paths.push(
-        <path
-          key={key}
-          class={cls}
-          d={`M${colX(a.col)} ${y1} H${gx + 8} Q${gx} ${y1} ${gx} ${y1 - 8} V${y2 + 8} Q${gx} ${y2} ${gx + 8} ${y2} H${colX(b.col) - 2}`}
-          marker-end="url(#pl-ahh)"
-        />,
-      );
-      labels.push(
-        <span
-          key={key}
-          class="pl-elabel hot vert"
-          style={{ left: `${gx - 7}px`, top: `${(y1 + y2) / 2}px` }}
-        >
-          {e.when}
-        </span>,
-      );
-      return;
-    }
-    if (e.way === "side") {
-      const right = b.col > a.col;
-      const sx = right ? colX(a.col) + colW(a.col) : colX(a.col);
-      const ex = right ? colX(b.col) - 1 : colX(b.col) + colW(b.col) + 1;
-      const y = rowY(a.row) + H / 2;
-      paths.push(<path key={key} class={cls} d={`M${sx} ${y} H${ex}`} marker-end="url(#pl-ah)" />);
-      return;
-    }
-    if (a.col === b.col) {
-      const x = colX(a.col) + colW(a.col) / 2;
-      paths.push(
-        <path
-          key={key}
-          class={cls}
-          d={`M${x} ${rowY(a.row) + H} V${rowY(b.row) - 1}`}
-          marker-end="url(#pl-ah)"
-        />,
-      );
-      if (!e.main) {
-        labels.push(
-          <span
-            key={key}
-            class="pl-elabel"
-            style={{ left: `${x + 6}px`, top: `${rowY(a.row) + H + 1}px` }}
-          >
-            {e.when}
-          </span>,
-        );
-      }
-      return;
-    }
-    const sy = rowY(a.row) + H;
-    const ey = rowY(b.row) - 1;
-    const sx = b.col > a.col ? colX(a.col) + colW(a.col) - 30 : colX(a.col) + 30;
-    const ex = b.col > a.col ? colX(b.col) + 30 : colX(b.col) + colW(b.col) - 30;
-    const my =
-      sy + Math.min(PITCH - H, ey - sy) / 2 + (ey - sy > PITCH ? (ey - sy - PITCH + H) / 2 : 0);
-    paths.push(
-      <path
-        key={key}
-        class={cls}
-        d={`M${sx} ${sy} C${sx} ${my} ${ex} ${my} ${ex} ${ey}`}
-        marker-end="url(#pl-ah)"
-      />,
-    );
-    if (!e.main) {
-      labels.push(
-        <span key={key} class="pl-elabel" style={{ left: `${ex + 7}px`, top: `${ey - 15}px` }}>
-          {e.when}
-        </span>,
-      );
-    }
+/** The kinds of step the `+` adds, in the person's words. */
+const ADDS: { kind: string; title: string; text: string; role: "agent" | "you" | "kodel" }[] = [
+  { kind: "agent", title: "Agent step", text: "The agent does something.", role: "agent" },
+  {
+    kind: "command",
+    title: "Check",
+    text: "kodel runs a command: tests, a linter, a scanner.",
+    role: "kodel",
+  },
+  { kind: "human", title: "Your approval", text: "The run waits for you.", role: "you" },
+];
+const LATER: { title: string; text: string }[] = [
+  { title: "Reviewer", text: "A second agent looks at the work of the step before." },
+  { title: "Describe it", text: "Say it in words; the manager proposes the step." },
+];
+
+/** The steps in the order a run goes: the main path first, a step reached only on an outcome after the one it comes from. */
+export function stepOrder(spec: PipelineSpecView): {
+  node: PipelineNodeSpec;
+  side?: { from: string; when: string; fork: boolean; onward: boolean };
+}[] {
+  const layout = layoutPipeline(spec);
+  const by = new Map(spec.nodes.map((n) => [n.slug, n]));
+  const placed = [...layout.nodes].sort((a, b) => a.row - b.row || a.col - b.col);
+  return placed.flatMap((p) => {
+    const node = by.get(p.slug);
+    if (node === undefined) return [];
+    if (p.col === 0) return [{ node }];
+    const into = layout.edges.find((e) => e.to === p.slug && e.way !== "back");
+    if (into === undefined) return [{ node }];
+    // A head of a fork stands beside the main path; any other way aside goes on one outcome.
+    const fork = layout.forks.get(into.from)?.includes(p.slug) === true;
+    // A step on after a step aside (its first success) goes on that branch: it says so, not an outcome.
+    const onward = by.get(into.from)?.emits.success[0] === into.when;
+    return [{ node, side: { from: into.from, when: into.when, fork, onward } }];
   });
+}
+
+const titleOf = (n: PipelineNodeSpec | undefined, slug: string) => n?.name ?? slug;
+
+function Block(props: {
+  node: PipelineNodeSpec;
+  side?: { from: string; when: string; fork: boolean; onward: boolean };
+  fromName?: string;
+  stats?: PipelineNodeStats;
+  selected: boolean;
+  change?: string[];
+  bad: boolean;
+  onSelect?: () => void;
+}) {
+  const { node, stats, change } = props;
+  const role = roleOf(node.kind);
+  const engine = typeof node.params.engine === "string" ? node.params.engine : undefined;
+  const model = typeof node.params.model === "string" ? node.params.model : undefined;
+  const reviewers = node.kind === "agent" ? reviewersOf(node).length : 0;
+  const checks = plainChecksOf(node).length;
+  const report = reportsOf(node)[0];
+  const line = stepLineOf(node) ?? kodelWords(node);
+  const median = stats && stats.median_s > 0 ? shortDuration(stats.median_s) : "";
+  const rate = failRate(stats);
+  const added = change?.includes("added") === true;
+  const cls = [
+    "pl-blk",
+    `r-${role}`,
+    props.selected ? "sel" : "",
+    added ? "added" : change ? "changed" : "",
+    props.bad ? "bad" : "",
+    props.onSelect ? "" : "still",
+  ]
+    .filter(Boolean)
+    .join(" ");
   return (
-    <div class="pl-graph" style={{ width: `${width}px`, height: `${height}px` }} id="pl-graph">
-      <svg class="pl-svg" width={width} height={height} aria-hidden="true">
-        <defs>
-          <marker
-            id="pl-ah"
-            viewBox="0 0 8 8"
-            refX="7"
-            refY="4"
-            markerWidth="7"
-            markerHeight="7"
-            orient="auto-start-reverse"
-          >
-            <path d="M0 0 L8 4 L0 8 z" class="pl-ahead" />
-          </marker>
-          <marker
-            id="pl-ahh"
-            viewBox="0 0 8 8"
-            refX="7"
-            refY="4"
-            markerWidth="7"
-            markerHeight="7"
-            orient="auto-start-reverse"
-          >
-            <path d="M0 0 L8 4 L0 8 z" class="pl-ahead hot" />
-          </marker>
-        </defs>
-        {paths}
-      </svg>
-      {labels}
-      {layout.nodes.map((n) => {
-        const node = kinds.get(n.slug);
-        const s = stats.get(n.slug);
-        const rate = failRate(s);
-        const back = backMark(n.slug, layout);
-        const change = changes.get(n.slug);
-        const tags = [
-          ...(node?.join ? ["join"] : []),
-          ...(layout.forks.has(n.slug) ? ["fork"] : []),
-          ...(typeof node?.params.model === "string" ? [node.params.model] : []),
-        ];
-        const median =
-          showStats && s !== undefined && s.median_s > 0 ? shortDuration(s.median_s) : "";
-        return (
-          <button
-            key={n.slug}
-            type="button"
-            class={`pl-node k-${n.kind}${selected === n.slug ? " sel" : ""}${change?.includes("added") ? " d-new" : ""}${bad.has(n.slug) ? " bad" : ""}`}
-            style={{
-              left: `${colX(n.col)}px`,
-              top: `${rowY(n.row)}px`,
-              width: `${colW(n.col)}px`,
-              height: `${H}px`,
-            }}
-            data-step={n.slug}
-            aria-pressed={selected === n.slug}
-            title={`${n.slug} · ${holderOf(n.kind)}`}
-            onClick={() => props.onSelect(n.slug)}
-          >
-            <span class="pl-nname">{n.slug}</span>
-            {tags.map((t) => (
-              <span key={t} class="pl-tag">
-                {t}
-              </span>
-            ))}
-            {change && !change.includes("added") ? (
-              <span class="pl-diff changed">changed</span>
-            ) : null}
-            {change?.includes("added") ? <span class="pl-diff new">new</span> : null}
-            <span class="ws-sp" />
-            {back ? (
-              <span class="pl-back" title="Where it goes back on a failure, and how often it fails">
-                {back}
-                {showStats && rate !== undefined && rate > 0 ? ` ${rate}%` : ""}
-              </span>
-            ) : null}
-            {median ? <span class="pl-stat">{median}</span> : null}
-          </button>
-        );
-      })}
+    <button
+      type="button"
+      class={cls}
+      data-step={node.slug}
+      aria-pressed={props.selected}
+      disabled={props.onSelect === undefined}
+      onClick={props.onSelect}
+    >
+      <span class="pl-btop">
+        <span class="pl-bt">{titleOf(node, node.slug)}</span>
+        {added ? (
+          <span class="pl-diff new">new</span>
+        ) : change ? (
+          <span class="pl-diff changed">changed</span>
+        ) : null}
+      </span>
+      {props.side ? (
+        <span class="pl-bonly">
+          {props.side.fork
+            ? `also after ${props.fromName}, beside it`
+            : props.side.onward
+              ? `after ${props.fromName}, on its branch`
+              : `only when ${props.fromName} ends ${props.side.when}`}
+        </span>
+      ) : null}
+      {line ? <span class="pl-bd">{line}</span> : null}
+      <span class="pl-bchips">
+        {node.kind === "agent" ? (
+          <span class="pl-chip eng">
+            {engine ? <EngineIcon engine={engine} size={12} /> : null}
+            {engine ?? "the run's agent"}
+            {model ? ` · ${model}` : ""}
+          </span>
+        ) : null}
+        {reviewers > 0 ? (
+          <span class="pl-chip rev">
+            {reviewers} reviewer{reviewers > 1 ? "s" : ""}
+          </span>
+        ) : null}
+        {checks > 0 ? (
+          <span class="pl-chip">
+            {checks} check{checks > 1 ? "s" : ""} by kodel
+          </span>
+        ) : null}
+        {report ? <span class="pl-chip">report: {report.name}</span> : null}
+        {node.kind === "command" && typeof node.params.command === "string" ? (
+          <span class="pl-chip mono">{node.params.command.split("\n")[0]?.slice(0, 32)}</span>
+        ) : null}
+      </span>
+      {median || (rate !== undefined && rate > 0) ? (
+        <span class="pl-bfoot">
+          {median ? <span>usually {median}</span> : null}
+          {rate !== undefined && rate > 0 ? <span>fails {rate}%</span> : null}
+        </span>
+      ) : null}
+    </button>
+  );
+}
+
+/** The `+` between two blocks, and what it adds. */
+function Plus(props: { after: string; onAdd: (after: string, kind: string) => void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <span class="pl-darrow">
+      <span aria-hidden="true">→</span>
+      <button
+        type="button"
+        class={`pl-plus${open ? " open" : ""}`}
+        aria-label={`Add a step after ${props.after}`}
+        aria-expanded={open}
+        data-after={props.after}
+        onClick={() => setOpen(!open)}
+      >
+        +
+      </button>
+      {open ? (
+        <span class="pl-pop" role="menu">
+          <span class="pl-pcap">Add a step here</span>
+          {ADDS.map((a) => (
+            <button
+              key={a.kind}
+              type="button"
+              role="menuitem"
+              data-add={a.kind}
+              onClick={() => {
+                setOpen(false);
+                props.onAdd(props.after, a.kind);
+              }}
+            >
+              <i class={`r-${a.role}`} />
+              <b>{a.title}</b>
+              <span>{a.text}</span>
+            </button>
+          ))}
+          {LATER.map((a) => (
+            <button
+              key={a.title}
+              type="button"
+              role="menuitem"
+              disabled
+              title="Coming in the next stage"
+            >
+              <i class="r-later" />
+              <b>{a.title}</b>
+              <span>{a.text} Coming in the next stage.</span>
+            </button>
+          ))}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/** The ways that are not "on to the next block": back to a step, or on an outcome to a step aside. */
+function Ways(props: { spec: PipelineSpecView }) {
+  const by = new Map(props.spec.nodes.map((n) => [n.slug, n]));
+  const layout = layoutPipeline(props.spec);
+  const ways = layout.edges.filter((e) => !e.main);
+  if (ways.length === 0) return null;
+  return (
+    <div class="pl-ways" id="pl-ways">
+      {ways.map((e, i) => (
+        <span key={i} class={e.way === "back" ? "back" : undefined}>
+          {e.way === "back" ? "↺ " : ""}
+          {titleOf(by.get(e.from), e.from)} → <b>{titleOf(by.get(e.to), e.to)}</b>
+          <span class="ws-faint"> when {e.when}</span>
+        </span>
+      ))}
     </div>
   );
 }
 
-export function Legend() {
+export function Diagram(props: {
+  spec: PipelineSpecView;
+  stats?: Map<string, PipelineNodeStats>;
+  selected?: string;
+  changes?: Changes;
+  bad?: Set<string>;
+  onSelect?: (slug: string) => void;
+  /** While the person edits: a `+` between the blocks. */
+  onAdd?: (after: string, kind: string) => void;
+  /** A preview (a template): no ways under it. */
+  preview?: boolean;
+}) {
+  const { spec } = props;
+  const by = new Map(spec.nodes.map((n) => [n.slug, n]));
+  const order = stepOrder(spec);
   return (
-    <div class="pl-legend">
-      <span class="k-agent">agent</span>
-      <span class="k-command">command</span>
-      <span class="k-human">you decide</span>
-      <span class="pl-lgdash">only on that outcome</span>
-      <span>↺ goes back · how often it fails</span>
-      <span>time: median</span>
+    <div
+      class={`pl-dia${props.preview ? " preview" : ""}`}
+      id={props.preview ? undefined : "pl-diagram"}
+    >
+      <div class="pl-flow">
+        {order.map(({ node, side }, i) => (
+          <span class="pl-bwrap" key={node.slug}>
+            {i > 0 ? (
+              props.onAdd ? (
+                <Plus after={order[i - 1]?.node.slug ?? node.slug} onAdd={props.onAdd} />
+              ) : (
+                <span class="pl-darrow">
+                  <span aria-hidden="true">→</span>
+                </span>
+              )
+            ) : null}
+            <Block
+              node={node}
+              side={side}
+              fromName={side ? titleOf(by.get(side.from), side.from) : undefined}
+              stats={props.stats?.get(node.slug)}
+              selected={props.selected === node.slug}
+              change={props.changes?.get(node.slug)}
+              bad={props.bad?.has(node.slug) === true}
+              onSelect={props.onSelect ? () => props.onSelect?.(node.slug) : undefined}
+            />
+          </span>
+        ))}
+        {props.onAdd && order.length > 0 ? (
+          <span class="pl-bwrap">
+            <Plus after={order.at(-1)?.node.slug ?? ""} onAdd={props.onAdd} />
+          </span>
+        ) : null}
+      </div>
+      {props.preview ? null : <Ways spec={spec} />}
+    </div>
+  );
+}
+
+/** The three roles, as the person reads the colours. */
+export function Roles() {
+  return (
+    <div class="pl-roles">
+      <span class="r-agent">the agent does</span>
+      <span class="r-you">you decide</span>
+      <span class="r-kodel">kodel checks by itself</span>
     </div>
   );
 }
