@@ -1837,6 +1837,19 @@ export interface PipelineCheckSpec {
   params: Record<string, unknown>;
 }
 
+/**
+ * One report of an agent step (`params.reports`): an attachment the step is asked to keep with the run. A
+ * recommendation in the step's text, not a check.
+ */
+export interface PipelineReportSpec {
+  /** The attachment's name, such as `plan.md` or `shot.png`. */
+  name: string;
+  /** The skeleton the report follows, the person's text; only for a text report. */
+  format?: string;
+  /** The language to write it in, free text; only for a text report. */
+  language?: string;
+}
+
 /** One step as the engine reads it, with the labels it can end with. */
 export interface PipelineNodeSpec {
   slug: string;
@@ -1844,7 +1857,10 @@ export interface PipelineNodeSpec {
   /** One line on what the step does, as the pipeline says it; absent when it says none. */
   description?: string;
   kind: PipelineNodeKind;
-  /** Kind-specific: `prompt`, `command`, `instructions`, `model`, `engine`, `fresh_context`, `outcomes`, `results`. */
+  /**
+   * Kind-specific: `prompt`, `command`, `instructions`, `model`, `engine`, `fresh_context`, `outcomes`, `results`,
+   * `reports` (`PipelineReportSpec[]`).
+   */
   params: Record<string, unknown>;
   checks: PipelineCheckSpec[];
   timeout?: number;
