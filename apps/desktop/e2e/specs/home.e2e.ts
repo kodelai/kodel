@@ -30,7 +30,8 @@ describe("the home", () => {
   });
 
   it("pauses the queue and says so, then starts it again (TASK-ZDXQ)", async () => {
-    const head = column("queue").$(".ws-qhead");
+    // The queue's line and its Start/Stop are in the Queue's lane of the board's head.
+    const head = $('[data-lane="queue"] .ws-qhead');
     await expect(head).toHaveAttribute("data-queue", "on");
     await head.$(".ws-qbtn").click();
     await expect(head).toHaveAttribute("data-queue", "paused");
