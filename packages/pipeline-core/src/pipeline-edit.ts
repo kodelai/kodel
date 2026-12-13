@@ -20,6 +20,7 @@ import {
   type YAMLSeq,
 } from "yaml";
 import { KodelError } from "./errors";
+import type { Labels, NodeInfo } from "./registry";
 
 export type PipelineEdit =
   /** Set the value at `path` (`["nodes", 2, "prompt"]`); `value` absent removes the key. */
@@ -27,7 +28,12 @@ export type PipelineEdit =
   /** A new step after `after`: the ways on from `after` that the step's success took now go through it. */
   | { op: "add_step"; after: string; slug: string; kind: string }
   /** Remove a step and every way to or from it; a step that led to it now leads where it led. */
-  | { op: "remove_step"; slug: string };
+  | { op: "remove_step"; slug: string }
+  /**
+   * A copy of a step right after it, under `as` or the first free `<slug>-copy`, `<slug>-copy-2`, ...: its lines as
+   * they are written, comments included, and the ways on from it go through the copy, as for `add_step`.
+   */
+  | { op: "duplicate_step"; slug: string; as?: string };
 
 const MAX_EDITS = 64;
 const SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -59,10 +65,18 @@ function stepOf(slug: string, kind: string): [string, string][] {
 }
 
 /** The text with the edits applied, in order. Throws `INVALID_ARGUMENTS` for an edit that does not fit the text. */
-export function editPipelineText(text: string, edits: PipelineEdit[]): string {
+export function editPipelineText(
+  text: string,
+  edits: PipelineEdit[],
+  /**
+   * The labels of a step as its kind says them (`labelsOf` of the host's registry), from the step as written; the
+   * first success label is what an edge with no `when` means. Absent, or a kind it does not know: `passed`, `approved`.
+   */
+  labels?: (node: NodeInfo) => Labels | undefined,
+): string {
   if (edits.length > MAX_EDITS) throw refuse(`at most ${MAX_EDITS} edits at once`);
   let out = text;
-  for (const edit of edits) out = applyOne(out, edit);
+  for (const edit of edits) out = applyOne(out, edit, labels);
   return out;
 }
 
@@ -118,8 +132,36 @@ function keyText(key: string | number): string {
   return inline(key);
 }
 
-/** A value as it follows `key: ` in a block mapping whose keys are at `indent`. */
+const isPlainMap = (value: unknown): value is Record<string, unknown> =>
+  value !== null &&
+  typeof value === "object" &&
+  !Array.isArray(value) &&
+  Object.keys(value).length > 0;
+
+/**
+ * Whether a list is written as a block list of mappings (`- name: plan.md` with the other keys under it), as a person
+ * writes a list of steps' reports, rather than on one line: a list of mappings only.
+ */
+const isBlockList = (value: unknown): value is Record<string, unknown>[] =>
+  Array.isArray(value) && value.length > 0 && value.every(isPlainMap);
+
+/**
+ * A value as it follows `key: ` in a block mapping whose keys are at `indent`. A block list starts with its line
+ * break: it goes right after the colon.
+ */
 function rendered(value: unknown, indent: number): string {
+  if (isBlockList(value)) {
+    const dash = " ".repeat(indent + 2);
+    const lines = value.map((item) =>
+      Object.entries(item)
+        .map(([k, v], i) => {
+          const line = `${i === 0 ? `${dash}- ` : `${dash}  `}${keyText(k)}:${after(v, indent + 4)}`;
+          return line.endsWith("\n") ? line : `${line}\n`;
+        })
+        .join(""),
+    );
+    return `\n${lines.join("")}`;
+  }
   if (typeof value === "string" && value.includes("\n")) {
     const pad = " ".repeat(indent + 2);
     const ends = /\n*$/.exec(value)?.[0].length ?? 0;
@@ -134,6 +176,12 @@ function rendered(value: unknown, indent: number): string {
   }
   return inline(value);
 }
+
+/** A value as it follows `key:`: on the same line after a space, or a block list from the next line. */
+const after = (value: unknown, indent: number): string => {
+  const text = rendered(value, indent);
+  return text.startsWith("\n") ? text : ` ${text}`;
+};
 
 const keyOf = (pair: Pair): unknown => (isScalar(pair.key) ? pair.key.value : pair.key);
 
@@ -159,7 +207,11 @@ function onDocument(doc: Document, path: (string | number)[], value: unknown): s
 
 // ── the edits ────────────────────────────────────────────────────────────────
 
-function applyOne(text: string, edit: PipelineEdit): string {
+function applyOne(
+  text: string,
+  edit: PipelineEdit,
+  labels: ((node: NodeInfo) => Labels | undefined) | undefined,
+): string {
   const doc = parsed(text);
   if (edit.op === "set") return setValue(text, doc, edit.path, edit.value);
   const nodes = doc.get("nodes", true);
@@ -170,9 +222,25 @@ function applyOne(text: string, edit: PipelineEdit): string {
   const edgeItems = isSeq(edges) ? (edges.items as Node[]) : [];
   const field = (item: unknown, key: string): string | undefined =>
     isMap(item) ? (item.get(key) as string | undefined) : undefined;
+  /** The labels that mean a step succeeded, as its kind says them. */
+  const successOf = (slug: string | undefined): string[] => {
+    const item = nodes.items.find((n) => slugOf(n) === slug);
+    const raw = isMap(item) ? (item.toJSON() as Record<string, unknown>) : undefined;
+    const known =
+      raw === undefined || typeof raw.kind !== "string"
+        ? undefined
+        : labels?.({
+            kind: raw.kind,
+            on_fail: "",
+            checks: [],
+            params: raw,
+            ...(raw.join === "all" ? { join: "all" as const } : {}),
+          });
+    return known?.success ?? ["passed", "approved"];
+  };
   const onSuccess = (item: unknown) => {
     const when = field(item, "when");
-    return when === undefined || when === "passed" || when === "approved";
+    return when === undefined || successOf(field(item, "from")).includes(when);
   };
   /** The place of an edge's `to`, to put another step there. */
   const retarget = (item: Node, to: string): Splice => {
@@ -182,37 +250,73 @@ function applyOne(text: string, edit: PipelineEdit): string {
     return { from: r[0], to: r[1], text: inline(to) };
   };
 
-  if (edit.op === "add_step") {
-    if (!SLUG.test(edit.slug)) {
-      throw refuse(`"${edit.slug}" cannot be a step's slug: lowercase letters, digits and dashes`);
+  if (edit.op === "add_step" || edit.op === "duplicate_step") {
+    const after = edit.op === "add_step" ? edit.after : edit.slug;
+    const at = nodes.items.findIndex((item) => slugOf(item) === after);
+    if (at < 0) throw refuse(`there is no step "${after}"`);
+    const taken = new Set(nodes.items.map(slugOf));
+    const slug =
+      edit.op === "add_step" ? edit.slug : (edit.as ?? freeSlug(`${edit.slug}-copy`, taken));
+    if (!SLUG.test(slug)) {
+      throw refuse(`"${slug}" cannot be a step's slug: lowercase letters, digits and dashes`);
     }
-    const at = nodes.items.findIndex((item) => slugOf(item) === edit.after);
-    if (at < 0) throw refuse(`there is no step "${edit.after}"`);
-    if (nodes.items.some((item) => slugOf(item) === edit.slug)) {
-      throw refuse(`a step "${edit.slug}" is already there`);
-    }
+    if (taken.has(slug)) throw refuse(`a step "${slug}" is already there`);
     if (nodes.flow) throw refuse("the nodes are written as a flow list; add the step in YAML");
     const item = nodes.items[at];
     const r = range(item);
     if (!r) throw refuse("the step has no place in the text; add the step in YAML");
-    const dash = " ".repeat(Math.max(0, columnOf(text, r[0]) - 2));
-    const fields = stepOf(edit.slug, edit.kind);
-    const block = fields
-      .map(([k, v], i) => `${dash}${i === 0 ? "- " : "  "}${k}: ${inline(v)}\n`)
-      .join("");
-    const after = endOfLine(text, r[2]);
-    const spaced = text.slice(after).startsWith("\n") || text.slice(after).startsWith("\r\n");
-    const changes: Splice[] = [{ from: after, to: after, text: spaced ? `\n${block}` : block }];
+    if (edit.op === "duplicate_step" && isMap(item) && item.has("join")) {
+      throw refuse("a step where the branches of a fork meet is not copied here; copy it in YAML");
+    }
+    const last = itemEnd(text, item, r);
+    const block =
+      edit.op === "add_step"
+        ? newStep(text, r, slug, edit.kind)
+        : copiedStep(text, item, r[0], last, slug);
+    const end = last;
+    const spaced = text.slice(end).startsWith("\n") || text.slice(end).startsWith("\r\n");
+    const changes: Splice[] = [{ from: end, to: end, text: spaced ? `\n${block}` : block }];
     // The ways on from `after` on its success now go through the new step.
-    const onward = edgeItems.filter((e) => field(e, "from") === edit.after && onSuccess(e));
-    const added = onward
-      .map((e) => field(e, "to"))
-      .filter((to): to is string => to !== undefined)
-      .map((to) => ({ from: edit.slug, to }));
-    for (const e of onward) changes.push(retarget(e, edit.slug));
-    if (onward.length === 0) added.push({ from: edit.after, to: edit.slug });
+    const onward = edgeItems.filter((e) => field(e, "from") === after && onSuccess(e));
+    const added: { from: string; to: string; when?: string }[] = [];
+    // One way from `after` to the new step for each label: the ways of a fork that now lead to the same step are one.
+    const kept = new Set<string>();
+    let removed = 0;
+    for (const e of onward) {
+      const to = field(e, "to");
+      const when = field(e, "when");
+      if (to !== undefined) {
+        // A copy has its original's labels; a new step of another kind takes its own first one.
+        added.push({
+          from: slug,
+          to,
+          ...(edit.op === "duplicate_step" && when !== undefined ? { when } : {}),
+        });
+      }
+      if (kept.has(when ?? "")) {
+        changes.push(removeItem(text, e));
+        removed += 1;
+      } else {
+        kept.add(when ?? "");
+        changes.push(retarget(e, slug));
+      }
+    }
+    if (onward.length === 0) added.push({ from: after, to: slug });
+    // A copy goes where its original goes on every other outcome (a failure, a rejection).
+    if (edit.op === "duplicate_step") {
+      for (const e of edgeItems) {
+        const to = field(e, "to");
+        const when = field(e, "when");
+        if (field(e, "from") === after && !onSuccess(e) && to !== undefined && when !== undefined) {
+          added.push({ from: slug, to, when });
+        }
+      }
+    }
     changes.push(...appendEdges(text, doc, edgeItems, added));
-    return splice(text, changes);
+    const out = splice(text, changes);
+    if (edit.op === "duplicate_step") checkCopy(out, nodes, at, slug);
+    checkEdges(out, edgeItems.length - removed, added);
+    return out;
   }
 
   // remove_step
@@ -235,12 +339,86 @@ function applyOne(text: string, edit: PipelineEdit): string {
   return splice(text, changes);
 }
 
+/** The first of `base`, `base-2`, `base-3`, ... that no step has. */
+function freeSlug(base: string, taken: Set<string | undefined>): string {
+  if (!taken.has(base)) return base;
+  for (let n = 2; ; n++) if (!taken.has(`${base}-${n}`)) return `${base}-${n}`;
+}
+
+/** A new step's lines, at the indentation of the step at `r`. */
+function newStep(text: string, r: [number, number, number], slug: string, kind: string): string {
+  const dash = " ".repeat(Math.max(0, columnOf(text, r[0]) - 2));
+  return stepOf(slug, kind)
+    .map(([k, v], i) => `${dash}${i === 0 ? "- " : "  "}${k}: ${inline(v)}\n`)
+    .join("");
+}
+
+/**
+ * Where a step's own lines end: after the value of its last key. The parser's end of the item may reach into the line
+ * of the next item when a comment line closes the step, which is not the step's.
+ */
+function itemEnd(text: string, item: unknown, r: [number, number, number]): number {
+  if (isMap(item) && item.items.length > 0) {
+    const last = item.items[item.items.length - 1] as Pair;
+    const at = range(last.value)?.[1] ?? range(last.key)?.[1];
+    if (at !== undefined) return endOfLine(text, at);
+  }
+  return endOfLine(text, r[1]);
+}
+
+/** The lines of the step from `start` to `end` as they are written, its slug changed. */
+function copiedStep(text: string, item: unknown, start: number, end: number, slug: string): string {
+  const from = lineStart(text, start);
+  const value = isMap(item) ? (pairOf(item, "slug")?.value as Node | undefined) : undefined;
+  const v = range(value);
+  if (!v || v[0] < from || v[1] > end) {
+    throw refuse("the step's slug has no place in the text; copy it in YAML");
+  }
+  let lines = text.slice(from, v[0]) + inline(slug) + text.slice(v[1], end);
+  if (!lines.endsWith("\n")) lines += "\n";
+  return lines;
+}
+
+/** The steps must read as before with the copy, its original with only the slug changed, right after the original. */
+function checkCopy(out: string, nodes: YAMLSeq, at: number, slug: string): void {
+  const doc = parseDocument(out);
+  const after = doc.errors.length === 0 ? (doc.toJS() as { nodes?: unknown }).nodes : undefined;
+  const before = nodes.toJSON() as Record<string, unknown>[];
+  const original = before[at];
+  const want = [...before.slice(0, at + 1), { ...original, slug }, ...before.slice(at + 1)];
+  if (original === undefined || !sameValue(after, want)) {
+    throw refuse("the step cannot be copied in the text as it is written; copy it in YAML");
+  }
+}
+
+/** The edges of the result must be as many as before plus the new ones, each of those read back as it was meant. */
+function checkEdges(
+  out: string,
+  before: number,
+  added: { from: string; to: string; when?: string }[],
+): void {
+  const doc = parseDocument(out);
+  const edges = doc.errors.length === 0 ? (doc.toJS() as { edges?: unknown }).edges : undefined;
+  const list = Array.isArray(edges) ? (edges as Record<string, unknown>[]) : [];
+  const fits =
+    list.length === before + added.length &&
+    added.every((a) =>
+      list.some(
+        (e) => e?.from === a.from && e?.to === a.to && (a.when === undefined || e?.when === a.when),
+      ),
+    );
+  if (!fits)
+    throw refuse(
+      "the ways of the step cannot be written in the text as it is; change them in YAML",
+    );
+}
+
 /** The lines of a list item, and one blank line after it when the items are spaced out. */
 function removeItem(text: string, item: unknown): Splice {
   const r = range(item);
   if (!r) throw refuse("a part of the pipeline has no place in the text; change it in YAML");
   const from = lineStart(text, r[0]);
-  let to = endOfLine(text, r[2]);
+  let to = itemEnd(text, item, r);
   const blankBefore = from >= 2 && text[from - 1] === "\n" && text[from - 2] === "\n";
   if (blankBefore && text[to] === "\n") to += 1;
   return { from, to, text: "" };
@@ -251,13 +429,18 @@ function appendEdges(
   text: string,
   doc: Document,
   items: Node[],
-  edges: { from: string; to: string }[],
+  edges: { from: string; to: string; when?: string }[],
 ): Splice[] {
   if (edges.length === 0) return [];
   const last = items.at(-1);
   const r = range(last);
   if (last === undefined || r === undefined) {
-    const lines = edges.map((e) => `  - { from: ${e.from}, to: ${e.to} }\n`).join("");
+    const lines = edges
+      .map(
+        (e) =>
+          `  - { from: ${inline(e.from)}, to: ${inline(e.to)}${e.when ? `, when: ${inline(e.when)}` : ""} }\n`,
+      )
+      .join("");
     const end = text.endsWith("\n") ? text.length : text.length;
     const head = doc.has("edges") ? "" : `${text.endsWith("\n") ? "" : "\n"}\nedges:\n`;
     if (doc.has("edges")) {
@@ -274,10 +457,13 @@ function appendEdges(
   const toAt = lastText.indexOf("to:");
   const lines = edges
     .map((e) => {
-      if (!flow) return `${dash}- from: ${e.from}\n${dash}  to: ${e.to}\n`;
-      const start = `{ from: ${e.from},`;
+      if (!flow) {
+        const when = e.when ? `${dash}  when: ${inline(e.when)}\n` : "";
+        return `${dash}- from: ${inline(e.from)}\n${dash}  to: ${inline(e.to)}\n${when}`;
+      }
+      const start = `{ from: ${inline(e.from)},`;
       const pad = toAt > start.length ? " ".repeat(toAt - start.length) : " ";
-      return `${dash}- ${start}${pad}to: ${e.to} }\n`;
+      return `${dash}- ${start}${pad}to: ${inline(e.to)}${e.when ? `, when: ${inline(e.when)}` : ""} }\n`;
     })
     .join("");
   const at = endOfLine(text, r[2]);
@@ -368,7 +554,16 @@ function setInText(text: string, doc: Document, path: (string | number)[], value
     if (map.flow && typeof value === "string" && value.includes("\n"))
       return onDocument(doc, path, value);
     const indent = columnOf(text, keyRange[0]);
-    let next = map.flow ? inline(value) : rendered(value, indent);
+    // A block list replaces a value that starts on a line of its own, from that line: the key's line, with any
+    // comment on it, stays as written. A value on the key's line (a flow list) is replaced in its own style.
+    const ownLine = text.slice(keyRange[1], r[0]).includes("\n");
+    if (!map.flow && isBlockList(value) && ownLine) {
+      const from = lineStart(text, r[0]);
+      return splice(text, [
+        { from, to: endOfLine(text, r[1]), text: rendered(value, indent).slice(1) },
+      ]);
+    }
+    let next = map.flow || isBlockList(value) ? inline(value) : rendered(value, indent);
     // A block scalar runs to the end of its last line: what replaces it does too, and a line value ends there.
     const old = text.slice(r[0], r[1]);
     if (old.endsWith("\n") && !next.endsWith("\n")) next += "\n";
@@ -385,7 +580,7 @@ function setInText(text: string, doc: Document, path: (string | number)[], value
   if (!first || end === undefined) return onDocument(doc, path, value);
   const indent = columnOf(text, first[0]);
   const at = endOfLine(text, end);
-  let line = `${" ".repeat(indent)}${keyText(key)}: ${rendered(value, indent)}`;
+  let line = `${" ".repeat(indent)}${keyText(key)}:${after(value, indent)}`;
   if (!line.endsWith("\n")) line += "\n";
   return splice(text, [{ from: at, to: at, text: line }]);
 }

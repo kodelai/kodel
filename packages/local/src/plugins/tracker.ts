@@ -153,6 +153,9 @@ class PluginTrackerAdapter implements TaskAdapter {
   readonly kind: string;
   readonly capabilities: TaskAdapterCapabilities;
   readonly approve?: TaskAdapter["approve"];
+  readonly queryFields?: TaskAdapter["queryFields"];
+  readonly queryValues?: TaskAdapter["queryValues"];
+  readonly count?: TaskAdapter["count"];
   private proc: PluginProcess | undefined;
   private starting: Promise<PluginProcess> | undefined;
   private crashes = 0;
@@ -174,6 +177,16 @@ class PluginTrackerAdapter implements TaskAdapter {
     if (this.capabilities.provenance) {
       this.approve = (key, seen, opts) =>
         this.call("approve", [key, seen], opts) as Promise<Task | undefined>;
+    }
+    if (this.capabilities.query) {
+      this.queryFields = (opts) =>
+        this.call("queryFields", [], opts) as ReturnType<NonNullable<TaskAdapter["queryFields"]>>;
+      this.queryValues = (query, opts) =>
+        this.call("queryValues", [query], opts) as ReturnType<
+          NonNullable<TaskAdapter["queryValues"]>
+        >;
+      this.count = (query, opts) =>
+        this.call("count", [query], opts) as ReturnType<NonNullable<TaskAdapter["count"]>>;
     }
   }
 

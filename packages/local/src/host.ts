@@ -41,6 +41,7 @@ import {
   cannotHoldMessage,
   canonicalPipeline,
   capabilitiesOf,
+  checkIdOf,
   cleanExecutorText,
   clientOf,
   countLines,
@@ -99,6 +100,7 @@ import {
   type ProjectIdentity,
   type ProposeOutcome,
   parsePipeline,
+  proposalNameProblem,
   type Question,
   type QuestionAnswer,
   type RecordStamp,
@@ -199,6 +201,7 @@ import { defaultIntegrityDir, FileIntegrity, type IntegrityStore } from "./integ
 import { MultiSnapshotter } from "./multi-snapshotter";
 import { nodeProjectOfFolder } from "./node-roots";
 import { MAX_PATCH_KB, PATCH_READ_MARGIN } from "./patch-text";
+import { pipelinePlace, withPipelineLock } from "./pipeline-store";
 import { ensureProjectIdentity, newUuid, readProjectIdentity } from "./project-identity";
 import {
   addRepositoryToWorkspace,
@@ -224,6 +227,7 @@ import {
   REVIEW_DIR,
   REVIEWER_ENGINES,
   type ReviewerEngine,
+  readReviewAnswer,
   readRoundReport,
   reviewPrompt,
   reviewReportName,
@@ -312,6 +316,12 @@ export interface RunHostContext {
   }[];
   /** The heads of each repository an approved id names, as the node kept them (a workspace of clones). */
   headsOf?: (id: string) => Record<string, string> | undefined;
+  /**
+   * The pull requests the run's code-host steps answered with, newest first (`repo` in a workspace of clones): where a
+   * restarted step looks for what its interrupted attempt may have done already. Only hints: each is read again from
+   * the host and checked there.
+   */
+  pullRequests?: { repo?: string; number: number }[];
   /** Aborted when the work is stopped or its time is up. */
   signal: AbortSignal;
 }
@@ -326,6 +336,37 @@ export interface RunHostAnswer {
 
 /** Does the operation of a `pr`, `ci` or `merge` node on the code host of the run's repository. */
 export type RunHostOp = (effect: RunHostEffect, ctx: RunHostContext) => Promise<RunHostAnswer>;
+
+const prNumber = (v: unknown): number | undefined =>
+  typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : undefined;
+
+/** The pull requests a run's journal names in what its code-host steps answered, newest first, each once. */
+export function pullRequestsOf(
+  journal: readonly JournalRecord[],
+): NonNullable<RunHostContext["pullRequests"]> {
+  const out: NonNullable<RunHostContext["pullRequests"]> = [];
+  const seen = new Set<string>();
+  const add = (number: number | undefined, repo?: string) => {
+    if (number === undefined || out.length >= 50) return;
+    const key = `${repo ?? ""}#${number}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ ...(repo === undefined ? {} : { repo }), number });
+  };
+  for (const record of [...journal].reverse()) {
+    if (record.event !== "command_finished") continue;
+    const result = record.result as Record<string, unknown> | undefined;
+    if (result === null || typeof result !== "object") continue;
+    add(prNumber(result.number));
+    const many = Array.isArray(result.prs) ? result.prs : [];
+    for (const one of many as unknown[]) {
+      if (one === null || typeof one !== "object") continue;
+      const { repo, number } = one as { repo?: unknown; number?: unknown };
+      if (typeof repo === "string") add(prNumber(number), repo);
+    }
+  }
+  return out;
+}
 
 /** What an agent may ask of the checks of its run's head (`pipeline_ci_logs`, `pipeline_ci_rerun`). */
 export interface RunCodeTools {
@@ -568,11 +609,16 @@ export function reviewNotes(
   const rejected = new Map<string, { check_id: string; finding: string; note: string }>();
   const engineQuestions = new Map<string, string>();
   const accepted: { check_id: string; note: string }[] = [];
+  // Finding ids start over in every visit of a step: a reply is matched to a rejection of the same visit only.
+  const visitOf = new Map<string, number>();
   for (const record of journal) {
-    if (record.event === "agent_completed" && Array.isArray(record.replies)) {
+    if (record.event === "node_entered" && typeof record.node === "string") {
+      if (typeof record.visit === "number") visitOf.set(record.node, record.visit);
+    } else if (record.event === "agent_completed" && Array.isArray(record.replies)) {
+      const visit = typeof record.node === "string" ? visitOf.get(record.node) : undefined;
       for (const reply of record.replies as Record<string, unknown>[]) {
         if (typeof reply.check !== "string" || typeof reply.finding !== "string") continue;
-        const key = `${reply.check} ${reply.finding}`;
+        const key = `${visit ?? "?"} ${reply.check} ${reply.finding}`;
         if (reply.status === "rejected") {
           rejected.set(key, {
             check_id: reply.check,
@@ -1118,7 +1164,7 @@ export class LocalHost {
       const unnamed = this.spec.nodes.flatMap((n) =>
         n.checks.flatMap((c, i) =>
           c.kind === "agent" && typeof c.params.engine !== "string"
-            ? [`${n.slug}/agent#${i + 1}`]
+            ? [checkIdOf(n, i) ?? `${n.slug}/agent#${i + 1}`]
             : [],
         ),
       );
@@ -1228,7 +1274,10 @@ export class LocalHost {
         if (workdir && options.pipelineCopy) {
           const target = join(workdir.path, await this.projectRel(), options.pipelineCopy.path);
           await mkdir(dirname(target), { recursive: true });
-          await this.store.replaceFile(target, options.pipelineCopy.text);
+          const copy = options.pipelineCopy;
+          await this.withPipelineFileLock(this.spec.name, () =>
+            this.store.replaceFile(target, copy.text),
+          );
         }
         const meta: RunMeta = {
           v: META_VERSION,
@@ -1347,6 +1396,24 @@ export class LocalHost {
     }
     const clones = clonesOf(identity, await realPath(this.options.root));
     return clones === undefined ? {} : { clones };
+  }
+
+  /**
+   * A write of a run into a pipeline file, under the lock a save or an accepted proposal of the same pipeline takes
+   * (`withPipelineLock`), so none of them slips between another's check and its write. A name no save can take needs
+   * no lock.
+   */
+  async withPipelineFileLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
+    if (proposalNameProblem(name) !== undefined) return fn();
+    const storeRoot = this.options.storeRoot ?? `${this.options.root}/.kodel`;
+    const folder = await pipelinePlace(this.options.root, {
+      env: this.options.environment ?? process.env,
+      dataDir: storeRoot,
+    }).then(
+      (place) => place.folder,
+      () => storeRoot,
+    );
+    return withPipelineLock(folder, name, fn);
   }
 
   /**
@@ -1895,7 +1962,9 @@ export class LocalRun {
     }
     const text = await this.host.store.readSpec(this.runId, target);
     if (text === undefined) throw new KodelError("UNKNOWN_RUN", `no kept version ${target}`);
-    await this.host.store.replaceFile(where.path, text);
+    await this.host.withPipelineFileLock(spec.name, () =>
+      this.host.store.replaceFile(where.path, text),
+    );
     return { path: where.relative, hash: target };
   }
 
@@ -2143,7 +2212,11 @@ export class LocalRun {
     await this.host.store.writeSpec(this.runId, to, input.text);
     if (input.source === "proposal") {
       const where = await this.watched(state);
-      if (where) await this.host.store.replaceFile(where.path, input.text);
+      if (where) {
+        await this.host.withPipelineFileLock(before.name, () =>
+          this.host.store.replaceFile(where.path, input.text),
+        );
+      }
     }
     const decision = await this.apply({
       type: "pipeline_accepted",
@@ -3405,12 +3478,14 @@ export class LocalRun {
     const journal = await this.host.store.readJournal(this.runId);
     const base = journal.find((r) => r.event === "run_started")?.base_commit;
     const task = (await this.meta())?.task;
+    const pullRequests = pullRequestsOf(journal);
     return {
       runId: this.runId,
       cwd,
       ...(where?.branch === undefined ? {} : { branch: where.branch }),
       ...(typeof base === "string" ? { baseCommit: base } : {}),
       ...(task === undefined || task === "" ? {} : { task }),
+      ...(pullRequests.length === 0 ? {} : { pullRequests }),
       ...(await this.cloneRepos(cwd)),
       signal,
     };
@@ -3824,7 +3899,10 @@ export class LocalRun {
     } catch (error) {
       return broken(`the project config could not be read for the reviewer: ${errorText(error)}`);
     }
-    const profile = found.engines?.[engine];
+    // A profile with no command (`worker: print`, a model and nothing else) says how a worker runs, not how to
+    // review: the built-in command of the engine reviews then.
+    const named = found.engines?.[engine];
+    const profile = named?.command !== undefined && named.command.length > 0 ? named : undefined;
     if (profile !== undefined && found.state !== "committed") {
       return broken(
         `the engine ${engine} of the reviewer is a profile of engines:, ${ENGINES_ONLY_AS_COMMITTED}`,
@@ -3870,8 +3948,22 @@ export class LocalRun {
       let carried: Parameters<typeof reviewPrompt>[0]["carried"];
       const carriedIds = new Set<string>();
       if (params.carry_findings === true && round > 1) {
-        const last = await readRoundReport(reportsDir, effect.node, effect.index, round - 1);
-        const checkId = `${effect.node}/agent#${effect.index + 1}`;
+        const last = await readRoundReport(
+          reportsDir,
+          effect.node,
+          effect.index,
+          round - 1,
+          state?.nodes[effect.node]?.visitId,
+        );
+        const spec =
+          state === undefined
+            ? undefined
+            : (await this.currentSpec(state).catch(() => undefined))?.nodes.find(
+                (n) => n.slug === effect.node,
+              );
+        const checkId =
+          (spec === undefined ? undefined : checkIdOf(spec, effect.index)) ??
+          `${effect.node}/agent#${effect.index + 1}`;
         const journal = await store.readJournal(this.runId);
         const handIn = [...journal]
           .reverse()
@@ -3917,7 +4009,7 @@ export class LocalRun {
       }
       const promptFile = join(copy, REVIEW_DIR, "prompt.md");
       const outFile = join(copy, REVIEW_DIR, "last-message.txt");
-      await writeFile(promptFile, redactText(prompt, this.host.rules));
+      await writeFile(promptFile, redactText(prompt, this.host.rules), { flag: "wx" });
       const model = typeof params.model === "string" ? params.model : undefined;
       const command =
         profile !== undefined
@@ -3952,7 +4044,9 @@ export class LocalRun {
       // file (an error it exits 0 on) is no answer at all, never the echo of the prompt.
       const text =
         profile === undefined && engine === "codex"
-          ? await readFile(outFile, "utf8").catch(() => undefined)
+          ? await readReviewAnswer(outFile, MAX_REVIEW_OUTPUT_BYTES).then((t) =>
+              t === undefined ? undefined : redactText(t, this.host.rules),
+            )
           : output.tail;
       if (text === undefined) {
         return broken(`the reviewer (${engine}) wrote no answer: ${output.tail.slice(-1000)}`);
@@ -3963,12 +4057,13 @@ export class LocalRun {
           `the reviewer (${engine}) printed no JSON report with rows: ${text.slice(-1000)}`,
         );
       }
-      const report = numberRows(found, round, carriedIds);
+      const report = redactDeep(numberRows(found, round, carriedIds), this.host.rules);
       const usage = extractUsage(output.tail);
+      const visit = state?.nodes[effect.node]?.visitId;
       await mkdir(reportsDir, { recursive: true });
       await writeFile(
         join(reportsDir, reviewReportName(effect.node, effect.attempt, effect.index, round)),
-        `${JSON.stringify({ v: 1, round, engine, tree, report, ...(usage === undefined ? {} : { usage }) }, null, 1)}\n`,
+        `${JSON.stringify({ v: 1, round, ...(visit === undefined ? {} : { visit }), engine, tree, report, ...(usage === undefined ? {} : { usage }) }, null, 1)}\n`,
       );
       return { kind: "review", report, ...(usage === undefined ? {} : { usage }) };
     } catch (error) {
@@ -4755,8 +4850,17 @@ export class LocalRun {
         // An approval is of the commit the person saw (TASK-WS): one that moved between the look and this write (a
         // run or a session sharing the workspace committed) is refused here, under the run's lock, not approved unseen.
         if (decision === "approved" && head !== undefined) {
-          const now = await this.head().catch(() => undefined);
-          if (now !== undefined && now !== head) {
+          // A commit that cannot be read now (git fails, the worktree is gone) is not the one the person saw.
+          const now = await this.head().catch((error: unknown) =>
+            error instanceof Error ? error : new Error(String(error)),
+          );
+          if (now === undefined || now instanceof Error) {
+            return new KodelError(
+              "INVALID_ARGUMENTS",
+              `the run's commit cannot be read now (you saw ${head.slice(0, 12)})${now instanceof Error ? `: ${scrubHome(now.message, this.host.options.storage)}` : ""}; look again`,
+            );
+          }
+          if (now !== head) {
             return new KodelError(
               "INVALID_ARGUMENTS",
               `the run's commit moved since you looked (you saw ${head.slice(0, 12)}, it is now at ${now.slice(0, 12)}): look again`,

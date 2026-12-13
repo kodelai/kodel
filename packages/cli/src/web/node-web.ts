@@ -4,7 +4,7 @@
  * The node owns the projects (their runtimes, their redaction, what waits in each); this file only
  * serves what `NodeWebSource` hands it, under `/v1` (`scope.ts`).
  */
-import { appendFile, mkdir } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { ProcessProbe } from "@kodel-ai/local";
 import { bindNodeSocket } from "@kodel-ai/local";
@@ -21,6 +21,7 @@ import {
   redactText,
 } from "@kodel-ai/pipeline-core";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { auditAppender } from "../audit-log";
 import type { ManagerNodeToken } from "../manager-node-server";
 import type { ManagerService } from "../manager-service";
 import { plain } from "../plain";
@@ -174,6 +175,8 @@ export interface NodeWebOptions {
   autostart?: HandlerOptions["autostart"];
   /** The node's update of its own kodel (`kodel daemon run --self-update`). */
   selfUpdate?: HandlerOptions["selfUpdate"];
+  /** The node's analyzer (TASK-JVAR). Absent for `--demo`: those routes are then not found. */
+  analysis?: HandlerOptions["analysis"];
 }
 
 const NOT_YET: AdminFailure = {
@@ -290,11 +293,11 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
   if (publicUrl && publicUrl.protocol !== "https:" && publicUrl.protocol !== "http:") {
     throw new Error(`--url must be an http(s) address (got ${options.url})`);
   }
-  const auditFile = join(dir, "audit.log");
+  const appendAudit = auditAppender(join(dir, "audit.log"), io.err);
   const audit = (line: string, project?: string) => {
     const stamped = `${new Date().toISOString()} ${project === undefined ? "" : `[${plain(project)}] `}${plain(line)}`;
     io.out(`${stamped}\n`);
-    void appendFile(auditFile, `${stamped}\n`, { mode: 0o600 }).catch(() => undefined);
+    void appendAudit(stamped);
   };
   const { source } = options;
   const tokens = new TokenStore(dir);
@@ -316,6 +319,7 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     ...(options.readiness === undefined ? {} : { readiness: options.readiness }),
     ...(options.autostart === undefined ? {} : { autostart: options.autostart }),
     ...(options.selfUpdate === undefined ? {} : { selfUpdate: options.selfUpdate }),
+    ...(options.analysis === undefined ? {} : { analysis: options.analysis }),
     ...(options.managerMcp === undefined
       ? {}
       : {

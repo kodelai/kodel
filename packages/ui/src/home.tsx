@@ -5,6 +5,7 @@
  */
 
 import type {
+  AnalysisMark,
   ManagerEngine,
   ManagerRef,
   TaskRow,
@@ -12,10 +13,12 @@ import type {
   WorkerView,
 } from "@kodel-ai/node-client";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { AnalysisBadge, AnalyzerHead, useAnalysis } from "./analyzer";
 import { TASKS_CHANGED_EVENT } from "./approve";
 import {
   BOARD_COLUMN,
   type BoardProject,
+  boardIsEmpty,
   boardOf,
   type Card,
   COLUMNS,
@@ -30,6 +33,7 @@ import {
   queueHead,
   taskOfCard,
 } from "./board-model";
+import { BoardStart } from "./board-start";
 import { useClient } from "./context";
 import { useDraft } from "./draft";
 import { Icon } from "./icons";
@@ -117,6 +121,40 @@ export function useTasks(
   ];
 }
 
+/**
+ * Whether the board shows where the tasks come from in place of its columns: one project, no task, no run, no
+ * source but kodel's own (`boardIsEmpty`). The sources are read only once the rest says the project is empty.
+ */
+function useEmptyBoard(
+  data: NodeData,
+  filter: ProjectFilter,
+  tasks: ReadonlyMap<string, TaskRow[] | undefined>,
+): boolean {
+  const api = useClient();
+  const project = filter.all ? undefined : filter.project;
+  const rows = project === undefined ? undefined : tasks.get(project);
+  const sessions = project === undefined ? 0 : (data.runs.get(project)?.sessions.length ?? 0);
+  const maybe = project !== undefined && rows !== undefined && rows.length === 0 && sessions === 0;
+  const [sources, setSources] = useState<{ project: string; kinds: { kind: string }[] }>();
+  useEffect(() => {
+    if (!maybe || project === undefined) return;
+    let live = true;
+    api.plugins(project).then(
+      (v) => live && setSources({ project, kinds: v.sources ?? [{ kind: "local" }] }),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [maybe, project]);
+  return boardIsEmpty({
+    all: filter.all,
+    tasks: rows,
+    sessions,
+    sources: sources !== undefined && sources.project === project ? sources.kinds : undefined,
+  });
+}
+
 /** Whether a task of a project is among `refs`. */
 const hasRef = (refs: readonly ManagerRef[], project: string, task: string) =>
   refs.some((r) => r.project === project && r.task === task);
@@ -132,6 +170,8 @@ function CardView(props: {
   pick?: { refs: readonly ManagerRef[]; toggle: (ref: ManagerRef) => void };
   /** The node starts the agent of a run again (`canRestartAgent`): a run whose agent ended gets the button. */
   restartable?: boolean;
+  /** What the analyzer keeps of the card's task (a card of the Backlog on a board of one project). */
+  mark?: AnalysisMark;
 }) {
   const { card, pick } = props;
   const err = cardError(card) ? " err" : "";
@@ -207,6 +247,7 @@ function CardView(props: {
         <span class={`ws-pill p-${cardTone(card)}${err}`} title={cardNoteHint(card)}>
           {cardNote(card)}
         </span>
+        <AnalysisBadge mark={props.mark} />
         {start ?? (open ? <span class="ws-cacts">{open}</span> : <span />)}
       </div>
     );
@@ -230,6 +271,7 @@ function CardView(props: {
             <span class={`ws-pill p-${cardTone(card)}${err}`} title={cardNoteHint(card)}>
               {cardNote(card)}
             </span>
+            <AnalysisBadge mark={props.mark} />
           </span>
         ) : null}
       </a>
@@ -293,6 +335,16 @@ function Board(props: {
     return { cards: boardOf(projects), head: queueHead(projects, filter.all) };
   }, [data.projects, data.runs, filter, tasks]);
   const head = <QueueHeadView head={board.head} notify={data.notify} />;
+  // The analyzer speaks for one project: on a board of every project its line and words are left out.
+  const one = filter.all ? undefined : filter.project;
+  const [analysis, setAnalysis] = useAnalysis(one, data.runs);
+  const marks = useMemo(() => new Map((analysis?.marks ?? []).map((m) => [m.key, m])), [analysis]);
+  const markOf = (card: Card) =>
+    card.kind === "task" && card.column === "backlog" ? marks.get(card.task.key) : undefined;
+  const aHead =
+    one === undefined || analysis === undefined ? null : (
+      <AnalyzerHead project={one} view={analysis} onView={setAnalysis} notify={data.notify} />
+    );
   const key = (card: Card) =>
     `${card.project}:${card.kind}:${card.kind === "task" ? card.task.key : card.run.id}`;
   if (props.view === "list") {
@@ -314,6 +366,7 @@ function Board(props: {
                 {c?.title} <span class="ws-faint">{cards.length}</span>
               </button>
               {id === "queue" ? head : null}
+              {id === "backlog" ? aHead : null}
               {folded
                 ? null
                 : cards.map((card) => (
@@ -324,6 +377,7 @@ function Board(props: {
                       onOpened={opened}
                       restartable={restartable}
                       row
+                      {...withMark(markOf(card))}
                     />
                   ))}
             </section>
@@ -332,10 +386,11 @@ function Board(props: {
       </div>
     );
   }
-  // The Queue keeps its width while its head says why it stops or offers Start/Stop.
+  // The Queue keeps its width while its head says why it stops or offers Start/Stop, the Backlog while the analyzer's does.
   const narrow = (id: Column) =>
     board.cards[id].length === 0 &&
-    !(id === "queue" && (board.head.line !== undefined || board.head.target !== undefined));
+    !(id === "queue" && (board.head.line !== undefined || board.head.target !== undefined)) &&
+    !(id === "backlog" && aHead !== null);
   return (
     <div
       class="ws-board"
@@ -358,6 +413,7 @@ function Board(props: {
             <span class="ws-faint">{board.cards[c.id].length}</span>
           </h4>
           {c.id === "queue" ? head : null}
+          {c.id === "backlog" ? aHead : null}
           {board.cards[c.id].map((card) => (
             <CardView
               key={`${card.project}:${card.kind}:${card.kind === "task" ? card.task.key : card.run.id}`}
@@ -366,6 +422,7 @@ function Board(props: {
               onOpened={opened}
               restartable={restartable}
               {...(props.pick ? { pick: props.pick } : {})}
+              {...withMark(markOf(card))}
             />
           ))}
         </section>
@@ -485,6 +542,8 @@ function ProjectStart(props: { project: string; notify: (text: string, ok: boole
     </button>
   );
 }
+
+const withMark = (mark: AnalysisMark | undefined) => (mark === undefined ? {} : { mark });
 
 type Mode = "manager" | "worker";
 
@@ -716,7 +775,8 @@ function useWorkerEngines(
     let live = true;
     api
       .workerEngines(project)
-      .then((list) => live && setEngines(list))
+      // A session starts only on an engine that is ready; the pipelines screen shows the others with why.
+      .then((list) => live && setEngines(list.filter((e) => e.ready !== false)))
       .catch(() => live && setEngines([]));
     return () => {
       live = false;
@@ -830,6 +890,7 @@ export function Home(props: {
     .filter((p) => isServed(p) && (filter.all || p.id === filter.project))
     .map((p) => p.id);
   const [tasks] = useTasks(data, projects);
+  const startsEmpty = useEmptyBoard(data, filter, tasks);
   // A new task goes to the project the board is narrowed to, else to the open one.
   const target = filter.all ? data.project : filter.project;
   const canCreate = data.me?.canCreateTask === true && target !== undefined;
@@ -897,13 +958,17 @@ export function Home(props: {
       </header>
       <div class="ws-homebody">
         <PluginBanners projects={projects} />
-        <Board
-          data={data}
-          filter={filter}
-          tasks={tasks}
-          view={shown}
-          {...(mode === "manager" && data.managers !== null ? { pick: { refs, toggle } } : {})}
-        />
+        {startsEmpty && !filter.all ? (
+          <BoardStart project={filter.project} />
+        ) : (
+          <Board
+            data={data}
+            filter={filter}
+            tasks={tasks}
+            view={shown}
+            {...(mode === "manager" && data.managers !== null ? { pick: { refs, toggle } } : {})}
+          />
+        )}
       </div>
       {mode === "manager" ? <VoicePanel manager={VOICE_NEW} /> : null}
       <Composer

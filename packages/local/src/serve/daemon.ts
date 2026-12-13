@@ -12,7 +12,7 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
-import type { SlotGrant, SlotReport } from "@kodel-ai/pipeline-core";
+import type { PriorityPlaces, SlotGrant, SlotReport } from "@kodel-ai/pipeline-core";
 import {
   autostartAdmits,
   type Caller,
@@ -204,14 +204,22 @@ export interface ServeTasksPort {
     parent?: string;
     limit: number;
     cursor?: string;
+    /** `false`: without the sources' selections (the graph of links counts every open task). */
+    select?: false;
   }): Promise<{ tasks: TaskSummary[]; next?: string; truncated: boolean; problems: TaskProblem[] }>;
   get(key: string): Promise<Task | undefined>;
   /** A comment through the service, so it is redacted like any other. */
   comment(key: string, text: string): Promise<void>;
-  /** The tracker's priorities, most urgent first. */
-  priorities(): Promise<string[]>;
+  /** The tracker's priorities, most urgent first, and where each source's stand when several have them. */
+  priorities(): Promise<PriorityLadder>;
   /** The `autostart` of each source by its name, as the node keeps it; every task of every source when absent. */
   autostart?(): Record<string, SourceAutostart>;
+}
+
+/** The priorities of every source in one ladder, most urgent first (`ServeTasksPort.priorities`). */
+export interface PriorityLadder {
+  names: string[];
+  places?: PriorityPlaces;
 }
 
 const failed = (answer: ToolFailure): KodelError => new KodelError(answer.code, answer.message);
@@ -256,19 +264,36 @@ export function serveTasksOf(service: TaskService): ServeTasksPort {
       const answer = await service.update({ key, comment: text });
       if (!answer.ok) throw failed(answer);
     },
-    // Each source's priorities, most urgent first, the sources in the order of the settings.
+    // One ladder of every source's priorities, most urgent first. A priority stands by its place in its own source's
+    // list (0 the first, 1 the last), not by its name: "High" of one tracker is not "high" of another, and "high" of
+    // one is not "high" of another either (TASK-NXKZ). A tie goes to the source listed first in the settings.
     async priorities() {
-      const out: string[] = [];
-      for (const source of service.sources) {
+      const placed: { name: string; at: number; source: number }[] = [];
+      for (const [n, source] of service.sources.entries()) {
         if (!source.adapter.capabilities.priority) continue;
         const answer = await service.schema(
           service.sources.length > 1 ? { source: source.name } : {},
         );
         if (!answer.ok) throw failed(answer);
         const list = (answer as { priorities?: { name: string }[] }).priorities ?? [];
-        for (const p of list) if (!out.includes(p.name)) out.push(p.name);
+        list.forEach((p, i) => {
+          placed.push({ name: p.name, at: list.length > 1 ? i / (list.length - 1) : 0, source: n });
+        });
       }
-      return out;
+      placed.sort((a, b) => a.at - b.at || a.source - b.source);
+      if (new Set(placed.map((p) => p.source)).size <= 1) {
+        const names: string[] = [];
+        for (const p of placed) if (!names.includes(p.name)) names.push(p.name);
+        return { names };
+      }
+      const places: Record<string, Record<string, number>> = {};
+      placed.forEach((p, i) => {
+        const name = (service.sources[p.source] as { name: string }).name;
+        const own = places[name] ?? Object.create(null);
+        places[name] = own;
+        if (!Object.hasOwn(own, p.name)) own[p.name] = i;
+      });
+      return { names: placed.map((p) => p.name), places };
     },
   };
 }
@@ -742,12 +767,27 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         ok: true;
         list: ServeTaskView[];
         complete: boolean;
+        incomplete_sources?: string[];
         priorities: string[];
+        priority_places?: PriorityPlaces;
         graph?: ServeTaskView[];
       }
     | { ok: false; reason: string }
   > => {
     const tasks = deps.tasks as ServeTasksPort;
+    // A problem of one source holds back that source alone (TASK-NXKZ): a filter of a tracker that broke must not stop
+    // the local tasks. A problem that names no source, and a cut list, hold back everything.
+    const incomplete = new Set<string>();
+    const noteProblems = (problems: readonly TaskProblem[]): boolean => {
+      let whole = true;
+      for (const problem of problems) {
+        if (problem.source === undefined) whole = false;
+        else incomplete.add(problem.source);
+      }
+      return whole;
+    };
+    const sourcesNote = () =>
+      incomplete.size === 0 ? {} : { incomplete_sources: [...incomplete].sort() };
     const caps = tasks.capabilities;
     // With several rules a filter of one would hide the tasks of the others: the plan matches them all.
     const match = start.length === 1 ? start[0]?.match : undefined;
@@ -779,21 +819,27 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         const answer = await tasks.list(cursor === undefined ? filter : { ...filter, cursor });
         // A task of a source that cannot attach a run or keep the mark of an agent's task is never started.
         list.push(...answer.tasks.filter((task) => startable(tasks, task.source)).map(taskViewOf));
-        if (answer.problems.length > 0) complete = false;
+        if (!noteProblems(answer.problems)) complete = false;
         if (answer.next === undefined) {
           if (answer.truncated) complete = false;
           break;
         }
         cursor = answer.next;
       }
-      const priorities = await tasks.priorities();
+      const ladder = await tasks.priorities();
+      const priorities = ladder.names;
+      const placesOf = ladder.places === undefined ? {} : { priority_places: ladder.places };
       // Only when a link exists: a project without links is read exactly as before. The order counts
       // every open task, so they are read without the rule filter, under the same cap.
       if (caps.links !== true || !list.some(hasLinks)) {
-        return { ok: true, list, complete, priorities };
+        return { ok: true, list, complete, priorities, ...placesOf, ...sourcesNote() };
       }
       const graph: ServeTaskView[] = [];
-      const open = { state: ["todo", "progress"] as TaskState[], limit: SERVE_TASK_PAGE };
+      const open = {
+        state: ["todo", "progress"] as TaskState[],
+        limit: SERVE_TASK_PAGE,
+        select: false as const,
+      };
       cursor = undefined;
       for (let page = 0; ; page++) {
         if (page >= SERVE_TASK_PAGES) {
@@ -804,14 +850,14 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         }
         const answer = await tasks.list(cursor === undefined ? open : { ...open, cursor });
         graph.push(...answer.tasks.map(taskViewOf));
-        if (answer.problems.length > 0) complete = false;
+        if (!noteProblems(answer.problems)) complete = false;
         if (answer.next === undefined) {
           if (answer.truncated) complete = false;
           break;
         }
         cursor = answer.next;
       }
-      return { ok: true, list, complete, priorities, graph };
+      return { ok: true, list, complete, priorities, ...placesOf, graph, ...sourcesNote() };
     } catch (error) {
       return { ok: false, reason: `the task list cannot be read: ${messageOf(error)}` };
     }
@@ -846,7 +892,13 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
           tasks = {
             list: listed.list,
             complete: listed.complete,
+            ...(listed.incomplete_sources === undefined
+              ? {}
+              : { incomplete_sources: listed.incomplete_sources }),
             priorities: listed.priorities,
+            ...(listed.priority_places === undefined
+              ? {}
+              : { priority_places: listed.priority_places }),
             ...(listed.graph === undefined ? {} : { graph: listed.graph }),
           };
         } else {

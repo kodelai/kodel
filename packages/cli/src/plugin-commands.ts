@@ -127,10 +127,26 @@ export function summaryText(s: TrustSummary): string {
   return `${lines.join("\n")}\n`;
 }
 
-/** The policies of a source in one line. */
+/** The policies of a source in one line, and its selection under it (read only: the window or settings.yaml change it). */
 function policyLine(v: SourcePolicyView): string {
   const p = v.policies;
-  return `${v.name}  create ${p.create}  transition ${p.transition}  autostart ${autostartText(p.autostart)}${p.from === "settings" ? "  (from the settings, not yet set on the node)" : ""}\n`;
+  const head = `${v.name}  create ${p.create}  transition ${p.transition}  autostart ${autostartText(p.autostart)}${p.from === "settings" ? "  (from the settings, not yet set on the node)" : ""}\n`;
+  return head + selectionLines(v);
+}
+
+/** The selection of a source as a person reads it: by the names kept with it, else by the ids. */
+function selectionLines(v: SourcePolicyView): string {
+  const where = (v.select?.where ?? []).map((c) => {
+    const values = c.values.map((id) =>
+      id === "@me" ? "me" : id === "@none" ? "no value" : (c.labels?.[id] ?? id),
+    );
+    return `${c.name ?? c.field} ${c.op.replace("_", " ")} ${values.join(", ")}`;
+  });
+  const order = (v.select?.order ?? []).map((k) => `${k.name ?? k.field} ${k.dir}`);
+  return (
+    (where.length > 0 ? `  filters  ${where.join("; ")}\n` : "") +
+    (order.length > 0 ? `  order    ${order.join(", then ")}\n` : "")
+  );
 }
 
 function statusLine(s: PluginStatus): string {

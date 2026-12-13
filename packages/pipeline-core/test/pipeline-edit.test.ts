@@ -133,3 +133,140 @@ describe("pe1 the form changes the text", () => {
     expect((error as KodelError).code).toBe("INVALID_ARGUMENTS");
   });
 });
+
+describe("pscr_e a step duplicated from the form", () => {
+  test("pscr_e_a_duplicated_step_is_a_copy_after_it_that_takes_its_way_on", () => {
+    const out = editPipelineText(TEXT, [{ op: "duplicate_step", slug: "write" }]);
+    const spec = parsePipeline(out);
+    expect(spec.nodes.map((n) => n.slug)).toEqual(["write", "write-copy", "build", "look"]);
+    expect(spec.nodes[1]?.kind).toBe("agent");
+    expect(spec.nodes[1]?.params.prompt).toBe("write it");
+    // The copy keeps the comments of the original's lines.
+    expect(out.match(/# the work/g)?.length).toBe(2);
+    expect(spec.edges).toContainEqual({ from: "write", to: "write-copy", when: "passed" });
+    expect(spec.edges).toContainEqual({ from: "write-copy", to: "build", when: "passed" });
+    // Only the original's lines are there twice: the rest of the text is as it was.
+    expect(out.startsWith(TEXT.slice(0, TEXT.indexOf("  - slug: build")))).toBe(true);
+  });
+
+  test("pscr_e_a_duplicate_takes_the_slug_asked_for_or_the_next_free_one", () => {
+    const named = editPipelineText(TEXT, [{ op: "duplicate_step", slug: "build", as: "build-2" }]);
+    expect(parsePipeline(named).nodes.map((n) => n.slug)).toEqual([
+      "write",
+      "build",
+      "build-2",
+      "look",
+    ]);
+    expect(parsePipeline(named).nodes[2]?.params.command).toBe("bun run build");
+    // The copy goes back where its original goes on a failure.
+    expect(parsePipeline(named).edges).toContainEqual({
+      from: "build-2",
+      to: "write",
+      when: "failed",
+    });
+    const twice = editPipelineText(TEXT, [
+      { op: "duplicate_step", slug: "look" },
+      { op: "duplicate_step", slug: "look" },
+    ]);
+    expect(parsePipeline(twice).nodes.map((n) => n.slug)).toEqual([
+      "write",
+      "build",
+      "look",
+      "look-copy-2",
+      "look-copy",
+    ]);
+  });
+
+  test("pscr_e_a_copied_way_is_written_as_a_value_and_adds_no_other_edge", () => {
+    const label = "failed\n  - from: look\n    to: write";
+    const text = TEXT.replace(
+      "  - { from: build, to: write, when: failed }",
+      `  - { from: build, to: write, when: ${JSON.stringify(label)} }`,
+    );
+    const out = editPipelineText(text, [{ op: "duplicate_step", slug: "build" }]);
+    const edges = (parse(out) as { edges: { from: string; to: string; when?: string }[] }).edges;
+    expect(edges).toHaveLength(6);
+    expect(edges).toContainEqual({ from: "build-copy", to: "write", when: label });
+    expect(edges.filter((e) => e.from === "look")).toHaveLength(1);
+  });
+
+  test("pscr_e_a_duplicate_that_does_not_fit_is_refused", () => {
+    expect(() => editPipelineText(TEXT, [{ op: "duplicate_step", slug: "nope" }])).toThrow(
+      'no step "nope"',
+    );
+    expect(() =>
+      editPipelineText(TEXT, [{ op: "duplicate_step", slug: "write", as: "build" }]),
+    ).toThrow("already there");
+    expect(() =>
+      editPipelineText(TEXT, [{ op: "duplicate_step", slug: "write", as: "Bad Slug" }]),
+    ).toThrow("slug");
+  });
+});
+
+describe("pscr_b the reports of a step from the form", () => {
+  test("pscr_b_set_reports_on_a_step", () => {
+    const reports = [
+      { name: "plan.md", language: "Russian", format: "# <title>\n## TL;DR\n" },
+      { name: "shot.png" },
+    ];
+    const added = editPipelineText(TEXT, [
+      { op: "set", path: ["nodes", 0, "reports"], value: reports },
+    ]);
+    // a block list, the skeleton a block scalar: the lines a person would write, and nothing else changed
+    expect(added).toBe(
+      TEXT.replace(
+        "    prompt: write it   # the work\n",
+        [
+          "    prompt: write it   # the work",
+          "    reports:",
+          "      - name: plan.md",
+          "        language: Russian",
+          "        format: |",
+          "          # <title>",
+          "          ## TL;DR",
+          "      - name: shot.png",
+          "",
+        ].join("\n"),
+      ),
+    );
+    expect(parsePipeline(added).nodes[0]?.params.reports).toEqual(reports);
+    // the skeleton changed in place: only its lines
+    const format = editPipelineText(added, [
+      { op: "set", path: ["nodes", 0, "reports", 0, "format"], value: "# <title>\n## Steps\n" },
+    ]);
+    expect(format).toBe(added.replace("          ## TL;DR\n", "          ## Steps\n"));
+    // the whole list replaced: still a block list, the rest as it was
+    const replaced = editPipelineText(added, [
+      { op: "set", path: ["nodes", 0, "reports"], value: [{ name: "notes.md" }] },
+    ]);
+    expect(replaced).toBe(
+      TEXT.replace(
+        "    prompt: write it   # the work\n",
+        "    prompt: write it   # the work\n    reports:\n      - name: notes.md\n",
+      ),
+    );
+    // a comment on the key's line stays; a list written on that line stays on it
+    const commented = added.replace("    reports:\n", "    reports: # what the step keeps\n");
+    expect(
+      editPipelineText(commented, [
+        { op: "set", path: ["nodes", 0, "reports"], value: [{ name: "notes.md" }] },
+      ]),
+    ).toBe(
+      TEXT.replace(
+        "    prompt: write it   # the work\n",
+        "    prompt: write it   # the work\n    reports: # what the step keeps\n      - name: notes.md\n",
+      ),
+    );
+    const flow = TEXT.replace(
+      "    prompt: write it   # the work\n",
+      "    prompt: write it   # the work\n    reports: [{ name: a.md }] # one\n",
+    );
+    expect(
+      editPipelineText(flow, [
+        { op: "set", path: ["nodes", 0, "reports"], value: [{ name: "b.md" }] },
+      ]),
+    ).toBe(flow.replace("[{ name: a.md }]", "[{ name: b.md }]"));
+    // and removed
+    expect(editPipelineText(added, [{ op: "set", path: ["nodes", 0, "reports"] }])).toBe(TEXT);
+  });
+});

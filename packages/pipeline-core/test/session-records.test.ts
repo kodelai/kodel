@@ -138,6 +138,8 @@ describe("session record codec (format v1)", () => {
       "stop:identity.boot",
       // Decision V13: only an agent the host drives has it.
       "agent:driver",
+      // PSCR-C1: only an agent started with an effort (a start's or the config's) has it.
+      "agent:effort",
     ]);
     const shape = (schema: { shape: Record<string, unknown> }, kind: string) =>
       Object.keys(schema.shape).map((k) => `${kind}:${k}`);

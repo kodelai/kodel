@@ -13,6 +13,9 @@ import type {
   ActionAnswer,
   AddPluginInput,
   AgentView,
+  AnalysisTaskView,
+  AnalysisView,
+  AnalyzerSettingsPatch,
   AnswerCheck,
   AskRef,
   AskThread,
@@ -86,9 +89,14 @@ import type {
   RestartResultView,
   RunLinkView,
   RunStopView,
+  SelectConditionView,
   Session,
+  SourceCountView,
   SourcePoliciesInput,
   SourcePolicyView,
+  SourceQueryFieldsView,
+  SourceQueryTargetInput,
+  SourceSelectionView,
   StartResultView,
   StartWorkerAnswer,
   StartWorkerBody,
@@ -605,6 +613,34 @@ export function createNodeClient(options: NodeClientOptions) {
         `/v1/projects/${encodeURIComponent(id)}/plugins/${encodeURIComponent(plugin)}/trust`,
         { hashes },
       ).then((r) => r.plugin),
+    /** The fields a selection of a source may filter and sort by (TASK-NXKZ). */
+    sourceQueryFields: (id: string, target: SourceQueryTargetInput) =>
+      call<{ fields: SourceQueryFieldsView }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(id)}/source-query/fields`,
+        target,
+      ).then((r) => r.fields),
+    /** The values of a field with a long list whose name has `q`. */
+    sourceQueryValues: (id: string, target: SourceQueryTargetInput, field: string, q: string) =>
+      call<{ values: { id: string; name: string; description?: string }[] }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(id)}/source-query/values`,
+        { ...target, field, q },
+      ).then((r) => r.values),
+    /** How many open tasks meet the conditions, of how many open ones. */
+    sourceQueryCount: (id: string, target: SourceQueryTargetInput, where: SelectConditionView[]) =>
+      call<{ count: SourceCountView }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(id)}/source-query/count`,
+        { ...target, where: where.map((c) => ({ field: c.field, op: c.op, values: c.values })) },
+      ).then((r) => r.count),
+    /** Save the selection of a source; an empty one takes it away. */
+    setSourceSelection: (id: string, source: string, selection: SourceSelectionView) =>
+      call<{ source: SourcePolicyView }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(id)}/sources/${encodeURIComponent(source)}/selection`,
+        selection,
+      ).then((r) => r.source),
     untrustPlugin: (id: string, plugin: string) =>
       call<{ ok: true }>(
         "POST",
@@ -840,12 +876,15 @@ export function createNodeClient(options: NodeClientOptions) {
     diff: (
       id: string,
       path: string,
-      options: { since?: { node: string; attempt: number }; full?: boolean } = {},
+      options: { since?: { node: string; attempt: number }; full?: boolean; project?: string } = {},
     ) => {
       const q = new URLSearchParams({ path });
       if (options.since) q.set("since", `${options.since.node}:${options.since.attempt}`);
       if (options.full) q.set("full", "1");
-      return call<{ diff: WebDiff }>("GET", `${run(id)}/diff?${q.toString()}`).then((r) => r.diff);
+      return call<{ diff: WebDiff }>(
+        "GET",
+        `${run(id, options.project)}/diff?${q.toString()}`,
+      ).then((r) => r.diff);
     },
     addComment: (id: string, node: string, attempt: number, c: Comment, project?: string) =>
       call<{ ok: true }>("POST", `${run(id, project)}/comments`, { node, attempt, ...c }),
@@ -872,6 +911,30 @@ export function createNodeClient(options: NodeClientOptions) {
         ...(via === undefined ? {} : { via }),
         ...(head === undefined ? {} : { head }),
       }),
+    /** What the analyzer of `project` keeps of its Backlog (TASK-JVAR). */
+    analysis: (project: string) =>
+      call<{ analysis: AnalysisView }>("GET", `${projectApi(project)}/analysis`).then(
+        (r) => r.analysis,
+      ),
+    /** What the analyzer keeps of one task of `project`. */
+    analysisOf: (key: string, project: string) =>
+      call<AnalysisTaskView & { ok: true }>(
+        "GET",
+        `${projectApi(project)}/analysis/${encodeURIComponent(key)}`,
+      ).then(({ ok: _ok, ...view }) => view),
+    /** Asks the analyzer of `project` to read these tasks, or the whole Backlog, first. */
+    analyze: (keys: "all" | string[], project: string) =>
+      call<{ analysis: AnalysisView }>("POST", `${projectApi(project)}/analysis`, {
+        analyze: keys,
+      }).then((r) => r.analysis),
+    /** A person's change of the analyzer's settings of `project`. */
+    setAnalyzer: (settings: AnalyzerSettingsPatch, project: string) =>
+      call<{ analysis: AnalysisView }>("POST", `${projectApi(project)}/analysis`, {
+        settings,
+      }).then((r) => r.analysis),
+    /** Stops the analyzer's call in `project` and forgets what was asked. */
+    stopAnalysis: (project: string) =>
+      call<{ ok: true }>("POST", `${projectApi(project)}/analysis/stop`).then(() => undefined),
     /** The tasks of the open project, or of `project` (a board of every project reads each without opening it). */
     tasks: (project?: string) =>
       call<{ tasks: TasksLoad }>("GET", tasksApi(project)).then((r) => r.tasks),
@@ -930,11 +993,11 @@ export function createNodeClient(options: NodeClientOptions) {
         flow === undefined ? {} : { flow },
       ),
     /** A task drafted from the run's history, for the person to edit before "Create task from this". */
-    runTaskDraft: (id: string) =>
-      call<{ draft: TaskDraftView }>("GET", `${run(id)}/task/draft`).then((r) => r.draft),
+    runTaskDraft: (id: string, project?: string) =>
+      call<{ draft: TaskDraftView }>("GET", `${run(id, project)}/task/draft`).then((r) => r.draft),
     /** Ties a run made without a task to one: an existing key, or a task made from the edited draft (TS5). */
-    linkRunTask: (id: string, link: TaskLinkInput) =>
-      call<{ result: RunLinkView; created?: string }>("POST", `${run(id)}/task`, link),
+    linkRunTask: (id: string, link: TaskLinkInput, project?: string) =>
+      call<{ result: RunLinkView; created?: string }>("POST", `${run(id, project)}/task`, link),
     /** As `runTaskDraft`, for a session started by hand. */
     workerTaskDraft: (wid: string, project?: string) =>
       call<{ draft: TaskDraftView }>("GET", `${worker(wid, project)}/task/draft`).then(

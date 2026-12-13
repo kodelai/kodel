@@ -48,6 +48,8 @@ export interface WebPipelines {
   proposal(name: string): Promise<PipelineProposalView | undefined>;
   accept(name: string, hash: string): Promise<{ ok: true } | { ok: false; message: string }>;
   discard(name: string): Promise<boolean>;
+  /** The proposals that wait, with the hash an accept sends back: what the node's stream compares. */
+  proposals(): Promise<{ name: string; kind: "new" | "change"; hash: string; at: number }[]>;
 }
 
 const OVER = new Set(["completed", "failed", "canceled"]);
@@ -88,6 +90,7 @@ export function specView(
       return {
         slug: node.slug,
         ...(node.name === undefined ? {} : { name: node.name }),
+        ...(node.description === undefined ? {} : { description: node.description }),
         kind: node.kind,
         params: node.params,
         checks: node.checks.map((c) => ({ kind: c.kind, on_fail: c.on_fail, params: c.params })),
@@ -188,6 +191,16 @@ export function webPipelines(host: LocalPipelineHost): WebPipelines {
   };
 
   return {
+    async proposals() {
+      // A read that fails throws: the stream then skips its tick rather than say every proposal went away.
+      return ((await host.pipelineProposals()) ?? []).map((p) => ({
+        name: p.name,
+        kind: p.kind,
+        hash: hashSource(p.yaml),
+        at: p.proposed_at,
+      }));
+    },
+
     async list() {
       const [{ pipelines, problems }, place, runs, proposals] = await Promise.all([
         host.list(),
@@ -218,7 +231,13 @@ export function webPipelines(host: LocalPipelineHost): WebPipelines {
         place: placeView(place),
         pipelines: views,
         problems: problems.map((p) => ({ file: p.file, message: p.message })),
-        proposals: proposals.map((p) => ({ name: p.name, kind: p.kind, summary: p.summary })),
+        proposals: proposals.map((p) => ({
+          name: p.name,
+          kind: p.kind,
+          summary: p.summary,
+          at: p.proposed_at,
+          hash: hashSource(p.yaml),
+        })),
       };
     },
 
@@ -256,7 +275,7 @@ export function webPipelines(host: LocalPipelineHost): WebPipelines {
       let yaml = given;
       if (edits !== undefined && edits.length > 0) {
         try {
-          yaml = editPipelineText(given, edits);
+          yaml = editPipelineText(given, edits, (node) => labelsOf(host.registry, node));
         } catch (error) {
           if (!(error instanceof KodelError)) throw error;
           return { yaml: given, ok: false, issues: [{ message: error.message, path: [] }] };

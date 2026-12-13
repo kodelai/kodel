@@ -32,7 +32,7 @@ export interface CommandOptions {
    * The sandbox the command runs in (TASK-M4CA) and its area, the working copy it may write; a function is asked at
    * the start and may throw (the sandbox is unavailable): the command then does not run.
    */
-  sandbox?: () => { sandbox: ProcessSandbox; area: string } | undefined;
+  sandbox?: () => { sandbox: ProcessSandbox; area: string; engine?: string } | undefined;
 }
 
 export interface CommandResult {
@@ -194,7 +194,7 @@ export function runCommand(command: string, options: CommandOptions): Promise<Co
     const env = (
       options.inheritEnv === false ? options.env : { ...process.env, ...options.env }
     ) as Record<string, string | undefined>;
-    let boxed: { sandbox: ProcessSandbox; area: string } | undefined;
+    let boxed: { sandbox: ProcessSandbox; area: string; engine?: string } | undefined;
     let run: { argv: string[]; cwd: string; env: Record<string, string> } | undefined;
     try {
       boxed = options.sandbox?.();
@@ -206,6 +206,7 @@ export function runCommand(command: string, options: CommandOptions): Promise<Co
             Object.entries(env).filter((e): e is [string, string] => e[1] !== undefined),
           ),
           area: boxed.area,
+          ...(boxed.engine === undefined ? {} : { engine: boxed.engine }),
         });
       }
     } catch (error) {

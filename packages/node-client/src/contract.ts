@@ -650,11 +650,38 @@ export interface EngineDiff {
 }
 
 /** An engine a session can be started with: its `worker` in the working copy is `sdk`. */
-export interface WorkerEngine {
+/** What the node knows of an engine's program, as `kodel agent doctor` checks it. */
+export interface EngineFactsView {
+  /** Its program is on the node's PATH. */
+  installed: boolean;
+  /** Only for showing. */
+  version?: string;
+  /** Signed in: for the sandbox of the agents when there is one, else the engine's own sign-in. */
+  signed_in: "yes" | "no" | "unknown";
+  /** The command that signs it in for what `signed_in` checked: `kodel agent login <engine>` or the engine's own. */
+  login?: string;
+}
+
+/**
+ * An engine a session or a run can be driven with in a project (`GET /v1/projects/{id}/engines`): every `worker: sdk`
+ * engine of the project, ready or not. A node older than these facts sends only `name`, `default` and `needs_confirm`.
+ */
+export interface WorkerEngine extends Partial<EngineFactsView> {
   name: string;
+  /** The first one ready (claude when it is). */
   default?: true;
   /** Its settings are not the committed ones: starting it needs the person's confirmation. */
   needs_confirm?: true;
+  /** It can be started now; else `why`, in kodel's words. */
+  ready?: boolean;
+  why?: string;
+  /**
+   * The models the window may offer, as the engine itself listed them to the node (the probe the managers use): absent
+   * until it said them. Each `ModelChoice` also names the efforts it takes; the per-engine table of efforts is PSCR-C1's.
+   */
+  models?: ModelChoice[];
+  /** When it said them (ms). */
+  models_at?: number;
 }
 
 export interface StartWorkerBody {
@@ -1116,6 +1143,29 @@ export interface ProjectSettings {
    * (`docs/workspaces.md`, "Keeping the checkout up to date").
    */
   sync?: { enabled: boolean; interval_s: number };
+  /**
+   * Which pipeline takes which task when the node starts tasks on its own (`serve.start` of the project's config,
+   * `docs/serve.md`): the rules in order, the first that matches decides. `start` absent: the config writes no rule
+   * (a project with one pipeline starts its tasks with it); `[]`: it starts nothing on its own. `problem`: the config
+   * cannot be read.
+   */
+  serve?: { start?: ServeStartRule[]; problem?: string };
+}
+
+/** One rule of `serve.start`, as the person wrote it (`docs/serve.md`, "The `serve` block"). */
+export interface ServeStartRule {
+  pipeline: string;
+  /** Kept as it is: a save from the window sends back what it read. */
+  engine?: string;
+  match?: {
+    /** Names of sources of `tasks.sources`. */
+    source?: string[];
+    status?: string[];
+    priority?: string[];
+    parent?: string;
+    /** `required` (the default): a task an agent made or changed waits for `kodel task approve`. */
+    approval?: "required" | "any";
+  };
 }
 
 /** One source of a project's tasks (`tasks.sources`, `docs/tasks.md`). */
@@ -1175,6 +1225,8 @@ export interface PluginView {
   policies?: SourcePoliciesView;
   /** Whether its tracker keeps labels, which an `autostart` condition by labels needs; absent when unread. */
   labels?: boolean;
+  /** Its tracker filters and orders: the card has Filters and Order (TASK-NXKZ). */
+  query?: boolean;
 }
 
 /**
@@ -1200,7 +1252,68 @@ export interface SourcePolicyView {
   name: string;
   kind: string;
   policies: SourcePoliciesView;
+  /** Which of its open tasks it brings and in what order (TASK-NXKZ); absent: all of them. */
+  select?: SourceSelectionView;
 }
+
+/** A condition of a source's selection: a field of the tracker, how it compares, and the values' ids. */
+export interface SelectConditionView {
+  field: string;
+  op: "is" | "any_of" | "none_of";
+  /** The tracker's ids; `@me` is the signed-in user, `@none` "no value". */
+  values: string[];
+  /** The names the field and the values had when it was saved, to show it while the tracker cannot be asked. */
+  name?: string;
+  labels?: Record<string, string>;
+}
+
+export interface SelectSortKeyView {
+  field: string;
+  dir: "asc" | "desc";
+  name?: string;
+}
+
+/** The selection of a task source (`select` of its settings). */
+export interface SourceSelectionView {
+  where?: SelectConditionView[];
+  order?: SelectSortKeyView[];
+}
+
+/** A field a selection may filter or sort by, as the tracker describes it (`POST …/source-query/fields`). */
+export interface SourceQueryFieldView {
+  id: string;
+  name: string;
+  group?: string;
+  kind: "user" | "option" | "label" | "milestone" | "state" | "date" | "number" | "text";
+  multi: boolean;
+  /** Empty: the field only sorts. */
+  ops: ("is" | "any_of" | "none_of")[];
+  values?: { id: string; name: string; description?: string }[];
+  /** Its values are found with `…/source-query/values`. */
+  search_values?: boolean;
+  none_value?: boolean;
+  sort?: { dir: "asc" | "desc"; label: string }[];
+  native: { filter: boolean; sort: boolean };
+}
+
+export interface SourceQueryFieldsView {
+  groups: { id: string; name: string }[];
+  fields: SourceQueryFieldView[];
+  me?: { id: string; name: string };
+  total_hint?: number;
+}
+
+/** How many open tasks meet the conditions, of how many; `exact: false` is "at least". */
+export interface SourceCountView {
+  matched: number;
+  total: number;
+  exact: boolean;
+}
+
+/** Which source a question of the form is about: one of the project's, or the bundled one it is adding. */
+export type SourceQueryTargetInput =
+  | { source: string }
+  | { draft: { kind: string; from: string; options?: Record<string, unknown> } };
 
 /** A person's change of a task source's policies (`POST /v1/projects/{id}/sources/{source}/policies`). */
 export interface SourcePoliciesInput {
@@ -1218,7 +1331,7 @@ export interface PluginDoctorEntryView {
   /** Its tracker answered `verify` with nothing wrong; absent when it was not asked. */
   verified?: boolean;
   problems: {
-    kind: "broken" | "untrusted" | "secrets" | "sign_in" | "verify";
+    kind: "broken" | "untrusted" | "secrets" | "sign_in" | "verify" | "select";
     message: string;
     /** The person's command that fixes it, where there is one. */
     command?: string;
@@ -1264,6 +1377,8 @@ export interface AddPluginInput {
   options?: Record<string, unknown>;
   create?: TaskSourcePolicy;
   transition?: TaskSourcePolicy;
+  /** The selection it starts with (TASK-NXKZ). */
+  select?: SourceSelectionView;
 }
 
 /** A connector's transport as the catalog keeps it: secrets by name (`${secret:NAME}`), never a value (TASK-YX58). */
@@ -1503,6 +1618,8 @@ export interface ProjectSettingsPatch {
   repositories?: { name: string; default_branch: string }[];
   /** `interval_s` from 10 to 86400. */
   sync?: { enabled?: boolean; interval_s?: number };
+  /** The rules given replace the whole list, in their order; `[]`: start nothing; `null`: no rule written. */
+  serve?: { start: ServeStartRule[] | null };
 }
 
 /** The settings as the node read them, and what the screen needs to show them. */
@@ -1720,12 +1837,30 @@ export interface PipelineCheckSpec {
   params: Record<string, unknown>;
 }
 
+/**
+ * One report of an agent step (`params.reports`): an attachment the step is asked to keep with the run. A
+ * recommendation in the step's text, not a check.
+ */
+export interface PipelineReportSpec {
+  /** The attachment's name, such as `plan.md` or `shot.png`. */
+  name: string;
+  /** The skeleton the report follows, the person's text; only for a text report. */
+  format?: string;
+  /** The language to write it in, free text; only for a text report. */
+  language?: string;
+}
+
 /** One step as the engine reads it, with the labels it can end with. */
 export interface PipelineNodeSpec {
   slug: string;
   name?: string;
+  /** One line on what the step does, as the pipeline says it; absent when it says none. */
+  description?: string;
   kind: PipelineNodeKind;
-  /** Kind-specific: `prompt`, `command`, `instructions`, `model`, `engine`, `fresh_context`, `outcomes`, `results`. */
+  /**
+   * Kind-specific: `prompt`, `command`, `instructions`, `model`, `engine`, `fresh_context`, `outcomes`, `results`,
+   * `reports` (`PipelineReportSpec[]`).
+   */
   params: Record<string, unknown>;
   checks: PipelineCheckSpec[];
   timeout?: number;
@@ -1798,6 +1933,20 @@ export interface PipelineProposalSummary {
   name: string;
   kind: "new" | "change";
   summary: string;
+  /** When it was proposed (ms). */
+  at?: number;
+  /** The hash an accept sends back (`POST …/proposals/{name}/accept`): a new one is a new text. */
+  hash?: string;
+}
+
+/**
+ * `event: pipeline_proposals` on `/v1/events`: the pipelines an agent proposed in a project (the manager too,
+ * `pipeline_propose_change`), sent when the list changes: a new one, another text under the same name (another
+ * `hash`), one accepted or dropped. The last list of each project is sent when a page connects.
+ */
+export interface PipelineProposalsEvent {
+  project: string;
+  proposals: { name: string; kind: "new" | "change"; hash: string; at: number }[];
 }
 
 export interface PipelinePlaceView {
@@ -1855,12 +2004,14 @@ export interface PipelineNodeChange {
 
 /**
  * A change the form makes to the text: a value set or removed at a path (`["nodes", 2, "prompt"]`), a step added
- * after another, a step removed. The node applies it to the text, its comments kept, and checks the result.
+ * after another, a step removed or duplicated. The node applies it to the text, its comments kept, and checks the result.
  */
 export type PipelineEdit =
   | { op: "set"; path: (string | number)[]; value?: unknown }
   | { op: "add_step"; after: string; slug: string; kind: string }
-  | { op: "remove_step"; slug: string };
+  | { op: "remove_step"; slug: string }
+  /** A copy of a step right after it, under `as` or the first free `<slug>-copy`. */
+  | { op: "duplicate_step"; slug: string; as?: string };
 
 /** The engine's reading of a text the person edits: what is wrong, or the steps it makes. */
 export interface PipelineCheckView {
@@ -1894,4 +2045,83 @@ export interface PipelineProposalView {
   /** Why it cannot be accepted. */
   refused?: string;
   redacted?: boolean;
+}
+
+// The analyzer of a project (TASK-JVAR, `docs/analyzer.md`).
+
+/** The analyzer's settings, as the node keeps them. */
+export interface AnalyzerSettingsView {
+  v: number;
+  enabled: boolean;
+  engine: "claude" | "codex" | "opencode";
+  model?: string;
+  effort?: Effort;
+  /** How many tasks at the top of the Backlog it keeps analyzed. */
+  ahead: number;
+  /** The person's prompt; absent: kodel's default. */
+  prompt?: string;
+  changed_at?: string;
+  changed_by?: string;
+}
+
+/** A person's change of the analyzer's settings; `null` clears `model`, `effort` or `prompt`. */
+export interface AnalyzerSettingsPatch {
+  enabled?: boolean;
+  engine?: AnalyzerSettingsView["engine"];
+  model?: string | null;
+  effort?: Effort | null;
+  ahead?: number;
+  prompt?: string | null;
+}
+
+/** One task of the Backlog as the analyzer sees it. */
+export interface AnalysisMark {
+  key: string;
+  /** `changed`: its tracker says it changed since it was read, not yet compared; `stale`: its text is about an older task. */
+  status: "none" | "done" | "stale" | "failed" | "changed";
+  /** Inside the top `ahead`. */
+  window: boolean;
+  analyzed_at?: string;
+  other_prompt?: boolean;
+  /** The first lines of the text. */
+  peek?: string;
+  last_failure?: { at: string; problem: string };
+}
+
+export interface AnalysisView {
+  settings: AnalyzerSettingsView;
+  default_prompt: string;
+  signed_in?: boolean;
+  sandbox: "none" | "disk" | "docker";
+  backlog: number;
+  ready: number;
+  not_analyzed: number;
+  marks: AnalysisMark[];
+  running?: string;
+  queued: string[];
+  stopped?: { kind: "broken" | "cap"; why: string; at: string };
+  calls_24h: number;
+  cap: number;
+  usd_per_call?: number;
+  tasks_unreadable?: boolean;
+}
+
+/** What the analyzer keeps of one task. */
+export interface AnalysisRecordView {
+  status: "done" | "pending" | "failed";
+  text?: string;
+  analyzed_at?: string;
+  commit?: string;
+  trigger?: "auto" | "manual";
+  engine?: AnalyzerSettingsView["engine"];
+  model?: string;
+  effort?: Effort;
+  usage?: { input?: number; output?: number; total?: number; usd?: number; estimated?: boolean };
+  last_failure?: { at: string; problem: string; kind: "engine" | "task" };
+}
+
+export interface AnalysisTaskView {
+  record?: AnalysisRecordView;
+  fresh: boolean;
+  other_prompt: boolean;
 }

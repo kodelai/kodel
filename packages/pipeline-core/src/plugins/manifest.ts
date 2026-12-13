@@ -196,6 +196,7 @@ function checkCapabilities(value: unknown, issues: string[]): TaskAdapterCapabil
     "provenance",
     "links",
     "labels",
+    "query",
   ]);
   for (const key of Object.keys(value)) {
     if (!known.has(key)) issues.push(`tasks.capabilities.${key} is not a capability`);
@@ -228,6 +229,7 @@ function checkCapabilities(value: unknown, issues: string[]): TaskAdapterCapabil
   if (value.provenance !== undefined) caps.provenance = flag("provenance", false);
   if (value.links !== undefined) caps.links = flag("links", false);
   if (value.labels !== undefined) caps.labels = flag("labels", false);
+  if (value.query !== undefined) caps.query = flag("query", false);
   return caps;
 }
 

@@ -52,10 +52,12 @@ import {
   QUESTION_LIMITS,
   redactText,
 } from "@kodel-ai/pipeline-core";
+import { analyzerSettingsPatchSchema } from "@kodel-ai/pipeline-core/analysis";
 import {
   MANAGER_IDLE_STOP_S,
   MANAGER_INSTRUCTIONS_BYTES,
   PROJECT_ID_PATTERN,
+  type StoredSelection,
 } from "@kodel-ai/pipeline-core/node";
 import type { RunFeedAnswer } from "@kodel-ai/run-feed";
 import { z } from "zod";
@@ -66,6 +68,7 @@ import type { WebWorkspaces } from "../manager-workspaces";
 import type { ManualRestartResult } from "../manual-restart";
 import type { ManualCheck, ManualStartResult } from "../manual-start";
 import type { ManualStopResult } from "../manual-stop";
+import type { AnalyzerService } from "../node/analyzer";
 import type { SelfUpdate } from "../node/self-update";
 import { plain } from "../plain";
 import type { DecisionRequest } from "../tui/decide";
@@ -102,11 +105,12 @@ import { ForwardRefusal, type WebForwards } from "./forwards-api";
 import type { NodeMcpAccess } from "./mcp-access";
 import type { NodeWebSource, SettleStatus } from "./node-web";
 import { redactDeep, type WebPipelines } from "./pipelines";
-import type { AddPluginBody, NodePlugins, PolicyBody } from "./plugins";
+import type { AddPluginBody, NodePlugins, PolicyBody, SourceQueryTarget } from "./plugins";
 import type { WebRepositories } from "./repositories";
 import type { RunFeedStream } from "./run-feed";
 import {
   ADMIN_ROUTES,
+  ANALYSIS_ROUTES,
   CONNECTOR_ROUTES,
   isMcpRoute,
   MCP_ACCESS_ROUTES,
@@ -341,6 +345,8 @@ export interface HandlerOptions {
   };
   /** The node's update of its own kodel (`--self-update`); absent, the routes are not found. */
   selfUpdate?: SelfUpdate;
+  /** The node's analyzer (TASK-JVAR); without it the routes of a project's analysis answer 404. */
+  analysis?: AnalyzerService;
   /** Pauses or resumes the queue of the node or of a project (the registry); absent (the demo) the routes are not found. */
   autostart?: (input: {
     project?: string;
@@ -388,6 +394,19 @@ const newTaskBody = z.object({
 
 const TASK_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 
+/** What a person asks of a project's analyzer: an analysis of some tasks, or a change of its settings. */
+const analysisBody = z.union([
+  z
+    .object({
+      analyze: z.union([z.literal("all"), z.array(z.string().regex(TASK_KEY)).min(1).max(500)]),
+    })
+    .strict(),
+  z.object({ settings: analyzerSettingsPatchSchema }).strict(),
+]);
+
+/** How long the list of a project's engines waits for the models the engines are being asked for. */
+const MODELS_WAIT_MS = 1_500;
+
 /** A pipeline's text as the window sends it: at most what an agent may propose. */
 const PIPELINE_TEXT = z
   .string()
@@ -408,6 +427,13 @@ const pipelineEdit = z.discriminatedUnion("op", [
     })
     .strict(),
   z.object({ op: z.literal("remove_step"), slug: z.string().regex(PIPELINE_NAME) }).strict(),
+  z
+    .object({
+      op: z.literal("duplicate_step"),
+      slug: z.string().regex(PIPELINE_NAME),
+      as: z.string().max(63).optional(),
+    })
+    .strict(),
 ]);
 const pipelineCheckBody = z
   .object({
@@ -653,6 +679,40 @@ const addPluginBody = z
     options: z.record(z.unknown()).optional(),
     create: policy.optional(),
     transition: policy.optional(),
+    select: z.record(z.unknown()).optional(),
+  })
+  .strict();
+/** The source a question of a form is about: one of the project's, or the bundled one it is adding (TASK-NXKZ). */
+const queryTarget = {
+  source: z
+    .string()
+    .regex(/^[a-z][a-z0-9_-]{0,31}$/)
+    .optional(),
+  draft: z
+    .object({
+      kind: z.string().regex(/^plugin:[a-z][a-z0-9-]{1,30}$/),
+      from: z.string().min(1).max(2_000),
+      options: z.record(z.unknown()).optional(),
+    })
+    .strict()
+    .optional(),
+};
+const oneTarget = (b: { source?: string; draft?: unknown }) =>
+  (b.source === undefined) !== (b.draft === undefined);
+const queryFieldsBody = z.object(queryTarget).strict().refine(oneTarget);
+const queryValuesBody = z
+  .object({ ...queryTarget, field: z.string().min(1).max(100), q: z.string().max(100).optional() })
+  .strict()
+  .refine(oneTarget);
+const queryCountBody = z
+  .object({ ...queryTarget, where: z.array(z.unknown()).max(20) })
+  .strict()
+  .refine(oneTarget);
+/** The selection as the form saves it; the settings check its shape and limits when it is written. */
+const selectionBody = z
+  .object({
+    where: z.array(z.record(z.unknown())).max(20).optional(),
+    order: z.array(z.record(z.unknown())).max(5).optional(),
   })
   .strict();
 const updatePluginBody = z.object({ ref: z.string().min(1).max(200).optional() }).strict();
@@ -769,6 +829,12 @@ const settingsBody = z
     pipelines: z.record(z.unknown()).optional(),
     repositories: z.array(z.record(z.unknown())).optional(),
     sync: z.record(z.unknown()).optional(),
+    // Of the `serve` block only its `start` rules: the rest is the config's (`docs/serve.md`).
+    serve: z
+      .object({ start: z.unknown() })
+      .strict()
+      .refine((serve) => serve.start !== undefined)
+      .optional(),
   })
   .strict()
   .refine((b) => Object.keys(b).length > 0);
@@ -997,6 +1063,8 @@ function projectRoutes(
   clock: () => number,
   id: string,
   noteCard?: (note: CardNote) => Promise<unknown>,
+  /** The node's managers: the models each engine listed to them (`GET …/engines`). */
+  managers?: () => ManagerService | undefined,
 ): ProjectRoute {
   /** The checks a device asked for, by flow: a decision writes only what was checked. */
   const flows = new Map<
@@ -1559,6 +1627,8 @@ function projectRoutes(
           ...(body.reason === undefined || body.reason === "" ? {} : { reason: body.reason }),
           ...(body.comments === undefined ? {} : { comments: body.comments }),
           ...(body.head === undefined ? {} : { head: body.head }),
+          // A page approves the commit it showed: a gate a merge stands on is not approved without it.
+          headRequired: true,
           ...(isLocal(device) ? { source: "local" as const } : {}),
         };
         const result = await api.check(runId, decision);
@@ -2117,6 +2187,18 @@ function projectRoutes(
         if (!api.pipelines) return noPipelines();
         const body = parse(proposalAcceptBody, request.body);
         if (!body) return fail(400, "bad_request", "Say which version of the proposal you accept.");
+        // A proposal shown redacted is not what would be written: it is accepted where its text is seen whole.
+        const found = await api.pipelines.proposal(params.name ?? "");
+        if (found !== undefined) {
+          const shown = redactDeep(found, redact);
+          if (shown.yaml !== found.yaml || shown.base_yaml !== found.base_yaml) {
+            return fail(
+              409,
+              "redacted",
+              `This proposal holds text that is shown redacted here: look at it and accept it at the node's machine with "kodel pipeline proposals apply ${params.name ?? ""}".`,
+            );
+          }
+        }
         const done = await api.pipelines.accept(params.name ?? "", body.hash);
         if (!done.ok) return fail(409, "refused", redact(done.message));
         audit(`${whoOf(device)} accepted the proposed pipeline ${params.name ?? ""}`);
@@ -2133,9 +2215,31 @@ function projectRoutes(
       case "GET /v1/projects/{id}/engines": {
         if (!api.workers) return fail(403, "read_only", "Sessions cannot be started here.");
         const found = await api.workers.engines();
-        return found.ok
-          ? json(200, { ok: true, engines: found.engines })
-          : fail(409, "refused", redact(found.reason));
+        if (!found.ok) return fail(409, "refused", redact(found.reason));
+        // The models each engine listed to the node: the probe of the managers, the same program and account.
+        // Only what is known by now: a model probe that runs is not waited for long, the list comes back without it.
+        let timer: Parameters<typeof clearTimeout>[0];
+        const listed = await Promise.race([
+          managers?.()
+            ?.engines()
+            .catch(() => undefined),
+          new Promise<undefined>((resolve) => {
+            timer = setTimeout(resolve, MODELS_WAIT_MS);
+          }),
+        ]).finally(() => clearTimeout(timer));
+        return json(200, {
+          ok: true,
+          engines: found.engines.map((engine) => {
+            const probed = listed?.find((one) => one.name === engine.name);
+            return probed?.models === undefined || engine.ready === false
+              ? engine
+              : {
+                  ...engine,
+                  models: probed.models,
+                  ...(probed.models_at === undefined ? {} : { models_at: probed.models_at }),
+                };
+          }),
+        });
       }
       case "POST /v1/projects/{id}/runs/{run}/ack/check": {
         if (!api.handEdit) return fail(403, "read_only", "Runs cannot be accepted here.");
@@ -2514,6 +2618,7 @@ export function createHandler(options: HandlerOptions): Handler {
           );
         }
       },
+      () => source.managers?.(),
     );
     routes.set(project.id, { api: project.api, run });
     return run;
@@ -3078,6 +3183,44 @@ export function createHandler(options: HandlerOptions): Handler {
             : undefined,
         );
       }
+      case "POST /v1/projects/{id}/source-query/fields": {
+        const body = parseStrict(queryFieldsBody, request.body);
+        if (!body) return bad();
+        return answer(await plugins.queryFields(id, body as SourceQueryTarget));
+      }
+      case "POST /v1/projects/{id}/source-query/values": {
+        const body = parseStrict(queryValuesBody, request.body);
+        if (!body) return bad();
+        const { field, q, ...rest } = body;
+        return answer(await plugins.queryValues(id, rest as SourceQueryTarget, field, q ?? ""));
+      }
+      case "POST /v1/projects/{id}/source-query/count": {
+        const body = parseStrict(queryCountBody, request.body);
+        if (!body) return bad();
+        const { where, ...rest } = body;
+        return answer(await plugins.count(id, rest as SourceQueryTarget, where));
+      }
+      case "POST /v1/projects/{id}/sources/{source}/selection": {
+        const source = params.source ?? "";
+        if (!SOURCE_NAME_PATTERN.test(source))
+          return fail(404, "not_found", "No such task source.");
+        const body = parseStrict(selectionBody, request.body);
+        if (!body) return bad();
+        const empty = (body.where?.length ?? 0) + (body.order?.length ?? 0) === 0;
+        const r = await plugins.selection(
+          id,
+          source,
+          empty ? undefined : (body as unknown as StoredSelection),
+        );
+        return answer(
+          r,
+          r.ok
+            ? empty
+              ? `took away the selection of the task source ${source}`
+              : `changed the selection of the task source ${source}: ${body.where?.length ?? 0} conditions, ${body.order?.length ?? 0} sort keys`
+            : undefined,
+        );
+      }
       default:
         return fail(404, "not_found", "No such thing.");
     }
@@ -3533,6 +3676,54 @@ export function createHandler(options: HandlerOptions): Handler {
     return json(200, { ok: true, ...(pause === undefined ? {} : { paused: pause }) });
   };
 
+  /** A project's analyzer (TASK-JVAR): it only annotates, so a paired device reads it and asks for it. */
+  const analysisRoute = async (
+    key: RouteKey,
+    request: WebRequest,
+    device: Device,
+    params: Record<string, string>,
+  ): Promise<WebResponse> => {
+    const analysis = options.analysis;
+    if (!analysis) return fail(404, "not_found", "This node has no analyzer.");
+    const id = params.id ?? "";
+    const who = callerOf(device, request);
+    switch (key) {
+      case "GET /v1/projects/{id}/analysis":
+        return json(200, { ok: true, analysis: await analysis.view(id) });
+      case "GET /v1/projects/{id}/analysis/{key}": {
+        const taskKey = params.key ?? "";
+        if (!TASK_KEY.test(taskKey)) return fail(400, "bad_request", "Which task?");
+        return json(200, { ok: true, ...(await analysis.task(id, taskKey)) });
+      }
+      case "POST /v1/projects/{id}/analysis/stop":
+        await analysis.stop(id);
+        options.audit(`${who} stopped the analyzer`, id);
+        return json(200, { ok: true });
+      case "POST /v1/projects/{id}/analysis": {
+        const body = parseStrict(analysisBody, request.body);
+        if (!body)
+          return fail(
+            400,
+            "bad_request",
+            "The request does not say what to analyze or which settings.",
+          );
+        try {
+          const view = await analysis.request(id, body, who);
+          options.audit(
+            "settings" in body
+              ? `${who} changed the analyzer's settings (${Object.keys(body.settings).sort().join(", ") || "nothing"})`
+              : `${who} asked the analyzer for ${body.analyze === "all" ? "the whole Backlog" : `${body.analyze.length} task(s)`}`,
+            id,
+          );
+          return json(200, { ok: true, analysis: view });
+        } catch (error) {
+          return fail(409, "refused", redactText(messageOf(error)));
+        }
+      }
+    }
+    return fail(404, "not_found", "No such route.");
+  };
+
   const handle = async (request: WebRequest): Promise<WebResponse> => {
     // The project the request is for, once known: an error of its routes is redacted by its own rules too.
     let own: ((text: string) => string) | undefined;
@@ -3579,6 +3770,7 @@ export function createHandler(options: HandlerOptions): Handler {
       if (PLUGIN_DEV_ROUTES.has(key)) return await pluginDevRoute(key, request, device, params);
       if (!project) return fail(404, "unknown_project", "No project is served under this id.");
       own = project.redact;
+      if (ANALYSIS_ROUTES.has(key)) return await analysisRoute(key, request, device, params);
       return await routesOf(project)(key, request, device, params);
     } catch (error) {
       const text = messageOf(error);

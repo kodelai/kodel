@@ -25,6 +25,9 @@ const TASK_METHODS = [
   "update",
   "verify",
   "approve",
+  "queryFields",
+  "queryValues",
+  "count",
 ];
 const CODE_METHODS = [
   "resolveRepo",

@@ -135,6 +135,12 @@ export const SCOPE = [
   // outside a plugin's trust and only a person changes.
   { method: "GET", path: `${P}/plugins/doctor`, auth: "device" },
   { method: "POST", path: `${P}/sources/{source}/policies`, auth: "device" },
+  // The selection of a task source (TASK-NXKZ): the fields, values and count its form asks for (POST: the body may
+  // carry a source that is not added yet), and the person's change of it.
+  { method: "POST", path: `${P}/source-query/fields`, auth: "device" },
+  { method: "POST", path: `${P}/source-query/values`, auth: "device" },
+  { method: "POST", path: `${P}/source-query/count`, auth: "device" },
+  { method: "POST", path: `${P}/sources/{source}/selection`, auth: "device" },
   // The secrets of a project (TASK-PSBC): written by the person, used by name, never sent back.
   { method: "GET", path: `${P}/secrets`, auth: "device" },
   { method: "POST", path: `${P}/secrets`, auth: "device" },
@@ -216,6 +222,11 @@ export const SCOPE = [
   { method: "GET", path: `${P}/proposals/{name}`, auth: "device" },
   { method: "POST", path: `${P}/proposals/{name}/accept`, auth: "device" },
   { method: "POST", path: `${P}/proposals/{name}/discard`, auth: "device" },
+  // The analyzer of the project (TASK-JVAR): what it keeps of the Backlog, a person's requests and its settings.
+  { method: "GET", path: `${P}/analysis`, auth: "device" },
+  { method: "POST", path: `${P}/analysis`, auth: "device" },
+  { method: "POST", path: `${P}/analysis/stop`, auth: "device" },
+  { method: "GET", path: `${P}/analysis/{key}`, auth: "device" },
   { method: "GET", path: `${P}/tasks`, auth: "device" },
   { method: "POST", path: `${P}/tasks`, auth: "device" },
   { method: "GET", path: `${P}/tasks/{key}`, auth: "device" },
@@ -301,6 +312,10 @@ export const PLUGIN_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   `POST ${P}/plugins/{plugin}/untrust`,
   `GET ${P}/plugins/doctor`,
   `POST ${P}/sources/{source}/policies`,
+  `POST ${P}/source-query/fields`,
+  `POST ${P}/source-query/values`,
+  `POST ${P}/source-query/count`,
+  `POST ${P}/sources/{source}/selection`,
   `GET ${P}/secrets`,
   `POST ${P}/secrets`,
   `DELETE ${P}/secrets/{name}`,
@@ -338,6 +353,13 @@ export const PLUGIN_DEV_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "POST /v1/node/plugins/dev/{plugin}/sessions/{session}/send",
   "POST /v1/node/plugins/dev/{plugin}/sessions/{session}/interrupt",
   "POST /v1/node/plugins/dev/{plugin}/sessions/{session}/stop",
+]);
+/** The routes of a project's analyzer: answered by the node's analyzer (`node/analyzer.ts`, TASK-JVAR). */
+export const ANALYSIS_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  `GET ${P}/analysis`,
+  `POST ${P}/analysis`,
+  `POST ${P}/analysis/stop`,
+  `GET ${P}/analysis/{key}`,
 ]);
 export const isMcpRoute = (key: RouteKey): boolean => key.endsWith(" /v1/node/mcp");
 /** The routes of the node's MCP access: answered by `web/mcp-access.ts`. */

@@ -53,6 +53,9 @@ Scenarios (`claude-code.test.ts`, `claude-code-scenarios.test.ts`; the pipelines
 - a node that wants a report gets one in the shape it asked for;
 - a task that already ran to its end is not silently run again.
 
+A step that names its reports (`claude-code-reports.test.ts`, PSCR-B): the agent keeps each with the run, follows
+the skeleton's headings in order and fills them in rather than copying the lines that describe a section.
+
 Scenarios of the task tools (`claude-code-tasks.test.ts`; the helpers are in `tasks-harness.ts`, which also
 turns tasks on in the sandbox's config and seeds tasks before the agent starts):
 

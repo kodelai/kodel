@@ -950,3 +950,51 @@ describe("t47 kodel agent start --resume", () => {
     expect(refused.attaches).toEqual([]);
   });
 });
+
+describe("pscr_c1 kodel agent start --effort", () => {
+  test("pscr_c1_agent_start_effort_flag", async () => {
+    const preflights: PreflightInput[] = [];
+    class Watching extends FakeLauncher {
+      override async preflight(input: PreflightInput) {
+        preflights.push(input);
+        return super.preflight(input);
+      }
+    }
+    const launcher = new Watching();
+    const r = await start({ launcher }, "--pipeline", "one", "--effort", "high", "Add a flag");
+    expect(r.code, r.err).toBe(0);
+    expect(preflights[0]?.effort).toBe("high");
+    expect(launcher.starts[0]?.effort).toBe("high");
+    // Not an effort at all: refused by the flag, before anything is read.
+    const bad = await start({ launcher }, "--pipeline", "one", "--effort", "turbo", "x");
+    expect(bad.code).toBe(1);
+    expect(bad.err).toContain("turbo is not an effort");
+    // A session of a person's own takes the flags of terminal.command, not this one.
+    const own = await start({ launcher }, "--effort", "high", "hello");
+    expect(own.code).toBe(1);
+    expect(own.err).toContain("--effort is for the agent of a run (--pipeline)");
+  }, 30_000);
+
+  test("pscr_c1_bad_effort_makes_no_run", async () => {
+    const term = new AttachableScripted();
+    const r = await start(
+      { sessions: term, launcher: sessionLauncher(term, "terminal") },
+      "--pipeline",
+      "one",
+      "--effort",
+      "minimal",
+      "--bg",
+      "Add a flag",
+    );
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("claude does not take the effort minimal");
+    expect((await host().runSummaries()).length).toBe(0);
+    expect(term.specs).toEqual([]);
+  }, 30_000);
+
+  test("pscr_c1_agent_start_resume_refuses_effort", async () => {
+    const r = await start({}, "--resume", "kw-x", "--effort", "high");
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("--resume takes no --effort: the agent keeps the effort of its run");
+  });
+});

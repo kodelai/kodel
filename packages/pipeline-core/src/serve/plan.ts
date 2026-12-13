@@ -9,7 +9,7 @@
  */
 import type { RunStatus } from "../run";
 import { order, startPolicy, workerPolicy } from "../schedule/queue";
-import { rank } from "../schedule/rank";
+import { type PriorityPlaces, rank } from "../schedule/rank";
 import { type Readiness, readinessWords, ready } from "../schedule/ready";
 import { autostartAdmits, defaultAutostart, type SourceAutostart } from "../task-autostart";
 import { type DependencyRef, TASK_LIMITS, type TaskState } from "../tasks";
@@ -215,7 +215,11 @@ export interface ServeInput {
   tasks?: {
     list: ServeTaskView[];
     complete: boolean;
+    /** Sources whose read had a problem: none of their tasks starts in this cycle, the others' do. */
+    incomplete_sources?: string[];
     priorities: string[];
+    /** Where each source's priorities stand in `priorities`, when several sources have them (TASK-NXKZ). */
+    priority_places?: PriorityPlaces;
     /** Every open task, read without the rule filter when a listed task has a link: the order counts them all. */
     graph?: ServeTaskView[];
   };
@@ -1017,6 +1021,7 @@ export function planServe(input: ServeInput): ServePlan {
     const ranks = rank(
       (input.tasks.graph ?? input.tasks.list).map((task, place) => ({ ...task, order: place })),
       priorities,
+      input.tasks.priority_places,
     );
     const admitted: {
       key: string;
@@ -1024,7 +1029,9 @@ export function planServe(input: ServeInput): ServePlan {
       task: ServeTaskView;
       rule: ServeStartRule;
     }[] = [];
+    const heldSources = new Set(input.tasks.incomplete_sources ?? []);
     for (const task of input.tasks.list) {
+      if (task.source !== undefined && heldSources.has(task.source)) continue;
       if (!autostartAdmits(autostartOf(input.autostart, task), task)) continue;
       const rule = ruleFor(task, rules.start, input.admission);
       if (rule === undefined) continue;

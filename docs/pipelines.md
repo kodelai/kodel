@@ -44,12 +44,15 @@ replaces (`before`). The versions are under the project's folder of the state ba
 
 - **The list**: the proposals that wait, then a card per pipeline (its description, a strip of its steps, how many
   runs go on it), and a file that does not read as a pipeline with the engine's reason.
-- **A pipeline**: its steps as a diagram from the top down. The main path (the first step, then each step's way on
+- **A pipeline**: its steps as a diagram from the top down; each step's block says its title (`name`, else the slug)
+  and the one line of its `description` (one line, at most 200 characters, words only: changing it redoes no work, and the changes per step of a review
+  do not list it; the diff does). The main path (the first step, then each step's way on
   its success) is the first column; the other branches of a fork stand beside it on the same rows; a step reached on
   another outcome stands to the right of the step it comes from. A way back to an earlier step is a mark on the step
   (`↺ impl`), and a line only for the chosen step. With runs behind it, each step says its median time and how often
   it fails (over the runs of its present definition). Choosing a step opens its window on the right: its prompt or
-  command, its checks, where each outcome leads, its limits and its history.
+  command, its checks, where each outcome leads, its limits and its history. A step's reports (`reports`,
+  `docs/attachments.md`) are not shown yet; a form changes them in the text as a block list, the skeleton a `|` block.
 - **YAML** and **History**: the text, and the versions the node keeps, each with what restoring it would change.
 - **Edit** starts a draft. The step's window becomes a form (the prompt, the context, the model, the checks' failing
   values, where each outcome leads, a step added after it or removed) and the YAML an editor; both change one text.
