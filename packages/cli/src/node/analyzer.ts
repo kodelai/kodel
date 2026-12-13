@@ -253,8 +253,10 @@ export function createAnalyzerService(deps: AnalyzerServiceDeps): AnalyzerServic
   ): Promise<boolean> {
     const record = await readAnalysisRecord(deps.base, folder, ANALYSIS_SOURCE, item.key);
     const seen = item.changedAt === undefined ? undefined : iso(item.changedAt);
+    // Only a failure of the task waits a day: one of the engine (no sign-in) is over once the engine works, and
+    // three of them in a row stop the analyzer anyway.
     const failedLately =
-      record?.last_failure !== undefined &&
+      record?.last_failure?.kind === "task" &&
       Date.parse(record.last_failure.at) > now - ANALYZER_RETRY_MS;
     if (record !== undefined && seen !== undefined && record.seen_updated_at === seen) {
       if (record.status === "done") return !analysisIsFresh(record) && !failedLately;

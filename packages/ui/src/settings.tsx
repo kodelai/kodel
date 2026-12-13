@@ -7,6 +7,7 @@
 import type { PipelineStore, ProjectSettingsView, TaskStore } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
+import { AnalyzerSection } from "./analyzer";
 import { ProjectConnectorsSection } from "./connectors";
 import { useClient } from "./context";
 import { Picker } from "./picker";
@@ -146,6 +147,7 @@ export function ProjectSettingsScreen(props: {
     sources: "",
     pipelines: "Where the project's pipelines are kept.",
     agents: "How many agents of this project work at once.",
+    analyzer: "",
     repositories: "",
     workspaces: "",
     secrets: "",
@@ -343,6 +345,7 @@ export function ProjectSettingsScreen(props: {
             ) : null}
           </form>
         )}
+        {section === "analyzer" ? <AnalyzerSection project={project} /> : null}
         {section === "sources" ? <PluginsSection project={project} /> : null}
         {section === "secrets" ? <SecretsSection project={project} /> : null}
         {section === "repositories" ? <RepositoriesSection project={project} /> : null}
