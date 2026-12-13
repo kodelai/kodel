@@ -1,3 +1,4 @@
+/** @jsxImportSource preact */
 /**
  * The sign-in of a plugin to its own service, in the plugin's card (TASK-DRME, `docs/plugins.md`, "A sign-in of a
  * plugin's own"): whether you are signed in, and the action that changes it. Signing in opens the service in the
