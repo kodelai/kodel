@@ -10691,7 +10691,7 @@ body:has(.ws.phone) {
 .ws-src-spaces {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 4px 12px;
+  gap: 6px 12px;
 }
 .ws-src-space {
   display: flex;
@@ -10699,6 +10699,7 @@ body:has(.ws.phone) {
   justify-content: flex-start;
   gap: 6px;
   min-width: 0;
+  margin: 0;
 }
 .ws-src-space input {
   flex: none;
