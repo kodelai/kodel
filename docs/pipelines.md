@@ -55,7 +55,7 @@ replaces (`before`). The versions are under the project's folder of the state ba
   **Takes a task** (the rule in words and its place); a click on either lists every rule of the project in order.
   These two only read for now: the rules are changed in the project's config. Under them, how many places the person
   decides, how long a usual run takes and how much of it waits for them, and how many reviewers look at the agent's
-  work. The diagram is one block per step, in the order a run goes, left to right and wrapping (a column on a phone):
+  work. The diagram is one block per step, in the order a run goes, in one row scrolled sideways (a column on a phone):
   the step's title (`name`, else the slug), the one line of its `description` (one line, at most 200 characters, words
   only: changing it redoes no work, and the changes per step of a review do not list it; the diff does), who does it
   by colour (the agent, the person, kodel), and chips for its engine and model, its reviewers (checks of kind

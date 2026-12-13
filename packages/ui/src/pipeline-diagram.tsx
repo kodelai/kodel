@@ -343,7 +343,7 @@ function arcWays(spec: PipelineSpecView, boxes: Map<string, Box>, vertical = fal
         {
           e,
           gap,
-          lane,
+          lane: at,
           path: `M${sx} ${a.y + a.h} V${y} H${tx} V${b.y + b.h + 2}`,
           lx: sx + 4,
           ly: a.y + a.h + 11,
@@ -356,7 +356,7 @@ function arcWays(spec: PipelineSpecView, boxes: Map<string, Box>, vertical = fal
         {
           e,
           gap,
-          lane,
+          lane: at,
           path: `M${sx} ${a.y} V${y} H${tx} V${b.y + b.h + 2}`,
           lx: sx + 4,
           ly: a.y - 4,
@@ -368,7 +368,7 @@ function arcWays(spec: PipelineSpecView, boxes: Map<string, Box>, vertical = fal
       {
         e,
         gap,
-        lane,
+        lane: at,
         path: `M${sx} ${a.y + a.h} V${y} H${tx} V${b.y - 2}`,
         lx: sx + 4,
         ly: a.y + a.h + 11,
