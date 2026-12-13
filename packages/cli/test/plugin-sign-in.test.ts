@@ -382,3 +382,14 @@ describe("TASK-DRME: a plugin's own sign-in", () => {
     });
   });
 });
+
+test("drme_doctor_says_nothing_of_the_sign_in_of_a_plugin_that_is_off", async () => {
+  const { call, add } = await setup();
+  await add();
+  const doctor = bodyOf(await call("GET", "/v1/projects/a/plugins/doctor")) as {
+    doctor: { plugins: { problems: { kind: string }[] }[] };
+  };
+  expect(doctor.doctor.plugins.flatMap((s) => s.problems).map((p) => p.kind)).not.toContain(
+    "sign_in",
+  );
+});

@@ -97,8 +97,8 @@ export async function pluginDoctor(
         message: "it uses the node's GitHub sign-in, and the node is not signed in to GitHub",
       });
     }
-    // A sign-in of the plugin's own (TASK-DRME): the person signs in from the source's card.
-    for (const sign of s.sign_ins ?? []) {
+    // A sign-in of the plugin's own (TASK-DRME): the person signs in from the source's card, once it is on.
+    for (const sign of s.state === "trusted" ? (s.sign_ins ?? []) : []) {
       if (!sign.connected || sign.expired === true) {
         problems.push({
           kind: "sign_in",

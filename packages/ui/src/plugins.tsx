@@ -438,9 +438,14 @@ function SourceCard(props: {
   const locked = readOnly(create, transition);
   const badge = sourceBadge(p, props.doctor);
   const signIns = p?.state === "trusted" ? (p.sign_ins ?? []) : [];
-  // A sign-in of the plugin's own is shown, with its action, by its own row below.
+  // A sign-in of the plugin's own is shown, with its action, by its own row below (once the plugin is on).
+  // Until you sign in, what its check says comes of that alone: the sign-in row says it, with its action.
+  const signedOut = signIns.some((s) => !s.connected || s.expired === true);
   const notices = (props.doctor?.problems ?? []).filter(
-    (x) => x.kind !== "untrusted" && !(x.kind === "sign_in" && signIns.length > 0),
+    (x) =>
+      x.kind !== "untrusted" &&
+      !(x.kind === "sign_in" && (p?.sign_ins ?? []).length > 0) &&
+      !(x.kind === "verify" && signedOut),
   );
 
   const run = async (work: (() => Promise<string | undefined>) | undefined) => {
@@ -471,7 +476,7 @@ function SourceCard(props: {
       {notices.map((x) => (
         <Notice key={`${x.kind}:${x.message}`} tone="bad">
           <span title={x.message}>{problemText(x.message)}</span>
-          {x.kind === "sign_in" || /sign-in|sign in/i.test(x.message) ? (
+          {x.kind === "sign_in" && /GitHub/.test(x.message) ? (
             <a class="ws-btn" href="#/node/github">
               Open the node's GitHub sign-in
             </a>
