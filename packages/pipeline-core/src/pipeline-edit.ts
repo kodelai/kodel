@@ -132,8 +132,36 @@ function keyText(key: string | number): string {
   return inline(key);
 }
 
-/** A value as it follows `key: ` in a block mapping whose keys are at `indent`. */
+const isPlainMap = (value: unknown): value is Record<string, unknown> =>
+  value !== null &&
+  typeof value === "object" &&
+  !Array.isArray(value) &&
+  Object.keys(value).length > 0;
+
+/**
+ * Whether a list is written as a block list of mappings (`- name: plan.md` with the other keys under it), as a person
+ * writes a list of steps' reports, rather than on one line: a list of mappings only.
+ */
+const isBlockList = (value: unknown): value is Record<string, unknown>[] =>
+  Array.isArray(value) && value.length > 0 && value.every(isPlainMap);
+
+/**
+ * A value as it follows `key: ` in a block mapping whose keys are at `indent`. A block list starts with its line
+ * break: it goes right after the colon.
+ */
 function rendered(value: unknown, indent: number): string {
+  if (isBlockList(value)) {
+    const dash = " ".repeat(indent + 2);
+    const lines = value.map((item) =>
+      Object.entries(item)
+        .map(([k, v], i) => {
+          const line = `${i === 0 ? `${dash}- ` : `${dash}  `}${keyText(k)}:${after(v, indent + 4)}`;
+          return line.endsWith("\n") ? line : `${line}\n`;
+        })
+        .join(""),
+    );
+    return `\n${lines.join("")}`;
+  }
   if (typeof value === "string" && value.includes("\n")) {
     const pad = " ".repeat(indent + 2);
     const ends = /\n*$/.exec(value)?.[0].length ?? 0;
@@ -148,6 +176,12 @@ function rendered(value: unknown, indent: number): string {
   }
   return inline(value);
 }
+
+/** A value as it follows `key:`: on the same line after a space, or a block list from the next line. */
+const after = (value: unknown, indent: number): string => {
+  const text = rendered(value, indent);
+  return text.startsWith("\n") ? text : ` ${text}`;
+};
 
 const keyOf = (pair: Pair): unknown => (isScalar(pair.key) ? pair.key.value : pair.key);
 
@@ -520,6 +554,14 @@ function setInText(text: string, doc: Document, path: (string | number)[], value
     if (map.flow && typeof value === "string" && value.includes("\n"))
       return onDocument(doc, path, value);
     const indent = columnOf(text, keyRange[0]);
+    if (!map.flow && isBlockList(value)) {
+      // A block list follows the colon: what was between the key and the old value goes with the value.
+      const colon = text.indexOf(":", keyRange[1]);
+      if (colon < 0 || colon > r[0]) return onDocument(doc, path, value);
+      return splice(text, [
+        { from: colon + 1, to: endOfLine(text, r[1]), text: rendered(value, indent) },
+      ]);
+    }
     let next = map.flow ? inline(value) : rendered(value, indent);
     // A block scalar runs to the end of its last line: what replaces it does too, and a line value ends there.
     const old = text.slice(r[0], r[1]);
@@ -537,7 +579,7 @@ function setInText(text: string, doc: Document, path: (string | number)[], value
   if (!first || end === undefined) return onDocument(doc, path, value);
   const indent = columnOf(text, first[0]);
   const at = endOfLine(text, end);
-  let line = `${" ".repeat(indent)}${keyText(key)}: ${rendered(value, indent)}`;
+  let line = `${" ".repeat(indent)}${keyText(key)}:${after(value, indent)}`;
   if (!line.endsWith("\n")) line += "\n";
   return splice(text, [{ from: at, to: at, text: line }]);
 }

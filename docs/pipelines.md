@@ -51,7 +51,8 @@ replaces (`before`). The versions are under the project's folder of the state ba
   another outcome stands to the right of the step it comes from. A way back to an earlier step is a mark on the step
   (`↺ impl`), and a line only for the chosen step. With runs behind it, each step says its median time and how often
   it fails (over the runs of its present definition). Choosing a step opens its window on the right: its prompt or
-  command, its checks, where each outcome leads, its limits and its history.
+  command, its checks, where each outcome leads, its limits and its history. A step's reports (`reports`,
+  `docs/attachments.md`) are not shown yet; a form changes them in the text as a block list, the skeleton a `|` block.
 - **YAML** and **History**: the text, and the versions the node keeps, each with what restoring it would change.
 - **Edit** starts a draft. The step's window becomes a form (the prompt, the context, the model, the checks' failing
   values, where each outcome leads, a step added after it or removed) and the YAML an editor; both change one text.

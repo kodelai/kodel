@@ -18,8 +18,7 @@ nodes:
     outcomes: [nothing_to_change]
     prompt: |
       Task: {{task}}
-      Read AGENTS.md first. Explore the repository and write an implementation plan. Keep it with
-      the run, not in the repository: write it with `pipeline_attachment_write` as the attachment
+      Read AGENTS.md first. Explore the repository and write an implementation plan, the report
       `plan.md`, and change no file of the project. If you can choose the model of a subagent, do
       the exploring and the writing on the most capable one (fable).
 
@@ -40,86 +39,85 @@ nodes:
       - Contracts: exact, as their consumer sees them: fields, types, an example.
       - Below the line: the code: paths with lines, steps, the variants you rejected.
 
-      The plan, in this order. Do not reorder or rename the sections; a section that does not apply
-      is one line "none" with the reason.
-
-      ```
-      # <title>
-
-      - Task: <its key and title, or "none">
-      - Code: main@<sha7> the plan was written against
-      - Terms: every label the plan uses, in a few words each: AC (an acceptance criterion),
-        TC (a test case), Q (an open question), D (a decision of the person), STEP, R (a rejected
-        finding), X (deferred), and each task key, decision id (T-45) or step name you mention
-
-      ## TL;DR
-      Three to five lines: what is done, what it costs, what is risky.
-
-      ## Open questions
-      ### Q-1. <the question, as one sentence>
-      Context: what part of Kodel this is about and where the question comes from, so that it can be
-      understood without opening the code.
-      Why it matters: what goes differently for a user depending on the answer.
-      - A: ... -> what follows
-      - B: ... -> what follows
-      Recommendation: A, because ...
-      If you approve without answering: A.
-
-      ## Decisions
-      | ID | Decision | Was | Source |
-      Only the person's explicit answers (D-1 ... ; Was: Q-n; Source: the gate and the date).
-
-      ## Behaviour change
-      What changes for a user of Kodel, and what stays as it was.
-
-      ## Acceptance criteria
-      - AC-1: <a condition that can be checked> (source: the task / D-n)
-
-      ## Test cases
-      | ID | Scenario | AC | Level | Test name | Expected |
-      Level: unit / e2e / pty / agent / manual. Every AC has at least one TC. The test name carries
-      the decision id where one applies (t45_...). Expected says "red before the change" where the
-      test is written first.
-
-      ## Contracts
-      Only the subsections that apply, each with its compatibility with older runs, files and
-      clients: MCP tools (name, parameters, answer, error codes, what the model sees); stored
-      formats (`v`, codec, fixture, what a run in flight does); project config and pipeline file;
-      CLI and TUI output (the exact text).
-
-      ## Risks and invariants
-      | Risk | Impact | What we do |
-      Go through the Principles and "Stored data and compatibility" in AGENTS.md: a row for each that
-      applies (does a stored format change? does pipeline-core get I/O? is anything a person
-      decides now open to the agent?).
-
-      ---
-
-      ## Steps
-      - [ ] STEP-1: the tests TC-.., red on the current code
-      - [ ] STEP-2: <an atomic part that can be checked> (TC-..)
-
-      ## Change points
-      | Where (`path:line`) | Now | After |
-
-      ## Rejected review findings
-      - R-1: <the finding, with its role> -> why it does not hold. Empty on the first pass.
-
-      ## Deferred
-      | ID | What | When to come back |
-      Found along the way and out of scope, or set aside by the person (X-n).
-
-      ## Findings in the code
-      What you found and the plan rests on, with paths.
-      ```
-
-      IDs (AC, TC, Q, D, STEP, R, X) run through the whole plan and are never reused: an item taken
-      out stays as a line "AC-6: removed (D-4)".
+      Do not reorder or rename the sections of the plan's format; a section that does not apply is
+      one line "none" with the reason. IDs (AC, TC, Q, D, STEP, R, X) run through the whole plan and
+      are never reused: an item taken out stays as a line "AC-6: removed (D-4)".
 
       If you split the task or cut it down, ask it as a question. If, after looking, the task needs no
       change (it is already done, or already true), write `plan.md` with only the header, the TL;DR
       and the evidence, and complete the step with the outcome nothing_to_change instead of the usual
       one. Do not use it to skip work that is needed.
+    # The plan the person reads at the gate: its skeleton, given to the agent apart from the prompt.
+    reports:
+      - name: plan.md
+        format: |
+          # <title>
+
+          - Task: <its key and title, or "none">
+          - Code: main@<sha7> the plan was written against
+          - Terms: every label the plan uses, in a few words each: AC (an acceptance criterion),
+            TC (a test case), Q (an open question), D (a decision of the person), STEP, R (a rejected
+            finding), X (deferred), and each task key, decision id (T-45) or step name you mention
+
+          ## TL;DR
+          Three to five lines: what is done, what it costs, what is risky.
+
+          ## Open questions
+          ### Q-1. <the question, as one sentence>
+          Context: what part of Kodel this is about and where the question comes from, so that it can be
+          understood without opening the code.
+          Why it matters: what goes differently for a user depending on the answer.
+          - A: ... -> what follows
+          - B: ... -> what follows
+          Recommendation: A, because ...
+          If you approve without answering: A.
+
+          ## Decisions
+          | ID | Decision | Was | Source |
+          Only the person's explicit answers (D-1 ... ; Was: Q-n; Source: the gate and the date).
+
+          ## Behaviour change
+          What changes for a user of Kodel, and what stays as it was.
+
+          ## Acceptance criteria
+          - AC-1: <a condition that can be checked> (source: the task / D-n)
+
+          ## Test cases
+          | ID | Scenario | AC | Level | Test name | Expected |
+          Level: unit / e2e / pty / agent / manual. Every AC has at least one TC. The test name carries
+          the decision id where one applies (t45_...). Expected says "red before the change" where the
+          test is written first.
+
+          ## Contracts
+          Only the subsections that apply, each with its compatibility with older runs, files and
+          clients: MCP tools (name, parameters, answer, error codes, what the model sees); stored
+          formats (`v`, codec, fixture, what a run in flight does); project config and pipeline file;
+          CLI and TUI output (the exact text).
+
+          ## Risks and invariants
+          | Risk | Impact | What we do |
+          Go through the Principles and "Stored data and compatibility" in AGENTS.md: a row for each that
+          applies (does a stored format change? does pipeline-core get I/O? is anything a person
+          decides now open to the agent?).
+
+          ---
+
+          ## Steps
+          - [ ] STEP-1: the tests TC-.., red on the current code
+          - [ ] STEP-2: <an atomic part that can be checked> (TC-..)
+
+          ## Change points
+          | Where (`path:line`) | Now | After |
+
+          ## Rejected review findings
+          - R-1: <the finding, with its role> -> why it does not hold. Empty on the first pass.
+
+          ## Deferred
+          | ID | What | When to come back |
+          Found along the way and out of scope, or set aside by the person (X-n).
+
+          ## Findings in the code
+          What you found and the plan rests on, with paths.
     checks:
       - { kind: attachment, name: plan.md, min_lines: 10 }
 
@@ -183,6 +181,8 @@ nodes:
       design that meets the task: if a finding shows a piece is only nice to have, cut it and ask it
       as a question. Keep the sections, their order and the IDs; keep the part above `---` to two
       screens.
+    # A new version of the same report: it keeps the sections of the stored one.
+    reports: [{ name: plan.md }]
     checks:
       - { kind: attachment, name: plan.md }
 
@@ -245,6 +245,8 @@ nodes:
          what is taken without an answer.
       3. A summary of five lines at most: what is done, the main risks, what the critique found and
          what became of it, and what you rejected.
+    # A new version of the same report: it keeps the sections of the stored one.
+    reports: [{ name: plan.md }]
     checks:
       - { kind: attachment, name: plan.md }
 

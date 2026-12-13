@@ -170,6 +170,43 @@ file still verifies. `min_lines` is for a text and counts the stored (redacted) 
 - On a host that keeps no attachments the kind is unknown, so a pipeline with it is refused at
   `pipeline_start` and at every accept; no step waits for a check that cannot run.
 
+## Reports of a step
+
+An agent step may name what it keeps with the run, each with the skeleton it follows and its language:
+
+```yaml
+- slug: plan
+  kind: agent
+  prompt: Explore the repository and write an implementation plan.
+  reports:
+    - name: plan.md
+      language: Russian, code in English
+      format: |
+        # <title>
+        ## TL;DR
+        Three to five lines: what is done, what it costs, what is risky.
+        ## Open questions
+    - name: risks.md
+      format: |
+        | Risk | Impact | What we do |
+    - name: architecture.png
+```
+
+- The step's text gets a block "Reports" after the prompt: each report's name, its language and its skeleton,
+  fenced as data (the fence is chosen after the placeholders are filled), and how to keep it
+  (`pipeline_attachment_write`, the claim token for a worker). The block says that the lines under a heading
+  describe what goes there.
+- It is a recommendation, not a check: a step that keeps none of its reports still passes. To make one required, add
+  the `attachment` check with the same name (above).
+- `name` follows the rules of an attachment's name; `format` and `language` are only for a text; a name is listed
+  once. A step with `engine:` refuses `reports`: its process cannot keep an attachment with the run.
+- Placeholders (`{{task}}`, `{{task.key}}`, ...) are filled in `format` and `language` as in the prompt; a literal
+  `{{` in a skeleton is written `\{{`.
+- `reports` is part of the step's work: changing a skeleton is a change of the step, like a change of its prompt
+  (its statistics start over).
+- An older engine refuses a pipeline with `reports` (an unknown field of an agent step); it never runs it without
+  the block.
+
 ## Formats
 
 Run-state format 2 gained the journal event and no state field; format 1 has no place for it and refuses
