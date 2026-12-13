@@ -173,12 +173,7 @@ function UpdateActions(props: { update: ReturnType<typeof useAppUpdate>; setting
   return (
     <>
       {view.action === "install" || view.action === "retry" ? (
-        <button
-          type="button"
-          id="update-install"
-          class={primary}
-          onClick={() => void install()}
-        >
+        <button type="button" id="update-install" class={primary} onClick={() => void install()}>
           {view.action === "retry" ? "Try again" : "Install and restart"}
         </button>
       ) : null}
