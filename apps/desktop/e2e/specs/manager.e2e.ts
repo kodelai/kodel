@@ -46,12 +46,14 @@ describe("a manager session", () => {
     await $("#ws-new-text").setValue("Which runs failed today?");
     await $("#ws-new-send").click();
     await expect($("#ws-manager-state")).toHaveAttribute("title", expect.stringContaining("codex"));
-    // A new page of the same device opens with the engine picked last.
-    await reloadPage();
+    // A new page of the same device opens with the engine picked last. As at the start, the page is
+    // reloaded at the board: a hash set after the reload may land while the page is still loading.
     await browser.execute(() => {
       location.hash = "#/";
     });
-    // As at the start: the engines come from the node after the reloaded page has loaded.
+    await reloadPage();
+    await expect($("#ws-board")).toBeDisplayed();
+    // The engines come from the node after the reloaded page has loaded.
     await $("#ws-new-engine").waitForExist();
     await expect($("#ws-new-engine")).toHaveAttribute("data-value", "codex");
     await browser.execute(() => localStorage.removeItem("kodel.manager.choice"));
