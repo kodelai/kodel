@@ -11499,3 +11499,122 @@ i.r-later {
   white-space: nowrap;
   flex: none;
 }
+.pl-choose {
+  max-width: 900px;
+}
+.pl-ways4,
+.pl-tplbig {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.pl-tplbig {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.pl-way {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 14px;
+  padding: 16px 18px;
+  background: var(--ws-bg);
+  color: inherit;
+  text-decoration: none;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.pl-way:hover {
+  border-color: var(--ws-ink);
+  box-shadow: 0 0 0 3px var(--ws-sunk);
+}
+.pl-way b {
+  font-size: 15px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.pl-way > span:not(.pl-mini) {
+  color: var(--ws-muted);
+}
+.pl-mini {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.pl-mini i {
+  font-style: normal;
+  font-size: 11px;
+  border-radius: 6px;
+  padding: 1px 6px;
+  color: var(--ws-ink);
+  background: var(--ws-sunk);
+  border-left: 3px solid var(--ws-faint);
+}
+.pl-mini i.r-agent {
+  border-left-color: var(--ws-run);
+}
+.pl-mini i.r-you {
+  border-left-color: var(--ws-wait);
+}
+.pl-startof {
+  font-size: 12.5px;
+  color: var(--ws-muted);
+  white-space: nowrap;
+  flex: none;
+}
+@media (max-width: 760px) {
+  .pl-ways4,
+  .pl-tplbig {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.pl-flow.arcs {
+  position: relative;
+}
+.pl-flow.arcs .pl-bwrap {
+  position: relative;
+  z-index: 1;
+}
+.pl-arcs {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: visible;
+}
+.pl-arc path {
+  fill: none;
+  stroke: var(--ws-line-2);
+  stroke-width: 1.4;
+}
+.pl-arc.back path {
+  stroke: color-mix(in srgb, var(--ws-fail) 45%, var(--ws-line-2));
+}
+.pl-arc.side path {
+  stroke-dasharray: 4 3;
+}
+.pl-arc text {
+  font-size: 10.5px;
+  fill: var(--ws-faint);
+}
+.pl-arc.hot path {
+  stroke: var(--ws-fail);
+  stroke-width: 2;
+}
+.pl-arc.side.hot path {
+  stroke: var(--ws-ink);
+}
+.pl-arc.hot text {
+  fill: var(--ws-ink);
+  font-weight: 600;
+}
+.pl-arrowhead {
+  fill: var(--ws-faint);
+}
+.pl-arrowhead.hot {
+  fill: var(--ws-ink);
+}

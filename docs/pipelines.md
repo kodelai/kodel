@@ -61,7 +61,8 @@ replaces (`before`). The versions are under the project's folder of the state ba
   by colour (the agent, the person, kodel), and chips for its engine and model, its reviewers (checks of kind
   `agent`), kodel's other checks, its report (`reports`) and, with runs behind it, its median time and how often it
   fails. A step reached only on an outcome, or beside the main path at a fork, says so. The ways back and the ways on
-  an outcome are said in words under the blocks (`↺ Review & approve plan → Plan when rejected`). A `+` between two
+  an outcome are arrows under the blocks, each labelled with its outcome (`rejected`, `failed`); the arrows of the
+  chosen step stand out. A `+` between two
   blocks adds an agent step, a check by kodel (a command) or the person's approval there; a check or an approval gets
   its way back to the step before on a failure or a rejection. Choosing a step opens its window on the right, in tabs
   by its kind: an agent's **Basics** (title, line, engine, model, context, where each outcome leads, limits,
@@ -84,18 +85,19 @@ replaces (`before`). The versions are under the project's folder of the state ba
   diff; **Accept** writes it as shown, **Discard** drops it, **Edit first** opens it as the person's draft.
 - **Asking the agent**: the box under a pipeline starts a session of the agent in the project (the Worker mode,
   `docs/web.md`) that proposes the change with `pipeline_propose_change`; the proposal then waits in the list.
-- **New pipeline** is the same screen as a pipeline's, in its new state, kept short: the head holds the name (a
-  field, its start's name until the person writes one) and the lead agent (`claude · <model> · <reasoning>`; a click
-  shows the engines of the node with their models and reasoning: shown, not kept yet, until a pipeline keeps its lead
-  agent). Under it one row of starts, shown only then: **Plan first**, **Quick fix**, **Careful**, **Just a skill**
-  (one agent step whose prompt is the person's own text, written in a field instead of the diagram) and **Other…**
-  (empty, a copy of one of the project's, or designed by the agent, `/kodel-design`), with one line on the chosen one.
-  Then the diagram, changed as on any pipeline (a step's window on the right, a `+` between steps); its ways back are
-  folded into one line, and a template's check says its command as an example to replace. There are no bars and no
-  summary yet: they say nothing of a pipeline not created. Each start keeps its own draft: changes made to one are
-  still there when the person comes back to it, and Reset drops them. **Create** saves the first version at once
-  (`POST .../pipelines`), refused with the engine's reason while the draft has a problem, and the screen is then the
-  pipeline's own. **Discard** drops the drafts of every start.
+- **New pipeline** starts with a choice of four ways, as big cards: **From a template** (then the templates as big
+  cards, each with what it does and its steps in a line: **Plan first**, the base; **Quick fix**, without the plan;
+  **Careful**, with two reviewers of each), **With the agent** (what the agent will do, and the message to it at the
+  bottom of the screen, as on the manager's screens; its proposal waits in Pipelines), **From scratch** (one step)
+  and **A skill** (one agent step whose prompt is the person's own text, written in a field instead of the diagram).
+  The choice opens the pipeline's own screen in its new state: the head holds the name (a field, its start's name
+  until the person writes one), the start with a link back to the choice (and Reset when it was changed), and the
+  lead agent (`claude · <model> · <reasoning>`; a click shows the engines of the node with their models and
+  reasoning: shown, not kept yet, until a pipeline keeps its lead agent). Then the diagram, changed as on any pipeline;
+  a template's check says its command as an example to replace. There are no bars and no summary yet. Each start keeps
+  its own draft: changes made to one are still there when the person comes back to it. **Create** saves the first
+  version at once (`POST .../pipelines`), refused with the engine's reason while the draft has a problem, and the
+  screen is then the pipeline's own. **Discard** drops the drafts of every start.
 - The header of a run's feed names its pipeline as a link to it.
 
 ## Who decides

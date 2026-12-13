@@ -7,7 +7,7 @@
  * between two blocks adds a step there.
  */
 import type { PipelineNodeSpec, PipelineNodeStats, PipelineSpecView } from "@kodel-ai/node-client";
-import { useState } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { EngineIcon } from "./icons";
 import {
   choiceWords,
@@ -248,33 +248,183 @@ function Plus(props: { after: string; onAdd: (after: string, kind: string) => vo
   );
 }
 
-/** The ways that are not "on to the next block": back to a step, or on an outcome to a step aside. */
-function Ways(props: { spec: PipelineSpecView; folded?: boolean }) {
-  const [open, setOpen] = useState(false);
-  const by = new Map(props.spec.nodes.map((n) => [n.slug, n]));
-  const layout = layoutPipeline(props.spec);
+/** A block's place in the flow, measured after it is drawn. */
+interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** One drawn way: its line, and where its label stands (by the step it leaves). */
+interface ArcWay {
+  e: ReturnType<typeof layoutPipeline>["edges"][number];
+  path: string;
+  lx: number;
+  ly: number;
+  /** The gap it runs in (the top of the row under it), and its lane there. */
+  gap: number;
+  lane: number;
+}
+
+const LANE = 13;
+const FIRST_LANE = 14;
+
+/**
+ * Where each way off the main path runs. A way within a row runs in the gap under it; a way to a row above runs in the
+ * gap over the step it leaves; a way to a row below runs in the gap under it. The ways of one gap take lanes one under
+ * the other, and the ways leaving or entering one step spread over its width, so no two lines run on each other.
+ */
+function arcWays(spec: PipelineSpecView, boxes: Map<string, Box>): ArcWay[] {
+  const layout = layoutPipeline(spec);
   const ways = layout.edges.filter((e) => !e.main);
-  if (ways.length === 0) return null;
-  const back = ways.filter((e) => e.way === "back").length;
-  if (props.folded && !open) {
-    return (
-      <button type="button" class="pl-fold pl-waysfold" id="pl-ways" onClick={() => setOpen(true)}>
-        ▸ {back > 0 ? `${back} way${back > 1 ? "s" : ""} back` : ""}
-        {back > 0 && ways.length > back ? ", " : ""}
-        {ways.length > back ? `${ways.length - back} on an outcome` : ""}
-      </button>
-    );
+  const outs = new Map<string, number>();
+  const ins = new Map<string, number>();
+  for (const e of ways) {
+    outs.set(e.from, (outs.get(e.from) ?? 0) + 1);
+    ins.set(e.to, (ins.get(e.to) ?? 0) + 1);
   }
+  const outAt = new Map<string, number>();
+  const inAt = new Map<string, number>();
+  const lanes = new Map<number, number>();
+  const spread = (box: Box, i: number, n: number) => box.x + (box.w * (i + 1)) / (n + 1);
+  return ways.flatMap((e) => {
+    const a = boxes.get(e.from);
+    const b = boxes.get(e.to);
+    if (a === undefined || b === undefined) return [];
+    const oi = outAt.get(e.from) ?? 0;
+    outAt.set(e.from, oi + 1);
+    const ii = inAt.get(e.to) ?? 0;
+    inAt.set(e.to, ii + 1);
+    const sx = spread(a, oi, outs.get(e.from) ?? 1);
+    const tx = spread(b, ii, ins.get(e.to) ?? 1);
+    const sameRow = Math.abs(a.y - b.y) < 4;
+    const up = !sameRow && b.y < a.y;
+    // The gap a way runs in, named by the bottom of the row over it: for a way up, the row over the step it leaves.
+    const over = Math.max(
+      ...[...boxes.values()].filter((x) => x.y + x.h <= a.y + 1).map((x) => x.y + x.h),
+      0,
+    );
+    const top = up ? over : Math.max(a.y + a.h, sameRow ? b.y + b.h : 0);
+    const gap = Math.round(top);
+    const lane = lanes.get(gap) ?? 0;
+    lanes.set(gap, lane + 1);
+    const d = FIRST_LANE + lane * LANE;
+    if (sameRow) {
+      const y = Math.max(a.y + a.h, b.y + b.h) + d;
+      return [
+        {
+          e,
+          gap,
+          lane,
+          path: `M${sx} ${a.y + a.h} V${y} H${tx} V${b.y + b.h + 2}`,
+          lx: sx + 4,
+          ly: a.y + a.h + 11,
+        },
+      ];
+    }
+    if (up) {
+      const y = top + d;
+      return [
+        {
+          e,
+          gap,
+          lane,
+          path: `M${sx} ${a.y} V${y} H${tx} V${b.y + b.h + 2}`,
+          lx: sx + 4,
+          ly: a.y - 4,
+        },
+      ];
+    }
+    const y = a.y + a.h + d;
+    return [
+      {
+        e,
+        gap,
+        lane,
+        path: `M${sx} ${a.y + a.h} V${y} H${tx} V${b.y - 2}`,
+        lx: sx + 4,
+        ly: a.y + a.h + 11,
+      },
+    ];
+  });
+}
+
+/** The room the arrows need between rows and under the last: the most lanes of one gap. */
+function arcRoom(spec: PipelineSpecView, boxes: Map<string, Box>): number {
+  const most = new Map<number, number>();
+  for (const w of arcWays(spec, boxes)) most.set(w.gap, Math.max(most.get(w.gap) ?? 0, w.lane + 1));
+  const lanes = Math.max(0, ...most.values());
+  return lanes === 0 ? 0 : FIRST_LANE + lanes * LANE + 6;
+}
+
+/**
+ * The ways that are not "on to the next block", drawn as arrows under the blocks: a way back (a rejection, a
+ * failure) and a way on one outcome to a step aside. A way within a row runs under it; a way to a row above runs in
+ * the gap over the step it leaves; a way to a row below runs in the gap under it. The ways of the chosen step stand
+ * out; the others are faint.
+ */
+function Arcs(props: {
+  spec: PipelineSpecView;
+  boxes: Map<string, Box>;
+  width: number;
+  height: number;
+  selected?: string;
+}) {
+  const ways = arcWays(props.spec, props.boxes);
+  const paths = ways.map((w) => {
+    const hot =
+      props.selected !== undefined && (w.e.from === props.selected || w.e.to === props.selected);
+    const cls = `pl-arc${w.e.way === "back" ? " back" : " side"}${hot ? " hot" : ""}`;
+    return (
+      <g
+        key={`${w.e.from}>${w.e.to}>${w.e.when}`}
+        class={cls}
+        data-from={w.e.from}
+        data-to={w.e.to}
+      >
+        <path d={w.path} marker-end={hot ? "url(#pl-arrow-hot)" : "url(#pl-arrow)"} />
+        <text x={w.lx} y={w.ly}>
+          {w.e.when}
+        </text>
+      </g>
+    );
+  });
+  if (paths.length === 0) return null;
   return (
-    <div class="pl-ways" id="pl-ways">
-      {ways.map((e, i) => (
-        <span key={i} class={e.way === "back" ? "back" : undefined}>
-          {e.way === "back" ? "↺ " : ""}
-          {titleOf(by.get(e.from), e.from)} → <b>{titleOf(by.get(e.to), e.to)}</b>
-          <span class="ws-faint"> when {e.when}</span>
-        </span>
-      ))}
-    </div>
+    <svg
+      class="pl-arcs"
+      width={props.width}
+      height={props.height}
+      aria-hidden="true"
+      style={{ width: `${props.width}px`, height: `${props.height}px` }}
+    >
+      <defs>
+        <marker
+          id="pl-arrow"
+          viewBox="0 0 8 8"
+          refX="7"
+          refY="4"
+          markerWidth="7"
+          markerHeight="7"
+          orient="auto"
+        >
+          <path d="M0 0 L8 4 L0 8 z" class="pl-arrowhead" />
+        </marker>
+        <marker
+          id="pl-arrow-hot"
+          viewBox="0 0 8 8"
+          refX="7"
+          refY="4"
+          markerWidth="7"
+          markerHeight="7"
+          orient="auto"
+        >
+          <path d="M0 0 L8 4 L0 8 z" class="pl-arrowhead hot" />
+        </marker>
+      </defs>
+      {paths}
+    </svg>
   );
 }
 
@@ -289,7 +439,7 @@ export function Diagram(props: {
   onAdd?: (after: string, kind: string) => void;
   /** A preview (a template): no ways under it. */
   preview?: boolean;
-  /** A new pipeline: the ways back folded into one line, the checks shown as the template's examples. */
+  /** A new pipeline: the checks shown as the template's examples. */
   quiet?: boolean;
   /** The run's lead agent: the model a step without one of its own runs on. */
   lead?: Lead;
@@ -297,12 +447,52 @@ export function Diagram(props: {
   const { spec } = props;
   const by = new Map(spec.nodes.map((n) => [n.slug, n]));
   const order = stepOrder(spec);
+  const flow = useRef<HTMLDivElement>(null);
+  const [geo, setGeo] = useState<{ boxes: Map<string, Box>; w: number; h: number; room: number }>();
+  const arrows = !props.preview && spec.edges.length > 0;
+  // The arrows follow the blocks: measured after they are drawn, again whenever the flow changes its size.
+  useLayoutEffect(() => {
+    const el = flow.current;
+    if (el === null || !arrows) return;
+    const measure = () => {
+      const base = el.getBoundingClientRect();
+      const boxes = new Map<string, Box>();
+      for (const b of el.querySelectorAll<HTMLElement>(".pl-blk[data-step]")) {
+        const r = b.getBoundingClientRect();
+        const slug = b.dataset.step;
+        if (slug)
+          boxes.set(slug, { x: r.left - base.left, y: r.top - base.top, w: r.width, h: r.height });
+      }
+      setGeo({ boxes, w: el.scrollWidth, h: el.scrollHeight, room: arcRoom(spec, boxes) });
+    };
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [spec, arrows]);
   return (
     <div
       class={`pl-dia${props.preview ? " preview" : ""}`}
       id={props.preview ? undefined : "pl-diagram"}
     >
-      <div class="pl-flow">
+      <div
+        class={`pl-flow${arrows ? " arcs" : ""}`}
+        ref={flow}
+        style={
+          arrows && geo && geo.room > 0
+            ? { rowGap: `${Math.max(24, geo.room)}px`, paddingBottom: `${geo.room}px` }
+            : undefined
+        }
+      >
+        {arrows && geo ? (
+          <Arcs
+            spec={spec}
+            boxes={geo.boxes}
+            width={geo.w}
+            height={geo.h}
+            selected={props.selected}
+          />
+        ) : null}
         {order.map(({ node, side }, i) => (
           <span class="pl-bwrap" key={node.slug}>
             {i > 0 ? (
@@ -334,7 +524,6 @@ export function Diagram(props: {
           </span>
         ) : null}
       </div>
-      {props.preview ? null : <Ways spec={spec} folded={props.quiet} />}
     </div>
   );
 }

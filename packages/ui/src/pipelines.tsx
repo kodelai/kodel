@@ -30,7 +30,15 @@ import {
   updateSession,
   usePipelineSession,
 } from "./pipeline-session";
-import { type Start, Starts, startText } from "./pipeline-starts";
+import {
+  chooserHash,
+  DesignWithAgent,
+  NewChooser,
+  type Start,
+  startText,
+  startTitle,
+  TemplateChooser,
+} from "./pipeline-starts";
 import {
   askToChange,
   choiceWords,
@@ -107,6 +115,10 @@ export function NewPipelineScreen(props: {
   const projects = projectsOf(props.data, props.filter);
   const [project, setProject] = useState(props.project ?? props.data.project ?? projects[0] ?? "");
   if (project === "") return <p class="ws-faint ws-pad">No project is served here.</p>;
+  const where = { project, projects, onProject: setProject };
+  if (props.template === undefined) return <NewChooser {...where} />;
+  if (props.template === "template") return <TemplateChooser {...where} />;
+  if (props.template === "agent") return <DesignWithAgent {...where} data={props.data} />;
   return (
     <PipelineScreen
       key={project}
@@ -133,9 +145,13 @@ export function PipelineScreen(props: {
   const api = useClient();
   const { project, data } = props;
   const isNew = props.isNew !== undefined;
-  const [pick, setPick] = useState<Start>(
-    TEMPLATES.find((t) => t.name === props.isNew?.template)?.name ?? TEMPLATES[0]?.name ?? "empty",
-  );
+  // The start a new pipeline was opened with: it is changed by going back to the choice.
+  const pick: Start =
+    props.isNew?.template === "empty"
+      ? "empty"
+      : (TEMPLATES.find((t) => t.name === props.isNew?.template)?.name ??
+        TEMPLATES[0]?.name ??
+        "empty");
   const key = isNew ? newKey(pick) : (props.name ?? "");
   const s = usePipelineSession(project, key);
   const [view, setView] = useState<View>("steps");
@@ -217,7 +233,6 @@ export function PipelineScreen(props: {
   };
   // A start of a new pipeline: its own draft, kept when the person comes back to it.
   function begin(start: Start, yaml?: string) {
-    setPick(start);
     const k = newKey(start);
     newDrafts.set(project, (newDrafts.get(project) ?? new Set()).add(k));
     const kept = sessionOf(project, k).draft;
@@ -346,6 +361,21 @@ export function PipelineScreen(props: {
           <span class="ws-faint">{project}</span>
         ) : null}
         {isNew ? (
+          <span class="pl-startof">
+            <a class="pl-link" id="pl-start-change" href={chooserHash(project, pick)}>
+              {startTitle(pick)} · change
+            </a>
+            {changed ? (
+              <>
+                {" · changed · "}
+                <button type="button" class="pl-link pl-linkbtn" id="pl-new-reset" onClick={reset}>
+                  Reset
+                </button>
+              </>
+            ) : null}
+          </span>
+        ) : null}
+        {isNew ? (
           <button
             type="button"
             class="pl-runchip"
@@ -416,15 +446,6 @@ export function PipelineScreen(props: {
                     <LeadAgent project={project} engine={lead?.engine} />
                   </div>
                 ) : null}
-                <Starts
-                  project={project}
-                  data={data}
-                  list={list}
-                  pick={pick}
-                  onPick={(start, yaml) => begin(start, yaml)}
-                  changed={changed}
-                  onReset={reset}
-                />
               </div>
             ) : (
               <div class="pl-sub">

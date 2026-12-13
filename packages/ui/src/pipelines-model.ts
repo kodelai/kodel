@@ -485,7 +485,7 @@ export const TEMPLATES: PipelineTemplate[] = [
     name: "plan-first",
     title: "Plan first",
     text: "You approve a plan before any code, and the result with its pull request and CI.",
-    note: "You approve a plan before any code, and the result with its pull request and CI.",
+    note: "The agent writes a plan and a second agent reviews it; you approve it before any code. The change is then checked by your tests and reviewed, goes to a pull request, and you approve the result with its CI.",
     recommended: true,
     yaml: `${head("plan-first", "You approve a plan before any code, and the result with its pull request and CI.")}${PLAN([PLAN_REVIEW])}
 ${IMPL(true, [CODE_REVIEW])}
@@ -497,7 +497,7 @@ ${PLAN_EDGES}${END_EDGES}`,
     name: "quick-fix",
     title: "Quick fix",
     text: "Plan first without the plan: for small, clear tasks.",
-    note: "Plan first without the plan: for small, clear tasks.",
+    note: "No plan: the agent makes the change from the task, kodel runs your tests, opens the pull request and waits for CI. You look once, at the end.",
     yaml: `${head("quick-fix", "A small, clear change: the agent makes it, kodel opens its pull request, you approve it.")}${IMPL(false, [])}
 ${END}
 edges:
@@ -507,7 +507,7 @@ ${END_EDGES}`,
     name: "careful",
     title: "Careful",
     text: "Plan first with second agents reviewing the plan and the code.",
-    note: "Plan first with two reviewers of the plan and two of the code: slower, fewer returns.",
+    note: "Plan first with two reviewers of the plan and two of the code, each in rounds. Slower and dearer: fewer returns reach you.",
     yaml: `${head("careful", "Plan first with two reviewers of the plan and two of the code.")}${PLAN(
       [
         PLAN_REVIEW,
