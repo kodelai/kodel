@@ -225,6 +225,10 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
     return { base: deps.base, project: found };
   }
 
+  /** The place a setting's parameters are of: a node's setting lists the node's, also in a project's view. */
+  const scoped = (def: SettingDef, ctx: StoreContext): StoreContext =>
+    def.scope === "node" ? { base: ctx.base } : ctx;
+
   async function paramsOf(param: SettingParam, ctx: StoreContext) {
     const given = await deps.params?.(param, ctx);
     if (given !== undefined) return given;
@@ -270,7 +274,7 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
           `${id}: a task source is named in lowercase, like local or github`,
         );
       }
-      const known = await paramsOf(param, ctx);
+      const known = await paramsOf(param, scoped(found.def, ctx));
       if (known.valid !== "any" && !known.valid.includes(value)) {
         throw new KodelError("INVALID_ARGUMENTS", `${id}: there is no ${param} ${value}`);
       }
@@ -331,7 +335,7 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
         continue;
       }
       const param = params[0] as SettingParam;
-      for (const value of (await paramsOf(param, ctx)).listed) {
+      for (const value of (await paramsOf(param, scoped(def, ctx))).listed) {
         const filled = { [param]: value };
         out.push({ def, params: filled, id: settingId(def, filled) });
       }
@@ -550,6 +554,7 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
     const written: {
       store: SettingStore;
       changes: { setting: string; path: string[]; from: unknown; to: unknown }[];
+      undo?: () => Promise<void>;
     }[] = [];
     const touched: SettingStore[] = [];
     const writeStored = async (list: typeof stored) => {
@@ -589,8 +594,8 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
         const adapter = values[store];
         if (adapter === undefined)
           throw new KodelError("SETTINGS_INVALID", `this node does not keep ${store}`);
-        await adapter.write(ctx, mine, withThem.map(storedChange));
-        written.push({ store, changes: mine });
+        const undo = await adapter.write(ctx, mine, withThem.map(storedChange));
+        written.push({ store, changes: mine, ...(typeof undo === "function" ? { undo } : {}) });
         touched.push(store);
         for (const s of withThem)
           if (!touched.includes(s.item.def.store)) touched.push(s.item.def.store);
@@ -599,13 +604,16 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
       await writeStored(late);
     } catch (error) {
       // 3. Set back what was written, newest first; a store that cannot be set back leaves the mark of the change.
-      let undone = true;
+      // A store that failed and could not set its own part back says so (`partial`): the mark stays for it too.
+      let undone = !(error instanceof KodelError && error.details?.partial === true);
       for (const done of [...written].reverse()) {
         try {
-          await values[done.store]?.write(
-            ctx,
-            done.changes.map((c) => ({ ...c, from: c.to, to: c.from })),
-          );
+          if (done.undo !== undefined) await done.undo();
+          else
+            await values[done.store]?.write(
+              ctx,
+              done.changes.map((c) => ({ ...c, from: c.to, to: c.from })),
+            );
         } catch {
           undone = false;
         }
@@ -1040,6 +1048,9 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
             !accepting.has(p.id) &&
             conversationOf(input.by) !== undefined &&
             conversationOf(p.by) === conversationOf(input.by) &&
+            // the ids of a project's settings name no project: the same line for another project is another change
+            p.scope === input.scope &&
+            p.project === input.project &&
             p.lines.some((l) => mine.has(l.setting)),
         );
         const waitingNow = all.filter((p) => p.decision === undefined).length - replaced.length;

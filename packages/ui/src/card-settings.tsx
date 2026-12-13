@@ -12,7 +12,7 @@ import {
   type SettingValue,
 } from "@kodel-ai/node-client";
 import type { CardSnapshot } from "@kodel-ai/pipeline-core/cards";
-import { useContext, useEffect, useState } from "preact/hooks";
+import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import { CardVia } from "./card-gate";
 import {
   acceptBody,
@@ -62,7 +62,7 @@ export function SettingsProposalCard(props: CardProps) {
     <SettingsProposalBody
       view={snap as unknown as ProposalView}
       data={props.data}
-      changes={props.data.inbox}
+      changes={props.data.settingsTick}
       {...(via === undefined ? {} : { via })}
     />
   );
@@ -93,9 +93,13 @@ export function SettingsProposalBody(props: {
       rows: g.rows.map((r) => (r.device ? { ...r, was: readDeviceSetting(r.setting) } : r)),
     })),
   });
+  // A decision made here since a read began makes that read stale: its answer may be from before the decision.
+  const decisions = useRef(0);
   const reread = async () => {
+    const at = decisions.current;
     try {
-      setView(withDevice(await api.settingsProposal(props.view.id)));
+      const read = await api.settingsProposal(props.view.id);
+      if (decisions.current === at) setView(withDevice(read));
     } catch {
       // the card keeps what it was shown with
     }
@@ -117,6 +121,7 @@ export function SettingsProposalBody(props: {
   const count = appliedCount(view, draft);
 
   const accept = async () => {
+    decisions.current += 1;
     setBusy(true);
     setError(undefined);
     try {
@@ -140,6 +145,7 @@ export function SettingsProposalBody(props: {
     }
   };
   const discard = async () => {
+    decisions.current += 1;
     setBusy(true);
     try {
       const answer = await api.discardSettingsProposal(view.id, props.via);

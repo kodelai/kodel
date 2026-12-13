@@ -8,6 +8,7 @@ import {
   readRegistry,
   readSourcePolicies,
   type SettingsService,
+  setSourcePolicies,
   type ValueStore,
   writeProjectSettings,
 } from "../src";
@@ -581,4 +582,150 @@ test("9w9e_a_proposal_of_the_same_conversation_in_a_later_session_replaces_the_o
   });
   expect(second.replaced).toEqual([first.proposal.id]);
   expect((await s.record(first.proposal.id))?.decision?.outcome).toBe("replaced");
+});
+
+test("9w9e_the_bundled_tracker_never_replaces_a_plugin_of_its_kind_the_person_added", async () => {
+  const settings = await readProjectSettings(home());
+  await writeProjectSettings(home(), {
+    ...settings,
+    tasks: {
+      ...settings.tasks,
+      sources: [
+        ...settings.tasks.sources,
+        {
+          kind: "plugin:github",
+          name: "fork",
+          prefix: "FK",
+          options: {},
+          create: "off",
+          transition: "off",
+          from: join(base, "my-github-fork"),
+        },
+      ],
+    },
+  });
+  expect(
+    await codeOf(
+      service().change({
+        scope: "project",
+        project: "etude",
+        values: [{ setting: "project.tasks.sources.gh.tracker", from: null, to: "github" }],
+        by: "laptop",
+      }),
+    ),
+  ).toBe("SETTINGS_INVALID");
+  // nor is it taken away from a card: that drops the person's trust of its code
+  expect(
+    await codeOf(
+      service().change({
+        scope: "project",
+        project: "etude",
+        values: [
+          { setting: "project.tasks.sources.fork.tracker", from: "plugin:github", to: null },
+        ],
+        by: "laptop",
+      }),
+    ),
+  ).toBe("SETTINGS_INVALID");
+  expect((await readProjectSettings(home())).tasks.sources.map((s) => s.name)).toEqual([
+    "local",
+    "fork",
+  ]);
+});
+
+test("9w9e_a_new_source_inherits_no_policies_left_by_an_earlier_one", async () => {
+  await setSourcePolicies(
+    base,
+    "projects/etude",
+    "plugin:github",
+    { create: "agent", transition: "agent", autostart: "all" },
+    "terminal",
+    new Date(0),
+  );
+  await service().change({
+    scope: "project",
+    project: "etude",
+    values: [{ setting: "project.tasks.sources.github.tracker", from: null, to: "github" }],
+    by: "device 0c56ee98e718 (this machine)",
+  });
+  const kept = (await readSourcePolicies(base, "projects/etude")).sources["plugin:github"];
+  expect(kept).toMatchObject({ create: "off", transition: "off", autostart: "off" });
+});
+
+test("9w9e_an_added_source_is_set_back_whole_when_a_later_store_fails", async () => {
+  const s = service({
+    credentials: {
+      "project-secrets": {
+        stored: async (_ctx, names) => names.map(() => false),
+        store: async () => {
+          throw new Error("disk full");
+        },
+      },
+    },
+  });
+  const code = await codeOf(
+    s.change({
+      scope: "project",
+      project: "etude",
+      values: [
+        { setting: "project.tasks.sources.github.tracker", from: null, to: "github" },
+        { setting: "project.tasks.sources.github.create", from: null, to: "agent" },
+      ],
+      credentials: [{ setting: "project.secrets.API_KEY", action: "set", value: "v-123456" }],
+      by: "laptop",
+    }),
+  );
+  expect(code).toBe("SETTINGS_WRITE_FAILED");
+  expect((await readProjectSettings(home())).tasks.sources.map((x) => x.name)).toEqual(["local"]);
+  expect(
+    (await readSourcePolicies(base, "projects/etude")).sources["plugin:github"],
+  ).toBeUndefined();
+  expect(await s.interrupted({ scope: "project", project: "etude" })).toBeUndefined();
+});
+
+test("9w9e_a_source_is_added_and_made_where_new_tasks_go_in_one_change", async () => {
+  await service().change({
+    scope: "project",
+    project: "etude",
+    values: [
+      { setting: "project.tasks.sources.github.tracker", from: null, to: "github" },
+      { setting: "project.tasks.default_create", from: "local", to: "github" },
+    ],
+    by: "laptop",
+  });
+  expect((await readProjectSettings(home())).tasks.default_create).toBe("github");
+});
+
+test("9w9e_a_proposal_for_another_project_replaces_nothing", async () => {
+  const other = join(base, "projects", "other");
+  await mkdir(other, { recursive: true });
+  await writeFile(join(other, "config.yaml"), "version: 1\nworktree:\n  mode: off\n");
+  const s = service({
+    project: async (id) =>
+      id === "etude"
+        ? { id, home: home() }
+        : id === "other"
+          ? { id, home: { root, folder: other, file: join(other, "settings.yaml") } }
+          : undefined,
+  });
+  const lines = [{ setting: "project.worktree.mode", to: "auto" }];
+  const by = { session: "a_1", conversation: "a_1" };
+  const first = await s.propose({
+    scope: "project",
+    project: "etude",
+    title: "A",
+    summary: "",
+    lines,
+    by,
+  });
+  const second = await s.propose({
+    scope: "project",
+    project: "other",
+    title: "B",
+    summary: "",
+    lines,
+    by,
+  });
+  expect(second.replaced).toEqual([]);
+  expect((await s.record(first.proposal.id))?.decision).toBeUndefined();
 });

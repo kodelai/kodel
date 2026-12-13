@@ -20,7 +20,11 @@ screens, the card of a proposal and the node's API all go through it.
 
 A task source is a few lines (`project.tasks.sources.{source}.tracker`, `.create`, `.transition`, `.autostart`):
 the tracker is kodel's own (`local`) or one bundled with kodel (`github`), added and taken away as the Task sources
-screen does it; its policies are kept by the node with who changed them (the device that accepted). What only the
+screen does it; its policies are kept by the node with who changed them (the device that accepted). A new source
+allows nothing its lines do not say, the bundled tracker is refused where a source of its kind is already there (a copy
+the person added from git), and a tracker from git or a folder is taken away only on the screen, which drops its trust.
+`project.tasks.default_create` is kept by the same store, so one change adds a source and sends new tasks there. Such a
+change is undone from what was there before it, not written back the other way. What only the
 person does on a screen is a line with a button to it (`kind: "plate"`): the node's GitHub sign-in
 (`node.github.account`, with a live hint whether it is signed in), a tracker from git or a folder and its trust
 (`project.plugins.add`), a connector's grant (`project.connectors.grant`), another repository

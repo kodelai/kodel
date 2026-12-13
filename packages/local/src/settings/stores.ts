@@ -67,12 +67,16 @@ export interface StoredChange {
 
 export interface ValueStore {
   read(ctx: StoreContext, paths: readonly (readonly string[])[]): Promise<unknown[]>;
-  /** `credentials`: those of a credential store written through this one (`CredentialStore.via`), in the same save. */
+  /**
+   * `credentials`: those of a credential store written through this one (`CredentialStore.via`), in the same save.
+   * A store whose change is not undone by writing it back the other way (it removes records with a source, keeps who
+   * changed it) answers how to put back what it wrote; the others are undone by the change turned around.
+   */
   write(
     ctx: StoreContext,
     changes: readonly ValueChange[],
     credentials?: readonly StoredChange[],
-  ): Promise<void>;
+  ): Promise<void | (() => Promise<void>)>;
   /** Whether the store would take the change (parsed whole), before anything of it is written. */
   check?(ctx: StoreContext, changes: readonly ValueChange[]): Promise<void>;
   /** A value that is not in the store, and what it is then (`MCP access` without its file: the node's flag). */

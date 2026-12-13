@@ -39,6 +39,8 @@ export interface NodeData {
   project: string | undefined;
   runs: RunsByProject;
   inbox: InboxView[];
+  /** Counts the node's `event: settings`: a proposal of settings proposed, replaced or decided. */
+  settingsTick: number;
   /**
    * The node's manager sessions (TASK-W6WY), newest first; `undefined` while not read, `null` where the node has
    * none to offer (an older node answers 404).
@@ -73,6 +75,7 @@ export function useNodeData(): NodeData {
   const [project, setCurrent] = useState<string | undefined>();
   const [runs, setRuns] = useState<RunsByProject>(new Map());
   const [inbox, setInbox] = useState<InboxView[]>([]);
+  const [settingsTick, setSettingsTick] = useState(0);
   const [managers, setManagers] = useState<ManagerView[] | null | undefined>();
   const [workers, setWorkers] = useState<WorkersByProject>(new Map());
   const [live, setLive] = useState(false);
@@ -249,7 +252,10 @@ export function useNodeData(): NodeData {
           refreshInbox();
         },
         // A proposal of settings proposed, replaced or decided: the inbox, and the cards that read it, again.
-        settings: () => refreshInbox(),
+        settings: () => {
+          setSettingsTick((n) => n + 1);
+          refreshInbox();
+        },
         managers: (raw) => {
           const data = JSON.parse(raw) as { managers: ManagerView[] };
           setManagers(data.managers);
@@ -265,6 +271,7 @@ export function useNodeData(): NodeData {
     project,
     runs,
     inbox,
+    settingsTick,
     managers,
     workers,
     refreshWorkers,

@@ -72,10 +72,13 @@ This repository adds these rules:
   and run the person's commands (`answer`, `gate`, `resume`, ...) through a pseudo-terminal (`script -q /dev/null
   kodel ...` with the answers on its input), so that the test goes the person's way and the journal says `person`.
   To check the window of such a node you may pair a browser of your own with it, as the person: open the `#pair=` link
-  the node prints when it starts, or one `kodel web pair` makes for it through a pseudo-terminal, and press Pair. Only
-  with a node of a throwaway state base (`try-node`'s `/tmp/kodel-try/…`, or one you made in a temporary folder),
-  never with the person's node, kodel-box or any node whose state base is not yours to throw away; the pairing goes
-  with that state base when it is removed. Never sign an engine in for someone (`agent login` takes their credentials),
+  the node prints when it starts, or one `kodel web pair` makes for it through a pseudo-terminal with
+  `KODEL_STATE_DIR` set to that throwaway base in the same command (the stand's own `kodel` wrapper sets it), and press
+  Pair. Only with a node of a throwaway state base (`try-node`'s `/tmp/kodel-try/…`, or one you made in a temporary
+  folder), never with the person's node, kodel-box or any node whose state base is not yours to throw away, and only
+  in a browser profile of your own that is paired with no other node (the device cookie is the host's, not the port's:
+  one profile paired with two local nodes sends each one the other's credential); the pairing goes with that state
+  base when it is removed. Never sign an engine in for someone (`agent login` takes their credentials),
   never add a way around the terminal check to kodel itself, and say in your report which decisions you made as the
   person, a pairing included.
 - A connector (an outside MCP server, `docs/connectors.md`) is the person's: never write the node's catalog
