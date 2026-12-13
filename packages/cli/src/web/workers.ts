@@ -625,6 +625,8 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
           worker: entry.worker,
           ...(entry.parent === undefined ? {} : { parent: entry.parent }),
           ...(model === undefined ? {} : { model }),
+          // the effort it started with, as its record keeps it (PSCR-C1)
+          ...(entry.agent?.effort === undefined ? {} : { effort: entry.agent.effort }),
         });
         chosenModels.delete(wid);
       } catch (error) {

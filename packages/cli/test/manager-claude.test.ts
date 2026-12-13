@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ENGINE_EFFORTS } from "@kodel-ai/pipeline-core";
 import type { AgentProfile } from "../src/agent-profiles";
 import { claudeProfile } from "../src/claude-worker";
 import {
@@ -13,9 +14,11 @@ import {
 } from "../src/manager-claude";
 import {
   claudeManagerEngine,
+  codexManagerEngine,
   createNodeManagers,
   managerIdleStopMs,
   type NodeManagersDeps,
+  opencodeManagerEngine,
   withTestSleep,
 } from "../src/manager-engines";
 import { MANAGER_NODE_TOOL_NAMES } from "../src/manager-node-server";
@@ -302,5 +305,15 @@ describe("a test of slow answers", () => {
     for (const text of seen) expect(text).toContain("call debug_sleep with seconds 60 first");
     // what is not a message passes through
     expect(await slow.list()).toEqual([]);
+  });
+});
+
+describe("pscr_c1 the manager's efforts", () => {
+  test("pscr_c1_manager_engines_use_shared_table", () => {
+    const deps = {} as NodeManagersDeps;
+    // the one table of kodel; opencode's manager passes no variant, so it takes none
+    expect(claudeManagerEngine(deps).efforts).toBe(ENGINE_EFFORTS.claude);
+    expect(codexManagerEngine(deps).efforts).toBe(ENGINE_EFFORTS.codex);
+    expect(opencodeManagerEngine(deps).efforts).toEqual([]);
   });
 });

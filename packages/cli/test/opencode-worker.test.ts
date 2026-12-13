@@ -463,6 +463,8 @@ async function startFake(
     known?: string[];
     mcpFails?: boolean;
     withoutFail?: boolean;
+    effort?: "low" | "high" | "max";
+    variants?: string[];
   } = {},
 ) {
   const dir = temp("kodel-opencode-sdk-");
@@ -471,6 +473,7 @@ async function startFake(
     turns,
     ...(options.known === undefined ? {} : { known: options.known }),
     ...(options.mcpFails ? { mcpFails: true } : {}),
+    ...(options.variants === undefined ? {} : { variants: options.variants }),
   });
   const work = join(dir, "work");
   mkdirSync(work);
@@ -513,6 +516,7 @@ async function startFake(
       ...(options.model === undefined
         ? { model: "openai/gpt-5.4-mini" }
         : { model: options.model }),
+      ...(options.effort === undefined ? {} : { effort: options.effort }),
       ...(options.resume === undefined ? { session: ID } : { resume: options.resume }),
     },
     listener,
@@ -854,6 +858,68 @@ describe("fhxb the live opencode adapter", () => {
       expect(ended.heard.exit).toEqual({ code: 0, signal: null });
       expect(ended.heard.events).toEqual([]);
       expect(logged(ended.fake, "end")).toEqual([expect.objectContaining({ code: 0 })]);
+    },
+    30_000,
+  );
+});
+
+describe("pscr_c1 the effort of opencode as a variant of its model", () => {
+  nodeTest(
+    "pscr_c1_opencode_session_created_with_variant",
+    async () => {
+      const { fake, session } = await startFake([], { effort: "high", variants: ["low", "high"] });
+      await session.ready;
+      const create = fake.requests().find((r) => r.method === "POST" && r.path === "/api/session");
+      expect(create?.body).toMatchObject({
+        model: { providerID: "openai", id: "gpt-5.4-mini", variant: "high" },
+      });
+      // no model to make a variant of: refused before anything starts
+      await expect(startFake([], { model: "", effort: "high" })).rejects.toThrow();
+    },
+    30_000,
+  );
+
+  nodeTest(
+    "pscr_c1_opencode_resume_sets_variant_and_reads_the_answer",
+    async () => {
+      const known = "ses_000000000000400080000000000000bb";
+      const ok = await startFake([], { resume: known, known: [known], effort: "low" });
+      await ok.session.ready;
+      const set = ok.fake
+        .requests()
+        .find((r) => r.method === "POST" && r.path === `/api/session/${known}/model`);
+      expect(set?.body).toEqual({
+        model: { providerID: "openai", id: "gpt-5.4-mini", variant: "low" },
+      });
+      // a variant the model has not: opencode refuses it, and so does the start
+      const refused = await startFake([], {
+        resume: known,
+        known: [known],
+        effort: "max",
+        variants: ["low", "high"],
+      });
+      await expect(refused.session.ready).rejects.toThrow(
+        "opencode did not take the model of the session",
+      );
+    },
+    30_000,
+  );
+
+  nodeTest(
+    "pscr_c1_opencode_set_model_keeps_variant",
+    async () => {
+      const { fake, session } = await startFake([], { effort: "high" });
+      await session.ready;
+      session.setModel?.("openai/gpt-5.4");
+      await until(() =>
+        fake.requests().some((r) => r.method === "POST" && r.path === `/api/session/${ID}/model`),
+      );
+      const set = fake
+        .requests()
+        .find((r) => r.method === "POST" && r.path === `/api/session/${ID}/model`);
+      expect(set?.body).toEqual({
+        model: { providerID: "openai", id: "gpt-5.4", variant: "high" },
+      });
     },
     30_000,
   );

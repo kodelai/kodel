@@ -235,6 +235,12 @@ const raw = (text) => {
   }
 };
 
+/** A model reference whose variant the model has not (`config.variants`): opencode refuses to resolve it. */
+const unknownVariant = (model) =>
+  Array.isArray(config.variants) &&
+  typeof model?.variant === "string" &&
+  !config.variants.includes(model.variant);
+
 const sessions = new Map(); // id -> { id, permissions, model, title, parentID, active, queue }
 const asked = new Map(); // request id -> resolve
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -507,6 +513,10 @@ const http = createServer(async (request, response) => {
       send(response, 400, { message: "id must match ^ses" });
       return;
     }
+    if (unknownVariant(body.model)) {
+      send(response, 400, { message: `Unknown variant: ${body.model.variant}` });
+      return;
+    }
     const session = {
       id: body.id,
       title: body.title,
@@ -560,6 +570,10 @@ const http = createServer(async (request, response) => {
     return;
   }
   if (session !== undefined && rest === "model" && method === "POST") {
+    if (unknownVariant(body?.model)) {
+      send(response, 400, { message: `Unknown variant: ${body.model.variant}` });
+      return;
+    }
     session.model = body?.model;
     send(response, 200, { data: { id: session.id } });
     return;

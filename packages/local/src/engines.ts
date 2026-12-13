@@ -9,10 +9,13 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import {
   DEFAULT_ENGINE_TIMEOUT_S,
+  type Effort,
   ENGINE_PROFILE_NAME,
   type EngineLaunch,
   type EngineLaunchRequest,
   type EngineResolver,
+  effortProblem,
+  effortSchema,
   type RedactRule,
   redactText,
 } from "@kodel-ai/pipeline-core";
@@ -126,6 +129,8 @@ export interface WorkerSettings {
   permissions?: WorkerPermissions;
   /** Only with `worker: sdk`: the engine is told it its own way. */
   model?: string;
+  /** How hard it reasons, in every mechanism (PSCR-C1); a start may name another. */
+  effort?: Effort;
 }
 
 export interface TerminalCommand {
@@ -187,6 +192,11 @@ export const engineProfileSchema = z
     permissions: z.enum(WORKER_PERMISSIONS).optional(),
     /** The model of an sdk worker, as the engine names it. Only with `worker: sdk`. */
     model: z.string().min(1).optional(),
+    /**
+     * How hard the agent of a run reasons (PSCR-C1), in every mechanism its engine has: one of the efforts the engine
+     * takes (`ENGINE_EFFORTS`). opencode takes it only as a variant of `model`.
+     */
+    effort: effortSchema.optional(),
     /** The program of a terminal worker and the flags the person adds to it (`parseTerminalCommand`). */
     terminal: z
       .object({ command: z.array(z.string().min(1)).min(1).optional() })
@@ -222,7 +232,12 @@ export const enginesSchema = z
       const sdkOnly = (["permissions", "model"] as const).filter(
         (key) => profile[key] !== undefined,
       );
-      if (profile.worker === undefined && profile.terminal === undefined && sdkOnly.length === 0) {
+      if (
+        profile.worker === undefined &&
+        profile.terminal === undefined &&
+        profile.effort === undefined &&
+        sdkOnly.length === 0
+      ) {
         continue;
       }
       const engine = Object.hasOwn(WORKER_ENGINES, name) ? WORKER_ENGINES[name] : undefined;
@@ -257,6 +272,31 @@ export const enginesSchema = z
           message: `engines.${name}.model: the value begins with -`,
         });
       }
+      if (name === "opencode" && profile.model?.includes("#") === true) {
+        const variant = profile.model.slice(profile.model.indexOf("#"));
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [name, "model"],
+          message: `engines.${name}.model: name the model without a variant (${variant}); put the variant in engines.${name}.effort`,
+        });
+      }
+      if (profile.effort !== undefined) {
+        const problem =
+          effortProblem(name, profile.effort) ??
+          (name === "opencode" && profile.model === undefined
+            ? OPENCODE_EFFORT_NEEDS_MODEL
+            : undefined) ??
+          (terminalEffort(profile.terminal?.command, engine.terminalFlags)
+            ? `the effort is given twice, by engines.${name}.effort and by --effort in engines.${name}.terminal.command; keep one`
+            : undefined);
+        if (problem !== undefined) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [name, "effort"],
+            message: `engines.${name}.effort: ${problem}`,
+          });
+        }
+      }
       if (profile.worker !== "sdk") {
         for (const key of sdkOnly) {
           ctx.addIssue({
@@ -278,6 +318,20 @@ export const enginesSchema = z
       }
     }
   });
+
+/** Why an effort of opencode needs `engines.opencode.model`: opencode takes it as a variant of that model. */
+export const OPENCODE_EFFORT_NEEDS_MODEL =
+  "opencode takes an effort only as a variant of a named model: set engines.opencode.model (provider/model)";
+
+/** Whether a `terminal.command` already gives `--effort` (as `--effort x` or `--effort=x`). */
+export function terminalEffort(
+  command: readonly string[] | undefined,
+  allowed: readonly string[],
+): boolean {
+  if (command === undefined) return false;
+  const parsed = parseTerminalCommand(command, allowed);
+  return parsed.ok && parsed.command.pairs.some((pair) => pair.flag === "--effort");
+}
 
 const PATH_START = /^(\/|~\/|\.{1,2}\/|[A-Za-z]:[\\/])/;
 const PATH_SEGMENT = /^[A-Za-z0-9._ -]*$/;
