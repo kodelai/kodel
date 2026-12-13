@@ -328,12 +328,14 @@ export const agentOutcomes = (params: Record<string, unknown> | undefined): stri
   return Array.isArray(listed) ? listed.filter((l): l is string => typeof l === "string") : [];
 };
 
+const notBlank = z.string().refine((text) => text.trim() !== "", "must not be blank");
+
 /** One report of an agent step (`reports:`): an attachment the step is asked to keep, with its skeleton and language. */
 const reportShape = z
   .object({
     name: z.string(),
-    format: nonEmpty.optional(),
-    language: nonEmpty.optional(),
+    format: notBlank.optional(),
+    language: notBlank.optional(),
   })
   .strict();
 

@@ -105,6 +105,8 @@ describe("pscr_b reports of an agent step", () => {
       ["[{ name: plan.md }, { name: plan.md }]", "nodes.0.reports.1.name", "listed twice"],
       ["[{ name: plan.md, min_lines: 3 }]", "nodes.0.reports.0.min_lines", "is not allowed"],
       ['[{ name: plan.md, format: "" }]', "nodes.0.reports.0.format", ""],
+      ['[{ name: plan.md, format: "  " }]', "nodes.0.reports.0.format", "must not be blank"],
+      ['[{ name: plan.md, language: " " }]', "nodes.0.reports.0.language", "must not be blank"],
       ['[{ name: plan.md, format: "{{ x }}" }]', "nodes.0.reports.0.format", "unknown placeholder"],
     ];
     for (const [reports, path, message] of cases) {

@@ -554,15 +554,16 @@ function setInText(text: string, doc: Document, path: (string | number)[], value
     if (map.flow && typeof value === "string" && value.includes("\n"))
       return onDocument(doc, path, value);
     const indent = columnOf(text, keyRange[0]);
-    if (!map.flow && isBlockList(value)) {
-      // A block list follows the colon: what was between the key and the old value goes with the value.
-      const colon = text.indexOf(":", keyRange[1]);
-      if (colon < 0 || colon > r[0]) return onDocument(doc, path, value);
+    // A block list replaces a value that starts on a line of its own, from that line: the key's line, with any
+    // comment on it, stays as written. A value on the key's line (a flow list) is replaced in its own style.
+    const ownLine = text.slice(keyRange[1], r[0]).includes("\n");
+    if (!map.flow && isBlockList(value) && ownLine) {
+      const from = lineStart(text, r[0]);
       return splice(text, [
-        { from: colon + 1, to: endOfLine(text, r[1]), text: rendered(value, indent) },
+        { from, to: endOfLine(text, r[1]), text: rendered(value, indent).slice(1) },
       ]);
     }
-    let next = map.flow ? inline(value) : rendered(value, indent);
+    let next = map.flow || isBlockList(value) ? inline(value) : rendered(value, indent);
     // A block scalar runs to the end of its last line: what replaces it does too, and a line value ends there.
     const old = text.slice(r[0], r[1]);
     if (old.endsWith("\n") && !next.endsWith("\n")) next += "\n";

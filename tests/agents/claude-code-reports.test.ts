@@ -59,7 +59,7 @@ const FILES = {
     "#!/usr/bin/env node",
     "const args = process.argv.slice(2);",
     'if (args[0] === "--help") { console.log("usage: greet [name]"); process.exit(0); }',
-    'console.log(`hello ${args[0] ?? "world"}`);',
+    'console.log("hello " + (args[0] ?? "world"));',
     "",
   ].join("\n"),
 };
@@ -91,11 +91,16 @@ describe("Claude Code, with a step that names its reports", () => {
     // the stored versions, as the person reads them at a gate
     const runs = join(sandbox.dir, ".kodel", "runs");
     const run = readdirSync(runs)[0] as string;
-    const files = readdirSync(join(runs, run, "attachments"));
+    // the latest version of each name, as the journal records it (the folder is ordered by hash, not by version)
+    const versions = readFileSync(join(runs, run, "journal.jsonl"), "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { event: string; name?: string; ref?: string })
+      .filter((r) => r.event === "attachment_written");
     const stored = (name: string) => {
-      const file = files.filter((f) => f.endsWith(`-${name}`)).at(-1);
-      expect(file, `${name} is not stored${why}`).toBeDefined();
-      return readFileSync(join(runs, run, "attachments", file as string), "utf8");
+      const ref = versions.filter((r) => r.name === name).at(-1)?.ref;
+      expect(ref, `${name} is not stored${why}`).toBeDefined();
+      return readFileSync(join(runs, run, ref as string), "utf8");
     };
     const plan = stored("plan.md");
     const lines = plan.split("\n");

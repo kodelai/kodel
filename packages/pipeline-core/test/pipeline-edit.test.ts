@@ -245,6 +245,27 @@ describe("pscr_b the reports of a step from the form", () => {
         "    prompt: write it   # the work\n    reports:\n      - name: notes.md\n",
       ),
     );
+    // a comment on the key's line stays; a list written on that line stays on it
+    const commented = added.replace("    reports:\n", "    reports: # what the step keeps\n");
+    expect(
+      editPipelineText(commented, [
+        { op: "set", path: ["nodes", 0, "reports"], value: [{ name: "notes.md" }] },
+      ]),
+    ).toBe(
+      TEXT.replace(
+        "    prompt: write it   # the work\n",
+        "    prompt: write it   # the work\n    reports: # what the step keeps\n      - name: notes.md\n",
+      ),
+    );
+    const flow = TEXT.replace(
+      "    prompt: write it   # the work\n",
+      "    prompt: write it   # the work\n    reports: [{ name: a.md }] # one\n",
+    );
+    expect(
+      editPipelineText(flow, [
+        { op: "set", path: ["nodes", 0, "reports"], value: [{ name: "b.md" }] },
+      ]),
+    ).toBe(flow.replace("[{ name: a.md }]", "[{ name: b.md }]"));
     // and removed
     expect(editPipelineText(added, [{ op: "set", path: ["nodes", 0, "reports"] }])).toBe(TEXT);
   });
