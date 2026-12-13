@@ -167,7 +167,8 @@ rest of the block is read from the working file. `manager_start_task` and the we
 rule that matches the task the same way; `s` in the TUI asks for the engine when more than one can be the agent,
 and `kodel agent start --pipeline <name> --engine <name>` names it. A run keeps its engine while the record of its
 agent is there (a resume takes the engine the record names, whatever the config says then); with no record a new
-start chooses again.
+start chooses again. A rule names no effort: the agent reasons as `engines.<name>.effort` of the engine
+says, and keeps that effort for the run (`docs/engines.md`, "Effort").
 
 **No `start` at all** (no block, or a block without the key): a project with one pipeline starts its ready tasks
 with it, as the rule `- pipeline: <it>` would (`todo` tasks you approved). A project with several pipelines starts
