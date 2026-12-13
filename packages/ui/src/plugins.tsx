@@ -25,6 +25,7 @@ import { useEffect, useState } from "preact/hooks";
 import { PENDING_SOURCE_KEY } from "./board-model";
 import { useClient } from "./context";
 import { Picker } from "./picker";
+import { PluginSignIn, type SignInActions } from "./plugin-sign-in";
 import {
   agentMay,
   agentPolicy,
@@ -287,6 +288,22 @@ export function PluginsSection(props: { project: string }) {
                 }}
                 onTrust={(hashes) => act(() => api.trustPlugin(project, open.key, hashes))}
                 onUntrust={() => act(() => api.untrustPlugin(project, open.key))}
+                signIns={{
+                  start: async (name) => {
+                    try {
+                      const r = await api.signInPlugin(project, open.key, name);
+                      return { url: r.authorize_url };
+                    } catch (e) {
+                      return { error: e instanceof Error ? e.message : String(e) };
+                    }
+                  },
+                  finish: (name, address) =>
+                    act(() => api.finishPluginSignIn(project, open.key, name, address)),
+                  signOut: (name) => act(() => api.signOutPlugin(project, open.key, name)),
+                  refresh: async () => {
+                    await load();
+                  },
+                }}
                 onUpdate={() => act(() => api.updatePlugin(project, open.key))}
                 onRemove={async () => {
                   const failed = await act(() => api.removePlugin(project, open.key));
@@ -347,6 +364,8 @@ function SourceCard(props: {
   onUntrust?(): Promise<string | undefined>;
   onUpdate?(): Promise<string | undefined>;
   onRemove?(): Promise<string | undefined>;
+  /** The sign-ins of the plugin's own (TASK-DRME). */
+  signIns?: SignInActions;
 }) {
   const p = props.plugin;
   const policies = props.source.policies;
@@ -418,7 +437,11 @@ function SourceCard(props: {
   const builtin = p?.from === BUILTIN_GITHUB;
   const locked = readOnly(create, transition);
   const badge = sourceBadge(p, props.doctor);
-  const notices = (props.doctor?.problems ?? []).filter((x) => x.kind !== "untrusted");
+  const signIns = p?.state === "trusted" ? (p.sign_ins ?? []) : [];
+  // A sign-in of the plugin's own is shown, with its action, by its own row below.
+  const notices = (props.doctor?.problems ?? []).filter(
+    (x) => x.kind !== "untrusted" && !(x.kind === "sign_in" && signIns.length > 0),
+  );
 
   const run = async (work: (() => Promise<string | undefined>) | undefined) => {
     if (work === undefined) return;
@@ -509,6 +532,18 @@ function SourceCard(props: {
           </div>
         </div>
       ) : null}
+
+      {props.signIns
+        ? signIns.map((s) => (
+            <PluginSignIn
+              key={s.name}
+              sign={s}
+              busy={props.busy}
+              actions={props.signIns as SignInActions}
+              notice={(tone, children) => <Notice tone={tone}>{children}</Notice>}
+            />
+          ))
+        : null}
 
       <form
         class="ws-src-form"

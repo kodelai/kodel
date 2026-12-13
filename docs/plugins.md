@@ -358,6 +358,53 @@ with a token (`docs/web.md`), or add one yourself: `git config credential.https:
 Later, not now: a GitHub App in place of the OAuth sign-in, references to an outside vault
 (`op://`, `vault://`), and a value encrypted to the node's key behind a TLS proxy.
 
+## A sign-in of a plugin's own
+
+A plugin may read its service as the person, with their own sign-in, rather than with a token kept as a secret
+(TASK-DRME). Its manifest names the sign-in among `credentials` and describes it in `oauth`: OAuth 2 with the
+authorization code and PKCE (S256), the node a public client.
+
+```json
+{
+  "network": ["tracker.example.com"],
+  "credentials": ["tracker"],
+  "oauth": {
+    "tracker": {
+      "label": "Tracker",
+      "authorize": "https://tracker.example.com/oauth/authorize",
+      "token": "https://tracker.example.com/oauth/token",
+      "register": "https://tracker.example.com/oauth/register",
+      "revoke": "https://tracker.example.com/oauth/revoke",
+      "scopes": ["tasks:read"]
+    }
+  }
+}
+```
+
+- Every address is `https` on a host of `network`, so the trust names where the person's sign-in goes and what it
+  asks for ("your sign-in to Tracker at tracker.example.com, asking for tasks:read"). A change of them is a change of
+  the manifest: the plugin is off until it is trusted again. `register` is dynamic client registration (RFC 7591): the
+  node registers itself once for each address it is called back at; a service without it gives a `client_id`.
+- **Signing in is the person's**, from the source's card once the plugin is trusted: **Sign in to Tracker** opens the
+  service in the browser; the person allows Kodel there, and the service sends the browser back to the node
+  (`GET /v1/oauth/callback`, open to anyone: only the one-time `state` the node made, kept ten minutes, does anything).
+  The node trades the code for the tokens and keeps them in `<state base>/secrets/node/oauth/`, mode 0600, outside
+  every repository and the history base. The service is called back at the node's public address when it has one,
+  else at the address the window reached it at on this machine. A browser that cannot reach that address shows an
+  error page: its address, pasted into the card, finishes the sign-in all the same.
+- The plugin asks for the token at each call (`await host.credentials.get("tracker")`); the node renews it first when
+  it is about to expire (with a refresh token that may rotate: one renewal at a time), and redacts every token it keeps
+  from all it writes. The card says who is signed in and since when; a sign-in that ran out says so there, on the
+  board's banner and in `kodel plugin doctor`, with **Sign in again**. **Sign out** forgets the tokens and asks the
+  service to revoke them (`revoke`).
+
+| Route | What it does |
+| --- | --- |
+| `POST /v1/projects/{id}/plugins/{plugin}/sign-in/{name}` | `{authorize_url, redirect_uri}`: the address to open; refused `409 plugin_untrusted` for a plugin not trusted |
+| `POST /v1/projects/{id}/plugins/{plugin}/sign-in/{name}/finish` `{url}` | finishes with the address the browser showed |
+| `DELETE /v1/projects/{id}/plugins/{plugin}/sign-in/{name}` | `{signed_out}`: the tokens forgotten and revoked |
+| `GET /v1/oauth/callback?code&state` | the service's way back: kodel's own page, never the service's words |
+
 ## Writing a plugin
 
 ```text
@@ -438,6 +485,7 @@ export default {
   (`<state base>/plugins/logs/<id>.log`, redacted).
 - The process runs on Node 22.18 or later (`KODEL_NODE` names one) under `--permission`: it reads only its own folder
   and writes only `host.storageDir`. A call that passes its deadline kills the process.
+- **A sign-in of its own** (OAuth): see "A sign-in of a plugin's own" above.
 - **The node's GitHub sign-in.** A plugin that works with GitHub declares `"credentials": ["github"]` in its manifest
   and asks for the token when it needs it: `const token = await host.credentials.get("github")` (undefined when the
   node is not signed in). The node reads its sign-in at each call, so ask again for every request rather than keeping
@@ -455,7 +503,7 @@ export default {
 | `PLUGIN_UNTRUSTED` | not trusted, or changed since (`details.changed`: code, manifest, config); the person trusts it. For a version (`plugin:<id>@v<N>`): never accepted, or its code is not what was accepted |
 | `PLUGIN_API_UNSUPPORTED` | the plugin speaks a protocol this Kodel does not |
 | `PLUGIN_INVALID` | a bad manifest, an import that leaves the folder, a link, `node_modules`, a surface this Kodel does not build yet (`ui`, `events`) |
-| `PLUGIN_FAILED` | the process could not start, died, or passed its deadline |
+| `PLUGIN_FAILED` | the process could not start, died, or passed its deadline; the service of a plugin's own sign-in refused or could not be reached |
 | `CODE_AUTH_FAILED` | the code host refused the sign-in, or the node is not signed in |
 | `CODE_RATE_LIMITED` | the code host's rate limit is used up (`details.retry_after_s`) |
 | `CODE_NOT_FOUND` | the repository or what was asked of it is not there, or the sign-in cannot see it |

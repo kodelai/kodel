@@ -18,6 +18,7 @@ import {
   type PluginStatus,
   parseFromSafe,
   pluginDoctor,
+  pluginOAuthTokens,
   pluginPlace,
   pluginStatuses,
   projectStamp,
@@ -35,6 +36,7 @@ import {
   setWithheldVariables,
   sourcePolicyViews,
   suppliedValuesOf,
+  trustedPluginManifest,
   trustPluginSource,
   untrustPluginSource,
   VoiceSecrets,
@@ -58,6 +60,12 @@ import {
 } from "@kodel-ai/pipeline-core/node";
 import type { TrustHashes, TrustVia } from "@kodel-ai/pipeline-core/plugins";
 import type { AdminResult } from "./admin";
+import {
+  type PluginSignIns,
+  pluginSignInFlows,
+  type SignInFinished,
+  type SignInStarted,
+} from "./plugin-sign-in";
 
 export interface PluginsView {
   plugins: PluginStatus[];
@@ -186,6 +194,24 @@ export interface NodePlugins {
     source: string,
     selection: StoredSelection | undefined,
   ): Promise<AdminResult<{ source: SourcePolicyView }>>;
+  /**
+   * Start a person's sign-in to a trusted plugin's own service (TASK-DRME): the address to open, and where the service
+   * calls the node back (`redirectBase` and `/v1/oauth/callback`).
+   */
+  signIn(
+    project: string,
+    plugin: string,
+    name: string,
+    by: string,
+    redirectBase: string,
+  ): Promise<AdminResult<SignInStarted>>;
+  /** The service's answer: the callback's query, or the address the person pasted. */
+  signInFinish(query: URLSearchParams): Promise<AdminResult<SignInFinished>>;
+  signOut(
+    project: string,
+    plugin: string,
+    name: string,
+  ): Promise<AdminResult<{ signed_out: boolean }>>;
 }
 
 /** How long a count of the form is kept, and how many are kept at most. */
@@ -206,6 +232,8 @@ const STATUS: Partial<Record<string, number>> = {
   PLUGIN_NOT_FOUND: 404,
   PLUGIN_INVALID: 422,
   PLUGIN_UNTRUSTED: 409,
+  // The service of a plugin's sign-in refused or could not be reached (TASK-DRME).
+  PLUGIN_FAILED: 502,
   CONFIG_INVALID: 422,
   INVALID_ARGUMENTS: 400,
   UNSUPPORTED_FORMAT: 422,
@@ -229,6 +257,8 @@ export interface NodePluginsOptions {
   /** The checkout of a project of the registry, or undefined for an id it does not have. */
   rootOf(project: string): Promise<string | undefined>;
   now?: () => Date;
+  /** The sign-ins of plugins under way (TASK-DRME); a test gives its own, with a fake service. */
+  signIns?: PluginSignIns;
 }
 
 /**
@@ -257,10 +287,13 @@ export async function refreshWithheldVariables(
   const node = await new NodeSecrets(base).values().catch(() => []);
   // And the keys of its voice providers (docs/voice.md).
   const voice = await new VoiceSecrets(base).values().catch(() => []);
+  // And the tokens of the plugins' own sign-ins (TASK-DRME).
+  const signIns = await pluginOAuthTokens(base).catch(() => []);
   setKnownSecrets([
     ...(await secretValuesOf(places)),
     ...node,
     ...voice,
+    ...signIns,
     ...(github === undefined ? [] : [github.token]),
   ]);
 }
@@ -411,7 +444,29 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
     }
   };
 
+  const flows = o.signIns ?? pluginSignInFlows();
   return {
+    signIn: (project, plugin, name, by, redirectBase) =>
+      guarded(project, async (p) => {
+        const manifest = await trustedPluginManifest(p, plugin);
+        return { ok: true, ...(await flows.start(o.base, manifest, name, by, redirectBase)) };
+      }),
+    signInFinish: async (query) => {
+      try {
+        const done = await flows.finish(o.base, query);
+        await changed();
+        return { ok: true, ...done };
+      } catch (e) {
+        return failure(e);
+      }
+    },
+    signOut: (project, plugin, name) =>
+      guarded(project, async (p) => {
+        const manifest = await trustedPluginManifest(p, plugin);
+        const signedOut = await flows.signOut(o.base, manifest, name);
+        await changed();
+        return { ok: true, signed_out: signedOut };
+      }),
     list: (project) =>
       guarded(project, async (p) => {
         return { ok: true, plugins: await pluginStatuses(p), sources: await sourcePolicyViews(p) };

@@ -9,6 +9,7 @@ import {
   optionText,
   problemText,
   readOnly,
+  signInLine,
   sourceBadge,
   sourceOrigin,
   sourceTitle,
@@ -150,5 +151,43 @@ describe("ui_rules task source cards", () => {
     expect(agentPolicy(false)).toBe("person");
     expect(readOnly("off", "off")).toBe(true);
     expect(readOnly("off", "person")).toBe(false);
+  });
+});
+
+describe("TASK-DRME: a plugin's own sign-in in its card", () => {
+  const sign = {
+    name: "tracker",
+    label: "Tracker",
+    host: "tracker.example.test",
+    scopes: ["tasks:read"],
+    connected: false,
+  };
+  const trusted = {
+    id: "trk",
+    source: "trk",
+    from: "/plugins/trk",
+    state: "trusted" as const,
+  };
+  test("drme_card_says_to_sign_in_and_badges_it", () => {
+    expect(signInLine(sign)).toBe(
+      "Kodel reads Tracker as you. Sign in at tracker.example.test and allow it tasks:read.",
+    );
+    expect(sourceBadge({ ...trusted, sign_ins: [sign] }, undefined)).toEqual({
+      text: "Needs your sign-in",
+      tone: "wait",
+    });
+  });
+  test("drme_card_says_who_is_signed_in_and_when_it_ran_out", () => {
+    const at = Date.UTC(2026, 11, 13);
+    expect(signInLine({ ...sign, connected: true, set_at: at })).toBe(
+      "Signed in to Tracker (tasks:read) since 13 Dec",
+    );
+    expect(signInLine({ ...sign, connected: true, expired: true })).toContain("ran out");
+    expect(
+      sourceBadge({ ...trusted, sign_ins: [{ ...sign, connected: true }] }, undefined),
+    ).toEqual({
+      text: "Working",
+      tone: "ok",
+    });
   });
 });

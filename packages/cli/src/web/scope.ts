@@ -34,6 +34,9 @@ export const SCOPE = [
   { method: "GET", path: "/manifest.webmanifest", auth: "none" },
   { method: "GET", path: "/icon.svg", auth: "none" },
   { method: "GET", path: "/healthz", auth: "none" },
+  // Where a plugin's own service sends the person's browser back after a sign-in (TASK-DRME): open, since the browser
+  // carries no device there; only a one-time `state` the node made does anything.
+  { method: "GET", path: "/v1/oauth/callback", auth: "none" },
   { method: "POST", path: "/v1/pair", auth: "none" },
   // A paired device brings another one in from the window (TASK-PSBC): a one-time code, shown once.
   { method: "POST", path: "/v1/pair/code", auth: "device" },
@@ -97,6 +100,10 @@ export const SCOPE = [
   { method: "POST", path: `${P}/plugins/{plugin}/options`, auth: "device" },
   { method: "POST", path: `${P}/plugins/{plugin}/trust`, auth: "device" },
   { method: "POST", path: `${P}/plugins/{plugin}/untrust`, auth: "device" },
+  // A person's sign-in to a plugin's own service (TASK-DRME): start it, finish it with an address they pasted, end it.
+  { method: "POST", path: `${P}/plugins/{plugin}/sign-in/{name}`, auth: "device" },
+  { method: "POST", path: `${P}/plugins/{plugin}/sign-in/{name}/finish`, auth: "device" },
+  { method: "DELETE", path: `${P}/plugins/{plugin}/sign-in/{name}`, auth: "device" },
   // The node's MCP connectors (TASK-YX58): its catalog, the person's approvals, its secrets, a project's grants.
   { method: "GET", path: "/v1/node/connectors", auth: "device" },
   { method: "POST", path: "/v1/node/connectors", auth: "device" },
@@ -305,6 +312,9 @@ export const PLUGIN_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   `POST ${P}/plugins/{plugin}/options`,
   `POST ${P}/plugins/{plugin}/trust`,
   `POST ${P}/plugins/{plugin}/untrust`,
+  `POST ${P}/plugins/{plugin}/sign-in/{name}`,
+  `POST ${P}/plugins/{plugin}/sign-in/{name}/finish`,
+  `DELETE ${P}/plugins/{plugin}/sign-in/{name}`,
   `GET ${P}/plugins/doctor`,
   `POST ${P}/sources/{source}/policies`,
   `POST ${P}/source-query/fields`,

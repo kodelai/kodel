@@ -6,6 +6,7 @@ import type {
   PluginDoctorEntryView,
   PluginDoctorView,
   PluginOptionsSchema,
+  PluginSignInView,
   PluginSummaryView,
   PluginView,
   SourceAutostart,
@@ -193,6 +194,10 @@ export function sourceBadge(
   if (plugin.state === "broken") return { text: "Cannot be used", tone: "bad" };
   if (plugin.state === "untrusted") return { text: "Off · needs your review", tone: "wait" };
   if (plugin.state === "changed") return { text: "Off · changed", tone: "wait" };
+  // A plugin that reads its service as you does nothing until you sign in (TASK-DRME).
+  if ((plugin.sign_ins ?? []).some((s) => !s.connected || s.expired === true)) {
+    return { text: "Needs your sign-in", tone: "wait" };
+  }
   if (doctor !== undefined && !doctor.ok) return { text: "Needs attention", tone: "bad" };
   return { text: "Working", tone: "ok" };
 }
@@ -236,3 +241,19 @@ export const agentPolicy = (on: boolean): TaskSourcePolicy => (on ? "agent" : "p
 /** Kodel only reads the tracker: nobody creates tasks there or moves their status through kodel. */
 export const readOnly = (create: TaskSourcePolicy, transition: TaskSourcePolicy): boolean =>
   create === "off" && transition === "off";
+
+/** What a sign-in of a plugin's own says in its card (TASK-DRME): one line, the service by its name. */
+export function signInLine(s: PluginSignInView): string {
+  const reads = s.scopes.join(", ");
+  if (!s.connected) {
+    return `Kodel reads ${s.label} as you. Sign in at ${s.host} and allow it ${reads}.`;
+  }
+  if (s.expired === true) {
+    return `The sign-in to ${s.label} ran out: Kodel cannot read it until you sign in again.`;
+  }
+  const since =
+    s.set_at === undefined
+      ? ""
+      : ` since ${new Date(s.set_at).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}`;
+  return `Signed in to ${s.label} (${reads})${since}`;
+}

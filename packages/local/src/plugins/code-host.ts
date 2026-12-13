@@ -32,10 +32,10 @@ import {
   parseFrom,
   parseManifest,
 } from "@kodel-ai/pipeline-core/plugins";
-import { githubToken } from "../github-credential";
 import { ProjectSecrets } from "../project-secrets";
 import { projectHome, readProjectSettings } from "../project-settings";
 import { GITHUB_API_ENV, projectRepos } from "./bundled";
+import { nodeCredential } from "./credentials";
 import { defaultPluginHost } from "./host-script";
 import { PluginProcess } from "./process";
 import { type PluginEntry, PluginStore, type PreparedPlugin, pluginEntriesOf } from "./store";
@@ -131,9 +131,7 @@ class PluginCodeHostAdapter implements OpenedCodeHost {
         credential: async (name) => {
           const token = await (this.o.credential
             ? this.o.credential(name)
-            : name === "github"
-              ? githubToken(this.o.store.base)
-              : Promise.resolve(undefined));
+            : nodeCredential(this.o.store.base, this.p.manifest, name));
           if (token !== undefined && !this.secretValues.includes(token)) {
             this.secretValues = [...this.secretValues, token];
           }

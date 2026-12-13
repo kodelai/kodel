@@ -62,9 +62,13 @@ export interface PluginHost {
   /**
    * The node's sign-ins the manifest declares in `credentials`. `get` asks the node at each call and answers its
    * current token, or undefined when the node is not signed in; ask again for every request rather than keeping it,
-   * so a person who signs in again is seen at once. A name the manifest does not declare is refused.
+   * so a person who signs in again is seen at once. A name the manifest does not declare is refused. A sign-in of the
+   * plugin's own is the person's: they sign in from the source's card, and the node keeps and renews its tokens.
    */
-  credentials: { get(name: "github"): Promise<string | undefined> };
+  credentials: {
+    /** `github`, or a sign-in of the plugin's own that its manifest describes in `oauth` (TASK-DRME). */
+    get(name: string): Promise<string | undefined>;
+  };
   /** To the plugin's log (redacted by Kodel). Never print to stdout: it is the protocol. */
   log(...args: unknown[]): void;
   /** The plugin's own writable folder on this machine. */

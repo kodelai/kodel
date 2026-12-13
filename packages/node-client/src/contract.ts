@@ -1227,6 +1227,31 @@ export interface PluginView {
   labels?: boolean;
   /** Its tracker filters and orders: the card has Filters and Order (TASK-NXKZ). */
   query?: boolean;
+  /** The sign-ins of its own its manifest describes, and whether you signed in to each (TASK-DRME). */
+  sign_ins?: PluginSignInView[];
+}
+
+/** A sign-in of a plugin to its own service (TASK-DRME): the node keeps the tokens; never shown. */
+export interface PluginSignInView {
+  name: string;
+  /** What the window calls the service: "ORION". */
+  label: string;
+  host: string;
+  scopes: string[];
+  connected: boolean;
+  set_by?: string;
+  /** Milliseconds since the epoch. */
+  set_at?: number;
+  expires_at?: number;
+  refresh_expires_at?: number;
+  /** It ran out and cannot be renewed: sign in again. */
+  expired?: boolean;
+}
+
+/** A sign-in started: the address to open in the browser, and where the service sends the browser back. */
+export interface PluginSignInStartView {
+  authorize_url: string;
+  redirect_uri: string;
 }
 
 /**

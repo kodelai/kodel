@@ -8,7 +8,7 @@ import { z } from "zod";
 import { stableJson } from "../canonical";
 import { KodelError } from "../errors";
 import type { PluginManifest } from "./manifest";
-import { manifestSurfaces } from "./manifest";
+import { credentialWords, manifestSurfaces } from "./manifest";
 import { POLICY_KEYS } from "./policies";
 
 export const TRUST_RECORD_VERSION = 1;
@@ -256,7 +256,8 @@ export function trustSummary(input: {
     from: input.from,
     surfaces: manifestSurfaces(m),
     reads: [...m.env],
-    credentials: [...m.credentials],
+    // The node's own sign-in by its name (`github`), a plugin's own one in words: where it goes and what it asks for.
+    credentials: m.credentials.map((n) => (n === "github" ? n : credentialWords(m, n))),
     talks_to: [...m.network],
     receives: [],
     options: input.options,

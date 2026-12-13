@@ -2949,6 +2949,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             (await import("@kodel-ai/local")).onGitHubTokenRenewed(() =>
               refreshWithheldVariables(base, environment),
             );
+            // And so is a renewed token of a plugin's own sign-in (TASK-DRME).
+            (await import("@kodel-ai/local")).onPluginOAuthRenewed(() =>
+              refreshWithheldVariables(base, environment),
+            );
             let selfUpdate: import("./node/self-update").SelfUpdate | undefined;
             if (selfUpdateChannel !== undefined && isNodeChannel(selfUpdateChannel)) {
               const { createSelfUpdate } = await import("./node/self-update");

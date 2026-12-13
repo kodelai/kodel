@@ -29,6 +29,7 @@ export * from "./node-roots";
 export * from "./node-socket";
 export * from "./pipeline-host";
 export * from "./pipeline-store";
+export * from "./plugin-oauth";
 export * from "./plugins";
 export * from "./process-group";
 export * from "./process-table";
