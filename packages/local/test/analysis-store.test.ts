@@ -126,4 +126,27 @@ describe("jvar the analyzer's store", () => {
     expect(analysisTaskHash({ ...task, priority: "high" })).toBe(analysisTaskHash(task));
     expect(analysisPromptHash(undefined)).toBe(analysisPromptHash(""));
   });
+
+  test("jvar_ledger_keeps_two_days_past_its_size", async () => {
+    const base = mkdtempSync(join(tmpdir(), "jvar-"));
+    const line = (at: string) => ({
+      v: 1,
+      at,
+      source: "local",
+      key: "TASK-1".padEnd(250, "x"),
+      trigger: "auto" as const,
+      outcome: "done" as const,
+      engine: "claude" as const,
+      ms: 10,
+    });
+    const old = new Date("2026-12-01T00:00:00.000Z").getTime();
+    // Old lines past the size, then one now: the old ones go.
+    const body = Array.from({ length: 4000 }, (_, i) =>
+      JSON.stringify(line(new Date(old + i).toISOString())),
+    ).join("\n");
+    mkdirSync(join(analysisLedgerFile(base, PROJECT), ".."), { recursive: true });
+    writeFileSync(analysisLedgerFile(base, PROJECT), `${body}\n`);
+    await appendLedgerLine(base, PROJECT, line("2026-12-13T00:00:00.000Z"));
+    expect(await readLedger(base, PROJECT)).toHaveLength(1);
+  });
 });

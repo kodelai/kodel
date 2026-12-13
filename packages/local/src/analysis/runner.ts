@@ -11,7 +11,8 @@
  * start), which is what pauses the analyzer, or `task` (this task could not be read: a time-out, an answer too long).
  */
 import { execFile } from "node:child_process";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir, open, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { type ProcessSandbox, redactText } from "@kodel-ai/pipeline-core";
@@ -30,6 +31,18 @@ import { engineStartEnv } from "../sandbox/engines";
 const run = promisify(execFile);
 
 export const ANALYZER_TIMEOUT_MS = 600_000;
+/** The turns of one claude call: enough to find where a change lands, not a run a task's text can stretch. */
+export const ANALYZER_MAX_TURNS = 60;
+/**
+ * opencode's config for a call, kodel's own and no other: no MCP server, no plugin, and of its tools only those that
+ * read (its `plan` agent only denies edits). Given in every mode, so the person's global config never loads.
+ */
+export const OPENCODE_ANALYZER_CONFIG = {
+  $schema: "https://opencode.ai/config.json",
+  mcp: {},
+  plugin: [],
+  permission: { edit: "deny", bash: "deny", webfetch: "deny" },
+} as const;
 /** The longest analysis kept. A longer one is a failure of the task, never cut: a cut text would look whole. */
 export const ANALYSIS_TEXT_MAX_BYTES = 256 * 1024;
 /** The longest problem kept about a failed call. */
@@ -46,17 +59,24 @@ export function analyzerCommand(
   files: { prompt: string; out: string },
   model?: string,
   effort?: string,
+  /** Folders the engine must not read, outside its copy (the home, the state base): denied to claude's tools. */
+  closed: readonly string[] = [],
 ): string {
   switch (engine) {
-    case "claude":
-      // `--tools` leaves the engine only these tools (`--allowedTools` would only approve them).
+    case "claude": {
+      // `--tools` leaves the engine only these tools (`--allowedTools` would only approve them); a deny of `Read`
+      // holds for Grep and Glob too. Without the sandbox they are what keeps it out of the person's files.
+      const deny = closed.map((folder) => `Read(/${folder.replace(/\/+$/, "")}/**)`);
+      const settings = JSON.stringify({ permissions: { deny } });
       return (
         `claude -p --output-format json --strict-mcp-config --mcp-config '{"mcpServers":{}}'` +
-        ` --setting-sources user --tools Read,Grep,Glob` +
+        ` --setting-sources user --tools Read,Grep,Glob --max-turns ${ANALYZER_MAX_TURNS}` +
+        (deny.length === 0 ? "" : ` --settings ${quote(settings)}`) +
         (model === undefined ? "" : ` --model ${quote(model)}`) +
         (effort === undefined ? "" : ` --effort ${quote(effort)}`) +
         ` < ${quote(files.prompt)}`
       );
+    }
     case "codex":
       return (
         `codex exec --sandbox read-only --skip-git-repo-check --ephemeral --ignore-rules -c 'mcp_servers={}'` +
@@ -123,6 +143,8 @@ export function analyzerEnv(
   engine: AnalyzerEngine,
   base: Record<string, string | undefined>,
   stateBase: string,
+  /** opencode: kodel's config folder for the call (`XDG_CONFIG_HOME` and `OPENCODE_CONFIG` point into it). */
+  opencodeConfig?: string,
 ): Record<string, string> {
   const env: Record<string, string> = {};
   for (const name of [...ALLOWED_ENV, ...ENGINE_ENV[engine]]) {
@@ -132,7 +154,14 @@ export function analyzerEnv(
   for (const name of Object.keys(base)) {
     if (name.startsWith("LC_") && base[name] !== undefined) env[name] = base[name] as string;
   }
-  return { ...env, ...engineStartEnv(stateBase, engine) };
+  const own: Record<string, string> =
+    engine === "opencode" && opencodeConfig !== undefined
+      ? {
+          XDG_CONFIG_HOME: opencodeConfig,
+          OPENCODE_CONFIG: join(opencodeConfig, "opencode", "opencode.json"),
+        }
+      : {};
+  return { ...env, ...own, ...engineStartEnv(stateBase, engine) };
 }
 
 /** The commit the agent reads: the remote's default branch when the checkout knows it, else what is checked out. */
@@ -183,6 +212,48 @@ export interface AnalyzerCallInput {
   commit?: string;
 }
 
+/** The end of an engine's output for a problem: redacted whole first, so a secret is not cut out of its pattern. */
+const tailOf = (output: string): string => redactText(output).slice(-400);
+
+/**
+ * codex's answer file, in a folder the engine's processes may write: only a regular file, never through a link, and
+ * at most the length of an analysis.
+ */
+async function answerFile(
+  file: string,
+): Promise<{ ok: true; text: string } | { ok: false; problem: string }> {
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const info = await handle.stat();
+    if (!info.isFile()) return { ok: false, problem: "the answer is not a file" };
+    if (info.size > ANALYSIS_TEXT_MAX_BYTES) {
+      return {
+        ok: false,
+        problem: `the answer is longer than ${ANALYSIS_TEXT_MAX_BYTES / 1024} KiB`,
+      };
+    }
+    return { ok: true, text: await handle.readFile("utf8") };
+  } catch {
+    return { ok: true, text: "" };
+  } finally {
+    await handle?.close();
+  }
+}
+
+/**
+ * What claude is denied outside its copy: the person's home and kodel's state base, and on Linux `/proc` (a process's
+ * environment is a file there). A folder that holds the copy is not closed: the copy must stay readable.
+ */
+export function closedFolders(copy: string, stateBase: string, home: string | undefined): string[] {
+  const inside = (folder: string) =>
+    copy === folder || copy.startsWith(`${folder.replace(/\/+$/, "")}/`);
+  const folders = [home, stateBase, process.platform === "linux" ? "/proc" : undefined];
+  return [
+    ...new Set(folders.filter((f): f is string => f !== undefined && f !== "" && !inside(f))),
+  ];
+}
+
 const problemOf = (text: string): string => {
   const one = redactText(text).replace(/\s+/g, " ").trim();
   return one.length <= PROBLEM_MAX ? one : `${one.slice(0, PROBLEM_MAX - 1)}…`;
@@ -209,7 +280,27 @@ export async function analyzeTask(input: AnalyzerCallInput): Promise<AnalyzerCal
   }
   try {
     const files = { prompt: `${REVIEW_DIR}/prompt.md`, out: `${REVIEW_DIR}/answer.md` };
-    await writeFile(join(copy, files.prompt), analyzerPrompt(prompt, input.task), { flag: "wx" });
+    let opencodeConfig: string | undefined;
+    try {
+      await writeFile(join(copy, files.prompt), analyzerPrompt(prompt, input.task), { flag: "wx" });
+      if (engine === "opencode") {
+        opencodeConfig = join(copy, REVIEW_DIR, "config");
+        await mkdir(join(opencodeConfig, "opencode"), { recursive: true });
+        await writeFile(
+          join(opencodeConfig, "opencode", "opencode.json"),
+          JSON.stringify(OPENCODE_ANALYZER_CONFIG),
+          { flag: "wx" },
+        );
+      }
+    } catch (error) {
+      return {
+        outcome: "failed",
+        failure: "engine",
+        problem: problemOf(`the prompt cannot be written: ${(error as Error).message}`),
+        commit,
+        ms: ms(),
+      };
+    }
     let sandbox: ProcessSandbox | undefined;
     try {
       sandbox = input.sandbox?.();
@@ -222,11 +313,12 @@ export async function analyzeTask(input: AnalyzerCallInput): Promise<AnalyzerCal
         ms: ms(),
       };
     }
-    const result = await runCommand(analyzerCommand(engine, files, model, effort), {
+    const closed = closedFolders(copy, input.stateBase, input.env.HOME);
+    const result = await runCommand(analyzerCommand(engine, files, model, effort, closed), {
       cwd: copy,
       timeoutMs: input.timeoutMs ?? ANALYZER_TIMEOUT_MS,
       maxTailBytes: MAX_REVIEW_OUTPUT_BYTES,
-      env: analyzerEnv(engine, input.env, input.stateBase),
+      env: analyzerEnv(engine, input.env, input.stateBase, opencodeConfig),
       inheritEnv: false,
       ...(input.signal === undefined ? {} : { signal: input.signal }),
       ...(sandbox === undefined ? {} : { sandbox: () => ({ sandbox, area: copy, engine }) }),
@@ -249,20 +341,17 @@ export async function analyzeTask(input: AnalyzerCallInput): Promise<AnalyzerCal
       | { ok: true; text: string }
       | { ok: false; failure: "engine" | "task"; problem: string };
     if (engine === "codex") {
-      let text = "";
-      try {
-        text = await readFile(join(copy, files.out), "utf8");
-      } catch {
-        // no answer file: the engine failed
-      }
+      const read = await answerFile(join(copy, files.out));
       answer =
         result.exit !== 0
           ? {
               ok: false,
               failure: "engine",
-              problem: `codex exited with ${result.exit}: ${result.tail.slice(-400)}`,
+              problem: `codex exited with ${result.exit}: ${tailOf(result.tail)}`,
             }
-          : { ok: true, text };
+          : read.ok
+            ? { ok: true, text: read.text }
+            : { ok: false, failure: "task", problem: read.problem };
     } else if (engine === "claude") {
       answer = claudeAnswer(result.tail, result.exit, result.truncated);
     } else {
@@ -339,7 +428,7 @@ export function claudeAnswer(output: string, exit: number, truncated: boolean): 
     return {
       ok: false,
       failure: "engine",
-      problem: `claude exited with ${exit} and no result: ${output.slice(-400)}`,
+      problem: `claude exited with ${exit} and no result: ${tailOf(output)}`,
     };
   }
   const result = typeof envelope.result === "string" ? envelope.result : "";
@@ -370,7 +459,7 @@ export function opencodeAnswer(output: string, exit: number): Answer {
     return {
       ok: false,
       failure: "engine",
-      problem: `opencode exited with ${exit}: ${output.slice(-400)}`,
+      problem: `opencode exited with ${exit}: ${tailOf(output)}`,
     };
   let text: string | undefined;
   for (const event of events) {

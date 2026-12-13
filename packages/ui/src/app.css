@@ -2747,6 +2747,7 @@ body:has(.ws) {
 }
 .ws-foot {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 6px;
@@ -9704,6 +9705,11 @@ a.ws-src-kind {
   gap: 8px 16px;
   margin-bottom: 6px;
 }
+/* A long line under the title wraps beside the actions: Save stays on the right, where every section has it. */
+.ws-cfg-head > div:first-child {
+  flex: 1 1 0;
+  min-width: 220px;
+}
 .ws-cfg-main .ws-set-h,
 .ws-cfg-head .ws-set-h {
   margin: 0 0 4px;
@@ -10688,26 +10694,48 @@ body:has(.ws.phone) {
 }
 
 /* The analyzer of a project (TASK-JVAR): its line under the Backlog's title and its word on a card. */
-.ws-ahead {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 6px;
-  min-height: 24px;
-  padding: 0 2px;
+.ws-ahead-stop {
+  margin: 4px 2px;
   font-size: 12px;
-}
-/* The counts get a row of their own under the controls, so a narrow column does not squeeze them. */
-.ws-ahead-line {
-  order: 10;
-  flex: 1 0 100%;
-  min-width: 0;
+  color: var(--ws-wait);
   white-space: normal;
-  color: var(--ws-muted);
 }
-.ws-ahead .ws-sp {
-  flex: 1;
+/* The analyzer's icon on a card of the Backlog: green when analyzed, a yellow spinner while it is read, a pale yellow
+   ring while it waits its turn, grey when it is not ready; its words are in the hint. */
+.ws-adot {
+  flex: none;
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  box-sizing: border-box;
 }
+.ws-adot.a-done {
+  background: var(--ws-done);
+}
+.ws-adot.a-idle {
+  border: 1.5px solid var(--ws-faint);
+}
+.ws-adot.a-waiting {
+  border: 2px solid var(--ws-wait);
+  opacity: 0.55;
+}
+.ws-adot.a-working {
+  border: 2px solid var(--ws-wait);
+  border-right-color: transparent;
+  animation: ws-adot-spin 0.9s linear infinite;
+}
+@keyframes ws-adot-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ws-adot.a-working {
+    animation: none;
+  }
+}
+/* The head of a task's Analysis: the fold and its state on the left, the button on the right. */
 .ws-tp-hrow {
   display: flex;
   align-items: center;
@@ -10716,28 +10744,60 @@ body:has(.ws.phone) {
 .ws-tp-hrow .ws-sp {
   flex: 1;
 }
-.ws-ahead-stop {
-  margin: 4px 2px;
-  font-size: 12px;
-  color: var(--ws-wait);
-  white-space: normal;
+.ws-tp-afold {
+  color: var(--ws-ink);
+  font-weight: 500;
 }
-.ws-abadge {
-  display: inline-block;
-  margin-left: 4px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 11px;
-  border: 1px solid currentColor;
-}
-.ws-abadge.t-ok {
+/* The state in that head, in the colour of the card's icon. */
+.ws-astate.a-done {
   color: var(--ws-done);
 }
-.ws-abadge.t-warn {
+.ws-astate.a-working,
+.ws-astate.a-waiting {
   color: var(--ws-wait);
 }
-.ws-abadge.t-bad {
-  color: var(--ws-fail);
+.ws-astate.a-idle {
+  color: var(--ws-muted);
+}
+/* The card's icon says its state on hover and focus, in the window's own hint. */
+.ws-adot-tip {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  padding: 3px;
+  margin: -3px;
+  cursor: help;
+}
+.ws-adot-tip:hover::after,
+.ws-adot-tip:focus-visible::after {
+  content: attr(data-tip);
+  position: absolute;
+  /* Opens to the right: the Backlog is the first column, and the board clips what goes past its left edge. */
+  left: -8px;
+  top: calc(100% + 6px);
+  z-index: 30;
+  width: max-content;
+  max-width: 280px;
+  white-space: pre-line;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ws-line-2);
+  background: var(--ws-bg);
+  box-shadow: var(--ws-shadow);
+  color: var(--ws-ink);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.4;
+  text-align: left;
+  pointer-events: none;
+}
+.ws-adot-tip:focus-visible {
+  outline: none;
+}
+.ws-adot-tip.up:hover::after,
+.ws-adot-tip.up:focus-visible::after {
+  top: auto;
+  bottom: calc(100% + 6px);
 }
 .ws-analysis-text {
   border-left: 2px solid var(--ws-line);
@@ -10753,4 +10813,185 @@ body:has(.ws.phone) {
   font-family: var(--ws-mono, ui-monospace, monospace);
   font-size: 12px;
   resize: vertical;
+}
+
+/* The head of the board: one lane per column (who works it, its count, its switches and one line of state), on one
+   sunk band over the columns, after the factory's design. */
+.ws-boardwrap {
+  display: grid;
+  gap: 8px;
+  min-width: min-content;
+  max-width: 100%;
+}
+.ws-lanes {
+  position: relative;
+  display: grid;
+  gap: 10px;
+  padding: 0 6px;
+  background: var(--ws-sunk);
+  border-radius: 14px;
+  min-width: min-content;
+}
+.ws-lane {
+  --c: var(--ws-faint);
+  position: relative;
+  display: grid;
+  grid-template-rows: auto auto 1fr;
+  gap: 3px;
+  min-width: 0;
+  padding: 12px 6px 10px;
+}
+.ws-lane::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  top: 0;
+  height: 3px;
+  border-radius: 0 0 3px 3px;
+  background: var(--c);
+}
+.ws-lanes > * + *::after {
+  content: "";
+  position: absolute;
+  left: -5.5px;
+  top: 16px;
+  bottom: 16px;
+  width: 1px;
+  background: var(--ws-line-2);
+}
+.ws-lanes > * {
+  position: relative;
+  min-width: 0;
+}
+.ws-lane.l-backlog {
+  --c: var(--ws-mgr);
+}
+.ws-lane.l-queue {
+  --c: var(--ws-accent);
+}
+.ws-lane.l-running {
+  --c: var(--ws-run);
+}
+.ws-lane.l-waiting {
+  --c: var(--ws-wait);
+}
+.ws-lane.l-done {
+  --c: var(--ws-done);
+}
+.ws-lane-who {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--c);
+}
+.ws-lane-who .ws-info {
+  text-transform: none;
+  letter-spacing: 0;
+}
+.ws-lane-t {
+  display: flex;
+  /* A narrow lane puts its switches under the title rather than cutting the title. */
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ws-ink);
+}
+.ws-lane-n {
+  font-size: 22px;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+.ws-lane-title {
+  white-space: nowrap;
+}
+.ws-lane-t .ws-sp {
+  flex: 1;
+}
+.ws-lane-r {
+  align-self: center;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.ws-lane-r .ws-switch {
+  transform: scale(0.8);
+  transform-origin: right center;
+}
+.ws-lane-ico {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--ws-muted);
+}
+.ws-lane-ico:hover {
+  background: var(--ws-hover);
+  color: var(--ws-ink);
+}
+.ws-lane-v {
+  align-self: end;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.ws-lane-v b {
+  color: var(--ws-ink);
+  font-weight: 600;
+  font-size: 13px;
+}
+/* The queue's line in its lane: the words get the lane's whole width, the buttons wrap under them and inside
+   the lane's edge, never past it into the next lane. */
+.ws-lane-v .ws-qhead {
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+}
+.ws-lane-v .ws-qhead > span,
+.ws-lane-v .ws-qhead > .ws-qmore {
+  flex: 1 1 100%;
+}
+.ws-lane-v .ws-qbtn {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.ws-lane-v .ws-qlist {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+.ws-lane-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--ws-muted);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.ws-lane-link:hover {
+  color: var(--ws-ink);
+}
+.ws-lane-warn {
+  flex-basis: 100%;
+  color: var(--ws-wait);
+  text-decoration: none;
 }

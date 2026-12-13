@@ -934,7 +934,7 @@ export function createNodeClient(options: NodeClientOptions) {
       }).then((r) => r.analysis),
     /** Stops the analyzer's call in `project` and forgets what was asked. */
     stopAnalysis: (project: string) =>
-      call<{ ok: true }>("POST", `${projectApi(project)}/analysis/stop`).then(() => undefined),
+      call<{ ok: true }>("POST", `${projectApi(project)}/analysis/stop`, {}).then(() => undefined),
     /** The tasks of the open project, or of `project` (a board of every project reads each without opening it). */
     tasks: (project?: string) =>
       call<{ tasks: TasksLoad }>("GET", tasksApi(project)).then((r) => r.tasks),

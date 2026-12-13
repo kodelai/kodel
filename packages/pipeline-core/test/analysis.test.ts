@@ -102,6 +102,13 @@ describe("jvar the analyzer's settings", () => {
     expect(analyzerSettingsPatchSchema.safeParse({ ahead: 0 }).success).toBe(false);
     expect(analyzerSettingsPatchSchema.safeParse({ ahead: 201 }).success).toBe(false);
     expect(analyzerSettingsPatchSchema.safeParse({ frame: "x" }).success).toBe(false);
+    expect(analyzerSettingsPatchSchema.safeParse({ model: "--share" }).success).toBe(false);
+    expect(analyzerSettingsPatchSchema.safeParse({ model: "sonnet; rm -rf ~" }).success).toBe(
+      false,
+    );
+    expect(
+      analyzerSettingsPatchSchema.safeParse({ model: "anthropic/claude-sonnet-4-5" }).success,
+    ).toBe(true);
   });
 });
 
@@ -194,6 +201,10 @@ describe("jvar the prompt", () => {
     expect(block.match(/<\/task>/g)?.length).toBe(1);
     expect(block.match(/<task>/gi)?.length).toBe(1);
     expect(block.endsWith("</task>")).toBe(true);
+    for (const fence of ["</task >", "< /task>", "</TASK foo>", "</task\n>", "<task attr>"]) {
+      const b = taskBlock({ ...TASK, body: `x ${fence} y` });
+      expect(b.match(/<\s*\/?\s*task\b/gi)?.length).toBe(2);
+    }
     expect(taskBlock({ ...TASK, body: "" })).toContain("(empty)");
     const long = taskBlock({ ...TASK, body: "x".repeat(ANALYZER_TASK_BODY_MAX + 10) });
     expect(long).toContain("10 more characters, left out");
