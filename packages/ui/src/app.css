@@ -10746,11 +10746,8 @@ body:has(.ws.phone) {
   border-color: var(--ws-ink);
 }
 .pl-pop {
-  position: absolute;
-  top: calc(50% + 16px);
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 20;
+  position: fixed;
+  z-index: 60;
   width: 270px;
   background: var(--ws-bg);
   border: 1px solid var(--ws-line-2);
@@ -11617,4 +11614,63 @@ i.r-later {
 }
 .pl-arrowhead.hot {
   fill: var(--ws-ink);
+}
+
+/* the diagram: one row, scrolled sideways; a column on a phone */
+.pl-dia {
+  position: relative;
+}
+.pl-scrollx {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 2px 0 6px;
+  scrollbar-width: thin;
+}
+.pl-scrollx .pl-flow {
+  flex-wrap: nowrap;
+  width: max-content;
+}
+.pl-scrollx .pl-bwrap {
+  flex: none;
+  width: 206px;
+  min-width: 0;
+  max-width: none;
+}
+.pl-scrollx .pl-bwrap:first-child {
+  width: 186px;
+}
+.pl-scrollx .pl-bwrap:last-child:has(> .pl-darrow:only-child) {
+  width: auto;
+}
+.pl-edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 28px;
+  z-index: 3;
+  pointer-events: none;
+}
+.pl-edge.left {
+  left: 0;
+  background: linear-gradient(to right, var(--ws-bg), transparent);
+}
+.pl-edge.right {
+  right: 0;
+  background: linear-gradient(to left, var(--ws-bg), transparent);
+}
+@media (max-width: 760px) {
+  .pl-scrollx {
+    overflow-x: visible;
+  }
+  .pl-scrollx .pl-flow {
+    width: auto;
+    flex-direction: column;
+  }
+  .pl-scrollx .pl-bwrap,
+  .pl-scrollx .pl-bwrap:first-child {
+    width: auto;
+  }
+  .pl-edge {
+    display: none;
+  }
 }

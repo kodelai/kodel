@@ -7,7 +7,7 @@
  * between two blocks adds a step there.
  */
 import type { PipelineNodeSpec, PipelineNodeStats, PipelineSpecView } from "@kodel-ai/node-client";
-import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { EngineIcon } from "./icons";
 import {
   choiceWords,
@@ -196,7 +196,8 @@ function Block(props: {
 
 /** The `+` between two blocks, and what it adds. */
 function Plus(props: { after: string; onAdd: (after: string, kind: string) => void }) {
-  const [open, setOpen] = useState(false);
+  // Where the menu opens: under the button, in the window, so the scrolled row does not cut it off.
+  const [open, setOpen] = useState<{ left: number; top: number } | undefined>();
   return (
     <span class="pl-darrow">
       <span aria-hidden="true">→</span>
@@ -204,14 +205,21 @@ function Plus(props: { after: string; onAdd: (after: string, kind: string) => vo
         type="button"
         class={`pl-plus${open ? " open" : ""}`}
         aria-label={`Add a step after ${props.after}`}
-        aria-expanded={open}
+        aria-expanded={open !== undefined}
         data-after={props.after}
-        onClick={() => setOpen(!open)}
+        onClick={(e) => {
+          if (open) {
+            setOpen(undefined);
+            return;
+          }
+          const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+          setOpen({ left: Math.max(8, r.left + r.width / 2 - 135), top: r.bottom + 6 });
+        }}
       >
         +
       </button>
       {open ? (
-        <span class="pl-pop" role="menu">
+        <span class="pl-pop" role="menu" style={{ left: `${open.left}px`, top: `${open.top}px` }}>
           <span class="pl-pcap">Add a step here</span>
           {ADDS.map((a) => (
             <button
@@ -220,7 +228,7 @@ function Plus(props: { after: string; onAdd: (after: string, kind: string) => vo
               role="menuitem"
               data-add={a.kind}
               onClick={() => {
-                setOpen(false);
+                setOpen(undefined);
                 props.onAdd(props.after, a.kind);
               }}
             >
@@ -275,7 +283,7 @@ const FIRST_LANE = 14;
  * gap over the step it leaves; a way to a row below runs in the gap under it. The ways of one gap take lanes one under
  * the other, and the ways leaving or entering one step spread over its width, so no two lines run on each other.
  */
-function arcWays(spec: PipelineSpecView, boxes: Map<string, Box>): ArcWay[] {
+function arcWays(spec: PipelineSpecView, boxes: Map<string, Box>, vertical = false): ArcWay[] {
   const layout = layoutPipeline(spec);
   const ways = layout.edges.filter((e) => !e.main);
   const outs = new Map<string, number>();
@@ -288,6 +296,10 @@ function arcWays(spec: PipelineSpecView, boxes: Map<string, Box>): ArcWay[] {
   const inAt = new Map<string, number>();
   const lanes = new Map<number, number>();
   const spread = (box: Box, i: number, n: number) => box.x + (box.w * (i + 1)) / (n + 1);
+  const spreadY = (box: Box, i: number, n: number) => box.y + (box.h * (i + 1)) / (n + 1);
+  // A column (a phone): every way runs in lanes right of the blocks.
+  const right = Math.max(0, ...[...boxes.values()].map((x) => x.x + x.w));
+  let lane = 0;
   return ways.flatMap((e) => {
     const a = boxes.get(e.from);
     const b = boxes.get(e.to);
@@ -296,6 +308,21 @@ function arcWays(spec: PipelineSpecView, boxes: Map<string, Box>): ArcWay[] {
     outAt.set(e.from, oi + 1);
     const ii = inAt.get(e.to) ?? 0;
     inAt.set(e.to, ii + 1);
+    if (vertical) {
+      const sy = spreadY(a, oi, outs.get(e.from) ?? 1);
+      const ty = spreadY(b, ii, ins.get(e.to) ?? 1);
+      const x = right + FIRST_LANE + lane * LANE;
+      const way: ArcWay = {
+        e,
+        gap: 0,
+        lane,
+        path: `M${a.x + a.w} ${sy} H${x} V${ty} H${b.x + b.w + 2}`,
+        lx: a.x + a.w + 4,
+        ly: sy - 3,
+      };
+      lane += 1;
+      return [way];
+    }
     const sx = spread(a, oi, outs.get(e.from) ?? 1);
     const tx = spread(b, ii, ins.get(e.to) ?? 1);
     const sameRow = Math.abs(a.y - b.y) < 4;
@@ -307,9 +334,9 @@ function arcWays(spec: PipelineSpecView, boxes: Map<string, Box>): ArcWay[] {
     );
     const top = up ? over : Math.max(a.y + a.h, sameRow ? b.y + b.h : 0);
     const gap = Math.round(top);
-    const lane = lanes.get(gap) ?? 0;
-    lanes.set(gap, lane + 1);
-    const d = FIRST_LANE + lane * LANE;
+    const at = lanes.get(gap) ?? 0;
+    lanes.set(gap, at + 1);
+    const d = FIRST_LANE + at * LANE;
     if (sameRow) {
       const y = Math.max(a.y + a.h, b.y + b.h) + d;
       return [
@@ -351,9 +378,10 @@ function arcWays(spec: PipelineSpecView, boxes: Map<string, Box>): ArcWay[] {
 }
 
 /** The room the arrows need between rows and under the last: the most lanes of one gap. */
-function arcRoom(spec: PipelineSpecView, boxes: Map<string, Box>): number {
+function arcRoom(spec: PipelineSpecView, boxes: Map<string, Box>, vertical: boolean): number {
   const most = new Map<number, number>();
-  for (const w of arcWays(spec, boxes)) most.set(w.gap, Math.max(most.get(w.gap) ?? 0, w.lane + 1));
+  for (const w of arcWays(spec, boxes, vertical))
+    most.set(w.gap, Math.max(most.get(w.gap) ?? 0, w.lane + 1));
   const lanes = Math.max(0, ...most.values());
   return lanes === 0 ? 0 : FIRST_LANE + lanes * LANE + 6;
 }
@@ -370,8 +398,9 @@ function Arcs(props: {
   width: number;
   height: number;
   selected?: string;
+  vertical: boolean;
 }) {
-  const ways = arcWays(props.spec, props.boxes);
+  const ways = arcWays(props.spec, props.boxes, props.vertical);
   const paths = ways.map((w) => {
     const hot =
       props.selected !== undefined && (w.e.from === props.selected || w.e.to === props.selected);
@@ -448,7 +477,16 @@ export function Diagram(props: {
   const by = new Map(spec.nodes.map((n) => [n.slug, n]));
   const order = stepOrder(spec);
   const flow = useRef<HTMLDivElement>(null);
-  const [geo, setGeo] = useState<{ boxes: Map<string, Box>; w: number; h: number; room: number }>();
+  const scroller = useRef<HTMLDivElement>(null);
+  const [geo, setGeo] = useState<{
+    boxes: Map<string, Box>;
+    w: number;
+    h: number;
+    room: number;
+    vertical: boolean;
+  }>();
+  // Shades at the edges while more of the row is past them.
+  const [edges, setEdges] = useState({ left: false, right: false });
   const arrows = !props.preview && spec.edges.length > 0;
   // The arrows follow the blocks: measured after they are drawn, again whenever the flow changes its size.
   useLayoutEffect(() => {
@@ -463,66 +501,119 @@ export function Diagram(props: {
         if (slug)
           boxes.set(slug, { x: r.left - base.left, y: r.top - base.top, w: r.width, h: r.height });
       }
-      setGeo({ boxes, w: el.scrollWidth, h: el.scrollHeight, room: arcRoom(spec, boxes) });
+      const vertical = getComputedStyle(el).flexDirection === "column";
+      setGeo({
+        boxes,
+        w: el.scrollWidth,
+        h: el.scrollHeight,
+        room: arcRoom(spec, boxes, vertical),
+        vertical,
+      });
     };
     measure();
     const watch = new ResizeObserver(measure);
     watch.observe(el);
     return () => watch.disconnect();
   }, [spec, arrows]);
+  const shade = () => {
+    const sc = scroller.current;
+    if (sc === null) return;
+    const left = sc.scrollLeft > 2;
+    const right = sc.scrollLeft + sc.clientWidth < sc.scrollWidth - 2;
+    setEdges((old) => (old.left === left && old.right === right ? old : { left, right }));
+  };
+  useLayoutEffect(() => {
+    shade();
+    const sc = scroller.current;
+    if (sc === null) return;
+    const watch = new ResizeObserver(shade);
+    watch.observe(sc);
+    return () => watch.disconnect();
+  }, [spec]);
+  // The chosen step is brought into view.
+  useEffect(() => {
+    if (props.selected === undefined) return;
+    scroller.current
+      ?.querySelector<HTMLElement>(`.pl-blk[data-step="${CSS.escape(props.selected)}"]`)
+      ?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+  }, [props.selected]);
+  // A drag on the empty part of the row scrolls it.
+  const drag = (e: PointerEvent) => {
+    const sc = scroller.current;
+    if (sc === null || e.button !== 0) return;
+    if ((e.target as HTMLElement).closest("button, a, input, textarea, select")) return;
+    const x0 = e.clientX;
+    const left0 = sc.scrollLeft;
+    const move = (m: PointerEvent) => {
+      sc.scrollLeft = left0 - (m.clientX - x0);
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
   return (
     <div
       class={`pl-dia${props.preview ? " preview" : ""}`}
       id={props.preview ? undefined : "pl-diagram"}
     >
-      <div
-        class={`pl-flow${arrows ? " arcs" : ""}`}
-        ref={flow}
-        style={
-          arrows && geo && geo.room > 0
-            ? { rowGap: `${Math.max(24, geo.room)}px`, paddingBottom: `${geo.room}px` }
-            : undefined
-        }
-      >
-        {arrows && geo ? (
-          <Arcs
-            spec={spec}
-            boxes={geo.boxes}
-            width={geo.w}
-            height={geo.h}
-            selected={props.selected}
-          />
-        ) : null}
-        {order.map(({ node, side }, i) => (
-          <span class="pl-bwrap" key={node.slug}>
-            {i > 0 ? (
-              props.onAdd ? (
-                <Plus after={order[i - 1]?.node.slug ?? node.slug} onAdd={props.onAdd} />
-              ) : (
-                <span class="pl-darrow">
-                  <span aria-hidden="true">→</span>
-                </span>
-              )
-            ) : null}
-            <Block
-              node={node}
-              side={side}
-              fromName={side ? titleOf(by.get(side.from), side.from) : undefined}
-              stats={props.stats?.get(node.slug)}
-              selected={props.selected === node.slug}
-              change={props.changes?.get(node.slug)}
-              bad={props.bad?.has(node.slug) === true}
-              lead={props.lead}
-              examples={props.quiet}
-              onSelect={props.onSelect ? () => props.onSelect?.(node.slug) : undefined}
+      {edges.left ? <span class="pl-edge left" aria-hidden="true" /> : null}
+      {edges.right ? <span class="pl-edge right" aria-hidden="true" /> : null}
+      <div class="pl-scrollx" ref={scroller} onScroll={shade} onPointerDown={drag}>
+        <div
+          class={`pl-flow${arrows ? " arcs" : ""}`}
+          ref={flow}
+          style={
+            arrows && geo && geo.room > 0
+              ? geo.vertical
+                ? { paddingRight: `${geo.room}px` }
+                : { paddingBottom: `${geo.room}px` }
+              : undefined
+          }
+        >
+          {arrows && geo ? (
+            <Arcs
+              spec={spec}
+              boxes={geo.boxes}
+              width={geo.w}
+              height={geo.h}
+              selected={props.selected}
+              vertical={geo.vertical}
             />
-          </span>
-        ))}
-        {props.onAdd && order.length > 0 ? (
-          <span class="pl-bwrap">
-            <Plus after={order.at(-1)?.node.slug ?? ""} onAdd={props.onAdd} />
-          </span>
-        ) : null}
+          ) : null}
+          {order.map(({ node, side }, i) => (
+            <span class="pl-bwrap" key={node.slug}>
+              {i > 0 ? (
+                props.onAdd ? (
+                  <Plus after={order[i - 1]?.node.slug ?? node.slug} onAdd={props.onAdd} />
+                ) : (
+                  <span class="pl-darrow">
+                    <span aria-hidden="true">→</span>
+                  </span>
+                )
+              ) : null}
+              <Block
+                node={node}
+                side={side}
+                fromName={side ? titleOf(by.get(side.from), side.from) : undefined}
+                stats={props.stats?.get(node.slug)}
+                selected={props.selected === node.slug}
+                change={props.changes?.get(node.slug)}
+                bad={props.bad?.has(node.slug) === true}
+                lead={props.lead}
+                examples={props.quiet}
+                onSelect={props.onSelect ? () => props.onSelect?.(node.slug) : undefined}
+              />
+            </span>
+          ))}
+          {props.onAdd && order.length > 0 ? (
+            <span class="pl-bwrap">
+              <Plus after={order.at(-1)?.node.slug ?? ""} onAdd={props.onAdd} />
+            </span>
+          ) : null}
+        </div>
       </div>
     </div>
   );
