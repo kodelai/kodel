@@ -742,8 +742,8 @@ describe("pscr_c1 the effort of an engine", () => {
     expect(claude.message).toContain(
       "engines.claude.effort: claude does not take the effort minimal (it takes low, medium, high, xhigh, max)",
     );
-    const codex = await refusal("engines:\n  codex:\n    worker: sdk\n    effort: max\n");
-    expect(codex.message).toContain("engines.codex.effort: codex does not take the effort max");
+    const codex = await refusal("engines:\n  codex:\n    worker: sdk\n    effort: minimal\n");
+    expect(codex.message).toContain("engines.codex.effort: codex does not take the effort minimal");
     await refusal("engines:\n  claude:\n    effort: turbo\n");
   });
 

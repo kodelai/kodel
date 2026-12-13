@@ -8,7 +8,7 @@ import { agentProblem, agentRecordSchema, ENGINE_EFFORTS, effortProblem, efforts
 describe("pscr_c1 engine efforts", () => {
   test("pscr_c1_engine_efforts_table_per_engine", () => {
     expect(ENGINE_EFFORTS.claude).toEqual(["low", "medium", "high", "xhigh", "max"]);
-    expect(ENGINE_EFFORTS.codex).toEqual(["minimal", "low", "medium", "high", "xhigh"]);
+    expect(ENGINE_EFFORTS.codex).toEqual(["low", "medium", "high", "xhigh", "max"]);
     expect(ENGINE_EFFORTS.opencode).toEqual(["minimal", "low", "medium", "high", "xhigh", "max"]);
     expect(effortsOf("claude")).toEqual(ENGINE_EFFORTS.claude ?? []);
     expect(effortsOf("gemini")).toEqual([]);
@@ -17,12 +17,12 @@ describe("pscr_c1 engine efforts", () => {
 
   test("pscr_c1_effort_problem_names_engine_and_allowed_values", () => {
     expect(effortProblem("claude", "high")).toBeUndefined();
-    expect(effortProblem("codex", "xhigh")).toBeUndefined();
+    expect(effortProblem("codex", "max")).toBeUndefined();
     expect(effortProblem("claude", "minimal")).toBe(
       "claude does not take the effort minimal (it takes low, medium, high, xhigh, max)",
     );
-    expect(effortProblem("codex", "max")).toBe(
-      "codex does not take the effort max (it takes minimal, low, medium, high, xhigh)",
+    expect(effortProblem("codex", "minimal")).toBe(
+      "codex does not take the effort minimal (it takes low, medium, high, xhigh, max)",
     );
     expect(effortProblem("claude", "turbo")).toBe(
       "turbo is not an effort (an effort is one of minimal, low, medium, high, xhigh, max)",

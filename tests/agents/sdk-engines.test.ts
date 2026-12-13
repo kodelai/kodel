@@ -715,9 +715,9 @@ function engineTranscriptOf(engine: string, id: string): string | undefined {
 }
 
 /** The effort of each engine's scenario: not the one it runs with when none is given. */
-const EFFORT_UNDER_TEST: Readonly<Record<string, "low" | "medium">> = {
+const EFFORT_UNDER_TEST: Readonly<Record<string, "low" | "max">> = {
   claude: "low",
-  codex: "medium",
+  codex: "max",
 };
 
 for (const engine of ENGINES.filter((e) => e === "claude" || e === "codex")) {
