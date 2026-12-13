@@ -7,7 +7,7 @@
 import { appendFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { ProcessProbe } from "@kodel-ai/local";
-import { bindNodeSocket } from "@kodel-ai/local";
+import { bindNodeSocket, listSettingsProposals } from "@kodel-ai/local";
 import type {
   AutostartView,
   NodeReadiness,
@@ -345,6 +345,17 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
   const web = startWebServer({
     handler,
     source,
+    ...(options.settings === undefined
+      ? {}
+      : {
+          settings: {
+            // Only the records, read at each tick: a full view would ask Docker and read every store.
+            waiting: async () =>
+              (await listSettingsProposals(options.base))
+                .filter((p) => p.decision === undefined)
+                .map((p) => p.id),
+          },
+        }),
     forwards: createForwardProxy({
       stateBase: options.base,
       secureCookie: publicUrl?.protocol === "https:",

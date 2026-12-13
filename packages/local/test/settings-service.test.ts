@@ -6,6 +6,7 @@ import { KodelError } from "@kodel-ai/pipeline-core";
 import {
   createSettingsService,
   readRegistry,
+  readSourcePolicies,
   type SettingsService,
   type ValueStore,
   writeProjectSettings,
@@ -450,4 +451,134 @@ describe("the settings service (TASK-9W9E)", () => {
       ),
     ).toBe("INVALID_ARGUMENTS");
   });
+});
+
+describe("task sources as settings (TASK-9W9E)", () => {
+  const sources = async () => (await readProjectSettings(home())).tasks.sources;
+
+  test("9w9e_a_bundled_tracker_is_added_with_its_policies_by_the_device", async () => {
+    const s = service();
+    await s.change({
+      scope: "project",
+      project: "etude",
+      values: [
+        { setting: "project.tasks.sources.github.tracker", from: null, to: "github" },
+        { setting: "project.tasks.sources.github.create", from: null, to: "person" },
+      ],
+      by: "device 0c56ee98e718 (this machine)",
+    });
+    const github = (await sources()).find((x) => x.name === "github");
+    expect(github).toMatchObject({ kind: "plugin:github", from: "builtin:github" });
+    const policies = await readSourcePolicies(base, "projects/etude");
+    expect(policies.sources["plugin:github"]?.create).toBe("person");
+    expect(JSON.stringify(policies)).toContain("device 0c56ee98e718");
+    const views = await s.view({ scope: "project", project: "etude", topic: "tasks" });
+    expect(views.find((v) => v.id === "project.tasks.sources.github.tracker")?.value).toBe(
+      "github",
+    );
+    expect(views.find((v) => v.id === "project.tasks.sources.local.tracker")?.value).toBe("local");
+    // taken away again; the local source stays and cannot go
+    await s.change({
+      scope: "project",
+      project: "etude",
+      values: [{ setting: "project.tasks.sources.github.tracker", from: "github", to: null }],
+      by: "laptop",
+    });
+    expect((await sources()).map((x) => x.name)).toEqual(["local"]);
+    expect(
+      await codeOf(
+        s.change({
+          scope: "project",
+          project: "etude",
+          values: [{ setting: "project.tasks.sources.local.tracker", from: "local", to: null }],
+          by: "laptop",
+        }),
+      ),
+    ).toBe("SETTINGS_INVALID");
+  });
+
+  test("9w9e_a_tracker_from_outside_or_a_policy_of_no_source_is_refused_before_a_write", async () => {
+    const s = service();
+    const before = await readFile(join(folder, "config.yaml"), "utf8");
+    for (const values of [
+      [{ setting: "project.tasks.sources.jira.tracker", from: null, to: "plugin:jira" }],
+      [{ setting: "project.tasks.sources.jira.create", from: null, to: "agent" }],
+      [{ setting: "project.tasks.sources.local.autostart", from: "off", to: "labels" }],
+    ]) {
+      expect(
+        await codeOf(s.change({ scope: "project", project: "etude", values, by: "laptop" })),
+      ).toBe("SETTINGS_INVALID");
+    }
+    expect(await sources()).toHaveLength(1);
+    expect(await readFile(join(folder, "config.yaml"), "utf8")).toBe(before);
+  });
+
+  test("9w9e_a_proposal_connects_github_with_a_plate_and_a_hint", async () => {
+    const s = service({
+      hint: async (check) =>
+        check === "github_ready" ? { ok: false, text: "not signed in" } : undefined,
+    });
+    const { proposal } = await s.propose({
+      scope: "project",
+      project: "etude",
+      title: "GitHub issues as tasks",
+      summary: "The issues of the repository as tasks.",
+      lines: [
+        { setting: "project.tasks.sources.github.tracker", to: "github" },
+        { setting: "project.tasks.sources.github.autostart", to: "all" },
+        { setting: "node.github.account", plate: true },
+      ],
+      by: { session: "a_1" },
+    });
+    const view = await s.proposal(proposal.id);
+    const rows = view?.groups.flatMap((g) => g.rows) ?? [];
+    expect(rows.find((r) => r.setting === "node.github.account")).toMatchObject({
+      kind: "plate",
+      hint: { ok: false },
+    });
+    expect(rows.find((r) => r.setting === "project.tasks.sources.github.autostart")?.widens).toBe(
+      true,
+    );
+    await s.accept(proposal.id, { by: "device 0c56ee98e718 (this machine)" });
+    expect((await sources()).map((x) => x.name)).toEqual(["local", "github"]);
+    const policies = await readSourcePolicies(base, "projects/etude");
+    expect(policies.sources["plugin:github"]?.autostart).toBe("all");
+  });
+});
+
+test("9w9e_a_secret_of_the_node_is_set_in_its_own_file_and_only_said_to_be_stored", async () => {
+  const s = service();
+  await s.change({
+    scope: "node",
+    credentials: [{ setting: "node.secrets.LINEAR_TOKEN", action: "set", value: "lin-secret-1" }],
+    by: "laptop",
+  });
+  expect(await readFile(join(base, "secrets", "node.json"), "utf8")).toContain("LINEAR_TOKEN");
+  const views = await s.view({ scope: "node", ids: ["node.secrets.LINEAR_TOKEN"] });
+  expect(views[0]).toMatchObject({ stored: true });
+  expect(JSON.stringify(views)).not.toContain("lin-secret-1");
+});
+
+test("9w9e_a_proposal_of_the_same_conversation_in_a_later_session_replaces_the_one_before", async () => {
+  const s = service();
+  const line = { setting: "project.worktree.mode", to: "auto" };
+  const first = await s.propose({
+    scope: "project",
+    project: "etude",
+    title: "Own worktrees",
+    summary: "",
+    lines: [line],
+    by: { session: "a_1", conversation: "a_1" },
+  });
+  // the node restarted: the conversation goes on in a session that resumes the first
+  const second = await s.propose({
+    scope: "project",
+    project: "etude",
+    title: "Own worktrees",
+    summary: "",
+    lines: [line],
+    by: { session: "a_2", conversation: "a_1" },
+  });
+  expect(second.replaced).toEqual([first.proposal.id]);
+  expect((await s.record(first.proposal.id))?.decision?.outcome).toBe("replaced");
 });

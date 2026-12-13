@@ -109,6 +109,8 @@ export interface ManagerNodeDeps {
   refusal(): string | undefined;
   /** The id of the manager session this server serves: the `parent` of the agents it starts. */
   session?(): string | undefined;
+  /** The conversation of that session: the first session of its chain of resumes. */
+  conversation?(): string | undefined;
   /**
    * Hands a card to the holder of this server's session, which keeps it in the feed (`ui.show`); rejects when the
    * holder did not keep it. Without it no card is shown.
@@ -426,6 +428,9 @@ export async function callManagerNodeTool(
         // A client over HTTP: its proposals say so, and are held to their own cap.
         ...(access === undefined ? {} : { access: "mcp" }),
         ...(deps.session?.() === undefined ? {} : { session: deps.session?.() as string }),
+        ...(deps.conversation?.() === undefined
+          ? {}
+          : { conversation: deps.conversation?.() as string }),
         showCard: async (proposal) =>
           (await callCardTool(deps, projects, "show_settings_proposal", { proposal }, signal)).ok,
       });

@@ -28,6 +28,7 @@ import {
   isNeeded,
   outcomeWords,
   rowValue,
+  rowWidens,
   toggleDropped,
   typeCredential,
 } from "./card-settings-model";
@@ -61,6 +62,7 @@ export function SettingsProposalCard(props: CardProps) {
     <SettingsProposalBody
       view={snap as unknown as ProposalView}
       data={props.data}
+      changes={props.data.inbox}
       {...(via === undefined ? {} : { via })}
     />
   );
@@ -72,6 +74,11 @@ export function SettingsProposalBody(props: {
   data: Pick<NodeData, "notify">;
   via?: string;
   onDecided?: () => void;
+  /**
+   * What the node's events change (the inbox): read again on each change while it waits, so a proposal replaced or
+   * decided elsewhere stops offering its buttons here.
+   */
+  changes?: unknown;
 }) {
   const api = useClient();
   const [view, setView] = useState<ProposalView>(props.view);
@@ -97,10 +104,15 @@ export function SettingsProposalBody(props: {
     setView(withDevice(props.view));
     void reread();
   }, [props.view.id]);
+  useEffect(() => {
+    if (props.changes !== undefined && view.state === "waits" && !busy) void reread();
+  }, [props.changes]);
 
   const waits = view.state === "waits";
   // Said above the lines, whatever the title says: the rows that let agents do more.
-  const widening = view.groups.flatMap((g) => g.rows.filter((r) => r.widens).map((r) => r.label));
+  const widening = view.groups.flatMap((g) =>
+    g.rows.filter((r) => (waits ? rowWidens(r, draft) : r.widens)).map((r) => r.label),
+  );
   const problem = waits ? acceptProblem(view, draft) : undefined;
   const count = appliedCount(view, draft);
 
@@ -196,6 +208,7 @@ export function SettingsProposalBody(props: {
                     <WaitingRow
                       key={row.setting}
                       row={row}
+                      href={(section) => sectionHref(group.scope, group.owner, section)}
                       draft={draft}
                       busy={busy}
                       onDraft={setDraft}
@@ -238,6 +251,8 @@ export function SettingsProposalBody(props: {
 
 function WaitingRow(props: {
   row: ProposalRowView;
+  /** The address of a section of the settings of the row's project, or of the node. */
+  href(section: string): string;
   draft: CardDraft;
   busy: boolean;
   onDraft(next: CardDraft): void;
@@ -263,18 +278,14 @@ function WaitingRow(props: {
       </div>
       {row.kind === "plate" ? (
         <div class="uc-plate">
-          You make it yourself; the agent does not see it.
+          {row.control.kind === "plate" && row.control.note !== undefined
+            ? row.control.note
+            : "You make it yourself; the agent does not see it."}
           <a
             class="ws-btn"
-            href={nodeSettingsHash(
-              row.control.kind === "plate"
-                ? String((row.control as { opens?: string }).opens ?? "mcp")
-                : "mcp",
-            )}
+            href={props.href(row.control.kind === "plate" ? row.control.opens : "mcp")}
           >
-            {row.control.kind === "plate"
-              ? String((row.control as { label?: string }).label ?? "Open")
-              : "Open"}
+            {row.control.kind === "plate" ? row.control.label : "Open"}
           </a>
         </div>
       ) : dropped ? (
@@ -360,7 +371,9 @@ function WaitingRow(props: {
           {row.hint.text}
         </div>
       ) : null}
-      {row.warning !== undefined && !dropped ? <div class="uc-warn">{row.warning}</div> : null}
+      {row.warning !== undefined && !dropped && (row.widens !== true || rowWidens(row, draft)) ? (
+        <div class="uc-warn">{row.warning}</div>
+      ) : null}
     </div>
   );
 }

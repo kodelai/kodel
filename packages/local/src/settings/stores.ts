@@ -19,6 +19,7 @@ import {
 import { SETTINGS, type SettingStore } from "@kodel-ai/pipeline-core/settings";
 import { parse, parseDocument } from "yaml";
 import { parseConfigText } from "../config";
+import { NodeSecrets } from "../connectors/store";
 import { withFileLock } from "../file-lock";
 import { readRegistry, updateRegistry } from "../node/registry-file";
 import { writeAtomic } from "../pipeline-store";
@@ -42,6 +43,8 @@ export interface SettingsProject {
 export interface StoreContext {
   base: string;
   project?: SettingsProject;
+  /** Who makes the change, as its history line names them: a store that keeps who changed it records them. */
+  by?: string;
 }
 
 /** A change of one value: `undefined` takes it away. */
@@ -363,6 +366,21 @@ function nextRegistry(
 const secretsOf = (ctx: StoreContext): ProjectSecrets => {
   const { home } = needProject(ctx);
   return new ProjectSecrets(ctx.base, relative(ctx.base, home.folder).split(sep).join("/"));
+};
+
+/** The node's own secrets (`secrets/node.json`), kept as a project's are. */
+export const nodeSecretsStore: CredentialStore = {
+  async stored(ctx, names) {
+    const status = await new NodeSecrets(ctx.base).status(names);
+    return names.map((name) => status[name] === true);
+  },
+  async store(ctx, change) {
+    const secrets = new NodeSecrets(ctx.base);
+    if (change.action === "remove") await secrets.remove(change.name);
+    else
+      await secrets.set(change.name, { value: change.value ?? "", by: change.by, at: change.at });
+  },
+  problem: (name, value) => ProjectSecrets.valueProblem(name, value),
 };
 
 /** The secrets of a project: whether each is stored, and a value set or taken away; never a value read. */

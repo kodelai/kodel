@@ -62,6 +62,11 @@ export const settingsProposalSchema = z
         role: z.literal("manager"),
         /** The manager conversation that proposed it: the card goes back to it. */
         session: z.string().min(1).max(200).optional(),
+        /**
+         * The conversation it belongs to: the first session of the chain of resumes, the same across the sessions that
+         * continue it (a node restarted in between). A later proposal of it over the same settings replaces this one.
+         */
+        conversation: z.string().min(1).max(200).optional(),
         /** The MCP access (token id) a client over HTTP proposed it with. */
         access: z.string().min(1).max(200).optional(),
       })

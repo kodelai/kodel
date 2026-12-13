@@ -5,9 +5,13 @@
  * values are adapters (`@kodel-ai/local`, `settings/stores.ts`), and the whole store is parsed again after a change,
  * so a rule across keys is the store's to say.
  *
- * Left out on purpose, with why: lists and actions (task sources, repositories added, connector grants, plugins, a
- * token as an object), the pause of a queue (an action with who and when), `storage` and `project_id` (they move the
- * history), `engines`, `serve.start`, `mcp` and `commands` (structured blocks edited in the file).
+ * A task source is a few lines (`project.tasks.sources.{source}.*`): the tracker the node keeps it in, written as the
+ * Task sources screen writes it, and who may create, move and start its tasks. What only the person can do on a screen
+ * (sign the node in to GitHub, add a plugin from git and trust it, add a repository, grant a connector, make an MCP
+ * token) is a button to that screen (`kind: "plate"`), so a proposal can still lead the person there.
+ *
+ * Left out on purpose, with why: the pause of a queue (an action with who and when), `storage` and `project_id` (they
+ * move the history), `engines`, `serve.start`, `mcp` and `commands` (structured blocks edited in the file).
  */
 import { z } from "zod";
 import {
@@ -16,6 +20,7 @@ import {
   PIPELINE_STORES,
   SYNC_INTERVAL_MAX_S,
   SYNC_INTERVAL_MIN_S,
+  TASK_SOURCE_POLICIES,
   TASK_STORES,
 } from "../node/project-settings";
 import {
@@ -35,11 +40,13 @@ export type SettingScope = (typeof SETTING_SCOPES)[number];
 export const SETTING_STORES = [
   "project-config",
   "project-settings",
+  "task-sources",
   "registry",
   "voice",
   "mcp-access",
   "voice-keys",
   "project-secrets",
+  "node-secrets",
   "device",
 ] as const;
 export type SettingStore = (typeof SETTING_STORES)[number];
@@ -61,10 +68,20 @@ export type SettingControl =
   | { kind: "number"; min?: number; max?: number; empty?: string }
   | { kind: "text"; multiline?: boolean; empty?: string }
   | { kind: "stored" }
-  | { kind: "plate"; opens: string; label: string };
+  /** A button to a section of the settings (of the line's project, or of the node), with what the person does there. */
+  | { kind: "plate"; opens: string; label: string; note?: string };
+
+export const SETTING_CHECKS = ["docker_ready", "github_ready"] as const;
+export type SettingCheck = (typeof SETTING_CHECKS)[number];
+
+/** The trackers a task source can be proposed with: kodel's own, and the ones bundled with kodel. */
+export const PROPOSED_TRACKERS = ["local", "github"] as const;
+
+/** What a task source's autostart is, as a line: a condition by labels is set on the Task sources screen. */
+export const SOURCE_AUTOSTART_VALUES = ["off", "all", "labels"] as const;
 
 /** What a `{param}` of a setting's id names; the service checks that it exists. */
-export const SETTING_PARAMS = ["provider", "repository", "secret"] as const;
+export const SETTING_PARAMS = ["provider", "repository", "secret", "source"] as const;
 export type SettingParam = (typeof SETTING_PARAMS)[number];
 
 export interface SettingDef {
@@ -86,8 +103,13 @@ export interface SettingDef {
   /** What changing it opens, shown with the line; every setting that widens what an agent may do has one. */
   warning?: string;
   widens?: true;
-  /** A live hint the node works out when it shows the line (`docker_ready`: whether Docker answers). */
-  check?: "docker_ready";
+  /** The values that widen what an agent may do; absent: every change of it does. The warning is about those values. */
+  widensWith?: readonly unknown[];
+  /**
+   * A live hint the node works out when it shows the line: `docker_ready`, whether Docker answers; `github_ready`,
+   * whether the node is signed in to GitHub.
+   */
+  check?: SettingCheck;
   /** Settings that must have a value when this one has `when`. */
   requires?: { when: unknown; settings: readonly string[] };
   effect: SettingEffect;
@@ -124,6 +146,7 @@ const projectConfig: SettingDef[] = [
     help: "On: each run works in a git worktree of its own. Off: runs work in the project's checkout.",
     warning: "Off: runs change the files of your checkout directly.",
     widens: true,
+    widensWith: ["off"],
     effect: "next_run",
     kind: "value",
     control: choice(["auto", "off"], { auto: "On", off: "Off" }),
@@ -160,6 +183,7 @@ const projectConfig: SettingDef[] = [
     warning:
       "The file as it is: a run uses changes of the pipeline nobody committed, an agent's too.",
     widens: true,
+    widensWith: ["working"],
     effect: "next_run",
     kind: "value",
     control: choice(["ask", "working", "committed"], {
@@ -286,6 +310,7 @@ const projectConfig: SettingDef[] = [
       help: `On: the agent may ${what} when you tell it to in the chat.`,
       warning: RIGHTS_WARNING,
       widens: true,
+      widensWith: [true],
       effect: "now",
       kind: "value",
       control: on,
@@ -381,6 +406,134 @@ const projectSettings: SettingDef[] = [
     kind: "value",
     control: { kind: "text" },
     topics: ["tasks"],
+  },
+  {
+    id: "project.tasks.sources.{source}.tracker",
+    params: ["source"],
+    scope: "project",
+    section: "sources",
+    store: "task-sources",
+    path: ["{source}", "tracker"],
+    schema: z.string().trim().min(1).max(200),
+    optional: true,
+    label: "Tracker",
+    help: "Where the tasks of this source are kept. Local: kodel's own. GitHub: the issues of the project's repository, read with the node's GitHub sign-in. Empty: the source is taken away.",
+    effect: "now",
+    kind: "value",
+    control: choice(PROPOSED_TRACKERS, { local: "Kodel", github: "GitHub issues" }),
+    topics: ["tasks"],
+  },
+  ...(
+    [
+      [
+        "create",
+        "Who creates its tasks",
+        "Who may create tasks in this source: nobody, the person, or an agent too.",
+      ],
+      [
+        "transition",
+        "Who moves its tasks",
+        "Who may change the status of its tasks: nobody, the person, or an agent too.",
+      ],
+    ] as const
+  ).map(
+    ([key, label, help]): SettingDef => ({
+      id: `project.tasks.sources.{source}.${key}`,
+      params: ["source"],
+      scope: "project",
+      section: "sources",
+      store: "task-sources",
+      path: ["{source}", key],
+      schema: z.enum(TASK_SOURCE_POLICIES),
+      label,
+      help,
+      warning: "Agent: an agent may do it without asking you.",
+      widens: true,
+      widensWith: ["agent"],
+      effect: "now",
+      kind: "value",
+      control: choice(TASK_SOURCE_POLICIES, {
+        off: "Nobody",
+        person: "You",
+        agent: "An agent too",
+      }),
+      topics: ["tasks"],
+    }),
+  ),
+  {
+    id: "project.tasks.sources.{source}.autostart",
+    params: ["source"],
+    scope: "project",
+    section: "sources",
+    store: "task-sources",
+    path: ["{source}", "autostart"],
+    schema: z.enum(SOURCE_AUTOSTART_VALUES),
+    label: "Started on their own",
+    help: "Which of its tasks the node starts on its own when they are ready: none, or all. A condition by labels is set in Task sources.",
+    warning: "All: an agent starts on every ready task of this source, whoever wrote it.",
+    widens: true,
+    widensWith: ["all"],
+    effect: "now",
+    kind: "value",
+    control: choice(SOURCE_AUTOSTART_VALUES, { off: "None", all: "All", labels: "By labels" }),
+    topics: ["tasks"],
+  },
+  {
+    id: "project.plugins.add",
+    scope: "project",
+    section: "sources",
+    store: "task-sources",
+    path: [],
+    schema: z.literal(true),
+    label: "A tracker from a plugin",
+    help: "A tracker that is not bundled with kodel is added from git or a folder and trusted by you, in Task sources.",
+    effect: "now",
+    kind: "plate",
+    control: {
+      kind: "plate",
+      opens: "sources",
+      label: "Open Task sources",
+      note: "You add it and trust its code yourself.",
+    },
+    topics: ["tasks"],
+  },
+  {
+    id: "project.connectors.grant",
+    scope: "project",
+    section: "connectors",
+    store: "task-sources",
+    path: [],
+    schema: z.literal(true),
+    label: "A connector for this project",
+    help: "An MCP server of the node a step of this project may use. You approve it and grant it in Connectors.",
+    effect: "now",
+    kind: "plate",
+    control: {
+      kind: "plate",
+      opens: "connectors",
+      label: "Open Connectors",
+      note: "You grant it yourself.",
+    },
+    topics: ["projects"],
+  },
+  {
+    id: "project.repositories.add",
+    scope: "project",
+    section: "repositories",
+    store: "task-sources",
+    path: [],
+    schema: z.literal(true),
+    label: "Another repository",
+    help: "A repository the workspaces of this project check out beside the main one. You add it in Repositories.",
+    effect: "now",
+    kind: "plate",
+    control: {
+      kind: "plate",
+      opens: "repositories",
+      label: "Open Repositories",
+      note: "You add it yourself.",
+    },
+    topics: ["projects"],
   },
   {
     id: "project.pipelines.store",
@@ -504,6 +657,25 @@ const projectSettings: SettingDef[] = [
   },
 ];
 
+/** The node's own secrets, for the connectors no one project owns. */
+const nodeSecrets: SettingDef[] = [
+  {
+    id: "node.secrets.{secret}",
+    params: ["secret"],
+    scope: "node",
+    section: "connectors",
+    store: "node-secrets",
+    path: ["{secret}"],
+    schema: z.string(),
+    label: "Secret of the node",
+    help: "A secret of the node, given to the connectors you allow. Nobody reads it back.",
+    effect: "now",
+    kind: "stored",
+    control: { kind: "stored" },
+    topics: ["secrets"],
+  },
+];
+
 /** The node's registry (`projects.yaml`). */
 const registry: SettingDef[] = [
   {
@@ -518,6 +690,7 @@ const registry: SettingDef[] = [
     help: "What an agent may touch on this machine. None: anything you can. Disk: only its workspace and what you add. Docker: a container.",
     warning: "Applies to every project of this node. None lets agents write anywhere you can.",
     widens: true,
+    widensWith: ["none"],
     check: "docker_ready",
     requires: { when: "docker", settings: ["node.sandbox.docker.image"] },
     effect: "next_agent",
@@ -587,6 +760,7 @@ const registry: SettingDef[] = [
     help: "On: the node starts the ready tasks of its projects by their rules. Off: you start them.",
     warning: "On: agents start on tasks without you starting each one.",
     widens: true,
+    widensWith: [true],
     effect: "now",
     kind: "value",
     control: on,
@@ -761,6 +935,7 @@ const access: SettingDef[] = [
     help: "On: an MCP client with a token you made can reach the node at /v1/node/mcp.",
     warning: "A client with a token can then read and do what its token allows.",
     widens: true,
+    widensWith: [true],
     effect: "now",
     kind: "value",
     control: on,
@@ -779,6 +954,26 @@ const access: SettingDef[] = [
     kind: "plate",
     control: { kind: "plate", opens: "mcp", label: "Open MCP access" },
     topics: ["mcp-access"],
+  },
+  {
+    id: "node.github.account",
+    scope: "node",
+    section: "github",
+    store: "mcp-access",
+    path: [],
+    schema: z.literal(true),
+    label: "The node's GitHub sign-in",
+    help: "The GitHub account the node reads issues, opens pull requests and clones with. You sign it in on the GitHub screen.",
+    check: "github_ready",
+    effect: "now",
+    kind: "plate",
+    control: {
+      kind: "plate",
+      opens: "github",
+      label: "Open GitHub",
+      note: "You sign in yourself; the agent never sees the token.",
+    },
+    topics: ["tasks"],
   },
 ];
 
@@ -804,6 +999,7 @@ export const SETTINGS: readonly SettingDef[] = [
   ...projectConfig,
   ...projectSettings,
   ...registry,
+  ...nodeSecrets,
   ...voice,
   ...access,
   ...device,
@@ -891,7 +1087,20 @@ export const SECTION_LABELS: Readonly<Record<string, string>> = {
   manager: "Manager",
   voice: "Voice",
   mcp: "MCP access",
+  sources: "Task sources",
+  connectors: "Connectors",
+  github: "GitHub",
 };
+
+/** Whether `value` of a setting widens what an agent may do: one of its `widensWith`, or any value where it has none. */
+export function settingWidens(
+  def: { widens?: true; widensWith?: readonly unknown[] },
+  value: unknown,
+): boolean {
+  if (def.widens !== true) return false;
+  if (def.widensWith === undefined) return true;
+  return def.widensWith.some((v) => JSON.stringify(v) === JSON.stringify(value ?? null));
+}
 
 /** The value as the setting keeps it (trimmed where its schema trims), or why it cannot be one. */
 export function settingValueOf(

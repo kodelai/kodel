@@ -2038,6 +2038,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       ...(testSleepS === undefined ? {} : { testSleepS }),
       refusal,
       session: () => (own?.ok ? own.session.id : undefined),
+      conversation: () => (own?.ok ? own.session.chain[own.session.chain.length - 1] : undefined),
       // The holder above this server keeps the card in its feed; it is reached on its socket, as `kodel agent` does.
       showCard: async (card) => {
         const why = refusal();
@@ -2984,6 +2985,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 base,
                 voice,
                 mcpFlag: opts.mcp === true,
+                github: async () => await github.view(),
                 secretsChanged: async () =>
                   (await import("./web/plugins")).refreshWithheldVariables(base, environment),
               }),

@@ -10,6 +10,7 @@ import { join } from "node:path";
 import {
   type CredentialStore,
   createSettingsService,
+  NodeSecrets,
   nodeProjectFolder,
   ProjectSecrets,
   readRegistry,
@@ -35,6 +36,8 @@ export interface NodeSettingsOptions {
   secretsChanged?: () => Promise<void>;
   /** Whether Docker answers (a test gives its own). */
   docker?: () => Promise<boolean>;
+  /** The node's sign-in to GitHub, for the hint of the lines that need it. */
+  github?: () => Promise<{ available: boolean; connected: boolean; login?: string }>;
 }
 
 const voiceFile = (base: string) => join(base, "voice", "settings.json");
@@ -218,9 +221,29 @@ export function nodeSettingsService(options: NodeSettingsOptions): SettingsServi
         const names = (await new ProjectSecrets(base, key).list()).map((s) => s.name);
         return { valid: "any", listed: names };
       }
+      if (param === "secret") {
+        const names = (await new NodeSecrets(base).list()).map((s) => s.name);
+        return { valid: "any", listed: names };
+      }
       return undefined;
     },
     async hint(check) {
+      if (check === "github_ready") {
+        const account = await options.github?.().catch(() => undefined);
+        if (account === undefined) return undefined;
+        if (account.connected) {
+          return {
+            ok: true,
+            text: `The node is signed in to GitHub${account.login === undefined ? "" : ` as ${account.login}`}.`,
+          };
+        }
+        return {
+          ok: false,
+          text: account.available
+            ? "The node is not signed in to GitHub: sign it in before its issues can be read."
+            : "This node cannot sign in to GitHub: it knows no GitHub app to sign in with.",
+        };
+      }
       if (check !== "docker_ready") return undefined;
       const ok = await dockerNow();
       return ok
@@ -231,7 +254,9 @@ export function nodeSettingsService(options: NodeSettingsOptions): SettingsServi
           };
     },
     async changed(stores) {
-      if (stores.some((s) => s === "project-secrets" || s === "voice-keys")) {
+      // A task source added or taken away changes which plugins run, and so which variables are withheld.
+      const redacted = ["project-secrets", "node-secrets", "voice-keys", "task-sources"];
+      if (stores.some((s) => redacted.includes(s))) {
         await options.secretsChanged?.();
       }
     },

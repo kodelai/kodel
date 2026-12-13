@@ -16,6 +16,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { KodelError, redactDeep, redactText } from "@kodel-ai/pipeline-core";
+import { TASK_SOURCE_NAME } from "@kodel-ai/pipeline-core/node";
 import {
   encodeSettingsHistoryLine,
   MAX_PROPOSAL_SUMMARY,
@@ -26,6 +27,7 @@ import {
   type ProposalView,
   resolveSetting,
   SECTION_LABELS,
+  type SettingCheck,
   type SettingDef,
   type SettingParam,
   type SettingScope,
@@ -37,7 +39,6 @@ import {
   settingPath,
   settingsOf,
   settingValueOf,
-  settingValueProblem,
   settingView,
 } from "@kodel-ai/pipeline-core/settings";
 import { bringPipelines, pipelinePlace } from "../pipeline-store";
@@ -58,6 +59,7 @@ import {
 } from "./records-file";
 import {
   type CredentialStore,
+  nodeSecretsStore,
   projectConfigStore,
   projectSecretsStore,
   projectSettingsStore,
@@ -67,6 +69,7 @@ import {
   sameValue,
   type ValueStore,
 } from "./stores";
+import { taskSourcesStore } from "./task-sources";
 
 export interface SettingsServiceDeps {
   base: string;
@@ -82,7 +85,7 @@ export interface SettingsServiceDeps {
     ctx: StoreContext,
   ): Promise<{ valid: readonly string[] | "any"; listed: readonly string[] } | undefined>;
   /** A live hint for a line (whether Docker answers). */
-  hint?(check: "docker_ready"): Promise<{ ok: boolean; text: string } | undefined>;
+  hint?(check: SettingCheck): Promise<{ ok: boolean; text: string } | undefined>;
   /** After stores were written: the node reads what changed again (its redaction after a credential). */
   changed?(stores: readonly SettingStore[], ctx: StoreContext): Promise<void>;
 }
@@ -109,7 +112,7 @@ export interface ProposeInput {
   title: string;
   summary: string;
   lines: readonly ProposeLine[];
-  by: { session?: string; access?: string };
+  by: { session?: string; conversation?: string; access?: string };
   /** A connection that does not see every project proposes no setting of the node (default: it may). */
   node?: boolean;
 }
@@ -153,10 +156,15 @@ export interface Applied {
 const VALUE_ORDER: readonly SettingStore[] = [
   "project-config",
   "project-settings",
+  "task-sources",
   "registry",
   "voice",
   "mcp-access",
 ];
+
+/** The conversation a proposal came from: its chain's first session, else its own session. */
+const conversationOf = (by: { session?: string; conversation?: string }): string | undefined =>
+  by.conversation ?? by.session;
 
 const nullable = (value: unknown): unknown => (value === undefined ? null : value);
 const absent = (value: unknown): unknown => (value === null ? undefined : value);
@@ -192,10 +200,12 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
     "project-config": projectConfigStore,
     "project-settings": projectSettingsStore,
     registry: registryStore,
+    "task-sources": taskSourcesStore,
     ...deps.values,
   };
   const credentials: Partial<Record<SettingStore, CredentialStore>> = {
     "project-secrets": projectSecretsStore,
+    "node-secrets": nodeSecretsStore,
     ...deps.credentials,
   };
 
@@ -224,8 +234,12 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
       );
       return { valid: names, listed: names };
     }
-    if (param === "secret" && ctx.project !== undefined)
-      return { valid: "any" as const, listed: [] };
+    if (param === "secret") return { valid: "any" as const, listed: [] };
+    if (param === "source" && ctx.project !== undefined) {
+      const names = (await readProjectSettings(ctx.project.home)).tasks.sources.map((s) => s.name);
+      // A new source is named by the proposal that adds it.
+      return { valid: "any" as const, listed: names };
+    }
     return { valid: [] as string[], listed: [] as string[] };
   }
 
@@ -249,6 +263,12 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
       if (param === "secret") {
         const problem = secretNameProblem(value);
         if (problem !== undefined) throw new KodelError("INVALID_ARGUMENTS", `${id}: ${problem}`);
+      }
+      if (param === "source" && !TASK_SOURCE_NAME.test(value)) {
+        throw new KodelError(
+          "INVALID_ARGUMENTS",
+          `${id}: a task source is named in lowercase, like local or github`,
+        );
       }
       const known = await paramsOf(param, ctx);
       if (known.valid !== "any" && !known.valid.includes(value)) {
@@ -335,7 +355,10 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
         continue;
       }
       if (def.kind === "plate") {
-        views.push(settingView(def, item.id, { source: "default" }));
+        const plate = settingView(def, item.id, { source: "default" });
+        const check = def.check === undefined ? undefined : await deps.hint?.(def.check);
+        if (check !== undefined) plate.hint = check;
+        views.push(plate);
         continue;
       }
       const value = read.get(item.id);
@@ -409,6 +432,8 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
     stored: readonly { item: Resolved; action: "set" | "remove"; value?: string }[],
     meta: { by: string; via?: string; proposal?: string; dropped?: readonly string[] },
   ): Promise<Applied[]> {
+    // A store that records who changed it (the policies of a task source) is told who did.
+    ctx = { ...ctx, by: meta.by };
     let changes = given;
     // What the person saw is the value in force: a default they saw is "not stored" to the store.
     const raw = await readValues(
@@ -654,6 +679,7 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
         help: def.help,
         ...(def.warning === undefined ? {} : { warning: def.warning }),
         ...(def.widens ? { widens: true as const } : {}),
+        ...(def.widens && def.widensWith !== undefined ? { widens_with: def.widensWith } : {}),
         effect: def.effect,
         kind: def.kind,
         control: def.control,
@@ -1012,8 +1038,8 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
           (p) =>
             p.decision === undefined &&
             !accepting.has(p.id) &&
-            input.by.session !== undefined &&
-            p.by.session === input.by.session &&
+            conversationOf(input.by) !== undefined &&
+            conversationOf(p.by) === conversationOf(input.by) &&
             p.lines.some((l) => mine.has(l.setting)),
         );
         const waitingNow = all.filter((p) => p.decision === undefined).length - replaced.length;
@@ -1059,6 +1085,7 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
           by: {
             role: "manager",
             ...(input.by.session === undefined ? {} : { session: input.by.session }),
+            ...(input.by.conversation === undefined ? {} : { conversation: input.by.conversation }),
             ...(input.by.access === undefined ? {} : { access: input.by.access }),
           },
           proposed_at: at,

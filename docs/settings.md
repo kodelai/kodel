@@ -12,15 +12,22 @@ screens, the card of a proposal and the node's API all go through it.
 
 - where it is kept (`store`): the config of a project of the node (`<base>/projects/<id>/config.yaml`), the project's
   settings on the machine (`settings.yaml` beside it), the node's registry (`projects.yaml`), the node's voice, its MCP
-  access, the secrets of a project, a voice provider's key, or this device (the window's own, never the node's);
+  access, the secrets of a project or of the node, the task sources of a project, a voice provider's key, or this device (the window's own, never the node's);
 - the section of the settings window it is shown in, its words (label, help, what changing it opens), its control
   (a switch, a choice, a number, a line, a field for a credential, a button to a screen), its default, and when it
   takes effect (now, the next run, the next agent);
 - the schema of its value, and what it requires (`node.sandbox.mode: docker` needs `node.sandbox.docker.image`).
 
-Left out, on purpose: lists and actions (the task sources, adding a repository, connector grants, plugins, a token as
-an object), the pause of a queue (an action with who and when), `storage` and `project_id` (they move the history),
-and the structured blocks `engines`, `serve.start`, `mcp` and `commands`, which stay the file's.
+A task source is a few lines (`project.tasks.sources.{source}.tracker`, `.create`, `.transition`, `.autostart`):
+the tracker is kodel's own (`local`) or one bundled with kodel (`github`), added and taken away as the Task sources
+screen does it; its policies are kept by the node with who changed them (the device that accepted). What only the
+person does on a screen is a line with a button to it (`kind: "plate"`): the node's GitHub sign-in
+(`node.github.account`, with a live hint whether it is signed in), a tracker from git or a folder and its trust
+(`project.plugins.add`), a connector's grant (`project.connectors.grant`), another repository
+(`project.repositories.add`) and an MCP token (`node.mcp.token`).
+
+Left out, on purpose: the pause of a queue (an action with who and when), `storage` and `project_id` (they move the
+history), and the structured blocks `engines`, `serve.start`, `mcp` and `commands`, which stay the file's.
 
 A project whose config is in its own repository (not a project of the node) has no settings here:
 `SETTINGS_NOT_ON_NODE`.
@@ -77,6 +84,12 @@ a line out, types a credential in a field the agent never sees, and accepts or d
   person chose instead, the lines left out, the credentials typed (three at most), what each value was when the card
   showed it, and the card it came from. It applies the rest as `POST /v1/settings` does and records the decision.
 - `POST /v1/settings/proposals/<id>/discard` takes `{via?}`.
+
+A manager's server writes its proposals from its own process, so the node reads the waiting ones at each tick of its
+event stream and says `event: settings` (`{waiting: [ids]}`) when they changed: a card replaced or decided elsewhere
+reads itself again and stops offering its buttons. A later proposal of the same conversation over the same settings
+replaces the one before, also when the conversation goes on in a new session after the node restarted (`by.conversation`,
+the first session of its chain).
 
 From a card, the manager gets a note (`Kodel: from your card, the person applied …`): the settings by id, whether the
 person changed or left out each, and a value only of a switch, a choice or a number. Text the person typed and every

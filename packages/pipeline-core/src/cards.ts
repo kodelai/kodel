@@ -253,7 +253,11 @@ const settingControl = z.discriminatedUnion("kind", [
       options: z
         .array(
           z
-            .object({ value: z.string().max(200), label: controlText, note: controlText.optional() })
+            .object({
+              value: z.string().max(200),
+              label: controlText,
+              note: controlText.optional(),
+            })
             .strict(),
         )
         .max(50),
@@ -276,7 +280,14 @@ const settingControl = z.discriminatedUnion("kind", [
     })
     .strict(),
   z.object({ kind: z.literal("stored") }).strict(),
-  z.object({ kind: z.literal("plate"), opens: z.string().max(500), label: controlText }).strict(),
+  z
+    .object({
+      kind: z.literal("plate"),
+      opens: z.string().max(500),
+      label: controlText,
+      note: controlText.optional(),
+    })
+    .strict(),
 ]);
 
 const settingRow = z
@@ -286,6 +297,7 @@ const settingRow = z
     help: z.string().max(1_000),
     warning: z.string().max(1_000).optional(),
     widens: z.literal(true).optional(),
+    widens_with: z.array(settingValue).max(10).optional(),
     hint: z
       .object({ ok: z.boolean(), text: z.string().max(300) })
       .strict()

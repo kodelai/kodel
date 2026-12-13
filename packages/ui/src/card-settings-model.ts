@@ -9,6 +9,7 @@ import type {
   SettingsAcceptBody,
   SettingValue,
 } from "@kodel-ai/node-client";
+import { settingWidens } from "@kodel-ai/pipeline-core/settings";
 
 export interface CardDraft {
   overrides: Readonly<Record<string, SettingValue>>;
@@ -31,6 +32,18 @@ export function rowValue(row: ProposalRowView, draft: CardDraft): SettingValue {
     return draft.overrides[row.setting] as SettingValue;
   if (row.required) return (row.was as SettingValue) ?? null;
   return (row.to as SettingValue) ?? null;
+}
+
+/**
+ * Whether the row, at the value it has now in the card, lets agents do more: a line left out never does, and a
+ * setting that widens only at some values (an agent's policy, the sandbox `none`) does only at those.
+ */
+export function rowWidens(row: ProposalRowView, draft: CardDraft): boolean {
+  if (row.widens !== true || row.kind !== "value" || isDropped(row, draft)) return false;
+  return settingWidens(
+    { widens: true, ...(row.widens_with === undefined ? {} : { widensWith: row.widens_with }) },
+    rowValue(row, draft),
+  );
 }
 
 /** Whether the person changed the row's value from the proposed one. */

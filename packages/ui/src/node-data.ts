@@ -248,6 +248,8 @@ export function useNodeData(): NodeData {
           setProjects(data.projects);
           refreshInbox();
         },
+        // A proposal of settings proposed, replaced or decided: the inbox, and the cards that read it, again.
+        settings: () => refreshInbox(),
         managers: (raw) => {
           const data = JSON.parse(raw) as { managers: ManagerView[] };
           setManagers(data.managers);

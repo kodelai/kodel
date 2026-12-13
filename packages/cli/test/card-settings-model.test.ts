@@ -10,6 +10,7 @@ import {
   isEdited,
   isNeeded,
   rowsOf,
+  rowWidens,
   toggleDropped,
   typeCredential,
 } from "../../ui/src/card-settings-model";
@@ -204,4 +205,26 @@ describe("TASK-9W9E the form of a settings section", () => {
     );
     expect(formProblem(views, { "project.agents.max": null })).toBeUndefined();
   });
+});
+
+test("9w9e_a_line_widens_only_at_the_values_that_widen", () => {
+  const sandbox = {
+    setting: "node.sandbox.mode",
+    label: "Sandbox",
+    help: "",
+    effect: "next_agent" as const,
+    kind: "value" as const,
+    control: { kind: "switch" as const },
+    widens: true as const,
+    widens_with: ["none"],
+    was: "none",
+    to: "disk",
+  };
+  expect(rowWidens(sandbox, EMPTY_DRAFT)).toBe(false);
+  const toNone = change(EMPTY_DRAFT, sandbox.setting, "none");
+  expect(rowWidens(sandbox, toNone)).toBe(true);
+  expect(rowWidens(sandbox, toggleDropped(toNone, sandbox.setting))).toBe(false);
+  // a setting that widens at any value still does
+  const { widens_with: _, ...any } = sandbox;
+  expect(rowWidens(any, EMPTY_DRAFT)).toBe(true);
 });

@@ -20,6 +20,8 @@ export interface SettingValueView {
   help: string;
   warning?: string;
   widens?: true;
+  /** The values that widen; absent: every change does (`settingWidens`). */
+  widens_with?: readonly unknown[];
   requires?: { when: unknown; settings: readonly string[] };
   effect: SettingEffect;
   kind: SettingKind;
@@ -50,6 +52,7 @@ export function settingView(
     help: def.help,
     ...(def.warning === undefined ? {} : { warning: def.warning }),
     ...(def.widens ? { widens: true as const } : {}),
+    ...(def.widens && def.widensWith !== undefined ? { widens_with: def.widensWith } : {}),
     ...(def.requires === undefined ? {} : { requires: def.requires }),
     effect: def.effect,
     kind: def.kind,
@@ -69,6 +72,7 @@ export interface ProposalRowView {
   help: string;
   warning?: string;
   widens?: true;
+  widens_with?: readonly unknown[];
   hint?: { ok: boolean; text: string };
   effect: SettingEffect;
   kind: SettingKind;

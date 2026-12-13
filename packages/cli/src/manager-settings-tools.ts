@@ -112,6 +112,7 @@ export async function callSettingsTool(
     projects: readonly string[];
     everyProject: boolean;
     session?: string;
+    conversation?: string;
     access?: string;
     showCard(proposal: string): Promise<boolean>;
   },
@@ -187,6 +188,7 @@ export async function callSettingsTool(
       lines: parsed.data.changes,
       by: {
         ...(context.session === undefined ? {} : { session: context.session }),
+        ...(context.conversation === undefined ? {} : { conversation: context.conversation }),
         ...(context.access === undefined ? {} : { access: context.access }),
       },
     });

@@ -5,6 +5,7 @@
  * elsewhere since is named, not overwritten.
  */
 import { ApiError, type SettingValueView } from "@kodel-ai/node-client";
+import { settingWidens } from "@kodel-ai/pipeline-core/settings";
 import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { SettingControl } from "./setting-control";
@@ -152,7 +153,16 @@ export function SettingsForm(props: {
                   {view.hint !== undefined ? (
                     <span class={`uc-hint${view.hint.ok ? "" : " bad"}`}>{view.hint.text}</span>
                   ) : null}
-                  {view.warning !== undefined && Object.hasOwn(draft, view.id) ? (
+                  {view.warning !== undefined &&
+                  Object.hasOwn(draft, view.id) &&
+                  (view.widens !== true ||
+                    settingWidens(
+                      {
+                        widens: true,
+                        ...(view.widens_with === undefined ? {} : { widensWith: view.widens_with }),
+                      },
+                      draft[view.id],
+                    )) ? (
                     <span class="uc-warn">{view.warning}</span>
                   ) : null}
                 </div>
