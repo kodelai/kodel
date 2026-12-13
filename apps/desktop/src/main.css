@@ -408,6 +408,10 @@
   margin: 0;
   font-size: 12.5px;
 }
+.ssh-install-what {
+  padding-top: 10px;
+  border-top: 1px solid var(--ws-line);
+}
 .ssh-check {
   display: flex;
   align-items: center;

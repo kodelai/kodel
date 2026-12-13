@@ -1,7 +1,8 @@
 //! The commands of the wizard that sets up a node on a server over SSH (`node/ssh.rs`, `docs/desktop.md`, "Installing
 //! a node over SSH"): the hosts of `~/.ssh/config`, a probe of a server, trusting its host key, a fix opened in
-//! Terminal, and the installation itself. Trusting a key and installing are confirmed by the person in a dialog of the
-//! app's own, not in the page: a page that went wrong cannot do either alone.
+//! Terminal, and the installation itself. Trusting a key is confirmed by the person in a dialog of the app's own, not
+//! in the page: a page that went wrong cannot trust a key alone. The installation is confirmed in the wizard, by its
+//! Install button: it changes nothing on the person's machine and reaches only a server they already sign in to.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -364,7 +365,7 @@ pub struct Installed {
     pub list: NodesAnswer,
 }
 
-/// Installs a node on `host` by `plan`, after the person said yes in a dialog of the app. The steps and the log come
+/// Installs a node on `host` by `plan`, after the person pressed Install in the wizard. The steps and the log come
 /// on `channel`; the node is then kept (paired at its address, or reached through SSH) and opened in this window.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
@@ -405,27 +406,6 @@ pub async fn node_install<R: Runtime>(
         sha_arm64,
     };
     let script = install.script()?;
-    let reached = match &address {
-        Some((a, _)) => format!("listens at {}", a.origin()),
-        None => "listens only on the server, reached through SSH".to_owned(),
-    };
-    let yes = ask(
-        &app,
-        "Install a Kodel node?",
-        format!(
-            "Install kodel {} on {} as your user, with a systemd --user service that {reached}?",
-            install.kodel_spec,
-            server.shown(),
-        ),
-        "Install",
-    )
-    .await;
-    if !yes {
-        return Err(CommandError::new(
-            DECLINED,
-            "the installation was not confirmed",
-        ));
-    }
     let window = webview.label().to_owned();
     let mut args = server.args(&[]);
     args.extend(["sh".to_owned(), "-s".to_owned()]);

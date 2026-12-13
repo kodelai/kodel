@@ -3,8 +3,8 @@
  * Installing a node on a server over SSH (`docs/desktop.md`, "Installing a node over SSH"): the server, how the app
  * reaches the node, the installation, then the node opens in this window. Each step asks one thing. The app uses the
  * person's own `ssh`, keys and agent; a server that does not let them in with a key is set up in Terminal, and the
- * password never passes through the app. Trusting a host key and starting the installation are confirmed in dialogs
- * of the app's own (Rust), not here.
+ * password never passes through the app. Trusting a host key is confirmed in a dialog of the app's own (Rust), not
+ * here; the installation starts on the Install button of the second step, under what it will do.
  */
 import { Channel } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "preact/hooks";
@@ -487,6 +487,13 @@ export function SshWizard(props: {
               </p>
             </>
           )}
+          <p class="ssh-note ssh-install-what" id="ssh-install-what">
+            Install puts kodel on <b>{host.trim()}</b> as your user, with a systemd --user service
+            that{" "}
+            {transport === "ssh"
+              ? "listens only on the server and is reached through SSH."
+              : `listens at ${listen.trim() || "…"}:${port.trim() || "4317"}.`}
+          </p>
           <div class="ws-ap-acts">
             <span />
             <span class="node-pair-btns">
@@ -499,7 +506,7 @@ export function SshWizard(props: {
                 id="ssh-install"
                 disabled={transport === "address" && (!listenOk(listen.trim()) || !portOk)}
               >
-                Install…
+                Install
               </button>
             </span>
           </div>

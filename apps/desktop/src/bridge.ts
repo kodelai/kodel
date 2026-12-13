@@ -458,7 +458,7 @@ export type InstallLine =
   | { kind: "log"; line: string };
 
 /**
- * Installs a node on `host` by `plan`, after the person said yes in a dialog of the app; the steps come on `channel`.
+ * Installs a node on `host` by `plan`, after the person pressed Install in the wizard; the steps come on `channel`.
  * The node is then opened in this window: the new list.
  */
 export function nodeInstall(
