@@ -10,6 +10,7 @@ import type { PipelineNodeSpec, PipelineNodeStats, PipelineSpecView } from "@kod
 import { useState } from "preact/hooks";
 import { EngineIcon } from "./icons";
 import {
+  choiceWords,
   failRate,
   kodelWords,
   layoutPipeline,
@@ -20,6 +21,7 @@ import {
   shortDuration,
   stepLineOf,
 } from "./pipelines-model";
+import { engineDefault, type Lead } from "./pipelines-shared";
 
 /** What the draft changed, by step: `added`, `work`, `checks`, `routing`. */
 export type Changes = Map<string, string[]>;
@@ -64,6 +66,24 @@ export function stepOrder(spec: PipelineSpecView): {
 
 const titleOf = (n: PipelineNodeSpec | undefined, slug: string) => n?.name ?? slug;
 
+/**
+ * The model a block says: the step's own, else the one its engine (the step's, else the lead's) runs by default,
+ * with its reasoning. Never "default": a model not known yet says the engine's name.
+ */
+function modelWords(node: PipelineNodeSpec, lead: Lead | undefined): string {
+  const own = typeof node.params.engine === "string" ? node.params.engine : undefined;
+  const engine = own ?? lead?.engine ?? "claude";
+  const model = typeof node.params.model === "string" ? node.params.model : undefined;
+  const choice = own ? engineDefault(lead, engine) : { model: lead?.model, effort: lead?.effort };
+  if (model !== undefined) {
+    const listed = lead?.engines
+      .find((e) => e.name === engine)
+      ?.models?.find((m) => m.id === model);
+    return listed?.label ?? model;
+  }
+  return choiceWords(choice) ?? engine;
+}
+
 function Block(props: {
   node: PipelineNodeSpec;
   side?: { from: string; when: string; fork: boolean; onward: boolean };
@@ -72,6 +92,7 @@ function Block(props: {
   selected: boolean;
   change?: string[];
   bad: boolean;
+  lead?: Lead;
   onSelect?: () => void;
 }) {
   const { node, stats, change } = props;
@@ -124,10 +145,12 @@ function Block(props: {
       {line ? <span class="pl-bd">{line}</span> : null}
       <span class="pl-bchips">
         {node.kind === "agent" ? (
-          <span class="pl-chip eng">
-            {engine ? <EngineIcon engine={engine} size={12} /> : null}
-            {engine ?? "the run's agent"}
-            {model ? ` · ${model}` : ""}
+          <span
+            class="pl-chip eng"
+            title={engine ? "The step's own engine" : "The run's lead agent"}
+          >
+            <EngineIcon engine={engine ?? props.lead?.engine ?? "claude"} size={12} />
+            {modelWords(node, props.lead)}
           </span>
         ) : null}
         {reviewers > 0 ? (
@@ -239,6 +262,8 @@ export function Diagram(props: {
   onAdd?: (after: string, kind: string) => void;
   /** A preview (a template): no ways under it. */
   preview?: boolean;
+  /** The run's lead agent: the model a step without one of its own runs on. */
+  lead?: Lead;
 }) {
   const { spec } = props;
   const by = new Map(spec.nodes.map((n) => [n.slug, n]));
@@ -268,6 +293,7 @@ export function Diagram(props: {
               selected={props.selected === node.slug}
               change={props.changes?.get(node.slug)}
               bad={props.bad?.has(node.slug) === true}
+              lead={props.lead}
               onSelect={props.onSelect ? () => props.onSelect?.(node.slug) : undefined}
             />
           </span>

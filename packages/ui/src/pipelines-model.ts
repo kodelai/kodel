@@ -17,6 +17,7 @@ import type {
   PipelineSpecView,
   ServeStartRule,
 } from "@kodel-ai/node-client";
+import type { ModelChoice } from "@kodel-ai/pipeline-core";
 
 export interface PlacedNode {
   slug: string;
@@ -826,4 +827,28 @@ export function failureWayOf(
   const labels = new Set(onward.map((e) => e.when)).size;
   const count = spec.edges.length - (onward.length - labels) + Math.max(onward.length, 1);
   return { op: "set", path: ["edges", count], value: { from: slug, to: after, when } };
+}
+
+/**
+ * The model and reasoning an engine runs with when a step or a rule names none: the model the engine marks as its
+ * default (else its first), and that model's default effort (else its first). Absent until the engine listed its
+ * models to the node.
+ */
+export function defaultChoice(
+  models: readonly ModelChoice[] | undefined,
+  model?: string,
+): { model?: ModelChoice; effort?: string } {
+  const list = models ?? [];
+  const chosen =
+    (model === undefined ? undefined : list.find((m) => m.id === model)) ??
+    list.find((m) => m.default) ??
+    list[0];
+  if (chosen === undefined) return {};
+  return { model: chosen, effort: chosen.default_effort ?? chosen.efforts?.[0] };
+}
+
+/** A model and its reasoning as a block or a bar says them: `Opus 4.5 · high`. */
+export function choiceWords(c: { model?: ModelChoice; effort?: string }): string | undefined {
+  if (c.model === undefined) return undefined;
+  return c.effort === undefined ? c.model.label : `${c.model.label} · ${c.effort}`;
 }

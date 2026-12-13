@@ -19,6 +19,7 @@ import {
   projectsOf,
   proposalsWaiting,
   Strip,
+  useLead,
   useServe,
   useTemplateSpecs,
 } from "./pipelines-shared";
@@ -285,6 +286,7 @@ function Card(props: {
 /** A project with no pipeline: what one is, and the four starts. */
 function Onboarding(props: { project: string }) {
   const specs = useTemplateSpecs(props.project);
+  const lead = useLead(props.project, undefined);
   const [pick, setPick] = useState(TEMPLATES[0]?.name ?? "");
   const chosen = TEMPLATES.find((t) => t.name === pick) ?? TEMPLATES[0];
   const spec = chosen ? specs.get(chosen.name) : undefined;
@@ -320,7 +322,7 @@ function Onboarding(props: { project: string }) {
       </div>
       {chosen ? <p class="pl-note">{chosen.note}</p> : null}
       {chosen?.skill ? null : spec ? (
-        <Diagram spec={spec} preview />
+        <Diagram spec={spec} lead={lead} preview />
       ) : (
         <p class="ws-faint pl-small">Reading the template…</p>
       )}

@@ -9,12 +9,14 @@ import type {
   PipelineSpecView,
   PipelineSummaryView,
   ServeStartRule,
+  WorkerEngine,
 } from "@kodel-ai/node-client";
+import type { ModelChoice } from "@kodel-ai/pipeline-core";
 import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { useDraft } from "./draft";
 import type { NodeData } from "./node-data";
-import { TEMPLATES } from "./pipelines-model";
+import { defaultChoice, TEMPLATES } from "./pipelines-model";
 import { PLAIN_TEXT } from "./prompt";
 import { type ProjectFilter, stepWinId, workerHash } from "./workspace-model";
 
@@ -262,4 +264,48 @@ export function useTemplateSpecs(project: string): Map<string, PipelineSpecView>
     };
   }, [project]);
   return specs;
+}
+
+/**
+ * The agent that leads the runs of a pipeline, as the node starts it now: the engine of the project's rule that names
+ * the pipeline (claude without one), and that engine's default model and reasoning as the engine listed them.
+ */
+export interface Lead {
+  engine: string;
+  model?: ModelChoice;
+  effort?: string;
+  /** Every engine of the project, for the choices of a step and a reviewer. */
+  engines: WorkerEngine[];
+}
+
+export function useLead(project: string, pipeline: string | undefined): Lead | undefined {
+  const api = useClient();
+  const serve = useServe(project);
+  const [engines, setEngines] = useState<WorkerEngine[] | undefined>();
+  useEffect(() => {
+    if (project === "") return;
+    let live = true;
+    api.workerEngines(project).then(
+      (list) => live && setEngines(list),
+      () => live && setEngines([]),
+    );
+    return () => {
+      live = false;
+    };
+  }, [project]);
+  if (engines === undefined || serve === undefined) return undefined;
+  const rule =
+    typeof serve === "object" && pipeline !== undefined
+      ? serve.start?.find((r) => r.pipeline === pipeline)
+      : undefined;
+  const engine = rule?.engine ?? "claude";
+  return { engine, engines, ...defaultChoice(engines.find((e) => e.name === engine)?.models) };
+}
+
+/** The model and reasoning an engine of the project runs with by default, as `Lead` says them. */
+export function engineDefault(
+  lead: Lead | undefined,
+  engine: string,
+): { model?: ModelChoice; effort?: string } {
+  return defaultChoice(lead?.engines.find((e) => e.name === engine)?.models);
 }

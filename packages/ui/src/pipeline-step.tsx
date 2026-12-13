@@ -26,6 +26,7 @@ import {
 } from "./pipeline-session";
 import {
   checkWords,
+  choiceWords,
   failRate,
   failureWayOf,
   failWhenAll,
@@ -40,7 +41,7 @@ import {
   shortDuration,
   stepTabs,
 } from "./pipelines-model";
-import { Field } from "./pipelines-shared";
+import { engineDefault, Field, type Lead, useLead } from "./pipelines-shared";
 
 type Set_ = (path: (string | number)[], value: unknown) => void;
 const NEXT_STAGE = "Coming in the next stage";
@@ -96,26 +97,10 @@ export function StepWindow(props: { project: string; pipeline: string; slug: str
         set={set}
         edit={edit}
         project={project}
+        pipeline={pipeline}
       />
     </div>
   );
-}
-
-/** The engines a step or a reviewer may name, as the node lists them for the project. */
-function useEngines(project: string): WorkerEngine[] {
-  const api = useClient();
-  const [engines, setEngines] = useState<WorkerEngine[]>([]);
-  useEffect(() => {
-    let live = true;
-    api.workerEngines(project).then(
-      (list) => live && setEngines(list),
-      () => undefined,
-    );
-    return () => {
-      live = false;
-    };
-  }, [project]);
-  return engines;
 }
 
 function StepBody(props: {
@@ -127,11 +112,13 @@ function StepBody(props: {
   set: Set_;
   edit: (edits: PipelineEdit[]) => void;
   project: string;
+  pipeline: string;
 }) {
   const { node, s } = props;
   const tabs = stepTabs(node);
   const [tab, setTab] = useState<StepTab["id"]>("basics");
-  const engines = useEngines(props.project);
+  const lead = useLead(props.project, props.pipeline);
+  const engines = lead?.engines ?? [];
   const issues = (s.check?.issues ?? []).filter(
     (i) =>
       (i.path[0] === "nodes" && i.path[1] === props.index) || i.message.includes(`"${node.slug}"`),
@@ -170,7 +157,7 @@ function StepBody(props: {
         </div>
       ) : null}
       {tab === "basics" ? (
-        <Basics {...props} engines={engines} tabs={tabs} onTab={setTab} />
+        <Basics {...props} engines={engines} lead={lead} tabs={tabs} onTab={setTab} />
       ) : tab === "prompt" ? (
         <Text
           title="What the agent is told"
@@ -184,7 +171,13 @@ function StepBody(props: {
       ) : tab === "report" ? (
         <Reports node={node} editing={props.editing} set={props.set} />
       ) : tab === "reviewers" ? (
-        <Reviewers node={node} editing={props.editing} set={props.set} engines={engines} />
+        <Reviewers
+          node={node}
+          editing={props.editing}
+          set={props.set}
+          engines={engines}
+          lead={lead}
+        />
       ) : tab === "checks" ? (
         <Checks node={node} editing={props.editing} set={props.set} />
       ) : tab === "message" ? (
@@ -268,6 +261,7 @@ function Basics(props: {
   set: Set_;
   edit: (edits: PipelineEdit[]) => void;
   engines: WorkerEngine[];
+  lead: Lead | undefined;
   tabs: StepTab[];
   onTab: (t: StepTab["id"]) => void;
 }) {
@@ -280,7 +274,15 @@ function Basics(props: {
   const fresh = node.params.fresh_context === true;
   const others = spec.nodes.map((n) => n.slug).filter((x) => x !== node.slug);
   const known = KNOWN_KINDS.has(node.kind);
-  const models = props.engines.find((e) => e.name === engine)?.models ?? [];
+  const models = props.engines.find((e) => e.name === (engine ?? props.lead?.engine))?.models ?? [];
+  // What the step runs on when it names nothing: its engine's default model, or the lead agent's, never "default".
+  const runs = engine
+    ? engineDefault(props.lead, engine)
+    : { model: props.lead?.model, effort: props.lead?.effort };
+  const runsModel =
+    runs.model?.label ??
+    (engine ? `${engine}'s model, not known yet` : "the lead agent's model, not known yet");
+  const leadWords = `${props.lead?.engine ?? "claude"}${choiceWords({ model: props.lead?.model, effort: props.lead?.effort }) ? ` · ${choiceWords({ model: props.lead?.model, effort: props.lead?.effort })}` : ""}`;
   const glance = props.tabs.filter((t) => t.id !== "basics");
   return (
     <>
@@ -329,7 +331,7 @@ function Basics(props: {
                     set(["engine"], v === "" ? undefined : v);
                   }}
                 >
-                  <option value="">the run's agent</option>
+                  <option value="">the lead agent ({leadWords})</option>
                   {props.engines.map((e) => (
                     <option key={e.name} value={e.name}>
                       {engineName(e.name)}
@@ -341,7 +343,8 @@ function Basics(props: {
                 </select>
               ) : (
                 <span>
-                  {engine ? <EngineIcon engine={engine} /> : null} {engine ?? "the run's agent"}
+                  <EngineIcon engine={engine ?? props.lead?.engine ?? "claude"} />{" "}
+                  {engine ?? `the lead agent (${leadWords})`}
                 </span>
               )}
             </Row>
@@ -352,12 +355,12 @@ function Basics(props: {
                   id="pl-step-model"
                   line
                   value={model ?? ""}
-                  placeholder={engine ? "the engine's default" : "the run's choice"}
+                  placeholder={runsModel}
                   list="pl-models"
                   onCommit={(v) => set(["model"], v.trim() === "" ? undefined : v.trim())}
                 />
               ) : (
-                <span>{model ?? (engine ? "the engine's default" : "the run's choice")}</span>
+                <span>{model ?? runsModel}</span>
               )}
               <datalist id="pl-models">
                 {(models.length > 0
@@ -376,7 +379,7 @@ function Basics(props: {
             </Row>
             <Row label="Reasoning">
               <span class="ws-faint" title={NEXT_STAGE}>
-                as the run · {NEXT_STAGE.toLowerCase()}
+                {runs.effort ?? "not known yet"} · choosing it: {NEXT_STAGE.toLowerCase()}
               </span>
             </Row>
             <Row label="Context">
@@ -718,6 +721,7 @@ function Reviewers(props: {
   editing: boolean;
   set: Set_;
   engines: WorkerEngine[];
+  lead: Lead | undefined;
 }) {
   const { node, editing, set } = props;
   const list = reviewersOf(node);
@@ -730,86 +734,95 @@ function Reviewers(props: {
         engine reviews.
       </p>
       {list.length === 0 ? <p class="ws-faint pl-small">No reviewer.</p> : null}
-      {list.map(({ check, at }) => (
-        <div class="pl-card2" key={at} data-reviewer={at}>
-          <Text
-            title="What it checks"
-            value={String(check.params.prompt ?? "")}
-            editing={editing}
-            id={`pl-rev-${at}-prompt`}
-            k={`${node.slug}:rev:${at}:prompt`}
-            onCommit={(v) => set(["checks", at, "prompt"], v)}
-          />
-          <Row label="Engine">
-            {editing ? (
-              <select
-                class="pl-select"
-                value={typeof check.params.engine === "string" ? check.params.engine : ""}
-                onChange={(e) => {
-                  const v = (e.target as HTMLSelectElement).value;
-                  set(["checks", at, "engine"], v === "" ? undefined : v);
-                }}
-              >
-                <option value="">the run's engine</option>
-                {props.engines.map((e) => (
-                  <option key={e.name} value={e.name}>
-                    {engineName(e.name)}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <span>{String(check.params.engine ?? "the run's engine")}</span>
-            )}
-          </Row>
-          <Row label="Model">
-            {editing ? (
-              <Field
-                key={`${node.slug}:rev:${at}:model`}
-                line
-                value={typeof check.params.model === "string" ? check.params.model : ""}
-                placeholder="the engine's default"
-                onCommit={(v) =>
-                  set(["checks", at, "model"], v.trim() === "" ? undefined : v.trim())
-                }
-              />
-            ) : (
-              <span>{String(check.params.model ?? "the engine's default")}</span>
-            )}
-          </Row>
-          <Row
-            label="Rounds"
-            help={`At most; fewer than the step's ${node.max_attempts} attempts.`}
-          >
-            {editing ? (
-              <Field
-                key={`${node.slug}:rev:${at}:rounds`}
-                line
-                value={String(check.params.max_rounds ?? "")}
-                placeholder="3"
-                onCommit={(v) => {
-                  const n = Number.parseInt(v, 10);
-                  set(["checks", at, "max_rounds"], Number.isFinite(n) && n > 0 ? n : undefined);
-                }}
-              />
-            ) : (
-              <span>{String(check.params.max_rounds ?? 3)}</span>
-            )}
-          </Row>
-          <Row label="Reasoning">
-            <span class="ws-faint">the engine's default · {NEXT_STAGE.toLowerCase()}</span>
-          </Row>
-          <FailsOn check={check} at={at} editing={editing} set={set} />
-          {editing ? (
-            <button
-              type="button"
-              class="ws-btn danger"
-              onClick={() => set(["checks", at], undefined)}
+      {list.map(({ check, at }) => {
+        const engine = typeof check.params.engine === "string" ? check.params.engine : undefined;
+        const runs = engineDefault(props.lead, engine ?? props.lead?.engine ?? "claude");
+        const runsModel = runs.model?.label ?? "not known yet";
+        return (
+          <div class="pl-card2" key={at} data-reviewer={at}>
+            <Text
+              title="What it checks"
+              value={String(check.params.prompt ?? "")}
+              editing={editing}
+              id={`pl-rev-${at}-prompt`}
+              k={`${node.slug}:rev:${at}:prompt`}
+              onCommit={(v) => set(["checks", at, "prompt"], v)}
+            />
+            <Row label="Engine">
+              {editing ? (
+                <select
+                  class="pl-select"
+                  value={typeof check.params.engine === "string" ? check.params.engine : ""}
+                  onChange={(e) => {
+                    const v = (e.target as HTMLSelectElement).value;
+                    set(["checks", at, "engine"], v === "" ? undefined : v);
+                  }}
+                >
+                  <option value="">the lead agent's ({props.lead?.engine ?? "claude"})</option>
+                  {props.engines.map((e) => (
+                    <option key={e.name} value={e.name}>
+                      {engineName(e.name)}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span>{engine ?? `the lead agent's (${props.lead?.engine ?? "claude"})`}</span>
+              )}
+            </Row>
+            <Row label="Model">
+              {editing ? (
+                <Field
+                  key={`${node.slug}:rev:${at}:model`}
+                  line
+                  value={typeof check.params.model === "string" ? check.params.model : ""}
+                  placeholder="the engine's default"
+                  onCommit={(v) =>
+                    set(["checks", at, "model"], v.trim() === "" ? undefined : v.trim())
+                  }
+                />
+              ) : (
+                <span>
+                  {typeof check.params.model === "string" ? check.params.model : runsModel}
+                </span>
+              )}
+            </Row>
+            <Row
+              label="Rounds"
+              help={`At most; fewer than the step's ${node.max_attempts} attempts.`}
             >
-              Remove the reviewer
-            </button>
-          ) : null}
-        </div>
-      ))}
+              {editing ? (
+                <Field
+                  key={`${node.slug}:rev:${at}:rounds`}
+                  line
+                  value={String(check.params.max_rounds ?? "")}
+                  placeholder="3"
+                  onCommit={(v) => {
+                    const n = Number.parseInt(v, 10);
+                    set(["checks", at, "max_rounds"], Number.isFinite(n) && n > 0 ? n : undefined);
+                  }}
+                />
+              ) : (
+                <span>{String(check.params.max_rounds ?? 3)}</span>
+              )}
+            </Row>
+            <Row label="Reasoning">
+              <span class="ws-faint">
+                {runs.effort ?? "not known yet"} · choosing it: {NEXT_STAGE.toLowerCase()}
+              </span>
+            </Row>
+            <FailsOn check={check} at={at} editing={editing} set={set} />
+            {editing ? (
+              <button
+                type="button"
+                class="ws-btn danger"
+                onClick={() => set(["checks", at], undefined)}
+              >
+                Remove the reviewer
+              </button>
+            ) : null}
+          </div>
+        );
+      })}
       <button type="button" class="ws-btn" disabled title={NEXT_STAGE}>
         + Add a reviewer
       </button>

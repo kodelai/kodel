@@ -10739,14 +10739,6 @@ body:has(.ws.phone) {
   line-height: 1;
   cursor: pointer;
   padding: 0;
-  opacity: 0;
-  transition: opacity 0.12s;
-}
-.pl-flow:hover .pl-plus,
-.pl-plus:focus-visible,
-.pl-plus.open,
-.pl-place.editing .pl-plus {
-  opacity: 1;
 }
 .pl-plus:hover,
 .pl-plus.open {

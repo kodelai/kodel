@@ -26,6 +26,7 @@ import {
 } from "./pipeline-session";
 import {
   askToChange,
+  choiceWords,
   diffCounts,
   failureWayOf,
   hunks,
@@ -41,9 +42,11 @@ import {
   AskAgent,
   autostartStop,
   type Data,
+  engineDefault,
   messageOf,
   openStepWindow,
   plural,
+  useLead,
   useServe,
 } from "./pipelines-shared";
 import { PLAIN_TEXT } from "./prompt";
@@ -109,6 +112,7 @@ export function PipelineScreen(props: {
     [editing, s.check?.changes],
   );
   const fresh = props.fresh === true || (editing && s.draft?.base === undefined);
+  const lead = useLead(project, name);
   const bad = badSteps(s);
   const select = (slug: string) => {
     selectStep(project, name, slug);
@@ -229,6 +233,7 @@ export function PipelineScreen(props: {
             {spec ? (
               <Diagram
                 spec={spec}
+                lead={lead}
                 stats={editing ? undefined : stats}
                 selected={s.selected}
                 changes={changes}
@@ -963,6 +968,7 @@ function Summary(props: { spec: PipelineSpecView; s: PipelineSession; editing: b
 function Bars(props: { project: string; name: string; data: Data }) {
   const api = useClient();
   const serve = useServe(props.project);
+  const lead = useLead(props.project, props.name);
   const [names, setNames] = useState<string[] | undefined>();
   const [open, setOpen] = useState(false);
   useEffect(() => {
@@ -997,7 +1003,10 @@ function Bars(props: { project: string; name: string; data: Data }) {
           <span class="v">
             <EngineIcon engine={first?.engine ?? "claude"} />
             {first?.engine ?? "claude"}
-            <small>model and reasoning: the engine's default</small>
+            <small>
+              {choiceWords(engineDefault(lead, first?.engine ?? "claude")) ??
+                "model not known yet: the engine lists its models once it is signed in"}
+            </small>
           </span>
           <span class="h">
             {first === undefined

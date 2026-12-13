@@ -10,13 +10,21 @@ import { useClient } from "./context";
 import { EngineIcon, engineName } from "./icons";
 import { Diagram } from "./pipeline-diagram";
 import { changeDraft, sessionOf, startDraft } from "./pipeline-session";
-import { askToDesign, emptyPipeline, PIPELINE_NAME, renamed, TEMPLATES } from "./pipelines-model";
+import {
+  askToDesign,
+  defaultChoice,
+  emptyPipeline,
+  PIPELINE_NAME,
+  renamed,
+  TEMPLATES,
+} from "./pipelines-model";
 import {
   AskAgent,
   type Data,
   facts,
   projectsOf,
   Strip,
+  useLead,
   useTemplateSpecs,
 } from "./pipelines-shared";
 import { PLAIN_TEXT } from "./prompt";
@@ -40,6 +48,7 @@ export function NewPipelineScreen(props: {
   const [name, setName] = useState<string | undefined>();
   const [more, setMore] = useState(false);
   const specs = useTemplateSpecs(project);
+  const lead = useLead(project, undefined);
   useEffect(() => {
     if (project === "") return;
     let live = true;
@@ -161,7 +170,7 @@ export function NewPipelineScreen(props: {
               </p>
             </div>
           ) : spec ? (
-            <Diagram spec={spec} preview />
+            <Diagram spec={spec} lead={lead} preview />
           ) : (
             <p class="ws-faint pl-small">Reading the template…</p>
           )}
@@ -314,8 +323,11 @@ function LeadAgent(props: { project: string }) {
   }
   const current = engines.find((e) => e.name === engine);
   const models = current?.models ?? [];
-  const chosenModel = models.find((m) => m.id === model);
-  const efforts = chosenModel?.efforts ?? models.find((m) => m.default)?.efforts ?? [];
+  // A concrete model and reasoning, never "the default": the engine's own default is preselected.
+  const picked = defaultChoice(models, model === "" ? undefined : model);
+  const efforts = picked.model?.efforts ?? [];
+  const effortShown =
+    effort !== "" && efforts.includes(effort as never) ? effort : (picked.effort ?? "");
   const logins = engines.filter((e) => e.signed_in === "no" && e.login);
   return (
     <div class="pl-lead-agent" id="pl-lead-agent">
@@ -355,10 +367,12 @@ function LeadAgent(props: { project: string }) {
           <select
             id="pl-lead-model"
             class="pl-select"
-            value={model}
-            onChange={(e) => setModel((e.target as HTMLSelectElement).value)}
+            value={picked.model?.id ?? ""}
+            onChange={(e) => {
+              setModel((e.target as HTMLSelectElement).value);
+              setEffort("");
+            }}
           >
-            <option value="">the engine's default</option>
             {models.map((m) => (
               <option key={m.id} value={m.id}>
                 {m.label}
@@ -367,8 +381,8 @@ function LeadAgent(props: { project: string }) {
           </select>
         ) : (
           <span class="ws-faint pl-small" id="pl-lead-model">
-            the engine's default · {current?.name ?? "it"} has not listed its models to this node
-            yet
+            not known yet: {engineName(current?.name ?? "the engine")} lists its models to the node
+            once it is signed in
           </span>
         )}
       </div>
@@ -380,10 +394,9 @@ function LeadAgent(props: { project: string }) {
           <select
             id="pl-lead-effort"
             class="pl-select"
-            value={effort}
+            value={effortShown}
             onChange={(e) => setEffort((e.target as HTMLSelectElement).value)}
           >
-            <option value="">the model's default</option>
             {efforts.map((x) => (
               <option key={x} value={x}>
                 {x}
@@ -392,7 +405,7 @@ function LeadAgent(props: { project: string }) {
           </select>
         ) : (
           <span class="ws-faint pl-small" id="pl-lead-effort">
-            the model's default
+            {picked.model ? `${picked.model.label} takes no reasoning level` : "not known yet"}
           </span>
         )}
       </div>
