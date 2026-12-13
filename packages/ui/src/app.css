@@ -2747,6 +2747,7 @@ body:has(.ws) {
 }
 .ws-foot {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 6px;
@@ -10696,7 +10697,7 @@ body:has(.ws.phone) {
 }
 .ws-abadge {
   display: inline-block;
-  margin-left: 4px;
+  max-width: 100%;
   padding: 1px 6px;
   border-radius: 999px;
   font-size: 11px;
@@ -10807,6 +10808,8 @@ body:has(.ws.phone) {
 }
 .ws-lane-t {
   display: flex;
+  /* A narrow lane puts its switches under the title rather than cutting the title. */
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 7px;
   min-width: 0;
@@ -10820,10 +10823,7 @@ body:has(.ws.phone) {
   letter-spacing: -0.02em;
 }
 .ws-lane-title {
-  min-width: 0;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .ws-lane-t .ws-sp {
   flex: 1;
@@ -10865,10 +10865,30 @@ body:has(.ws.phone) {
   font-weight: 600;
   font-size: 13px;
 }
+/* The queue's line in its lane: the words get the lane's whole width, the buttons wrap under them and inside
+   the lane's edge, never past it into the next lane. */
 .ws-lane-v .ws-qhead {
-  flex: 1;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  min-width: 0;
   min-height: 0;
   padding: 0;
+}
+.ws-lane-v .ws-qhead > span,
+.ws-lane-v .ws-qhead > .ws-qmore {
+  flex: 1 1 100%;
+}
+.ws-lane-v .ws-qbtn {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.ws-lane-v .ws-qlist {
+  flex: 1 1 100%;
+  min-width: 0;
 }
 .ws-lane-link {
   padding: 0;
