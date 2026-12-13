@@ -84,19 +84,18 @@ replaces (`before`). The versions are under the project's folder of the state ba
   diff; **Accept** writes it as shown, **Discard** drops it, **Edit first** opens it as the person's draft.
 - **Asking the agent**: the box under a pipeline starts a session of the agent in the project (the Worker mode,
   `docs/web.md`) that proposes the change with `pipeline_propose_change`; the proposal then waits in the list.
-- **New pipeline** is the same screen as a pipeline's, in its new state: the name is a field in the head (its start's
-  name until the person writes one), and over the bars stand the starts, shown only then: **Plan first** (the base: a
-  plan reviewed by a second agent and approved by the person, then the change with the project's check and a
-  reviewer, its pull request and CI, and the person's look), **Quick fix** (the same without the plan), **Careful**
-  (two reviewers of each) and **Just a skill** (one agent step whose prompt is the person's own text, written in a
-  field instead of the diagram); folded under them, designed by the agent (`/kodel-design`, a session of its own),
-  empty, or a copy of one of the project's. Each start keeps its own draft: changes made to one are still there when
-  the person comes back to it, and Reset to the template drops them. The diagram is changed as on any pipeline (a
-  step's window on the right, a `+` between steps). A click on **Runs with** shows the engines of the node, ready or
-  not, with their models and reasoning: shown, not kept yet, until a pipeline keeps its lead agent. **Create** saves
-  the first version at once (`POST .../pipelines`), refused with the engine's reason while the draft has a problem,
-  and the screen is then the pipeline's own: no starts, History, Edit. **Discard** drops the drafts of every start.
-  The check command of a template is an example to replace.
+- **New pipeline** is the same screen as a pipeline's, in its new state, kept short: the head holds the name (a
+  field, its start's name until the person writes one) and the lead agent (`claude · <model> · <reasoning>`; a click
+  shows the engines of the node with their models and reasoning: shown, not kept yet, until a pipeline keeps its lead
+  agent). Under it one row of starts, shown only then: **Plan first**, **Quick fix**, **Careful**, **Just a skill**
+  (one agent step whose prompt is the person's own text, written in a field instead of the diagram) and **Other…**
+  (empty, a copy of one of the project's, or designed by the agent, `/kodel-design`), with one line on the chosen one.
+  Then the diagram, changed as on any pipeline (a step's window on the right, a `+` between steps); its ways back are
+  folded into one line, and a template's check says its command as an example to replace. There are no bars and no
+  summary yet: they say nothing of a pipeline not created. Each start keeps its own draft: changes made to one are
+  still there when the person comes back to it, and Reset drops them. **Create** saves the first version at once
+  (`POST .../pipelines`), refused with the engine's reason while the draft has a problem, and the screen is then the
+  pipeline's own. **Discard** drops the drafts of every start.
 - The header of a run's feed names its pipeline as a link to it.
 
 ## Who decides

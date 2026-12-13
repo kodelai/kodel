@@ -93,6 +93,8 @@ function Block(props: {
   change?: string[];
   bad: boolean;
   lead?: Lead;
+  /** A new pipeline's checks are the template's examples: they say their command, marked as one. */
+  examples?: boolean;
   onSelect?: () => void;
 }) {
   const { node, stats, change } = props;
@@ -144,7 +146,8 @@ function Block(props: {
       ) : null}
       {line ? <span class="pl-bd">{line}</span> : null}
       <span class="pl-bchips">
-        {node.kind === "agent" ? (
+        {node.kind === "agent" &&
+        (engine !== undefined || typeof node.params.model === "string") ? (
           <span
             class="pl-chip eng"
             title={engine ? "The step's own engine" : "The run's lead agent"}
@@ -158,7 +161,20 @@ function Block(props: {
             {reviewers} reviewer{reviewers > 1 ? "s" : ""}
           </span>
         ) : null}
-        {checks > 0 ? (
+        {checks > 0 && props.examples
+          ? plainChecksOf(node)
+              .filter((c) => c.check.kind === "command")
+              .map((c) => (
+                <span
+                  key={c.at}
+                  class="pl-chip mono"
+                  title="An example: replace it with your project's check"
+                >
+                  {String(c.check.params.command ?? "")} · example
+                </span>
+              ))
+          : null}
+        {checks > 0 && !props.examples ? (
           <span class="pl-chip">
             {checks} check{checks > 1 ? "s" : ""} by kodel
           </span>
@@ -233,11 +249,22 @@ function Plus(props: { after: string; onAdd: (after: string, kind: string) => vo
 }
 
 /** The ways that are not "on to the next block": back to a step, or on an outcome to a step aside. */
-function Ways(props: { spec: PipelineSpecView }) {
+function Ways(props: { spec: PipelineSpecView; folded?: boolean }) {
+  const [open, setOpen] = useState(false);
   const by = new Map(props.spec.nodes.map((n) => [n.slug, n]));
   const layout = layoutPipeline(props.spec);
   const ways = layout.edges.filter((e) => !e.main);
   if (ways.length === 0) return null;
+  const back = ways.filter((e) => e.way === "back").length;
+  if (props.folded && !open) {
+    return (
+      <button type="button" class="pl-fold pl-waysfold" id="pl-ways" onClick={() => setOpen(true)}>
+        ▸ {back > 0 ? `${back} way${back > 1 ? "s" : ""} back` : ""}
+        {back > 0 && ways.length > back ? ", " : ""}
+        {ways.length > back ? `${ways.length - back} on an outcome` : ""}
+      </button>
+    );
+  }
   return (
     <div class="pl-ways" id="pl-ways">
       {ways.map((e, i) => (
@@ -262,6 +289,8 @@ export function Diagram(props: {
   onAdd?: (after: string, kind: string) => void;
   /** A preview (a template): no ways under it. */
   preview?: boolean;
+  /** A new pipeline: the ways back folded into one line, the checks shown as the template's examples. */
+  quiet?: boolean;
   /** The run's lead agent: the model a step without one of its own runs on. */
   lead?: Lead;
 }) {
@@ -294,6 +323,7 @@ export function Diagram(props: {
               change={props.changes?.get(node.slug)}
               bad={props.bad?.has(node.slug) === true}
               lead={props.lead}
+              examples={props.quiet}
               onSelect={props.onSelect ? () => props.onSelect?.(node.slug) : undefined}
             />
           </span>
@@ -304,7 +334,7 @@ export function Diagram(props: {
           </span>
         ) : null}
       </div>
-      {props.preview ? null : <Ways spec={spec} />}
+      {props.preview ? null : <Ways spec={spec} folded={props.quiet} />}
     </div>
   );
 }

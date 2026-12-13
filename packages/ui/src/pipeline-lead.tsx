@@ -23,7 +23,7 @@ function engineState(e: WorkerEngine): { text: string; ok: boolean } {
  * The agent that leads the runs: its engine, model and effort. Nothing here is saved yet: a pipeline keeps its lead
  * agent once that lands in the pipeline's file (C2); until then the project's rules choose the engine.
  */
-export function LeadAgent(props: { project: string }) {
+export function LeadAgent(props: { project: string; engine?: string }) {
   const api = useClient();
   const [engines, setEngines] = useState<WorkerEngine[] | string | undefined>();
   const [engine, setEngine] = useState<string | undefined>();
@@ -37,7 +37,10 @@ export function LeadAgent(props: { project: string }) {
       (list) => {
         if (!live) return;
         setEngines(list);
-        setEngine((list.find((e) => e.default) ?? list[0])?.name);
+        setEngine(
+          (list.find((e) => e.name === props.engine) ?? list.find((e) => e.default) ?? list[0])
+            ?.name,
+        );
       },
       (e) => live && setEngines(e instanceof Error ? e.message : String(e)),
     );
@@ -139,8 +142,7 @@ export function LeadAgent(props: { project: string }) {
         )}
       </div>
       <p class="pl-note" id="pl-lead-note">
-        Not saved yet: a pipeline keeps its lead agent once that lands in kodel. For now its runs
-        use the project's rules (claude unless a rule names another engine).
+        Not kept yet: for now the project's rules choose the engine of its runs.
       </p>
       {logins.length > 0 ? (
         <details class="pl-small">

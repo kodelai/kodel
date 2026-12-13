@@ -143,6 +143,7 @@ export function PipelineScreen(props: {
   const [typed, setTyped] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState<string | undefined>();
+  const [leadOpen, setLeadOpen] = useState(false);
   const editing = s.draft !== undefined;
 
   useEffect(() => {
@@ -344,6 +345,23 @@ export function PipelineScreen(props: {
         ) : isNew ? (
           <span class="ws-faint">{project}</span>
         ) : null}
+        {isNew ? (
+          <button
+            type="button"
+            class="pl-runchip"
+            id="pl-runs-with"
+            aria-expanded={leadOpen}
+            title="The agent that leads its runs: shown, not kept yet"
+            onClick={() => setLeadOpen(!leadOpen)}
+          >
+            <EngineIcon engine={lead?.engine ?? "claude"} />
+            {lead?.engine ?? "claude"}
+            {choiceWords({ model: lead?.model, effort: lead?.effort })
+              ? ` · ${choiceWords({ model: lead?.model, effort: lead?.effort })}`
+              : ""}{" "}
+            ▾
+          </button>
+        ) : null}
         {editing ? (
           <span class="pl-badge mine">{isNew || fresh ? "new · not saved" : "editing"}</span>
         ) : place ? (
@@ -392,12 +410,20 @@ export function PipelineScreen(props: {
             ) : null}
             {isNew ? (
               <div class="pl-pad">
+                {leadOpen ? (
+                  <div class="pl-rules pl-leadpanel" id="pl-lead">
+                    <h3>The agent that leads its runs</h3>
+                    <LeadAgent project={project} engine={lead?.engine} />
+                  </div>
+                ) : null}
                 <Starts
                   project={project}
                   data={data}
                   list={list}
                   pick={pick}
                   onPick={(start, yaml) => begin(start, yaml)}
+                  changed={changed}
+                  onReset={reset}
                 />
               </div>
             ) : (
@@ -412,27 +438,8 @@ export function PipelineScreen(props: {
                 ) : null}
               </div>
             )}
-            <Bars project={project} name={name} data={data} isNew={isNew} />
-            {spec && !skill ? <Summary spec={spec} s={s} editing={editing} /> : null}
-            {isNew && !skill ? (
-              <p class="ws-faint pl-small pl-pad pl-newhelp">
-                Click a step to see what it does and change it; + between steps adds one.
-                {changed ? (
-                  <>
-                    {" "}
-                    <b>{chosen?.title ?? "The start"} with your changes</b> ·{" "}
-                    <button
-                      type="button"
-                      class="pl-link pl-linkbtn"
-                      id="pl-new-reset"
-                      onClick={reset}
-                    >
-                      Reset to the template
-                    </button>
-                  </>
-                ) : null}
-              </p>
-            ) : null}
+            {isNew ? null : <Bars project={project} name={name} data={data} />}
+            {spec && !isNew ? <Summary spec={spec} s={s} editing={editing} /> : null}
             {skill ? (
               <SkillText project={project} name={key} s={s} />
             ) : spec ? (
@@ -445,6 +452,7 @@ export function PipelineScreen(props: {
                 bad={bad}
                 onSelect={select}
                 {...(s.view?.redacted ? {} : { onAdd: add })}
+                quiet={isNew}
               />
             ) : (
               <p class="ws-faint ws-pad">
@@ -1275,13 +1283,12 @@ function Summary(props: { spec: PipelineSpecView; s: PipelineSession; editing: b
 }
 
 /** Runs with and Takes a task: what the project's rules say of this pipeline. Read only in this version. */
-function Bars(props: { project: string; name: string; data: Data; isNew?: boolean }) {
+function Bars(props: { project: string; name: string; data: Data }) {
   const api = useClient();
   const serve = useServe(props.project);
   const lead = useLead(props.project, props.name);
   const [names, setNames] = useState<string[] | undefined>();
-  // What a click opened: the engines to lead it (a new pipeline), or the project's rules.
-  const [open, setOpen] = useState<"lead" | "rules" | undefined>();
+  const [open, setOpen] = useState(false);
   useEffect(() => {
     let live = true;
     api.pipelines(props.project).then(
@@ -1305,16 +1312,11 @@ function Bars(props: { project: string; name: string; data: Data; isNew?: boolea
   const mine = takes.rules.filter((r) => r.pipeline === props.name);
   const first = mine[0];
   const stop = autostartStop(props.data, props.project);
-  const toggle = (what: "lead" | "rules") => setOpen(open === what ? undefined : what);
+  const toggle = () => setOpen(!open);
   return (
     <>
       <div class="pl-runs" id="pl-bars">
-        <button
-          type="button"
-          id="pl-runs-with"
-          aria-expanded={open !== undefined}
-          onClick={() => toggle(props.isNew ? "lead" : "rules")}
-        >
+        <button type="button" id="pl-runs-with" aria-expanded={open} onClick={toggle}>
           <span class="k">Runs with</span>
           <span class="v">
             <EngineIcon engine={first?.engine ?? "claude"} />
@@ -1325,21 +1327,14 @@ function Bars(props: { project: string; name: string; data: Data; isNew?: boolea
             </small>
           </span>
           <span class="h">
-            {props.isNew
-              ? "Click to see the engines, their models and reasoning"
-              : first === undefined
-                ? "No rule starts it: a run you start uses claude"
-                : first.defaultEngine
-                  ? "The rule names no engine: claude"
-                  : `As rule ${first.index + 1} says`}
+            {first === undefined
+              ? "No rule starts it: a run you start uses claude"
+              : first.defaultEngine
+                ? "The rule names no engine: claude"
+                : `As rule ${first.index + 1} says`}
           </span>
         </button>
-        <button
-          type="button"
-          id="pl-takes"
-          aria-expanded={open === "rules"}
-          onClick={() => toggle("rules")}
-        >
+        <button type="button" id="pl-takes" aria-expanded={open} onClick={toggle}>
           <span class="k">Takes a task</span>
           <span class="v">
             {first ? mine.map((r) => r.words).join("; or ") : "none on its own"}
@@ -1355,13 +1350,7 @@ function Bars(props: { project: string; name: string; data: Data; isNew?: boolea
           </span>
         </button>
       </div>
-      {open === "lead" ? (
-        <div class="pl-rules" id="pl-lead">
-          <h3>The agent that leads its runs</h3>
-          <LeadAgent project={props.project} />
-        </div>
-      ) : null}
-      {open === "rules" ? (
+      {open ? (
         <div class="pl-rules" id="pl-rules">
           <h3>Which pipeline takes a task · the first that fits</h3>
           {serve.problem ? <p class="ws-bad pl-small">{serve.problem}</p> : null}

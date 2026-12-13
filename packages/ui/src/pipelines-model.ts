@@ -485,7 +485,7 @@ export const TEMPLATES: PipelineTemplate[] = [
     name: "plan-first",
     title: "Plan first",
     text: "You approve a plan before any code, and the result with its pull request and CI.",
-    note: "The base: the agent plans, a second agent reviews the plan, you approve it; then the change with its check and review, the pull request and CI, and your look.",
+    note: "You approve a plan before any code, and the result with its pull request and CI.",
     recommended: true,
     yaml: `${head("plan-first", "You approve a plan before any code, and the result with its pull request and CI.")}${PLAN([PLAN_REVIEW])}
 ${IMPL(true, [CODE_REVIEW])}
@@ -497,7 +497,7 @@ ${PLAN_EDGES}${END_EDGES}`,
     name: "quick-fix",
     title: "Quick fix",
     text: "Plan first without the plan: for small, clear tasks.",
-    note: "Plan first without Plan and Review & approve plan, and without a reviewer: the agent starts from the task.",
+    note: "Plan first without the plan: for small, clear tasks.",
     yaml: `${head("quick-fix", "A small, clear change: the agent makes it, kodel opens its pull request, you approve it.")}${IMPL(false, [])}
 ${END}
 edges:
@@ -507,7 +507,7 @@ ${END_EDGES}`,
     name: "careful",
     title: "Careful",
     text: "Plan first with second agents reviewing the plan and the code.",
-    note: "Plan first + a second reviewer of the plan and a second reviewer of the code, each in rounds. Slower and dearer, fewer returns at your review.",
+    note: "Plan first with two reviewers of the plan and two of the code: slower, fewer returns.",
     yaml: `${head("careful", "Plan first with two reviewers of the plan and two of the code.")}${PLAN(
       [
         PLAN_REVIEW,
@@ -532,7 +532,7 @@ ${PLAN_EDGES}${END_EDGES}`,
     name: "skill",
     title: "Just a skill",
     text: "No diagram: the agent works the task by your instructions, as without a pipeline.",
-    note: "One instruction instead of steps. kodel checks nothing on the way and nobody waits for you in between: you see the result at the end. Add steps later, when you know which you want.",
+    note: "One instruction, no steps: you see the result at the end.",
     skill: true,
     yaml: `${head("skill", "The agent works the task by one instruction.")}  - slug: work
     name: Work

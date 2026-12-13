@@ -11420,6 +11420,7 @@ i.r-later {
   max-width: 980px;
 }
 .pl-titleinp {
+  flex: 0 1 auto;
   font: inherit;
   font-size: 16px;
   font-weight: 600;
@@ -11428,8 +11429,8 @@ i.r-later {
   border: 0;
   border-bottom: 1px dashed var(--ws-line-2);
   padding: 2px 0;
-  min-width: 140px;
-  width: 22ch;
+  min-width: 90px;
+  width: 18ch;
 }
 .pl-titleinp:focus {
   outline: none;
@@ -11443,4 +11444,58 @@ i.r-later {
     padding-left: 14px;
     padding-right: 14px;
   }
+}
+.pl-startseg {
+  flex-wrap: wrap;
+}
+.pl-startnote {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--ws-muted);
+}
+.pl-otherrow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pl-chipbtn {
+  border: 1px solid var(--ws-line-2);
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+  border-radius: 999px;
+  padding: 3px 12px;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.pl-chipbtn[aria-pressed="true"] {
+  border-color: var(--ws-ink);
+}
+.pl-runchip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--ws-line-2);
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.pl-runchip:hover {
+  border-color: var(--ws-faint);
+}
+.pl-leadpanel {
+  margin: 12px 0 0;
+}
+.pl-waysfold {
+  margin: 10px 0 0;
+  font-size: 12.5px;
+}
+.pl-place.new .ws-head .pl-badge,
+.pl-runchip {
+  white-space: nowrap;
+  flex: none;
 }
