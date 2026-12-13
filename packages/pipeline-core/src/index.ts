@@ -14,6 +14,7 @@ export * from "./code";
 export * from "./connector-catalog";
 export * from "./connectors";
 export * from "./docs";
+export * from "./engine-efforts";
 export * from "./engine-launch";
 export * from "./errors";
 export * from "./executor";

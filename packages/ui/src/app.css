@@ -11674,3 +11674,71 @@ i.r-later {
     display: none;
   }
 }
+
+/* The analyzer of a project (TASK-JVAR): its line under the Backlog's title and its word on a card. */
+.ws-ahead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-height: 24px;
+  padding: 0 2px;
+  font-size: 12px;
+}
+/* The counts get a row of their own under the controls, so a narrow column does not squeeze them. */
+.ws-ahead-line {
+  order: 10;
+  flex: 1 0 100%;
+  min-width: 0;
+  white-space: normal;
+  color: var(--ws-muted);
+}
+.ws-ahead .ws-sp {
+  flex: 1;
+}
+.ws-tp-hrow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ws-tp-hrow .ws-sp {
+  flex: 1;
+}
+.ws-ahead-stop {
+  margin: 4px 2px;
+  font-size: 12px;
+  color: var(--ws-wait);
+  white-space: normal;
+}
+.ws-abadge {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  border: 1px solid currentColor;
+}
+.ws-abadge.t-ok {
+  color: var(--ws-done);
+}
+.ws-abadge.t-warn {
+  color: var(--ws-wait);
+}
+.ws-abadge.t-bad {
+  color: var(--ws-fail);
+}
+.ws-analysis-text {
+  border-left: 2px solid var(--ws-line);
+  padding-left: 8px;
+}
+.ws-analysis-meta {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+.ws-analyzer-prompt {
+  width: 100%;
+  min-height: 180px;
+  font-family: var(--ws-mono, ui-monospace, monospace);
+  font-size: 12px;
+  resize: vertical;
+}

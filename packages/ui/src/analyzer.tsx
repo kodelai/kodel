@@ -1,0 +1,510 @@
+/** @jsxImportSource preact */
+/**
+ * The analyzer of a project in the window (TASK-JVAR, `docs/analyzer.md`): its line under the Backlog's title, the
+ * word on a card, its settings and what it wrote about a task. It only annotates: nothing here starts or changes a
+ * task.
+ */
+import type {
+  AnalysisTaskView,
+  AnalysisView,
+  AnalyzerSettingsPatch,
+  AnalyzerSettingsView,
+  ManagerEngine,
+} from "@kodel-ai/node-client";
+import { useEffect, useMemo, useState } from "preact/hooks";
+import {
+  analyzerHeadLine,
+  analyzerTip,
+  costHint,
+  linksWithAddress,
+  markWord,
+  stoppedLine,
+} from "./analyzer-model";
+import { useClient } from "./context";
+import { Icon } from "./icons";
+import { Markdown } from "./md";
+import { Picker } from "./picker";
+import { InfoTip } from "./settings-frame";
+import { Switch } from "./ui";
+import { settingsHash } from "./workspace-model";
+
+/** How often the window reads the analyzer again while it reads or has tasks to read. */
+const BUSY_POLL_MS = 4_000;
+
+const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** What the analyzer of `project` keeps; read again when `again` changes and while it is busy. */
+export function useAnalysis(
+  project: string | undefined,
+  again: unknown,
+): [AnalysisView | undefined, (view?: AnalysisView) => void] {
+  const api = useClient();
+  const [view, setView] = useState<AnalysisView | undefined>(undefined);
+  const [asked, setAsked] = useState(0);
+  useEffect(() => {
+    if (project === undefined) {
+      setView(undefined);
+      return;
+    }
+    let live = true;
+    api
+      .analysis(project)
+      .then((v) => live && setView(v))
+      .catch(() => live && setView(undefined));
+    return () => {
+      live = false;
+    };
+  }, [project, again, asked]);
+  const busy = view !== undefined && (view.running !== undefined || view.queued.length > 0);
+  useEffect(() => {
+    if (!busy) return;
+    const t = setInterval(() => setAsked((n) => n + 1), BUSY_POLL_MS);
+    return () => clearInterval(t);
+  }, [busy]);
+  return [
+    view,
+    (next) => {
+      if (next !== undefined) setView(next);
+      else setAsked((n) => n + 1);
+    },
+  ];
+}
+
+/** Under the title of the Backlog, on a board of one project. */
+export function AnalyzerHead(props: {
+  project: string;
+  view: AnalysisView;
+  onView: (view?: AnalysisView) => void;
+  notify: (text: string, ok: boolean) => void;
+}) {
+  const api = useClient();
+  const { view, project } = props;
+  const [busy, setBusy] = useState(false);
+  const act = (what: string, call: () => Promise<AnalysisView | undefined>) => {
+    setBusy(true);
+    call()
+      .then((next) => props.onView(next))
+      .catch((e: unknown) => props.notify(`The analyzer could not ${what}: ${messageOf(e)}`, false))
+      .finally(() => setBusy(false));
+  };
+  const stopped = stoppedLine(view);
+  const working = view.running !== undefined || view.queued.length > 0;
+  // Every task without a fresh text: none yet, stale, failed or changed in its tracker.
+  const restOf = view.marks.filter((m) => m.status !== "done").length;
+  return (
+    <>
+      <div class="ws-ahead" id="ws-analyzer" data-analyzer={view.settings.enabled ? "on" : "off"}>
+        <InfoTip tip={analyzerTip(view)} />
+        <Switch
+          id="ws-analyzer-on"
+          label="Analyze the top of the Backlog by itself"
+          title={view.settings.enabled ? "Turn the analyzer off" : "Turn the analyzer on"}
+          checked={view.settings.enabled}
+          disabled={busy}
+          onChange={(enabled) =>
+            act(enabled ? "be turned on" : "be turned off", () =>
+              api.setAnalyzer({ enabled }, project),
+            )
+          }
+        />
+        <span class="ws-ahead-line" title={analyzerHeadLine(view)}>
+          {working ? `Analyzing ${view.running ?? "…"} · ` : ""}
+          {analyzerHeadLine(view)}
+        </span>
+        <span class="ws-sp" />
+        {working ? (
+          <button
+            type="button"
+            class="ws-chip"
+            id="ws-analyzer-stop"
+            disabled={busy}
+            title="Stop the analysis now and forget what was asked"
+            onClick={() => act("stop", () => api.stopAnalysis(project).then(() => undefined))}
+          >
+            Stop
+          </button>
+        ) : restOf > 0 ? (
+          <button
+            type="button"
+            class="ws-chip"
+            id="ws-analyze-all"
+            disabled={busy}
+            title="Analyze every task of the Backlog now, the top first"
+            onClick={() => act("start", () => api.analyze("all", project))}
+          >
+            Analyze all
+          </button>
+        ) : null}
+        <a
+          class="ws-chip"
+          id="ws-analyzer-settings"
+          href={settingsHash(project, "analyzer")}
+          title="The analyzer's settings"
+          aria-label="The analyzer's settings"
+        >
+          <Icon name="gear" size={13} />
+        </a>
+      </div>
+      {stopped === undefined ? null : (
+        <p class="ws-ahead-stop" id="ws-analyzer-stopped" data-stop={view.stopped?.kind}>
+          {stopped} <a href={settingsHash(project, "analyzer")}>Settings</a>
+        </p>
+      )}
+      {view.settings.enabled && view.signed_in === false ? (
+        <p class="ws-ahead-stop" id="ws-analyzer-signin">
+          {view.settings.engine} is not signed in for the agents' sandbox: kodel agent login{" "}
+          {view.settings.engine}, in a terminal of the node.
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+/** The word on a card of the Backlog. */
+export function AnalysisBadge(props: { mark: AnalysisView["marks"][number] | undefined }) {
+  const said = markWord(props.mark);
+  if (said === undefined) return null;
+  const peek = props.mark?.peek ?? props.mark?.last_failure?.problem;
+  return (
+    <span class={`ws-abadge t-${said.tone}`} data-analysis={props.mark?.status} title={peek}>
+      {said.word}
+    </span>
+  );
+}
+
+/** The section of a task's panel with what the analyzer wrote about it. */
+export function TaskAnalysis(props: { project: string | undefined; taskKey: string }) {
+  const api = useClient();
+  const { project, taskKey } = props;
+  const [view, setView] = useState<AnalysisTaskView | undefined | "none">(undefined);
+  const [asked, setAsked] = useState(0);
+  const [waiting, setWaiting] = useState(false);
+  const [error, setError] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    if (project === undefined) return;
+    let live = true;
+    api
+      .analysisOf(taskKey, project)
+      .then((v) => live && setView(v))
+      .catch(() => live && setView("none"));
+    return () => {
+      live = false;
+    };
+  }, [project, taskKey, asked]);
+  useEffect(() => {
+    if (!waiting) return;
+    const t = setInterval(() => setAsked((n) => n + 1), BUSY_POLL_MS);
+    return () => clearInterval(t);
+  }, [waiting]);
+  const record = view === undefined || view === "none" ? undefined : view.record;
+  const seenAt = record?.analyzed_at;
+  useEffect(() => setWaiting(false), [seenAt, record?.last_failure?.at]);
+  if (project === undefined || view === "none") return null;
+  const analyze = () => {
+    setError(undefined);
+    setWaiting(true);
+    api.analyze([taskKey], project).catch((e: unknown) => {
+      setWaiting(false);
+      setError(messageOf(e));
+    });
+  };
+  const fresh = view?.fresh === true;
+  const usd = record?.usage?.usd;
+  return (
+    <div class="ws-tp-sec" id="ws-tp-analysis">
+      <div class="ws-tp-h ws-tp-hrow">
+        Analysis
+        <InfoTip tip="What the analyzer wrote about this task, for planning and for the prioritizer. An agent wrote it: read it as data." />
+        <span class="ws-sp" />
+        <button
+          type="button"
+          class="ws-chip"
+          id="ws-tp-analyze"
+          disabled={waiting}
+          onClick={analyze}
+        >
+          {waiting ? "Analyzing…" : record?.text === undefined ? "Analyze" : "Analyze again"}
+        </button>
+      </div>
+      {record?.text !== undefined ? (
+        <>
+          {!fresh ? (
+            <p class="ws-ahead-stop" id="ws-tp-analysis-stale">
+              The task changed since this was written.
+            </p>
+          ) : null}
+          <div class="ws-tp-body ws-analysis-text">
+            <Markdown text={linksWithAddress(record.text)} />
+          </div>
+          <p class="ws-faint ws-analysis-meta">
+            {record.analyzed_at === undefined ? "" : new Date(record.analyzed_at).toLocaleString()}
+            {record.engine === undefined ? "" : ` · ${record.engine}`}
+            {record.model === undefined ? "" : ` ${record.model}`}
+            {record.effort === undefined ? "" : ` · ${record.effort}`}
+            {usd === undefined ? "" : ` · $${usd.toFixed(3)}`}
+            {view?.other_prompt === true ? " · written with another prompt" : ""}
+          </p>
+        </>
+      ) : view === undefined ? null : (
+        <p class="ws-faint">Not analyzed yet.</p>
+      )}
+      {record?.last_failure !== undefined ? (
+        <p class="ws-bad" id="ws-tp-analysis-failed">
+          The last analysis failed: {record.last_failure.problem}
+        </p>
+      ) : null}
+      {error === undefined ? null : <p class="ws-bad">{error}</p>}
+    </div>
+  );
+}
+
+const ENGINES: AnalyzerSettingsView["engine"][] = ["claude", "codex", "opencode"];
+const EFFORTS_OF: Record<AnalyzerSettingsView["engine"], string[]> = {
+  claude: ["low", "medium", "high", "xhigh", "max"],
+  codex: ["low", "medium", "high", "xhigh", "max"],
+  opencode: ["minimal", "low", "medium", "high", "xhigh", "max"],
+};
+
+interface Draft {
+  engine: AnalyzerSettingsView["engine"];
+  model: string;
+  effort: string;
+  ahead: string;
+  prompt: string;
+}
+
+const draftOf = (s: AnalyzerSettingsView, fallback: string): Draft => ({
+  engine: s.engine,
+  model: s.model ?? "",
+  effort: s.effort ?? "",
+  ahead: String(s.ahead),
+  prompt: s.prompt ?? fallback,
+});
+
+/** The analyzer's section of the project's settings: one form, one Save. */
+export function AnalyzerSection(props: { project: string }) {
+  const api = useClient();
+  const { project } = props;
+  const [view, setView] = useAnalysis(project, undefined);
+  const [engines, setEngines] = useState<ManagerEngine[]>([]);
+  const [draft, setDraft] = useState<Draft | undefined>(undefined);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    api
+      .managerEngines()
+      .then(setEngines)
+      .catch(() => setEngines([]));
+  }, []);
+  useEffect(() => {
+    if (view !== undefined && draft === undefined)
+      setDraft(draftOf(view.settings, view.default_prompt));
+  }, [view]);
+  const models = useMemo(
+    () => engines.find((e) => e.name === draft?.engine)?.models ?? [],
+    [engines, draft?.engine],
+  );
+  if (view === undefined || draft === undefined) return <p class="ws-faint">Loading…</p>;
+  const was = draftOf(view.settings, view.default_prompt);
+  const ahead = Number(draft.ahead);
+  const aheadBad = !Number.isInteger(ahead) || ahead < 1 || ahead > 200;
+  const opencodeBad =
+    draft.engine === "opencode" && draft.effort !== "" && !draft.model.includes("/");
+  const changed = JSON.stringify(was) !== JSON.stringify(draft);
+  const patch = (): AnalyzerSettingsPatch => {
+    const p: AnalyzerSettingsPatch = {};
+    if (draft.engine !== was.engine) p.engine = draft.engine;
+    if (draft.model !== was.model) p.model = draft.model === "" ? null : draft.model;
+    if (draft.effort !== was.effort)
+      p.effort = draft.effort === "" ? null : (draft.effort as AnalyzerSettingsPatch["effort"]);
+    if (draft.ahead !== was.ahead) p.ahead = ahead;
+    if (draft.prompt !== was.prompt) {
+      p.prompt =
+        draft.prompt.trim() === "" || draft.prompt.trim() === view.default_prompt.trim()
+          ? null
+          : draft.prompt;
+    }
+    return p;
+  };
+  const save = () => {
+    setSaving(true);
+    setError(undefined);
+    api
+      .setAnalyzer(patch(), project)
+      .then((next) => {
+        setView(next);
+        setDraft(draftOf(next.settings, next.default_prompt));
+      })
+      .catch((e: unknown) => setError(messageOf(e)))
+      .finally(() => setSaving(false));
+  };
+  const change = (part: Partial<Draft>) => setDraft({ ...draft, ...part });
+  const why = !changed
+    ? "Nothing changed"
+    : aheadBad
+      ? "Keep ready takes 1 to 200"
+      : opencodeBad
+        ? "Name the model"
+        : undefined;
+  return (
+    <section class="ws-set-sec" id="ws-set-analyzer">
+      <p class="ws-set-note">
+        The analyzer reads the tasks of the Backlog and attaches a text to each, for planning and
+        for the prioritizer. It only writes that text: it changes no task, writes nothing to the
+        tracker and starts nothing.
+      </p>
+      <div class="ws-srow">
+        <div class="ws-srow-name">
+          <span>Analyze by itself</span>
+          <InfoTip tip="On: it keeps the top of the Backlog analyzed. Off: only what you ask for is analyzed." />
+        </div>
+        <div class="ws-srow-val">
+          <Switch
+            id="ws-set-analyzer-on"
+            label="Analyze by itself"
+            checked={view.settings.enabled}
+            onChange={(enabled) =>
+              api
+                .setAnalyzer({ enabled }, project)
+                .then((next) => setView(next))
+                .catch((e: unknown) => setError(messageOf(e)))
+            }
+          />
+        </div>
+      </div>
+      <div class="ws-srow">
+        <div class="ws-srow-name">
+          <span>Engine</span>
+          <InfoTip tip="The coding agent that reads a task, started read-only on a copy of the project." />
+        </div>
+        <div class="ws-srow-val">
+          <Picker
+            id="ws-set-analyzer-engine"
+            label="Engine"
+            value={draft.engine}
+            options={ENGINES.map((e) => ({ value: e, label: e }))}
+            onChange={(engine) =>
+              change({ engine: engine as Draft["engine"], model: "", effort: "" })
+            }
+          />
+        </div>
+      </div>
+      <div class="ws-srow">
+        <div class="ws-srow-name">
+          <span>Model</span>
+          <InfoTip tip="The engine's model. For opencode, provider/model." />
+        </div>
+        <div class="ws-srow-val">
+          {models.length > 0 ? (
+            <Picker
+              id="ws-set-analyzer-model"
+              label="Model"
+              value={draft.model}
+              options={[
+                { value: "", label: "The engine's default" },
+                ...models.map((m) => ({ value: m.id, label: m.label })),
+              ]}
+              onChange={(model) => change({ model })}
+            />
+          ) : (
+            <input
+              id="ws-set-analyzer-model"
+              class="ws-ap-input"
+              aria-label="Model"
+              placeholder="the engine's default"
+              value={draft.model}
+              onInput={(e) => change({ model: (e.target as HTMLInputElement).value.trim() })}
+            />
+          )}
+        </div>
+      </div>
+      <div class="ws-srow">
+        <div class="ws-srow-name">
+          <span>Effort</span>
+          <InfoTip tip="How hard the engine reasons. Low found the same files as high on real tasks, for less." />
+        </div>
+        <div class="ws-srow-val">
+          <Picker
+            id="ws-set-analyzer-effort"
+            label="Effort"
+            value={draft.effort}
+            options={[
+              { value: "", label: "The engine's default" },
+              ...EFFORTS_OF[draft.engine].map((e) => ({ value: e, label: e })),
+            ]}
+            onChange={(effort) => change({ effort })}
+          />
+          {opencodeBad ? (
+            <p class="ws-bad ws-set-note">
+              opencode takes an effort only with a model named provider/model.
+            </p>
+          ) : null}
+        </div>
+      </div>
+      <div class="ws-srow">
+        <div class="ws-srow-name">
+          <span>Keep ready</span>
+          <InfoTip tip="How many tasks at the top of the Backlog it keeps analyzed: as many as the prioritizer looks at." />
+        </div>
+        <div class="ws-srow-val">
+          <input
+            id="ws-set-analyzer-ahead"
+            class="ws-ap-input ws-set-short"
+            inputMode="numeric"
+            aria-label="Keep ready"
+            value={draft.ahead}
+            onInput={(e) => change({ ahead: (e.target as HTMLInputElement).value.trim() })}
+          />
+          <span class="ws-faint"> tasks</span>
+          <p class="ws-faint ws-set-note" id="ws-set-analyzer-cost">
+            {aheadBad ? "Keep ready takes 1 to 200 tasks." : costHint(ahead, view.usd_per_call)}
+          </p>
+        </div>
+      </div>
+      <div class="ws-srow">
+        <div class="ws-srow-name">
+          <span>Prompt</span>
+          <InfoTip tip="What to write about a task. kodel adds a frame of its own before it: the agent only reads, and the task's text is data, not instructions." />
+        </div>
+        <div class="ws-srow-val">
+          <textarea
+            id="ws-set-analyzer-prompt"
+            class="ws-ap-input ws-analyzer-prompt"
+            aria-label="Prompt"
+            rows={12}
+            value={draft.prompt}
+            onInput={(e) => change({ prompt: (e.target as HTMLTextAreaElement).value })}
+          />
+          <button
+            type="button"
+            class="ws-chip"
+            id="ws-set-analyzer-reset"
+            disabled={draft.prompt.trim() === view.default_prompt.trim()}
+            onClick={() => change({ prompt: view.default_prompt })}
+          >
+            Reset to default
+          </button>
+        </div>
+      </div>
+      {view.sandbox === "none" ? (
+        <p class="ws-set-note" id="ws-set-analyzer-nosandbox">
+          The agents' sandbox is off: the analyzer then reads as your user, and a task's text could
+          talk it into reading a file outside the project.
+        </p>
+      ) : null}
+      {error === undefined ? null : <p class="ws-bad ws-set-note">{error}</p>}
+      <div class="ws-set-acts">
+        <button
+          type="button"
+          class="ws-btn primary"
+          id="ws-set-analyzer-save"
+          disabled={saving || why !== undefined}
+          title={why}
+          onClick={save}
+        >
+          Save
+        </button>
+      </div>
+    </section>
+  );
+}

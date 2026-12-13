@@ -5,7 +5,7 @@
  * confirmed questions of the screen; nothing here is agent-callable.
  */
 import { DEFAULT_WORKER_ENGINE, type LocalRun } from "@kodel-ai/local";
-import type { Caller } from "@kodel-ai/pipeline-core";
+import type { Caller, Effort } from "@kodel-ai/pipeline-core";
 import {
   ChoiceNeeded,
   type ForcedWarning,
@@ -145,6 +145,8 @@ export interface LaunchRunInput {
   started?: Started;
   /** The engine of the run's agent (`kodel agent start --engine`); the default without it. */
   engine?: string;
+  /** How hard the run's agent reasons (`kodel agent start --effort`); the config's without it. */
+  effort?: Effort;
 }
 
 /**
@@ -192,6 +194,7 @@ export async function launchRun(input: LaunchRunInput): Promise<StartResult & { 
       title: input.title,
       ...(input.started === undefined ? {} : { startedBy: input.started }),
       ...(input.engine === undefined ? {} : { engine: input.engine }),
+      ...(input.effort === undefined ? {} : { effort: input.effort }),
     });
     return {
       ok: true,

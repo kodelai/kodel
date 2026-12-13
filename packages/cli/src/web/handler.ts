@@ -52,6 +52,7 @@ import {
   QUESTION_LIMITS,
   redactText,
 } from "@kodel-ai/pipeline-core";
+import { analyzerSettingsPatchSchema } from "@kodel-ai/pipeline-core/analysis";
 import {
   MANAGER_IDLE_STOP_S,
   MANAGER_INSTRUCTIONS_BYTES,
@@ -67,6 +68,7 @@ import type { WebWorkspaces } from "../manager-workspaces";
 import type { ManualRestartResult } from "../manual-restart";
 import type { ManualCheck, ManualStartResult } from "../manual-start";
 import type { ManualStopResult } from "../manual-stop";
+import type { AnalyzerService } from "../node/analyzer";
 import type { SelfUpdate } from "../node/self-update";
 import { plain } from "../plain";
 import type { DecisionRequest } from "../tui/decide";
@@ -108,6 +110,7 @@ import type { WebRepositories } from "./repositories";
 import type { RunFeedStream } from "./run-feed";
 import {
   ADMIN_ROUTES,
+  ANALYSIS_ROUTES,
   CONNECTOR_ROUTES,
   isMcpRoute,
   MCP_ACCESS_ROUTES,
@@ -342,6 +345,8 @@ export interface HandlerOptions {
   };
   /** The node's update of its own kodel (`--self-update`); absent, the routes are not found. */
   selfUpdate?: SelfUpdate;
+  /** The node's analyzer (TASK-JVAR); without it the routes of a project's analysis answer 404. */
+  analysis?: AnalyzerService;
   /** Pauses or resumes the queue of the node or of a project (the registry); absent (the demo) the routes are not found. */
   autostart?: (input: {
     project?: string;
@@ -388,6 +393,16 @@ const newTaskBody = z.object({
 });
 
 const TASK_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+
+/** What a person asks of a project's analyzer: an analysis of some tasks, or a change of its settings. */
+const analysisBody = z.union([
+  z
+    .object({
+      analyze: z.union([z.literal("all"), z.array(z.string().regex(TASK_KEY)).min(1).max(500)]),
+    })
+    .strict(),
+  z.object({ settings: analyzerSettingsPatchSchema }).strict(),
+]);
 
 /** How long the list of a project's engines waits for the models the engines are being asked for. */
 const MODELS_WAIT_MS = 1_500;
@@ -3661,6 +3676,54 @@ export function createHandler(options: HandlerOptions): Handler {
     return json(200, { ok: true, ...(pause === undefined ? {} : { paused: pause }) });
   };
 
+  /** A project's analyzer (TASK-JVAR): it only annotates, so a paired device reads it and asks for it. */
+  const analysisRoute = async (
+    key: RouteKey,
+    request: WebRequest,
+    device: Device,
+    params: Record<string, string>,
+  ): Promise<WebResponse> => {
+    const analysis = options.analysis;
+    if (!analysis) return fail(404, "not_found", "This node has no analyzer.");
+    const id = params.id ?? "";
+    const who = callerOf(device, request);
+    switch (key) {
+      case "GET /v1/projects/{id}/analysis":
+        return json(200, { ok: true, analysis: await analysis.view(id) });
+      case "GET /v1/projects/{id}/analysis/{key}": {
+        const taskKey = params.key ?? "";
+        if (!TASK_KEY.test(taskKey)) return fail(400, "bad_request", "Which task?");
+        return json(200, { ok: true, ...(await analysis.task(id, taskKey)) });
+      }
+      case "POST /v1/projects/{id}/analysis/stop":
+        await analysis.stop(id);
+        options.audit(`${who} stopped the analyzer`, id);
+        return json(200, { ok: true });
+      case "POST /v1/projects/{id}/analysis": {
+        const body = parseStrict(analysisBody, request.body);
+        if (!body)
+          return fail(
+            400,
+            "bad_request",
+            "The request does not say what to analyze or which settings.",
+          );
+        try {
+          const view = await analysis.request(id, body, who);
+          options.audit(
+            "settings" in body
+              ? `${who} changed the analyzer's settings (${Object.keys(body.settings).sort().join(", ") || "nothing"})`
+              : `${who} asked the analyzer for ${body.analyze === "all" ? "the whole Backlog" : `${body.analyze.length} task(s)`}`,
+            id,
+          );
+          return json(200, { ok: true, analysis: view });
+        } catch (error) {
+          return fail(409, "refused", redactText(messageOf(error)));
+        }
+      }
+    }
+    return fail(404, "not_found", "No such route.");
+  };
+
   const handle = async (request: WebRequest): Promise<WebResponse> => {
     // The project the request is for, once known: an error of its routes is redacted by its own rules too.
     let own: ((text: string) => string) | undefined;
@@ -3707,6 +3770,7 @@ export function createHandler(options: HandlerOptions): Handler {
       if (PLUGIN_DEV_ROUTES.has(key)) return await pluginDevRoute(key, request, device, params);
       if (!project) return fail(404, "unknown_project", "No project is served under this id.");
       own = project.redact;
+      if (ANALYSIS_ROUTES.has(key)) return await analysisRoute(key, request, device, params);
       return await routesOf(project)(key, request, device, params);
     } catch (error) {
       const text = messageOf(error);

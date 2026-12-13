@@ -11,7 +11,12 @@ import {
   setManagerSettings,
   startManagerSession,
 } from "@kodel-ai/local";
-import { connectorToolName, type ModelChoice, redactText } from "@kodel-ai/pipeline-core";
+import {
+  connectorToolName,
+  ENGINE_EFFORTS,
+  type ModelChoice,
+  redactText,
+} from "@kodel-ai/pipeline-core";
 import type { ManagerConfig, RegistryEntry } from "@kodel-ai/pipeline-core/node";
 import type { AgentProfile } from "./agent-profiles";
 import { agentProfile } from "./agent-profiles";
@@ -165,7 +170,7 @@ export function codexManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
   return {
     name: "codex",
     namesItsConversation: true,
-    efforts: ["minimal", "low", "medium", "high", "xhigh"],
+    efforts: ENGINE_EFFORTS.codex ?? [],
     unavailable: async () => {
       if (profile === undefined || profile.managerReady !== true) {
         return "a real run of the manager on codex is not recorded yet (docs/engines.md)";
@@ -237,7 +242,7 @@ export function opencodeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef 
     name: "opencode",
     conversationId: (uuid) => profile?.conversationId?.(uuid) ?? uuid,
     needsModel: true,
-    // its models have no efforts kodel can set
+    // opencode takes an effort as a variant of the model (ENGINE_EFFORTS), which the manager's adapter does not pass
     efforts: [],
     modelProblem: (model) =>
       opencodeModel(model) === undefined
@@ -315,7 +320,7 @@ export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
   const clock = deps.clock ?? Date.now;
   return {
     name: "claude",
-    efforts: ["low", "medium", "high", "xhigh", "max"],
+    efforts: ENGINE_EFFORTS.claude ?? [],
     facts: () => engineFacts("claude", deps, profile),
     // the manager's own program with no server and no tool, asked `initialize` only
     models: async (): Promise<ModelChoice[] | undefined> => {

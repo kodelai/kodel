@@ -175,6 +175,8 @@ export interface NodeWebOptions {
   autostart?: HandlerOptions["autostart"];
   /** The node's update of its own kodel (`kodel daemon run --self-update`). */
   selfUpdate?: HandlerOptions["selfUpdate"];
+  /** The node's analyzer (TASK-JVAR). Absent for `--demo`: those routes are then not found. */
+  analysis?: HandlerOptions["analysis"];
 }
 
 const NOT_YET: AdminFailure = {
@@ -317,6 +319,7 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     ...(options.readiness === undefined ? {} : { readiness: options.readiness }),
     ...(options.autostart === undefined ? {} : { autostart: options.autostart }),
     ...(options.selfUpdate === undefined ? {} : { selfUpdate: options.selfUpdate }),
+    ...(options.analysis === undefined ? {} : { analysis: options.analysis }),
     ...(options.managerMcp === undefined
       ? {}
       : {

@@ -132,7 +132,9 @@ describe("t42 the worker keys of a profile", () => {
       expect(error.message, command).toContain(said);
     }
     for (const flag of WORKER_ENGINES.claude?.terminalFlags ?? []) {
-      for (const pair of [`${flag}, v`, `${flag}=v`]) {
+      // an effort is one claude takes (PSCR-C1); the other flags take any word
+      const v = flag === "--effort" ? "high" : "v";
+      for (const pair of [`${flag}, ${v}`, `${flag}=${v}`]) {
         await write(`engines:\n  claude:\n    terminal:\n      command: [wrap, ${pair}]\n`);
         expect((await loadConfig(dir)).engines.claude?.terminal?.command?.[0], pair).toBe("wrap");
       }
@@ -717,5 +719,85 @@ describe("fhxb the sdk keys are used only as committed (T-47)", () => {
       reason:
         "engines.claude.permissions: auto is used only as committed, and git does not track .kodel/config.yaml: commit .kodel/config.yaml to use permissions: auto",
     });
+  });
+});
+
+describe("pscr_c1 the effort of an engine", () => {
+  test("pscr_c1_engines_config_effort_accepted_for_claude_print_and_terminal", async () => {
+    for (const worker of ["print", "terminal", "sdk"] as const) {
+      await write(`engines:\n  claude:\n    worker: ${worker}\n    effort: high\n`);
+      expect((await loadConfig(dir)).engines).toEqual({ claude: { worker, effort: "high" } });
+    }
+    await write("engines:\n  codex:\n    worker: sdk\n    effort: xhigh\n");
+    expect((await loadConfig(dir)).engines).toEqual({ codex: { worker: "sdk", effort: "xhigh" } });
+  });
+
+  test("pscr_c1_engines_config_effort_alone_is_checked", async () => {
+    await write("engines:\n  claude:\n    effort: high\n");
+    expect((await loadConfig(dir)).engines).toEqual({ claude: { effort: "high" } });
+    const error = await refusal("engines:\n  reviewer:\n    command: [r]\n    effort: high\n");
+    expect(error.message).toContain(`engines.reviewer: ${ONLY_WORKER_ENGINES}`);
+  });
+
+  test("pscr_c1_engines_config_effort_refused_out_of_table", async () => {
+    const claude = await refusal("engines:\n  claude:\n    effort: minimal\n");
+    expect(claude.message).toContain(
+      "engines.claude.effort: claude does not take the effort minimal (it takes low, medium, high, xhigh, max)",
+    );
+    const codex = await refusal("engines:\n  codex:\n    worker: sdk\n    effort: minimal\n");
+    expect(codex.message).toContain("engines.codex.effort: codex does not take the effort minimal");
+    await refusal("engines:\n  claude:\n    effort: turbo\n");
+  });
+
+  test("pscr_c1_engines_config_effort_twice_in_terminal_command_refused", async () => {
+    for (const flags of ["--effort, high", "--effort=high"]) {
+      const error = await refusal(
+        `engines:\n  claude:\n    worker: terminal\n    effort: low\n    terminal:\n      command: [claude, ${flags}]\n`,
+      );
+      expect(error.message).toContain(
+        "engines.claude.effort: the effort is given twice, by engines.claude.effort and by --effort in engines.claude.terminal.command; keep one",
+      );
+    }
+  });
+
+  test("pscr_c1_engines_config_terminal_command_effort_is_one_claude_takes", async () => {
+    for (const flags of ["--effort, minimal", "--effort=minimal"]) {
+      const error = await refusal(
+        `engines:\n  claude:\n    worker: terminal\n    terminal:\n      command: [claude, ${flags}]\n`,
+      );
+      expect(error.message, flags).toContain(
+        "engines.claude.terminal.command: claude does not take the effort minimal",
+      );
+    }
+  });
+
+  test("pscr_c1_engines_config_effort_twice_only_for_a_terminal_worker", async () => {
+    // terminal.command is not used by an sdk or print agent: the two do not meet
+    await write(
+      "engines:\n  claude:\n    worker: sdk\n    effort: high\n    terminal:\n      command: [claude, --effort, low]\n",
+    );
+    expect((await loadConfig(dir)).engines?.claude?.effort).toBe("high");
+  });
+
+  test("pscr_c1_engines_config_opencode_effort_without_model_refused", async () => {
+    const error = await refusal("engines:\n  opencode:\n    worker: sdk\n    effort: high\n");
+    expect(error.message).toContain(
+      "engines.opencode.effort: opencode takes an effort only as a variant of a named model: set engines.opencode.model (provider/model)",
+    );
+    await write(
+      "engines:\n  opencode:\n    worker: sdk\n    model: openai/gpt-5\n    effort: high\n",
+    );
+    expect((await loadConfig(dir)).engines).toEqual({
+      opencode: { worker: "sdk", model: "openai/gpt-5", effort: "high" },
+    });
+  });
+
+  test("pscr_c1_engines_config_opencode_model_with_variant_refused", async () => {
+    const error = await refusal(
+      "engines:\n  opencode:\n    worker: sdk\n    model: openai/gpt-5#high\n",
+    );
+    expect(error.message).toContain(
+      "engines.opencode.model: name the model without a variant (#high); put the variant in engines.opencode.effort",
+    );
   });
 });

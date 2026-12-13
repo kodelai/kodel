@@ -13,10 +13,17 @@ import {
   parseTerminalCommand,
   projectPlace,
   sessionEnv,
+  terminalEffort,
   WORKER_ENGINES,
   type WorkerMechanism,
 } from "@kodel-ai/local";
-import { type RedactRule, redactText, validateSpec } from "@kodel-ai/pipeline-core";
+import {
+  type Effort,
+  ENGINE_EFFORTS,
+  type RedactRule,
+  redactText,
+  validateSpec,
+} from "@kodel-ai/pipeline-core";
 import { AGENT_HUMAN_COMMANDS } from "./agent-commands";
 import type { AgentProfile, ProfileSessionArgv, ProfileWorkerArgv } from "./agent-profiles";
 import { digest } from "./claude-stream";
@@ -367,6 +374,8 @@ export interface ArgvInput {
   sessionId?: string;
   /** A resumed session: the uuid of the conversation to continue. */
   resume?: string;
+  /** How hard it reasons (PSCR-C1). */
+  effort?: Effort;
 }
 
 /** The argv of one session. No `--model` (the account's default) and no budget cap (settled). */
@@ -392,10 +401,14 @@ export function workerArgv(input: ArgvInput): string[] {
     input.allowed.join(","),
     "--disallowedTools",
     input.denied.join(","),
+    ...effortFlag(input.effort),
   ];
 }
 
 const CLAUDE = "claude";
+
+const effortFlag = (effort: Effort | undefined): string[] =>
+  effort === undefined ? [] : ["--effort", effort];
 const TERMINAL_FLAGS: readonly string[] = WORKER_ENGINES[CLAUDE]?.terminalFlags ?? [];
 
 /**
@@ -425,6 +438,11 @@ const conversation = (input: { sessionId?: string; resume?: string }): string[] 
  */
 export function terminalWorkerArgv(input: Omit<ProfileWorkerArgv, "mechanism">): string[] {
   const [program = CLAUDE, ...flags] = terminalCommand(input.command);
+  if (input.effort !== undefined && terminalEffort(input.command, TERMINAL_FLAGS)) {
+    throw new Error(
+      `the effort is given twice, by kodel (${input.effort}) and by --effort in engines.claude.terminal.command; keep one`,
+    );
+  }
   return [
     program,
     ...conversation(input),
@@ -437,6 +455,7 @@ export function terminalWorkerArgv(input: Omit<ProfileWorkerArgv, "mechanism">):
     input.allowed.join(","),
     "--disallowedTools",
     input.denied.join(","),
+    ...effortFlag(input.effort),
     ...flags,
     "--",
     promptArgument(input.prompt),
@@ -478,7 +497,7 @@ export function sdkWorkerArgv(input: Omit<ProfileWorkerArgv, "mechanism" | "comm
     "--permission-mode",
     input.permissions ?? "dontAsk",
     ...(input.model === undefined ? [] : ["--model", input.model]),
-    ...(input.effort === undefined ? [] : ["--effort", input.effort]),
+    ...effortFlag(input.effort),
     "--allowedTools",
     input.allowed.join(","),
     "--disallowedTools",
@@ -498,6 +517,9 @@ const EVERY = (element: FixedElement): Partial<Record<WorkerMechanism, FixedElem
   print: element,
   sdk: element,
 });
+
+/** The efforts claude takes, as a value of `--effort` in an argv. */
+const CLAUDE_EFFORT = new RegExp(`^(${(ENGINE_EFFORTS.claude ?? []).join("|")})$`);
 
 /** kodel's own elements of a worker argv, by the mechanism they belong to: how many values follow, and which. */
 const FIXED: Readonly<Record<string, Partial<Record<WorkerMechanism, FixedElement>>>> = {
@@ -522,7 +544,8 @@ const FIXED: Readonly<Record<string, Partial<Record<WorkerMechanism, FixedElemen
   },
   // A terminal worker's `--model` is the person's flag of `terminal.command`, read by its grammar below.
   "--model": { sdk: { values: 1, only: /^[^-]/ } },
-  "--effort": { sdk: { values: 1, only: /^(minimal|low|medium|high|xhigh|max)$/ } },
+  // kodel's own in every mechanism; in a terminal a person's may stand in its place, never beside it.
+  "--effort": EVERY({ values: 1, only: CLAUDE_EFFORT }),
   "--allowedTools": EVERY({ values: 1 }),
   "--disallowedTools": EVERY({ values: 1 }),
 };
@@ -580,7 +603,17 @@ export function workerArgvProblem(
       // One pair at a time, by the grammar of the config: the rule that let it in reads it back.
       const eq = element.startsWith("--") ? element.indexOf("=") : -1;
       const pair = eq < 0 ? argv.slice(i, i + 2) : [element];
-      if (parseTerminalCommand([expected.program, ...pair], TERMINAL_FLAGS).ok) {
+      const read = parseTerminalCommand([expected.program, ...pair], TERMINAL_FLAGS);
+      if (read.ok) {
+        const effort = read.command.pairs.find((p) => p.flag === "--effort");
+        if (effort !== undefined) {
+          if (seen.has("--effort")) return "the effort is given twice";
+          // read as kodel's own `--effort` is: one claude takes
+          if (!CLAUDE_EFFORT.test(effort.value)) {
+            return `${at(i)} is not a value kodel gives --effort`;
+          }
+          seen.add("--effort");
+        }
         i += pair.length;
         continue;
       }

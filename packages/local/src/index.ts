@@ -1,6 +1,7 @@
 /** Local adapters: file-based state store, process executor, git snapshots, system clock. */
 export * from "./agent-log";
 export * from "./agent-log-ticker";
+export * from "./analysis";
 export * from "./attach-server";
 export * from "./attachments";
 export * from "./checkout-sync";
