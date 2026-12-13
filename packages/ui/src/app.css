@@ -10688,34 +10688,6 @@ body:has(.ws.phone) {
 }
 
 /* The analyzer of a project (TASK-JVAR): its line under the Backlog's title and its word on a card. */
-.ws-ahead {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 6px;
-  min-height: 24px;
-  padding: 0 2px;
-  font-size: 12px;
-}
-/* The counts get a row of their own under the controls, so a narrow column does not squeeze them. */
-.ws-ahead-line {
-  order: 10;
-  flex: 1 0 100%;
-  min-width: 0;
-  white-space: normal;
-  color: var(--ws-muted);
-}
-.ws-ahead .ws-sp {
-  flex: 1;
-}
-.ws-tp-hrow {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.ws-tp-hrow .ws-sp {
-  flex: 1;
-}
 .ws-ahead-stop {
   margin: 4px 2px;
   font-size: 12px;
@@ -10753,4 +10725,166 @@ body:has(.ws.phone) {
   font-family: var(--ws-mono, ui-monospace, monospace);
   font-size: 12px;
   resize: vertical;
+}
+
+/* The head of the board: one lane per column (who works it, its count, its switches and one line of state), on one
+   sunk band over the columns, after the factory's design. */
+.ws-boardwrap {
+  display: grid;
+  gap: 8px;
+  min-width: min-content;
+  max-width: 100%;
+}
+.ws-lanes {
+  position: relative;
+  display: grid;
+  gap: 10px;
+  padding: 0 6px;
+  background: var(--ws-sunk);
+  border-radius: 14px;
+  min-width: min-content;
+}
+.ws-lane {
+  --c: var(--ws-faint);
+  position: relative;
+  display: grid;
+  grid-template-rows: auto auto 1fr;
+  gap: 3px;
+  min-width: 0;
+  padding: 12px 6px 10px;
+}
+.ws-lane::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  top: 0;
+  height: 3px;
+  border-radius: 0 0 3px 3px;
+  background: var(--c);
+}
+.ws-lanes > * + *::after {
+  content: "";
+  position: absolute;
+  left: -5.5px;
+  top: 16px;
+  bottom: 16px;
+  width: 1px;
+  background: var(--ws-line-2);
+}
+.ws-lanes > * {
+  position: relative;
+  min-width: 0;
+}
+.ws-lane.l-backlog {
+  --c: var(--ws-mgr);
+}
+.ws-lane.l-queue {
+  --c: var(--ws-accent);
+}
+.ws-lane.l-running {
+  --c: var(--ws-run);
+}
+.ws-lane.l-waiting {
+  --c: var(--ws-wait);
+}
+.ws-lane.l-done {
+  --c: var(--ws-done);
+}
+.ws-lane-who {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--c);
+}
+.ws-lane-who .ws-info {
+  text-transform: none;
+  letter-spacing: 0;
+}
+.ws-lane-t {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ws-ink);
+}
+.ws-lane-n {
+  font-size: 22px;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+.ws-lane-title {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ws-lane-t .ws-sp {
+  flex: 1;
+}
+.ws-lane-r {
+  align-self: center;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.ws-lane-r .ws-switch {
+  transform: scale(0.8);
+  transform-origin: right center;
+}
+.ws-lane-ico {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--ws-muted);
+}
+.ws-lane-ico:hover {
+  background: var(--ws-hover);
+  color: var(--ws-ink);
+}
+.ws-lane-v {
+  align-self: end;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.ws-lane-v b {
+  color: var(--ws-ink);
+  font-weight: 600;
+  font-size: 13px;
+}
+.ws-lane-v .ws-qhead {
+  flex: 1;
+  min-height: 0;
+  padding: 0;
+}
+.ws-lane-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--ws-muted);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.ws-lane-link:hover {
+  color: var(--ws-ink);
+}
+.ws-lane-warn {
+  flex-basis: 100%;
+  color: var(--ws-wait);
+  text-decoration: none;
 }

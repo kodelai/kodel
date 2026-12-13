@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import type { AnalysisView } from "@kodel-ai/node-client";
 import {
   analyzerHeadLine,
+  analyzerValue,
   costHint,
   linksWithAddress,
   markWord,
@@ -76,5 +77,43 @@ describe("jvar the analyzer in the window", () => {
       "≈ $1.30 to fill 20, then ≈ $0.07 for each task that leaves the Backlog or is edited (the mean of its last calls)",
     );
     expect(costHint(10, undefined)).toContain("an estimate");
+  });
+
+  test("jvar_lane_value_counts_ready_or_analyzed", () => {
+    const marks = [
+      { key: "A", status: "done" as const, window: true },
+      { key: "B", status: "stale" as const, window: true },
+      { key: "C", status: "none" as const, window: false },
+    ];
+    expect(
+      analyzerValue(
+        view({
+          backlog: 3,
+          ready: 1,
+          marks,
+          settings: { v: 1, enabled: true, engine: "claude", ahead: 2 },
+        }),
+      ),
+    ).toEqual({
+      done: 1,
+      of: 2,
+      word: "ready",
+      rest: 2,
+    });
+    expect(
+      analyzerValue(
+        view({
+          backlog: 3,
+          ready: 1,
+          marks,
+          settings: { v: 1, enabled: false, engine: "claude", ahead: 2 },
+        }),
+      ),
+    ).toEqual({
+      done: 1,
+      of: 3,
+      word: "analyzed",
+      rest: 2,
+    });
   });
 });

@@ -13,7 +13,7 @@ import type {
   WorkerView,
 } from "@kodel-ai/node-client";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { AnalysisBadge, AnalyzerHead, useAnalysis } from "./analyzer";
+import { AnalysisBadge, BacklogLane, Lane, useAnalysis } from "./analyzer";
 import { TASKS_CHANGED_EVENT } from "./approve";
 import {
   BOARD_COLUMN,
@@ -341,10 +341,15 @@ function Board(props: {
   const marks = useMemo(() => new Map((analysis?.marks ?? []).map((m) => [m.key, m])), [analysis]);
   const markOf = (card: Card) =>
     card.kind === "task" && card.column === "backlog" ? marks.get(card.task.key) : undefined;
-  const aHead =
-    one === undefined || analysis === undefined ? null : (
-      <AnalyzerHead project={one} view={analysis} onView={setAnalysis} notify={data.notify} />
-    );
+  const backlogLane = (
+    <BacklogLane
+      project={one}
+      view={one === undefined ? undefined : analysis}
+      count={board.cards.backlog.length}
+      onView={setAnalysis}
+      notify={data.notify}
+    />
+  );
   const key = (card: Card) =>
     `${card.project}:${card.kind}:${card.kind === "task" ? card.task.key : card.run.id}`;
   if (props.view === "list") {
@@ -366,7 +371,7 @@ function Board(props: {
                 {c?.title} <span class="ws-faint">{cards.length}</span>
               </button>
               {id === "queue" ? head : null}
-              {id === "backlog" ? aHead : null}
+              {id === "backlog" && one !== undefined ? backlogLane : null}
               {folded
                 ? null
                 : cards.map((card) => (
@@ -386,47 +391,52 @@ function Board(props: {
       </div>
     );
   }
-  // The Queue keeps its width while its head says why it stops or offers Start/Stop, the Backlog while the analyzer's does.
-  const narrow = (id: Column) =>
-    board.cards[id].length === 0 &&
-    !(id === "queue" && (board.head.line !== undefined || board.head.target !== undefined)) &&
-    !(id === "backlog" && aHead !== null);
+  // The head of the board: one lane per column, who works it, its count and its switches (docs/ui.md, the factory's
+  // stages). The columns keep their width under it: a lane says what an empty column is for.
+  const lanes = COLUMNS.map((c) =>
+    c.id === "backlog" ? (
+      <div key={c.id}>{backlogLane}</div>
+    ) : (
+      <Lane
+        key={c.id}
+        kind={c.id}
+        who={LANE_WHO[c.id].who}
+        tip={LANE_WHO[c.id].tip}
+        title={c.title}
+        count={board.cards[c.id].length}
+      >
+        {c.id === "queue" ? head : null}
+      </Lane>
+    ),
+  );
+  const template = COLUMNS.map(() => BOARD_COLUMN).join(" ");
   return (
-    <div
-      class="ws-board"
-      id="ws-board"
-      data-view="kanban"
-      // An empty column shrinks to a strip: the columns with cards get the room.
-      style={{
-        gridTemplateColumns: COLUMNS.map((c) => (narrow(c.id) ? "36px" : BOARD_COLUMN)).join(" "),
-      }}
-    >
-      {COLUMNS.map((c) => (
-        <section
-          key={c.id}
-          class={`ws-col${narrow(c.id) ? " empty" : ""}`}
-          data-column={c.id}
-          title={narrow(c.id) ? `${c.title}: nothing here` : undefined}
-        >
-          <h4>
-            <span>{c.title}</span>
-            <span class="ws-faint">{board.cards[c.id].length}</span>
-          </h4>
-          {c.id === "queue" ? head : null}
-          {c.id === "backlog" ? aHead : null}
-          {board.cards[c.id].map((card) => (
-            <CardView
-              key={`${card.project}:${card.kind}:${card.kind === "task" ? card.task.key : card.run.id}`}
-              card={card}
-              notify={data.notify}
-              onOpened={opened}
-              restartable={restartable}
-              {...(props.pick ? { pick: props.pick } : {})}
-              {...withMark(markOf(card))}
-            />
-          ))}
-        </section>
-      ))}
+    <div class="ws-boardwrap">
+      <div class="ws-lanes" id="ws-lanes" style={{ gridTemplateColumns: template }}>
+        {lanes}
+      </div>
+      <div
+        class="ws-board"
+        id="ws-board"
+        data-view="kanban"
+        style={{ gridTemplateColumns: template }}
+      >
+        {COLUMNS.map((c) => (
+          <section key={c.id} class="ws-col" data-column={c.id} aria-label={c.title}>
+            {board.cards[c.id].map((card) => (
+              <CardView
+                key={`${card.project}:${card.kind}:${card.kind === "task" ? card.task.key : card.run.id}`}
+                card={card}
+                notify={data.notify}
+                onOpened={opened}
+                restartable={restartable}
+                {...(props.pick ? { pick: props.pick } : {})}
+                {...withMark(markOf(card))}
+              />
+            ))}
+          </section>
+        ))}
+      </div>
     </div>
   );
 }
@@ -542,6 +552,20 @@ function ProjectStart(props: { project: string; notify: (text: string, ok: boole
     </button>
   );
 }
+
+/** Who works each column besides the Backlog, and what its ⓘ says. */
+const LANE_WHO: Record<Exclude<Column, "backlog">, { who: string; tip: string }> = {
+  queue: {
+    who: "Prioritizer",
+    tip: "What the node starts next, in order. Until the prioritizer comes, the start rules put the ready tasks here.",
+  },
+  running: { who: "Agents", tip: "The runs whose agents work now." },
+  waiting: {
+    who: "You decide",
+    tip: "Runs that wait for you: a gate, a question, a pause or an agent that ended.",
+  },
+  done: { who: "Today", tip: "What finished last: runs, and tasks closed without a run." },
+};
 
 const withMark = (mark: AnalysisMark | undefined) => (mark === undefined ? {} : { mark });
 

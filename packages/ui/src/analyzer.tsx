@@ -11,10 +11,12 @@ import type {
   AnalyzerSettingsView,
   ManagerEngine,
 } from "@kodel-ai/node-client";
+import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import {
   analyzerHeadLine,
   analyzerTip,
+  analyzerValue,
   costHint,
   linksWithAddress,
   markWord,
@@ -70,10 +72,14 @@ export function useAnalysis(
   ];
 }
 
-/** Under the title of the Backlog, on a board of one project. */
-export function AnalyzerHead(props: {
-  project: string;
-  view: AnalysisView;
+/**
+ * The Backlog's lane of the board's head: the analyzer, its switch and settings, and how much of the Backlog it has
+ * analyzed. On a board of every project (`project` absent) only the count: the analyzer speaks for one project.
+ */
+export function BacklogLane(props: {
+  project: string | undefined;
+  view: AnalysisView | undefined;
+  count: number;
   onView: (view?: AnalysisView) => void;
   notify: (text: string, ok: boolean) => void;
 }) {
@@ -87,76 +93,134 @@ export function AnalyzerHead(props: {
       .catch((e: unknown) => props.notify(`The analyzer could not ${what}: ${messageOf(e)}`, false))
       .finally(() => setBusy(false));
   };
-  const stopped = stoppedLine(view);
-  const working = view.running !== undefined || view.queued.length > 0;
-  // Every task without a fresh text: none yet, stale, failed or changed in its tracker.
-  const restOf = view.marks.filter((m) => m.status !== "done").length;
+  const one = project !== undefined && view !== undefined;
+  const stopped = view === undefined ? undefined : stoppedLine(view);
+  const working = view !== undefined && (view.running !== undefined || view.queued.length > 0);
+  const value = view === undefined ? undefined : analyzerValue(view);
   return (
-    <>
-      <div class="ws-ahead" id="ws-analyzer" data-analyzer={view.settings.enabled ? "on" : "off"}>
-        <InfoTip tip={analyzerTip(view)} />
-        <Switch
-          id="ws-analyzer-on"
-          label="Analyze the top of the Backlog by itself"
-          title={view.settings.enabled ? "Turn the analyzer off" : "Turn the analyzer on"}
-          checked={view.settings.enabled}
-          disabled={busy}
-          onChange={(enabled) =>
-            act(enabled ? "be turned on" : "be turned off", () =>
-              api.setAnalyzer({ enabled }, project),
-            )
-          }
-        />
-        <span class="ws-ahead-line" title={analyzerHeadLine(view)}>
-          {working ? `Analyzing ${view.running ?? "…"} · ` : ""}
-          {analyzerHeadLine(view)}
-        </span>
-        <span class="ws-sp" />
-        {working ? (
-          <button
-            type="button"
-            class="ws-chip"
-            id="ws-analyzer-stop"
-            disabled={busy}
-            title="Stop the analysis now and forget what was asked"
-            onClick={() => act("stop", () => api.stopAnalysis(project).then(() => undefined))}
-          >
-            Stop
-          </button>
-        ) : restOf > 0 ? (
-          <button
-            type="button"
-            class="ws-chip"
-            id="ws-analyze-all"
-            disabled={busy}
-            title="Analyze every task of the Backlog now, the top first"
-            onClick={() => act("start", () => api.analyze("all", project))}
-          >
-            Analyze all
-          </button>
-        ) : null}
-        <a
-          class="ws-chip"
-          id="ws-analyzer-settings"
-          href={settingsHash(project, "analyzer")}
-          title="The analyzer's settings"
-          aria-label="The analyzer's settings"
-        >
-          <Icon name="gear" size={13} />
-        </a>
-      </div>
-      {stopped === undefined ? null : (
-        <p class="ws-ahead-stop" id="ws-analyzer-stopped" data-stop={view.stopped?.kind}>
-          {stopped} <a href={settingsHash(project, "analyzer")}>Settings</a>
-        </p>
-      )}
-      {view.settings.enabled && view.signed_in === false ? (
-        <p class="ws-ahead-stop" id="ws-analyzer-signin">
-          {view.settings.engine} is not signed in for the agents' sandbox: kodel agent login{" "}
-          {view.settings.engine}, in a terminal of the node.
-        </p>
+    <Lane
+      kind="backlog"
+      who="Analyzer"
+      tip={
+        view === undefined
+          ? "Reads the tasks of the Backlog; its settings are those of one project."
+          : analyzerTip(view)
+      }
+      title="Backlog"
+      count={props.count}
+      controls={
+        one ? (
+          <>
+            <Switch
+              id="ws-analyzer-on"
+              label="Analyze the top of the Backlog by itself"
+              title={view.settings.enabled ? "Turn the analyzer off" : "Turn the analyzer on"}
+              checked={view.settings.enabled}
+              disabled={busy}
+              onChange={(enabled) =>
+                act(enabled ? "be turned on" : "be turned off", () =>
+                  api.setAnalyzer({ enabled }, project),
+                )
+              }
+            />
+            <a
+              class="ws-lane-ico"
+              id="ws-analyzer-settings"
+              href={settingsHash(project, "analyzer")}
+              title="The analyzer's settings"
+              aria-label="The analyzer's settings"
+            >
+              <Icon name="gear" size={14} />
+            </a>
+          </>
+        ) : null
+      }
+    >
+      {one && value !== undefined ? (
+        <>
+          <span class="ws-lane-val" id="ws-analyzer" title={analyzerHeadLine(view)}>
+            {working ? (
+              <>Analyzing {view.running ?? "…"}</>
+            ) : (
+              <>
+                <b>{value.done}</b> of {value.of} {value.word}
+              </>
+            )}
+          </span>
+          {working ? (
+            <button
+              type="button"
+              class="ws-lane-link"
+              id="ws-analyzer-stop"
+              disabled={busy}
+              title="Stop the analysis now and forget what was asked"
+              onClick={() => act("stop", () => api.stopAnalysis(project).then(() => undefined))}
+            >
+              Stop
+            </button>
+          ) : value.rest > 0 ? (
+            <button
+              type="button"
+              class="ws-lane-link"
+              id="ws-analyze-all"
+              disabled={busy}
+              title="Analyze every task of the Backlog now, the top first"
+              onClick={() => act("start", () => api.analyze("all", project))}
+            >
+              {value.done === 0 ? "Analyze all" : `Analyze the other ${value.rest}`}
+            </button>
+          ) : null}
+          {stopped === undefined ? null : (
+            <a
+              class="ws-lane-warn"
+              id="ws-analyzer-stopped"
+              data-stop={view.stopped?.kind}
+              href={settingsHash(project, "analyzer")}
+              title={stopped}
+            >
+              Stopped: {view.stopped?.kind === "cap" ? "too many calls" : "the engine fails"}
+            </a>
+          )}
+          {view.settings.enabled && view.signed_in === false ? (
+            <span
+              class="ws-lane-warn"
+              id="ws-analyzer-signin"
+              title={`kodel agent login ${view.settings.engine}, in a terminal of the node`}
+            >
+              {view.settings.engine} is not signed in for the sandbox
+            </span>
+          ) : null}
+        </>
       ) : null}
-    </>
+    </Lane>
+  );
+}
+
+/** One lane of the board's head: who works the column, its count and title, its switches and one line of state. */
+export function Lane(props: {
+  kind: "backlog" | "queue" | "running" | "waiting" | "done";
+  who: string;
+  tip: string;
+  title: string;
+  count: number;
+  controls?: ComponentChildren;
+  children?: ComponentChildren;
+}) {
+  return (
+    <div class={`ws-lane l-${props.kind}`} data-lane={props.kind}>
+      <span class="ws-lane-who">
+        {props.who} <InfoTip tip={props.tip} />
+      </span>
+      <div class="ws-lane-t">
+        <span class="ws-lane-n">{props.count}</span>
+        <span class="ws-lane-title">{props.title}</span>
+        <span class="ws-sp" />
+        {props.controls === undefined || props.controls === null ? null : (
+          <span class="ws-lane-r">{props.controls}</span>
+        )}
+      </div>
+      <div class="ws-lane-v">{props.children}</div>
+    </div>
   );
 }
 

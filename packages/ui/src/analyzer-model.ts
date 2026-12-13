@@ -70,3 +70,25 @@ export function costHint(ahead: number, usdPerCall: number | undefined): string 
   const source = usdPerCall === undefined ? "an estimate" : "the mean of its last calls";
   return `≈ $${fill} to fill ${ahead}, then ≈ $${per.toFixed(2)} for each task that leaves the Backlog or is edited (${source})`;
 }
+
+/**
+ * The Backlog lane's line: with the analyzer on, how many of the top `ahead` tasks are ready; off, how many of the
+ * Backlog are analyzed. `rest`: the tasks with no fresh text, which Analyze all reads.
+ */
+export function analyzerValue(view: AnalysisView): {
+  done: number;
+  of: number;
+  word: string;
+  rest: number;
+} {
+  const rest = view.marks.filter((m) => m.status !== "done").length;
+  if (view.settings.enabled) {
+    return {
+      done: view.ready,
+      of: Math.min(view.settings.ahead, view.backlog),
+      word: "ready",
+      rest,
+    };
+  }
+  return { done: view.backlog - rest, of: view.backlog, word: "analyzed", rest };
+}
