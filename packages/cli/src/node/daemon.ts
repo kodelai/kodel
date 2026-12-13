@@ -102,7 +102,7 @@ export interface NodeAutostartView {
   /** The tasks the node would start, in their order, as its last cycle saw them. */
   queue?: string[];
   /** The limits that hold the queue back, when they do. */
-  full?: { workers: number; max_workers: number; runs: number; max_runs: number };
+  full?: { workers: number; max_workers: number; waiting: number; max_waiting: number };
 }
 
 export interface NodeProjectView {

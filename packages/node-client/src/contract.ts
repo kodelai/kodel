@@ -1023,7 +1023,7 @@ export interface AutostartView {
   /** The tasks the node would start, in their order, as its last cycle saw them. */
   queue?: string[];
   /** The limits that hold the queue back, when they do. */
-  full?: { workers: number; max_workers: number; runs: number; max_runs: number };
+  full?: { workers: number; max_workers: number; waiting: number; max_waiting: number };
 }
 
 /** One engine the node can start on this machine (`GET /v1/engines`); `problem` is in kodel's own words. */
@@ -1131,10 +1131,10 @@ export interface ProjectSettings {
   pipelines: { store: PipelineStore; chosen: boolean };
   /** The limits of the project's agents at the host (`docs/serve.md`, "The limits"). */
   agents: {
-    /** The cap of the project's agents at work at once; absent: only the executor's `max_agents` holds. */
+    /** The cap of the project's agents at work at once; absent: one agent of a run, sessions by hand not counted. */
     max?: number;
-    /** Open runs with an agent, waiting ones too. */
-    max_runs: number;
+    /** Open runs whose agent waits for the person; no new task starts while this many wait. */
+    max_waiting: number;
     /** Steps of one fork held at once by the subagents of one session. */
     max_parallel: number;
   };
@@ -1609,7 +1609,7 @@ export interface ProjectSettingsPatch {
     default_create?: string;
   };
   /** Each from 1 to 64; `max: null` takes the project's cap away. */
-  agents?: { max?: number | null; max_runs?: number; max_parallel?: number };
+  agents?: { max?: number | null; max_waiting?: number; max_parallel?: number };
   /**
    * `bring`: the pipelines of the place left are copied into the new one, when it has none (`docs/pipelines.md`).
    */

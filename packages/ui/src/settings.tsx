@@ -57,16 +57,16 @@ const PIPELINE_STORES: { value: PipelineStore; title: string; text: string }[] =
 ];
 
 /** The limits of the project's agents (`docs/serve.md`, "The limits"). */
-const LIMITS: { field: "max" | "maxRuns" | "maxParallel"; name: string; tip: string }[] = [
+const LIMITS: { field: "max" | "maxWaiting" | "maxParallel"; name: string; tip: string }[] = [
   {
     field: "max",
     name: "At work at once",
-    tip: "The most agents of this project at work at once, sessions started by hand included. Empty: only the machine's limit (max_agents of the node).",
+    tip: "The most agents of this project at work at once. Empty: one agent of a run, and the sessions you start by hand do not count. Set, it counts those sessions too.",
   },
   {
-    field: "maxRuns",
-    name: "Open runs",
-    tip: "Runs of this project that have an agent, waiting at a gate too: how many reviews may pile up.",
+    field: "maxWaiting",
+    name: "Waiting for you",
+    tip: "Runs of this project that wait for you (a gate, a pause, a question): no new task starts while this many wait. Runs at work do not count.",
   },
   {
     field: "maxParallel",

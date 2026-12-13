@@ -323,7 +323,7 @@ describe("zdxq the queue says why it does not start", () => {
     expect(note({ on: false, setting: true, paused: pause, why: "paused" })).toBe("paused");
     expect(note({ on: false, setting: true, node_paused: pause, why: "paused" })).toBe("paused");
     expect(note({ on: false, setting: false, why: "off" })).toBe("autostart off");
-    const full = { workers: 2, max_workers: 2, runs: 1, max_runs: 3 };
+    const full = { workers: 2, max_workers: 2, waiting: 1, max_waiting: 3 };
     expect(note({ ...ON, full })).toBe("waits for a place");
     expect(note({ on: false, setting: true, why: "no pipeline loads: dev.yaml: bad" })).toBe(
       "stopped",
@@ -359,9 +359,9 @@ describe("zdxq the queue says why it does not start", () => {
       line: dead,
     });
     // The limits.
-    expect(one({ ...ON, full: { workers: 2, max_workers: 2, runs: 1, max_runs: 3 } }).line).toBe(
-      "limit reached: 2 of 2 agents at work",
-    );
+    expect(
+      one({ ...ON, full: { workers: 2, max_workers: 2, waiting: 1, max_waiting: 3 } }).line,
+    ).toBe("limit reached: 2 of 2 agents at work");
     // Every project: the node's button, and the projects that do not start, by name.
     const all = queueHead(
       [

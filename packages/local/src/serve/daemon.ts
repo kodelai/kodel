@@ -35,7 +35,12 @@ import {
   type ToolFailure,
   type WorkerGoneReason,
 } from "@kodel-ai/pipeline-core";
-import { emptyRegistry, maxAgentsOf, type ProjectAgentLimits } from "@kodel-ai/pipeline-core/node";
+import {
+  DEFAULT_RUN_AGENTS,
+  emptyRegistry,
+  maxAgentsOf,
+  type ProjectAgentLimits,
+} from "@kodel-ai/pipeline-core/node";
 import {
   type AdmissionPoint,
   admitStart,
@@ -396,7 +401,7 @@ export interface ServeQueueView {
   /** Why the node starts nothing now (a pause, the setting, the environment, no rule, the limits); absent when it would. */
   why?: string;
   /** The tasks that wait for a place: the limits of the project or of the executor are reached. */
-  full?: { workers: number; max_workers: number; runs: number; max_runs: number };
+  full?: { workers: number; max_workers: number; waiting: number; max_waiting: number };
 }
 
 export type ServeCycleResult =
@@ -936,27 +941,30 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
   }> => {
     const limits = await slots.limits();
     const sessions = Math.max(0, (await slots.sessions?.()) ?? 0);
-    const cap = limits.max;
+    // Without a cap of the person's, the default holds the agents of runs only: a session a person started by hand
+    // takes no place of it, so one live session cannot stop the starts and the resumes (TASK-NBWQ).
+    const cap = limits.max ?? DEFAULT_RUN_AGENTS;
+    const counted = limits.max === undefined ? 0 : sessions;
     const open = planServe({
       ...input,
       rules: {
         ...input.rules,
-        max_runs: limits.max_runs,
-        max_workers: cap === undefined ? Number.MAX_SAFE_INTEGER : cap - sessions,
+        max_waiting: limits.max_waiting,
+        max_workers: cap - counted,
       },
     });
     const wanted = open.actions.filter((a) => a.kind === "resume" || a.kind === "start").length;
     const grant = slots.grant({
-      working: open.counts.workers + sessions,
+      working: open.counts.workers + counted,
       wanted,
-      ...(cap === undefined ? {} : { cap }),
+      cap,
     });
     // Over the project's cap (a person's start, a lowered cap): the plan says so, as for any limit it is over.
-    const most = Math.min(grant.max, cap ?? Number.POSITIVE_INFINITY);
+    const most = Math.min(grant.max, cap);
     const rulesNow: ServeRules = {
       ...input.rules,
-      max_runs: limits.max_runs,
-      max_workers: most - sessions,
+      max_waiting: limits.max_waiting,
+      max_workers: most - counted,
     };
     return {
       plan: planServe({ ...input, rules: rulesNow }),
@@ -1139,7 +1147,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
   const start = async (
     action: Extract<ServeAction, { kind: "start" }>,
     config: ProjectConfig,
-    limits: { max_workers: number; max_runs: number },
+    limits: { max_workers: number; max_waiting: number },
   ) => {
     const tasks = deps.tasks;
     if (tasks === undefined) return;
@@ -1418,7 +1426,10 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
           ? "another project's turn: the executor's free places go to the projects by turns"
           : undefined,
     );
-    const limitsNow = { max_workers: placedRules.max_workers, max_runs: placedRules.max_runs };
+    const limitsNow = {
+      max_workers: placedRules.max_workers,
+      max_waiting: placedRules.max_waiting,
+    };
     for (const action of plan.actions) {
       if (signal?.aborted === true) break;
       try {
@@ -1465,8 +1476,8 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         workers: plan.counts.workers,
         alive: plan.counts.alive,
         max_workers: plan.counts.max_workers,
-        runs: plan.counts.runs.length,
-        max_runs: plan.counts.max_runs,
+        waiting: plan.counts.waiting.length,
+        max_waiting: plan.counts.max_waiting,
       },
     });
     const blocked =
@@ -1489,8 +1500,8 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         ? {
             workers: plan.counts.workers,
             max_workers: plan.counts.max_workers,
-            runs: plan.counts.runs.length,
-            max_runs: plan.counts.max_runs,
+            waiting: plan.counts.waiting.length,
+            max_waiting: plan.counts.max_waiting,
           }
         : undefined;
     const why =

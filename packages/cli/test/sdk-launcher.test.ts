@@ -576,7 +576,7 @@ const serveInput = (runs: ServeRunView[]): ServeInput => ({
   now: NOW,
   rules: {
     max_workers: 1,
-    max_runs: 2,
+    max_waiting: 2,
     stalled_after_s: 1800,
     start: [],
   },

@@ -161,7 +161,7 @@ describe("review the settings of a project are written by one at a time", () => 
     const env = envOf("state");
     await ensureProjectIdentity(root, env);
     const home = await projectHome(root, env);
-    const before = (await readProjectSettings(home)).agents.max_runs;
+    const before = (await readProjectSettings(home)).agents.max_waiting;
     // Each writer reads, waits a moment, and writes back what it read with one more.
     await Promise.all(
       Array.from({ length: 5 }, () =>
@@ -169,12 +169,12 @@ describe("review the settings of a project are written by one at a time", () => 
           await new Promise((resolve) => setTimeout(resolve, 5));
           return {
             ...current,
-            agents: { ...current.agents, max_runs: current.agents.max_runs + 1 },
+            agents: { ...current.agents, max_waiting: current.agents.max_waiting + 1 },
           };
         }),
       ),
     );
-    expect((await readProjectSettings(home)).agents.max_runs).toBe(before + 5);
+    expect((await readProjectSettings(home)).agents.max_waiting).toBe(before + 5);
     expect(await exists(`${home.file}.lock`)).toBe(false);
   });
 

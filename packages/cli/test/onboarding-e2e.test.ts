@@ -214,7 +214,7 @@ describe("onboard the desktop's first steps against a real node", () => {
             ],
             default_create: "local",
           },
-          agents: { max_runs: 1, max_parallel: 8 },
+          agents: { max_waiting: 1, max_parallel: 8 },
           pipelines: { store: "home", chosen: false },
           serve: {},
           sync: { enabled: false, interval_s: 60 },

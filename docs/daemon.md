@@ -499,7 +499,7 @@ decide whether a step is done, and gates, pauses and stops stay yours.
 
 `GET` and `POST /v1/projects/<project>/settings` read and change **your** settings of a project: where its tasks are
 kept (`store`: `home` or `project`), their sources (`sources`) and the one a new task goes to (`default_create`) (`docs/tasks.md`, "Where tasks are
-kept"), and the limits of its agents (`agents.max`, `agents.max_runs`, `agents.max_parallel`; `docs/serve.md`, "The
+kept"), and the limits of its agents (`agents.max`, `agents.max_waiting`, `agents.max_parallel`; `docs/serve.md`, "The
 limits"). The node keeps them under its state base, in the folder of the project
 (`<base>/projects/<project_id>/settings.yaml` or `<base>/checkouts/<key>/settings.yaml`), never in the repository: no
 call edits a config you wrote, and a commit or an agent's edit of the project does not change them.

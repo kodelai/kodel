@@ -148,7 +148,7 @@ describe("the desktop window's path against a real node", () => {
           ],
           default_create: "local",
         },
-        agents: { max_runs: 1, max_parallel: 8 },
+        agents: { max_waiting: 1, max_parallel: 8 },
         pipelines: { store: "home", chosen: false },
         serve: {},
         // A folder that was there is the person's to pull: only a checkout the node cloned is kept up to date.
