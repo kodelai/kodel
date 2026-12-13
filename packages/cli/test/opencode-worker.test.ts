@@ -880,7 +880,7 @@ describe("pscr_c1 the effort of opencode as a variant of its model", () => {
   );
 
   nodeTest(
-    "pscr_c1_opencode_resume_sets_variant_and_reads_the_answer",
+    "pscr_c1_opencode_resume_sets_variant_and_a_variant_the_model_has_not_fails_the_turn",
     async () => {
       const known = "ses_000000000000400080000000000000bb";
       const ok = await startFake([], { resume: known, known: [known], effort: "low" });
@@ -891,15 +891,17 @@ describe("pscr_c1 the effort of opencode as a variant of its model", () => {
       expect(set?.body).toEqual({
         model: { providerID: "openai", id: "gpt-5.4-mini", variant: "low" },
       });
-      // a variant the model has not: opencode refuses it, and so does the start
-      const refused = await startFake([], {
-        resume: known,
-        known: [known],
-        effort: "max",
-        variants: ["low", "high"],
-      });
-      await expect(refused.session.ready).rejects.toThrow(
-        "opencode did not take the model of the session",
+      // opencode keeps a variant the model has not, and fails the first turn with its words: never silently
+      const refused = await startFake([], { effort: "max", variants: ["low", "high"] });
+      await refused.session.ready;
+      refused.session.send("go");
+      await until(() => turnsDone(refused.heard).length === 1);
+      expect(turnsDone(refused.heard)[0]).toMatchObject({ status: "error" });
+      expect(refused.heard.events).toContainEqual(
+        expect.objectContaining({
+          type: "error",
+          message: expect.stringContaining("Variant unavailable for openai/gpt-5.4-mini: max"),
+        }),
       );
     },
     30_000,

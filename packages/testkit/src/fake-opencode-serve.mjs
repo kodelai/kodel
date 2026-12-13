@@ -235,7 +235,10 @@ const raw = (text) => {
   }
 };
 
-/** A model reference whose variant the model has not (`config.variants`): opencode refuses to resolve it. */
+/**
+ * A model reference whose variant the model has not (`config.variants`). As opencode 2.0.32 does, the session and a
+ * change of its model keep it, and the turn fails when the model is resolved (`provider.no-route`).
+ */
 const unknownVariant = (model) =>
   Array.isArray(config.variants) &&
   typeof model?.variant === "string" &&
@@ -398,6 +401,17 @@ const play = async (step, session, execution, run) => {
 };
 
 const execute = async (session, text) => {
+  if (unknownVariant(session.model)) {
+    emit("session.execution.started", { sessionID: session.id });
+    emit("session.execution.failed", {
+      sessionID: session.id,
+      error: {
+        type: "provider.no-route",
+        message: `Variant unavailable for ${session.model.providerID}/${session.model.id}: ${session.model.variant}`,
+      },
+    });
+    return;
+  }
   const script = (config.turns ?? [])[turnIndex] ?? config.rest ?? { steps: [{ drive: true }] };
   turnIndex++;
   const run = kodelRun(text);
@@ -513,10 +527,6 @@ const http = createServer(async (request, response) => {
       send(response, 400, { message: "id must match ^ses" });
       return;
     }
-    if (unknownVariant(body.model)) {
-      send(response, 400, { message: `Unknown variant: ${body.model.variant}` });
-      return;
-    }
     const session = {
       id: body.id,
       title: body.title,
@@ -570,10 +580,6 @@ const http = createServer(async (request, response) => {
     return;
   }
   if (session !== undefined && rest === "model" && method === "POST") {
-    if (unknownVariant(body?.model)) {
-      send(response, 400, { message: `Unknown variant: ${body.model.variant}` });
-      return;
-    }
     session.model = body?.model;
     send(response, 200, { data: { id: session.id } });
     return;

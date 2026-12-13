@@ -400,9 +400,9 @@ and, later, a pipeline are checked against it before anything is started:
 
 | Engine | Efforts | How it is told | Read from |
 |---|---|---|---|
-| claude | `low`, `medium`, `high`, `xhigh`, `max` | `--effort` in every mechanism (print, terminal, sdk) | `claude --help`, Claude Code 2.1.345 (it has no `minimal`) |
+| claude | `low`, `medium`, `high`, `xhigh`, `max` | `--effort` in every mechanism (print, terminal, sdk) | `claude --help`, Claude Code 2.1.345 (it has no `minimal`); tried: claude keeps the effort in its transcript (`"effort":"low"`), and an effort it does not know (`minimal`) it does not refuse: it warns on its error output and runs with its default |
 | codex | `minimal`, `low`, `medium`, `high`, `xhigh` | the `effort` of every `turn/start` of its app-server | the schema of `codex app-server generate-json-schema`, codex 0.165.0: the effort is a string the model advertises (`model/list`, `supportedReasoningEfforts`); its parser knows more names (`none`, `max`, `ultra`, …) that no model offers kodel today |
-| opencode | the six names, as variants | the `variant` of the session's model reference (`provider/model#variant` in its own words) | opencode 2.0.32: `opencode run --help`, the `Model.Ref` of its server; the variants are the model's own, from its catalog |
+| opencode | the six names, as variants | the `variant` of the session's model reference (`provider/model#variant` in its own words) | opencode 2.0.32: `opencode run --help`, the `Model.Ref` of its server; the variants are the model's own, from its catalog. Tried against its server: a session keeps any variant, and a turn with one the model has not fails (`Variant unavailable for openai/gpt-5.4-mini: max`) |
 
 ```yaml
 engines:
@@ -419,12 +419,15 @@ engines:
   session of your own takes `--effort` in `terminal.command`).
 - An effort the engine does not take is refused with the ones it takes (`claude does not take the effort minimal
   (it takes low, medium, high, xhigh, max)`), in the config when it is read and in a start before its run is made.
-  A model may take fewer than its engine: the engine then refuses it at the start, and the refusal is in the
-  session's feed. The window lists the efforts each model takes (`GET /v1/managers/engines`).
+  This check is kodel's to make: claude does not refuse an effort it does not know, it runs with its default. A
+  model may take fewer than its engine: codex then fails the turn (`'minimal' is not supported with the
+  'gpt-6.1-terra' model`), and so does opencode; the error is in the session's feed. The window lists the efforts
+  each model takes (`GET /v1/managers/engines`).
 - opencode has no effort of its own: kodel gives it as the variant of `engines.opencode.model`, so an effort with
   no model is refused (`opencode takes an effort only as a variant of a named model`), and so is a model written
-  with its variant (`openai/gpt-5.4#high`: put the variant in `effort`). A variant the model has not is refused by
-  opencode at the start or at a resume, and the start fails with its words. A change of the model keeps the variant.
+  with its variant (`openai/gpt-5.4#high`: put the variant in `effort`). opencode keeps any variant with the session;
+  one the model has not fails the agent's first turn with opencode's words (`Variant unavailable for …`), in the
+  feed. A change of the model keeps the variant.
 - claude in a terminal: an effort given both by kodel (the config's or a start's) and by `--effort` in
   `terminal.command` is refused (`the effort is given twice`); keep one. A `--effort` of `terminal.command` alone
   stays yours.
