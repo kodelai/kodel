@@ -5,7 +5,7 @@
 use serde::Serialize;
 use tauri::State;
 
-use crate::error::{CommandError, NODE_REQUEST_INVALID};
+use crate::error::{CommandError, NODE_REQUEST_INVALID, NODE_UNREACHABLE};
 use crate::node::remotes::LOCAL_ID;
 use crate::node::tunnel::Tunnels;
 use crate::node::{Node, Target};
@@ -27,14 +27,32 @@ pub async fn forward_tunnel(
         Target::Remote {
             address,
             credential,
-        } => Ok(TunnelAnswer {
-            port: tunnels
-                .open(address, credential, &project, &forward)
-                .await?,
-        }),
-        // A node on a server reached through SSH: the same upgrade, over the socket the app forwards to it.
+        } => {
+            let origin = address.origin().to_owned();
+            let port = tunnels
+                .open(address, credential.clone(), &project, &forward)
+                .await?;
+            // Forgotten or paired again while the tunnel opened: it would carry a credential the app no longer has.
+            // Only such tunnels end; one opened meanwhile with the new credential stays.
+            match node.remotes().credential(&id).await {
+                Ok((_, now)) if now == credential => Ok(TunnelAnswer { port }),
+                Ok((_, now)) => {
+                    tunnels.close_stale(&origin, &now);
+                    Err(CommandError::new(
+                        NODE_UNREACHABLE,
+                        "the node was paired again while its tunnel opened: open it again",
+                    ))
+                }
+                Err(e) => {
+                    tunnels.close_for(&origin);
+                    Err(e)
+                }
+            }
+        }
+        // A node on a server reached through SSH: the same upgrade, over the socket the app forwards to it. The
+        // tunnel is known by the node's id, which forgetting the node ends.
         Target::Local(socket) if id != LOCAL_ID => Ok(TunnelAnswer {
-            port: tunnels.open_socket(socket, &project, &forward).await?,
+            port: tunnels.open_socket(&id, socket, &project, &forward).await?,
         }),
         Target::Local(_) => Err(CommandError::new(
             NODE_REQUEST_INVALID,

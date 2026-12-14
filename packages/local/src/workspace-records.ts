@@ -18,6 +18,7 @@ import {
   decodeWorkspaceRecord,
   encodeWorkspaceRecord,
   isWorkspaceId,
+  KodelError,
   sameWorkspaceUser,
   type TemplateSandboxLayer,
   WORKSPACE_RECORD_VERSION,
@@ -42,13 +43,33 @@ function write(stateBase: string, value: WorkspaceRecord): void {
   renameSync(tmp, file);
 }
 
-/** The record of an id; `undefined` when there is none or it cannot be read. */
+const missing = (error: unknown): boolean =>
+  (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
+
+const unreadable = (id: string, why?: string): KodelError =>
+  new KodelError(
+    "WORKDIR_INVALID",
+    `the node's record of workspace ${id} cannot be read${why === undefined ? "" : ` (${why})`}`,
+  );
+
+/**
+ * The record of an id; `undefined` only when there is none. A record that is there but cannot be read throws
+ * (`WORKDIR_INVALID`), and one of a newer format throws `UNSUPPORTED_FORMAT` ("upgrade kodel"): it may narrow the
+ * sandbox of its folder, so it is never taken for a record that is not there.
+ */
 export function readWorkspaceRecord(stateBase: string, id: string): WorkspaceRecord | undefined {
+  // No record is kept under a name that is not an id (one an agent wrote in a journal, say).
+  if (!isWorkspaceId(id)) return undefined;
+  let text: string;
   try {
-    return decodeWorkspaceRecord(readFileSync(fileOf(stateBase, id), "utf8"));
-  } catch {
-    return undefined;
+    text = readFileSync(fileOf(stateBase, id), "utf8");
+  } catch (error) {
+    if (missing(error)) return undefined;
+    throw unreadable(id, (error as NodeJS.ErrnoException | null)?.code);
   }
+  const found = decodeWorkspaceRecord(text);
+  if (found === undefined) throw unreadable(id);
+  return found;
 }
 
 /** Every record the node keeps, or those of one project (its checkout, resolved). */
@@ -62,7 +83,13 @@ export function listWorkspaceRecords(stateBase: string, project?: string): Works
   const out: WorkspaceRecord[] = [];
   for (const name of names) {
     if (!name.endsWith(".json")) continue;
-    const found = readWorkspaceRecord(stateBase, name.slice(0, -".json".length));
+    let found: WorkspaceRecord | undefined;
+    try {
+      found = readWorkspaceRecord(stateBase, name.slice(0, -".json".length));
+    } catch {
+      // A list shows what can be read; a record that cannot is refused where it is used, by its id or its folder.
+      continue;
+    }
     if (found !== undefined && (project === undefined || found.project === project))
       out.push(found);
   }
@@ -83,13 +110,62 @@ const within = (parent: string, child: string): boolean =>
   child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
 
 /**
+ * The folder a record names, read from its text alone: what is known of a record this kodel cannot decode (a newer
+ * format, or a damaged one).
+ */
+function pathNamedBy(text: string): string | undefined {
+  try {
+    const path = (JSON.parse(text) as { path?: unknown } | null)?.path;
+    return typeof path === "string" ? path : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * The live record of the workspace a folder lies in (the folder itself, or a subfolder of it: a project in a
- * subfolder of its repository works there). The deepest one wins.
+ * subfolder of its repository works there). The deepest one wins. A record of the folder this kodel cannot read throws
+ * (`UNSUPPORTED_FORMAT` for a newer one): the record may narrow the sandbox of the folder, so the folder is not taken
+ * for one without a record.
  */
 export function workspaceOfFolder(stateBase: string, folder: string): WorkspaceRecord | undefined {
   const target = real(folder);
+  let names: string[];
+  try {
+    names = readdirSync(workspacesDir(stateBase));
+  } catch {
+    return undefined;
+  }
   let best: WorkspaceRecord | undefined;
-  for (const found of listWorkspaceRecords(stateBase)) {
+  for (const name of names) {
+    if (!name.endsWith(".json") || !isWorkspaceId(name.slice(0, -".json".length))) continue;
+    let text: string;
+    try {
+      text = readFileSync(join(workspacesDir(stateBase), name), "utf8");
+    } catch (error) {
+      if (missing(error)) continue;
+      // Which folder it holds is not known, so it may be this one: the folder is not taken for one without a record.
+      throw unreadable(
+        name.slice(0, -".json".length),
+        (error as NodeJS.ErrnoException | null)?.code,
+      );
+    }
+    let found: WorkspaceRecord | undefined;
+    let refusal: unknown;
+    try {
+      found = decodeWorkspaceRecord(text);
+    } catch (error) {
+      refusal = error;
+    }
+    if (found === undefined) {
+      const path = pathNamedBy(text);
+      if (path === undefined || !within(path, target)) continue;
+      if (refusal instanceof KodelError) throw refusal;
+      throw new KodelError(
+        "WORKDIR_INVALID",
+        `the node's record of workspace ${name.slice(0, -".json".length)}, which holds ${folder}, cannot be read`,
+      );
+    }
     if (!LIVE.has(found.status) || !within(found.path, target)) continue;
     if (best === undefined || found.path.length > best.path.length) best = found;
   }
@@ -143,29 +219,58 @@ export async function updateWorkspaceRecord(
   change: (current: WorkspaceRecord) => WorkspaceRecord,
   now: () => Date = () => new Date(),
 ): Promise<WorkspaceRecord | undefined> {
+  return updateWorkspaceRecordIf(stateBase, id, change, now);
+}
+
+/**
+ * Changes a record under its lock when `change` answers a new one; when it answers `undefined` nothing is written.
+ * `undefined` for a record that is not there or was left as it was: what a decision taken on an earlier read (taking a
+ * workspace, taking it away) needs, so that it holds only if the record is still as it was read.
+ */
+export async function updateWorkspaceRecordIf(
+  stateBase: string,
+  id: string,
+  change: (current: WorkspaceRecord) => WorkspaceRecord | undefined,
+  now: () => Date = () => new Date(),
+): Promise<WorkspaceRecord | undefined> {
   mkdirSync(workspacesDir(stateBase), { recursive: true, mode: 0o700 });
   return withDirLock(`${fileOf(stateBase, id)}.lock`, () => {
     const current = readWorkspaceRecord(stateBase, id);
     if (current === undefined) return undefined;
-    const next = { ...change(current), id: current.id, last_activity_at: now().toISOString() };
+    const changed = change(current);
+    if (changed === undefined) return undefined;
+    const next = { ...changed, id: current.id, last_activity_at: now().toISOString() };
     write(stateBase, next);
     return next;
   });
 }
 
-/** Adds someone who works in a workspace (a run started in a session's folder, a session in a run's). */
+const runsOf = (users: readonly WorkspaceUser[]): string[] =>
+  users.flatMap((u) => (u.kind === "run" ? [u.runId] : [])).sort();
+
+/**
+ * Adds someone who works in a workspace (a run started in a session's folder, a session in a run's), under the record's
+ * lock: only a `ready` one is joined, never one being made, failed or taken away. With `asFound`, the record the caller
+ * chose it by, it is joined only if no run joined it since. `undefined` when it was not joined.
+ */
 export const joinWorkspace = (
   stateBase: string,
   id: string,
   user: WorkspaceUser,
   now?: () => Date,
+  asFound?: WorkspaceRecord,
 ): Promise<WorkspaceRecord | undefined> =>
-  updateWorkspaceRecord(
+  updateWorkspaceRecordIf(
     stateBase,
     id,
-    (current) =>
-      current.users.some((u) => sameWorkspaceUser(u, user))
+    (current) => {
+      if (current.status !== "ready") return undefined;
+      if (asFound !== undefined && runsOf(current.users).join() !== runsOf(asFound.users).join()) {
+        return undefined;
+      }
+      return current.users.some((u) => sameWorkspaceUser(u, user))
         ? current
-        : { ...current, users: [...current.users, user] },
+        : { ...current, users: [...current.users, user] };
+    },
     now,
   );

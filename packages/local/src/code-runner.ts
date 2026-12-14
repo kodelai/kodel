@@ -6,7 +6,9 @@
  * remote is pushed with the person's own git setup. Nothing is ever pushed to the repository's default branch or to
  * the base of the pull request, and only `HEAD` of the run's worktree goes, to the run's own branch.
  */
-import { devNull } from "node:os";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { isAbsolute, join } from "node:path";
 import {
   type CheckRun,
   type CodeHost,
@@ -22,6 +24,7 @@ import { git, readHead } from "./git";
 import { githubToken } from "./github-credential";
 import type { RunHostAnswer, RunHostContext, RunHostOp } from "./host";
 import { type OpenedCodeHost, openCodeHost } from "./plugins/code-host";
+import { readPlainFile } from "./sandbox/policy";
 import { HARDENED_ENV, HARDENED_GIT } from "./workspace-clones";
 
 /** The variable the push's credential helper reads the token from; set only in the environment of that push. */
@@ -94,9 +97,10 @@ export function envCredentialHelper(name: string): string {
 
 /**
  * The arguments and environment of the push of the run's branch. `token` is given only for an https remote on
- * github.com: the helpers of the machine are set aside (none of them may keep it) and ours, scoped to
- * `https://github.com`, reads it from the environment. Hooks are off: a hook in the repository would run with the
- * token in its environment.
+ * github.com: the helpers of the machine are set aside (none of them may keep it), ours, scoped to
+ * `https://github.com`, reads it from the environment, and TLS is checked whatever a config says. Git is hardened as
+ * for a mirror (`HARDENED_GIT`): no hooks (a hook would run with the token in its environment), no `ext::`, no
+ * submodules.
  */
 export function pushCommand(input: {
   branch: string;
@@ -111,20 +115,24 @@ export function pushCommand(input: {
   env: Record<string, string>;
 } {
   const env: Record<string, string> = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
+  const token = input.token !== undefined && tokenRemote(input.pushUrl) ? input.token : undefined;
   const withToken =
-    input.token !== undefined && tokenRemote(input.pushUrl)
-      ? [
+    token === undefined
+      ? []
+      : [
+          "-c",
+          "http.sslVerify=true",
           "-c",
           "credential.helper=",
           "-c",
           `credential.https://github.com.helper=${envCredentialHelper(PUSH_TOKEN_ENV)}`,
-        ]
-      : [];
-  if (withToken.length > 0 && input.token !== undefined) env[PUSH_TOKEN_ENV] = input.token;
+        ];
+  if (token !== undefined) env[PUSH_TOKEN_ENV] = token;
   return {
     args: [
+      ...HARDENED_GIT,
       "-c",
-      `core.hooksPath=${devNull}`,
+      "push.recurseSubmodules=no",
       ...withToken,
       "push",
       "--quiet",
@@ -134,6 +142,59 @@ export function pushCommand(input: {
     ],
     env,
   };
+}
+
+/**
+ * The push that carries the node's token reads nothing of the run's repository but its objects. Its config, the
+ * worktree's `commondir` and `config.worktree`, even the `.git` pointer, are the agent's to write, and a proxy, a CA, a
+ * TLS switch or a rewrite of the address there would hand the token over (a `-c` cannot outrank a setting scoped to a
+ * longer address). So the commit is pushed from an empty bare repository of the node's that borrows the run's objects
+ * (`objects/info/alternates`), with the person's own git setup and `pushCommand`'s hardening on top.
+ */
+export async function pushWithToken(input: {
+  /** The run's worktree: only where its objects are is read from it. */
+  cwd: string;
+  branch: string;
+  /** The commit to push. */
+  head: string;
+  pushUrl: string;
+  token: string;
+  timeoutMs?: number;
+}): Promise<void> {
+  const out = await git(
+    ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    input.cwd,
+    {},
+    undefined,
+    60_000,
+  );
+  const common = out.stdout.trim();
+  if (!isAbsolute(common)) throw new Error("the run's repository was not found");
+  const dir = await mkdtemp(join(tmpdir(), "kodel-push-"));
+  try {
+    await git([...HARDENED_GIT, "init", "--quiet", "--bare", dir], dir, HARDENED_ENV);
+    await writeFile(join(dir, "objects", "info", "alternates"), `${join(common, "objects")}\n`);
+    // A shallow clone's boundary goes along: without it the push would look for parents it never had. Read without
+    // waiting: `commondir` is the agent's to point elsewhere, and a FIFO there would hold the push forever.
+    const shallow = readPlainFile(join(common, "shallow"), 64 * 1024 * 1024);
+    if (shallow !== undefined) await writeFile(join(dir, "shallow"), shallow);
+    const command = pushCommand({
+      branch: input.branch,
+      pushUrl: input.pushUrl,
+      token: input.token,
+      remote: input.pushUrl,
+      source: input.head,
+    });
+    await git(
+      command.args,
+      dir,
+      { ...command.env, GIT_DIR: dir },
+      undefined,
+      input.timeoutMs ?? 300_000,
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
 /** Whether a push url is one the node's GitHub sign-in is given to: https on github.com. */
@@ -238,13 +299,14 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
       await git(["remote", "get-url", "--push", "origin"], ctx.cwd).catch(() => ({ stdout: "" }))
     ).stdout.trim();
     const token = tokenRemote(pushUrl) ? await credential("github") : undefined;
-    const command = pushCommand({
-      branch,
-      pushUrl,
-      ...(token === undefined ? {} : { token }),
-    });
     try {
-      await git(command.args, ctx.cwd, command.env, undefined, 300_000);
+      if (token === undefined) {
+        // The person's own git setup pushes it, as they would by hand.
+        const command = pushCommand({ branch, pushUrl, source: head });
+        await git(command.args, ctx.cwd, command.env, undefined, 300_000);
+      } else {
+        await pushWithToken({ cwd: ctx.cwd, branch, head, pushUrl, token });
+      }
     } catch (error) {
       throw new Refused(
         `the push of ${branch} was refused: ${tail(scrub(describe(error), token))}`,
@@ -355,7 +417,10 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
     for (;;) {
       const { checks, required_known } = await host.checks(repo, head, o);
       const fingerprint = JSON.stringify(checks.map((c) => [c.id, c.status, c.conclusion]));
-      const requiredOf = (c: CheckRun) => (required_known ? c.required : true);
+      // A branch that requires nothing (no protection, or none the host shows) does not make a red check green: when
+      // no check is required, every check that ran is.
+      const narrowed = required_known && checks.some((c) => c.required);
+      const requiredOf = (c: CheckRun) => (narrowed ? c.required : true);
       const view = checks.map((c) => checkView(c, requiredOf(c)));
       if (stale !== undefined && fingerprint === stale && now() - started < noChecksAfterMs) {
         await sleep(pollMs, ctx.signal);
@@ -413,6 +478,29 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
     }
   }
 
+  /** The pull requests the run's steps answered with in one repository (`repo` of a workspace of clones). */
+  const numbersOf = (ctx: RunHostContext, repo?: string): number[] =>
+    (ctx.pullRequests ?? []).filter((p) => p.repo === repo).map((p) => p.number);
+
+  /**
+   * After a restart, the pull request of `branch` that the interrupted attempt merged at exactly `approved`, if it did:
+   * the host no longer lists it as open. Only the run's own pull requests are looked at, each as the host tells it now.
+   */
+  async function mergedBefore(
+    host: CodeHost,
+    repo: RepoRef,
+    branch: string,
+    approved: string,
+    numbers: readonly number[],
+    o: { signal: AbortSignal },
+  ): Promise<PullRequest | undefined> {
+    for (const number of numbers) {
+      const pr = await host.getPr(repo, number, o);
+      if (pr?.state === "merged" && pr.head_ref === branch && pr.head_sha === approved) return pr;
+    }
+    return undefined;
+  }
+
   async function merge(
     effect: RunHostEffect,
     ctx: RunHostContext,
@@ -425,10 +513,29 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
     if (branch === undefined || branch === "") {
       throw new Refused("the run has no branch of its own, so it has no pull request to merge");
     }
-    const found = await host.findPr(repo, branch, o);
-    if (!found) throw new Refused(`there is no open pull request of the branch ${branch}`);
-    let current: PullRequest = (await host.getPr(repo, found.number, o)) ?? found;
     const approved = typeof p.approved_head === "string" ? p.approved_head : undefined;
+    const found = await host.findPr(repo, branch, o);
+    if (!found) {
+      const done =
+        effect.restart && approved !== undefined
+          ? await mergedBefore(host, repo, branch, approved, numbersOf(ctx), o)
+          : undefined;
+      if (done !== undefined) {
+        return {
+          outcome: "passed",
+          result: {
+            number: done.number,
+            url: done.url,
+            head_sha: approved,
+            ...(done.merged_sha === undefined ? {} : { sha: done.merged_sha }),
+            before_restart: true,
+          },
+          reason: `pull request #${done.number} was merged at the approved head before the restart`,
+        };
+      }
+      throw new Refused(`there is no open pull request of the branch ${branch}`);
+    }
+    let current: PullRequest = (await host.getPr(repo, found.number, o)) ?? found;
     if (approved === undefined || approved !== current.head_sha) {
       return {
         outcome: "changed_after_approval",
@@ -525,13 +632,7 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
       ...(token === undefined ? {} : { token }),
     });
     try {
-      await git(
-        [...HARDENED_GIT, ...command.args],
-        r.mirror,
-        { ...HARDENED_ENV, ...command.env },
-        undefined,
-        300_000,
-      );
+      await git(command.args, r.mirror, { ...HARDENED_ENV, ...command.env }, undefined, 300_000);
     } catch (error) {
       throw new Refused(
         `the push of ${r.name} was refused: ${tail(scrub(describe(error), token))}`,
@@ -710,12 +811,28 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
       return { outcome: "failed", reason: "the approved heads add nothing past the bases" };
     const found: { r: CloneRepoCtx; number: number; draft: boolean }[] = [];
     const moved: string[] = [];
+    // Merged by an attempt a restart interrupted, at the approved head: not merged again.
+    const already: Record<string, unknown>[] = [];
     for (const r of work) {
       await withRepoHost(r, ctx, async (host, repo) => {
         const o = { signal: ctx.signal };
         const open = await host.findPr(repo, r.branch, o);
-        if (!open)
+        if (!open) {
+          const head = heads[r.name] as string;
+          const done = effect.restart
+            ? await mergedBefore(host, repo, r.branch, head, numbersOf(ctx, r.name), o)
+            : undefined;
+          if (done !== undefined) {
+            already.push({
+              repo: r.name,
+              number: done.number,
+              ...(done.merged_sha === undefined ? {} : { sha: done.merged_sha }),
+              before_restart: true,
+            });
+            return;
+          }
           throw new Refused(`there is no open pull request of ${r.name}'s branch ${r.branch}`);
+        }
         const current = (await host.getPr(repo, open.number, o)) ?? open;
         if (current.head_sha !== heads[r.name])
           moved.push(`${r.name} #${current.number} is at ${current.head_sha.slice(0, 12)}`);
@@ -732,7 +849,7 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
     const method: MergeMethod = (MERGE_METHODS as readonly unknown[]).includes(p.method)
       ? (p.method as MergeMethod)
       : "squash";
-    const merged: Record<string, unknown>[] = [];
+    const merged: Record<string, unknown>[] = [...already];
     for (const f of found) {
       const sha = heads[f.r.name] as string;
       const done = await withRepoHost(f.r, ctx, async (host, repo) => {

@@ -74,7 +74,7 @@ fn kodel_version_returns_the_version_kodel_prints() {
     let app = app(kodel("kodel-ok"));
     assert_eq!(
         invoke(&app, "main", "kodel_version"),
-        Ok(json!({ "version": "0.1.0" }))
+        Ok(json!({ "version": "0.1.0", "app": app.package_info().version.to_string() }))
     );
 }
 
@@ -499,7 +499,7 @@ fn tasknshz_the_ssh_commands_check_the_server_and_refuse_other_windows() {
 }
 
 #[test]
-fn tasknshz_a_server_that_does_not_answer_is_said_so() {
+fn tasknshz_a_server_nobody_knows_is_said_so() {
     let app = app(kodel("kodel-ok"));
     let probe = invoke_with(
         &app,
@@ -508,7 +508,8 @@ fn tasknshz_a_server_that_does_not_answer_is_said_so() {
         json!({ "host": "nosuchhost.invalid" }),
     )
     .unwrap();
-    assert_eq!(probe["auth"], "unreachable", "{probe}");
+    // No resolver knows a name under `.invalid`: told apart from a known server that does not answer.
+    assert_eq!(probe["auth"], "unknown_name", "{probe}");
     assert!(
         probe["fixes"]["copyId"]
             .as_str()

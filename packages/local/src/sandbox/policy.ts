@@ -11,7 +11,16 @@
  * spelling would match nothing).
  */
 import { createHash } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+  realpathSync,
+} from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
 export type DiskPlatform = "darwin" | "linux";
@@ -90,6 +99,45 @@ export function canonicalPath(path: string): string {
     head = parent;
   }
   return join(realpathSync(head), ...tail);
+}
+
+/**
+ * The parents made canonical, the last part kept as it is: a link there is never followed. For the files of a git grant
+ * (the run's ref, its lock, its log), which the agent may replace with a link to any file it wants opened next time
+ * (`.git/config`, a file of the person). A rule on the link itself opens nothing: Seatbelt judges the path a link leads
+ * to.
+ */
+export function canonicalParentPath(path: string): string {
+  const resolved = resolve(path);
+  const parent = dirname(resolved);
+  return parent === resolved ? resolved : join(canonicalPath(parent), basename(resolved));
+}
+
+/**
+ * A small file of a folder an agent writes (a marker, a git pointer), read without following a link and without
+ * waiting: a FIFO in its place would hold the node's thread forever. Anything but a plain file is `undefined`.
+ */
+export function readPlainFile(path: string, maxBytes = 64 * 1024): string | undefined {
+  let fd: number;
+  try {
+    fd = openSync(
+      path,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+    );
+  } catch {
+    return undefined;
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > maxBytes) return undefined;
+    const buffer = Buffer.alloc(stat.size);
+    const read = readSync(fd, buffer, 0, stat.size, 0);
+    return buffer.subarray(0, read).toString("utf8");
+  } catch {
+    return undefined;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** The folder of the state base that holds the working folders of the plugins developed on the node. */
@@ -187,6 +235,13 @@ export interface DiskPolicy {
   allowRead: string[];
   /** Inside the opened folders, closed to writing again (last). */
   readOnly: string[];
+  /**
+   * The entries that hold a read-only path inside a writable folder, that folder included: they may not be renamed,
+   * removed or replaced, or the agent would move the read-only path aside with its folder and put its own in its place
+   * (`mv .git .git-old; mkdir .git; echo ... > .git/config`). What is inside them stays writable. Seatbelt closes the
+   * entry itself (`literal`); bubblewrap and docker mount each on itself, and a mount point cannot be renamed.
+   */
+  fixed: string[];
   /** The parents of the opened folders: metadata only (`getcwd`, `realpath`), no listing. */
   ancestors: string[];
   /**
@@ -259,7 +314,10 @@ export function buildDiskPolicy(input: DiskPolicyInput): DiskPolicy {
   const engine = input.engine ?? NO_ENGINE_ACCESS;
   const engineRead = canonical(engine.readPaths, "engine path");
   const engineWrite = canonical(engine.writePaths, "engine path");
-  const gitWrite = canonical(input.gitWrite, "git path");
+  // Not followed at the last part: a file of the run's branch the agent made a link must not open what it names.
+  const gitWrite = (input.gitWrite ?? []).map((p) =>
+    canonicalParentPath(assertSafePath(p, "git path")),
+  );
   const checkout =
     input.checkout === undefined ? [] : [canonicalPath(assertSafePath(input.checkout, "checkout"))];
   const programs = canonical(input.programPaths, "program path").filter(
@@ -292,6 +350,7 @@ export function buildDiskPolicy(input: DiskPolicyInput): DiskPolicy {
   const ancestors = [...new Set(opened.flatMap(ancestorsOf))].filter((p) => !opened.includes(p));
   const listable =
     input.platform === "darwin" ? [...new Set([dirname(area), dirname(privateHome)])] : [];
+  const readOnly = readOnlyPaths(input.platform, input.readOnly);
   return {
     platform: input.platform,
     stateBase,
@@ -301,7 +360,8 @@ export function buildDiskPolicy(input: DiskPolicyInput): DiskPolicy {
     denyRead,
     allowReadWrite,
     allowRead,
-    readOnly: canonical(input.readOnly, "read-only path"),
+    readOnly,
+    fixed: fixedEntries(readOnly, allowReadWrite),
     ancestors,
     listable,
     systemRead: input.platform === "linux" ? [...LINUX_SYSTEM_READ_PATHS] : [],
@@ -311,6 +371,39 @@ export function buildDiskPolicy(input: DiskPolicyInput): DiskPolicy {
         : [],
     engine,
   };
+}
+
+/**
+ * The read-only paths, canonical. On Linux a path whose last part is a link is dropped: a mount follows it, and the
+ * agent may have made `.git/config` a link to a file of the person, which the next start would then mount for it to
+ * read. Seatbelt only closes paths, so there a link is closed where it leads, as before.
+ */
+function readOnlyPaths(platform: DiskPlatform, paths: readonly string[] | undefined): string[] {
+  const out = (paths ?? []).map((p) => {
+    const path = assertSafePath(p, "read-only path");
+    if (platform === "darwin") return canonicalPath(path);
+    const parentOnly = canonicalParentPath(path);
+    try {
+      return lstatSync(parentOnly).isSymbolicLink() ? undefined : parentOnly;
+    } catch {
+      return parentOnly;
+    }
+  });
+  return [...new Set(out.filter((p): p is string => p !== undefined))];
+}
+
+/** Every folder from a read-only path's parent up to the top of the writable folders that hold it. */
+function fixedEntries(readOnly: readonly string[], writable: readonly string[]): string[] {
+  const covered = (dir: string) => writable.some((w) => isSameOrInside(w, dir));
+  const out = new Set<string>();
+  for (const path of readOnly) {
+    let dir = dirname(path);
+    while (covered(dir) && dir !== dirname(dir)) {
+      out.add(dir);
+      dir = dirname(dir);
+    }
+  }
+  return [...out];
 }
 
 /** `HOME`, `TMPDIR` and the XDG folders of a sandboxed process: all in its private home. */

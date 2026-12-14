@@ -13,6 +13,8 @@ export type ProjectSection =
   | "sources"
   | "pipelines"
   | "agents"
+  | "analyzer"
+  | "queue"
   | "repositories"
   | "workspaces"
   | "secrets"
@@ -24,6 +26,7 @@ export const PROJECT_SECTIONS: MenuItem<ProjectSection>[] = [
   { id: "sources", label: "Task sources" },
   { id: "pipelines", label: "Pipelines" },
   { id: "agents", label: "Agents" },
+  { id: "queue", label: "Queue and dispatcher" },
   { id: "repositories", label: "Repositories" },
   { id: "workspaces", label: "Workspaces" },
   { id: "secrets", label: "Secrets" },
@@ -38,6 +41,7 @@ export type NodeSection =
   | "devices"
   | "mcp"
   | "connectors"
+  | "manager"
   | "voice"
   | "kodel"
   | "app";
@@ -49,6 +53,7 @@ export const NODE_SECTIONS: MenuItem<NodeSection>[] = [
   { id: "devices", label: "Devices" },
   { id: "mcp", label: "MCP access" },
   { id: "connectors", label: "Connectors" },
+  { id: "manager", label: "Manager" },
   { id: "voice", label: "Voice" },
   { id: "kodel", label: "Kodel" },
   { id: "app", label: "App" },

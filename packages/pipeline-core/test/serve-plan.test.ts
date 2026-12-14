@@ -23,6 +23,7 @@ import {
   type ServeTaskView,
   type ServeWorkerView,
   servePlaces,
+  waitingRuns,
   withDefaultRules,
 } from "../src/serve";
 
@@ -54,7 +55,7 @@ const gateWaiting = build([
 
 const rules = (over: Partial<ServeRules> = {}): ServeRules => ({
   max_workers: 1,
-  max_runs: 1,
+  max_waiting: 1,
   stalled_after_s: 1800,
   start: [{ pipeline: "dev", match: { approval: "required" } }],
   ...over,
@@ -143,7 +144,7 @@ const logsOf = (actions: ServeAction[], problem?: string) =>
 
 describe("t44 starting tasks", () => {
   test("t44_matching_task_is_started_at_most_once", () => {
-    const limits = { max_workers: 64, max_runs: 64 };
+    const limits = { max_workers: 64, max_waiting: 64 };
     const runs = [run("r_1", { taskKey: "T-NAMED", status: "completed" })];
     const cases: [ServeTaskView, string][] = [
       [task("T-DONE", { state: "done", status: "done" }), "done"],
@@ -163,7 +164,7 @@ describe("t44 starting tasks", () => {
     });
     const plan = planServe(
       input({
-        rules: rules({ max_workers: 64, max_runs: 64 }),
+        rules: rules({ max_workers: 64, max_waiting: 64 }),
         runs,
         tasks: tasks([...cases.map(([t]) => t), task("T-NEW")]),
       }),
@@ -172,7 +173,7 @@ describe("t44 starting tasks", () => {
     // the next cycle sees the run the start made, and the task in progress: nothing more
     const after = planServe(
       input({
-        rules: rules({ max_workers: 64, max_runs: 64 }),
+        rules: rules({ max_workers: 64, max_waiting: 64 }),
         runs: [...runs, run("r_2", { taskKey: "T-NEW", worker: worker("r_2") })],
         tasks: tasks([task("T-NEW", { state: "progress", status: "progress" })]),
       }),
@@ -206,7 +207,7 @@ describe("t44 starting tasks", () => {
     // an empty match is every `todo` task: a task in progress is not started whatever the rule
     const plan = planServe(
       input({
-        rules: rules({ max_workers: 9, max_runs: 9 }),
+        rules: rules({ max_workers: 9, max_waiting: 9 }),
         tasks: tasks([task("T-A"), task("T-B", { state: "progress", status: "progress" })]),
       }),
     );
@@ -242,7 +243,7 @@ describe("t44 starting tasks", () => {
     });
     expect(admitStart({ task: agents, runs: [], approval: "any" })).toEqual({ ok: true });
 
-    const big = { max_workers: 9, max_runs: 9 };
+    const big = { max_workers: 9, max_waiting: 9 };
     const required = planServe(input({ rules: rules(big), tasks: tasks([agents, task("T-P")]) }));
     expect(startsOf(required.actions)).toEqual(["T-P"]);
     const any = planServe(
@@ -273,7 +274,7 @@ describe("t44 starting tasks", () => {
     // one order across the rules: tracker priority, then list order
     const plan = planServe(
       input({
-        rules: rules({ max_workers: 9, max_runs: 9, start }),
+        rules: rules({ max_workers: 9, max_waiting: 9, start }),
         tasks: tasks([low, agentsHigh, high]),
       }),
     );
@@ -295,6 +296,18 @@ describe("t44 starting tasks", () => {
     expect(of(gave.actions, "give_up")).toEqual([
       { kind: "give_up", taskKey: "T-LOW", pipeline: "triage", reason: "boom" },
     ]);
+  });
+
+  test("t44_nxkz_daemon_starts_other_sources_when_one_source_selection_fails", () => {
+    const plan = planServe(
+      input({
+        rules: rules({ max_workers: 9, max_waiting: 9 }),
+        tasks: tasks([task("GH-1", { source: "github" }), task("T-A", { source: "local" })], {
+          incomplete_sources: ["github"],
+        }),
+      }),
+    );
+    expect(startsOf(plan.actions)).toEqual(["T-A"]);
   });
 
   test("t44_incomplete_list_starts_nothing", () => {
@@ -326,15 +339,16 @@ describe("t44 starting tasks", () => {
 
 describe("t44 the two limits", () => {
   test("t44_limits_table", () => {
-    // one case per row: a run at its gate holds a run place and no worker place; a running worker
-    // holds both; `unknown` holds both; a lost worker and an ended run hold neither.
+    // one case per row (TASK-NBWQ): a run at its gate waits for the person and holds no worker place; a running
+    // worker holds a worker place and does not wait; `unknown` holds a worker place; a lost worker and an ended run
+    // hold neither.
     const rows: [string, ServeRunView, { run: boolean; worker: boolean }][] = [
       ["at a gate", atGate("r_gate"), { run: true, worker: false }],
-      ["running", run("r_run", { worker: worker("r_run") }), { run: true, worker: true }],
+      ["running", run("r_run", { worker: worker("r_run") }), { run: false, worker: true }],
       [
         "unknown",
         run("r_unk", { worker: worker("r_unk", { state: "unknown", label: "unknown" }) }),
-        { run: true, worker: true },
+        { run: false, worker: true },
       ],
       [
         "lost",
@@ -351,10 +365,12 @@ describe("t44 the two limits", () => {
       ],
     ];
     for (const [name, r, want] of rows) {
-      const plan = planServe(input({ rules: rules({ max_workers: 9, max_runs: 9 }), runs: [r] }));
+      const plan = planServe(
+        input({ rules: rules({ max_workers: 9, max_waiting: 9 }), runs: [r] }),
+      );
       expect({
         name,
-        run: plan.counts.runs.includes(r.runId),
+        run: plan.counts.waiting.includes(r.runId),
         worker: plan.counts.workers === 1,
       }).toEqual({
         name,
@@ -371,9 +387,9 @@ describe("t44 the two limits", () => {
       task("T-HIGH", { priority: "high" }),
       task("T-URG2", { priority: "urgent" }),
     ];
-    // max_runs 4, max_workers 2: two start, the rest wait in priority order, then list order
+    // max_waiting 4, max_workers 2: two start, the rest wait in priority order, then list order
     const plan = planServe(
-      input({ rules: rules({ max_workers: 2, max_runs: 4 }), tasks: tasks(list) }),
+      input({ rules: rules({ max_workers: 2, max_waiting: 4 }), tasks: tasks(list) }),
     );
     expect(startsOf(plan.actions)).toEqual(["T-URG", "T-URG2"]);
     expect(plan.waiting.starts).toEqual(["T-HIGH", "T-LOW", "T-NONE"]);
@@ -382,7 +398,7 @@ describe("t44 the two limits", () => {
     // the same queue next cycle: no line; a changed queue: one line
     const same = planServe(
       input({
-        rules: rules({ max_workers: 2, max_runs: 4 }),
+        rules: rules({ max_workers: 2, max_waiting: 4 }),
         tasks: tasks(list),
         memory: plan.memory,
       }),
@@ -390,19 +406,23 @@ describe("t44 the two limits", () => {
     expect(logsOf(same.actions, "queued")).toEqual([]);
     const changed = planServe(
       input({
-        rules: rules({ max_workers: 2, max_runs: 4 }),
+        rules: rules({ max_workers: 2, max_waiting: 4 }),
         tasks: tasks(list.slice(1)),
         memory: plan.memory,
       }),
     );
     expect(logsOf(changed.actions, "queued")).toHaveLength(1);
-    // max_runs 1 holds while the first run waits at its gate (no worker alive)
+    // max_waiting 1 holds while the first run waits at its gate (no worker alive)
     const gated = planServe(input({ runs: [atGate("r_a")], tasks: tasks([task("T-B")]) }));
     expect(startsOf(gated.actions)).toEqual([]);
     expect(gated.waiting.starts).toEqual(["T-B"]);
-    // max_runs 2, max_workers 1: the second starts when the first reaches its gate
+    // max_waiting 2, max_workers 1: the second starts when the first reaches its gate
     const second = planServe(
-      input({ rules: rules({ max_runs: 2 }), runs: [atGate("r_a")], tasks: tasks([task("T-B")]) }),
+      input({
+        rules: rules({ max_waiting: 2 }),
+        runs: [atGate("r_a")],
+        tasks: tasks([task("T-B")]),
+      }),
     );
     expect(startsOf(second.actions)).toEqual(["T-B"]);
   });
@@ -418,15 +438,15 @@ describe("t44 the two limits", () => {
     expect(of(plan.actions, "start")).toEqual([]);
     expect(of(plan.actions, "resume")).toEqual([]);
     expect(plan.counts.workers).toBe(2);
-    expect(plan.counts.runs).toEqual(["r_a", "r_b", "r_c"]);
+    expect(plan.counts.waiting).toEqual(["r_c"]);
     expect(
-      admitStart({ task: task("T-N"), runs, limits: { max_workers: 1, max_runs: 1 } }),
+      admitStart({ task: task("T-N"), runs, limits: { max_workers: 1, max_waiting: 1 } }),
     ).toEqual({
       ok: false,
-      why: "max_runs",
+      why: "max_waiting",
     });
     expect(
-      admitStart({ task: task("T-N"), runs, limits: { max_workers: 1, max_runs: 9 } }),
+      admitStart({ task: task("T-N"), runs, limits: { max_workers: 1, max_waiting: 9 } }),
     ).toEqual({
       ok: false,
       why: "max_workers",
@@ -437,7 +457,7 @@ describe("t44 the two limits", () => {
     const unreadable = [
       { runId: "r_u", why: "cannot_read" as const, detail: "cannot read", worker: worker("r_u") },
     ];
-    const limits = { max_workers: 2, max_runs: 2 };
+    const limits = { max_workers: 2, max_waiting: 2 };
     expect(admitStart({ task: task("T-N"), runs: [], unreadable, limits })).toEqual({ ok: true });
     expect(
       admitStart({
@@ -446,11 +466,11 @@ describe("t44 the two limits", () => {
         unreadable,
         limits,
       }),
-    ).toEqual({ ok: false, why: "max_runs" });
+    ).toEqual({ ok: false, why: "max_workers" });
     expect(
       planServe(
         input({
-          rules: rules({ max_workers: 2, max_runs: 2 }),
+          rules: rules({ max_workers: 2, max_waiting: 2 }),
           runs: [run("r_a", { taskKey: "T-A", worker: worker("r_a") })],
           unreadable,
           tasks: tasks([task("T-N")]),
@@ -467,29 +487,37 @@ describe("t44 the two limits", () => {
       run("r_w", { worker: worker("r_w") }),
     ];
     const full = planServe(
-      input({ rules: rules({ max_workers: 1, max_runs: 9 }), runs, tasks: tasks([task("T-N")]) }),
+      input({
+        rules: rules({ max_workers: 1, max_waiting: 9 }),
+        runs,
+        tasks: tasks([task("T-N")]),
+      }),
     );
     expect(of(full.actions, "resume")).toEqual([]);
     expect(full.waiting.resumes).toEqual(["r_old", "r_new"]);
     expect(startsOf(full.actions)).toEqual([]);
     // one place: the oldest decision is resumed; the other resume still waits, so no start
     const one = planServe(
-      input({ rules: rules({ max_workers: 2, max_runs: 9 }), runs, tasks: tasks([task("T-N")]) }),
+      input({
+        rules: rules({ max_workers: 2, max_waiting: 9 }),
+        runs,
+        tasks: tasks([task("T-N")]),
+      }),
     );
     expect(of(one.actions, "resume")).toEqual([
       { kind: "resume", runId: "r_old", seq: 4, sessionId: "s-1" },
     ]);
     expect(one.waiting.resumes).toEqual(["r_new"]);
     expect(startsOf(one.actions)).toEqual([]);
-    // a resume never needs `max_runs`: the runs are full and it is resumed all the same
+    // a resume never needs `max_waiting`: the runs are full and it is resumed all the same
     const runsFull = planServe(
-      input({ rules: rules({ max_workers: 2, max_runs: 1 }), runs: [decided("r_old")] }),
+      input({ rules: rules({ max_workers: 2, max_waiting: 1 }), runs: [decided("r_old")] }),
     );
     expect(of(runsFull.actions, "resume")).toHaveLength(1);
     // resumes come before starts in the actions
     const both = planServe(
       input({
-        rules: rules({ max_workers: 9, max_runs: 9 }),
+        rules: rules({ max_workers: 9, max_waiting: 9 }),
         runs: [decided("r_old")],
         tasks: tasks([task("T-N")]),
       }),
@@ -511,7 +539,7 @@ describe("t44 the two limits", () => {
   });
 
   test("t44_three_dead_workers_pause_starts", () => {
-    const rulesNine = rules({ max_workers: 9, max_runs: 9 });
+    const rulesNine = rules({ max_workers: 9, max_waiting: 9 });
     const dead = (id: string, since: number) =>
       run(id, { taskKey: `T-${id}`, worker: worker(id, { state: "lost", since }) });
     const mine = ["r_1", "r_2", "r_3", "r_4"];
@@ -773,7 +801,7 @@ describe("t44 workers that stall or die", () => {
 
 describe("t44 a worker that stopped at a wait with no wait line", () => {
   test("t44_worker_at_a_wait_without_a_wait_line_is_not_dead", () => {
-    const rulesNine = rules({ max_workers: 9, max_runs: 9 });
+    const rulesNine = rules({ max_workers: 9, max_waiting: 9 });
     // the run waits for a person (a pipeline file edited by hand), but the journal has no wait line
     const waiting = (id: string, since: number) =>
       run(id, {
@@ -822,7 +850,7 @@ describe("t44 a worker whose run another agent took on", () => {
     );
     expect(of(plan.actions, "note")).toEqual([]);
     expect(plan.memory.dead_in_a_row).toBe(0);
-    // it will never be resumed, so it frees its place in max_runs (1): the next task starts
+    // it will never be resumed, so it frees its place in max_waiting (1): the next task starts
     expect(startsOf(plan.actions)).toEqual(["T-N"]);
   });
 });
@@ -971,7 +999,7 @@ describe("t44 a resume that keeps failing", () => {
 describe("t44 the plan is pure", () => {
   test("t44_plan_is_pure", () => {
     const given = input({
-      rules: rules({ max_workers: 2, max_runs: 3 }),
+      rules: rules({ max_workers: 2, max_waiting: 3 }),
       runs: [
         decided("r_old"),
         atGate("r_g"),
@@ -1058,17 +1086,17 @@ const kinds = (actions: ServeAction[]) => actions.map((a) => a.kind);
 describe("t44 a worker that stays alive at a wait (T-47)", () => {
   test("t44_waiting_worker_holds_a_run_place_only", () => {
     const plan = planServe(input({ runs: [waitingWith("r_w")], tasks: tasks([]) }));
-    expect(plan.counts).toMatchObject({ workers: 0, alive: 1, runs: ["r_w"] });
-    expect(servePlaces([waitingWith("r_w")])).toEqual({ workers: 0, runs: ["r_w"] });
-    // The same worker at work holds both.
+    expect(plan.counts).toMatchObject({ workers: 0, alive: 1, waiting: ["r_w"] });
+    expect(servePlaces([waitingWith("r_w")])).toEqual({ workers: 0, waiting: ["r_w"] });
+    // The same worker at work holds a worker place and does not wait (TASK-NBWQ).
     const working = run("r_w", { taskKey: "T-r_w", worker: terminal("r_w"), marksAt: NOW });
-    expect(servePlaces([working])).toEqual({ workers: 1, runs: ["r_w"] });
+    expect(servePlaces([working])).toEqual({ workers: 1, waiting: [] });
     // Nothing is done about a worker that waits with the person.
     expect(plan.actions).toEqual([]);
   });
 
-  test("t44_reviews_are_bounded_by_max_runs", () => {
-    const limits = rules({ max_workers: 1, max_runs: 3 });
+  test("t44_reviews_are_bounded_by_max_waiting", () => {
+    const limits = rules({ max_workers: 1, max_waiting: 3 });
     // One run at a gate with its worker alive: the worker place is free, a second task starts.
     const one = planServe(
       input({ rules: limits, runs: [waitingWith("r_1")], tasks: tasks([task("T-NEW")]) }),
@@ -1084,7 +1112,7 @@ describe("t44 a worker that stays alive at a wait (T-47)", () => {
     );
     expect(startsOf(three.actions)).toEqual([]);
     expect(three.counts).toMatchObject({ workers: 0, alive: 3 });
-    expect(three.counts.runs).toHaveLength(3);
+    expect(three.counts.waiting).toHaveLength(3);
     expect(three.waiting.starts).toEqual(["T-NEW"]);
     expect(admitStart({ task: task("T-NEW"), runs: [waitingWith("r_1")], limits })).toEqual({
       ok: true,
@@ -1094,10 +1122,10 @@ describe("t44 a worker that stays alive at a wait (T-47)", () => {
   test("t44_fork_with_work_left_counts_as_working", () => {
     // One branch waits for the person, another has a step for the agent: the answer is no wait.
     const fork = waitingWith("r_f", { idleAtWait: false });
-    expect(servePlaces([fork])).toEqual({ workers: 1, runs: ["r_f"] });
+    expect(servePlaces([fork])).toEqual({ workers: 1, waiting: [] });
     const plan = planServe(
       input({
-        rules: rules({ max_workers: 1, max_runs: 3 }),
+        rules: rules({ max_workers: 1, max_waiting: 3 }),
         runs: [fork],
         tasks: tasks([task("T-NEW")]),
       }),
@@ -1123,13 +1151,13 @@ describe("t44 a worker that stays alive at a wait (T-47)", () => {
       detail: "x",
       worker: terminal("r_b"),
     };
-    expect(servePlaces([], [broken])).toEqual({ workers: 1, runs: ["r_b"] });
+    expect(servePlaces([], [broken])).toEqual({ workers: 1, waiting: ["r_b"] });
     // Only this one frees its worker place.
     expect(servePlaces([idle(terminal("r_x"))]).workers).toBe(0);
   });
 
   test("t44_woken_worker_goes_on_and_the_daemon_adds_nothing", () => {
-    const limits = rules({ max_workers: 1, max_runs: 5 });
+    const limits = rules({ max_workers: 1, max_waiting: 5 });
     // A works; the person's decision woke B, which waited: two agents work under a limit of one.
     const busy = { started: NOW - 1_000, lastOutputAt: NOW };
     const a = run("r_a", {
@@ -1175,7 +1203,7 @@ describe("t44 a worker that stays alive at a wait (T-47)", () => {
   });
 
   test("t44_count_recovers_and_one_start_follows", () => {
-    const limits = rules({ max_workers: 1, max_runs: 5 });
+    const limits = rules({ max_workers: 1, max_waiting: 5 });
     const working = (id: string) =>
       run(id, { taskKey: `T-${id}`, worker: terminal(id), marksAt: NOW });
     const list = tasks([task("T-1"), task("T-2")]);
@@ -1260,7 +1288,7 @@ describe("t44 a worker that stays alive at a wait (T-47)", () => {
       marks: decisionOf(gateDecided()),
       worker: orphan("r_r", { since: 4_500 }),
     });
-    expect(servePlaces([readable])).toEqual({ workers: 1, runs: ["r_r"] });
+    expect(servePlaces([readable])).toEqual({ workers: 1, waiting: [] });
     // A run that cannot be read: a `lost` or `killed` worker frees its places only when it is gone.
     const broken = (w: ServeWorkerView) => ({
       runId: "r_b",
@@ -1271,9 +1299,12 @@ describe("t44 a worker that stays alive at a wait (T-47)", () => {
     for (const state of ["lost", "killed"] as const) {
       expect(servePlaces([], [broken(orphan("r_b", { state }))])).toEqual({
         workers: 1,
-        runs: ["r_b"],
+        waiting: ["r_b"],
       });
-      expect(servePlaces([], [broken(worker("r_b", { state }))])).toEqual({ workers: 0, runs: [] });
+      expect(servePlaces([], [broken(worker("r_b", { state }))])).toEqual({
+        workers: 0,
+        waiting: [],
+      });
     }
     // With both places held under limits of one, nothing is started; the line is said for the unreadable run too.
     const plan = planServe(
@@ -1281,7 +1312,7 @@ describe("t44 a worker that stays alive at a wait (T-47)", () => {
     );
     expect(startsOf(plan.actions)).toEqual([]);
     expect(logsOf(plan.actions, "child_alive")).toHaveLength(1);
-    expect(plan.counts).toMatchObject({ workers: 1, alive: 1, runs: ["r_b"] });
+    expect(plan.counts).toMatchObject({ workers: 1, alive: 1, waiting: ["r_b"] });
   });
 
   test("t44_child_alive_then_stopped_follows_the_rules", () => {
@@ -1304,7 +1335,7 @@ describe("t44 a worker that stays alive at a wait (T-47)", () => {
     // frees its places; no note, no death.
     const stopped = at({ state: "killed", stopped: true, endedBy: "stopped" });
     expect(stopped.actions).toEqual([]);
-    expect(stopped.counts).toMatchObject({ workers: 0, runs: [] });
+    expect(stopped.counts).toMatchObject({ workers: 0, waiting: [] });
     expect(stopped.memory.dead_in_a_row).toBe(0);
     // It ended by itself at the wait: resumed after the decision, as any worker that ended there.
     const ended = at({ state: "lost", endedBy: "holder_gone" });
@@ -1329,7 +1360,7 @@ describe("t44 a worker that stays alive at a wait (T-47)", () => {
   test("t44_worker_that_ended_at_a_wait_is_resumed", () => {
     for (const [what, end] of ENDS) {
       const w = terminal("r_e", { since: 4_500, ...end });
-      // While the run waits and nothing is decided: no note, no death, its `max_runs` place kept.
+      // While the run waits and nothing is decided: no note, no death, its `max_waiting` place kept.
       const waiting = planServe(
         input({
           runs: [
@@ -1346,7 +1377,7 @@ describe("t44 a worker that stays alive at a wait (T-47)", () => {
       );
       expect(waiting.actions, what).toEqual([]);
       expect(waiting.memory.dead_in_a_row, what).toBe(0);
-      expect(waiting.counts, what).toMatchObject({ workers: 0, alive: 0, runs: ["r_e"] });
+      expect(waiting.counts, what).toMatchObject({ workers: 0, alive: 0, waiting: ["r_e"] });
       // After the decision: resumed, once.
       const decidedRun = run("r_e", {
         taskKey: "T-e",
@@ -1394,14 +1425,14 @@ describe("t44 a worker that stays alive at a wait (T-47)", () => {
       const plan = planServe(
         input({ runs: [died], memory: memory({ mine: ["r_d"] }), tasks: tasks([]) }),
       );
-      // One `gone` note, counted, its `max_runs` place freed, no resume with that decision's prompt.
+      // One `gone` note, counted, its `max_waiting` place freed, no resume with that decision's prompt.
       expect(kinds(plan.actions), what).toEqual(["note"]);
       expect(of(plan.actions, "note")[0], what).toMatchObject({
         runId: "r_d",
         reason: end.state,
       });
       expect(plan.memory.dead_in_a_row, what).toBe(1);
-      expect(plan.counts, what).toMatchObject({ workers: 0, runs: [] });
+      expect(plan.counts, what).toMatchObject({ workers: 0, waiting: [] });
       // Noted once.
       const noted = planServe(
         input({ runs: [{ ...died, noted: [died.worker?.id ?? ""] }], memory: plan.memory }),
@@ -1572,7 +1603,7 @@ describe("t44 a worker that stays alive at a wait (T-47)", () => {
         { kind: "finish", runId: "r_f", worker: "kw-r_f", id: "a_r_f" },
       ]);
       // Until it has stopped it is alive and holds its worker place.
-      expect(plan.counts, status).toMatchObject({ workers: 1, alive: 1, runs: [] });
+      expect(plan.counts, status).toMatchObject({ workers: 1, alive: 1, waiting: [] });
     }
     // A queue the node holds still finishes what is over: only new starts stop.
     expect(
@@ -1785,7 +1816,7 @@ describe("the node's autostart (TASK-ZDXQ)", () => {
     const ready = tasks([task("T-A"), task("T-B")]);
     const plan = planServe(
       input({
-        rules: rules({ max_workers: 9, max_runs: 9 }),
+        rules: rules({ max_workers: 9, max_waiting: 9 }),
         tasks: ready,
         hold: "the project's queue is paused by laptop",
       }),
@@ -1794,7 +1825,9 @@ describe("the node's autostart (TASK-ZDXQ)", () => {
     expect(plan.queues.starts.map((s) => s.key)).toEqual(["T-A", "T-B"]);
     expect(plan.blocked).toBe("the project's queue is paused by laptop");
     // Without the hold the same queue starts.
-    const free = planServe(input({ rules: rules({ max_workers: 9, max_runs: 9 }), tasks: ready }));
+    const free = planServe(
+      input({ rules: rules({ max_workers: 9, max_waiting: 9 }), tasks: ready }),
+    );
     expect(startsOf(free.actions)).toEqual(["T-A", "T-B"]);
     expect(free.blocked).toBeUndefined();
   });
@@ -1824,5 +1857,78 @@ describe("the node's autostart (TASK-ZDXQ)", () => {
     // A written `start: []` is the person's choice: nothing is made for it.
     const none = { stalled_after_s: 1800, start: [] };
     expect(withDefaultRules(none, ["dev"])).toBe(none);
+  });
+});
+
+describe("nbwq the limit of runs that wait for the person (TASK-NBWQ)", () => {
+  test("t44_nbwq_waiting_runs_is_one_function_for_plan_and_board", () => {
+    const runs = [
+      waitingWith("r_wait"),
+      run("r_work", { taskKey: "T-work", worker: terminal("r_work"), marksAt: NOW }),
+      run("r_dead", { taskKey: "T-dead", worker: worker("r_dead", { state: "lost" }) }),
+    ];
+    const broken = {
+      runId: "r_u",
+      why: "cannot_read" as const,
+      detail: "x",
+      worker: terminal("r_u"),
+    };
+    // Only the run that waits counts; the one at work and the dead one do not; an unreadable one with a live
+    // worker counts (fail closed).
+    expect(waitingRuns(runs, [broken])).toEqual(["r_wait", "r_u"]);
+    const plan = planServe(input({ runs, unreadable: [broken], tasks: tasks([]) }));
+    expect(plan.counts.waiting).toEqual(waitingRuns(runs, [broken]));
+    expect(servePlaces(runs, [broken]).waiting).toEqual(plan.counts.waiting);
+  });
+
+  test("t44_nbwq_plan_start_needs_room_in_waiting_and_working", () => {
+    // Room among the agents, none among the runs that wait: nothing starts.
+    const full = planServe(
+      input({
+        rules: rules({ max_workers: 5, max_waiting: 1 }),
+        runs: [waitingWith("r_1")],
+        tasks: tasks([task("T-NEW")]),
+      }),
+    );
+    expect(startsOf(full.actions)).toEqual([]);
+    expect(full.waiting.starts).toEqual(["T-NEW"]);
+    // A run at work does not count among those that wait: with an agent place free the task starts.
+    const working = planServe(
+      input({
+        rules: rules({ max_workers: 2, max_waiting: 1 }),
+        runs: [run("r_w", { taskKey: "T-w", worker: terminal("r_w"), marksAt: NOW })],
+        tasks: tasks([task("T-NEW")]),
+      }),
+    );
+    expect(startsOf(working.actions)).toEqual(["T-NEW"]);
+    // No agent place: nothing starts, whatever waits.
+    const busy = planServe(
+      input({
+        rules: rules({ max_workers: 1, max_waiting: 5 }),
+        runs: [run("r_w", { taskKey: "T-w", worker: terminal("r_w"), marksAt: NOW })],
+        tasks: tasks([task("T-NEW")]),
+      }),
+    );
+    expect(startsOf(busy.actions)).toEqual([]);
+    expect(
+      admitStart({
+        task: task("T-NEW"),
+        runs: [waitingWith("r_1")],
+        limits: { max_workers: 5, max_waiting: 1 },
+      }),
+    ).toEqual({ ok: false, why: "max_waiting" });
+  });
+
+  test("t44_nbwq_plan_resume_needs_no_waiting_room", () => {
+    // A decided run resumes even when the runs that wait fill the limit.
+    const plan = planServe(
+      input({
+        rules: rules({ max_workers: 2, max_waiting: 1 }),
+        runs: [decided("r_d"), waitingWith("r_1")],
+        tasks: tasks([task("T-NEW")]),
+      }),
+    );
+    expect(of(plan.actions, "resume").map((a) => a.runId)).toEqual(["r_d"]);
+    expect(startsOf(plan.actions)).toEqual([]);
   });
 });

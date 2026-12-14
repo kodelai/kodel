@@ -45,6 +45,8 @@ export const NODE_DRAIN_MS = 10 * 60_000;
 
 export const NODE_EXIT_RESTART = 75;
 export const NODE_EXIT_REFUSED = 78;
+/** An error nothing caught: the node logs it and leaves, so a service manager starts a clean one. */
+export const NODE_EXIT_CRASHED = 70;
 
 /** What the node keeps of one project: built from its config, built again when the config changes. */
 export interface ProjectRuntime {
@@ -100,7 +102,22 @@ export interface NodeAutostartView {
   /** The tasks the node would start, in their order, as its last cycle saw them. */
   queue?: string[];
   /** The limits that hold the queue back, when they do. */
-  full?: { workers: number; max_workers: number; runs: number; max_runs: number };
+  full?: { workers: number; max_workers: number; waiting: number; max_waiting: number };
+  /** The Queue's members in its order, with who put each in and what holds it back (TASK-NBWQ). */
+  members?: {
+    key: string;
+    by: "person" | "manager" | "autostart" | "dispatcher";
+    pinned: boolean;
+    why?: string;
+  }[];
+  /** Why Autostart does not take a task of the Backlog, by key; a task it may take has none. */
+  why_not?: Record<string, string>;
+  /** The place of each open task in the Backlog's order. */
+  places?: Record<string, number>;
+  /** The agents at work and the runs that wait for the person, against their limits, as the last cycle counted. */
+  counts?: { workers: number; max_workers: number; waiting: number; max_waiting: number };
+  /** Whether Autostart refills the Queue, its window and "Hold new tasks". */
+  autostart?: { enabled: boolean; size: number; min: number; hold_new: boolean };
 }
 
 export interface NodeProjectView {
@@ -192,6 +209,8 @@ export interface NodeDaemon {
   notePause(change: { project?: string; paused?: AutostartPause; at: number }): void;
   /** The projects as the node sees them now, in registry order. */
   projects(): NodeProjectView[];
+  /** Starts a look now, not at the next cycle (a change of a project's Queue, TASK-NBWQ). */
+  wake(): void;
   /** The runtime of a project, when it has one. */
   runtime(id: string): ProjectRuntime | undefined;
   /**
@@ -223,11 +242,22 @@ interface Slot {
   /** Since when the node starts the project's tasks on its own: a turn-on is announced once (AC-27). */
   servingSince?: number;
   /** The queue of the project's last cycle. */
-  queue?: { tasks: string[]; why?: string; full?: NodeAutostartView["full"] };
+  queue?: {
+    tasks: string[];
+    why?: string;
+    full?: NodeAutostartView["full"];
+    members?: NodeAutostartView["members"];
+    why_not?: NodeAutostartView["why_not"];
+    places?: NodeAutostartView["places"];
+    autostart?: NodeAutostartView["autostart"];
+    counts?: NodeAutostartView["counts"];
+  };
   /** The pause last seen, `by@at`: a change is said in the log and the audit. */
   pauseSeen?: string;
   /** A refused or failed serve record: taken again at the next look. */
   heldBy?: string;
+  /** The checkout's sync and the workspaces' sweep, still at work from an earlier look. */
+  chores?: Promise<void>;
 }
 
 const messageOf = (error: unknown): string =>
@@ -301,6 +331,11 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
       ...(why === undefined ? {} : { why }),
       ...(slot.queue === undefined ? {} : { queue: slot.queue.tasks }),
       ...(slot.queue?.full === undefined ? {} : { full: slot.queue.full }),
+      ...(slot.queue?.members === undefined ? {} : { members: slot.queue.members }),
+      ...(slot.queue?.why_not === undefined ? {} : { why_not: slot.queue.why_not }),
+      ...(slot.queue?.places === undefined ? {} : { places: slot.queue.places }),
+      ...(slot.queue?.autostart === undefined ? {} : { autostart: slot.queue.autostart }),
+      ...(slot.queue?.counts === undefined ? {} : { counts: slot.queue.counts }),
     };
   };
 
@@ -738,14 +773,26 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
           if (slot.state !== "active") await slot.runtime?.report?.();
           // The host drives its runs on every look, with no client attached and whether serve is on or not.
           if (deps.platform !== "win32" && slot.state !== "missing") await slot.runtime?.drive?.();
-          if (slot.state !== "missing") await slot.runtime?.syncCheckout?.();
-          if (sweepWorkspaces && slot.state !== "missing") {
-            const removed = (await slot.runtime?.sweepWorkspaces?.()) ?? [];
-            if (removed.length > 0) {
-              deps.log(
-                `${id}: ${removed.length} idle workspace(s) removed, their branches kept: ${removed.join(", ")}`,
-              );
-            }
+          // A fetch of the checkout or a sweep can take minutes: in the background, one at a time per project, so
+          // they never hold up the looks of this project's runs or of the other projects.
+          const runtime = slot.runtime;
+          if (slot.state !== "missing" && runtime !== undefined && slot.chores === undefined) {
+            const chores = (async () => {
+              await runtime.syncCheckout?.();
+              if (!sweepWorkspaces) return;
+              const removed = (await runtime.sweepWorkspaces?.()) ?? [];
+              if (removed.length > 0) {
+                deps.log(
+                  `${id}: ${removed.length} idle workspace(s) removed, their branches kept: ${removed.join(", ")}`,
+                );
+              }
+            })()
+              .catch((error: unknown) => deps.log(`${id}: ${messageOf(error)}`))
+              .finally(() => {
+                if (slot.chores === chores) delete slot.chores;
+              });
+            slot.chores = chores;
+            later(chores);
           }
         } catch (error) {
           deps.log(`${id}: ${messageOf(error)}`);
@@ -815,6 +862,9 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
       }),
     runtime: (id) => slots.get(id)?.runtime,
     settle,
+    wake() {
+      void nextLook();
+    },
     notePause(change) {
       if (change.project === undefined) {
         const { paused: _was, ...rest } = nodeAutostart;

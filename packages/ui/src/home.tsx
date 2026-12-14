@@ -5,6 +5,8 @@
  */
 
 import type {
+  AnalysisMark,
+  AnalysisView,
   ManagerEngine,
   ManagerRef,
   TaskRow,
@@ -12,10 +14,12 @@ import type {
   WorkerView,
 } from "@kodel-ai/node-client";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { AnalysisBadge, BacklogLane, Lane, useAnalysis } from "./analyzer";
 import { TASKS_CHANGED_EVENT } from "./approve";
 import {
   BOARD_COLUMN,
   type BoardProject,
+  boardIsEmpty,
   boardOf,
   type Card,
   COLUMNS,
@@ -30,15 +34,36 @@ import {
   queueHead,
   taskOfCard,
 } from "./board-model";
+import { BoardStart } from "./board-start";
 import { useClient } from "./context";
 import { useDraft } from "./draft";
 import { Icon } from "./icons";
+import {
+  effortsOf,
+  keepChoice,
+  type ManagerChoice,
+  needsModel,
+  readChoice,
+  resolveChoice,
+  startOptions,
+} from "./manager-choice";
+import { ManagerOptions } from "./manager-options";
 import { TitleText } from "./md";
 import type { NodeData } from "./node-data";
 import { Picker } from "./picker";
 import { type PluginBanner, pluginBanner } from "./plugins-model";
 import { isServed } from "./projects";
 import { PromptBox } from "./prompt-box";
+import {
+  BacklogHold,
+  DispatcherLine,
+  QueueCardActions,
+  QueueLaneControls,
+  RunningLimit,
+  useProjectLimits,
+  useQueueView,
+  WaitingLimit,
+} from "./queue-ui";
 import { RestartButton, SessionButton, StartButton, sessionText, useOpenSession } from "./start";
 import { clock } from "./ui";
 import { MicButton, VOICE_NEW, VoicePanel } from "./voice";
@@ -107,6 +132,40 @@ export function useTasks(
   ];
 }
 
+/**
+ * Whether the board shows where the tasks come from in place of its columns: one project, no task, no run, no
+ * source but kodel's own (`boardIsEmpty`). The sources are read only once the rest says the project is empty.
+ */
+function useEmptyBoard(
+  data: NodeData,
+  filter: ProjectFilter,
+  tasks: ReadonlyMap<string, TaskRow[] | undefined>,
+): boolean {
+  const api = useClient();
+  const project = filter.all ? undefined : filter.project;
+  const rows = project === undefined ? undefined : tasks.get(project);
+  const sessions = project === undefined ? 0 : (data.runs.get(project)?.sessions.length ?? 0);
+  const maybe = project !== undefined && rows !== undefined && rows.length === 0 && sessions === 0;
+  const [sources, setSources] = useState<{ project: string; kinds: { kind: string }[] }>();
+  useEffect(() => {
+    if (!maybe || project === undefined) return;
+    let live = true;
+    api.plugins(project).then(
+      (v) => live && setSources({ project, kinds: v.sources ?? [{ kind: "local" }] }),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [maybe, project]);
+  return boardIsEmpty({
+    all: filter.all,
+    tasks: rows,
+    sessions,
+    sources: sources !== undefined && sources.project === project ? sources.kinds : undefined,
+  });
+}
+
 /** Whether a task of a project is among `refs`. */
 const hasRef = (refs: readonly ManagerRef[], project: string, task: string) =>
   refs.some((r) => r.project === project && r.task === task);
@@ -122,6 +181,10 @@ function CardView(props: {
   pick?: { refs: readonly ManagerRef[]; toggle: (ref: ManagerRef) => void };
   /** The node starts the agent of a run again (`canRestartAgent`): a run whose agent ended gets the button. */
   restartable?: boolean;
+  /** What the analyzer keeps of the card's task (a card of the Backlog on a board of one project). */
+  mark?: AnalysisMark;
+  /** What the analyzer of the card's project keeps now: given, a card of the Backlog shows its icon. */
+  analysis?: AnalysisView;
 }) {
   const { card, pick } = props;
   const err = cardError(card) ? " err" : "";
@@ -148,6 +211,7 @@ function CardView(props: {
             Approve…
           </a>
         ) : null}
+        <QueueCardActions card={card} notify={props.notify} />
         <SessionButton
           taskKey={card.task.key}
           project={card.project}
@@ -197,6 +261,9 @@ function CardView(props: {
         <span class={`ws-pill p-${cardTone(card)}${err}`} title={cardNoteHint(card)}>
           {cardNote(card)}
         </span>
+        {props.analysis === undefined || task === undefined ? null : (
+          <AnalysisBadge taskKey={task} mark={props.mark} view={props.analysis} />
+        )}
         {start ?? (open ? <span class="ws-cacts">{open}</span> : <span />)}
       </div>
     );
@@ -220,6 +287,9 @@ function CardView(props: {
             <span class={`ws-pill p-${cardTone(card)}${err}`} title={cardNoteHint(card)}>
               {cardNote(card)}
             </span>
+            {props.analysis === undefined || task === undefined ? null : (
+              <AnalysisBadge taskKey={task} mark={props.mark} view={props.analysis} />
+            )}
           </span>
         ) : null}
       </a>
@@ -283,6 +353,34 @@ function Board(props: {
     return { cards: boardOf(projects), head: queueHead(projects, filter.all) };
   }, [data.projects, data.runs, filter, tasks]);
   const head = <QueueHeadView head={board.head} notify={data.notify} />;
+  // The analyzer speaks for one project: on a board of every project its line and words are left out.
+  const one = filter.all ? undefined : filter.project;
+  const [analysis, setAnalysis] = useAnalysis(one, data.runs);
+  const marks = useMemo(() => new Map((analysis?.marks ?? []).map((m) => [m.key, m])), [analysis]);
+  const markOf = (card: Card) =>
+    card.kind === "task" && card.column === "backlog" ? marks.get(card.task.key) : undefined;
+  // Only a card of the Backlog shows the analyzer's icon, and only on a board of one project.
+  const analysisOf = (card: Card) =>
+    card.kind === "task" && card.column === "backlog" && one !== undefined ? analysis : undefined;
+  // The Queue of the one project on the board (TASK-NBWQ): its switches, its Dispatcher, its holds.
+  const [queueView, setQueueView] = useQueueView(one, data.projects);
+  const autostartOf =
+    one === undefined ? undefined : data.projects.find((p) => p.id === one)?.autostart;
+  const limits = useProjectLimits(one, data.projects);
+  const backlogLane = (
+    <BacklogLane
+      project={one}
+      view={one === undefined ? undefined : analysis}
+      count={board.cards.backlog.length}
+      onView={setAnalysis}
+      notify={data.notify}
+      hold={
+        one !== undefined && queueView !== undefined ? (
+          <BacklogHold project={one} view={queueView} onView={setQueueView} notify={data.notify} />
+        ) : null
+      }
+    />
+  );
   const key = (card: Card) =>
     `${card.project}:${card.kind}:${card.kind === "task" ? card.task.key : card.run.id}`;
   if (props.view === "list") {
@@ -303,7 +401,8 @@ function Board(props: {
               >
                 {c?.title} <span class="ws-faint">{cards.length}</span>
               </button>
-              {id === "queue" ? head : null}
+              {id === "running" ? head : null}
+              {id === "backlog" && one !== undefined ? backlogLane : null}
               {folded
                 ? null
                 : cards.map((card) => (
@@ -314,6 +413,7 @@ function Board(props: {
                       onOpened={opened}
                       restartable={restartable}
                       row
+                      {...withMark(markOf(card), analysisOf(card))}
                     />
                   ))}
             </section>
@@ -322,44 +422,94 @@ function Board(props: {
       </div>
     );
   }
-  // The Queue keeps its width while its head says why it stops or offers Start/Stop.
-  const narrow = (id: Column) =>
-    board.cards[id].length === 0 &&
-    !(id === "queue" && (board.head.line !== undefined || board.head.target !== undefined));
-  return (
-    <div
-      class="ws-board"
-      id="ws-board"
-      data-view="kanban"
-      // An empty column shrinks to a strip: the columns with cards get the room.
-      style={{
-        gridTemplateColumns: COLUMNS.map((c) => (narrow(c.id) ? "36px" : BOARD_COLUMN)).join(" "),
-      }}
-    >
-      {COLUMNS.map((c) => (
-        <section
-          key={c.id}
-          class={`ws-col${narrow(c.id) ? " empty" : ""}`}
-          data-column={c.id}
-          title={narrow(c.id) ? `${c.title}: nothing here` : undefined}
-        >
-          <h4>
-            <span>{c.title}</span>
-            <span class="ws-faint">{board.cards[c.id].length}</span>
-          </h4>
-          {c.id === "queue" ? head : null}
-          {board.cards[c.id].map((card) => (
-            <CardView
-              key={`${card.project}:${card.kind}:${card.kind === "task" ? card.task.key : card.run.id}`}
-              card={card}
+  // The head of the board: one lane per column, who works it, its count and its switches (docs/ui.md, the factory's
+  // stages). The columns keep their width under it: a lane says what an empty column is for.
+  const lanes = COLUMNS.map((c) =>
+    c.id === "backlog" ? (
+      <div key={c.id}>{backlogLane}</div>
+    ) : (
+      <Lane
+        key={c.id}
+        kind={c.id}
+        who={
+          c.id === "queue"
+            ? queueView === undefined || !queueView.dispatcher.enabled
+              ? "Autostart"
+              : "Dispatcher"
+            : LANE_WHO[c.id].who
+        }
+        tip={LANE_WHO[c.id].tip}
+        title={c.title}
+        count={board.cards[c.id].length}
+        controls={
+          c.id === "queue" && one !== undefined && queueView !== undefined ? (
+            <QueueLaneControls
+              project={one}
+              view={queueView}
+              onView={setQueueView}
               notify={data.notify}
-              onOpened={opened}
-              restartable={restartable}
-              {...(props.pick ? { pick: props.pick } : {})}
             />
-          ))}
-        </section>
-      ))}
+          ) : null
+        }
+      >
+        {c.id === "queue" && one !== undefined && queueView !== undefined ? (
+          <DispatcherLine
+            project={one}
+            view={queueView}
+            onView={setQueueView}
+            notify={data.notify}
+          />
+        ) : null}
+        {c.id === "running" ? (
+          <>
+            {head}
+            <RunningLimit
+              project={one}
+              autostart={autostartOf}
+              limits={limits}
+              notify={data.notify}
+            />
+          </>
+        ) : null}
+        {c.id === "waiting" ? (
+          <WaitingLimit
+            project={one}
+            autostart={autostartOf}
+            limits={limits}
+            notify={data.notify}
+          />
+        ) : null}
+      </Lane>
+    ),
+  );
+  const template = COLUMNS.map(() => BOARD_COLUMN).join(" ");
+  return (
+    <div class="ws-boardwrap">
+      <div class="ws-lanes" id="ws-lanes" style={{ gridTemplateColumns: template }}>
+        {lanes}
+      </div>
+      <div
+        class="ws-board"
+        id="ws-board"
+        data-view="kanban"
+        style={{ gridTemplateColumns: template }}
+      >
+        {COLUMNS.map((c) => (
+          <section key={c.id} class="ws-col" data-column={c.id} aria-label={c.title}>
+            {board.cards[c.id].map((card) => (
+              <CardView
+                key={`${card.project}:${card.kind}:${card.kind === "task" ? card.task.key : card.run.id}`}
+                card={card}
+                notify={data.notify}
+                onOpened={opened}
+                restartable={restartable}
+                {...(props.pick ? { pick: props.pick } : {})}
+                {...withMark(markOf(card), analysisOf(card))}
+              />
+            ))}
+          </section>
+        ))}
+      </div>
     </div>
   );
 }
@@ -476,6 +626,25 @@ function ProjectStart(props: { project: string; notify: (text: string, ok: boole
   );
 }
 
+/** Who works each column besides the Backlog, and what its ⓘ says. */
+const LANE_WHO: Record<Exclude<Column, "backlog">, { who: string; tip: string }> = {
+  queue: {
+    who: "Autostart",
+    tip: "What the node starts next, in order. When fewer than min tasks are queued, Autostart takes ready tasks of the Backlog up to size; with the Dispatcher on, an agent analyzes them and chooses and orders by your rules.",
+  },
+  running: { who: "Agents", tip: "The runs whose agents work now." },
+  waiting: {
+    who: "You decide",
+    tip: "Runs that wait for you: a gate, a question, a pause or an agent that ended.",
+  },
+  done: { who: "Today", tip: "What finished last: runs, and tasks closed without a run." },
+};
+
+const withMark = (mark: AnalysisMark | undefined, analysis: AnalysisView | undefined) => ({
+  ...(mark === undefined ? {} : { mark }),
+  ...(analysis === undefined ? {} : { analysis }),
+});
+
 type Mode = "manager" | "worker";
 
 export type BoardView = "kanban" | "list";
@@ -490,17 +659,17 @@ function Composer(props: {
   /** The tasks picked on the board for the manager's context. */
   refs: readonly ManagerRef[];
   onUnpick: (ref: ManagerRef) => void;
-  /** The engines the node starts a manager with (empty: none; absent: not read yet), and the one picked. */
+  /** The engines the node starts a manager with (empty: none; absent: not read yet), and what is picked. */
   engines: readonly ManagerEngine[] | undefined;
-  engine: string | undefined;
-  setEngine: (name: string) => void;
-  /** Starts the manager where this screen stands (`session-place.tsx`): the words, the tasks picked, the engine. */
-  onStartManager: (text: string, refs: readonly ManagerRef[], engine: string | undefined) => void;
+  choice: ManagerChoice;
+  setChoice: (choice: ManagerChoice) => void;
+  /** Starts the manager where this screen stands (`session-place.tsx`): the words, the tasks picked, the choice. */
+  onStartManager: (text: string, refs: readonly ManagerRef[], choice: ManagerStart) => void;
   /** A worker's session was opened with these words. */
   onWorkerOpened: (project: string, wid: string, text: string) => void;
 }) {
   const api = useClient();
-  const { data, filter, mode, setMode, refs, engines, engine } = props;
+  const { data, filter, mode, setMode, refs, engines, choice } = props;
   const served = data.projects.filter(isServed);
   const [project, setProject] = useState(filter.all ? "" : filter.project);
   // What was typed survives a node that drops and a reload (draft.ts); sending clears it.
@@ -531,8 +700,12 @@ function Composer(props: {
   // An older node has no manager sessions (`null`): its input says so and sends nothing.
   const noEngine = engines !== undefined && engines.length === 0;
   const managers = data.managers !== null && !noEngine;
+  const modelMissing = !worker && needsModel(engines ?? [], choice);
   const canSend =
-    !busy && !session.busy && text.trim() !== "" && (worker ? project !== "" : managers);
+    !busy &&
+    !session.busy &&
+    text.trim() !== "" &&
+    (worker ? project !== "" : managers && !modelMissing);
   const hint = worker
     ? project === ""
       ? "Pick a project for the worker."
@@ -541,15 +714,17 @@ function Composer(props: {
       ? "This node has no manager sessions yet: update kodel, or write to a worker."
       : noEngine
         ? "This node has no engine to start a manager with."
-        : refs.length > 0
-          ? "Starts a manager session about the picked tasks."
-          : "Starts a manager session of the node. ○ on a card puts its task into the manager's context.";
+        : modelMissing
+          ? (engines?.find((e) => e.name === choice.engine)?.models ?? []).length > 0
+            ? `Pick a model for ${choice.engine}: it starts with none of its own.`
+            : `${choice.engine} starts with no model of its own and has not listed its models: check it in Settings → Manager.`
+          : undefined;
 
   const send = () => {
     if (!canSend) return;
     // The words stay in the field's draft until the session exists: a start that fails gives them back.
     if (worker) session.open();
-    else props.onStartManager(text.trim(), refs, engine);
+    else props.onStartManager(text.trim(), refs, startOptions(choice));
   };
 
   return (
@@ -585,16 +760,6 @@ function Composer(props: {
               onChange={setWorkerEngine}
             />
           ) : null}
-          {!worker && engines !== undefined && engines.length > 1 ? (
-            <Picker
-              id="ws-new-engine"
-              class="ws-opt"
-              value={engine}
-              label="Engine of the manager"
-              options={engines.map((e) => ({ value: e.name, label: e.name }))}
-              onChange={props.setEngine}
-            />
-          ) : null}
           <Picker
             id="ws-new-project"
             class="ws-opt"
@@ -620,8 +785,39 @@ function Composer(props: {
           label={worker ? "Task for a worker" : "Message to the manager"}
           sendLabel={worker ? "Create the task" : "Start a manager session"}
           hintId="ws-new-hint"
-          hint={hint}
+          {...(hint === undefined ? {} : { hint })}
           {...(worker || !managers ? {} : { tools: <MicButton manager={VOICE_NEW} /> })}
+          {...(worker || !managers || engines === undefined
+            ? {}
+            : {
+                options: (
+                  <ManagerOptions
+                    pre="ws-new"
+                    engine={{
+                      pick: engines.map((e) => ({ value: e.name, label: e.name })),
+                      value: choice.engine,
+                      // another engine starts from its own defaults
+                      onChange: (name) => props.setChoice({ engine: name }),
+                    }}
+                    models={engineOf(engines, choice.engine)?.models ?? []}
+                    {...(choice.model === undefined ? {} : { model: choice.model })}
+                    onModel={(model) =>
+                      props.setChoice({
+                        ...choice,
+                        model,
+                        // an effort the new model does not take is dropped
+                        ...(choice.effort !== undefined &&
+                        !effortsOf(engineOf(engines, choice.engine), model).includes(choice.effort)
+                          ? { effort: undefined }
+                          : {}),
+                      })
+                    }
+                    efforts={effortsOf(engineOf(engines, choice.engine), choice.model)}
+                    {...(choice.effort === undefined ? {} : { effort: choice.effort })}
+                    onEffort={(effort) => props.setChoice({ ...choice, effort })}
+                  />
+                ),
+              })}
           above={
             !worker && refs.length > 0 ? (
               <div class="ws-ctxrow" id="ws-new-refs">
@@ -679,7 +875,8 @@ function useWorkerEngines(
     let live = true;
     api
       .workerEngines(project)
-      .then((list) => live && setEngines(list))
+      // A session starts only on an engine that is ready; the pipelines screen shows the others with why.
+      .then((list) => live && setEngines(list.filter((e) => e.ready !== false)))
       .catch(() => live && setEngines([]));
     return () => {
       live = false;
@@ -699,44 +896,30 @@ function useWorkerEngines(
   return [engines, engine, pick];
 }
 
-/** The engine picked last for a manager session, kept on this device. */
-const ENGINE_KEY = "kodel.manager.engine";
-
 /**
- * The engines the node starts a manager with, and the one picked: the one picked last on this device if the node
- * still has it, else the node's default.
+ * The engines the node starts a manager with (the ready ones), and the choice a new conversation starts with: the last
+ * one on this device as long as the node still offers it (`manager-choice.ts`).
  */
-function useManagerEngines(
+function useManagerChoice(
   supported: boolean,
-): [readonly ManagerEngine[] | undefined, string | undefined, (name: string) => void] {
+): [readonly ManagerEngine[] | undefined, ManagerChoice, (choice: ManagerChoice) => void] {
   const api = useClient();
   const [engines, setEngines] = useState<readonly ManagerEngine[] | undefined>();
-  const [picked, setPicked] = useState<string | undefined>(() => {
-    try {
-      return localStorage.getItem(ENGINE_KEY) ?? undefined;
-    } catch {
-      return undefined;
-    }
-  });
+  const [saved, setSaved] = useState<ManagerChoice>(readChoice);
   useEffect(() => {
     if (!supported) return;
+    // the node lists every engine kodel knows; only a ready one starts a conversation
     api
       .managerEngines()
-      .then(setEngines)
+      .then((all) => setEngines(all.filter((e) => e.ready)))
       .catch(() => setEngines([]));
   }, [supported]);
-  const engine = engines?.some((e) => e.name === picked)
-    ? picked
-    : (engines?.find((e) => e.default)?.name ?? engines?.[0]?.name);
-  const pick = (name: string) => {
-    setPicked(name);
-    try {
-      localStorage.setItem(ENGINE_KEY, name);
-    } catch {
-      // Kept for this page only.
-    }
+  const choice = resolveChoice(engines ?? [], saved);
+  const pick = (next: ManagerChoice) => {
+    setSaved(next);
+    keepChoice(next);
   };
-  return [engines, engine, pick];
+  return [engines, choice, pick];
 }
 
 /** How often the board asks the node's doctor again: it starts each trusted plugin to ask its tracker. */
@@ -787,13 +970,19 @@ function PluginBanners(props: { projects: readonly string[] }) {
   );
 }
 
+/** What a new manager conversation starts with, as the node takes it. */
+export type ManagerStart = ReturnType<typeof startOptions>;
+
+const engineOf = (engines: readonly ManagerEngine[], name: string | undefined) =>
+  engines.find((e) => e.name === name);
+
 /** The draft of the field that starts a session. */
 export const COMPOSER_DRAFT = "composer";
 
 export function Home(props: {
   data: NodeData;
   filter: ProjectFilter;
-  onStartManager: (text: string, refs: readonly ManagerRef[], engine: string | undefined) => void;
+  onStartManager: (text: string, refs: readonly ManagerRef[], choice: ManagerStart) => void;
   onWorkerOpened: (project: string, wid: string, text: string) => void;
 }) {
   const { data, filter } = props;
@@ -801,6 +990,7 @@ export function Home(props: {
     .filter((p) => isServed(p) && (filter.all || p.id === filter.project))
     .map((p) => p.id);
   const [tasks] = useTasks(data, projects);
+  const startsEmpty = useEmptyBoard(data, filter, tasks);
   // A new task goes to the project the board is narrowed to, else to the open one.
   const target = filter.all ? data.project : filter.project;
   const canCreate = data.me?.canCreateTask === true && target !== undefined;
@@ -824,7 +1014,7 @@ export function Home(props: {
   // A phone reads the board as a list, the same order the terminal UI keeps.
   const wide = useWide();
   const shown: BoardView = wide ? view : "list";
-  const [engines, engine, setEngine] = useManagerEngines(data.managers !== null);
+  const [engines, choice, setChoice] = useManagerChoice(data.managers !== null);
   const toggle = (ref: ManagerRef) =>
     setRefs((old) =>
       hasRef(old, ref.project, ref.task)
@@ -868,13 +1058,17 @@ export function Home(props: {
       </header>
       <div class="ws-homebody">
         <PluginBanners projects={projects} />
-        <Board
-          data={data}
-          filter={filter}
-          tasks={tasks}
-          view={shown}
-          {...(mode === "manager" && data.managers !== null ? { pick: { refs, toggle } } : {})}
-        />
+        {startsEmpty && !filter.all ? (
+          <BoardStart project={filter.project} />
+        ) : (
+          <Board
+            data={data}
+            filter={filter}
+            tasks={tasks}
+            view={shown}
+            {...(mode === "manager" && data.managers !== null ? { pick: { refs, toggle } } : {})}
+          />
+        )}
       </div>
       {mode === "manager" ? <VoicePanel manager={VOICE_NEW} /> : null}
       <Composer
@@ -885,8 +1079,8 @@ export function Home(props: {
         refs={refs}
         onUnpick={toggle}
         engines={engines}
-        engine={engine}
-        setEngine={setEngine}
+        choice={choice}
+        setChoice={setChoice}
         onStartManager={props.onStartManager}
         onWorkerOpened={props.onWorkerOpened}
       />

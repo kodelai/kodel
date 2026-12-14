@@ -5,11 +5,25 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { EngineEvent, EngineListener, EngineSession } from "@kodel-ai/local";
+import {
+  type EngineEvent,
+  type EngineListener,
+  type EngineSession,
+  gitAccessFor,
+  gitGrantFor,
+} from "@kodel-ai/local";
 import { type FakeCodexTurn, writeFakeCodexServer } from "../../testkit/src/fake-codex-server";
 import { AGENT_PROFILES, agentProfile, workerEngines } from "../src/agent-profiles";
 import {
@@ -166,7 +180,7 @@ describe("fhxb the codex profile", () => {
       join(git, "refs", "heads", "kodel"),
       join(git, "logs", "refs", "heads", "kodel"),
     ]);
-    expect(codexSandboxPolicy(worktree)).toEqual({
+    expect(codexSandboxPolicy(worktree, undefined)).toEqual({
       type: "workspaceWrite",
       writableRoots: codexWritableRoots(worktree),
       networkAccess: true,
@@ -175,6 +189,16 @@ describe("fhxb the codex profile", () => {
     });
     // The main checkout itself (worktree mode off) opens nothing of .git.
     expect(codexWritableRoots(root)).toEqual([]);
+    // The grant is the node's own (`gitAccessFor`, `gitGrantFor`), so what the agent writes names nothing to open:
+    // `commondir` is not read, and a pointer that does not lead back to this worktree opens nothing.
+    expect(codexWritableRoots(worktree)).toEqual(
+      gitGrantFor(gitAccessFor(undefined, worktree), "linux").write,
+    );
+    const elsewhere = temp("kodel-codex-elsewhere-");
+    writeFileSync(join(git, "worktrees", "r_x", "commondir"), `${elsewhere}\n`);
+    expect(codexWritableRoots(worktree).some((p) => p.startsWith(elsewhere))).toBe(false);
+    writeFileSync(join(worktree, ".git"), `gitdir: ${elsewhere}\n`);
+    expect(codexWritableRoots(worktree)).toEqual([]);
 
     // A clean environment: no other program's tokens, no kodel variables.
     const env = codexEnv({
@@ -303,6 +327,11 @@ describe("fhxb the recorded streams of codex", () => {
     });
     const ends = replay.events.filter((e) => e.type === "turn.completed");
     expect(ends[0]).toMatchObject({ tokens: { input: 13900, output: 843, cache_read: 153600 } });
+    // how full the context is: the turn's last call, and the window codex says for its model
+    expect((ends[0] as { context?: { used: number; window?: number } }).context?.window).toBe(
+      258400,
+    );
+    expect((ends[0] as { context?: { used: number } }).context?.used).toBeGreaterThan(0);
     // The native channel: finished values only, never a delta.
     expect(replay.whole).toBeGreaterThan(0);
     expect(replay.heldBack).toBeGreaterThan(replay.whole);
@@ -399,6 +428,8 @@ async function startFake(
     model?: string;
     version?: string;
     foreignServers?: string[];
+    configReadFails?: boolean;
+    readOnly?: true;
     env?: Record<string, string>;
   } = {},
 ) {
@@ -408,6 +439,7 @@ async function startFake(
     turns,
     ...(options.version === undefined ? {} : { version: options.version }),
     ...(options.foreignServers === undefined ? {} : { foreignServers: options.foreignServers }),
+    ...(options.configReadFails === true ? { configReadFails: true } : {}),
     threadId: "019a0000-0000-7000-8000-000000000001",
   });
   const sessionDir = join(dir, "session");
@@ -452,6 +484,7 @@ async function startFake(
       },
       permissions: options.permissions ?? "dontAsk",
       ...(options.model === undefined ? {} : { model: options.model }),
+      ...(options.readOnly === undefined ? {} : { readOnly: options.readOnly }),
       ...(options.resume === undefined ? {} : { resume: options.resume }),
     },
     listener,
@@ -503,9 +536,26 @@ describe("fhxb the live codex adapter", () => {
       type: "turn.completed",
       status: "ok",
       tokens: { input: 6, output: 5, cache_read: 4 },
+      // the last call's tokens; the fake names no window
+      context: { used: 15 },
     });
     session.end();
     await until(() => heard.exit !== undefined || logged(fake, "closed").length > 0);
+  });
+
+  nodeTest("mgro_a_read_only_codex_without_its_config_starts_no_thread", async () => {
+    // a worker goes on (kodel's sandbox is around it); a manager has only this list to turn the person's servers off
+    const worker = await startFake([{ steps: [{ say: "hi" }] }], { configReadFails: true });
+    await worker.session.ready;
+    worker.session.end();
+    const failed = (async () => {
+      const { session } = await startFake([{ steps: [{ say: "hi" }] }], {
+        configReadFails: true,
+        readOnly: true,
+      });
+      await session.ready;
+    })();
+    await expect(failed).rejects.toThrow();
   });
 
   nodeTest("fhxb_codex_start_is_read_only_and_every_turn_carries_the_sandbox", async () => {

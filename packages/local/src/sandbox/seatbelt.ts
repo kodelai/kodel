@@ -6,7 +6,8 @@
  *   1. `allow default` (network, processes and resources are not isolated: that is the mode);
  *   2. writing is closed everywhere;
  *   3. reading is closed in the trees of `denyRead` (the person's home, the state base);
- *   4. after that, the area, the private home and the opened folders are opened again;
+ *   4. after that, the area, the private home and the opened folders are opened again, and the read-only paths in
+ *      them and the folders that hold those (`fixed`, the entry itself) closed again;
  *   5. every unix socket is closed but name resolution and syslog: a socket such as `/var/run/docker.sock` lies in
  *      a readable system folder, and only this rule closes it (one in a closed tree, `node.sock` in the state base,
  *      is closed by the reading rule too).
@@ -50,6 +51,10 @@ export function buildSeatbeltProfile(policy: DiskPolicy): string {
   if (policy.readOnly.length > 0) {
     lines.push(`(deny file-write* ${subpaths(policy.readOnly).join(" ")})`);
   }
+  if (policy.fixed.length > 0) {
+    // The entry only, not what is inside: a rename of `.git` would carry its read-only `config` away with it.
+    lines.push(`(deny file-write* ${literals(policy.fixed).join(" ")})`);
+  }
   if (policy.ancestors.length > 0) {
     lines.push(`(allow file-read-metadata ${literals(policy.ancestors).join(" ")})`);
   }
@@ -76,8 +81,10 @@ export function buildSeatbeltProfile(policy: DiskPolicy): string {
   // - `lsopen`: `open -g -j -n Evil.app` started an app from the area through launchd WITHOUT the sandbox, which
   //   wrote outside the area and listed the real home folder;
   // - the pasteboard: read whole, and people copy passwords and tokens;
-  // - Apple Events: acting as Finder (defence in depth: it needs an automation grant of TCC).
+  // - Apple Events: acting as Finder (defence in depth: it needs an automation grant of TCC);
+  // - launchd: `launchctl submit` or `bootstrap gui/<uid>` makes a job that launchd starts WITHOUT the sandbox.
   lines.push("(deny lsopen)");
+  lines.push("(deny job-creation)");
   lines.push("(deny appleevent-send)");
   lines.push('(deny mach-lookup (global-name "com.apple.pasteboard.1"))');
   lines.push("(deny network-outbound (remote unix-socket))");

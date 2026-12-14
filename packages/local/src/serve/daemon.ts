@@ -12,7 +12,7 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
-import type { SlotGrant, SlotReport } from "@kodel-ai/pipeline-core";
+import type { PriorityPlaces, SlotGrant, SlotReport } from "@kodel-ai/pipeline-core";
 import {
   autostartAdmits,
   type Caller,
@@ -35,16 +35,35 @@ import {
   type ToolFailure,
   type WorkerGoneReason,
 } from "@kodel-ai/pipeline-core";
-import { emptyRegistry, maxAgentsOf, type ProjectAgentLimits } from "@kodel-ai/pipeline-core/node";
+import {
+  DEFAULT_RUN_AGENTS,
+  emptyRegistry,
+  maxAgentsOf,
+  type ProjectAgentLimits,
+} from "@kodel-ai/pipeline-core/node";
+import {
+  type AutostartSettings,
+  pruneQueue,
+  type QueueEntry,
+  type QueueRecord,
+} from "@kodel-ai/pipeline-core/queue";
 import {
   type AdmissionPoint,
   admitStart,
+  applyRefill,
+  autostartCandidates,
   autostartOf,
+  backlogPlaces,
   DEAD_IN_A_ROW,
   decisionOf,
   giveUpComment,
+  holdsAfterRuns,
+  openRunOf,
   planServe,
+  type QueueContext,
+  queueMembers,
   type RunDecision,
+  refillByOrder,
   resumeVerdict,
   ruleFor,
   type ServeAction,
@@ -61,6 +80,8 @@ import {
   START_ATTEMPTS,
   servePlaces,
   type WorkSource,
+  whyNot,
+  whyNotWords,
   withDefaultRules,
 } from "@kodel-ai/pipeline-core/serve";
 import { parse } from "yaml";
@@ -204,14 +225,22 @@ export interface ServeTasksPort {
     parent?: string;
     limit: number;
     cursor?: string;
+    /** `false`: without the sources' selections (the graph of links counts every open task). */
+    select?: false;
   }): Promise<{ tasks: TaskSummary[]; next?: string; truncated: boolean; problems: TaskProblem[] }>;
   get(key: string): Promise<Task | undefined>;
   /** A comment through the service, so it is redacted like any other. */
   comment(key: string, text: string): Promise<void>;
-  /** The tracker's priorities, most urgent first. */
-  priorities(): Promise<string[]>;
+  /** The tracker's priorities, most urgent first, and where each source's stand when several have them. */
+  priorities(): Promise<PriorityLadder>;
   /** The `autostart` of each source by its name, as the node keeps it; every task of every source when absent. */
   autostart?(): Record<string, SourceAutostart>;
+}
+
+/** The priorities of every source in one ladder, most urgent first (`ServeTasksPort.priorities`). */
+export interface PriorityLadder {
+  names: string[];
+  places?: PriorityPlaces;
 }
 
 const failed = (answer: ToolFailure): KodelError => new KodelError(answer.code, answer.message);
@@ -256,19 +285,36 @@ export function serveTasksOf(service: TaskService): ServeTasksPort {
       const answer = await service.update({ key, comment: text });
       if (!answer.ok) throw failed(answer);
     },
-    // Each source's priorities, most urgent first, the sources in the order of the settings.
+    // One ladder of every source's priorities, most urgent first. A priority stands by its place in its own source's
+    // list (0 the first, 1 the last), not by its name: "High" of one tracker is not "high" of another, and "high" of
+    // one is not "high" of another either (TASK-NXKZ). A tie goes to the source listed first in the settings.
     async priorities() {
-      const out: string[] = [];
-      for (const source of service.sources) {
+      const placed: { name: string; at: number; source: number }[] = [];
+      for (const [n, source] of service.sources.entries()) {
         if (!source.adapter.capabilities.priority) continue;
         const answer = await service.schema(
           service.sources.length > 1 ? { source: source.name } : {},
         );
         if (!answer.ok) throw failed(answer);
         const list = (answer as { priorities?: { name: string }[] }).priorities ?? [];
-        for (const p of list) if (!out.includes(p.name)) out.push(p.name);
+        list.forEach((p, i) => {
+          placed.push({ name: p.name, at: list.length > 1 ? i / (list.length - 1) : 0, source: n });
+        });
       }
-      return out;
+      placed.sort((a, b) => a.at - b.at || a.source - b.source);
+      if (new Set(placed.map((p) => p.source)).size <= 1) {
+        const names: string[] = [];
+        for (const p of placed) if (!names.includes(p.name)) names.push(p.name);
+        return { names };
+      }
+      const places: Record<string, Record<string, number>> = {};
+      placed.forEach((p, i) => {
+        const name = (service.sources[p.source] as { name: string }).name;
+        const own = places[name] ?? Object.create(null);
+        places[name] = own;
+        if (!Object.hasOwn(own, p.name)) own[p.name] = i;
+      });
+      return { names: placed.map((p) => p.name), places };
     },
   };
 }
@@ -333,6 +379,13 @@ export interface ServeDaemonDeps {
   admission?: AdmissionPoint;
   /** Where the candidates come from; the tracker (`tasks`) when absent. */
   source?: WorkSource;
+  /**
+   * The project's Queue and its Autostart (TASK-NBWQ): with it, only the Queue's members start and Autostart refills
+   * it each cycle; without it, every task the rules take is a candidate, as before.
+   */
+  queue?: ServeQueuePort;
+  /** The node's Dispatcher (TASK-NBWQ); without it Autostart takes the Backlog's order even when it is on. */
+  dispatch?: ServeDispatchPort;
   /** The record to write after each cycle; `--status` has none. */
   record?: ServeRecordHandle;
   /** One plain line per event; already redacted. */
@@ -365,13 +418,68 @@ export interface ServeDaemonDeps {
  * The queue of a project as its last cycle saw it, for the board: the tasks the node would start in their order,
  * and why none of them starts now, when none does.
  */
+/** The project's Queue and Autostart's settings, as the node keeps them (TASK-NBWQ). */
+export interface ServeQueuePort {
+  /** The record and the settings; one that cannot be read says why, and then nothing starts. */
+  read(): Promise<
+    | {
+        ok: true;
+        record: QueueRecord;
+        settings: AutostartSettings;
+        /** The Dispatcher's settings; absent: it is off. */
+        dispatcher?: { enabled: boolean; n: number } | { unreadable: string };
+      }
+    | { ok: false; reason: string }
+  >;
+  /** Changes the record under its lock: `change` gets what is on disk now; nothing is written when it is the same. */
+  update(change: (record: QueueRecord) => QueueRecord): Promise<QueueRecord>;
+}
+
+/** A member of the Queue as the board shows it. */
+export interface ServeQueueMember {
+  key: string;
+  by: QueueEntry["by"];
+  pinned: boolean;
+  /** Why it does not start now, when something holds it back. */
+  why?: string;
+}
+
+/** What Autostart asks of the Dispatcher when the Queue needs tasks (TASK-NBWQ). */
+export interface DispatchWant {
+  /** The candidates in the Backlog's order, at most the Dispatcher's `n`. */
+  candidates: ServeTaskView[];
+  /** How many tasks the Queue takes now. */
+  room: number;
+  /** The members of the Queue now. */
+  queued: ServeTaskView[];
+  /** The tasks with an open run (Running and Waiting for me). */
+  running: ServeTaskView[];
+  /** The tracker's dependencies of the tasks named, for the check of the answer. */
+  dependsOn: Record<string, string[]>;
+}
+
+/** The Dispatcher of the node: it takes a want and works it in the background, one call at a time per project. */
+export interface ServeDispatchPort {
+  want(request: DispatchWant): void;
+}
+
 export interface ServeQueueView {
-  /** Keys of the tasks the rules take and their links let go, in the order they start. */
+  /** Keys of the tasks the rules take and their links let go, in the order they start; with a Queue, its members. */
   tasks: string[];
+  /** With a Queue (TASK-NBWQ): its members in order, with who put each in. */
+  members?: ServeQueueMember[];
+  /** With a Queue: why Autostart does not take a task of the Backlog, by key (none for a task it may take). */
+  why_not?: Record<string, string>;
+  /** With a Queue: the place of each open task in the Backlog's order. */
+  places?: Record<string, number>;
+  /** The agents at work and the runs that wait for the person, against their limits, as the last cycle counted. */
+  counts?: { workers: number; max_workers: number; waiting: number; max_waiting: number };
+  /** With a Queue: whether Autostart refills it, and its window. */
+  autostart?: { enabled: boolean; size: number; min: number; hold_new: boolean };
   /** Why the node starts nothing now (a pause, the setting, the environment, no rule, the limits); absent when it would. */
   why?: string;
   /** The tasks that wait for a place: the limits of the project or of the executor are reached. */
-  full?: { workers: number; max_workers: number; runs: number; max_runs: number };
+  full?: { workers: number; max_workers: number; waiting: number; max_waiting: number };
 }
 
 export type ServeCycleResult =
@@ -742,29 +850,52 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         ok: true;
         list: ServeTaskView[];
         complete: boolean;
+        incomplete_sources?: string[];
         priorities: string[];
+        priority_places?: PriorityPlaces;
         graph?: ServeTaskView[];
       }
     | { ok: false; reason: string }
   > => {
     const tasks = deps.tasks as ServeTasksPort;
+    // A problem of one source holds back that source alone (TASK-NXKZ): a filter of a tracker that broke must not stop
+    // the local tasks. A problem that names no source, and a cut list, hold back everything.
+    const incomplete = new Set<string>();
+    const noteProblems = (problems: readonly TaskProblem[]): boolean => {
+      let whole = true;
+      for (const problem of problems) {
+        if (problem.source === undefined) whole = false;
+        else incomplete.add(problem.source);
+      }
+      return whole;
+    };
+    const sourcesNote = () =>
+      incomplete.size === 0 ? {} : { incomplete_sources: [...incomplete].sort() };
     const caps = tasks.capabilities;
     // With several rules a filter of one would hide the tasks of the others: the plan matches them all.
     const match = start.length === 1 ? start[0]?.match : undefined;
-    const filter = {
-      state: ["todo"] as TaskState[],
-      limit: SERVE_TASK_PAGE,
-      ...(match?.source?.length === 1 && match.source[0] !== undefined
-        ? { source: match.source[0] }
-        : {}),
-      ...(match?.status?.length === 1 && match.status[0] !== undefined
-        ? { status: match.status[0] }
-        : {}),
-      ...(caps.priority && match?.priority?.length === 1 && match.priority[0] !== undefined
-        ? { priority: match.priority[0] }
-        : {}),
-      ...(caps.subtasks && match?.parent !== undefined ? { parent: match.parent } : {}),
-    };
+    // With a Queue every open task is read, without the rules' filter: members and holds are told by key (TASK-NBWQ).
+    const queueMode = deps.queue !== undefined;
+    const filter = queueMode
+      ? {
+          state: ["todo", "progress"] as TaskState[],
+          limit: SERVE_TASK_PAGE,
+          select: false as const,
+        }
+      : {
+          state: ["todo"] as TaskState[],
+          limit: SERVE_TASK_PAGE,
+          ...(match?.source?.length === 1 && match.source[0] !== undefined
+            ? { source: match.source[0] }
+            : {}),
+          ...(match?.status?.length === 1 && match.status[0] !== undefined
+            ? { status: match.status[0] }
+            : {}),
+          ...(caps.priority && match?.priority?.length === 1 && match.priority[0] !== undefined
+            ? { priority: match.priority[0] }
+            : {}),
+          ...(caps.subtasks && match?.parent !== undefined ? { parent: match.parent } : {}),
+        };
     const list: ServeTaskView[] = [];
     let complete = true;
     let cursor: string | undefined;
@@ -779,21 +910,30 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         const answer = await tasks.list(cursor === undefined ? filter : { ...filter, cursor });
         // A task of a source that cannot attach a run or keep the mark of an agent's task is never started.
         list.push(...answer.tasks.filter((task) => startable(tasks, task.source)).map(taskViewOf));
-        if (answer.problems.length > 0) complete = false;
+        if (!noteProblems(answer.problems)) complete = false;
         if (answer.next === undefined) {
           if (answer.truncated) complete = false;
           break;
         }
         cursor = answer.next;
       }
-      const priorities = await tasks.priorities();
+      const ladder = await tasks.priorities();
+      const priorities = ladder.names;
+      const placesOf = ladder.places === undefined ? {} : { priority_places: ladder.places };
+      if (queueMode) {
+        return { ok: true, list, complete, priorities, ...placesOf, graph: list, ...sourcesNote() };
+      }
       // Only when a link exists: a project without links is read exactly as before. The order counts
       // every open task, so they are read without the rule filter, under the same cap.
       if (caps.links !== true || !list.some(hasLinks)) {
-        return { ok: true, list, complete, priorities };
+        return { ok: true, list, complete, priorities, ...placesOf, ...sourcesNote() };
       }
       const graph: ServeTaskView[] = [];
-      const open = { state: ["todo", "progress"] as TaskState[], limit: SERVE_TASK_PAGE };
+      const open = {
+        state: ["todo", "progress"] as TaskState[],
+        limit: SERVE_TASK_PAGE,
+        select: false as const,
+      };
       cursor = undefined;
       for (let page = 0; ; page++) {
         if (page >= SERVE_TASK_PAGES) {
@@ -804,14 +944,14 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         }
         const answer = await tasks.list(cursor === undefined ? open : { ...open, cursor });
         graph.push(...answer.tasks.map(taskViewOf));
-        if (answer.problems.length > 0) complete = false;
+        if (!noteProblems(answer.problems)) complete = false;
         if (answer.next === undefined) {
           if (answer.truncated) complete = false;
           break;
         }
         cursor = answer.next;
       }
-      return { ok: true, list, complete, priorities, graph };
+      return { ok: true, list, complete, priorities, ...placesOf, graph, ...sourcesNote() };
     } catch (error) {
       return { ok: false, reason: `the task list cannot be read: ${messageOf(error)}` };
     }
@@ -833,20 +973,33 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     let env: ServeInput["environment"] = { ok: true };
     let tasks: ServeInput["tasks"];
     // Read under a hold too: the board shows what would start.
-    const wanted = serve.start.length > 0 && (forStatus || memory.dead_in_a_row < DEAD_IN_A_ROW);
+    // With a Queue the tasks are read always: the board shows the Queue under a pause, with `start: []` and after
+    // dead agents too (TASK-NBWQ).
+    const wanted =
+      deps.queue !== undefined ||
+      (serve.start.length > 0 && (forStatus || memory.dead_in_a_row < DEAD_IN_A_ROW));
     if (wanted) {
-      try {
-        env = await environment(config, serve.start);
-      } catch (error) {
-        env = { ok: false, reason: `the start conditions cannot be read: ${messageOf(error)}` };
+      if (serve.start.length > 0) {
+        try {
+          env = await environment(config, serve.start);
+        } catch (error) {
+          env = { ok: false, reason: `the start conditions cannot be read: ${messageOf(error)}` };
+        }
       }
-      if (env.ok && source !== undefined) {
+      // With a Queue the tasks are read even when nothing can start here: the board shows the Queue all the same.
+      if ((env.ok || deps.queue !== undefined) && source !== undefined) {
         const listed = await source.read(serve.start);
         if (listed.ok) {
           tasks = {
             list: listed.list,
             complete: listed.complete,
+            ...(listed.incomplete_sources === undefined
+              ? {}
+              : { incomplete_sources: listed.incomplete_sources }),
             priorities: listed.priorities,
+            ...(listed.priority_places === undefined
+              ? {}
+              : { priority_places: listed.priority_places }),
             ...(listed.graph === undefined ? {} : { graph: listed.graph }),
           };
         } else {
@@ -869,6 +1022,123 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     };
   };
 
+  /** What the last cycle worked out of the Queue, for the board. */
+  let lastQueue:
+    | {
+        record: QueueRecord;
+        settings: AutostartSettings;
+        tasks: readonly ServeTaskView[];
+        runs: readonly ServeRunView[];
+        context: QueueContext;
+        places: Map<string, number>;
+      }
+    | undefined;
+
+  /**
+   * The Queue's part of a cycle (TASK-NBWQ): the holds after runs, the end of what is over, and Autostart's refill
+   * while the node may start, all in one write under the Queue's lock. A Queue that cannot be read starts nothing.
+   */
+  const queueStep = async (
+    input: Awaited<ReturnType<typeof gather>> & { hold?: string },
+    at: number,
+  ): Promise<NonNullable<ServeInput["queue"]>> => {
+    const port = deps.queue as ServeQueuePort;
+    const read = await port.read();
+    if (!read.ok) {
+      sayOnChange("queue", `the queue cannot be read: ${read.reason}; nothing is started`);
+      lastQueue = undefined;
+      return { unreadable: `the queue cannot be read: ${read.reason}` };
+    }
+    sayOnChange("queue", undefined);
+    const tasks = input.tasks;
+    if (tasks === undefined) {
+      lastQueue = undefined;
+      return { record: read.record };
+    }
+    const open = new Set(tasks.list.map((t) => t.key));
+    const complete = tasks.complete && (tasks.incomplete_sources?.length ?? 0) === 0;
+    const context: QueueContext = {
+      tasks: tasks.list,
+      runs: input.runs,
+      start: input.rules.start,
+      ...(input.admission === undefined ? {} : { admission: input.admission }),
+      ...(input.autostart === undefined ? {} : { autostart: input.autostart }),
+      ...(tasks.incomplete_sources === undefined
+        ? {}
+        : { incomplete_sources: tasks.incomplete_sources }),
+      ...(deps.tasks === undefined
+        ? {}
+        : {
+            unstartable: (source: string | undefined) =>
+              !startable(deps.tasks as ServeTasksPort, source),
+          }),
+    };
+    const places = backlogPlaces(tasks.list, tasks.priorities, tasks.priority_places);
+    const settings = read.settings;
+    const dispatcher = read.dispatcher;
+    const dispatching =
+      dispatcher !== undefined && ("unreadable" in dispatcher || dispatcher.enabled);
+    sayOnChange(
+      "dispatcher",
+      dispatcher !== undefined && "unreadable" in dispatcher
+        ? `the dispatcher's settings cannot be read: ${dispatcher.unreadable}; the queue is not refilled`
+        : undefined,
+    );
+    let want: DispatchWant | undefined;
+    const record = await port.update((current) => {
+      let next = holdsAfterRuns(current, input.runs, open, at);
+      // What is over goes only on a complete read: a source that failed must not release held tasks.
+      if (complete) {
+        const named = new Set([
+          ...next.entries.map((e) => e.key),
+          ...next.hold.map((h) => h.key),
+          ...next.released,
+          ...next.watch.map((w) => w.key),
+          ...next.dismissed.flat(),
+        ]);
+        const gone = new Set([...named].filter((key) => !open.has(key)));
+        next = pruneQueue(next, { open, gone }, (key) =>
+          input.runs.filter((r) => r.taskKey === key),
+        );
+      }
+      // While the node may not start (a pause, the setting, dead agents) Autostart does not refill either.
+      if (input.hold === undefined && settings.enabled && input.rules.start.length > 0) {
+        const members = queueMembers(next, tasks.list, input.runs);
+        const candidates = autostartCandidates(next, context, places);
+        const refill = refillByOrder(
+          next,
+          settings,
+          members,
+          candidates,
+          context,
+          (key) => memory.attempts[key]?.count,
+        );
+        if (!dispatching || deps.dispatch === undefined) {
+          next = applyRefill(next, refill.add, "autostart", at);
+        } else if (
+          refill.add.length > 0 &&
+          dispatcher !== undefined &&
+          !("unreadable" in dispatcher)
+        ) {
+          // The Dispatcher chooses and orders: it gets up to `n` candidates and the room (TASK-NBWQ).
+          const chosen = candidates.slice(0, Math.max(dispatcher.n, refill.add.length));
+          const named = [...chosen, ...members.map((m) => m.task)];
+          want = {
+            candidates: chosen,
+            room: refill.add.length,
+            queued: members.map((m) => m.task),
+            running: tasks.list.filter((t) => openRunOf(input.runs, t.key) !== undefined),
+            dependsOn: Object.fromEntries(named.map((t) => [t.key, [...(t.depends_on ?? [])]])),
+          };
+        }
+      }
+      return next;
+    });
+    if (want !== undefined) deps.dispatch?.want(want);
+    lastQueue = { record, settings, tasks: tasks.list, runs: input.runs, context, places };
+    return { record };
+  };
+
   /**
    * The plan under the host's limits. A first plan with only the project's own caps says how many agents the
    * project wants; the host answers with its share of the executor's places, and the plan is made again within it.
@@ -884,27 +1154,30 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
   }> => {
     const limits = await slots.limits();
     const sessions = Math.max(0, (await slots.sessions?.()) ?? 0);
-    const cap = limits.max;
+    // Without a cap of the person's, the default holds the agents of runs only: a session a person started by hand
+    // takes no place of it, so one live session cannot stop the starts and the resumes (TASK-NBWQ).
+    const cap = limits.max ?? DEFAULT_RUN_AGENTS;
+    const counted = limits.max === undefined ? 0 : sessions;
     const open = planServe({
       ...input,
       rules: {
         ...input.rules,
-        max_runs: limits.max_runs,
-        max_workers: cap === undefined ? Number.MAX_SAFE_INTEGER : cap - sessions,
+        max_waiting: limits.max_waiting,
+        max_workers: cap - counted,
       },
     });
     const wanted = open.actions.filter((a) => a.kind === "resume" || a.kind === "start").length;
     const grant = slots.grant({
-      working: open.counts.workers + sessions,
+      working: open.counts.workers + counted,
       wanted,
-      ...(cap === undefined ? {} : { cap }),
+      cap,
     });
     // Over the project's cap (a person's start, a lowered cap): the plan says so, as for any limit it is over.
-    const most = Math.min(grant.max, cap ?? Number.POSITIVE_INFINITY);
+    const most = Math.min(grant.max, cap);
     const rulesNow: ServeRules = {
       ...input.rules,
-      max_runs: limits.max_runs,
-      max_workers: most - sessions,
+      max_waiting: limits.max_waiting,
+      max_workers: most - counted,
     };
     return {
       plan: planServe({ ...input, rules: rulesNow }),
@@ -1087,7 +1360,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
   const start = async (
     action: Extract<ServeAction, { kind: "start" }>,
     config: ProjectConfig,
-    limits: { max_workers: number; max_runs: number },
+    limits: { max_workers: number; max_waiting: number },
   ) => {
     const tasks = deps.tasks;
     if (tasks === undefined) return;
@@ -1134,8 +1407,12 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
           return;
         }
         const view = fullTaskViewOf(task);
-        // Its labels or status may have changed since the plan: its source's autostart is asked again.
-        if (!autostartAdmits(autostartOf(tasks.autostart?.(), view), view)) {
+        // Its labels or status may have changed since the plan: its source's autostart is asked again. A member of
+        // the Queue is not asked: the policy only says what Autostart puts in (TASK-NBWQ).
+        if (
+          action.member === undefined &&
+          !autostartAdmits(autostartOf(tasks.autostart?.(), view), view)
+        ) {
           takeBack();
           sayOnChange(
             `start:${key}`,
@@ -1169,6 +1446,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
           unreadable,
           limits,
           approval: rule.match.approval,
+          ...(action.member === undefined ? {} : { member: action.member }),
           ...(deps.admission === undefined ? {} : { admission: deps.admission }),
           unreadable_open: unreadableOpen,
         });
@@ -1219,6 +1497,16 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
             rule: config.serve.start.indexOf(rule),
           });
           say(`started: ${key}: run ${runId} (agent ${name})`);
+          if (action.past !== undefined && deps.queue !== undefined) {
+            const past = action.past;
+            say(`started past its links (pinned): ${key}: before ${past.join(", ")}`);
+            await deps.queue
+              .update((record) => ({
+                ...record,
+                past: [...record.past, { run: runId, key, before: past }].slice(-200),
+              }))
+              .catch((error: unknown) => say(`the queue cannot be written: ${messageOf(error)}`));
+          }
           const declined = (view.dependencies ?? []).filter((d) => d.state === "declined");
           if (declined.length > 0) {
             say(
@@ -1341,6 +1629,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         ...(await gather(config, at, false)),
         ...(hold === undefined ? {} : { hold }),
       };
+      if (deps.queue !== undefined) input = { ...input, queue: await queueStep(input, at) };
       placed = await placedPlan(input);
     } catch (error) {
       const reason = `${messageOf(error)}; nothing is done in this cycle`;
@@ -1366,7 +1655,10 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
           ? "another project's turn: the executor's free places go to the projects by turns"
           : undefined,
     );
-    const limitsNow = { max_workers: placedRules.max_workers, max_runs: placedRules.max_runs };
+    const limitsNow = {
+      max_workers: placedRules.max_workers,
+      max_waiting: placedRules.max_waiting,
+    };
     for (const action of plan.actions) {
       if (signal?.aborted === true) break;
       try {
@@ -1413,8 +1705,8 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         workers: plan.counts.workers,
         alive: plan.counts.alive,
         max_workers: plan.counts.max_workers,
-        runs: plan.counts.runs.length,
-        max_runs: plan.counts.max_runs,
+        waiting: plan.counts.waiting.length,
+        max_waiting: plan.counts.max_waiting,
       },
     });
     const blocked =
@@ -1437,8 +1729,8 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         ? {
             workers: plan.counts.workers,
             max_workers: plan.counts.max_workers,
-            runs: plan.counts.runs.length,
-            max_runs: plan.counts.max_runs,
+            waiting: plan.counts.waiting.length,
+            max_waiting: plan.counts.max_waiting,
           }
         : undefined;
     const why =
@@ -1447,10 +1739,55 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       (serve.start.length === 0
         ? "serve.start is [] in .kodel/config.yaml: tasks are started by hand"
         : undefined);
+    const queue = lastQueue === undefined ? undefined : queueBoard(lastQueue, plan);
     return {
-      tasks,
+      tasks: queue?.members.map((m) => m.key) ?? tasks,
+      counts: {
+        workers: plan.counts.workers,
+        max_workers: plan.counts.max_workers,
+        waiting: plan.counts.waiting.length,
+        max_waiting: plan.counts.max_waiting,
+      },
+      ...(queue === undefined ? {} : queue),
       ...(why === undefined ? {} : { why }),
       ...(full === undefined ? {} : { full }),
+    };
+  };
+
+  /** The Queue as the board shows it: its members with what holds each back, and the marks of the Backlog. */
+  const queueBoard = (
+    q: NonNullable<typeof lastQueue>,
+    plan: ServePlan,
+  ): Required<Pick<ServeQueueView, "members" | "why_not" | "places" | "autostart">> => {
+    const held = new Map(plan.blocked_tasks.map((b) => [b.key, b.reason] as const));
+    const waitsForPlace = new Set(plan.waiting.starts);
+    const members = queueMembers(q.record, q.tasks, q.runs).map((m) => {
+      const why =
+        held.get(m.entry.key) ?? (waitsForPlace.has(m.entry.key) ? "waits for a place" : undefined);
+      return {
+        key: m.entry.key,
+        by: m.entry.by,
+        pinned: m.pinned,
+        ...(why === undefined ? {} : { why }),
+      };
+    });
+    const queued = new Set(members.map((m) => m.key));
+    const whyNotOf: Record<string, string> = {};
+    for (const task of q.tasks) {
+      if (queued.has(task.key) || openRunOf(q.runs, task.key) !== undefined) continue;
+      const why = whyNot(task, q.record, q.context);
+      if (why !== undefined) whyNotOf[task.key] = whyNotWords(why);
+    }
+    return {
+      members,
+      why_not: whyNotOf,
+      places: Object.fromEntries(q.places),
+      autostart: {
+        enabled: q.settings.enabled,
+        size: q.settings.size,
+        min: q.settings.min,
+        hold_new: q.record.hold_new,
+      },
     };
   };
 

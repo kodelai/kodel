@@ -15,6 +15,7 @@
  * can move.
  */
 import { type AttachmentClaim, type AttachmentType, attachmentRecordOf } from "./attachments";
+import type { ReviewUsage } from "./backend";
 import { canonicalNode, checkIdOf, type NodeForms, stableJson } from "./canonical";
 import { type ChangesRef, changesField, isTreeId, MAX_CHANGES_ERROR } from "./changes";
 import {
@@ -40,6 +41,7 @@ import {
   completeAnswers,
   ENGINE_OPTIONS,
   engineQuestion,
+  QUESTION_LIMITS,
   type Question,
   type QuestionAnswer,
   type QuestionFrom,
@@ -61,6 +63,7 @@ import {
 } from "./registry";
 import { renderContextOf, renderDeep, renderTemplate } from "./render";
 import { runSlug } from "./slug";
+import { TASK_LIMITS } from "./tasks";
 import {
   MAX_TOOL_CALL_EVENTS,
   MAX_TOOL_CALL_SESSIONS,
@@ -322,6 +325,11 @@ export interface NodeRun {
   checkRounds?: Record<string, number>;
   /** Rounds granted on top of `max_rounds` by the person's answer to the engine's question, by `check_id`. */
   extraRounds?: Record<string, number>;
+  /**
+   * The checks the person accepted as they are when their rounds ran out (`accept`), by `check_id`: a later
+   * hand-in of the same visit does not run them again.
+   */
+  acceptedChecks?: string[];
   /** The ids of the findings of the last failed round, by `check_id`: what the author must reply to. */
   lastFindings?: Record<string, string[]>;
 }
@@ -718,6 +726,8 @@ const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 /** A worker's record name or id in a `worker_note`: bounded and opaque. */
 const WORKER_NAME = /^[A-Za-z0-9._-]{1,64}$/;
+/** A branch name as git allows it, kept short: no `..`, no leading `-`. */
+const BRANCH_NAME = /^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}$/;
 
 /** The longest reason a cancel keeps in the journal; the commands and the tool refuse a longer one. */
 export const MAX_CANCEL_REASON = 2_000;
@@ -853,7 +863,7 @@ export type RunEvent =
       node: string;
       question: string;
       reply?: string;
-      answers: { question: string; option?: string; comment?: string }[];
+      answers: { question: string; option?: string; other?: string }[];
       byAgent?: AgentDecision;
       source?: DecidedVia;
     }
@@ -899,6 +909,8 @@ export type RunEvent =
       findings?: string[];
       /** The check could not judge (its reviewer is missing, timed out or said nothing usable): no round. */
       broken?: boolean;
+      /** For a check judged in rounds: what its reviewer used in this round, as far as its engine says. */
+      usage?: ReviewUsage;
     }
   /**
    * A person accepted another version of the pipeline for this run. The event is decided with the
@@ -1640,6 +1652,7 @@ class Machine {
       // Rounds are counted per visit: a step entered again along an edge starts them over.
       delete run.checkRounds;
       delete run.extraRounds;
+      delete run.acceptedChecks;
       delete run.lastFindings;
       // A new visit is new work; a rework or a restart of the step stays with its worker.
       delete run.claim;
@@ -1929,9 +1942,29 @@ class Machine {
       const checkId =
         checkIdOf(node, visit.checkIndex) ?? `${node.slug}/${check.kind}#${visit.checkIndex + 1}`;
       const done = this.run(node.slug).checkRounds?.[checkId] ?? 0;
+      // The person accepted this check when its rounds ran out: it is not run again in this visit.
+      if (this.run(node.slug).acceptedChecks?.includes(checkId)) {
+        this.log("check_round", {
+          node: node.slug,
+          attempt: visit.attempt,
+          check_id: checkId,
+          round: done,
+          accepted_by_person: true,
+        });
+        visit.checkIndex += 1;
+        this.emitCheck(visit, false);
+        return;
+      }
       // The author stopped the rounds for this hand-in, and `agent_completed` already refused it before
       // `min_rounds` or without a reply to every finding: the check is left out, and the journal says so.
       if (visit.recheck === false && done >= rounds.min && rounds.authorCanStop && done > 0) {
+        // Its findings were answered with the stop: they are not asked for again at a later stop.
+        const run = this.run(node.slug);
+        if (run.lastFindings !== undefined) {
+          const { [checkId]: _answered, ...rest } = run.lastFindings;
+          if (Object.keys(rest).length === 0) delete run.lastFindings;
+          else run.lastFindings = rest;
+        }
         this.log("check_round", {
           node: node.slug,
           attempt: visit.attempt,
@@ -2678,7 +2711,7 @@ class Machine {
           delete this.run(event.node).declared;
         }
         const replies = this.repliesOf(node, event);
-        if (event.recheck === false && this.authorStops(node)) visit.recheck = false;
+        if (event.recheck === false && this.authorStops(node).size > 0) visit.recheck = false;
         else delete visit.recheck;
         delete visit.answered;
         this.log("agent_completed", {
@@ -2828,6 +2861,7 @@ class Machine {
           ...(event.command === undefined ? {} : { command: event.command }),
           ...(event.output === undefined ? {} : { output: event.output }),
           ...(event.output_error === undefined ? {} : { output_error: event.output_error }),
+          ...this.reviewerUsage(event),
           ...(event.passed ? {} : { reason: event.reason }),
         });
         const rounds = roundsOf(this.registry, check);
@@ -2883,12 +2917,11 @@ class Machine {
           ...(event.byAgent === undefined ? sourceMark(event.source, this.caps) : {}),
           ...(event.head === undefined ? {} : { head: event.head }),
         });
-        // The latest approval is the one a merge stands on; one that named no commit leaves it none.
-        if (approved) {
-          const gate = this.run(event.node);
-          if (event.head === undefined) delete gate.approvedHead;
-          else gate.approvedHead = event.head;
-        }
+        // The latest decision is the one a merge stands on: an approval that named no commit, and a
+        // rejection, leave it none.
+        const gate = this.run(event.node);
+        if (approved && event.head !== undefined) gate.approvedHead = event.head;
+        else delete gate.approvedHead;
         // Put on the steps before they are entered: the approval enters them right below.
         if (carried !== undefined) {
           for (const slug of to) {
@@ -3055,9 +3088,21 @@ class Machine {
     if (own === undefined && event.maxParallel !== undefined && held.length >= event.maxParallel) {
       throw new Repeat();
     }
-    const slug = event.node ?? own?.node ?? open.find((v) => !held.includes(v))?.node;
+    // A run marked to stop hands out no step: the holder of a claim renews it and hands it in, even after it
+    // lapsed (nobody else took it), and nobody else takes one, neither a step the mark set aside nor one
+    // whose claim lapsed since.
+    if (
+      this.s.stopAfterStep !== undefined &&
+      own === undefined &&
+      (event.node === undefined || this.s.nodes[event.node]?.claim?.tokenHash !== event.token)
+    ) {
+      throw new Repeat();
+    }
+    const slug =
+      event.node ?? own?.node ?? open.find((v) => !held.includes(v) && v.stopped !== true)?.node;
     if (slug === undefined) throw new Repeat();
     const visit = this.visitFor(slug, undefined, ["agent"]);
+    if (visit.stopped === true) throw new Repeat();
     const run = this.run(slug);
     const live = liveClaim(run, this.now);
     if (live !== undefined && live.tokenHash !== event.token) throw new Repeat();
@@ -3088,7 +3133,10 @@ class Machine {
    * same (the checks decide, not the claim) and journaled, so a run worked by two workers at once
    * can be read afterwards. The claim is released: the step is handed in.
    */
-  private claimCrossed(event: { node: string; attempt?: number; claimToken?: string }) {
+  private claimCrossed(
+    event: { node: string; attempt?: number; claimToken?: string },
+    keep = false,
+  ) {
     const run = this.run(event.node);
     const live = liveClaim(run, this.now);
     if (live !== undefined && live.tokenHash !== event.claimToken) {
@@ -3105,7 +3153,7 @@ class Machine {
         });
       }
     }
-    delete run.claim;
+    if (!keep) delete run.claim;
   }
 
   /**
@@ -3276,8 +3324,11 @@ class Machine {
    */
   private taskLinked(event: Extract<RunEvent, { type: "task_linked" }>) {
     const key = event.task.trim();
-    if (key === "" || key.length > 100)
+    // A key as an adapter resolved it: one word with no control character, never text that runs on.
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is refused
+    if (key === "" || key.length > TASK_LIMITS.key || /[\s\u0000-\u001f\u007f]/.test(key)) {
       throw fail("INVALID_ARGUMENTS", "task_linked needs a task key");
+    }
     if (this.s.taskKey === key) throw new Repeat();
     if (this.s.taskKey !== undefined) {
       throw fail(
@@ -3368,7 +3419,7 @@ class Machine {
       this.ended ||
       typeof event.name !== "string" ||
       !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(event.name) ||
-      (event.base_branch !== undefined && typeof event.base_branch !== "string") ||
+      (event.base_branch !== undefined && !BRANCH_NAME.test(event.base_branch)) ||
       (event.base_commit !== undefined && !/^[0-9a-f]{40,64}$/.test(event.base_commit))
     ) {
       throw new Repeat();
@@ -3376,7 +3427,7 @@ class Machine {
     this.log("repo_added", {
       by: "agent",
       name: event.name,
-      ...(event.base_branch === undefined ? {} : { base_branch: event.base_branch.slice(0, 200) }),
+      ...(event.base_branch === undefined ? {} : { base_branch: event.base_branch }),
       ...(event.base_commit === undefined ? {} : { base_commit: event.base_commit }),
     });
   }
@@ -3616,11 +3667,16 @@ class Machine {
     if (round >= limit) {
       // The rounds ran out: the person decides (D-11), not a pause and not a failure of the step.
       visit.pendingFailure = failure;
+      // The person sees what is left: the findings of the last round, as the author was shown them.
+      const head = `The last round of ${checkId} failed:\n`;
+      const limit = QUESTION_LIMITS.message - head.length;
+      const left =
+        event.reason.length > limit ? `${event.reason.slice(0, limit - 1)}\u2026` : event.reason;
       this.openQuestion(
         visit,
         "engine",
         "checks",
-        "",
+        `${head}${left}`,
         [engineQuestion(checkId, round)],
         event.index,
       );
@@ -3660,33 +3716,39 @@ class Machine {
     });
   }
 
-  /** Whether the author's `recheck: false` may stop the rounds of every check that is judged in them. */
-  private authorStops(node: NodeSpec): boolean {
+  /** What a reviewer used in its round, journaled as given: it decides nothing. */
+  private reviewerUsage(event: Extract<RunEvent, { type: "check_finished" }>): {
+    usage?: ReviewUsage;
+  } {
+    return event.usage === undefined ? {} : { usage: event.usage };
+  }
+
+  /**
+   * The checks whose rounds the author's `recheck: false` stops: each check judged in rounds that has run its
+   * `min_rounds` (at least one) and lets the author stop (`author_can_stop`), as `rounds.can_stop` told the
+   * author. The other checks of the step run as usual. A stop that would stop nothing, because every check that
+   * has run its minimum forbids it, is refused (`RECHECK_NOT_ALLOWED`); one before the minimum is ignored.
+   */
+  private authorStops(node: NodeSpec): Set<string> {
     const run = this.run(node.slug);
-    let any = false;
+    const stoppable = new Set<string>();
+    const forbidding: string[] = [];
     node.checks.forEach((check, i) => {
       const rounds = roundsOf(this.registry, check);
       if (rounds === undefined) return;
-      any = true;
       const id = checkIdOf(node, i) ?? `${node.slug}/${check.kind}#${i + 1}`;
       const done = run.checkRounds?.[id] ?? 0;
-      if (done < rounds.min) return;
-      if (!rounds.authorCanStop) {
-        throw fail(
-          "RECHECK_NOT_ALLOWED",
-          `the check ${id} does not let the author stop its rounds (author_can_stop: false); hand in without recheck`,
-        );
-      }
+      if (done === 0 || done < rounds.min) return;
+      if (rounds.authorCanStop) stoppable.add(id);
+      else forbidding.push(id);
     });
-    if (!any) return false;
-    // Before `min_rounds` the reviewer runs whatever the author says; the stop counts only once every
-    // check judged in rounds has run its minimum.
-    return node.checks.every((check, i) => {
-      const rounds = roundsOf(this.registry, check);
-      if (rounds === undefined) return true;
-      const id = checkIdOf(node, i) ?? `${node.slug}/${check.kind}#${i + 1}`;
-      return (run.checkRounds?.[id] ?? 0) >= rounds.min;
-    });
+    if (stoppable.size === 0 && forbidding.length > 0) {
+      throw fail(
+        "RECHECK_NOT_ALLOWED",
+        `the check ${forbidding.join(", ")} does not let the author stop its rounds (author_can_stop: false); hand in without recheck`,
+      );
+    }
+    return stoppable;
   }
 
   /**
@@ -3743,10 +3805,14 @@ class Machine {
         ...(reason.length === 0 ? {} : { reason: reason.slice(0, MAX_REPLY_REASON) }),
       });
     }
-    if (event.recheck === false && this.authorStopsQuietly(node)) {
-      const missing = Object.entries(open).flatMap(([check, ids]) =>
-        ids.filter((id) => !seen.has(`${check}\u0000${id}`)).map((id) => `${check} ${id}`),
-      );
+    const stopped = event.recheck === false ? this.authorStopsQuietly(node) : new Set<string>();
+    if (stopped.size > 0) {
+      // Only the findings of the checks the stop ends need a reply; another check runs again anyway.
+      const missing = Object.entries(open)
+        .filter(([check]) => stopped.has(check))
+        .flatMap(([check, ids]) =>
+          ids.filter((id) => !seen.has(`${check}\u0000${id}`)).map((id) => `${check} ${id}`),
+        );
       if (missing.length > 0) {
         throw new KodelError(
           "FINDINGS_UNANSWERED",
@@ -3758,12 +3824,12 @@ class Machine {
     return kept;
   }
 
-  /** `authorStops` without its refusal: whether a stop would count, for the check of the replies. */
-  private authorStopsQuietly(node: NodeSpec): boolean {
+  /** `authorStops` without its refusal: the checks a stop would end, for the check of the replies. */
+  private authorStopsQuietly(node: NodeSpec): Set<string> {
     try {
       return this.authorStops(node);
     } catch {
-      return false;
+      return new Set();
     }
   }
 
@@ -3822,6 +3888,16 @@ class Machine {
         `step "${slug}" already waits for the answer to ${standing.question?.id ?? "a question"}`,
       );
     }
+    // Only the step's agent, while it works on the step, asks: once it handed the step in (its checks run) or the
+    // step ended, a question is refused, never dropped as a repeat the agent would take for asked.
+    if (standing === undefined || standing.phase !== "agent") {
+      throw fail(
+        "NODE_NOT_RUNNING",
+        standing === undefined
+          ? `step "${slug}" is not open`
+          : `step "${slug}" is not with its agent now (${standing.phase}); ask while you work on the step`,
+      );
+    }
     const visit = this.visitFor(slug, event.attempt, ["agent"]);
     if (visit.stopped === true) {
       throw fail(
@@ -3829,7 +3905,8 @@ class Machine {
         `step "${slug}" was set aside when the run was marked to stop`,
       );
     }
-    this.claimCrossed({ node: slug, claimToken: event.claimToken });
+    // The asker keeps its claim: the step comes back to the same worker with the answer.
+    this.claimCrossed({ node: slug, claimToken: event.claimToken }, true);
     this.openQuestion(visit, "agent", "agent", event.message, event.questions);
   }
 
@@ -3847,8 +3924,20 @@ class Machine {
       );
     }
     const by = event.byAgent === undefined ? "person" : "agent";
-    const answers: QuestionAnswer[] = completeAnswers(open.questions, event.answers, by);
+    // The engine's question takes one of its options; the person's words for the author go in the reply.
+    const answers: QuestionAnswer[] = completeAnswers(
+      open.questions,
+      event.answers,
+      by,
+      open.from !== "engine",
+    );
     const reply = typeof event.reply === "string" && event.reply.trim() ? event.reply : undefined;
+    if (reply !== undefined && reply.length > QUESTION_LIMITS.reply) {
+      throw fail(
+        "INVALID_ARGUMENTS",
+        `the reply is longer than ${QUESTION_LIMITS.reply} characters`,
+      );
+    }
     const choice = open.from === "engine" ? answers[0]?.option : undefined;
     // Accepting a check that failed its last round is a decision about trust: a person's alone (D-12).
     if (choice === ENGINE_OPTIONS.accept && event.byAgent !== undefined) {
@@ -3894,19 +3983,25 @@ class Machine {
     const checkId = checkIdOf(node, index) ?? `${node.slug}/${check.kind}#${index + 1}`;
     visit.phase = "checks";
     visit.checkIndex = index;
+    const run = this.run(visit.node);
     if (choice === ENGINE_OPTIONS.accept) {
+      // Accepted for the rest of the visit: its findings need no reply, and it does not run again.
+      if (!run.acceptedChecks?.includes(checkId)) {
+        run.acceptedChecks = [...(run.acceptedChecks ?? []), checkId];
+      }
+      if (run.lastFindings !== undefined) {
+        const { [checkId]: _accepted, ...rest } = run.lastFindings;
+        if (Object.keys(rest).length === 0) delete run.lastFindings;
+        else run.lastFindings = rest;
+      }
+      run.status = "running";
       visit.checkIndex = index + 1;
       this.emitCheck(visit, false);
       return;
     }
-    const run = this.run(visit.node);
     run.extraRounds = { ...run.extraRounds, [checkId]: (run.extraRounds?.[checkId] ?? 0) + 1 };
-    const comment = answers[0]?.comment;
     const reason = [
       failure?.reason ?? `the check ${checkId} failed`,
-      choice === ENGINE_OPTIONS.back && comment !== undefined
-        ? `The person: ${comment}`
-        : undefined,
       reply === undefined ? undefined : `The person: ${reply}`,
     ]
       .filter((part): part is string => part !== undefined)

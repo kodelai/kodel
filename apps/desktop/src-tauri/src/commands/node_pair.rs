@@ -6,11 +6,14 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Runtime, State, Webview};
 
+use crate::commands::node_forget::end_connections;
 use crate::commands::nodes_list::{NodesAnswer, answer};
 use crate::commands::window_open::{focus, open_in};
 use crate::error::CommandError;
 use crate::node::Node;
 use crate::node::remote::{self, Address};
+use crate::node::tunnel::Tunnels;
+use crate::node::voice::Voices;
 
 /// How long the pairing waits for the node.
 pub const PAIR_TIMEOUT: Duration = Duration::from_secs(20);
@@ -45,11 +48,14 @@ fn hostname() -> Option<String> {
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn node_pair<R: Runtime>(
     app: AppHandle<R>,
     webview: Webview<R>,
     node: State<'_, Node>,
+    tunnels: State<'_, Tunnels>,
+    voices: State<'_, Voices>,
     address: String,
     code: String,
     name: Option<String>,
@@ -60,6 +66,8 @@ pub async fn node_pair<R: Runtime>(
         .remotes()
         .add(&address, name.as_deref(), paired)
         .await?;
+    // A node paired again: what is open to it still carries the credential the node has just revoked.
+    end_connections(&node, &tunnels, &voices, &added.id, &added.address);
     // With a remote node, whether this machine's node is set up is settled by what the machine says.
     crate::commands::nodes_list::settle(&node).await;
     let window = webview.label().to_owned();

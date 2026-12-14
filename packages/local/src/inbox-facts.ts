@@ -469,6 +469,8 @@ export async function approvalFacts(
     const answer = await tasks.list({
       state: ["todo", "progress"],
       limit: TASK_LIMITS.listMax,
+      // A task an agent made outside a source's selection waits for a person all the same.
+      select: false,
       ...(cursor === undefined ? {} : { cursor }),
     });
     for (const summary of answer.tasks) {

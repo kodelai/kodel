@@ -35,6 +35,7 @@ import {
   validatePipeline,
 } from "@kodel-ai/pipeline-core";
 import { createStatsLoader } from "../tui/stats-load";
+import { pathLikeParam } from "./scope";
 
 /** What a project's pipelines answer; every text in it is the project's own, redacted by the handler. */
 export interface WebPipelines {
@@ -47,6 +48,8 @@ export interface WebPipelines {
   proposal(name: string): Promise<PipelineProposalView | undefined>;
   accept(name: string, hash: string): Promise<{ ok: true } | { ok: false; message: string }>;
   discard(name: string): Promise<boolean>;
+  /** The proposals that wait, with the hash an accept sends back: what the node's stream compares. */
+  proposals(): Promise<{ name: string; kind: "new" | "change"; hash: string; at: number }[]>;
 }
 
 const OVER = new Set(["completed", "failed", "canceled"]);
@@ -87,6 +90,7 @@ export function specView(
       return {
         slug: node.slug,
         ...(node.name === undefined ? {} : { name: node.name }),
+        ...(node.description === undefined ? {} : { description: node.description }),
         kind: node.kind,
         params: node.params,
         checks: node.checks.map((c) => ({ kind: c.kind, on_fail: c.on_fail, params: c.params })),
@@ -142,6 +146,10 @@ const forksOf = (spec: PipelineSpec): number => {
   return [...seen.values()].filter((n) => n > 1).length;
 };
 
+/**
+ * The pipelines of a host as the window reads and changes them. A name comes from the address and goes into a path:
+ * one that reads as a path (`pathLikeParam`) is no pipeline's, and nothing outside the pipelines' folders is touched.
+ */
 export function webPipelines(host: LocalPipelineHost): WebPipelines {
   const loadStats = createStatsLoader(host, hashSource);
 
@@ -183,6 +191,16 @@ export function webPipelines(host: LocalPipelineHost): WebPipelines {
   };
 
   return {
+    async proposals() {
+      // A read that fails throws: the stream then skips its tick rather than say every proposal went away.
+      return ((await host.pipelineProposals()) ?? []).map((p) => ({
+        name: p.name,
+        kind: p.kind,
+        hash: hashSource(p.yaml),
+        at: p.proposed_at,
+      }));
+    },
+
     async list() {
       const [{ pipelines, problems }, place, runs, proposals] = await Promise.all([
         host.list(),
@@ -213,11 +231,18 @@ export function webPipelines(host: LocalPipelineHost): WebPipelines {
         place: placeView(place),
         pipelines: views,
         problems: problems.map((p) => ({ file: p.file, message: p.message })),
-        proposals: proposals.map((p) => ({ name: p.name, kind: p.kind, summary: p.summary })),
+        proposals: proposals.map((p) => ({
+          name: p.name,
+          kind: p.kind,
+          summary: p.summary,
+          at: p.proposed_at,
+          hash: hashSource(p.yaml),
+        })),
       };
     },
 
     async get(name) {
+      if (pathLikeParam(name)) return undefined;
       const found = await host.pipelineFile(name);
       if (!found) return undefined;
       const [place, versions, runs, proposals, stats] = await Promise.all([
@@ -250,7 +275,7 @@ export function webPipelines(host: LocalPipelineHost): WebPipelines {
       let yaml = given;
       if (edits !== undefined && edits.length > 0) {
         try {
-          yaml = editPipelineText(given, edits);
+          yaml = editPipelineText(given, edits, (node) => labelsOf(host.registry, node));
         } catch (error) {
           if (!(error instanceof KodelError)) throw error;
           return { yaml: given, ok: false, issues: [{ message: error.message, path: [] }] };
@@ -290,10 +315,12 @@ export function webPipelines(host: LocalPipelineHost): WebPipelines {
       }),
 
     async version(name, n) {
+      if (pathLikeParam(name)) return undefined;
       return pipelineVersionText((await host.pipelinePlace()).folder, name, n);
     },
 
     async proposal(name) {
+      if (pathLikeParam(name)) return undefined;
       const view = await host.pipelineProposal(name);
       if (!view) return undefined;
       const base =
@@ -328,10 +355,12 @@ export function webPipelines(host: LocalPipelineHost): WebPipelines {
     },
 
     async accept(name, hash) {
+      if (pathLikeParam(name))
+        return { ok: false, message: "No pipeline is proposed under that name." };
       const done = await host.acceptPipelineProposal(name, hash);
       return done.ok ? { ok: true } : { ok: false, message: done.message };
     },
 
-    discard: (name) => host.discardPipelineProposal(name),
+    discard: async (name) => !pathLikeParam(name) && (await host.discardPipelineProposal(name)),
   };
 }

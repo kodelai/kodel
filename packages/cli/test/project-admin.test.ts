@@ -8,6 +8,7 @@ import {
   readdir,
   readFile,
   realpath,
+  rename,
   rm,
   stat,
   symlink,
@@ -983,6 +984,153 @@ describe("settings", () => {
     });
   });
 
+  const SERVE = [
+    "version: 1",
+    "# how the node takes tasks",
+    "serve:",
+    "  stalled_after_s: 600",
+    "  start:",
+    "    - pipeline: fix   # bugs first",
+    "      engine: codex",
+    "      match: { priority: [high] }",
+    "    - pipeline: dev",
+    "",
+  ].join("\n");
+  /** Pipelines in the place the project reads them from, so that a rule can name them. */
+  const withPipelines = async (...names: string[]) => {
+    const view = await admin().settings("app");
+    if (!view.ok) throw new Error("no settings");
+    await mkdir(view.pipelines.folder, { recursive: true });
+    for (const name of names) {
+      await writeFile(
+        join(view.pipelines.folder, `${name}.yaml`),
+        PIPELINE.replace("name: one", `name: ${name}`),
+      );
+    }
+  };
+  const nodeConfig = () => readFile(join(base, "projects", "app", "config.yaml"), "utf8");
+
+  test("pscr_e_settings_read_the_serve_start_rules_in_order", async () => {
+    await registered(SERVE);
+    expect(await admin().settings("app")).toMatchObject({
+      ok: true,
+      settings: {
+        serve: {
+          start: [
+            { pipeline: "fix", engine: "codex", match: { priority: ["high"] } },
+            { pipeline: "dev" },
+          ],
+        },
+      },
+    });
+    // No rule written is not an empty list (`docs/serve.md`, "No `start` at all").
+    await rm(join(base, "projects", "app", "config.yaml"));
+    const none = await admin().settings("app");
+    expect(none.ok && none.settings.serve).toEqual({});
+  });
+
+  test("pscr_e_settings_write_the_serve_start_rules_and_keep_their_engine", async () => {
+    const root = await registered(SERVE);
+    await withPipelines("fix", "dev");
+    const before = await tree(root);
+    const answer = await admin().setSettings("app", {
+      serve: {
+        start: [
+          { pipeline: "dev", match: { source: ["local"], approval: "any" } },
+          { pipeline: "fix", engine: "codex", match: { priority: ["high"] } },
+        ],
+      },
+    });
+    expect(answer).toMatchObject({
+      ok: true,
+      settings: {
+        serve: {
+          start: [
+            { pipeline: "dev", match: { source: ["local"], approval: "any" } },
+            { pipeline: "fix", engine: "codex" },
+          ],
+        },
+      },
+    });
+    const text = await nodeConfig();
+    // The rest of the block and the comments of the file stay; the checkout is not touched.
+    expect(text).toContain("# how the node takes tasks");
+    expect(text).toContain("stalled_after_s: 600");
+    expect(text.indexOf("pipeline: dev")).toBeLessThan(text.indexOf("pipeline: fix"));
+    expect(await tree(root)).toEqual(before);
+    // A change of another key keeps the rules.
+    await admin().setSettings("app", { agents: { max_waiting: 2 } });
+    expect((await admin().settings("app")).ok && (await nodeConfig())).toContain("pipeline: dev");
+    // An empty list is written as one (start nothing); null takes the key away (no rule).
+    expect(await admin().setSettings("app", { serve: { start: [] } })).toMatchObject({
+      settings: { serve: { start: [] } },
+    });
+    expect(await nodeConfig()).toContain("start: []");
+    const cleared = await admin().setSettings("app", { serve: { start: null } });
+    expect(cleared.ok && cleared.settings.serve).toEqual({});
+    expect(await nodeConfig()).not.toContain("start");
+    expect(await nodeConfig()).toContain("stalled_after_s: 600");
+  });
+
+  test("pscr_e_a_bad_serve_start_rule_is_refused_with_the_schema_words", async () => {
+    await registered(SERVE);
+    await withPipelines("fix", "dev");
+    const was = await nodeConfig();
+    expect(
+      await admin().setSettings("app", { serve: { start: [{ pipeline: "nope" }] } }),
+    ).toMatchObject({ ok: false, status: 422, code: "settings_invalid" });
+    expect(
+      await admin().setSettings("app", {
+        serve: { start: [{ pipeline: "dev", match: { source: ["jira"] } }] },
+      }),
+    ).toMatchObject({ ok: false, status: 422, code: "settings_invalid" });
+    expect(
+      await admin().setSettings("app", {
+        serve: { start: [{ pipeline: "dev", match: { colour: ["red"] } }] },
+      } as never),
+    ).toMatchObject({ ok: false, status: 400 });
+    // The rules name pipelines of a place: a move of the place is a save of its own.
+    expect(
+      await admin().setSettings("app", {
+        pipelines: { store: "project" },
+        serve: { start: [{ pipeline: "dev" }] },
+      }),
+    ).toMatchObject({ ok: false, status: 422 });
+    expect(await nodeConfig()).toBe(was);
+  });
+
+  test("pscr_e_the_serve_start_rules_change_no_other_block_of_the_config", async () => {
+    const others = [
+      "engines:",
+      "  claude: { worker: sdk }",
+      "decisions:",
+      "  agent: { start_task: false }",
+      "commands:",
+      "  test: bun test",
+      "",
+    ].join("\n");
+    await registered(`${SERVE}${others}`);
+    await withPipelines("fix", "dev");
+    expect(
+      await admin().setSettings("app", { serve: { start: [{ pipeline: "dev" }] } }),
+    ).toMatchObject({ ok: true });
+    expect(await nodeConfig()).toContain(others);
+  });
+
+  test("pscr_e_serve_start_is_written_only_in_the_projects_own_folder_of_the_node", async () => {
+    await registered(SERVE);
+    await withPipelines("fix", "dev");
+    // The folder of the project under the state base is a link elsewhere: the rules are not written through it.
+    const folder = join(base, "projects", "app");
+    const moved = join(tmp, "elsewhere");
+    await rename(folder, moved);
+    await symlink(moved, folder);
+    const was = await readFile(join(moved, "config.yaml"), "utf8");
+    const answer = await admin().setSettings("app", { serve: { start: [{ pipeline: "dev" }] } });
+    expect(answer.ok).toBe(false);
+    expect(await readFile(join(moved, "config.yaml"), "utf8")).toBe(was);
+  });
+
   test("yx58_a_save_of_the_settings_keeps_the_grants_of_connectors", async () => {
     await registered();
     const file = join(base, "projects", "app", "settings.yaml");
@@ -996,22 +1144,22 @@ describe("settings", () => {
   test("ph1exec_the_limits_of_a_projects_agents_are_set_at_the_host", async () => {
     const root = await registered();
     expect(await admin().settings("app")).toMatchObject({
-      settings: { agents: { max_runs: 1, max_parallel: 8 } },
+      settings: { agents: { max_waiting: 1, max_parallel: 8 } },
     });
     // Only the keys given change, and a change of the tasks keeps the limits (and the other way round).
-    expect(await admin().setSettings("app", { agents: { max: 3, max_runs: 2 } })).toMatchObject({
+    expect(await admin().setSettings("app", { agents: { max: 3, max_waiting: 2 } })).toMatchObject({
       ok: true,
-      settings: { agents: { max: 3, max_runs: 2, max_parallel: 8 } },
+      settings: { agents: { max: 3, max_waiting: 2, max_parallel: 8 } },
     });
     expect(await admin().setSettings("app", { tasks: { store: "project" } })).toMatchObject({
-      settings: { tasks: { store: "project" }, agents: { max: 3, max_runs: 2 } },
+      settings: { tasks: { store: "project" }, agents: { max: 3, max_waiting: 2 } },
     });
     // `max: null` takes the cap away.
     const cleared = await admin().setSettings("app", { agents: { max: null } });
-    expect(cleared.ok && cleared.settings.agents).toEqual({ max_runs: 2, max_parallel: 8 });
+    expect(cleared.ok && cleared.settings.agents).toEqual({ max_waiting: 2, max_parallel: 8 });
     expect(cleared.ok && cleared.settings.tasks.store).toBe("project");
     // Out of bounds, or a key the host does not keep: refused, nothing written.
-    for (const agents of [{ max: 0 }, { max_runs: 65 }, { max_workers: 2 }, {}]) {
+    for (const agents of [{ max: 0 }, { max_waiting: 65 }, { max_workers: 2 }, {}]) {
       expect(await admin().setSettings("app", { agents } as never)).toMatchObject({
         ok: false,
         code: "bad_request",

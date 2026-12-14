@@ -13,6 +13,7 @@ import type {
   KeptOutput,
   Owners,
   Redactor,
+  ReviewUsage,
   RunStore,
   SnapshotKey,
   Wake,
@@ -23,7 +24,7 @@ import { GATE_COMMENTS_HEADING } from "./engine-launch";
 import { KodelError } from "./errors";
 import type { ExecutorRecord } from "./executor";
 import type { PipelineSpec } from "./pipeline";
-import { type RedactRule, redactText } from "./redact";
+import { type RedactRule, redactDeep, redactText } from "./redact";
 import { defaultRegistry, type Registry } from "./registry";
 import { evaluateResult, evaluateReview, rowsToCsv, validateReport } from "./result";
 import {
@@ -100,6 +101,10 @@ export function redactRunEvent(event: RunEvent, rules: RedactRule[]): RunEvent {
   // The command line a manager ran; only that event's: a check's `command` is the pipeline's own text.
   if (copy.type === "manager_command" && typeof copy.command === "string") {
     copy.command = redactText(copy.command, rules);
+  }
+  // What a code host reported (a pull request, its checks) is the host's text from outside, field by field.
+  if (copy.type === "work_finished" && typeof copy.result === "object" && copy.result !== null) {
+    copy.result = redactDeep(copy.result, rules);
   }
   // The words the agent says the person gave it are the agent's input like any other text.
   const by = copy.byAgent;
@@ -185,7 +190,7 @@ export function judgeCheck(
   effect: CheckEffect,
   facts: CheckFacts,
   rules: RedactRule[],
-): CheckVerdict & KeptOutput & { findings?: string[]; broken?: boolean } {
+): CheckVerdict & KeptOutput & { findings?: string[]; broken?: boolean; usage?: ReviewUsage } {
   switch (facts.kind) {
     case "command": {
       const timeout = (effect.params.timeout as number | undefined) ?? DEFAULT_COMMAND_TIMEOUT_S;
@@ -213,16 +218,22 @@ export function judgeCheck(
       return { ...facts.verdict, ...keptFields(facts.verdict, rules) };
     case "review": {
       const valid = validateReport(facts.report, effect.params);
+      const usage = facts.usage === undefined ? {} : { usage: facts.usage };
       if (!valid.ok) {
-        return { passed: false, broken: true, reason: `the reviewer's report: ${valid.message}` };
+        return {
+          passed: false,
+          broken: true,
+          reason: `the reviewer's report: ${valid.message}`,
+          ...usage,
+        };
       }
       // An incomplete report is no judgement: the reviewer did not finish, and the author cannot fix that.
       if (valid.report.completeness !== "complete") {
         const verdict = evaluateResult(valid.report, effect.params);
-        return { passed: false, broken: true, reason: redactText(verdict.reason, rules) };
+        return { passed: false, broken: true, reason: redactText(verdict.reason, rules), ...usage };
       }
       const verdict = evaluateReview(valid.report, effect.params);
-      return { ...verdict, reason: redactText(verdict.reason, rules) };
+      return { ...verdict, reason: redactText(verdict.reason, rules), ...usage };
     }
     case "broken":
       return { passed: false, broken: true, reason: redactText(facts.reason, rules) };
@@ -618,11 +629,26 @@ export class RunLoop {
           ...(specHash === undefined ? {} : { specHash }),
           ...(verdict.findings === undefined ? {} : { findings: verdict.findings }),
           ...(verdict.broken === true ? { broken: true } : {}),
+          ...(verdict.usage === undefined ? {} : { usage: verdict.usage }),
         };
       }
-      case "run_host":
+      case "run_host": {
         if (executor.host === undefined) throw new Error("this host has no code host");
-        return executor.host(effect, context);
+        const done = await executor.host(effect, context);
+        if (done?.type !== "work_finished") return done;
+        // Kept output only in the shapes the journal expects, as for a command's work.
+        const { output, output_error, ...rest } = done;
+        return {
+          ...rest,
+          ...keptFields(
+            {
+              ...(output === undefined ? {} : { output }),
+              ...(output_error === undefined ? {} : { output_error }),
+            },
+            this.rules,
+          ),
+        };
+      }
     }
   }
 
@@ -873,6 +899,8 @@ export class RunLoop {
     if (!visit) return { status: "none" };
     const live = liveClaim(after.nodes[node], now);
     if (live === undefined) {
+      // A run marked to stop hands no step out: the mark held it back, not the cap, and `none` says the run stopped.
+      if (after.stopAfterStep !== undefined) return { status: "none" };
       // Held back by the cap, not by a holder: the machine left the step as it was.
       const held = after.active.filter(
         (v) => v.phase === "agent" && liveClaim(after.nodes[v.node], now) !== undefined,

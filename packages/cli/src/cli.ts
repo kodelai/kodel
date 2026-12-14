@@ -5,7 +5,7 @@
  * type them; the deny rules in the agent's settings are a second line, not the only one.
  */
 
-import { appendFile, mkdir, realpath, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import {
   type AddedProject,
@@ -49,6 +49,7 @@ import {
   readRegistry,
   readServeStatus,
   readWorkspaceRecord,
+  realPath,
   removeProject,
   removeProjectRepository,
   removeWorkspace,
@@ -170,7 +171,8 @@ import { NODE_DRAIN_MS, NODE_EXIT_REFUSED } from "./node/daemon";
 import type { InProcessExecutor } from "./node/executor";
 import { plain, UNSAFE_CODES } from "./plain";
 import { registerPluginCommands } from "./plugin-commands";
-import { stopRunAfterStep } from "./stop-run";
+import { registerQueueCommands } from "./queue-command";
+import { stopRefusal, stopRunAfterStep } from "./stop-run";
 import { formatTable } from "./table";
 import {
   formatFailure,
@@ -179,6 +181,7 @@ import {
   formatTask,
   formatTaskTable,
 } from "./task-format";
+import { PAIRING_NO_LIMIT_MS } from "./web/devices";
 import { workerGoneLine, workerRunOf } from "./worker-launcher";
 import { workerStatusOf } from "./worker-launcher-session";
 
@@ -1027,7 +1030,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     const worktrees = async () => {
       // A project of several repositories gives its sessions a workspace of clones too (TASK-WS).
       const identity = await readProjectIdentity(root, environment).catch(() => undefined);
-      const clones = clonesOf(identity, await realpath(root));
+      const clones = clonesOf(identity, await realPath(root));
       return new GitWorktreeProvider(root, (await loadConfig(dataDir)).worktree, {
         stateBase: resolveBase(environment),
         env: { KODEL_SANDBOX: process.env.KODEL_SANDBOX, ...environment },
@@ -1122,6 +1125,14 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           platform: process.platform,
         });
         return found.filter((e) => e.found).map((e) => e.name);
+      },
+      facts: async () => {
+        const { engineFacts } = await import("./engine-facts");
+        return engineFacts({
+          base: resolveBase(environment),
+          environment: process.env,
+          platform: process.platform,
+        });
       },
       redact: (text) => h.historyRedact(text),
     });
@@ -1833,12 +1844,15 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
   /** `kodel mcp --role manager --node --session-required`: the server of a manager session of the node. */
   /** The server of a session that develops a plugin on the node (TASK-YX58): run by its holder, outside the sandbox. */
   async function servePluginDev(plugin: string): Promise<void> {
+    const { PLUGIN_ID } = await import("@kodel-ai/pipeline-core/plugins");
+    if (!PLUGIN_ID.test(plugin))
+      throw new UserError(`--plugin takes a plugin's id, not "${plain(plugin)}"`);
     const environment = env.environment ?? process.env;
     const base = resolveBase(environment);
     const { devPaths, listVersions, snapshotDevPlugin, tryPluginTool } = await import(
       "@kodel-ai/local"
     );
-    const { createPluginDevServer } = await import("./plugin-dev-server");
+    const { createPluginDevServer, pluginTrySandbox } = await import("./plugin-dev-server");
     const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js");
     const work = devPaths(base, plugin).work;
     const server = createPluginDevServer({
@@ -1862,13 +1876,15 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           await snap.dispose();
         }
       },
-      tryTool: (input) =>
+      // The agent's code: a private copy of the folder, in the node's sandbox, never with this holder's rights.
+      tryTool: async (input) =>
         tryPluginTool({
           folder: work,
           tool: input.tool,
           args: input.args,
           ...(input.options === undefined ? {} : { options: input.options }),
           hostEnv: environment,
+          sandbox: await pluginTrySandbox(base, environment),
           signal: input.signal,
         }),
       versions: async () =>
@@ -2703,6 +2719,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     )
     .option("--demo", "serve sample runs on the page; reads and writes no registry and no record")
     .option(
+      "--pairing-ttl <minutes>",
+      'how long the pairing code shown at the start lives, in minutes, or "never" (still one use); 5 by default',
+    )
+    .option(
       "--self-update <channel>",
       "let a paired device update this node's kodel from npm (alpha, beta or stable); only under a service manager that starts it again after exit 75",
     )
@@ -2715,13 +2735,25 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         mcp?: boolean;
         demo?: boolean;
         selfUpdate?: string;
+        pairingTtl?: string;
       }) => {
         const environment = env.environment ?? process.env;
         const platform = (env.platform ?? process.platform) as NodeJS.Platform;
+        const pairingTtlMs =
+          opts.pairingTtl === undefined
+            ? undefined
+            : opts.pairingTtl === "never"
+              ? PAIRING_NO_LIMIT_MS
+              : /^[1-9][0-9]{0,6}$/.test(opts.pairingTtl)
+                ? Number(opts.pairingTtl) * 60_000
+                : Number.NaN;
         const refuse = (message: string) => {
           env.err(`kodel: ${plain(message)}\n`);
           exitCode = NODE_EXIT_REFUSED;
         };
+        if (pairingTtlMs !== undefined && Number.isNaN(pairingTtlMs)) {
+          return refuse(`--pairing-ttl takes minutes (1 or more) or never, not ${opts.pairingTtl}`);
+        }
         // An agent cannot start a node of its own (Principle 6): the mark and the session say so.
         if (environment.KODEL_ENGINE !== undefined) {
           return refuse(
@@ -2783,12 +2815,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         const { runNode } = await import("./daemon-command");
         const { openProjectRuntime } = await import("./node/runtime");
         const webs = new Map<string, import("./web/node-web").NodeWebProject>();
-        const auditFile = join(base, "web", "audit.log");
+        let dispatcher: import("./node/dispatcher").DispatcherService | undefined;
+        const { auditAppender } = await import("./audit-log");
+        const appendAudit = auditAppender(join(base, "web", "audit.log"), env.err);
         const audit = (line: string) => {
-          const stamped = `${new Date().toISOString()} ${plain(line)}`;
-          void mkdir(join(base, "web"), { recursive: true, mode: 0o700 })
-            .then(() => appendFile(auditFile, `${stamped}\n`, { mode: 0o600 }))
-            .catch(() => undefined);
+          void appendAudit(`${new Date().toISOString()} ${plain(line)}`);
         };
         const started = Date.now();
         const build = `${BUILD.version}+${BUILD.commit}`;
@@ -2848,6 +2879,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
               log,
               webs,
               queue,
+              // The node's Dispatcher (TASK-NBWQ), made with the page below: a want before it exists waits a cycle.
+              dispatch: { want: (want) => dispatcher?.portOf(entry.id).want(want) },
             }),
           startWeb: async (node) => {
             // The conversations with a manager of the node: built once, with the node. Not on Windows, which has no sessions.
@@ -2949,9 +2982,93 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 now: Date.now,
               });
             }
+            // The node's analyzer (TASK-JVAR): it reads the projects through their pages' own sources.
+            let analysisChanged: ((id: string) => void) | undefined;
+            const analysis =
+              platform === "win32"
+                ? undefined
+                : await (async () => {
+                    const { createAnalyzerService } = await import("./node/analyzer");
+                    const { analyzerProjectOf } = await import("./node/analyzer-projects");
+                    const { commandSandbox } = await import("@kodel-ai/local");
+                    const sandboxOf = commandSandbox({ stateBase: base, env: environment });
+                    return createAnalyzerService({
+                      base,
+                      env: environment,
+                      now: Date.now,
+                      sandbox: () => sandboxOf(),
+                      log: (line) => io.out(`${new Date().toISOString()} ${plain(line)}\n`),
+                      changed: (id) => analysisChanged?.(id),
+                      projects: () =>
+                        (node()?.projects() ?? []).flatMap((view) => {
+                          const web = webs.get(view.id);
+                          const open = view.state === "active" || view.state === "idle";
+                          return open && web !== undefined
+                            ? [analyzerProjectOf({ view, web, base, environment })]
+                            : [];
+                        }),
+                    });
+                  })();
+            // The Queue of the node's projects (TASK-NBWQ): read and changed by the window, a manager and the terminal alike.
+            const { createQueueService } = await import("./node/queue-service");
+            const queueService = createQueueService({
+              base,
+              env: environment,
+              wake: () => node()?.wake(),
+              projects: () =>
+                (node()?.projects() ?? []).map((view) => ({
+                  id: view.id,
+                  root: view.path,
+                  ...(view.autostart === undefined ? {} : { autostart: view.autostart }),
+                  isOpen: async (key: string) => {
+                    const web = webs.get(view.id);
+                    if (web?.api.task === undefined) return undefined;
+                    const slot = await web.api.task(key).catch(() => undefined);
+                    if (slot === undefined || slot.status === "loading") return undefined;
+                    // A task the project cannot read is not one of its open tasks.
+                    if (slot.status === "failed") return false;
+                    return slot.card.state !== "done";
+                  },
+                })),
+            });
+            // The Dispatcher of the node's projects (TASK-NBWQ): it analyzes through the analyzer and asks its engine.
+            if (platform !== "win32") {
+              const { createDispatcherService } = await import("./node/dispatcher");
+              const { commandSandbox, readAgentLimits } = await import("@kodel-ai/local");
+              const { analyzerProjectOf } = await import("./node/analyzer-projects");
+              const sandboxOf = commandSandbox({ stateBase: base, env: environment });
+              dispatcher = createDispatcherService({
+                base,
+                env: environment,
+                now: Date.now,
+                sandbox: () => sandboxOf(),
+                ...(analysis === undefined ? {} : { analysis }),
+                log: (line) => io.out(`${new Date().toISOString()} ${plain(line)}\n`),
+                wake: () => node()?.wake(),
+                projectOf: (id) => {
+                  const view = node()
+                    ?.projects()
+                    .find((p) => p.id === id);
+                  const web = webs.get(id);
+                  if (view === undefined || web === undefined) return undefined;
+                  const reads = analyzerProjectOf({ view, web, base, environment });
+                  return {
+                    id,
+                    root: view.path,
+                    folder: reads.folder,
+                    task: reads.task,
+                    agents: async () =>
+                      (await readAgentLimits(view.path, environment)).limits.max ?? 1,
+                  };
+                },
+              });
+            }
             const opened = await startNodeWeb(io, {
+              queue: queueService,
               ...listen,
+              ...(pairingTtlMs === undefined ? {} : { pairingTtlMs }),
               ...(selfUpdate === undefined ? {} : { selfUpdate }),
+              ...(analysis === undefined ? {} : { analysis }),
               // The node's record is held by now, so no other node is judging this socket; not on Windows.
               ...(platform === "win32" ? {} : { localSignIn: { platform } }),
               admin: adminOnceReady(
@@ -3078,6 +3195,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
               },
             });
             url = opened.url;
+            analysisChanged = (id) => opened.projectChanged(id);
             return opened;
           },
         });
@@ -3537,7 +3655,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     .option("--json", "the records as JSON")
     .action(async (opts: { all?: boolean; json?: boolean }) => {
       const base = resolveBase(env.environment ?? process.env);
-      const project = opts.all === true ? undefined : await realpath((await locateFromCwd()).root);
+      const project = opts.all === true ? undefined : await realPath((await locateFromCwd()).root);
       const found = listWorkspaceRecords(base, project).filter((w) => w.status !== "deleted");
       if (opts.json === true) {
         env.out(`${JSON.stringify(found, null, 2)}\n`);
@@ -3588,12 +3706,27 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         },
         platform: env.platform ?? process.platform,
       });
-      const liveUsers = async (r: WorkspaceRecord) => liveUsersAmong(r, await occupants());
+      // Who works there that cannot be told is not "nobody": refused, unless the person removes it anyway (--force),
+      // as the window's removal does.
+      let unreadable: string | undefined;
+      const liveUsers = async (r: WorkspaceRecord) => {
+        try {
+          return liveUsersAmong(r, await occupants());
+        } catch (error) {
+          unreadable = error instanceof Error ? error.message : String(error);
+          if (opts.force === true) return [];
+          throw new UserError(
+            `who works in workspace ${plain(id)} cannot be told (${plain(unreadable)}): end them first, or remove it anyway (--force)`,
+          );
+        }
+      };
       const live = await liveUsers(record);
       const branches = record.repos.map((r) => plain(r.branch.replace(/^refs\/heads\//, "")));
       await mustConfirm(
         `Remove workspace ${plain(id)} (${plain(record.path)})?${
           live.length > 0 ? ` ${live.map(workspaceUserLabel).join(", ")} still work there.` : ""
+        }${
+          unreadable === undefined ? "" : ` Who works there cannot be told (${plain(unreadable)}).`
         } ${
           opts.deleteBranch === true
             ? `Its branch ${branches.join(", ")} is deleted too, with commits not pushed.`
@@ -4050,15 +4183,18 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       (value: string, all: string[] = []) => [...all, value],
     )
     .option(
-      "--comment <comment>",
-      "a comment to a question, as Q-1=text (repeat it)",
+      "--other <answer>",
+      "your own answer to a question, in place of its options, as Q-1=text (repeat it)",
       (value: string, all: string[] = []) => [...all, value],
     )
-    .option("--reply <text>", "your answer to the message, in your words")
+    .option(
+      "--reply <text>",
+      "your answer to the message, in your words (for the engine's question: your words for the author)",
+    )
     .action(
       async (
         runId: string,
-        opts: { node?: string; choice?: string[]; comment?: string[]; reply?: string },
+        opts: { node?: string; choice?: string[]; other?: string[]; reply?: string },
       ) => {
         requireHuman();
         const run = await openRun(await host(), runId);
@@ -4099,9 +4235,16 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             }),
           );
         const choices = pairs(opts.choice, "--choice");
-        const comments = pairs(opts.comment, "--comment");
+        const others = pairs(opts.other, "--other");
+        const engineAsks = asked?.from === "engine";
+        if (engineAsks && others.size > 0) {
+          throw new UserError(
+            "the engine's question takes one of its options; put your words for the author in --reply",
+          );
+        }
         const ask = env.readLine;
-        const flagsOnly = opts.choice !== undefined || opts.reply !== undefined;
+        const flagsOnly =
+          opts.choice !== undefined || opts.other !== undefined || opts.reply !== undefined;
         for (const q of questions) {
           env.out(`${q.id}. ${plain(q.question)}\n`);
           if (q.context !== undefined) env.out(`   ${plain(q.context)}\n`);
@@ -4113,33 +4256,54 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             );
           }
           if (!flagsOnly && ask !== undefined) {
+            // An option's id picks it; anything else is the person's own answer (not for the engine's question).
+            const prompt = engineAsks
+              ? `Your choice [${q.recommendation}]: `
+              : `Your choice [${q.recommendation}], or your own answer: `;
             for (;;) {
-              const typed = (await ask(`Your choice [${q.recommendation}]: `)).trim();
+              const typed = (await ask(prompt)).trim();
               if (typed === "") break;
               if (q.options.some((o) => o.id === typed)) {
                 choices.set(q.id, typed);
+                break;
+              }
+              if (!engineAsks) {
+                others.set(q.id, typed);
                 break;
               }
               env.out(
                 `  there is no option ${plain(typed)}; type one of ${q.options.map((o) => o.id).join(", ")}\n`,
               );
             }
-            const comment = (await ask("Comment (Enter to skip): ")).trim();
-            if (comment !== "") comments.set(q.id, comment);
           }
           env.out("\n");
         }
         let reply = opts.reply;
-        if (reply === undefined && !flagsOnly && ask !== undefined) {
-          const typed = (await ask("Your answer to the message (Enter to skip): ")).trim();
+        // The free answer: to the agent's message, or, at the engine's question, the words for the author of a
+        // step that goes back (accepting the check sends nothing to the author).
+        const engineChoice = choices.get(questions[0]?.id ?? "") ?? questions[0]?.recommendation;
+        const wantsReply = engineAsks ? engineChoice !== "accept" : true;
+        if (reply === undefined && !flagsOnly && ask !== undefined && wantsReply) {
+          const typed = (
+            await ask(
+              engineAsks
+                ? "Your words for the author (Enter to skip): "
+                : questions.length === 0
+                  ? "Your answer: "
+                  : "Anything else for the agent, in your words (Enter to skip): ",
+            )
+          ).trim();
           if (typed !== "") reply = typed;
+        }
+        for (const key of [...choices.keys()].filter((k) => others.has(k))) {
+          throw new UserError(`${key} is answered with --choice or with --other, not both`);
         }
         const answers = questions.map((q) => ({
           question: q.id,
           ...(choices.has(q.id) ? { option: choices.get(q.id) } : {}),
-          ...(comments.has(q.id) ? { comment: comments.get(q.id) } : {}),
+          ...(others.has(q.id) ? { other: others.get(q.id) } : {}),
         }));
-        for (const key of [...choices.keys(), ...comments.keys()]) {
+        for (const key of [...choices.keys(), ...others.keys()]) {
           if (!questions.some((q) => q.id === key))
             throw new UserError(`there is no question ${key}`);
         }
@@ -4592,28 +4756,24 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     .action(async (runId: string) => {
       requireHuman();
       const run = await openRun(await host(), runId);
-      const owner = await run.foreignRoot().catch(() => undefined);
-      if (owner !== undefined) {
-        throw new UserError(
-          `run ${plain(runId)} belongs to the checkout at ${plain(owner)}; it is stopped from there`,
+      // The checks and the write are the page's (`stopRunAfterStep`); the command asks the person in between.
+      const said = async (view: Awaited<ReturnType<typeof stopRunAfterStep>>): Promise<void> => {
+        if (view.status === "refused") {
+          throw new UserError(`run ${plain(runId)}: ${plain(view.reason)} (${plain(view.code)})`);
+        }
+        const now = await run.state();
+        env.out(
+          `${runId}: ${view.status === "already" ? `already marked to stop after its step; ${describeRun(now)}` : stopLine(now)}\n`,
         );
-      }
+      };
       const seen = await run.state();
-      if (seen.status !== "running" && seen.status !== "paused") {
-        throw new UserError(`run ${plain(runId)} is over (${plain(seen.status)}); nothing to stop`);
-      }
-      if (seen.stopAfterStep !== undefined) {
-        env.out(`${runId}: already marked to stop after its step; ${describeRun(seen)}\n`);
-        return;
-      }
+      const early = await stopRefusal(run, seen);
+      if (early !== undefined) return said(early);
       const named = seen.slug === undefined ? "" : ` (${plain(seen.slug)})`;
       await mustConfirm(
         `Stop run ${plain(runId)}${named} after its current step? The agent finishes the step it is on and stops; a gate or a pause that waits stays. kodel resume ${plain(runId)} lets it go on.`,
       );
-      const decision = await run.stopAfterStep();
-      if (!decision.ok)
-        throw new UserError(`${decision.error.code}: ${plain(decision.error.message)}`);
-      env.out(`${runId}: ${stopLine(decision.state)}\n`);
+      await said(await stopRunAfterStep(run));
     });
 
   runGroup
@@ -4819,6 +4979,15 @@ Examples:
     return fields;
   }
 
+  registerQueueCommands(program, {
+    out: env.out,
+    environment: env.environment ?? {},
+    root: async () => (await project()).root,
+    requireHuman: () => requireHuman(),
+    fail: (message: string): never => {
+      throw new UserError(message);
+    },
+  });
   registerAgentCommands(program, withPlural, {
     cwd: env.cwd,
     out: env.out,
@@ -4856,6 +5025,7 @@ Examples:
   registerConnectorCommands(program, {
     out: env.out,
     environment: env.environment ?? {},
+    cwd: env.cwd,
     root: async () => (await project()).root,
     fail: (message: string): never => {
       throw new UserError(message);

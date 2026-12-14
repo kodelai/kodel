@@ -55,7 +55,9 @@ export const SCOPE = [
   { method: "GET", path: "/v1/managers/{manager}/events", auth: "device" },
   { method: "POST", path: "/v1/managers/{manager}/send", auth: "device" },
   { method: "POST", path: "/v1/managers/{manager}/interrupt", auth: "device" },
-  { method: "POST", path: "/v1/managers/{manager}/model", auth: "device" },
+  { method: "POST", path: "/v1/managers/{manager}/options", auth: "device" },
+  { method: "GET", path: "/v1/node/manager", auth: "device" },
+  { method: "POST", path: "/v1/node/manager", auth: "device" },
   { method: "POST", path: "/v1/managers/{manager}/stop", auth: "device" },
   // The voice of a conversation (`docs/voice.md`): a WebSocket, the node's only one; its Origin is checked as a write's.
   { method: "GET", path: "/v1/managers/{manager}/voice", auth: "device" },
@@ -133,6 +135,12 @@ export const SCOPE = [
   // outside a plugin's trust and only a person changes.
   { method: "GET", path: `${P}/plugins/doctor`, auth: "device" },
   { method: "POST", path: `${P}/sources/{source}/policies`, auth: "device" },
+  // The selection of a task source (TASK-NXKZ): the fields, values and count its form asks for (POST: the body may
+  // carry a source that is not added yet), and the person's change of it.
+  { method: "POST", path: `${P}/source-query/fields`, auth: "device" },
+  { method: "POST", path: `${P}/source-query/values`, auth: "device" },
+  { method: "POST", path: `${P}/source-query/count`, auth: "device" },
+  { method: "POST", path: `${P}/sources/{source}/selection`, auth: "device" },
   // The secrets of a project (TASK-PSBC): written by the person, used by name, never sent back.
   { method: "GET", path: `${P}/secrets`, auth: "device" },
   { method: "POST", path: `${P}/secrets`, auth: "device" },
@@ -214,6 +222,14 @@ export const SCOPE = [
   { method: "GET", path: `${P}/proposals/{name}`, auth: "device" },
   { method: "POST", path: `${P}/proposals/{name}/accept`, auth: "device" },
   { method: "POST", path: `${P}/proposals/{name}/discard`, auth: "device" },
+  // The analyzer of the project (TASK-JVAR): what it keeps of the Backlog, a person's requests and its settings.
+  { method: "GET", path: `${P}/analysis`, auth: "device" },
+  { method: "POST", path: `${P}/analysis`, auth: "device" },
+  { method: "POST", path: `${P}/analysis/stop`, auth: "device" },
+  { method: "GET", path: `${P}/analysis/{key}`, auth: "device" },
+  // The project's Queue and its Autostart (TASK-NBWQ): a person's, from a paired device.
+  { method: "GET", path: `${P}/queue`, auth: "device" },
+  { method: "POST", path: `${P}/queue`, auth: "device" },
   { method: "GET", path: `${P}/tasks`, auth: "device" },
   { method: "POST", path: `${P}/tasks`, auth: "device" },
   { method: "GET", path: `${P}/tasks/{key}`, auth: "device" },
@@ -299,6 +315,10 @@ export const PLUGIN_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   `POST ${P}/plugins/{plugin}/untrust`,
   `GET ${P}/plugins/doctor`,
   `POST ${P}/sources/{source}/policies`,
+  `POST ${P}/source-query/fields`,
+  `POST ${P}/source-query/values`,
+  `POST ${P}/source-query/count`,
+  `POST ${P}/sources/{source}/selection`,
   `GET ${P}/secrets`,
   `POST ${P}/secrets`,
   `DELETE ${P}/secrets/{name}`,
@@ -337,6 +357,18 @@ export const PLUGIN_DEV_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "POST /v1/node/plugins/dev/{plugin}/sessions/{session}/interrupt",
   "POST /v1/node/plugins/dev/{plugin}/sessions/{session}/stop",
 ]);
+/** The routes of a project's analyzer: answered by the node's analyzer (`node/analyzer.ts`, TASK-JVAR). */
+export const ANALYSIS_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  `GET ${P}/analysis`,
+  `POST ${P}/analysis`,
+  `POST ${P}/analysis/stop`,
+  `GET ${P}/analysis/{key}`,
+]);
+/** The routes of a project's Queue: answered by the node's Queue service (`node/queue-service.ts`, TASK-NBWQ). */
+export const QUEUE_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  `GET ${P}/queue`,
+  `POST ${P}/queue`,
+]);
 export const isMcpRoute = (key: RouteKey): boolean => key.endsWith(" /v1/node/mcp");
 /** The routes of the node's MCP access: answered by `web/mcp-access.ts`. */
 export const MCP_ACCESS_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
@@ -346,6 +378,20 @@ export const MCP_ACCESS_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "POST /v1/node/mcp-tokens/{token}",
   "DELETE /v1/node/mcp-tokens/{token}",
 ]);
+
+/**
+ * Whether a `{name}` of the address, decoded, could be read as a path (`..`, a separator, a control character): no id,
+ * name, key or number of the node's is one, and a route that puts its name into a path would leave its folder with it.
+ * `matchRoute` decodes every `{name}`, so a route that does so refuses such a name itself.
+ */
+export function pathLikeParam(value: string): boolean {
+  if (value === "." || value === ".." || value.includes("/") || value.includes("\\")) return true;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
 
 export type RouteMatch =
   | { found: true; route: Route; key: RouteKey; params: Record<string, string> }

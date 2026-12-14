@@ -50,6 +50,7 @@ const PROBLEM_WORDS: Record<PluginDoctorEntryView["problems"][number]["kind"], s
   secrets: "misses a secret",
   sign_in: "needs the node's GitHub sign-in",
   verify: "is not working",
+  select: "has filters that need attention",
 };
 
 /** The banner of a project's board, or `undefined` when every plugin source is fine. */
@@ -138,11 +139,22 @@ export function optionsFromInputs(
         .map((t) => t.trim())
         .filter((t) => t !== "");
       out[name] =
-        prop.items?.type === "number" || prop.items?.type === "integer" ? items.map(Number) : items;
-    } else if (prop.type === "number" || prop.type === "integer") out[name] = Number(text);
+        prop.items?.type === "number" || prop.items?.type === "integer"
+          ? items.map(numberOrText)
+          : items;
+    } else if (prop.type === "number" || prop.type === "integer") out[name] = numberOrText(text);
     else out[name] = text;
   }
   return out;
+}
+
+/**
+ * A number typed as a number; anything else is sent as typed, never as `NaN` (which JSON writes as `null`), so the
+ * node's check of the options names the field that is wrong.
+ */
+function numberOrText(text: string): number | string {
+  const n = Number(text);
+  return Number.isFinite(n) ? n : text;
 }
 
 /** Where the GitHub plugin bundled with kodel comes from. */

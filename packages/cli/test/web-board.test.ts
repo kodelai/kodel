@@ -52,7 +52,8 @@ describe("board the columns of the home", () => {
     const board = boardOf([
       {
         id: "etude",
-        autostart: ON,
+        // The node's Queue holds T-4 (TASK-NBWQ: only what it says is queued).
+        autostart: { ...ON, queue: ["T-4"] },
         sessions: [
           run("r-run", "running", 10, "T-1"),
           run("r-gate", "waiting", 20, "T-2"),
@@ -162,7 +163,7 @@ describe("board the columns of the home", () => {
     const board = boardOf([
       {
         id: "p",
-        autostart: ON,
+        autostart: { ...ON, queue: ["T-3"] },
         sessions: [
           {
             ...run("r", "waiting", 1, "T-1"),
@@ -317,13 +318,15 @@ describe("zdxq the queue says why it does not start", () => {
   test("zdxq_a_stopped_queue_marks_its_cards_short", () => {
     const pause = { by: "laptop", at: 1 };
     const note = (autostart: AutostartView) => {
-      const [card] = boardOf([{ id: "p", autostart, sessions: [], tasks }]).queue;
+      const [card] = boardOf([
+        { id: "p", autostart: { ...autostart, queue: ["T-1"] }, sessions: [], tasks },
+      ]).queue;
       return card === undefined ? undefined : cardNote(card);
     };
     expect(note({ on: false, setting: true, paused: pause, why: "paused" })).toBe("paused");
     expect(note({ on: false, setting: true, node_paused: pause, why: "paused" })).toBe("paused");
     expect(note({ on: false, setting: false, why: "off" })).toBe("autostart off");
-    const full = { workers: 2, max_workers: 2, runs: 1, max_runs: 3 };
+    const full = { workers: 2, max_workers: 2, waiting: 1, max_waiting: 3 };
     expect(note({ ...ON, full })).toBe("waits for a place");
     expect(note({ on: false, setting: true, why: "no pipeline loads: dev.yaml: bad" })).toBe(
       "stopped",
@@ -359,9 +362,9 @@ describe("zdxq the queue says why it does not start", () => {
       line: dead,
     });
     // The limits.
-    expect(one({ ...ON, full: { workers: 2, max_workers: 2, runs: 1, max_runs: 3 } }).line).toBe(
-      "limit reached: 2 of 2 agents at work",
-    );
+    expect(
+      one({ ...ON, full: { workers: 2, max_workers: 2, waiting: 1, max_waiting: 3 } }).line,
+    ).toBe("limit reached: 2 of 2 agents at work");
     // Every project: the node's button, and the projects that do not start, by name.
     const all = queueHead(
       [
@@ -479,5 +482,48 @@ describe("the board beside the run's window", () => {
     expect(rule(css, ".ws-col > *")).toContain("max-width: 100%");
     expect(rule(css, ".ws-cacts")).toContain("flex-wrap: wrap");
     expect(rule(css, ".ws-cfoot")).toContain("flex-wrap: wrap");
+  });
+});
+
+describe("nbwq the Queue on the board (TASK-NBWQ)", () => {
+  test("nbwq_board_queue_is_members_in_order_with_pins_and_backlog_marks", () => {
+    const tasks = [
+      task("T-1", "todo"),
+      task("T-2", "todo"),
+      task("T-3", "todo"),
+      task("T-4", "todo"),
+    ];
+    const board = boardOf([
+      {
+        id: "p",
+        autostart: {
+          ...ON,
+          queue: ["T-3", "T-1"],
+          members: [
+            { key: "T-3", by: "person", pinned: true },
+            {
+              key: "T-1",
+              by: "dispatcher",
+              pinned: false,
+              why: "T-1 waits after T-3 (dispatcher)",
+            },
+          ],
+          why_not: { "T-2": "held by you", "T-4": "after T-9" },
+          places: { "T-4": 0, "T-2": 1 },
+        },
+        sessions: [],
+        tasks,
+      },
+    ]);
+    expect(ids(board.queue)).toEqual(["T-3", "T-1"]);
+    const [first, second] = board.queue;
+    expect(first?.kind === "task" && first.pinned).toBe(true);
+    expect(second?.kind === "task" && second.by).toBe("dispatcher");
+    expect(second && cardNote(second)).toBe("T-1 waits after T-3 (dispatcher)");
+    // The Backlog in the node's order, each card with why it is not taken; a held one says so.
+    expect(ids(board.backlog)).toEqual(["T-4", "T-2"]);
+    const [after, held] = board.backlog;
+    expect(after && cardNote(after)).toBe("after T-9");
+    expect(held?.kind === "task" && held.held).toBe("held by you");
   });
 });

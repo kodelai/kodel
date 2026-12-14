@@ -2515,7 +2515,7 @@ describe("t47 the default mechanism", () => {
         terminal: true,
       },
     };
-    expect(servePlaces([waiting])).toEqual({ workers: 0, runs: [RUN] });
+    expect(servePlaces([waiting])).toEqual({ workers: 0, waiting: [RUN] });
     expect(
       resumeVerdict(
         { runId: RUN, status: "running", waitsForPerson: true },
@@ -2741,8 +2741,8 @@ describe("t47 the id of a worker's conversation", () => {
       // Its run place: kept until the decision, free from then on. Its worker place: free.
       const place = (records: typeof journal, waits: boolean) =>
         servePlaces([{ ...run(records, waits), canNote: true, noted: [], worker: stopped }]);
-      expect(place(waiting, true), label).toEqual({ workers: 0, runs: [RUN] });
-      expect(place(journal, false), label).toEqual({ workers: 0, runs: [] });
+      expect(place(waiting, true), label).toEqual({ workers: 0, waiting: [RUN] });
+      expect(place(journal, false), label).toEqual({ workers: 0, waiting: [] });
       // A print worker the person stopped is a session that is over (one that exited is not `gone`:
       // the person's stop still keeps it from the daemon).
       const print = through({ status, stop: "person" }, "pipes");

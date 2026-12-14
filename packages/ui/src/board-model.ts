@@ -43,6 +43,11 @@ export type Card =
       stop?: string;
       /** Its last run was canceled: the task is open again, and this card stands for both. */
       canceled?: boolean;
+      /** In the Queue (TASK-NBWQ): pinned, and who put it in. */
+      pinned?: boolean;
+      by?: "person" | "manager" | "autostart" | "dispatcher";
+      /** In the Backlog: the task is held (by whom or why, in the node's words). */
+      held?: string;
     }
   | {
       kind: "run";
@@ -84,10 +89,9 @@ const runColumn = (s: Session): "running" | "waiting" | "done" =>
 const ready = (t: TaskRow): boolean =>
   t.state === "todo" && !t.waitsForApproval && (t.blockedBy?.length ?? 0) === 0;
 
-/** Whether the node would start this task by itself: in its queue when it says one, else every ready task. */
+/** Whether the task is in the node's Queue (TASK-NBWQ): only what the node says; a project that says none has none. */
 const queued = (p: BoardProject, t: TaskRow): boolean =>
-  p.autostart !== undefined &&
-  (p.autostart.queue === undefined ? ready(t) : p.autostart.queue.includes(t.key));
+  p.autostart?.queue?.includes(t.key) === true;
 
 /** The short words on a queued card when it does not start now; absent when it would. */
 function stopOf(a: AutostartView): string | undefined {
@@ -147,30 +151,54 @@ export function boardOf(projects: readonly BoardProject[]): Record<Column, Card[
       if (working.has(task.key)) continue;
       const canceled = reopened.has(task.key) ? { canceled: true } : {};
       if (queued(p, task)) {
-        const stop = p.autostart === undefined ? undefined : stopOf(p.autostart);
+        const member = p.autostart?.members?.find((m) => m.key === task.key);
+        const stop = member?.why ?? (p.autostart === undefined ? undefined : stopOf(p.autostart));
         board.queue.push({
           kind: "task",
           project: p.id,
           task,
           column: "queue",
           ...(stop === undefined ? {} : { stop }),
+          ...(member === undefined ? {} : { pinned: member.pinned, by: member.by }),
           ...canceled,
         });
       } else {
-        // Ready, yet the node's queue does not have it: no rule takes it (several pipelines, a rule's match).
+        // Why Autostart does not take it, as the node says (TASK-NBWQ); a node of before says nothing, and then a ready
+        // task its queue does not have is one no rule takes.
+        const said = p.autostart?.why_not?.[task.key];
         const left =
-          ready(task) && p.autostart?.queue !== undefined && p.autostart.why === undefined;
+          said === undefined &&
+          p.autostart?.why_not === undefined &&
+          ready(task) &&
+          p.autostart?.queue !== undefined &&
+          p.autostart.why === undefined;
+        const stop = said ?? (left ? "no rule starts it" : undefined);
         board.backlog.push({
           kind: "task",
           project: p.id,
           task,
           column: "backlog",
-          ...(left ? { stop: "no rule starts it" } : {}),
+          ...(stop === undefined ? {} : { stop }),
+          ...(said?.startsWith("held") || said?.startsWith("run ") ? { held: said } : {}),
           ...canceled,
         });
       }
     }
   }
+  // The Queue in the node's order, the Backlog in the order the node gives it (TASK-NBWQ); the tracker's otherwise.
+  const orderOf = new Map<string, number>();
+  const placeOf = new Map<string, number>();
+  for (const p of projects) {
+    (p.autostart?.queue ?? []).forEach((key, i) => orderOf.set(`${p.id}\n${key}`, i));
+    for (const [key, place] of Object.entries(p.autostart?.places ?? {})) {
+      placeOf.set(`${p.id}\n${key}`, place);
+    }
+  }
+  const keyOf = (c: Card) => (c.kind === "task" ? `${c.project}\n${c.task.key}` : "");
+  const byMap = (map: Map<string, number>) => (a: Card, b: Card) =>
+    (map.get(keyOf(a)) ?? Number.MAX_SAFE_INTEGER) - (map.get(keyOf(b)) ?? Number.MAX_SAFE_INTEGER);
+  board.queue.sort(byMap(orderOf));
+  if (placeOf.size > 0) board.backlog.sort(byMap(placeOf));
   const since = (c: Card) => (c.kind === "run" ? c.run.since : (c.task.changedAt ?? 0));
   // What waits the longest comes first; what ran last is on top of Done.
   board.waiting.sort((a, b) => since(a) - since(b));
@@ -305,8 +333,8 @@ export const pauseLine = (node: boolean, pause: AutostartPause, clock: (at: numb
   `${node ? "Node paused" : "Paused"} · ${clock(pause.at)}`;
 
 const fullWords = (f: NonNullable<AutostartView["full"]>): string =>
-  f.runs >= f.max_runs
-    ? `limit reached: ${f.runs} of ${f.max_runs} open runs`
+  f.waiting >= f.max_waiting
+    ? `waits for you: ${f.waiting} of ${f.max_waiting} runs are open`
     : `limit reached: ${f.workers} of ${f.max_workers} agents at work`;
 
 /**
@@ -373,3 +401,27 @@ export function queueHead(projects: readonly BoardProject[], all: boolean): Queu
     ...(why === undefined ? {} : { line: why, detail: why }),
   };
 }
+
+/**
+ * Whether the board shows "Where do your tasks come from?" in place of its columns (TASK-NXKZ): it is narrowed to one
+ * project, and that project has read its tasks and has none in any state, no run or session, and no source but
+ * kodel's own. A board of every project never shows it, even when one of them is empty.
+ */
+export function boardIsEmpty(input: {
+  all: boolean;
+  tasks: readonly unknown[] | undefined;
+  sessions: number;
+  sources: readonly { kind: string }[] | undefined;
+}): boolean {
+  return (
+    !input.all &&
+    input.tasks !== undefined &&
+    input.tasks.length === 0 &&
+    input.sessions === 0 &&
+    input.sources !== undefined &&
+    input.sources.every((s) => s.kind === "local")
+  );
+}
+
+/** Where the board leaves the kind of source the person picked, for the settings to open its form with. */
+export const PENDING_SOURCE_KEY = "kodel.pendingSource";

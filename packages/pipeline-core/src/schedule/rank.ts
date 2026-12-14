@@ -13,6 +13,8 @@ export interface RankTask {
   key: string;
   state: TaskState;
   priority?: string;
+  /** The source the task comes from; with `places`, its priority is found in that source's places. */
+  source?: string;
   needs_approval?: boolean;
   depends_on?: readonly string[];
   /** Compared as text, never parsed: the order is the same on every machine. */
@@ -34,16 +36,38 @@ export interface Rank {
 
 const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-export function priorityIndex(priorities: readonly string[], priority: string | undefined): number {
-  const i = priority === undefined ? -1 : priorities.indexOf(priority);
+/**
+ * Where each source's priorities stand in one ladder of several sources (TASK-NXKZ): source, then priority name, to
+ * its index in the ladder. Two sources may both have "high" at different places, so a name alone is not enough.
+ */
+export type PriorityPlaces = Readonly<Record<string, Readonly<Record<string, number>>>>;
+
+export function priorityIndex(
+  priorities: readonly string[],
+  priority: string | undefined,
+  source?: string,
+  places?: PriorityPlaces,
+): number {
+  if (priority === undefined) return priorities.length;
+  if (places !== undefined && source !== undefined) {
+    const own = places[source];
+    if (own !== undefined)
+      return Object.hasOwn(own, priority) ? (own[priority] as number) : priorities.length;
+  }
+  const i = priorities.indexOf(priority);
   return i < 0 ? priorities.length : i;
 }
 
-export function rank(tasks: readonly RankTask[], priorities: readonly string[]): Map<string, Rank> {
+export function rank(
+  tasks: readonly RankTask[],
+  priorities: readonly string[],
+  places?: PriorityPlaces,
+): Map<string, Rank> {
   const byKey = new Map<string, RankTask>();
   for (const task of tasks) if (!byKey.has(task.key)) byKey.set(task.key, task);
   const own = new Map<string, number>();
-  for (const task of byKey.values()) own.set(task.key, priorityIndex(priorities, task.priority));
+  for (const task of byKey.values())
+    own.set(task.key, priorityIndex(priorities, task.priority, task.source, places));
   const counts = (task: RankTask): boolean => task.state !== "done" && task.needs_approval !== true;
   const dependenciesOf = (task: RankTask): RankTask[] =>
     [...new Set(task.depends_on ?? [])].sort(byText).flatMap((key) => {

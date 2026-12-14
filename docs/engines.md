@@ -107,6 +107,8 @@ engines:
   engine still asks is refused either way.
 - `model` (only with `worker: sdk`): the model, passed to the engine its own way (for claude, `--model`). A value
   that begins with `-` is refused.
+- `effort`: how hard the agent of a run reasons, in every mechanism of the engine (claude's print and terminal
+  agents too); see "Effort" below.
 - A profile's step `command` (above) is not the program of a background agent and is ignored for one: that is
   the profile's own `claude`, or `terminal.command[0]`. A profile with no `command` runs no engine step. An sdk
   agent always runs the engine's own name from `PATH` (`claude`): `command`, `model_flag` and `terminal.command`
@@ -369,16 +371,18 @@ sandbox, signed in) and commit the folder it writes; nothing else changes. Where
 | Protocol | `claude -p` stream-json on stdin and stdout | `codex app-server`, JSON-RPC over a WebSocket on a loopback port, bearer token | `opencode serve --stdio`, HTTP and server-sent events on a loopback port, Basic auth |
 | Conversation id | chosen by kodel (`--session-id`) | named by codex (`agent.json` written by the holder, `source: "observed"`) | chosen by kodel (`ses_<uuid>`) |
 | `model` | `--model` | `thread/start` | `provider/model` of the session (required: a model without a provider fails the start) |
+| `effort` (the agent of a run) | `--effort` | the `effort` of every `turn/start` | the `variant` of the session's model (needs `model`) |
 | `interrupt` | yes | yes | yes |
 | `steer` (a message enters a running turn) | no: it waits for the turn's end | yes (`turn/steer`) | yes, at the next step of the turn |
 | `usageLimits` | yes (`rate_limit_event`) | yes (`account/rateLimits/updated`) | no (its stream shows none) |
 | `nativeAttach` | `sequential`: stop, then `claude --resume` | `sequential`: stop, then `codex resume` | `live`: `kodel agent attach` opens opencode's TUI beside the holder |
-| `setModel` | yes (a `set_model` request; the models are those claude lists to `initialize`) | no | no |
+| `setModel` | yes (a `set_model` request; the models are those claude lists to `initialize`) | yes (the `model` of the next `turn/start`; the models are those of `model/list`) | yes (`POST /api/session/{id}/model`) |
+| `setEffort` | yes (`apply_flag_settings` with `effortLevel`; the levels are those `initialize` lists for each model; `--effort` at the start) | yes (the `effort` of the next `turn/start`) | no (a change of the model keeps the variant the session started with) |
 | `rewind`, `fork`, `compact`, `turnDiff`, `todo` | no | no | no |
 | What holds it | lists, `--strict-mcp-config` | codex's sandbox (above) | the rules of its session, which TASK-3BXC lifts (above) |
 | `kodel agent doctor` | version, sign-in | `codex --version`, `codex login status` | version; sign-in and isolation `?` |
 
-`session.started` of the feed carries all ten keys of these capabilities, and the web UI shows only what the engine
+`session.started` of the feed carries all eleven keys of these capabilities, and the web UI shows only what the engine
 has (no Interrupt without `interrupt`; with `steer` off a message sent during a turn is queued and the box says so).
 Every `yes` is shown by a recorded stream of every checked version (`fhxb_recorded_streams_replay_for_every_version`).
 Only the versions in the table were tried; another version is started all the same (D-8), and `kodel agent doctor`
@@ -386,6 +390,56 @@ prints the one it finds. For codex the recording is the messages of its socket, 
 requests keep only the ids the replay reads: `config/read` and `thread/start` answer with the person's own config.
 For opencode, `outside` is a session changed by a request that did not come from kodel (TASK-3BXC): the holder ends
 it.
+
+### Effort
+
+The agent of a run (`kodel daemon`, Start in the window, `s` in `kodel tui`, `kodel agent start --pipeline`,
+`manager_start_task`) and a session started by hand reason as hard as their effort says (PSCR-C1). One table in
+kodel says which efforts each engine takes (`ENGINE_EFFORTS` of `@kodel-ai/pipeline-core`); the config, the start
+and, later, a pipeline are checked against it before anything is started:
+
+| Engine | Efforts | How it is told | Read from |
+|---|---|---|---|
+| claude | `low`, `medium`, `high`, `xhigh`, `max` | `--effort` in every mechanism (print, terminal, sdk) | `claude --help`, Claude Code 2.1.345 (it has no `minimal`); tried: claude keeps the effort in its transcript (`"effort":"low"`), and an effort it does not know (`minimal`) it does not refuse: it warns on its error output and runs with its default |
+| codex | `low`, `medium`, `high`, `xhigh`, `max` | the `effort` of every `turn/start` of its app-server | the schema of `codex app-server generate-json-schema`, codex 0.165.0: the effort is a string the model advertises (`model/list`, `supportedReasoningEfforts`). Its models listed `low`…`max`, some `ultra` too (kodel names no `ultra`), none `minimal` (2026-12-13); tried on `gpt-6.1-terra`: `max` ran, `minimal` was refused by the API |
+| opencode | the six names, as variants | the `variant` of the session's model reference (`provider/model#variant` in its own words) | opencode 2.0.32: `opencode run --help`, the `Model.Ref` of its server; the variants are the model's own, from its catalog. Tried against its server: a session keeps any variant, and a turn with one the model has not fails (`Variant unavailable for openai/gpt-5.4-mini: max`) |
+
+```yaml
+engines:
+  claude: { worker: terminal, effort: high }
+  codex: { effort: xhigh }
+  opencode: { worker: sdk, model: openai/gpt-5.4, effort: high }
+```
+
+- `engines.<name>.effort` is the effort of every agent of that engine that a start names no other for. It is the
+  person's, as the rest of the block: a start nobody watches uses it only as committed, and `kodel agent start`
+  shows it (`engines.claude.effort: committed absent, now "high"`) when it is not the committed one.
+- `kodel agent start --pipeline <name> --effort <level>` names the effort of that run's agent; it wins over the
+  config. With `--resume` it is refused (the agent keeps the effort of its run), and without `--pipeline` too (a
+  session of your own takes `--effort` in `terminal.command`).
+- An effort the engine does not take is refused with the ones it takes (`claude does not take the effort minimal
+  (it takes low, medium, high, xhigh, max)`), in the config when it is read and in a start before its run is made.
+  This check is kodel's to make: claude does not refuse an effort it does not know, it runs with its default. A
+  model may take fewer than its engine: codex then fails the turn (`'minimal' is not supported with the
+  'gpt-6.1-terra' model`), and so does opencode; the error is in the session's feed. The window lists the efforts
+  each model takes (`GET /v1/managers/engines`).
+- opencode has no effort of its own: kodel gives it as the variant of `engines.opencode.model`, so an effort with
+  no model is refused (`opencode takes an effort only as a variant of a named model`), and so is a model written
+  with its variant (`openai/gpt-5.4#high`: put the variant in `effort`). opencode keeps any variant with the session;
+  one the model has not fails the agent's first turn with opencode's words (`Variant unavailable for …`), in the
+  feed. A change of the model keeps the variant.
+- claude in a terminal: an effort given both by kodel (the config's or a start's) and by `--effort` in
+  `terminal.command` of a `worker: terminal` profile is refused (`the effort is given twice`); keep one. A `--effort`
+  of `terminal.command` alone stays yours, and is held to the same list in either form (`--effort high`,
+  `--effort=high`).
+- **The effort is the run's.** It is kept in the record of the agent (`agent.json`, `effort`), and every later
+  session of the run (a resume after your decision, a question at a gate, a restart, a continued session started by
+  hand) takes it from there, whatever the config says by then: a change of `engines.<name>.effort` acts on new runs.
+  The model is not kept so: a resume takes the config's model of that moment, and the pair may then be one the
+  model does not take (opencode, above). A record from before the effort was kept has none, and its resume takes
+  the config's.
+- Not covered: the sub-agents an engine starts inside its own session (kodel does not start them) and the steps of a
+  pipeline run by another engine (`kind: engine`, `model_flag`): no effort is passed to them.
 
 ### Where background agents run
 
@@ -544,15 +598,16 @@ Engine steps run on macOS and Linux only.
 A conversation with a manager (`docs/daemon.md`) runs on an engine you choose per conversation among those the node
 offers (`GET /v1/managers/engines`). An engine is offered only when its closure is built, **a real run of its scenario
 (start, a call of the node's manager tool, a stop, a continuation) is recorded here**, its program is on the node's PATH
-and its sign-in is not known to be missing. The model comes from the `manager:` block of `projects.yaml`.
+and its sign-in is not known to be missing. The model is the conversation's (`POST /v1/managers {model}`); the
+engines that are not offered are listed all the same, with the reason (`GET /v1/managers/engines`, `docs/daemon.md`).
 
 | Engine | Closure | Offered |
 | --- | --- | --- |
 | claude | `--tools ""`, a strict MCP config with the node's manager server only, `--permission-mode dontAsk`, an allow list of `mcp__kodel__*` tools only, the built-in tools denied again, `--resume <id>` to continue; the argv is read back before the start | **ready**: a real run is recorded (Claude Code 2.1.335, 2026-12-03, macOS, outside the sandbox): a conversation started with a text that asks for `manager_projects`; the node's server found its holder and answered with the registry's project; a second message was answered; `stop` killed the session; the next message continued the conversation in a new session (`--resume`), and the feed showed the person's three messages through the chain. |
-| codex | not built in this build | no |
-| opencode | not built in this build | no |
+| codex | `codex app-server`, the person's hooks, notify, plugins, apps and MCP servers off, `features.shell_tool`, `features.unified_exec`, web search, images, the browsers, computer use, local automation, sleep, skills and their installs, tool suggestions, goals, multi-agent, remote plugins, workspace dependencies and shell snapshots off (every feature 0.165.0 has on by default that could give a tool); only a codex of a checked version manages (`CODEX_MANAGER_VERSIONS`, 0.165.x: a newer one may bring a tool on by default, so it is refused until it is checked and added); a `config/read` that fails starts no thread (the person's MCP servers are turned off only by its list); every turn read-only (`sdk.readOnly`), `approvalPolicy: never`; the node's manager server its only MCP server; `thread/resume` to continue; the argv is read back before the start. codex calls MCP tools through its code mode, which stays on: tried (2026-12-11), its `exec` had no shell, no file system and no network, and the `apply_patch` it still offers was refused by the read-only sandbox, for a sub-agent too | **ready**: a real run is recorded (codex 0.165.0, 2026-12-11, macOS, outside the sandbox, `tests/agents/sdk-managers.test.ts`): a conversation started with effort `low` and a text that asks for `manager_projects`; the server answered with the registry's project; `stop` ended the session; the next message continued the conversation, which answered from what was said before. The models come from `model/list` (with the efforts of each and its default); the model and the effort go with every `turn/start`, so they change from the next turn. |
+| opencode | `opencode serve`, the person's config and the project's kept out as for a worker; the rules of the session deny everything and allow only the tools of the node's manager server (`kodel_<tool>`), its one MCP server, no Code Mode; a model is required (`provider/model`); the session's id is kodel's (`ses_…`) and continues it; the argv is read back before the start | **ready**: a real run is recorded (opencode 2.0.32, 2026-12-11, macOS, outside the sandbox, `openai/gpt-5.4-mini`, `tests/agents/sdk-managers.test.ts`): `kodel_manager_projects` called and answered, `stop`, the next message continued the conversation; asked to run a command and write a file, it had no tool for either. The models come from `opencode models --standalone` with the person's config kept out (no default: a conversation names one); the model changes for the next turns (`POST /api/session/{id}/model`); a manager on opencode takes no effort (the variant of its model is not passed). |
 
 What the closure leaves, said plainly: the user's own claude settings are not turned off by a flag this build can rely on
 (`--setting-sources` was not checked against the installed claude), so hooks and `CLAUDE.md` of the user may reach a
-conversation that decides in every project; codex's shell and opencode's tools are not part of this build. The manager's
+conversation that decides in every project; codex keeps its collaboration tools (a sub-agent gets the same switches and the read-only sandbox). The manager's
 folder is empty (`<state base>/manager-home`).

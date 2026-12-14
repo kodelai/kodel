@@ -19,6 +19,8 @@ export const MCP_RIGHTS = [
   "start",
   "stop",
   "commands",
+  "queue",
+  "queue_settings",
   "cancel",
   "exec",
   "force",
@@ -79,6 +81,20 @@ export const MCP_RIGHT_INFO: readonly McpRightInfo[] = [
     id: "commands",
     label: "Run the project's commands",
     description: "The commands named in the project's settings.",
+  },
+  {
+    id: "queue",
+    label: "Manage the Queue",
+    description:
+      "Put tasks in the Queue, pin and hold them, change Autostart and turn the Dispatcher on or off.",
+  },
+  {
+    id: "queue_settings",
+    label: "Change the Dispatcher's rules",
+    description: "Its engine, model, effort and rules, with your words of the chat.",
+    more: true,
+    warning:
+      "Whoever has this token can change what the Dispatcher's agent is told and what its calls cost.",
   },
   {
     id: "cancel",

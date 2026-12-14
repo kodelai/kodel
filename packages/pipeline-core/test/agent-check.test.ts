@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   decide,
+  diffPipelines,
   type Effect,
   type JournalRecord,
   nextStep,
@@ -8,6 +9,7 @@ import {
   parsePipeline,
   type RunEvent,
   type RunState,
+  summarizeRun,
 } from "../src";
 
 // TASK-F8Y4: a check judged in rounds (`kind: agent`) and questions to the person.
@@ -44,6 +46,7 @@ const START: RunEvent = { type: "start", runId: "r1", task: "t", specHash: "h" }
 type Reviewer = (
   round: number,
   attempt: number,
+  index: number,
 ) => Partial<Extract<RunEvent, { type: "check_finished" }>>;
 
 const fail1 = { passed: false, reason: "1 blocking finding", findings: ["F-1", "F-2"] };
@@ -77,7 +80,7 @@ function host(
         index: effect.index,
         passed: true,
         reason: "",
-        ...review(effect.round ?? 0, effect.attempt),
+        ...review(effect.round ?? 0, effect.attempt, effect.index),
       };
     }
     return undefined;
@@ -389,16 +392,28 @@ edges:
       expect(h.state.active.find((v) => v.node === "impl")?.phase).toBe("question");
       expect(h.state.nodes.impl?.extraRounds).toEqual({ "impl/agent#1": 1 });
     }
-    // back: as a round, with the person's comment in the author's feedback
+    // back: as a round, with the person's words (the reply) in the author's feedback
     {
       const { h, id } = asked();
       h.send({
         type: "question_answered",
         node: "impl",
         question: id,
-        answers: [{ question: "Q-1", option: "back", comment: "fix the tests first" }],
+        reply: "fix the tests first",
+        answers: [{ question: "Q-1", option: "back" }],
       });
       expect(h.state.nodes.impl?.lastFailure?.reason).toContain("The person: fix the tests first");
+    }
+    // the engine's question takes one of its options: own words go in the reply
+    {
+      const { h, id } = asked();
+      const own = h.send({
+        type: "question_answered",
+        node: "impl",
+        question: id,
+        answers: [{ question: "Q-1", other: "do something else" }],
+      });
+      expect(!own.ok && own.error.message).toContain("takes one of its options");
     }
   });
 
@@ -509,5 +524,366 @@ edges:
       reply: "go",
       answers: [{ question: "Q-1", option: "B", by: "person" }],
     });
+  });
+});
+
+describe("TASK-F8Y4 the report of rounds and questions", () => {
+  test("key_report_counts_a_question_as_waiting_and_the_reviewer_by_round", () => {
+    const spec = pipeline();
+    let state: RunState | undefined;
+    const journal: JournalRecord[] = [];
+    const send = (event: RunEvent, now: number) => {
+      const result = decide(spec, state, event, now);
+      if (!result.ok) throw result.error;
+      state = result.state;
+      journal.push(...result.journal);
+      return result;
+    };
+    send(START, 0);
+    const asked = send({ type: "question_asked", message: "Which way?", questions: [] }, 10_000);
+    const id = asked.state.active[0]?.question?.id as string;
+    send(
+      { type: "question_answered", node: "impl", question: id, answers: [], reply: "A" },
+      70_000,
+    );
+    send({ type: "agent_completed", node: "impl", attempt: 1 }, 80_000);
+    send(
+      {
+        type: "check_finished",
+        node: "impl",
+        attempt: 1,
+        index: 0,
+        passed: true,
+        reason: "",
+        findings: [],
+        duration_ms: 4_000,
+        usage: { usd: 0.0125, input: 1_000, output: 200 },
+      },
+      84_000,
+    );
+    const report = summarizeRun(state as RunState, journal);
+    // the minute the step waited for its answer is the person's, not work
+    expect(report.questions).toEqual({ asked: 1, waiting_s: 60 });
+    expect(report.nodes.find((n) => n.node === "impl")?.seconds).toBe(24);
+    expect(report.waiting_s).toBe(60);
+    expect(report.checks.find((c) => c.kind === "agent")?.rounds).toMatchObject({
+      run: 1,
+      failed: 0,
+      seconds: 4,
+      usage: { usd: 0.0125, input: 1_000, output: 200 },
+    });
+  });
+});
+
+describe("TASK-F8Y4 stopping the rounds of one check of several", () => {
+  test("key_author_stop_ends_only_the_checks_that_allow_it", () => {
+    // Found on a real run: a second reviewer with author_can_stop: false, which had not run yet, made the
+    // author's stop of the first one count for nothing, though the step said can_stop: true.
+    const second = `
+      - kind: agent
+        prompt: Review the docs.
+        author_can_stop: false
+        max_rounds: 2
+        columns:
+          severity: { enum: [blocker, minor] }
+          description: text
+        fail_when: { severity: [blocker] }`;
+    const spec = pipeline("", `\n        max_rounds: 3${second}`);
+    const replies = [
+      {
+        check: "impl/agent#1",
+        finding: "F-1",
+        status: "rejected" as const,
+        reason: "the task forbids it",
+      },
+      {
+        check: "impl/agent#1",
+        finding: "F-2",
+        status: "rejected" as const,
+        reason: "the task forbids it",
+      },
+    ];
+    const h = host(
+      spec,
+      (_round, attempt) => (attempt === 1 ? fail1 : pass),
+      (attempt) => (attempt === 2 ? { recheck: false, replies } : {}),
+    );
+    h.send(START);
+    expect(h.state.nodes.impl?.status).toBe("passed");
+    expect(
+      rounds(h.journal).map((j) => [j.check_id, j.round, j.stopped_by_author === true, j.passed]),
+    ).toEqual([
+      ["impl/agent#1", 1, false, false],
+      ["impl/agent#1", 1, true, undefined],
+      ["impl/agent#2", 1, false, true],
+    ]);
+  });
+});
+
+describe("TASK-F8Y4 a check the person accepted", () => {
+  test("key_accepted_check_does_not_run_again_in_the_visit", () => {
+    // Found on a real run: after `accept`, the next hand-in (for another check's findings) ran the accepted
+    // reviewer again, past its rounds, and asked the person once more.
+    const second = `
+      - kind: agent
+        prompt: Review the docs.
+        columns:
+          severity: { enum: [blocker, minor] }
+          description: text
+        fail_when: { severity: [blocker] }`;
+    const spec = pipeline("", `\n        max_rounds: 1${second}`);
+    const h = host(spec, (_round, attempt, index) =>
+      index === 0 ? fail1 : attempt === 1 ? { ...fail1, findings: ["F-3"] } : pass,
+    );
+    h.send(START);
+    const id = h.state.active.find((v) => v.node === "impl")?.question?.id as string;
+    expect(id).toBeDefined();
+    // the person is shown what is left, not sent to look for it
+    expect(h.journal.find((j) => j.event === "question_opened")?.message).toBe(
+      "The last round of impl/agent#1 failed:\n1 blocking finding",
+    );
+    h.send({
+      type: "question_answered",
+      node: "impl",
+      question: id,
+      answers: [{ question: "Q-1", option: "accept" }],
+    });
+    expect(h.state.nodes.impl?.status).toBe("passed");
+    expect(h.state.nodes.impl?.attempt).toBe(2);
+    expect(
+      rounds(h.journal).map((j) => [j.check_id, j.round, j.accepted_by_person === true, j.passed]),
+    ).toEqual([
+      ["impl/agent#1", 1, false, false],
+      ["impl/agent#2", 1, false, false],
+      ["impl/agent#1", 1, true, undefined],
+      ["impl/agent#2", 2, false, true],
+    ]);
+    expect(h.journal.filter((j) => j.event === "question_opened").length).toBe(1);
+  });
+});
+
+describe("TASK-F8Y4 the person's own answer", () => {
+  test("key_a_question_takes_an_option_or_the_persons_own_words", () => {
+    const spec = pipeline();
+    const r0 = decide(spec, undefined, START, 0);
+    if (!r0.ok) throw r0.error;
+    const questions = [
+      {
+        id: "Q-1",
+        question: "Journal or state?",
+        options: [
+          { id: "A", label: "Journal" },
+          { id: "B", label: "State" },
+        ],
+        recommendation: "A",
+      },
+      {
+        id: "Q-2",
+        question: "Tests?",
+        options: [
+          { id: "A", label: "Unit" },
+          { id: "B", label: "E2E" },
+        ],
+        recommendation: "B",
+      },
+    ];
+    const r1 = decide(
+      spec,
+      r0.state,
+      { type: "question_asked", message: "Two ways.", questions },
+      0,
+    );
+    if (!r1.ok) throw r1.error;
+    const id = r1.state.active[0]?.question?.id as string;
+    const answer = (answers: { question: string; option?: string; other?: string }[]) =>
+      decide(spec, r1.state, { type: "question_answered", node: "impl", question: id, answers }, 0);
+    // both at once is refused
+    const both = answer([{ question: "Q-1", option: "A", other: "neither" }]);
+    expect(!both.ok && both.error.message).toContain("not both");
+    // own words in place of the options; blank words are no answer and take the recommendation
+    const r2 = answer([
+      { question: "Q-1", other: "both, the journal first" },
+      { question: "Q-2", other: "   " },
+    ]);
+    if (!r2.ok) throw r2.error;
+    expect(r2.journal.find((j) => j.event === "question_answered")?.answers).toEqual([
+      { question: "Q-1", other: "both, the journal first", by: "person" },
+      { question: "Q-2", option: "B", by: "default" },
+    ]);
+    const step = nextStep(spec, r2.state, 0);
+    expect("node" in step && step.node.answered_question).toBe(id);
+  });
+});
+
+describe("TASK-F8Y4 found by the code review", () => {
+  test("key_a_question_outside_the_agents_work_is_refused_not_dropped", () => {
+    // The step was handed in and its checks run: a question then was a silent no-op the agent took for asked.
+    const spec = pipeline();
+    let state: RunState | undefined;
+    const r0 = decide(spec, state, START, 0);
+    if (!r0.ok) throw r0.error;
+    state = r0.state;
+    const handedIn = decide(spec, state, { type: "agent_completed", node: "impl", attempt: 1 }, 0);
+    if (!handedIn.ok) throw handedIn.error;
+    const asked = decide(
+      spec,
+      handedIn.state,
+      { type: "question_asked", node: "impl", message: "late?", questions: [] },
+      0,
+    );
+    expect(asked.ok).toBe(false);
+    expect(!asked.ok && asked.error.code).toBe("NODE_NOT_RUNNING");
+  });
+
+  test("key_a_reply_longer_than_the_limit_is_refused", () => {
+    const spec = pipeline();
+    const r0 = decide(spec, undefined, START, 0);
+    if (!r0.ok) throw r0.error;
+    const r1 = decide(spec, r0.state, { type: "question_asked", message: "?", questions: [] }, 0);
+    if (!r1.ok) throw r1.error;
+    const id = r1.state.active[0]?.question?.id as string;
+    const long = decide(
+      spec,
+      r1.state,
+      {
+        type: "question_answered",
+        node: "impl",
+        question: id,
+        answers: [],
+        reply: "x".repeat(4_001),
+      },
+      0,
+    );
+    expect(!long.ok && long.error.message).toContain("longer than 4000");
+  });
+
+  test("key_accept_sets_the_step_running_again", () => {
+    // After accept the step's other checks run: it is not waiting for anyone.
+    const spec = pipeline("", `\n        max_rounds: 1\n      - { kind: diff, paths: ["**"] }`);
+    let state: RunState | undefined;
+    const send = (event: RunEvent) => {
+      const r = decide(spec, state, event, 0);
+      if (!r.ok) throw r.error;
+      state = r.state;
+      return r;
+    };
+    send(START);
+    send({ type: "agent_completed", node: "impl", attempt: 1 });
+    send({ type: "check_finished", node: "impl", attempt: 1, index: 0, ...fail1 });
+    const id = state?.active[0]?.question?.id as string;
+    expect(state?.nodes.impl?.status).toBe("waiting");
+    send({
+      type: "question_answered",
+      node: "impl",
+      question: id,
+      answers: [{ question: "Q-1", option: "accept" }],
+    });
+    expect(state?.nodes.impl?.status).toBe("running");
+    expect(state?.active[0]?.phase).toBe("checks");
+  });
+
+  test("key_stopped_check_needs_no_reply_again", () => {
+    // A check the author stopped keeps no open findings: a later stop does not ask for them again.
+    const second = `
+      - kind: agent
+        prompt: Review the docs.
+        max_rounds: 3
+        columns:
+          severity: { enum: [blocker, minor] }
+          description: text
+        fail_when: { severity: [blocker] }`;
+    const spec = pipeline("", `\n        max_rounds: 3${second}`);
+    const first = [
+      { check: "impl/agent#1", finding: "F-1", status: "rejected" as const, reason: "no" },
+      { check: "impl/agent#1", finding: "F-2", status: "rejected" as const, reason: "no" },
+    ];
+    const secondReplies = [
+      { check: "impl/agent#2", finding: "F-3", status: "rejected" as const, reason: "no" },
+    ];
+    const h = host(
+      spec,
+      (_round, attempt, index) =>
+        index === 0
+          ? attempt === 1
+            ? fail1
+            : pass
+          : attempt === 2
+            ? { ...fail1, findings: ["F-3"] }
+            : pass,
+      (attempt) =>
+        attempt === 2
+          ? { recheck: false, replies: first }
+          : attempt === 3
+            ? { recheck: false, replies: secondReplies }
+            : {},
+    );
+    h.send(START);
+    expect(h.state.nodes.impl?.status).toBe("passed");
+    expect(h.state.nodes.impl?.lastFindings).toBeUndefined();
+  });
+
+  test("key_the_asker_keeps_its_claim", () => {
+    const spec = pipeline();
+    const r0 = decide(spec, undefined, START, 0);
+    if (!r0.ok) throw r0.error;
+    const claimed = {
+      ...r0.state,
+      nodes: {
+        ...r0.state.nodes,
+        impl: {
+          ...(r0.state.nodes.impl as NonNullable<RunState["nodes"]["impl"]>),
+          claim: { by: "w1", tokenHash: "t1", at: 0, until: 60_000 },
+        },
+      },
+    } as RunState;
+    const r1 = decide(
+      spec,
+      claimed,
+      { type: "question_asked", message: "?", questions: [], claimToken: "t1" },
+      0,
+    );
+    if (!r1.ok) throw r1.error;
+    expect(r1.state.nodes.impl?.claim).toBeDefined();
+  });
+});
+
+describe("TASK-F8Y4 a change of the checks while the engine asks", () => {
+  test("key_checks_do_not_change_under_the_engines_question", () => {
+    const spec = pipeline("", "\n        max_rounds: 1");
+    let state: RunState | undefined;
+    for (const event of [
+      START,
+      { type: "agent_completed", node: "impl", attempt: 1 } as RunEvent,
+      { type: "check_finished", node: "impl", attempt: 1, index: 0, ...fail1 } as RunEvent,
+    ]) {
+      const r = decide(spec, state, event, 0);
+      if (!r.ok) throw r.error;
+      state = r.state;
+    }
+    expect(state?.active[0]?.question?.from).toBe("engine");
+    const after = pipeline("", "\n        max_rounds: 2");
+    const diff = diffPipelines(spec, after, state as RunState);
+    expect(diff.refused).toContain("answer it first");
+  });
+});
+
+describe("TASK-F8Y4 a question behind a change of the pipeline", () => {
+  test("key_a_question_is_listed_beside_a_change_that_waits", () => {
+    const spec = pipeline();
+    const r0 = decide(spec, undefined, START, 0);
+    if (!r0.ok) throw r0.error;
+    const r1 = decide(spec, r0.state, { type: "question_asked", message: "?", questions: [] }, 0);
+    if (!r1.ok) throw r1.error;
+    const pending = {
+      changes: [{ slug: "gate", changes: ["work"] }],
+      redo: [],
+      apply: "kodel pipeline changes apply r1",
+      blocking: true,
+    } as unknown as NonNullable<Parameters<typeof nextStep>[4]>["pending"];
+    const step = nextStep(spec, r1.state, 0, undefined, { pending });
+    expect("waiting" in step && step.waiting.reason).toBe("pipeline_changed");
+    expect("waiting" in step && step.waiting.also_waiting).toEqual([
+      expect.objectContaining({ reason: "question", node_slug: "impl" }),
+    ]);
   });
 });

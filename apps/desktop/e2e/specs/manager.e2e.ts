@@ -32,7 +32,7 @@ describe("a manager session", () => {
   it("starts with the engine picked, and remembers the pick", async () => {
     // What an earlier run of the specs picked is not this test's start.
     await browser.execute(() => {
-      localStorage.removeItem("kodel.manager.engine");
+      localStorage.removeItem("kodel.manager.choice");
       location.hash = "#/";
     });
     await reloadPage();
@@ -46,13 +46,17 @@ describe("a manager session", () => {
     await $("#ws-new-text").setValue("Which runs failed today?");
     await $("#ws-new-send").click();
     await expect($("#ws-manager-state")).toHaveAttribute("title", expect.stringContaining("codex"));
-    // A new page of the same device opens with the engine picked last.
-    await reloadPage();
+    // A new page of the same device opens with the engine picked last. As at the start, the page is
+    // reloaded at the board: a hash set after the reload may land while the page is still loading.
     await browser.execute(() => {
       location.hash = "#/";
     });
+    await reloadPage();
+    await expect($("#ws-board")).toBeDisplayed();
+    // The engines come from the node after the reloaded page has loaded.
+    await $("#ws-new-engine").waitForExist();
     await expect($("#ws-new-engine")).toHaveAttribute("data-value", "codex");
-    await browser.execute(() => localStorage.removeItem("kodel.manager.engine"));
+    await browser.execute(() => localStorage.removeItem("kodel.manager.choice"));
   });
 
   it("answers what is written to it", async () => {

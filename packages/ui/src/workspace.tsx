@@ -528,11 +528,16 @@ function Sessions(props: {
           href={`#/manager/${encodeURIComponent(manager.id)}`}
           data-manager={manager.id}
           aria-current={manager.id === current}
-          title={manager.title}
+          title={
+            manager.engine === undefined ? manager.title : `${manager.title} · ${manager.engine}`
+          }
         >
           <span class={`ws-dot d-mgr${manager.state === "running" ? "" : " d-off"}`} />
           <span class="ws-t">{manager.title}</span>
           <VoiceMark manager={manager.id} />
+          {manager.engine === undefined ? null : (
+            <span class="ws-a ws-sess-engine">{manager.engine}</span>
+          )}
         </a>
       ))}
       {column.work.length > 0 ? (
@@ -661,6 +666,7 @@ function Center(props: {
             <StepScreen
               key={`${project}:${route.id}:${route.index}`}
               id={route.id}
+              project={project}
               index={route.index}
               title={nameOf(session)}
             />
@@ -668,6 +674,7 @@ function Center(props: {
             <RunScreen
               key={`${project}:${route.id}`}
               id={route.id}
+              project={project}
               session={session}
               me={me}
               now={data.now}
@@ -1065,7 +1072,13 @@ export function Workspace(props: {
     const first = windowOf(start);
     return first === undefined ? kept : openFromMain(kept, first, {}, roomNow());
   });
+  // Set when the node changed: the layout drawn then is still the last node's, and is not saved under the new one.
+  const nodeSwitched = useRef(false);
   useEffect(() => {
+    if (nodeSwitched.current) {
+      nodeSwitched.current = false;
+      return;
+    }
     try {
       localStorage.setItem(layoutKey, JSON.stringify(layout));
     } catch {
@@ -1141,13 +1154,14 @@ export function Workspace(props: {
     firstWindow.current = undefined;
   }, [hasData]);
 
-  // Another node: the windows and the project filter were the last one's.
+  // Another node: the windows and the project filter were the last one's; the panels kept for this node open again.
   const shownNode = useRef(props.node);
   useLayoutEffect(() => {
     if (shownNode.current === props.node) return;
     shownNode.current = props.node;
     firstWindow.current = undefined;
-    setLayout(EMPTY);
+    nodeSwitched.current = true;
+    setLayout(readLayout(layoutKey));
     setFilterState({ all: true });
   }, [props.node]);
 

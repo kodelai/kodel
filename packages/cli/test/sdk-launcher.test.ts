@@ -576,7 +576,7 @@ const serveInput = (runs: ServeRunView[]): ServeInput => ({
   now: NOW,
   rules: {
     max_workers: 1,
-    max_runs: 2,
+    max_waiting: 2,
     stalled_after_s: 1800,
     start: [],
   },
@@ -772,5 +772,177 @@ describe("TASK-M4CA the launcher and the sandbox", () => {
     const spec = adapter.specs[0] as SessionSpec;
     expect(spec.sandbox).toBeUndefined();
     expect(spec.sdk?.mcp).toBeDefined();
+  });
+});
+
+describe("pscr_c1 the effort of a run's agent", () => {
+  const argvEffort = (spec: SessionSpec | undefined) => {
+    const argv = spec?.argv ?? [];
+    return argv.includes("--effort") ? argv[argv.indexOf("--effort") + 1] : undefined;
+  };
+  /** A config the test changes between the start and a resume. */
+  const mutable = (first: Record<string, WorkerSettings>) => {
+    const box = { engines: first };
+    return {
+      box,
+      engines: async (): Promise<UnattendedEngines> => ({ ok: true, engines: box.engines }),
+    };
+  };
+
+  test("pscr_c1_launch_effort_from_config_reaches_argv_and_sdk_spec", async () => {
+    const adapter = new ScriptedSessionAdapter();
+    const launcher = createSessionWorkerLauncher(deps(adapter, { worker: "sdk", effort: "high" }));
+    await launcher.start({ runId: RUN, workdir: WORKTREE, title: "t" });
+    const spec = adapter.specs[0];
+    expect(validateSpec(spec as SessionSpec)).toBeUndefined();
+    expect(argvEffort(spec)).toBe("high");
+    expect(spec?.sdk?.effort).toBe("high");
+    expect(spec?.agent).toEqual({ engine: "claude", session: UUID, effort: "high" });
+
+    // codex is told it over its protocol: the holder gets it, and the record keeps it
+    const codex = new ScriptedSessionAdapter();
+    const other = createSessionWorkerLauncher(
+      deps(
+        codex,
+        { worker: "sdk" },
+        {
+          engines: async () => ({
+            ok: true,
+            engines: { claude: { worker: "sdk" }, codex: { worker: "sdk", effort: "xhigh" } },
+          }),
+        },
+      ),
+    );
+    await other.start({ runId: RUN, workdir: WORKTREE, title: "t", engine: "codex" });
+    expect(codex.specs[0]?.sdk?.effort).toBe("xhigh");
+    expect(codex.specs[0]?.agent?.effort).toBe("xhigh");
+  });
+
+  test("pscr_c1_launch_start_effort_overrides_config", async () => {
+    const adapter = new ScriptedSessionAdapter();
+    const launcher = createSessionWorkerLauncher(deps(adapter, { worker: "sdk", effort: "high" }));
+    await launcher.start({ runId: RUN, workdir: WORKTREE, title: "t", effort: "low" });
+    expect(argvEffort(adapter.specs[0])).toBe("low");
+    expect(adapter.specs[0]?.agent?.effort).toBe("low");
+  });
+
+  test("pscr_c1_launch_refuses_effort_engine_does_not_take", async () => {
+    const adapter = new ScriptedSessionAdapter();
+    const launcher = createSessionWorkerLauncher(deps(adapter));
+    await expect(
+      launcher.start({ runId: RUN, workdir: WORKTREE, title: "t", effort: "minimal" }),
+    ).rejects.toThrow("claude does not take the effort minimal");
+    expect(adapter.specs).toEqual([]);
+    const preflight = await launcher.preflight({
+      dialog: false,
+      taskLink: true,
+      pipelines: 1,
+      effort: "minimal",
+    });
+    expect(preflight).toEqual({
+      ok: false,
+      reason: "claude does not take the effort minimal (it takes low, medium, high, xhigh, max)",
+    });
+  });
+
+  test("pscr_c1_resume_keeps_effort_of_the_record", async () => {
+    const adapter = new ScriptedSessionAdapter();
+    const config = mutable({ claude: { worker: "sdk", effort: "high" } });
+    const launcher = createSessionWorkerLauncher(
+      deps(adapter, undefined, { engines: config.engines }),
+    );
+    await launcher.start({ runId: RUN, workdir: WORKTREE, title: "t" });
+    await launcher.stop(RUN);
+    config.box.engines = { claude: { worker: "sdk", effort: "max" } };
+    await launcher.resume(input);
+    expect(argvEffort(adapter.specs[1])).toBe("high");
+    expect(adapter.specs[1]?.agent?.effort).toBe("high");
+  });
+
+  test("pscr_c1_resume_across_modes_keeps_effort", async () => {
+    const adapter = new ScriptedSessionAdapter();
+    const config = mutable({ claude: { worker: "sdk" } });
+    const launcher = createSessionWorkerLauncher(
+      deps(adapter, undefined, { engines: config.engines }),
+    );
+    await launcher.start({ runId: RUN, workdir: WORKTREE, title: "t", effort: "low" });
+    await launcher.stop(RUN);
+    config.box.engines = { claude: { worker: "terminal" } };
+    await launcher.resume(input);
+    expect(adapter.specs[1]?.mode).toBe("pty");
+    expect(argvEffort(adapter.specs[1])).toBe("low");
+  });
+
+  test("pscr_c1_ask_then_resume_keeps_effort", async () => {
+    const adapter = new ScriptedSessionAdapter();
+    const launcher = createSessionWorkerLauncher(deps(adapter));
+    await launcher.start({
+      runId: RUN,
+      workdir: WORKTREE,
+      title: "t",
+      driver: "host",
+      effort: "max",
+    });
+    const first = adapter.only();
+    first.status = { state: "exited", exitCode: 0 };
+    await launcher.ask?.({ runId: RUN, workdir: WORKTREE, text: "q", shown: "q", via: "web" });
+    expect(adapter.specs[1]?.agent?.effort).toBe("max");
+    expect(argvEffort(adapter.specs[1])).toBe("max");
+    const asked = [...adapter.sessions.values()].find((s) => s.spec === adapter.specs[1]);
+    if (asked === undefined) throw new Error("no asked session");
+    asked.status = { state: "exited", exitCode: 0 };
+    await launcher.resume(input);
+    expect(adapter.specs[2]?.agent?.effort).toBe("max");
+  });
+
+  test("pscr_c1_restart_keeps_effort", async () => {
+    const adapter = new ScriptedSessionAdapter();
+    const launcher = createSessionWorkerLauncher(deps(adapter));
+    await launcher.start({ runId: RUN, workdir: WORKTREE, title: "t", effort: "low" });
+    adapter.only().status = { state: "exited", exitCode: 1 };
+    await launcher.restart?.({ runId: RUN, workdir: WORKTREE, title: "t" });
+    expect(adapter.specs[1]?.agent?.effort).toBe("low");
+    expect(adapter.specs[1]?.sdk?.effort).toBe("low");
+  });
+
+  test("pscr_c1_manual_session_takes_config_effort", async () => {
+    const adapter = new ScriptedSessionAdapter();
+    const launcher = createSessionWorkerLauncher(deps(adapter));
+    await launcher.startSession?.({
+      wid: "wabcd1234",
+      workdir: "/proj/.kodel/worktrees/wabcd1234",
+      text: "fix it",
+      engine: "claude",
+      settings: { worker: "sdk", effort: "medium" },
+      worker: { title: "fix it", branch: "kodel/wabcd1234", shared: false },
+    });
+    expect(adapter.specs[0]?.sdk?.effort).toBe("medium");
+    expect(adapter.specs[0]?.agent?.effort).toBe("medium");
+  });
+
+  test("pscr_c1_opencode_effort_without_model_refused_before_the_start", async () => {
+    const adapter = new ScriptedSessionAdapter();
+    const launcher = createSessionWorkerLauncher(
+      deps(
+        adapter,
+        { worker: "sdk" },
+        {
+          engines: async () => ({
+            ok: true,
+            engines: { claude: { worker: "sdk" }, opencode: { worker: "sdk" } },
+          }),
+        },
+      ),
+    );
+    await expect(
+      launcher.start({
+        runId: RUN,
+        workdir: WORKTREE,
+        title: "t",
+        engine: "opencode",
+        effort: "high",
+      }),
+    ).rejects.toThrow("opencode takes an effort only as a variant of a named model");
+    expect(adapter.specs).toEqual([]);
   });
 });

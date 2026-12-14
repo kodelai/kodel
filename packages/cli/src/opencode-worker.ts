@@ -33,6 +33,7 @@ import {
   type EngineSession,
   type EngineStart,
   MCP_TOKEN_ENV,
+  OPENCODE_EFFORT_NEEDS_MODEL,
   type PermissionRequest,
   spawnEngine,
   WORKER_ENGINES,
@@ -66,6 +67,8 @@ export const OPENCODE_ENGINE = "opencode";
 export const OPENCODE_CAPABILITIES: SdkCapabilities = sdkCapabilities({
   interrupt: true,
   steer: true,
+  // `POST /api/session/{id}/model`: the model of the next turns (`provider/model`)
+  setModel: true,
   nativeAttach: "live",
 });
 
@@ -517,6 +520,8 @@ export const opencodeProfile: AgentProfile = {
   signIn: OPENCODE_SIGN_IN,
   gaps: OPENCODE_GAPS,
   wait: "background",
+  // a manager's closure (`manager-opencode.ts`) and a real run of its scenario are recorded (docs/engines.md)
+  managerReady: true,
   workerArgv: opencodeWorkerArgv,
   sessionArgv: () => {
     throw new Error(
@@ -1173,12 +1178,19 @@ export class OpencodeSdkAdapter implements EngineAdapter {
     if (id === undefined || !/^ses/.test(id)) {
       throw new Error("an opencode session needs the id of its conversation (ses…)");
     }
-    const model = request.model === undefined ? undefined : opencodeModel(request.model);
-    if (request.model !== undefined && model === undefined) {
+    const named = request.model === undefined ? undefined : opencodeModel(request.model);
+    if (request.model !== undefined && named === undefined) {
       throw new Error(
         `engines.opencode.model names the provider and the model (provider/model), not ${request.model}`,
       );
     }
+    // opencode has no effort of its own: it takes one as a variant of the model (PSCR-C1).
+    if (request.effort !== undefined && named === undefined) {
+      throw new Error(OPENCODE_EFFORT_NEEDS_MODEL);
+    }
+    const variant = request.effort;
+    const model =
+      named === undefined ? undefined : { ...named, ...(variant === undefined ? {} : { variant }) };
     // The password lives here and in the server's environment only; a person's TUI gets it over the socket.
     const password = randomBytes(32).toString("base64url");
     const scrub = scrubber(password);
@@ -1405,7 +1417,14 @@ export class OpencodeSdkAdapter implements EngineAdapter {
               `opencode did not take the rules of the session (${answerText(patched)})`,
             );
           }
-          if (model !== undefined) await client.call("POST", `/api/session/${id}/model`, { model });
+          if (model !== undefined) {
+            const set = await client.call("POST", `/api/session/${id}/model`, { model });
+            if (set.status < 200 || set.status >= 300) {
+              throw new Error(
+                `opencode did not take the model of the session (${answerText(set)})`,
+              );
+            }
+          }
         }
         await opencodeServerReady(client);
         return {
@@ -1461,6 +1480,14 @@ export class OpencodeSdkAdapter implements EngineAdapter {
       interrupt: () => {
         reader.interrupting();
         void http?.call("POST", `/api/session/${id}/interrupt`, {});
+      },
+      setModel: (next) => {
+        const chosen = opencodeModel(next);
+        if (chosen === undefined) return; // not provider/model: nothing to tell it
+        // the effort is a variant of the model: a new model keeps it
+        void http?.call("POST", `/api/session/${id}/model`, {
+          model: { ...chosen, ...(variant === undefined ? {} : { variant }) },
+        });
       },
       nativeAttach: () =>
         http === undefined || !readyNow

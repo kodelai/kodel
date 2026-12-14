@@ -12,6 +12,7 @@ import { useClient } from "./context";
 import { Picker } from "./picker";
 import { PluginsSection } from "./plugins";
 import { PLAIN_TEXT } from "./prompt";
+import { QueueSection } from "./queue-ui";
 import { RepositoriesSection } from "./repositories";
 import { SecretsSection } from "./secrets";
 import { InfoTip, SectionHead, SettingsFrame } from "./settings-frame";
@@ -56,16 +57,16 @@ const PIPELINE_STORES: { value: PipelineStore; title: string; text: string }[] =
 ];
 
 /** The limits of the project's agents (`docs/serve.md`, "The limits"). */
-const LIMITS: { field: "max" | "maxRuns" | "maxParallel"; name: string; tip: string }[] = [
+const LIMITS: { field: "max" | "maxWaiting" | "maxParallel"; name: string; tip: string }[] = [
   {
     field: "max",
     name: "At work at once",
-    tip: "The most agents of this project at work at once, sessions started by hand included. Empty: only the machine's limit (max_agents of the node).",
+    tip: "The most agents of this project at work at once. Empty: one agent of a run, and the sessions you start by hand do not count. Set, it counts those sessions too.",
   },
   {
-    field: "maxRuns",
-    name: "Open runs",
-    tip: "Runs of this project that have an agent, waiting at a gate too: how many reviews may pile up.",
+    field: "maxWaiting",
+    name: "Waiting for you",
+    tip: "Runs of this project that wait for you (a gate, a pause, a question): no new task starts while this many wait. Runs at work do not count.",
   },
   {
     field: "maxParallel",
@@ -146,6 +147,8 @@ export function ProjectSettingsScreen(props: {
     sources: "",
     pipelines: "Where the project's pipelines are kept.",
     agents: "How many agents of this project work at once.",
+    analyzer: "",
+    queue: "",
     repositories: "",
     workspaces: "",
     secrets: "",
@@ -343,6 +346,7 @@ export function ProjectSettingsScreen(props: {
             ) : null}
           </form>
         )}
+        {section === "analyzer" || section === "queue" ? <QueueSection project={project} /> : null}
         {section === "sources" ? <PluginsSection project={project} /> : null}
         {section === "secrets" ? <SecretsSection project={project} /> : null}
         {section === "repositories" ? <RepositoriesSection project={project} /> : null}

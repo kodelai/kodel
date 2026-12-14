@@ -328,6 +328,94 @@ export const agentOutcomes = (params: Record<string, unknown> | undefined): stri
   return Array.isArray(listed) ? listed.filter((l): l is string => typeof l === "string") : [];
 };
 
+const notBlank = z.string().refine((text) => text.trim() !== "", "must not be blank");
+
+/** One report of an agent step (`reports:`): an attachment the step is asked to keep, with its skeleton and language. */
+const reportShape = z
+  .object({
+    name: z.string(),
+    format: notBlank.optional(),
+    language: notBlank.optional(),
+  })
+  .strict();
+
+/**
+ * The reports of an agent step (PSCR-B). Only a recommendation: the step's text says what to keep with the run and how,
+ * and nothing holds the step for it (an `attachment` check does that). The rules say where they fail, field by field.
+ */
+const reportsSchema = z
+  .array(reportShape)
+  .min(1, "at least one report, or no reports field")
+  .superRefine((reports, ctx) => {
+    const seen = new Set<string>();
+    reports.forEach((report, k) => {
+      const problem = attachmentNameProblem(report.name);
+      if (problem !== undefined) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: [k, "name"], message: problem });
+        return;
+      }
+      if (seen.has(report.name)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [k, "name"],
+          message: `the report "${report.name}" is listed twice`,
+        });
+      }
+      seen.add(report.name);
+      if (attachmentTypeOfName(report.name) === "text") return;
+      for (const field of ["format", "language"] as const) {
+        if (report[field] !== undefined) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [k, field],
+            message: `${field} is only for a text report (${report.name} is an image)`,
+          });
+        }
+      }
+    });
+  });
+
+type Report = z.infer<typeof reportShape>;
+
+/** A fence of backticks longer than any run of them in the text, so the text cannot close it. */
+const fenceFor = (text: string): string => {
+  const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
+  return "`".repeat(Math.max(3, longest + 1));
+};
+
+/**
+ * The block of the step's text that names its reports. The skeleton is the person's text, given as data in a fence;
+ * it is filled in before the fence is chosen, since a placeholder (`{{task}}`) may bring backticks of its own.
+ */
+function reportsBlock(reports: Report[], render: (text: string) => string): string {
+  const items = reports.map((report, i) => {
+    const language = report.language === undefined ? "" : `, in ${render(report.language)}`;
+    const head = `${i + 1}. "${report.name}"${language}.`;
+    if (report.format === undefined) return head;
+    const format = render(report.format).replace(/\n+$/, "");
+    const fence = fenceFor(format);
+    return (
+      `${head} Follow this format: keep its headings and their order; the lines under a heading say what ` +
+      "goes there (write that, do not copy the lines); text in <...> is yours to write.\n" +
+      `${fence}\n${format}\n${fence}`
+    );
+  });
+  return [
+    "Reports: keep these with the run as attachments: call pipeline_attachment_write with this step's " +
+      "node_slug and attempt (and your claim_token if you took the step with pipeline_take_step). They are " +
+      "kept with the run, not in the project's files.",
+    ...items,
+    "If you have no pipeline_attachment_write tool, say so in your summary.",
+  ].join("\n\n");
+}
+
+/** The step's work as the agent reads it: the prompt, then its reports. */
+function agentPrompt(params: Record<string, unknown>, render: (text: string) => string): string {
+  const prompt = render(String(params.prompt));
+  const reports = Array.isArray(params.reports) ? (params.reports as Report[]) : [];
+  return reports.length === 0 ? prompt : `${prompt}\n\n${reportsBlock(reports, render)}`;
+}
+
 const agentNode: NodeHandler = {
   kind: "agent",
   shape: {
@@ -357,6 +445,11 @@ const agentNode: NodeHandler = {
       .describe(
         "With `engine`: the model the engine's program is asked to use. Without it: the model the agent that drives the run is asked to run this step on, in a subagent (or, in a fork worked in parallel, in a worker started on it); a model id such as `sonnet` or `claude-sonnet-5-5`.",
       ),
+    reports: reportsSchema
+      .optional()
+      .describe(
+        "Attachments to keep with the run (`name`; for a text, a `format` to follow and a `language`): a hint, not a check.",
+      ),
   },
   allowsChecks: true,
   requiresRoutes: false,
@@ -375,7 +468,7 @@ const agentNode: NodeHandler = {
             ...(typeof params.model === "string" ? { model: params.model } : {}),
           },
         }
-      : { needs: "agent", prompt: render(String(params.prompt)) },
+      : { needs: "agent", prompt: agentPrompt(params, render) },
   requestedModel: modelWithoutEngine,
   instruction: (params, ctx) => {
     const fresh = params.fresh_context === true ? FRESH_CONTEXT_INSTRUCTION : undefined;
@@ -406,6 +499,11 @@ const agentNode: NodeHandler = {
     }
     if (params.outcomes !== undefined) {
       problems.push("outcomes are not supported on a step with engine yet");
+    }
+    if (params.reports !== undefined) {
+      problems.push(
+        "reports are not for a step with engine: its process cannot keep an attachment with the run",
+      );
     }
     if (node.join !== undefined) problems.push("a join cannot be a step with engine yet");
     if (node.checks.some((c) => c.kind === "result")) {

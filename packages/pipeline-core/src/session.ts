@@ -11,7 +11,7 @@ import { ENGINE_PROFILE_NAME } from "./registry";
 import type { SandboxSettings } from "./sandbox";
 import type { AttachStream, ByeMessage, SdkWelcome } from "./session-frames";
 import { isTerminalSize } from "./session-frames";
-import type { SessionEvent } from "./sessions/events";
+import { EFFORTS, type Effort, type SessionEvent } from "./sessions/events";
 
 export const SESSION_FORMAT_VERSION = 2;
 
@@ -80,6 +80,11 @@ export interface SessionAgent {
    * the host gives each step as a turn (`SessionAdapter.send` with `host`). Absent: the agent drives its run itself.
    */
   driver?: "host";
+  /**
+   * How hard the agent reasons, as it was started (PSCR-C1): the effort of a start, else the config's. Every later
+   * session of the run (a resume, a question at a gate, a restart) takes it from here, not from the config.
+   */
+  effort?: Effort;
 }
 
 /** An engine's profile name, as the `engines` block spells it. */
@@ -92,7 +97,7 @@ export const agentProblem = (agent: unknown): string | undefined => {
   if (typeof agent !== "object" || agent === null || Array.isArray(agent)) {
     return "agent is not an object";
   }
-  const { engine, session, resumes, driver, ...rest } = agent as Record<string, unknown>;
+  const { engine, session, resumes, driver, effort, ...rest } = agent as Record<string, unknown>;
   const unknown = Object.keys(rest)[0];
   if (unknown !== undefined) return `agent.${unknown} is not known`;
   if (typeof engine !== "string" || !AGENT_ENGINE_PATTERN.test(engine)) {
@@ -108,6 +113,9 @@ export const agentProblem = (agent: unknown): string | undefined => {
     return "agent.resumes is not a session id";
   }
   if (driver !== undefined && driver !== "host") return "agent.driver is not host";
+  if (effort !== undefined && !(EFFORTS as readonly unknown[]).includes(effort)) {
+    return "agent.effort is not valid";
+  }
   return undefined;
 };
 
@@ -170,6 +178,13 @@ export interface SessionSdk {
   engine: string;
   permissions: SdkPermissions;
   model?: string;
+  /** How hard it reasons; none: the engine's own default. */
+  effort?: Effort;
+  /**
+   * The engine may write nothing (a manager of the node): where it has a sandbox of its own, every turn runs in it
+   * read-only and without the network.
+   */
+  readOnly?: true;
   /** The text of the first turn. */
   prompt: string;
   /**
@@ -238,6 +253,8 @@ const sdkProblem = (sdk: unknown): string | undefined => {
     engine,
     permissions,
     model,
+    effort,
+    readOnly,
     prompt,
     personText,
     kodelText,
@@ -258,6 +275,10 @@ const sdkProblem = (sdk: unknown): string | undefined => {
   if (model !== undefined && (typeof model !== "string" || model === "" || model.length > 256)) {
     return "sdk.model is not valid";
   }
+  if (effort !== undefined && !(EFFORTS as readonly unknown[]).includes(effort)) {
+    return "sdk.effort is not valid";
+  }
+  if (readOnly !== undefined && readOnly !== true) return "sdk.readOnly is not valid";
   if (typeof prompt !== "string") return "sdk.prompt is not a string";
   if (personText !== undefined && typeof personText !== "string") {
     return "sdk.personText is not a string";
@@ -766,6 +787,11 @@ export interface SessionAdapter {
    * next one on (`MODEL_NAME`). The holder says it in the feed (`session.model`).
    */
   setModel?(id: string, model: string): Promise<void>;
+  /**
+   * Only with `capabilities().sdk`, for an sdk session whose engine declares `setEffort`: the effort of the turns from
+   * the next one on. The holder says it in the feed (`session.effort`).
+   */
+  setEffort?(id: string, effort: Effort): Promise<void>;
   /**
    * Only with `capabilities().sdk`: the live stream of an sdk session that runs, after `from` (the events the
    * feed kept, then the text an open stream has released so far, then each new event as it comes).

@@ -100,7 +100,7 @@ describe("a remote node", () => {
     await expect($('[data-card="T-3"]')).toBeDisplayed();
     await $('[data-card="T-3"] [data-start="T-3"]').click();
     const sheet = $(".modal");
-    await expect(sheet).toHaveText(expect.stringContaining("serve.max_runs is reached"));
+    await expect(sheet).toHaveText(expect.stringContaining("serve.max_waiting is reached"));
     await sheet.$("button*=Start anyway").click();
     await expect($('[data-column="running"] [data-card="r-T-3"]')).toBeDisplayed();
   });
@@ -171,6 +171,8 @@ describe("a remote node", () => {
     await nodeMenu();
     await pick(REMOTE_ID).$(".ws-nswgear").click();
     await expect($("#ws-readiness")).toBeDisplayed();
+    // The settings show one section at a time: forgetting the node is in the section of this app.
+    await $('a[data-section="node:app"]').click();
     await $("#node-forget-ask").click();
     await expect($("#node-forget")).toHaveText(expect.stringContaining("kodel web revoke fakedev"));
     await $("#node-forget-yes").click();

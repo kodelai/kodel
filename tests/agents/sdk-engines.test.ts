@@ -301,7 +301,7 @@ afterEach(async () => {
 function world(
   engine: string,
   found: EngineUnderTest & { ok: true },
-  extra: { pipeline?: string } = {},
+  extra: { pipeline?: string; settings?: Partial<EngineProfile> } = {},
 ) {
   const wired = SDK_ENGINE_CASES[engine];
   if (wired === undefined) throw new Error(`${engine} is not wired`);
@@ -371,7 +371,10 @@ function world(
     platform: process.platform,
     clock: Date.now,
     uuid: () => randomUUID(),
-    engines: async () => ({ ok: true, engines: { [engine]: wired.settings(MODEL) } }),
+    engines: async () => ({
+      ok: true,
+      engines: { [engine]: { ...wired.settings(MODEL), ...extra.settings } },
+    }),
     ptyProbe: noTerminal,
     ...(SANDBOX === undefined
       ? {}
@@ -649,7 +652,7 @@ function scenario(
   name: string,
   body: (w: World) => Promise<void>,
   timeoutMs = 6 * TURN_TIMEOUT_MS,
-  extra: { pipeline?: string } = {},
+  extra: { pipeline?: string; settings?: Partial<EngineProfile> } = {},
 ) {
   const found = AVAILABLE.get(engine);
   if (found === undefined || !found.ok) {
@@ -680,6 +683,70 @@ function scenario(
     },
     timeoutMs,
   );
+}
+
+/**
+ * The engine's own record of a conversation, where it keeps the effort it ran with: claude's transcript
+ * (`~/.claude/projects/<folder>/<id>.jsonl`), codex's rollout (`~/.codex/sessions/…/rollout-…-<id>.jsonl`).
+ */
+function engineTranscriptOf(engine: string, id: string): string | undefined {
+  const roots: Record<string, [string, (name: string) => boolean]> = {
+    claude: [join(homedir(), ".claude", "projects"), (name) => name === `${id}.jsonl`],
+    codex: [
+      join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "sessions"),
+      (name) => name.startsWith("rollout-") && name.endsWith(`-${id}.jsonl`),
+    ],
+  };
+  const found = roots[engine];
+  if (found === undefined || !existsSync(found[0])) return undefined;
+  const [root, wanted] = found;
+  const walk = (dir: string): string | undefined => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        const inner = walk(path);
+        if (inner !== undefined) return inner;
+      } else if (wanted(entry.name)) return path;
+    }
+    return undefined;
+  };
+  const path = walk(root);
+  return path === undefined ? undefined : readFileSync(path, "utf8");
+}
+
+/** The effort of each engine's scenario: not the one it runs with when none is given. */
+const EFFORT_UNDER_TEST: Readonly<Record<string, "low" | "max">> = {
+  claude: "low",
+  codex: "max",
+};
+
+for (const engine of ENGINES.filter((e) => e === "claude" || e === "codex")) {
+  const effort = EFFORT_UNDER_TEST[engine] ?? "medium";
+  describe(`pscr_c1 the effort of a real ${engine}`, () => {
+    scenario(
+      engine,
+      `pscr_c1_real_${engine}_runs_with_the_effort_of_its_run`,
+      async (w) => {
+        const { run, first } = await atGate(w, "Create notes.txt with the word hello");
+        // kodel's side: the record keeps it, and the holder was given it
+        expect(first.effort).toBe(effort);
+        // the engine's side: its own record of the conversation says it ran with it
+        const transcript = engineTranscriptOf(engine, String(first.sessionId));
+        expect(transcript, `no transcript of ${first.sessionId}`).toBeDefined();
+        expect(transcript ?? "", await story(w, run.runId)).toContain(`"effort":"${effort}"`);
+      },
+      6 * TURN_TIMEOUT_MS,
+      {
+        settings: {
+          effort,
+          // codex: a model this account may use (the person's default may be one it may not)
+          ...(engine === "codex" && process.env.KODEL_AGENT_CODEX_MODEL !== undefined
+            ? { model: process.env.KODEL_AGENT_CODEX_MODEL }
+            : {}),
+        },
+      },
+    );
+  });
 }
 
 /** The stdio MCP server of the connector tests: `echo`, `whoami` (the token it was started with), `leak_env`. */

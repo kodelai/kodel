@@ -4,7 +4,7 @@
  * redacted before it leaves the machine. The `claude` process is a fake: the tests check what it is given.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "@kodel-ai/local";
@@ -200,6 +200,12 @@ describe("asking the agent", () => {
     const asker = new Asker(options);
     await asker.ask("r_1", "first");
     await settled(asker, "r_1");
+    // The turn ends in memory before it is written: wait until the file keeps the fork.
+    for (let i = 0; i < 100; i++) {
+      const kept = await readFile(join(dir, "r_1.json"), "utf8").catch(() => "");
+      if (kept.includes(FORK)) break;
+      await new Promise((r) => setTimeout(r, 5));
+    }
     // Another server, later: the fork is kept on disk.
     const again = new Asker(options);
     await again.ask("r_1", "second");
