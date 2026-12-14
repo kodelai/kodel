@@ -331,12 +331,10 @@ describe("zdxq the queue says why it does not start", () => {
     expect(note({ on: false, setting: false, why: "off" })).toBe("");
     const member = { key: "T-1", by: "dispatcher" as const, pinned: false, why: "after T-2" };
     expect(note({ ...ON, members: [member] })).toBe("after T-2");
-    // Who put it in, when a person did; the Dispatcher's and Autostart's are the column's own.
-    expect(note({ ...ON, members: [{ key: "T-1", by: "person", pinned: false }] })).toBe("by you");
-    expect(note({ ...ON, members: [{ key: "T-1", by: "manager", pinned: false }] })).toBe(
-      "by the manager",
-    );
-    expect(note({ ...ON, members: [{ key: "T-1", by: "autostart", pinned: false }] })).toBe("");
+    // Who put it in is not said on the card, whoever it was.
+    for (const by of ["person", "manager", "autostart", "dispatcher"] as const) {
+      expect(note({ ...ON, members: [{ key: "T-1", by, pinned: false }] })).toBe("");
+    }
   });
 
   test("zdxq_the_head_of_the_queue_says_who_paused_it_and_what_start_resumes", () => {

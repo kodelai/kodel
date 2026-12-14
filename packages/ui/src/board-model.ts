@@ -251,16 +251,14 @@ export function cardNoteHint(c: Card): string | undefined {
 const SHOWN_HOLDS = ["held by you", "held by the manager"];
 
 /**
- * The words of a task's card: only what its column does not say already (TASK-NBWQ). A queued task says why it waits
- * or who put it in when a person did; a held one, a hold other than its ⏸ (a run that ended, a new task); nothing else.
+ * The words of a task's card: only what its column does not say already (TASK-NBWQ). A queued task says why it waits;
+ * a held one, a hold other than its ⏸ (a run that ended, a new task); nothing else.
  */
 function taskNote(c: Extract<Card, { kind: "task" }>): string {
   if (c.task.waitsForApproval) return "waits for your approval";
   if ((c.task.blockedBy?.length ?? 0) > 0) return `blocked by ${c.task.blockedBy?.join(", ")}`;
   if (c.stop !== undefined && !SHOWN_HOLDS.includes(c.stop)) return c.stop;
-  if (c.column === "queue") {
-    return c.by === "person" ? "by you" : c.by === "manager" ? "by the manager" : "";
-  }
+  if (c.column === "queue") return "";
   if (c.column === "done") return `${c.task.status} · no run`;
   return c.task.state === "progress" ? "in progress" : "";
 }
