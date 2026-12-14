@@ -54,22 +54,27 @@ test("tasknshz_an_open_node_that_is_not_live_says_its_state_in_a_word", () => {
   expect(stateWord("unknown")).toBeUndefined();
 });
 
-test("tasknshz_a_row_says_where_the_node_is_and_which_window_shows_it_where_there_are_windows", () => {
+test("tasknshz_a_row_says_only_where_the_node_is", () => {
   const one = menu();
   expect(rowLine(one.rows[1] as NodeRow, one)).toBe("box.lab");
   const windows = menu({ openInNewWindow: () => undefined });
-  expect(rowLine(windows.rows[1] as NodeRow, windows)).toBe("box.lab · this window");
-  expect(rowLine(row({ id: "x", openElsewhere: true }), windows)).toBe(
-    "x.lab · open in another window",
+  expect(rowLine(windows.rows[1] as NodeRow, windows)).toBe("box.lab");
+  expect(rowLine(row({ id: "x", openElsewhere: true }), windows)).toBe("x.lab");
+  expect(rowLine(row({ id: "s", kind: "ssh", where: "deploy@kodel-box" }), one)).toBe(
+    "SSH · deploy@kodel-box",
   );
-  expect(rowLine(row({ id: "s", kind: "ssh", where: "kodel-box" }), one)).toBe(
-    "through SSH · kodel-box",
+  // The server is left out where its host is the node's name already.
+  expect(rowLine(row({ id: "i", kind: "ssh", name: "10.1.2.3", where: "me@10.1.2.3" }), one)).toBe(
+    "SSH",
+  );
+  expect(rowLine(row({ id: "s", kind: "ssh", name: "kodel-box", where: "kodel-box" }), one)).toBe(
+    "SSH",
   );
 });
 
 test("tasknshz_this_machine_not_set_up_says_so", () => {
   const m = menu({ local: "off" });
-  expect(rowLine(m.rows[0] as NodeRow, m)).toBe("not set up");
+  expect(rowLine(m.rows[0] as NodeRow, m)).toBe("");
   expect(rowLine(m.rows[0] as NodeRow, menu({ local: "on" }))).toBe("this computer");
 });
 

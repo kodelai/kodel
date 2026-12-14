@@ -176,7 +176,7 @@ person started it); with remote nodes paired and no answer, it is `on` when the 
 node; "On a server" pairs a node that runs there and keeps `off`. A grey "On this computer" says why the app cannot
 start a node here (no kodel in it, or `KODEL_DESKTOP_NODE_SOCKET` pointed it at another socket). While `local` is not
 `on` the app does not start this machine's node, does not watch it in the background, and its row in the node switch
-says "not set up · Set up". Forgetting the last remote node while `local` is `off` asks again.
+says just "Set up". Forgetting the last remote node while `local` is `off` asks again.
 
 ### Starting the node
 
@@ -459,7 +459,8 @@ bundled kodel and answers `CLI_UNAVAILABLE`. Removing the command is a later ste
 Each window shows one node (`src-tauri/src/node/windows.rs`). The main window (`main`) opens first; File → New Window
 (⌘N, macOS) and "New window" in the tray's menu open another (`node-<n>`), which asks which node to show
 (`src/node/choose.tsx`); ⇧-click on a node in the node switch opens that node in a window of its own
-(`window_open { id }`). One window per node: a node another window shows is marked "open in a window", and choosing it
+(`window_open { id }`). One window per node: a node another window shows is marked "open in a window" in the new window's list (the
+switch says nothing of windows), and choosing it
 (in the switch, in the new window's list, or with `window_open`) brings that window forward rather than opening it
 twice; a new window that was opened for it closes then. A window is titled after its node ("Kodel — kodel-box"), from
 Rust. `nodes_list`, `node_select`, `node_pair`, `node_setup` and `node_forget` act for the window that calls them: a

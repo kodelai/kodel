@@ -24,21 +24,19 @@ export function stateWord(state: NodeRowState): { word: string; tone: string } |
 export const notSetUp = (row: NodeRow, menu: NodeMenu): boolean =>
   row.kind === "local" && menu.local !== undefined && menu.local !== "on";
 
-/** How a row is reached, in a few words: "this computer", "through SSH", or the remote node's host. */
+/**
+ * How a row is reached, in a few words: "this computer", the remote node's host, or "SSH" and the server, which is
+ * left out where its host is the node's name already.
+ */
 export function whereWords(row: NodeRow): string {
-  return row.kind === "ssh" ? `through SSH · ${row.where}` : row.where;
+  if (row.kind !== "ssh") return row.where;
+  const host = row.where.slice(row.where.indexOf("@") + 1);
+  return row.where === "" || host === row.name ? "SSH" : `SSH · ${row.where}`;
 }
 
-/** The second line of a row of the menu. */
+/** The second line of a row of the menu; empty for this machine's node where it is not set up (the row offers it). */
 export function rowLine(row: NodeRow, menu: NodeMenu): string {
-  if (notSetUp(row, menu)) return "not set up";
-  const parts = [whereWords(row)];
-  // Which window shows a node matters only where the app opens a node in a window of its own.
-  if (menu.openInNewWindow !== undefined) {
-    if (row.id === menu.open) parts.push("this window");
-    else if (row.openElsewhere) parts.push("open in another window");
-  }
-  return parts.join(" · ");
+  return notSetUp(row, menu) ? "" : whereWords(row);
 }
 
 /** What waits on every node: the count on the switch's button. A node that does not say adds nothing. */

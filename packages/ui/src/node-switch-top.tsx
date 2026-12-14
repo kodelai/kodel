@@ -180,7 +180,7 @@ export function NodeSwitchTop(props: { menu: NodeMenu }) {
                         {word && r.state !== "live" ? (
                           <span class={`ws-nswword ${word.tone}`}> · {word.word}</span>
                         ) : null}
-                        {off && menu.setupLocal ? <span class="ws-nswword"> · Set up</span> : null}
+                        {off && menu.setupLocal ? <span class="ws-nswword">Set up</span> : null}
                       </span>
                     </span>
                     {r.waiting ? <span class="ws-count">{r.waiting}</span> : null}
@@ -216,9 +216,7 @@ export function NodeSwitchTop(props: { menu: NodeMenu }) {
               </button>
             </>
           ) : null}
-          {menu.openInNewWindow ? (
-            <p class="ws-nswtip">⇧-click a node to open it in a new window</p>
-          ) : null}
+          {menu.openInNewWindow ? <p class="ws-nswtip">⇧-click: open in a new window</p> : null}
         </div>
       ) : null}
       {open ? null : <UpdateMark menu={menu} id="node-build-flag" />}
