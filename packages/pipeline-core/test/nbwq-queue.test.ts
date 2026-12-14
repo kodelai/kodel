@@ -29,7 +29,9 @@ import {
   type ServeRunView,
   type ServeStartRule,
   type ServeTaskView,
+  type WhyNot,
   whyNot,
+  whyNotWords,
 } from "../src/serve";
 
 const NOW = 10_000_000;
@@ -351,5 +353,19 @@ describe("nbwq the Queue's tools by role", () => {
     ]);
     expect(names({ role: "manager", readOnly: true, available })).toEqual(["manager_queue"]);
     expect(names({ role: "worker", available })).toEqual([]);
+  });
+});
+
+describe("nbwq the words of a hold", () => {
+  test("nbwq_a_hold_after_a_run_names_what_happened_and_not_the_run", () => {
+    expect(whyNotWords({ why: "held", kind: "run_cancelled", run: "r_1" } as WhyNot)).toBe(
+      "held: last run cancelled",
+    );
+    expect(whyNotWords({ why: "held", kind: "run_failed", run: "r_1" } as WhyNot)).toBe(
+      "held: last run failed",
+    );
+    expect(whyNotWords({ why: "held", kind: "run_ended_open", run: "r_1" } as WhyNot)).toBe(
+      "held: last run ended with the task open",
+    );
   });
 });

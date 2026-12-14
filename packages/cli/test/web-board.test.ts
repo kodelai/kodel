@@ -103,13 +103,12 @@ describe("board the columns of the home", () => {
     // The run of a tracker's task is headed by the task's title, not its branch's slug.
     const gh = board.running[0];
     expect(gh === undefined ? "" : cardTitle(gh)).toBe("A coupon is refused on its last valid day");
-    // The task is open again after its canceled runs: one card, the task's, which says so.
+    // The task is open again after its canceled runs: one card, the task's; the canceled run is said by its hold on
+    // hover, not in the card's words (TASK-NBWQ).
     expect(ids(board.done)).toEqual(["r-old"]);
     expect(ids(board.backlog)).toEqual(["TASK-CNCC"]);
     const cncc = board.backlog[0];
-    expect(cncc === undefined ? "" : cardNote(cncc)).toBe(
-      "waits for your approval · last run canceled",
-    );
+    expect(cncc === undefined ? "" : cardNote(cncc)).toBe("waits for your approval");
   });
 
   test("board_a_node_that_says_nothing_of_autostart_queues_nothing", () => {
@@ -530,5 +529,28 @@ describe("nbwq the Queue on the board (TASK-NBWQ)", () => {
     const [after, held] = board.backlog;
     expect(after && cardNote(after)).toBe("after T-9");
     expect(held?.kind === "task" && held.held).toBe("held by you");
+  });
+});
+
+describe("nbwq a held card says nothing in words", () => {
+  test("nbwq_a_hold_of_any_kind_is_the_cards_pause_icon_with_no_words_and_no_run_id", () => {
+    const note = (why: string) => {
+      const [card] = boardOf([
+        {
+          id: "p",
+          autostart: { ...ON, queue: [], why_not: { "T-1": why } },
+          sessions: [],
+          tasks: [task("T-1", "todo")],
+        },
+      ]).backlog;
+      return card === undefined
+        ? undefined
+        : { note: cardNote(card), held: card.kind === "task" ? card.held : undefined };
+    };
+    for (const why of ["held by you", "held: new task", "held: last run cancelled"]) {
+      expect(note(why)).toEqual({ note: "", held: why });
+    }
+    // What is no hold still says why.
+    expect(note("after T-2")).toEqual({ note: "after T-2", held: undefined });
   });
 });

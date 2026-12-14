@@ -340,7 +340,8 @@ export function cardAct(id: string, act: CardAct): boolean {
 
 /** The words of a hold on a card: who or what holds it, and that a click unholds it. */
 function holdTip(held: string): string {
-  return `${held[0]?.toUpperCase() ?? ""}${held.slice(1)}: Autostart skips it. Click to unhold (H).`;
+  const why = held.replace(/^held: /, "Held: ");
+  return `${why[0]?.toUpperCase() ?? ""}${why.slice(1)}. Autostart skips it. Click to unhold (H).`;
 }
 
 /**

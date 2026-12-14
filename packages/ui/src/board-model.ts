@@ -226,8 +226,8 @@ export const taskOfCard = (c: Card): string | undefined =>
 /** The words at the foot of a card: where it stands. */
 export function cardNote(c: Card): string {
   if (c.kind === "task") {
-    const note = taskNote(c);
-    return c.canceled ? `${note} · last run canceled` : note;
+    // A last run that was canceled holds the task: its ⏸ says so on hover, the card says nothing more (TASK-NBWQ).
+    return taskNote(c);
   }
   const note =
     c.run.status === "running" && c.run.agentExited !== undefined
@@ -247,17 +247,15 @@ export function cardNoteHint(c: Card): string | undefined {
   return `The node starts this task on its own once you approve it: Approve… opens it beside the board to read and approve (or kodel task approve ${c.task.key} in a terminal). Start runs it now without the approval.`;
 }
 
-/** A hold the card's ⏸ already shows: no words for it. */
-const SHOWN_HOLDS = ["held by you", "held by the manager"];
-
 /**
  * The words of a task's card: only what its column does not say already (TASK-NBWQ). A queued task says why it waits;
- * a held one, a hold other than its ⏸ (a run that ended, a new task); nothing else.
+ * a held one says nothing: its ⏸ gives the reason on hover.
  */
 function taskNote(c: Extract<Card, { kind: "task" }>): string {
   if (c.task.waitsForApproval) return "waits for your approval";
   if ((c.task.blockedBy?.length ?? 0) > 0) return `blocked by ${c.task.blockedBy?.join(", ")}`;
-  if (c.stop !== undefined && !SHOWN_HOLDS.includes(c.stop)) return c.stop;
+  // A hold of any kind is the card's ⏸, with its reason on hover: no words for it.
+  if (c.stop !== undefined && c.held === undefined) return c.stop;
   if (c.column === "queue") return "";
   if (c.column === "done") return `${c.task.status} · no run`;
   return c.task.state === "progress" ? "in progress" : "";
