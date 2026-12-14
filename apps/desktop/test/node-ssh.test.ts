@@ -17,6 +17,7 @@ import {
   blocker,
   closestHost,
   factRows,
+  hostProblem,
   lingerHelp,
   listenOk,
   STEPS,
@@ -79,6 +80,18 @@ test("tasknshz_a_name_nobody_knows_is_not_a_server_that_is_down", () => {
   expect(closestHost("Kodel-box", hosts)).toBeUndefined();
   expect(closestHost("kodle-box", hosts)).toBe("kodel-box");
   expect(closestHost("build-1.example.com", hosts)).toBeUndefined();
+});
+
+test("tasknshz_a_server_the_app_cannot_take_says_why_before_ssh_is_asked", () => {
+  for (const ok of ["kodel-box", "utyurin@10.163.30.209", "deploy@build-1.example.com:2222"])
+    expect(hostProblem(ok)).toBeUndefined();
+  expect(hostProblem("  ")).toContain("Enter an alias");
+  expect(hostProblem("user@")).toContain("host after @ is missing");
+  expect(hostProblem("@box")).toContain("user name before @ is missing");
+  expect(hostProblem("box:99999")).toContain("is not a port");
+  expect(hostProblem("my box")).toContain("no spaces");
+  expect(hostProblem("box/1")).toContain('"box/1" is not a host name');
+  expect(hostProblem("-box")).toContain("is not a host name");
 });
 
 test("tasknshz_only_linux_with_systemd_is_installed_on", () => {

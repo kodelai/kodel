@@ -188,3 +188,36 @@ function distance(a: string, b: string): number {
   }
   return row[b.length] ?? 0;
 }
+
+/** A name of the host or of the user as the app takes it: what `Server::parse` in `node/ssh.rs` checks. */
+const wordOk = (word: string): boolean =>
+  word.length > 0 && word.length <= 253 && !word.startsWith("-") && /^[A-Za-z0-9._-]+$/.test(word);
+
+/**
+ * What is wrong with a server as the person typed it, before the app asks `ssh` (the same rules as `Server::parse`):
+ * `undefined` when it is an alias or `user@host[:port]`.
+ */
+export function hostProblem(text: string): string | undefined {
+  const typed = text.trim();
+  if (typed === "") return "Enter an alias of your SSH config, or user@host.";
+  if (/\s/.test(typed)) return "A server has no spaces: an alias, or user@host[:port].";
+  const at = typed.indexOf("@");
+  const user = at < 0 ? undefined : typed.slice(0, at);
+  const rest = at < 0 ? typed : typed.slice(at + 1);
+  if (user !== undefined && !wordOk(user))
+    return user === ""
+      ? "The user name before @ is missing."
+      : `"${user}" is not a user name: letters, digits, '.', '_' and '-'.`;
+  const colon = rest.lastIndexOf(":");
+  const host = colon < 0 ? rest : rest.slice(0, colon);
+  if (colon >= 0) {
+    const port = rest.slice(colon + 1);
+    const n = Number(port);
+    if (!/^\d{1,5}$/.test(port) || n < 1 || n > 65535)
+      return `"${port}" is not a port: a number from 1 to 65535.`;
+  }
+  if (host === "") return "The host after @ is missing.";
+  if (!wordOk(host))
+    return `"${host}" is not a host name: letters, digits, '.', '_' and '-' (an IPv6 address goes in your SSH config as an alias).`;
+  return undefined;
+}

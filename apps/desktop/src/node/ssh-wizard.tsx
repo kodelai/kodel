@@ -27,6 +27,7 @@ import {
   blocker,
   closestHost,
   factRows,
+  hostProblem,
   lingerHelp,
   listenOk,
   STEPS,
@@ -201,6 +202,7 @@ export function SshWizard(props: {
   const [hosts, setHosts] = useState<string[]>([]);
   const [probe, setProbe] = useState<SshProbe | undefined>();
   const [busy, setBusy] = useState(false);
+  const [tried, setTried] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const [transport, setTransport] = useState<"ssh" | "address">("ssh");
   const [listen, setListen] = useState("");
@@ -219,6 +221,14 @@ export function SshWizard(props: {
       .then(setHosts)
       .catch(() => setHosts([]));
   }, []);
+
+  // A wrong name is told once the person tried to check it, or as soon as it holds what no server name holds.
+  const problem = hostProblem(host);
+  const shownProblem =
+    problem !== undefined &&
+    (tried || (host.trim() !== "" && !/^[A-Za-z0-9._@:-]*$/.test(host.trim())))
+      ? problem
+      : undefined;
 
   const check = async (name = host) => {
     setBusy(true);
@@ -291,7 +301,19 @@ export function SshWizard(props: {
           class="ws-ap-form"
           onSubmit={(e) => {
             e.preventDefault();
-            void check();
+            // The field as it reads now: what the person sees is what is checked.
+            const field = (e.currentTarget as HTMLFormElement).querySelector<HTMLInputElement>(
+              "#ssh-host",
+            );
+            const typed = field?.value ?? host;
+            if (typed !== host) setHost(typed);
+            const problem = hostProblem(typed);
+            setTried(true);
+            if (problem !== undefined) {
+              setProbe(undefined);
+              return;
+            }
+            void check(typed);
           }}
         >
           <label class="ws-ap-field" for="ssh-host">
@@ -305,7 +327,15 @@ export function SshWizard(props: {
               }}
             />
           </label>
-          {error ? <p class="bad">{error}</p> : null}
+          {shownProblem !== undefined ? (
+            <p class="ws-bad ssh-note" id="ssh-host-problem">
+              {shownProblem}
+            </p>
+          ) : error ? (
+            <p class="ws-bad ssh-note" id="ssh-host-error">
+              {error}
+            </p>
+          ) : null}
           {probe && help ? (
             <div class="ssh-help" id="ssh-help" data-auth={probe.auth}>
               <b>{help.title}</b>
@@ -384,12 +414,7 @@ export function SshWizard(props: {
                   Next
                 </button>
               ) : (
-                <button
-                  type="submit"
-                  class="ws-btn primary"
-                  id="ssh-check"
-                  disabled={busy || host.trim() === ""}
-                >
+                <button type="submit" class="ws-btn primary" id="ssh-check" disabled={busy}>
                   {busy ? "Checking…" : probe ? "Check again" : "Check"}
                 </button>
               )}
