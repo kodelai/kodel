@@ -8,7 +8,7 @@ import {
 
 export type Status =
   | { kind: "loading" }
-  | { kind: "ok"; version: string }
+  | { kind: "ok"; version: string; app?: string }
   | { kind: "error"; error: CommandError };
 
 export function statusText(status: Status): string {
@@ -26,8 +26,8 @@ export async function loadStatus(
   load: () => Promise<KodelVersion> = kodelVersion,
 ): Promise<Status> {
   try {
-    const { version } = await load();
-    return { kind: "ok", version };
+    const { version, app } = await load();
+    return app === undefined ? { kind: "ok", version } : { kind: "ok", version, app };
   } catch (e) {
     return { kind: "error", error: e as CommandError };
   }

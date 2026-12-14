@@ -33,6 +33,8 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
 
 export interface KodelVersion {
   version: string;
+  /** The app's own version: the release its window was built from. */
+  app?: string;
 }
 
 /** The version of the `kodel` the app runs. */

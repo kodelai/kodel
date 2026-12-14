@@ -31,7 +31,7 @@ const EVERYTHING = {
 };
 
 /** A window whose app runs kodel `app`, on a node that runs `build`. */
-function fakeShellIpc(app: string, build: string) {
+function fakeShellIpc(app: string, build: string, own?: string) {
   mockIPC((cmd, args) => {
     const a = (args ?? {}) as Record<string, unknown>;
     switch (cmd) {
@@ -70,7 +70,7 @@ function fakeShellIpc(app: string, build: string) {
       case "cli_command_status":
         return { state: "installed", path: "/usr/local/bin/kodel" };
       case "kodel_version":
-        return { version: app };
+        return own === undefined ? { version: app } : { version: app, app: own };
       default:
         return null;
     }
@@ -123,4 +123,17 @@ test("a node of the app's own release is not told about", async () => {
   body.find("#ws-node-switch")?.fire("click");
   await until("the menu", () => body.find("#ws-node-menu") !== undefined);
   expect(body.find("#node-build-hint")).toBeUndefined();
+});
+
+test("a build from source is compared by its own release, not by the kodel of the PATH", async () => {
+  // The window and the node were built from one checkout (0.1.0); the kodel the app found is a beta installed apart.
+  fakeShellIpc("0.1.0-beta.1", "0.1.0+3f4e38d", "0.1.0");
+  render(h(Shell, null), root);
+  await until("the node ready", () => state() === "ready");
+  await until(
+    "the app's kodel",
+    () => body.find("#kodel-status")?.getAttribute("data-state") === "ok",
+  );
+  await new Promise((r) => setTimeout(r, 50));
+  expect(body.find("#node-build-flag")).toBeUndefined();
 });

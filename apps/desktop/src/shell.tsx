@@ -211,7 +211,7 @@ function UpdateLine() {
 }
 
 /**
- * The app in the node's settings ("This app"): the kodel it runs, against the node's when they differ, and its update,
+ * The app in the node's settings ("App"): the release it runs, against the node's when they differ, and its update,
  * checked when the section opens. The yellow mark at the node switch opens it when the app is the older side.
  */
 function AppSection(props: { app: string | undefined; hint: BuildHint | undefined }) {
@@ -219,9 +219,9 @@ function AppSection(props: { app: string | undefined; hint: BuildHint | undefine
   const { view, state, checked } = update;
   return (
     <section class="ws-set-sec app-update-sec" id="app-update" data-state={state.kind}>
-      <h2 class="ws-set-h ws-rd-title">This app</h2>
+      <h2 class="ws-set-h ws-rd-title">App</h2>
       <p id="app-version" data-skew={props.hint?.update === "app"}>
-        This app runs kodel {props.app ?? "(not known yet)"}
+        This app is kodel {props.app ?? "(not known yet)"}
         {props.hint?.update === "app" ? (
           <>
             , and this node {props.hint.theirs}: some screens may not work until both are the same.
@@ -588,7 +588,9 @@ export function Shell() {
       gone = true;
     };
   }, [ready, currentId]);
-  const appRelease = kodel.kind === "ok" ? kodel.version : undefined;
+  // The window is compared with the node by its own release: a build from source may run a kodel of the PATH of
+  // another release than the one it was built from.
+  const appRelease = kodel.kind === "ok" ? (kodel.app ?? kodel.version) : undefined;
   const openBuild = nodeBuild?.node === currentId ? nodeBuild?.build : undefined;
   const hint = useMemo(() => buildHint(appRelease, openBuild), [appRelease, openBuild]);
   // The open node's stream (its screens') tells the shell when the node changed or went away; what waits is counted

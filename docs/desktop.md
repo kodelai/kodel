@@ -154,8 +154,9 @@ may both speak `1` and still not understand each other. So once a node is `ready
 they differ, a yellow mark stands at the node switch at the top of the left column (`#node-build-flag`) and at the
 node in its menu (`#node-build-hint`). On hover it says both releases and which side is older (a release that is no
 semantic version is the node's to update); a click opens where that side is updated: the node's Kodel section
-(`#/node/kodel`) or the app's own section of the node's settings, This app (`#/node/app`), which shows the app's
-release against the node's and checks for a newer app at once. The node opens all the same. Commits do not count: two builds of one release from source are the same.
+(`#/node/kodel`) or the app's own section of the node's settings, App (`#/node/app`), which shows the app's
+release against the node's (the app's own release, from its `package.json`, not that of the `kodel` it runs: a
+build from source may run one of the PATH) and checks for a newer app at once. The node opens all the same. Commits do not count: two builds of one release from source are the same.
 
 From `ready` on the shared screens do the rest, as in the web UI: the projects, their runs, the inbox, the node's
 stream. One client serves every project (`setProject`), and the `Platform` of `src/platform.ts` gives them system
@@ -315,7 +316,7 @@ over SSH (`src/node/ssh-wizard.tsx`, `src-tauri/src/node/ssh.rs`, `src-tauri/src
    `user@host[:port]`. `ssh_probe` signs in with the person's own `/usr/bin/ssh`, keys and agent, and reads what the
    server has (system, user, systemd `--user`, linger, whether the user's groups let them use sudo, Node, git, kodel, a
    running node; the probe never runs sudo, which may report a user it does not let in), in two lists: what is on the
-   server, and what will be installed (Node when it has none, kodel, the service). A name the app cannot take
+   server, and what will be installed (Node when it has none, kodel, the Kodel daemon service). A name the app cannot take
    is told under the field before `ssh` is asked. When it does not get in it
    says why and what to do, without a password ever passing through the app: no key here (`ssh-keygen`), a key not
    in the agent (`ssh-add`, which the batch mode cannot ask a passphrase for), a key the server does not know

@@ -51,7 +51,7 @@ export const NODE_SECTIONS: MenuItem<NodeSection>[] = [
   { id: "connectors", label: "Connectors" },
   { id: "voice", label: "Voice" },
   { id: "kodel", label: "Kodel" },
-  { id: "app", label: "This app" },
+  { id: "app", label: "App" },
 ];
 
 /** The sections of the project's settings that are one form, saved together. */

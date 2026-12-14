@@ -113,10 +113,10 @@ export function factRows(facts: SshFacts): FactRow[] {
         },
     {
       state: "todo",
-      name: "The service",
+      name: "Kodel daemon",
       text: facts.nodeRunning
-        ? "kodel-daemon under systemd --user, written again and restarted"
-        : "kodel-daemon, kept running by systemd --user",
+        ? "the node's service under systemd --user, written again and restarted"
+        : "the node's service, kept running by systemd --user",
     },
     facts.linger
       ? { state: "ok", name: "Linger", text: "a node runs after logout and reboot" }
@@ -140,7 +140,7 @@ export function factRows(facts: SshFacts): FactRow[] {
 export const STEPS: { step: string; name: string }[] = [
   { step: "node", name: "Node.js" },
   { step: "kodel", name: "kodel" },
-  { step: "service", name: "The service (systemd --user)" },
+  { step: "service", name: "Kodel daemon (systemd --user)" },
   { step: "linger", name: "Running after logout and reboot (linger)" },
   { step: "answer", name: "The node answers" },
   { step: "pair", name: "Connecting this app" },
