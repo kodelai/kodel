@@ -182,7 +182,7 @@ function Facts(props: { rows: FactRow[] }) {
       </section>
       {added.length > 0 ? (
         <section id="ssh-facts-added">
-          <h3 class="ssh-group">The installer adds</h3>
+          <h3 class="ssh-group">Will be installed</h3>
           {list(added)}
         </section>
       ) : null}

@@ -315,7 +315,7 @@ over SSH (`src/node/ssh-wizard.tsx`, `src-tauri/src/node/ssh.rs`, `src-tauri/src
    `user@host[:port]`. `ssh_probe` signs in with the person's own `/usr/bin/ssh`, keys and agent, and reads what the
    server has (system, user, systemd `--user`, linger, whether the user's groups let them use sudo, Node, git, kodel, a
    running node; the probe never runs sudo, which may report a user it does not let in), in two lists: what is on the
-   server, and what the installer adds to it (Node when it has none, kodel, the service). A name the app cannot take
+   server, and what will be installed (Node when it has none, kodel, the service). A name the app cannot take
    is told under the field before `ssh` is asked. When it does not get in it
    says why and what to do, without a password ever passing through the app: no key here (`ssh-keygen`), a key not
    in the agent (`ssh-add`, which the batch mode cannot ask a passphrase for), a key the server does not know
