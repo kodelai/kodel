@@ -3,8 +3,8 @@
  * as the `@kodel-ai/pipeline-core/queue` subpath; it imports no `node:` module.
  */
 
+export * from "./dispatch";
+export * from "./dispatcher-settings";
 export * from "./ops";
 export * from "./record";
 export * from "./settings";
-export * from "./dispatch";
-export * from "./dispatcher-settings";

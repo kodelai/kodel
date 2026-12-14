@@ -285,3 +285,23 @@ export async function readDispatchLedger(
   }
   return out;
 }
+
+/** One change of the Dispatcher's rules by someone else than the person's window, kept redacted. */
+export interface DispatcherHistoryLine {
+  at: string;
+  by: "manager";
+  instruction: string;
+  before: Record<string, string>;
+  after: Record<string, string>;
+}
+
+/** Appends a change of the Dispatcher's rules to `trust/<project>/dispatcher/history.jsonl`. */
+export async function appendDispatcherHistory(
+  base: string,
+  project: string,
+  line: DispatcherHistoryLine,
+): Promise<void> {
+  const file = join(dirname(dispatcherSettingsFile(base, project)), "history.jsonl");
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+  await appendFile(file, `${JSON.stringify(line)}\n`, { mode: 0o600 });
+}

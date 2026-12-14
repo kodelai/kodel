@@ -82,7 +82,10 @@ export function decodeDispatcherSettings(raw: unknown): DispatcherSettingsDecode
   const parsed = dispatcherSettingsSchema.safeParse(raw);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
-    return { ok: false, why: `${issue?.path.join(".") || "settings"}: ${issue?.message ?? "invalid"}` };
+    return {
+      ok: false,
+      why: `${issue?.path.join(".") || "settings"}: ${issue?.message ?? "invalid"}`,
+    };
   }
   const s = parsed.data;
   if (s.effort !== undefined) {
