@@ -471,6 +471,9 @@ pub struct Plan {
 pub struct Install {
     /// What npm installs: a version, or `alpha` for a build of the app that is no release.
     pub kodel_spec: String,
+    /// Installs `~/.kodel-npm/kodel-checkout.tgz`, which the app sent before (a debug build: the kodel of its own
+    /// checkout), instead of `kodel_spec` from npm.
+    pub from_checkout: bool,
     pub channel: Option<&'static str>,
     pub listen_host: Option<String>,
     pub port: u16,
@@ -559,6 +562,7 @@ impl Install {
         self.check()?;
         let mut vars = vec![
             format!("KODEL_SPEC={}", quote(&self.kodel_spec)),
+            format!("FROM_CHECKOUT={}", if self.from_checkout { 1 } else { 0 }),
             format!("CHANNEL={}", quote(self.channel.unwrap_or(""))),
             format!(
                 "LISTEN_HOST={}",
@@ -574,6 +578,9 @@ impl Install {
         Ok(vars.join("\n"))
     }
 }
+
+/// Where a debug build sends the kodel of its checkout, for the installer (`FROM_CHECKOUT`).
+pub const CHECKOUT_PACKAGE: &str = ".kodel-npm/kodel-checkout.tgz";
 
 /// The installer. It prints `@@STEP <step> <run|ok|warn|fail> <words>` for each step, and `@@CODE <code>` once: a
 /// pairing code the node issued over its own socket (`POST /v1/pair/code`, as the person's device would), for the
@@ -613,11 +620,15 @@ fi
 
 step kodel run "kodel"
 have=$(kodel --version 2>/dev/null | head -n 1)
-if [ "$have" != "$KODEL_SPEC" ]; then
+if [ "$FROM_CHECKOUT" = 1 ]; then
+  npm install -g --loglevel=error --no-fund --no-audit --prefix "$HOME/.kodel-npm" "$HOME/.kodel-npm/kodel-checkout.tgz" 1>&2 || fail kodel "npm could not install the kodel of the app's checkout"
+  rm -f "$HOME/.kodel-npm/kodel-checkout.tgz"
+elif [ "$have" != "$KODEL_SPEC" ]; then
   npm install -g --loglevel=error --no-fund --no-audit --prefix "$HOME/.kodel-npm" "@kodel-ai/kodel@$KODEL_SPEC" 1>&2 || fail kodel "npm could not install @kodel-ai/kodel@$KODEL_SPEC"
 fi
 kodel daemon status --json >/dev/null 2>&1 || fail kodel "this kodel is older than the app: it has no 'kodel daemon status --json'"
-step kodel ok "kodel $(kodel --version 2>/dev/null | head -n 1)"
+from=""; [ "$FROM_CHECKOUT" = 1 ] && from=" (from the app's checkout)"
+step kodel ok "kodel $(kodel --version 2>/dev/null | head -n 1)$from"
 
 step service run "the service"
 command -v systemctl >/dev/null 2>&1 || fail service "no systemd here: a node is installed on Linux with systemd"
@@ -838,6 +849,7 @@ mod tests {
         let (version, x64, arm) = bundled_node().unwrap();
         let install = Install {
             kodel_spec: "0.1.0-alpha.14".into(),
+            from_checkout: false,
             channel: Some("alpha"),
             listen_host: Some("100.64.1.2".into()),
             port: 4317,

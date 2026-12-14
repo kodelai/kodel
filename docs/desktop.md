@@ -337,8 +337,10 @@ over SSH (`src/node/ssh-wizard.tsx`, `src-tauri/src/node/ssh.rs`, `src-tauri/src
    (`INSTALL_SCRIPT`), run with `sh -s` over SSH, whose only inputs are variables of checked values. It installs Node
    in `~/.kodel-node` when the server has none from 22.19 on (the tarball of nodejs.org, checked against the hash in
    the app's `kodel-bundle.json`; never in the state base `~/.kodel`, which the agents' sandbox closes), kodel with npm
-   into `~/.kodel-npm` (the app's own version; a development build of the app, a debug build included, installs the newest `alpha`;
-   npm's own error is in the installer's output, which opens when a step fails), a
+   into `~/.kodel-npm` (the app's own version; a development build installs the newest `alpha`, and a debug build, as `tauri dev`
+   makes it, the kodel of its own checkout: it packs `packages/cli` (`npm pack` of its `dist`, which `bun run build`
+   makes), sends the package over SSH to `~/.kodel-npm/kodel-checkout.tgz`, and that node does not update itself
+   from a channel; npm's own error is in the installer's output, which opens when a step fails), a
    `systemd --user` unit from `kodel daemon unit` run in the person's login environment (so the unit's `PATH` finds
    their engines and git), linger (below), then waits for `kodel daemon status --json`.
    At an address, the node issues a pairing code over its own socket on the server (`POST /v1/pair/code`, as the

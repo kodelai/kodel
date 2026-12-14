@@ -124,6 +124,7 @@ async fn check(alias: &str, port: u16, linger: &str) {
     let (node_version, sha_x64, sha_arm64) = ssh::bundled_node().unwrap();
     let mut plan = Install {
         kodel_spec: version.clone(),
+        from_checkout: false,
         channel: None,
         listen_host: None,
         port: 4317,

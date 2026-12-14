@@ -398,9 +398,13 @@ pub async fn node_install<R: Runtime>(
         }
         other => return Err(failed(format!("no way to reach a node called {other:?}"))),
     };
+    // A debug build (`tauri dev`) installs the kodel of its own checkout: npm has no release of the code it was built
+    // from. That node does not update itself from a channel, which would put a release in its place.
+    let from_checkout = cfg!(debug_assertions);
     let install = Install {
         kodel_spec,
-        channel: plan.self_update.then_some(channel_name),
+        from_checkout,
+        channel: (plan.self_update && !from_checkout).then_some(channel_name),
         listen_host: address.as_ref().map(|(_, listen)| listen.clone()),
         port,
         sudo: plan.sudo,
@@ -409,6 +413,9 @@ pub async fn node_install<R: Runtime>(
         sha_arm64,
     };
     let script = install.script()?;
+    if from_checkout {
+        send_checkout(&server, &channel).await?;
+    }
     let window = webview.label().to_owned();
     let mut args = server.args(&[]);
     args.extend(["sh".to_owned(), "-s".to_owned()]);
@@ -471,6 +478,85 @@ struct Done {
 }
 
 /// Runs the installer on the server and hands its lines to the window.
+/// Packs `packages/cli` of the checkout this debug build was built from (`npm pack`, of its `dist`, which `bun run
+/// build` makes) and sends it to the server, where the installer finds it (`ssh::CHECKOUT_PACKAGE`).
+async fn send_checkout(
+    server: &Server,
+    channel: &Channel<InstallLine>,
+) -> Result<(), CommandError> {
+    let cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages/cli");
+    if !cli.join("dist/kodel.js").is_file() {
+        return Err(failed(format!(
+            "this debug build installs the kodel of its checkout, which is not built: run `bun run build` in {}",
+            cli.display()
+        )));
+    }
+    let log = |line: String| {
+        let _ = channel.send(InstallLine::Log { line });
+    };
+    log(format!(
+        "packing the kodel of this checkout ({})",
+        cli.display()
+    ));
+    let out_dir = private_dir()?.join("checkout");
+    let _ = std::fs::remove_dir_all(&out_dir);
+    std::fs::create_dir_all(&out_dir)
+        .map_err(|e| failed(format!("cannot make {}: {e}", out_dir.display())))?;
+    let packed = tokio::process::Command::new("npm")
+        .args(["pack", "--loglevel=error", "--pack-destination"])
+        .arg(&out_dir)
+        .current_dir(&cli)
+        .output()
+        .await
+        .map_err(|e| failed(format!("could not run npm pack: {e}")))?;
+    if !packed.status.success() {
+        return Err(failed(format!(
+            "npm pack failed: {}",
+            String::from_utf8_lossy(&packed.stderr).trim()
+        )));
+    }
+    let name = String::from_utf8_lossy(&packed.stdout).trim().to_owned();
+    let file = out_dir.join(name.lines().last().unwrap_or_default());
+    let bytes =
+        std::fs::read(&file).map_err(|e| failed(format!("cannot read {}: {e}", file.display())))?;
+    log(format!(
+        "sending {} ({} KB) to the server",
+        file.file_name().unwrap_or_default().to_string_lossy(),
+        bytes.len() / 1024
+    ));
+    let mut args = server.args(&[]);
+    args.push(format!(
+        "umask 077 && mkdir -p \"$HOME/.kodel-npm\" && cat > \"$HOME/{}\"",
+        ssh::CHECKOUT_PACKAGE
+    ));
+    let mut child = tokio::process::Command::new(SSH)
+        .args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| failed(format!("could not run ssh: {e}")))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(&bytes)
+            .await
+            .map_err(|e| failed(format!("could not send the package: {e}")))?;
+    }
+    let done = child
+        .wait_with_output()
+        .await
+        .map_err(|e| failed(format!("ssh: {e}")))?;
+    let _ = std::fs::remove_dir_all(&out_dir);
+    if !done.status.success() {
+        return Err(failed(format!(
+            "could not send the package: {}",
+            String::from_utf8_lossy(&done.stderr).trim()
+        )));
+    }
+    Ok(())
+}
+
 async fn run_installer(
     args: Vec<String>,
     script: String,
