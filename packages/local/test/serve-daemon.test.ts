@@ -24,6 +24,13 @@ import {
   type Task,
   type TaskService,
 } from "@kodel-ai/pipeline-core";
+import {
+  type AutostartSettings,
+  applyQueueOp,
+  DEFAULT_AUTOSTART_SETTINGS,
+  emptyQueueRecord,
+  type QueueRecord,
+} from "@kodel-ai/pipeline-core/queue";
 import type { ServeWorkerView } from "@kodel-ai/pipeline-core/serve";
 import { ScriptedLauncher, type ScriptedRecord } from "../../testkit/src/scripted-launcher";
 import {
@@ -37,6 +44,7 @@ import {
   readProjectSettings,
   type ServeDaemonDeps,
   type ServeHostPort,
+  type ServeQueuePort,
   ServeRecordRefused,
   type ServeSlotsPort,
   type ServeTasksPort,
@@ -2928,5 +2936,82 @@ describe("ph1exec the serve cycle within the host's places", () => {
     expect((await w.daemon.cycle()).kind).toBe("stopped");
     expect(starts(w.launcher)).toHaveLength(0);
     expect(w.lines.some((l) => l.includes("upgrade kodel"))).toBe(true);
+  });
+});
+
+describe("nbwq the daemon with a Queue (TASK-NBWQ)", () => {
+  const memoryQueue = (settings: Partial<AutostartSettings> = {}) => {
+    let record: QueueRecord = emptyQueueRecord();
+    const port: ServeQueuePort & { record(): QueueRecord; set(r: QueueRecord): void } = {
+      read: async () => ({
+        ok: true,
+        record,
+        settings: { ...DEFAULT_AUTOSTART_SETTINGS, ...settings },
+      }),
+      update: async (change) => {
+        record = change(record);
+        return record;
+      },
+      record: () => record,
+      set: (r) => {
+        record = r;
+      },
+    };
+    return port;
+  };
+
+  test("nbwq_daemon_autostart_refills_and_starts_only_members", async () => {
+    await project({
+      serve: ["serve:", "  max_workers: 1", "  max_runs: 1", "  start:", "    - pipeline: gated"],
+    });
+    const queue = memoryQueue({ size: 2, min: 1 });
+    const w = await world({ deps: { queue } });
+    const a = await w.make("Task A", { priority: "high" });
+    const b = await w.make("Task B", { priority: "normal" });
+    const c = await w.make("Task C", { priority: "low" });
+    await w.daemon.cycle();
+    // Autostart put two in by the Backlog's order; the one that fit started.
+    expect(queue.record().entries.map((e) => [e.key, e.by])).toEqual([
+      [a, "autostart"],
+      [b, "autostart"],
+    ]);
+    expect((await w.task(a)).runs).toHaveLength(1);
+    expect((await w.task(c)).runs).toHaveLength(0);
+  });
+
+  test("nbwq_daemon_starts_nothing_off_the_queue_when_autostart_is_off", async () => {
+    await project({
+      serve: ["serve:", "  max_workers: 2", "  max_runs: 2", "  start:", "    - pipeline: gated"],
+    });
+    const queue = memoryQueue({ enabled: false });
+    const w = await world({ deps: { queue } });
+    const a = await w.make("Task A");
+    const b = await w.make("Task B");
+    await w.daemon.cycle();
+    expect((await w.task(a)).runs).toHaveLength(0);
+    // A person puts one in: it starts.
+    queue.set(applyQueueOp(queue.record(), "add", [b], { by: "person", at: t }));
+    tick();
+    await w.daemon.cycle();
+    expect((await w.task(b)).runs).toHaveLength(1);
+    expect((await w.task(a)).runs).toHaveLength(0);
+  });
+
+  test("nbwq_daemon_unreadable_queue_starts_nothing", async () => {
+    await project();
+    const w = await world({
+      deps: {
+        queue: {
+          read: async () => ({ ok: false, reason: "not JSON" }),
+          update: async () => {
+            throw new Error("not JSON");
+          },
+        },
+      },
+    });
+    const a = await w.make("Task A");
+    await w.daemon.cycle();
+    expect((await w.task(a)).runs).toHaveLength(0);
+    expect(w.lines.some((l) => l.startsWith("the queue cannot be read: not JSON"))).toBe(true);
   });
 });

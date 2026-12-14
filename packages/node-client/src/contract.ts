@@ -1024,6 +1024,19 @@ export interface AutostartView {
   queue?: string[];
   /** The limits that hold the queue back, when they do. */
   full?: { workers: number; max_workers: number; waiting: number; max_waiting: number };
+  /** The Queue's members in its order, with who put each in and what holds it back (TASK-NBWQ). */
+  members?: {
+    key: string;
+    by: "person" | "manager" | "autostart" | "dispatcher";
+    pinned: boolean;
+    why?: string;
+  }[];
+  /** Why Autostart does not take a task of the Backlog, by key; a task it may take has none. */
+  why_not?: Record<string, string>;
+  /** The place of each open task in the Backlog's order. */
+  places?: Record<string, number>;
+  /** Whether Autostart refills the Queue, its window and "Hold new tasks". */
+  autostart?: { enabled: boolean; size: number; min: number; hold_new: boolean };
 }
 
 /** One engine the node can start on this machine (`GET /v1/engines`); `problem` is in kodel's own words. */
@@ -2133,3 +2146,86 @@ export interface AnalysisTaskView {
   /** Waits its turn: asked for, or due by itself. */
   waiting: boolean;
 }
+
+/** A task in a project's Queue as it is kept (TASK-NBWQ). */
+export interface QueueEntryView {
+  key: string;
+  by: "person" | "manager" | "autostart" | "dispatcher";
+  who?: string;
+  at: number;
+  place: number;
+}
+
+/** A held task and why: by a person, by a manager, or after a run that left it open. */
+export interface QueueHoldView {
+  key: string;
+  why: "person" | "manager" | "run_failed" | "run_cancelled" | "run_ended_open";
+  run?: string;
+  who?: string;
+  at: number;
+}
+
+/** A project's Queue as `GET /v1/projects/{id}/queue` gives it (TASK-NBWQ). */
+export interface QueueView {
+  record: {
+    v: number;
+    entries: QueueEntryView[];
+    pins: string[];
+    hold: QueueHoldView[];
+    released: string[];
+    hold_new: boolean;
+  };
+  /** Autostart's settings; `readable: false` when they cannot be read (then it is off). */
+  autostart: { enabled: boolean; size: number; min: number; readable: boolean };
+  /** The Dispatcher's settings; `readable: false` when they cannot be read. */
+  dispatcher: {
+    enabled: boolean;
+    n: number;
+    reconsider: boolean;
+    analyze: boolean;
+    engine: "claude" | "codex" | "opencode";
+    model?: string;
+    effort?: string;
+    prompt?: string;
+    budget_usd: number;
+    changed_by?: string;
+    readable: boolean;
+  };
+  /** The Dispatcher's state: its last error, failures in a row, whether it waits for a person's Retry. */
+  state: { last_error?: string; failures: number; stopped: boolean; next_try?: number };
+  /** Its calls of the last 24 hours and their cost. */
+  calls: { day: number; cost_usd: number };
+  default_prompt: string;
+  /** The members in order, as the node's last cycle saw them. */
+  members: NonNullable<AutostartView["members"]>;
+  /** Why Autostart does not take a task of the Backlog, by key. */
+  why_not: Record<string, string>;
+  /** The place of each open task in the Backlog's order. */
+  places: Record<string, number>;
+  /** The hash of the record: `expect` of a change. */
+  version: string;
+}
+
+/** What a person changes of a project's Queue. */
+export type QueueChangeInput =
+  | {
+      op: "add" | "remove" | "pin" | "unpin" | "pin_next" | "hold" | "release" | "dismiss_after";
+      keys: string[];
+      expect?: string;
+    }
+  | { autostart: { enabled?: boolean; size?: number; min?: number } }
+  | { hold_new: boolean }
+  | { retry: true }
+  | {
+      dispatcher: {
+        enabled?: boolean;
+        n?: number;
+        reconsider?: boolean;
+        analyze?: boolean;
+        engine?: "claude" | "codex" | "opencode";
+        model?: string | null;
+        effort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | null;
+        prompt?: string | null;
+        budget_usd?: number;
+      };
+    };

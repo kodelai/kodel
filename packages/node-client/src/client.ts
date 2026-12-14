@@ -84,6 +84,8 @@ import type {
   ProjectView,
   PublishedTask,
   QuestionAnswerInput,
+  QueueChangeInput,
+  QueueView,
   ReadinessGroup,
   RepositoryView,
   RestartResultView,
@@ -935,6 +937,14 @@ export function createNodeClient(options: NodeClientOptions) {
     /** Stops the analyzer's call in `project` and forgets what was asked. */
     stopAnalysis: (project: string) =>
       call<{ ok: true }>("POST", `${projectApi(project)}/analysis/stop`, {}).then(() => undefined),
+    /** The Queue of `project` and its Autostart (TASK-NBWQ). */
+    queue: (project: string) =>
+      call<{ queue: QueueView }>("GET", `${projectApi(project)}/queue`).then((r) => r.queue),
+    /** A person's change of the Queue of `project`: an operation on tasks, Autostart's settings or "Hold new tasks". */
+    changeQueue: (change: QueueChangeInput, project: string) =>
+      call<{ queue: QueueView }>("POST", `${projectApi(project)}/queue`, change).then(
+        (r) => r.queue,
+      ),
     /** The tasks of the open project, or of `project` (a board of every project reads each without opening it). */
     tasks: (project?: string) =>
       call<{ tasks: TasksLoad }>("GET", tasksApi(project)).then((r) => r.tasks),

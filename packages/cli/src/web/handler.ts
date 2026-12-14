@@ -22,6 +22,7 @@
  * TCP call whose raw peer is the loopback, that no proxy forwarded, to a node opened at no outside address), or
  * remote (`docs/web.md`).
  */
+
 import { createHash } from "node:crypto";
 import {
   type AnswerCheck,
@@ -59,6 +60,7 @@ import {
   PROJECT_ID_PATTERN,
   type StoredSelection,
 } from "@kodel-ai/pipeline-core/node";
+import { QUEUE_OPS } from "@kodel-ai/pipeline-core/queue";
 import type { RunFeedAnswer } from "@kodel-ai/run-feed";
 import { z } from "zod";
 import { type CancelAnswer, checkReason } from "../cancel-run";
@@ -69,6 +71,7 @@ import type { ManualRestartResult } from "../manual-restart";
 import type { ManualCheck, ManualStartResult } from "../manual-start";
 import type { ManualStopResult } from "../manual-stop";
 import { type AnalyzerService, NoSuchProject } from "../node/analyzer";
+import { NoSuchQueueProject, QueueChanged, type QueueService } from "../node/queue-service";
 import type { SelfUpdate } from "../node/self-update";
 import { plain } from "../plain";
 import type { DecisionRequest } from "../tui/decide";
@@ -117,6 +120,7 @@ import {
   matchRoute,
   PLUGIN_DEV_ROUTES,
   PLUGIN_ROUTES,
+  QUEUE_ROUTES,
   type RouteKey,
   routeKey,
   SCOPE,
@@ -347,6 +351,8 @@ export interface HandlerOptions {
   selfUpdate?: SelfUpdate;
   /** The node's analyzer (TASK-JVAR); without it the routes of a project's analysis answer 404. */
   analysis?: AnalyzerService;
+  /** The Queue of the node's projects (TASK-NBWQ); without it the routes of a project's Queue answer 404. */
+  queue?: QueueService;
   /** Pauses or resumes the queue of the node or of a project (the registry); absent (the demo) the routes are not found. */
   autostart?: (input: {
     project?: string;
@@ -402,6 +408,50 @@ const analysisBody = z.union([
     })
     .strict(),
   z.object({ settings: analyzerSettingsPatchSchema }).strict(),
+]);
+
+/** What a person changes of a project's Queue (TASK-NBWQ). */
+const queueBody = z.union([
+  z
+    .object({
+      op: z.enum(QUEUE_OPS),
+      keys: z.array(z.string().regex(TASK_KEY)).min(1).max(100),
+      expect: z.string().max(64).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      autostart: z
+        .object({
+          enabled: z.boolean().optional(),
+          size: z.number().int().optional(),
+          min: z.number().int().optional(),
+        })
+        .strict(),
+    })
+    .strict(),
+  z.object({ hold_new: z.boolean() }).strict(),
+  z.object({ retry: z.literal(true) }).strict(),
+  z
+    .object({
+      dispatcher: z
+        .object({
+          enabled: z.boolean().optional(),
+          n: z.number().int().optional(),
+          reconsider: z.boolean().optional(),
+          analyze: z.boolean().optional(),
+          engine: z.enum(["claude", "codex", "opencode"]).optional(),
+          model: z.string().max(200).nullable().optional(),
+          effort: z
+            .enum(["minimal", "low", "medium", "high", "xhigh", "max"])
+            .nullable()
+            .optional(),
+          prompt: z.string().max(16_000).nullable().optional(),
+          budget_usd: z.number().optional(),
+        })
+        .strict(),
+    })
+    .strict(),
 ]);
 
 /** How long the list of a project's engines waits for the models the engines are being asked for. */
@@ -3698,6 +3748,48 @@ export function createHandler(options: HandlerOptions): Handler {
     }
   };
 
+  const queueRoute = async (
+    key: RouteKey,
+    request: WebRequest,
+    device: Device,
+    params: Record<string, string>,
+  ): Promise<WebResponse> => {
+    const queue = options.queue;
+    if (!queue) return fail(404, "not_found", "This node keeps no Queue.");
+    const id = params.id ?? "";
+    const who = callerOf(device, request);
+    try {
+      if (key === "GET /v1/projects/{id}/queue") {
+        return json(200, { ok: true, queue: await queue.view(id) });
+      }
+      const body = parseStrict(queueBody, request.body);
+      if (!body)
+        return fail(400, "bad_request", "The request does not say what to change in the queue.");
+      const answer = await queue.change(id, body, { by: "person", who });
+      options.audit(
+        "op" in body
+          ? `${who} changed the queue: ${body.op} ${body.keys.join(", ")}`
+          : "autostart" in body
+            ? `${who} changed Autostart (${Object.keys(body.autostart).sort().join(", ") || "nothing"})`
+            : "dispatcher" in body
+              ? `${who} changed the dispatcher (${Object.keys(body.dispatcher).sort().join(", ") || "nothing"})`
+              : "retry" in body
+                ? `${who} lifted the dispatcher's stop`
+                : `${who} turned hold new tasks ${body.hold_new ? "on" : "off"}`,
+        id,
+      );
+      return json(200, { ok: true, queue: answer });
+    } catch (error) {
+      if (error instanceof NoSuchQueueProject) {
+        return fail(404, "unknown_project", "The node does not serve this project now.");
+      }
+      if (error instanceof QueueChanged)
+        return fail(409, "queue_changed", "The queue changed; look again.");
+      if (error instanceof KodelError) return fail(409, "refused", redactText(error.message));
+      throw error;
+    }
+  };
+
   const analysisAnswer = async (
     analysis: AnalyzerService,
     key: RouteKey,
@@ -3794,6 +3886,7 @@ export function createHandler(options: HandlerOptions): Handler {
       if (ANALYSIS_ROUTES.has(key)) {
         return await analysisRoute(key, request, device, params, project.redact);
       }
+      if (QUEUE_ROUTES.has(key)) return await queueRoute(key, request, device, params);
       return await routesOf(project)(key, request, device, params);
     } catch (error) {
       const text = messageOf(error);

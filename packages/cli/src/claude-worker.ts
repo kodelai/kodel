@@ -30,6 +30,7 @@ import { digest } from "./claude-stream";
 import { CONNECTOR_HUMAN_COMMANDS } from "./connector-commands";
 import { plain } from "./plain";
 import { PLUGIN_HUMAN_COMMANDS } from "./plugin-commands";
+import { QUEUE_HUMAN_COMMANDS } from "./queue-command";
 import { WORKER_TERMINAL_TIMEOUT_MS, type WorkerDecision } from "./worker-launcher";
 
 /** The tools the worker may use besides its kodel server. `Bash` whole: `dev.yaml` needs tests, git and gh. */
@@ -88,6 +89,7 @@ export const WORKER_DENIED_COMMANDS: readonly string[] = [
   "project repo rm*",
   // Not a person's command, but a worker never starts a node of its own (it refuses under KODEL_ENGINE too).
   "daemon run*",
+  ...QUEUE_HUMAN_COMMANDS.map((command) => `${command}*`),
   ...PLUGIN_HUMAN_COMMANDS.map((command) => `${command}*`),
   ...CONNECTOR_HUMAN_COMMANDS.map((command) => `${command}*`),
   ...AGENT_HUMAN_COMMANDS.map((command) => `${command}*`),

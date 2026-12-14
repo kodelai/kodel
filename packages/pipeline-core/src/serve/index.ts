@@ -7,5 +7,6 @@ export * from "./agent-stopped";
 export * from "./drive";
 export * from "./plan";
 export * from "./points";
+export * from "./queue-plan";
 export * from "./record";
 export * from "./resume";

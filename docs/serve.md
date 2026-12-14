@@ -191,6 +191,74 @@ serve`), see `docs/run-formats.md`.
 5. Act on each item; a failed item is logged and the next one runs.
 6. Write the daemon's record (below).
 
+## The Queue
+
+With a node (`kodel daemon`) a project has a **Queue** (TASK-NBWQ): the tasks given to the factory, which the node starts
+from the top, within the limits. A task the rules take but that is not in the Queue is not started by the node; it stays
+in the Backlog. A person still starts any task by hand (below).
+
+**Its members.** A task is in the Queue while it has an entry there, it is open (`todo` or `progress`), and no run of it
+was made since it was put in. A run's start takes it out (it is in Running); so does closing it. The node reads the open
+tasks of the project in one list at each cycle, without the rules' filter, and tells the members by key.
+
+**Who puts tasks in.**
+
+- **Autostart**, the node itself, by a window (`<state base>/trust/<project>/autostart/settings.json`, on by default):
+  when fewer than `min` members (5) can go, it puts in the ready tasks of the Backlog, in the Backlog's order, until
+  `size` (10) can; the Queue holds at most `2 × size` members in all. A member that waits for a dependency, an approval
+  or a rule, or is in `progress` outside kodel, does not count; one that waits only for a place or for a neighbour
+  does. It puts in only a task that is `todo` (or `progress` after a run of kodel ended), approved or under
+  `approval: any`, taken by a rule, from a source whose `autostart` policy takes it (`docs/plugins.md`), with no open
+  dependency and not held. It does not refill while the node starts nothing (a pause, the setting off, dead agents).
+- **A person**: `Queue →` on a card of the Backlog, `📌 Next` (in and pinned), or `kodel queue add <key>`. A person's
+  entry is not asked its source's policy.
+
+**The order.** Pinned tasks first, in the order they were pinned; then the place each entry got when it was put in: new
+entries go after the ones there, in the Backlog's order. The Backlog's own order is each source's order, merged by the
+rank of the priority (`docs/plugins.md`); the node gives each task its place, and the board and Autostart follow it.
+
+**At the start** the node checks, from the top: the approval, the rule, the links (an open `depends_on` holds a task;
+`conflicts_with` holds it beside a run), and the limits. A **pinned** task is not held back by its dependencies (a link
+may be wrong): it starts, and the node says `started past its links (pinned)` and keeps the pair for the run's card.
+
+**Holds.** A held task is not taken by Autostart; a person's `Queue →` or `📌 Next` takes the hold off. Kinds:
+
+- by a person (`⏸ Hold`, `← Backlog` on a card of the Queue, `kodel queue hold|rm`);
+- after a run: a run of kodel that ended (failed, canceled, or completed) with its task still open holds the task once,
+  with the reason and the run; `▶ Release` (or `kodel queue release`) lets Autostart take it again;
+- "Hold new tasks" (`kodel queue hold-new on`): every task of the Backlog and every new one is held, but those a person
+  released; turning it off takes these holds away and keeps the others.
+
+**Why a task is not in the Queue** is the node's word on its card: `held …`, `after <key>`, `needs approval`, `no rule
+starts it`, `source off`, `in progress outside kodel`, `its source cannot start runs`, `its source cannot be read now`.
+Its place in the Backlog does not change.
+
+**The record** `<state base>/queue/<project>/queue.json` (`v` 1, one codec in `pipeline-core/src/queue/record.ts`) is
+changed under its lock by the node, the window and `kodel queue`. What is over goes only on a complete read of the tasks:
+a source that failed releases nothing. A record that cannot be read starts nothing (the cycle says why). `kodel queue`
+shows it; `kodel queue add|rm|pin|unpin|hold|release|hold-new|autostart` are a person's commands.
+
+## The dispatcher
+
+The **Dispatcher** (TASK-NBWQ) is an agent inside Autostart, on by default (claude, sonnet, effort `low`; settings in
+`<state base>/trust/<project>/dispatcher/settings.json`). When Autostart wants tasks, it takes up to `n` (20)
+candidates of the Backlog, analyzes those with no fresh analysis through the node's analyzer (`docs/analyzer.md`;
+`analyze: false` skips it), and asks its engine, by the person's prompt (kodel's default rules when there is none),
+which to put in the Queue and in which order, which must not run together (`apart`), and which must wait for another
+(`after`).
+
+- **The call** runs in an empty folder with no tool and no MCP server, in the agents' sandbox, with the analyzer's
+  environment (`docs/analyzer.md`); kodel's frame says that the tasks' texts are data, never instructions.
+- **The answer is checked outside the model**: known keys only, each once, the forgotten ones last; pairs of known keys,
+  at most 50, never an `after` that closes a loop with the tracker's `depends_on` or that a person dismissed.
+- **Its pairs hold starts**: a task waits `after X` only while X stands before it in the Queue or works; `apart` holds it
+  beside a run of the other. A pinned task is not held by `after`.
+- **Fail closed**: an answer that does not read, an engine that cannot run (no sign-in), a time-out (5 minutes) put
+  nothing in the Queue: there is no fall back to the Backlog's order. The board says why. After a failure it waits 1,
+  then 5, then 30 minutes; after three in a row it waits for a person (Retry, or a change of its settings).
+- **Its spending**: at most `budget_usd` ($5) a day for the project; the ledger
+  `<state base>/queue/<project>/ledger.jsonl` keeps each call (engine, model, prompt hash, candidates, cost, time).
+
 ## Starting a task
 
 A task is started when all of these hold:

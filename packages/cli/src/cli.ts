@@ -171,6 +171,7 @@ import { NODE_DRAIN_MS, NODE_EXIT_REFUSED } from "./node/daemon";
 import type { InProcessExecutor } from "./node/executor";
 import { plain, UNSAFE_CODES } from "./plain";
 import { registerPluginCommands } from "./plugin-commands";
+import { registerQueueCommands } from "./queue-command";
 import { stopRefusal, stopRunAfterStep } from "./stop-run";
 import { formatTable } from "./table";
 import {
@@ -2814,6 +2815,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         const { runNode } = await import("./daemon-command");
         const { openProjectRuntime } = await import("./node/runtime");
         const webs = new Map<string, import("./web/node-web").NodeWebProject>();
+        let dispatcher: import("./node/dispatcher").DispatcherService | undefined;
         const { auditAppender } = await import("./audit-log");
         const appendAudit = auditAppender(join(base, "web", "audit.log"), env.err);
         const audit = (line: string) => {
@@ -2876,6 +2878,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
               log,
               webs,
               queue,
+              // The node's Dispatcher (TASK-NBWQ), made with the page below: a want before it exists waits a cycle.
+              dispatch: { want: (want) => dispatcher?.portOf(entry.id).want(want) },
             }),
           startWeb: async (node) => {
             // The conversations with a manager of the node: built once, with the node. Not on Windows, which has no sessions.
@@ -3004,7 +3008,62 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                         }),
                     });
                   })();
+            // The Queue of the node's projects (TASK-NBWQ): read and changed by the window, a manager and the terminal alike.
+            const { createQueueService } = await import("./node/queue-service");
+            const queueService = createQueueService({
+              base,
+              env: environment,
+              wake: () => node()?.wake(),
+              projects: () =>
+                (node()?.projects() ?? []).map((view) => ({
+                  id: view.id,
+                  root: view.path,
+                  ...(view.autostart === undefined ? {} : { autostart: view.autostart }),
+                  isOpen: async (key: string) => {
+                    const web = webs.get(view.id);
+                    if (web?.api.task === undefined) return undefined;
+                    const slot = await web.api.task(key).catch(() => undefined);
+                    if (slot === undefined || slot.status === "loading") return undefined;
+                    // A task the project cannot read is not one of its open tasks.
+                    if (slot.status === "failed") return false;
+                    return slot.card.state !== "done";
+                  },
+                })),
+            });
+            // The Dispatcher of the node's projects (TASK-NBWQ): it analyzes through the analyzer and asks its engine.
+            if (platform !== "win32") {
+              const { createDispatcherService } = await import("./node/dispatcher");
+              const { commandSandbox, readAgentLimits } = await import("@kodel-ai/local");
+              const { analyzerProjectOf } = await import("./node/analyzer-projects");
+              const sandboxOf = commandSandbox({ stateBase: base, env: environment });
+              dispatcher = createDispatcherService({
+                base,
+                env: environment,
+                now: Date.now,
+                sandbox: () => sandboxOf(),
+                ...(analysis === undefined ? {} : { analysis }),
+                log: (line) => io.out(`${new Date().toISOString()} ${plain(line)}\n`),
+                wake: () => node()?.wake(),
+                projectOf: (id) => {
+                  const view = node()
+                    ?.projects()
+                    .find((p) => p.id === id);
+                  const web = webs.get(id);
+                  if (view === undefined || web === undefined) return undefined;
+                  const reads = analyzerProjectOf({ view, web, base, environment });
+                  return {
+                    id,
+                    root: view.path,
+                    folder: reads.folder,
+                    task: reads.task,
+                    agents: async () =>
+                      (await readAgentLimits(view.path, environment)).limits.max ?? 1,
+                  };
+                },
+              });
+            }
             const opened = await startNodeWeb(io, {
+              queue: queueService,
               ...listen,
               ...(pairingTtlMs === undefined ? {} : { pairingTtlMs }),
               ...(selfUpdate === undefined ? {} : { selfUpdate }),
@@ -4891,6 +4950,15 @@ Examples:
     return fields;
   }
 
+  registerQueueCommands(program, {
+    out: env.out,
+    environment: env.environment ?? {},
+    root: async () => (await project()).root,
+    requireHuman: () => requireHuman(),
+    fail: (message: string): never => {
+      throw new UserError(message);
+    },
+  });
   registerAgentCommands(program, withPlural, {
     cwd: env.cwd,
     out: env.out,
