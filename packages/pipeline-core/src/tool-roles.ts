@@ -72,8 +72,21 @@ export function servedUnderKeys(
   );
 }
 
+/**
+ * The manager's tools that change a project's Queue, its Autostart and its Dispatcher (TASK-NBWQ): served only to a
+ * manager, never to a worker, and under rights of their own in the window's MCP access.
+ */
+export const QUEUE_ACTION_TOOLS: readonly string[] = [
+  "manager_queue_change",
+  "manager_dispatcher_rules",
+];
+
 /** The tools a worker is never given: they decide or act for the person. */
-const NEVER_WORKER: readonly string[] = [...DECISION_TOOLS, ...AGENT_ACTION_TOOLS];
+const NEVER_WORKER: readonly string[] = [
+  ...DECISION_TOOLS,
+  ...AGENT_ACTION_TOOLS,
+  ...QUEUE_ACTION_TOOLS,
+];
 
 /** The task tools (`mcp/task-tools.ts`); a test keeps the list equal to the registry for every adapter profile. */
 export const TASK_TOOL_NAMES: readonly string[] = [
@@ -111,6 +124,8 @@ export const MANAGER_TOOL_NAMES: readonly string[] = [
   "manager_watch",
   "manager_sessions",
   "manager_session_log",
+  "manager_queue",
+  ...QUEUE_ACTION_TOOLS,
   ...WORKSPACE_TOOL_NAMES,
 ];
 
@@ -275,7 +290,11 @@ export function resolveToolSet(input: {
   if (input.role === "worker") wanted = worker;
   else if (input.role === "manager") wanted = manager;
   else {
-    wanted = [...new Set([...worker, ...manager])];
+    // The Queue's changes are served only to a server with the manager's role (TASK-NBWQ): a server with no role (a
+    // project's `.mcp.json`) is what any agent of the project gets.
+    wanted = [...new Set([...worker, ...manager])].filter(
+      (name) => !QUEUE_ACTION_TOOLS.includes(name),
+    );
     for (const role of SERVER_ROLES) {
       for (const name of overrides[role]?.remove ?? []) {
         if (wanted.includes(name)) {

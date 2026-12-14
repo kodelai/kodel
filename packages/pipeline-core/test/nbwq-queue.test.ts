@@ -317,3 +317,29 @@ describe("nbwq the plan starts only the Queue's members", () => {
     );
   });
 });
+
+describe("nbwq the Queue's tools by role", () => {
+  test("nbwq_roleless_server_has_no_queue_change", async () => {
+    const { resolveToolSet } = await import("../src/tool-roles");
+    const available = ["manager_queue", "manager_queue_change", "manager_dispatcher_rules"].map(
+      (name) => ({
+        name,
+        readOnly: name === "manager_queue",
+      }),
+    );
+    const names = (input: Parameters<typeof resolveToolSet>[0]) => {
+      const set = resolveToolSet(input);
+      return "names" in set ? set.names : [];
+    };
+    // No role (a project's .mcp.json): the read only.
+    expect(names({ available })).toEqual(["manager_queue"]);
+    // The manager: all three; read-only drops the changes; the worker: none.
+    expect([...names({ role: "manager", available })].sort()).toEqual([
+      "manager_dispatcher_rules",
+      "manager_queue",
+      "manager_queue_change",
+    ]);
+    expect(names({ role: "manager", readOnly: true, available })).toEqual(["manager_queue"]);
+    expect(names({ role: "worker", available })).toEqual([]);
+  });
+});

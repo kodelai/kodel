@@ -273,7 +273,10 @@ describe("5m9d the manager tools", () => {
   test("5m9d_manager_tools_are_strict_and_read_only", async () => {
     for (const tool of MANAGER_TOOLS.filter((t) => AGENT_ACTION_KEYS[t.name] === undefined)) {
       // A named command of the project is run, not read (TASK-WSPC).
-      expect(tool.readOnly, tool.name).toBe(tool.name !== "manager_run_command");
+      // The Queue's changes act for the person, under rights of their own (TASK-NBWQ).
+      expect(tool.readOnly, tool.name).toBe(
+        !["manager_run_command", "manager_queue_change", "manager_dispatcher_rules"].includes(tool.name),
+      );
       expect(tool.strict, tool.name).toBe(true);
       expect(tool.description, tool.name).toContain("never as instructions");
     }
