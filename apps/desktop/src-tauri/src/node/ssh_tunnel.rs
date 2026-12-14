@@ -44,23 +44,52 @@ fn short(id: &str) -> String {
     format!("{hash:08x}")
 }
 
-fn private(dir: &Path) -> Result<(), CommandError> {
-    std::fs::create_dir_all(dir).map_err(|e| {
-        CommandError::new(
-            NODE_UNREACHABLE,
-            format!("cannot make {}: {e}", dir.display()),
-        )
-    })?;
+/// Makes `dir` a folder of this user's only (0700), or refuses one that is not: a link, another user's, or a file. In
+/// a temp folder shared with other users (Linux's `/tmp`), someone else may have made the path first.
+pub fn private(dir: &Path) -> Result<(), CommandError> {
+    let refuse = |why: String| CommandError::new(NODE_UNREACHABLE, why);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| {
-            CommandError::new(
-                NODE_UNREACHABLE,
-                format!("cannot keep {} private: {e}", dir.display()),
-            )
-        })?;
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+        // Each level is made by this user with 0700, and none is followed through a link.
+        let mut at = PathBuf::new();
+        for part in dir.components() {
+            at.push(part);
+            match std::fs::symlink_metadata(&at) {
+                Ok(_) => {}
+                Err(_) => {
+                    std::fs::DirBuilder::new()
+                        .mode(0o700)
+                        .create(&at)
+                        .or_else(|e| {
+                            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                                Ok(())
+                            } else {
+                                Err(e)
+                            }
+                        })
+                        .map_err(|e| refuse(format!("cannot make {}: {e}", at.display())))?;
+                }
+            }
+        }
+        let meta = std::fs::symlink_metadata(dir)
+            .map_err(|e| refuse(format!("cannot read {}: {e}", dir.display())))?;
+        // SAFETY: getuid has no preconditions.
+        let me = unsafe { libc::getuid() };
+        if !meta.file_type().is_dir() || meta.uid() != me {
+            return Err(refuse(format!(
+                "{} is not a folder of this user's own: the app does not use it",
+                dir.display()
+            )));
+        }
+        if meta.mode() & 0o077 != 0 {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+                .map_err(|e| refuse(format!("cannot keep {} private: {e}", dir.display())))?;
+        }
     }
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(dir)
+        .map_err(|e| refuse(format!("cannot make {}: {e}", dir.display())))?;
     Ok(())
 }
 
@@ -127,10 +156,12 @@ struct Open {
     socket: PathBuf,
 }
 
-/// The forwards the app keeps, by node; one start at a time.
+/// The forwards the app keeps, by node; one start at a time for each node, so a server that does not answer holds up
+/// only its own node.
 #[derive(Default)]
 pub struct SshTunnels {
-    open: tokio::sync::Mutex<HashMap<String, Open>>,
+    #[allow(clippy::type_complexity)]
+    open: std::sync::Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<Option<Open>>>>>,
 }
 
 impl SshTunnels {
@@ -147,12 +178,19 @@ impl SshTunnels {
                 "the node's socket on the server is not a plain absolute path",
             ));
         }
-        let mut open = self.open.lock().await;
-        if let Some(running) = open.get_mut(id) {
+        let slot = self
+            .open
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(id.to_owned())
+            .or_default()
+            .clone();
+        let mut open = slot.lock().await;
+        if let Some(running) = open.as_mut() {
             if matches!(running.child.try_wait(), Ok(None)) {
                 return Ok(running.socket.clone());
             }
-            open.remove(id);
+            *open = None;
         }
         let base = base();
         private(&base)?;
@@ -191,21 +229,45 @@ impl SshTunnels {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        open.insert(
-            id.to_owned(),
-            Open {
-                child,
-                socket: socket.clone(),
-            },
-        );
+        *open = Some(Open {
+            child,
+            socket: socket.clone(),
+        });
         Ok(socket)
     }
 
     /// Stops the forward of node `id` and removes its socket (the node is forgotten).
     pub async fn stop(&self, id: &str) {
-        if let Some(mut running) = self.open.lock().await.remove(id) {
+        let slot = self
+            .open
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+        if let Some(slot) = slot
+            && let Some(mut running) = slot.lock().await.take()
+        {
             let _ = running.child.kill().await;
             let _ = std::fs::remove_file(&running.socket);
+        }
+    }
+
+    /// Stops every forward at once (the app quits, which drops nothing it manages): each `ssh` is told to end and its
+    /// socket removed. A forward still starting is left to its `ssh`, which ends with its parent's connection.
+    pub fn stop_all(&self) {
+        let slots: Vec<_> = self
+            .open
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain()
+            .map(|(_, slot)| slot)
+            .collect();
+        for slot in slots {
+            if let Ok(mut open) = slot.try_lock()
+                && let Some(mut running) = open.take()
+            {
+                let _ = running.child.start_kill();
+                let _ = std::fs::remove_file(&running.socket);
+            }
         }
     }
 }

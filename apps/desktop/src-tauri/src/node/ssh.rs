@@ -538,6 +538,18 @@ fn hex_ok(text: &str) -> bool {
     text.len() == 64 && text.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// An address of a private network: what a node may listen at over plain HTTP. Not every address (`0.0.0.0`, `::`),
+/// not this machine's loopback (a node reached through SSH listens there already), not a public one.
+pub fn private_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            v4.is_private() || (a == 100 && (64..128).contains(&b))
+        }
+        std::net::IpAddr::V6(v6) => (v6.segments()[0] & 0xfe00) == 0xfc00,
+    }
+}
+
 impl Install {
     /// Checks every value the installer reads.
     pub fn check(&self) -> Result<(), CommandError> {
@@ -547,12 +559,22 @@ impl Install {
         if !hex_ok(&self.sha_x64) || !hex_ok(&self.sha_arm64) {
             return Err(invalid("a hash of Node is 64 hex digits"));
         }
-        if let Some(host) = &self.listen_host
-            && (!word_ok(host) && host.parse::<std::net::IpAddr>().is_err())
-        {
-            return Err(invalid(
-                "the address the node listens at is an IP address or a host name",
-            ));
+        if let Some(host) = &self.listen_host {
+            match host.parse::<std::net::IpAddr>() {
+                Ok(ip) if !private_ip(ip) => {
+                    return Err(invalid(
+                        "a node listens at an address of a private network (a LAN, Tailscale, WireGuard), never at \
+                         every address or a public one",
+                    ));
+                }
+                Ok(_) => {}
+                Err(_) if word_ok(host) => {}
+                Err(_) => {
+                    return Err(invalid(
+                        "the address the node listens at is an IP address or a host name",
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -637,8 +659,11 @@ mkdir -p "$HOME/.config/systemd/user" || fail service "cannot write ~/.config/sy
 set -- --port "$PORT"
 [ -n "$LISTEN_HOST" ] && set -- "$@" --host "$LISTEN_HOST"
 [ -n "$CHANNEL" ] && set -- "$@" --self-update "$CHANNEL"
-# In the person's login environment, so the unit's PATH finds the engines and git installed for them.
-"${SHELL:-/bin/sh}" -lc 'PATH="$HOME/.kodel-node/bin:$HOME/.kodel-npm/bin:$PATH"; exec kodel daemon unit "$@"' kodel-unit "$@" > "$HOME/.config/systemd/user/kodel-daemon.service.new" || fail service "kodel daemon unit failed"
+# With the PATH of the person's login, so the unit's PATH finds the engines and git installed for them. Only the PATH
+# is taken from the login shell (`env` reads the same in sh, fish or csh); what a profile prints goes nowhere.
+lp=$("${SHELL:-/bin/sh}" -lc env 2>/dev/null </dev/null | sed -n 's/^PATH=//p' | tail -n 1)
+PATH="$HOME/.kodel-node/bin:$HOME/.kodel-npm/bin:${lp:-$PATH}" kodel daemon unit "$@" > "$HOME/.config/systemd/user/kodel-daemon.service.new" || fail service "kodel daemon unit failed"
+grep -qx '\[Unit\]' "$HOME/.config/systemd/user/kodel-daemon.service.new" || fail service "kodel daemon unit wrote no unit"
 mv "$HOME/.config/systemd/user/kodel-daemon.service.new" "$HOME/.config/systemd/user/kodel-daemon.service"
 systemctl --user daemon-reload && systemctl --user enable kodel-daemon >/dev/null 2>&1 && systemctl --user restart kodel-daemon || fail service "systemctl --user could not start kodel-daemon"
 step service ok "kodel-daemon runs under systemd --user"
@@ -663,7 +688,8 @@ fi
 step answer run "the node answers"
 i=0
 while [ $i -lt 30 ]; do
-  out=$(kodel daemon status --json 2>/dev/null) && printf '%s' "$out" | grep -q '"running": true' && break
+  # Running, and listening: the record gets its url once the node's socket and port are bound.
+  out=$(kodel daemon status --json 2>/dev/null) && printf '%s' "$out" | grep -q '"running": true' && ! printf '%s' "$out" | grep -q '"url": null' && break
   i=$((i+1)); sleep 1
 done
 [ $i -lt 30 ] || fail answer "the node did not answer within 30 s: journalctl --user -u kodel-daemon"
@@ -908,6 +934,29 @@ mod tests {
         assert_eq!(spec_of("0.1.0+abc", false), ("alpha".into(), "alpha"));
         // `tauri dev` builds with the version of package.json, which no release has published.
         assert_eq!(spec_of("0.1.0", true), ("alpha".into(), "alpha"));
+    }
+
+    #[test]
+    fn tasknshz_a_node_listens_only_at_a_private_address() {
+        for ok in [
+            "10.0.0.5",
+            "192.168.1.2",
+            "172.20.0.1",
+            "100.101.102.103",
+            "fd7a:115c:a1e0::1",
+        ] {
+            assert!(private_ip(ok.parse().unwrap()), "{ok}");
+        }
+        for bad in [
+            "0.0.0.0",
+            "::",
+            "127.0.0.1",
+            "8.8.8.8",
+            "100.128.0.1",
+            "2001:db8::1",
+        ] {
+            assert!(!private_ip(bad.parse().unwrap()), "{bad}");
+        }
     }
 
     #[test]

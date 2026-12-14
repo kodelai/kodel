@@ -144,7 +144,7 @@ export type VoiceMessage =
   | { kind: "audio"; data: string }
   | { kind: "closed"; code: number };
 
-/** Opens the voice of a manager conversation on the node the window shows; resolves with its id once it is open. */
+/** Opens the voice of a manager conversation on the node the window shows (Rust knows which); resolves with its id once it is open. */
 export function voiceOpen(path: string, channel: Channel<VoiceMessage>): Promise<number> {
   return call<number>("voice_open", { path, channel });
 }

@@ -259,6 +259,8 @@ pub fn run() {
                     eprintln!("kodel-desktop: {}", e.message);
                 }
                 app.state::<node::watch::Watch>().stop();
+                // The forwards to nodes on servers: a quit drops no managed state, so their `ssh` would outlive the app.
+                node.ssh_tunnels().stop_all();
             }
             // macOS: a click on the Dock icon of an app whose window is hidden.
             #[cfg(target_os = "macos")]

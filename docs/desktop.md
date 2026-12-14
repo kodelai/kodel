@@ -333,8 +333,12 @@ over SSH (`src/node/ssh-wizard.tsx`, `src-tauri/src/node/ssh.rs`, `src-tauri/src
    use sudo to turn linger on (on by default, not asked where linger is already on): linger keeps the user's systemd
    running with no session, so the node runs while the person is logged out and starts after a reboot.
 3. **The installation** (`node_install`), after the person pressed Install under what it will do (in the wizard,
-   not in a dialog: it adds only the node to this app and reaches only a server the person already signs in to with
-   a key, so a page that went wrong could at most install kodel there; trusting a host key stays a dialog): one program of the app
+   not in a dialog. An accepted risk: a page that went wrong could, on a server the person already signs in to with a
+   key and whose host key is known, install kodel and its service, or install it again over a node that runs there:
+   restart it, change whether it updates itself, run `sudo -n loginctl enable-linger`, or make it listen at an address
+   of a private network (never every address, `0.0.0.0`/`::`, nor a public one: `Install::check` refuses them) and
+   pair this app with it. Trusting a host key stays a dialog of the app's own, and only for a key `ssh` does not know:
+   a changed key is refused before anything is shown): one program of the app
    (`INSTALL_SCRIPT`), run with `sh -s` over SSH, whose only inputs are variables of checked values. It installs Node
    in `~/.kodel-node` when the server has none from 22.19 on (the tarball of nodejs.org, checked against the hash in
    the app's `kodel-bundle.json`; never in the state base `~/.kodel`, which the agents' sandbox closes), kodel with npm

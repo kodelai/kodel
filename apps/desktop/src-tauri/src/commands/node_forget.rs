@@ -36,11 +36,21 @@ pub async fn node_forget<R: Runtime>(
             "this machine's node is not one the app forgets",
         ));
     }
+    let main_showed_it = node
+        .windows()
+        .node_of(crate::node::windows::MAIN, node.remotes())
+        .as_deref()
+        == Some(id.as_str());
     let forgotten = node.remotes().forget(&id).await?;
     end_connections(&node, &tunnels, &voices, &forgotten.id, &forgotten.address);
     node.ssh_tunnels().stop(&id).await;
-    // The windows that showed it ask which node to open; the main window opens this machine's.
-    for label in node.windows().drop_node(&id) {
+    // The windows that showed it ask which node to open; the main window opens this machine's. One node shows in one
+    // window: another window that showed this machine's node asks then too.
+    let mut asking = node.windows().drop_node(&id);
+    if main_showed_it {
+        asking.extend(node.windows().drop_node(LOCAL_ID));
+    }
+    for label in asking {
         crate::commands::window_open::retitle(&app, &node, &label);
     }
     crate::commands::window_open::retitle(&app, &node, crate::node::windows::MAIN);

@@ -128,6 +128,9 @@ fn build<R: Runtime>(app: &AppHandle<R>, label: &str) -> Result<WebviewWindow<R>
         .map_err(failed)
 }
 
+/// The most windows besides the main one.
+pub const MAX_WINDOWS: usize = 16;
+
 /// Opens a window for `node` (none: it asks which), or brings forward the one that shows it. The label of the window.
 pub fn open_window<R: Runtime>(
     app: &AppHandle<R>,
@@ -141,6 +144,15 @@ pub fn open_window<R: Runtime>(
             focus(app, &holder);
             return Ok(holder);
         }
+    }
+    // Windows are kept and opened again at each start: a page that opened them without end would open them forever.
+    if node.windows().labels().len() >= MAX_WINDOWS {
+        return Err(CommandError::new(
+            WINDOW_FAILED,
+            format!(
+                "the app holds {MAX_WINDOWS} windows besides the main one already: close one first"
+            ),
+        ));
     }
     let label = node.windows().add(id.map(str::to_owned), bounds);
     match build(app, &label) {

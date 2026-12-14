@@ -140,26 +140,8 @@ pub async fn ssh_probe(host: String) -> Result<Probe, CommandError> {
 
 /// A folder of the app's own for its passing files (a host key scanned, a fix for Terminal): 0700.
 fn private_dir() -> Result<PathBuf, CommandError> {
-    let uid = {
-        #[cfg(unix)]
-        {
-            // SAFETY: getuid has no preconditions.
-            unsafe { libc::getuid() }
-        }
-        #[cfg(not(unix))]
-        {
-            0
-        }
-    };
-    let dir = std::env::temp_dir().join(format!("kodel-desktop-{uid}"));
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| failed(format!("cannot make {}: {e}", dir.display())))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-            .map_err(|e| failed(format!("cannot keep {} private: {e}", dir.display())))?;
-    }
+    let dir = crate::node::ssh_tunnel::base();
+    crate::node::ssh_tunnel::private(&dir).map_err(|e| failed(e.message))?;
     Ok(dir)
 }
 
@@ -189,6 +171,11 @@ pub struct Trusted {
     pub trusted: bool,
 }
 
+/// One `ssh_trust_host` at a time.
+static TRUSTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// The scans' own numbers, so two never share a file.
+static SCANS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Reads the server's host key as `ssh` itself would (its config, its jumps), into a file of the app's own; shows the
 /// person its fingerprint in a dialog; and, on their yes, adds that line to their `known_hosts`, as `ssh` would have.
 #[tauri::command]
@@ -197,8 +184,41 @@ pub async fn ssh_trust_host<R: Runtime>(
     host: String,
 ) -> Result<Trusted, CommandError> {
     let server = Server::parse(&host)?;
+    // One trust at a time: a page that asks for two hosts at once never gets the key of one under the other's yes.
+    let _one = TRUSTING.lock().await;
+    // Only a key `ssh` does not know is offered: a known one needs nothing, and a changed one is never added beside the
+    // old (ssh would then take either), whatever the page asked.
+    let mut strict = server.args(&["PreferredAuthentications=none"]);
+    strict.push("true".to_owned());
+    let checked = ssh::run(SSH, &strict, None, ssh::PROBE_TIMEOUT).await?;
+    match ssh::failure_of(&checked.stderr) {
+        Some(Auth::HostUnknown) => {}
+        Some(Auth::HostChanged) => {
+            return Err(failed(format!(
+                "the host key of {} changed since you last connected: the app does not trust a changed key",
+                server.shown()
+            )));
+        }
+        None => {
+            return Err(failed(format!(
+                "the host key of {} is known already",
+                server.shown()
+            )));
+        }
+        Some(_) => {
+            return Err(failed(format!(
+                "{} did not answer: {}",
+                server.shown(),
+                last_line(&checked.stderr)
+            )));
+        }
+    }
     let dir = private_dir()?;
-    let scanned = dir.join(format!("host-{}.keys", std::process::id()));
+    let scanned = dir.join(format!(
+        "host-{}-{}.keys",
+        std::process::id(),
+        SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let _ = std::fs::remove_file(&scanned);
     let file_option = format!("UserKnownHostsFile={}", scanned.display());
     let mut args = server.args(&[
@@ -246,6 +266,24 @@ pub async fn ssh_trust_host<R: Runtime>(
             fingerprint,
             trusted: false,
         });
+    }
+    // What is added is what the person saw: the file is read again and printed again before it is written anywhere.
+    let again = ssh::run(
+        "/usr/bin/ssh-keygen",
+        &[
+            "-l".to_owned(),
+            "-f".to_owned(),
+            scanned.display().to_string(),
+        ],
+        None,
+        ssh::PROBE_TIMEOUT,
+    )
+    .await?;
+    if again.stdout.trim() != fingerprint {
+        let _ = std::fs::remove_file(&scanned);
+        return Err(failed(
+            "the host key changed while you were asked: nothing was trusted",
+        ));
     }
     let resolved = resolve(&server).await;
     if resolved.hash_known_hosts {
@@ -413,13 +451,17 @@ pub async fn node_install<R: Runtime>(
         sha_arm64,
     };
     let script = install.script()?;
-    if from_checkout {
-        send_checkout(&server, &channel).await?;
-    }
     let window = webview.label().to_owned();
     let mut args = server.args(&[]);
     args.extend(["sh".to_owned(), "-s".to_owned()]);
-    let task = tokio::spawn(run_installer(args, script, channel));
+    // The send of the checkout is in the task too, so Stop ends it as it ends the installer.
+    let sent_to = server.clone();
+    let task = tokio::spawn(async move {
+        if from_checkout {
+            send_checkout(&sent_to, &channel).await?;
+        }
+        run_installer(args, script, channel).await
+    });
     installs
         .running
         .lock()

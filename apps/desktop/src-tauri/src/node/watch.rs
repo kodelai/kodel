@@ -85,8 +85,16 @@ impl Watch {
             .collect()
     }
 
+    /// What waits on the nodes the app watches; a node no longer watched (forgotten) counts nothing, even where its
+    /// last counts came in just before its watch ended.
     fn total(&self) -> u32 {
-        self.lock().counts.values().flat_map(|c| c.values()).sum()
+        let inner = self.lock();
+        inner
+            .counts
+            .iter()
+            .filter(|(id, _)| inner.tasks.contains_key(*id))
+            .flat_map(|(_, c)| c.values())
+            .sum()
     }
 
     /// Window `label` hears the counts from now on, and at once.
