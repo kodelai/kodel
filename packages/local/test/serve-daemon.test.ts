@@ -414,29 +414,40 @@ describe("kodel serve on the local host (T-44)", () => {
     expect(w.lines.filter((l) => l.startsWith(`not started: ${key}:`))).toHaveLength(1);
   });
 
-  test("t44_failed_launch_is_noted_not_retried", async () => {
+  test("t44_nbwq_failed_launch_is_noted_held_and_its_agent_started_again", async () => {
     await project();
     const w = await world();
-    const key = await w.make("Task A");
+    const a = await w.make("Task A");
+    const b = await w.make("Task B");
     w.launcher.next.push("failing");
     await w.daemon.cycle();
+    // Whichever the node took first is the one whose agent did not start.
+    const madeA = await w.runOf(a).then(
+      (id) => id,
+      () => undefined,
+    );
+    const [key, other] = madeA === undefined ? [b, a] : [a, b];
     const runId = await w.runOf(key);
     const notes = notesOf(await w.journal(runId));
     expect(notes).toHaveLength(1);
     expect(notes[0]).toMatchObject({ worker: `kw-${runId}`, reason: "not_started" });
-    // The places are free and the task is not started again.
+    // The places are free; it is no dead worker (TASK-NBWQ), and nothing new starts while the hold lasts.
     const status = await w.daemon.plan();
     expect(status.config === "ok" && status.plan.counts).toMatchObject({ workers: 0, waiting: [] });
-    tick(61_000);
-    await w.daemon.cycle();
-    expect(starts(w.launcher)).toHaveLength(1);
-    expect(status.config === "ok" && status.plan.orphans).toEqual([runId]);
-    // It counts once as a worker that ended outside a wait (Decision 3a).
-    expect(w.daemon.memory().dead_in_a_row).toBe(1);
+    expect(w.daemon.memory().dead_in_a_row).toBe(0);
     tick();
     await w.daemon.cycle();
-    expect(w.daemon.memory().dead_in_a_row).toBe(1);
-    expect(w.daemon.memory().unlaunched).toEqual([]);
+    expect(starts(w.launcher)).toHaveLength(1);
+    expect(w.lines.some((l) => l.includes("the last agent did not start"))).toBe(true);
+    // Once the hold is over: the same run's agent is started again, before any other task.
+    tick(61_000);
+    await w.daemon.cycle();
+    const again = starts(w.launcher);
+    expect(again).toHaveLength(2);
+    expect((again[1] as { runId?: string }).runId).toBe(runId);
+    expect(w.lines.some((l) => l.includes(`started: run ${runId}`))).toBe(true);
+    expect(w.daemon.memory().dead_in_a_row).toBe(0);
+    expect((await w.task(other)).state).toBe("todo");
   });
 
   test("t44_failed_launch_note_is_tried_again", async () => {
@@ -476,7 +487,8 @@ describe("kodel serve on the local host (T-44)", () => {
     tick();
     await w.daemon.cycle();
     expect(notesOf(await w.journal(runId))).toHaveLength(1);
-    expect(w.daemon.memory().dead_in_a_row).toBe(1);
+    // A launch that failed is no dead worker (TASK-NBWQ).
+    expect(w.daemon.memory().dead_in_a_row).toBe(0);
     expect(w.daemon.memory().unlaunched).toEqual([]);
   });
 
@@ -514,7 +526,8 @@ describe("kodel serve on the local host (T-44)", () => {
       if (noted) {
         expect(notes).toHaveLength(1);
         expect(notes[0]).toMatchObject({ worker: `kw-${runId}`, reason: "not_started" });
-        expect(w.daemon.memory().dead_in_a_row).toBe(1);
+        // A launch that failed is no dead worker (TASK-NBWQ).
+        expect(w.daemon.memory().dead_in_a_row).toBe(0);
       } else {
         expect(notes).toHaveLength(0);
         expect(w.daemon.memory().dead_in_a_row).toBe(0);

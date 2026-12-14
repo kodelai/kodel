@@ -1020,6 +1020,11 @@ export interface AutostartView {
   paused?: AutostartPause;
   /** Why nothing starts now, in kodel's words; absent when the ready tasks start. */
   why?: string;
+  /**
+   * Why the starts stop, as the board says it short (TASK-NBWQ): an engine's limit until a time, an agent that did not
+   * start (tried again at a time), or the pause after agents that died. `line` is the agent's or the node's own words.
+   */
+  stop?: { kind: "limit" | "launch" | "dead"; until?: number; agent?: string; line: string };
   /** The tasks the node would start, in their order, as its last cycle saw them. */
   queue?: string[];
   /** The limits that hold the queue back, when they do. */

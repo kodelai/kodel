@@ -746,6 +746,22 @@ describe("TASK-M4CA the launcher and the sandbox", () => {
     rmSync(base, { recursive: true, force: true });
   });
 
+  test("m4ca_nbwq_preflight_refuses_an_engine_not_signed_in_for_the_sandbox", async () => {
+    // Said before any run is made (TASK-NBWQ): a start that would fail leaves no run with no agent behind.
+    const base = mkdtempSync(join(tmpdir(), "m4ca-launch-"));
+    const launcher = createSessionWorkerLauncher(
+      deps(new ScriptedSessionAdapter(), { worker: "sdk" }, { stateBase: base, sandbox: disk }),
+    );
+    const before = await launcher.preflight({ dialog: false, taskLink: true, pipelines: 1 });
+    expect(before.ok === false && before.reason).toContain("kodel agent login claude");
+    mkdirSync(join(base, "engines", "claude"), { recursive: true });
+    writeFileSync(join(base, "engines", "claude", "oauth-token"), "m4ca-token-0123456789\n");
+    expect((await launcher.preflight({ dialog: false, taskLink: true, pipelines: 1 })).ok).toBe(
+      true,
+    );
+    rmSync(base, { recursive: true, force: true });
+  });
+
   test("m4ca_launcher_refuses_a_print_worker_under_the_sandbox", async () => {
     const adapter = new ScriptedSessionAdapter();
     const launcher = createSessionWorkerLauncher(

@@ -103,6 +103,12 @@ export interface NodeAutostartView {
   queue?: string[];
   /** The limits that hold the queue back, when they do. */
   full?: { workers: number; max_workers: number; waiting: number; max_open: number };
+  /**
+   * Why the starts stop, as the board says it short (TASK-NBWQ): an engine's limit until a time, an agent that did not
+   * start (tried again at a time), or the pause after agents that died. `line` is the agent's or the node's own words.
+   */
+  stop?: { kind: "limit" | "launch" | "dead"; until?: number; agent?: string; line: string };
+
   /** The Queue's members in its order, with who put each in and what holds it back (TASK-NBWQ). */
   members?: {
     key: string;
@@ -251,6 +257,7 @@ interface Slot {
     places?: NodeAutostartView["places"];
     autostart?: NodeAutostartView["autostart"];
     counts?: NodeAutostartView["counts"];
+    stop?: NodeAutostartView["stop"];
   };
   /** The pause last seen, `by@at`: a change is said in the log and the audit. */
   pauseSeen?: string;
@@ -331,6 +338,7 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
       ...(why === undefined ? {} : { why }),
       ...(slot.queue === undefined ? {} : { queue: slot.queue.tasks }),
       ...(slot.queue?.full === undefined ? {} : { full: slot.queue.full }),
+      ...(hold !== undefined || slot.queue?.stop === undefined ? {} : { stop: slot.queue.stop }),
       ...(slot.queue?.members === undefined ? {} : { members: slot.queue.members }),
       ...(slot.queue?.why_not === undefined ? {} : { why_not: slot.queue.why_not }),
       ...(slot.queue?.places === undefined ? {} : { places: slot.queue.places }),

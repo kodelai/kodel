@@ -1148,6 +1148,25 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
         `${profile.name} is not signed in (${profile.auth.status}): run ${profile.auth.login}`,
       );
     }
+    // An agent in the sandbox signs in with what the person gave it there (`kodel agent login`): without it the start
+    // would make a run and leave it with no agent, so no run is made at all.
+    const nodeSandbox = deps.sandbox === undefined ? undefined : await deps.sandbox();
+    if (
+      nodeSandbox !== undefined &&
+      nodeSandbox.mode !== "none" &&
+      mechanism === "sdk" &&
+      profile.name !== "opencode"
+    ) {
+      const env = {
+        ...profile.env(deps.environment),
+        ...engineStartEnv(deps.stateBase, profile.name),
+      };
+      if (!engineSignedIn(deps.stateBase, profile.name, env)) {
+        return refuse(
+          `${profile.name} is not signed in for the agents' sandbox: run \`kodel agent login ${profile.name}\` on the node's machine`,
+        );
+      }
+    }
     if (!input.taskLink && input.noTask !== true) {
       return refuse("tasks.on_run.mode is disabled, or the tracker cannot attach runs");
     }

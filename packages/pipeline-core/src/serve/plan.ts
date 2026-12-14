@@ -16,6 +16,7 @@ import { type PriorityPlaces, rank } from "../schedule/rank";
 import { type Readiness, readinessWords, ready } from "../schedule/ready";
 import { autostartAdmits, defaultAutostart, type SourceAutostart } from "../task-autostart";
 import { type DependencyRef, TASK_LIMITS, type TaskState } from "../tasks";
+import { type EngineLimitHold, engineLimit, limitWords } from "./engine-limit";
 import { type AdmissionPoint, personApproval } from "./points";
 import { openRunOf, queueMembers } from "./queue-plan";
 import {
@@ -255,7 +256,8 @@ export type ServeLogProblem =
   | "child_alive"
   | "not_moving"
   | "no_first_call"
-  | "over_limit";
+  | "over_limit"
+  | "limit";
 
 export type ServeAction =
   | {
@@ -318,6 +320,8 @@ export interface ServePlan {
   orphans: string[];
   /** Why no task is started: the environment, or the pause after dead workers; for `--status`. */
   blocked?: string;
+  /** An engine's limit holds the starts (TASK-NBWQ): until when, and the agent's last line. */
+  limit?: EngineLimitHold;
   /** Both queues in their order, with the reason of each place (T-46); for `--status`. */
   queues: {
     starts: { key: string; reason: string }[];
@@ -694,7 +698,7 @@ const died = (verdict: ResumeVerdict): boolean =>
   verdict.kind === "no" && DIED.includes(verdict.why);
 
 /** How a worker of the daemon's own runs ended, for the count of dead workers in a row. */
-function endOf(run: ServeRunView, verdict: ResumeVerdict): "dead" | "fine" | undefined {
+function endOf(run: ServeRunView, verdict: ResumeVerdict): "dead" | "fine" | "limit" | undefined {
   const worker = run.worker;
   if (worker === undefined || worker.stopped === true) return undefined;
   if (worker.state !== "lost" && worker.state !== "killed" && worker.state !== "exited") {
@@ -702,6 +706,8 @@ function endOf(run: ServeRunView, verdict: ResumeVerdict): "dead" | "fine" | und
   }
   // Its process still runs: it has not ended.
   if (verdict.kind === "no" && verdict.why === "child_alive") return undefined;
+  // An engine's limit is no fault of the agent's: it neither counts toward the pause nor resets the count.
+  if (worker.limit !== undefined) return "limit";
   return died(verdict) ? "dead" : "fine";
 }
 
@@ -874,7 +880,8 @@ export function planServe(input: ServeInput): ServePlan {
   // a launch that left no record is one of them.
   const unlaunchedEnds = memory.unlaunched
     .filter((u) => memory.mine.includes(u.runId))
-    .map((u) => ({ id: `launch:${u.runId}`, end: "dead" as const, at: u.at }))
+    // A launch that failed is not an agent that died: the start is held and tried again instead (TASK-NBWQ).
+    .map((u) => ({ id: `launch:${u.runId}`, end: "launch" as const, at: u.at }))
     .filter((u) => !memory.logged.includes(`ended:${u.id}`));
   // A run that reached its end resets the count too, though an ended run is read without its worker.
   const completedEnds = runs
@@ -891,7 +898,7 @@ export function planServe(input: ServeInput): ServePlan {
     }));
   const ends = runs
     .filter((r) => memory.mine.includes(r.runId) && r.worker !== undefined)
-    .flatMap((r) => {
+    .flatMap((r): { id: string; end: "dead" | "fine" | "limit" | "launch"; at: number }[] => {
       const worker = r.worker as ServeWorkerView;
       const verdict = verdicts.get(r.runId);
       const end = verdict === undefined ? undefined : endOf(r, verdict);
@@ -903,15 +910,26 @@ export function planServe(input: ServeInput): ServePlan {
     .sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
   for (const { id, end } of ends) {
     memory.logged.push(`ended:${id}`);
-    memory.dead_in_a_row = end === "dead" ? memory.dead_in_a_row + 1 : 0;
+    if (end === "dead") memory.dead_in_a_row += 1;
+    else if (end === "fine") memory.dead_in_a_row = 0;
   }
+  // The latest engine limit an agent of the project ended on, while it lasts: nothing new starts until it resets.
+  const limit = engineLimit(runs, now);
+  lines.onChange("limit", limit === undefined ? undefined : `${limit.until}`, {
+    problem: "limit",
+    ...(limit === undefined
+      ? {}
+      : {
+          detail: `${limitWords(limit)}; nothing new starts until ${new Date(limit.until).toISOString()}`,
+        }),
+  });
   memory.unlaunched = memory.unlaunched.filter(
     (u) =>
       u.noted !== true ||
       (memory.mine.includes(u.runId) && !memory.logged.includes(`ended:launch:${u.runId}`)),
   );
   const paused = memory.dead_in_a_row >= DEAD_IN_A_ROW;
-  const pausedDetail = `${memory.dead_in_a_row} workers in a row ended outside a wait; the node starts nothing more in this project until a person resumes its queue (Start on the board, or kodel project resume)`;
+  const pausedDetail = `${memory.dead_in_a_row} workers in a row ended outside a wait; the node starts nothing more in this project until a person turns its queue on again (the switch of Running on the board, or kodel project resume)`;
   if (paused) {
     lines.once("paused", { problem: "paused", detail: pausedDetail });
   } else {
@@ -1053,7 +1071,7 @@ export function planServe(input: ServeInput): ServePlan {
   const blockedTasks: { key: string; reason: string }[] = [];
   const starting = rules.start.length > 0;
   // A person's pause, the node's setting or dead workers: the queue is worked out, nothing of it starts.
-  const stopped = paused || input.hold !== undefined;
+  const stopped = paused || input.hold !== undefined || limit !== undefined;
   const incomplete =
     starting && input.tasks !== undefined && input.environment.ok && !input.tasks.complete;
   const queueProblem =
@@ -1280,7 +1298,10 @@ export function planServe(input: ServeInput): ServePlan {
           ? { blocked: problem }
           : paused
             ? { blocked: pausedDetail }
-            : {}),
+            : limit !== undefined
+              ? { blocked: limitWords(limit) }
+              : {}),
+    ...(limit === undefined ? {} : { limit }),
     queues: {
       starts: startQueue,
       workers: workerQueue.map(({ entry, reason }) => ({ runId: entry.runId, reason })),

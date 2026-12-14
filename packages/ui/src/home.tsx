@@ -31,6 +31,7 @@ import {
   cardTone,
   type QueueHead,
   queueHead,
+  type StopProblem,
   taskOfCard,
 } from "./board-model";
 import { BoardStart } from "./board-start";
@@ -596,6 +597,13 @@ function Board(props: {
   const template = COLUMNS.map(() => BOARD_COLUMN).join(" ");
   return (
     <div class="ws-boardwrap">
+      {board.head.problem === undefined || board.head.target?.scope !== "project" ? null : (
+        <StopBanner
+          problem={board.head.problem}
+          project={board.head.target.project}
+          notify={data.notify}
+        />
+      )}
       <div class="ws-lanes" id="ws-lanes" style={{ gridTemplateColumns: template }}>
         {lanes}
       </div>
@@ -730,6 +738,62 @@ function QueueSwitch(props: { head: QueueHead; notify: (text: string, ok: boolea
           });
       }}
     />
+  );
+}
+
+/**
+ * Over the board of one project: why its starts stop, in full, and what fixes it (docs/ui.md, "State and errors"): the
+ * queue turned on again, or the command to run on the node's machine.
+ */
+function StopBanner(props: {
+  problem: StopProblem;
+  project: string;
+  notify: (text: string, ok: boolean) => void;
+}) {
+  const api = useClient();
+  const [busy, setBusy] = useState(false);
+  const action = props.problem.action;
+  return (
+    <div class="ws-stopban" id="ws-stop-banner" role="status">
+      <span class="ws-stopban-t">
+        <b>{props.problem.short}.</b> {props.problem.long}
+      </span>
+      {action?.kind === "resume" ? (
+        <button
+          type="button"
+          class="ws-btn"
+          id="ws-stop-resume"
+          disabled={busy}
+          onClick={() => {
+            setBusy(true);
+            api
+              .pauseQueue(false, props.project)
+              .catch((e: unknown) =>
+                props.notify(`The queue could not be turned on: ${String(e)}`, false),
+              )
+              .finally(() => setBusy(false));
+          }}
+        >
+          Turn the queue on
+        </button>
+      ) : action?.kind === "command" ? (
+        <span class="ws-stopban-cmd">
+          <code>{action.command}</code>
+          <button
+            type="button"
+            class="ws-btn"
+            id="ws-stop-copy"
+            title="Copy the command; run it in a terminal of the node's machine"
+            onClick={() => {
+              void navigator.clipboard?.writeText(action.command);
+              props.notify("Copied: run it in a terminal of the node's machine", true);
+            }}
+          >
+            Copy
+          </button>
+        </span>
+      ) : null}
+    </div>
   );
 }
 

@@ -15,11 +15,13 @@ import {
   type UnattendedEngines,
   unattendedEngines,
 } from "@kodel-ai/local";
-import { connectorToolName, KodelError, resolveToolSet } from "@kodel-ai/pipeline-core";
-import type { ServeWorkerView } from "@kodel-ai/pipeline-core/serve";
+import { connectorToolName, KodelError, redactText, resolveToolSet } from "@kodel-ai/pipeline-core";
+import { limitOf, type ServeWorkerView } from "@kodel-ai/pipeline-core/serve";
 import { pipesAdapter } from "./agent-commands";
+import { lastErrorLine } from "./agent-exited";
 import { terminalSizeOf } from "./attach-client";
-import type { WorkerLauncher, WorkerStatus } from "./worker-launcher";
+import { plain } from "./plain";
+import type { RestartInput, WorkerLauncher, WorkerStatus } from "./worker-launcher";
 
 export interface WorkerLauncherInput {
   root: string;
@@ -135,19 +137,68 @@ export function serveWorkerOf(status: WorkerStatus): ServeWorkerView {
  * session or stops the worker of a run that goes on (`finish` ends the session of a run that is over).
  */
 export function serveLauncherOf(launcher: WorkerLauncher): ServeLauncherPort {
+  // What the log of an ended record says of an engine's limit, read once per record (TASK-NBWQ).
+  const limits = new Map<string, ServeWorkerView["limit"] | null>();
+  const limitOfRecord = async (runId: string, status: WorkerStatus) => {
+    const ended = status.state === "lost" || status.state === "killed" || status.state === "exited";
+    if (!ended || status.stopped === true) return undefined;
+    const kept = limits.get(status.id);
+    if (kept !== undefined) return kept ?? undefined;
+    let found: ServeWorkerView["limit"] | undefined;
+    try {
+      found = limitInLog(
+        redactText(await launcher.logs(runId, LIMIT_TAIL_BYTES)),
+        status.since ?? status.started,
+      );
+    } catch {
+      // A log that cannot be read says nothing; it is read again at the next cycle.
+      return undefined;
+    }
+    if (limits.size > 500) limits.clear();
+    limits.set(status.id, found ?? null);
+    return found;
+  };
   return {
     preflight: (input) => launcher.preflight(input),
     start: (input) => launcher.start(input),
     resume: (input) => launcher.resume(input),
     finish: (runId) => launcher.finish(runId),
+    ...(launcher.restart === undefined
+      ? {}
+      : {
+          restart: (input: RestartInput) =>
+            (launcher.restart as NonNullable<WorkerLauncher["restart"]>)(input),
+        }),
     async statuses(runIds) {
       const out = new Map<string, ServeWorkerView>();
       for (const [runId, status] of await launcher.statuses(runIds)) {
-        out.set(runId, serveWorkerOf(status));
+        const limit = await limitOfRecord(runId, status);
+        out.set(runId, { ...serveWorkerOf(status), ...(limit === undefined ? {} : { limit }) });
       }
       return out;
     },
   };
+}
+
+/** How much of the end of an ended agent's log is read for an engine's limit. */
+const LIMIT_TAIL_BYTES = 16_384;
+
+/** The engine's limit in the end of an agent's log: its last error line, or the last of its last lines that says one. */
+export function limitInLog(text: string, endedAt: number): ServeWorkerView["limit"] | undefined {
+  const error = lastErrorLine(text);
+  const fromError = error === undefined ? undefined : limitOf(error, endedAt);
+  if (fromError !== undefined) return fromError;
+  const lines = text
+    .split("\n")
+    .map((l) => plain(l).replace(/\s+/g, " ").trim())
+    .filter((l) => l !== "")
+    .slice(-30);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i] ?? "";
+    const found = limitOf(line.length > 200 ? `${line.slice(0, 199)}…` : line, endedAt);
+    if (found !== undefined) return found;
+  }
+  return undefined;
 }
 
 /** The connectors' tools a project's agents may be served (`<connector>__<tool>`): approved and granted now. */

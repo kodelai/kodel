@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { TaskRow } from "@kodel-ai/node-client";
-import type { Card } from "@kodel-ai/ui/board-model";
+import { type Card, stopProblem } from "@kodel-ai/ui/board-model";
 import { cardItems, keyAct, queueChangeOf } from "@kodel-ai/ui/queue-model";
+import { limitInLog } from "../src/worker-factory";
 
 type TaskCard = Extract<Card, { kind: "task" }>;
 
@@ -103,5 +104,53 @@ describe("nbwq the actions of a task's card", () => {
     expect(keyAct(key("s", { metaKey: true }))).toBeUndefined();
     expect(keyAct(key("s", { ctrlKey: true }))).toBeUndefined();
     expect(keyAct(key("x"))).toBeUndefined();
+  });
+});
+
+describe("nbwq why the starts stop, as the board says it", () => {
+  test("nbwq_the_board_says_a_stop_short_and_in_full_with_what_to_do", () => {
+    const base = { on: false, setting: true } as const;
+    const limit = stopProblem({
+      ...base,
+      stop: { kind: "limit", until: new Date(2026, 11, 14, 15, 0).getTime(), line: "resets 3pm" },
+    });
+    expect(limit?.short).toBe("Engine limit until 15:00");
+    expect(limit?.action).toBeUndefined();
+    const launch = stopProblem({
+      ...base,
+      stop: {
+        kind: "launch",
+        line: "the agent's command was not started: claude is not signed in for the sandbox; run `kodel agent login claude` once on this machine",
+      },
+    });
+    expect(launch?.short).toBe("Agent did not start");
+    expect(launch?.action).toEqual({ kind: "command", command: "kodel agent login claude" });
+    const dead = stopProblem({ ...base, stop: { kind: "dead", line: "3 workers in a row" } });
+    expect(dead?.short).toBe("Paused: agents failed");
+    expect(dead?.action).toEqual({ kind: "resume" });
+    // The preflight's words: the engine named, the command given.
+    const signIn = stopProblem({
+      ...base,
+      why: "claude is not signed in for the agents' sandbox: run `kodel agent login claude` on the node's machine; nothing is started",
+    });
+    expect(signIn?.short).toBe("claude is not signed in");
+    expect(signIn?.action).toEqual({ kind: "command", command: "kodel agent login claude" });
+    expect(stopProblem(base)).toBeUndefined();
+  });
+});
+
+describe("nbwq an engine's limit in an agent's log", () => {
+  test("nbwq_limit_in_log_reads_the_error_line_or_the_last_lines", () => {
+    const at = new Date(2026, 11, 14, 13, 0).getTime();
+    expect(
+      limitInLog("[out] working\n[error] Claude AI usage limit reached|1797260400\n", at),
+    ).toEqual({
+      line: "Claude AI usage limit reached|1797260400",
+      until: 1797260400_000,
+    });
+    expect(limitInLog("[out] step one\n[out] 5-hour limit reached ∙ resets 3pm\n", at)?.until).toBe(
+      new Date(2026, 11, 14, 15, 0).getTime(),
+    );
+    expect(limitInLog("[error] ENOSPC: no space left on device\n", at)).toBeUndefined();
   });
 });

@@ -322,6 +322,69 @@ export interface QueueHead {
    * Start of that project lifts it; the node's button pauses or resumes every project).
    */
   projects?: { id: string; why: string; paused: boolean }[];
+  /** A problem that stops the starts, for the banner over the board: what happened and what to do (TASK-NBWQ). */
+  problem?: StopProblem;
+}
+
+/** Why the starts stop, in the board's words: one short line for the lane, the whole of it and what to do for its banner. */
+export interface StopProblem {
+  short: string;
+  long: string;
+  /** What fixes it: turn the queue on again, or a command to run on the node's machine. */
+  action?: { kind: "resume" } | { kind: "command"; command: string };
+}
+
+/** `15:04`: a time of this device. */
+const hhmm = (at: number): string => {
+  const d = new Date(at);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
+
+/** The command a reason names in backquotes (`kodel agent login claude`), if it names one. */
+const commandIn = (text: string): string | undefined => /`(kodel [^`]+)`/.exec(text)?.[1];
+
+/** The board's words for why a project's starts stop, from the node's: short for the lane, whole for the banner. */
+export function stopProblem(a: AutostartView): StopProblem | undefined {
+  const stop = a.stop;
+  if (stop?.kind === "limit") {
+    const until = stop.until === undefined ? "" : ` until ${hhmm(stop.until)}`;
+    return {
+      short: `Engine limit${until}`,
+      long: `An agent hit its engine's usage limit: ${stop.line}. Nothing new starts${until}; then the node starts that agent again by itself.`,
+    };
+  }
+  if (stop?.kind === "launch") {
+    const command = commandIn(stop.line);
+    const again = stop.until === undefined ? "" : ` It is tried again at ${hhmm(stop.until)}.`;
+    return {
+      short: "Agent did not start",
+      long: `The last agent did not start: ${stop.line.replace(/^the agent's command was not started: /, "")}.${again} No new task starts until it does.`,
+      ...(command === undefined ? {} : { action: { kind: "command", command } }),
+    };
+  }
+  if (stop?.kind === "dead" || a.why?.includes("in a row ended outside a wait") === true) {
+    return {
+      short: "Paused: agents failed",
+      long: "Three agents in a row ended before they reached a step that waits for you, so the node paused this project. Open their runs to see why, then turn the queue on again.",
+      action: { kind: "resume" },
+    };
+  }
+  const why = a.why;
+  if (why === undefined) return undefined;
+  const command = commandIn(why);
+  const signIn = /(\w+) is not signed in for the agents' sandbox/.exec(why);
+  // A reason short enough for the lane is said as it is; a long one gets a few words, and the whole of it in the banner.
+  const shortWhy = why.replace(/; nothing is started$/, "");
+  return {
+    short:
+      signIn?.[1] !== undefined
+        ? `${signIn[1]} is not signed in`
+        : shortWhy.length <= 48
+          ? shortWhy
+          : "Cannot start tasks",
+    long: why,
+    ...(command === undefined ? {} : { action: { kind: "command", command } }),
+  };
 }
 
 /**
@@ -360,7 +423,7 @@ export function queueHead(projects: readonly BoardProject[], all: boolean): Queu
     const projects = [
       ...stopped.map((k) => ({
         id: k.id,
-        why: k.a.paused === undefined ? (k.a.why ?? "") : "paused",
+        why: k.a.paused === undefined ? (stopProblem(k.a)?.short ?? k.a.why ?? "") : "paused",
         paused: k.a.paused !== undefined,
       })),
       ...full.map((k) => ({
@@ -391,9 +454,20 @@ export function queueHead(projects: readonly BoardProject[], all: boolean): Queu
       pause: own.paused,
     };
   }
-  // A pause after dead workers is lifted by Start, as a person's pause is.
-  const dead = own.why?.includes("in a row ended outside a wait") === true;
-  const why = own.why ?? (own.full === undefined ? undefined : fullWords(own.full));
+  // A pause after dead workers is lifted by the switch, as a person's pause is.
+  const dead =
+    own.stop?.kind === "dead" || own.why?.includes("in a row ended outside a wait") === true;
+  const problem = stopProblem(own);
+  if (problem !== undefined) {
+    return {
+      target: { scope: "project", project: first.id },
+      paused: dead,
+      line: problem.short,
+      detail: problem.long,
+      problem,
+    };
+  }
+  const why = own.full === undefined ? undefined : fullWords(own.full);
   return {
     target: { scope: "project", project: first.id },
     paused: dead,

@@ -9,8 +9,11 @@ import type { JournalRecord } from "../src";
 import {
   admitStart,
   decisionOf,
+  engineLimit,
   giveUpComment,
   isGiveUpComment,
+  LIMIT_WAIT_MS,
+  limitOf,
   matchesRule,
   NOT_MOVING_MS,
   planServe,
@@ -641,7 +644,8 @@ describe("t44 the two limits", () => {
       }),
     );
     expect(canceled.memory.dead_in_a_row).toBe(2);
-    // a launch that left no record counts as a dead worker, once, and gets its note until written
+    // a launch that left no record is no dead worker (TASK-NBWQ: the daemon holds the starts and tries it again); it
+    // gets its note until written
     const failedLaunch = planServe(
       input({
         rules: rulesNine,
@@ -650,10 +654,10 @@ describe("t44 the two limits", () => {
         tasks: tasks([task("T-N")]),
       }),
     );
-    expect(failedLaunch.memory.dead_in_a_row).toBe(3);
-    expect(startsOf(failedLaunch.actions)).toEqual([]);
-    expect(logsOf(failedLaunch.actions, "paused")).toHaveLength(1);
-    expect(failedLaunch.blocked).toContain("3 workers in a row ended outside a wait");
+    expect(failedLaunch.memory.dead_in_a_row).toBe(2);
+    expect(startsOf(failedLaunch.actions)).toEqual(["T-N"]);
+    expect(logsOf(failedLaunch.actions, "paused")).toEqual([]);
+    expect(failedLaunch.blocked).toBeUndefined();
     expect(of(failedLaunch.actions, "note").filter((n) => n.runId === "r_5")).toEqual([
       { kind: "note", runId: "r_5", worker: "kw-r_5", reason: "not_started", at: 500 },
     ]);
@@ -665,7 +669,7 @@ describe("t44 the two limits", () => {
         memory: failedLaunch.memory,
       }),
     );
-    expect(again.memory.dead_in_a_row).toBe(3);
+    expect(again.memory.dead_in_a_row).toBe(2);
     expect(of(again.actions, "note").filter((n) => n.runId === "r_5")).toHaveLength(1);
     // written: no note, and the entry is forgotten
     const noted = planServe(
@@ -680,7 +684,7 @@ describe("t44 the two limits", () => {
     );
     expect(of(noted.actions, "note")).toEqual([]);
     expect(noted.memory.unlaunched).toEqual([]);
-    expect(noted.memory.dead_in_a_row).toBe(3);
+    expect(noted.memory.dead_in_a_row).toBe(2);
   });
 });
 
@@ -1944,5 +1948,85 @@ describe("nbwq the limit of runs that wait for the person (TASK-NBWQ)", () => {
     );
     expect(of(plan.actions, "resume").map((a) => a.runId)).toEqual(["r_d"]);
     expect(startsOf(plan.actions)).toEqual([]);
+  });
+});
+
+describe("t44 nbwq an engine's limit", () => {
+  test("t44_nbwq_an_agent_that_ends_on_a_limit_is_no_death_and_holds_the_starts", () => {
+    const rulesNine = rules({ max_workers: 9, max_open: 9 });
+    const until = NOW + 30 * 60_000;
+    const limited = (id: string, since: number, limit: ServeWorkerView["limit"]) =>
+      run(id, { taskKey: `T-${id}`, worker: worker(id, { state: "lost", since, limit }) });
+    const dead = (id: string, since: number) =>
+      run(id, { taskKey: `T-${id}`, worker: worker(id, { state: "lost", since }) });
+    const plan = planServe(
+      input({
+        rules: rulesNine,
+        runs: [
+          dead("r_1", 100),
+          dead("r_2", 200),
+          limited("r_3", 300, { line: "You've hit your limit · resets 3pm", until }),
+        ],
+        memory: memory({ mine: ["r_1", "r_2", "r_3"] }),
+        tasks: tasks([task("T-N")]),
+      }),
+    );
+    // Not a third death: no pause, but nothing new starts while the limit holds.
+    expect(plan.memory.dead_in_a_row).toBe(2);
+    expect(logsOf(plan.actions, "paused")).toEqual([]);
+    expect(startsOf(plan.actions)).toEqual([]);
+    expect(plan.limit).toEqual({
+      until,
+      agent: "kw-r_3",
+      line: "You've hit your limit · resets 3pm",
+    });
+    expect(plan.blocked).toContain("engine's limit");
+    expect(logsOf(plan.actions, "limit")).toHaveLength(1);
+    // Over: the starts go on.
+    const after = planServe(
+      input({
+        now: until + 1,
+        rules: rulesNine,
+        runs: [limited("r_3", 300, { line: "usage limit", until })],
+        memory: plan.memory,
+        tasks: tasks([task("T-N")]),
+      }),
+    );
+    expect(after.limit).toBeUndefined();
+    expect(startsOf(after.actions)).toEqual(["T-N"]);
+  });
+
+  test("t44_nbwq_a_limit_without_a_reset_holds_an_hour_after_the_end", () => {
+    const ended = NOW - 10 * 60_000;
+    const runs = [
+      run("r_1", {
+        taskKey: "T-1",
+        worker: worker("r_1", { state: "exited", since: ended, limit: { line: "rate limit" } }),
+      }),
+    ];
+    expect(engineLimit(runs, NOW)?.until).toBe(ended + LIMIT_WAIT_MS);
+    expect(engineLimit(runs, ended + LIMIT_WAIT_MS)).toBeUndefined();
+  });
+
+  test("t44_nbwq_limit_of_reads_the_reset_an_engine_says", () => {
+    const at = new Date(2026, 11, 14, 13, 20).getTime();
+    expect(limitOf("Claude AI usage limit reached|1797260400", at)).toEqual({
+      line: "Claude AI usage limit reached|1797260400",
+      until: 1797260400_000,
+    });
+    expect(
+      limitOf("You've hit your usage limit. Try again in 2 hours 13 minutes.", at)?.until,
+    ).toBe(at + (2 * 60 + 13) * 60_000);
+    expect(limitOf("5-hour limit reached ∙ resets 3pm", at)?.until).toBe(
+      new Date(2026, 11, 14, 15, 0).getTime(),
+    );
+    // A time already past today is tomorrow's.
+    expect(limitOf("limit reached, resets at 9:30", at)?.until).toBe(
+      new Date(2026, 11, 15, 9, 30).getTime(),
+    );
+    expect(limitOf("API Error: 429 Too Many Requests", at)).toEqual({
+      line: "API Error: 429 Too Many Requests",
+    });
+    expect(limitOf("TypeError: cannot read properties of undefined", at)).toBeUndefined();
   });
 });

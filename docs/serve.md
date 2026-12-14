@@ -315,12 +315,24 @@ on with the others.)
 
 ### Three dead workers in a row
 
-When three workers in a row that the daemon started end outside a wait (they died, were killed, exited
-before the run reached a gate or its end, or their launch failed), the daemon starts nothing more and says so. A worker that reaches
+When three workers in a row that the daemon started end outside a wait (they died, were killed, or exited
+before the run reached a gate or its end), the daemon starts nothing more and says so. A worker that reaches
 a wait or the end resets the count, and so do a restart of the daemon and a person's resume of the project's queue
-(Start on the board, `kodel project resume`). This keeps a fault the checks cannot
-see (a usage limit, a missing SSH key in the service's environment, a full disk) from walking through your
-whole backlog one dead run at a time.
+(the switch of Running on the board, `kodel project resume`). This keeps a fault the checks cannot
+see (a missing SSH key in the service's environment, a full disk) from walking through your
+whole backlog one dead run at a time. The board says it short in Running's lane and in full over the board, with a
+button that turns the queue on again.
+
+Two ends are not counted (TASK-NBWQ), because they are no fault of the agent's and the node waits them out:
+
+- **An agent that did not start.** Before any run is made, the daemon checks that the engine can start: it is found,
+  signed in, and signed in for the agents' sandbox (`kodel agent login`). A start that fails all the same (its run is
+  made, its agent is not) holds every new start for a minute; then the daemon starts that run's agent again, in the same
+  run, before any new task. The board says `Agent did not start` and, where the reason names one, the command to run.
+- **An engine's limit.** An agent that ends on its engine's usage or rate limit (its last lines say `usage limit`,
+  `rate limit`, `hit your limit`, …) holds every new start until the limit resets: the time the engine said (`resets
+  3pm`, `try again in 2 hours`, a Unix time after `|`), or an hour after the end when it said none. Then the daemon
+  starts that run's agent again, once, where the run stands. The board says `Engine limit until 15:00`.
 
 ## The limits
 

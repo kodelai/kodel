@@ -359,11 +359,12 @@ describe("zdxq the queue says why it does not start", () => {
       line: "autostart is off in the node's settings",
     });
     expect(one({ on: false, setting: false, why: "x" }).target).toBeUndefined();
-    // Dead workers: Start lifts it as it lifts a pause.
+    // Dead workers: the switch lifts it as it lifts a pause; the lane says it short, the banner in full (TASK-NBWQ).
     const dead = "3 workers in a row ended outside a wait; the node starts nothing more";
     expect(one({ on: false, setting: true, why: dead })).toMatchObject({
       paused: true,
-      line: dead,
+      line: "Paused: agents failed",
+      problem: { action: { kind: "resume" } },
     });
     // The limits.
     expect(one({ ...ON, full: { workers: 2, max_workers: 2, waiting: 1, max_open: 3 } }).line).toBe(

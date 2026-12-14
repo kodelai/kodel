@@ -726,7 +726,7 @@ on the day of the upgrade, with 78 and the line that names the replacement. To m
 | `kodel web [--ask] [--mcp] [--port N]` | `kodel daemon run [--ask] [--mcp] [--port N]` |
 | `kodel web --demo` | `kodel daemon run --demo` |
 | `/mcp` of `kodel web --mcp` | `/v1/node/mcp`, one for every project |
-| restart `kodel serve` to lift a pause | `kodel project resume` (or Start on the board) |
+| restart `kodel serve` to lift a pause | `kodel project resume` (or the switch of Running on the board) |
 
 What else changed: a change of a project's config no longer stops the process (only that project is built
 again); MCP over HTTP never shows a decision dialog; the texts of the TUI, the commands and the tools say
