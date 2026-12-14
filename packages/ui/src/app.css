@@ -4105,6 +4105,10 @@ body:has(.ws) {
   min-height: 100%;
   padding: 48px 24px;
 }
+/* Adding a node: its two ways are of different heights, so the switch between them stays at the top. */
+#ws-node-add.ws-ap-place {
+  justify-content: flex-start;
+}
 /* A project the node cannot open, opened from the left column (add-project.tsx). */
 .ws-broken {
   box-sizing: border-box;
