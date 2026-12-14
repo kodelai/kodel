@@ -428,6 +428,8 @@ pub async fn carry(
 /// task that carries it. A reserved voice holds its place before it is open, so voices being opened count against
 /// [`MAX_VOICES`] too, and a close of all (a new page, a forgotten node) reaches them before they open.
 struct Voice {
+    /// The window that opened it: a new page there, or the window closing, ends it.
+    window: String,
     node: String,
     carried: Option<(mpsc::UnboundedSender<Outgoing>, tokio::task::AbortHandle)>,
 }
@@ -441,9 +443,9 @@ pub struct Voices {
 }
 
 impl Voices {
-    /// An id for a new voice to `node`, which holds its place until [`Self::insert`] or [`Self::release`], unless
-    /// the window holds as many as it may.
-    pub fn reserve(&self, node: &str) -> Result<u32, CommandError> {
+    /// An id for a new voice to `node` from the window `window`, which holds its place until [`Self::insert`] or
+    /// [`Self::release`], unless that window holds as many as it may.
+    pub fn reserve(&self, window: &str, node: &str) -> Result<u32, CommandError> {
         let mut open = self.open.lock().map_err(poisoned)?;
         open.retain(|_, voice| {
             voice
@@ -451,7 +453,7 @@ impl Voices {
                 .as_ref()
                 .is_none_or(|(_, task)| !task.is_finished())
         });
-        if open.len() >= MAX_VOICES {
+        if open.values().filter(|voice| voice.window == window).count() >= MAX_VOICES {
             return Err(CommandError::new(
                 NODE_REQUEST_INVALID,
                 format!("the window holds {MAX_VOICES} voices already"),
@@ -461,6 +463,7 @@ impl Voices {
         open.insert(
             id,
             Voice {
+                window: window.to_owned(),
                 node: node.to_owned(),
                 carried: None,
             },
@@ -558,14 +561,18 @@ impl Voices {
         }
     }
 
-    /// Ends every voice at once (the app quits, or the page that held them is gone).
-    pub fn close_all(&self) {
+    /// Ends every voice of the window `window` at once (a new page in it, or it closed).
+    pub fn close_all(&self, window: &str) {
         if let Ok(mut open) = self.open.lock() {
-            for (_, voice) in open.drain() {
-                if let Some((_, task)) = voice.carried {
+            open.retain(|_, voice| {
+                if voice.window != window {
+                    return true;
+                }
+                if let Some((_, task)) = &voice.carried {
                     task.abort();
                 }
-            }
+                false
+            });
         }
     }
 }
@@ -765,15 +772,18 @@ mod tests {
             .unwrap();
         rt.block_on(async {
             for _ in 0..MAX_VOICES {
-                let id = voices.reserve("local").unwrap();
+                let id = voices.reserve("main", "local").unwrap();
                 let (send, _keep) = mpsc::unbounded_channel();
                 let task = tokio::spawn(std::future::pending::<()>()).abort_handle();
                 voices.insert(id, send, task).unwrap();
                 std::mem::forget(_keep);
             }
-            assert!(voices.reserve("local").is_err());
+            assert!(voices.reserve("main", "local").is_err());
+            // Another window has room of its own.
+            let other = voices.reserve("node-2", "box").unwrap();
+            voices.release(other);
             assert!(voices.send(999, Outgoing::Text("x".into())).is_err());
-            voices.close_all();
+            voices.close_all("main");
         });
     }
 }
