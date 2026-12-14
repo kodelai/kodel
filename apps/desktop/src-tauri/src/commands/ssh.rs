@@ -379,7 +379,10 @@ pub async fn node_install<R: Runtime>(
     channel: Channel<InstallLine>,
 ) -> Result<Installed, CommandError> {
     let server = Server::parse(&host)?;
-    let (kodel_spec, channel_name) = ssh::spec_of(&app.package_info().version.to_string());
+    let (kodel_spec, channel_name) = ssh::spec_of(
+        &app.package_info().version.to_string(),
+        cfg!(debug_assertions),
+    );
     let (node_version, sha_x64, sha_arm64) = ssh::bundled_node()?;
     let port = plan.port.unwrap_or(4317);
     // Through SSH the node listens only on the server (127.0.0.1) and is not paired; at an address, it listens there

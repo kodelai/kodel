@@ -108,7 +108,8 @@ test("tasknshz_only_linux_with_systemd_is_installed_on", () => {
   expect(row({ ...facts, git: "" }, "git")?.state).toBe("warn");
   expect(row({ ...facts, os: "Darwin" }, "Darwin")?.state).toBe("fail");
   expect(row(facts, "sudo")?.state).toBe("ok");
-  expect(row({ ...facts, admin: false }, "sudo")?.state).toBe("todo");
+  expect(row({ ...facts, admin: false }, "sudo")?.state).toBe("warn");
+  expect(row(facts, "The service")?.state).toBe("todo");
   expect(row({ ...facts, linger: true }, "sudo")).toBeUndefined();
   expect(STEPS.map((s) => s.step)).toEqual([
     "node",

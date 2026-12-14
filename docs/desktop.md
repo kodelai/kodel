@@ -314,7 +314,9 @@ over SSH (`src/node/ssh-wizard.tsx`, `src-tauri/src/node/ssh.rs`, `src-tauri/src
    its own under the field) or
    `user@host[:port]`. `ssh_probe` signs in with the person's own `/usr/bin/ssh`, keys and agent, and reads what the
    server has (system, user, systemd `--user`, linger, whether the user's groups let them use sudo, Node, git, kodel, a
-   running node; the probe never runs sudo, which may report a user it does not let in). When it does not get in it
+   running node; the probe never runs sudo, which may report a user it does not let in), in two lists: what is on the
+   server, and what the installer adds to it (Node when it has none, kodel, the service). A name the app cannot take
+   is told under the field before `ssh` is asked. When it does not get in it
    says why and what to do, without a password ever passing through the app: no key here (`ssh-keygen`), a key not
    in the agent (`ssh-add`, which the batch mode cannot ask a passphrase for), a key the server does not know
    (`ssh-copy-id`: the person types the server's password once, in Terminal), a server that takes no key, an unknown
@@ -335,7 +337,8 @@ over SSH (`src/node/ssh-wizard.tsx`, `src-tauri/src/node/ssh.rs`, `src-tauri/src
    (`INSTALL_SCRIPT`), run with `sh -s` over SSH, whose only inputs are variables of checked values. It installs Node
    in `~/.kodel-node` when the server has none from 22.19 on (the tarball of nodejs.org, checked against the hash in
    the app's `kodel-bundle.json`; never in the state base `~/.kodel`, which the agents' sandbox closes), kodel with npm
-   into `~/.kodel-npm` (the app's own version; a development build of the app installs the newest `alpha`), a
+   into `~/.kodel-npm` (the app's own version; a development build of the app, a debug build included, installs the newest `alpha`;
+   npm's own error is in the installer's output, which opens when a step fails), a
    `systemd --user` unit from `kodel daemon unit` run in the person's login environment (so the unit's `PATH` finds
    their engines and git), linger (below), then waits for `kodel daemon status --json`.
    At an address, the node issues a pairing code over its own socket on the server (`POST /v1/pair/code`, as the

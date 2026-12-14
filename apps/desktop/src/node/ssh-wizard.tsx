@@ -26,6 +26,7 @@ import {
   authHelp,
   blocker,
   closestHost,
+  type FactRow,
   factRows,
   hostProblem,
   lingerHelp,
@@ -117,6 +118,13 @@ function HostField(props: { hosts: string[]; value: string; onInput(value: strin
 }
 
 /** The mark of a step of the installation: a ring that waits, one that turns while it runs, then how it ended. */
+/** The wizard's three steps, named at its top: the one it is at, the ones done, the one to come. */
+const STAGES = [
+  { step: "server", name: "Server" },
+  { step: "connect", name: "Connection" },
+  { step: "install", name: "Install" },
+] as const;
+
 function StepMark(props: { state: string }) {
   const label =
     { wait: "waiting", todo: "to install", run: "running" }[props.state as string] ?? props.state;
@@ -127,7 +135,9 @@ function StepMark(props: { state: string }) {
         ? "M8 4.6v4.2M8 11.2v.2"
         : props.state === "fail"
           ? "M5.4 5.4l5.2 5.2M10.6 5.4l-5.2 5.2"
-          : undefined;
+          : props.state === "todo"
+            ? "M8 4.8v6.4M4.8 8h6.4"
+            : undefined;
   return (
     <span class="ssh-mark" role="img" aria-label={label}>
       {path ? (
@@ -144,6 +154,39 @@ function StepMark(props: { state: string }) {
         </svg>
       ) : null}
     </span>
+  );
+}
+
+/** What the server has, then what the installer adds to it: two lists, so what will be installed is not missed. */
+function Facts(props: { rows: FactRow[] }) {
+  const there = props.rows.filter((r) => r.state !== "todo");
+  const added = props.rows.filter((r) => r.state === "todo");
+  const list = (rows: FactRow[]) => (
+    <ol class="ssh-steps">
+      {rows.map((row) => (
+        <li key={row.name} data-state={row.state}>
+          <StepMark state={row.state} />
+          <span class="ws-pt">
+            <span class="ws-pn">{row.name}</span>
+            {row.text ? <span class="ws-ps">{row.text}</span> : null}
+          </span>
+        </li>
+      ))}
+    </ol>
+  );
+  return (
+    <div class="ssh-facts" id="ssh-facts">
+      <section id="ssh-facts-there">
+        <h3 class="ssh-group">On the server</h3>
+        {list(there)}
+      </section>
+      {added.length > 0 ? (
+        <section id="ssh-facts-added">
+          <h3 class="ssh-group">The installer adds</h3>
+          {list(added)}
+        </section>
+      ) : null}
+    </div>
   );
 }
 
@@ -287,12 +330,29 @@ export function SshWizard(props: {
     <div class="ws-ap ssh-wizard" id="ssh-wizard" data-step={step}>
       <div class="ws-ap-top">
         <h1>Install a node on a server</h1>
+        <ol class="ssh-stages" id="ssh-stages" aria-label="Steps">
+          {STAGES.map((s, i) => (
+            <li
+              key={s.step}
+              data-at={
+                s.step === step
+                  ? "now"
+                  : i < STAGES.findIndex((t) => t.step === step)
+                    ? "done"
+                    : "next"
+              }
+              aria-current={s.step === step ? "step" : undefined}
+            >
+              {s.name}
+            </li>
+          ))}
+        </ol>
         <p class="ws-faint">
           {step === "server"
-            ? "1 of 3 · The server: an alias of ~/.ssh/config, or user@host. The app signs in with your SSH key and agent."
+            ? "An alias of ~/.ssh/config, or user@host. The app signs in with your SSH key and agent."
             : step === "connect"
-              ? "2 of 3 · How this app reaches the node."
-              : "3 of 3 · Installing. Each step checks first, so it can run again."}
+              ? "How this app reaches the node, and what it may do on the server."
+              : "Each step checks first, so the installation can run again."}
         </p>
       </div>
 
@@ -385,19 +445,7 @@ export function SshWizard(props: {
               ) : null}
             </div>
           ) : null}
-          {probe?.facts ? (
-            <ol class="ssh-steps" id="ssh-facts">
-              {factRows(probe.facts).map((row) => (
-                <li key={row.name} data-state={row.state}>
-                  <StepMark state={row.state} />
-                  <span class="ws-pt">
-                    <span class="ws-pn">{row.name}</span>
-                    {row.text ? <span class="ws-ps">{row.text}</span> : null}
-                  </span>
-                </li>
-              ))}
-            </ol>
-          ) : null}
+          {probe?.facts ? <Facts rows={factRows(probe.facts)} /> : null}
           <div class="ws-ap-acts">
             <span />
             <span class="node-pair-btns">
@@ -559,8 +607,8 @@ export function SshWizard(props: {
             })}
           </ol>
           {log.length > 0 ? (
-            <details class="ssh-log">
-              <summary>Log</summary>
+            <details class="ssh-log" id="ssh-log" open={error !== undefined}>
+              <summary>The installer's output</summary>
               <pre>{log.join("\n")}</pre>
             </details>
           ) : null}

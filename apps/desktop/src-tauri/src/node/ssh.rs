@@ -481,9 +481,10 @@ pub struct Install {
 }
 
 /// The channel and the npm spec of the app's version: a release installs its own version, a development build the
-/// newest alpha.
-pub fn spec_of(version: &str) -> (String, &'static str) {
-    let dev = version.contains("dev") || version.contains('+');
+/// newest alpha. A build from source (`debug`, as `tauri dev` makes it) carries the version of `package.json`, which
+/// npm does not have until a release sets it.
+pub fn spec_of(version: &str, debug: bool) -> (String, &'static str) {
+    let dev = debug || version.contains("dev") || version.contains('+');
     if dev {
         return ("alpha".to_owned(), "alpha");
     }
@@ -613,7 +614,7 @@ fi
 step kodel run "kodel"
 have=$(kodel --version 2>/dev/null | head -n 1)
 if [ "$have" != "$KODEL_SPEC" ]; then
-  npm install -g --silent --no-fund --no-audit --prefix "$HOME/.kodel-npm" "@kodel-ai/kodel@$KODEL_SPEC" 1>&2 || fail kodel "npm could not install @kodel-ai/kodel@$KODEL_SPEC"
+  npm install -g --loglevel=error --no-fund --no-audit --prefix "$HOME/.kodel-npm" "@kodel-ai/kodel@$KODEL_SPEC" 1>&2 || fail kodel "npm could not install @kodel-ai/kodel@$KODEL_SPEC"
 fi
 kodel daemon status --json >/dev/null 2>&1 || fail kodel "this kodel is older than the app: it has no 'kodel daemon status --json'"
 step kodel ok "kodel $(kodel --version 2>/dev/null | head -n 1)"
@@ -880,13 +881,21 @@ mod tests {
     #[test]
     fn tasknshz_a_release_installs_its_own_version_and_a_dev_build_the_newest_alpha() {
         assert_eq!(
-            spec_of("0.1.0-alpha.14"),
+            spec_of("0.1.0-alpha.14", false),
             ("0.1.0-alpha.14".into(), "alpha")
         );
-        assert_eq!(spec_of("0.1.0-beta.3"), ("0.1.0-beta.3".into(), "beta"));
-        assert_eq!(spec_of("0.2.0"), ("0.2.0".into(), "stable"));
-        assert_eq!(spec_of("0.1.0-dev.4.gabc"), ("alpha".into(), "alpha"));
-        assert_eq!(spec_of("0.1.0+abc"), ("alpha".into(), "alpha"));
+        assert_eq!(
+            spec_of("0.1.0-beta.3", false),
+            ("0.1.0-beta.3".into(), "beta")
+        );
+        assert_eq!(spec_of("0.2.0", false), ("0.2.0".into(), "stable"));
+        assert_eq!(
+            spec_of("0.1.0-dev.4.gabc", false),
+            ("alpha".into(), "alpha")
+        );
+        assert_eq!(spec_of("0.1.0+abc", false), ("alpha".into(), "alpha"));
+        // `tauri dev` builds with the version of package.json, which no release has published.
+        assert_eq!(spec_of("0.1.0", true), ("alpha".into(), "alpha"));
     }
 
     #[test]

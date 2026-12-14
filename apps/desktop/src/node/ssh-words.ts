@@ -77,7 +77,10 @@ export function blocker(facts: SshFacts): string | undefined {
   return undefined;
 }
 
-/** One thing the server has, as a row of a checklist: ready, a caveat, what stops it, or what the installer adds. */
+/**
+ * One thing of the server, as a row of a checklist: what is there (ready, a caveat, what stops it), or what the
+ * installer adds (`todo`), which the wizard lists apart.
+ */
 export interface FactRow {
   state: "ok" | "warn" | "fail" | "todo";
   name: string;
@@ -92,18 +95,29 @@ export function factRows(facts: SshFacts): FactRow[] {
       ? { state: "ok", name: `${system}, systemd --user`, text: `signed in as ${facts.user}` }
       : { state: "fail", name: system, text: blocker(facts) },
     facts.node === ""
-      ? { state: "todo", name: "Node.js", text: "not there: the installer adds it" }
+      ? {
+          state: "todo",
+          name: "Node.js",
+          text: "not on the server: put in ~/.kodel-node, for kodel only",
+        }
       : { state: "ok", name: `Node.js ${facts.node}` },
     facts.git === ""
       ? { state: "warn", name: "git", text: "not there: the node needs it to work on projects" }
       : { state: "ok", name: facts.git.replace(/^git version /, "git ") },
     facts.kodel === ""
-      ? { state: "todo", name: "kodel", text: "not there: the installer adds it" }
+      ? { state: "todo", name: "kodel", text: "the node itself, in ~/.kodel-npm" }
       : {
           state: "ok",
           name: `kodel ${facts.kodel}`,
           ...(facts.nodeRunning ? { text: "a node runs" } : {}),
         },
+    {
+      state: "todo",
+      name: "The service",
+      text: facts.nodeRunning
+        ? "kodel-daemon under systemd --user, written again and restarted"
+        : "kodel-daemon, kept running by systemd --user",
+    },
     facts.linger
       ? { state: "ok", name: "Linger", text: "a node runs after logout and reboot" }
       : { state: "warn", name: "Linger is off", text: "a node would stop when you log out" },
@@ -113,7 +127,7 @@ export function factRows(facts: SshFacts): FactRow[] {
       facts.admin
         ? { state: "ok", name: "sudo", text: "your groups let you use it: it can turn linger on" }
         : {
-            state: "todo",
+            state: "warn",
             name: "sudo",
             text: "you are in no sudo group: the installer tries it all the same",
           },

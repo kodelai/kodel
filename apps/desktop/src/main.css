@@ -454,7 +454,7 @@
   border: 1.5px solid var(--ws-line-2);
 }
 .ssh-steps li[data-state="todo"] .ssh-mark {
-  border: 1.5px solid var(--ws-faint);
+  color: var(--ws-accent);
 }
 .ssh-steps li[data-state="wait"] .ws-pn {
   color: var(--ws-muted);
@@ -523,4 +523,41 @@ button.ssh-way[data-on="false"]:hover {
 }
 .app-update-sec #update-note {
   margin: 8px 0 0;
+}
+
+/* The server's facts: what is there, then what the installer adds. */
+.ssh-facts {
+  display: grid;
+  gap: 14px;
+}
+.ssh-group {
+  margin: 0 0 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--ws-muted);
+}
+/* The wizard's steps, named: done, now, to come. */
+.ssh-stages {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  color: var(--ws-faint);
+}
+.ssh-stages li + li::before {
+  content: "›";
+  margin-right: 6px;
+  color: var(--ws-faint);
+}
+.ssh-stages li[data-at="done"] {
+  color: var(--ws-muted);
+}
+.ssh-stages li[data-at="now"] {
+  color: var(--ws-ink);
+  font-weight: 600;
 }
