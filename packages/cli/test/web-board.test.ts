@@ -315,7 +315,9 @@ describe("zdxq the queue says why it does not start", () => {
     expect(cardNote(left)).toBe("no rule starts it");
   });
 
-  test("zdxq_a_stopped_queue_marks_its_cards_short", () => {
+  test("nbwq_a_queued_card_says_only_its_own_why_never_the_queues_pause", () => {
+    // The pause, Autostart off and a full place are said once, on the lane of Running (TASK-NBWQ): a card says only
+    // why the node does not take that task.
     const pause = { by: "laptop", at: 1 };
     const note = (autostart: AutostartView) => {
       const [card] = boardOf([
@@ -323,14 +325,11 @@ describe("zdxq the queue says why it does not start", () => {
       ]).queue;
       return card === undefined ? undefined : cardNote(card);
     };
-    expect(note({ on: false, setting: true, paused: pause, why: "paused" })).toBe("paused");
-    expect(note({ on: false, setting: true, node_paused: pause, why: "paused" })).toBe("paused");
-    expect(note({ on: false, setting: false, why: "off" })).toBe("autostart off");
-    const full = { workers: 2, max_workers: 2, waiting: 1, max_waiting: 3 };
-    expect(note({ ...ON, full })).toBe("waits for a place");
-    expect(note({ on: false, setting: true, why: "no pipeline loads: dev.yaml: bad" })).toBe(
-      "stopped",
-    );
+    expect(note({ on: false, setting: true, paused: pause, why: "paused" })).toBe("queued");
+    expect(note({ on: false, setting: true, node_paused: pause, why: "paused" })).toBe("queued");
+    expect(note({ on: false, setting: false, why: "off" })).toBe("queued");
+    const member = { key: "T-1", by: "person" as const, pinned: false, why: "after T-2" };
+    expect(note({ ...ON, members: [member] })).toBe("after T-2");
   });
 
   test("zdxq_the_head_of_the_queue_says_who_paused_it_and_what_start_resumes", () => {

@@ -54,17 +54,20 @@ import { Picker } from "./picker";
 import { type PluginBanner, pluginBanner } from "./plugins-model";
 import { isServed } from "./projects";
 import { PromptBox } from "./prompt-box";
+import { keyAct } from "./queue-model";
 import {
   BacklogHold,
+  CardActions,
+  cardAct,
+  cardActId,
   DispatcherLine,
-  QueueCardActions,
   QueueLaneControls,
   RunningLimit,
   useProjectLimits,
   useQueueView,
   WaitingLimit,
 } from "./queue-ui";
-import { RestartButton, SessionButton, StartButton, sessionText, useOpenSession } from "./start";
+import { RestartButton, useOpenSession } from "./start";
 import { clock } from "./ui";
 import { MicButton, VOICE_NEW, VoicePanel } from "./voice";
 import { useWide } from "./wide";
@@ -170,6 +173,109 @@ function useEmptyBoard(
 const hasRef = (refs: readonly ManagerRef[], project: string, task: string) =>
   refs.some((r) => r.project === project && r.task === task);
 
+/**
+ * A key over a task's card does its action (Q, N, E, B, H, S, "." for its menu): the card under the pointer, or the one
+ * that holds the focus. A key typed in a field, or with a modifier, is the field's.
+ */
+function useCardKeys() {
+  useEffect(() => {
+    let hovered: HTMLElement | null = null;
+    const move = (e: PointerEvent) => {
+      hovered = (e.target as HTMLElement | null)?.closest?.("[data-card]") ?? null;
+    };
+    const key = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.("input, textarea, select, [contenteditable], [role=menu], .modal"))
+        return;
+      const act = keyAct(e);
+      if (act === undefined) return;
+      const el = target?.closest?.<HTMLElement>("[data-card]") ?? hovered;
+      const project = el?.dataset.project;
+      const card = el?.dataset.card;
+      if (project === undefined || card === undefined) return;
+      if (cardAct(cardActId(project, card), act)) e.preventDefault();
+    };
+    document.addEventListener("pointermove", move, { passive: true });
+    document.addEventListener("keydown", key);
+    return () => {
+      document.removeEventListener("pointermove", move);
+      document.removeEventListener("keydown", key);
+    };
+  }, []);
+}
+
+/** A task's card being dragged: from which column. */
+interface Drag {
+  project: string;
+  key: string;
+  from: Column;
+}
+
+/** Where a card may be dropped, by the column it comes from (TASK-NBWQ): the Queue's two halves, the Backlog, Running. */
+type DropZone = "next" | "end" | "backlog" | "running";
+
+function dropZones(from: Column): DropZone[] {
+  if (from === "backlog") return ["next", "end", "running"];
+  if (from === "queue") return ["next", "end", "backlog", "running"];
+  return [];
+}
+
+const ZONE_WORDS: Record<DropZone, string> = {
+  next: "Next in the Queue",
+  end: "End of the Queue",
+  backlog: "Back to the Backlog, held",
+  running: "Start now",
+};
+
+const ZONE_ACT = { next: "next", end: "end", backlog: "backlog", running: "start" } as const;
+
+/** A task of the Backlog or the Queue that the person moves: one that waits for an approval stays. */
+const movable = (card: Card): card is Extract<Card, { kind: "task" }> =>
+  card.kind === "task" &&
+  (card.column === "backlog" || card.column === "queue") &&
+  card.task.waitsForApproval !== true;
+
+/** The drop zones over a column while a card is dragged: the Queue in two halves, the others whole. */
+function DropZones(props: { column: Column; drag: Drag; onDrop: (zone: DropZone) => void }) {
+  const [over, setOver] = useState<DropZone | undefined>(undefined);
+  const allowed = dropZones(props.drag.from);
+  const zones: DropZone[] =
+    props.column === "queue"
+      ? ["next", "end"]
+      : props.column === "backlog"
+        ? ["backlog"]
+        : props.column === "running"
+          ? ["running"]
+          : [];
+  const mine = zones.filter((z) => allowed.includes(z));
+  if (mine.length === 0) return null;
+  return (
+    <div class="ws-drop" data-drop-column={props.column}>
+      {mine.map((zone) => (
+        // biome-ignore lint/a11y/noStaticElementInteractions: a drop target of a drag; the card's menu is the way without a mouse
+        <div
+          key={zone}
+          class={`ws-dropz${over === zone ? " over" : ""}`}
+          data-drop={zone}
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+            setOver(zone);
+          }}
+          onDragLeave={() => setOver((z) => (z === zone ? undefined : z))}
+          onDrop={(e) => {
+            e.preventDefault();
+            setOver(undefined);
+            props.onDrop(zone);
+          }}
+        >
+          {ZONE_WORDS[zone]}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function CardView(props: {
   card: Card;
   notify: (text: string, ok: boolean) => void;
@@ -185,6 +291,8 @@ function CardView(props: {
   mark?: AnalysisMark;
   /** What the analyzer of the card's project keeps now: given, a card of the Backlog shows its icon. */
   analysis?: AnalysisView;
+  /** The card is dragged (a task of the Backlog or the Queue), or no longer. */
+  onDrag?: (drag: Drag | undefined) => void;
 }) {
   const { card, pick } = props;
   const err = cardError(card) ? " err" : "";
@@ -197,35 +305,26 @@ function CardView(props: {
       : `#/run/${encodeURIComponent(card.kind === "run" ? card.run.id : "")}`;
   const id = card.kind === "task" ? card.task.key : card.run.id;
   const picked = pick !== undefined && task !== undefined && hasRef(pick.refs, card.project, task);
-  const start =
+  const actions =
     card.kind === "task" && card.column !== "done" ? (
+      <CardActions
+        card={card}
+        notify={props.notify}
+        onOpened={(w) => props.onOpened(card.project, w)}
+      />
+    ) : null;
+  // The approval is made on the task's own card, beside the board, where the task is read in full.
+  const start =
+    card.kind === "task" && card.task.waitsForApproval && card.column !== "done" ? (
       <span class="ws-cacts">
-        {card.task.waitsForApproval ? (
-          // The approval is made on the task's own card, beside the board, where the task is read in full.
-          <a
-            class="ws-btn"
-            href={href}
-            data-approve-open={card.task.key}
-            title="Read the task beside the board and approve it there"
-          >
-            Approve…
-          </a>
-        ) : null}
-        <QueueCardActions card={card} notify={props.notify} />
-        <SessionButton
-          taskKey={card.task.key}
-          project={card.project}
-          text={sessionText(card.task.key, card.task.title)}
-          notify={props.notify}
-          onOpened={(w) => props.onOpened(card.project, w)}
-          label="Session"
-        />
-        <StartButton
-          taskKey={card.task.key}
-          project={card.project}
-          notify={props.notify}
-          label={card.column === "queue" ? "Start now" : "Start"}
-        />
+        <a
+          class="ws-btn"
+          href={href}
+          data-approve-open={card.task.key}
+          title="Read the task beside the board and approve it there"
+        >
+          Approve…
+        </a>
       </span>
     ) : card.kind === "run" &&
       props.restartable === true &&
@@ -265,14 +364,24 @@ function CardView(props: {
           <AnalysisBadge taskKey={task} mark={props.mark} view={props.analysis} />
         )}
         {start ?? (open ? <span class="ws-cacts">{open}</span> : <span />)}
+        {actions}
       </div>
     );
   }
   return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: the card is dragged by a mouse; its menu and keys are the way without one
     <div
-      class={`ws-card c-${card.column}${err}${picked ? " picked" : ""}`}
+      class={`ws-card c-${card.column}${err}${picked ? " picked" : ""}${actions ? " acts" : ""}`}
       data-card={id}
       data-project={card.project}
+      draggable={props.onDrag !== undefined && movable(card)}
+      onDragStart={(e) => {
+        if (props.onDrag === undefined || card.kind !== "task" || !movable(card)) return;
+        e.dataTransfer?.setData("text/plain", `${card.project} ${card.task.key}`);
+        if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+        props.onDrag({ project: card.project, key: card.task.key, from: card.column });
+      }}
+      onDragEnd={() => props.onDrag?.(undefined)}
     >
       <a class="ws-cmain" href={href}>
         <span class="ws-k">
@@ -285,6 +394,11 @@ function CardView(props: {
         {card.kind === "task" ? (
           <span class="ws-foot">
             <span class={`ws-pill p-${cardTone(card)}${err}`} title={cardNoteHint(card)}>
+              {card.pinned === true ? (
+                <span class="ws-cpin" title="Pinned: it goes first">
+                  <Icon name="pin" size={13} />
+                </span>
+              ) : null}
               {cardNote(card)}
             </span>
             {props.analysis === undefined || task === undefined ? null : (
@@ -293,6 +407,7 @@ function CardView(props: {
           </span>
         ) : null}
       </a>
+      {actions}
       {card.kind === "run" ? (
         <div class="ws-cfoot">
           <a
@@ -333,6 +448,8 @@ function Board(props: {
 }) {
   const { data, filter, tasks } = props;
   const [doneOpen, setDoneOpen] = useState(false);
+  const [drag, setDrag] = useState<Drag | undefined>(undefined);
+  useCardKeys();
   const restartable = data.me?.canRestartAgent === true;
   const opened = (project: string, worker: WorkerView) => {
     data.refreshWorkers(project);
@@ -431,14 +548,7 @@ function Board(props: {
       <Lane
         key={c.id}
         kind={c.id}
-        who={
-          c.id === "queue"
-            ? queueView === undefined || !queueView.dispatcher.enabled
-              ? "Autostart"
-              : "Dispatcher"
-            : LANE_WHO[c.id].who
-        }
-        tip={LANE_WHO[c.id].tip}
+        tip={LANE_TIP[c.id]}
         title={c.title}
         count={board.cards[c.id].length}
         controls={
@@ -495,7 +605,12 @@ function Board(props: {
         style={{ gridTemplateColumns: template }}
       >
         {COLUMNS.map((c) => (
-          <section key={c.id} class="ws-col" data-column={c.id} aria-label={c.title}>
+          <section
+            key={c.id}
+            class={`ws-col${drag === undefined ? "" : " dragging"}`}
+            data-column={c.id}
+            aria-label={c.title}
+          >
             {board.cards[c.id].map((card) => (
               <CardView
                 key={`${card.project}:${card.kind}:${card.kind === "task" ? card.task.key : card.run.id}`}
@@ -503,10 +618,22 @@ function Board(props: {
                 notify={data.notify}
                 onOpened={opened}
                 restartable={restartable}
+                onDrag={setDrag}
                 {...(props.pick ? { pick: props.pick } : {})}
                 {...withMark(markOf(card), analysisOf(card))}
               />
             ))}
+            {drag === undefined ? null : (
+              <DropZones
+                column={c.id}
+                drag={drag}
+                onDrop={(zone) => {
+                  const d = drag;
+                  setDrag(undefined);
+                  cardAct(cardActId(d.project, d.key), ZONE_ACT[zone]);
+                }}
+              />
+            )}
           </section>
         ))}
       </div>
@@ -626,18 +753,13 @@ function ProjectStart(props: { project: string; notify: (text: string, ok: boole
   );
 }
 
-/** Who works each column besides the Backlog, and what its ⓘ says. */
-const LANE_WHO: Record<Exclude<Column, "backlog">, { who: string; tip: string }> = {
-  queue: {
-    who: "Autostart",
-    tip: "What the node starts next, in order. When fewer than min tasks are queued, Autostart takes ready tasks of the Backlog up to size; with the Dispatcher on, an agent analyzes them and chooses and orders by your rules.",
-  },
-  running: { who: "Agents", tip: "The runs whose agents work now." },
-  waiting: {
-    who: "You decide",
-    tip: "Runs that wait for you: a gate, a question, a pause or an agent that ended.",
-  },
-  done: { who: "Today", tip: "What finished last: runs, and tasks closed without a run." },
+/** What the ⓘ of each column but the Backlog says: who works it and what it holds. */
+const LANE_TIP: Record<Exclude<Column, "backlog">, string> = {
+  queue:
+    "What the node starts next, in order. Auto on: when fewer than min tasks are queued, Autostart takes ready tasks of the Backlog up to size, chosen by the Dispatcher (an agent) or in the Backlog's order, as its settings say. Drag a card here: to the top half to go next, to the bottom half to go last.",
+  running: "The runs whose agents work now. Drag a card here to start it now.",
+  waiting: "Runs that wait for you: a gate, a question, a pause or an agent that ended.",
+  done: "What finished last: runs, and tasks closed without a run.",
 };
 
 const withMark = (mark: AnalysisMark | undefined, analysis: AnalysisView | undefined) => ({

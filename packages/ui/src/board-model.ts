@@ -93,15 +93,6 @@ const ready = (t: TaskRow): boolean =>
 const queued = (p: BoardProject, t: TaskRow): boolean =>
   p.autostart?.queue?.includes(t.key) === true;
 
-/** The short words on a queued card when it does not start now; absent when it would. */
-function stopOf(a: AutostartView): string | undefined {
-  if (!a.setting) return "autostart off";
-  if (a.node_paused !== undefined || a.paused !== undefined) return "paused";
-  if (a.why !== undefined) return "stopped";
-  if (a.full !== undefined) return "waits for a place";
-  return undefined;
-}
-
 export function boardOf(projects: readonly BoardProject[]): Record<Column, Card[]> {
   const board: Record<Column, Card[]> = {
     backlog: [],
@@ -152,7 +143,8 @@ export function boardOf(projects: readonly BoardProject[]): Record<Column, Card[
       const canceled = reopened.has(task.key) ? { canceled: true } : {};
       if (queued(p, task)) {
         const member = p.autostart?.members?.find((m) => m.key === task.key);
-        const stop = member?.why ?? (p.autostart === undefined ? undefined : stopOf(p.autostart));
+        // The pause of the whole queue is said on Running's lane, not on each card: a card says only why it waits.
+        const stop = member?.why;
         board.queue.push({
           kind: "task",
           project: p.id,
@@ -189,7 +181,7 @@ export function boardOf(projects: readonly BoardProject[]): Record<Column, Card[
   const orderOf = new Map<string, number>();
   const placeOf = new Map<string, number>();
   for (const p of projects) {
-    (p.autostart?.queue ?? []).forEach((key, i) => orderOf.set(`${p.id}\n${key}`, i));
+    for (const [i, key] of (p.autostart?.queue ?? []).entries()) orderOf.set(`${p.id}\n${key}`, i);
     for (const [key, place] of Object.entries(p.autostart?.places ?? {})) {
       placeOf.set(`${p.id}\n${key}`, place);
     }

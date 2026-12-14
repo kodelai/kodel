@@ -40,7 +40,9 @@ async function where(ctx: QueueContext): Promise<{ base: string; project: string
   return { base, project: relative(base, home.folder).split("\\").join("/") };
 }
 
-const plain = (text: string): string => text.replace(/[\u0000-\u001f\u007f]/g, "?");
+/** A task's text with its control characters shown as "?": a title cannot move the terminal's cursor. */
+const plain = (text: string): string =>
+  [...text].map((c) => (c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127 ? "?" : c)).join("");
 
 export function registerQueueCommands(program: Command, ctx: QueueContext): void {
   const queue = program
