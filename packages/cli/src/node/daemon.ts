@@ -114,6 +114,8 @@ export interface NodeAutostartView {
   why_not?: Record<string, string>;
   /** The place of each open task in the Backlog's order. */
   places?: Record<string, number>;
+  /** The agents at work and the runs that wait for the person, against their limits, as the last cycle counted. */
+  counts?: { workers: number; max_workers: number; waiting: number; max_waiting: number };
   /** Whether Autostart refills the Queue, its window and "Hold new tasks". */
   autostart?: { enabled: boolean; size: number; min: number; hold_new: boolean };
 }
@@ -248,6 +250,7 @@ interface Slot {
     why_not?: NodeAutostartView["why_not"];
     places?: NodeAutostartView["places"];
     autostart?: NodeAutostartView["autostart"];
+    counts?: NodeAutostartView["counts"];
   };
   /** The pause last seen, `by@at`: a change is said in the log and the audit. */
   pauseSeen?: string;
@@ -332,6 +335,7 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
       ...(slot.queue?.why_not === undefined ? {} : { why_not: slot.queue.why_not }),
       ...(slot.queue?.places === undefined ? {} : { places: slot.queue.places }),
       ...(slot.queue?.autostart === undefined ? {} : { autostart: slot.queue.autostart }),
+      ...(slot.queue?.counts === undefined ? {} : { counts: slot.queue.counts }),
     };
   };
 

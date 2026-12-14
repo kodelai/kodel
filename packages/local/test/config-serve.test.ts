@@ -121,7 +121,7 @@ describe("the serve block of the config (T-44)", () => {
     // A config written before the limits moved to the host still opens; the keys are not read, and the config says
     // which they are so the node can say where each went.
     await write(
-      "serve:\n  enabled: true\n  max_workers: 2\n  max_waiting: 3\nagents:\n  max_parallel: 4\n",
+      "serve:\n  enabled: true\n  max_workers: 2\n  max_runs: 3\nagents:\n  max_parallel: 4\n",
     );
     const config = await loadConfig(dir);
     expect(config.serve).toEqual(DEFAULT_SERVE);
@@ -129,7 +129,7 @@ describe("the serve block of the config (T-44)", () => {
     expect(config.moved).toEqual([
       "serve.enabled",
       "serve.max_workers",
-      "serve.max_waiting",
+      "serve.max_runs",
       "agents.max_parallel",
     ]);
     expect(movedWords(config.moved ?? [])).toContain(

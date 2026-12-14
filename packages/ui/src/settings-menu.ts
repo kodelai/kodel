@@ -14,6 +14,7 @@ export type ProjectSection =
   | "pipelines"
   | "agents"
   | "analyzer"
+  | "queue"
   | "repositories"
   | "workspaces"
   | "secrets"
@@ -25,7 +26,7 @@ export const PROJECT_SECTIONS: MenuItem<ProjectSection>[] = [
   { id: "sources", label: "Task sources" },
   { id: "pipelines", label: "Pipelines" },
   { id: "agents", label: "Agents" },
-  { id: "analyzer", label: "Analyzer" },
+  { id: "queue", label: "Queue and dispatcher" },
   { id: "repositories", label: "Repositories" },
   { id: "workspaces", label: "Workspaces" },
   { id: "secrets", label: "Secrets" },

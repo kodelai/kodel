@@ -49,17 +49,17 @@ describe("jvar the analyzer in the window", () => {
       })),
     ];
     expect(analyzerHeadLine(view({ marks: marks(20, 0, 20, 18) }))).toBe(
-      "20 of 20 ready for the prioritizer · 18 more not analyzed",
+      "20 of 20 ready for the Dispatcher · 18 more not analyzed",
     );
     // Stale tasks of the top are not counted with those below it.
     expect(analyzerHeadLine(view({ ready: 10, marks: marks(10, 0, 20, 30) }))).toBe(
-      "10 of 20 ready for the prioritizer · 30 more not analyzed",
+      "10 of 20 ready for the Dispatcher · 30 more not analyzed",
     );
     expect(analyzerHeadLine(view({ ready: 19, marks: marks(19, 1, 20, 18) }))).toBe(
-      "19 of 20 ready for the prioritizer · 1 failed · 18 more not analyzed",
+      "19 of 20 ready for the Dispatcher · 1 failed · 18 more not analyzed",
     );
     expect(analyzerHeadLine(view({ backlog: 5, ready: 5, marks: marks(5, 0, 5, 0) }))).toBe(
-      "5 of 5 ready for the prioritizer",
+      "5 of 5 ready for the Dispatcher",
     );
     const off = view({
       settings: { v: 1, enabled: false, engine: "claude", ahead: 20 },

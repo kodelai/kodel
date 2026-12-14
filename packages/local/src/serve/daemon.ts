@@ -472,6 +472,8 @@ export interface ServeQueueView {
   why_not?: Record<string, string>;
   /** With a Queue: the place of each open task in the Backlog's order. */
   places?: Record<string, number>;
+  /** The agents at work and the runs that wait for the person, against their limits, as the last cycle counted. */
+  counts?: { workers: number; max_workers: number; waiting: number; max_waiting: number };
   /** With a Queue: whether Autostart refills it, and its window. */
   autostart?: { enabled: boolean; size: number; min: number; hold_new: boolean };
   /** Why the node starts nothing now (a pause, the setting, the environment, no rule, the limits); absent when it would. */
@@ -984,7 +986,8 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
           env = { ok: false, reason: `the start conditions cannot be read: ${messageOf(error)}` };
         }
       }
-      if (env.ok && source !== undefined) {
+      // With a Queue the tasks are read even when nothing can start here: the board shows the Queue all the same.
+      if ((env.ok || deps.queue !== undefined) && source !== undefined) {
         const listed = await source.read(serve.start);
         if (listed.ok) {
           tasks = {
@@ -1739,6 +1742,12 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     const queue = lastQueue === undefined ? undefined : queueBoard(lastQueue, plan);
     return {
       tasks: queue?.members.map((m) => m.key) ?? tasks,
+      counts: {
+        workers: plan.counts.workers,
+        max_workers: plan.counts.max_workers,
+        waiting: plan.counts.waiting.length,
+        max_waiting: plan.counts.max_waiting,
+      },
       ...(queue === undefined ? {} : queue),
       ...(why === undefined ? {} : { why }),
       ...(full === undefined ? {} : { full }),

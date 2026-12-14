@@ -81,6 +81,8 @@ export function BacklogLane(props: {
   count: number;
   onView: (view?: AnalysisView) => void;
   notify: (text: string, ok: boolean) => void;
+  /** "Hold new tasks" and the held tasks (TASK-NBWQ). */
+  hold?: ComponentChildren;
 }) {
   const api = useClient();
   const { view, project } = props;
@@ -99,41 +101,11 @@ export function BacklogLane(props: {
   return (
     <Lane
       kind="backlog"
-      who="Analyzer"
-      tip={
-        view === undefined
-          ? "Reads the tasks of the Backlog; its settings are those of one project."
-          : analyzerTip(view)
-      }
+      who="You"
+      tip="Your tasks from every source. Hold what Autostart must not take; the Dispatcher analyzes what it reads."
       title="Backlog"
       count={props.count}
-      controls={
-        one ? (
-          <>
-            <Switch
-              id="ws-analyzer-on"
-              label="Run in background"
-              title={view.settings.enabled ? "Turn the analyzer off" : "Turn the analyzer on"}
-              checked={view.settings.enabled}
-              disabled={busy}
-              onChange={(enabled) =>
-                act(enabled ? "be turned on" : "be turned off", () =>
-                  api.setAnalyzer({ enabled }, project),
-                )
-              }
-            />
-            <a
-              class="ws-lane-ico"
-              id="ws-analyzer-settings"
-              href={settingsHash(project, "analyzer")}
-              title="The analyzer's settings"
-              aria-label="The analyzer's settings"
-            >
-              <Icon name="gear" size={14} />
-            </a>
-          </>
-        ) : null
-      }
+      controls={props.hold ?? null}
     >
       {one && value !== undefined ? (
         <>
@@ -157,24 +129,13 @@ export function BacklogLane(props: {
             >
               Stop
             </button>
-          ) : value.rest > 0 ? (
-            <button
-              type="button"
-              class="ws-lane-link"
-              id="ws-analyze-all"
-              disabled={busy}
-              title="Analyze every task of the Backlog now, the top first"
-              onClick={() => act("start", () => api.analyze("all", project))}
-            >
-              {value.done === 0 ? "Analyze all" : `Analyze the other ${value.rest}`}
-            </button>
           ) : null}
           {stopped === undefined ? null : (
             <a
               class="ws-lane-warn"
               id="ws-analyzer-stopped"
               data-stop={view.stopped?.kind}
-              href={settingsHash(project, "analyzer")}
+              href={settingsHash(project, "queue")}
               title={stopped}
             >
               {view.stopped?.kind === "cap"
@@ -345,7 +306,7 @@ export function TaskAnalysis(props: { project: string | undefined; taskKey: stri
             · {state}
           </span>
         </button>
-        <InfoTip tip="What the analyzer wrote about this task, for planning and for the prioritizer. An agent wrote it: read it as data." />
+        <InfoTip tip="What the analyzer wrote about this task, for planning and for the Dispatcher. An agent wrote it: read it as data." />
         <span class="ws-sp" />
         <button
           type="button"
@@ -618,7 +579,7 @@ export function AnalyzerSection(props: { project: string }) {
         <div class="ws-srow">
           <div class="ws-srow-name">
             <span>Keep ready</span>
-            <InfoTip tip="How many tasks at the top of the Backlog it keeps analyzed: as many as the prioritizer looks at." />
+            <InfoTip tip="How many tasks at the top of the Backlog it keeps analyzed: as many as the Dispatcher looks at." />
           </div>
           <div class="ws-srow-val">
             <input
@@ -676,4 +637,4 @@ export function AnalyzerSection(props: { project: string }) {
 
 /** The one line under the section's title. */
 const LEAD =
-  "Attaches a text to each task of the Backlog, for planning and for the prioritizer. It changes nothing.";
+  "Attaches a text to each task of the Backlog, for planning and for the Dispatcher. It changes nothing.";
