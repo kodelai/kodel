@@ -103,6 +103,19 @@ export interface NodeAutostartView {
   queue?: string[];
   /** The limits that hold the queue back, when they do. */
   full?: { workers: number; max_workers: number; waiting: number; max_waiting: number };
+  /** The Queue's members in its order, with who put each in and what holds it back (TASK-NBWQ). */
+  members?: {
+    key: string;
+    by: "person" | "manager" | "autostart" | "dispatcher";
+    pinned: boolean;
+    why?: string;
+  }[];
+  /** Why Autostart does not take a task of the Backlog, by key; a task it may take has none. */
+  why_not?: Record<string, string>;
+  /** The place of each open task in the Backlog's order. */
+  places?: Record<string, number>;
+  /** Whether Autostart refills the Queue, its window and "Hold new tasks". */
+  autostart?: { enabled: boolean; size: number; min: number; hold_new: boolean };
 }
 
 export interface NodeProjectView {
@@ -194,6 +207,8 @@ export interface NodeDaemon {
   notePause(change: { project?: string; paused?: AutostartPause; at: number }): void;
   /** The projects as the node sees them now, in registry order. */
   projects(): NodeProjectView[];
+  /** Starts a look now, not at the next cycle (a change of a project's Queue, TASK-NBWQ). */
+  wake(): void;
   /** The runtime of a project, when it has one. */
   runtime(id: string): ProjectRuntime | undefined;
   /**
@@ -225,7 +240,15 @@ interface Slot {
   /** Since when the node starts the project's tasks on its own: a turn-on is announced once (AC-27). */
   servingSince?: number;
   /** The queue of the project's last cycle. */
-  queue?: { tasks: string[]; why?: string; full?: NodeAutostartView["full"] };
+  queue?: {
+    tasks: string[];
+    why?: string;
+    full?: NodeAutostartView["full"];
+    members?: NodeAutostartView["members"];
+    why_not?: NodeAutostartView["why_not"];
+    places?: NodeAutostartView["places"];
+    autostart?: NodeAutostartView["autostart"];
+  };
   /** The pause last seen, `by@at`: a change is said in the log and the audit. */
   pauseSeen?: string;
   /** A refused or failed serve record: taken again at the next look. */
@@ -305,6 +328,10 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
       ...(why === undefined ? {} : { why }),
       ...(slot.queue === undefined ? {} : { queue: slot.queue.tasks }),
       ...(slot.queue?.full === undefined ? {} : { full: slot.queue.full }),
+      ...(slot.queue?.members === undefined ? {} : { members: slot.queue.members }),
+      ...(slot.queue?.why_not === undefined ? {} : { why_not: slot.queue.why_not }),
+      ...(slot.queue?.places === undefined ? {} : { places: slot.queue.places }),
+      ...(slot.queue?.autostart === undefined ? {} : { autostart: slot.queue.autostart }),
     };
   };
 
@@ -831,6 +858,9 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
       }),
     runtime: (id) => slots.get(id)?.runtime,
     settle,
+    wake() {
+      void nextLook();
+    },
     notePause(change) {
       if (change.project === undefined) {
         const { paused: _was, ...rest } = nodeAutostart;

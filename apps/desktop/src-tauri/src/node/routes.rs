@@ -215,6 +215,8 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/{id}/analysis"),
     json("POST", "/v1/projects/{id}/analysis/stop"),
     json("GET", "/v1/projects/{id}/analysis/{key}"),
+    json("GET", "/v1/projects/{id}/queue"),
+    json("POST", "/v1/projects/{id}/queue"),
     json("GET", "/v1/projects/{id}/tasks"),
     json("POST", "/v1/projects/{id}/tasks"),
     json("GET", "/v1/projects/{id}/tasks/{key}"),

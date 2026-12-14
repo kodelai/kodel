@@ -52,7 +52,8 @@ describe("board the columns of the home", () => {
     const board = boardOf([
       {
         id: "etude",
-        autostart: ON,
+        // The node's Queue holds T-4 (TASK-NBWQ: only what it says is queued).
+        autostart: { ...ON, queue: ["T-4"] },
         sessions: [
           run("r-run", "running", 10, "T-1"),
           run("r-gate", "waiting", 20, "T-2"),
@@ -162,7 +163,7 @@ describe("board the columns of the home", () => {
     const board = boardOf([
       {
         id: "p",
-        autostart: ON,
+        autostart: { ...ON, queue: ["T-3"] },
         sessions: [
           {
             ...run("r", "waiting", 1, "T-1"),
@@ -317,7 +318,9 @@ describe("zdxq the queue says why it does not start", () => {
   test("zdxq_a_stopped_queue_marks_its_cards_short", () => {
     const pause = { by: "laptop", at: 1 };
     const note = (autostart: AutostartView) => {
-      const [card] = boardOf([{ id: "p", autostart, sessions: [], tasks }]).queue;
+      const [card] = boardOf([
+        { id: "p", autostart: { ...autostart, queue: ["T-1"] }, sessions: [], tasks },
+      ]).queue;
       return card === undefined ? undefined : cardNote(card);
     };
     expect(note({ on: false, setting: true, paused: pause, why: "paused" })).toBe("paused");

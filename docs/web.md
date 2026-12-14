@@ -562,6 +562,20 @@ The answer is `{"ok":true,"paused"?:{by,at}}`; the node writes the pause into it
 s), and the audit gets one line with the device. A pause stops only new starts: runs at work go on, and a run at a
 gate resumes after your decision.
 
+### The Queue of a project
+
+`GET /v1/projects/<project>/queue` gives the project's Queue (TASK-NBWQ, `docs/serve.md`, "The Queue"): the record (its
+entries, pins, holds, releases and "Hold new tasks"), Autostart's settings (`readable: false` when they cannot be read,
+then it is off), the members in order with what holds each back, why Autostart does not take each task of the Backlog
+(`why_not`), the Backlog's order (`places`) and `version`, the hash of the record.
+
+`POST /v1/projects/<project>/queue` takes one of `{"op","keys","expect"?}` (`op`: `add`, `remove` (holds the task),
+`pin`, `unpin`, `pin_next` (in and pinned), `hold`, `release`, `dismiss_after`; 1 to 100 keys), `{"autostart":
+{"enabled"?,"size"?,"min"?}}` or `{"hold_new": true|false}`, and answers as the `GET`. A task put in must be an open
+task of the project; `expect` that no longer names the record is `409 queue_changed`; a change the rules refuse is
+`409 refused`. Each change wakes the node and goes to its audit. Both routes are a paired device's (a person's);
+a token of an MCP client reaches neither.
+
 ### The pipelines of a project
 
 The Pipelines place of the window (`docs/pipelines.md`) reads and changes a project's pipelines through these calls. A

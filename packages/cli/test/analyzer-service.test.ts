@@ -439,8 +439,12 @@ describe("jvar the Backlog", () => {
       "B",
       "E",
     ]);
-    // It says none: every ready task counts as queued.
-    expect(backlogRows(rows, new Set(), {}).map((r) => r.key)).toEqual(["B", "C", "E"]);
+    // It says none: nothing is queued (TASK-NBWQ: the Queue is the node's record, never guessed).
+    expect(backlogRows(rows, new Set(), {}).map((r) => r.key)).toEqual(["A", "B", "C", "E"]);
+    // It gives the Backlog's order: the rows follow it.
+    expect(
+      backlogRows(rows, new Set(), { queue: [], places: { E: 0, A: 1 } }).map((r) => r.key),
+    ).toEqual(["E", "A", "B", "C"]);
     // It starts nothing by itself: nothing is queued.
     expect(backlogRows(rows, new Set(), undefined).map((r) => r.key)).toEqual(["A", "B", "C", "E"]);
   });

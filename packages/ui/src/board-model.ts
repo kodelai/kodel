@@ -84,10 +84,9 @@ const runColumn = (s: Session): "running" | "waiting" | "done" =>
 const ready = (t: TaskRow): boolean =>
   t.state === "todo" && !t.waitsForApproval && (t.blockedBy?.length ?? 0) === 0;
 
-/** Whether the node would start this task by itself: in its queue when it says one, else every ready task. */
+/** Whether the task is in the node's Queue (TASK-NBWQ): only what the node says; a project that says none has none. */
 const queued = (p: BoardProject, t: TaskRow): boolean =>
-  p.autostart !== undefined &&
-  (p.autostart.queue === undefined ? ready(t) : p.autostart.queue.includes(t.key));
+  p.autostart?.queue?.includes(t.key) === true;
 
 /** The short words on a queued card when it does not start now; absent when it would. */
 function stopOf(a: AutostartView): string | undefined {
@@ -157,20 +156,41 @@ export function boardOf(projects: readonly BoardProject[]): Record<Column, Card[
           ...canceled,
         });
       } else {
-        // Ready, yet the node's queue does not have it: no rule takes it (several pipelines, a rule's match).
+        // Why Autostart does not take it, as the node says (TASK-NBWQ); a node of before says nothing, and then a ready
+        // task its queue does not have is one no rule takes.
+        const said = p.autostart?.why_not?.[task.key];
         const left =
-          ready(task) && p.autostart?.queue !== undefined && p.autostart.why === undefined;
+          said === undefined &&
+          p.autostart?.why_not === undefined &&
+          ready(task) &&
+          p.autostart?.queue !== undefined &&
+          p.autostart.why === undefined;
+        const stop = said ?? (left ? "no rule starts it" : undefined);
         board.backlog.push({
           kind: "task",
           project: p.id,
           task,
           column: "backlog",
-          ...(left ? { stop: "no rule starts it" } : {}),
+          ...(stop === undefined ? {} : { stop }),
           ...canceled,
         });
       }
     }
   }
+  // The Queue in the node's order, the Backlog in the order the node gives it (TASK-NBWQ); the tracker's otherwise.
+  const orderOf = new Map<string, number>();
+  const placeOf = new Map<string, number>();
+  for (const p of projects) {
+    (p.autostart?.queue ?? []).forEach((key, i) => orderOf.set(`${p.id}\n${key}`, i));
+    for (const [key, place] of Object.entries(p.autostart?.places ?? {})) {
+      placeOf.set(`${p.id}\n${key}`, place);
+    }
+  }
+  const keyOf = (c: Card) => (c.kind === "task" ? `${c.project}\n${c.task.key}` : "");
+  const byMap = (map: Map<string, number>) => (a: Card, b: Card) =>
+    (map.get(keyOf(a)) ?? Number.MAX_SAFE_INTEGER) - (map.get(keyOf(b)) ?? Number.MAX_SAFE_INTEGER);
+  board.queue.sort(byMap(orderOf));
+  if (placeOf.size > 0) board.backlog.sort(byMap(placeOf));
   const since = (c: Card) => (c.kind === "run" ? c.run.since : (c.task.changedAt ?? 0));
   // What waits the longest comes first; what ran last is on top of Done.
   board.waiting.sort((a, b) => since(a) - since(b));

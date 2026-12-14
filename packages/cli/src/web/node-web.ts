@@ -179,6 +179,7 @@ export interface NodeWebOptions {
   selfUpdate?: HandlerOptions["selfUpdate"];
   /** The node's analyzer (TASK-JVAR). Absent for `--demo`: those routes are then not found. */
   analysis?: HandlerOptions["analysis"];
+  queue?: HandlerOptions["queue"];
 }
 
 const NOT_YET: AdminFailure = {
@@ -322,6 +323,7 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     ...(options.autostart === undefined ? {} : { autostart: options.autostart }),
     ...(options.selfUpdate === undefined ? {} : { selfUpdate: options.selfUpdate }),
     ...(options.analysis === undefined ? {} : { analysis: options.analysis }),
+    ...(options.queue === undefined ? {} : { queue: options.queue }),
     ...(options.managerMcp === undefined
       ? {}
       : {

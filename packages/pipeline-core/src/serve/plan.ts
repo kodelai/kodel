@@ -7,13 +7,17 @@
  * the session of a run that is over, a resume after a decision a person made, a start of a task, a
  * give-up comment on a task and a log line.
  */
+
+import type { QueueRecord } from "../queue/record";
 import type { RunStatus } from "../run";
+import { blockedBy } from "../schedule/links";
 import { order, startPolicy, workerPolicy } from "../schedule/queue";
 import { type PriorityPlaces, rank } from "../schedule/rank";
 import { type Readiness, readinessWords, ready } from "../schedule/ready";
 import { autostartAdmits, defaultAutostart, type SourceAutostart } from "../task-autostart";
 import { type DependencyRef, TASK_LIMITS, type TaskState } from "../tasks";
 import { type AdmissionPoint, personApproval } from "./points";
+import { openRunOf, queueMembers } from "./queue-plan";
 import {
   type DecisionInfo,
   type DecisionMark,
@@ -126,6 +130,8 @@ export interface ServeTaskView {
 export interface ServeRunView {
   runId: string;
   status: RunStatus;
+  /** When the run was made (its meta); a Queue entry put in before it is over (TASK-NBWQ). */
+  startedAt?: number;
   /** The format of the run has `workerNotes`. */
   canNote: boolean;
   taskKey?: string;
@@ -210,6 +216,11 @@ export interface ServeInput {
    * names no source, and a port that gives no map, keep every task (one source, an older port).
    */
   autostart?: Readonly<Record<string, SourceAutostart>>;
+  /**
+   * The project's Queue (TASK-NBWQ): only its members start, in its order. Absent: every task the rules take is a
+   * candidate, as before the Queue. A Queue that cannot be read starts nothing.
+   */
+  queue?: { record: QueueRecord } | { unreadable: string };
   runs: ServeRunView[];
   memory: ServeMemory;
   unreadable: ServeUnreadableRun[];
@@ -261,7 +272,16 @@ export type ServeAction =
   | { kind: "finish"; runId: string; worker: string; id: string }
   | { kind: "resume"; runId: string; seq: number; sessionId: string }
   /** `engine`: the rule's, absent for the default (claude). */
-  | { kind: "start"; taskKey: string; pipeline: string; engine?: string }
+  | {
+      kind: "start";
+      taskKey: string;
+      pipeline: string;
+      engine?: string;
+      /** A member of the Queue (TASK-NBWQ): the check under the start lock asks it as such. */
+      member?: { pinned: boolean };
+      /** The open dependencies a pinned task started past. */
+      past?: string[];
+    }
   | { kind: "give_up"; taskKey: string; pipeline: string; reason: string }
   | { kind: "log"; mark: string; problem: ServeLogProblem; runId?: string; detail?: string };
 
@@ -489,6 +509,12 @@ interface AdmitInput {
   started_now?: readonly string[];
   /** The admission point of the queue; the person's approval when absent. */
   admission?: AdmissionPoint;
+  /**
+   * A member of the Queue (TASK-NBWQ): membership replaces the checks of state and of past runs (a task in `progress`
+   * whose run ended may start again; only an open run refuses it), and a pinned one is not held back by its
+   * dependencies.
+   */
+  member?: { pinned: boolean };
 }
 
 /** The same rules for a start by hand, which only the person's or the manager's request starts (D-7). */
@@ -548,10 +574,14 @@ export function admitStart(
   input: AdmitInput & { mode?: "daemon" | "manual"; approval?: ServeApproval },
 ): Admission | ManualAdmission {
   if (input.mode === "manual") return admitManual(input);
-  const { task, runs, limits } = input;
+  const { task, runs, limits, member } = input;
   if (task.state === "done") return { ok: false, why: "done" };
-  if (task.state !== "todo") return { ok: false, why: "not_todo" };
-  if (task.started_runs > 0 || runs.some((r) => r.taskKey === task.key)) {
+  if (member === undefined) {
+    if (task.state !== "todo") return { ok: false, why: "not_todo" };
+    if (task.started_runs > 0 || runs.some((r) => r.taskKey === task.key)) {
+      return { ok: false, why: "has_run" };
+    }
+  } else if (runs.some((r) => r.taskKey === task.key && r.foreign !== true && isOpen(r))) {
     return { ok: false, why: "has_run" };
   }
   if (!(input.admission ?? personApproval).admits(task, input.approval)) {
@@ -567,7 +597,9 @@ export function admitStart(
     ],
     startedNow: input.started_now ?? [],
   });
-  if (!links.ok) return { ok: false, why: links.why, links };
+  if (!links.ok && !(links.why === "blocked" && member?.pinned === true)) {
+    return { ok: false, why: links.why, links };
+  }
   if (isGiveUpComment(task.comment)) return { ok: false, why: "gave_up" };
   if (limits !== undefined) {
     const now = servePlaces(runs, input.unreadable);
@@ -1019,16 +1051,24 @@ export function planServe(input: ServeInput): ServePlan {
   const stopped = paused || input.hold !== undefined;
   const incomplete =
     starting && input.tasks !== undefined && input.environment.ok && !input.tasks.complete;
+  const queueProblem =
+    input.queue !== undefined && "unreadable" in input.queue ? input.queue.unreadable : undefined;
   const problem = !input.environment.ok
     ? input.environment.reason
     : incomplete
       ? "the task list is incomplete; nothing is started"
-      : undefined;
+      : queueProblem;
   lines.onChange("environment", problem, {
     problem: "environment",
     ...(problem === undefined ? {} : { detail: problem }),
   });
-  if (starting && input.tasks !== undefined && input.environment.ok && !incomplete) {
+  if (
+    starting &&
+    input.tasks !== undefined &&
+    input.environment.ok &&
+    !incomplete &&
+    queueProblem === undefined
+  ) {
     const priorities = input.tasks.priorities;
     // One order across every rule: the rule decides only whether the task is taken and its pipeline.
     // Tasks no rule takes still count for the order (they raise a priority); they are not started.
@@ -1044,19 +1084,81 @@ export function planServe(input: ServeInput): ServePlan {
       rule: ServeStartRule;
     }[] = [];
     const heldSources = new Set(input.tasks.incomplete_sources ?? []);
-    for (const task of input.tasks.list) {
+    // With a Queue (TASK-NBWQ) only its members start, in its order; a member is not asked its source's autostart
+    // (that only says what Autostart puts in) and a pinned one is not held back by its dependencies.
+    const record =
+      input.queue !== undefined && "record" in input.queue ? input.queue.record : undefined;
+    const members = record === undefined ? [] : queueMembers(record, input.tasks.list, runs);
+    const pinned = new Set(members.filter((m) => m.pinned).map((m) => m.entry.key));
+    const pool = input.queue === undefined ? input.tasks.list : members.map((m) => m.task);
+    for (const task of pool) {
       if (task.source !== undefined && heldSources.has(task.source)) continue;
-      if (!autostartAdmits(autostartOf(input.autostart, task), task)) continue;
+      if (input.queue === undefined && !autostartAdmits(autostartOf(input.autostart, task), task)) {
+        continue;
+      }
       const rule = ruleFor(task, rules.start, input.admission);
-      if (rule === undefined) continue;
+      if (rule === undefined) {
+        if (input.queue !== undefined) {
+          const approvable = ruleFor(
+            { ...task, needs_approval: false },
+            rules.start,
+            input.admission,
+          );
+          blockedTasks.push({
+            key: task.key,
+            reason:
+              approvable === undefined
+                ? `${task.key}: no rule starts it`
+                : `${task.key} waits for your approval`,
+          });
+        }
+        continue;
+      }
       const admission = admitStart({
         task,
         runs,
         unreadable: input.unreadable,
         approval: rule.match.approval,
+        ...(input.queue === undefined ? {} : { member: { pinned: pinned.has(task.key) } }),
         ...(input.admission === undefined ? {} : { admission: input.admission }),
         ...(input.unreadable_open === undefined ? {} : { unreadable_open: input.unreadable_open }),
       });
+      // The Dispatcher's pairs (TASK-NBWQ): `after X` holds while X is ahead in the Queue or at work; `apart` holds
+      // beside a run of the other. A pinned task is not held by `after`.
+      const answer = record?.answer;
+      if (admission.ok && answer !== undefined) {
+        const ahead = new Set(
+          members
+            .slice(
+              0,
+              members.findIndex((m) => m.entry.key === task.key),
+            )
+            .map((m) => m.entry.key),
+        );
+        const first = pinned.has(task.key)
+          ? undefined
+          : answer.after.find(
+              ([later, x]) =>
+                later === task.key && (ahead.has(x) || openRunOf(runs, x) !== undefined),
+            )?.[1];
+        if (first !== undefined) {
+          blockedTasks.push({
+            key: task.key,
+            reason: `${task.key} waits after ${first} (dispatcher)`,
+          });
+          continue;
+        }
+        const beside = answer.apart
+          .flatMap(([a, b]) => (a === task.key ? [b] : b === task.key ? [a] : []))
+          .find((other) => openRunOf(runs, other) !== undefined);
+        if (beside !== undefined) {
+          blockedTasks.push({
+            key: task.key,
+            reason: `${task.key} not beside ${beside} (dispatcher)`,
+          });
+          continue;
+        }
+      }
       if (admission.ok) {
         admitted.push({
           key: task.key,
@@ -1068,7 +1170,13 @@ export function planServe(input: ServeInput): ServePlan {
         blockedTasks.push({ key: task.key, reason: readinessWords(task, admission.links) });
       }
     }
-    const candidates = order(admitted, startPolicy, { priorities, ranks });
+    const candidates =
+      input.queue === undefined
+        ? order(admitted, startPolicy, { priorities, ranks })
+        : admitted.map((entry, i) => ({
+            entry,
+            reason: pinned.has(entry.key) ? "pinned" : `place ${i + 1} of the queue`,
+          }));
     /** Tasks started in this cycle and the tasks they must not run beside, to the task that holds them back. */
     const startedNow: string[] = [];
     const heldBack = new Map<string, string>();
@@ -1110,16 +1218,24 @@ export function planServe(input: ServeInput): ServePlan {
         before.waiting.length < rules.max_waiting &&
         workers < rules.max_workers;
       if (room) {
+        // A pinned task started past a dependency that is still open: the node keeps it for the run's card.
+        const past = pinned.has(task.key) ? blockedBy(task) : [];
         starts.push({
           kind: "start",
           taskKey: task.key,
           pipeline: rule.pipeline,
           ...(rule.engine === undefined ? {} : { engine: rule.engine }),
+          ...(input.queue === undefined ? {} : { member: { pinned: pinned.has(task.key) } }),
+          ...(past.length === 0 ? {} : { past }),
         });
         workers += 1;
         startedNow.push(task.key);
         for (const other of task.conflicts_with ?? []) {
           if (!heldBack.has(other)) heldBack.set(other, task.key);
+        }
+        for (const [a, b] of record?.answer?.apart ?? []) {
+          const other = a === task.key ? b : b === task.key ? a : undefined;
+          if (other !== undefined && !heldBack.has(other)) heldBack.set(other, task.key);
         }
       } else {
         waitingStarts.push(task.key);

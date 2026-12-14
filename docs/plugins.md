@@ -116,7 +116,7 @@ Every task source, the local tracker included, has three policies:
 | --- | --- | --- |
 | `create`: who may create tasks there | `off`, `person`, `agent` | `agent` for the local tracker, `off` for a plugin |
 | `transition`: who may move their status (`agent` lets the engine's `tasks.on_run` move it too) | `off`, `person`, `agent` | the same |
-| `autostart`: which of its tasks the node starts on its own | `off`, `all`, or `{ labels: [...], match: any \| all, status?: <status> }` | `all` for the local tracker, `off` for a plugin |
+| `autostart`: which of its tasks Autostart puts in the Queue by itself (`docs/serve.md`, "The Queue") | `off`, `all`, or `{ labels: [...], match: any \| all, status?: <status> }` | `all` for the local tracker, `off` for a plugin |
 
 - **Kept by the node, changed only by a person** (T-48 as revised on 2026-12-07): in the record
   `<state base>/trust/<project folder>/_policies.json`, beside the trust records and outside the history base an agent's
@@ -127,8 +127,10 @@ Every task source, the local tracker included, has three policies:
   this change) keeps those values until the node keeps its own: adding a plugin and trusting it write them to the
   node's record. A trust given before this change still holds and, while it does, pins those values in the file, as it
   did.
-- **`autostart`** is checked by the core where the daemon chooses what to start, for every tracker alike; the plugin
-  takes no part in it. A task it does not take stays in the backlog, and a person still starts it by hand. It comes on
+- **`autostart`** is checked by the core where Autostart chooses what to put in the Queue (TASK-NBWQ), for every tracker
+  alike; the plugin takes no part in it. A task it does not take stays in the Backlog with the mark `source off`, and a
+  person still puts it in the Queue (`Queue →`, `kodel queue add`) or starts it by hand: a task in the Queue is not
+  asked its source's policy. It comes on
   top of the approval rule, not in its place: a task an agent made or changed still waits for `kodel task approve`.
   Labels compare without case. A condition by labels needs a tracker that keeps labels (`capabilities.labels`; the
   local tracker does); for one that does not, the window and the command refuse it.
