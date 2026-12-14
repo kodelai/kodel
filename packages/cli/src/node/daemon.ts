@@ -102,7 +102,7 @@ export interface NodeAutostartView {
   /** The tasks the node would start, in their order, as its last cycle saw them. */
   queue?: string[];
   /** The limits that hold the queue back, when they do. */
-  full?: { workers: number; max_workers: number; waiting: number; max_waiting: number };
+  full?: { workers: number; max_workers: number; waiting: number; max_open: number };
   /** The Queue's members in its order, with who put each in and what holds it back (TASK-NBWQ). */
   members?: {
     key: string;
@@ -115,7 +115,7 @@ export interface NodeAutostartView {
   /** The place of each open task in the Backlog's order. */
   places?: Record<string, number>;
   /** The agents at work and the runs that wait for the person, against their limits, as the last cycle counted. */
-  counts?: { workers: number; max_workers: number; waiting: number; max_waiting: number };
+  counts?: { workers: number; max_workers: number; waiting: number; max_open: number };
   /** Whether Autostart refills the Queue, its window and "Hold new tasks". */
   autostart?: { enabled: boolean; size: number; min: number; hold_new: boolean };
 }

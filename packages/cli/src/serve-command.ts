@@ -147,7 +147,7 @@ export async function printServeStatus(input: ServeStatusInput): Promise<void> {
           ? "; the executor is full"
           : "; another project's turn";
   out(
-    `limits:      working ${plan.counts.workers + sessions} (agents.max ${cap}${executor}${short}), sessions started by hand ${sessions}, alive ${plan.counts.alive}, runs that wait for you ${plan.counts.waiting.length} of ${plan.counts.max_waiting}\n`,
+    `limits:      working ${plan.counts.workers + sessions} (agents.max ${cap}${executor}${short}), sessions started by hand ${sessions}, alive ${plan.counts.alive}, open runs ${plan.counts.workers + plan.counts.waiting.length} of ${plan.counts.max_open} (${plan.counts.waiting.length} wait for you)\n`,
   );
 
   for (const quiet of plan.stalled) {

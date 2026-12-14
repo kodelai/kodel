@@ -466,7 +466,7 @@ describe("t44 a worker in a terminal that ended (T-47)", () => {
 
   test("t44_older_print_worker_at_a_gate_keeps_its_place", () => {
     // A `claude -p` worker from before the `agent` record: exited at its gate, its id read from its
-    // argv. It keeps its `max_waiting` place while the run waits and is resumed once after the decision.
+    // argv. It keeps its `max_open` place while the run waits and is resumed once after the decision.
     const old = worker();
     expect(old.terminal).toBeUndefined();
     const view = (journal: JournalRecord[], waitsForPerson: boolean) => ({

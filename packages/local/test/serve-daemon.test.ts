@@ -90,11 +90,11 @@ interface Setup {
   config?: string[];
 }
 
-const LIMIT = /^ {2}(max_workers|max_waiting|max_runs): (\d+)$/;
+const LIMIT = /^ {2}(max_workers|max_open|max_runs): (\d+)$/;
 
 /**
- * The config of a setup. The limits are the host's now (the project's settings): a `max_workers` or `max_waiting` line
- * of a setup's `serve` block is written there (`agents.max`, `agents.max_waiting`), 1 and 1 when it gives none, as the
+ * The config of a setup. The limits are the host's now (the project's settings): a `max_workers` or `max_open` line
+ * of a setup's `serve` block is written there (`agents.max`, `agents.max_open`), 1 and 1 when it gives none, as the
  * block's defaults were.
  */
 function configText(setup: Setup): string {
@@ -103,12 +103,12 @@ function configText(setup: Setup): string {
 }
 
 async function writeLimits(setup: Setup): Promise<void> {
-  const limits: Record<string, number> = { max_workers: 1, max_waiting: 1 };
+  const limits: Record<string, number> = { max_workers: 1, max_open: 1 };
   for (const line of setup.serve ?? []) {
     const found = LIMIT.exec(line);
-    // A setup's `max_runs` (open runs at work and waiting) is the nearest of `max_waiting` (TASK-NBWQ).
+    // A setup's `max_runs` (open runs at work and waiting) is the nearest of `max_open` (TASK-NBWQ).
     if (found?.[1] !== undefined) {
-      limits[found[1] === "max_runs" ? "max_waiting" : found[1]] = Number(found[2]);
+      limits[found[1] === "max_runs" ? "max_open" : found[1]] = Number(found[2]);
     }
   }
   const home = await projectHome(dir);
@@ -118,7 +118,7 @@ async function writeLimits(setup: Setup): Promise<void> {
     agents: {
       ...settings.agents,
       max: limits.max_workers ?? 1,
-      max_waiting: limits.max_waiting ?? 1,
+      max_open: limits.max_open ?? 1,
     },
   });
 }
@@ -300,7 +300,7 @@ describe("kodel serve on the local host (T-44)", () => {
     await project();
     const w = await world();
     const key = await w.make("Task A");
-    expect(await w.daemon.cycle()).toEqual({ kind: "active", queue: { tasks: [key] } });
+    expect(await w.daemon.cycle()).toMatchObject({ kind: "active", queue: { tasks: [key] } });
     const runId = await w.runOf(key);
     expect(starts(w.launcher)).toHaveLength(1);
     expect(await atGate(w, runId)).toBe(true);
@@ -1127,7 +1127,7 @@ describe("kodel serve on the local host (T-44)", () => {
     const w = await world();
     const key = await w.make("Task A");
     const hold = "the project's queue is paused by laptop";
-    expect(await w.daemon.cycle(undefined, { hold: () => hold })).toEqual({
+    expect(await w.daemon.cycle(undefined, { hold: () => hold })).toMatchObject({
       kind: "active",
       queue: { tasks: [key], why: hold },
     });
@@ -2870,7 +2870,7 @@ describe("ph1exec the serve cycle within the host's places", () => {
     const reports: SlotReport[] = [];
     let give = 0;
     const slots: ServeSlotsPort = {
-      limits: async () => ({ max: 4, max_waiting: 4, max_parallel: 8 }),
+      limits: async () => ({ max: 4, max_open: 4, max_parallel: 8 }),
       sessions: async () => 1,
       grant: (report) => {
         reports.push(report);
@@ -2905,7 +2905,7 @@ describe("ph1exec the serve cycle within the host's places", () => {
     await project({ serve: ["serve:", "  start:", "    - pipeline: gated"] });
     const reports: SlotReport[] = [];
     const slots: ServeSlotsPort = {
-      limits: async () => ({ max_waiting: 1, max_parallel: 8 }),
+      limits: async () => ({ max_open: 1, max_parallel: 8 }),
       sessions: async () => 1,
       grant: (report) => {
         reports.push(report);

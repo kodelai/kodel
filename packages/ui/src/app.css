@@ -11020,6 +11020,24 @@ body:has(.ws.phone) {
 .ws-limit.full b {
   color: var(--ws-warn, #e3a33b);
 }
+.ws-lane-lim {
+  align-self: baseline;
+}
+/* The −/+ of a limit show on hover or focus of its numbers, always where a screen has no hover. */
+.ws-limit-bs {
+  display: inline-flex;
+  gap: 2px;
+  opacity: 0;
+}
+.ws-limit:hover .ws-limit-bs,
+.ws-limit:focus-within .ws-limit-bs {
+  opacity: 1;
+}
+@media (hover: none) {
+  .ws-limit-bs {
+    opacity: 1;
+  }
+}
 .ws-limit-b {
   width: 18px;
   height: 18px;
@@ -11103,6 +11121,14 @@ body:has(.ws.phone) {
   border-radius: 10px;
   background: var(--ws-bg);
   box-shadow: var(--ws-shadow);
+}
+.ws-cmenu.to-right {
+  right: auto;
+  left: 0;
+}
+.ws-cmenu.up {
+  top: auto;
+  bottom: calc(100% + 4px);
 }
 .ws-cmenu button {
   display: flex;

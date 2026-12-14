@@ -67,7 +67,7 @@ const input = (over: Partial<ServeInput> = {}): ServeInput => ({
     start: RULES,
     stalled_after_s: 600,
     max_workers: 5,
-    max_waiting: 5,
+    max_open: 5,
   } as ServeInput["rules"],
   runs: [],
   memory: { attempts: {}, mine: [], dead_in_a_row: 0, logged: [], unlaunched: [] },
@@ -109,6 +109,16 @@ describe("nbwq the record of the Queue", () => {
       ["T-3", 3, "autostart"],
     ]);
     expect(() => applyQueueOp(record, "pin", ["T-9"], person)).toThrow(/not in the queue/);
+  });
+
+  test("nbwq_a_task_pinned_now_goes_first_ahead_of_earlier_pins", () => {
+    let record = addToQueue(emptyQueueRecord(), ["T-1", "T-2", "T-3"], person);
+    record = applyQueueOp(record, "pin", ["T-2"], person);
+    record = applyQueueOp(record, "pin_next", ["T-4"], person);
+    expect(record.pins).toEqual(["T-4", "T-2"]);
+    // Pinned again, an earlier pin moves to the front.
+    record = applyQueueOp(record, "pin", ["T-2"], person);
+    expect(record.pins).toEqual(["T-2", "T-4"]);
   });
 
   test("nbwq_pin_next_from_backlog_queues_and_pins", () => {

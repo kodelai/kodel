@@ -94,10 +94,10 @@ export interface ServeLimits {
   /** The most agents of the project at work after this cycle's starts and resumes. */
   max_workers: number;
   /**
-   * Open runs of the project whose agent waits for the person (`agents.max_waiting` of its settings): no new task
-   * starts while this many wait. Runs at work do not count; they have `max_workers`.
+   * Open runs of the project, at work and waiting for the person together (`agents.max_open` of its settings): no
+   * new task starts while this many are open. The runs at work alone have `max_workers` besides.
    */
-  max_waiting: number;
+  max_open: number;
 }
 
 /** What a plan is made by: the project's block with the host's limits. */
@@ -198,8 +198,8 @@ export interface ServeInput {
   now: number;
   /**
    * The project's `serve` block with the limits the host gives this cycle: `max_workers` is the most agents of the
-   * project at work after it (the executor's free places it was given, under the project's cap), `max_waiting` the
-   * project's cap of runs that wait for the person (`agents.max_waiting` of its settings at the host).
+   * project at work after it (the executor's free places it was given, under the project's cap), `max_open` the
+   * project's cap of open runs, at work and waiting for the person together (`agents.max_open` at the host).
    */
   rules: ServeRules;
   /** The admission point of the queue; the person's approval when absent. */
@@ -299,7 +299,7 @@ export interface ServePlan {
     max_workers: number;
     /** The open runs whose agent waits for the person (`waitingRuns`). */
     waiting: string[];
-    max_waiting: number;
+    max_open: number;
   };
   /** Workers that are quiet for `stalled_after_s` now, with the places each holds; for `--status`. */
   stalled: {
@@ -339,7 +339,7 @@ export type Admission =
         | "blocked"
         | "conflict"
         | "gave_up"
-        | "max_waiting"
+        | "max_open"
         | "max_workers";
       /** With `blocked` and `conflict`: what holds the task back. */
       links?: Exclude<Readiness, { ok: true }>;
@@ -372,7 +372,7 @@ export const isGiveUpComment = (comment: string | undefined): boolean =>
 const OPEN: readonly RunStatus[] = ["running", "paused"];
 const isOpen = (run: { status: RunStatus }) => OPEN.includes(run.status);
 
-/** Verdicts of a worker that no longer holds its run's place among the runs that wait (`max_waiting`). */
+/** Verdicts of a worker that no longer holds its run's place among the runs that wait (`max_open`). */
 const RELEASES_RUN: readonly ResumeNo[] = [
   "dead",
   "not_at_wait",
@@ -454,6 +454,10 @@ export function waitingRuns(
   ];
 }
 
+/** The open runs of the project: those at work and those that wait for the person (`agents.max_open`). */
+export const openRuns = (places: { workers: number; waiting: readonly string[] }): number =>
+  places.workers + places.waiting.length;
+
 /** The worker places held now and the runs that wait; every starter and resumer counts them this way. */
 export function servePlaces(
   runs: readonly ServeRunView[],
@@ -481,8 +485,8 @@ export type StartWarning =
   | {
       why: "full";
       /** The limit that is reached, and the places held against the limits. */
-      limit: "max_waiting" | "max_workers";
-      counts: { waiting: number; max_waiting: number; workers: number; max_workers: number };
+      limit: "max_open" | "max_workers";
+      counts: { waiting: number; max_open: number; workers: number; max_workers: number };
     }
   | { why: "blocked"; links: Extract<Readiness, { why: "blocked" }> }
   | { why: "conflict"; links: Extract<Readiness, { why: "conflict" }> };
@@ -502,7 +506,7 @@ interface AdmitInput {
   runs: ServeRunView[];
   /** Runs that cannot be read: their workers hold their places, as in `planServe`. */
   unreadable?: ServeUnreadableRun[];
-  limits?: { max_workers: number; max_waiting: number };
+  limits?: { max_workers: number; max_open: number };
   /** Unreadable runs with no worker record that are not known to have ended. */
   unreadable_open?: readonly string[];
   /** Tasks started earlier in this cycle. */
@@ -542,14 +546,15 @@ function admitManual(input: AdmitInput): ManualAdmission {
     const now = servePlaces(runs, input.unreadable);
     const counts = {
       waiting: now.waiting.length,
-      max_waiting: limits.max_waiting,
+      max_open: limits.max_open,
       workers: now.workers,
       max_workers: limits.max_workers,
     };
-    if (now.waiting.length >= limits.max_waiting) {
-      warnings.push({ why: "full", limit: "max_waiting", counts });
-    } else if (now.workers >= limits.max_workers) {
+    // Both full: the agents at work are named, the plainer reason of the two.
+    if (now.workers >= limits.max_workers) {
       warnings.push({ why: "full", limit: "max_workers", counts });
+    } else if (openRuns(now) >= limits.max_open) {
+      warnings.push({ why: "full", limit: "max_open", counts });
     }
   }
   return { ok: true, warnings };
@@ -603,8 +608,8 @@ export function admitStart(
   if (isGiveUpComment(task.comment)) return { ok: false, why: "gave_up" };
   if (limits !== undefined) {
     const now = servePlaces(runs, input.unreadable);
-    if (now.waiting.length >= limits.max_waiting) return { ok: false, why: "max_waiting" };
     if (now.workers >= limits.max_workers) return { ok: false, why: "max_workers" };
+    if (openRuns(now) >= limits.max_open) return { ok: false, why: "max_open" };
   }
   return { ok: true };
 }
@@ -1215,7 +1220,8 @@ export function planServe(input: ServeInput): ServePlan {
       const room =
         !stopped &&
         waitingResumes.length === 0 &&
-        before.waiting.length < rules.max_waiting &&
+        // The runs open after this start, at work and waiting for the person together (`agents.max_open`).
+        before.waiting.length + workers < rules.max_open &&
         workers < rules.max_workers;
       if (room) {
         // A pinned task started past a dependency that is still open: the node keeps it for the run's card.
@@ -1259,7 +1265,7 @@ export function planServe(input: ServeInput): ServePlan {
         input.unreadable.filter((r) => isAlive(r.worker)).length,
       max_workers: rules.max_workers,
       waiting: before.waiting,
-      max_waiting: rules.max_waiting,
+      max_open: rules.max_open,
     },
     stalled,
     waiting: { resumes: waitingResumes, starts: waitingStarts },

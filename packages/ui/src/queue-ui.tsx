@@ -46,7 +46,7 @@ export function useQueueView(
 }
 
 /** A switch with its word beside it, for a lane: a lane has no room for a form's label, but a switch never goes unnamed. */
-function LaneSwitch(props: Parameters<typeof Switch>[0] & { word: string }) {
+export function LaneSwitch(props: Parameters<typeof Switch>[0] & { word: string }) {
   const { word, ...rest } = props;
   return (
     <label class="ws-lane-sw" title={props.title} htmlFor={props.id}>
@@ -56,13 +56,13 @@ function LaneSwitch(props: Parameters<typeof Switch>[0] & { word: string }) {
   );
 }
 
-/** The project's limits as its settings say them: `agents.max` (1 when not set) and `agents.max_waiting`. */
+/** The project's limits as its settings say them: `agents.max` (1 when not set) and `agents.max_open`. */
 export function useProjectLimits(
   project: string | undefined,
   tick: unknown,
-): { max: number; max_waiting: number } | undefined {
+): { max: number; max_open: number } | undefined {
   const api = useClient();
-  const [limits, setLimits] = useState<{ max: number; max_waiting: number } | undefined>(undefined);
+  const [limits, setLimits] = useState<{ max: number; max_open: number } | undefined>(undefined);
   useEffect(() => {
     if (project === undefined) return;
     let live = true;
@@ -71,7 +71,7 @@ export function useProjectLimits(
       .then((v) => {
         if (!live) return;
         const a = v.settings.agents;
-        setLimits({ max: a.max ?? 1, max_waiting: a.max_waiting });
+        setLimits({ max: a.max ?? 1, max_open: a.max_open });
       })
       .catch(() => live && setLimits(undefined));
     return () => {
@@ -87,7 +87,7 @@ function LimitControl(props: {
   project: string;
   used: number;
   limit: number;
-  field: "max" | "max_waiting";
+  field: "max" | "max_open";
   word: string;
   title: string;
   notify: (text: string, ok: boolean) => void;
@@ -113,36 +113,44 @@ function LimitControl(props: {
   const over = props.used >= shown;
   return (
     <span class={`ws-limit${over ? " full" : ""}`} id={props.id} title={props.title}>
-      <b>{props.used}</b> of {shown} {props.word}
-      <button
-        type="button"
-        class="ws-limit-b"
-        aria-label={`Lower to ${shown - 1}`}
-        title={`Lower to ${shown - 1}`}
-        disabled={busy || shown <= 1}
-        onClick={() => change(-1)}
-      >
-        −
-      </button>
-      <button
-        type="button"
-        class="ws-limit-b"
-        aria-label={`Raise to ${shown + 1}`}
-        title={`Raise to ${shown + 1}`}
-        disabled={busy || shown >= 64}
-        onClick={() => change(1)}
-      >
-        +
-      </button>
+      {props.word === "" ? (
+        <>/ {shown}</>
+      ) : (
+        <>
+          <b>{props.used}</b> / {shown} {props.word}
+        </>
+      )}
+      <span class="ws-limit-bs">
+        <button
+          type="button"
+          class="ws-limit-b"
+          aria-label={`Lower to ${shown - 1}`}
+          title={`Lower to ${shown - 1}`}
+          disabled={busy || shown <= 1}
+          onClick={() => change(-1)}
+        >
+          −
+        </button>
+        <button
+          type="button"
+          class="ws-limit-b"
+          aria-label={`Raise to ${shown + 1}`}
+          title={`Raise to ${shown + 1}`}
+          disabled={busy || shown >= 64}
+          onClick={() => change(1)}
+        >
+          +
+        </button>
+      </span>
     </span>
   );
 }
 
-/** Under the title of Running: the agents at work against `agents.max`. */
+/** Beside the count of Running: the agents at work against `agents.max`. */
 export function RunningLimit(props: {
   project: string | undefined;
   autostart: AutostartView | undefined;
-  limits: { max: number; max_waiting: number } | undefined;
+  limits: { max: number; max_open: number } | undefined;
   notify: (text: string, ok: boolean) => void;
 }) {
   const c = props.autostart?.counts;
@@ -154,18 +162,18 @@ export function RunningLimit(props: {
       used={c?.workers ?? 0}
       limit={props.limits.max}
       field="max"
-      word="at work"
-      title="How many agents of this project work at once (agents.max). The sessions you start by hand count only when you set it."
+      word=""
+      title="Agents of this project at work at once (agents.max). The sessions you start by hand count only when you set it."
       notify={props.notify}
     />
   );
 }
 
-/** Under the title of Waiting for me: the runs that wait for you against `agents.max_waiting`. */
+/** Beside the count of Waiting for me: the runs open, at work and waiting together, against `agents.max_open`. */
 export function WaitingLimit(props: {
   project: string | undefined;
   autostart: AutostartView | undefined;
-  limits: { max: number; max_waiting: number } | undefined;
+  limits: { max: number; max_open: number } | undefined;
   notify: (text: string, ok: boolean) => void;
 }) {
   const c = props.autostart?.counts;
@@ -174,11 +182,11 @@ export function WaitingLimit(props: {
     <LimitControl
       id="ws-limit-waiting"
       project={props.project}
-      used={c?.waiting ?? 0}
-      limit={props.limits.max_waiting}
-      field="max_waiting"
+      used={(c?.workers ?? 0) + (c?.waiting ?? 0)}
+      limit={props.limits.max_open}
+      field="max_open"
       word="open"
-      title="The factory starts nothing new while this many runs wait for you (agents.max_waiting); runs at work may still add to them."
+      title="Runs open at once, in Running and Waiting for me together (agents.max_open): nothing new starts while this many are open."
       notify={props.notify}
     />
   );
@@ -330,9 +338,9 @@ export function cardAct(id: string, act: CardAct): boolean {
   return ACTS.get(id)?.(act) ?? false;
 }
 
-/** The words of a hold on a card: who or what holds it, and that a click lets it go. */
+/** The words of a hold on a card: who or what holds it, and that a click unholds it. */
 function holdTip(held: string): string {
-  return `${held[0]?.toUpperCase() ?? ""}${held.slice(1)}: Autostart does not take it. Click to let it go (H).`;
+  return `${held[0]?.toUpperCase() ?? ""}${held.slice(1)}: Autostart skips it. Click to unhold (H).`;
 }
 
 /**
@@ -407,8 +415,8 @@ export function CardActions(props: {
           data-queue={held ? "release" : "hold"}
           aria-pressed={held}
           disabled={busy}
-          title={held ? holdTip(card.held ?? "held") : "Hold it: Autostart does not take it (H)"}
-          aria-label={held ? "Let it go" : "Hold it"}
+          title={held ? holdTip(card.held ?? "held") : "Hold: Autostart skips it (H)"}
+          aria-label={held ? "Unhold" : "Hold"}
           onClick={(e) => {
             stop(e);
             run("hold");
@@ -455,7 +463,18 @@ function CardMenu(props: {
   onClose: () => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
+  const [side, setSide] = useState("");
   useEffect(() => {
+    // The menu stays inside the board: past its left edge (under the left column) it opens to the right of its button,
+    // past the bottom of the window it opens upwards.
+    const el = box.current;
+    if (el !== null) {
+      const me = el.getBoundingClientRect();
+      const area = el.closest(".ws-boardwrap, .ws-list")?.getBoundingClientRect();
+      const left = me.left < (area?.left ?? 0) ? " to-right" : "";
+      const up = me.bottom > window.innerHeight - 8 ? " up" : "";
+      setSide(left + up);
+    }
     box.current?.querySelector<HTMLButtonElement>("button")?.focus();
     const away = (e: Event) => {
       if (box.current !== null && !box.current.contains(e.target as Node)) props.onClose();
@@ -480,7 +499,7 @@ function CardMenu(props: {
     e.stopPropagation();
   };
   return (
-    <div class="ws-cmenu" role="menu" ref={box} onKeyDown={onKey}>
+    <div class={`ws-cmenu${side}`} role="menu" ref={box} onKeyDown={onKey}>
       {props.items.map((item) => (
         <button
           key={item.act}

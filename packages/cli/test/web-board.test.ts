@@ -182,7 +182,8 @@ describe("board the columns of the home", () => {
     expect(taskOfCard(gate)).toBe("T-1");
     expect(cardNote(gate)).toBe("waiting for you · review");
     expect(cardNote(approval)).toBe("waits for your approval");
-    expect(cardNote(queued)).toBe("queued");
+    // A queued card says nothing its column says already (TASK-NBWQ).
+    expect(cardNote(queued)).toBe("");
   });
 
   test("e2e_left_8_a_task_that_waits_for_approval_says_it_in_the_windows_words_and_how", () => {
@@ -325,11 +326,17 @@ describe("zdxq the queue says why it does not start", () => {
       ]).queue;
       return card === undefined ? undefined : cardNote(card);
     };
-    expect(note({ on: false, setting: true, paused: pause, why: "paused" })).toBe("queued");
-    expect(note({ on: false, setting: true, node_paused: pause, why: "paused" })).toBe("queued");
-    expect(note({ on: false, setting: false, why: "off" })).toBe("queued");
-    const member = { key: "T-1", by: "person" as const, pinned: false, why: "after T-2" };
+    expect(note({ on: false, setting: true, paused: pause, why: "paused" })).toBe("");
+    expect(note({ on: false, setting: true, node_paused: pause, why: "paused" })).toBe("");
+    expect(note({ on: false, setting: false, why: "off" })).toBe("");
+    const member = { key: "T-1", by: "dispatcher" as const, pinned: false, why: "after T-2" };
     expect(note({ ...ON, members: [member] })).toBe("after T-2");
+    // Who put it in, when a person did; the Dispatcher's and Autostart's are the column's own.
+    expect(note({ ...ON, members: [{ key: "T-1", by: "person", pinned: false }] })).toBe("by you");
+    expect(note({ ...ON, members: [{ key: "T-1", by: "manager", pinned: false }] })).toBe(
+      "by the manager",
+    );
+    expect(note({ ...ON, members: [{ key: "T-1", by: "autostart", pinned: false }] })).toBe("");
   });
 
   test("zdxq_the_head_of_the_queue_says_who_paused_it_and_what_start_resumes", () => {
@@ -361,9 +368,9 @@ describe("zdxq the queue says why it does not start", () => {
       line: dead,
     });
     // The limits.
-    expect(
-      one({ ...ON, full: { workers: 2, max_workers: 2, waiting: 1, max_waiting: 3 } }).line,
-    ).toBe("limit reached: 2 of 2 agents at work");
+    expect(one({ ...ON, full: { workers: 2, max_workers: 2, waiting: 1, max_open: 3 } }).line).toBe(
+      "limit reached: 2 of 2 agents at work",
+    );
     // Every project: the node's button, and the projects that do not start, by name.
     const all = queueHead(
       [

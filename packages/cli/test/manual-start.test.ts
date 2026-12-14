@@ -295,7 +295,7 @@ describe("mstart limits, links and force", () => {
     if (full.status !== "refused") throw new Error(JSON.stringify(full));
     expect(full.why).toBe("full");
     expect(full.reason).toContain("agents.max is reached");
-    expect(full.counts).toEqual({ waiting: 0, max_waiting: 1, workers: 1, max_workers: 1 });
+    expect(full.counts).toEqual({ waiting: 0, max_open: 1, workers: 1, max_workers: 1 });
     expect(full.hint).toContain("force");
     expect(launcher.starts).toHaveLength(1);
   }, 30_000);

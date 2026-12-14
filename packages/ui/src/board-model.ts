@@ -247,13 +247,22 @@ export function cardNoteHint(c: Card): string | undefined {
   return `The node starts this task on its own once you approve it: Approve… opens it beside the board to read and approve (or kodel task approve ${c.task.key} in a terminal). Start runs it now without the approval.`;
 }
 
+/** A hold the card's ⏸ already shows: no words for it. */
+const SHOWN_HOLDS = ["held by you", "held by the manager"];
+
+/**
+ * The words of a task's card: only what its column does not say already (TASK-NBWQ). A queued task says why it waits
+ * or who put it in when a person did; a held one, a hold other than its ⏸ (a run that ended, a new task); nothing else.
+ */
 function taskNote(c: Extract<Card, { kind: "task" }>): string {
   if (c.task.waitsForApproval) return "waits for your approval";
   if ((c.task.blockedBy?.length ?? 0) > 0) return `blocked by ${c.task.blockedBy?.join(", ")}`;
-  if (c.stop !== undefined) return c.stop;
-  if (c.column === "queue") return "queued";
+  if (c.stop !== undefined && !SHOWN_HOLDS.includes(c.stop)) return c.stop;
+  if (c.column === "queue") {
+    return c.by === "person" ? "by you" : c.by === "manager" ? "by the manager" : "";
+  }
   if (c.column === "done") return `${c.task.status} · no run`;
-  return c.task.state === "progress" ? "in progress" : "backlog";
+  return c.task.state === "progress" ? "in progress" : "";
 }
 
 /**
@@ -325,9 +334,9 @@ export const pauseLine = (node: boolean, pause: AutostartPause, clock: (at: numb
   `${node ? "Node paused" : "Paused"} · ${clock(pause.at)}`;
 
 const fullWords = (f: NonNullable<AutostartView["full"]>): string =>
-  f.waiting >= f.max_waiting
-    ? `waits for you: ${f.waiting} of ${f.max_waiting} runs are open`
-    : `limit reached: ${f.workers} of ${f.max_workers} agents at work`;
+  f.workers >= f.max_workers
+    ? `limit reached: ${f.workers} of ${f.max_workers} agents at work`
+    : `limit reached: ${f.workers + f.waiting} of ${f.max_open} runs are open`;
 
 /**
  * The head of the Queue column for the projects on the board: one project (`all` false) or every one. Pure.

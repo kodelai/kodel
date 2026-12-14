@@ -473,13 +473,13 @@ export interface ServeQueueView {
   /** With a Queue: the place of each open task in the Backlog's order. */
   places?: Record<string, number>;
   /** The agents at work and the runs that wait for the person, against their limits, as the last cycle counted. */
-  counts?: { workers: number; max_workers: number; waiting: number; max_waiting: number };
+  counts?: { workers: number; max_workers: number; waiting: number; max_open: number };
   /** With a Queue: whether Autostart refills it, and its window. */
   autostart?: { enabled: boolean; size: number; min: number; hold_new: boolean };
   /** Why the node starts nothing now (a pause, the setting, the environment, no rule, the limits); absent when it would. */
   why?: string;
   /** The tasks that wait for a place: the limits of the project or of the executor are reached. */
-  full?: { workers: number; max_workers: number; waiting: number; max_waiting: number };
+  full?: { workers: number; max_workers: number; waiting: number; max_open: number };
 }
 
 export type ServeCycleResult =
@@ -1162,7 +1162,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       ...input,
       rules: {
         ...input.rules,
-        max_waiting: limits.max_waiting,
+        max_open: limits.max_open,
         max_workers: cap - counted,
       },
     });
@@ -1176,7 +1176,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     const most = Math.min(grant.max, cap);
     const rulesNow: ServeRules = {
       ...input.rules,
-      max_waiting: limits.max_waiting,
+      max_open: limits.max_open,
       max_workers: most - counted,
     };
     return {
@@ -1360,7 +1360,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
   const start = async (
     action: Extract<ServeAction, { kind: "start" }>,
     config: ProjectConfig,
-    limits: { max_workers: number; max_waiting: number },
+    limits: { max_workers: number; max_open: number },
   ) => {
     const tasks = deps.tasks;
     if (tasks === undefined) return;
@@ -1657,7 +1657,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     );
     const limitsNow = {
       max_workers: placedRules.max_workers,
-      max_waiting: placedRules.max_waiting,
+      max_open: placedRules.max_open,
     };
     for (const action of plan.actions) {
       if (signal?.aborted === true) break;
@@ -1706,7 +1706,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         alive: plan.counts.alive,
         max_workers: plan.counts.max_workers,
         waiting: plan.counts.waiting.length,
-        max_waiting: plan.counts.max_waiting,
+        max_open: plan.counts.max_open,
       },
     });
     const blocked =
@@ -1730,7 +1730,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
             workers: plan.counts.workers,
             max_workers: plan.counts.max_workers,
             waiting: plan.counts.waiting.length,
-            max_waiting: plan.counts.max_waiting,
+            max_open: plan.counts.max_open,
           }
         : undefined;
     const why =
@@ -1746,7 +1746,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         workers: plan.counts.workers,
         max_workers: plan.counts.max_workers,
         waiting: plan.counts.waiting.length,
-        max_waiting: plan.counts.max_waiting,
+        max_open: plan.counts.max_open,
       },
       ...(queue === undefined ? {} : queue),
       ...(why === undefined ? {} : { why }),

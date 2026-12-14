@@ -15,7 +15,7 @@ import {
   type ServeWorkerView,
 } from "../src/serve";
 
-const LIMITS = { max_workers: 1, max_waiting: 1 };
+const LIMITS = { max_workers: 1, max_open: 1 };
 
 const task = (key: string, over: Partial<ServeTaskView> = {}): ServeTaskView => ({
   key,
@@ -72,7 +72,8 @@ describe("mstart admission by hand", () => {
   });
 
   test("t44_mstart_start_obeys_limits", () => {
-    // A live agent at work holds a worker place, as it does for the daemon (TASK-NBWQ: it does not wait).
+    // A live agent at work holds a worker place, as it does for the daemon, and its run is open (TASK-NBWQ): both are
+    // full, and the agents are the limit named.
     const held = [run("r_1", { taskKey: "T-X", worker: worker("r_1") })];
     const full = manual({ task: task("T-1"), runs: held, limits: LIMITS });
     expect(full).toEqual({
@@ -81,20 +82,20 @@ describe("mstart admission by hand", () => {
         {
           why: "full",
           limit: "max_workers",
-          counts: { waiting: 0, max_waiting: 1, workers: 1, max_workers: 1 },
+          counts: { waiting: 0, max_open: 1, workers: 1, max_workers: 1 },
         },
       ],
     });
     // Room: no warning. Without limits given none is made.
     expect(
-      manual({ task: task("T-1"), runs: held, limits: { max_workers: 2, max_waiting: 2 } }),
+      manual({ task: task("T-1"), runs: held, limits: { max_workers: 2, max_open: 2 } }),
     ).toEqual({ ok: true, warnings: [] });
     expect(manual({ task: task("T-1"), runs: held })).toEqual({ ok: true, warnings: [] });
     // Only the agents are full: the worker limit is the one named.
     const workers = manual({
       task: task("T-1"),
       runs: held,
-      limits: { max_workers: 1, max_waiting: 2 },
+      limits: { max_workers: 1, max_open: 2 },
     });
     expect(workers).toMatchObject({ warnings: [{ why: "full", limit: "max_workers" }] });
     // An agent that stopped while working frees its places, so it is not counted.
@@ -179,7 +180,7 @@ describe("mstart admission by hand", () => {
   });
 
   test("t44_mstart_daemon_admit_unchanged", () => {
-    const limits = { max_workers: 64, max_waiting: 64 };
+    const limits = { max_workers: 64, max_open: 64 };
     const ended = [run("r_1", { taskKey: "T-NAMED", status: "completed" })];
     // An ended run of the task still holds it for the daemon, as does the tracker's count.
     expect(admitStart({ task: task("T-NAMED"), runs: ended, limits })).toEqual({

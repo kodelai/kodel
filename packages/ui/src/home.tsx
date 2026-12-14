@@ -29,7 +29,6 @@ import {
   cardNoteHint,
   cardTitle,
   cardTone,
-  pauseLine,
   type QueueHead,
   queueHead,
   taskOfCard,
@@ -61,6 +60,7 @@ import {
   cardAct,
   cardActId,
   DispatcherLine,
+  LaneSwitch,
   QueueLaneControls,
   RunningLimit,
   useProjectLimits,
@@ -68,7 +68,6 @@ import {
   WaitingLimit,
 } from "./queue-ui";
 import { RestartButton, useOpenSession } from "./start";
-import { clock } from "./ui";
 import { MicButton, VOICE_NEW, VoicePanel } from "./voice";
 import { useWide } from "./wide";
 import {
@@ -221,9 +220,9 @@ function dropZones(from: Column): DropZone[] {
 }
 
 const ZONE_WORDS: Record<DropZone, string> = {
-  next: "Next in the Queue",
-  end: "End of the Queue",
-  backlog: "Back to the Backlog, held",
+  next: "Queue next",
+  end: "Queue last",
+  backlog: "Back to Backlog",
   running: "Start now",
 };
 
@@ -291,6 +290,8 @@ function CardView(props: {
   mark?: AnalysisMark;
   /** What the analyzer of the card's project keeps now: given, a card of the Backlog shows its icon. */
   analysis?: AnalysisView;
+  /** Whether the card names its project: on a board of every project; false on a board of one. */
+  showProject?: boolean;
   /** The card is dragged (a task of the Backlog or the Queue), or no longer. */
   onDrag?: (drag: Drag | undefined) => void;
 }) {
@@ -355,7 +356,7 @@ function CardView(props: {
           <span class="ws-ct">
             <TitleText text={title} />
           </span>
-          <span class="ws-faint">{card.project}</span>
+          {props.showProject === false ? null : <span class="ws-faint">{card.project}</span>}
         </a>
         <span class={`ws-pill p-${cardTone(card)}${err}`} title={cardNoteHint(card)}>
           {cardNote(card)}
@@ -386,12 +387,12 @@ function CardView(props: {
       <a class="ws-cmain" href={href}>
         <span class="ws-k">
           {task ? <span class="ws-mono">{task}</span> : null}
-          <span class="ws-faint">{card.project}</span>
+          {props.showProject === false ? null : <span class="ws-faint">{card.project}</span>}
         </span>
         <span class="ws-ct">
           <TitleText text={title} />
         </span>
-        {card.kind === "task" ? (
+        {card.kind === "task" && (card.pinned === true || cardNote(card) !== "") ? (
           <span class="ws-foot">
             <span class={`ws-pill p-${cardTone(card)}${err}`} title={cardNoteHint(card)}>
               {card.pinned === true ? (
@@ -473,12 +474,6 @@ function Board(props: {
   // The analyzer speaks for one project: on a board of every project its line and words are left out.
   const one = filter.all ? undefined : filter.project;
   const [analysis, setAnalysis] = useAnalysis(one, data.runs);
-  const marks = useMemo(() => new Map((analysis?.marks ?? []).map((m) => [m.key, m])), [analysis]);
-  const markOf = (card: Card) =>
-    card.kind === "task" && card.column === "backlog" ? marks.get(card.task.key) : undefined;
-  // Only a card of the Backlog shows the analyzer's icon, and only on a board of one project.
-  const analysisOf = (card: Card) =>
-    card.kind === "task" && card.column === "backlog" && one !== undefined ? analysis : undefined;
   // The Queue of the one project on the board (TASK-NBWQ): its switches, its Dispatcher, its holds.
   const [queueView, setQueueView] = useQueueView(one, data.projects);
   const autostartOf =
@@ -518,7 +513,12 @@ function Board(props: {
               >
                 {c?.title} <span class="ws-faint">{cards.length}</span>
               </button>
-              {id === "running" ? head : null}
+              {id === "running" ? (
+                <>
+                  <QueueSwitch head={board.head} notify={data.notify} />
+                  {head}
+                </>
+              ) : null}
               {id === "backlog" && one !== undefined ? backlogLane : null}
               {folded
                 ? null
@@ -530,7 +530,7 @@ function Board(props: {
                       onOpened={opened}
                       restartable={restartable}
                       row
-                      {...withMark(markOf(card), analysisOf(card))}
+                      showProject={filter.all}
                     />
                   ))}
             </section>
@@ -551,6 +551,23 @@ function Board(props: {
         tip={LANE_TIP[c.id]}
         title={c.title}
         count={board.cards[c.id].length}
+        limit={
+          c.id === "running" ? (
+            <RunningLimit
+              project={one}
+              autostart={autostartOf}
+              limits={limits}
+              notify={data.notify}
+            />
+          ) : c.id === "waiting" ? (
+            <WaitingLimit
+              project={one}
+              autostart={autostartOf}
+              limits={limits}
+              notify={data.notify}
+            />
+          ) : null
+        }
         controls={
           c.id === "queue" && one !== undefined && queueView !== undefined ? (
             <QueueLaneControls
@@ -559,6 +576,8 @@ function Board(props: {
               onView={setQueueView}
               notify={data.notify}
             />
+          ) : c.id === "running" ? (
+            <QueueSwitch head={board.head} notify={data.notify} />
           ) : null
         }
       >
@@ -570,25 +589,7 @@ function Board(props: {
             notify={data.notify}
           />
         ) : null}
-        {c.id === "running" ? (
-          <>
-            {head}
-            <RunningLimit
-              project={one}
-              autostart={autostartOf}
-              limits={limits}
-              notify={data.notify}
-            />
-          </>
-        ) : null}
-        {c.id === "waiting" ? (
-          <WaitingLimit
-            project={one}
-            autostart={autostartOf}
-            limits={limits}
-            notify={data.notify}
-          />
-        ) : null}
+        {c.id === "running" ? head : null}
       </Lane>
     ),
   );
@@ -620,7 +621,7 @@ function Board(props: {
                 restartable={restartable}
                 onDrag={setDrag}
                 {...(props.pick ? { pick: props.pick } : {})}
-                {...withMark(markOf(card), analysisOf(card))}
+                showProject={filter.all}
               />
             ))}
             {drag === undefined ? null : (
@@ -646,39 +647,16 @@ function Board(props: {
  * (every project on the board) or of the project. Stop pauses only new starts: runs go on and resume after a decision.
  */
 function QueueHeadView(props: { head: QueueHead; notify: (text: string, ok: boolean) => void }) {
-  const api = useClient();
   const { head } = props;
-  // What was asked, until the node's next look says it: the node reads the registry every 5 s.
-  const [asked, setAsked] = useState<boolean | undefined>(undefined);
   const [open, setOpen] = useState(false);
-  const paused = asked ?? head.paused;
-  useEffect(() => setAsked(undefined), [head.paused, head.pause?.at]);
-  const target = head.target;
-  const toggle = () => {
-    if (target === undefined) return;
-    const next = !paused;
-    setAsked(next);
-    api
-      .pauseQueue(next, target.scope === "project" ? target.project : undefined)
-      .catch((e: unknown) => {
-        setAsked(undefined);
-        props.notify(`The queue could not be ${next ? "paused" : "resumed"}: ${String(e)}`, false);
-      });
-  };
-  const line =
-    head.pause !== undefined ? pauseLine(target?.scope === "node", head.pause, clock) : head.line;
-  const node = target?.scope === "node";
-  const what = node ? "every project's queue" : "this project's queue";
-  // Every project's board: the node's button acts on all of them, so it says so; a project held by its own pause
-  // gets its own Start in the list of reasons.
-  const word = paused ? (node ? "Start all" : "Start") : node ? "Stop all" : "Stop";
+  // A pause is shown by the switch of the lane; only a queue stopped for another reason says why here.
+  const line = head.pause !== undefined ? undefined : head.line;
   const reasons = head.projects ?? [];
+  if (line === undefined && reasons.length <= 1) return null;
   return (
     <>
-      <div class={`ws-qhead${paused ? " stopped" : ""}`} data-queue={paused ? "paused" : "on"}>
-        {line === undefined ? (
-          <span class="ws-faint">Starts on its own</span>
-        ) : reasons.length > 1 ? (
+      <div class="ws-qhead" data-queue={head.paused ? "paused" : "on"}>
+        {line === undefined ? null : reasons.length > 1 ? (
           <button
             type="button"
             class="ws-qwhy ws-qmore"
@@ -696,21 +674,6 @@ function QueueHeadView(props: { head: QueueHead; notify: (text: string, ok: bool
         {reasons.length === 1 && reasons[0]?.paused ? (
           <ProjectStart project={reasons[0].id} notify={props.notify} />
         ) : null}
-        {target === undefined ? null : (
-          <button
-            type="button"
-            class="ws-chip ws-qbtn"
-            title={
-              paused
-                ? `Resume ${what}: ready tasks start on their own`
-                : `Pause ${what}: nothing new starts; runs go on`
-            }
-            onClick={toggle}
-          >
-            <Icon name={paused ? "play" : "pause"} size={13} />
-            {word}
-          </button>
-        )}
       </div>
       {open && reasons.length > 1 ? (
         <ul class="ws-qlist" id="ws-qlist">
@@ -725,6 +688,48 @@ function QueueHeadView(props: { head: QueueHead; notify: (text: string, ok: bool
         </ul>
       ) : null}
     </>
+  );
+}
+
+/**
+ * The switch of Running: whether the queue starts tasks, of the project on its board or of the node on the board of
+ * every project. Off pauses only new starts: runs go on and resume after a decision.
+ */
+function QueueSwitch(props: { head: QueueHead; notify: (text: string, ok: boolean) => void }) {
+  const api = useClient();
+  const { head } = props;
+  // What was asked, until the node's next look says it: the node reads the registry every 5 s.
+  const [asked, setAsked] = useState<boolean | undefined>(undefined);
+  useEffect(() => setAsked(undefined), [head.paused, head.pause?.at]);
+  const target = head.target;
+  if (target === undefined) return null;
+  const paused = asked ?? head.paused;
+  const node = target.scope === "node";
+  const what = node ? "every project's queue" : "this project's queue";
+  return (
+    <LaneSwitch
+      word={node ? "All on" : "On"}
+      id="ws-queue-on"
+      label={node ? "Every project's queue" : "This project's queue"}
+      title={
+        paused
+          ? `Resume ${what}: ready tasks start on their own`
+          : `Pause ${what}: nothing new starts; runs go on`
+      }
+      checked={!paused}
+      onChange={(on) => {
+        setAsked(!on);
+        api
+          .pauseQueue(!on, target.scope === "project" ? target.project : undefined)
+          .catch((e: unknown) => {
+            setAsked(undefined);
+            props.notify(
+              `The queue could not be ${on ? "resumed" : "paused"}: ${String(e)}`,
+              false,
+            );
+          });
+      }}
+    />
   );
 }
 
@@ -761,11 +766,6 @@ const LANE_TIP: Record<Exclude<Column, "backlog">, string> = {
   waiting: "Runs that wait for you: a gate, a question, a pause or an agent that ended.",
   done: "What finished last: runs, and tasks closed without a run.",
 };
-
-const withMark = (mark: AnalysisMark | undefined, analysis: AnalysisView | undefined) => ({
-  ...(mark === undefined ? {} : { mark }),
-  ...(analysis === undefined ? {} : { analysis }),
-});
 
 type Mode = "manager" | "worker";
 

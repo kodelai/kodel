@@ -21,7 +21,7 @@ describe("starting a task", () => {
     // T-3: the fake node answers its check with a warning (the node is full).
     await $('[data-card="T-3"] [data-start="T-3"]').click();
     const sheet = $(".modal");
-    await expect(sheet).toHaveText(expect.stringContaining("serve.max_waiting is reached"));
+    await expect(sheet).toHaveText(expect.stringContaining("serve.max_open is reached"));
     await sheet.$("button*=Start anyway").click();
     await expect($('[data-column="running"] [data-card="r-T-3"]')).toBeDisplayed();
     await expect($('[data-card="T-3"]')).not.toBeExisting();

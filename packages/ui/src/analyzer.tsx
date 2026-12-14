@@ -126,6 +126,8 @@ export function Lane(props: {
   tip: string;
   title: string;
   count: number;
+  /** Beside the count: the column's limit, if it has one. */
+  limit?: ComponentChildren;
   controls?: ComponentChildren;
   children?: ComponentChildren;
 }) {
@@ -136,6 +138,9 @@ export function Lane(props: {
       </span>
       <div class="ws-lane-t">
         <span class="ws-lane-n">{props.count}</span>
+        {props.limit === undefined || props.limit === null ? null : (
+          <span class="ws-lane-lim">{props.limit}</span>
+        )}
         <span class="ws-sp" />
         {props.controls === undefined || props.controls === null ? null : (
           <span class="ws-lane-r">{props.controls}</span>

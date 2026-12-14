@@ -39,9 +39,9 @@ describe("nbwq the actions of a task's card", () => {
       "start",
       "session",
     ]);
-    // A held card offers to let it go under the same key.
+    // A held card offers to unhold it under the same key.
     const held = cardItems(card("backlog", { held: "held by you" }));
-    expect(held.find((i) => i.act === "hold")?.label).toBe("Let it go");
+    expect(held.find((i) => i.act === "hold")?.label).toBe("Unhold");
     // A task that waits for its approval is not put in the Queue from its card.
     expect(cardItems(card("backlog", {}, { waitsForApproval: true })).map((i) => i.act)).toEqual([
       "start",

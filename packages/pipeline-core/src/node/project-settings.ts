@@ -141,16 +141,16 @@ export interface ProjectAgentLimits {
    */
   max?: number;
   /**
-   * Open runs of the project whose agent waits for the person (a gate, a pause, a question): no new task starts while
-   * this many wait. Runs at work do not count. Default 1 (TASK-NBWQ; it replaces `max_runs`, which counted both).
+   * Open runs of the project, at work (Running) and waiting for the person (a gate, a pause, a question) together: no
+   * new task starts while this many are open. Default 2: one at work and one that waits (TASK-NBWQ).
    */
-  max_waiting: number;
+  max_open: number;
   /** Steps of one fork held at once by the subagents of one session (`pipeline_take_step`). Default 8. */
   max_parallel: number;
 }
 
 export const DEFAULT_AGENT_LIMITS: Readonly<ProjectAgentLimits> = {
-  max_waiting: 1,
+  max_open: 2,
   max_parallel: 8,
 };
 
@@ -297,9 +297,11 @@ const settingsSchema = z
     agents: z
       .object({
         max: limit.optional(),
-        max_waiting: limit.optional(),
-        // The limit before TASK-NBWQ, of open runs at work and waiting: passed over, `max_waiting` replaces it.
+        max_open: limit.optional(),
+        // The limit before TASK-NBWQ, of open runs at work and waiting: passed over, `max_open` replaces it.
         max_runs: z.unknown().optional(),
+        // `max_open` replaced it (TASK-NBWQ), counting the runs at work too: passed over, so a node's settings still load.
+        max_waiting: z.unknown().optional(),
         max_parallel: limit.optional(),
       })
       .strict()
@@ -391,7 +393,7 @@ export function parseProjectSettings(raw: unknown): ProjectSettings {
     },
     agents: {
       ...(agents?.max === undefined ? {} : { max: agents.max }),
-      max_waiting: agents?.max_waiting ?? DEFAULT_AGENT_LIMITS.max_waiting,
+      max_open: agents?.max_open ?? DEFAULT_AGENT_LIMITS.max_open,
       max_parallel: agents?.max_parallel ?? DEFAULT_AGENT_LIMITS.max_parallel,
     },
     pipelines:
@@ -526,9 +528,9 @@ function storedSelection(
 function agentsText(agents: ProjectAgentLimits): Partial<ProjectAgentLimits> | undefined {
   const out: Partial<ProjectAgentLimits> = {
     ...(agents.max === undefined ? {} : { max: agents.max }),
-    ...(agents.max_waiting === DEFAULT_AGENT_LIMITS.max_waiting
+    ...(agents.max_open === DEFAULT_AGENT_LIMITS.max_open
       ? {}
-      : { max_waiting: agents.max_waiting }),
+      : { max_open: agents.max_open }),
     ...(agents.max_parallel === DEFAULT_AGENT_LIMITS.max_parallel
       ? {}
       : { max_parallel: agents.max_parallel }),

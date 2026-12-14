@@ -33,13 +33,13 @@ export interface MenuItem {
 /** What a task's card offers in its column, in the order of its menu. */
 export function cardItems(card: Extract<Card, { kind: "task" }>): MenuItem[] {
   const start: MenuItem = { act: "start", label: "Start now", key: "S" };
-  const session: MenuItem = { act: "session", label: "Open a session" };
+  const session: MenuItem = { act: "session", label: "Open session" };
   if (card.column === "queue") {
     return [
       card.pinned === true
         ? { act: "end", label: "Unpin", key: "E" }
         : { act: "next", label: "Pin first", key: "N" },
-      { act: "backlog", label: "Back to the Backlog", key: "B" },
+      { act: "backlog", label: "Back to Backlog", key: "B" },
       start,
       session,
     ];
@@ -47,10 +47,10 @@ export function cardItems(card: Extract<Card, { kind: "task" }>): MenuItem[] {
   if (card.column !== "backlog") return [];
   if (card.task.waitsForApproval === true) return [start, session];
   return [
-    { act: "next", label: "Next in the Queue", key: "N" },
-    { act: "end", label: "End of the Queue", key: "E" },
+    { act: "next", label: "Queue next", key: "N" },
+    { act: "end", label: "Queue last", key: "E" },
     card.held !== undefined
-      ? { act: "hold", label: "Let it go", key: "H" }
+      ? { act: "hold", label: "Unhold", key: "H" }
       : { act: "hold", label: "Hold", key: "H" },
     start,
     session,
@@ -81,7 +81,7 @@ export function queueChangeOf(
   if (act === "next") return { what: "put it next", body: { op: "pin_next", keys } };
   if (act === "hold") {
     return card.held !== undefined
-      ? { what: "let it go", body: { op: "release", keys } }
+      ? { what: "unhold it", body: { op: "release", keys } }
       : { what: "hold it", body: { op: "hold", keys } };
   }
   return undefined;

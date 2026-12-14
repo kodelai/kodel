@@ -15,6 +15,6 @@
     "workers": 0,
     "max_workers": 1,
     "waiting": 0,
-    "max_waiting": 1
+    "max_open": 1
   }
 }
