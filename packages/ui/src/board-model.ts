@@ -43,6 +43,11 @@ export type Card =
       stop?: string;
       /** Its last run was canceled: the task is open again, and this card stands for both. */
       canceled?: boolean;
+      /** In the Queue (TASK-NBWQ): pinned, and who put it in. */
+      pinned?: boolean;
+      by?: "person" | "manager" | "autostart" | "dispatcher";
+      /** In the Backlog: the task is held (by whom or why, in the node's words). */
+      held?: string;
     }
   | {
       kind: "run";
@@ -146,13 +151,15 @@ export function boardOf(projects: readonly BoardProject[]): Record<Column, Card[
       if (working.has(task.key)) continue;
       const canceled = reopened.has(task.key) ? { canceled: true } : {};
       if (queued(p, task)) {
-        const stop = p.autostart === undefined ? undefined : stopOf(p.autostart);
+        const member = p.autostart?.members?.find((m) => m.key === task.key);
+        const stop = member?.why ?? (p.autostart === undefined ? undefined : stopOf(p.autostart));
         board.queue.push({
           kind: "task",
           project: p.id,
           task,
           column: "queue",
           ...(stop === undefined ? {} : { stop }),
+          ...(member === undefined ? {} : { pinned: member.pinned, by: member.by }),
           ...canceled,
         });
       } else {
@@ -172,6 +179,7 @@ export function boardOf(projects: readonly BoardProject[]): Record<Column, Card[
           task,
           column: "backlog",
           ...(stop === undefined ? {} : { stop }),
+          ...(said?.startsWith("held") || said?.startsWith("run ") ? { held: said } : {}),
           ...canceled,
         });
       }

@@ -484,3 +484,46 @@ describe("the board beside the run's window", () => {
     expect(rule(css, ".ws-cfoot")).toContain("flex-wrap: wrap");
   });
 });
+
+describe("nbwq the Queue on the board (TASK-NBWQ)", () => {
+  test("nbwq_board_queue_is_members_in_order_with_pins_and_backlog_marks", () => {
+    const tasks = [
+      task("T-1", "todo"),
+      task("T-2", "todo"),
+      task("T-3", "todo"),
+      task("T-4", "todo"),
+    ];
+    const board = boardOf([
+      {
+        id: "p",
+        autostart: {
+          ...ON,
+          queue: ["T-3", "T-1"],
+          members: [
+            { key: "T-3", by: "person", pinned: true },
+            {
+              key: "T-1",
+              by: "dispatcher",
+              pinned: false,
+              why: "T-1 waits after T-3 (dispatcher)",
+            },
+          ],
+          why_not: { "T-2": "held by you", "T-4": "after T-9" },
+          places: { "T-4": 0, "T-2": 1 },
+        },
+        sessions: [],
+        tasks,
+      },
+    ]);
+    expect(ids(board.queue)).toEqual(["T-3", "T-1"]);
+    const [first, second] = board.queue;
+    expect(first?.kind === "task" && first.pinned).toBe(true);
+    expect(second?.kind === "task" && second.by).toBe("dispatcher");
+    expect(second && cardNote(second)).toBe("T-1 waits after T-3 (dispatcher)");
+    // The Backlog in the node's order, each card with why it is not taken; a held one says so.
+    expect(ids(board.backlog)).toEqual(["T-4", "T-2"]);
+    const [after, held] = board.backlog;
+    expect(after && cardNote(after)).toBe("after T-9");
+    expect(held?.kind === "task" && held.held).toBe("held by you");
+  });
+});

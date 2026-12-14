@@ -1035,6 +1035,8 @@ export interface AutostartView {
   why_not?: Record<string, string>;
   /** The place of each open task in the Backlog's order. */
   places?: Record<string, number>;
+  /** The agents at work and the runs that wait for the person, against their limits, as the last cycle counted. */
+  counts?: { workers: number; max_workers: number; waiting: number; max_waiting: number };
   /** Whether Autostart refills the Queue, its window and "Hold new tasks". */
   autostart?: { enabled: boolean; size: number; min: number; hold_new: boolean };
 }

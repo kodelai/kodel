@@ -11,7 +11,7 @@ export function analyzerHeadLine(view: AnalysisView): string {
   const top = Math.min(view.settings.ahead, view.backlog);
   if (view.settings.enabled) {
     parts.push(
-      top === 0 ? "Nothing to analyze" : `${view.ready} of ${top} ready for the prioritizer`,
+      top === 0 ? "Nothing to analyze" : `${view.ready} of ${top} ready for the Dispatcher`,
     );
   }
   const failed = view.marks.filter((m) => m.window && m.status === "failed").length;
@@ -30,8 +30,8 @@ export function analyzerHeadLine(view: AnalysisView): string {
 export function analyzerTip(view: AnalysisView): string {
   const n = view.settings.ahead;
   return view.settings.enabled
-    ? `Keeps the top ${n} tasks of the Backlog analyzed, so the prioritizer always has them. It only writes a text about each task: it changes nothing and starts nothing. Analyze all reads the rest too.`
-    : "Off: nothing is analyzed by itself. Turn it on to keep the top of the Backlog analyzed for the prioritizer; Analyze all reads every task now.";
+    ? `Keeps the top ${n} tasks of the Backlog analyzed, so the Dispatcher always has them. It only writes a text about each task: it changes nothing and starts nothing. `
+    : "Off: nothing is analyzed by itself. Turn it on to keep the top of the Backlog analyzed for the Dispatcher. The Dispatcher analyzes its candidates itself.";
 }
 
 /** What a card of the Backlog shows of its analysis: done (green), being read now (a spinner), waiting its turn in

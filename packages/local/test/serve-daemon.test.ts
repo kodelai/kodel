@@ -2960,7 +2960,7 @@ describe("nbwq the daemon with a Queue (TASK-NBWQ)", () => {
     return port;
   };
 
-  test("nbwq_daemon_autostart_refills_and_starts_only_members", async () => {
+  test("t44_nbwq_daemon_autostart_refills_and_starts_only_members", async () => {
     await project({
       serve: ["serve:", "  max_workers: 1", "  max_runs: 1", "  start:", "    - pipeline: gated"],
     });
@@ -2979,7 +2979,7 @@ describe("nbwq the daemon with a Queue (TASK-NBWQ)", () => {
     expect((await w.task(c)).runs).toHaveLength(0);
   });
 
-  test("nbwq_daemon_starts_nothing_off_the_queue_when_autostart_is_off", async () => {
+  test("t44_nbwq_daemon_starts_nothing_off_the_queue_when_autostart_is_off", async () => {
     await project({
       serve: ["serve:", "  max_workers: 2", "  max_runs: 2", "  start:", "    - pipeline: gated"],
     });
@@ -2997,7 +2997,7 @@ describe("nbwq the daemon with a Queue (TASK-NBWQ)", () => {
     expect((await w.task(a)).runs).toHaveLength(0);
   });
 
-  test("nbwq_daemon_unreadable_queue_starts_nothing", async () => {
+  test("t44_nbwq_daemon_unreadable_queue_starts_nothing", async () => {
     await project();
     const w = await world({
       deps: {

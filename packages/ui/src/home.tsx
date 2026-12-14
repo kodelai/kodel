@@ -54,6 +54,16 @@ import { Picker } from "./picker";
 import { type PluginBanner, pluginBanner } from "./plugins-model";
 import { isServed } from "./projects";
 import { PromptBox } from "./prompt-box";
+import {
+  BacklogHold,
+  DispatcherLine,
+  QueueCardActions,
+  QueueLaneControls,
+  RunningLimit,
+  useProjectLimits,
+  useQueueView,
+  WaitingLimit,
+} from "./queue-ui";
 import { RestartButton, SessionButton, StartButton, sessionText, useOpenSession } from "./start";
 import { clock } from "./ui";
 import { MicButton, VOICE_NEW, VoicePanel } from "./voice";
@@ -201,6 +211,7 @@ function CardView(props: {
             Approve…
           </a>
         ) : null}
+        <QueueCardActions card={card} notify={props.notify} />
         <SessionButton
           taskKey={card.task.key}
           project={card.project}
@@ -351,6 +362,11 @@ function Board(props: {
   // Only a card of the Backlog shows the analyzer's icon, and only on a board of one project.
   const analysisOf = (card: Card) =>
     card.kind === "task" && card.column === "backlog" && one !== undefined ? analysis : undefined;
+  // The Queue of the one project on the board (TASK-NBWQ): its switches, its Dispatcher, its holds.
+  const [queueView, setQueueView] = useQueueView(one, data.projects);
+  const autostartOf =
+    one === undefined ? undefined : data.projects.find((p) => p.id === one)?.autostart;
+  const limits = useProjectLimits(one, data.projects);
   const backlogLane = (
     <BacklogLane
       project={one}
@@ -358,6 +374,11 @@ function Board(props: {
       count={board.cards.backlog.length}
       onView={setAnalysis}
       notify={data.notify}
+      hold={
+        one !== undefined && queueView !== undefined ? (
+          <BacklogHold project={one} view={queueView} onView={setQueueView} notify={data.notify} />
+        ) : null
+      }
     />
   );
   const key = (card: Card) =>
@@ -380,7 +401,7 @@ function Board(props: {
               >
                 {c?.title} <span class="ws-faint">{cards.length}</span>
               </button>
-              {id === "queue" ? head : null}
+              {id === "running" ? head : null}
               {id === "backlog" && one !== undefined ? backlogLane : null}
               {folded
                 ? null
@@ -410,12 +431,54 @@ function Board(props: {
       <Lane
         key={c.id}
         kind={c.id}
-        who={LANE_WHO[c.id].who}
+        who={
+          c.id === "queue"
+            ? queueView === undefined || !queueView.dispatcher.enabled
+              ? "Autostart"
+              : "Dispatcher"
+            : LANE_WHO[c.id].who
+        }
         tip={LANE_WHO[c.id].tip}
         title={c.title}
         count={board.cards[c.id].length}
+        controls={
+          c.id === "queue" && one !== undefined && queueView !== undefined ? (
+            <QueueLaneControls
+              project={one}
+              view={queueView}
+              onView={setQueueView}
+              notify={data.notify}
+            />
+          ) : null
+        }
       >
-        {c.id === "queue" ? head : null}
+        {c.id === "queue" && one !== undefined && queueView !== undefined ? (
+          <DispatcherLine
+            project={one}
+            view={queueView}
+            onView={setQueueView}
+            notify={data.notify}
+          />
+        ) : null}
+        {c.id === "running" ? (
+          <>
+            {head}
+            <RunningLimit
+              project={one}
+              autostart={autostartOf}
+              limits={limits}
+              notify={data.notify}
+            />
+          </>
+        ) : null}
+        {c.id === "waiting" ? (
+          <WaitingLimit
+            project={one}
+            autostart={autostartOf}
+            limits={limits}
+            notify={data.notify}
+          />
+        ) : null}
       </Lane>
     ),
   );
@@ -566,8 +629,8 @@ function ProjectStart(props: { project: string; notify: (text: string, ok: boole
 /** Who works each column besides the Backlog, and what its ⓘ says. */
 const LANE_WHO: Record<Exclude<Column, "backlog">, { who: string; tip: string }> = {
   queue: {
-    who: "Prioritizer",
-    tip: "What the node starts next, in order. Until the prioritizer comes, the start rules put the ready tasks here.",
+    who: "Autostart",
+    tip: "What the node starts next, in order. When fewer than min tasks are queued, Autostart takes ready tasks of the Backlog up to size; with the Dispatcher on, an agent analyzes them and chooses and orders by your rules.",
   },
   running: { who: "Agents", tip: "The runs whose agents work now." },
   waiting: {

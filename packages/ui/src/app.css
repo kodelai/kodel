@@ -10995,3 +10995,46 @@ body:has(.ws.phone) {
   color: var(--ws-wait);
   text-decoration: none;
 }
+
+/* The Queue's controls in the lanes (TASK-NBWQ). */
+.ws-lane-sw {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+.ws-lane-swl {
+  font-size: 11px;
+  color: var(--ws-faint, #8a8f98);
+}
+.ws-limit {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--ws-faint, #8a8f98);
+}
+.ws-limit b {
+  color: var(--ws-text, inherit);
+}
+.ws-limit.full b {
+  color: var(--ws-warn, #e3a33b);
+}
+.ws-limit-b {
+  width: 18px;
+  height: 18px;
+  line-height: 16px;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid var(--ws-line, #333);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.ws-limit-b:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.ws-held {
+  font-size: 11px;
+}
