@@ -43,6 +43,10 @@ What opens beside the centre (a task, a run, a file, a step, a workspace) opens 
   column and the line between stacked panels are dragged to resize them. When the window gets narrower, the columns
   shrink, then the last ones stack; kodel never splits them back by itself.
 - A tab is named by what it opened with. The head names what it shows now.
+- **The panels belong to the page they were opened on.** Each session of a manager or a worker, each task screen and each
+  project's settings has its own set; going to another page hides this one's and shows that page's own, and a page
+  with none opens bare. A session started from the board takes the panels opened there. The sets are kept on this
+  device for each node.
 - Below 1000 px the panels lie over the centre.
 
 ## Phone

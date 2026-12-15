@@ -19,17 +19,23 @@ import type { NodeMenu } from "./node-menu";
 import { NodeSwitchTop } from "./node-switch-top";
 import { type PanelHead, Panels, type RefWords } from "./panels";
 import {
+  adoptPage,
   CENTER_MIN,
   closeRef,
+  decodeLayouts,
   EMPTY,
+  encodeLayouts,
   fit,
   type Layout,
   openFromMain,
   openInside,
   PANEL_MIN,
+  type PageLayouts,
+  pageKeyOf,
   panelsOf,
   roomForPanel,
   shownAnywhere,
+  switchPage,
   usedWidth,
 } from "./panels-model";
 import {
@@ -83,6 +89,8 @@ import {
   type ProjectFilter,
   projectOfRun,
   runStateText,
+  SESSION_STARTED_EVENT,
+  type SessionStartedDetail,
   settingsHash,
   slugTaskProjects,
   stepRefOf,
@@ -97,22 +105,6 @@ import {
 import { FilesPanel, HistoryPanel, WorkspaceFileView } from "./workspace-windows";
 
 /** The width of the left column, as a person drags it; kept on this device. The panels keep their own widths. */
-/** The panels kept for a node, or none when what is kept is not a layout (another version wrote it, or nothing). */
-function readLayout(key: string): Layout {
-  try {
-    const raw = localStorage.getItem(key);
-    if (raw === null) return EMPTY;
-    const kept = JSON.parse(raw) as Partial<Layout>;
-    const ok =
-      Array.isArray(kept.cols) &&
-      typeof kept.seq === "number" &&
-      kept.cols.every((c) => Array.isArray((c as { panels?: unknown }).panels));
-    return ok ? (kept as Layout) : EMPTY;
-  } catch {
-    return EMPTY;
-  }
-}
-
 const WIDTHS_KEY = "kodel.workspace.widths";
 const LEFT = { initial: 256, min: 180, max: 480 };
 const clampTo = (limits: { min: number; max: number }, value: number) =>
@@ -1064,14 +1056,47 @@ export function Workspace(props: {
       : window.innerWidth <= 1000
         ? Math.max(PANEL_MIN, Math.floor(window.innerWidth * 0.92))
         : window.innerWidth - widthsRef.current.left - CENTER_MIN;
-  // The panels open on this node are kept in the page's storage: a reload, an update of the app or a screen folded
-  // to the phone's opens them again. The window the address names is shown among them.
+  // The panels of each page (a session, a task, a project's settings) are kept in the page's storage: a reload, an
+  // update of the app or a screen folded to the phone's opens them again. The window the address names is shown among
+  // them. `layout` is the panels of `owner`, the page they were opened on.
   const layoutKey = `kodel.panels.${props.node ?? ""}`;
+  const pageKey = pageKeyOf(route);
+  const pagesRef = useRef<PageLayouts>({});
+  const owner = useRef(pageKey);
   const [layout, setLayout] = useState<Layout>(() => {
-    const kept = readLayout(layoutKey);
+    pagesRef.current = decodeLayouts(localStorage.getItem(layoutKey));
+    const kept = pagesRef.current[pageKey] ?? EMPTY;
     const first = windowOf(start);
     return first === undefined ? kept : openFromMain(kept, first, {}, roomNow());
   });
+  const saveLayouts = (now: Layout) => {
+    const { [owner.current]: _own, ...others } = pagesRef.current;
+    try {
+      localStorage.setItem(
+        layoutKey,
+        encodeLayouts(now.cols.length > 0 ? { ...others, [owner.current]: now } : others),
+      );
+    } catch {
+      // Kept for this page only.
+    }
+  };
+  const saveRef = useRef(saveLayouts);
+  saveRef.current = saveLayouts;
+  // A run opened from a task's panel: the click that did it, for the panel the task screen opens it in.
+  const runClick = useRef<{ shift: boolean } | "phone">();
+  // The task screen shows its run in a panel beside it, where the centre keeps room for the feed.
+  const withRunPanel = (l: Layout): Layout => {
+    if (route.kind !== "work") return l;
+    const click = runClick.current;
+    runClick.current = undefined;
+    // A phone has room for the feed alone: the task screen opens bare, and what the page left keeps its own set.
+    if (click === "phone") return EMPTY;
+    const win: WinRef = { kind: "run", id: route.run, project: route.project };
+    if (shownAnywhere(l, win)) return l;
+    if (click !== undefined) return openFromMain(l, win, click, roomNow());
+    if (!roomForPanel(l, window.innerWidth - widthsRef.current.left)) return l;
+    return openFromMain(l, win, {}, roomNow());
+  };
   // Set when the node changed: the layout drawn then is still the last node's, and is not saved under the new one.
   const nodeSwitched = useRef(false);
   useEffect(() => {
@@ -1079,12 +1104,31 @@ export function Workspace(props: {
       nodeSwitched.current = false;
       return;
     }
-    try {
-      localStorage.setItem(layoutKey, JSON.stringify(layout));
-    } catch {
-      // Kept for this page only.
-    }
+    saveLayouts(layout);
   }, [layout, layoutKey]);
+  // Another page: the panels shown stay with the page they were opened on, and the new page shows its own.
+  useEffect(() => {
+    if (owner.current === pageKey) return;
+    const next = switchPage(pagesRef.current, owner.current, layoutRef.current, pageKey);
+    pagesRef.current = next.pages;
+    owner.current = pageKey;
+    // The task screen opens its run's panel at once; the width is the new window's, so what was kept at another width
+    // is fitted to it.
+    setLayout(fit(withRunPanel(next.layout), roomNow()));
+  }, [pageKey]);
+  // A session started on the board has its id: the panels opened there go with it, and the board is empty again.
+  useEffect(() => {
+    const onStarted = (e: Event) => {
+      const d = (e as CustomEvent<SessionStartedDetail>).detail;
+      if (!d || owner.current !== "home") return;
+      const to = pageKeyOf(d.route);
+      pagesRef.current = adoptPage(pagesRef.current, "home", layoutRef.current, to);
+      owner.current = to;
+      saveRef.current(layoutRef.current);
+    };
+    window.addEventListener(SESSION_STARTED_EVENT, onStarted);
+    return () => window.removeEventListener(SESSION_STARTED_EVENT, onStarted);
+  }, []);
   const [filter, setFilterState] = useState<ProjectFilter>({ all: true });
   const routeRef = useRef(route);
   routeRef.current = route;
@@ -1161,7 +1205,9 @@ export function Workspace(props: {
     shownNode.current = props.node;
     firstWindow.current = undefined;
     nodeSwitched.current = true;
-    setLayout(readLayout(layoutKey));
+    pagesRef.current = decodeLayouts(localStorage.getItem(layoutKey));
+    owner.current = pageKeyOf(routeRef.current);
+    setLayout(fit(pagesRef.current[owner.current] ?? EMPTY, roomNow()));
     setFilterState({ all: true });
   }, [props.node]);
 
@@ -1219,15 +1265,8 @@ export function Workspace(props: {
   const brokenOpen = filter.all
     ? undefined
     : data?.projects.find((p) => p.id === filter.project && !isServed(p));
-  // The task screen opens its run's panel beside it, where the centre keeps room for the feed.
-  const workKey = route.kind === "work" ? `${route.project}\u0000${route.run}` : "";
-  useEffect(() => {
-    if (route.kind !== "work") return;
-    const win: WinRef = { kind: "run", id: route.run, project: route.project };
-    if (shownAnywhere(layoutRef.current, win)) return;
-    if (!roomForPanel(layoutRef.current, window.innerWidth - widthsRef.current.left)) return;
-    setLayout((l) => openFromMain(l, win, {}, roomNow()));
-  }, [workKey]);
+  // The page the address opened is the task screen: its run's panel opens too (a later arrival is `pageKey`'s effect).
+  useEffect(() => setLayout(withRunPanel), []);
   const runWindow: RunWindowToggle = (() => {
     if (route.kind !== "work") return { state: "closed", flip: () => undefined };
     const win: WinRef = { kind: "run", id: route.run, project: route.project };
@@ -1239,12 +1278,24 @@ export function Workspace(props: {
         ),
     };
   })();
-  // A task's panel opens the feed of one of its runs in the centre, and the run in the panel (deeper, or with ⌘ in a
-  // panel of its own).
+  // A task's panel opens the feed of one of its runs in the centre, and the run in a panel of the task screen: the
+  // panels of the page this click leaves stay as they are.
   const openRun = (project: string, run: string) => {
-    // A phone has room for the feed alone: the panels give way to it.
-    if (matchMedia(WIDE_QUERY).matches) openRef({ kind: "run", id: run, project });
-    else setLayout(EMPTY);
+    const click = lastClick.current;
+    lastClick.current = undefined;
+    const here = routeRef.current;
+    const onIt = here.kind === "work" && here.project === project && here.run === run;
+    if (!matchMedia(WIDE_QUERY).matches) {
+      if (onIt) setLayout(EMPTY);
+      else runClick.current = "phone";
+    } else {
+      const shift = click !== undefined && Date.now() - click.at < 1500 && click.shift;
+      if (onIt) {
+        // Already on that task screen: no page change brings the panel, so it opens now.
+        const win: WinRef = { kind: "run", id: run, project };
+        setLayout((l) => (shownAnywhere(l, win) ? l : openFromMain(l, win, { shift }, roomNow())));
+      } else runClick.current = { shift };
+    }
     location.hash = workHash(project, run);
   };
 

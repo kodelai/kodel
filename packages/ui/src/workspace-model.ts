@@ -36,6 +36,12 @@ export type WsTarget =
   | { task: string; project?: string }
   | { run: string; project: string };
 
+/** Sent when a session started on the board has its id, before the address names it: the board's panels go to it. */
+export const SESSION_STARTED_EVENT = "kodel:session-started";
+export interface SessionStartedDetail {
+  route: Extract<WsRoute, { kind: "manager" | "worker" }>;
+}
+
 /** The address of a pipeline of `project`. */
 export const pipelineHash = (project: string, name: string): string =>
   `#/pipeline/${encodeURIComponent(project)}/${encodeURIComponent(name)}`;
