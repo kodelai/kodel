@@ -219,8 +219,7 @@ describe("mstart the web UI's start and stop", () => {
         warnings: [
           {
             why: "full",
-            reason:
-              "the project's agents.max_open is reached: 1 of 1 runs with an agent are open",
+            reason: "the project's agents.max_open is reached: 1 of 1 runs with an agent are open",
           },
           { why: "conflict", reason: "T-1 conflicts with T-9, which has a run" },
         ],

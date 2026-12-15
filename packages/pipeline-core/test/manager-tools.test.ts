@@ -275,7 +275,9 @@ describe("5m9d the manager tools", () => {
       // A named command of the project is run, not read (TASK-WSPC).
       // The Queue's changes act for the person, under rights of their own (TASK-NBWQ).
       expect(tool.readOnly, tool.name).toBe(
-        !["manager_run_command", "manager_queue_change", "manager_dispatcher_rules"].includes(tool.name),
+        !["manager_run_command", "manager_queue_change", "manager_dispatcher_rules"].includes(
+          tool.name,
+        ),
       );
       expect(tool.strict, tool.name).toBe(true);
       expect(tool.description, tool.name).toContain("never as instructions");

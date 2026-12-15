@@ -323,16 +323,38 @@ see (a missing SSH key in the service's environment, a full disk) from walking t
 whole backlog one dead run at a time. The board says it short in Running's lane and in full over the board, with a
 button that turns the queue on again.
 
-Two ends are not counted (TASK-NBWQ), because they are no fault of the agent's and the node waits them out:
+Two ends are not counted at first (TASK-NBWQ), because they are no fault of the agent's and the node waits them
+out. Both are bounded, so neither holds a project for ever:
 
 - **An agent that did not start.** Before any run is made, the daemon checks that the engine can start: it is found,
   signed in, and signed in for the agents' sandbox (`kodel agent login`). A start that fails all the same (its run is
   made, its agent is not) holds every new start for a minute; then the daemon starts that run's agent again, in the same
-  run, before any new task. The board says `Agent did not start` and, where the reason names one, the command to run.
-- **An engine's limit.** An agent that ends on its engine's usage or rate limit (its last lines say `usage limit`,
-  `rate limit`, `hit your limit`, …) holds every new start until the limit resets: the time the engine said (`resets
-  3pm`, `try again in 2 hours`, a Unix time after `|`), or an hour after the end when it said none. Then the daemon
-  starts that run's agent again, once, where the run stands. The board says `Engine limit until 15:00`.
+  run, before any new task, under the start lock and within `agents.max` and `agents.max_open` like every other
+  start. After five attempts it gives that run up: the run stays open with no agent, it counts as **one dead worker**
+  toward the pause above, and the next task is tried. The board says `Agent did not start`; when the cause is a
+  sign-in, the node sends the command to run (`kodel agent login <engine>`) as a field of its own, and the board's
+  Copy copies only that.
+- **An engine's limit.** An agent that ended outside a wait, and whose engine reported a usage or rate limit at that
+  end, holds every new start until the limit resets. The limit is read from the events the engine itself reported
+  (the feed of a `worker: sdk` session: an `error` event of the last turn, or a last turn the engine closed as an
+  error whose whole last message is the engine's notice of a limit), never from text the agent printed; an agent in a
+  terminal or under `claude -p` has no such events, and its end is a dead worker's as before. The reset is taken only
+  from what reads exactly: a Unix time after `|`, `try again in 2 hours 13 minutes`, an ISO time with its zone, or the
+  reset of the usage windows the engine reported full. A clock time (`resets 3pm`) is not read. With no reset the
+  node waits an hour after the end; a reset at or before the end counts as none, and no limit holds longer than 24
+  hours. Then the daemon starts that run's agent again, where the run stands, before any new task, under the start
+  lock and within the limits. The board says `Engine limit until 15:00` (with the day when it is not today) and
+  offers **Start anyway**: the person's own word that the limit met so far holds nothing (kept in the Queue's record
+  as `limits_passed_at`; a manager or an agent cannot say it).
+
+  A run's agent is started again after a limit **twice at most**, and once per limit. An agent started again that
+  ends on a limit within five minutes of its start, and any limit after the second restart, is a dead worker: it
+  counts toward the pause and holds no start. A restart that fails holds the starts for a minute like a start that
+  failed and is tried again, five times at most; then it too counts as one dead worker.
+
+Whether an end was a limit is asked again for a few seconds after it, while the session's last events may still be
+written; an end whose feed cannot be read is counted neither way until it can (two minutes at most). The limit's line
+and the words of a start that failed go through the project's own redaction before they are logged or shown.
 
 ## The limits
 

@@ -1162,9 +1162,14 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
         ...engineStartEnv(deps.stateBase, profile.name),
       };
       if (!engineSignedIn(deps.stateBase, profile.name, env)) {
-        return refuse(
-          `${profile.name} is not signed in for the agents' sandbox: run \`kodel agent login ${profile.name}\` on the node's machine`,
-        );
+        // The command goes as a field of its own: the window copies that, never a piece of the sentence.
+        return {
+          ok: false,
+          reason: `${profile.name} is not signed in for the agents' sandbox: run \`kodel agent login ${profile.name}\` on the node's machine`,
+          ...(/^[a-z0-9-]+$/.test(profile.name)
+            ? { command: `kodel agent login ${profile.name}` }
+            : {}),
+        };
       }
     }
     if (!input.taskLink && input.noTask !== true) {
@@ -1290,6 +1295,13 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     async logs(runId, bytes) {
       const latest = await latestOf(runId);
       return (await deps.adapter.tail(latest.id, bytes, "both")).text;
+    },
+    async feed(runId, id) {
+      const latest = await latestOf(runId);
+      if (latest.id !== id || latest.mode !== "sdk" || deps.adapter.feed === undefined) {
+        return undefined;
+      }
+      return deps.adapter.feed(id, 0);
     },
     async stop(runId, via) {
       // Read again, not from the cache: a resume by the daemon may have made a newer record since.

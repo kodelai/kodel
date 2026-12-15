@@ -13,10 +13,10 @@ import type { Card } from "./board-model";
 import { useClient } from "./context";
 import { Icon } from "./icons";
 import { Picker } from "./picker";
-import { type CardAct, cardItems, type MenuItem, queueChangeOf } from "./queue-model";
+import { type CardAct, cardItems, keyAct, type MenuItem, queueChangeOf } from "./queue-model";
 import { InfoTip, SectionHead } from "./settings-frame";
 import { sessionText, useOpenSession, useStart } from "./start";
-import { Switch } from "./ui";
+import { Modal, Switch } from "./ui";
 import { settingsHash } from "./workspace-model";
 
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -328,14 +328,17 @@ export function BacklogHold(props: {
 }
 
 /** The card's actions by card, for a key pressed over it and a card dropped on a column (`cardAct`). */
-const ACTS = new Map<string, (act: CardAct) => boolean>();
+const ACTS = new Map<string, (act: CardAct, via?: "key") => boolean>();
 
 /** The id the actions of a card are known by: its project and its task. */
 export const cardActId = (project: string, task: string) => `${project}\n${task}`;
 
-/** Does `act` to the card `id`, when the card can; false when it cannot (no such card, or not in its column). */
-export function cardAct(id: string, act: CardAct): boolean {
-  return ACTS.get(id)?.(act) ?? false;
+/**
+ * Does `act` to the card `id`, when the card can; false when it cannot (no such card, or not in its column). A start
+ * asked by a key (`via`) is confirmed in the window first: one letter must not start a run by itself.
+ */
+export function cardAct(id: string, act: CardAct, via?: "key"): boolean {
+  return ACTS.get(id)?.(act, via) ?? false;
 }
 
 /** The words of a hold on a card: who or what holds it, and that a click unholds it. */
@@ -358,6 +361,7 @@ export function CardActions(props: {
   const { card, notify } = props;
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
+  const [confirm, setConfirm] = useState(false);
   const starting = useStart(card.task.key, card.project, notify);
   const session = useOpenSession(
     card.task.key,
@@ -367,14 +371,22 @@ export function CardActions(props: {
     props.onOpened,
   );
   const items = cardItems(card);
-  const run = (act: CardAct): boolean => {
+  const run = (act: CardAct, via?: "key"): boolean => {
+    // Only what the card offers in its column: a key or a drop for another column's action does nothing.
+    if (
+      !items.some((i) => i.act === act) &&
+      act !== "menu" &&
+      queueChangeOf(card, act) === undefined
+    )
+      return false;
     if (act === "menu") {
       if (items.length === 0) return false;
       setOpen(true);
       return true;
     }
     if (act === "start") {
-      starting.start();
+      if (via === "key") setConfirm(true);
+      else starting.start();
       return true;
     }
     if (act === "session") {
@@ -394,7 +406,7 @@ export function CardActions(props: {
   const latest = useRef(run);
   latest.current = run;
   useEffect(() => {
-    const act = (a: CardAct) => latest.current(a);
+    const act = (a: CardAct, via?: "key") => latest.current(a, via);
     ACTS.set(id, act);
     return () => {
       if (ACTS.get(id) === act) ACTS.delete(id);
@@ -451,6 +463,34 @@ export function CardActions(props: {
           onClose={() => setOpen(false)}
         />
       ) : null}
+      {confirm ? (
+        <Modal
+          title={`Start ${card.task.key} now?`}
+          onClose={() => setConfirm(false)}
+          actions={
+            <>
+              <button type="button" class="ws-btn" onClick={() => setConfirm(false)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                class="ws-btn primary"
+                id="ws-start-confirm"
+                // biome-ignore lint/a11y/noAutofocus: the dialog was opened by a key; Enter confirms, Escape cancels
+                autoFocus
+                onClick={() => {
+                  setConfirm(false);
+                  starting.start();
+                }}
+              >
+                Start now
+              </button>
+            </>
+          }
+        >
+          <p>{card.task.title}: a run and its agent start now, past the order of the Queue.</p>
+        </Modal>
+      ) : null}
       {starting.sheet}
       {session.sheet}
     </span>
@@ -490,9 +530,9 @@ function CardMenu(props: {
     else if (e.key === "ArrowDown") buttons[(at + 1) % buttons.length]?.focus();
     else if (e.key === "ArrowUp") buttons[(at - 1 + buttons.length) % buttons.length]?.focus();
     else {
-      const picked = props.items.find(
-        (i) => i.key !== undefined && i.key.toLowerCase() === e.key.toLowerCase(),
-      );
+      // By the place of the key, as over a card: the same letters on every layout.
+      const act = keyAct(e);
+      const picked = props.items.find((i) => i.key !== undefined && i.act === act);
       if (picked === undefined) return;
       props.onPick(picked.act);
     }

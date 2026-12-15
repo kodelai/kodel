@@ -328,32 +328,47 @@ export interface QueueHead {
 export interface StopProblem {
   short: string;
   long: string;
-  /** What fixes it: turn the queue on again, or a command to run on the node's machine. */
-  action?: { kind: "resume" } | { kind: "command"; command: string };
+  /**
+   * What fixes it: turn the queue on again, a command to run on the node's machine (the node's own field, never a
+   * piece of its sentence), or start past an engine's limit.
+   */
+  action?: { kind: "resume" } | { kind: "command"; command: string } | { kind: "pass_limit" };
 }
 
-/** `15:04`: a time of this device. */
-const hhmm = (at: number): string => {
+const two = (n: number): string => String(n).padStart(2, "0");
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** `15:04`, or `16 Dec 15:04` when that is not today: a time of this device. */
+export const timeWords = (at: number, now: number): string => {
   const d = new Date(at);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const today = new Date(now);
+  const time = `${two(d.getHours())}:${two(d.getMinutes())}`;
+  const same =
+    d.getFullYear() === today.getFullYear() &&
+    d.getMonth() === today.getMonth() &&
+    d.getDate() === today.getDate();
+  return same ? time : `${d.getDate()} ${MONTHS[d.getMonth()] ?? ""} ${time}`;
 };
 
-/** The command a reason names in backquotes (`kodel agent login claude`), if it names one. */
-const commandIn = (text: string): string | undefined => /`(kodel [^`]+)`/.exec(text)?.[1];
+/** The command the node names for the person, only in the shape it may have; anything else is not offered to copy. */
+const commandOf = (command: string | undefined): string | undefined =>
+  command !== undefined && /^kodel agent login [a-z0-9-]+$/.test(command) ? command : undefined;
 
 /** The board's words for why a project's starts stop, from the node's: short for the lane, whole for the banner. */
-export function stopProblem(a: AutostartView): StopProblem | undefined {
+export function stopProblem(a: AutostartView, now: number = Date.now()): StopProblem | undefined {
   const stop = a.stop;
   if (stop?.kind === "limit") {
-    const until = stop.until === undefined ? "" : ` until ${hhmm(stop.until)}`;
+    const until = stop.until === undefined ? "" : ` until ${timeWords(stop.until, now)}`;
     return {
       short: `Engine limit${until}`,
       long: `An agent hit its engine's usage limit: ${stop.line}. Nothing new starts${until}; then the node starts that agent again by itself.`,
+      action: { kind: "pass_limit" },
     };
   }
   if (stop?.kind === "launch") {
-    const command = commandIn(stop.line);
-    const again = stop.until === undefined ? "" : ` It is tried again at ${hhmm(stop.until)}.`;
+    const command = commandOf(stop.command);
+    const again =
+      stop.until === undefined ? "" : ` It is tried again at ${timeWords(stop.until, now)}.`;
     return {
       short: "Agent did not start",
       long: `The last agent did not start: ${stop.line.replace(/^the agent's command was not started: /, "")}.${again} No new task starts until it does.`,
@@ -369,7 +384,7 @@ export function stopProblem(a: AutostartView): StopProblem | undefined {
   }
   const why = a.why;
   if (why === undefined) return undefined;
-  const command = commandIn(why);
+  const command = stop?.kind === "blocked" ? commandOf(stop.command) : undefined;
   const signIn = /(\w+) is not signed in for the agents' sandbox/.exec(why);
   // A reason short enough for the lane is said as it is; a long one gets a few words, and the whole of it in the banner.
   const shortWhy = why.replace(/; nothing is started$/, "");

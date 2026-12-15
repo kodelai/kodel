@@ -54,7 +54,7 @@ import { Picker } from "./picker";
 import { type PluginBanner, pluginBanner } from "./plugins-model";
 import { isServed } from "./projects";
 import { PromptBox } from "./prompt-box";
-import { keyAct } from "./queue-model";
+import { type DropZone, dropRefused, dropZones, keyAct, ZONE_ACT, zoneWords } from "./queue-model";
 import {
   BacklogHold,
   CardActions,
@@ -174,26 +174,34 @@ const hasRef = (refs: readonly ManagerRef[], project: string, task: string) =>
   refs.some((r) => r.project === project && r.task === task);
 
 /**
- * A key over a task's card does its action (Q, N, E, B, H, S, "." for its menu): the card under the pointer, or the one
- * that holds the focus. A key typed in a field, or with a modifier, is the field's.
+ * A key over a task's card does its action (Q, N, E, B, H, S, "." for its menu): the card that holds the focus, else
+ * the one under the pointer at the moment of the key (the board moves under a pointer that stands still, so the card
+ * is looked up then, never remembered). A key typed in a field, with a modifier, held down, or while a dialog or a
+ * menu is open is not the card's.
  */
 function useCardKeys() {
   useEffect(() => {
-    let hovered: HTMLElement | null = null;
+    let at: { x: number; y: number } | undefined;
     const move = (e: PointerEvent) => {
-      hovered = (e.target as HTMLElement | null)?.closest?.("[data-card]") ?? null;
+      at = { x: e.clientX, y: e.clientY };
     };
     const key = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target?.closest?.("input, textarea, select, [contenteditable], [role=menu], .modal"))
         return;
+      if (document.querySelector("[role=dialog], [role=alertdialog], [role=menu], .modal")) return;
       const act = keyAct(e);
       if (act === undefined) return;
-      const el = target?.closest?.<HTMLElement>("[data-card]") ?? hovered;
+      const focused = document.activeElement?.closest?.<HTMLElement>("[data-card]");
+      const under =
+        at === undefined
+          ? document.querySelector<HTMLElement>("[data-card]:hover")
+          : document.elementFromPoint(at.x, at.y)?.closest<HTMLElement>("[data-card]");
+      const el = focused ?? under;
       const project = el?.dataset.project;
       const card = el?.dataset.card;
       if (project === undefined || card === undefined) return;
-      if (cardAct(cardActId(project, card), act)) e.preventDefault();
+      if (cardAct(cardActId(project, card), act, "key")) e.preventDefault();
     };
     document.addEventListener("pointermove", move, { passive: true });
     document.addEventListener("keydown", key);
@@ -204,30 +212,13 @@ function useCardKeys() {
   }, []);
 }
 
-/** A task's card being dragged: from which column. */
+/** A task's card being dragged: from which column, and whether it is pinned there. */
 interface Drag {
   project: string;
   key: string;
   from: Column;
+  pinned: boolean;
 }
-
-/** Where a card may be dropped, by the column it comes from (TASK-NBWQ): the Queue's two halves, the Backlog, Running. */
-type DropZone = "next" | "end" | "backlog" | "running";
-
-function dropZones(from: Column): DropZone[] {
-  if (from === "backlog") return ["next", "end", "running"];
-  if (from === "queue") return ["next", "end", "backlog", "running"];
-  return [];
-}
-
-const ZONE_WORDS: Record<DropZone, string> = {
-  next: "Queue next",
-  end: "Queue last",
-  backlog: "Back to Backlog",
-  running: "Start now",
-};
-
-const ZONE_ACT = { next: "next", end: "end", backlog: "backlog", running: "start" } as const;
 
 /** A task of the Backlog or the Queue that the person moves: one that waits for an approval stays. */
 const movable = (card: Card): card is Extract<Card, { kind: "task" }> =>
@@ -238,7 +229,8 @@ const movable = (card: Card): card is Extract<Card, { kind: "task" }> =>
 /** The drop zones over a column while a card is dragged: the Queue in two halves, the others whole. */
 function DropZones(props: { column: Column; drag: Drag; onDrop: (zone: DropZone) => void }) {
   const [over, setOver] = useState<DropZone | undefined>(undefined);
-  const allowed = dropZones(props.drag.from);
+  const from = { column: props.drag.from, pinned: props.drag.pinned };
+  const allowed = dropZones(from);
   const zones: DropZone[] =
     props.column === "queue"
       ? ["next", "end"]
@@ -269,7 +261,7 @@ function DropZones(props: { column: Column; drag: Drag; onDrop: (zone: DropZone)
             props.onDrop(zone);
           }}
         >
-          {ZONE_WORDS[zone]}
+          {zoneWords(zone, from)}
         </div>
       ))}
     </div>
@@ -381,7 +373,12 @@ function CardView(props: {
         if (props.onDrag === undefined || card.kind !== "task" || !movable(card)) return;
         e.dataTransfer?.setData("text/plain", `${card.project} ${card.task.key}`);
         if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
-        props.onDrag({ project: card.project, key: card.task.key, from: card.column });
+        props.onDrag({
+          project: card.project,
+          key: card.task.key,
+          from: card.column,
+          pinned: card.pinned === true,
+        });
       }}
       onDragEnd={() => props.onDrag?.(undefined)}
     >
@@ -471,6 +468,26 @@ function Board(props: {
       });
     return { cards: boardOf(projects), head: queueHead(projects, filter.all) };
   }, [data.projects, data.runs, filter, tasks]);
+  // A drag that ends anywhere ends here too: a card dropped outside the board, a drag the browser cancelled, or a
+  // card the board took away while it was dragged (it started, someone else queued it) leave no zones behind.
+  const dragging = drag !== undefined;
+  useEffect(() => {
+    if (!dragging) return;
+    const end = () => setDrag(undefined);
+    document.addEventListener("dragend", end);
+    document.addEventListener("drop", end);
+    return () => {
+      document.removeEventListener("dragend", end);
+      document.removeEventListener("drop", end);
+    };
+  }, [dragging]);
+  useEffect(() => {
+    if (drag === undefined) return;
+    const there = board.cards[drag.from].some(
+      (c) => c.kind === "task" && c.project === drag.project && c.task.key === drag.key,
+    );
+    if (!there) setDrag(undefined);
+  }, [board, drag]);
   const head = <QueueHeadView head={board.head} notify={data.notify} />;
   // The analyzer speaks for one project: on a board of every project its line and words are left out.
   const one = filter.all ? undefined : filter.project;
@@ -639,7 +656,10 @@ function Board(props: {
                 onDrop={(zone) => {
                   const d = drag;
                   setDrag(undefined);
-                  cardAct(cardActId(d.project, d.key), ZONE_ACT[zone]);
+                  // A drop that changes nothing says so: the card moved or changed while it was dragged.
+                  if (!cardAct(cardActId(d.project, d.key), ZONE_ACT[zone])) {
+                    data.notify(dropRefused(d.key, zone), false);
+                  }
                 }}
               />
             )}
@@ -775,6 +795,26 @@ function StopBanner(props: {
           }}
         >
           Turn the queue on
+        </button>
+      ) : action?.kind === "pass_limit" ? (
+        <button
+          type="button"
+          class="ws-btn"
+          id="ws-stop-pass-limit"
+          disabled={busy}
+          title="Start the tasks now and start that agent again, without waiting for the limit; an agent that meets the limit again stops the starts again"
+          onClick={() => {
+            setBusy(true);
+            api
+              .changeQueue({ pass_limit: true }, props.project)
+              .then(() => props.notify("The node starts again at its next look", true))
+              .catch((e: unknown) =>
+                props.notify(`The limit could not be passed: ${String(e)}`, false),
+              )
+              .finally(() => setBusy(false));
+          }}
+        >
+          Start anyway
         </button>
       ) : action?.kind === "command" ? (
         <span class="ws-stopban-cmd">

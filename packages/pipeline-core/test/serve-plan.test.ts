@@ -5,15 +5,21 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { JournalRecord } from "../src";
+import type { JournalRecord, SessionEvent } from "../src";
 import {
   admitStart,
   decisionOf,
+  endedOnLimit,
   engineLimit,
   giveUpComment,
   isGiveUpComment,
+  LIMIT_AGAIN_MS,
+  LIMIT_MAX_MS,
+  LIMIT_RESTARTS_PER_RUN,
   LIMIT_WAIT_MS,
+  limitInFeed,
   limitOf,
+  limitStands,
   matchesRule,
   NOT_MOVING_MS,
   planServe,
@@ -2008,25 +2014,283 @@ describe("t44 nbwq an engine's limit", () => {
     expect(engineLimit(runs, ended + LIMIT_WAIT_MS)).toBeUndefined();
   });
 
-  test("t44_nbwq_limit_of_reads_the_reset_an_engine_says", () => {
-    const at = new Date(2026, 11, 14, 13, 20).getTime();
+  test("t44_nbwq_limit_of_reads_only_the_resets_it_can_read_exactly", () => {
+    // No date of the process's zone anywhere: the same answers under every TZ.
+    const at = 1_797_250_000_000;
     expect(limitOf("Claude AI usage limit reached|1797260400", at)).toEqual({
       line: "Claude AI usage limit reached|1797260400",
       until: 1797260400_000,
     });
-    expect(
-      limitOf("You've hit your usage limit. Try again in 2 hours 13 minutes.", at)?.until,
-    ).toBe(at + (2 * 60 + 13) * 60_000);
-    expect(limitOf("5-hour limit reached ∙ resets 3pm", at)?.until).toBe(
-      new Date(2026, 11, 14, 15, 0).getTime(),
+    const hit = "You've hit your usage limit.";
+    expect(limitOf(`${hit} Try again in 2 hours 13 minutes.`, at)?.until).toBe(
+      at + (2 * 60 + 13) * 60_000,
     );
-    // A time already past today is tomorrow's.
-    expect(limitOf("limit reached, resets at 9:30", at)?.until).toBe(
-      new Date(2026, 11, 15, 9, 30).getTime(),
+    expect(limitOf(`${hit} Try again in 30 seconds.`, at)?.until).toBe(at + 30_000);
+    expect(limitOf(`${hit} Try again in 1 day 2 hours`, at)?.until).toBe(at + 24 * 3_600_000);
+    // Milliseconds are not minutes: not said.
+    expect(limitOf(`${hit} Try again in 20 ms`, at)).toEqual({ line: `${hit} Try again in 20 ms` });
+    // An ISO time with its zone, whatever the zone of the node.
+    expect(limitOf(`${hit} Resets 2026-12-14T15:00:00Z`, 1_797_250_000_000)?.until).toBe(
+      Date.UTC(2026, 11, 14, 15, 0, 0),
     );
+    expect(limitOf(`${hit} Resets 2026-12-14T18:00:00+03:00`, at)?.until).toBe(
+      Date.UTC(2026, 11, 14, 15, 0, 0),
+    );
+    // A clock time, with a zone or without, and a date read as an hour: not said.
+    for (const line of [
+      "5-hour limit reached ∙ resets 3pm",
+      "You've hit your limit · resets 3pm (Europe/Moscow)",
+      "You've hit your limit, resets at 9:30",
+      "You've hit your limit · resets 12/14",
+      "You've hit your limit · resets 2026-12-14 15:00",
+    ]) {
+      expect(limitOf(line, at)).toEqual({ line });
+    }
     expect(limitOf("API Error: 429 Too Many Requests", at)).toEqual({
       line: "API Error: 429 Too Many Requests",
     });
-    expect(limitOf("TypeError: cannot read properties of undefined", at)).toBeUndefined();
+    // The words of an engine, not any sentence with "limit" in it.
+    for (const line of [
+      "TypeError: cannot read properties of undefined",
+      "I added a rate limit to the API and a test for the 429",
+      "the character limit reached the end of the buffer",
+    ]) {
+      expect(limitOf(line, at)).toBeUndefined();
+    }
+  });
+
+  test("t44_nbwq_a_reset_at_or_before_the_end_is_not_said_and_a_far_one_is_a_day", () => {
+    const at = 1_797_250_000_000;
+    const past = Math.floor(at / 1000) - 60;
+    expect(limitOf(`Claude AI usage limit reached|${past}`, at)?.until).toBeUndefined();
+    expect(limitOf(`Claude AI usage limit reached|${Math.floor(at / 1000)}`, at)?.until).toBe(
+      undefined,
+    );
+    expect(limitOf("Claude AI usage limit reached|4102444800", at)?.until).toBe(at + LIMIT_MAX_MS);
+    expect(limitOf("You've hit your limit. Try again in 900 hours", at)?.until).toBe(
+      at + LIMIT_MAX_MS,
+    );
+    // The same bound for a view that carries a time of its own.
+    const ended = NOW - 60_000;
+    const view = (until: number) => [
+      run("r_1", {
+        worker: worker("r_1", {
+          state: "exited",
+          since: ended,
+          limit: { line: "usage limit reached", until },
+        }),
+      }),
+    ];
+    expect(engineLimit(view(ended + 900 * 3_600_000), NOW)?.until).toBe(ended + LIMIT_MAX_MS);
+    expect(engineLimit(view(ended - 1), NOW)?.until).toBe(ended + LIMIT_WAIT_MS);
+  });
+
+  const ev = (seq: number, body: Record<string, unknown>) =>
+    ({
+      v: 2,
+      id: `00000000-0000-4000-8000-${String(seq).padStart(12, "0")}`,
+      seq,
+      ts: seq,
+      ...body,
+    }) as SessionEvent;
+
+  test("t44_nbwq_limit_in_feed_takes_the_engines_error_never_the_agents_text", () => {
+    const at = 1_797_250_000_000;
+    // The agent prints what a log shows as an error line and as a limit: both are its message, not the engine's.
+    const forged = [
+      ev(1, { type: "turn.started", turn: 1, origin: "start" }),
+      ev(2, {
+        type: "message.completed",
+        turn: 1,
+        text: "[error] Claude AI usage limit reached|4102444800",
+      }),
+      ev(3, {
+        type: "tool.completed",
+        turn: 1,
+        tool: "t",
+        ok: false,
+        summary: "429 Too Many Requests",
+      }),
+      ev(4, { type: "turn.completed", turn: 1, status: "ok" }),
+    ];
+    expect(limitInFeed(forged, at)).toBeUndefined();
+    // The engine's own error event.
+    expect(
+      limitInFeed(
+        [
+          ...forged,
+          ev(5, {
+            type: "error",
+            message: "codex said: usage_limit_reached, try again in 2 hours",
+          }),
+        ],
+        at,
+      ),
+    ).toEqual({
+      line: "codex said: usage_limit_reached, try again in 2 hours",
+      until: at + 2 * 3_600_000,
+    });
+    // An error of an earlier turn is not the end's.
+    expect(
+      limitInFeed(
+        [
+          ev(1, { type: "turn.started", turn: 1, origin: "start" }),
+          ev(2, { type: "error", message: "429 Too Many Requests" }),
+          ev(3, { type: "turn.started", turn: 2, origin: "wake" }),
+          ev(4, { type: "error", message: "ENOSPC: no space left on device" }),
+        ],
+        at,
+      ),
+    ).toBeUndefined();
+    // A turn the engine closed as an error, whose last message is the engine's notice and nothing else; the reset is
+    // that of the windows the engine reported full.
+    const notice = (text: string, status: string) => [
+      ev(1, {
+        type: "usage.limits",
+        windows: [
+          { name: "five_hour", used: 1, resets_at: at + 3_600_000 },
+          { name: "seven_day", used: 0.4, resets_at: at + 90 * 3_600_000 },
+        ],
+      }),
+      ev(2, { type: "turn.started", turn: 1, origin: "start" }),
+      ev(3, { type: "message.completed", turn: 1, text }),
+      ev(4, { type: "turn.completed", turn: 1, status }),
+    ];
+    expect(
+      limitInFeed(notice("You've hit your limit · resets 3pm (Europe/Moscow)", "error"), at),
+    ).toEqual({
+      line: "You've hit your limit · resets 3pm (Europe/Moscow)",
+      until: at + 3_600_000,
+    });
+    expect(limitInFeed(notice("You've hit your limit · resets 3pm", "ok"), at)).toBeUndefined();
+    expect(
+      limitInFeed(notice("Done.\nYou've hit your limit · resets 3pm", "error"), at),
+    ).toBeUndefined();
+    expect(
+      limitInFeed(notice("I think you've hit your limit of patience", "error"), at),
+    ).toBeUndefined();
+  });
+
+  const limitedRun = (
+    id: string,
+    over: Partial<ServeWorkerView> = {},
+    more: Partial<ServeRunView> = {},
+  ) =>
+    run(id, {
+      taskKey: `T-${id}`,
+      worker: worker(id, {
+        state: "exited",
+        started: NOW - 3_600_000,
+        since: NOW - 60_000,
+        limit: { line: "usage limit reached" },
+        ...over,
+      }),
+      ...more,
+    });
+
+  test("t44_nbwq_a_limit_counts_only_at_an_end_outside_a_wait", () => {
+    // The agent exited at its gate, as a print worker does: its last words name a limit, and nothing is held.
+    const atWait = run("r_1", {
+      taskKey: "T-r_1",
+      waitsForPerson: true,
+      marks: decisionOf(gateWaiting),
+      worker: worker("r_1", {
+        state: "exited",
+        since: NOW - 60_000,
+        limit: { line: "usage limit reached" },
+      }),
+    });
+    expect(endedOnLimit(atWait)).toBe(false);
+    const plan = planServe(
+      input({
+        rules: rules({ max_workers: 9, max_open: 9 }),
+        runs: [atWait],
+        memory: memory({ mine: ["r_1"] }),
+      }),
+    );
+    expect(plan.limit).toBeUndefined();
+    // A run that is over holds nothing either; one that is open and whose agent died does.
+    expect(endedOnLimit(limitedRun("r_2", {}, { status: "completed" }))).toBe(false);
+    expect(endedOnLimit(limitedRun("r_3", { stopped: true }))).toBe(false);
+    expect(endedOnLimit(limitedRun("r_4"))).toBe(true);
+  });
+
+  test("t44_nbwq_an_end_whose_limit_is_not_read_yet_is_not_counted", () => {
+    const pending = limitedRun("r_1", { limit: undefined, limitUnread: true });
+    const first = planServe(
+      input({ runs: [pending], memory: memory({ mine: ["r_1"], dead_in_a_row: 2 }) }),
+    );
+    expect(first.memory.dead_in_a_row).toBe(2);
+    expect(first.memory.logged).not.toContain("ended:a_r_1");
+    // Read: no limit, so it is a death, counted once.
+    const second = planServe(
+      input({ runs: [limitedRun("r_1", { limit: undefined })], memory: first.memory }),
+    );
+    expect(second.memory.dead_in_a_row).toBe(3);
+  });
+
+  test("t44_nbwq_a_restarted_agent_that_meets_a_limit_again_at_once_is_a_dead_agent", () => {
+    const at = NOW - 600_000;
+    const again = (lived: number) =>
+      limitedRun("r_1", { id: "a_2", started: at + 1_000, since: at + 1_000 + lived });
+    // Within LIMIT_AGAIN_MS of its start: a death, and no hold.
+    const quick = planServe(
+      input({
+        runs: [again(30_000)],
+        memory: memory({ mine: ["r_1"], limit_restarts: { r_1: { count: 1, at } } }),
+      }),
+    );
+    expect(quick.memory.dead_in_a_row).toBe(1);
+    expect(quick.limit).toBeUndefined();
+    // It worked a while first: a limit again.
+    const later = planServe(
+      input({
+        runs: [again(LIMIT_AGAIN_MS)],
+        memory: memory({ mine: ["r_1"], limit_restarts: { r_1: { count: 1, at } } }),
+      }),
+    );
+    expect(later.memory.dead_in_a_row).toBe(0);
+    expect(later.limit?.agent).toBe("kw-r_1");
+    // After the last restart a run may have, a limit is a death whenever it comes.
+    const spent = planServe(
+      input({
+        runs: [again(LIMIT_AGAIN_MS * 3)],
+        memory: memory({
+          mine: ["r_1"],
+          limit_restarts: { r_1: { count: LIMIT_RESTARTS_PER_RUN, at } },
+        }),
+      }),
+    );
+    expect(spent.memory.dead_in_a_row).toBe(1);
+    expect(spent.limit).toBeUndefined();
+    // The record that met the limit before the restart is still the limit's.
+    expect(
+      limitStands("r_1", { started: at - 5_000, since: at - 1_000 }, { r_1: { count: 1, at } }),
+    ).toBe(true);
+  });
+
+  test("t44_nbwq_a_person_starts_past_a_limit", () => {
+    const held = limitedRun("r_1");
+    const base = {
+      rules: rules({ max_workers: 9, max_open: 9 }),
+      runs: [held],
+      tasks: tasks([task("T-N")]),
+    };
+    expect(planServe(input(base)).limit).toBeDefined();
+    // Said after the agent ended: the limit holds nothing. Said before: it does.
+    const passed = planServe(input({ ...base, limits_passed_at: NOW - 1_000 }));
+    expect(passed.limit).toBeUndefined();
+    expect(startsOf(passed.actions)).toEqual(["T-N"]);
+    expect(planServe(input({ ...base, limits_passed_at: NOW - 120_000 })).limit).toBeDefined();
+  });
+
+  test("t44_nbwq_the_restarts_of_a_run_that_is_over_are_forgotten", () => {
+    const plan = planServe(
+      input({
+        runs: [run("r_1", { status: "completed" })],
+        memory: memory({ limit_restarts: { r_1: { count: 1, at: 5 }, r_2: { count: 1, at: 6 } } }),
+      }),
+    );
+    expect(plan.memory.limit_restarts).toEqual({ r_2: { count: 1, at: 6 } });
   });
 });

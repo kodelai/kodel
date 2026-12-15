@@ -528,9 +528,7 @@ function storedSelection(
 function agentsText(agents: ProjectAgentLimits): Partial<ProjectAgentLimits> | undefined {
   const out: Partial<ProjectAgentLimits> = {
     ...(agents.max === undefined ? {} : { max: agents.max }),
-    ...(agents.max_open === DEFAULT_AGENT_LIMITS.max_open
-      ? {}
-      : { max_open: agents.max_open }),
+    ...(agents.max_open === DEFAULT_AGENT_LIMITS.max_open ? {} : { max_open: agents.max_open }),
     ...(agents.max_parallel === DEFAULT_AGENT_LIMITS.max_parallel
       ? {}
       : { max_parallel: agents.max_parallel }),

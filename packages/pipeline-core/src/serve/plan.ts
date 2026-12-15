@@ -16,7 +16,13 @@ import { type PriorityPlaces, rank } from "../schedule/rank";
 import { type Readiness, readinessWords, ready } from "../schedule/ready";
 import { autostartAdmits, defaultAutostart, type SourceAutostart } from "../task-autostart";
 import { type DependencyRef, TASK_LIMITS, type TaskState } from "../tasks";
-import { type EngineLimitHold, engineLimit, limitWords } from "./engine-limit";
+import {
+  type EngineLimitHold,
+  engineLimit,
+  type LimitRestarts,
+  limitStands,
+  limitWords,
+} from "./engine-limit";
 import { type AdmissionPoint, personApproval } from "./points";
 import { openRunOf, queueMembers } from "./queue-plan";
 import {
@@ -185,6 +191,11 @@ export interface ServeMemory {
    * `START_ATTEMPTS`, so a resume that cannot work neither repeats every cycle nor holds a worker place.
    */
   resume_attempts?: Record<string, { count: number; last_at: number; reason: string }>;
+  /**
+   * The runs whose agent the daemon started again after an engine's limit (TASK-NBWQ): how many times, when the last
+   * one, and the tries that failed since. A run is started again `LIMIT_RESTARTS_PER_RUN` times at most.
+   */
+  limit_restarts?: Record<string, { count: number; at: number; failed?: number }>;
 }
 
 export interface ServeUnreadableRun {
@@ -222,6 +233,11 @@ export interface ServeInput {
    * candidate, as before the Queue. A Queue that cannot be read starts nothing.
    */
   queue?: { record: QueueRecord } | { unreadable: string };
+  /**
+   * A person said to start past the engine's limit at this time: a limit met at or before it holds nothing. Without
+   * it, the Queue's record says it (`limits_passed_at`).
+   */
+  limits_passed_at?: number;
   runs: ServeRunView[];
   memory: ServeMemory;
   unreadable: ServeUnreadableRun[];
@@ -698,7 +714,11 @@ const died = (verdict: ResumeVerdict): boolean =>
   verdict.kind === "no" && DIED.includes(verdict.why);
 
 /** How a worker of the daemon's own runs ended, for the count of dead workers in a row. */
-function endOf(run: ServeRunView, verdict: ResumeVerdict): "dead" | "fine" | "limit" | undefined {
+function endOf(
+  run: ServeRunView,
+  verdict: ResumeVerdict,
+  restarts?: LimitRestarts,
+): "dead" | "fine" | "limit" | undefined {
   const worker = run.worker;
   if (worker === undefined || worker.stopped === true) return undefined;
   if (worker.state !== "lost" && worker.state !== "killed" && worker.state !== "exited") {
@@ -706,9 +726,25 @@ function endOf(run: ServeRunView, verdict: ResumeVerdict): "dead" | "fine" | "li
   }
   // Its process still runs: it has not ended.
   if (verdict.kind === "no" && verdict.why === "child_alive") return undefined;
-  // An engine's limit is no fault of the agent's: it neither counts toward the pause nor resets the count.
-  if (worker.limit !== undefined) return "limit";
-  return died(verdict) ? "dead" : "fine";
+  if (!died(verdict)) return "fine";
+  // Whether the engine reported a limit is not known yet: counted once it is.
+  if (worker.limitUnread === true) return undefined;
+  // An engine's limit is no fault of the agent's: it neither counts toward the pause nor resets the count. Only at an
+  // end outside a wait, and not for a run the node already started again for a limit in vain.
+  if (worker.limit !== undefined && limitStands(run.runId, worker, restarts)) return "limit";
+  return "dead";
+}
+
+/**
+ * Whether the agent of an open run ended outside a wait on a limit its engine reported, and the limit stands
+ * (`limitStands`): the end the node waits out and then starts the agent again after.
+ */
+export function endedOnLimit(
+  run: ServeRunView,
+  restarts?: LimitRestarts,
+  verdict: ResumeVerdict = serveVerdict(run),
+): boolean {
+  return isOpen(run) && endOf(run, verdict, restarts) === "limit";
 }
 
 /**
@@ -801,6 +837,9 @@ export function planServe(input: ServeInput): ServePlan {
     ...(input.memory.resume_attempts === undefined
       ? {}
       : { resume_attempts: structuredClone(input.memory.resume_attempts) }),
+    ...(input.memory.limit_restarts === undefined
+      ? {}
+      : { limit_restarts: structuredClone(input.memory.limit_restarts) }),
   };
   const lines = new Lines(memory.logged);
   const notes: ServeAction[] = [];
@@ -901,7 +940,7 @@ export function planServe(input: ServeInput): ServePlan {
     .flatMap((r): { id: string; end: "dead" | "fine" | "limit" | "launch"; at: number }[] => {
       const worker = r.worker as ServeWorkerView;
       const verdict = verdicts.get(r.runId);
-      const end = verdict === undefined ? undefined : endOf(r, verdict);
+      const end = verdict === undefined ? undefined : endOf(r, verdict, memory.limit_restarts);
       return end === undefined || memory.logged.includes(`ended:${worker.id}`)
         ? []
         : [{ id: worker.id, end, at: worker.since ?? worker.started }];
@@ -914,7 +953,19 @@ export function planServe(input: ServeInput): ServePlan {
     else if (end === "fine") memory.dead_in_a_row = 0;
   }
   // The latest engine limit an agent of the project ended on, while it lasts: nothing new starts until it resets.
-  const limit = engineLimit(runs, now);
+  // Only an end outside a wait, of a run that is open, and never the limit a person said to start past.
+  const limit = engineLimit(
+    runs.filter((r) => endedOnLimit(r, memory.limit_restarts, verdicts.get(r.runId))),
+    now,
+    input.limits_passed_at ??
+      (input.queue !== undefined && "record" in input.queue
+        ? input.queue.record.limits_passed_at
+        : undefined),
+  );
+  // A run that is over needs no count of its restarts.
+  if (memory.limit_restarts !== undefined) {
+    for (const r of runs) if (!isOpen(r)) delete memory.limit_restarts[r.runId];
+  }
   lines.onChange("limit", limit === undefined ? undefined : `${limit.until}`, {
     problem: "limit",
     ...(limit === undefined

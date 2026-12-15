@@ -163,6 +163,32 @@ describe("nbwq the Queue from the window", () => {
     };
     expect(held.record.hold_new).toBe(true);
   });
+
+  test("nbwq_route_queue_a_person_starts_past_an_engines_limit_and_a_manager_cannot", async () => {
+    const { call, audit, woken } = await setup();
+    const before = Date.now();
+    const passed = await call("POST", "/v1/projects/a/queue", { pass_limit: true });
+    expect(passed.status).toBe(200);
+    const record = (bodyOf(passed).queue as { record: { limits_passed_at?: number } }).record;
+    expect(record.limits_passed_at).toBeGreaterThanOrEqual(before);
+    expect(audit.some((l) => l.includes("said to start past the engine's limit"))).toBe(true);
+    expect(woken).toEqual(["a"]);
+    // Only this shape, and never with another change beside it.
+    expect((await call("POST", "/v1/projects/a/queue", { pass_limit: false })).status).toBe(400);
+    expect(
+      (await call("POST", "/v1/projects/a/queue", { pass_limit: true, hold_new: true })).status,
+    ).toBe(400);
+    // The same change asked by a manager's session is refused: it is the person's word.
+    const service = createQueueService({
+      base: state,
+      env: env(),
+      wake: () => {},
+      projects: () => [{ id: "a", root, isOpen: async () => true }],
+    });
+    await expect(
+      service.change("a", { pass_limit: true }, { by: "manager", who: "m" }),
+    ).rejects.toThrow(/only a person/);
+  });
 });
 
 describe("nbwq the Queue from a terminal", () => {

@@ -239,7 +239,9 @@ export async function openProjectRuntime<S extends RuntimeScope>(
         root,
         storeRoot: dataDir,
         host,
-        launcher: serveLauncherOf(launcher),
+        // The limit line of an agent's feed and a failed launch's words go through the project's own redaction.
+        launcher: serveLauncherOf(launcher, { redact: built.redact }),
+        redact: built.redact,
         ...(tasks === undefined ? {} : { tasks }),
         ...(slots === undefined ? {} : { slots }),
         ...(input.dispatch === undefined ? {} : { dispatch: input.dispatch }),
@@ -258,7 +260,11 @@ export async function openProjectRuntime<S extends RuntimeScope>(
     async report() {
       if (queue === undefined || launcher === undefined) return;
       // What the project has at work without a serve cycle: its runs' agents that work and its live sessions.
-      reports ??= createRunGatherer({ host, launcher: serveLauncherOf(launcher), now: Date.now });
+      reports ??= createRunGatherer({
+        host,
+        launcher: serveLauncherOf(launcher, { redact: built.redact }),
+        now: Date.now,
+      });
       const gathered = await reports.gather();
       const limits = await readAgentLimits(root, input.environment);
       // As a cycle counts: without a cap of the person's, one agent of a run and no session counted (TASK-NBWQ).

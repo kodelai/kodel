@@ -253,10 +253,16 @@ export interface ServeWorkerView {
   /** The process table could not be read for this record: an agent left behind a dead wrapper would not be seen. */
   groupUnread?: boolean;
   /**
-   * The agent ended on its engine's usage or rate limit (TASK-NBWQ): its last error line, and when the engine said the
-   * limit resets, when it did. Such an end is no death: the node waits for the limit instead of pausing.
+   * The engine reported its usage or rate limit at the agent's end (TASK-NBWQ): its line, and when the engine said the
+   * limit resets, when it did. When the agent ended outside a wait, such an end is no death: the node waits for the
+   * limit instead of pausing.
    */
   limit?: { line: string; until?: number };
+  /**
+   * Whether it ended on a limit cannot be told yet (its feed may still be written, or could not be read): its end is
+   * counted neither as a death nor as a limit until it can.
+   */
+  limitUnread?: true;
 }
 
 /** What a resume needs to know of a run. */

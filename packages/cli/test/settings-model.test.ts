@@ -36,12 +36,7 @@ describe("ph1exec the limits on the settings screen", () => {
   test("ph1exec_the_screen_takes_the_nodes_bounds", () => {
     const draft = draftOf(saved);
     expect(agentsProblem(draft)).toBeUndefined();
-    for (const bad of [
-      { max: "0" },
-      { maxOpen: "65" },
-      { maxParallel: "1.5" },
-      { maxOpen: "" },
-    ]) {
+    for (const bad of [{ max: "0" }, { maxOpen: "65" }, { maxParallel: "1.5" }, { maxOpen: "" }]) {
       expect(agentsProblem({ ...draft, ...bad })).toContain("1 to 64");
     }
     expect(agentsProblem({ ...draft, max: "64", maxOpen: "10" })).toBeUndefined();

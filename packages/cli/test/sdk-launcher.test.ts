@@ -754,6 +754,8 @@ describe("TASK-M4CA the launcher and the sandbox", () => {
     );
     const before = await launcher.preflight({ dialog: false, taskLink: true, pipelines: 1 });
     expect(before.ok === false && before.reason).toContain("kodel agent login claude");
+    // The command is a field of its own, for the window to copy.
+    expect(before.ok === false && before.command).toBe("kodel agent login claude");
     mkdirSync(join(base, "engines", "claude"), { recursive: true });
     writeFileSync(join(base, "engines", "claude", "oauth-token"), "m4ca-token-0123456789\n");
     expect((await launcher.preflight({ dialog: false, taskLink: true, pipelines: 1 })).ok).toBe(
