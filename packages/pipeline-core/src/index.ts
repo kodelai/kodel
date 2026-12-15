@@ -13,6 +13,7 @@ export * from "./checks";
 export * from "./code";
 export * from "./connector-catalog";
 export * from "./connectors";
+export * from "./dictation";
 export * from "./docs";
 export * from "./engine-efforts";
 export * from "./engine-launch";

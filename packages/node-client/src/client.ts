@@ -35,6 +35,8 @@ import type {
   DevPluginCheckView,
   DevPluginVersionView,
   DevPluginView,
+  DictationPatch,
+  DictationSettingsView,
   EngineView,
   ForwardItemView,
   GateDetail,
@@ -803,6 +805,28 @@ export function createNodeClient(options: NodeClientOptions) {
         `/v1/node/voice/${encodeURIComponent(id)}/models`,
         key === undefined ? {} : { key },
       ).then((r) => r.models),
+    /** The settings of dictation (`docs/voice.md`, "Dictation"). */
+    dictationSettings: () =>
+      call<{ settings: DictationSettingsView }>("GET", "/v1/node/dictation").then(
+        (r) => r.settings,
+      ),
+    /** Changes them; a program of its own cannot be named here (`kodel dictation command set`). */
+    saveDictation: (patch: DictationPatch) =>
+      call<{ settings: DictationSettingsView }>("POST", "/v1/node/dictation", patch).then(
+        (r) => r.settings,
+      ),
+    /** Runs the chosen engine on a second of silence. */
+    checkDictation: () => call<{ text: string }>("POST", "/v1/node/dictation/check", {}),
+    /** Opens a recording; its audio goes in chunks of PCM16 mono at 16 kHz, base64, 32 KiB at most. */
+    dictationStart: (language?: string) =>
+      call<{ id: string }>("POST", "/v1/dictation", language === undefined ? {} : { language }),
+    dictationAudio: (id: string, pcm: string) =>
+      call<{ ok: true }>("POST", `/v1/dictation/${encodeURIComponent(id)}/audio`, { pcm }),
+    /** Ends it and gives the text. */
+    dictationFinish: (id: string) =>
+      call<{ text: string }>("POST", `/v1/dictation/${encodeURIComponent(id)}/finish`, {}),
+    dictationCancel: (id: string) =>
+      call<{ ok: true }>("DELETE", `/v1/dictation/${encodeURIComponent(id)}`),
     /** What was said with the voice of a manager conversation, oldest first. */
     voiceTalks: (manager: string) =>
       call<{ lines: VoiceTalkLine[] }>(

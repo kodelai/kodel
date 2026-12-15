@@ -1734,6 +1734,34 @@ export interface NodeView {
    * up on this node.
    */
   voice?: { provider: string; model: string; recording?: true };
+  /**
+   * Dictation into the message field (`docs/voice.md`, "Dictation"), when an engine is chosen and can run: a window
+   * then offers a microphone in the field. Absent, dictation is not set up on this node.
+   */
+  dictation?: { engine: string; max_seconds: number };
+}
+
+/** What `GET /v1/node/dictation` says: the settings of dictation, the program of the person's own read only. */
+export interface DictationSettingsView {
+  engine: string | null;
+  language?: string;
+  model?: string;
+  max_seconds: number;
+  local?: { preset: string; model_path?: string };
+  custom?: { program: string; args: string[] };
+  ready: boolean;
+  problem?: string;
+  engines: { id: string; title: string }[];
+  presets: { id: string; title: string; program: string; needs_model: boolean }[];
+}
+
+/** A change of the settings (`POST /v1/node/dictation`); `null` clears a field. No program of its own can be named. */
+export interface DictationPatch {
+  engine?: string | null;
+  language?: string | null;
+  model?: string | null;
+  max_seconds?: number;
+  local?: { preset: string; model_path?: string } | null;
 }
 
 /** Where a voice provider of the node stands (`GET /v1/node/voice`). */

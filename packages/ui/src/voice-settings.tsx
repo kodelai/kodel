@@ -11,6 +11,7 @@ import type {
 } from "@kodel-ai/node-client";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
+import { DictationSettingsCard } from "./dictation-settings";
 import { Picker } from "./picker";
 import { PLAIN_TEXT } from "./prompt";
 import { InfoTip, SectionHead } from "./settings-frame";
@@ -210,6 +211,7 @@ export function VoiceSettingsSection() {
         ) : null}
       </div>
       {error ? <p class="ws-bad">{error}</p> : null}
+      <DictationSettingsCard />
       <DeviceButtonRow />
     </section>
   );
