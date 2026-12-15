@@ -103,13 +103,12 @@ describe("board the columns of the home", () => {
     // The run of a tracker's task is headed by the task's title, not its branch's slug.
     const gh = board.running[0];
     expect(gh === undefined ? "" : cardTitle(gh)).toBe("A coupon is refused on its last valid day");
-    // The task is open again after its canceled runs: one card, the task's, which says so.
+    // The task is open again after its canceled runs: one card, the task's; the canceled run is said by its hold on
+    // hover, not in the card's words (TASK-NBWQ).
     expect(ids(board.done)).toEqual(["r-old"]);
     expect(ids(board.backlog)).toEqual(["TASK-CNCC"]);
     const cncc = board.backlog[0];
-    expect(cncc === undefined ? "" : cardNote(cncc)).toBe(
-      "waits for your approval · last run canceled",
-    );
+    expect(cncc === undefined ? "" : cardNote(cncc)).toBe("waits for your approval");
   });
 
   test("board_a_node_that_says_nothing_of_autostart_queues_nothing", () => {
@@ -182,7 +181,8 @@ describe("board the columns of the home", () => {
     expect(taskOfCard(gate)).toBe("T-1");
     expect(cardNote(gate)).toBe("waiting for you · review");
     expect(cardNote(approval)).toBe("waits for your approval");
-    expect(cardNote(queued)).toBe("queued");
+    // A queued card says nothing its column says already (TASK-NBWQ).
+    expect(cardNote(queued)).toBe("");
   });
 
   test("e2e_left_8_a_task_that_waits_for_approval_says_it_in_the_windows_words_and_how", () => {
@@ -315,7 +315,9 @@ describe("zdxq the queue says why it does not start", () => {
     expect(cardNote(left)).toBe("no rule starts it");
   });
 
-  test("zdxq_a_stopped_queue_marks_its_cards_short", () => {
+  test("nbwq_a_queued_card_says_only_its_own_why_never_the_queues_pause", () => {
+    // The pause, Autostart off and a full place are said once, on the lane of Running (TASK-NBWQ): a card says only
+    // why the node does not take that task.
     const pause = { by: "laptop", at: 1 };
     const note = (autostart: AutostartView) => {
       const [card] = boardOf([
@@ -323,14 +325,15 @@ describe("zdxq the queue says why it does not start", () => {
       ]).queue;
       return card === undefined ? undefined : cardNote(card);
     };
-    expect(note({ on: false, setting: true, paused: pause, why: "paused" })).toBe("paused");
-    expect(note({ on: false, setting: true, node_paused: pause, why: "paused" })).toBe("paused");
-    expect(note({ on: false, setting: false, why: "off" })).toBe("autostart off");
-    const full = { workers: 2, max_workers: 2, waiting: 1, max_waiting: 3 };
-    expect(note({ ...ON, full })).toBe("waits for a place");
-    expect(note({ on: false, setting: true, why: "no pipeline loads: dev.yaml: bad" })).toBe(
-      "stopped",
-    );
+    expect(note({ on: false, setting: true, paused: pause, why: "paused" })).toBe("");
+    expect(note({ on: false, setting: true, node_paused: pause, why: "paused" })).toBe("");
+    expect(note({ on: false, setting: false, why: "off" })).toBe("");
+    const member = { key: "T-1", by: "dispatcher" as const, pinned: false, why: "after T-2" };
+    expect(note({ ...ON, members: [member] })).toBe("after T-2");
+    // Who put it in is not said on the card, whoever it was.
+    for (const by of ["person", "manager", "autostart", "dispatcher"] as const) {
+      expect(note({ ...ON, members: [{ key: "T-1", by, pinned: false }] })).toBe("");
+    }
   });
 
   test("zdxq_the_head_of_the_queue_says_who_paused_it_and_what_start_resumes", () => {
@@ -355,16 +358,17 @@ describe("zdxq the queue says why it does not start", () => {
       line: "autostart is off in the node's settings",
     });
     expect(one({ on: false, setting: false, why: "x" }).target).toBeUndefined();
-    // Dead workers: Start lifts it as it lifts a pause.
+    // Dead workers: the switch lifts it as it lifts a pause; the lane says it short, the banner in full (TASK-NBWQ).
     const dead = "3 workers in a row ended outside a wait; the node starts nothing more";
     expect(one({ on: false, setting: true, why: dead })).toMatchObject({
       paused: true,
-      line: dead,
+      line: "Paused: agents failed",
+      problem: { action: { kind: "resume" } },
     });
     // The limits.
-    expect(
-      one({ ...ON, full: { workers: 2, max_workers: 2, waiting: 1, max_waiting: 3 } }).line,
-    ).toBe("limit reached: 2 of 2 agents at work");
+    expect(one({ ...ON, full: { workers: 2, max_workers: 2, waiting: 1, max_open: 3 } }).line).toBe(
+      "limit reached: 2 of 2 agents at work",
+    );
     // Every project: the node's button, and the projects that do not start, by name.
     const all = queueHead(
       [
@@ -525,5 +529,28 @@ describe("nbwq the Queue on the board (TASK-NBWQ)", () => {
     const [after, held] = board.backlog;
     expect(after && cardNote(after)).toBe("after T-9");
     expect(held?.kind === "task" && held.held).toBe("held by you");
+  });
+});
+
+describe("nbwq a held card says nothing in words", () => {
+  test("nbwq_a_hold_of_any_kind_is_the_cards_pause_icon_with_no_words_and_no_run_id", () => {
+    const note = (why: string) => {
+      const [card] = boardOf([
+        {
+          id: "p",
+          autostart: { ...ON, queue: [], why_not: { "T-1": why } },
+          sessions: [],
+          tasks: [task("T-1", "todo")],
+        },
+      ]).backlog;
+      return card === undefined
+        ? undefined
+        : { note: cardNote(card), held: card.kind === "task" ? card.held : undefined };
+    };
+    for (const why of ["held by you", "held: new task", "held: last run cancelled"]) {
+      expect(note(why)).toEqual({ note: "", held: why });
+    }
+    // What is no hold still says why.
+    expect(note("after T-2")).toEqual({ note: "after T-2", held: undefined });
   });
 });

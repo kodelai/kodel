@@ -29,7 +29,9 @@ import {
   type ServeRunView,
   type ServeStartRule,
   type ServeTaskView,
+  type WhyNot,
   whyNot,
+  whyNotWords,
 } from "../src/serve";
 
 const NOW = 10_000_000;
@@ -67,7 +69,7 @@ const input = (over: Partial<ServeInput> = {}): ServeInput => ({
     start: RULES,
     stalled_after_s: 600,
     max_workers: 5,
-    max_waiting: 5,
+    max_open: 5,
   } as ServeInput["rules"],
   runs: [],
   memory: { attempts: {}, mine: [], dead_in_a_row: 0, logged: [], unlaunched: [] },
@@ -109,6 +111,16 @@ describe("nbwq the record of the Queue", () => {
       ["T-3", 3, "autostart"],
     ]);
     expect(() => applyQueueOp(record, "pin", ["T-9"], person)).toThrow(/not in the queue/);
+  });
+
+  test("nbwq_a_task_pinned_now_goes_first_ahead_of_earlier_pins", () => {
+    let record = addToQueue(emptyQueueRecord(), ["T-1", "T-2", "T-3"], person);
+    record = applyQueueOp(record, "pin", ["T-2"], person);
+    record = applyQueueOp(record, "pin_next", ["T-4"], person);
+    expect(record.pins).toEqual(["T-4", "T-2"]);
+    // Pinned again, an earlier pin moves to the front.
+    record = applyQueueOp(record, "pin", ["T-2"], person);
+    expect(record.pins).toEqual(["T-2", "T-4"]);
   });
 
   test("nbwq_pin_next_from_backlog_queues_and_pins", () => {
@@ -341,5 +353,19 @@ describe("nbwq the Queue's tools by role", () => {
     ]);
     expect(names({ role: "manager", readOnly: true, available })).toEqual(["manager_queue"]);
     expect(names({ role: "worker", available })).toEqual([]);
+  });
+});
+
+describe("nbwq the words of a hold", () => {
+  test("nbwq_a_hold_after_a_run_names_what_happened_and_not_the_run", () => {
+    expect(whyNotWords({ why: "held", kind: "run_cancelled", run: "r_1" } as WhyNot)).toBe(
+      "held: last run cancelled",
+    );
+    expect(whyNotWords({ why: "held", kind: "run_failed", run: "r_1" } as WhyNot)).toBe(
+      "held: last run failed",
+    );
+    expect(whyNotWords({ why: "held", kind: "run_ended_open", run: "r_1" } as WhyNot)).toBe(
+      "held: last run ended with the task open",
+    );
   });
 });

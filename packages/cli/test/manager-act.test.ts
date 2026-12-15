@@ -152,7 +152,7 @@ describe("mstart the manager's acting tools on the real path", () => {
       ok: true,
       started: false,
       why: "full",
-      counts: { waiting: 0, max_waiting: 1, workers: 1 },
+      counts: { waiting: 0, max_open: 1, workers: 1 },
     });
     expect(String(full.hint)).toContain("force");
     expect(Array.isArray(full.warnings)).toBe(true);

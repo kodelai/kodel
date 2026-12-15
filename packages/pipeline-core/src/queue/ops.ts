@@ -140,7 +140,6 @@ export function applyQueueOp(
     case "release":
       return keys.reduce((r, key) => released(r, key), record);
     case "pin": {
-      let pins = [...record.pins];
       for (const key of keys) {
         if (!record.entries.some((e) => e.key === key)) {
           throw new KodelError(
@@ -148,12 +147,13 @@ export function applyQueueOp(
             `${key} is not in the queue: put it there first`,
           );
         }
-        if (!pins.includes(key)) pins.push(key);
       }
+      // A task pinned now goes first, ahead of the ones pinned before it (TASK-NBWQ: "Next" is next).
+      const first = [...new Set(keys)];
+      const pins = [...first, ...record.pins.filter((k) => !first.includes(k))];
       if (pins.length > QUEUE_LIMITS.pins) {
         throw new KodelError("INVALID_ARGUMENTS", `at most ${QUEUE_LIMITS.pins} tasks are pinned`);
       }
-      pins = pins.slice(0, QUEUE_LIMITS.pins);
       return { ...record, pins };
     }
     case "unpin":

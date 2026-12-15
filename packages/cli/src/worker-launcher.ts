@@ -8,6 +8,7 @@ import type { WorkerGone } from "@kodel-ai/node-client";
 import type {
   Effort,
   JournalRecord,
+  SessionEvent,
   SessionMode,
   SessionState,
   SessionWorker,
@@ -133,7 +134,9 @@ export interface WorkerProgress {
 /** `note`: something the starter is told once though the start may go on. */
 export type PreflightResult =
   /** `engines`: every engine a new agent can be started with here, the default first. */
-  { ok: true; note?: string; engines?: string[] } | { ok: false; reason: string };
+  | { ok: true; note?: string; engines?: string[] }
+  /** `command`: the command of the person's that lifts the refusal, when one does (`kodel agent login <engine>`). */
+  | { ok: false; reason: string; command?: string };
 
 export interface PreflightInput {
   /** `decisions.dialog` of the project config: a background agent cannot answer a dialog. */
@@ -285,6 +288,11 @@ export interface WorkerLauncher {
   statuses(runIds: readonly string[]): Promise<Map<string, WorkerStatus>>;
   progress(runId: string): Promise<WorkerProgress>;
   logs(runId: string, bytes?: number): Promise<string>;
+  /**
+   * The events the feed of a run's latest record kept, when that record is `id` and an sdk session's: what its engine
+   * reported, by kind. Nothing for another record, or one with no feed (a terminal, `claude -p`).
+   */
+  feed?(runId: string, id: string): Promise<SessionEvent[] | undefined>;
   /**
    * Stops the latest record of a run for a person: it reads `stopped` from then on. `via` only notes that
    * a manager's server asked; every reader takes the stop as the person's.

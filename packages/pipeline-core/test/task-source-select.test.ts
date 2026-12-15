@@ -164,11 +164,11 @@ describe("the selection in settings.yaml", () => {
     // A write of another part (the limits) keeps the selection.
     const text = projectSettingsText({
       ...settings,
-      agents: { ...settings.agents, max_waiting: 3 },
+      agents: { ...settings.agents, max_open: 3 },
     });
     const again = parseProjectSettings(parse(text));
     expect(again.tasks.sources.find((s) => s.name === "github")?.select).toEqual(select as never);
-    expect(again.agents.max_waiting).toBe(3);
+    expect(again.agents.max_open).toBe(3);
   });
 
   test("nxkz_trust_hash_ignores_select", () => {

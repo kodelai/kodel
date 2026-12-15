@@ -1148,6 +1148,30 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
         `${profile.name} is not signed in (${profile.auth.status}): run ${profile.auth.login}`,
       );
     }
+    // An agent in the sandbox signs in with what the person gave it there (`kodel agent login`): without it the start
+    // would make a run and leave it with no agent, so no run is made at all.
+    const nodeSandbox = deps.sandbox === undefined ? undefined : await deps.sandbox();
+    if (
+      nodeSandbox !== undefined &&
+      nodeSandbox.mode !== "none" &&
+      mechanism === "sdk" &&
+      profile.name !== "opencode"
+    ) {
+      const env = {
+        ...profile.env(deps.environment),
+        ...engineStartEnv(deps.stateBase, profile.name),
+      };
+      if (!engineSignedIn(deps.stateBase, profile.name, env)) {
+        // The command goes as a field of its own: the window copies that, never a piece of the sentence.
+        return {
+          ok: false,
+          reason: `${profile.name} is not signed in for the agents' sandbox: run \`kodel agent login ${profile.name}\` on the node's machine`,
+          ...(/^[a-z0-9-]+$/.test(profile.name)
+            ? { command: `kodel agent login ${profile.name}` }
+            : {}),
+        };
+      }
+    }
     if (!input.taskLink && input.noTask !== true) {
       return refuse("tasks.on_run.mode is disabled, or the tracker cannot attach runs");
     }
@@ -1271,6 +1295,13 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     async logs(runId, bytes) {
       const latest = await latestOf(runId);
       return (await deps.adapter.tail(latest.id, bytes, "both")).text;
+    },
+    async feed(runId, id) {
+      const latest = await latestOf(runId);
+      if (latest.id !== id || latest.mode !== "sdk" || deps.adapter.feed === undefined) {
+        return undefined;
+      }
+      return deps.adapter.feed(id, 0);
     },
     async stop(runId, via) {
       // Read again, not from the cache: a resume by the daemon may have made a newer record since.

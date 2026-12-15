@@ -3131,10 +3131,12 @@ describe("t47 one live worker a run", () => {
     for (const file of files) {
       expect(readFileSync(join(import.meta.dir, file), "utf8"), file).not.toMatch(/\.send\??\.?\(/);
     }
-    // The daemon's port has no call that could: start, resume, finish, statuses and preflight only.
+    // The daemon's port has no call that could: start, resume, finish, statuses and preflight, and the restart of
+    // an agent that ended on its engine's limit (TASK-NBWQ), which starts a new session and types into none.
     expect(Object.keys(port).sort()).toEqual([
       "finish",
       "preflight",
+      "restart",
       "resume",
       "start",
       "statuses",

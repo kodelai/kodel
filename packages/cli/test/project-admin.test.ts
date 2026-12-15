@@ -1059,7 +1059,7 @@ describe("settings", () => {
     expect(text.indexOf("pipeline: dev")).toBeLessThan(text.indexOf("pipeline: fix"));
     expect(await tree(root)).toEqual(before);
     // A change of another key keeps the rules.
-    await admin().setSettings("app", { agents: { max_waiting: 2 } });
+    await admin().setSettings("app", { agents: { max_open: 2 } });
     expect((await admin().settings("app")).ok && (await nodeConfig())).toContain("pipeline: dev");
     // An empty list is written as one (start nothing); null takes the key away (no rule).
     expect(await admin().setSettings("app", { serve: { start: [] } })).toMatchObject({
@@ -1144,22 +1144,22 @@ describe("settings", () => {
   test("ph1exec_the_limits_of_a_projects_agents_are_set_at_the_host", async () => {
     const root = await registered();
     expect(await admin().settings("app")).toMatchObject({
-      settings: { agents: { max_waiting: 1, max_parallel: 8 } },
+      settings: { agents: { max_open: 2, max_parallel: 8 } },
     });
     // Only the keys given change, and a change of the tasks keeps the limits (and the other way round).
-    expect(await admin().setSettings("app", { agents: { max: 3, max_waiting: 2 } })).toMatchObject({
+    expect(await admin().setSettings("app", { agents: { max: 3, max_open: 4 } })).toMatchObject({
       ok: true,
-      settings: { agents: { max: 3, max_waiting: 2, max_parallel: 8 } },
+      settings: { agents: { max: 3, max_open: 4, max_parallel: 8 } },
     });
     expect(await admin().setSettings("app", { tasks: { store: "project" } })).toMatchObject({
-      settings: { tasks: { store: "project" }, agents: { max: 3, max_waiting: 2 } },
+      settings: { tasks: { store: "project" }, agents: { max: 3, max_open: 4 } },
     });
     // `max: null` takes the cap away.
     const cleared = await admin().setSettings("app", { agents: { max: null } });
-    expect(cleared.ok && cleared.settings.agents).toEqual({ max_waiting: 2, max_parallel: 8 });
+    expect(cleared.ok && cleared.settings.agents).toEqual({ max_open: 4, max_parallel: 8 });
     expect(cleared.ok && cleared.settings.tasks.store).toBe("project");
     // Out of bounds, or a key the host does not keep: refused, nothing written.
-    for (const agents of [{ max: 0 }, { max_waiting: 65 }, { max_workers: 2 }, {}]) {
+    for (const agents of [{ max: 0 }, { max_open: 65 }, { max_workers: 2 }, {}]) {
       expect(await admin().setSettings("app", { agents } as never)).toMatchObject({
         ok: false,
         code: "bad_request",

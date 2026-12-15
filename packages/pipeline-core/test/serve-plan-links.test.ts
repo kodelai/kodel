@@ -25,7 +25,7 @@ const PRIORITIES = ["high", "normal", "low"];
 
 const rules = (over: Partial<ServeRules> = {}): ServeRules => ({
   max_workers: 4,
-  max_waiting: 4,
+  max_open: 4,
   stalled_after_s: 1800,
   start: [{ pipeline: "dev", match: { approval: "required" } }],
   ...over,
@@ -193,9 +193,12 @@ describe("t45 a task waits for what it depends on", () => {
     expect(admit({ ...blocked, ...gaveUp })).toBe("blocked");
     expect(admit({ conflicts_with: ["T-W"], ...gaveUp }, open)).toBe("conflict");
     expect(admit(gaveUp, open)).toBe("gave_up");
-    const full = { max_workers: 0, max_waiting: 0 };
+    const full = { max_workers: 0, max_open: 0 };
     expect(why(admitStart({ task: task("T-A", blocked), runs: [], limits: full }))).toBe("blocked");
-    expect(why(admitStart({ task: task("T-A"), runs: [], limits: full }))).toBe("max_waiting");
+    expect(why(admitStart({ task: task("T-A"), runs: [], limits: full }))).toBe("max_workers");
+    expect(
+      why(admitStart({ task: task("T-A"), runs: [], limits: { max_workers: 1, max_open: 0 } })),
+    ).toBe("max_open");
     expect(admitStart({ task: task("T-A", blocked), runs: [] })).toEqual({
       ok: false,
       why: "blocked",
@@ -288,7 +291,7 @@ describe("t46 the order and the queues of a plan", () => {
   test("t45_tasks_outside_the_rule_raise_priority_but_are_not_started", () => {
     const only = rules({
       max_workers: 1,
-      max_waiting: 1,
+      max_open: 1,
       start: [{ pipeline: "dev", match: { priority: ["low", "normal"], approval: "required" } }],
     });
     const low = task("T-LOW", { priority: "low", created_at: "2026-01-02" });
@@ -342,7 +345,7 @@ describe("t46 the order and the queues of a plan", () => {
           task("T-C", { created_at: "2026-01-01" }),
         ],
         {
-          rules: rules({ max_workers: 1, max_waiting: 9 }),
+          rules: rules({ max_workers: 1, max_open: 9 }),
           runs: [decided("r_new", 7_000), decided("r_old", 5_000)],
         },
       ),

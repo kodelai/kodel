@@ -92,7 +92,7 @@ const input = (over: Partial<ServeInput> = {}): ServeInput => ({
   now: 10_000_000,
   rules: {
     max_workers: 4,
-    max_waiting: 4,
+    max_open: 4,
     stalled_after_s: 1800,
     start: [{ pipeline: "dev", match: { approval: "required" } }],
   },

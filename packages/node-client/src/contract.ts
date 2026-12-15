@@ -1020,10 +1020,23 @@ export interface AutostartView {
   paused?: AutostartPause;
   /** Why nothing starts now, in kodel's words; absent when the ready tasks start. */
   why?: string;
+  /**
+   * Why the starts stop, as the board says it short (TASK-NBWQ): an engine's limit until a time, an agent that did not
+   * start (tried again at a time), the pause after agents that died, or an environment no agent starts in (`blocked`).
+   * `line` is the engine's or the node's own words; `command` is the person's command that fixes it, when one does,
+   * as a field of its own: the window copies only that.
+   */
+  stop?: {
+    kind: "limit" | "launch" | "dead" | "blocked";
+    until?: number;
+    agent?: string;
+    line: string;
+    command?: string;
+  };
   /** The tasks the node would start, in their order, as its last cycle saw them. */
   queue?: string[];
   /** The limits that hold the queue back, when they do. */
-  full?: { workers: number; max_workers: number; waiting: number; max_waiting: number };
+  full?: { workers: number; max_workers: number; waiting: number; max_open: number };
   /** The Queue's members in its order, with who put each in and what holds it back (TASK-NBWQ). */
   members?: {
     key: string;
@@ -1036,7 +1049,7 @@ export interface AutostartView {
   /** The place of each open task in the Backlog's order. */
   places?: Record<string, number>;
   /** The agents at work and the runs that wait for the person, against their limits, as the last cycle counted. */
-  counts?: { workers: number; max_workers: number; waiting: number; max_waiting: number };
+  counts?: { workers: number; max_workers: number; waiting: number; max_open: number };
   /** Whether Autostart refills the Queue, its window and "Hold new tasks". */
   autostart?: { enabled: boolean; size: number; min: number; hold_new: boolean };
 }
@@ -1149,7 +1162,7 @@ export interface ProjectSettings {
     /** The cap of the project's agents at work at once; absent: one agent of a run, sessions by hand not counted. */
     max?: number;
     /** Open runs whose agent waits for the person; no new task starts while this many wait. */
-    max_waiting: number;
+    max_open: number;
     /** Steps of one fork held at once by the subagents of one session. */
     max_parallel: number;
   };
@@ -1624,7 +1637,7 @@ export interface ProjectSettingsPatch {
     default_create?: string;
   };
   /** Each from 1 to 64; `max: null` takes the project's cap away. */
-  agents?: { max?: number | null; max_waiting?: number; max_parallel?: number };
+  agents?: { max?: number | null; max_open?: number; max_parallel?: number };
   /**
    * `bring`: the pipelines of the place left are copied into the new one, when it has none (`docs/pipelines.md`).
    */
@@ -2218,6 +2231,8 @@ export type QueueChangeInput =
   | { autostart: { enabled?: boolean; size?: number; min?: number } }
   | { hold_new: boolean }
   | { retry: true }
+  /** Start past the engine's limit that holds the starts now: only a person's. */
+  | { pass_limit: true }
   | {
       dispatcher: {
         enabled?: boolean;

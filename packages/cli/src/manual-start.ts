@@ -171,8 +171,8 @@ export function warningOf(
     const c = warning.counts;
     const bound = limits === undefined ? "max_agents" : runPlaces(limits).bound;
     const reason =
-      warning.limit === "max_waiting"
-        ? `the project's agents.max_waiting is reached: ${c.waiting} runs wait for you (of ${c.max_waiting})`
+      warning.limit === "max_open"
+        ? `the project's agents.max_open is reached: ${c.workers + c.waiting} of ${c.max_open} runs are open (${c.waiting} wait for you)`
         : bound === "cap" && limits?.project.max !== undefined
           ? `the project's agents.max is reached: ${c.workers + limits.sessions} of ${limits.project.max} of its agents are at work`
           : limits === undefined
@@ -260,7 +260,7 @@ async function assess(
       : {
           limits: {
             max_workers: runPlaces(serve.limits).max,
-            max_waiting: serve.limits.project.max_waiting,
+            max_open: serve.limits.project.max_open,
           },
         }),
   });

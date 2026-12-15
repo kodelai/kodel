@@ -13,16 +13,8 @@ import type {
 } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
-import {
-  analyzerHeadLine,
-  analyzerTip,
-  analyzerValue,
-  linksWithAddress,
-  markState,
-  stoppedLine,
-} from "./analyzer-model";
+import { analyzerValue, linksWithAddress, markState, stoppedLine } from "./analyzer-model";
 import { useClient } from "./context";
-import { Icon } from "./icons";
 import { Markdown } from "./md";
 import { Picker } from "./picker";
 import { InfoTip, SectionHead } from "./settings-frame";
@@ -84,52 +76,20 @@ export function BacklogLane(props: {
   /** "Hold new tasks" and the held tasks (TASK-NBWQ). */
   hold?: ComponentChildren;
 }) {
-  const api = useClient();
   const { view, project } = props;
-  const [busy, setBusy] = useState(false);
-  const act = (what: string, call: () => Promise<AnalysisView | undefined>) => {
-    setBusy(true);
-    call()
-      .then((next) => props.onView(next))
-      .catch((e: unknown) => props.notify(`The analyzer could not ${what}: ${messageOf(e)}`, false))
-      .finally(() => setBusy(false));
-  };
   const one = project !== undefined && view !== undefined;
   const stopped = view === undefined ? undefined : stoppedLine(view);
-  const working = view !== undefined && (view.running !== undefined || view.queued.length > 0);
   const value = view === undefined ? undefined : analyzerValue(view);
   return (
     <Lane
       kind="backlog"
-      who="You"
-      tip="Your tasks from every source. Hold what Autostart must not take; the Dispatcher analyzes what it reads."
+      tip="Your tasks from every source. Hold what Autostart must not take (⏸ on a card); drag a card to the Queue or to Running, or use its ⋯."
       title="Backlog"
       count={props.count}
       controls={props.hold ?? null}
     >
       {one && value !== undefined ? (
         <>
-          <span class="ws-lane-val" id="ws-analyzer" title={analyzerHeadLine(view)}>
-            {working ? (
-              <>Analyzing {view.running ?? "…"}</>
-            ) : (
-              <>
-                <b>{value.done}</b> of {value.of} {value.word}
-              </>
-            )}
-          </span>
-          {working ? (
-            <button
-              type="button"
-              class="ws-lane-link"
-              id="ws-analyzer-stop"
-              disabled={busy}
-              title="Stop the analysis now and forget what was asked"
-              onClick={() => act("stop", () => api.stopAnalysis(project).then(() => undefined))}
-            >
-              Stop
-            </button>
-          ) : null}
           {stopped === undefined ? null : (
             <a
               class="ws-lane-warn"
@@ -160,24 +120,27 @@ export function BacklogLane(props: {
   );
 }
 
-/** One lane of the board's head: who works the column, its count and title, its switches and one line of state. */
+/** One lane of the board's head: the column's name with its (i), its count, its switches and one line of state. */
 export function Lane(props: {
   kind: "backlog" | "queue" | "running" | "waiting" | "done";
-  who: string;
   tip: string;
   title: string;
   count: number;
+  /** Beside the count: the column's limit, if it has one. */
+  limit?: ComponentChildren;
   controls?: ComponentChildren;
   children?: ComponentChildren;
 }) {
   return (
     <div class={`ws-lane l-${props.kind}`} data-lane={props.kind}>
       <span class="ws-lane-who">
-        {props.who} <InfoTip tip={props.tip} />
+        <span class="ws-lane-title">{props.title}</span> <InfoTip tip={props.tip} />
       </span>
       <div class="ws-lane-t">
         <span class="ws-lane-n">{props.count}</span>
-        <span class="ws-lane-title">{props.title}</span>
+        {props.limit === undefined || props.limit === null ? null : (
+          <span class="ws-lane-lim">{props.limit}</span>
+        )}
         <span class="ws-sp" />
         {props.controls === undefined || props.controls === null ? null : (
           <span class="ws-lane-r">{props.controls}</span>

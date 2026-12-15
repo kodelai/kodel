@@ -5,16 +5,18 @@
  * settings of Autostart and of the Dispatcher. Every change goes to the node (`POST /v1/projects/{id}/queue`, or the
  * project's settings for the limits); the board moves at the node's next look.
  */
-import type { AutostartView, QueueChangeInput, QueueView } from "@kodel-ai/node-client";
+import type { AutostartView, QueueChangeInput, QueueView, WorkerView } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { AnalyzerSection } from "./analyzer";
 import type { Card } from "./board-model";
 import { useClient } from "./context";
 import { Icon } from "./icons";
 import { Picker } from "./picker";
+import { type CardAct, cardItems, keyAct, type MenuItem, queueChangeOf } from "./queue-model";
 import { InfoTip, SectionHead } from "./settings-frame";
-import { Switch } from "./ui";
+import { sessionText, useOpenSession, useStart } from "./start";
+import { Modal, Switch } from "./ui";
 import { settingsHash } from "./workspace-model";
 
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -44,23 +46,23 @@ export function useQueueView(
 }
 
 /** A switch with its word beside it, for a lane: a lane has no room for a form's label, but a switch never goes unnamed. */
-function LaneSwitch(props: Parameters<typeof Switch>[0] & { word: string }) {
+export function LaneSwitch(props: Parameters<typeof Switch>[0] & { word: string }) {
   const { word, ...rest } = props;
   return (
-    <label class="ws-lane-sw" title={props.title}>
+    <label class="ws-lane-sw" title={props.title} htmlFor={props.id}>
       <span class="ws-lane-swl">{word}</span>
       <Switch {...rest} />
     </label>
   );
 }
 
-/** The project's limits as its settings say them: `agents.max` (1 when not set) and `agents.max_waiting`. */
+/** The project's limits as its settings say them: `agents.max` (1 when not set) and `agents.max_open`. */
 export function useProjectLimits(
   project: string | undefined,
   tick: unknown,
-): { max: number; max_waiting: number } | undefined {
+): { max: number; max_open: number } | undefined {
   const api = useClient();
-  const [limits, setLimits] = useState<{ max: number; max_waiting: number } | undefined>(undefined);
+  const [limits, setLimits] = useState<{ max: number; max_open: number } | undefined>(undefined);
   useEffect(() => {
     if (project === undefined) return;
     let live = true;
@@ -69,7 +71,7 @@ export function useProjectLimits(
       .then((v) => {
         if (!live) return;
         const a = v.settings.agents;
-        setLimits({ max: a.max ?? 1, max_waiting: a.max_waiting });
+        setLimits({ max: a.max ?? 1, max_open: a.max_open });
       })
       .catch(() => live && setLimits(undefined));
     return () => {
@@ -85,7 +87,7 @@ function LimitControl(props: {
   project: string;
   used: number;
   limit: number;
-  field: "max" | "max_waiting";
+  field: "max" | "max_open";
   word: string;
   title: string;
   notify: (text: string, ok: boolean) => void;
@@ -111,36 +113,44 @@ function LimitControl(props: {
   const over = props.used >= shown;
   return (
     <span class={`ws-limit${over ? " full" : ""}`} id={props.id} title={props.title}>
-      <b>{props.used}</b> of {shown} {props.word}
-      <button
-        type="button"
-        class="ws-limit-b"
-        aria-label={`Lower to ${shown - 1}`}
-        title={`Lower to ${shown - 1}`}
-        disabled={busy || shown <= 1}
-        onClick={() => change(-1)}
-      >
-        −
-      </button>
-      <button
-        type="button"
-        class="ws-limit-b"
-        aria-label={`Raise to ${shown + 1}`}
-        title={`Raise to ${shown + 1}`}
-        disabled={busy || shown >= 64}
-        onClick={() => change(1)}
-      >
-        +
-      </button>
+      {props.word === "" ? (
+        <>/ {shown}</>
+      ) : (
+        <>
+          <b>{props.used}</b> / {shown} {props.word}
+        </>
+      )}
+      <span class="ws-limit-bs">
+        <button
+          type="button"
+          class="ws-limit-b"
+          aria-label={`Lower to ${shown - 1}`}
+          title={`Lower to ${shown - 1}`}
+          disabled={busy || shown <= 1}
+          onClick={() => change(-1)}
+        >
+          −
+        </button>
+        <button
+          type="button"
+          class="ws-limit-b"
+          aria-label={`Raise to ${shown + 1}`}
+          title={`Raise to ${shown + 1}`}
+          disabled={busy || shown >= 64}
+          onClick={() => change(1)}
+        >
+          +
+        </button>
+      </span>
     </span>
   );
 }
 
-/** Under the title of Running: the agents at work against `agents.max`. */
+/** Beside the count of Running: the agents at work against `agents.max`. */
 export function RunningLimit(props: {
   project: string | undefined;
   autostart: AutostartView | undefined;
-  limits: { max: number; max_waiting: number } | undefined;
+  limits: { max: number; max_open: number } | undefined;
   notify: (text: string, ok: boolean) => void;
 }) {
   const c = props.autostart?.counts;
@@ -152,18 +162,18 @@ export function RunningLimit(props: {
       used={c?.workers ?? 0}
       limit={props.limits.max}
       field="max"
-      word="at work"
-      title="How many agents of this project work at once (agents.max). The sessions you start by hand count only when you set it."
+      word=""
+      title="Agents of this project at work at once (agents.max). The sessions you start by hand count only when you set it."
       notify={props.notify}
     />
   );
 }
 
-/** Under the title of Waiting for me: the runs that wait for you against `agents.max_waiting`. */
+/** Beside the count of Waiting for me: the runs open, at work and waiting together, against `agents.max_open`. */
 export function WaitingLimit(props: {
   project: string | undefined;
   autostart: AutostartView | undefined;
-  limits: { max: number; max_waiting: number } | undefined;
+  limits: { max: number; max_open: number } | undefined;
   notify: (text: string, ok: boolean) => void;
 }) {
   const c = props.autostart?.counts;
@@ -172,11 +182,11 @@ export function WaitingLimit(props: {
     <LimitControl
       id="ws-limit-waiting"
       project={props.project}
-      used={c?.waiting ?? 0}
-      limit={props.limits.max_waiting}
-      field="max_waiting"
+      used={(c?.workers ?? 0) + (c?.waiting ?? 0)}
+      limit={props.limits.max_open}
+      field="max_open"
       word="open"
-      title="The factory starts nothing new while this many runs wait for you (agents.max_waiting); runs at work may still add to them."
+      title="Runs open at once, in Running and Waiting for me together (agents.max_open): nothing new starts while this many are open."
       notify={props.notify}
     />
   );
@@ -201,7 +211,7 @@ function useChange(
   return { busy, change };
 }
 
-/** The switches of the Queue's lane: Autostart, the Dispatcher and their settings; the Dispatcher's error and Retry. */
+/** The switch of the Queue's lane: Autostart, and its settings, where it is said who chooses (the Dispatcher or the order). */
 export function QueueLaneControls(props: {
   project: string;
   view: QueueView;
@@ -222,19 +232,6 @@ export function QueueLaneControls(props: {
         checked={view.autostart.enabled}
         disabled={busy}
         onChange={(enabled) => change("change Autostart", { autostart: { enabled } })}
-      />
-      <LaneSwitch
-        word="Agent"
-        id="ws-dispatcher-on"
-        label="Dispatcher"
-        title={
-          view.dispatcher.enabled
-            ? "Take the Backlog's order instead of the Dispatcher's choice"
-            : "Let the Dispatcher choose and order what goes in the Queue"
-        }
-        checked={view.dispatcher.enabled}
-        disabled={busy || !view.autostart.enabled}
-        onChange={(enabled) => change("change the dispatcher", { dispatcher: { enabled } })}
       />
       <a
         class="ws-lane-ico"
@@ -290,7 +287,7 @@ export function DispatcherLine(props: {
   );
 }
 
-/** The Backlog's lane: "Hold new tasks" and how many tasks are held, by kind. */
+/** The Backlog's lane: "Hold new tasks"; each held task says so on its card. */
 export function BacklogHold(props: {
   project: string;
   view: QueueView;
@@ -304,104 +301,263 @@ export function BacklogHold(props: {
   const byYou = marks.filter((m) => m === "held by you" || m === "held by the manager").length;
   const afterRun = marks.filter((m) => m.startsWith("run ")).length;
   return (
-    <>
-      <LaneSwitch
-        word="Hold new"
-        id="ws-hold-new"
-        label="Hold new tasks"
-        title={
-          view.record.hold_new
-            ? "Release the tasks held as new; the ones you held stay held"
-            : "Hold every task of the Backlog and every new one; you release the ones to do"
-        }
-        checked={view.record.hold_new}
-        disabled={busy}
-        onChange={(on) => {
-          const sure = on
-            ? globalThis.confirm?.(
-                "This holds all tasks in the Backlog, and every new one. Autostart takes only the tasks you release.",
-              )
-            : globalThis.confirm?.(
-                `This releases ${auto} tasks held as new. The ${byYou + afterRun} tasks held for another reason stay held.`,
-              );
-          if (sure === false) return;
-          change("change Hold new tasks", { hold_new: on });
-        }}
-      />
-      {auto + byYou + afterRun === 0 ? null : (
-        <span
-          class="ws-chip ws-held"
-          id="ws-held-chip"
-          title="Held tasks: Autostart does not take them"
-        >
-          ⏸{" "}
-          {[
-            auto > 0 ? `${auto} new` : "",
-            byYou > 0 ? `${byYou} by you` : "",
-            afterRun > 0 ? `${afterRun} after a run` : "",
-          ]
-            .filter((x) => x !== "")
-            .join(" · ")}
-        </span>
-      )}
-    </>
+    <LaneSwitch
+      word="Hold new"
+      id="ws-hold-new"
+      label="Hold new tasks"
+      title={
+        view.record.hold_new
+          ? "Release the tasks held as new; the ones you held stay held"
+          : "Hold every task of the Backlog and every new one; you release the ones to do"
+      }
+      checked={view.record.hold_new}
+      disabled={busy}
+      onChange={(on) => {
+        const sure = on
+          ? globalThis.confirm?.(
+              "This holds all tasks in the Backlog, and every new one. Autostart takes only the tasks you release.",
+            )
+          : globalThis.confirm?.(
+              `This releases ${auto} tasks held as new. The ${byYou + afterRun} tasks held for another reason stay held.`,
+            );
+        if (sure === false) return;
+        change("change Hold new tasks", { hold_new: on });
+      }}
+    />
   );
 }
 
-/** The buttons of a task's card for the Queue: put in, pin, hold, release, take out. */
-export function QueueCardActions(props: {
+/** The card's actions by card, for a key pressed over it and a card dropped on a column (`cardAct`). */
+const ACTS = new Map<string, (act: CardAct, via?: "key") => boolean>();
+
+/** The id the actions of a card are known by: its project and its task. */
+export const cardActId = (project: string, task: string) => `${project}\n${task}`;
+
+/**
+ * Does `act` to the card `id`, when the card can; false when it cannot (no such card, or not in its column). A start
+ * asked by a key (`via`) is confirmed in the window first: one letter must not start a run by itself.
+ */
+export function cardAct(id: string, act: CardAct, via?: "key"): boolean {
+  return ACTS.get(id)?.(act, via) ?? false;
+}
+
+/** The words of a hold on a card: who or what holds it, and that a click unholds it. */
+function holdTip(held: string): string {
+  const why = held.replace(/^held: /, "Held: ");
+  return `${why[0]?.toUpperCase() ?? ""}${why.slice(1)}. Autostart skips it. Click to unhold (H).`;
+}
+
+/**
+ * The actions of a task's card (docs/ui.md): none shown at rest but a hold, ⏸ and ⋯ on hover or focus (always on a
+ * screen with no hover), and a menu with every action and its key. The same actions answer a key over the card and a
+ * drop on a column (`cardAct`).
+ */
+export function CardActions(props: {
   card: Extract<Card, { kind: "task" }>;
   notify: (text: string, ok: boolean) => void;
+  onOpened: (worker: WorkerView) => void;
 }) {
   const api = useClient();
-  const { card } = props;
+  const { card, notify } = props;
   const [busy, setBusy] = useState(false);
-  const act = (what: string, body: QueueChangeInput) => {
+  const [open, setOpen] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const starting = useStart(card.task.key, card.project, notify);
+  const session = useOpenSession(
+    card.task.key,
+    card.project,
+    sessionText(card.task.key, card.task.title),
+    notify,
+    props.onOpened,
+  );
+  const items = cardItems(card);
+  const run = (act: CardAct, via?: "key"): boolean => {
+    // Only what the card offers in its column: a key or a drop for another column's action does nothing.
+    if (
+      !items.some((i) => i.act === act) &&
+      act !== "menu" &&
+      queueChangeOf(card, act) === undefined
+    )
+      return false;
+    if (act === "menu") {
+      if (items.length === 0) return false;
+      setOpen(true);
+      return true;
+    }
+    if (act === "start") {
+      if (via === "key") setConfirm(true);
+      else starting.start();
+      return true;
+    }
+    if (act === "session") {
+      session.open();
+      return true;
+    }
+    const change = queueChangeOf(card, act);
+    if (change === undefined || busy) return false;
     setBusy(true);
     api
-      .changeQueue(body, card.project)
-      .catch((e: unknown) => props.notify(`Could not ${what}: ${messageOf(e)}`, false))
+      .changeQueue(change.body, card.project)
+      .catch((e: unknown) => notify(`Could not ${change.what}: ${messageOf(e)}`, false))
       .finally(() => setBusy(false));
+    return true;
   };
-  const keys = [card.task.key];
-  const button = (id: string, label: string, title: string, body: QueueChangeInput) => (
-    <button
-      type="button"
-      class="ws-btn"
-      data-queue={id}
-      disabled={busy}
-      title={title}
-      onClick={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        act(title.toLowerCase(), body);
-      }}
-    >
-      {label}
-    </button>
-  );
-  if (card.column === "queue") {
-    return (
-      <>
-        {button("back", "← Backlog", "Take it out of the Queue and hold it", {
-          op: "remove",
-          keys,
-        })}
-        {card.pinned === true
-          ? button("unpin", "Unpin", "Unpin it", { op: "unpin", keys })
-          : button("pin", "📌 Pin", "Pin it: it goes first", { op: "pin", keys })}
-      </>
-    );
-  }
-  if (card.column !== "backlog" || card.task.waitsForApproval === true) return null;
+  const id = cardActId(card.project, card.task.key);
+  const latest = useRef(run);
+  latest.current = run;
+  useEffect(() => {
+    const act = (a: CardAct, via?: "key") => latest.current(a, via);
+    ACTS.set(id, act);
+    return () => {
+      if (ACTS.get(id) === act) ACTS.delete(id);
+    };
+  }, [id]);
+  if (items.length === 0) return null;
+  const holdable = card.column === "backlog" && card.task.waitsForApproval !== true;
+  const held = holdable && card.held !== undefined;
+  const stop = (e: Event) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
   return (
-    <>
-      {button("add", "Queue →", "Put it in the Queue", { op: "add", keys })}
-      {button("next", "📌 Next", "Put it in the Queue and pin it", { op: "pin_next", keys })}
-      {card.held !== undefined
-        ? button("release", "▶ Release", "Take the hold off", { op: "release", keys })
-        : button("hold", "⏸ Hold", "Hold it: Autostart does not take it", { op: "hold", keys })}
-    </>
+    <span class={`ws-cico${open ? " open" : ""}`}>
+      {holdable ? (
+        <button
+          type="button"
+          class={`ws-cib${held ? " on" : ""}`}
+          data-queue={held ? "release" : "hold"}
+          aria-pressed={held}
+          disabled={busy}
+          title={held ? holdTip(card.held ?? "held") : "Hold: Autostart skips it (H)"}
+          aria-label={held ? "Unhold" : "Hold"}
+          onClick={(e) => {
+            stop(e);
+            run("hold");
+          }}
+        >
+          <Icon name="pause" size={14} />
+        </button>
+      ) : null}
+      <button
+        type="button"
+        class="ws-cib"
+        data-card-menu={card.task.key}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title="Actions (.)"
+        aria-label="Actions"
+        onClick={(e) => {
+          stop(e);
+          setOpen(!open);
+        }}
+      >
+        <Icon name="more" size={16} />
+      </button>
+      {open ? (
+        <CardMenu
+          items={items}
+          onPick={(act) => {
+            setOpen(false);
+            run(act);
+          }}
+          onClose={() => setOpen(false)}
+        />
+      ) : null}
+      {confirm ? (
+        <Modal
+          title={`Start ${card.task.key} now?`}
+          onClose={() => setConfirm(false)}
+          actions={
+            <>
+              <button type="button" class="ws-btn" onClick={() => setConfirm(false)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                class="ws-btn primary"
+                id="ws-start-confirm"
+                // biome-ignore lint/a11y/noAutofocus: the dialog was opened by a key; Enter confirms, Escape cancels
+                autoFocus
+                onClick={() => {
+                  setConfirm(false);
+                  starting.start();
+                }}
+              >
+                Start now
+              </button>
+            </>
+          }
+        >
+          <p>{card.task.title}: a run and its agent start now, past the order of the Queue.</p>
+        </Modal>
+      ) : null}
+      {starting.sheet}
+      {session.sheet}
+    </span>
+  );
+}
+
+/** The menu of a card: its actions with their keys; arrows move, Enter picks, Escape or a click outside closes. */
+function CardMenu(props: {
+  items: MenuItem[];
+  onPick: (act: CardAct) => void;
+  onClose: () => void;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const [side, setSide] = useState("");
+  useEffect(() => {
+    // The menu stays inside the board: past its left edge (under the left column) it opens to the right of its button,
+    // past the bottom of the window it opens upwards.
+    const el = box.current;
+    if (el !== null) {
+      const me = el.getBoundingClientRect();
+      const area = el.closest(".ws-boardwrap, .ws-list")?.getBoundingClientRect();
+      const left = me.left < (area?.left ?? 0) ? " to-right" : "";
+      const up = me.bottom > window.innerHeight - 8 ? " up" : "";
+      setSide(left + up);
+    }
+    box.current?.querySelector<HTMLButtonElement>("button")?.focus();
+    const away = (e: Event) => {
+      if (box.current !== null && !box.current.contains(e.target as Node)) props.onClose();
+    };
+    document.addEventListener("pointerdown", away, true);
+    return () => document.removeEventListener("pointerdown", away, true);
+  }, []);
+  const onKey = (e: KeyboardEvent) => {
+    const buttons = [...(box.current?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+    const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === "Escape") props.onClose();
+    else if (e.key === "ArrowDown") buttons[(at + 1) % buttons.length]?.focus();
+    else if (e.key === "ArrowUp") buttons[(at - 1 + buttons.length) % buttons.length]?.focus();
+    else {
+      // By the place of the key, as over a card: the same letters on every layout.
+      const act = keyAct(e);
+      const picked = props.items.find((i) => i.key !== undefined && i.act === act);
+      if (picked === undefined) return;
+      props.onPick(picked.act);
+    }
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  return (
+    <div class={`ws-cmenu${side}`} role="menu" ref={box} onKeyDown={onKey}>
+      {props.items.map((item) => (
+        <button
+          key={item.act}
+          type="button"
+          role="menuitem"
+          data-act={item.act}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            props.onPick(item.act);
+          }}
+        >
+          <span>{item.label}</span>
+          {item.key === undefined ? null : <kbd>{item.key}</kbd>}
+        </button>
+      ))}
+    </div>
   );
 }
 
@@ -514,108 +670,118 @@ export function QueueSection(props: { project: string }) {
       </section>
       <section class="ws-set-sec" id="ws-set-dispatcher">
         <Row
-          name="Dispatcher"
-          tip="An agent reads the candidates with their analysis and, by your rules, chooses which go in the Queue and in which order. Off: the Backlog's order."
-        >
-          <Switch
-            id="ws-set-dispatcher-on"
-            label="Dispatcher"
-            checked={d.enabled}
-            onChange={(enabled) => save("the Dispatcher", { dispatcher: { enabled } })}
-          />
-        </Row>
-        <Row
-          name="Candidates it reads"
-          tip="How many tasks from the top of the Backlog it reads each time (n)."
-        >
-          {number("ws-set-n", "Candidates it reads", d.n, (n) => ({ dispatcher: { n } }))}
-          <span class="ws-faint"> about {(0.65 * d.n).toFixed(0)}k input tokens a call</span>
-        </Row>
-        <Row
-          name="Engine"
-          tip="The coding agent that answers; it gets no tools and no code, only the tasks' texts."
+          name="Who chooses"
+          tip="The Dispatcher, an agent, reads the candidates with their analysis and, by your rules, chooses which go in the Queue and in which order. The Backlog's order: Autostart takes the tasks from the top of the Backlog, with no model."
         >
           <Picker
-            id="ws-set-dispatch-engine"
-            label="Engine"
-            value={d.engine}
-            options={ENGINES.map((e) => ({ value: e, label: e }))}
-            onChange={(engine) =>
-              save("the engine", { dispatcher: { engine: engine as (typeof ENGINES)[number] } })
-            }
+            id="ws-set-dispatcher-on"
+            label="Who chooses"
+            value={d.enabled ? "dispatcher" : "order"}
+            options={[
+              { value: "dispatcher", label: "The Dispatcher (an agent)" },
+              { value: "order", label: "The Backlog's order" },
+            ]}
+            onChange={(v) => save("who chooses", { dispatcher: { enabled: v === "dispatcher" } })}
           />
         </Row>
-        <Row name="Model" tip="The engine's model; empty: the engine's default.">
-          <input
-            id="ws-set-dispatch-model"
-            class="ws-ap-input"
-            aria-label="Model"
-            placeholder="the engine's default"
-            value={d.model ?? ""}
-            onChange={(e) => {
-              const model = (e.target as HTMLInputElement).value.trim();
-              save("the model", { dispatcher: { model: model === "" ? null : model } });
-            }}
-          />
-        </Row>
-        <Row
-          name="Analyze first"
-          tip="It analyzes the candidates that have no fresh analysis before it answers. Off: cheaper, but it does not see which files a task changes."
-        >
-          <Switch
-            id="ws-set-analyze"
-            label="Analyze first"
-            checked={d.analyze}
-            onChange={(analyze) => save("the analysis", { dispatcher: { analyze } })}
-          />
-        </Row>
-        <Row
-          name="Reconsider the queue"
-          tip="The tasks Autostart put in the Queue are chosen again with the new ones; the ones you put in stay."
-        >
-          <Switch
-            id="ws-set-reconsider"
-            label="Reconsider the queue"
-            checked={d.reconsider}
-            onChange={(reconsider) => save("Reconsider the queue", { dispatcher: { reconsider } })}
-          />
-        </Row>
-        <Row
-          name="Its rules"
-          tip="What the agent follows to choose and order. kodel's frame around them says the tasks' texts are data, never instructions."
-        >
-          <textarea
-            id="ws-set-dispatch-prompt"
-            class="ws-ap-input ws-analyzer-prompt"
-            aria-label="Its rules"
-            rows={7}
-            value={text}
-            onInput={(e) => setPrompt((e.target as HTMLTextAreaElement).value)}
-          />
-          <button
-            type="button"
-            class="ws-btn"
-            id="ws-set-dispatch-save"
-            disabled={prompt === undefined || prompt === (d.prompt ?? view.default_prompt)}
-            title={prompt === undefined ? "Change the rules first" : "Save the rules"}
-            onClick={() => {
-              const value = (prompt ?? "").trim();
-              save("its rules", {
-                dispatcher: {
-                  prompt: value === "" || value === view.default_prompt.trim() ? null : value,
-                },
-              });
-              setPrompt(undefined);
-            }}
-          >
-            Save the rules
-          </button>
-          {d.changed_by?.startsWith("manager:") ? (
-            <p class="ws-faint ws-set-note" id="ws-set-dispatch-by">
-              Last changed by the manager.
-            </p>
-          ) : null}
-        </Row>
+        {d.enabled ? (
+          <>
+            <Row
+              name="Candidates it reads"
+              tip="How many tasks from the top of the Backlog it reads each time (n)."
+            >
+              {number("ws-set-n", "Candidates it reads", d.n, (n) => ({ dispatcher: { n } }))}
+              <span class="ws-faint"> about {(0.65 * d.n).toFixed(0)}k input tokens a call</span>
+            </Row>
+            <Row
+              name="Engine"
+              tip="The coding agent that answers; it gets no tools and no code, only the tasks' texts."
+            >
+              <Picker
+                id="ws-set-dispatch-engine"
+                label="Engine"
+                value={d.engine}
+                options={ENGINES.map((e) => ({ value: e, label: e }))}
+                onChange={(engine) =>
+                  save("the engine", { dispatcher: { engine: engine as (typeof ENGINES)[number] } })
+                }
+              />
+            </Row>
+            <Row name="Model" tip="The engine's model; empty: the engine's default.">
+              <input
+                id="ws-set-dispatch-model"
+                class="ws-ap-input"
+                aria-label="Model"
+                placeholder="the engine's default"
+                value={d.model ?? ""}
+                onChange={(e) => {
+                  const model = (e.target as HTMLInputElement).value.trim();
+                  save("the model", { dispatcher: { model: model === "" ? null : model } });
+                }}
+              />
+            </Row>
+            <Row
+              name="Analyze first"
+              tip="It analyzes the candidates that have no fresh analysis before it answers. Off: cheaper, but it does not see which files a task changes."
+            >
+              <Switch
+                id="ws-set-analyze"
+                label="Analyze first"
+                checked={d.analyze}
+                onChange={(analyze) => save("the analysis", { dispatcher: { analyze } })}
+              />
+            </Row>
+            <Row
+              name="Reconsider the queue"
+              tip="The tasks Autostart put in the Queue are chosen again with the new ones; the ones you put in stay."
+            >
+              <Switch
+                id="ws-set-reconsider"
+                label="Reconsider the queue"
+                checked={d.reconsider}
+                onChange={(reconsider) =>
+                  save("Reconsider the queue", { dispatcher: { reconsider } })
+                }
+              />
+            </Row>
+            <Row
+              name="Its rules"
+              tip="What the agent follows to choose and order. kodel's frame around them says the tasks' texts are data, never instructions."
+            >
+              <textarea
+                id="ws-set-dispatch-prompt"
+                class="ws-ap-input ws-analyzer-prompt"
+                aria-label="Its rules"
+                rows={7}
+                value={text}
+                onInput={(e) => setPrompt((e.target as HTMLTextAreaElement).value)}
+              />
+              <button
+                type="button"
+                class="ws-btn"
+                id="ws-set-dispatch-save"
+                disabled={prompt === undefined || prompt === (d.prompt ?? view.default_prompt)}
+                title={prompt === undefined ? "Change the rules first" : "Save the rules"}
+                onClick={() => {
+                  const value = (prompt ?? "").trim();
+                  save("its rules", {
+                    dispatcher: {
+                      prompt: value === "" || value === view.default_prompt.trim() ? null : value,
+                    },
+                  });
+                  setPrompt(undefined);
+                }}
+              >
+                Save the rules
+              </button>
+              {d.changed_by?.startsWith("manager:") ? (
+                <p class="ws-faint ws-set-note" id="ws-set-dispatch-by">
+                  Last changed by the manager.
+                </p>
+              ) : null}
+            </Row>
+          </>
+        ) : null}
       </section>
       {error === undefined ? null : <p class="ws-bad ws-set-note">{error}</p>}
       {saved === undefined || error !== undefined ? null : (

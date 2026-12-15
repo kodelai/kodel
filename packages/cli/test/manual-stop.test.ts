@@ -106,14 +106,14 @@ describe("mstart the stop of a run's agent", () => {
     expect(live.note).toContain("pipeline_next_step");
     expect(live.note).toContain("--resume does not");
     expect(live.note).toContain("terminal");
-    expect(live.note).toContain("max_waiting");
+    expect(live.note).toContain("max_open");
     // An agent that had already ended at a wait was waiting: only the decision's way on is named.
     const w2 = world();
     w2.launcher.statusMap.set(RUN, worker(RUN, { state: "exited", label: "exited (0)" }));
     const waiting = await stopRunAgent(w2, { runId: RUN, by: "agent" });
     if (waiting.status !== "stopped") throw new Error("not stopped");
     expect(waiting.note).toContain("s in kodel tui");
-    expect(waiting.note).not.toContain("max_waiting");
+    expect(waiting.note).not.toContain("max_open");
   });
 
   test("mstart_stop_during_starting", async () => {

@@ -4012,7 +4012,7 @@ body:has(.ws) {
 }
 .ws-lrow {
   display: grid;
-  grid-template-columns: 7px minmax(0, 1fr) auto auto;
+  grid-template-columns: 7px minmax(0, 1fr) auto auto auto;
   gap: 12px;
   align-items: center;
   padding: 7px 8px;
@@ -11108,6 +11108,24 @@ body:has(.ws.phone) {
 .ws-limit.full b {
   color: var(--ws-warn, #e3a33b);
 }
+.ws-lane-lim {
+  align-self: baseline;
+}
+/* The −/+ of a limit show on hover or focus of its numbers, always where a screen has no hover. */
+.ws-limit-bs {
+  display: inline-flex;
+  gap: 2px;
+  opacity: 0;
+}
+.ws-limit:hover .ws-limit-bs,
+.ws-limit:focus-within .ws-limit-bs {
+  opacity: 1;
+}
+@media (hover: none) {
+  .ws-limit-bs {
+    opacity: 1;
+  }
+}
 .ws-limit-b {
   width: 18px;
   height: 18px;
@@ -11125,4 +11143,180 @@ body:has(.ws.phone) {
 }
 .ws-held {
   font-size: 11px;
+}
+
+/* The actions of a task's card (TASK-NBWQ): nothing at rest but a hold; ⏸ and ⋯ on hover or focus, always where a
+   screen has no hover. They sit in the card's bottom right corner, beside its state. */
+.ws-cico {
+  position: absolute;
+  bottom: 6px;
+  right: 6px;
+  display: flex;
+  gap: 2px;
+}
+/* The card's state keeps clear of its icons in the bottom right corner. */
+.ws-card.acts .ws-foot {
+  padding-right: 52px;
+}
+.ws-cib {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: var(--ws-bg);
+  color: var(--ws-muted);
+  cursor: pointer;
+  opacity: 0;
+}
+.ws-card:hover .ws-cib,
+.ws-card:focus-within .ws-cib,
+.ws-cico.open .ws-cib,
+.ws-cib.on {
+  opacity: 1;
+}
+.ws-cib:hover {
+  background: var(--ws-hover);
+  color: var(--ws-ink);
+}
+.ws-cib.on {
+  color: var(--ws-wait);
+}
+@media (hover: none) {
+  .ws-cib {
+    opacity: 1;
+  }
+}
+.ws-lrow .ws-cico {
+  position: relative;
+  top: 0;
+  right: 0;
+}
+.ws-lrow .ws-cib {
+  opacity: 1;
+}
+.ws-cmenu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 20;
+  min-width: 210px;
+  display: grid;
+  padding: 4px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-bg);
+  box-shadow: var(--ws-shadow);
+}
+.ws-cmenu.to-right {
+  right: auto;
+  left: 0;
+}
+.ws-cmenu.up {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+.ws-cmenu button {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ws-ink);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.ws-cmenu button:hover,
+.ws-cmenu button:focus-visible {
+  background: var(--ws-hover);
+  outline: none;
+}
+.ws-cmenu kbd {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ws-muted);
+  border: 1px solid var(--ws-line-2);
+  border-radius: 4px;
+  padding: 0 5px;
+}
+.ws-cpin {
+  display: inline-flex;
+  color: var(--ws-accent);
+}
+/* Where a dragged card may go: over the Queue its two halves (next, last), over the Backlog and Running the whole. */
+.ws-col {
+  position: relative;
+}
+.ws-col.dragging {
+  min-height: 220px;
+}
+.ws-drop {
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ws-dropz {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  border: 2px dashed var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-bg);
+  color: var(--ws-muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+.ws-dropz.over {
+  border-color: var(--ws-accent);
+  color: var(--ws-ink);
+  background: color-mix(in srgb, var(--ws-accent) 14%, var(--ws-bg));
+}
+
+/* Why a project's starts stop (TASK-NBWQ): one short line in Running's lane, its whole text over the board. */
+.ws-lane-v .ws-qwhy {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.ws-stopban {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--ws-wait);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ws-wait) 10%, var(--ws-bg));
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ws-ink);
+}
+.ws-stopban-t {
+  flex: 1 1 320px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ws-stopban-cmd {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ws-stopban-cmd code {
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--ws-hover);
 }

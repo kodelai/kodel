@@ -501,7 +501,7 @@ decide whether a step is done, and gates, pauses and stops stay yours.
 
 `GET` and `POST /v1/projects/<project>/settings` read and change **your** settings of a project: where its tasks are
 kept (`store`: `home` or `project`), their sources (`sources`) and the one a new task goes to (`default_create`) (`docs/tasks.md`, "Where tasks are
-kept"), and the limits of its agents (`agents.max`, `agents.max_waiting`, `agents.max_parallel`; `docs/serve.md`, "The
+kept"), and the limits of its agents (`agents.max`, `agents.max_open`, `agents.max_parallel`; `docs/serve.md`, "The
 limits"). The node keeps them under its state base, in the folder of the project
 (`<base>/projects/<project_id>/settings.yaml` or `<base>/checkouts/<key>/settings.yaml`), never in the repository: no
 call edits a config you wrote, and a commit or an agent's edit of the project does not change them.
@@ -760,7 +760,7 @@ on the day of the upgrade, with 78 and the line that names the replacement. To m
 | `kodel web [--ask] [--mcp] [--port N]` | `kodel daemon run [--ask] [--mcp] [--port N]` |
 | `kodel web --demo` | `kodel daemon run --demo` |
 | `/mcp` of `kodel web --mcp` | `/v1/node/mcp`, one for every project |
-| restart `kodel serve` to lift a pause | `kodel project resume` (or Start on the board) |
+| restart `kodel serve` to lift a pause | `kodel project resume` (or the switch of Running on the board) |
 
 What else changed: a change of a project's config no longer stops the process (only that project is built
 again); MCP over HTTP never shows a decision dialog; the texts of the TUI, the commands and the tools say

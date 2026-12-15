@@ -321,7 +321,7 @@ describe("ph1exec a start by hand and the limits at the host", () => {
     started_runs: 0,
   };
   const limits = (over: Partial<ManualLimits> = {}): ManualLimits => ({
-    project: { max_waiting: 3, max_parallel: 8 },
+    project: { max_open: 3, max_parallel: 8 },
     sessions: 0,
     executor: { max_agents: 4, others: 0 },
     ...over,
@@ -339,12 +339,12 @@ describe("ph1exec a start by hand and the limits at the host", () => {
     });
     // The project's cap counts its sessions too.
     expect(
-      runPlaces(limits({ project: { max: 2, max_waiting: 3, max_parallel: 8 }, sessions: 1 })),
+      runPlaces(limits({ project: { max: 2, max_open: 3, max_parallel: 8 }, sessions: 1 })),
     ).toEqual({ max: 1, bound: "cap" });
   });
 
   test("ph1exec_full_names_the_limit_as_the_person_finds_it", () => {
-    const counts = { waiting: 1, max_waiting: 3, workers: 1, max_workers: 1 };
+    const counts = { waiting: 1, max_open: 3, workers: 1, max_workers: 1 };
     const full = { why: "full" as const, limit: "max_workers" as const, counts };
     expect(warningOf(task, full, limits({ executor: { max_agents: 4, others: 3 } })).reason).toBe(
       "the executor is full: 4 of max_agents 4 agents are at work over every project",
@@ -353,16 +353,16 @@ describe("ph1exec a start by hand and the limits at the host", () => {
       warningOf(
         task,
         full,
-        limits({ project: { max: 2, max_waiting: 3, max_parallel: 8 }, sessions: 1 }),
+        limits({ project: { max: 2, max_open: 3, max_parallel: 8 }, sessions: 1 }),
       ).reason,
     ).toBe("the project's agents.max is reached: 2 of 2 of its agents are at work");
     expect(
       warningOf(
         task,
-        { why: "full", limit: "max_waiting", counts: { ...counts, waiting: 3 } },
+        { why: "full", limit: "max_open", counts: { ...counts, waiting: 3 } },
         limits(),
       ).reason,
-    ).toBe("the project's agents.max_waiting is reached: 3 runs wait for you (of 3)");
+    ).toBe("the project's agents.max_open is reached: 4 of 3 runs are open (3 wait for you)");
   });
 
   test("ph1exec_a_live_session_started_by_hand_holds_a_place", () => {

@@ -25,7 +25,7 @@ const RECORD: ServeRecord = {
   root: "/Users/me/code/my-app",
   state_base: "/Users/me/.kodel",
   build: "0.0.0+abc1234",
-  counts: { workers: 1, max_workers: 2, waiting: 1, max_waiting: 4 },
+  counts: { workers: 1, max_workers: 2, waiting: 1, max_open: 4 },
 };
 
 describe("t44 the daemon's record", () => {
@@ -109,7 +109,7 @@ describe("t44 the counts of the daemon's record (T-47)", () => {
     // `workers` is the places used (the agents that are working); `alive` is the live processes.
     const record: ServeRecord = {
       ...RECORD,
-      counts: { workers: 1, alive: 3, max_workers: 2, waiting: 3, max_waiting: 4 },
+      counts: { workers: 1, alive: 3, max_workers: 2, waiting: 3, max_open: 4 },
     };
     const text = encodeServeRecord(record);
     const read = decodeServeRecord(JSON.parse(text));
@@ -124,14 +124,14 @@ describe("t44 the counts of the daemon's record (T-47)", () => {
       alive: 2,
       max_workers: 1,
       waiting: 2,
-      max_waiting: 3,
+      max_open: 3,
     });
     const before = fixture("serve.json");
     expect(before.ok && before.record.counts).toEqual({
       workers: 0,
       max_workers: 1,
       waiting: 0,
-      max_waiting: 1,
+      max_open: 1,
     });
     // An older reader does not know the field: its `decode` drops what it does not know, at any
     // level of a known `v`, and what is left is what it showed before (`workers` of `max_workers`).
@@ -139,7 +139,7 @@ describe("t44 the counts of the daemon's record (T-47)", () => {
     const later = { ...record, counts: { ...record.counts, queued: 2 } };
     expect(decodeServeRecord(later)).toEqual({ ok: true, record });
     const { alive: _alive, ...older } = record.counts as NonNullable<ServeRecord["counts"]>;
-    expect(older).toEqual({ workers: 1, max_workers: 2, waiting: 3, max_waiting: 4 });
+    expect(older).toEqual({ workers: 1, max_workers: 2, waiting: 3, max_open: 4 });
     // No new `v`: the field is optional, and nothing decides by it.
     expect(SERVE_RECORD_VERSION).toBe(1);
     expect(() =>
@@ -148,5 +148,26 @@ describe("t44 the counts of the daemon's record (T-47)", () => {
         counts: { ...record.counts, alive: -1 } as NonNullable<ServeRecord["counts"]>,
       }),
     ).toThrow();
+  });
+
+  test("t44_nbwq_a_record_of_the_old_limit_name_is_read_as_max_open", () => {
+    // A node that died before TASK-NBWQ's `max_open` left `max_waiting`: its record still reads, so the next node
+    // takes the project over instead of holding it as if it still ran.
+    const old = decodeServeRecord({
+      v: 1,
+      pid: 7,
+      started: 1,
+      state: "active",
+      root: "/r",
+      state_base: "/s",
+      build: "x",
+      counts: { workers: 0, max_workers: 1, waiting: 0, max_waiting: 2 },
+    });
+    expect(old.ok && old.record.counts).toEqual({
+      workers: 0,
+      max_workers: 1,
+      waiting: 0,
+      max_open: 2,
+    });
   });
 });

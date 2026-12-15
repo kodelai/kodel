@@ -70,7 +70,8 @@ export type QueueChange =
   | { autostart: { enabled?: boolean; size?: number; min?: number } }
   | { dispatcher: DispatcherSettingsPatch }
   | { hold_new: boolean }
-  | { retry: true };
+  | { retry: true }
+  | { pass_limit: true };
 
 export interface QueueService {
   view(id: string): Promise<QueueAnswer>;
@@ -165,6 +166,19 @@ export function createQueueService(deps: QueueServiceDeps): QueueService {
         const record = await updateQueue(deps.base, folder, (r) => ({
           ...r,
           state: { failures: 0, stopped: false },
+        }));
+        deps.wake(id);
+        return answer(project, record);
+      }
+      if ("pass_limit" in change) {
+        // The person's own word, never an agent's: the limit an agent met until now holds no start (TASK-NBWQ).
+        if (actor.by !== "person") {
+          throw new KodelError("INVALID_ARGUMENTS", "only a person starts past an engine's limit");
+        }
+        const at = Date.now();
+        const record = await updateQueue(deps.base, folder, (r) => ({
+          ...r,
+          limits_passed_at: at,
         }));
         deps.wake(id);
         return answer(project, record);

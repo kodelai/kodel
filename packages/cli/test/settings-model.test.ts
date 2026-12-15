@@ -15,17 +15,17 @@ const saved: ProjectSettings = {
     sources: [{ kind: "local", name: "local", options: {}, create: "agent", transition: "agent" }],
     default_create: "local",
   },
-  agents: { max_waiting: 1, max_parallel: 8 },
+  agents: { max_open: 1, max_parallel: 8 },
   pipelines: { store: "home" as const, chosen: false },
 };
 
 describe("ph1exec the limits on the settings screen", () => {
   test("ph1exec_the_screen_sends_only_the_limits_that_changed", () => {
     const draft = draftOf(saved);
-    expect(draft).toMatchObject({ max: "", maxWaiting: "1", maxParallel: "8" });
+    expect(draft).toMatchObject({ max: "", maxOpen: "1", maxParallel: "8" });
     expect(patchOf(saved, draft)).toEqual({});
-    expect(patchOf(saved, { ...draft, max: "3", maxWaiting: "2" })).toEqual({
-      agents: { max: 3, max_waiting: 2 },
+    expect(patchOf(saved, { ...draft, max: "3", maxOpen: "2" })).toEqual({
+      agents: { max: 3, max_open: 2 },
     });
     // An emptied cap takes it away.
     const capped: ProjectSettings = { ...saved, agents: { ...saved.agents, max: 3 } };
@@ -36,15 +36,10 @@ describe("ph1exec the limits on the settings screen", () => {
   test("ph1exec_the_screen_takes_the_nodes_bounds", () => {
     const draft = draftOf(saved);
     expect(agentsProblem(draft)).toBeUndefined();
-    for (const bad of [
-      { max: "0" },
-      { maxWaiting: "65" },
-      { maxParallel: "1.5" },
-      { maxWaiting: "" },
-    ]) {
+    for (const bad of [{ max: "0" }, { maxOpen: "65" }, { maxParallel: "1.5" }, { maxOpen: "" }]) {
       expect(agentsProblem({ ...draft, ...bad })).toContain("1 to 64");
     }
-    expect(agentsProblem({ ...draft, max: "64", maxWaiting: "10" })).toBeUndefined();
+    expect(agentsProblem({ ...draft, max: "64", maxOpen: "10" })).toBeUndefined();
   });
 });
 

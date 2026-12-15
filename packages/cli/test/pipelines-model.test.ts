@@ -111,7 +111,7 @@ describe("pe1 where the pipelines are kept, in the settings", () => {
       ],
       default_create: "local",
     },
-    agents: { max_waiting: 1, max_parallel: 8 },
+    agents: { max_open: 1, max_parallel: 8 },
     pipelines: { store: "home", chosen: false },
   };
 

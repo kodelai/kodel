@@ -432,6 +432,7 @@ const queueBody = z.union([
     .strict(),
   z.object({ hold_new: z.boolean() }).strict(),
   z.object({ retry: z.literal(true) }).strict(),
+  z.object({ pass_limit: z.literal(true) }).strict(),
   z
     .object({
       dispatcher: z
@@ -3775,7 +3776,9 @@ export function createHandler(options: HandlerOptions): Handler {
               ? `${who} changed the dispatcher (${Object.keys(body.dispatcher).sort().join(", ") || "nothing"})`
               : "retry" in body
                 ? `${who} lifted the dispatcher's stop`
-                : `${who} turned hold new tasks ${body.hold_new ? "on" : "off"}`,
+                : "pass_limit" in body
+                  ? `${who} said to start past the engine's limit`
+                  : `${who} turned hold new tasks ${body.hold_new ? "on" : "off"}`,
         id,
       );
       return json(200, { ok: true, queue: answer });

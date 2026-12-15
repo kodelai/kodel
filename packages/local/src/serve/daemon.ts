@@ -56,9 +56,12 @@ import {
   backlogPlaces,
   DEAD_IN_A_ROW,
   decisionOf,
+  endedOnLimit,
   giveUpComment,
   holdsAfterRuns,
+  LIMIT_RESTARTS_PER_RUN,
   openRunOf,
+  openRuns,
   planServe,
   type QueueContext,
   queueMembers,
@@ -105,6 +108,12 @@ export const SERVE_EXIT_RESTART = 75;
 export const SERVE_EXIT_REFUSED = 78;
 /** How long a preflight of the launcher is believed. */
 export const PREFLIGHT_TTL_MS = 60_000;
+/** How long the starts wait after an agent that did not start before it is tried again (TASK-NBWQ). */
+export const LAUNCH_RETRY_MS = 60_000;
+/** How many times the agent of one run is started before the node gives it up as an agent that died. */
+export const RELAUNCH_ATTEMPTS = 5;
+/** The one command a refusal of the launcher may name for the window to copy. */
+const FIX_COMMAND = /^kodel agent login [a-z0-9-]+$/;
 /** One page of the task list, and how many pages a cycle reads at most. */
 export const SERVE_TASK_PAGE = 200;
 export const SERVE_TASK_PAGES = 5;
@@ -173,7 +182,13 @@ export interface ServeLauncherPort {
     engine?: string;
     /** The places in `serve.start` of the rules that start this engine: each must name it as committed. */
     rules?: readonly number[];
-  }): Promise<{ ok: true; note?: string } | { ok: false; reason: string }>;
+    /** `command`: the person's command that lifts the refusal, when one does. */
+  }): Promise<{ ok: true; note?: string } | { ok: false; reason: string; command?: string }>;
+  /**
+   * Starts the agent of a run again where the run stands, in a new conversation (`kodel agent restart`'s way): for a run
+   * whose agent ended on its engine's limit, once the limit is over (TASK-NBWQ). Absent where a launcher cannot.
+   */
+  restart?(input: { runId: string; workdir: string; title: string }): Promise<{ name: string }>;
   /** Starts the first session of a run (`kw-<run>`); throws with the reason. */
   start(input: {
     runId: string;
@@ -394,6 +409,11 @@ export interface ServeDaemonDeps {
   version: string;
   /** The project's redaction rules, for log lines and comments. */
   rules?: RedactRule[];
+  /**
+   * The project's own redaction as a function, where the host has one: applied, over the rules, to every log line
+   * and to what the board is told of a failed launch or an engine's limit.
+   */
+  redact?: (text: string) => string;
   now?: () => number;
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   cycleMs?: number;
@@ -473,13 +493,26 @@ export interface ServeQueueView {
   /** With a Queue: the place of each open task in the Backlog's order. */
   places?: Record<string, number>;
   /** The agents at work and the runs that wait for the person, against their limits, as the last cycle counted. */
-  counts?: { workers: number; max_workers: number; waiting: number; max_waiting: number };
+  counts?: { workers: number; max_workers: number; waiting: number; max_open: number };
   /** With a Queue: whether Autostart refills it, and its window. */
   autostart?: { enabled: boolean; size: number; min: number; hold_new: boolean };
   /** Why the node starts nothing now (a pause, the setting, the environment, no rule, the limits); absent when it would. */
   why?: string;
   /** The tasks that wait for a place: the limits of the project or of the executor are reached. */
-  full?: { workers: number; max_workers: number; waiting: number; max_waiting: number };
+  full?: { workers: number; max_workers: number; waiting: number; max_open: number };
+  /**
+   * Why the starts stop, as the board says it short (TASK-NBWQ): an engine's limit until a time, an agent that did not
+   * start (tried again at a time), the pause after agents that died, or an environment no agent starts in (`blocked`).
+   * `line` is the engine's or the node's own words; `command` is the person's command that fixes it, when one does,
+   * as a field of its own: the window copies only that.
+   */
+  stop?: {
+    kind: "limit" | "launch" | "dead" | "blocked";
+    until?: number;
+    agent?: string;
+    line: string;
+    command?: string;
+  };
 }
 
 export type ServeCycleResult =
@@ -698,7 +731,12 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
   const now = deps.now ?? Date.now;
   const load = deps.loadConfig ?? loadConfig;
   const rules = deps.rules ?? [];
-  const say = (line: string) => deps.log(redactText(line, rules));
+  /** Through the built-in rules, the project's rules and the project's own function: what is logged or shown. */
+  const clean = (text: string): string => {
+    const once = redactText(text, rules);
+    return deps.redact === undefined ? once : deps.redact(once);
+  };
+  const say = (line: string) => deps.log(clean(line));
   const caller: Caller = { name: CALLER, version: deps.version };
   const started = now();
   const slots =
@@ -726,11 +764,32 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
   let lastCycleAt: number | undefined;
   let quietFrom = deps.quietFrom ?? started;
   /** `key`: the engines asked about and their rules; a change of the rules asks again at once. */
+  /** Runs whose agent did not start, to start again once the cause is gone (TASK-NBWQ). */
+  const relaunch: {
+    runId: string;
+    workdir: string;
+    title: string;
+    engine?: string;
+    rule: number;
+    /** How many starts of its agent failed, the first one included. */
+    attempts: number;
+  }[] = [];
+  /** No start is made until then: the last agent did not start, and why (redacted when it is kept). */
+  let launchHold: { until: number; reason: string } | undefined;
+  const holdLaunches = (error: unknown) => {
+    launchHold = { until: now() + LAUNCH_RETRY_MS, reason: clean(messageOf(error)) };
+    // The cause may be the environment's (a sign-in): asked again before the next start.
+    preflight = undefined;
+  };
+  const launchHoldNow = (at: number): string | undefined =>
+    launchHold === undefined || launchHold.until <= at
+      ? undefined
+      : `the last agent did not start (${launchHold.reason}); tried again at ${new Date(launchHold.until).toISOString()}`;
   let preflight:
     | {
         at: number;
         key: string;
-        result: { ok: true; note?: string } | { ok: false; reason: string };
+        result: { ok: true; note?: string } | { ok: false; reason: string; command?: string };
       }
     | undefined;
   /** Lines said once per change of a condition outside the plan (idle, a failed write, a start's environment). */
@@ -814,7 +873,9 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     const key = JSON.stringify([...engines]);
     const at = now();
     if (preflight === undefined || preflight.key !== key || at - preflight.at >= PREFLIGHT_TTL_MS) {
-      let result: { ok: true; note?: string } | { ok: false; reason: string } = { ok: true };
+      let result: { ok: true; note?: string } | { ok: false; reason: string; command?: string } = {
+        ok: true,
+      };
       const notes: string[] = [];
       for (const [engine, rules] of engines) {
         const one = await deps.launcher.preflight({
@@ -988,7 +1049,13 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       }
       // With a Queue the tasks are read even when nothing can start here: the board shows the Queue all the same.
       if ((env.ok || deps.queue !== undefined) && source !== undefined) {
-        const listed = await source.read(serve.start);
+        // Read only for the board when nothing can start: a read that fails then is the board's loss, never the cycle's.
+        const listed = env.ok
+          ? await source.read(serve.start)
+          : await source.read(serve.start).catch((error: unknown) => ({
+              ok: false as const,
+              reason: messageOf(error),
+            }));
         if (listed.ok) {
           tasks = {
             list: listed.list,
@@ -1002,7 +1069,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
               : { priority_places: listed.priority_places }),
             ...(listed.graph === undefined ? {} : { graph: listed.graph }),
           };
-        } else {
+        } else if (env.ok) {
           env = { ok: false, reason: listed.reason };
         }
       }
@@ -1162,11 +1229,19 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       ...input,
       rules: {
         ...input.rules,
-        max_waiting: limits.max_waiting,
+        max_open: limits.max_open,
         max_workers: cap - counted,
       },
     });
-    const wanted = open.actions.filter((a) => a.kind === "resume" || a.kind === "start").length;
+    // The agents started again count as wanted too (one that did not start, one whose engine's limit is over): the
+    // host gives places only to what is asked for.
+    const again =
+      open.blocked !== undefined
+        ? 0
+        : relaunch.length +
+          (deps.launcher.restart === undefined ? 0 : input.runs.filter(waitsForRestart).length);
+    const wanted =
+      open.actions.filter((a) => a.kind === "resume" || a.kind === "start").length + again;
     const grant = slots.grant({
       working: open.counts.workers + counted,
       wanted,
@@ -1176,7 +1251,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     const most = Math.min(grant.max, cap);
     const rulesNow: ServeRules = {
       ...input.rules,
-      max_waiting: limits.max_waiting,
+      max_open: limits.max_open,
       max_workers: most - counted,
     };
     return {
@@ -1360,7 +1435,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
   const start = async (
     action: Extract<ServeAction, { kind: "start" }>,
     config: ProjectConfig,
-    limits: { max_workers: number; max_waiting: number },
+    limits: { max_workers: number; max_open: number },
   ) => {
     const tasks = deps.tasks;
     if (tasks === undefined) return;
@@ -1525,7 +1600,18 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
             // plan, which runs only once the records read, drops it if a record came and notes it if not.
           }
           if (recorded !== true) {
-            // It counts as a worker that ended outside a wait; its note is tried again until written.
+            // Its agent is started again once the cause is gone (TASK-NBWQ): the run keeps its task, and no new start
+            // is made meanwhile, so a cause that lasts does not make one run after another.
+            relaunch.push({
+              runId,
+              workdir,
+              title: task.title,
+              ...(engine === DEFAULT_WORKER_ENGINE ? {} : { engine }),
+              rule: config.serve.start.indexOf(rule),
+              attempts: 1,
+            });
+            holdLaunches(error);
+            // Noted as not started; it does not count toward the pause after dead workers.
             const at = now();
             memory.unlaunched.push({ runId, at });
             if (recorded === false) {
@@ -1618,7 +1704,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       say("active: the config loads again");
     }
     const config = loaded.config;
-    const hold = options.hold?.();
+    const hold = options.hold?.() ?? launchHoldNow(at);
     sayOnChange("hold", hold === undefined ? undefined : `no task is started: ${hold}`);
     sayOnChange("no_rule", config.serve.no_rule);
     sayOnChange("moved", config.moved === undefined ? undefined : movedWords(config.moved));
@@ -1657,8 +1743,21 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     );
     const limitsNow = {
       max_workers: placedRules.max_workers,
-      max_waiting: placedRules.max_waiting,
+      max_open: placedRules.max_open,
     };
+    // Before the plan's starts: every agent that did not start, then every agent that met an engine's limit that is
+    // over, in order and while places allow; a start of the plan then finds their places taken.
+    if (
+      signal?.aborted !== true &&
+      plan.blocked === undefined &&
+      (options.hold?.() ?? launchHoldNow(now())) === undefined
+    ) {
+      try {
+        if (await relaunchAll(limitsNow)) await restartAfterLimits(input, limitsNow);
+      } catch (error) {
+        say(`failed: starting an agent again: ${messageOf(error)}`);
+      }
+    }
     for (const action of plan.actions) {
       if (signal?.aborted === true) break;
       try {
@@ -1676,7 +1775,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
             await giveUp(action);
             break;
           case "start": {
-            const held = options.hold?.();
+            const held = options.hold?.() ?? launchHoldNow(now());
             if (held !== undefined) {
               sayOnChange("hold", `no task is started: ${held}`);
               break;
@@ -1706,7 +1805,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         alive: plan.counts.alive,
         max_workers: plan.counts.max_workers,
         waiting: plan.counts.waiting.length,
-        max_waiting: plan.counts.max_waiting,
+        max_open: plan.counts.max_open,
       },
     });
     const blocked =
@@ -1720,6 +1819,177 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     );
   };
 
+  type Again = "done" | "dropped" | "full" | "failed";
+  const ended = (worker: ServeWorkerView): boolean =>
+    worker.state === "lost" || worker.state === "exited" || worker.state === "killed";
+  /** Whether one more agent of a run may start now: a place among the agents at work and one among the open runs. */
+  const placeFor = (
+    read: { runs: ServeRunView[]; unreadable: ServeUnreadableRun[] },
+    limits: { max_workers: number; max_open: number },
+  ): boolean => {
+    const places = servePlaces(read.runs, read.unreadable);
+    return places.workers < limits.max_workers && openRuns(places) < limits.max_open;
+  };
+
+  /**
+   * Starts again every agent that did not start, in order, while its run is open with no agent and places allow. Each
+   * under the start lock, with the records read again inside it, as every other starter does. False when the rest
+   * must wait (no place, or a start that failed).
+   */
+  const relaunchAll = async (limits: { max_workers: number; max_open: number }) => {
+    for (const next of [...relaunch]) {
+      const outcome = await deps.host.withWorkerStartLock(() => relaunchLocked(next, limits));
+      if (outcome === "full" || outcome === "failed") return false;
+    }
+    return true;
+  };
+
+  const relaunchLocked = async (
+    next: (typeof relaunch)[number],
+    limits: { max_workers: number; max_open: number },
+  ): Promise<Again> => {
+    const drop = () => {
+      const i = relaunch.indexOf(next);
+      if (i >= 0) relaunch.splice(i, 1);
+    };
+    const fresh = await gatherRuns();
+    const view = fresh.runs.find((r) => r.runId === next.runId);
+    const worker = view?.worker;
+    // Its run is over or gone, a person stopped its agent, or an agent came since (a Restart in the window).
+    if (
+      view === undefined ||
+      view.status !== "running" ||
+      (worker !== undefined && (worker.stopped === true || !ended(worker)))
+    ) {
+      drop();
+      return "dropped";
+    }
+    if (!placeFor(fresh, limits)) return "full";
+    try {
+      const { attempts: _attempts, ...input } = next;
+      const { name } = await deps.launcher.start(input);
+      drop();
+      launchHold = undefined;
+      sayOnChange(`relaunch:${next.runId}`, undefined);
+      say(`started: run ${next.runId} (agent ${name}), whose agent did not start before`);
+      return "done";
+    } catch (error) {
+      next.attempts += 1;
+      if (next.attempts >= RELAUNCH_ATTEMPTS) {
+        // It holds the project no longer: one agent that died, toward the pause, said once.
+        drop();
+        launchHold = undefined;
+        preflight = undefined;
+        memory.dead_in_a_row += 1;
+        sayOnChange(`relaunch:${next.runId}`, undefined);
+        say(
+          `gave up: run ${next.runId}: its agent did not start in ${RELAUNCH_ATTEMPTS} attempts (${messageOf(error)}); it counts as an agent that died, and the run stays open with no agent`,
+        );
+        return "failed";
+      }
+      holdLaunches(error);
+      sayOnChange(
+        `relaunch:${next.runId}`,
+        `not launched again: run ${next.runId} (attempt ${next.attempts} of ${RELAUNCH_ATTEMPTS}): ${messageOf(error)}`,
+      );
+      return "failed";
+    }
+  };
+
+  /** A run of this node's whose agent ended outside a wait on a limit that stands, and was not started again for it. */
+  const waitsForRestart = (view: ServeRunView): boolean => {
+    if (!memory.mine.includes(view.runId) || view.status !== "running") return false;
+    if (!endedOnLimit(view, memory.limit_restarts)) return false;
+    const done = memory.limit_restarts?.[view.runId];
+    // One restart per limit: the record that met it is older than the restart.
+    return (
+      done === undefined ||
+      (done.count < LIMIT_RESTARTS_PER_RUN &&
+        (done.count === 0 || (view.worker?.started ?? 0) >= done.at))
+    );
+  };
+
+  /**
+   * Starts again the agents of this node's runs that ended on their engine's limit, now that no limit holds the
+   * starts: each run goes on where it stands, in a new conversation (TASK-NBWQ). In order, while places allow, each
+   * under the start lock with the records read again inside it. A run is started again `LIMIT_RESTARTS_PER_RUN`
+   * times at most; a restart that fails is tried again, `RELAUNCH_ATTEMPTS` times at most.
+   */
+  const restartAfterLimits = async (
+    input: {
+      runs: readonly ServeRunView[];
+      tasks?: { list: readonly { key: string; title: string }[] };
+    },
+    limits: { max_workers: number; max_open: number },
+  ): Promise<void> => {
+    if (deps.launcher.restart === undefined) return;
+    for (const view of input.runs) {
+      if (!waitsForRestart(view)) continue;
+      const title =
+        input.tasks?.list.find((t) => t.key === view.taskKey)?.title ?? view.taskKey ?? view.runId;
+      const outcome = await deps.host.withWorkerStartLock(() =>
+        restartLocked(view.runId, title, limits),
+      );
+      if (outcome === "full" || outcome === "failed") return;
+    }
+  };
+
+  const restartLocked = async (
+    runId: string,
+    title: string,
+    limits: { max_workers: number; max_open: number },
+  ): Promise<Again> => {
+    const fresh = await gatherRuns();
+    const view = fresh.runs.find((r) => r.runId === runId);
+    // Read again under the lock: an agent a person started since, or a run that moved on, is left alone.
+    if (deps.launcher.restart === undefined || view === undefined || !waitsForRestart(view)) {
+      return "dropped";
+    }
+    if (!placeFor(fresh, limits)) return "full";
+    const run = await deps.host.open(runId);
+    if (run === undefined) return "dropped";
+    const located = await run.location();
+    const workdir = located === undefined ? deps.root : await run.inProject(located.path);
+    const done = memory.limit_restarts?.[runId] ?? { count: 0, at: 0 };
+    // Before the start: the record it makes is then the one that came after this restart.
+    const at = now();
+    try {
+      const { name } = await deps.launcher.restart({ runId, workdir, title });
+      memory.limit_restarts = {
+        ...memory.limit_restarts,
+        [runId]: { count: done.count + 1, at },
+      };
+      sayOnChange(`limit-restart:${runId}`, undefined);
+      say(
+        `started again: run ${runId} as ${name}: its agent had ended on its engine's limit, which is over`,
+      );
+      return "done";
+    } catch (error) {
+      const failed = (done.failed ?? 0) + 1;
+      if (failed >= RELAUNCH_ATTEMPTS) {
+        // No more tries for this run: its end counts as an agent that died.
+        memory.limit_restarts = {
+          ...memory.limit_restarts,
+          [runId]: { count: LIMIT_RESTARTS_PER_RUN, at: done.at },
+        };
+        memory.dead_in_a_row += 1;
+        preflight = undefined;
+        sayOnChange(`limit-restart:${runId}`, undefined);
+        say(
+          `gave up: run ${runId}: its agent was not started again after its engine's limit in ${RELAUNCH_ATTEMPTS} attempts (${messageOf(error)}); it counts as an agent that died`,
+        );
+        return "failed";
+      }
+      memory.limit_restarts = { ...memory.limit_restarts, [runId]: { ...done, failed } };
+      holdLaunches(error);
+      sayOnChange(
+        `limit-restart:${runId}`,
+        `not started again: run ${runId} (attempt ${failed} of ${RELAUNCH_ATTEMPTS}): ${messageOf(error)}`,
+      );
+      return "failed";
+    }
+  };
+
   /** The queue as the board reads it: what would start, and why nothing does now. */
   const queueView = (plan: ServePlan, serve: ServeConfig): ServeQueueView => {
     const tasks = plan.queues.starts.map((s) => s.key);
@@ -1730,7 +2000,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
             workers: plan.counts.workers,
             max_workers: plan.counts.max_workers,
             waiting: plan.counts.waiting.length,
-            max_waiting: plan.counts.max_waiting,
+            max_open: plan.counts.max_open,
           }
         : undefined;
     const why =
@@ -1740,17 +2010,39 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         ? "serve.start is [] in .kodel/config.yaml: tasks are started by hand"
         : undefined);
     const queue = lastQueue === undefined ? undefined : queueBoard(lastQueue, plan);
+    // The command that fixes a start the environment refuses, only in the one shape the launcher may give it.
+    const refusal = preflight !== undefined && !preflight.result.ok ? preflight.result : undefined;
+    const command =
+      refusal?.command !== undefined && FIX_COMMAND.test(refusal.command)
+        ? { command: refusal.command }
+        : {};
+    const stop: ServeQueueView["stop"] =
+      plan.limit !== undefined
+        ? {
+            kind: "limit",
+            until: plan.limit.until,
+            agent: plan.limit.agent,
+            line: clean(plan.limit.line),
+          }
+        : launchHold !== undefined && launchHold.until > now()
+          ? { kind: "launch", until: launchHold.until, line: launchHold.reason, ...command }
+          : memory.dead_in_a_row >= DEAD_IN_A_ROW && plan.blocked !== undefined
+            ? { kind: "dead", line: plan.blocked }
+            : refusal !== undefined
+              ? { kind: "blocked", line: clean(refusal.reason), ...command }
+              : undefined;
     return {
       tasks: queue?.members.map((m) => m.key) ?? tasks,
       counts: {
         workers: plan.counts.workers,
         max_workers: plan.counts.max_workers,
         waiting: plan.counts.waiting.length,
-        max_waiting: plan.counts.max_waiting,
+        max_open: plan.counts.max_open,
       },
       ...(queue === undefined ? {} : queue),
       ...(why === undefined ? {} : { why }),
       ...(full === undefined ? {} : { full }),
+      ...(stop === undefined ? {} : { stop }),
     };
   };
 

@@ -110,6 +110,8 @@ export const queueRecordSchema = z
     /** `after` pairs a person took away: the Dispatcher's next answers do not set them again. */
     dismissed: z.array(pair).max(QUEUE_LIMITS.dismissed),
     state: stateSchema.optional(),
+    /** When a person said to start past an engine's limit: a limit an agent met at or before it holds no start. */
+    limits_passed_at: at.optional(),
   })
   .passthrough();
 
@@ -217,5 +219,6 @@ function pick(r: QueueRecord): QueueRecord {
             ...(r.state.next_try === undefined ? {} : { next_try: r.state.next_try }),
           },
         }),
+    ...(r.limits_passed_at === undefined ? {} : { limits_passed_at: r.limits_passed_at }),
   };
 }
