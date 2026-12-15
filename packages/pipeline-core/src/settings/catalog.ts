@@ -30,7 +30,7 @@ import {
   MAX_AGENTS_LIMIT,
   projectsFolderProblem,
 } from "../node/registry";
-import { DEFAULT_TASK_ON_RUN, TASK_ON_RUN_MODES } from "../run-task";
+import { DEFAULT_TASK_ON_RUN, TASK_ON_RUN_MODES } from "../run-task-modes";
 import { DEFAULT_SANDBOX_MODE, SANDBOX_MODES } from "../sandbox";
 import { VOICE_LANGUAGE, VOICE_MICS, VOICE_PATIENCE } from "../voice";
 
