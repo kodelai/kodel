@@ -27,6 +27,7 @@ import {
   formatFrom,
   type ObjectSchema,
   type PluginFrom,
+  type PluginManifest,
   parseFrom,
   pluginKind,
   type TrustHashes,
@@ -34,6 +35,7 @@ import {
   type TrustSummary,
   type TrustVia,
 } from "@kodel-ai/pipeline-core/plugins";
+import { type PluginSignInView, pluginSignIns } from "../plugin-oauth";
 import { updateProjectSettings } from "../project-identity";
 import { ProjectSecrets } from "../project-secrets";
 import { projectHome, readProjectSettings } from "../project-settings";
@@ -119,6 +121,8 @@ export interface PluginStatus {
   labels?: boolean;
   /** Whether its tracker filters and orders (a selection, TASK-NXKZ); absent when unread. */
   query?: boolean;
+  /** The sign-ins of its own its manifest describes (`oauth`, TASK-DRME), and whether the person signed in to each. */
+  sign_ins?: PluginSignInView[];
 }
 
 const entryOf = (source: TaskSourceSettings): PluginEntry => ({
@@ -171,6 +175,9 @@ export async function pluginStatuses(place: PluginPlace): Promise<PluginStatus[]
       status.labels = manifest.tasks?.capabilities.labels === true;
       status.query = manifest.tasks?.capabilities.query === true;
       status.secrets = await place.secrets.status(manifest.env);
+      if (manifest.oauth !== undefined) {
+        status.sign_ins = await pluginSignIns(place.base, manifest.id, manifest.oauth);
+      }
     } catch {
       // said below, by the full inspection
     }
@@ -193,6 +200,34 @@ export async function pluginStatuses(place: PluginPlace): Promise<PluginStatus[]
     out.push(status);
   }
   return out;
+}
+
+/**
+ * The manifest of a plugin source of the project that the person trusts (or that kodel bundles): what a sign-in of the
+ * plugin's own is read from (TASK-DRME). A source that is not trusted is refused: its sign-in names addresses nobody
+ * looked at yet.
+ */
+export async function trustedPluginManifest(
+  place: PluginPlace,
+  id: string,
+): Promise<PluginManifest> {
+  const source = (await pluginSources(place)).find((s) => s.kind === `plugin:${id}`);
+  if (source === undefined) {
+    throw new KodelError(
+      "PLUGIN_NOT_FOUND",
+      `no task source of this project is the plugin "${id}"`,
+    );
+  }
+  const c = await place.store.inspect(place.project, id, entryOf(source));
+  const trusted =
+    (c.bundled && c.changed.length === 0) || c.accepted || (c.record && c.changed.length === 0);
+  if (!trusted) {
+    throw new KodelError(
+      "PLUGIN_UNTRUSTED",
+      `the plugin "${id}" is not trusted: trust it before signing in for it`,
+    );
+  }
+  return c.manifest;
 }
 
 export interface AddPlugin {

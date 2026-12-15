@@ -279,7 +279,8 @@ function limitSchema(schema: TaskSchema): TaskSchema {
   if (schema.types) out.types = cap(schema.types).map(described);
   if (schema.transitions) out.transitions = cap(schema.transitions);
   const readOnly = (schema.read_only ?? []).filter(
-    (name): name is "priority" | "type" => name === "priority" || name === "type",
+    (name): name is "priority" | "type" | "links" =>
+      name === "priority" || name === "type" || name === "links",
   );
   if (readOnly.length > 0) out.read_only = [...new Set(readOnly)];
   if (truncated) out.truncated = true;

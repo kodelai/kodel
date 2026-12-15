@@ -80,6 +80,8 @@ export interface MemoryTaskOptions {
   me?: string;
   /** With `capabilities.query`: an extra field its `queryFields` lists (one the tracker has and a test removes). */
   extraFields?: string[];
+  /** With `capabilities.links`: the tracker reads its links but keeps them itself (`read_only: ["links"]`, TASK-DRME). */
+  readOnlyLinks?: boolean;
 }
 
 /** What a selection of this tracker filters and sorts by, by the tracker's own names. */
@@ -224,6 +226,7 @@ export class MemoryTaskAdapter implements TaskAdapter {
       fields: this.capabilities.fields ? FIELDS : [],
     };
     if (this.capabilities.priority) schema.priorities = PRIORITIES;
+    if (this.options.readOnlyLinks === true) schema.read_only = ["links"];
     if (query.key !== undefined) {
       const row = this.find(query.key);
       if (!row) throw new KodelError("TASK_NOT_FOUND", `there is no task "${query.key}"`);
@@ -363,6 +366,10 @@ export class MemoryTaskAdapter implements TaskAdapter {
     return new KodelError("TASK_UNSUPPORTED", "this tracker has no task links");
   }
 
+  private readOnlyLinks(): KodelError {
+    return new KodelError("TASK_UNSUPPORTED", "the links of this tracker are read only in kodel");
+  }
+
   private rank(row: Row): number {
     const at = PRIORITIES.findIndex((p) => p.name === row.priority);
     return at < 0 ? PRIORITIES.length : at;
@@ -418,6 +425,7 @@ export class MemoryTaskAdapter implements TaskAdapter {
     if (input.parent !== undefined) this.parentOf(input.parent);
     const linked = input.depends_on !== undefined || input.conflicts_with !== undefined;
     if (linked && this.capabilities.links !== true) throw this.noLinks();
+    if (linked && this.options.readOnlyLinks === true) throw this.readOnlyLinks();
     const dependsOn = [
       ...new Set((input.depends_on ?? []).map((k) => this.linkKey(k, "depends_on"))),
     ];
@@ -652,6 +660,7 @@ export class MemoryTaskAdapter implements TaskAdapter {
     let dropped: string[] = [];
     if (hasLinkPatch(patch)) {
       if (this.capabilities.links !== true) throw this.noLinks();
+      if (this.options.readOnlyLinks === true) throw this.readOnlyLinks();
       const known = (keys: string[] | undefined) => keys?.map((k) => this.find(k)?.key ?? k);
       const shown = this.conflictsOf(row);
       const next = applyLinkPatch(

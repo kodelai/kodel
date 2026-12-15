@@ -24,10 +24,37 @@ export const BUILT_SURFACES: readonly PluginSurface[] = ["tasks", "code", "tools
 
 /**
  * The node's own sign-ins a plugin may ask for (`host.credentials.get`): read live at every call, so a person who
- * signs in again is seen at once, and never put in the plugin's environment.
+ * signs in again is seen at once, and never put in the plugin's environment. Besides these, a plugin may name a
+ * sign-in of its own, which it describes in `oauth` (TASK-DRME): the node signs the person in to that service and
+ * keeps the tokens.
  */
 export const PLUGIN_CREDENTIALS = ["github"] as const;
-export type PluginCredential = (typeof PLUGIN_CREDENTIALS)[number];
+/** `github`, or the name of a sign-in the manifest describes in `oauth`. */
+export type PluginCredential = string;
+/** The name of a plugin's own sign-in. */
+export const OAUTH_NAME = /^[a-z][a-z0-9-]{1,30}$/;
+
+/**
+ * A sign-in of a plugin's own (TASK-DRME): OAuth 2 with the authorization code and PKCE (S256), the node a public
+ * client. Every address is `https` (or `http` to this machine, for a test) on a host of the manifest's `network`, so
+ * the trust the person gives names where their sign-in goes.
+ */
+export interface PluginOAuth {
+  /** Where the person's browser is sent to sign in and consent. */
+  authorize: string;
+  /** Where the node trades the code, and a refresh token, for a token. */
+  token: string;
+  /** Dynamic client registration (RFC 7591): the node registers itself once; or `client_id`. */
+  register?: string;
+  /** A client id given by the service, in place of `register`. */
+  client_id?: string;
+  /** Where a token is revoked when the person disconnects (RFC 7009); optional. */
+  revoke?: string;
+  /** What is asked for; shown at trust. */
+  scopes: string[];
+  /** What the window calls the service: "ORION". */
+  label?: string;
+}
 
 export const PLUGIN_ID = /^[a-z][a-z0-9-]{1,30}$/;
 export const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,127}$/;
@@ -43,6 +70,8 @@ export const MANIFEST_LIMITS = {
   network: 20,
   version: 64,
   description: 500,
+  credentials: 5,
+  scopes: 20,
 } as const;
 
 export interface PluginManifest {
@@ -58,6 +87,8 @@ export interface PluginManifest {
   network: string[];
   /** The node's sign-ins it asks for at run time (`host.credentials.get`); shown at trust. */
   credentials: PluginCredential[];
+  /** The plugin's own sign-ins, by the name `credentials` gives them (TASK-DRME). */
+  oauth?: Record<string, PluginOAuth>;
   options?: ObjectSchema;
   tasks?: { capabilities: TaskAdapterCapabilities };
   /** A code host (`CodeHost`): the host names of the remotes it serves (`github.com`). */
@@ -158,6 +189,7 @@ const KNOWN_KEYS = new Set([
   "env",
   "network",
   "credentials",
+  "oauth",
   "fs",
   "options",
   ...PLUGIN_SURFACES,
@@ -323,11 +355,12 @@ export function parseManifest(text: string): PluginManifest {
   const credentials = stringList(
     "credentials",
     raw.credentials,
-    PLUGIN_CREDENTIALS.length,
-    new RegExp(`^(${PLUGIN_CREDENTIALS.join("|")})$`),
-    `a sign-in of the node (${PLUGIN_CREDENTIALS.join(", ")})`,
+    MANIFEST_LIMITS.credentials,
+    OAUTH_NAME,
+    `a sign-in of the node (${PLUGIN_CREDENTIALS.join(", ")}) or the name of one of "oauth"`,
     issues,
-  ) as PluginCredential[];
+  );
+  const oauth = checkOAuth(raw.oauth, credentials, network, issues);
   if (raw.fs !== undefined && !(Array.isArray(raw.fs) && raw.fs.length === 0)) {
     issues.push("fs (reading a run's working copy from a tool) is not supported by this kodel yet");
   }
@@ -380,11 +413,143 @@ export function parseManifest(text: string): PluginManifest {
     credentials,
   };
   if (typeof raw.description === "string") manifest.description = raw.description;
+  if (oauth) manifest.oauth = oauth;
   if (options) manifest.options = options;
   if (tasks) manifest.tasks = tasks;
   if (code) manifest.code = code;
   if (tools) manifest.tools = tools;
   return manifest;
+}
+
+const SCOPE = /^[\x21-\x7e]{1,100}$/;
+const OAUTH_KEYS = new Set([
+  "authorize",
+  "token",
+  "register",
+  "client_id",
+  "revoke",
+  "scopes",
+  "label",
+]);
+
+/** The host of an address a sign-in may use: `https`, or `http` to this machine; undefined for anything else. */
+function oauthHost(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length > 500) return undefined;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return undefined;
+  }
+  if (url.username || url.password || url.hash) return undefined;
+  const local = url.hostname === "127.0.0.1" || url.hostname === "localhost";
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) return undefined;
+  return url.host;
+}
+
+/**
+ * `oauth`: one sign-in for each name of `credentials` that is not the node's own, each address on a host the
+ * manifest says it talks to.
+ */
+function checkOAuth(
+  raw: unknown,
+  credentials: readonly string[],
+  network: readonly string[],
+  issues: string[],
+): Record<string, PluginOAuth> | undefined {
+  const own = credentials.filter((n) => !(PLUGIN_CREDENTIALS as readonly string[]).includes(n));
+  if (raw === undefined) {
+    for (const name of own) issues.push(`credentials: "${name}" is described in no "oauth"`);
+    return undefined;
+  }
+  if (!isRecord(raw)) {
+    issues.push("oauth must be an object of sign-ins by name");
+    return undefined;
+  }
+  const out: Record<string, PluginOAuth> = {};
+  const declared = (host: string) =>
+    network.some(
+      (n) =>
+        n === host ||
+        n === host.replace(/:\d+$/, "") ||
+        (n.startsWith("*.") && host.endsWith(n.slice(1))),
+    );
+  for (const [name, spec] of Object.entries(raw)) {
+    const at = `oauth.${name}`;
+    if (!own.includes(name)) {
+      issues.push(`${at}: "${name}" is not a sign-in of "credentials"`);
+      continue;
+    }
+    if (!isRecord(spec)) {
+      issues.push(`${at} must be an object`);
+      continue;
+    }
+    for (const key of Object.keys(spec)) {
+      if (!OAUTH_KEYS.has(key)) issues.push(`${at}.${key} is not a key of a sign-in`);
+    }
+    const urls: Record<string, string> = {};
+    for (const key of ["authorize", "token", "register", "revoke"] as const) {
+      if (spec[key] === undefined) continue;
+      const host = oauthHost(spec[key]);
+      if (host === undefined) {
+        issues.push(`${at}.${key} must be an https address`);
+        continue;
+      }
+      if (!declared(host)) issues.push(`${at}.${key}: ${host} is not a host of "network"`);
+      urls[key] = spec[key] as string;
+    }
+    if (urls.authorize === undefined || urls.token === undefined) {
+      issues.push(`${at} must give authorize and token`);
+    }
+    const clientId = spec.client_id;
+    if (clientId !== undefined && (typeof clientId !== "string" || !SCOPE.test(clientId))) {
+      issues.push(`${at}.client_id must be one word of text`);
+    }
+    if (urls.register === undefined && clientId === undefined) {
+      issues.push(`${at} must give register or client_id`);
+    }
+    const scopes = spec.scopes;
+    if (
+      !Array.isArray(scopes) ||
+      scopes.length === 0 ||
+      scopes.length > MANIFEST_LIMITS.scopes ||
+      !scopes.every((x) => typeof x === "string" && SCOPE.test(x))
+    ) {
+      issues.push(`${at}.scopes must list 1-${MANIFEST_LIMITS.scopes} scopes`);
+    }
+    const label = spec.label;
+    if (
+      label !== undefined &&
+      (typeof label !== "string" || label.length === 0 || label.length > 40)
+    ) {
+      issues.push(`${at}.label must be a short name`);
+    }
+    if (urls.authorize === undefined || urls.token === undefined || !Array.isArray(scopes))
+      continue;
+    out[name] = {
+      authorize: urls.authorize,
+      token: urls.token,
+      ...(urls.register === undefined ? {} : { register: urls.register }),
+      ...(typeof clientId === "string" ? { client_id: clientId } : {}),
+      ...(urls.revoke === undefined ? {} : { revoke: urls.revoke }),
+      scopes: [...(scopes as string[])],
+      ...(typeof label === "string" ? { label } : {}),
+    };
+  }
+  for (const name of own) {
+    if (!(name in (raw as Record<string, unknown>)))
+      issues.push(`credentials: "${name}" is described in no "oauth"`);
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** What a person is told a sign-in of a plugin gives it, at trust and in the plugin's card. */
+export function credentialWords(m: Pick<PluginManifest, "oauth">, name: string): string {
+  if (name === "github") return "the node's GitHub sign-in (every repository that account reaches)";
+  const spec = m.oauth?.[name];
+  if (spec === undefined) return name;
+  const host = new URL(spec.authorize).host;
+  return `your sign-in to ${spec.label ?? host} at ${host}, asking for ${spec.scopes.join(" ")}`;
 }
 
 /** The surfaces a manifest provides. */

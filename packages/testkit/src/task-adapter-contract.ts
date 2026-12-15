@@ -652,6 +652,10 @@ export function taskAdapterContract(
 
   const same = (a: readonly string[] | undefined, b: readonly string[]) =>
     JSON.stringify(a ?? []) === JSON.stringify(b);
+  /** The tracker keeps links and kodel may change them: not `read_only: ["links"]` in its schema. */
+  const writesLinks = async (adapter: TaskAdapter): Promise<boolean> =>
+    adapter.capabilities.links === true &&
+    !((await adapter.schema({}, o())).read_only ?? []).includes("links");
   const read = async (adapter: TaskAdapter, key: string): Promise<Task> => {
     const found = await adapter.get(key, o());
     assert(found, `${key} cannot be read`);
@@ -682,7 +686,7 @@ export function taskAdapterContract(
   add(
     "t45_links_set_add_remove_clear_and_read: get and list show depends_on, dependencies, blocked_by, blocks",
     async ({ adapter }, { create }) => {
-      if (adapter.capabilities.links !== true) return;
+      if (!(await writesLinks(adapter))) return;
       const a = await create("First");
       const b = await create("Second");
       const c = await create("Waits for the others", { depends_on: [a.key] });
@@ -745,10 +749,40 @@ export function taskAdapterContract(
   );
 
   add(
+    "drme_read_only_links_are_refused: a tracker that keeps its links itself refuses every change of them",
+    async ({ adapter }, { create }) => {
+      if (adapter.capabilities.links !== true || (await writesLinks(adapter))) return;
+      const a = await create("A");
+      const b = await create("B");
+      for (const patch of [
+        { add_depends_on: [b.key] },
+        { depends_on: [b.key] },
+        { add_conflicts_with: [b.key] },
+        { clear: ["depends_on"] },
+      ]) {
+        const refused = await rejection(
+          adapter.update(a.key, patch, o()),
+          "a change of read-only links",
+        );
+        assert(
+          refused.code === "TASK_UNSUPPORTED",
+          `a change of read-only links is ${refused.code}, not TASK_UNSUPPORTED`,
+        );
+      }
+      const made = await rejection(
+        create("C", { depends_on: [a.key] }),
+        "a new task with read-only links",
+      );
+      assert(made.code === "TASK_UNSUPPORTED", `a new task with read-only links is ${made.code}`);
+      assert((await read(adapter, a.key)).depends_on === undefined, "a refused link was written");
+    },
+  );
+
+  add(
     "t45_agent_closed_dependency_waits_for_approval: a dependency an agent closed releases nothing until approved",
     async ({ adapter }, { create }) => {
       const approve = adapter.approve;
-      if (adapter.capabilities.links !== true || adapter.capabilities.provenance !== true) return;
+      if (!(await writesLinks(adapter)) || adapter.capabilities.provenance !== true) return;
       assert(approve !== undefined, "capabilities.provenance is on but there is no approve");
       const b = await create("Closed by an agent");
       const a = await create("Waits", { depends_on: [b.key] });
@@ -772,7 +806,7 @@ export function taskAdapterContract(
   add(
     "t45_unknown_self_and_cycle_are_refused: nothing is written and the message spells the cycle",
     async ({ adapter, unknownKey }, { create }) => {
-      if (adapter.capabilities.links !== true) return;
+      if (!(await writesLinks(adapter))) return;
       const a = await create("A");
       const b = await create("B", { depends_on: [a.key] });
       const c = await create("C", { depends_on: [b.key] });
@@ -841,7 +875,7 @@ export function taskAdapterContract(
   add(
     "t45_conflicts_are_symmetric: a conflict set on one task shows on the other and is removed from either",
     async ({ adapter }, { create }) => {
-      if (adapter.capabilities.links !== true) return;
+      if (!(await writesLinks(adapter))) return;
       const a = await create("A");
       const b = await create("B");
       const c = await create("C", { conflicts_with: [a.key] });
@@ -896,7 +930,7 @@ export function taskAdapterContract(
   add(
     "t45_link_change_does_not_touch_the_approval_mark: an agent's change of links marks no task",
     async ({ adapter }, { create }) => {
-      if (adapter.capabilities.links !== true || adapter.capabilities.provenance !== true) return;
+      if (!(await writesLinks(adapter)) || adapter.capabilities.provenance !== true) return;
       const a = await create("A person's task");
       const b = await create("Another");
       const c = await create("A third", { conflicts_with: [a.key] });

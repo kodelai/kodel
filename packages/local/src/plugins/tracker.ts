@@ -27,9 +27,9 @@ import {
   type TaskSummary,
 } from "@kodel-ai/pipeline-core";
 import { manifestSurfaces, pluginKind } from "@kodel-ai/pipeline-core/plugins";
-import { githubToken } from "../github-credential";
 import type { ProjectSecrets } from "../project-secrets";
 import { GITHUB_API_ENV, projectRepos } from "./bundled";
+import { nodeCredential } from "./credentials";
 import { PluginProcess } from "./process";
 import type { PluginEntry, PluginStore } from "./store";
 
@@ -233,9 +233,7 @@ class PluginTrackerAdapter implements TaskAdapter {
         credential: async (name) => {
           const token = await (this.o.credential
             ? this.o.credential(name)
-            : name === "github"
-              ? githubToken(this.o.store.base)
-              : Promise.resolve(undefined));
+            : nodeCredential(this.o.store.base, this.p.manifest, name));
           // What the plugin is given is redacted from what it logs, like its variables.
           if (token !== undefined && !this.secretValues.includes(token)) {
             this.secretValues = [...this.secretValues, token];

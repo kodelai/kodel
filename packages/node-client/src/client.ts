@@ -70,6 +70,8 @@ import type {
   PluginDoctorView,
   PluginProposalView,
   PluginSessionView,
+  PluginSignInStartView,
+  PluginSignInView,
   PluginSummaryView,
   PluginsView,
   PluginView,
@@ -643,6 +645,26 @@ export function createNodeClient(options: NodeClientOptions) {
         `/v1/projects/${encodeURIComponent(id)}/sources/${encodeURIComponent(source)}/selection`,
         selection,
       ).then((r) => r.source),
+    /** Start a sign-in to a plugin's own service (TASK-DRME): open `authorize_url` in the browser. */
+    signInPlugin: (id: string, plugin: string, name: string) =>
+      call<PluginSignInStartView>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(id)}/plugins/${encodeURIComponent(plugin)}/sign-in/${encodeURIComponent(name)}`,
+        {},
+      ).then((r) => ({ authorize_url: r.authorize_url, redirect_uri: r.redirect_uri })),
+    /** Finish a sign-in with the address the browser showed after it (when it could not reach the node). */
+    finishPluginSignIn: (id: string, plugin: string, name: string, url: string) =>
+      call<{ sign_in: PluginSignInView }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(id)}/plugins/${encodeURIComponent(plugin)}/sign-in/${encodeURIComponent(name)}/finish`,
+        { url },
+      ).then((r) => r.sign_in),
+    signOutPlugin: (id: string, plugin: string, name: string) =>
+      call<{ signed_out: boolean }>(
+        "DELETE",
+        `/v1/projects/${encodeURIComponent(id)}/plugins/${encodeURIComponent(plugin)}/sign-in/${encodeURIComponent(name)}`,
+        {},
+      ).then((r) => r.signed_out),
     untrustPlugin: (id: string, plugin: string) =>
       call<{ ok: true }>(
         "POST",

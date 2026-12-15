@@ -60,6 +60,7 @@ import {
   PROJECT_ID_PATTERN,
   type StoredSelection,
 } from "@kodel-ai/pipeline-core/node";
+import { OAUTH_NAME } from "@kodel-ai/pipeline-core/plugins";
 import { QUEUE_OPS } from "@kodel-ai/pipeline-core/queue";
 import type { RunFeedAnswer } from "@kodel-ai/run-feed";
 import { z } from "zod";
@@ -108,6 +109,7 @@ import { ForwardRefusal, type WebForwards } from "./forwards-api";
 import type { NodeMcpAccess } from "./mcp-access";
 import type { NodeWebSource, SettleStatus } from "./node-web";
 import { redactDeep, type WebPipelines } from "./pipelines";
+import { callbackPage, pastedQuery } from "./plugin-sign-in";
 import type { AddPluginBody, NodePlugins, PolicyBody, SourceQueryTarget } from "./plugins";
 import type { WebRepositories } from "./repositories";
 import type { RunFeedStream } from "./run-feed";
@@ -768,6 +770,8 @@ const selectionBody = z
   .strict();
 const updatePluginBody = z.object({ ref: z.string().min(1).max(200).optional() }).strict();
 const optionsBody = z.object({ options: z.record(z.unknown()) }).strict();
+/** The address the person pasted finishes a plugin's sign-in (TASK-DRME). */
+const pastedBody = z.object({ url: z.string().min(1).max(4096) }).strict();
 /** A secret of a project (TASK-PSBC): a new value, or what is known about it; the value is never sent back. */
 const secretBody = z
   .object({
@@ -3114,6 +3118,42 @@ export function createHandler(options: HandlerOptions): Handler {
    * The plugins of a project (TASK-PC62). Every step but trust changes data only; trust records whether the call
    * came from this machine or which device made it. A secret's value is never echoed and never in the audit.
    */
+  /**
+   * Where a plugin's own service sends the browser back (TASK-DRME): the node's public address when it has one, the
+   * address the window reached it at when that is this machine, else this machine at the same port (the browser may not
+   * get there: the person then pastes the address it shows).
+   */
+  const signInRedirectBase = (request: WebRequest): string | undefined => {
+    // Behind a proxy that serves the node under a path, the path is part of where the browser comes back.
+    if (options.publicUrl !== undefined) {
+      return `${options.publicUrl.origin}${options.publicUrl.pathname.replace(/\/+$/, "")}`;
+    }
+    const host = request.headers.host ?? "";
+    if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$/i.test(host)) return `http://${host}`;
+    const port = /:(\d{1,5})$/.exec(host)?.[1];
+    // With no port to name (a call on the node's socket) there is no address the browser could come back to.
+    return port === undefined ? undefined : `http://127.0.0.1:${port}`;
+  };
+
+  /** The browser back from a plugin's own service: kodel's page, never the service's words. */
+  const signInCallback = async (request: WebRequest): Promise<WebResponse> => {
+    const page = (status: number, ok: boolean, text: string) =>
+      respond(status, "text/html; charset=utf-8", callbackPage(ok, text), {
+        "cache-control": "no-store",
+        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'",
+        "referrer-policy": "no-referrer",
+      });
+    const plugins = options.plugins;
+    if (!plugins) return page(404, false, "This node does not manage plugins.");
+    const r = await plugins.signInFinish(request.query);
+    if (!r.ok) {
+      options.audit(`a sign-in callback was refused: ${r.code}`);
+      return page(r.status, false, redactText(r.message));
+    }
+    options.audit(`signed in to ${r.sign_in.label} for plugin ${r.plugin}`);
+    return page(200, true, `Kodel is signed in to ${r.sign_in.label} for the plugin ${r.plugin}.`);
+  };
+
   const pluginRoute = async (
     key: RouteKey,
     request: WebRequest,
@@ -3215,6 +3255,42 @@ export function createHandler(options: HandlerOptions): Handler {
       }
       case "POST /v1/projects/{id}/plugins/{plugin}/untrust":
         return answer(await plugins.untrust(id, plugin), `untrusted plugin ${plugin}`);
+      case "POST /v1/projects/{id}/plugins/{plugin}/sign-in/{name}":
+      case "POST /v1/projects/{id}/plugins/{plugin}/sign-in/{name}/finish":
+      case "DELETE /v1/projects/{id}/plugins/{plugin}/sign-in/{name}": {
+        const name = params.name ?? "";
+        if (!OAUTH_NAME.test(name)) return fail(404, "not_found", "No such sign-in.");
+        const by = isLocal(device) ? "local" : `device ${device.id}`;
+        if (key === "DELETE /v1/projects/{id}/plugins/{plugin}/sign-in/{name}") {
+          const r = await plugins.signOut(id, plugin, name);
+          return answer(r, r.ok ? `signed out of ${name} for plugin ${plugin}` : undefined);
+        }
+        if (key === "POST /v1/projects/{id}/plugins/{plugin}/sign-in/{name}") {
+          if (parseStrict(emptyBody, request.body ?? "{}") === undefined) return bad();
+          const redirect = signInRedirectBase(request);
+          if (redirect === undefined) {
+            return fail(
+              400,
+              "no_callback_address",
+              "Start the sign-in from the window: the node needs the address the browser reaches it at.",
+            );
+          }
+          const r = await plugins.signIn(id, plugin, name, by, redirect);
+          return answer(r, r.ok ? `started a sign-in to ${name} for plugin ${plugin}` : undefined);
+        }
+        const body = parseStrict(pastedBody, request.body);
+        const query = body === undefined ? undefined : pastedQuery(body.url);
+        if (query === undefined) {
+          return fail(
+            400,
+            "bad_request",
+            "Paste the whole address the browser shows after you allowed Kodel (it ends in /v1/oauth/callback?…).",
+          );
+        }
+        // The address must be of this card's sign-in: another is refused before its code is traded.
+        const r = await plugins.signInFinish(query, { plugin, name });
+        return answer(r, r.ok ? `signed in to ${name} for plugin ${plugin}` : undefined);
+      }
       case "GET /v1/projects/{id}/plugins/doctor":
         return answer(await plugins.doctor(id));
       case "POST /v1/projects/{id}/sources/{source}/policies": {
@@ -3850,6 +3926,7 @@ export function createHandler(options: HandlerOptions): Handler {
       const found = statics(key);
       if (found) return found;
       if (key === "POST /v1/pair") return await pair(request);
+      if (key === "GET /v1/oauth/callback") return await signInCallback(request);
       if (!HANDLED.has(key)) {
         return fail(400, "stream_only", "This path is served as a stream by the node.");
       }

@@ -446,7 +446,11 @@ source of `tasks.sources` on this machine: "Provenance in a tracker that keeps n
 ## Links: `depends_on` and `conflicts_with`
 
 A task may name tasks it waits for and tasks it must not run beside. A tracker offers this when its
-capability `links` is `true`; the `local` adapter does.
+capability `links` is `true`; the `local` adapter does. A tracker that keeps its links itself (a plugin
+that reads them from its tracker and leaves them to be changed there) says `read_only: ["links"]` in its
+schema (TASK-DRME): its tasks show `depends_on`, `dependencies` and `blocks` like any others, and a create
+or an update that names a link is refused with `TASK_UNSUPPORTED`. Such a tracker may have no
+`conflicts_with` at all.
 
 - `depends_on`: this task waits for those. `kodel daemon` does not start it while one of them is open.
 - `conflicts_with`: do not run the two at the same time (they touch the same code, say). It holds both

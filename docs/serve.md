@@ -147,7 +147,10 @@ required` (the default) a task that waits for your approval does not fit the rul
 `approval: any` may take it. In the example a person's urgent child of TASK-AB12 starts with `dev`, and every
 other `todo` task, an agent's too, starts with `triage`. A key a rule does not know is an error that names it.
 
-With several task sources (`docs/tasks.md`, "Several task sources") the daemon reads them all, and `match.source`
+With several task sources (`docs/tasks.md`, "Several task sources") the daemon reads those it may start a task of
+(TASK-DRME): a source that cannot attach a run or keep the mark of an agent's task, or whose Autostart is off, is not
+read at all, so a tracker it only shows (a read-only plugin) costs it nothing every few seconds. Its tasks then do not
+count for the order either: a task that blocks only tasks of such a source is not raised for it. `match.source`
 keeps a rule to some of them: tasks of another tracker can be left to you to start by hand while approved local
 ones start on their own. A task of a source that cannot attach a run or cannot keep the mark of a task an agent
 made is never started by the daemon, whatever the rules say; you start it by hand. A source of `tasks.sources` whose

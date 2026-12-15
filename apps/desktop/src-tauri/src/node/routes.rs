@@ -83,6 +83,16 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/{id}/plugins/{plugin}/options"),
     json("POST", "/v1/projects/{id}/plugins/{plugin}/trust"),
     json("POST", "/v1/projects/{id}/plugins/{plugin}/untrust"),
+    // A person's sign-in to a plugin's own service (TASK-DRME); the service's callback is not the window's.
+    json("POST", "/v1/projects/{id}/plugins/{plugin}/sign-in/{name}"),
+    json(
+        "POST",
+        "/v1/projects/{id}/plugins/{plugin}/sign-in/{name}/finish",
+    ),
+    json(
+        "DELETE",
+        "/v1/projects/{id}/plugins/{plugin}/sign-in/{name}",
+    ),
     // The node's MCP connectors (TASK-YX58): its catalog, approvals, secrets, a project's grants.
     json("GET", "/v1/node/connectors"),
     json("POST", "/v1/node/connectors"),

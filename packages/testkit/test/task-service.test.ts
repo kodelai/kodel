@@ -546,3 +546,14 @@ describe("the conformance suite can fail", () => {
     await expect(caseNamed(cases, "unknown status").run()).rejects.toThrow();
   });
 });
+
+describe("TASK-DRME: links a tracker keeps itself", () => {
+  test("drme_schema_names_read_only_links_and_a_change_is_refused", async () => {
+    const { svc } = setup({ readOnlyLinks: true });
+    const schema = (await svc.schema()) as unknown as { read_only?: string[] };
+    expect(schema.read_only).toEqual(["links"]);
+    const made = ok(await svc.create({ title: "Has no links" }));
+    const refused = fail(await svc.update({ key: made.task.key, add_depends_on: [made.task.key] }));
+    expect(refused.code).toBe("TASK_UNSUPPORTED");
+  });
+});
