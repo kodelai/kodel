@@ -151,6 +151,10 @@ export interface PipelineProposalRecord {
   proposed_at: number;
 }
 
+/** The proposal files read at most, and the size of one: a proposal kodel takes is at most 256 KiB of text. */
+const PROPOSALS_LISTED_MAX = 64;
+const PROPOSAL_FILE_MAX_BYTES = 1024 * 1024;
+
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** A session id as the name of a stored log: the guard of the executor record, and no name Windows takes for a device. */
@@ -829,7 +833,17 @@ export class FileStore {
       throw error;
     }
     const found: PipelineProposalRecord[] = [];
-    for (const file of files.filter((f) => f.endsWith(".json")).sort()) {
+    // The folder may hold files kodel did not write (a project's `.kodel/proposals`): it is read often (the node's
+    // stream), so only so many, and none larger than a proposal kodel takes, are read at all.
+    for (const file of files
+      .filter((f) => f.endsWith(".json"))
+      .sort()
+      .slice(0, PROPOSALS_LISTED_MAX)) {
+      const size = await stat(join(this.proposalsRoot, file)).then(
+        (info) => (info.isFile() ? info.size : Number.POSITIVE_INFINITY),
+        () => Number.POSITIVE_INFINITY,
+      );
+      if (size > PROPOSAL_FILE_MAX_BYTES) continue;
       const record = await this.readPipelineProposal(file.slice(0, -".json".length)).catch(
         () => undefined,
       );

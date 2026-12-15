@@ -107,7 +107,7 @@ function managerActionsRule(
   const parts = [
     ...(decisions.startTask
       ? [
-          "manager_start_task starts the run of a task and an agent for it, as the person does with `s` in the terminal UI; it does not need `kodel task approve`, which only holds back what `kodel daemon` starts on its own. Without `force` it refuses when the limits (`serve.max_runs`, `serve.max_workers`) are reached or the task's links say to wait (a task it waits for, a task it conflicts with), and says why. Pass `force: true` only when the person has told you, in this chat, to start it all the same: it overrides exactly those warnings, the journal records what was overridden, and it never overrides a task that already has a run or is closed. Never use `force` to get past a refusal on your own",
+          "manager_start_task starts the run of a task and an agent for it, as the person does with `s` in the terminal UI; it does not need `kodel task approve`, which only holds back what `kodel daemon` starts on its own. Without `force` it refuses when the limits (`agents.max_open`, `agents.max`) are reached or the task's links say to wait (a task it waits for, a task it conflicts with), and says why. Pass `force: true` only when the person has told you, in this chat, to start it all the same: it overrides exactly those warnings, the journal records what was overridden, and it never overrides a task that already has a run or is closed. Never use `force` to get past a refusal on your own",
         ]
       : []),
     ...(decisions.stopAgent

@@ -12,6 +12,7 @@ import {
   listWorkspaceRecords,
   readWorkspaceRecord,
   updateWorkspaceRecord,
+  updateWorkspaceRecordIf,
 } from "./workspace-records";
 
 /** Who works in a workspace now: the runs not ended and the sessions not over whose folder lies in it. */
@@ -44,14 +45,33 @@ export type RemoveWorkspaceResult =
   | { ok: false; code: "in_use"; message: string; users: WorkspaceUser[] }
   | { ok: false; code: "failed"; message: string };
 
+const messageOf = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
 const label = (u: WorkspaceUser) => (u.kind === "run" ? `run ${u.runId}` : `session ${u.wid}`);
 
 export async function removeWorkspace(
   stateBase: string,
   id: string,
-  options: { liveUsers: LiveUsers; force?: boolean; deleteBranch?: boolean },
+  options: {
+    liveUsers: LiveUsers;
+    force?: boolean;
+    deleteBranch?: boolean;
+    /**
+     * The record as the caller found it when it chose to take the workspace away (the sweep, by its idle time): a change
+     * since (a run that joined it) keeps it.
+     */
+    asFound?: WorkspaceRecord;
+  },
 ): Promise<RemoveWorkspaceResult> {
-  const record = readWorkspaceRecord(stateBase, id);
+  let found: WorkspaceRecord | undefined;
+  try {
+    found = options.asFound ?? readWorkspaceRecord(stateBase, id);
+  } catch (error) {
+    // A record that is there but cannot be read is not "no workspace": its folder is left as it is.
+    return { ok: false, code: "failed", message: messageOf(error) };
+  }
+  const record = found;
   if (record === undefined || record.status === "deleted") {
     return {
       ok: false,
@@ -68,7 +88,48 @@ export async function removeWorkspace(
       message: `workspace ${id} is in use by ${users.map(label).join(", ")}: end them first, or remove it anyway`,
     };
   }
-  await updateWorkspaceRecord(stateBase, id, (r) => ({ ...r, status: "deleting" }));
+  // Marked under the record's lock, and only as it was when its users were asked: a run or a session that joined it
+  // since (its join changes the record) keeps it, and a removal under way is not started twice.
+  let changed: RemoveWorkspaceResult | undefined;
+  let refused: string | undefined;
+  const taken = await updateWorkspaceRecordIf(stateBase, id, (current) => {
+    if (current.status === "deleted") {
+      changed = { ok: false, code: "unknown", message: `there is no workspace ${id}` };
+      return undefined;
+    }
+    if (current.status === "deleting" && record.status !== "deleting") {
+      changed = {
+        ok: false,
+        code: "failed",
+        message: `workspace ${id} is being removed already`,
+      };
+      return undefined;
+    }
+    if (
+      options.force !== true &&
+      (current.last_activity_at !== record.last_activity_at ||
+        current.users.map(label).join() !== record.users.map(label).join())
+    ) {
+      const joined = current.users.filter(
+        (u) => !record.users.some((was) => label(was) === label(u)),
+      );
+      changed = {
+        ok: false,
+        code: "in_use",
+        users: joined,
+        message: `workspace ${id} was taken while it was checked${joined.length > 0 ? ` (by ${joined.map(label).join(", ")})` : ""}: try again`,
+      };
+      return undefined;
+    }
+    return { ...current, status: "deleting" };
+  }).catch((error: unknown) => {
+    refused = messageOf(error);
+    return undefined;
+  });
+  if (refused !== undefined) return { ok: false, code: "failed", message: refused };
+  if (taken === undefined) {
+    return changed ?? { ok: false, code: "unknown", message: `there is no workspace ${id}` };
+  }
   try {
     if (record.isolation === "clone") {
       // The clones are the workspace's own: they go with the folder, and so do their commits that were never
@@ -135,11 +196,14 @@ export async function sweepWorkspaces(
         record.id,
         (r) => r,
         () => new Date(now()),
-      );
+      ).catch(() => undefined);
       continue;
     }
     if (now() - Date.parse(record.last_activity_at) < idleMs) continue;
-    const result = await removeWorkspace(stateBase, record.id, { liveUsers: options.liveUsers });
+    const result = await removeWorkspace(stateBase, record.id, {
+      liveUsers: options.liveUsers,
+      asFound: record,
+    });
     if (result.ok) removed.push(record.id);
   }
   return removed;

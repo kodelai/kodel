@@ -16,6 +16,8 @@ export type ProjectSection =
   | "runs"
   | "rights"
   | "history"
+  | "analyzer"
+  | "queue"
   | "repositories"
   | "workspaces"
   | "secrets"
@@ -30,6 +32,7 @@ export const PROJECT_SECTIONS: MenuItem<ProjectSection>[] = [
   { id: "runs", label: "Runs" },
   { id: "rights", label: "Agent rights" },
   { id: "history", label: "History" },
+  { id: "queue", label: "Queue and dispatcher" },
   { id: "repositories", label: "Repositories" },
   { id: "workspaces", label: "Workspaces" },
   { id: "secrets", label: "Secrets" },
@@ -65,7 +68,7 @@ export const NODE_SECTIONS: MenuItem<NodeSection>[] = [
   { id: "manager", label: "Manager" },
   { id: "voice", label: "Voice" },
   { id: "kodel", label: "Kodel" },
-  { id: "app", label: "This app" },
+  { id: "app", label: "App" },
 ];
 
 /**

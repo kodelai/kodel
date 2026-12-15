@@ -7,6 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { basename } from "node:path";
 import { KodelError, newProjectIdentity, type ProjectIdentity } from "@kodel-ai/pipeline-core";
+import type { ProjectSettings } from "@kodel-ai/pipeline-core/node";
 import { git } from "./git";
 import {
   type ProjectHome,

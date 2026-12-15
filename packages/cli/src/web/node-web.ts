@@ -4,7 +4,7 @@
  * The node owns the projects (their runtimes, their redaction, what waits in each); this file only
  * serves what `NodeWebSource` hands it, under `/v1` (`scope.ts`).
  */
-import { appendFile, mkdir } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { ProcessProbe } from "@kodel-ai/local";
 import { bindNodeSocket, listSettingsProposals } from "@kodel-ai/local";
@@ -21,6 +21,7 @@ import {
   redactText,
 } from "@kodel-ai/pipeline-core";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { auditAppender } from "../audit-log";
 import type { ManagerNodeToken } from "../manager-node-server";
 import type { ManagerService } from "../manager-service";
 import { plain } from "../plain";
@@ -145,6 +146,8 @@ export interface NodeWebOptions {
   };
   /** Whether a person is at the terminal (a pairing code is shown only then); `io.interactive` when absent. */
   interactive?: boolean;
+  /** How long the pairing code shown at the start lives (`--pairing-ttl`); five minutes when absent. */
+  pairingTtlMs?: number;
   /** The caller calls `announce` itself once the projects are open (`kodel daemon run`). */
   announceLater?: boolean;
   /** For tests: the event stream's reading interval and keep-alive, and the page's files. */
@@ -176,6 +179,9 @@ export interface NodeWebOptions {
   autostart?: HandlerOptions["autostart"];
   /** The node's update of its own kodel (`kodel daemon run --self-update`). */
   selfUpdate?: HandlerOptions["selfUpdate"];
+  /** The node's analyzer (TASK-JVAR). Absent for `--demo`: those routes are then not found. */
+  analysis?: HandlerOptions["analysis"];
+  queue?: HandlerOptions["queue"];
 }
 
 const NOT_YET: AdminFailure = {
@@ -207,6 +213,8 @@ export function adminOnceReady(admin: NodeAdmin, ready: () => boolean): NodeAdmi
     settings: (id) => (ready() ? admin.settings(id) : Promise.resolve(NOT_YET)),
     setTaskSources: (id, body) =>
       ready() ? admin.setTaskSources(id, body) : Promise.resolve(NOT_YET),
+    setServeStart: (id, body) =>
+      ready() ? admin.setServeStart(id, body) : Promise.resolve(NOT_YET),
     has: (id) => (ready() ? admin.has(id) : Promise.resolve(NOT_YET)),
   };
 }
@@ -293,11 +301,11 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
   if (publicUrl && publicUrl.protocol !== "https:" && publicUrl.protocol !== "http:") {
     throw new Error(`--url must be an http(s) address (got ${options.url})`);
   }
-  const auditFile = join(dir, "audit.log");
+  const appendAudit = auditAppender(join(dir, "audit.log"), io.err);
   const audit = (line: string, project?: string) => {
     const stamped = `${new Date().toISOString()} ${project === undefined ? "" : `[${plain(project)}] `}${plain(line)}`;
     io.out(`${stamped}\n`);
-    void appendFile(auditFile, `${stamped}\n`, { mode: 0o600 }).catch(() => undefined);
+    void appendAudit(stamped);
   };
   const { source } = options;
   const tokens = new TokenStore(dir);
@@ -320,6 +328,8 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     ...(options.readiness === undefined ? {} : { readiness: options.readiness }),
     ...(options.autostart === undefined ? {} : { autostart: options.autostart }),
     ...(options.selfUpdate === undefined ? {} : { selfUpdate: options.selfUpdate }),
+    ...(options.analysis === undefined ? {} : { analysis: options.analysis }),
+    ...(options.queue === undefined ? {} : { queue: options.queue }),
     ...(options.managerMcp === undefined
       ? {}
       : {
@@ -448,7 +458,7 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     if (options.interactive ?? io.interactive) {
       // A new code each start, paired devices or not: a person at the terminal needs no second one for `kodel web pair`.
       if (paired.length > 0) io.out(`${paired.length} device(s) paired.\n`);
-      await printPairing(io, devices, main);
+      await printPairing(io, devices, main, options.pairingTtlMs);
     } else if (paired.length === 0) {
       io.out("No device is paired yet: run `kodel web pair` at a terminal.\n");
     }

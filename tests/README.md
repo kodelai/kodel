@@ -53,6 +53,9 @@ Scenarios (`claude-code.test.ts`, `claude-code-scenarios.test.ts`; the pipelines
 - a node that wants a report gets one in the shape it asked for;
 - a task that already ran to its end is not silently run again.
 
+A step that names its reports (`claude-code-reports.test.ts`, PSCR-B): the agent keeps each with the run, follows
+the skeleton's headings in order and fills them in rather than copying the lines that describe a section.
+
 Scenarios of the task tools (`claude-code-tasks.test.ts`; the helpers are in `tasks-harness.ts`, which also
 turns tasks on in the sandbox's config and seeds tasks before the agent starts):
 
@@ -112,7 +115,7 @@ Run before a release, on the built file (`node packages/cli/dist/kodel.js`), by 
 - `kodel agent doctor`; `s` on a task; open another run's card, scroll, `o`, type, `Ctrl+\`, and see the same
   card at the same scroll, with no glimpse of the shell on the way in (a line `opening kw-…` first) or on
   the way back; detach while a dialog of the agent is open; let the agent end while attached.
-- `kodel daemon run` over a project added with `kodel project add --serve`, with `agents.max: 1`, `agents.max_runs: 2` in the project's settings at the host: a
+- `kodel daemon run` over a project added with `kodel project add --serve`, with `agents.max: 1`, `agents.max_waiting: 2` in the project's settings at the host: a
   second task starts while the first waits.
 - Stop a session of `kodel agent start`, then `kodel agent start --resume <name>`; `kodel agent prune`.
 - Ask a worker to run `kodel gate` for you and see it refused; the same with `KODEL_STATE_DIR` set in the

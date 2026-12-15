@@ -25,7 +25,7 @@ import {
   type AskThread,
   type AskTurn,
 } from "./ask";
-import { type Device, DeviceStore } from "./devices";
+import { type Device, DeviceStore, PAIRING_NO_LIMIT_MS, PAIRING_TTL_MS } from "./devices";
 import type { WebApi } from "./handler";
 import { NODE_MCP_PATH } from "./mcp-http";
 import { type McpToken, type TokenAccess, TokenStore } from "./tokens";
@@ -46,6 +46,10 @@ export interface AckSource {
 
 /** The longest text of a state shown to a person; the rest is cut. */
 const STATE_SHOWN = 40_000;
+
+/** The fingerprint of a state as a look read it: what an acceptance must still find. */
+const seenOf = (state: RunState): string =>
+  createHash("sha256").update(JSON.stringify(state)).digest("hex");
 
 /** A run changed outside kodel, as the page shows it and accepts it (`kodel ack`). */
 export function handEditApi(host: AckSource): NonNullable<WebApi["handEdit"]> {
@@ -71,11 +75,22 @@ export function handEditApi(host: AckSource): NonNullable<WebApi["handEdit"]> {
           at: state.active.map((v) => `${v.node}#${v.attempt}`),
           state: text.length > STATE_SHOWN ? `${text.slice(0, STATE_SHOWN)}\n…` : text,
         },
+        seen: seenOf(state),
       };
     },
-    async accept(runId, note, source) {
+    async accept(runId, note, source, seen) {
       const run = await host.open(runId);
       if (!run) return { ok: false, code: "unknown_run", message: "There is no such run." };
+      // The person accepts the state they were shown: one changed again since then (or that no longer reads) was never
+      // seen, so it is not taken.
+      const now = await run.state().catch(() => undefined);
+      if (now === undefined || seenOf(now) !== seen) {
+        return {
+          ok: false,
+          code: "state_changed",
+          message: `The state of run ${runId} changed again after it was shown; look at it again before accepting it.`,
+        };
+      }
       const done = await run.acknowledge(note, source);
       return done.ok
         ? { ok: true }
@@ -370,17 +385,24 @@ export async function rememberedAddress(dir: string): Promise<string | undefined
 export const PAIRING_SCOPE =
   "Pairing is for this machine: a paired device opens the web UI of every project here, not only this one.";
 
-export async function printPairing(io: WebIo, devices: DeviceStore, url: string | undefined) {
-  const { code, expiresAt } = await devices.createPairing();
-  const minutes = Math.round((expiresAt - Date.now()) / 60_000);
+export async function printPairing(
+  io: WebIo,
+  devices: DeviceStore,
+  url: string | undefined,
+  ttlMs: number = PAIRING_TTL_MS,
+) {
+  const { code } = await devices.createPairing(ttlMs);
+  const minutes = Math.round(ttlMs / 60_000);
+  const use =
+    ttlMs >= PAIRING_NO_LIMIT_MS ? "one use, no time limit" : `one use, ${minutes} minutes`;
   if (url === undefined) {
     io.out(
-      `Pairing code (one use, ${minutes} minutes): ${code}\nOpen the web UI's address with #pair=${code} at the end.\n${PAIRING_SCOPE}\n`,
+      `Pairing code (${use}): ${code}\nOpen the web UI's address with #pair=${code} at the end.\n${PAIRING_SCOPE}\n`,
     );
     return;
   }
   const link = `${url.replace(/\/+$/, "")}/#pair=${code}`;
-  io.out(`\nScan with your phone to pair a new device (one use, ${minutes} minutes):\n\n`);
+  io.out(`\nScan with your phone to pair a new device (${use}):\n\n`);
   io.out(`${renderUnicodeCompact(link, { border: 2 })}\n\n`);
   io.out(`or open ${link}\n${PAIRING_SCOPE}\n\n`);
 }

@@ -16,6 +16,8 @@ import {
 } from "@kodel-ai/pipeline-core";
 import {
   LOCAL_SOURCE,
+  type ProjectSettings,
+  type StoredSelection,
   type TaskSourcePolicy,
   type TaskSourceSettings,
 } from "@kodel-ai/pipeline-core/node";
@@ -114,6 +116,8 @@ export interface PluginStatus {
   policies?: EffectivePolicies;
   /** Whether its tracker keeps labels (an `autostart` condition by labels needs them); absent when unread. */
   labels?: boolean;
+  /** Whether its tracker filters and orders (a selection, TASK-NXKZ); absent when unread. */
+  query?: boolean;
 }
 
 const entryOf = (source: TaskSourceSettings): PluginEntry => ({
@@ -164,6 +168,7 @@ export async function pluginStatuses(place: PluginPlace): Promise<PluginStatus[]
       const manifest = (await inspectPlugin(place.store.sourceDir(id, from), id)).manifest;
       if (manifest.options) status.options_schema = manifest.options;
       status.labels = manifest.tasks?.capabilities.labels === true;
+      status.query = manifest.tasks?.capabilities.query === true;
       status.secrets = await place.secrets.status(manifest.env);
     } catch {
       // said below, by the full inspection
@@ -173,7 +178,7 @@ export async function pluginStatuses(place: PluginPlace): Promise<PluginStatus[]
       status.summary = c.summary;
       if (c.record) status.record = c.record;
       status.state =
-        c.bundled || c.accepted || (c.record && c.changed.length === 0)
+        (c.bundled && c.changed.length === 0) || c.accepted || (c.record && c.changed.length === 0)
           ? "trusted"
           : !c.record
             ? "untrusted"
@@ -197,6 +202,8 @@ export interface AddPlugin {
   prefix?: string;
   name?: string;
   options?: Record<string, unknown>;
+  /** Which open tasks the source brings and in what order; the source's own is kept when absent. */
+  select?: StoredSelection;
   create?: TaskSourcePolicy;
   transition?: TaskSourcePolicy;
   autostart?: SourceAutostart;
@@ -234,8 +241,24 @@ export async function addPluginSource(place: PluginPlace, input: AddPlugin): Pro
     from = parseFrom(input.folder as string);
     id = (await inspectPlugin(place.store.sourceDir("", from))).manifest.id;
   }
-  const settings = await readProjectSettings(place.home);
   const kind = pluginKind(id);
+  // Read, checked and written under the settings' lock: a change made meanwhile is not written over.
+  await updateProjectSettings(place.home, (settings) =>
+    addedSource(place, input, { id, kind, from }, settings),
+  );
+  const status = (await pluginStatuses(place)).find((s) => s.id === id);
+  if (!status)
+    throw new KodelError("PLUGIN_NOT_FOUND", `plugin "${id}" was added but cannot be read back`);
+  return status;
+}
+
+/** The settings with the plugin's source added or replaced, its policies set at the node. */
+async function addedSource(
+  place: PluginPlace,
+  input: AddPlugin,
+  { id, kind, from }: { id: string; kind: string; from: PluginFrom },
+  settings: ProjectSettings,
+): Promise<ProjectSettings> {
   const others = settings.tasks.sources.filter((s) => s.kind !== kind);
   const previous = settings.tasks.sources.find((s) => s.kind === kind);
   const next: Record<string, unknown> = {
@@ -255,6 +278,8 @@ export async function addPluginSource(place: PluginPlace, input: AddPlugin): Pro
     options: input.options ?? previous?.options ?? {},
     from: formatFrom(from),
   };
+  const select = input.select ?? previous?.select;
+  if (select !== undefined) next.select = select;
   // Check the plugin before anything is written; options that do not fit yet are written all the same, so the
   // window can draw their form from the manifest, and the plugin cannot be trusted until they fit.
   try {
@@ -288,21 +313,10 @@ export async function addPluginSource(place: PluginPlace, input: AddPlugin): Pro
   if (Object.keys(given).length > 0) {
     await setSourcePolicies(place.base, place.project, kind, given, by, now);
   }
-  // Written over the settings as they are now, under their lock: a change made since the read above is kept.
-  await updateProjectSettings(place.home, (current) => ({
-    ...current,
-    tasks: {
-      ...current.tasks,
-      sources: [
-        ...current.tasks.sources.filter((s) => s.kind !== kind),
-        next as unknown as TaskSourceSettings,
-      ],
-    },
-  }));
-  const status = (await pluginStatuses(place)).find((s) => s.id === id);
-  if (!status)
-    throw new KodelError("PLUGIN_NOT_FOUND", `plugin "${id}" was added but cannot be read back`);
-  return status;
+  return {
+    ...settings,
+    tasks: { ...settings.tasks, sources: [...others, next as unknown as TaskSourceSettings] },
+  };
 }
 
 /**
@@ -328,20 +342,21 @@ export async function setPluginOptions(
   id: string,
   options: Record<string, unknown>,
 ): Promise<PluginStatus> {
-  const settings = await readProjectSettings(place.home);
   const kind = pluginKind(id);
-  const source = settings.tasks.sources.find((s) => s.kind === kind);
-  if (!source)
-    throw new KodelError("PLUGIN_NOT_FOUND", `no source of this project is the plugin "${id}"`);
-  const next = { ...source, options };
-  await place.store.inspect(place.project, id, entryOf(next));
-  await updateProjectSettings(place.home, (current) => ({
-    ...current,
-    tasks: {
-      ...current.tasks,
-      sources: current.tasks.sources.map((s) => (s.kind === kind ? next : s)),
-    },
-  }));
+  await updateProjectSettings(place.home, async (settings) => {
+    const source = settings.tasks.sources.find((s) => s.kind === kind);
+    if (!source)
+      throw new KodelError("PLUGIN_NOT_FOUND", `no source of this project is the plugin "${id}"`);
+    const next = { ...source, options };
+    await place.store.inspect(place.project, id, entryOf(next));
+    return {
+      ...settings,
+      tasks: {
+        ...settings.tasks,
+        sources: settings.tasks.sources.map((s) => (s.kind === kind ? next : s)),
+      },
+    };
+  });
   const status = (await pluginStatuses(place)).find((s) => s.id === id);
   if (!status) throw new KodelError("PLUGIN_NOT_FOUND", `plugin "${id}" cannot be read back`);
   return status;
@@ -349,19 +364,18 @@ export async function setPluginOptions(
 
 /** Remove the plugin's source and its trust record; the project's secrets stay, they may serve others. */
 export async function removePluginSource(place: PluginPlace, id: string): Promise<void> {
-  const settings = await readProjectSettings(place.home);
   const kind = pluginKind(id);
-  if (!settings.tasks.sources.some((s) => s.kind === kind)) {
-    throw new KodelError("PLUGIN_NOT_FOUND", `no source of this project is the plugin "${id}"`);
-  }
-  await updateProjectSettings(place.home, (current) => {
-    const sources = current.tasks.sources.filter((s) => s.kind !== kind);
-    const removed = current.tasks.sources.find((s) => s.kind === kind);
+  await updateProjectSettings(place.home, (settings) => {
+    if (!settings.tasks.sources.some((s) => s.kind === kind)) {
+      throw new KodelError("PLUGIN_NOT_FOUND", `no source of this project is the plugin "${id}"`);
+    }
+    const sources = settings.tasks.sources.filter((s) => s.kind !== kind);
+    const removed = settings.tasks.sources.find((s) => s.kind === kind);
     const defaultCreate =
-      removed && current.tasks.default_create === removed.name
+      removed && settings.tasks.default_create === removed.name
         ? "local"
-        : current.tasks.default_create;
-    return { ...current, tasks: { ...current.tasks, sources, default_create: defaultCreate } };
+        : settings.tasks.default_create;
+    return { ...settings, tasks: { ...settings.tasks, sources, default_create: defaultCreate } };
   });
   await place.store.removeTrust(place.project, id);
   await removeSourcePolicies(place.base, place.project, kind);
@@ -399,6 +413,8 @@ export interface SourcePolicyView {
   name: string;
   kind: string;
   policies: EffectivePolicies;
+  /** Which of its open tasks it brings and in what order (TASK-NXKZ); absent: all of them. */
+  select?: StoredSelection;
 }
 
 /** The policies of every task source of the project, the local one included. */
@@ -409,7 +425,48 @@ export async function sourcePolicyViews(place: PluginPlace): Promise<SourcePolic
     name: source.name,
     kind: source.kind,
     policies: effectivePolicies(kept.sources[source.kind], source, defaultAutostart(source.kind)),
+    ...(source.select === undefined ? {} : { select: source.select }),
   }));
+}
+
+/**
+ * A person's change of the selection of the task source named `name` (TASK-NXKZ): the key `select` of its entry, and
+ * nothing else of the file; `undefined` takes it away. The settings check its shape and limits as they are written;
+ * the caller checks it against the tracker's fields first.
+ */
+export async function setSourceSelection(
+  place: PluginPlace,
+  name: string,
+  selection: StoredSelection | undefined,
+): Promise<SourcePolicyView> {
+  await updateProjectSettings(place.home, (settings) => {
+    const source = settings.tasks.sources.find((s) => s.name === name);
+    if (source === undefined) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        `no task source of this project is named "${name}"`,
+      );
+    }
+    const empty =
+      selection === undefined ||
+      ((selection.where?.length ?? 0) === 0 && (selection.order?.length ?? 0) === 0);
+    return {
+      ...settings,
+      tasks: {
+        ...settings.tasks,
+        sources: settings.tasks.sources.map((s) => {
+          if (s.name !== name) return s;
+          const { select: _old, ...rest } = s;
+          return empty ? rest : { ...rest, select: selection };
+        }),
+      },
+    };
+  });
+  const view = (await sourcePolicyViews(place)).find((s) => s.name === name);
+  if (view === undefined) {
+    throw new KodelError("INVALID_ARGUMENTS", `no task source of this project is named "${name}"`);
+  }
+  return view;
 }
 
 /**

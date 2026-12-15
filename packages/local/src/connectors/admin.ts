@@ -91,7 +91,8 @@ export async function revokeConnector(place: ConnectorPlace, id: string): Promis
   let had = false;
   await updateProjectSettings(place.home, (settings) => {
     const grants = { ...(settings.connectors ?? {}) };
-    had = grants[id] !== undefined;
+    if (grants[id] === undefined) return settings;
+    had = true;
     delete grants[id];
     const { connectors: _, ...rest } = settings;
     return Object.keys(grants).length === 0 ? rest : { ...rest, connectors: grants };

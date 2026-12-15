@@ -23,25 +23,25 @@ describe("the home", () => {
     await expect(column("waiting").$('[data-card="r-gate"]')).toHaveText(
       expect.stringContaining("T-1"),
     );
-    await expect(cards("done")).toBeElementsArrayOfSize(0);
+    // T-4 was closed in its tracker without a run: a card of its own in Done.
+    await expect(cards("done")).toBeElementsArrayOfSize(1);
+    await expect(column("done").$('[data-card="T-4"]')).toBeDisplayed();
     await expect($('[data-card="T-1"]')).not.toBeExisting();
-    await expect($('[data-card="T-4"]')).not.toBeExisting();
   });
 
-  it("pauses the queue and says who paused it, then starts it again (TASK-ZDXQ)", async () => {
-    const head = column("queue").$(".ws-qhead");
-    await expect(head).toHaveAttribute("data-queue", "on");
-    await head.$(".ws-qbtn").click();
-    await expect(head).toHaveAttribute("data-queue", "paused");
-    await expect(head).toHaveText(expect.stringContaining("aused by this computer"));
-    await expect(column("queue").$('[data-card="T-2"]')).toHaveText(
+  it("pauses the queue with Running's switch, then starts it again (TASK-ZDXQ, TASK-NBWQ)", async () => {
+    // The queue's switch is in the lane of Running; a pause is the person's choice, not a problem: the switch says
+    // it, and no card and no banner repeat it.
+    const on = $('[data-lane="running"] #ws-queue-on');
+    await expect(on).toBeSelected();
+    await on.click();
+    await expect(on).not.toBeSelected();
+    await expect($("#ws-stop-banner")).not.toBeExisting();
+    await expect(column("queue").$('[data-card="T-2"]')).not.toHaveText(
       expect.stringContaining("paused"),
     );
-    await head.$(".ws-qbtn").click();
-    await expect(head).toHaveAttribute("data-queue", "on");
-    await expect(column("queue").$('[data-card="T-2"]')).toHaveText(
-      expect.stringContaining("queued"),
-    );
+    await on.click();
+    await expect(on).toBeSelected();
   });
 
   it("opens a task's card beside the board, from a task card and from its run's card", async () => {

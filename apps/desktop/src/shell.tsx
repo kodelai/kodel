@@ -3,14 +3,14 @@
  * The desktop's own level above the shared screens: which node is open (this machine's, over its unix socket, or a
  * remote one the app paired with a code of `kodel web pair`), whether it is there and speaks this API; then the
  * screens of the node (`App` of `@kodel-ai/ui`), with one client whose calls go through the shell to that node
- * (`node/ipc-fetch.ts`). One node is open at a time; the list holds every node the person paired, and the left
- * column switches between them (`node/picker.tsx`). Every paired node is watched, the open one through its screens'
- * stream and the others in the background (`node/background.ts`): what waits or failed on any of them is told in a
- * system notification and counted in the tray, also while the window is hidden, and a click on a notification opens
- * the run (`node/open.ts`).
+ * (`node/ipc-fetch.ts`). One node is open in a window; the list holds every node the person paired, the switch at the
+ * top of the left column changes the window's node or opens one in a window of its own (`node/menu.ts`), and a window
+ * that shows none asks which (`node/choose.tsx`). The app itself watches every node (`src-tauri/src/node/watch.rs`):
+ * what waits or failed on any of them is told in a system notification and counted in the tray, also while the
+ * windows are hidden, and the window hears the counts; a click on a notification opens the run (`node/open.ts`).
  */
 
-import { createNodeClient, type Session } from "@kodel-ai/node-client";
+import { createNodeClient } from "@kodel-ai/node-client";
 import { App, ClientContext, type Platform, PlatformContext, ThemeButton } from "@kodel-ai/ui";
 import { Channel } from "@tauri-apps/api/core";
 import type { ComponentChildren } from "preact";
@@ -29,27 +29,32 @@ import {
   nodeForget,
   nodePair,
   nodeSelect,
+  nodeSetup,
   nodeStart,
   nodesList,
+  nodesWatchListen,
   notifyListen,
   openExternal,
-  traySetWaiting,
   type UpdateProgress,
   updateCheck,
   updateInstall,
+  type WatchMessage,
+  windowOpen,
 } from "./bridge.ts";
 import { type CliView, cliView, loadStatus, type Status, statusText } from "./kodel-status.ts";
+import { AddNode } from "./node/add-node.tsx";
 import { API_VERSION, type NodeState, probeNode } from "./node/api.ts";
 import { AutoStart } from "./node/autostart.ts";
-import { BackgroundWatch } from "./node/background.ts";
-import { buildHint } from "./node/build.ts";
+import { type BuildHint, buildHint } from "./node/build.ts";
+import { ChooseNode } from "./node/choose.tsx";
 import { ipcFetch, NODE_ORIGIN } from "./node/ipc-fetch.ts";
-import { WaitNotes } from "./node/notes.ts";
+import { type NodeCounts, nodeMenu, openStateOf } from "./node/menu.ts";
+import { Onboarding } from "./node/onboarding.tsx";
 import { openTarget } from "./node/open.ts";
-import { NodeForget, NodePicker, PairScreen } from "./node/picker.tsx";
+import { NodeForget } from "./node/picker.tsx";
 import { startFailedText } from "./node/start-failed.ts";
-import { type NodeWatch, teeHandlers, watchedClient, watchedFetch } from "./node/watch.ts";
-import { DESKTOP_PLATFORM, tell } from "./platform.ts";
+import { type NodeWatch, watchedClient, watchedFetch } from "./node/watch.ts";
+import { DESKTOP_PLATFORM } from "./platform.ts";
 import { afterCheck, scheduleChecks, type UpdateState, updateView } from "./update.ts";
 
 /** macOS lays the window's buttons over the page; elsewhere the window keeps its title bar. */
@@ -120,65 +125,138 @@ function CliCommand(props: { quiet?: boolean }) {
   );
 }
 
-/**
- * A newer release of the app, when one is out: "Install and restart" where the app replaces itself, a link to the
- * release where it is a deb (`update.ts`). Says nothing otherwise.
- */
-function UpdateLine() {
+/** The app's update: its state, a check now, and the install on the person's click (`update.ts`). */
+function useAppUpdate(scheduled: boolean) {
   const [state, setState] = useState<UpdateState>({ kind: "none" });
+  const [checked, setChecked] = useState(false);
   const installing = useRef(false);
-  useEffect(
-    () =>
-      scheduleChecks(() => {
-        if (installing.current) return;
-        void settle(updateCheck()).then((check) => {
-          if (!installing.current) setState(afterCheck(check));
-        });
-      }),
-    [],
-  );
-  const view = updateView(state);
-  if (view === null) return null;
+  const check = useCallback(() => {
+    if (installing.current) return;
+    setChecked(false);
+    void settle(updateCheck()).then((answer) => {
+      if (installing.current) return;
+      setState(afterCheck(answer));
+      setChecked(true);
+    });
+  }, []);
+  useEffect(() => {
+    if (scheduled) return scheduleChecks(check);
+    check();
+    return undefined;
+  }, [scheduled, check]);
   const install = async () => {
     if (state.kind !== "available" && state.kind !== "failed") return;
-    const check = state.check;
+    const found = state.check;
     installing.current = true;
-    setState({ kind: "installing", check, progress: null });
+    setState({ kind: "installing", check: found, progress: null });
     const channel = new Channel<UpdateProgress>();
-    channel.onmessage = (progress) => setState({ kind: "installing", check, progress });
+    channel.onmessage = (progress) => setState({ kind: "installing", check: found, progress });
     const done = await settle(updateInstall(channel));
     // On success the app restarts before this; anything that comes back is a failure.
     installing.current = false;
     setState({
       kind: "failed",
-      check,
+      check: found,
       error: isCommandError(done)
         ? done
         : { code: "UPDATE_FAILED", message: "the app did not restart" },
     });
   };
+  return { state, view: updateView(state), checked, check, install };
+}
+
+/** What the person can do with a newer release: install and restart, download it, try again. */
+function UpdateActions(props: { update: ReturnType<typeof useAppUpdate>; settings?: boolean }) {
+  const { view, install } = props.update;
+  const primary = props.settings ? "ws-btn primary" : "btn primary";
+  if (view === null) return null;
+  return (
+    <>
+      {view.action === "install" || view.action === "retry" ? (
+        <button type="button" id="update-install" class={primary} onClick={() => void install()}>
+          {view.action === "retry" ? "Try again" : "Install and restart"}
+        </button>
+      ) : null}
+      {view.action === "download" && view.page ? (
+        <a
+          id="update-download"
+          class={props.settings ? "ws-btn" : undefined}
+          href={view.page}
+          target="_blank"
+          rel="noreferrer"
+        >
+          Download
+        </a>
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * A newer release of the app, when one is out: "Install and restart" where the app replaces itself, a link to the
+ * release where it is a deb (`update.ts`). Says nothing otherwise.
+ */
+function UpdateLine() {
+  const update = useAppUpdate(true);
+  const { view, state } = update;
+  if (view === null) return null;
   return (
     <div id="update" class="hint update-line" data-state={state.kind}>
       <p>
-        <span id="update-text">{view.text}</span>{" "}
-        {view.action === "install" || view.action === "retry" ? (
-          <button
-            type="button"
-            id="update-install"
-            class="btn primary"
-            onClick={() => void install()}
-          >
-            {view.action === "retry" ? "Try again" : "Install and restart"}
-          </button>
-        ) : null}
-        {view.action === "download" && view.page ? (
-          <a id="update-download" href={view.page} target="_blank" rel="noreferrer">
-            Download
-          </a>
-        ) : null}
+        <span id="update-text">{view.text}</span> <UpdateActions update={update} />
       </p>
       {view.note ? <p id="update-note">{view.note}</p> : null}
     </div>
+  );
+}
+
+/**
+ * The app in the node's settings ("App"): the release it runs, against the node's when they differ, and its update,
+ * checked when the section opens. The yellow mark at the node switch opens it when the app is the older side.
+ */
+function AppSection(props: { app: string | undefined; hint: BuildHint | undefined }) {
+  const update = useAppUpdate(false);
+  const { view, state, checked } = update;
+  return (
+    <section class="ws-set-sec app-update-sec" id="app-update" data-state={state.kind}>
+      <h2 class="ws-set-h ws-rd-title">App</h2>
+      <p id="app-version" data-skew={props.hint?.update === "app"}>
+        This app is kodel {props.app ?? "(not known yet)"}
+        {props.hint?.update === "app" ? (
+          <>
+            , and this node {props.hint.theirs}: some screens may not work until both are the same.
+          </>
+        ) : (
+          "."
+        )}
+      </p>
+      <div class="app-update-row">
+        <span id="update-text">
+          {view !== null
+            ? view.text
+            : checked
+              ? "No newer release of the app is out on its channel."
+              : "Checking for a newer release…"}
+        </span>
+        <UpdateActions update={update} settings />
+        {state.kind === "none" ? (
+          <button
+            type="button"
+            class="ws-btn"
+            id="update-check"
+            disabled={!checked}
+            onClick={update.check}
+          >
+            Check again
+          </button>
+        ) : null}
+      </div>
+      {view?.note ? (
+        <p class="muted" id="update-note">
+          {view.note}
+        </p>
+      ) : null}
+    </section>
   );
 }
 
@@ -313,14 +391,6 @@ function NodeNotice(props: {
   }
 }
 
-/** The key of a project of a node in the tray's count: two nodes may each have a project of the same id. */
-const countKey = (node: string, project: string): string => `${node}\u0000${project}`;
-const ofNode = (key: string, node: string): boolean => key.startsWith(`${node}\u0000`);
-
-/** The counts without those of `node`. */
-const withoutNode = (counts: Record<string, number>, node: string): Record<string, number> =>
-  Object.fromEntries(Object.entries(counts).filter(([key]) => !ofNode(key, node)));
-
 /** A client of node `id` for the shell itself, its calls over the IPC. */
 const clientOf = (id: string) =>
   createNodeClient({
@@ -332,7 +402,8 @@ const clientOf = (id: string) =>
 /** This machine's node alone: the list before it is read, or where it cannot be. */
 const LOCAL_ONLY: NodesAnswer = {
   current: LOCAL_NODE,
-  nodes: [{ id: LOCAL_NODE, kind: "local", name: "This node", address: "" }],
+  nodes: [{ id: LOCAL_NODE, kind: "local", name: "This node", address: "", openElsewhere: false }],
+  setup: { local: "on", onboarding: false, canStart: false },
 };
 
 export function Shell() {
@@ -343,6 +414,8 @@ export function Shell() {
   // The node is started by itself once, when the window opens on no node; after that only when the person asks: a
   // node the person stopped is not started again behind their back (`node/autostart.ts`).
   const autoStart = useRef(new AutoStart());
+  // The person chose this machine's node (the first run, or "Set up" in the node switch): the next check starts it.
+  const startAsked = useRef(false);
 
   useEffect(() => {
     nodeConfig()
@@ -363,7 +436,10 @@ export function Shell() {
 
   const current: NodeEntry | undefined = list?.nodes.find((n) => n.id === list.current);
   const currentId = current?.id;
-  const remote = current?.kind === "remote";
+  // A node on another machine: paired at an address, or reached through SSH.
+  const remote = current !== undefined && current.kind !== "local";
+  // The app starts this machine's node on its own only when the person set it up (`node_setup`).
+  const localOn = list === undefined || list.setup.local === "on";
   /** Where the open node is: this machine's socket, or a remote node's address. */
   const where = remote ? current?.address : socket;
   const fetchNode = useMemo(
@@ -401,15 +477,22 @@ export function Shell() {
     const id = currentId;
     const probed = await probeNode(where, fetchNode, undefined, remote);
     // Only this machine's node is started by the app.
-    if (!remote && id === openId.current && autoStart.current.take(probed.kind, canStart)) {
-      await start();
-      return;
+    if (!remote && id === openId.current) {
+      const asked = startAsked.current && probed.kind === "unreachable" && canStart;
+      startAsked.current = false;
+      if (asked || autoStart.current.take(probed.kind, canStart && localOn)) {
+        await start();
+        return;
+      }
     }
-    // A failed start stays on screen until the node answers (one that came up late, or one the person started).
+    // A start under way, or a failed one, stays on screen until the node answers (one that came up late, or one the
+    // person started): `start` shows what it ends with.
     show(id, (shown) =>
-      probed.kind === "unreachable" && shown.kind === "start_failed" ? shown : probed,
+      probed.kind === "unreachable" && (shown.kind === "start_failed" || shown.kind === "starting")
+        ? shown
+        : probed,
     );
-  }, [where, fetchNode, currentId, remote, canStart, start, show]);
+  }, [where, fetchNode, currentId, remote, canStart, localOn, start, show]);
 
   // Which kodel the app runs: the foot of the left column says it, and a node that runs another release is told.
   const [kodel, setKodel] = useState<Status>({ kind: "loading" });
@@ -420,7 +503,8 @@ export function Shell() {
   // A node that is opened is checked before its screens are shown.
   useEffect(() => {
     if (where === undefined) return;
-    show(currentId, { kind: "connecting", where });
+    // A start under way stays on screen: this runs again whenever `check` changes (the node's config arrives).
+    show(currentId, (shown) => (shown.kind === "starting" ? shown : { kind: "connecting", where }));
     void check();
   }, [check]);
 
@@ -430,31 +514,27 @@ export function Shell() {
     return () => clearInterval(t);
   }, [node.kind, check]);
 
-  // Each new thing that waits at a gate or a pause, and each run that fails, while the app runs is told once
-  // (`node/notes.ts`), for as long as the app runs: a new stream or a node that came back does not tell it again.
-  // One memory per node: two nodes may each have a project of the same id.
-  const notes = useRef(new Map<string, WaitNotes>());
-  // The tray counts what waits in every project of every node (`countKey`): the open one's from the stream that `App`
-  // opens (`node/watch.ts`), which also tells the shell when the node changed or went away, and the others' from
-  // their streams in the background.
-  const [waiting, setWaiting] = useState<Record<string, number>>({});
-
-  /** What a `runs` event of `node` says: the count for the tray, and what is new for a notification. */
-  const watchOf = useCallback(
-    (node: string, changed: () => void): NodeWatch => ({
-      waiting: (project, count) => setWaiting((w) => ({ ...w, [countKey(node, project)]: count })),
-      runs: (project: string, sessions: Session[]) => {
-        let seen = notes.current.get(node);
-        if (seen === undefined) {
-          seen = new WaitNotes();
-          notes.current.set(node, seen);
-        }
-        for (const note of seen.next(project, sessions)) tell(note, { node, run: note.runId });
-      },
-      changed,
-    }),
-    [],
-  );
+  // What waits on each node and whether it answers, from the app's watch of every node (`src-tauri/src/node/watch.rs`),
+  // which also counts the tray and tells the notifications whatever window is open; a change of the list of nodes
+  // (paired, forgotten or set up in another window) is read again here.
+  const [counts, setCounts] = useState<NodeCounts>({});
+  useEffect(() => {
+    const channel = new Channel<WatchMessage>();
+    channel.onmessage = (message) => {
+      if (message.kind === "counts") {
+        setCounts(
+          Object.fromEntries(
+            message.nodes.map((n) => [n.node, { waiting: n.waiting, live: n.live }]),
+          ),
+        );
+      } else {
+        nodesList()
+          .then(setList)
+          .catch((e: unknown) => console.warn("nodes:", e));
+      }
+    };
+    nodesWatchListen(channel).catch((e: unknown) => console.warn("watch:", e));
+  }, []);
 
   /** Opens another node: its counts stay, and the one it replaces is watched in the background from now on. */
   const choose = useCallback(
@@ -470,9 +550,7 @@ export function Shell() {
   );
 
   const forget = useCallback(async (id: string) => {
-    const next = await nodeForget(id);
-    setWaiting((w) => withoutNode(w, id));
-    setList(next);
+    setList(await nodeForget(id));
   }, []);
 
   const paired = useCallback((next: NodesAnswer) => {
@@ -480,13 +558,15 @@ export function Shell() {
   }, []);
 
   // A click on a notification of a run opens it, on its node; Rust has brought the window back already.
-  const opening = useRef({ current: currentId, choose });
-  opening.current = { current: currentId, choose };
+  const known = list?.nodes.map((n) => n.id);
+  const opening = useRef({ current: currentId, choose, known });
+  opening.current = { current: currentId, choose, known };
   useEffect(() => {
     const channel = new Channel<NoteTarget>();
     channel.onmessage = (target) => {
       openTarget(target, {
         current: opening.current.current,
+        known: opening.current.known,
         select: (node) => void opening.current.choose(node),
         go: (hash) => {
           location.hash = hash;
@@ -495,29 +575,6 @@ export function Shell() {
     };
     notifyListen(channel).catch((e: unknown) => console.warn("notify:", e));
   }, []);
-
-  // Every paired node but the open one, in the background; a stream that fails drops its node's counts until it is
-  // back (its first event then counts them again).
-  const background = useRef<BackgroundWatch | undefined>(undefined);
-  useEffect(() => {
-    const watcher = new BackgroundWatch((node) =>
-      clientOf(node).nodeEvents(
-        teeHandlers(
-          {
-            events: {},
-            error: () => setWaiting((w) => withoutNode(w, node)),
-          },
-          watchOf(node, () => {}),
-        ),
-      ),
-    );
-    background.current = watcher;
-    return () => watcher.close();
-  }, [watchOf]);
-  useEffect(() => {
-    if (list === undefined) return;
-    background.current?.sync(list.nodes.map((n) => n.id).filter((id) => id !== currentId));
-  }, [list, currentId]);
 
   const ready = node.kind === "ready" && shownFor === currentId;
 
@@ -537,43 +594,54 @@ export function Shell() {
       gone = true;
     };
   }, [ready, currentId]);
-  const appRelease = kodel.kind === "ok" ? kodel.version : undefined;
+  // The window is compared with the node by its own release: a build from source may run a kodel of the PATH of
+  // another release than the one it was built from.
+  const appRelease = kodel.kind === "ok" ? (kodel.app ?? kodel.version) : undefined;
   const openBuild = nodeBuild?.node === currentId ? nodeBuild?.build : undefined;
   const hint = useMemo(() => buildHint(appRelease, openBuild), [appRelease, openBuild]);
+  // The open node's stream (its screens') tells the shell when the node changed or went away; what waits is counted
+  // by the app's watch.
   const watch = useMemo<NodeWatch>(
-    () => watchOf(currentId ?? LOCAL_NODE, () => void check()),
-    [watchOf, check, currentId],
+    () => ({ waiting: () => undefined, changed: () => void check() }),
+    [check],
   );
-  // The open node counts only while its screens show it: one that went away is not known to wait for anything.
-  const waitingAll = Object.entries(waiting)
-    .filter(([key]) => ready || currentId === undefined || !ofNode(key, currentId))
-    .reduce((sum, [, count]) => sum + count, 0);
-  useEffect(() => {
-    // The tray is a hint: a failure is only logged.
-    traySetWaiting(waitingAll).catch((e: unknown) => console.warn("tray:", e));
-  }, [waitingAll]);
   // Once the node is ready, `App` titles the window (with what waits); before that it is just the app's name.
   useEffect(() => {
     if (!ready) document.title = "Kodel";
   }, [ready]);
 
-  const picker = useCallback(
-    (live: boolean) =>
-      list ? (
-        <NodePicker
-          list={list}
-          live={live}
-          onChoose={(id) => void choose(id)}
-          onAdd={() => {
-            location.hash = "#/node-add";
-          }}
-          onSettings={(id) => {
-            location.hash = "#/node";
-            if (id !== list.current) void choose(id);
-          }}
-        />
-      ) : null,
-    [list, choose],
+  // The nodes of the switch at the top of the left column, with the open one's state and what waits on each.
+  const openKind = ready ? "ready" : shownFor === currentId ? node.kind : "connecting";
+  const menu = useMemo(
+    () =>
+      nodeMenu({
+        list: list ?? LOCAL_ONLY,
+        openState: openStateOf(openKind),
+        counts,
+        openReady: ready,
+        hint,
+        update: () => {
+          location.hash = hint?.update === "node" ? "#/node/kodel" : "#/node/app";
+        },
+        select: (id) => void choose(id),
+        settings: (id) => {
+          location.hash = "#/node";
+          if (id !== list?.current) void choose(id);
+        },
+        add: () => {
+          location.hash = "#/node-add";
+        },
+        openInNewWindow: (id) => {
+          windowOpen(id).catch((e: unknown) => console.warn("window:", e));
+        },
+        setupLocal: () => {
+          startAsked.current = true;
+          nodeSetup("on")
+            .then(setList)
+            .catch((e: unknown) => console.warn("node setup:", e));
+        },
+      }),
+    [list, openKind, counts, ready, hint, choose],
   );
 
   // The window's own buttons lie over the page on macOS (`titleBarStyle: Overlay`); the left column lists the nodes,
@@ -582,14 +650,14 @@ export function Shell() {
     () => ({
       ...DESKTOP_PLATFORM,
       ...(MAC ? { titleBarInset: 42 } : {}),
-      nodes: ({ live }) => picker(live),
+      nodes: () => menu,
       addRemoteNode: () => {
         location.hash = "#/node-add";
       },
       pairNode: (
-        <PairScreen
+        <AddNode
           pair={nodePair}
-          onPaired={(next) => {
+          onAdded={(next) => {
             location.hash = "#/";
             paired(next);
           }}
@@ -599,9 +667,12 @@ export function Shell() {
         />
       ),
       ...(current ? { nodeName: current.name } : {}),
-      ...(current?.kind === "remote"
-        ? { nodeSettings: <NodeForget node={current} onForget={forget} /> }
-        : {}),
+      nodeSettings: (
+        <>
+          <AppSection app={appRelease} hint={hint} />
+          {remote && current ? <NodeForget node={current} onForget={forget} /> : null}
+        </>
+      ),
       // A remote node's projects are added on its own machine.
       ...(remote && current ? { remoteNode: current.address } : {}),
       // A forwarded port opens in the person's browser: as its link says on this machine's node, through a tunnel
@@ -613,16 +684,13 @@ export function Shell() {
         }
         const { port } = await forwardTunnel(current.id, project, id);
         const link = new URL(url);
-        await openExternal(`http://ws-${id}.localhost:${port}${link.pathname}${link.search}`);
+        await openExternal(
+          `http://ws-${id}.localhost:${port}${link.pathname}${link.search}${link.hash}`,
+        );
       },
       sideFooter: (
         <>
           <UpdateLine />
-          {hint ? (
-            <p id="node-build-hint" class="node-build-hint" data-update={hint.update}>
-              {hint.text}
-            </p>
-          ) : null}
           <div class="ws-footer-line">
             <KodelStatus status={kodel} />
             <ThemeButton />
@@ -631,7 +699,7 @@ export function Shell() {
         </>
       ),
     }),
-    [picker, remote, current, forget, paired, kodel, hint],
+    [menu, remote, current, forget, paired, kodel, appRelease, hint],
   );
 
   // One client for the open node, its calls over the IPC: the screens pick the project themselves. A call or the stream
@@ -650,6 +718,46 @@ export function Shell() {
           ),
     [fetchNode, watch],
   );
+
+  // A window opened to show a node that it has not been told yet (File → New Window, or its node was forgotten).
+  if (list !== undefined && list.current === "") {
+    return (
+      <ChooseNode
+        list={list}
+        counts={counts}
+        drag={MAC}
+        choose={(id) => void choose(id)}
+        pair={nodePair}
+        onPaired={setList}
+      />
+    );
+  }
+
+  // The first run: nothing is set up and no node answers here, so the window asks where tasks run.
+  if (list?.setup.onboarding) {
+    return (
+      <Onboarding
+        drag={MAC}
+        localBlocked={
+          kodel.kind === "error"
+            ? `Kodel is not found in this app: ${kodel.error.message}`
+            : !list.setup.canStart
+              ? "This app was pointed at another node's socket, and does not start one."
+              : undefined
+        }
+        useThisComputer={async () => {
+          startAsked.current = true;
+          setList(await nodeSetup("on"));
+        }}
+        pair={nodePair}
+        onPaired={(next) => {
+          nodeSetup("off")
+            .then(setList)
+            .catch(() => setList(next));
+        }}
+      />
+    );
+  }
 
   // The frame of the workspace stays through a switch of node and while a node is asked: only what the node fills in
   // changes, and the notice of a node that is not ready shows in the middle (`App`'s `notice`).

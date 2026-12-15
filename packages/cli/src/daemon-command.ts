@@ -5,6 +5,7 @@
  * on); the exit codes are the ones a service manager reads (75: start me again, 78: do not).
  */
 import { stat } from "node:fs/promises";
+import { resolve as resolvePath } from "node:path";
 import {
   acquireNodeRecord,
   acquireServeRecord,
@@ -32,6 +33,7 @@ import {
 import {
   createNodeDaemon,
   NODE_DRAIN_MS,
+  NODE_EXIT_CRASHED,
   NODE_EXIT_REFUSED,
   type NodeDaemon,
   type ProjectRuntime,
@@ -83,6 +85,8 @@ export interface RunNodeInput {
   url?: string;
   mcp: boolean;
   ask: boolean;
+  /** The channel of `--self-update`, kept in the node's record for `kodel daemon status`. */
+  selfUpdate?: string;
   out: (text: string) => void;
   err: (text: string) => void;
   /** Builds the set of objects of one project (`cli.ts`, through the project's scope). */
@@ -100,6 +104,47 @@ export interface RunNodeInput {
   cycleMs?: number;
   /** The host's queue of the node's executor: told the executor's `max_agents` at each read of the registry. */
   queue?: { queue: HostQueue; setMaxAgents(max: number): void };
+  /** How the node leaves on an error nothing caught; `process.exit` when not given. */
+  exit?: (code: number) => void;
+}
+
+/** What the guard needs to say why the node leaves, and how it leaves (`process.exit` outside tests). */
+export interface CrashGuardInput {
+  err: (text: string) => void;
+  audit: (line: string) => void;
+  exit: (code: number) => void;
+}
+
+/**
+ * Turns an exception or a rejection nothing caught into a logged exit with `NODE_EXIT_CRASHED`: the node
+ * neither dies without a word nor goes on in a state nobody knows. The text of the error is redacted (it may
+ * carry a token from a request). Returns the function that removes the guard.
+ */
+export function installCrashGuard(input: CrashGuardInput): () => void {
+  let leaving = false;
+  const crash = (kind: string) => (error: unknown) => {
+    if (leaving) return;
+    leaving = true;
+    const what =
+      error instanceof Error ? (error.stack ?? `${error.name}: ${error.message}`) : String(error);
+    const line = `${kind}: ${redactText(what)}`;
+    try {
+      input.err(
+        `kodel: the node stops on an error nothing caught (exit ${NODE_EXIT_CRASHED}): ${plain(line)}\n`,
+      );
+      input.audit(`node crashed: ${line.split("\n")[0] ?? kind}`);
+    } finally {
+      input.exit(NODE_EXIT_CRASHED);
+    }
+  };
+  const onException = crash("uncaught exception");
+  const onRejection = crash("unhandled rejection");
+  process.on("uncaughtException", onException);
+  process.on("unhandledRejection", onRejection);
+  return () => {
+    process.off("uncaughtException", onException);
+    process.off("unhandledRejection", onRejection);
+  };
 }
 
 /** Runs the node until a signal (0), a new build on disk (75) or a refusal at the start (78). */
@@ -126,6 +171,7 @@ export async function runNode(input: RunNodeInput): Promise<number> {
       listen: { host: input.host, port: input.port },
       mcp: input.mcp,
       ask: input.ask,
+      ...(input.selfUpdate === undefined ? {} : { selfUpdate: input.selfUpdate }),
       registry: REGISTRY_READ_VERSION,
       platform: input.platform,
     });
@@ -141,6 +187,11 @@ export async function runNode(input: RunNodeInput): Promise<number> {
     return NODE_EXIT_REFUSED;
   }
   const log = (line: string) => input.out(`${iso(Date.now())} ${plain(line)}\n`);
+  const removeGuard = installCrashGuard({
+    err: input.err,
+    audit: input.audit,
+    exit: input.exit ?? ((code) => process.exit(code)),
+  });
   const controller = new AbortController();
   const stop = (why: string) => {
     if (controller.signal.aborted) return;
@@ -248,6 +299,7 @@ export async function runNode(input: RunNodeInput): Promise<number> {
       log(`exit ${result.exit}: ${plain(result.reason ?? "")}; start it again`);
     return result.exit;
   } finally {
+    removeGuard();
     for (const { name, handler } of handlers) process.off(name, handler);
     await closeWeb();
     await record.release();
@@ -357,6 +409,73 @@ export async function printNodeStatus(input: NodeStatusInput): Promise<void> {
     input.out("\n");
     await input.printProject(shown[0]);
   }
+}
+
+/**
+ * `kodel daemon status --json` (TASK-7P95): the same reads as the text, as one object for a program (the desktop's
+ * wizard over SSH). Only the node record and the registry: no connection to the socket, which is named, not probed.
+ */
+export interface NodeStatusJson {
+  /** The version of this kodel (the one that answers). */
+  version: string;
+  state_base: string;
+  /** Whether the record names a live node. */
+  running: boolean;
+  /** The absolute path of the node's socket (`run/node.sock`); `null` on Windows, which has none. */
+  socket: string | null;
+  /** Of the running node; `null` when none runs. */
+  pid: number | null;
+  started: string | null;
+  build: string | null;
+  host: string | null;
+  port: number | null;
+  url: string | null;
+  /** The channel of `--self-update`, or `null` when the node does not update itself. */
+  self_update: string | null;
+  /** Why the record or the registry could not be read; absent when both were. */
+  problem?: string;
+  projects: { id: string; path: string; state: string | null }[];
+}
+
+export interface NodeStatusJsonInput {
+  base: string;
+  platform: NodeJS.Platform;
+  version: string;
+  out: (text: string) => void;
+}
+
+export async function printNodeStatusJson(input: NodeStatusJsonInput): Promise<void> {
+  const place = nodePlace({ base: input.base });
+  const read = await readNodeRecord(place, { platform: input.platform });
+  const problems: string[] = [];
+  const registry = await readRegistry(input.base).catch((error: unknown) => {
+    problems.push(
+      `the registry is refused: ${redactText(error instanceof Error ? error.message : String(error))}`,
+    );
+    return undefined;
+  });
+  if (read?.kind === "unreadable") problems.push(`the node's record cannot be read: ${read.why}`);
+  const live = read?.kind === "record" && read.alive ? read.record : undefined;
+  const status: NodeStatusJson = {
+    version: input.version,
+    state_base: resolvePath(input.base),
+    running: live !== undefined,
+    socket: input.platform === "win32" ? null : resolvePath(nodeSocketPlace(input.base).path),
+    pid: live?.pid ?? null,
+    started: live === undefined ? null : iso(live.started),
+    build: live?.build ?? null,
+    host: live?.listen.host ?? null,
+    port: live?.listen.port ?? null,
+    url: live?.url ?? null,
+    self_update: live?.self_update?.channel ?? null,
+    ...(problems.length === 0 ? {} : { problem: problems.join("; ") }),
+    projects: (registry?.projects ?? []).map((entry) => ({
+      id: entry.id,
+      path: entry.path,
+      state: live?.projects.find((p) => p.id === entry.id)?.state ?? null,
+    })),
+  };
+  input.out(`${JSON.stringify(status, null, 2)}\n`);
 }
 
 // ── stop ─────────────────────────────────────────────────────────────────────

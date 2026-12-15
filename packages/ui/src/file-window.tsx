@@ -38,7 +38,7 @@ export function FileWindow(props: {
   const { project, file, data } = props;
   const { run, stepsKey, gate } = useRunState(project, file.run, data);
   const since = file.since;
-  const diff = useFullDiff(file.run, file.path, since, { version: stepsKey });
+  const diff = useFullDiff(file.run, file.path, since, { version: stepsKey, project });
   const stat = diff?.kind === "rows" ? diffStat(diff.rows) : undefined;
 
   // While a gate waits, the file takes the gate's comments: this page's drafts and the ones the node recorded.
@@ -50,7 +50,7 @@ export function FileWindow(props: {
       ? reviewDraftKey(project, file.run, gate.slug, attempt)
       : undefined;
   const [draft, setDraft] = useGateDraft(key);
-  const detail = useDetail(file.run, stepsKey);
+  const detail = useDetail(project, file.run, stepsKey);
   const recorded =
     gate && detail?.kind === "gate" && detail.node === gate.slug ? detail.comments : undefined;
   const comments = useMemo(
@@ -123,6 +123,7 @@ export function FileWindow(props: {
         ) : null}
         <Viewer
           runId={file.run}
+          project={project}
           file={{ path: file.path, artifact: true }}
           since={since}
           sinceLabel={since ? run?.steps.find((s) => s.slug === since.node)?.name : undefined}

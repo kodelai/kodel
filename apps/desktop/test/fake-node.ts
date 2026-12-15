@@ -391,7 +391,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
       }
     >(),
     /** The limits of each project's agents, as the node keeps them in the same settings. */
-    limits: new Map<string, { max?: number; max_runs: number; max_parallel: number }>(),
+    limits: new Map<string, { max?: number; max_open: number; max_parallel: number }>(),
     managers: new Map<string, FakeManager>(),
     /** By `<project>/<wid>`. */
     workers: new Map<string, FakeWorker>(),
@@ -438,8 +438,8 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
         return state.settings.get(project)?.default_create;
       case "project.agents.max":
         return state.limits.get(project)?.max;
-      case "project.agents.max_runs":
-        return state.limits.get(project)?.max_runs;
+      case "project.agents.max_open":
+        return state.limits.get(project)?.max_open;
       case "project.agents.max_parallel":
         return state.limits.get(project)?.max_parallel;
       case "node.projects_folder":
@@ -451,7 +451,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
   const settingInForce = (setting: string, project: string): unknown =>
     settingNow(setting, project) ?? resolveSetting(setting)?.def.default;
   const setSetting = (setting: string, project: string, to: unknown) => {
-    const limits = state.limits.get(project) ?? { max_runs: 1, max_parallel: 8 };
+    const limits = state.limits.get(project) ?? { max_open: 1, max_parallel: 8 };
     switch (setting) {
       case "project.tasks.store":
         state.settings.set(project, { ...projectTasks(project), store: to as "home" | "project" });
@@ -464,8 +464,8 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
         state.limits.set(project, to === null ? rest : { ...rest, max: Number(to) });
         return;
       }
-      case "project.agents.max_runs":
-        state.limits.set(project, { ...limits, max_runs: Number(to) });
+      case "project.agents.max_open":
+        state.limits.set(project, { ...limits, max_open: Number(to) });
         return;
       case "project.agents.max_parallel":
         state.limits.set(project, { ...limits, max_parallel: Number(to) });
@@ -1094,7 +1094,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
             sources: [{ kind: "local", name: "local", options: {} }],
             default_create: "local",
           };
-          const agents = state.limits.get(id) ?? { max_runs: 1, max_parallel: 8 };
+          const agents = state.limits.get(id) ?? { max_open: 1, max_parallel: 8 };
           return {
             ok: true,
             settings: { tasks, agents },
@@ -1250,7 +1250,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
             ...(t.key === "T-3"
               ? {
                   warnings: [
-                    { why: "full", reason: "serve.max_runs is reached: 3 of 3 runs are open" },
+                    { why: "full", reason: "serve.max_open is reached: 3 of 3 runs are open" },
                   ],
                 }
               : {}),

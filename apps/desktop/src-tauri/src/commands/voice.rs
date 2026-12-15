@@ -9,21 +9,34 @@ use tokio::sync::mpsc;
 
 use crate::error::{CommandError, NODE_REQUEST_INVALID};
 use crate::node::Node;
+use crate::node::remotes::LOCAL_ID;
 use crate::node::voice::{self, Outgoing, VoiceMessage, Voices};
 
 /// The largest message the window sends: one piece of the microphone, or an event of the page.
 pub const MAX_SEND: usize = 256 * 1024;
 
 #[tauri::command]
-pub async fn voice_open(
+pub async fn voice_open<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
     state: State<'_, Node>,
     voices: State<'_, Voices>,
     node: Option<String>,
     path: String,
     channel: Channel<VoiceMessage>,
 ) -> Result<u32, CommandError> {
+    let window = webview.label().to_owned();
+    // The page names no node: the voice is the one of the node this window shows.
+    let node = node.or_else(|| state.windows().node_of(&window, state.remotes()));
+    let id = voices.reserve(&window, node.as_deref().unwrap_or(LOCAL_ID))?;
+    // Gives the place back if the voice does not open, the call is dropped included; an open voice keeps it.
+    struct Release<'a>(&'a Voices, u32);
+    impl Drop for Release<'_> {
+        fn drop(&mut self) {
+            self.0.release(self.1);
+        }
+    }
+    let _release = Release(&voices, id);
     let target = state.target(node.as_deref()).await?;
-    let id = voices.reserve()?;
     let io = voice::connect(&target, &path).await?;
     let (send, outgoing) = mpsc::unbounded_channel();
     let pongs = send.clone();

@@ -16,10 +16,13 @@ import type {
   SourceAutostart,
   SourcePoliciesInput,
   SourcePolicyView,
+  SourceQueryTargetInput,
+  SourceSelectionView,
   TaskSourcePolicy,
 } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
+import { PENDING_SOURCE_KEY } from "./board-model";
 import { useClient } from "./context";
 import { Picker } from "./picker";
 import {
@@ -39,6 +42,17 @@ import {
 } from "./plugins-model";
 import { PLAIN_TEXT } from "./prompt";
 import { InfoTip, SectionHead } from "./settings-frame";
+import {
+  defaultForm,
+  formChanged,
+  formOf,
+  formProblems,
+  githubRepoOf,
+  type SelectionForm,
+  storedOf,
+  trackerTiles,
+} from "./source-form-model";
+import { SelectionBlocks, useSourceFields } from "./source-selection";
 import { Switch } from "./ui";
 import { settingsHash } from "./workspace-model";
 
@@ -80,12 +94,28 @@ export function PluginsSection(props: { project: string }) {
       (e) => setError(messageOf(e)),
     );
   };
+  const [addKind, setAddKind] = useState<Kind | undefined>(undefined);
   useEffect(() => {
     setView(undefined);
     setDoctor(undefined);
     setAdding(false);
+    setAddKind(undefined);
     setPicked(undefined);
     void load();
+    // The board's "Connect a tracker" leaves the tracker the person picked: open its form at once.
+    try {
+      const pending = JSON.parse(sessionStorage.getItem(PENDING_SOURCE_KEY) ?? "null") as {
+        project?: string;
+        kind?: Kind;
+      } | null;
+      if (pending?.project === project && pending.kind !== undefined) {
+        sessionStorage.removeItem(PENDING_SOURCE_KEY);
+        setAddKind(pending.kind);
+        setAdding(true);
+      }
+    } catch {
+      // Nothing was left.
+    }
   }, [project]);
 
   /** Runs a change and reads the sources again; the error stays with the card that made it. */
@@ -186,9 +216,14 @@ export function PluginsSection(props: { project: string }) {
           <div class="ws-src-detail">
             {adding ? (
               <AddSource
+                project={project}
+                {...(addKind === undefined ? {} : { kind: addKind })}
                 busy={busy}
                 hasGithub={hasGithub}
-                onCancel={() => setAdding(false)}
+                onCancel={() => {
+                  setAdding(false);
+                  setAddKind(undefined);
+                }}
                 onAdd={async (input, autostart) => {
                   let id: string | undefined;
                   const failed = await act(async () => {
@@ -213,11 +248,17 @@ export function PluginsSection(props: { project: string }) {
                 source={open.source}
                 labels={true}
                 busy={busy}
-                onSave={(input) =>
-                  input === undefined
-                    ? Promise.resolve(undefined)
-                    : act(() => api.setSourcePolicies(project, open.source.name, input))
-                }
+                onSave={async (input, _options, selection) => {
+                  if (selection !== undefined) {
+                    const failed = await act(() =>
+                      api.setSourceSelection(project, open.source.name, selection),
+                    );
+                    if (failed !== undefined) return failed;
+                  }
+                  return input === undefined
+                    ? undefined
+                    : act(() => api.setSourcePolicies(project, open.source.name, input));
+                }}
               />
             ) : (
               <SourceCard
@@ -228,8 +269,14 @@ export function PluginsSection(props: { project: string }) {
                 {...(open.doctor === undefined ? {} : { doctor: open.doctor })}
                 labels={open.plugin.labels === true}
                 busy={busy}
-                onSave={async (input, options) => {
+                onSave={async (input, options, selection) => {
                   const p = open.plugin as PluginView;
+                  if (selection !== undefined) {
+                    const failed = await act(() =>
+                      api.setSourceSelection(project, p.source, selection),
+                    );
+                    if (failed !== undefined) return failed;
+                  }
                   if (options !== undefined) {
                     const failed = await act(() => api.setPluginOptions(project, p.id, options));
                     if (failed !== undefined) return failed;
@@ -290,10 +337,11 @@ function SourceCard(props: {
   doctor?: PluginDoctorEntryView;
   labels: boolean;
   busy: boolean;
-  /** Saves what changed: the policies, and the options of a plugin; the error, if any. */
+  /** Saves what changed: the policies, the options of a plugin and the selection; the error, if any. */
   onSave(
     input: SourcePoliciesInput | undefined,
     options?: Record<string, unknown>,
+    selection?: SourceSelectionView,
   ): Promise<string | undefined>;
   onTrust?(hashes: PluginSummaryView["hashes"]): Promise<string | undefined>;
   onUntrust?(): Promise<string | undefined>;
@@ -321,8 +369,15 @@ function SourceCard(props: {
   const [more, setMore] = useState(false);
   const [review, setReview] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
+  // The local tracker always filters; a plugin when its tracker says so and it is on.
+  const filters = p === undefined || (p.query === true && p.state === "trusted");
+  const target: SourceQueryTargetInput = { source: props.source.name };
+  const queried = useSourceFields(props.project, filters ? target : undefined);
+  const savedForm = formOf(props.source.select);
+  const [form, setForm] = useState<SelectionForm>(savedForm);
 
   const reset = () => {
+    setForm(formOf(props.source.select));
     setCreate(policies.create);
     setTransition(policies.transition);
     setChoice(was.choice);
@@ -332,7 +387,11 @@ function SourceCard(props: {
     setTexts(initialTexts());
     setError(undefined);
   };
-  useEffect(reset, [JSON.stringify(policies), JSON.stringify(p?.options ?? {})]);
+  useEffect(reset, [
+    JSON.stringify(policies),
+    JSON.stringify(p?.options ?? {}),
+    JSON.stringify(props.source.select ?? {}),
+  ]);
 
   const autostart = autostartOf(choice, labels, match, status);
   const policiesChanged =
@@ -343,19 +402,23 @@ function SourceCard(props: {
   const options = schema ? optionsFromInputs(schema, texts, flags) : undefined;
   const optionsChanged =
     options !== undefined && JSON.stringify(options) !== JSON.stringify(p?.options ?? {});
-  const dirty = policiesChanged || optionsChanged;
+  const selectionChanged = filters && formChanged(form, savedForm);
+  const problems = filters ? formProblems(form, queried.fields) : {};
+  const dirty = policiesChanged || optionsChanged || selectionChanged;
   const why =
     autostart === undefined
       ? "Name at least one label"
-      : !dirty
-        ? "Nothing changed"
-        : props.busy
-          ? "Saving…"
-          : undefined;
+      : selectionChanged && Object.keys(problems).length > 0
+        ? "A filter needs attention"
+        : !dirty
+          ? "Nothing changed"
+          : props.busy
+            ? "Saving…"
+            : undefined;
   const builtin = p?.from === BUILTIN_GITHUB;
   const locked = readOnly(create, transition);
   const badge = sourceBadge(p, props.doctor);
-  const problems = (props.doctor?.problems ?? []).filter((x) => x.kind !== "untrusted");
+  const notices = (props.doctor?.problems ?? []).filter((x) => x.kind !== "untrusted");
 
   const run = async (work: (() => Promise<string | undefined>) | undefined) => {
     if (work === undefined) return;
@@ -382,7 +445,7 @@ function SourceCard(props: {
       </div>
 
       {p?.problem && p.state === "broken" ? <Notice tone="bad">{p.problem.message}</Notice> : null}
-      {problems.map((x) => (
+      {notices.map((x) => (
         <Notice key={`${x.kind}:${x.message}`} tone="bad">
           <span title={x.message}>{problemText(x.message)}</span>
           {x.kind === "sign_in" || /sign-in|sign in/i.test(x.message) ? (
@@ -456,10 +519,34 @@ function SourceCard(props: {
             props.onSave(
               policiesChanged ? { create, transition, autostart } : undefined,
               optionsChanged ? options : undefined,
+              selectionChanged ? storedOf(form, queried.fields) : undefined,
             ),
           );
         }}
       >
+        {filters ? (
+          <SelectionBlocks
+            project={props.project}
+            target={target}
+            {...(queried.fields === undefined ? {} : { fields: queried.fields })}
+            {...(queried.error === undefined ? {} : { fieldsError: queried.error })}
+            loading={queried.loading}
+            noun={p === undefined ? "tasks" : "issues"}
+            sourceName={p === undefined ? "kodel's tasks" : `the ${sourceTitle(props.source, p)}`}
+            form={form}
+            {...(props.source.select === undefined ? {} : { saved: props.source.select })}
+            problems={problems}
+            onChange={setForm}
+          />
+        ) : p !== undefined && p.query === true ? (
+          <p class="ws-src-help ws-src-nofilters">Filters can be chosen once the plugin is on.</p>
+        ) : null}
+        <div class="ws-src-blockhead ws-src-rightshead">
+          <div>
+            <h4>Agent rights</h4>
+            <p class="ws-src-help">What the agent may change in the tracker. You always may.</p>
+          </div>
+        </div>
         <Field label={AGENT_CREATES} help={AGENT_CREATES_HELP}>
           <Switch
             label={AGENT_CREATES}
@@ -722,32 +809,143 @@ function OptionFields(props: {
 
 type Kind = "github" | "git" | "folder";
 
-const KINDS: { kind: Kind; title: string; text: string }[] = [
-  {
-    kind: "github",
-    title: "GitHub",
-    text: "The issues of this project's GitHub repository. Built into kodel; it uses the node's GitHub sign-in.",
-  },
-  {
-    kind: "git",
-    title: "Another tracker, from a git repository",
-    text: "A plugin written for your tracker, fetched from its repository.",
-  },
-  {
-    kind: "folder",
-    title: "A plugin in a folder on the node",
-    text: "A plugin you keep on the node's machine.",
-  },
-];
+/**
+ * The first step of adding a source, here and on an empty board: the trackers kodel reads (GitHub now, the others
+ * later), a plugin to build for another one, and a plugin the person already has.
+ */
+export function TrackerPicker(props: {
+  repo: string | undefined;
+  signedIn: boolean | undefined;
+  hasGithub: boolean;
+  onPick(kind: Kind): void;
+  onBack?(): void;
+}) {
+  const tiles = trackerTiles(props);
+  return (
+    <div class="ws-src-picker" id="ws-tracker-picker">
+      <fieldset class="ws-src-kinds" aria-label="Which tracker">
+        {tiles.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            class="ws-src-kind"
+            data-kind={t.id}
+            disabled={t.off !== undefined}
+            title={t.off ?? ""}
+            onClick={() => t.id === "github" && props.onPick("github")}
+          >
+            <b>{t.title}</b>
+            <span>{t.off !== undefined && t.id === "github" ? t.off : t.text}</span>
+          </button>
+        ))}
+        <a class="ws-src-kind" data-kind="build" href="#/plugins">
+          <b>Build a plugin for your tracker</b>
+          <span>An agent writes it with you, then you add it as a source.</span>
+        </a>
+      </fieldset>
+      <p class="ws-src-help ws-src-pickfoot">
+        {props.onBack ? (
+          <>
+            <button type="button" class="ws-linkish" onClick={props.onBack}>
+              ‹ Back
+            </button>
+            {" · "}
+          </>
+        ) : null}
+        Already have a plugin? Add it from{" "}
+        <button
+          type="button"
+          class="ws-linkish"
+          id="ws-source-git"
+          onClick={() => props.onPick("git")}
+        >
+          a git repository
+        </button>{" "}
+        or{" "}
+        <button
+          type="button"
+          class="ws-linkish"
+          id="ws-source-folder"
+          onClick={() => props.onPick("folder")}
+        >
+          a folder
+        </button>
+        .
+      </p>
+    </div>
+  );
+}
 
+/** Adding a source: the tracker first, then one form of its blocks; nothing is written until Add source. */
 function AddSource(props: {
+  project: string;
   busy: boolean;
   hasGithub: boolean;
+  /** Open straight on this kind (the board's GitHub tile). */
+  kind?: Kind;
   onCancel(): void;
   onAdd(input: AddPluginInput, autostart: SourceAutostart): Promise<string | undefined>;
 }) {
-  const [step, setStep] = useState<1 | 2 | 3>(1);
-  const [kind, setKind] = useState<Kind | undefined>(undefined);
+  const api = useClient();
+  const [kind, setKind] = useState<Kind | undefined>(props.kind);
+  const [repo, setRepo] = useState<string | undefined>(undefined);
+  const [signedIn, setSignedIn] = useState<boolean | undefined>(undefined);
+  useEffect(() => {
+    api.repositories(props.project).then(
+      (r) => setRepo(githubRepoOf(r)),
+      () => setRepo(undefined),
+    );
+    api.github().then(
+      (g) => setSignedIn(g.connected),
+      () => setSignedIn(undefined),
+    );
+  }, [props.project]);
+
+  return (
+    <article class="ws-src-card ws-src-add" id="ws-plugin-add">
+      <div class="ws-src-top">
+        <div class="ws-src-name">
+          <b>{kind === undefined ? "Connect a tracker" : "Add a task source"}</b>
+          {kind === undefined ? (
+            <span class="ws-src-origin">
+              Its tasks come to the Backlog; kodel reads them and writes nothing unless you let it.
+            </span>
+          ) : null}
+        </div>
+      </div>
+      {kind === undefined ? (
+        <TrackerPicker
+          repo={repo}
+          signedIn={signedIn}
+          hasGithub={props.hasGithub}
+          onPick={setKind}
+          onBack={props.onCancel}
+        />
+      ) : (
+        <NewSourceForm
+          project={props.project}
+          kind={kind}
+          repo={repo}
+          busy={props.busy}
+          onBack={() => setKind(undefined)}
+          onCancel={props.onCancel}
+          onAdd={props.onAdd}
+        />
+      )}
+    </article>
+  );
+}
+
+function NewSourceForm(props: {
+  project: string;
+  kind: Kind;
+  repo: string | undefined;
+  busy: boolean;
+  onBack(): void;
+  onCancel(): void;
+  onAdd(input: AddPluginInput, autostart: SourceAutostart): Promise<string | undefined>;
+}) {
+  const { kind } = props;
   const [url, setUrl] = useState("");
   const [ref, setRef] = useState("");
   const [path, setPath] = useState("");
@@ -757,9 +955,19 @@ function AddSource(props: {
   const [starts, setStarts] = useState<Starts>("off");
   const [labels, setLabels] = useState("");
   const [error, setError] = useState<string | undefined>(undefined);
+  const target: SourceQueryTargetInput | undefined =
+    kind === "github" ? { draft: { kind: "plugin:github", from: BUILTIN_GITHUB } } : undefined;
+  const { fields, error: fieldsError, loading } = useSourceFields(props.project, target);
+  const [form, setForm] = useState<SelectionForm>({ filters: [], order: [] });
+  const [seeded, setSeeded] = useState(false);
+  useEffect(() => {
+    if (fields !== undefined && !seeded) {
+      setForm(defaultForm(fields));
+      setSeeded(true);
+    }
+  }, [fields, seeded]);
+  const problems = target === undefined ? {} : formProblems(form, fields);
 
-  const steps = kind === "github" ? ["What", "Rights"] : ["What", "Where", "Rights"];
-  const shown = kind === "github" && step === 3 ? 2 : step;
   const whereWhy =
     kind === "git" && url.trim() === ""
       ? "Give the repository's address"
@@ -768,203 +976,205 @@ function AddSource(props: {
         : undefined;
   const autostart: SourceAutostart | undefined =
     starts === "labels" ? autostartOf("labels", labels, "any", "") : starts;
-  const addWhy = autostart === undefined ? "Name at least one label" : undefined;
-
-  const pick = (k: Kind) => {
-    setKind(k);
-    setStep(k === "github" ? 3 : 2);
-  };
+  const why =
+    whereWhy ??
+    (autostart === undefined
+      ? "Name at least one label"
+      : Object.keys(problems).length > 0
+        ? "A filter needs attention"
+        : props.busy
+          ? "Adding…"
+          : undefined);
+  const noun = kind === "github" ? "issues" : "tasks";
 
   return (
-    <article class="ws-src-card ws-src-add" id="ws-plugin-add">
-      <div class="ws-src-top">
-        <div class="ws-src-name">
-          <b>Add a task source</b>
+    <form
+      class="ws-src-form ws-src-blocks"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (why !== undefined || autostart === undefined) return;
+        setError(undefined);
+        const source: Pick<AddPluginInput, "git" | "folder"> =
+          kind === "github"
+            ? { folder: BUILTIN_GITHUB }
+            : kind === "git"
+              ? {
+                  git: {
+                    url: url.trim(),
+                    ...(ref.trim() ? { ref: ref.trim() } : {}),
+                    ...(path.trim() ? { path: path.trim() } : {}),
+                  },
+                }
+              : { folder: folder.trim() };
+        const select = target === undefined ? {} : storedOf(form, fields);
+        const input: AddPluginInput = {
+          ...source,
+          create,
+          transition,
+          ...(select.where !== undefined || select.order !== undefined ? { select } : {}),
+        };
+        setError(await props.onAdd(input, autostart));
+      }}
+    >
+      <section class="ws-src-block" aria-labelledby="ws-source-source-h">
+        <div class="ws-src-blockhead">
+          <div>
+            <h4 id="ws-source-source-h">Source</h4>
+            <p class="ws-src-help">Where the tasks are read from.</p>
+          </div>
         </div>
-        <ol class="ws-src-steps" aria-label="Steps">
-          {steps.map((s, i) => (
-            <li key={s} class={i + 1 === shown ? "on" : i + 1 < shown ? "done" : ""}>
-              {i + 1}. {s}
-            </li>
-          ))}
-        </ol>
-      </div>
-
-      {step === 1 ? (
-        <fieldset class="ws-src-kinds" aria-label="What to add">
-          {KINDS.map((k) => {
-            const taken = k.kind === "github" && props.hasGithub;
-            return (
-              <button
-                key={k.kind}
-                type="button"
-                class="ws-src-kind"
-                data-kind={k.kind}
-                disabled={taken}
-                onClick={() => pick(k.kind)}
-              >
-                <b>{k.title}</b>
-                <span>{taken ? "Already a source of this project." : k.text}</span>
-              </button>
-            );
-          })}
-        </fieldset>
-      ) : null}
-
-      {step === 2 ? (
-        <div class="ws-src-form">
-          {kind === "git" ? (
-            <>
-              <Field
-                label="Repository"
-                help="The address you would clone, for example git@github.com:team/tracker-plugin.git"
-              >
-                <input
-                  class="ws-ap-input ws-src-input"
-                  id="ws-plugin-url"
-                  aria-label="Repository"
-                  value={url}
-                  {...PLAIN_TEXT}
-                  onInput={(e) => setUrl((e.target as HTMLInputElement).value)}
-                />
-              </Field>
-              <Field label="Branch, tag or commit (optional)" help="Its default branch when empty.">
-                <input
-                  class="ws-ap-input ws-src-input"
-                  aria-label="Branch, tag or commit"
-                  value={ref}
-                  {...PLAIN_TEXT}
-                  onInput={(e) => setRef((e.target as HTMLInputElement).value)}
-                />
-              </Field>
-              <Field
-                label="Folder in the repository (optional)"
-                help="Where its kodel-plugin.json is, when it is not at the top."
-              >
-                <input
-                  class="ws-ap-input ws-src-input"
-                  aria-label="Folder in the repository"
-                  value={path}
-                  {...PLAIN_TEXT}
-                  onInput={(e) => setPath((e.target as HTMLInputElement).value)}
-                />
-              </Field>
-            </>
-          ) : (
-            <Field label="Folder on the node" help="The folder that holds its kodel-plugin.json.">
+        {kind === "github" ? (
+          <div class="ws-src-ctl" id="ws-source-github">
+            <span>
+              <b>GitHub</b> · {props.repo ?? "the project's GitHub repository"}
+              {fields?.me ? ` · signed in as @${fields.me.name}` : ""}
+            </span>
+            <button type="button" class="ws-linkish" onClick={props.onBack}>
+              Change
+            </button>
+            {fieldsError !== undefined && /sign|connect/i.test(fieldsError) ? (
+              <a class="ws-btn" href="#/node/github">
+                Connect GitHub
+              </a>
+            ) : null}
+          </div>
+        ) : kind === "git" ? (
+          <>
+            <Field
+              label="Repository"
+              help="The address you would clone, for example git@github.com:team/tracker-plugin.git"
+            >
               <input
                 class="ws-ap-input ws-src-input"
-                id="ws-plugin-folder"
-                aria-label="Folder on the node"
-                value={folder}
+                id="ws-plugin-url"
+                aria-label="Repository"
+                value={url}
                 {...PLAIN_TEXT}
-                onInput={(e) => setFolder((e.target as HTMLInputElement).value)}
+                onInput={(e) => setUrl((e.target as HTMLInputElement).value)}
               />
             </Field>
-          )}
-        </div>
-      ) : null}
-
-      {step === 3 ? (
-        <div class="ws-src-form">
-          <Field label={AGENT_CREATES} help={AGENT_CREATES_HELP}>
-            <Switch
-              label={AGENT_CREATES}
-              id="ws-plugin-create"
-              checked={agentMay(create)}
-              onChange={(on) => setCreate(agentPolicy(on))}
-            />
-          </Field>
-          <Field label={AGENT_MOVES} help={AGENT_MOVES_HELP}>
-            <Switch
-              label={AGENT_MOVES}
-              id="ws-plugin-transition"
-              checked={agentMay(transition)}
-              onChange={(on) => setTransition(agentPolicy(on))}
-            />
-          </Field>
-          <Field label={AUTOSTART} help={AUTOSTART_HELP}>
-            <Picker
-              class="ws-src-pick"
-              label={AUTOSTART}
-              value={starts}
-              options={STARTS}
-              onChange={(v) => setStarts(v as Starts)}
-            />
-          </Field>
-          {starts === "labels" ? (
-            <Field label="Labels" help="A task with any of them starts, for example: kodel, ready.">
+            <Field label="Branch, tag or commit (optional)" help="Its default branch when empty.">
               <input
                 class="ws-ap-input ws-src-input"
-                aria-label="Labels"
-                value={labels}
+                aria-label="Branch, tag or commit"
+                value={ref}
                 {...PLAIN_TEXT}
-                onInput={(e) => setLabels((e.target as HTMLInputElement).value)}
+                onInput={(e) => setRef((e.target as HTMLInputElement).value)}
               />
             </Field>
-          ) : null}
-          {kind !== "github" ? (
-            <p class="ws-src-help">
-              Nothing of it runs yet: after it is added, review what it may do and turn it on, on
-              its card.
-            </p>
-          ) : null}
+            <Field
+              label="Folder in the repository (optional)"
+              help="Where its kodel-plugin.json is, when it is not at the top."
+            >
+              <input
+                class="ws-ap-input ws-src-input"
+                aria-label="Folder in the repository"
+                value={path}
+                {...PLAIN_TEXT}
+                onInput={(e) => setPath((e.target as HTMLInputElement).value)}
+              />
+            </Field>
+          </>
+        ) : (
+          <Field label="Folder on the node" help="The folder that holds its kodel-plugin.json.">
+            <input
+              class="ws-ap-input ws-src-input"
+              id="ws-plugin-folder"
+              aria-label="Folder on the node"
+              value={folder}
+              {...PLAIN_TEXT}
+              onInput={(e) => setFolder((e.target as HTMLInputElement).value)}
+            />
+          </Field>
+        )}
+      </section>
+
+      {target !== undefined ? (
+        <SelectionBlocks
+          project={props.project}
+          target={target}
+          {...(fields === undefined ? {} : { fields })}
+          {...(fieldsError === undefined ? {} : { fieldsError })}
+          loading={loading}
+          noun={noun}
+          sourceName="the GitHub issues"
+          form={form}
+          problems={problems}
+          onChange={setForm}
+        />
+      ) : (
+        <section class="ws-src-block" aria-label="Filters">
+          <div class="ws-src-blockhead">
+            <div>
+              <h4>Filters</h4>
+              <p class="ws-src-help">
+                Filters can be chosen once the plugin is on: nothing of it runs until you review
+                what it may do and turn it on, on its card.
+              </p>
+            </div>
+          </div>
+        </section>
+      )}
+
+      <section class="ws-src-block" aria-labelledby="ws-source-rights-h">
+        <div class="ws-src-blockhead">
+          <div>
+            <h4 id="ws-source-rights-h">Agent rights</h4>
+            <p class="ws-src-help">What the agent may change in the tracker. You always may.</p>
+          </div>
         </div>
-      ) : null}
+        <Field label={AGENT_CREATES} help={AGENT_CREATES_HELP}>
+          <Switch
+            label={AGENT_CREATES}
+            id="ws-plugin-create"
+            checked={agentMay(create)}
+            onChange={(on) => setCreate(agentPolicy(on))}
+          />
+        </Field>
+        <Field label={AGENT_MOVES} help={AGENT_MOVES_HELP}>
+          <Switch
+            label={AGENT_MOVES}
+            id="ws-plugin-transition"
+            checked={agentMay(transition)}
+            onChange={(on) => setTransition(agentPolicy(on))}
+          />
+        </Field>
+        <Field label={AUTOSTART} help={AUTOSTART_HELP}>
+          <Picker
+            class="ws-src-pick"
+            label={AUTOSTART}
+            value={starts}
+            options={STARTS}
+            onChange={(v) => setStarts(v as Starts)}
+          />
+        </Field>
+        {starts === "labels" ? (
+          <Field label="Labels" help="A task with any of them starts, for example: kodel, ready.">
+            <input
+              class="ws-ap-input ws-src-input"
+              aria-label="Labels"
+              value={labels}
+              {...PLAIN_TEXT}
+              onInput={(e) => setLabels((e.target as HTMLInputElement).value)}
+            />
+          </Field>
+        ) : null}
+      </section>
 
       {error !== undefined ? <p class="ws-bad ws-src-error">{error}</p> : null}
 
       <div class="ws-src-foot">
         <div class="ws-src-acts">
-          {step === 2 ? (
-            <button
-              type="button"
-              class="ws-btn primary"
-              disabled={whereWhy !== undefined}
-              title={whereWhy ?? ""}
-              onClick={() => setStep(3)}
-            >
-              Next
-            </button>
-          ) : null}
-          {step === 3 ? (
-            <button
-              type="button"
-              class="ws-btn primary"
-              id="ws-plugin-add-go"
-              disabled={addWhy !== undefined || props.busy}
-              onClick={async () => {
-                if (addWhy !== undefined || autostart === undefined) return;
-                setError(undefined);
-                const source: Pick<AddPluginInput, "git" | "folder"> =
-                  kind === "github"
-                    ? { folder: BUILTIN_GITHUB }
-                    : kind === "git"
-                      ? {
-                          git: {
-                            url: url.trim(),
-                            ...(ref.trim() ? { ref: ref.trim() } : {}),
-                            ...(path.trim() ? { path: path.trim() } : {}),
-                          },
-                        }
-                      : { folder: folder.trim() };
-                setError(await props.onAdd({ ...source, create, transition }, autostart));
-              }}
-            >
-              {props.busy ? (kind === "git" ? "Fetching…" : "Adding…") : "Add"}
-            </button>
-          ) : null}
-          {step > 1 ? (
-            <button
-              type="button"
-              class="ws-btn"
-              onClick={() => setStep(step === 3 && kind === "github" ? 1 : ((step - 1) as 1 | 2))}
-            >
-              Back
-            </button>
-          ) : null}
-          {step === 2 && whereWhy !== undefined ? <span class="ws-src-why">{whereWhy}</span> : null}
-          {step === 3 && addWhy !== undefined ? <span class="ws-src-why">{addWhy}</span> : null}
+          <button
+            type="submit"
+            class="ws-btn primary"
+            id="ws-plugin-add-go"
+            disabled={why !== undefined}
+            title={why ?? ""}
+          >
+            {props.busy ? (kind === "git" ? "Fetching…" : "Adding…") : "Add source"}
+          </button>
+          {why !== undefined && !props.busy ? <span class="ws-src-why">{why}</span> : null}
         </div>
         <div class="ws-src-acts">
           <button type="button" class="ws-btn quiet" onClick={props.onCancel}>
@@ -972,6 +1182,6 @@ function AddSource(props: {
           </button>
         </div>
       </div>
-    </article>
+    </form>
   );
 }

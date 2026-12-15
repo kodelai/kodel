@@ -17,6 +17,7 @@ import {
   buildBwrapArgv,
   buildDiskPolicy,
   buildSeatbeltProfile,
+  canonicalPath,
   createSandbox,
   DiskSandbox,
   detectDiskBackend,
@@ -125,7 +126,11 @@ describe("TASK-M4CA disk policy", () => {
     const dotGit = join(f.repo, ".git");
     expect(access.write).toContain(join(dotGit, "objects"));
     expect(access.write).toContain(join(dotGit, "worktrees", "r1"));
-    expect(access.write).toContain(join(dotGit, "refs", "heads", "kodel"));
+    // The run's branch, its lock and its log; not the folder it shares with the other runs' branches.
+    expect(access.write).toContain(join(dotGit, "refs", "heads", "kodel", "r1"));
+    expect(access.write).toContain(join(dotGit, "refs", "heads", "kodel", "r1.lock"));
+    expect(access.write).toContain(join(dotGit, "logs", "refs", "heads", "kodel", "r1"));
+    expect(access.write).not.toContain(join(dotGit, "refs", "heads", "kodel"));
     expect(access.write).not.toContain(join(dotGit, "hooks"));
     expect(access.write).not.toContain(join(dotGit, "config"));
     const policy = buildDiskPolicy({
@@ -152,10 +157,10 @@ describe("TASK-M4CA disk policy", () => {
     const secret = join(f.home, ".ssh");
     mkdirSync(secret, { recursive: true });
     const gitdir = join(f.repo, ".git", "worktrees", "r1");
-    // As the policy opens them: links resolved.
+    // As the policy opens them: links resolved (a ref's lock is not there yet).
     const opened = (access: { checkout?: string; write: string[] }) =>
       [...(access.checkout === undefined ? [] : [access.checkout]), ...access.write].map((p) =>
-        realpathSync(p),
+        canonicalPath(p),
       );
     return { ...f, wt, secret, gitdir, opened };
   };
@@ -264,10 +269,75 @@ describe("TASK-M4CA disk policy", () => {
     expect(policy.readOnly).toEqual([
       join(f.repo, ".git", "hooks"),
       join(f.repo, ".git", "config"),
+      join(f.repo, ".git", "commondir"),
+      join(f.repo, ".git", "config.worktree"),
     ]);
     expect(buildSeatbeltProfile(policy)).toContain(
       `(deny file-write* (subpath ${quoteSbpl(join(f.repo, ".git", "hooks"))})`,
     );
+    // The `.git` entry and the area itself stay where they are: nothing can be moved aside with them.
+    expect(policy.fixed).toEqual([join(f.repo, ".git"), f.repo]);
+    expect(buildSeatbeltProfile(policy)).toContain(
+      `(deny file-write* (literal ${quoteSbpl(join(f.repo, ".git"))}) (literal ${quoteSbpl(f.repo)}))`,
+    );
+  });
+
+  test("review_left_submodule_git_folders_keep_their_hooks_and_config_read_only", () => {
+    const f = fixture();
+    git(f.repo, "init", "-q");
+    const module = join(f.repo, ".git", "modules", "libs", "a");
+    mkdirSync(join(module, "refs"), { recursive: true });
+    writeFileSync(join(module, "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(module, "config"), "[core]\n");
+    const sandbox = new DiskSandbox({
+      stateBase: f.base,
+      homeDir: f.home,
+      backend: { ok: true, kind: "seatbelt", platform: "darwin" },
+      pathEnv: "",
+    });
+    const policy = sandbox.policyFor(f.repo);
+    for (const name of ["hooks", "config", "commondir", "config.worktree"]) {
+      expect(policy.readOnly).toContain(join(module, name));
+    }
+    expect(policy.fixed).toContain(module);
+    expect(policy.fixed).toContain(join(f.repo, ".git", "modules"));
+  });
+
+  test("review_left_bwrap_mounts_the_folders_of_read_only_paths_on_themselves", () => {
+    const f = fixture();
+    git(f.repo, "init", "-q");
+    const sandbox = new DiskSandbox({
+      stateBase: f.base,
+      homeDir: f.home,
+      backend: { ok: true, kind: "bwrap", platform: "linux" },
+      pathEnv: "",
+    });
+    const policy = sandbox.policyFor(f.repo);
+    const argv = buildBwrapArgv(policy, { argv: ["true"], cwd: f.repo });
+    const at = (flag: string, path: string) =>
+      argv.findIndex((a, i) => a === flag && argv[i + 1] === path && argv[i + 2] === path);
+    const dotGit = join(f.repo, ".git");
+    // `.git` is a mount point of its own (writable), after the area and before its read-only config.
+    expect(at("--bind-try", dotGit)).toBeGreaterThan(at("--bind-try", f.repo));
+    expect(at("--ro-bind-try", join(dotGit, "config"))).toBeGreaterThan(at("--bind-try", dotGit));
+  });
+
+  test("review_left_bwrap_never_mounts_what_a_read_only_link_names", () => {
+    const f = fixture();
+    git(f.repo, "init", "-q");
+    const secret = join(f.home, ".ssh-key");
+    writeFileSync(secret, "key\n");
+    rmSync(join(f.repo, ".git", "config"));
+    symlinkSync(secret, join(f.repo, ".git", "config"));
+    const policy = new DiskSandbox({
+      stateBase: f.base,
+      homeDir: f.home,
+      backend: { ok: true, kind: "bwrap", platform: "linux" },
+      pathEnv: "",
+    }).policyFor(f.repo);
+    expect(policy.readOnly).not.toContain(secret);
+    expect(policy.readOnly).not.toContain(join(f.repo, ".git", "config"));
+    expect(buildBwrapArgv(policy, { argv: ["true"], cwd: f.repo })).not.toContain(secret);
   });
 
   test("m4ca_engine_signin_is_its_own_folder_in_the_state_base", () => {

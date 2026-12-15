@@ -13,11 +13,12 @@
  * used, so a person who signs in again is seen by the next plugin, agent and redaction, and a node that signed out
  * gives none.
  */
-import { mkdir, readFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { KodelError } from "@kodel-ai/pipeline-core";
 import { ENV_NAME } from "@kodel-ai/pipeline-core/plugins";
-import { withFileLock } from "./file-lock";
+import { withDirLock } from "./dir-lock";
 import { githubToken } from "./github-credential";
 import { writeAtomic } from "./pipeline-store";
 
@@ -45,6 +46,11 @@ interface StoredSecret {
 interface SecretsFile {
   v: 1;
   secrets: Record<string, StoredSecret>;
+  /**
+   * The entries this kodel cannot read (a shape of a newer one), kept as they are: a write of another secret never
+   * drops them, and none of them is ever used.
+   */
+  unread?: Record<string, unknown>;
 }
 
 /** A secret as it may be shown: everything but its value. */
@@ -113,11 +119,19 @@ export class ProjectSecrets {
       throw new KodelError("UNSUPPORTED_FORMAT", "the secrets of the project cannot be read");
     }
     const secrets: Record<string, StoredSecret> = {};
+    const unread: Record<string, unknown> = {};
     for (const [name, s] of Object.entries(r.secrets)) {
       const e = s as Partial<StoredSecret> | null;
       const link = e?.link === "github" ? e.link : undefined;
-      if (typeof e?.set_by !== "string" || typeof e.set_at !== "number") continue;
-      if (link === undefined && typeof e.value !== "string") continue;
+      if (
+        typeof e?.set_by !== "string" ||
+        typeof e.set_at !== "number" ||
+        (e.link !== undefined && link === undefined) ||
+        (link === undefined && typeof e.value !== "string")
+      ) {
+        unread[name] = s;
+        continue;
+      }
       secrets[name] = {
         value: link === undefined ? (e.value as string) : "",
         ...(link === undefined ? {} : { link }),
@@ -127,20 +141,28 @@ export class ProjectSecrets {
         agents: e.agents === true,
       };
     }
-    return { v: 1, secrets };
+    return { v: 1, secrets, ...(Object.keys(unread).length === 0 ? {} : { unread }) };
   }
 
   private async write(data: SecretsFile): Promise<void> {
     const file = this.file;
-    await mkdir(join(file, ".."), { recursive: true, mode: 0o700 });
-    await writeAtomic(file, `${JSON.stringify(data)}\n`);
+    const tmp = `${file}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+    const stored = { v: data.v, secrets: { ...data.unread, ...data.secrets } };
+    try {
+      await writeFile(tmp, `${JSON.stringify(stored)}\n`, { mode: 0o600, flag: "wx" });
+      await chmod(tmp, 0o600);
+      await rename(tmp, file);
+    } catch (error) {
+      await rm(tmp, { force: true });
+      throw error;
+    }
   }
 
-  /** One writer of the file at a time, across processes: a change is read, made and written under the lock. */
-  private locked<T>(work: () => Promise<T>): Promise<T> {
-    return mkdir(join(this.file, ".."), { recursive: true, mode: 0o700 }).then(() =>
-      withFileLock(this.file, work),
-    );
+  /** A change of the file: read, changed and written under one lock, so two changes at once both land. */
+  private async change<T>(f: (data: SecretsFile) => Promise<T> | T): Promise<T> {
+    const dir = join(this.file, "..");
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    return withDirLock(`${this.file}.lock`, async () => f(await this.read()), { staleMs: 30_000 });
   }
 
   /** Every secret, without its value, by name. */
@@ -168,8 +190,7 @@ export class ProjectSecrets {
         `the value of ${name} must be one line of at most ${MAX_VALUE} characters`,
       );
     }
-    return this.locked(async () => {
-      const data = await this.read();
+    return this.change(async (data) => {
       const before = data.secrets[name];
       if (before === undefined && value === undefined && link === undefined) {
         throw new KodelError("INVALID_ARGUMENTS", `${name} is not set: give its value`);
@@ -191,6 +212,8 @@ export class ProjectSecrets {
         agents: change.agents ?? before?.agents ?? false,
       };
       data.secrets[name] = next;
+      // A secret set again in a shape this kodel reads replaces the one it could not.
+      delete data.unread?.[name];
       await this.write(data);
       const { value: _, ...shown } = next;
       return { name, ...shown };
@@ -199,15 +222,14 @@ export class ProjectSecrets {
 
   /** Whether there was one. */
   async remove(name: string): Promise<boolean> {
-    return this.locked(async () => {
-      const data = await this.read();
-      if (data.secrets[name] === undefined) return false;
+    return this.change(async (data) => {
+      if (data.secrets[name] === undefined && data.unread?.[name] === undefined) return false;
       delete data.secrets[name];
+      delete data.unread?.[name];
       await this.write(data);
       return true;
     });
   }
-
   /** Why `value` cannot be the value of the secret `name`, checked before anything is written; or undefined. */
   static valueProblem(name: string, value: string): string | undefined {
     const problem = secretNameProblem(name);

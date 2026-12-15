@@ -341,6 +341,7 @@ const SHOWN_KEYS = [
   "terminal",
   "permissions",
   "model",
+  "effort",
   "model_flag",
   "pass_env",
   "timeout",

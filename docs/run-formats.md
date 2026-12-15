@@ -178,7 +178,7 @@ No run format changes: the state, the journal and the kept pipelines are as befo
 - **A run in flight at the update.** A `claude -p` worker that is alive is listed and resumed by the old
   rule. One that already exited at its gate has no `agent.json`: the id of its conversation is read from the
   argv its record keeps (which the launcher wrote), so it is resumed after your decision and keeps its
-  `max_runs` place until then. The resumed session runs as the setting says now (`terminal` when the key is
+  counts among the runs that wait until then. The resumed session runs as the setting says now (`terminal` when the key is
   absent; Claude Code continues a conversation across the two); where that cannot run the resume is refused
   with the reason, makes no record and counts as a failed attempt.
 - **An older kodel beside a newer one.** An older daemon or TUI sees a terminal worker at a gate as a running

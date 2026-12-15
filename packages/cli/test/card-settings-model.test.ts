@@ -170,7 +170,7 @@ describe("TASK-9W9E the card of a settings proposal", () => {
 describe("TASK-9W9E the form of a settings section", () => {
   const views = [
     {
-      id: "project.agents.max_runs",
+      id: "project.agents.max_open",
       scope: "project" as const,
       section: "agents",
       label: "Runs of one task at once",
@@ -196,11 +196,11 @@ describe("TASK-9W9E the form of a settings section", () => {
   ];
 
   test("9w9e_the_form_sends_only_changed_keys_with_what_it_showed", () => {
-    expect(changesOf(views, { "project.agents.max_runs": 1 })).toEqual([]);
-    expect(changesOf(views, { "project.agents.max_runs": 3, "project.agents.max": null })).toEqual([
-      { setting: "project.agents.max_runs", from: 1, to: 3 },
+    expect(changesOf(views, { "project.agents.max_open": 1 })).toEqual([]);
+    expect(changesOf(views, { "project.agents.max_open": 3, "project.agents.max": null })).toEqual([
+      { setting: "project.agents.max_open", from: 1, to: 3 },
     ]);
-    expect(formProblem(views, { "project.agents.max_runs": null })).toBe(
+    expect(formProblem(views, { "project.agents.max_open": null })).toBe(
       "Runs of one task at once cannot be empty.",
     );
     expect(formProblem(views, { "project.agents.max": null })).toBeUndefined();

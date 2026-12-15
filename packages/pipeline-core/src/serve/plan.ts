@@ -7,13 +7,24 @@
  * the session of a run that is over, a resume after a decision a person made, a start of a task, a
  * give-up comment on a task and a log line.
  */
+
+import type { QueueRecord } from "../queue/record";
 import type { RunStatus } from "../run";
+import { blockedBy } from "../schedule/links";
 import { order, startPolicy, workerPolicy } from "../schedule/queue";
-import { rank } from "../schedule/rank";
+import { type PriorityPlaces, rank } from "../schedule/rank";
 import { type Readiness, readinessWords, ready } from "../schedule/ready";
-import { autostartAdmits, type SourceAutostart } from "../task-autostart";
+import { autostartAdmits, defaultAutostart, type SourceAutostart } from "../task-autostart";
 import { type DependencyRef, TASK_LIMITS, type TaskState } from "../tasks";
+import {
+  type EngineLimitHold,
+  engineLimit,
+  type LimitRestarts,
+  limitStands,
+  limitWords,
+} from "./engine-limit";
 import { type AdmissionPoint, personApproval } from "./points";
+import { openRunOf, queueMembers } from "./queue-plan";
 import {
   type DecisionInfo,
   type DecisionMark,
@@ -89,8 +100,11 @@ export function withDefaultRules(serve: ServeConfig, pipelines: readonly string[
 export interface ServeLimits {
   /** The most agents of the project at work after this cycle's starts and resumes. */
   max_workers: number;
-  /** Open runs of the project that have an agent (`agents.max_runs` of its settings). */
-  max_runs: number;
+  /**
+   * Open runs of the project, at work and waiting for the person together (`agents.max_open` of its settings): no
+   * new task starts while this many are open. The runs at work alone have `max_workers` besides.
+   */
+  max_open: number;
 }
 
 /** What a plan is made by: the project's block with the host's limits. */
@@ -123,6 +137,8 @@ export interface ServeTaskView {
 export interface ServeRunView {
   runId: string;
   status: RunStatus;
+  /** When the run was made (its meta); a Queue entry put in before it is over (TASK-NBWQ). */
+  startedAt?: number;
   /** The format of the run has `workerNotes`. */
   canNote: boolean;
   taskKey?: string;
@@ -175,6 +191,11 @@ export interface ServeMemory {
    * `START_ATTEMPTS`, so a resume that cannot work neither repeats every cycle nor holds a worker place.
    */
   resume_attempts?: Record<string, { count: number; last_at: number; reason: string }>;
+  /**
+   * The runs whose agent the daemon started again after an engine's limit (TASK-NBWQ): how many times, when the last
+   * one, and the tries that failed since. A run is started again `LIMIT_RESTARTS_PER_RUN` times at most.
+   */
+  limit_restarts?: Record<string, { count: number; at: number; failed?: number }>;
 }
 
 export interface ServeUnreadableRun {
@@ -189,8 +210,8 @@ export interface ServeInput {
   now: number;
   /**
    * The project's `serve` block with the limits the host gives this cycle: `max_workers` is the most agents of the
-   * project at work after it (the executor's free places it was given, under the project's cap), `max_runs` the
-   * project's cap of open runs (`agents.max_runs` of its settings at the host).
+   * project at work after it (the executor's free places it was given, under the project's cap), `max_open` the
+   * project's cap of open runs, at work and waiting for the person together (`agents.max_open` at the host).
    */
   rules: ServeRules;
   /** The admission point of the queue; the person's approval when absent. */
@@ -202,10 +223,21 @@ export interface ServeInput {
   hold?: string;
   /**
    * The `autostart` of each task source by its name, as the node keeps it (`task-autostart.ts`): a task its source's
-   * policy does not take is not started and stays in the backlog. A source it does not name, and a task that names
-   * no source, keep every task (one source, an older port).
+   * policy does not take is not started and stays in the backlog. A source it does not name has the default of a
+   * source the person did not set (`defaultAutostart`: the local tracker's tasks start, another's do not); a task that
+   * names no source, and a port that gives no map, keep every task (one source, an older port).
    */
   autostart?: Readonly<Record<string, SourceAutostart>>;
+  /**
+   * The project's Queue (TASK-NBWQ): only its members start, in its order. Absent: every task the rules take is a
+   * candidate, as before the Queue. A Queue that cannot be read starts nothing.
+   */
+  queue?: { record: QueueRecord } | { unreadable: string };
+  /**
+   * A person said to start past the engine's limit at this time: a limit met at or before it holds nothing. Without
+   * it, the Queue's record says it (`limits_passed_at`).
+   */
+  limits_passed_at?: number;
   runs: ServeRunView[];
   memory: ServeMemory;
   unreadable: ServeUnreadableRun[];
@@ -214,7 +246,11 @@ export interface ServeInput {
   tasks?: {
     list: ServeTaskView[];
     complete: boolean;
+    /** Sources whose read had a problem: none of their tasks starts in this cycle, the others' do. */
+    incomplete_sources?: string[];
     priorities: string[];
+    /** Where each source's priorities stand in `priorities`, when several sources have them (TASK-NXKZ). */
+    priority_places?: PriorityPlaces;
     /** Every open task, read without the rule filter when a listed task has a link: the order counts them all. */
     graph?: ServeTaskView[];
   };
@@ -236,7 +272,8 @@ export type ServeLogProblem =
   | "child_alive"
   | "not_moving"
   | "no_first_call"
-  | "over_limit";
+  | "over_limit"
+  | "limit";
 
 export type ServeAction =
   | {
@@ -253,7 +290,16 @@ export type ServeAction =
   | { kind: "finish"; runId: string; worker: string; id: string }
   | { kind: "resume"; runId: string; seq: number; sessionId: string }
   /** `engine`: the rule's, absent for the default (claude). */
-  | { kind: "start"; taskKey: string; pipeline: string; engine?: string }
+  | {
+      kind: "start";
+      taskKey: string;
+      pipeline: string;
+      engine?: string;
+      /** A member of the Queue (TASK-NBWQ): the check under the start lock asks it as such. */
+      member?: { pinned: boolean };
+      /** The open dependencies a pinned task started past. */
+      past?: string[];
+    }
   | { kind: "give_up"; taskKey: string; pipeline: string; reason: string }
   | { kind: "log"; mark: string; problem: ServeLogProblem; runId?: string; detail?: string };
 
@@ -269,8 +315,9 @@ export interface ServePlan {
     workers: number;
     alive: number;
     max_workers: number;
-    runs: string[];
-    max_runs: number;
+    /** The open runs whose agent waits for the person (`waitingRuns`). */
+    waiting: string[];
+    max_open: number;
   };
   /** Workers that are quiet for `stalled_after_s` now, with the places each holds; for `--status`. */
   stalled: {
@@ -289,6 +336,8 @@ export interface ServePlan {
   orphans: string[];
   /** Why no task is started: the environment, or the pause after dead workers; for `--status`. */
   blocked?: string;
+  /** An engine's limit holds the starts (TASK-NBWQ): until when, and the agent's last line. */
+  limit?: EngineLimitHold;
   /** Both queues in their order, with the reason of each place (T-46); for `--status`. */
   queues: {
     starts: { key: string; reason: string }[];
@@ -310,7 +359,7 @@ export type Admission =
         | "blocked"
         | "conflict"
         | "gave_up"
-        | "max_runs"
+        | "max_open"
         | "max_workers";
       /** With `blocked` and `conflict`: what holds the task back. */
       links?: Exclude<Readiness, { ok: true }>;
@@ -343,7 +392,7 @@ export const isGiveUpComment = (comment: string | undefined): boolean =>
 const OPEN: readonly RunStatus[] = ["running", "paused"];
 const isOpen = (run: { status: RunStatus }) => OPEN.includes(run.status);
 
-/** Verdicts of a worker that no longer holds its run's place in `max_runs`. */
+/** Verdicts of a worker that no longer holds its run's place among the runs that wait (`max_open`). */
 const RELEASES_RUN: readonly ResumeNo[] = [
   "dead",
   "not_at_wait",
@@ -410,19 +459,34 @@ const unreadableHoldsRun = (run: ServeUnreadableRun): boolean =>
   run.worker !== undefined &&
   ((run.worker.state !== "lost" && run.worker.state !== "killed") || isOrphan(run.worker));
 
-/** The worker places and the `max_runs` places held now; every starter and resumer counts them this way. */
+/**
+ * The open runs whose agent waits for the person (TASK-NBWQ): it holds its run (`holdsRun`) and is not at work. A
+ * run whose agent died holds nothing, as before; an unreadable run that holds its run counts, fail closed. The plan
+ * and the board count them with this one function.
+ */
+export function waitingRuns(
+  runs: readonly ServeRunView[],
+  unreadable: readonly ServeUnreadableRun[] = [],
+): string[] {
+  return [
+    ...runs.filter((r) => holdsRun(r) && !holdsWorker(r.worker, r)).map((r) => r.runId),
+    ...unreadable.filter(unreadableHoldsRun).map((r) => r.runId),
+  ];
+}
+
+/** The open runs of the project: those at work and those that wait for the person (`agents.max_open`). */
+export const openRuns = (places: { workers: number; waiting: readonly string[] }): number =>
+  places.workers + places.waiting.length;
+
+/** The worker places held now and the runs that wait; every starter and resumer counts them this way. */
 export function servePlaces(
   runs: readonly ServeRunView[],
   unreadable: readonly ServeUnreadableRun[] = [],
-): { workers: number; runs: string[] } {
+): { workers: number; waiting: string[] } {
   const workers =
     runs.filter((r) => holdsWorker(r.worker, r)).length +
     unreadable.filter((r) => holdsWorker(r.worker)).length;
-  const held = [
-    ...runs.filter(holdsRun).map((r) => r.runId),
-    ...unreadable.filter(unreadableHoldsRun).map((r) => r.runId),
-  ];
-  return { workers, runs: held };
+  return { workers, waiting: waitingRuns(runs, unreadable) };
 }
 
 /** The open runs that name a task, whoever started them: task key to run id. */
@@ -441,8 +505,8 @@ export type StartWarning =
   | {
       why: "full";
       /** The limit that is reached, and the places held against the limits. */
-      limit: "max_runs" | "max_workers";
-      counts: { runs: number; max_runs: number; workers: number; max_workers: number };
+      limit: "max_open" | "max_workers";
+      counts: { waiting: number; max_open: number; workers: number; max_workers: number };
     }
   | { why: "blocked"; links: Extract<Readiness, { why: "blocked" }> }
   | { why: "conflict"; links: Extract<Readiness, { why: "conflict" }> };
@@ -462,13 +526,19 @@ interface AdmitInput {
   runs: ServeRunView[];
   /** Runs that cannot be read: their workers hold their places, as in `planServe`. */
   unreadable?: ServeUnreadableRun[];
-  limits?: { max_workers: number; max_runs: number };
+  limits?: { max_workers: number; max_open: number };
   /** Unreadable runs with no worker record that are not known to have ended. */
   unreadable_open?: readonly string[];
   /** Tasks started earlier in this cycle. */
   started_now?: readonly string[];
   /** The admission point of the queue; the person's approval when absent. */
   admission?: AdmissionPoint;
+  /**
+   * A member of the Queue (TASK-NBWQ): membership replaces the checks of state and of past runs (a task in `progress`
+   * whose run ended may start again; only an open run refuses it), and a pinned one is not held back by its
+   * dependencies.
+   */
+  member?: { pinned: boolean };
 }
 
 /** The same rules for a start by hand, which only the person's or the manager's request starts (D-7). */
@@ -495,15 +565,16 @@ function admitManual(input: AdmitInput): ManualAdmission {
   if (limits !== undefined) {
     const now = servePlaces(runs, input.unreadable);
     const counts = {
-      runs: now.runs.length,
-      max_runs: limits.max_runs,
+      waiting: now.waiting.length,
+      max_open: limits.max_open,
       workers: now.workers,
       max_workers: limits.max_workers,
     };
-    if (now.runs.length >= limits.max_runs) {
-      warnings.push({ why: "full", limit: "max_runs", counts });
-    } else if (now.workers >= limits.max_workers) {
+    // Both full: the agents at work are named, the plainer reason of the two.
+    if (now.workers >= limits.max_workers) {
       warnings.push({ why: "full", limit: "max_workers", counts });
+    } else if (openRuns(now) >= limits.max_open) {
+      warnings.push({ why: "full", limit: "max_open", counts });
     }
   }
   return { ok: true, warnings };
@@ -528,10 +599,14 @@ export function admitStart(
   input: AdmitInput & { mode?: "daemon" | "manual"; approval?: ServeApproval },
 ): Admission | ManualAdmission {
   if (input.mode === "manual") return admitManual(input);
-  const { task, runs, limits } = input;
+  const { task, runs, limits, member } = input;
   if (task.state === "done") return { ok: false, why: "done" };
-  if (task.state !== "todo") return { ok: false, why: "not_todo" };
-  if (task.started_runs > 0 || runs.some((r) => r.taskKey === task.key)) {
+  if (member === undefined) {
+    if (task.state !== "todo") return { ok: false, why: "not_todo" };
+    if (task.started_runs > 0 || runs.some((r) => r.taskKey === task.key)) {
+      return { ok: false, why: "has_run" };
+    }
+  } else if (runs.some((r) => r.taskKey === task.key && r.foreign !== true && isOpen(r))) {
     return { ok: false, why: "has_run" };
   }
   if (!(input.admission ?? personApproval).admits(task, input.approval)) {
@@ -547,12 +622,14 @@ export function admitStart(
     ],
     startedNow: input.started_now ?? [],
   });
-  if (!links.ok) return { ok: false, why: links.why, links };
+  if (!links.ok && !(links.why === "blocked" && member?.pinned === true)) {
+    return { ok: false, why: links.why, links };
+  }
   if (isGiveUpComment(task.comment)) return { ok: false, why: "gave_up" };
   if (limits !== undefined) {
     const now = servePlaces(runs, input.unreadable);
-    if (now.runs.length >= limits.max_runs) return { ok: false, why: "max_runs" };
     if (now.workers >= limits.max_workers) return { ok: false, why: "max_workers" };
+    if (openRuns(now) >= limits.max_open) return { ok: false, why: "max_open" };
   }
   return { ok: true };
 }
@@ -584,14 +661,16 @@ export function matchesRule(
   return true;
 }
 
-/** The autostart of the source of a task, when the node named one for it. */
+/** The autostart of the source of a task: the node's for it, the default for a source it did not name. */
 export const autostartOf = (
   autostart: Readonly<Record<string, SourceAutostart>> | undefined,
   task: Pick<ServeTaskView, "source">,
 ): SourceAutostart | undefined =>
-  autostart === undefined || task.source === undefined || !Object.hasOwn(autostart, task.source)
+  autostart === undefined || task.source === undefined
     ? undefined
-    : autostart[task.source];
+    : Object.hasOwn(autostart, task.source)
+      ? autostart[task.source]
+      : defaultAutostart(task.source);
 
 /** The first rule whose match fits the task: it decides whether and with which pipeline the task starts. */
 export function ruleFor(
@@ -635,7 +714,11 @@ const died = (verdict: ResumeVerdict): boolean =>
   verdict.kind === "no" && DIED.includes(verdict.why);
 
 /** How a worker of the daemon's own runs ended, for the count of dead workers in a row. */
-function endOf(run: ServeRunView, verdict: ResumeVerdict): "dead" | "fine" | undefined {
+function endOf(
+  run: ServeRunView,
+  verdict: ResumeVerdict,
+  restarts?: LimitRestarts,
+): "dead" | "fine" | "limit" | undefined {
   const worker = run.worker;
   if (worker === undefined || worker.stopped === true) return undefined;
   if (worker.state !== "lost" && worker.state !== "killed" && worker.state !== "exited") {
@@ -643,7 +726,25 @@ function endOf(run: ServeRunView, verdict: ResumeVerdict): "dead" | "fine" | und
   }
   // Its process still runs: it has not ended.
   if (verdict.kind === "no" && verdict.why === "child_alive") return undefined;
-  return died(verdict) ? "dead" : "fine";
+  if (!died(verdict)) return "fine";
+  // Whether the engine reported a limit is not known yet: counted once it is.
+  if (worker.limitUnread === true) return undefined;
+  // An engine's limit is no fault of the agent's: it neither counts toward the pause nor resets the count. Only at an
+  // end outside a wait, and not for a run the node already started again for a limit in vain.
+  if (worker.limit !== undefined && limitStands(run.runId, worker, restarts)) return "limit";
+  return "dead";
+}
+
+/**
+ * Whether the agent of an open run ended outside a wait on a limit its engine reported, and the limit stands
+ * (`limitStands`): the end the node waits out and then starts the agent again after.
+ */
+export function endedOnLimit(
+  run: ServeRunView,
+  restarts?: LimitRestarts,
+  verdict: ResumeVerdict = serveVerdict(run),
+): boolean {
+  return isOpen(run) && endOf(run, verdict, restarts) === "limit";
 }
 
 /**
@@ -736,6 +837,9 @@ export function planServe(input: ServeInput): ServePlan {
     ...(input.memory.resume_attempts === undefined
       ? {}
       : { resume_attempts: structuredClone(input.memory.resume_attempts) }),
+    ...(input.memory.limit_restarts === undefined
+      ? {}
+      : { limit_restarts: structuredClone(input.memory.limit_restarts) }),
   };
   const lines = new Lines(memory.logged);
   const notes: ServeAction[] = [];
@@ -815,7 +919,8 @@ export function planServe(input: ServeInput): ServePlan {
   // a launch that left no record is one of them.
   const unlaunchedEnds = memory.unlaunched
     .filter((u) => memory.mine.includes(u.runId))
-    .map((u) => ({ id: `launch:${u.runId}`, end: "dead" as const, at: u.at }))
+    // A launch that failed is not an agent that died: the start is held and tried again instead (TASK-NBWQ).
+    .map((u) => ({ id: `launch:${u.runId}`, end: "launch" as const, at: u.at }))
     .filter((u) => !memory.logged.includes(`ended:${u.id}`));
   // A run that reached its end resets the count too, though an ended run is read without its worker.
   const completedEnds = runs
@@ -832,10 +937,10 @@ export function planServe(input: ServeInput): ServePlan {
     }));
   const ends = runs
     .filter((r) => memory.mine.includes(r.runId) && r.worker !== undefined)
-    .flatMap((r) => {
+    .flatMap((r): { id: string; end: "dead" | "fine" | "limit" | "launch"; at: number }[] => {
       const worker = r.worker as ServeWorkerView;
       const verdict = verdicts.get(r.runId);
-      const end = verdict === undefined ? undefined : endOf(r, verdict);
+      const end = verdict === undefined ? undefined : endOf(r, verdict, memory.limit_restarts);
       return end === undefined || memory.logged.includes(`ended:${worker.id}`)
         ? []
         : [{ id: worker.id, end, at: worker.since ?? worker.started }];
@@ -844,15 +949,38 @@ export function planServe(input: ServeInput): ServePlan {
     .sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
   for (const { id, end } of ends) {
     memory.logged.push(`ended:${id}`);
-    memory.dead_in_a_row = end === "dead" ? memory.dead_in_a_row + 1 : 0;
+    if (end === "dead") memory.dead_in_a_row += 1;
+    else if (end === "fine") memory.dead_in_a_row = 0;
   }
+  // The latest engine limit an agent of the project ended on, while it lasts: nothing new starts until it resets.
+  // Only an end outside a wait, of a run that is open, and never the limit a person said to start past.
+  const limit = engineLimit(
+    runs.filter((r) => endedOnLimit(r, memory.limit_restarts, verdicts.get(r.runId))),
+    now,
+    input.limits_passed_at ??
+      (input.queue !== undefined && "record" in input.queue
+        ? input.queue.record.limits_passed_at
+        : undefined),
+  );
+  // A run that is over needs no count of its restarts.
+  if (memory.limit_restarts !== undefined) {
+    for (const r of runs) if (!isOpen(r)) delete memory.limit_restarts[r.runId];
+  }
+  lines.onChange("limit", limit === undefined ? undefined : `${limit.until}`, {
+    problem: "limit",
+    ...(limit === undefined
+      ? {}
+      : {
+          detail: `${limitWords(limit)}; nothing new starts until ${new Date(limit.until).toISOString()}`,
+        }),
+  });
   memory.unlaunched = memory.unlaunched.filter(
     (u) =>
       u.noted !== true ||
       (memory.mine.includes(u.runId) && !memory.logged.includes(`ended:launch:${u.runId}`)),
   );
   const paused = memory.dead_in_a_row >= DEAD_IN_A_ROW;
-  const pausedDetail = `${memory.dead_in_a_row} workers in a row ended outside a wait; the node starts nothing more in this project until a person resumes its queue (Start on the board, or kodel project resume)`;
+  const pausedDetail = `${memory.dead_in_a_row} workers in a row ended outside a wait; the node starts nothing more in this project until a person turns its queue on again (the switch of Running on the board, or kodel project resume)`;
   if (paused) {
     lines.once("paused", { problem: "paused", detail: pausedDetail });
   } else {
@@ -933,7 +1061,6 @@ export function planServe(input: ServeInput): ServePlan {
     lines.forget("over_limit");
   }
   let workers = before.workers;
-  const heldRuns = [...before.runs];
 
   // Resumes, oldest decision first; each needs a worker place only.
   const resumable: { run: ServeRunView; seq: number; ts: number; sessionId: string }[] = [];
@@ -995,25 +1122,34 @@ export function planServe(input: ServeInput): ServePlan {
   const blockedTasks: { key: string; reason: string }[] = [];
   const starting = rules.start.length > 0;
   // A person's pause, the node's setting or dead workers: the queue is worked out, nothing of it starts.
-  const stopped = paused || input.hold !== undefined;
+  const stopped = paused || input.hold !== undefined || limit !== undefined;
   const incomplete =
     starting && input.tasks !== undefined && input.environment.ok && !input.tasks.complete;
+  const queueProblem =
+    input.queue !== undefined && "unreadable" in input.queue ? input.queue.unreadable : undefined;
   const problem = !input.environment.ok
     ? input.environment.reason
     : incomplete
       ? "the task list is incomplete; nothing is started"
-      : undefined;
+      : queueProblem;
   lines.onChange("environment", problem, {
     problem: "environment",
     ...(problem === undefined ? {} : { detail: problem }),
   });
-  if (starting && input.tasks !== undefined && input.environment.ok && !incomplete) {
+  if (
+    starting &&
+    input.tasks !== undefined &&
+    input.environment.ok &&
+    !incomplete &&
+    queueProblem === undefined
+  ) {
     const priorities = input.tasks.priorities;
     // One order across every rule: the rule decides only whether the task is taken and its pipeline.
     // Tasks no rule takes still count for the order (they raise a priority); they are not started.
     const ranks = rank(
       (input.tasks.graph ?? input.tasks.list).map((task, place) => ({ ...task, order: place })),
       priorities,
+      input.tasks.priority_places,
     );
     const admitted: {
       key: string;
@@ -1021,18 +1157,82 @@ export function planServe(input: ServeInput): ServePlan {
       task: ServeTaskView;
       rule: ServeStartRule;
     }[] = [];
-    for (const task of input.tasks.list) {
-      if (!autostartAdmits(autostartOf(input.autostart, task), task)) continue;
+    const heldSources = new Set(input.tasks.incomplete_sources ?? []);
+    // With a Queue (TASK-NBWQ) only its members start, in its order; a member is not asked its source's autostart
+    // (that only says what Autostart puts in) and a pinned one is not held back by its dependencies.
+    const record =
+      input.queue !== undefined && "record" in input.queue ? input.queue.record : undefined;
+    const members = record === undefined ? [] : queueMembers(record, input.tasks.list, runs);
+    const pinned = new Set(members.filter((m) => m.pinned).map((m) => m.entry.key));
+    const pool = input.queue === undefined ? input.tasks.list : members.map((m) => m.task);
+    for (const task of pool) {
+      if (task.source !== undefined && heldSources.has(task.source)) continue;
+      if (input.queue === undefined && !autostartAdmits(autostartOf(input.autostart, task), task)) {
+        continue;
+      }
       const rule = ruleFor(task, rules.start, input.admission);
-      if (rule === undefined) continue;
+      if (rule === undefined) {
+        if (input.queue !== undefined) {
+          const approvable = ruleFor(
+            { ...task, needs_approval: false },
+            rules.start,
+            input.admission,
+          );
+          blockedTasks.push({
+            key: task.key,
+            reason:
+              approvable === undefined
+                ? `${task.key}: no rule starts it`
+                : `${task.key} waits for your approval`,
+          });
+        }
+        continue;
+      }
       const admission = admitStart({
         task,
         runs,
         unreadable: input.unreadable,
         approval: rule.match.approval,
+        ...(input.queue === undefined ? {} : { member: { pinned: pinned.has(task.key) } }),
         ...(input.admission === undefined ? {} : { admission: input.admission }),
         ...(input.unreadable_open === undefined ? {} : { unreadable_open: input.unreadable_open }),
       });
+      // The Dispatcher's pairs (TASK-NBWQ): `after X` holds while X is ahead in the Queue or at work; `apart` holds
+      // beside a run of the other. A pinned task is not held by `after`.
+      const answer = record?.answer;
+      if (admission.ok && answer !== undefined) {
+        const ahead = new Set(
+          members
+            .slice(
+              0,
+              members.findIndex((m) => m.entry.key === task.key),
+            )
+            .map((m) => m.entry.key),
+        );
+        const first = pinned.has(task.key)
+          ? undefined
+          : answer.after.find(
+              ([later, x]) =>
+                later === task.key && (ahead.has(x) || openRunOf(runs, x) !== undefined),
+            )?.[1];
+        if (first !== undefined) {
+          blockedTasks.push({
+            key: task.key,
+            reason: `${task.key} waits after ${first} (dispatcher)`,
+          });
+          continue;
+        }
+        const beside = answer.apart
+          .flatMap(([a, b]) => (a === task.key ? [b] : b === task.key ? [a] : []))
+          .find((other) => openRunOf(runs, other) !== undefined);
+        if (beside !== undefined) {
+          blockedTasks.push({
+            key: task.key,
+            reason: `${task.key} not beside ${beside} (dispatcher)`,
+          });
+          continue;
+        }
+      }
       if (admission.ok) {
         admitted.push({
           key: task.key,
@@ -1044,7 +1244,13 @@ export function planServe(input: ServeInput): ServePlan {
         blockedTasks.push({ key: task.key, reason: readinessWords(task, admission.links) });
       }
     }
-    const candidates = order(admitted, startPolicy, { priorities, ranks });
+    const candidates =
+      input.queue === undefined
+        ? order(admitted, startPolicy, { priorities, ranks })
+        : admitted.map((entry, i) => ({
+            entry,
+            reason: pinned.has(entry.key) ? "pinned" : `place ${i + 1} of the queue`,
+          }));
     /** Tasks started in this cycle and the tasks they must not run beside, to the task that holds them back. */
     const startedNow: string[] = [];
     const heldBack = new Map<string, string>();
@@ -1083,20 +1289,28 @@ export function planServe(input: ServeInput): ServePlan {
       const room =
         !stopped &&
         waitingResumes.length === 0 &&
-        heldRuns.length < rules.max_runs &&
+        // The runs open after this start, at work and waiting for the person together (`agents.max_open`).
+        before.waiting.length + workers < rules.max_open &&
         workers < rules.max_workers;
       if (room) {
+        // A pinned task started past a dependency that is still open: the node keeps it for the run's card.
+        const past = pinned.has(task.key) ? blockedBy(task) : [];
         starts.push({
           kind: "start",
           taskKey: task.key,
           pipeline: rule.pipeline,
           ...(rule.engine === undefined ? {} : { engine: rule.engine }),
+          ...(input.queue === undefined ? {} : { member: { pinned: pinned.has(task.key) } }),
+          ...(past.length === 0 ? {} : { past }),
         });
         workers += 1;
-        heldRuns.push(`task:${task.key}`);
         startedNow.push(task.key);
         for (const other of task.conflicts_with ?? []) {
           if (!heldBack.has(other)) heldBack.set(other, task.key);
+        }
+        for (const [a, b] of record?.answer?.apart ?? []) {
+          const other = a === task.key ? b : b === task.key ? a : undefined;
+          if (other !== undefined && !heldBack.has(other)) heldBack.set(other, task.key);
         }
       } else {
         waitingStarts.push(task.key);
@@ -1119,8 +1333,8 @@ export function planServe(input: ServeInput): ServePlan {
         runs.filter((r) => isAlive(r.worker)).length +
         input.unreadable.filter((r) => isAlive(r.worker)).length,
       max_workers: rules.max_workers,
-      runs: before.runs,
-      max_runs: rules.max_runs,
+      waiting: before.waiting,
+      max_open: rules.max_open,
     },
     stalled,
     waiting: { resumes: waitingResumes, starts: waitingStarts },
@@ -1135,7 +1349,10 @@ export function planServe(input: ServeInput): ServePlan {
           ? { blocked: problem }
           : paused
             ? { blocked: pausedDetail }
-            : {}),
+            : limit !== undefined
+              ? { blocked: limitWords(limit) }
+              : {}),
+    ...(limit === undefined ? {} : { limit }),
     queues: {
       starts: startQueue,
       workers: workerQueue.map(({ entry, reason }) => ({ runId: entry.runId, reason })),

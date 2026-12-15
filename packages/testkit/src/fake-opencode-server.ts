@@ -53,6 +53,11 @@ export interface FakeOpencodeServerOptions {
   mcpFails?: boolean;
   /** Sessions of an earlier server, which this one finds by id (opencode keeps them in its database). */
   known?: string[];
+  /**
+   * The variants its model has. A session keeps a model reference with another, and its turns fail with opencode's
+   * `Variant unavailable` (opencode 2.0.32). Absent: any.
+   */
+  variants?: string[];
   /** Other commands beside it: a name and the argv it stands for. */
   shims?: Record<string, readonly string[]>;
 }
@@ -84,6 +89,7 @@ export function writeFakeOpencodeServer(options: FakeOpencodeServerOptions): Fak
       mcpFails: options.mcpFails === true,
       turns: options.turns ?? [],
       known: options.known ?? [],
+      ...(options.variants === undefined ? {} : { variants: options.variants }),
       ...(options.rest === undefined ? {} : { rest: options.rest }),
     }),
   );

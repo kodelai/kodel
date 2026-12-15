@@ -88,7 +88,12 @@ export function parseFrom(value: string): PluginFrom {
       }
     }
     if (url === "" || /\s/.test(url)) throw bad();
-    if (/^[a-z][a-z0-9+.-]*:\/\/[^/]*@/i.test(url) && !/^ssh:\/\/[a-z0-9._-]+@[^:/]/i.test(url)) {
+    // An scp-style url (`git@host:path`, no scheme) carries a user at most: a `user:token@` before its `@` is a credential.
+    const scpAt = url.includes("://") ? -1 : url.indexOf("@");
+    if (
+      (/^[a-z][a-z0-9+.-]*:\/\/[^/]*@/i.test(url) && !/^ssh:\/\/[a-z0-9._-]+@[^:/]/i.test(url)) ||
+      (scpAt >= 0 && url.slice(0, scpAt).includes(":"))
+    ) {
       throw new KodelError(
         "CONFIG_INVALID",
         "a git url must not carry a user, a password or a token",
@@ -173,12 +178,15 @@ export function parseTrustRecord(text: string): TrustRecord {
 /**
  * The text whose hash pins a plugin's config: for a tracker, the source entry without its policies (`create`,
  * `transition`, `autostart`). The policies are kept by the node and changed only by a person, so a change of one
- * never turns the plugin off (T-48 as revised on 2026-12-07, `policies.ts`).
+ * never turns the plugin off (T-48 as revised on 2026-12-07, `policies.ts`). The selection (`select`, which open
+ * tasks the source brings) is left out too: it is data for the plugin, not its code or setup (TASK-NXKZ).
  */
+const UNPINNED_KEYS: readonly string[] = [...POLICY_KEYS, "select"];
+
 export const canonicalConfig = (entry: Record<string, unknown>): string => {
   const pinned: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(entry)) {
-    if (!(POLICY_KEYS as readonly string[]).includes(k)) pinned[k] = v;
+    if (!UNPINNED_KEYS.includes(k)) pinned[k] = v;
   }
   return stableJson(pinned);
 };

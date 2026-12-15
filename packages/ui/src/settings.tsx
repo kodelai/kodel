@@ -12,6 +12,7 @@ import { useClient } from "./context";
 import { Picker } from "./picker";
 import { PluginsSection } from "./plugins";
 import { PLAIN_TEXT } from "./prompt";
+import { QueueSection } from "./queue-ui";
 import { RepositoriesSection } from "./repositories";
 import { SecretsSection } from "./secrets";
 import { SettingsForm } from "./settings-form";
@@ -149,6 +150,8 @@ export function ProjectSettingsScreen(props: {
     runs: CATALOG_SECTIONS.runs ?? "",
     rights: CATALOG_SECTIONS.rights ?? "",
     history: CATALOG_SECTIONS.history ?? "",
+    analyzer: "",
+    queue: "",
     repositories: "",
     workspaces: "",
     secrets: "",
@@ -319,6 +322,7 @@ export function ProjectSettingsScreen(props: {
             ) : null}
           </form>
         )}
+        {section === "analyzer" || section === "queue" ? <QueueSection project={project} /> : null}
         {section === "sources" ? <PluginsSection project={project} /> : null}
         {section === "secrets" ? <SecretsSection project={project} /> : null}
         {section === "repositories" ? <RepositoriesSection project={project} /> : null}

@@ -61,8 +61,9 @@ tasks:
   a password or a token in it is refused: credentials stay with the machine. A file of an older version is not
   read: version 2 had `tasks.adapter` and `tasks.adapters` in place of `tasks.sources`; set `version: 3` and
   write the prefix of `tasks.adapters.local` as `sources: [{ kind: local, prefix: ... }]`, keeping `project:`.
-- The desktop app and the page change them in the settings of the project (`GET` and
-  `POST /v1/projects/{id}/settings`, `docs/web.md`, open to a call from the node's machine only); you
+- The desktop app and the page change them in the settings of the project (`GET /v1/projects/{id}/settings`,
+  `POST /v1/projects/{id}/task-sources` and `POST /v1/settings`, `docs/web.md`, `docs/settings.md`; a person's
+  calls), and a manager may propose them in a card (`docs/settings.md`); you
   may edit the file yourself as well. The node opens the project again when the file changes; an MCP
   server reads them when it starts, so restart it (in Claude Code, reconnect with `/mcp`).
 - Settings that cannot be used (an unknown kind, a bad block, two sources with one prefix, a file that does not parse) do not stop
@@ -98,6 +99,53 @@ beside it as one more entry of `tasks.sources`, not in its place.
   source; a key of another source is `INVALID_TASK`.
 - The `source` parameter of `task_create`, `task_list` and `task_schema` exists only when there are several
   sources: a project with the local tracker alone sees the tools as before.
+
+### Which tasks a source brings: `select`
+
+A source may bring only some of its open tasks, in an order of its own: its **selection**, the key `select` of its entry
+in `tasks.sources` (TASK-NXKZ). The window writes it (the Filters and Order of the source's card); you may write it by
+hand too. A tracker offers it when it declares `capabilities.query` (the local tracker and the GitHub plugin do).
+
+```yaml
+tasks:
+  sources:
+    - kind: local
+      select:
+        order:
+          - { field: priority, dir: desc }
+          - { field: created, dir: asc }
+    - kind: plugin:github
+      from: builtin:github
+      prefix: GH
+      select:
+        where:
+          - { field: assignee, op: is, values: ["@me"] }
+          - { field: label, op: none_of, values: [wontfix, design] }
+        order:
+          - { field: updated, dir: desc, name: Updated }
+```
+
+- **`where`** is a list of conditions joined by AND, each `{ field, op, values }`: `is` (the task's value is one of
+  them, or among its values when it has several), `any_of` (at least one), `none_of` (none of them; a task with no
+  value passes). `@me` is the user signed in to the tracker, `@none` "no value". At most 20 conditions of 50 values.
+- **`order`** is up to 5 keys `{ field, dir }`; a tie goes to the next key and the last tie to the task's key. Without
+  it the tracker's own order holds. The order is that of the source: a list of several sources is still one source
+  after another.
+- The field ids and value ids are the tracker's (`queryFields`); `name` and `labels` keep the names they had when the
+  selection was saved, for the window, and decide nothing.
+- **Where it applies.** To every list of open tasks of the source: the board, `task_list`, `kodel task list`, `kodel
+  daemon`. Not to the tasks that are done (the Done column, the history), not to a task read by its key, not to a list
+  by run or parent, and not to the engine's own reads: the tasks an agent made wait for an approval, and the links
+  between tasks count, whether or not the selection takes them.
+- **It fails closed, for that source alone.** A selection the tracker cannot honour (it has no filters, a field it
+  no longer has, `@me` with nobody signed in) lists none of the source's open tasks and says why in `problems`, which
+  carry the source; the other sources are listed, and `kodel daemon` still starts their tasks.
+- `task_list` says when a selection narrowed it: `narrowed_by: [{ source, conditions }]`. The agent sees fewer tasks
+  of that source; it is not told which.
+- A cursor is tied to the selection it was made under: one from before a change is refused; list from the start.
+- `select` is not pinned by the trust of a plugin: changing it does not turn the plugin off. It is in the settings
+  file, so whoever can write that file (an agent whose sandbox opens it) can widen what `kodel daemon` starts on its
+  own; the source's `autostart` and the approval of an agent's tasks still hold.
 
 ### Who may create and move
 

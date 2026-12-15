@@ -126,6 +126,10 @@ function fakeAdmin(over: Partial<NodeAdmin> = {}) {
       writes.push(`task-sources ${id} ${sources.map((s) => s.kind).join(",")}`);
       return { ok: true, ...SETTINGS_VIEW };
     },
+    setServeStart: async (id) => {
+      writes.push(`serve-start ${id}`);
+      return { ok: true, ...SETTINGS_VIEW };
+    },
     has: async (id) => {
       looked.push(id);
       return { ok: true, known: registry.has(id) };
@@ -219,7 +223,7 @@ const SETTINGS_VIEW = {
       ],
       default_create: "local",
     },
-    agents: { max_runs: 1, max_parallel: 8 },
+    agents: { max_open: 1, max_parallel: 8 },
     pipelines: { store: "home" as const, chosen: false },
   },
   folder: "~/k",
@@ -258,6 +262,7 @@ describe("onboard the routes", () => {
       "DELETE /v1/projects/{id}",
       "GET /v1/projects/{id}/settings",
       "POST /v1/projects/{id}/task-sources",
+      "POST /v1/projects/{id}/serve-start",
       "GET /v1/node/settings",
       "GET /v1/node/github",
       "POST /v1/node/github/connect",
@@ -485,7 +490,8 @@ describe("onboard who reaches the six", () => {
     const n = await node();
     for (const path of ["/v1/projects/nope", "/v1/projects/nope/task-sources"]) {
       const method = path === "/v1/projects/nope" ? "DELETE" : "POST";
-      const body = { tasks: { store: "home" } };
+      // A DELETE says what goes by its address alone; only the settings carry a body.
+      const body = method === "DELETE" ? undefined : { tasks: { store: "home" } };
       // A remote device is the person: an unknown id is looked up in the registry and is not there.
       const remote = await n.handler.handle(
         req(method, path, { body, cookie: n.cookie, peer: "192.168.1.9" }),

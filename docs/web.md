@@ -43,7 +43,8 @@ kodel web pair
 ```
 
 prints a one-time code as a QR code and a link (so does `kodel daemon run` at a terminal, at each start). The code
-works once, for five minutes. Opening it asks
+works once, for five minutes (`kodel daemon run --pairing-ttl <minutes|never>` changes that for the code shown at
+its start; `scripts/try-node.ts` passes `never` for an isolated stand). Opening it asks
 for a name for the device and pairs it: the browser keeps a long random token in a cookie (`HttpOnly`,
 `SameSite=Strict`, `Secure` when the address is `https:`). There are no passwords.
 
@@ -133,7 +134,7 @@ tools (`docs/mcp-roles.md`):
 - **Start** on a task's card (with a choice of pipeline when there are several) starts the task's run and a background
   agent, as `s` does. It needs no `kodel task approve`, which only holds back what `kodel daemon` starts on its own
   (`docs/tasks.md`). The page asks to confirm first; the confirmation is kept by the server, and only a second call that
-  names it starts anything. The confirmation lists the warnings that apply (the limits `agents.max_runs` and
+  names it starts anything. The confirmation lists the warnings that apply (the limits `agents.max_open` and
   `agents.max` of the project and the executor's `max_agents`, a task it waits for, a task it conflicts with); a start you confirm goes ahead of exactly those
   and the journal records them (`run_started.origin`, `docs/run-formats.md`). A task that already has a run, a closed
   task and an environment that cannot start it are refused with the reason, with no second step.
@@ -223,9 +224,9 @@ A person can start a coding agent by hand, with no run, no pipeline and no gate:
 first message and, as it likes, a task, an engine and a branch (`same` or `own`); the agent works in a worktree and the page
 shows its stream, takes messages, interrupts a turn and stops it, as for the agent of a run. The session is the record
 `kx-<wid>` of `kodel agent ls` (`<wid>` is `w` and eight characters of `[0-9a-z]`, also the branch `kodel/<wid>` and the
-folder of its worktree). While it lives it holds a place of the executor's `max_agents` and of the project's `agents.max`
-(`docs/serve.md`, "The limits"): it never waits for one, and the daemon starts fewer agents on its own meanwhile. It holds no
-`agents.max_runs` place, and the daemon neither starts nor wakes it. Starting one is never refused for a limit: there is
+folder of its worktree). While it lives it holds a place of the executor's `max_agents`, and of the project's `agents.max` when you set one
+(`docs/serve.md`, "The limits"; unset, the default of one agent counts only the agents of runs): it never waits for one,
+and the daemon starts fewer agents on its own meanwhile. It is not an open run (`agents.max_open`), and the daemon neither starts nor wakes it. Starting one is never refused for a limit: there is
 no ceiling on how many a person has alive.
 
 - **Which worktree.** With a task and `same`, the session works in the worktree of the task's one open run (even while
@@ -277,7 +278,7 @@ no ceiling on how many a person has alive.
 | `GET /v1/projects/<project>/workers/<wid>/events[?from=<id>:<seq>][&native=1]` | the stream as of a run's agent; its `event: agent` frame is the `WorkerView` and the cursor's first half is the record's id |
 | `POST /v1/projects/<project>/workers/<wid>/send`, `/interrupt`, `/stop` | `{"ok":true}`; `409 not_running` (`send`: a session that cannot be continued) |
 | `POST /v1/projects/<project>/workers/<wid>/model` `{model}` | `{"ok":true}`: the model from the next turn on, told to the session's holder (the feed says `session.model`), or kept for the session that continues one that is over; `409 not_supported` for an engine that cannot change it |
-| `GET /v1/projects/<project>/engines` | `{"ok":true,"engines":[{name, default?, needs_confirm?}]}`: the engines whose `worker` is `sdk` in the working copy |
+| `GET /v1/projects/<project>/engines` | `{"ok":true,"engines":[{name, default?, needs_confirm?, installed, version?, signed_in, login?, ready, why?, models?, models_at?}]}`: the engines whose `worker` is `sdk` in the working copy, installed or not; `signed_in` (`yes`, `no`, `unknown`) as `kodel agent doctor` checks it (for the sandbox of the agents when there is one); `default` the first one `ready`; `login` the command that signs it in for what was checked; `models` as the engine itself listed them to the node's managers, absent until it did (the list does not wait more than a moment for a probe that runs) |
 | `GET /v1/projects/<project>/workers/<wid>/task/draft` | `{"ok":true,"draft":{title, body}}`: a task drafted from what the person asked in the session (TS5) |
 | `POST /v1/projects/<project>/workers/<wid>/task` `{key}` or `{create:{title, body?, priority?}}` | `{"ok":true,"result":{status: linked\|already, key, warning?}\|{status: refused, code, reason}, created?}`: the session tied to a task afterwards, made first from the draft with `create` (`docs/tasks.md`) |
 
@@ -536,7 +537,9 @@ The window gives each part 45 seconds and then says which one the node did not a
 
 `/v1/events` sends `event: runs` with `{"project", "sessions", "proposals"}` when a project's runs change, and
 `event: workers` with `{"project", "workers"}` when a session started by hand starts, ends or changes state (not when an
-agent prints), and `event: node` with the projects when they change. `/v1/inbox` lists what waits for a person in every project, each
+agent prints), `event: pipeline_proposals` with `{"project", "proposals": [{name, kind, hash, at}]}` when the pipelines
+an agent proposed change (a new one, another text under the same name, one accepted or dropped; `hash` is what an accept
+sends back), and `event: node` with the projects when they change; a page that connects gets the last of each. `/v1/inbox` lists what waits for a person in every project, each
 entry with its `project`. Every answer of a project goes through that project's redaction; a reason why a project
 cannot be served is the node's own words, redacted as well. No path adds or removes a device or a token: those are a
 person's commands at a terminal. A paired device may make a pairing code for another device (`POST /v1/pair/code`,
@@ -547,7 +550,7 @@ below). A project is added, removed or set up only by the calls of "Projects of 
 full?}`: `setting` is the node's `autostart`, `node_paused` and `paused` a pause of the node's queue and of the
 project's (`{by, at}`: the device's name, `local` or `terminal`, and when), `why` one line in kodel's words when
 nothing starts (redacted like a reason), `queue` the keys of the tasks the node would start, in its order, and `full`
-the counts when a limit holds them (`{workers, max_workers, runs, max_runs}`).
+the counts when a limit holds them (`{workers, max_workers, waiting, max_open}`).
 
 Two calls pause and resume a queue, from any paired device, here or from afar (a remote node's board has them too);
 an MCP token opens neither, and no MCP tool or config key makes them an agent's:
@@ -561,6 +564,20 @@ The answer is `{"ok":true,"paused"?:{by,at}}`; the node writes the pause into it
 s), and the audit gets one line with the device. A pause stops only new starts: runs at work go on, and a run at a
 gate resumes after your decision.
 
+### The Queue of a project
+
+`GET /v1/projects/<project>/queue` gives the project's Queue (TASK-NBWQ, `docs/serve.md`, "The Queue"): the record (its
+entries, pins, holds, releases and "Hold new tasks"), Autostart's settings (`readable: false` when they cannot be read,
+then it is off), the members in order with what holds each back, why Autostart does not take each task of the Backlog
+(`why_not`), the Backlog's order (`places`) and `version`, the hash of the record.
+
+`POST /v1/projects/<project>/queue` takes one of `{"op","keys","expect"?}` (`op`: `add`, `remove` (holds the task),
+`pin`, `unpin`, `pin_next` (in and pinned), `hold`, `release`, `dismiss_after`; 1 to 100 keys), `{"autostart":
+{"enabled"?,"size"?,"min"?}}` or `{"hold_new": true|false}`, and answers as the `GET`. A task put in must be an open
+task of the project; `expect` that no longer names the record is `409 queue_changed`; a change the rules refuse is
+`409 refused`. Each change wakes the node and goes to its audit. Both routes are a paired device's (a person's);
+a token of an MCP client reaches neither.
+
 ### The pipelines of a project
 
 The Pipelines place of the window (`docs/pipelines.md`) reads and changes a project's pipelines through these calls. A
@@ -573,7 +590,7 @@ redaction; a pipeline whose text it changed is answered with `redacted: true` an
 | `GET /v1/projects/<project>/pipelines` | `{"ok":true, place, pipelines, problems, proposals}`: where they are kept (`{store, chosen, folder}`), each pipeline as a card (`{name, description?, file, steps, gates, forks, strip, going, runs, proposal}`), the files that do not read (`{file, message}`) and the agent's proposals that wait (`{name, kind, summary}`) |
 | `GET /v1/projects/<project>/pipelines/<name>` | `{"ok":true,"pipeline":{name, file, hash, yaml, spec, place, versions, going, stats, proposal, redacted?}}`: `spec` the steps as the engine reads them, each with the labels it ends with (`emits`); `versions` those the node keeps (`{n, at, by, summary?}`); `stats` how each step fared over the runs of its present definition; `404 not_found` |
 | `GET /v1/projects/<project>/pipelines/<name>/versions/<n>` | `{"ok":true,"yaml"}`; `404 not_found` for a version not kept |
-| `POST /v1/projects/<project>/pipelines/check` `{yaml, base?, edits?}` | `{"ok":true,"check":{yaml?, ok, issues, spec?, changes?}}`: the engine's own reading of the text, after the form's `edits` (`set`, `add_step`, `remove_step`, made in the text so the rest stays as written); `issues` each `{message, path, line?, col?}`; `changes` what differs per step from the pipeline `base` |
+| `POST /v1/projects/<project>/pipelines/check` `{yaml, base?, edits?}` | `{"ok":true,"check":{yaml?, ok, issues, spec?, changes?}}`: the engine's own reading of the text, after the form's `edits` (`set`, `add_step`, `remove_step`, `duplicate_step {slug, as?}`, made in the text so the rest stays as written); `issues` each `{message, path, line?, col?}`; `changes` what differs per step from the pipeline `base` |
 | `POST /v1/projects/<project>/pipelines` `{yaml, base_hash?, summary?}` | `{"ok":true,"saved":{name, file, kind, hash}}`: the person's save, with a version kept; `422 invalid` (the engine refuses it, or it holds something that looks like a secret), `409 conflict` (it changed since `base_hash` was read), `409 exists` (a new one whose name is taken), `422 refused` (a step this kodel cannot run) |
 | `GET /v1/projects/<project>/proposals/<name>` | `{"ok":true,"proposal":{name, kind, summary, at, yaml, base_yaml?, hash, spec?, changes?, commands, refused?, redacted?}}`; `404 not_found` |
 | `POST /v1/projects/<project>/proposals/<name>/accept` `{hash}` | `{"ok":true}`: the pipeline written as it was shown (`hash`) and a version kept; `409 refused` with the reason |
@@ -625,8 +642,9 @@ socket**: it may make them from anywhere, over Tailscale, a reverse proxy or a p
 | POST | `/v1/projects/clone` | clones a repository into a new folder; registers nothing |
 | POST | `/v1/projects` | adds a project, setting up an empty folder |
 | DELETE | `/v1/projects/<project>` | takes a project out of the registry |
-| GET | `/v1/projects/<project>/settings` | reads your settings of a project, kept by the node (where its tasks are kept, their sources, the limits of its agents) |
+| GET | `/v1/projects/<project>/settings` | reads your settings of a project, kept by the node (where its tasks are kept, their sources, the limits of its agents, its `serve.start` rules) |
 | POST | `/v1/projects/<project>/task-sources` | changes the list of its task sources (the other settings change through `POST /v1/settings`, `docs/settings.md`) |
+| POST | `/v1/projects/<project>/serve-start` | replaces its `serve.start` rules in their order (`{"start":[...]}`; `[]`: start nothing; `null`: no rule), `docs/serve.md` |
 
 Every answer is `{"ok":true,...}` or `{"ok":false,"code","message"}`; the text of a message is kodel's own words;
 the only path in one is the project root a refusal names (`not_project_root`, `check`'s `problem`).
@@ -754,7 +772,7 @@ the only path in one is the project root a refusal names (`not_project_root`, `c
   node's disk: its folder and 2 worktrees`), with no path. `kodel project rm` has no such flag: delete the folder
   yourself after it.
 - **`GET /v1/projects/<project>/settings`** answers
-  `{"ok":true,"settings":{"tasks":{"store","sources":[{"kind","name","prefix"?,"options"}],"default_create"},"agents":{"max"?,"max_runs","max_parallel"},"pipelines":{"store","chosen"},"sync":{"enabled","interval_s"}},"folder","tasks_folder","adapters":[...]}`: your settings of
+  `{"ok":true,"settings":{"tasks":{"store","sources":[{"kind","name","prefix"?,"options"}],"default_create"},"agents":{"max"?,"max_open","max_parallel"},"pipelines":{"store","chosen"},"sync":{"enabled","interval_s"}},"folder","tasks_folder","adapters":[...]}`: your settings of
   the project as the node keeps them under its state base, never in the repository (`docs/tasks.md`, "Where tasks are
   kept"; the defaults when there is no file), the project's folder and the folder the task files are in (the home folder written `~`), and the
   kinds of source this node knows (`adapters`). Codes: `unknown_project` 404, `settings_invalid` 422 (a file that does
@@ -763,11 +781,17 @@ the only path in one is the project root a refusal names (`not_project_root`, `c
   the local one added when it is not in it) and answers as the `GET` does, with what was written. The result is checked
   as the tracker reads it (a kind of source this node does not know, a block its adapter refuses, two sources with one
   prefix) before the file is written, under the lock every writer of the settings takes; the policies of a source are
-  not changed here. The other settings of the project (where its tasks and pipelines are kept, the limits of its agents,
+  not changed here. It never touches the project's config or
+  its repository. The other settings of the project (where its tasks and pipelines are kept, the limits of its agents,
   the branch work starts from, sync) are settings of the catalog, changed through `POST /v1/settings`
   (`docs/settings.md`). Codes: `bad_request` 400, `unknown_project` 404, `settings_invalid` 422, `settings_unusable`
   422 and `registry_unreadable` 503. The node does not announce the change: it opens the project again at its next look
   (it watches the file), so a client reads `GET /v1/projects/<project>/tasks` again.
+- **`POST /v1/projects/<project>/serve-start`** takes `{"start":[{"pipeline","engine"?,"match"?}] | null}` (64 rules at
+  most) and answers as the `GET` does. Each rule is checked as the parser of the config reads it and must name a
+  pipeline of the place the project keeps them in, under the settings' lock, before the rules are written. A list,
+  not one value, so not a setting of the catalog. Codes: `bad_request` 400, `unknown_project` 404, `settings_invalid`
+  422 and `registry_unreadable` 503.
 
 **Where a call comes from** is written in its audit line, and decides nothing: the socket is `local`; **this
 machine** is a TCP call whose peer address is loopback (`127.0.0.1`, `::1`, `::ffff:127.0.0.1`), with none of the

@@ -18,6 +18,8 @@ import {
   buildGraph,
   type CallOptions,
   type Comment,
+  type Condition,
+  conditionHolds,
   cycles,
   dependencyRefs,
   findCycle,
@@ -26,6 +28,11 @@ import {
   type LinkPatch,
   type NewTask,
   needsApproval,
+  OPEN_STATES,
+  type QueryCount,
+  type QueryFields,
+  type QueryValue,
+  type SortKey,
   type StatusInfo,
   type SubtaskRef,
   spellCycle,
@@ -110,6 +117,78 @@ const CAPABILITIES: TaskAdapterCapabilities = {
   links: true,
   moves: true,
   labels: true,
+  query: true,
+};
+
+/** What a selection of the local tracker filters and sorts by: all of it on its own, from the files it reads. */
+const QUERY_FIELDS: QueryFields = {
+  groups: [{ id: "task", name: "Task" }],
+  fields: [
+    {
+      id: "status",
+      name: "Status",
+      group: "task",
+      kind: "option",
+      multi: false,
+      ops: ["is", "any_of", "none_of"],
+      values: [
+        { id: "todo", name: "todo", description: "Not started." },
+        { id: "progress", name: "progress", description: "Being worked on." },
+      ],
+      native: { filter: true, sort: false },
+    },
+    {
+      id: "priority",
+      name: "Priority",
+      group: "task",
+      kind: "option",
+      multi: false,
+      ops: ["is", "any_of", "none_of"],
+      values: PRIORITY_NAMES.map((name) => ({ id: name, name })),
+      sort: [
+        { dir: "desc", label: "Most urgent first" },
+        { dir: "asc", label: "Least urgent first" },
+      ],
+      native: { filter: true, sort: true },
+    },
+    {
+      id: "label",
+      name: "Label",
+      group: "task",
+      kind: "label",
+      multi: true,
+      ops: ["is", "any_of", "none_of"],
+      search_values: true,
+      none_value: true,
+      native: { filter: true, sort: false },
+    },
+    {
+      id: "created",
+      name: "Created",
+      group: "task",
+      kind: "date",
+      multi: false,
+      ops: [],
+      sort: [
+        { dir: "desc", label: "Newest first" },
+        { dir: "asc", label: "Oldest first" },
+      ],
+      native: { filter: false, sort: true },
+    },
+    {
+      id: "updated",
+      name: "Updated",
+      group: "task",
+      kind: "date",
+      multi: false,
+      ops: [],
+      sort: [
+        { dir: "desc", label: "Recently updated first" },
+        { dir: "asc", label: "Least recently updated first" },
+      ],
+      native: { filter: false, sort: true },
+    },
+  ],
 };
 
 const PREFIX = /^[A-Z][A-Z0-9]{1,9}$/;
@@ -210,6 +289,57 @@ const stateOf = (status: StatusName): TaskState =>
 
 const invalid = (message: string) => new KodelError("INVALID_TASK", message);
 const priorityRank = (p: PriorityName) => PRIORITY_NAMES.indexOf(p);
+
+/** The values of a record for a field of a condition. */
+function recordValues(record: Rec, field: string): string[] {
+  switch (field) {
+    case "status":
+      return [record.status];
+    case "priority":
+      return [record.priority];
+    case "label":
+      return record.labels ?? [];
+    default:
+      throw invalid(
+        `the local tracker cannot filter by "${field}"; it filters by status, priority and label`,
+      );
+  }
+}
+
+/** The value of a record for a sort key: a higher priority sorts as more. */
+function sortValue(record: Rec, field: string): string | number {
+  switch (field) {
+    case "priority":
+      return PRIORITY_NAMES.length - 1 - priorityRank(record.priority);
+    case "created":
+      return record.created_at;
+    case "updated":
+      return record.updated_at;
+    default:
+      throw invalid(
+        `the local tracker cannot sort by "${field}"; it sorts by priority, created and updated`,
+      );
+  }
+}
+
+type SortTuple = (string | number)[];
+
+/** Two rows by an order: each key in turn, then the key of the task (the order is total). */
+function compareTuples(
+  order: readonly SortKey[],
+  a: SortTuple,
+  ak: string,
+  b: SortTuple,
+  bk: string,
+): number {
+  for (const [n, key] of order.entries()) {
+    const x = a[n] as string | number;
+    const y = b[n] as string | number;
+    if (x === y) continue;
+    return (x < y ? -1 : 1) * (key.dir === "asc" ? 1 : -1);
+  }
+  return ak < bk ? -1 : ak > bk ? 1 : 0;
+}
 
 interface Loaded {
   records: Map<string, Rec>;
@@ -799,6 +929,14 @@ export class LocalTaskAdapter implements TaskAdapter {
     }
     if (filter.top_level === true)
       rows = rows.filter((r) => loaded.parentOf.get(r.key) === undefined);
+    const where = filter.where ?? [];
+    if (where.length > 0) {
+      // The conditions hold for the open tasks only: the done ones of the same call come without them.
+      rows = rows.filter((r) => !OPEN_STATES.includes(stateOf(r.status)) || this.meets(r, where));
+    }
+    if (filter.order !== undefined && filter.order.length > 0) {
+      return this.ordered(rows, filter, filter.order, loaded);
+    }
     rows.sort(this.order);
     if (filter.cursor !== undefined) {
       const [rank, created, key] = this.decodeCursor(filter.cursor);
@@ -825,6 +963,113 @@ export class LocalTaskAdapter implements TaskAdapter {
     };
     if (rows.length > page.length && last) out.next = this.encodeCursor(last);
     return out;
+  }
+
+  private meets(record: Rec, where: readonly Condition[]): boolean {
+    return where.every((condition) =>
+      conditionHolds(condition, recordValues(record, condition.field)),
+    );
+  }
+
+  /**
+   * A page in a given order. Its cursor is the sort values of the last row and its key, so an insert in between
+   * neither repeats nor skips a task; a task whose `updated` changes between two pages may move past the cursor.
+   */
+  private ordered(
+    rows: Rec[],
+    filter: TaskFilter,
+    order: readonly SortKey[],
+    loaded: Loaded,
+  ): { tasks: TaskSummary[]; next?: string; truncated: boolean; problems: TaskProblem[] } {
+    const tuple = (r: Rec): SortTuple => order.map((key) => sortValue(r, key.field));
+    let keyed = rows.map((r) => ({ r, t: tuple(r) }));
+    keyed.sort((a, b) => compareTuples(order, a.t, a.r.key, b.t, b.r.key));
+    if (filter.cursor !== undefined) {
+      const [t, key] = this.decodeOrderCursor(filter.cursor, order.length);
+      keyed = keyed.filter((row) => compareTuples(order, row.t, row.r.key, t, key) > 0);
+    }
+    const page = keyed.slice(0, filter.limit);
+    const last = page[page.length - 1];
+    const out: {
+      tasks: TaskSummary[];
+      next?: string;
+      truncated: boolean;
+      problems: TaskProblem[];
+    } = {
+      tasks: page.map((row) => this.summary(row.r, loaded)),
+      truncated: false,
+      problems: loaded.problems,
+    };
+    if (keyed.length > page.length && last) {
+      out.next = Buffer.from(JSON.stringify(["o", last.t, last.r.key])).toString("base64url");
+    }
+    return out;
+  }
+
+  private decodeOrderCursor(cursor: string, keys: number): [SortTuple, string] {
+    try {
+      const parsed: unknown = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+      if (
+        Array.isArray(parsed) &&
+        parsed.length === 3 &&
+        parsed[0] === "o" &&
+        Array.isArray(parsed[1]) &&
+        parsed[1].length === keys &&
+        parsed[1].every((v: unknown) => typeof v === "string" || typeof v === "number") &&
+        typeof parsed[2] === "string"
+      ) {
+        return [parsed[1] as SortTuple, parsed[2]];
+      }
+    } catch {
+      // fall through
+    }
+    throw invalid("that cursor is not one this adapter gave out for this order");
+  }
+
+  async queryFields(_o?: CallOptions): Promise<QueryFields> {
+    const loaded = await this.load();
+    const total = [...loaded.records.values()].filter((r) =>
+      OPEN_STATES.includes(stateOf(r.status)),
+    ).length;
+    return { ...QUERY_FIELDS, total_hint: total };
+  }
+
+  async queryValues(
+    query: { field: string; q: string; limit: number },
+    _o?: CallOptions,
+  ): Promise<QueryValue[]> {
+    if (query.field !== "label") {
+      const field = QUERY_FIELDS.fields.find((f) => f.id === query.field);
+      if (field === undefined) throw invalid(`the local tracker has no field "${query.field}"`);
+      const typed = query.q.trim().toLowerCase();
+      return (field.values ?? [])
+        .filter((v) => v.name.toLowerCase().includes(typed))
+        .slice(0, query.limit);
+    }
+    const loaded = await this.load();
+    const wanted = query.q.trim().toLowerCase();
+    const labels = new Set<string>();
+    for (const record of loaded.records.values()) {
+      for (const label of record.labels ?? []) {
+        if (label.toLowerCase().includes(wanted)) labels.add(label);
+      }
+    }
+    return [...labels]
+      .sort((a, b) => a.localeCompare(b))
+      .slice(0, query.limit)
+      .map((label) => ({ id: label, name: label }));
+  }
+
+  async count(query: { where: Condition[] }, _o?: CallOptions): Promise<QueryCount> {
+    const loaded = await this.load();
+    const open = [...loaded.records.values()].filter((r) =>
+      OPEN_STATES.includes(stateOf(r.status)),
+    );
+    return {
+      matched: open.filter((r) => this.meets(r, query.where)).length,
+      total: open.length,
+      exact: true,
+    };
   }
 
   /**

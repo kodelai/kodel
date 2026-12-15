@@ -81,7 +81,7 @@ describe("plugins in the window", () => {
         ],
         default_create: "local",
       },
-      agents: { max_runs: 1, max_parallel: 8 },
+      agents: { max_open: 1, max_parallel: 8 },
       pipelines: { store: "home" as const, chosen: false },
     };
     const change = changeOf(saved, { ...draftOf(saved), prefix: "KDL" });

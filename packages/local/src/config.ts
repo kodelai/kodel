@@ -172,7 +172,7 @@ export const MOVED_TO_HOST: Readonly<Record<string, string>> = {
     "the node starts tasks by its own autostart setting (projects.yaml), and a person pauses its queue from the board",
   "serve.max_workers":
     "the limit is executor.max_agents in the node's projects.yaml, and agents.max in the project's settings at the host",
-  "serve.max_runs": "the limit is agents.max_runs in the project's settings at the host",
+  "serve.max_runs": "the limit is agents.max_open in the project's settings at the host",
   "agents.max_parallel": "the limit is agents.max_parallel in the project's settings at the host",
 };
 

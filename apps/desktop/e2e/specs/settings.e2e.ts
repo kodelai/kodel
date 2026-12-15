@@ -54,19 +54,19 @@ describe("the settings of a project", () => {
     // The agents are a section of their own in the menu of the settings.
     await $('a[data-section="project:agents"]').click();
     // Drawn from the catalog of the settings (TASK-9W9E): a field per setting, by its id.
-    await expect($("#ws-set-project-agents-max_runs")).toHaveValue("1");
+    await expect($("#ws-set-project-agents-max_open")).toHaveValue("2");
     await expect($("#ws-set-project-agents-max")).toHaveValue("");
     await $("#ws-set-project-agents-max").setValue("65");
     await expect($("#ws-set-problem")).toBeDisplayed();
     await expect($("#ws-set-save")).toBeDisabled();
     await $("#ws-set-project-agents-max").setValue("3");
-    await $("#ws-set-project-agents-max_runs").setValue("2");
+    await $("#ws-set-project-agents-max_open").setValue("4");
     await $("#ws-set-save").click();
     await expect($("#ws-set-saved")).toHaveText(expect.stringContaining("Saved"));
     await go("#/");
     await openSettings("etude");
     await $('a[data-section="project:agents"]').click();
     await expect($("#ws-set-project-agents-max")).toHaveValue("3");
-    await expect($("#ws-set-project-agents-max_runs")).toHaveValue("2");
+    await expect($("#ws-set-project-agents-max_open")).toHaveValue("4");
   });
 });

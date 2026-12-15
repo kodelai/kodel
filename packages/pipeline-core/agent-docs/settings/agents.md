@@ -1,7 +1,8 @@
 # Agents and their limits
 
-The node starts at most `node.agents.max` background agents at once; a project may have a lower limit of its own
-(`project.agents.max`), a task at most `project.agents.max_runs` runs at once, and a run at most
-`project.agents.max_parallel` parallel steps. `node.autostart` says whether the node starts ready tasks on its own.
+The node starts at most `node.agents.max` background agents at once. In a project, `project.agents.max` bounds its
+agents at work (one agent of a run when not set), `project.agents.max_open` the runs open at once, at work and waiting
+for the person together (no task starts while that many are open), and `project.agents.max_parallel` the parallel
+steps of one fork. `node.autostart` says whether the node starts ready tasks on its own.
 
 <!-- reference -->

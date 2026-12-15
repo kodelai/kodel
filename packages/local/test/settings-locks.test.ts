@@ -17,12 +17,12 @@ test("9w9e_two_writers_of_the_settings_of_a_project_do_not_lose_a_change", async
   const folder = join(base, "projects", "p");
   const home = { root: base, folder, file: join(folder, "settings.yaml") };
   await Promise.all([
-    updateProjectSettings(home, (s) => ({ ...s, agents: { ...s.agents, max_runs: 3 } })),
+    updateProjectSettings(home, (s) => ({ ...s, agents: { ...s.agents, max_open: 3 } })),
     updateProjectSettings(home, (s) => ({ ...s, sync: { ...s.sync, enabled: true } })),
     updateProjectSettings(home, (s) => ({ ...s, agents: { ...s.agents, max_parallel: 5 } })),
   ]);
   const settings = await readProjectSettings(home);
-  expect(settings.agents.max_runs).toBe(3);
+  expect(settings.agents.max_open).toBe(3);
   expect(settings.agents.max_parallel).toBe(5);
   expect(settings.sync.enabled).toBe(true);
 });

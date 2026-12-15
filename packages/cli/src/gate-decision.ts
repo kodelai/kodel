@@ -8,7 +8,13 @@
  * This module is not a security boundary: the entry points decide who may call it (`requireHuman`).
  */
 import type { ChangeReport, PendingFound } from "@kodel-ai/local";
-import type { DecidedVia, Decision, GateAttachments, RunState } from "@kodel-ai/pipeline-core";
+import type {
+  DecidedVia,
+  Decision,
+  GateAttachments,
+  PipelineSpec,
+  RunState,
+} from "@kodel-ai/pipeline-core";
 import {
   ATTACHMENTS_MOVED,
   changesFingerprint,
@@ -51,6 +57,8 @@ export interface DecisionRun {
   gateAttachments?(node: string): Promise<GateAttachments>;
   /** The commit the run's worktree is at; none without a repository or a commit. */
   head?(): Promise<string | undefined>;
+  /** The pipeline of a version the run has had (`LocalRun.specFor`): whether a `merge` stands on a gate. */
+  specFor?(hash: string): Promise<PipelineSpec>;
   decideHuman(
     node: string,
     decision: "approved" | "rejected",
@@ -102,6 +110,11 @@ export interface GateInput {
   comments?: CommentsChoice;
   /** The commit the person was shown (the head of the pull request), recorded with the decision. */
   head?: string;
+  /**
+   * A page decides (`web/handler.ts`): an approval of a gate a `merge` stands on must name the commit the page
+   * showed, never take the one the run is at now. The command and the terminal approve the commit the run is at.
+   */
+  headRequired?: boolean;
 }
 
 export interface PreparedGate {
@@ -148,6 +161,16 @@ export async function prepareGateDecision(
   if (input.expectAttempt !== undefined && visit.attempt !== input.expectAttempt) {
     throw new DecisionRefused(
       `"${plain(node)}" is no longer at the attempt you looked at (it was decided or reworked meanwhile); look again`,
+    );
+  }
+  if (
+    input.decision === "approve" &&
+    input.headRequired === true &&
+    input.head === undefined &&
+    (await mergeStandsOn(run, state, node))
+  ) {
+    throw new DecisionRefused(
+      `a merge stands on the approval of "${plain(node)}", and this approval names no commit you were shown: open the gate again and approve it once it shows the commit`,
     );
   }
   // What the agent did after the run stopped here is not what the checks saw. When that cannot be
@@ -213,17 +236,54 @@ export async function prepareGateDecision(
   };
 }
 
+/** Whether a `merge` of the run's pipeline names the gate as its approval; closed (yes) when that cannot be read. */
+async function mergeStandsOn(run: DecisionRun, state: RunState, node: string): Promise<boolean> {
+  if (run.specFor === undefined) return true;
+  let spec: PipelineSpec;
+  try {
+    spec = await run.specFor(state.specHash);
+  } catch {
+    return true;
+  }
+  return spec.nodes.some((n) => n.kind === "merge" && n.params.approval === node);
+}
+
 /** The commit an approval records: the one the person was shown, while the run is still at it; else the run's own. */
 async function headToApprove(
   run: DecisionRun,
   shown: string | undefined,
 ): Promise<string | undefined> {
-  const now = await run.head?.().catch(() => undefined);
+  const now = await currentHead(run, shown);
   if (shown !== undefined && now !== undefined && shown !== now) {
     throw new DecisionRefused(movedText(shown, now));
   }
   return shown ?? now;
 }
+
+/**
+ * The run's commit now, for an approval. Fail closed: a head that cannot be read, or that is gone while the
+ * person was shown one, cannot be compared with what they saw, so the approval is refused rather than
+ * recorded unchecked.
+ */
+async function currentHead(
+  run: DecisionRun,
+  shown: string | undefined,
+): Promise<string | undefined> {
+  if (!run.head) return undefined;
+  let now: string | undefined;
+  try {
+    now = await run.head();
+  } catch {
+    // Nothing was shown, so there is nothing to tie the approval to: the state's own checks decide.
+    if (shown === undefined) return undefined;
+    throw new DecisionRefused(HEAD_UNREADABLE);
+  }
+  if (shown !== undefined && now === undefined) throw new DecisionRefused(HEAD_UNREADABLE);
+  return now;
+}
+
+const HEAD_UNREADABLE =
+  "the run's commit could not be read, so the approval cannot be tied to the commit you saw: look again";
 
 const movedText = (shown: string, now: string): string =>
   `the run's commit moved since you looked (you saw ${shown.slice(0, 12)}, it is now at ${now.slice(0, 12)}): look again`;
@@ -275,7 +335,7 @@ async function recheckGate(
 ): Promise<void> {
   const state = await run.state();
   if (prepared.decision === "approve" && prepared.head !== undefined) {
-    const now = await run.head?.().catch(() => undefined);
+    const now = await currentHead(run, prepared.head);
     if (now !== undefined && now !== prepared.head)
       throw new DecisionRefused(movedText(prepared.head, now));
   }

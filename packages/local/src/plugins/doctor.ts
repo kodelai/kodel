@@ -4,6 +4,8 @@
  * the command never disagree. Trust, options and secrets are read as data; a trusted source is started and its
  * tracker asked (`verify`), and a source that uses the node's GitHub sign-in is checked for one.
  */
+import { selectionProblems, type TaskAdapter } from "@kodel-ai/pipeline-core";
+import { selectionOf } from "@kodel-ai/pipeline-core/node";
 import { readGitHubCredential } from "../github-credential";
 import { readProjectSettings } from "../project-settings";
 import { type PluginPlace, type PluginStatus, pluginStatuses } from "./admin";
@@ -20,7 +22,9 @@ export type PluginProblemKind =
   /** It uses the node's GitHub sign-in and the node is not signed in. */
   | "sign_in"
   /** Its tracker says what is wrong (`verify`), or could not be asked. */
-  | "verify";
+  | "verify"
+  /** Its selection (`select`) does not fit the tracker's fields (TASK-NXKZ). */
+  | "select";
 
 export interface PluginProblem {
   kind: PluginProblemKind;
@@ -49,7 +53,7 @@ export interface PluginDoctorOptions {
   id?: string;
   env?: Record<string, string | undefined>;
   /** Replaces the start of the plugin and its `verify` (tests). */
-  verify?: (status: PluginStatus) => Promise<{ message: string }[]>;
+  verify?: (status: PluginStatus) => Promise<{ message: string; select?: true }[]>;
   timeoutMs?: number;
 }
 
@@ -100,7 +104,9 @@ export async function pluginDoctor(
           ? await options.verify(s)
           : await verifyOf(place, s, env, options.timeoutMs ?? 30_000);
         verified = found.length === 0;
-        for (const p of found) problems.push({ kind: "verify", message: p.message });
+        for (const p of found) {
+          problems.push({ kind: p.select === true ? "select" : "verify", message: p.message });
+        }
       } catch (e) {
         verified = false;
         problems.push({
@@ -126,7 +132,7 @@ async function verifyOf(
   s: PluginStatus,
   env: Record<string, string | undefined>,
   timeoutMs: number,
-): Promise<{ message: string }[]> {
+): Promise<{ message: string; select?: true }[]> {
   const settings = await readProjectSettings(place.home);
   const entry = settings.tasks.sources.find((x) => x.kind === `plugin:${s.id}`);
   const adapter = (await pluginTracker({
@@ -140,10 +146,24 @@ async function verifyOf(
     env: env as NodeJS.ProcessEnv,
   })) as {
     verify?: (o: { signal: AbortSignal }) => Promise<{ message: string }[]>;
+    queryFields?: TaskAdapter["queryFields"];
     close?: () => Promise<void>;
   };
   try {
-    return (await adapter.verify?.({ signal: AbortSignal.timeout(timeoutMs) })) ?? [];
+    const signal = AbortSignal.timeout(timeoutMs);
+    const found: { message: string; select?: true }[] = (await adapter.verify?.({ signal })) ?? [];
+    const selection = selectionOf(entry?.select);
+    if (selection !== undefined) {
+      if (adapter.queryFields === undefined) {
+        found.push({ message: "it has select, and the tracker has no filters", select: true });
+      } else {
+        const fields = await adapter.queryFields({ signal });
+        for (const message of selectionProblems(selection, fields)) {
+          found.push({ message, select: true });
+        }
+      }
+    }
+    return found;
   } finally {
     await adapter.close?.();
   }

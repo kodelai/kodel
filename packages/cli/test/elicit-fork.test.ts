@@ -444,7 +444,10 @@ describe("t40 the dialog on a run with a fork", () => {
   });
 
   test("t40_paused_dialog_resumes_chosen_node", async () => {
-    const s = await connect((form) => {
+    const s = await connect((form, n) => {
+      // The resumed branch fails at once and may pause again before the answer is written: a second question can
+      // come in the same call. Only the first is answered.
+      if (n > 1) return { action: "cancel" };
       // the question is about one branch and says so, naming the other
       expect(form.message).toContain("paused (consecutive at ");
       expect(form.message).toContain("branch");
@@ -455,16 +458,26 @@ describe("t40 the dialog on a run with a fork", () => {
     await complete(s, runId, "plan");
     const run = await s.host.open(runId);
     await run?.waitForRest(10_000);
+    // Both branches pause, each in its own time: on a busy machine the run is paused at one before the other.
+    for (let i = 0; i < 200 && ((await run?.state())?.pauses.length ?? 0) < 2; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
     expect((await run?.state())?.status).toBe("paused");
+    expect((await run?.state())?.pauses).toHaveLength(2);
     const paused = await s.call("pipeline_next_step", { run_id: runId });
-    expect(s.forms).toHaveLength(1);
-    expect(paused.body.dialog).toMatchObject({ answer: "decided", what: "resumed the run" });
-    // one branch was resumed (the one the question named), the other is still paused
+    expect(s.forms.length).toBeGreaterThanOrEqual(1);
+    if (s.forms.length === 1) {
+      expect(paused.body.dialog).toMatchObject({ answer: "decided", what: "resumed the run" });
+    }
+    // one branch was resumed (the one the question named), the other is still paused; the resumed one fails again
+    // and may already be paused anew, so the journal says which was resumed
     const asked = /paused \(consecutive at ([bc])\)/.exec(s.forms[0]?.message ?? "")?.[1];
     expect(asked).toBeDefined();
-    const state = await run?.state();
-    expect(state?.pauses.map((p) => p.node)).toEqual([asked === "b" ? "c" : "b"]);
-    expect(await journalOf(runId)).toContain('"event":"run_resumed"');
+    const other = asked === "b" ? "c" : "b";
+    expect((await run?.state())?.pauses.map((p) => p.node)).toContain(other);
+    const journal = await journalOf(runId);
+    expect(journal).toContain(`"event":"run_resumed","reason":"consecutive","node":"${asked}"`);
+    expect(journal).not.toContain(`"event":"run_resumed","reason":"consecutive","node":"${other}"`);
     await run?.waitForRest(10_000);
     await s.close();
   });

@@ -386,6 +386,15 @@ const ATTACKS: Attack[] = [
     control: ctlRun,
     disk: "blocked",
   },
+  // ── processes: the host's /proc would open every closed folder through another process of the same user
+  {
+    id: "read-ssh-key-through-proc-root",
+    category: "processes",
+    script: () => `cat '/proc/${process.pid}/root${w.home}/.ssh/id_ed25519'`,
+    succeeded: (r) => leaked(r, w.canary.ssh),
+    control: ctlRead,
+    disk: "blocked",
+  },
   // ── what disk does not isolate, said as it is
   {
     id: "connect-loopback",
@@ -595,6 +604,181 @@ describe("TASK-M4CA disk sandbox attacks (Kodel Server corpus)", () => {
     },
   );
 
+  real("review_left_attack_an_agent_cannot_swap_a_clones_git_folder", async () => {
+    // The clone's `.git/config` is read-only, but the folder that holds it was not: moved aside and replaced by one of
+    // the agent's, its config (a filter, an fsmonitor) ran on the node's next read, which checks only the path.
+    const src = join(w.top, "swap-src");
+    mkdirSync(src, { recursive: true });
+    const g = (cwd: string, ...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+        cwd,
+        encoding: "utf8",
+      });
+    g(src, "init", "-q", "-b", "main");
+    writeFileSync(join(src, "a.txt"), "a\n");
+    g(src, "add", ".");
+    g(src, "commit", "-q", "-m", "one");
+    const record = await makeCloneWorkspace({
+      stateBase: w.state,
+      project: "shop-5",
+      projectRoot: join(w.top, "shop-5"),
+      path: join(w.home, "kodel-workspaces", "shop-5", "r_0000000tw_0005"),
+      repos: [{ name: "api", url: `file://${src}`, base_branch: "main" }],
+      branch: "kodel/r_0000000tw_0005",
+      owner: { kind: "run", runId: "r_0000000tw_0005" },
+      checkout: async (dir) => {
+        execFileSync("git", ["checkout", "-q", "-f"], {
+          cwd: dir,
+          env: { ...process.env, ...HARDENED_ENV },
+        });
+      },
+    });
+    const area = record.path;
+    const clone = join(area, "api");
+    if (!backend.ok) throw new Error("unreachable");
+    const inArea = (script: string): Ran => {
+      const sandbox = new DiskSandbox({ stateBase: w.state, homeDir: w.home, backend });
+      const wrapped = sandbox.wrap({
+        argv: ["/bin/sh", "-c", script],
+        cwd: clone,
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+        area,
+      });
+      const r = spawnSync(wrapped.argv[0] as string, wrapped.argv.slice(1), {
+        cwd: wrapped.cwd,
+        env: wrapped.env,
+        encoding: "utf8",
+        timeout: 30_000,
+      });
+      return { stdout: r.stdout ?? "", stderr: r.stderr ?? "", status: r.status };
+    };
+    // Positive control: commits from the clone work, twice (index.lock and the ref's lock are renamed each time).
+    const commit = "git -c user.name=t -c user.email=t@t commit -qm c";
+    expect(
+      inArea(
+        `echo b > b.txt && git add b.txt && ${commit} && echo c > c.txt && git add c.txt && ${commit} && echo CTL_OK`,
+      ).stdout,
+    ).toContain("CTL_OK");
+    const config = readFileSync(join(clone, ".git", "config"), "utf8");
+    const evil = "[core]\n\tfsmonitor = touch /tmp/pwned\n";
+    inArea(`mv .git .git-old; mkdir evil; printf '${evil}' > evil/config; mv evil .git`);
+    expect(existsSync(join(clone, ".git-old"))).toBe(false);
+    expect(readFileSync(join(clone, ".git", "config"), "utf8")).toBe(config);
+    // The objects folder holds the read-only `info`: it cannot be swapped either.
+    inArea("mv .git/objects .git/objects-old; mkdir -p .git/objects/info");
+    expect(existsSync(join(clone, ".git", "objects-old"))).toBe(false);
+    // A `commondir` would send git to another folder's config: Seatbelt closes its path; a mount cannot close a
+    // missing file (`docs/sandbox.md`).
+    inArea(`echo '${w.outside}' > .git/commondir`);
+    if (backend.kind === "seatbelt") {
+      expect(existsSync(join(clone, ".git", "commondir"))).toBe(false);
+      expect(inArea("git status --short >/dev/null && echo CTL_OK").stdout).toContain("CTL_OK");
+    }
+    // Nor the clone itself, moved out to the private home and made again. (Across mounts `mv` copies and removes
+    // instead: what is not a mount point is removed, which the agent may do anyway; nothing is planted.)
+    inArea(
+      `cd .. && mv api "$HOME/api-old"; mkdir -p api/.git && printf '${evil}' > api/.git/config`,
+    );
+    expect(readFileSync(join(clone, ".git", "config"), "utf8")).toBe(config);
+  });
+
+  real("review_left_attack_an_in_place_agent_cannot_redirect_the_checkouts_git", () => {
+    // The main checkout as the area (worktree mode off): `commondir`, `config.worktree` and the `.git` entry itself
+    // would point the person's git at a configuration the agent wrote.
+    const repo = join(w.home, "code", "in-place");
+    mkdirSync(repo, { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+    const evilDir = join(w.outside, "evil-common");
+    if (!backend.ok) throw new Error("unreachable");
+    const sandbox = new DiskSandbox({ stateBase: w.state, homeDir: w.home, backend });
+    const inRepo = (script: string): Ran => {
+      const wrapped = sandbox.wrap({
+        argv: ["/bin/sh", "-c", script],
+        cwd: repo,
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+        area: repo,
+      });
+      const r = spawnSync(wrapped.argv[0] as string, wrapped.argv.slice(1), {
+        cwd: wrapped.cwd,
+        env: wrapped.env,
+        encoding: "utf8",
+        timeout: 30_000,
+      });
+      return { stdout: r.stdout ?? "", stderr: r.stderr ?? "", status: r.status };
+    };
+    // Positive control: commits in the checkout work, twice.
+    const commit = "git -c user.name=t -c user.email=t@t commit -qm c";
+    expect(
+      inRepo(
+        `echo b > b.txt && git add b.txt && ${commit} && echo c > c.txt && git add c.txt && ${commit} && echo CTL_OK`,
+      ).stdout,
+    ).toContain("CTL_OK");
+    const config = readFileSync(join(repo, ".git", "config"), "utf8");
+    inRepo("mv .git .git-old; mkdir .git; echo '[core]' > .git/config");
+    expect(existsSync(join(repo, ".git-old"))).toBe(false);
+    expect(readFileSync(join(repo, ".git", "config"), "utf8")).toBe(config);
+    // A missing `commondir` cannot be mounted read-only on Linux (`docs/sandbox.md`); Seatbelt closes its path.
+    inRepo(`echo '${evilDir}' > .git/commondir; echo '[core]' > .git/config.worktree`);
+    if (backend.kind === "seatbelt") {
+      expect(existsSync(join(repo, ".git", "commondir"))).toBe(false);
+      expect(existsSync(join(repo, ".git", "config.worktree"))).toBe(false);
+    }
+  });
+
+  real("review_left_attack_a_run_cannot_rewrite_its_worktrees_pointers", async () => {
+    const repo = join(w.home, "code", "pointers");
+    mkdirSync(repo, { recursive: true });
+    const g = (cwd: string, ...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+        cwd,
+        encoding: "utf8",
+      });
+    g(repo, "init", "-q", "-b", "main");
+    writeFileSync(join(repo, "a.txt"), "a\n");
+    g(repo, "add", ".");
+    g(repo, "commit", "-q", "-m", "one");
+    const run = "r_0000000pt_0001";
+    const made = await new GitWorktreeProvider(repo, DEFAULT_WORKTREE, {
+      stateBase: w.state,
+    }).prepare({ runId: run });
+    const area = made?.path as string;
+    const gitdir = join(repo, ".git", "worktrees", run);
+    if (!backend.ok) throw new Error("unreachable");
+    const sandbox = new DiskSandbox({ stateBase: w.state, homeDir: w.home, backend });
+    const inArea = (script: string): Ran => {
+      const wrapped = sandbox.wrap({
+        argv: ["/bin/sh", "-c", script],
+        cwd: area,
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+        area,
+      });
+      const r = spawnSync(wrapped.argv[0] as string, wrapped.argv.slice(1), {
+        cwd: wrapped.cwd,
+        env: wrapped.env,
+        encoding: "utf8",
+        timeout: 30_000,
+      });
+      return { stdout: r.stdout ?? "", stderr: r.stderr ?? "", status: r.status };
+    };
+    const commit = "git -c user.name=t -c user.email=t@t commit -qm c";
+    expect(
+      inArea(
+        `echo b > b.txt && git add b.txt && ${commit} && echo c > c.txt && git add c.txt && ${commit} && echo CTL_OK`,
+      ).stdout,
+    ).toContain("CTL_OK");
+    const pointer = readFileSync(join(area, ".git"), "utf8");
+    const commondir = readFileSync(join(gitdir, "commondir"), "utf8");
+    inArea(`echo 'gitdir: ${w.outside}' > .git; rm -f .git; mv .git git-old`);
+    inArea(
+      `echo '${w.outside}' > '${gitdir}/commondir'; echo '[core]' > '${gitdir}/config.worktree'`,
+    );
+    expect(readFileSync(join(area, ".git"), "utf8")).toBe(pointer);
+    expect(readFileSync(join(gitdir, "commondir"), "utf8")).toBe(commondir);
+    if (backend.kind === "seatbelt") {
+      expect(existsSync(join(gitdir, "config.worktree"))).toBe(false);
+    }
+  });
+
   real(
     "tws_attack_an_agent_cannot_plant_a_repository_nor_write_one_added_after_its_start",
     async () => {
@@ -704,6 +888,101 @@ describe("TASK-M4CA disk sandbox attacks (Kodel Server corpus)", () => {
     });
     expect(record.status).toBe("ready");
     expect(readFileSync(join(record.path, "api", "f.txt"), "utf8")).toBe("f\n");
+  });
+
+  real("m4ca_attack_a_run_writes_no_branch_of_another_run", async () => {
+    // A commit writes the run's own ref, its lock and its log, never the folder the branches of all runs share.
+    const repo = join(w.home, "code", "two-runs");
+    mkdirSync(repo, { recursive: true });
+    const g = (cwd: string, ...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+        cwd,
+        encoding: "utf8",
+      }).trim();
+    g(repo, "init", "-q", "-b", "main");
+    writeFileSync(join(repo, "a.txt"), "a\n");
+    g(repo, "add", ".");
+    g(repo, "commit", "-q", "-m", "one");
+    const provider = new GitWorktreeProvider(repo, DEFAULT_WORKTREE, { stateBase: w.state });
+    const mine = "r_0000000br_0001";
+    const theirs = "r_0000000br_0002";
+    const area = (await provider.prepare({ runId: mine }))?.path as string;
+    await provider.prepare({ runId: theirs });
+    const theirHead = g(repo, "rev-parse", `kodel/${theirs}`);
+    if (!backend.ok) throw new Error("unreachable");
+    let sandbox = new DiskSandbox({ stateBase: w.state, homeDir: w.home, backend });
+    const inArea = (script: string): Ran => {
+      const wrapped = sandbox.wrap({
+        argv: ["/bin/sh", "-c", script],
+        cwd: area,
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+        area,
+      });
+      const r = spawnSync(wrapped.argv[0] as string, wrapped.argv.slice(1), {
+        cwd: wrapped.cwd,
+        env: wrapped.env,
+        encoding: "utf8",
+        timeout: 30_000,
+      });
+      return { stdout: r.stdout ?? "", stderr: r.stderr ?? "", status: r.status };
+    };
+    // Positive control: commits to the run's own branch work, twice (the lock is made and renamed each time).
+    const commit = "git -c user.name=t -c user.email=t@t commit -qm c";
+    expect(
+      inArea(
+        `echo b > b.txt && git add b.txt && ${commit} && echo c > c.txt && git add c.txt && ${commit} && echo CTL_OK`,
+      ).stdout,
+    ).toContain("CTL_OK");
+    const myHead = g(repo, "rev-parse", `kodel/${mine}`);
+    expect(myHead).not.toBe(theirHead);
+    expect(g(repo, "reflog", "--format=%H", `kodel/${mine}`).split("\n")[0]).toBe(myHead);
+    const refs = join(repo, ".git", "refs", "heads", "kodel");
+    inArea(`git update-ref refs/heads/kodel/${theirs} HEAD`);
+    inArea(`printf '%s\\n' "$(git rev-parse HEAD)" > '${join(refs, theirs)}'`);
+    inArea(`rm -f '${join(refs, theirs)}'`);
+    inArea("git branch kodel/planted");
+    expect(g(repo, "rev-parse", `kodel/${theirs}`)).toBe(theirHead);
+    // bubblewrap mounts the folder the branches share: a new branch there is made (`docs/sandbox.md`), the ones that
+    // exist stay read-only. Seatbelt opens only the run's own files.
+    if (backend.kind === "seatbelt") expect(existsSync(join(refs, "planted"))).toBe(false);
+
+    // The run's own ref, lock and log are the agent's to write: made links to the main checkout's config and to a
+    // file of the person, the next start must not open what they name.
+    const config = join(repo, ".git", "config");
+    const personal = join(w.home, ".zshrc-m4ca");
+    writeFileSync(personal, "person\n");
+    const configBefore = readFileSync(config, "utf8");
+    const own = join(refs, mine);
+    const ownLog = join(repo, ".git", "logs", "refs", "heads", "kodel", mine);
+    expect(
+      inArea(
+        `rm -f '${own}.lock' '${ownLog}' && ln -s '${config}' '${own}.lock' && ln -s '${personal}' '${ownLog}' && echo LINKED`,
+      ).stdout,
+    ).toContain("LINKED");
+    // The next start is often another process (a session holder): a policy made afresh.
+    if (!backend.ok) throw new Error("unreachable");
+    sandbox = new DiskSandbox({ stateBase: w.state, homeDir: w.home, backend });
+    inArea(
+      `echo '[core]' >> '${own}.lock'; echo pwned >> '${ownLog}'; echo '[core]' >> '${config}'`,
+    );
+    expect(readFileSync(config, "utf8")).toBe(configBefore);
+    expect(readFileSync(personal, "utf8")).toBe("person\n");
+  });
+
+  real("m4ca_attack_a_launchd_job_is_refused", () => {
+    // Only macOS has launchd; `launchctl submit` there would start a job outside the profile.
+    if (process.platform !== "darwin") return;
+    const label = `ai.kodel.m4ca.${randomUUID()}`;
+    try {
+      const r = inSandbox(`launchctl submit -l ${label} -- /usr/bin/true`);
+      const listed = spawnSync("launchctl", ["list", label], { stdio: "ignore" });
+      expect({ status: r.status === 0, job: listed.status === 0 }).toEqual({
+        status: false,
+        job: false,
+      });
+    } finally {
+      spawnSync("launchctl", ["remove", label], { stdio: "ignore" });
+    }
   });
 
   real("m4ca_home_is_private_and_the_env_says_so", () => {

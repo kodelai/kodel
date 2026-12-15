@@ -18,7 +18,13 @@ import type {
 import type { KodelPlugin, PluginHost } from "../../packages/pipeline-core/src/plugins";
 import type {
   CallOptions,
+  Condition,
   NewTask,
+  QueryCount,
+  QueryField,
+  QueryFields,
+  QueryValue,
+  SortKey,
   StatusInfo,
   Task,
   TaskFilter,
@@ -34,6 +40,12 @@ const MAX_PAGES = 10;
 const MAX_LOGS = 10;
 const COMMENTS_SHOWN = 20;
 const RUN_MARK = /^<!-- kodel:run ([A-Za-z0-9_-]{1,64}) -->/;
+/** How long a read set of issues serves the pages of a list, and how long the fields of an organization are kept. */
+const READ_TTL_MS = 60_000;
+const FIELDS_TTL_MS = 5 * 60_000;
+const ME = "@me";
+const NONE = "@none";
+const READ_ONLY = "GitHub issue fields and types are read only in kodel for now";
 
 const STATUSES: StatusInfo[] = [
   { name: "Open", state: "todo", description: "an open issue" },
@@ -85,6 +97,14 @@ function repoOf(url: string, webHost: string): RepoRef | undefined {
   return { host, owner, name };
 }
 
+function originOf(url: string): string | undefined {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return undefined;
+  }
+}
+
 interface Reply {
   status: number;
   headers: Headers;
@@ -101,7 +121,14 @@ class GitHub {
   constructor(host: PluginHost) {
     this.host = host;
     const o = host.options as { api_url?: string; web_host?: string };
-    // The variable is set by kodel for its own tests (a fake GitHub); a person sets the option.
+    // The node's sign-in goes in every request: an API given in the options (trusted by the person with the source)
+    // is reached over https only. The variable is set by kodel for its own tests (a fake GitHub).
+    if (o.api_url && !/^https:\/\/[^/\s]/i.test(o.api_url)) {
+      throw new PluginError(
+        "PLUGIN_INVALID",
+        `api_url must be an https address (the node's GitHub sign-in is sent there): ${o.api_url}`,
+      );
+    }
     this.api = (o.api_url || process.env.KODEL_GITHUB_API || DEFAULT_API).replace(/\/+$/, "");
     this.webHost = (o.web_host || "github.com").toLowerCase();
   }
@@ -132,8 +159,13 @@ class GitHub {
     body?: unknown,
     accept = "application/vnd.github+json",
   ): Promise<Reply> {
+    const url = path.startsWith("/") ? `${this.api}${path}` : path;
+    // Only the API's own host: the sign-in is never sent to an address an answer named.
+    const api = originOf(this.api);
+    if (!path.startsWith("/") && (api === undefined || originOf(url) !== api)) {
+      throw new PluginError(undefined, `${path.split("?")[0]} is not an address of the GitHub API`);
+    }
     const token = await this.token(surface);
-    const url = /^https?:\/\//.test(path) ? path : `${this.api}${path}`;
     let res: Response;
     try {
       res = await this.host.fetch(url, {
@@ -200,6 +232,14 @@ class GitHub {
     }
     if (r.status === 404 && surface === "CODE") return new PluginError("CODE_NOT_FOUND", what);
     return new PluginError(undefined, what);
+  }
+
+  /** The login of the node's sign-in (asked at each use, like the token). */
+  async login(surface: Surface, o: CallOptions): Promise<string> {
+    const r = await this.call(surface, "GET", "/user", o);
+    const login = isRecord(r.body) ? str(r.body.login) : undefined;
+    if (!login) throw new PluginError(undefined, "GitHub did not say whose the sign-in is");
+    return login;
   }
 
   /** Every item of a listing, page by page (100 each), at most `MAX_PAGES` pages. */
@@ -289,8 +329,62 @@ class IssueTracker {
     return undefined;
   }
 
-  async schema(): Promise<TaskSchema> {
-    return { statuses: STATUSES.map((s) => ({ ...s })), fields: [] };
+  async schema(_query: unknown, o: CallOptions): Promise<TaskSchema> {
+    const out: TaskSchema = { statuses: STATUSES.map((s) => ({ ...s })), fields: [] };
+    const org = await this.org(o).catch(() => undefined);
+    const priority = org?.fields.find((f) => f.key === "priority");
+    if (priority !== undefined && priority.options.length > 0) {
+      out.priorities = priority.options.map((p) => ({
+        name: p.name,
+        ...(p.description ? { description: p.description } : {}),
+      }));
+    }
+    if (org !== undefined && org.types.length > 0) {
+      out.types = org.types.map((t) => ({
+        name: t.name,
+        ...(t.description ? { description: t.description } : {}),
+      }));
+    }
+    // Listed so a list can be read and ordered by them, but kodel does not set them yet (READ_ONLY).
+    const readOnly = [
+      ...(out.priorities !== undefined ? ["priority" as const] : []),
+      ...(out.types !== undefined ? ["type" as const] : []),
+    ];
+    if (readOnly.length > 0) out.read_only = readOnly;
+    return out;
+  }
+
+  // ── the organization's issue types and issue fields (TASK-NXKZ) ──
+
+  private orgCache: { at: number; owner: string; value: OrgInfo } | undefined;
+
+  /**
+   * The issue types and issue fields of the repository's owner, kept for a while: they change seldom. An owner that
+   * is a person, a server without them (GitHub Enterprise before 3.23) or a sign-in without `read:org` has none.
+   */
+  private async org(o: CallOptions): Promise<OrgInfo> {
+    const owner = this.repo().owner;
+    const hit = this.orgCache;
+    if (hit !== undefined && hit.owner === owner && Date.now() - hit.at < FIELDS_TTL_MS) {
+      return hit.value;
+    }
+    const enc = encodeURIComponent(owner);
+    const [types, fields] = await Promise.all([
+      this.gh.call("TASK", "GET", `/orgs/${enc}/issue-types`, o, undefined, [403, 404, 410]),
+      this.gh.call("TASK", "GET", `/orgs/${enc}/issue-fields`, o, undefined, [403, 404, 410]),
+    ]);
+    const value: OrgInfo = {
+      types:
+        types.status === 200 && Array.isArray(types.body)
+          ? types.body
+              .filter((t): t is Json => isRecord(t) && t.is_enabled !== false && !!str(t.name))
+              .map((t) => ({ name: str(t.name) as string, description: str(t.description) }))
+          : [],
+      fields: fields.status === 200 && Array.isArray(fields.body) ? orgFieldsOf(fields.body) : [],
+      fieldsDenied: fields.status === 403,
+    };
+    this.orgCache = { at: Date.now(), owner, value };
+    return value;
   }
 
   private statusOf(issue: Json): StatusInfo {
@@ -309,6 +403,10 @@ class IssueTracker {
       state: status.state,
       labels: labelsOf(issue).filter((l) => l !== PROGRESS_LABEL),
     };
+    const priority = priorityOf(issue, this.orgCache?.value);
+    if (priority !== undefined) s.priority = priority;
+    const type = typeOf(issue);
+    if (type !== undefined) s.type = type;
     const url = str(issue.html_url);
     if (url) s.url = url;
     const created = str(issue.created_at);
@@ -335,19 +433,27 @@ class IssueTracker {
 
   private async task(issue: Json, o: CallOptions): Promise<Task & { labels: string[] }> {
     const n = issue.number as number;
+    // The priority is an issue field of the organization: its fields are known before the issue is read.
+    await this.org(o).catch(() => undefined);
     const { items } = await this.gh.pages("TASK", `${this.base()}/issues/${n}/comments`, o);
-    const runs: string[] = [];
+    const marks: { run: string; by: string | undefined }[] = [];
     const comments: { text: string; at: string; by?: string }[] = [];
     for (const c of items) {
       if (!isRecord(c)) continue;
       const text = str(c.body) ?? "";
+      const by = isRecord(c.user) ? str(c.user.login) : undefined;
       const run = RUN_MARK.exec(text);
       if (run) {
-        if (!runs.includes(run[1] as string)) runs.push(run[1] as string);
+        marks.push({ run: run[1] as string, by });
         continue;
       }
-      const by = isRecord(c.user) ? str(c.user.login) : undefined;
       comments.push({ text, at: str(c.created_at) ?? "", ...(by ? { by } : {}) });
+    }
+    // A mark is the node's only when the node's sign-in wrote it: anyone may comment on an issue.
+    const me = marks.length > 0 ? (await this.gh.login("TASK", o)).toLowerCase() : "";
+    const runs: string[] = [];
+    for (const m of marks) {
+      if (m.by?.toLowerCase() === me && !runs.includes(m.run)) runs.push(m.run);
     }
     const s = this.summary(issue);
     const task: Task & { labels: string[] } = {
@@ -357,6 +463,8 @@ class IssueTracker {
       state: s.state,
       runs,
       labels: s.labels,
+      ...(s.priority === undefined ? {} : { priority: s.priority }),
+      ...(s.type === undefined ? {} : { type: s.type }),
       created_at: str(issue.created_at) ?? new Date(0).toISOString(),
       updated_at: str(issue.updated_at) ?? str(issue.created_at) ?? new Date(0).toISOString(),
     };
@@ -373,14 +481,14 @@ class IssueTracker {
   }
 
   private refuseUnsupported(input: NewTask | TaskPatch): void {
-    if (input.priority !== undefined) {
-      throw new PluginError(
-        "INVALID_TASK",
-        "GitHub issues have no priorities here; leave priority out",
-      );
-    }
-    if (input.type !== undefined) {
-      throw new PluginError("INVALID_TASK", "GitHub issues have no types here; leave type out");
+    const cleared = "clear" in input ? (input.clear ?? []) : [];
+    if (
+      input.priority !== undefined ||
+      input.type !== undefined ||
+      cleared.includes("priority") ||
+      cleared.includes("type")
+    ) {
+      throw new PluginError("TASK_UNSUPPORTED", `${READ_ONLY}; leave priority and type out`);
     }
     if (input.fields !== undefined && Object.keys(input.fields).length > 0) {
       throw new PluginError("TASK_UNSUPPORTED", "GitHub issues have no fields here");
@@ -404,12 +512,17 @@ class IssueTracker {
 
   async create(input: NewTask, o: CallOptions): Promise<Task> {
     this.refuseUnsupported(input);
+    // A source whose selection takes the issues assigned to the signed-in user would not show one kodel made
+    // unassigned: it is assigned to that user (`assign_me`, set by kodel from the selection).
+    const assignee = input.assign_me === true ? await this.gh.login("TASK", o) : undefined;
     const r = await this.gh.call("TASK", "POST", `${this.base()}/issues`, o, {
       title: input.title,
       ...(input.body === undefined ? {} : { body: input.body }),
       ...(input.labels === undefined ? {} : { labels: ownLabels(input.labels) }),
+      ...(assignee === undefined ? {} : { assignees: [assignee] }),
     });
     const n = (r.body as Json).number as number;
+    this.readCache.clear();
     if (input.comment !== undefined) await this.comment(n, input.comment, o);
     if (input.run !== undefined) await this.addRun(n, input.run, [], o);
     const issue = await this.issue(n, o);
@@ -425,37 +538,134 @@ class IssueTracker {
     return { task: await this.task(issue, o), subtasks: [] };
   }
 
+  /**
+   * The issues of the repository in a state, read page by page (newest first, so a repository past the limit keeps
+   * its newest), with what GitHub can filter itself in the address. The set read serves the pages of one list for a
+   * while: each page would read them all again otherwise.
+   */
+  private readCache = new Map<string, { at: number; items: Json[]; truncated: boolean }>();
+
+  private async read(
+    state: "open" | "closed" | "all",
+    narrow: string,
+    o: CallOptions,
+    fresh = false,
+  ): Promise<{ items: Json[]; truncated: boolean }> {
+    const path = `${this.base()}/issues?state=${state}&sort=created&direction=desc${narrow}`;
+    const hit = this.readCache.get(path);
+    if (!fresh && hit !== undefined && Date.now() - hit.at < READ_TTL_MS) return hit;
+    const { items, truncated } = await this.gh.pages("TASK", path, o);
+    const issues = items.filter(
+      (i): i is Json => isRecord(i) && i.pull_request === undefined && typeof i.number === "number",
+    );
+    for (const [key, entry] of this.readCache) {
+      if (Date.now() - entry.at >= READ_TTL_MS) this.readCache.delete(key);
+    }
+    const kept = { at: Date.now(), items: issues, truncated };
+    this.readCache.set(path, kept);
+    return kept;
+  }
+
+  /** What GitHub filters itself (`/issues` takes one value of each): a narrowing only, every condition is checked again. */
+  private narrowing(where: readonly Condition[], me: string | undefined): string {
+    const params: string[] = [];
+    const labels: string[] = [];
+    const one = (c: Condition): string | undefined =>
+      c.op === "is" && c.values.length === 1 ? (c.values[0] as string) : undefined;
+    const taken = new Set<string>();
+    for (const c of where) {
+      const value = one(c);
+      if (value === undefined) continue;
+      if (c.field === "label") {
+        if (value !== NONE) labels.push(value);
+        continue;
+      }
+      const name =
+        c.field === "assignee"
+          ? "assignee"
+          : c.field === "author"
+            ? "creator"
+            : c.field === "milestone"
+              ? "milestone"
+              : c.field === "type"
+                ? "type"
+                : undefined;
+      if (name === undefined || taken.has(name)) continue;
+      const given =
+        value === ME ? me : value === NONE ? (name === "creator" ? undefined : "none") : value;
+      if (given === undefined) continue;
+      taken.add(name);
+      params.push(`${name}=${encodeURIComponent(given)}`);
+    }
+    if (labels.length > 0) params.push(`labels=${labels.map(encodeURIComponent).join(",")}`);
+    return params.map((p) => `&${p}`).join("");
+  }
+
+  private async me(
+    where: readonly Condition[] | undefined,
+    o: CallOptions,
+  ): Promise<string | undefined> {
+    return (where ?? []).some((c) => c.values.includes(ME)) ? this.gh.login("TASK", o) : undefined;
+  }
+
   async list(filter: TaskFilter, o: CallOptions) {
     const states = new Set(filter.state);
     const open = states.has("todo") || states.has("progress");
     const closed = states.has("done");
     // A run or a parent cannot be searched here (runs: attach, no subtasks): nothing matches them.
-    if (
-      (!open && !closed) ||
-      filter.run !== undefined ||
-      filter.parent !== undefined ||
-      filter.priority !== undefined
-    ) {
+    if ((!open && !closed) || filter.run !== undefined || filter.parent !== undefined) {
       return { tasks: [], truncated: false, problems: [] };
     }
-    const state = open && closed ? "all" : open ? "open" : "closed";
-    const { items, truncated } = await this.gh.pages(
-      "TASK",
-      `${this.base()}/issues?state=${state}&sort=created&direction=asc`,
-      o,
-    );
-    const all = items
+    const where = filter.where ?? [];
+    const order = filter.order ?? [];
+    const me = await this.me(where, o);
+    // The first page reads GitHub anew: a change made by another process (an agent's server, the node) or on GitHub
+    // itself shows at once. The pages after it go on from the same set, kept a while.
+    const fresh = filter.cursor === undefined;
+    // The conditions hold for the open issues only: the closed ones of the same call are read without them.
+    const reads: { items: Json[]; truncated: boolean }[] = [];
+    if (where.length === 0) {
+      reads.push(await this.read(open && closed ? "all" : open ? "open" : "closed", "", o, fresh));
+    } else {
+      if (open) reads.push(await this.read("open", this.narrowing(where, me), o, fresh));
+      if (closed) reads.push(await this.read("closed", "", o, fresh));
+    }
+    const truncated = reads.some((r) => r.truncated);
+    // The issues first, then what their fields mean (kept a while): a list with no selection needs it only to order
+    // by priority, and goes on without it.
+    const org =
+      filter.priority !== undefined || where.length > 0 || order.length > 0
+        ? await this.org(o)
+        : await this.org(o).catch(() => undefined);
+    const fields = new Map((org?.fields ?? []).map((f) => [f.key, f]));
+    const rows = reads
+      .flatMap((r) => r.items)
+      .map((issue) => ({ issue, s: this.summary(issue) }))
       .filter(
-        (i): i is Json =>
-          isRecord(i) && i.pull_request === undefined && typeof i.number === "number",
-      )
-      .map((i) => this.summary(i))
-      .filter(
-        (s) =>
+        ({ issue, s }) =>
           states.has(s.state) &&
           (filter.status === undefined || s.status === filter.status) &&
-          (filter.label === undefined || s.labels.includes(filter.label)),
+          (filter.label === undefined || s.labels.includes(filter.label)) &&
+          (filter.priority === undefined || s.priority === filter.priority) &&
+          (s.state === "done" ||
+            where.every((c) => holds(c, valuesOf(issue, c.field, s, fields), me))),
       );
+    if (order.length > 0) {
+      rows.sort((a, b) => compareIssues(order, a.issue, b.issue, fields));
+    } else {
+      // The contract's order: most important first, then oldest first.
+      const rank = (issue: Json) => {
+        const p = priorityOf(issue, org);
+        const list = fields.get("priority")?.options ?? [];
+        const at = p === undefined ? -1 : list.findIndex((x) => x.name === p);
+        return at < 0 ? list.length : at;
+      };
+      rows.sort(
+        (a, b) =>
+          rank(a.issue) - rank(b.issue) || (a.issue.number as number) - (b.issue.number as number),
+      );
+    }
+    const all = rows.map((row) => row.s);
     const start =
       filter.cursor !== undefined && /^\d{1,6}$/.test(filter.cursor) ? Number(filter.cursor) : 0;
     const tasks = all.slice(start, start + filter.limit);
@@ -465,9 +675,181 @@ class IssueTracker {
       ...(end < all.length ? { next: String(end) } : {}),
       truncated,
       problems: truncated
-        ? [{ message: `only the first ${MAX_PAGES * 100} issues of the repository are read` }]
+        ? [{ message: `only the newest ${MAX_PAGES * 100} issues of the repository are read` }]
         : [],
     };
+  }
+
+  async queryFields(o: CallOptions): Promise<QueryFields> {
+    const org = await this.org(o);
+    const login = await this.gh.login("TASK", o).catch(() => undefined);
+    const owner = this.repo().owner;
+    const fields: QueryField[] = [
+      {
+        id: "assignee",
+        name: "Assignee",
+        group: "issue",
+        kind: "user",
+        multi: true,
+        ops: ["is", "any_of", "none_of"],
+        search_values: true,
+        none_value: true,
+        native: { filter: true, sort: false },
+      },
+      {
+        id: "author",
+        name: "Author",
+        group: "issue",
+        kind: "user",
+        multi: false,
+        ops: ["is", "any_of", "none_of"],
+        search_values: true,
+        native: { filter: true, sort: false },
+      },
+      {
+        id: "label",
+        name: "Label",
+        group: "issue",
+        kind: "label",
+        multi: true,
+        ops: ["is", "any_of", "none_of"],
+        search_values: true,
+        none_value: true,
+        native: { filter: true, sort: false },
+      },
+    ];
+    if (org.types.length > 0) {
+      fields.push({
+        id: "type",
+        name: "Type",
+        group: "issue",
+        kind: "option",
+        multi: false,
+        ops: ["is", "any_of", "none_of"],
+        values: org.types.map((t) => ({
+          id: t.name,
+          name: t.name,
+          ...(t.description ? { description: t.description } : {}),
+        })),
+        none_value: true,
+        native: { filter: true, sort: false },
+      });
+    }
+    fields.push(
+      {
+        id: "milestone",
+        name: "Milestone",
+        group: "issue",
+        kind: "milestone",
+        multi: false,
+        ops: ["is", "any_of", "none_of"],
+        search_values: true,
+        none_value: true,
+        native: { filter: true, sort: false },
+      },
+      sortOnly("created", "Created", "Newest first", "Oldest first"),
+      sortOnly("updated", "Updated", "Recently updated first", "Least recently updated first"),
+      sortOnly("comments", "Comments", "Most commented first", "Least commented first"),
+    );
+    for (const field of org.fields) fields.push(queryFieldOf(field));
+    const groups = [{ id: "issue", name: "Issue" }];
+    if (org.fields.length > 0) groups.push({ id: "fields", name: `Issue fields of ${owner}` });
+    return { groups, fields, ...(login === undefined ? {} : { me: { id: login, name: login } }) };
+  }
+
+  async queryValues(
+    query: { field: string; q: string; limit: number },
+    o: CallOptions,
+  ): Promise<QueryValue[]> {
+    const q = query.q.trim().toLowerCase();
+    const keep = (values: QueryValue[]) =>
+      values.filter((v) => q === "" || v.name.toLowerCase().includes(q)).slice(0, query.limit);
+    const listing = async (path: string) =>
+      (await this.gh.call("TASK", "GET", `${this.base()}${path}`, o)).body;
+    const array = (body: unknown): Json[] => (Array.isArray(body) ? body.filter(isRecord) : []);
+    switch (query.field) {
+      case "assignee":
+      case "author":
+        return keep(
+          array(await listing("/assignees?per_page=100")).flatMap((u) => {
+            const login = str(u.login);
+            return login ? [{ id: login, name: login }] : [];
+          }),
+        );
+      case "label":
+        return keep(
+          array(await listing("/labels?per_page=100")).flatMap((l) => {
+            const name = str(l.name);
+            return name && name !== PROGRESS_LABEL
+              ? [
+                  {
+                    id: name,
+                    name,
+                    ...(str(l.description) ? { description: str(l.description) } : {}),
+                  },
+                ]
+              : [];
+          }),
+        );
+      case "milestone":
+        return keep(
+          array(await listing("/milestones?state=open&per_page=100")).flatMap((m) =>
+            typeof m.number === "number" && str(m.title)
+              ? [{ id: String(m.number), name: str(m.title) as string }]
+              : [],
+          ),
+        );
+      default: {
+        const field = (await this.queryFields(o)).fields.find((f) => f.id === query.field);
+        if (field === undefined) {
+          throw new PluginError("INVALID_TASK", `GitHub has no field "${query.field}" here`);
+        }
+        return keep(field.values ?? []);
+      }
+    }
+  }
+
+  async count(query: { where: Condition[] }, o: CallOptions): Promise<QueryCount> {
+    const me = await this.me(query.where, o);
+    const set = await this.read("open", this.narrowing(query.where, me), o);
+    const org = await this.org(o);
+    const fields = new Map(org.fields.map((f) => [f.key, f]));
+    const matched = set.items.filter((issue) => {
+      const s = this.summary(issue);
+      return (
+        s.state !== "done" &&
+        query.where.every((c) => holds(c, valuesOf(issue, c.field, s, fields), me))
+      );
+    }).length;
+    const total = await this.openTotal(o);
+    return {
+      matched,
+      total: total?.count ?? (await this.read("open", "", o)).items.length,
+      exact: !set.truncated && total !== undefined,
+    };
+  }
+
+  private totalCache: { at: number; path: string; count: number } | undefined;
+
+  /** How many open issues the repository has (pull requests left out), by the search's count; kept a while. */
+  private async openTotal(o: CallOptions): Promise<{ count: number } | undefined> {
+    const repo = this.repo();
+    const q = encodeURIComponent(`repo:${repo.owner}/${repo.name} is:issue is:open`);
+    const path = `/search/issues?q=${q}&per_page=1`;
+    const hit = this.totalCache;
+    if (hit !== undefined && hit.path === path && Date.now() - hit.at < FIELDS_TTL_MS) {
+      return { count: hit.count };
+    }
+    try {
+      const r = await this.gh.call("TASK", "GET", path, o);
+      const count = isRecord(r.body) ? r.body.total_count : undefined;
+      if (typeof count !== "number") return undefined;
+      this.totalCache = { at: Date.now(), path, count };
+      return { count };
+    } catch {
+      // The search has a tighter limit than the rest of the API: the open issues read are counted instead.
+      return undefined;
+    }
   }
 
   async update(key: string, patch: TaskPatch, o: CallOptions) {
@@ -508,6 +890,8 @@ class IssueTracker {
     }
     if (Object.keys(change).length > 0) {
       await this.gh.call("TASK", "PATCH", `${this.base()}/issues/${n}`, o, change);
+      // What kodel changed is listed at once, not after the read set of a list has aged.
+      this.readCache.clear();
     }
     if (patch.comment !== undefined) await this.comment(n, patch.comment, o);
     if (patch.add_run !== undefined) {
@@ -559,6 +943,232 @@ const labelsOf = (issue: Json): string[] =>
   (Array.isArray(issue.labels) ? issue.labels : [])
     .map((l) => (typeof l === "string" ? l : isRecord(l) ? str(l.name) : undefined))
     .filter((l): l is string => l !== undefined);
+
+// ── selection: the fields of the issues and of their organization (TASK-NXKZ) ──
+
+interface OrgField {
+  /** The id a selection names: `priority` for the organization's Priority, else `field:<id>`. */
+  key: string;
+  /** GitHub's id of the field. */
+  id: string;
+  name: string;
+  data_type: string;
+  /** Most important first for Priority: the order GitHub lists them in. */
+  options: { name: string; description?: string }[];
+}
+
+interface OrgInfo {
+  types: { name: string; description?: string }[];
+  fields: OrgField[];
+  /** The sign-in may not read the fields (no `read:org`). */
+  fieldsDenied: boolean;
+}
+
+function orgFieldsOf(list: unknown[]): OrgField[] {
+  const out: OrgField[] = [];
+  let priority = false;
+  for (const raw of list) {
+    if (!isRecord(raw)) continue;
+    const name = str(raw.name);
+    const id = raw.id === undefined ? undefined : String(raw.id);
+    const dataType = str(raw.data_type);
+    if (!name || !id || !dataType || dataType === "text") continue;
+    const options = (Array.isArray(raw.options) ? raw.options : [])
+      .filter(isRecord)
+      .flatMap((x) => {
+        const option = str(x.name);
+        return option
+          ? [{ name: option, ...(str(x.description) ? { description: str(x.description) } : {}) }]
+          : [];
+      });
+    const isPriority = !priority && dataType === "single_select" && /^priority$/i.test(name);
+    if (isPriority) priority = true;
+    out.push({
+      key: isPriority ? "priority" : `field:${id}`,
+      id,
+      name,
+      data_type: dataType,
+      options,
+    });
+  }
+  return out;
+}
+
+function queryFieldOf(field: OrgField): QueryField {
+  const select = field.data_type === "single_select" || field.data_type === "multi_select";
+  const out: QueryField = {
+    id: field.key,
+    name: field.name,
+    group: "fields",
+    kind: select ? "option" : field.data_type === "number" ? "number" : "date",
+    multi: field.data_type === "multi_select",
+    ops: select ? ["is", "any_of", "none_of"] : [],
+    native: { filter: false, sort: false },
+  };
+  if (select) {
+    out.values = field.options.map((o) => ({
+      id: o.name,
+      name: o.name,
+      ...(o.description ? { description: o.description } : {}),
+    }));
+    out.none_value = true;
+  }
+  if (field.data_type === "single_select") {
+    out.sort = [
+      { dir: "desc", label: `${field.options[0]?.name ?? "First"} first` },
+      { dir: "asc", label: `${field.options[field.options.length - 1]?.name ?? "Last"} first` },
+    ];
+  } else if (field.data_type === "number") {
+    out.sort = [
+      { dir: "desc", label: "Largest first" },
+      { dir: "asc", label: "Smallest first" },
+    ];
+  } else if (field.data_type === "date") {
+    out.sort = [
+      { dir: "asc", label: "Soonest first" },
+      { dir: "desc", label: "Latest first" },
+    ];
+  }
+  return out;
+}
+
+const sortOnly = (id: string, name: string, desc: string, asc: string): QueryField => ({
+  id,
+  name,
+  group: "issue",
+  kind: "date",
+  multi: false,
+  ops: [],
+  sort: [
+    { dir: "desc", label: desc },
+    { dir: "asc", label: asc },
+  ],
+  native: { filter: false, sort: true },
+});
+
+/** The value of an issue field on an issue: the names of its options, or its value as text. */
+function fieldValues(issue: Json, field: OrgField): string[] {
+  const values = Array.isArray(issue.issue_field_values) ? issue.issue_field_values : [];
+  const entry = values
+    .filter(isRecord)
+    .find((v) => String(v.issue_field_id) === field.id || str(v.issue_field_name) === field.name);
+  if (entry === undefined) return [];
+  if (isRecord(entry.single_select_option)) {
+    const name = str(entry.single_select_option.name);
+    return name ? [name] : [];
+  }
+  if (Array.isArray(entry.multi_select_options)) {
+    return entry.multi_select_options
+      .filter(isRecord)
+      .map((x) => str(x.name))
+      .filter((x): x is string => x !== undefined);
+  }
+  return entry.value === undefined || entry.value === null ? [] : [String(entry.value)];
+}
+
+function priorityOf(issue: Json, org: OrgInfo | undefined): string | undefined {
+  const field = org?.fields.find((f) => f.key === "priority");
+  return field === undefined ? undefined : fieldValues(issue, field)[0];
+}
+
+const typeOf = (issue: Json): string | undefined =>
+  isRecord(issue.type) ? str(issue.type.name) : undefined;
+
+/** The values of an issue for a field of a condition. */
+function valuesOf(
+  issue: Json,
+  field: string,
+  summary: TaskSummary,
+  fields: ReadonlyMap<string, OrgField>,
+): string[] {
+  switch (field) {
+    case "assignee":
+      return (Array.isArray(issue.assignees) ? issue.assignees : [])
+        .filter(isRecord)
+        .map((u) => str(u.login))
+        .filter((x): x is string => x !== undefined);
+    case "author": {
+      const login = isRecord(issue.user) ? str(issue.user.login) : undefined;
+      return login ? [login] : [];
+    }
+    case "label":
+      return labelsOf(issue).filter((l) => l !== PROGRESS_LABEL);
+    case "type":
+      return summary.type === undefined ? [] : [summary.type];
+    case "milestone":
+      return isRecord(issue.milestone) && typeof issue.milestone.number === "number"
+        ? [String(issue.milestone.number)]
+        : [];
+    case "status":
+      return [summary.status];
+    default: {
+      const known = fields.get(field);
+      if (known === undefined) {
+        throw new PluginError("INVALID_TASK", `GitHub has no field "${field}" here`);
+      }
+      return fieldValues(issue, known);
+    }
+  }
+}
+
+/** A condition on the values of an issue; logins compare without case. */
+function holds(c: Condition, values: readonly string[], me: string | undefined): boolean {
+  const have = values.map((v) => v.toLowerCase());
+  const hit = (value: string) =>
+    value === NONE
+      ? values.length === 0
+      : have.includes((value === ME ? (me ?? "\u0000") : value).toLowerCase());
+  return c.op === "none_of" ? !c.values.some(hit) : c.values.some(hit);
+}
+
+/** The value of an issue for a sort key; `undefined` sorts last. */
+function sortValueOf(
+  issue: Json,
+  field: string,
+  fields: ReadonlyMap<string, OrgField>,
+): string | number | undefined {
+  switch (field) {
+    case "created":
+      return str(issue.created_at);
+    case "updated":
+      return str(issue.updated_at);
+    case "comments":
+      return typeof issue.comments === "number" ? issue.comments : 0;
+    default: {
+      const known = fields.get(field);
+      if (known === undefined) return undefined;
+      const value = fieldValues(issue, known)[0];
+      if (value === undefined) return undefined;
+      if (known.data_type === "single_select") {
+        const at = known.options.findIndex((o) => o.name === value);
+        return at < 0 ? undefined : known.options.length - at;
+      }
+      if (known.data_type === "number") {
+        const n = Number(value);
+        return Number.isFinite(n) ? n : undefined;
+      }
+      return value;
+    }
+  }
+}
+
+/** Two issues by an order, key by key, then by number (the order is total). */
+function compareIssues(
+  order: readonly SortKey[],
+  a: Json,
+  b: Json,
+  fields: ReadonlyMap<string, OrgField>,
+): number {
+  for (const key of order) {
+    const x = sortValueOf(a, key.field, fields);
+    const y = sortValueOf(b, key.field, fields);
+    if (x === y) continue;
+    if (x === undefined) return 1;
+    if (y === undefined) return -1;
+    return (x < y ? -1 : 1) * (key.dir === "asc" ? 1 : -1);
+  }
+  return (a.number as number) - (b.number as number);
+}
 
 // ── code: pull requests, checks, merges ─────────────────────────────────────
 
@@ -645,10 +1255,14 @@ class CodeHost {
       [422],
     );
     if (r.status === 422) {
-      // One pull request per branch: a second open finds the first.
+      // One pull request per branch: a second open finds the first, if it goes where this one would.
       const existing = await this.findPr(repo, input.head_ref, o);
-      if (existing) return existing;
-      throw this.gh.failure("CODE", "POST", `${this.base(repo)}/pulls`, r);
+      if (existing && existing.base_ref === input.base_ref) return existing;
+      const failure = this.gh.failure("CODE", "POST", `${this.base(repo)}/pulls`, r);
+      if (existing) {
+        failure.message = `${failure.message}; the open pull request #${existing.number} of ${input.head_ref} goes into ${existing.base_ref}, not ${input.base_ref}`;
+      }
+      throw failure;
     }
     return this.pr(r.body as Json);
   }
@@ -699,6 +1313,8 @@ class CodeHost {
       undefined,
       [403, 404],
     );
+    // 404: no rules apply to the branch (or none can be read where none exist); protection still holds.
+    if (rules.status === 404) return names;
     if (rules.status !== 200) return undefined;
     for (const rule of Array.isArray(rules.body) ? rules.body : []) {
       if (!isRecord(rule) || rule.type !== "required_status_checks" || !isRecord(rule.parameters))
@@ -736,18 +1352,23 @@ class CodeHost {
     return items.filter(isRecord);
   }
 
+  /** Every status of a commit, page by page: a failing one past the first page counts like the others. */
   private async statuses(repo: RepoRef, sha: string, o: CallOptions): Promise<Json[]> {
-    const r = await this.gh.call(
-      "CODE",
-      "GET",
-      `${this.base(repo)}/commits/${sha}/status`,
-      o,
-      undefined,
-      [404],
-    );
-    return r.status === 200 && isRecord(r.body) && Array.isArray(r.body.statuses)
-      ? r.body.statuses.filter(isRecord)
-      : [];
+    const out: Json[] = [];
+    for (let page = 1; page <= MAX_PAGES; page += 1) {
+      const r = await this.gh.call(
+        "CODE",
+        "GET",
+        `${this.base(repo)}/commits/${sha}/status?per_page=100&page=${page}`,
+        o,
+        undefined,
+        [404],
+      );
+      if (r.status !== 200 || !isRecord(r.body) || !Array.isArray(r.body.statuses)) break;
+      out.push(...r.body.statuses.filter(isRecord));
+      if (r.body.statuses.length < 100) break;
+    }
+    return out;
   }
 
   async checks(repo: RepoRef, sha: string, o: CallOptions) {
@@ -790,6 +1411,12 @@ class CodeHost {
       const url = str(s.target_url);
       if (url) c.url = url;
       checks.push(c);
+    }
+    // A required check that has not reported yet is waited for, not passed over.
+    for (const name of required ?? []) {
+      if (!checks.some((c) => c.name === name)) {
+        checks.push({ id: `required:${name}`, name, status: "queued", required: true });
+      }
     }
     return { checks, required_known: required !== undefined };
   }

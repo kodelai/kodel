@@ -16,6 +16,8 @@ import { readFile } from "node:fs/promises";
 import { type EnginesAgainstHead, enginesQuestion, type WorkerSettings } from "@kodel-ai/local";
 import {
   type Caller,
+  EFFORTS,
+  type Effort,
   foldSessionName,
   isSessionName,
   KodelError,
@@ -114,6 +116,21 @@ function entryOf(all: readonly SessionListEntry[], ref: string): SessionListEntr
 /** What only one of the three forms takes: each refusal names the flag, and nothing is started. */
 function checkFlags(ctx: AgentContext, flags: StartFlags, prompt: string): void {
   if (flags.name !== undefined && !isSessionName(flags.name)) ctx.fail("the name is not valid");
+  if (flags.effort !== undefined) {
+    if (!(EFFORTS as readonly string[]).includes(flags.effort)) {
+      ctx.fail(
+        `${plain(flags.effort)} is not an effort (an effort is one of ${EFFORTS.join(", ")})`,
+      );
+    }
+    if (flags.resume !== undefined) {
+      ctx.fail("--resume takes no --effort: the agent keeps the effort of its run");
+    }
+    if (flags.pipeline === undefined) {
+      ctx.fail(
+        "--effort is for the agent of a run (--pipeline); a session of your own takes --effort in engines.<name>.terminal.command",
+      );
+    }
+  }
   if (flags.resume !== undefined) {
     if (prompt !== "") {
       ctx.fail(
@@ -269,6 +286,8 @@ async function startForPipeline(
   const { sessions, project } = input;
   // An engine this build cannot start is refused before a run is made.
   if (flags.engine !== undefined) profileOf(ctx, flags.engine);
+  // Checked by the flags already; the engine's own list in the preflight, before a run is made.
+  const effort = flags.effort as Effort | undefined;
   let config: Awaited<ReturnType<AgentProject["config"]>>;
   try {
     config = await project.config();
@@ -295,6 +314,7 @@ async function startForPipeline(
     ...(problem === undefined ? {} : { pipelineProblem: problem }),
     worktreesDir: config.worktreesDir,
     ...(flags.engine === undefined ? {} : { engine: flags.engine }),
+    ...(effort === undefined ? {} : { effort }),
   });
   if (!check.ok) ctx.fail(`cannot start: ${check.reason}`);
   if (check.note !== undefined) ctx.out(`${plain(check.note)}\n`);
@@ -313,6 +333,7 @@ async function startForPipeline(
       // The person's own command line: a kind, never a name or a device.
       started: { by: "person", via: "cli" },
       ...(flags.engine === undefined ? {} : { engine: flags.engine }),
+      ...(effort === undefined ? {} : { effort }),
     });
   let result: Awaited<ReturnType<typeof launchRun>>;
   try {

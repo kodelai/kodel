@@ -115,15 +115,15 @@ describe("the settings service (TASK-9W9E)", () => {
       ...(await readProjectSettings(home())),
       sync: { enabled: true, interval_s: 60 },
     });
-    // The person saw max_runs at its default; sync was changed since by someone else.
+    // The person saw max_open at its default; sync was changed since by someone else.
     await s.change({
       scope: "project",
       project: "etude",
-      values: [{ setting: "project.agents.max_runs", from: 1, to: 2 }],
+      values: [{ setting: "project.agents.max_open", from: 2, to: 3 }],
       by: "laptop",
     });
     const settings = await readProjectSettings(home());
-    expect(settings.agents.max_runs).toBe(2);
+    expect(settings.agents.max_open).toBe(3);
     expect(settings.sync.enabled).toBe(true);
   });
 
@@ -221,7 +221,7 @@ describe("the settings service (TASK-9W9E)", () => {
           project: "etude",
           values: [
             { setting: "project.worktree.mode", from: "off", to: "auto" },
-            { setting: "project.agents.max_runs", from: null, to: 3 },
+            { setting: "project.agents.max_open", from: null, to: 3 },
           ],
           by: "laptop",
         }),
@@ -241,7 +241,7 @@ describe("the settings service (TASK-9W9E)", () => {
       lines: [
         { setting: "project.worktree.mode", to: "auto" },
         { setting: "node.sandbox.mode", to: "disk" },
-        { setting: "project.agents.max_runs", to: 2 },
+        { setting: "project.agents.max_open", to: 4 },
         { setting: "project.secrets.API_KEY", stored: "set" },
         { setting: "node.mcp.token", plate: true },
       ],
@@ -250,7 +250,7 @@ describe("the settings service (TASK-9W9E)", () => {
     // the sandbox is disk by default already: that line is not kept
     expect(proposal.lines.map((l) => l.setting)).toEqual([
       "project.worktree.mode",
-      "project.agents.max_runs",
+      "project.agents.max_open",
       "project.secrets.API_KEY",
       "node.mcp.token",
     ]);
@@ -262,20 +262,20 @@ describe("the settings service (TASK-9W9E)", () => {
     const { applied } = await s.accept(proposal.id, {
       by: "laptop",
       via: "card:0198f0a2-0000-7000-8000-000000000000",
-      overrides: { "project.agents.max_runs": 3 },
+      overrides: { "project.agents.max_open": 3 },
       dropped: ["project.worktree.mode"],
       credentials: { "project.secrets.API_KEY": "s3cr3t-value" },
     });
     expect(applied).toEqual([
-      { setting: "project.agents.max_runs", from: null, to: 3, edited: true, proposed: 2 },
+      { setting: "project.agents.max_open", from: null, to: 3, edited: true, proposed: 4 },
       { setting: "project.secrets.API_KEY", stored: "set" },
     ]);
-    expect((await readProjectSettings(home())).agents.max_runs).toBe(3);
+    expect((await readProjectSettings(home())).agents.max_open).toBe(3);
     expect(await readFile(join(folder, "config.yaml"), "utf8")).toContain("mode: off");
     const decided = await s.record(proposal.id);
     expect(decided?.decision).toMatchObject({
       outcome: "applied",
-      edited: ["project.agents.max_runs"],
+      edited: ["project.agents.max_open"],
       dropped: ["project.worktree.mode"],
     });
     expect(await codeOf(s.accept(proposal.id, { by: "laptop" }))).toBe("INVALID_ARGUMENTS");
@@ -397,7 +397,7 @@ describe("the settings service (TASK-9W9E)", () => {
         project: "etude",
         title: `t${n}`,
         summary: "",
-        lines: [{ setting: "project.agents.max_runs", to: n + 2 }],
+        lines: [{ setting: "project.agents.max_open", to: n + 3 }],
         by: { access: "mcp" },
       });
     for (let n = 0; n < 5; n++) await one(n);

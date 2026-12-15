@@ -116,7 +116,7 @@ describe("TASK-9W9E the settings routes", () => {
       summary: "",
       lines: [
         { setting: "project.worktree.mode", to: "auto" },
-        { setting: "project.agents.max_runs", to: 2 },
+        { setting: "project.agents.max_open", to: 2 },
         { setting: "project.secrets.API_KEY", stored: "set" },
       ],
       by: { session: "km-1" },
@@ -131,7 +131,7 @@ describe("TASK-9W9E the settings routes", () => {
     expect(missing.status).toBe(422);
     const accepted = await handler.handle(
       request("POST", `/v1/settings/proposals/${proposal.id}/accept`, cookie, {
-        overrides: { "project.agents.max_runs": 4 },
+        overrides: { "project.agents.max_open": 4 },
         dropped: ["project.worktree.mode"],
         credentials: { "project.secrets.API_KEY": "s3cr3t-of-the-card" },
         via: "card:0198f0a2-0000-7000-8000-000000000abc",

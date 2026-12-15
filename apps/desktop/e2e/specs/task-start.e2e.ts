@@ -19,9 +19,12 @@ describe("starting a task", () => {
 
   it("asks before it starts past what the node says, and the run is then on the board", async () => {
     // T-3: the fake node answers its check with a warning (the node is full).
-    await $('[data-card="T-3"] [data-start="T-3"]').click();
+    // A card's actions are in its menu (⋯), which shows on hover or focus (TASK-NBWQ).
+    await $('[data-card="T-3"]').moveTo();
+    await $('[data-card="T-3"] [data-card-menu="T-3"]').click();
+    await $('.ws-cmenu [data-act="start"]').click();
     const sheet = $(".modal");
-    await expect(sheet).toHaveText(expect.stringContaining("serve.max_runs is reached"));
+    await expect(sheet).toHaveText(expect.stringContaining("serve.max_open is reached"));
     await sheet.$("button*=Start anyway").click();
     await expect($('[data-column="running"] [data-card="r-T-3"]')).toBeDisplayed();
     await expect($('[data-card="T-3"]')).not.toBeExisting();
@@ -39,13 +42,16 @@ describe("starting a task", () => {
     await win.$('[data-start="T-2"]').click();
     // No warning: the sheet only confirms.
     await $(".modal").$("button=Start").click();
-    // The run that started opens: its feed in the centre, its window beside the task's.
+    // The run that started opens: its feed in the centre, its window in the task's panel, over the task.
     await expect(browser).toHaveUrl(expect.stringContaining("#/work/etude/r-T-2"));
-    await expect($('[data-window="run:r-T-2"]')).toBeDisplayed();
+    const run = $('[data-window="run:r-T-2"]');
+    await expect(run).toBeDisplayed();
+    // Back in that panel is the task, which now leads to its run and offers no start.
+    await run.$(".ws-pback").click();
     await expect(win.$('#ws-tp-open[data-open-run="r-T-2"]')).toBeDisplayed();
     await expect(win.$('[data-start="T-2"]')).not.toBeExisting();
     await win.$(".ws-wx").click();
-    await $('[data-window="run:r-T-2"] .ws-wx').click();
+    await expect(win).not.toBeExisting();
   });
 
   it("shows the board as a list, what waits first, and keeps the choice", async () => {

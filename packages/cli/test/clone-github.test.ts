@@ -339,7 +339,7 @@ describe("the node's sign-in to GitHub", () => {
       },
     });
     // The scope and the client id went to GitHub; the device code stays on the node.
-    expect(gh.calls[0]?.body).toBe("client_id=Iv1.0123456789abcdef&scope=repo");
+    expect(gh.calls[0]?.body).toBe("client_id=Iv1.0123456789abcdef&scope=repo+read%3Aorg");
     expect(JSON.stringify(started)).not.toContain("dev-code-1");
     await github.settled();
     expect(slept).toEqual([5000, 5000, 10000, 10000]);

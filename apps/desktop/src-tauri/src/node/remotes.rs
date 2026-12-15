@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{CommandError, NODE_NOT_PAIRED, NODE_UNKNOWN, NODES_STORE_FAILED};
 use crate::node::remote::{Address, Paired};
+use crate::node::windows::{Bounds, StoredWindow};
 use crate::secrets::{self, NodeId, SECRET_NOT_FOUND, Secrets};
 
 /// The id of this machine's node, reached over its socket. No remote node takes it.
@@ -36,6 +37,26 @@ pub struct RemoteNode {
     pub device: String,
     /// When it was paired, in milliseconds since the epoch.
     pub paired_at: u64,
+    /// A node reached through SSH rather than at an address (`ssh_tunnel.rs`): it has no credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<SshPlace>,
+}
+
+/// Where a node reached through SSH is: the server as the person named it, and the node's socket there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshPlace {
+    pub server: String,
+    pub socket: String,
+}
+
+/// Whether the person set up this machine's node in the app: the app starts it on its own only when it is `On`
+/// (the first run asks, `docs/desktop.md`, "The first run").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LocalSetup {
+    On,
+    Off,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -44,6 +65,16 @@ struct Stored {
     v: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     current: Option<String>,
+    /// Where the main window lay when the app last ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    main_bounds: Option<Bounds>,
+    /// The windows other than the main one, each with its node, opened again at the next start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    windows: Vec<StoredWindow>,
+    /// Not set: the person has not said (the first run has not been through, or the last remote node was forgotten
+    /// while this machine's node was off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local: Option<LocalSetup>,
     #[serde(default)]
     remotes: Vec<RemoteNode>,
 }
@@ -55,6 +86,12 @@ struct Inner {
     secrets: Secrets,
     /// The credentials read from the keychain once, so a call does not ask it again.
     credentials: HashMap<String, String>,
+    /// The pairings being kept (their credential on its way to the keychain): the id each took and its address, so
+    /// two pairings at once never take one id.
+    pending: Vec<(String, String)>,
+    /// Why `nodes.json` could not be read: a pairing then is refused rather than kept in memory alone and lost when
+    /// the app quits (the person's file is never overwritten).
+    unreadable: Option<CommandError>,
 }
 
 /// The remote nodes and the one that is open. Made in memory, then [`Remotes::open`]ed in the app's data folder
@@ -139,6 +176,21 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Takes a pairing out of [`Inner::pending`] when it ends, kept or not (the call dropped included).
+struct Pending<'a> {
+    remotes: &'a Remotes,
+    id: String,
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        let mut inner = self.remotes.lock();
+        if let Some(at) = inner.pending.iter().position(|(id, _)| *id == self.id) {
+            inner.pending.remove(at);
+        }
+    }
+}
+
 impl Remotes {
     /// A list kept in memory, with secrets in `secrets`.
     pub fn in_memory(secrets: Secrets) -> Self {
@@ -151,6 +203,8 @@ impl Remotes {
                 },
                 secrets,
                 credentials: HashMap::new(),
+                pending: Vec::new(),
+                unreadable: None,
             }),
         }
     }
@@ -158,36 +212,54 @@ impl Remotes {
     /// Reads the list from `<dir>/nodes.json` (none yet is an empty list) and keeps it there from now on.
     pub fn open(&self, dir: &Path, secrets: Secrets) -> Result<(), CommandError> {
         let file = dir.join(NODES_FILE);
-        let stored = match std::fs::read_to_string(&file) {
+        let read = Self::read(&file);
+        let mut inner = self.lock();
+        let pending = std::mem::take(&mut inner.pending);
+        let (stored, unreadable) = match read {
+            Ok(stored) => (stored, None),
+            Err(e) => (
+                Stored {
+                    v: VERSION,
+                    ..Stored::default()
+                },
+                Some(e),
+            ),
+        };
+        *inner = Inner {
+            // Never written over while it cannot be read.
+            file: unreadable.is_none().then_some(file),
+            stored,
+            secrets,
+            credentials: HashMap::new(),
+            pending,
+            unreadable: unreadable.clone(),
+        };
+        unreadable.map_or(Ok(()), Err)
+    }
+
+    fn read(file: &Path) -> Result<Stored, CommandError> {
+        match std::fs::read_to_string(file) {
             Ok(text) => {
                 let stored: Stored =
-                    serde_json::from_str(&text).map_err(|e| failed("read", &file, e))?;
+                    serde_json::from_str(&text).map_err(|e| failed("read", file, e))?;
                 if stored.v != VERSION {
                     return Err(failed(
                         "read",
-                        &file,
+                        file,
                         format!(
                             "it is version {}; this app reads version {VERSION}",
                             stored.v
                         ),
                     ));
                 }
-                stored
+                Ok(stored)
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Stored {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Stored {
                 v: VERSION,
                 ..Stored::default()
-            },
-            Err(e) => return Err(failed("read", &file, e)),
-        };
-        let mut inner = self.lock();
-        *inner = Inner {
-            file: Some(file),
-            stored,
-            secrets,
-            credentials: HashMap::new(),
-        };
-        Ok(())
+            }),
+            Err(e) => Err(failed("read", file, e)),
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -210,6 +282,49 @@ impl Remotes {
             Some(id) if inner.stored.remotes.iter().any(|r| &r.id == id) => id.clone(),
             _ => LOCAL_ID.to_owned(),
         }
+    }
+
+    /// Whether this machine's node is set up in the app; `None` until the person says.
+    pub fn local(&self) -> Option<LocalSetup> {
+        self.lock().stored.local
+    }
+
+    /// Keeps whether this machine's node is set up.
+    pub fn set_local(&self, local: LocalSetup) -> Result<(), CommandError> {
+        let mut inner = self.lock();
+        let before = inner.stored.clone();
+        inner.stored.local = Some(local);
+        if let Err(e) = Self::save(&inner) {
+            inner.stored = before;
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// The windows of the last run: where the main one lay, and the others with their nodes.
+    pub fn windows(&self) -> (Option<Bounds>, Vec<StoredWindow>) {
+        let inner = self.lock();
+        (inner.stored.main_bounds, inner.stored.windows.clone())
+    }
+
+    /// Keeps the windows for the next start.
+    pub fn set_windows(
+        &self,
+        main_bounds: Option<Bounds>,
+        windows: Vec<StoredWindow>,
+    ) -> Result<(), CommandError> {
+        let mut inner = self.lock();
+        if inner.stored.main_bounds == main_bounds && inner.stored.windows == windows {
+            return Ok(());
+        }
+        let before = inner.stored.clone();
+        inner.stored.main_bounds = main_bounds;
+        inner.stored.windows = windows;
+        if let Err(e) = Self::save(&inner) {
+            inner.stored = before;
+            return Err(e);
+        }
+        Ok(())
     }
 
     pub fn list(&self) -> Vec<RemoteNode> {
@@ -290,7 +405,8 @@ impl Remotes {
         Ok((address, credential))
     }
 
-    /// Keeps a node the app has just paired: its credential in the keychain first, then the node in the list, open.
+    /// Keeps a node the app has just paired: its credential in the keychain first, then the node in the list. The window
+    /// that paired it opens it (`node_pair`).
     /// A node already known at the same address is the same node paired again: it keeps its id, and its new
     /// credential replaces the old one.
     pub async fn add(
@@ -299,32 +415,63 @@ impl Remotes {
         name: Option<&str>,
         paired: Paired,
     ) -> Result<RemoteNode, CommandError> {
+        secrets::check_secret(&paired.credential)?;
         let (node, secrets) = {
-            let inner = self.lock();
+            let mut inner = self.lock();
+            if let Some(e) = &inner.unreadable {
+                return Err(CommandError::new(
+                    e.code,
+                    format!(
+                        "{}; the app pairs no node until that file is fixed or moved away",
+                        e.message
+                    ),
+                ));
+            }
+            let origin = address.origin().to_owned();
             let known = inner
                 .stored
                 .remotes
                 .iter()
-                .find(|r| r.address == address.origin());
-            let taken: Vec<String> = inner.stored.remotes.iter().map(|r| r.id.clone()).collect();
+                .find(|r| r.address == origin)
+                .map(|r| (r.id.clone(), Some(r.name.clone())))
+                .or_else(|| {
+                    inner
+                        .pending
+                        .iter()
+                        .find(|(_, at)| *at == origin)
+                        .map(|(id, _)| (id.clone(), None))
+                });
+            let taken: Vec<String> = inner
+                .stored
+                .remotes
+                .iter()
+                .map(|r| r.id.clone())
+                .chain(inner.pending.iter().map(|(id, _)| id.clone()))
+                .collect();
             let name = name
                 .map(str::trim)
                 .filter(|n| !n.is_empty())
                 .map(|n| n.chars().take(80).collect::<String>())
-                .or_else(|| known.map(|k| k.name.clone()))
+                .or_else(|| known.as_ref().and_then(|(_, name)| name.clone()))
                 .unwrap_or_else(|| address.host());
             let node = RemoteNode {
                 id: known
-                    .map(|k| k.id.clone())
+                    .map(|(id, _)| id)
                     .unwrap_or_else(|| id_for(&address.host(), &taken)),
                 name,
-                address: address.origin().to_owned(),
+                address: origin.clone(),
                 device: paired.device.clone(),
                 paired_at: now_ms(),
+                ssh: None,
             };
+            // Held under the lock until this pairing is kept or fails.
+            inner.pending.push((node.id.clone(), origin));
             (node, inner.secrets.clone())
         };
-        secrets::check_secret(&paired.credential)?;
+        let _pending = Pending {
+            remotes: self,
+            id: node.id.clone(),
+        };
         let key = NodeId::parse(&node.id)?;
         let credential = paired.credential.clone();
         secrets::blocking(&secrets, move |store| store.set(&key, &credential)).await?;
@@ -332,7 +479,6 @@ impl Remotes {
         let before = inner.stored.clone();
         inner.stored.remotes.retain(|r| r.id != node.id);
         inner.stored.remotes.push(node.clone());
-        inner.stored.current = Some(node.id.clone());
         if let Err(e) = Self::save(&inner) {
             inner.stored = before;
             return Err(e);
@@ -341,18 +487,75 @@ impl Remotes {
         Ok(node)
     }
 
+    /// Keeps a node reached through SSH (installed by the app): no credential, the server and the node's socket there.
+    /// A node already known through the same server is the same node.
+    pub fn add_ssh(
+        &self,
+        server: &str,
+        socket: &str,
+        name: Option<&str>,
+    ) -> Result<RemoteNode, CommandError> {
+        let mut inner = self.lock();
+        let known = inner
+            .stored
+            .remotes
+            .iter()
+            .find(|r| r.ssh.as_ref().is_some_and(|s| s.server == server))
+            .cloned();
+        let taken: Vec<String> = inner.stored.remotes.iter().map(|r| r.id.clone()).collect();
+        let host = server
+            .rsplit_once('@')
+            .map_or(server, |(_, h)| h)
+            .split(':')
+            .next()
+            .unwrap_or(server);
+        let node = RemoteNode {
+            id: known
+                .as_ref()
+                .map(|k| k.id.clone())
+                .unwrap_or_else(|| id_for(host, &taken)),
+            name: name
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(|n| n.chars().take(80).collect())
+                .or_else(|| known.as_ref().map(|k| k.name.clone()))
+                .unwrap_or_else(|| host.to_owned()),
+            address: format!("ssh://{server}"),
+            device: String::new(),
+            paired_at: now_ms(),
+            ssh: Some(SshPlace {
+                server: server.to_owned(),
+                socket: socket.to_owned(),
+            }),
+        };
+        let before = inner.stored.clone();
+        inner.stored.remotes.retain(|r| r.id != node.id);
+        inner.stored.remotes.push(node.clone());
+        if let Err(e) = Self::save(&inner) {
+            inner.stored = before;
+            return Err(e);
+        }
+        Ok(node)
+    }
+
     /// Forgets the remote node `id`: out of the list and its credential out of the keychain. The device stays
     /// paired on the node until a person revokes it there (`kodel web revoke <device>`).
     pub async fn forget(&self, id: &str) -> Result<RemoteNode, CommandError> {
         let node = self.get(id)?;
-        let secrets = self.lock().secrets.clone();
-        let key = NodeId::parse(&node.id)?;
-        secrets::blocking(&secrets, move |store| store.delete(&key)).await?;
+        if node.ssh.is_none() {
+            let secrets = self.lock().secrets.clone();
+            let key = NodeId::parse(&node.id)?;
+            secrets::blocking(&secrets, move |store| store.delete(&key)).await?;
+        }
         let mut inner = self.lock();
         let before = inner.stored.clone();
         inner.stored.remotes.retain(|r| r.id != node.id);
         if inner.stored.current.as_deref() == Some(id) {
             inner.stored.current = None;
+        }
+        // No node is left to open: the first run asks again where tasks run.
+        if inner.stored.remotes.is_empty() && inner.stored.local == Some(LocalSetup::Off) {
+            inner.stored.local = None;
         }
         inner.credentials.remove(id);
         if let Err(e) = Self::save(&inner) {
@@ -437,6 +640,9 @@ mod tests {
             block(remotes.add(&address, Some(" Build box "), paired("d1", "d1.secret"))).unwrap();
         assert_eq!(node.id, "node-example-com");
         assert_eq!(node.name, "Build box");
+        // The window that paired it opens it (`node_pair`): adding it opens nothing.
+        assert_eq!(remotes.current(), LOCAL_ID);
+        remotes.select(&node.id).unwrap();
         assert_eq!(remotes.current(), "node-example-com");
         let text = std::fs::read_to_string(dir.0.join(NODES_FILE)).unwrap();
         assert!(!text.contains("d1.secret"), "{text}");
@@ -481,6 +687,7 @@ mod tests {
         let b = Address::parse("http://192.168.1.9:4317").unwrap();
         block(remotes.add(&a, None, paired("da", "da.x"))).unwrap();
         block(remotes.add(&b, None, paired("db", "db.x"))).unwrap();
+        remotes.select("192-168-1-9").unwrap();
         assert_eq!(remotes.current(), "192-168-1-9");
         remotes.select("a-example").unwrap();
         assert_eq!(remotes.current(), "a-example");
@@ -569,5 +776,69 @@ mod tests {
         );
         assert_eq!(data_dir(env(""), system.clone()), system);
         assert_eq!(data_dir(env("rel"), system.clone()), system);
+    }
+
+    #[test]
+    fn tasknshz_the_local_setup_is_kept_and_cleared_when_no_node_is_left() {
+        let dir = Dir::new("local-setup");
+        let remotes = Remotes::default();
+        remotes.open(&dir.0, Secrets::memory()).unwrap();
+        assert_eq!(remotes.local(), None);
+        remotes.set_local(LocalSetup::Off).unwrap();
+        let again = Remotes::default();
+        again.open(&dir.0, Secrets::memory()).unwrap();
+        assert_eq!(again.local(), Some(LocalSetup::Off));
+        let text = std::fs::read_to_string(dir.0.join(NODES_FILE)).unwrap();
+        assert!(text.contains("\"local\": \"off\""), "{text}");
+        let address = Address::parse("https://a.example").unwrap();
+        let id = block(again.add(&address, None, paired("d", "d.c1")))
+            .unwrap()
+            .id;
+        block(again.forget(&id)).unwrap();
+        assert_eq!(
+            again.local(),
+            None,
+            "no node is left: the first run asks again"
+        );
+        again.set_local(LocalSetup::On).unwrap();
+        assert_eq!(again.local(), Some(LocalSetup::On));
+    }
+
+    #[test]
+    fn tasknshz_a_node_reached_through_ssh_is_kept_without_a_credential() {
+        let dir = Dir::new("ssh-node");
+        let store = Arc::new(MemoryStore::new());
+        let remotes = Remotes::default();
+        remotes
+            .open(&dir.0, Secrets::new(Arc::clone(&store)))
+            .unwrap();
+        let node = remotes
+            .add_ssh(
+                "deploy@kodel-box:2222",
+                "/home/deploy/.kodel/run/node.sock",
+                None,
+            )
+            .unwrap();
+        assert_eq!(node.id, "kodel-box");
+        assert_eq!(node.name, "kodel-box");
+        assert_eq!(node.address, "ssh://deploy@kodel-box:2222");
+        // The same server again is the same node.
+        let again = remotes
+            .add_ssh(
+                "deploy@kodel-box:2222",
+                "/home/deploy/.kodel/run/node.sock",
+                Some("Box"),
+            )
+            .unwrap();
+        assert_eq!(again.id, node.id);
+        assert_eq!(remotes.list().len(), 1);
+        let text = std::fs::read_to_string(dir.0.join(NODES_FILE)).unwrap();
+        assert!(
+            text.contains("\"socket\": \"/home/deploy/.kodel/run/node.sock\""),
+            "{text}"
+        );
+        assert!(!store.has(&NodeId::parse(&node.id).unwrap()).unwrap());
+        block(remotes.forget(&node.id)).unwrap();
+        assert!(remotes.list().is_empty());
     }
 }

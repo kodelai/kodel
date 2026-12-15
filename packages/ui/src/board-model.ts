@@ -43,6 +43,11 @@ export type Card =
       stop?: string;
       /** Its last run was canceled: the task is open again, and this card stands for both. */
       canceled?: boolean;
+      /** In the Queue (TASK-NBWQ): pinned, and who put it in. */
+      pinned?: boolean;
+      by?: "person" | "manager" | "autostart" | "dispatcher";
+      /** In the Backlog: the task is held (by whom or why, in the node's words). */
+      held?: string;
     }
   | {
       kind: "run";
@@ -84,19 +89,9 @@ const runColumn = (s: Session): "running" | "waiting" | "done" =>
 const ready = (t: TaskRow): boolean =>
   t.state === "todo" && !t.waitsForApproval && (t.blockedBy?.length ?? 0) === 0;
 
-/** Whether the node would start this task by itself: in its queue when it says one, else every ready task. */
+/** Whether the task is in the node's Queue (TASK-NBWQ): only what the node says; a project that says none has none. */
 const queued = (p: BoardProject, t: TaskRow): boolean =>
-  p.autostart !== undefined &&
-  (p.autostart.queue === undefined ? ready(t) : p.autostart.queue.includes(t.key));
-
-/** The short words on a queued card when it does not start now; absent when it would. */
-function stopOf(a: AutostartView): string | undefined {
-  if (!a.setting) return "autostart off";
-  if (a.node_paused !== undefined || a.paused !== undefined) return "paused";
-  if (a.why !== undefined) return "stopped";
-  if (a.full !== undefined) return "waits for a place";
-  return undefined;
-}
+  p.autostart?.queue?.includes(t.key) === true;
 
 export function boardOf(projects: readonly BoardProject[]): Record<Column, Card[]> {
   const board: Record<Column, Card[]> = {
@@ -147,30 +142,55 @@ export function boardOf(projects: readonly BoardProject[]): Record<Column, Card[
       if (working.has(task.key)) continue;
       const canceled = reopened.has(task.key) ? { canceled: true } : {};
       if (queued(p, task)) {
-        const stop = p.autostart === undefined ? undefined : stopOf(p.autostart);
+        const member = p.autostart?.members?.find((m) => m.key === task.key);
+        // The pause of the whole queue is said on Running's lane, not on each card: a card says only why it waits.
+        const stop = member?.why;
         board.queue.push({
           kind: "task",
           project: p.id,
           task,
           column: "queue",
           ...(stop === undefined ? {} : { stop }),
+          ...(member === undefined ? {} : { pinned: member.pinned, by: member.by }),
           ...canceled,
         });
       } else {
-        // Ready, yet the node's queue does not have it: no rule takes it (several pipelines, a rule's match).
+        // Why Autostart does not take it, as the node says (TASK-NBWQ); a node of before says nothing, and then a ready
+        // task its queue does not have is one no rule takes.
+        const said = p.autostart?.why_not?.[task.key];
         const left =
-          ready(task) && p.autostart?.queue !== undefined && p.autostart.why === undefined;
+          said === undefined &&
+          p.autostart?.why_not === undefined &&
+          ready(task) &&
+          p.autostart?.queue !== undefined &&
+          p.autostart.why === undefined;
+        const stop = said ?? (left ? "no rule starts it" : undefined);
         board.backlog.push({
           kind: "task",
           project: p.id,
           task,
           column: "backlog",
-          ...(left ? { stop: "no rule starts it" } : {}),
+          ...(stop === undefined ? {} : { stop }),
+          ...(said?.startsWith("held") || said?.startsWith("run ") ? { held: said } : {}),
           ...canceled,
         });
       }
     }
   }
+  // The Queue in the node's order, the Backlog in the order the node gives it (TASK-NBWQ); the tracker's otherwise.
+  const orderOf = new Map<string, number>();
+  const placeOf = new Map<string, number>();
+  for (const p of projects) {
+    for (const [i, key] of (p.autostart?.queue ?? []).entries()) orderOf.set(`${p.id}\n${key}`, i);
+    for (const [key, place] of Object.entries(p.autostart?.places ?? {})) {
+      placeOf.set(`${p.id}\n${key}`, place);
+    }
+  }
+  const keyOf = (c: Card) => (c.kind === "task" ? `${c.project}\n${c.task.key}` : "");
+  const byMap = (map: Map<string, number>) => (a: Card, b: Card) =>
+    (map.get(keyOf(a)) ?? Number.MAX_SAFE_INTEGER) - (map.get(keyOf(b)) ?? Number.MAX_SAFE_INTEGER);
+  board.queue.sort(byMap(orderOf));
+  if (placeOf.size > 0) board.backlog.sort(byMap(placeOf));
   const since = (c: Card) => (c.kind === "run" ? c.run.since : (c.task.changedAt ?? 0));
   // What waits the longest comes first; what ran last is on top of Done.
   board.waiting.sort((a, b) => since(a) - since(b));
@@ -206,8 +226,8 @@ export const taskOfCard = (c: Card): string | undefined =>
 /** The words at the foot of a card: where it stands. */
 export function cardNote(c: Card): string {
   if (c.kind === "task") {
-    const note = taskNote(c);
-    return c.canceled ? `${note} · last run canceled` : note;
+    // A last run that was canceled holds the task: its ⏸ says so on hover, the card says nothing more (TASK-NBWQ).
+    return taskNote(c);
   }
   const note =
     c.run.status === "running" && c.run.agentExited !== undefined
@@ -227,13 +247,18 @@ export function cardNoteHint(c: Card): string | undefined {
   return `The node starts this task on its own once you approve it: Approve… opens it beside the board to read and approve (or kodel task approve ${c.task.key} in a terminal). Start runs it now without the approval.`;
 }
 
+/**
+ * The words of a task's card: only what its column does not say already (TASK-NBWQ). A queued task says why it waits;
+ * a held one says nothing: its ⏸ gives the reason on hover.
+ */
 function taskNote(c: Extract<Card, { kind: "task" }>): string {
   if (c.task.waitsForApproval) return "waits for your approval";
   if ((c.task.blockedBy?.length ?? 0) > 0) return `blocked by ${c.task.blockedBy?.join(", ")}`;
-  if (c.stop !== undefined) return c.stop;
-  if (c.column === "queue") return "queued";
+  // A hold of any kind is the card's ⏸, with its reason on hover: no words for it.
+  if (c.stop !== undefined && c.held === undefined) return c.stop;
+  if (c.column === "queue") return "";
   if (c.column === "done") return `${c.task.status} · no run`;
-  return c.task.state === "progress" ? "in progress" : "backlog";
+  return c.task.state === "progress" ? "in progress" : "";
 }
 
 /**
@@ -295,6 +320,84 @@ export interface QueueHead {
    * Start of that project lifts it; the node's button pauses or resumes every project).
    */
   projects?: { id: string; why: string; paused: boolean }[];
+  /** A problem that stops the starts, for the banner over the board: what happened and what to do (TASK-NBWQ). */
+  problem?: StopProblem;
+}
+
+/** Why the starts stop, in the board's words: one short line for the lane, the whole of it and what to do for its banner. */
+export interface StopProblem {
+  short: string;
+  long: string;
+  /**
+   * What fixes it: turn the queue on again, a command to run on the node's machine (the node's own field, never a
+   * piece of its sentence), or start past an engine's limit.
+   */
+  action?: { kind: "resume" } | { kind: "command"; command: string } | { kind: "pass_limit" };
+}
+
+const two = (n: number): string => String(n).padStart(2, "0");
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** `15:04`, or `16 Dec 15:04` when that is not today: a time of this device. */
+export const timeWords = (at: number, now: number): string => {
+  const d = new Date(at);
+  const today = new Date(now);
+  const time = `${two(d.getHours())}:${two(d.getMinutes())}`;
+  const same =
+    d.getFullYear() === today.getFullYear() &&
+    d.getMonth() === today.getMonth() &&
+    d.getDate() === today.getDate();
+  return same ? time : `${d.getDate()} ${MONTHS[d.getMonth()] ?? ""} ${time}`;
+};
+
+/** The command the node names for the person, only in the shape it may have; anything else is not offered to copy. */
+const commandOf = (command: string | undefined): string | undefined =>
+  command !== undefined && /^kodel agent login [a-z0-9-]+$/.test(command) ? command : undefined;
+
+/** The board's words for why a project's starts stop, from the node's: short for the lane, whole for the banner. */
+export function stopProblem(a: AutostartView, now: number = Date.now()): StopProblem | undefined {
+  const stop = a.stop;
+  if (stop?.kind === "limit") {
+    const until = stop.until === undefined ? "" : ` until ${timeWords(stop.until, now)}`;
+    return {
+      short: `Engine limit${until}`,
+      long: `An agent hit its engine's usage limit: ${stop.line}. Nothing new starts${until}; then the node starts that agent again by itself.`,
+      action: { kind: "pass_limit" },
+    };
+  }
+  if (stop?.kind === "launch") {
+    const command = commandOf(stop.command);
+    const again =
+      stop.until === undefined ? "" : ` It is tried again at ${timeWords(stop.until, now)}.`;
+    return {
+      short: "Agent did not start",
+      long: `The last agent did not start: ${stop.line.replace(/^the agent's command was not started: /, "")}.${again} No new task starts until it does.`,
+      ...(command === undefined ? {} : { action: { kind: "command", command } }),
+    };
+  }
+  if (stop?.kind === "dead" || a.why?.includes("in a row ended outside a wait") === true) {
+    return {
+      short: "Paused: agents failed",
+      long: "Three agents in a row ended before they reached a step that waits for you, so the node paused this project. Open their runs to see why, then turn the queue on again.",
+      action: { kind: "resume" },
+    };
+  }
+  const why = a.why;
+  if (why === undefined) return undefined;
+  const command = stop?.kind === "blocked" ? commandOf(stop.command) : undefined;
+  const signIn = /(\w+) is not signed in for the agents' sandbox/.exec(why);
+  // A reason short enough for the lane is said as it is; a long one gets a few words, and the whole of it in the banner.
+  const shortWhy = why.replace(/; nothing is started$/, "");
+  return {
+    short:
+      signIn?.[1] !== undefined
+        ? `${signIn[1]} is not signed in`
+        : shortWhy.length <= 48
+          ? shortWhy
+          : "Cannot start tasks",
+    long: why,
+    ...(command === undefined ? {} : { action: { kind: "command", command } }),
+  };
 }
 
 /**
@@ -305,9 +408,9 @@ export const pauseLine = (node: boolean, pause: AutostartPause, clock: (at: numb
   `${node ? "Node paused" : "Paused"} · ${clock(pause.at)}`;
 
 const fullWords = (f: NonNullable<AutostartView["full"]>): string =>
-  f.runs >= f.max_runs
-    ? `limit reached: ${f.runs} of ${f.max_runs} open runs`
-    : `limit reached: ${f.workers} of ${f.max_workers} agents at work`;
+  f.workers >= f.max_workers
+    ? `limit reached: ${f.workers} of ${f.max_workers} agents at work`
+    : `limit reached: ${f.workers + f.waiting} of ${f.max_open} runs are open`;
 
 /**
  * The head of the Queue column for the projects on the board: one project (`all` false) or every one. Pure.
@@ -333,7 +436,7 @@ export function queueHead(projects: readonly BoardProject[], all: boolean): Queu
     const projects = [
       ...stopped.map((k) => ({
         id: k.id,
-        why: k.a.paused === undefined ? (k.a.why ?? "") : "paused",
+        why: k.a.paused === undefined ? (stopProblem(k.a)?.short ?? k.a.why ?? "") : "paused",
         paused: k.a.paused !== undefined,
       })),
       ...full.map((k) => ({
@@ -364,12 +467,47 @@ export function queueHead(projects: readonly BoardProject[], all: boolean): Queu
       pause: own.paused,
     };
   }
-  // A pause after dead workers is lifted by Start, as a person's pause is.
-  const dead = own.why?.includes("in a row ended outside a wait") === true;
-  const why = own.why ?? (own.full === undefined ? undefined : fullWords(own.full));
+  // A pause after dead workers is lifted by the switch, as a person's pause is.
+  const dead =
+    own.stop?.kind === "dead" || own.why?.includes("in a row ended outside a wait") === true;
+  const problem = stopProblem(own);
+  if (problem !== undefined) {
+    return {
+      target: { scope: "project", project: first.id },
+      paused: dead,
+      line: problem.short,
+      detail: problem.long,
+      problem,
+    };
+  }
+  const why = own.full === undefined ? undefined : fullWords(own.full);
   return {
     target: { scope: "project", project: first.id },
     paused: dead,
     ...(why === undefined ? {} : { line: why, detail: why }),
   };
 }
+
+/**
+ * Whether the board shows "Where do your tasks come from?" in place of its columns (TASK-NXKZ): it is narrowed to one
+ * project, and that project has read its tasks and has none in any state, no run or session, and no source but
+ * kodel's own. A board of every project never shows it, even when one of them is empty.
+ */
+export function boardIsEmpty(input: {
+  all: boolean;
+  tasks: readonly unknown[] | undefined;
+  sessions: number;
+  sources: readonly { kind: string }[] | undefined;
+}): boolean {
+  return (
+    !input.all &&
+    input.tasks !== undefined &&
+    input.tasks.length === 0 &&
+    input.sessions === 0 &&
+    input.sources !== undefined &&
+    input.sources.every((s) => s.kind === "local")
+  );
+}
+
+/** Where the board leaves the kind of source the person picked, for the settings to open its form with. */
+export const PENDING_SOURCE_KEY = "kodel.pendingSource";

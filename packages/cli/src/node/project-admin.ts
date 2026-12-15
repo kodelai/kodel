@@ -13,7 +13,6 @@ import {
   mkdir,
   readdir,
   readFile,
-  realpath,
   rename,
   rm,
   stat,
@@ -33,19 +32,25 @@ import {
   hasMarker,
   localRegistry,
   locateProject,
+  nodeProjectFolder,
   pipelinePlace,
   projectHome,
   readProjectSettings,
   readRegistry,
+  readServeStart,
   readSourcePolicies,
   realPath,
   removeProject,
   resolveBase,
   SAFE_CONFIG,
+  type ServeStartRule,
+  serveStartText,
   setProjectsFolder,
   taskStoreRoot,
   updateProjectSettings,
+  withSettingsLock,
   writeProjectSettings,
+  writeServeStart,
 } from "@kodel-ai/local";
 import {
   type EngineView,
@@ -293,6 +298,36 @@ type Rooted = { kind: "root"; root: string; kodel: boolean } | { kind: "above"; 
 /** The task sources of a project: a list, each source checked by the codec of the settings, which names the key it refuses. */
 const taskSourcesSchema = z
   .object({ sources: z.array(z.record(z.unknown())).min(1).max(16) })
+  .strict();
+
+/**
+ * The `serve.start` rules of a project (`docs/serve.md`): a list, not one value, so not a line of the settings' catalog.
+ * The keys of a rule are the config's own; its values are checked by the parser of the config when it is written.
+ */
+const serveStartSchema = z
+  .object({
+    start: z
+      .array(
+        z
+          .object({
+            pipeline: z.string().min(1).max(64),
+            engine: z.string().min(1).max(32).optional(),
+            match: z
+              .object({
+                source: z.array(z.string().max(32)).optional(),
+                status: z.array(z.string().max(64)).optional(),
+                priority: z.array(z.string().max(64)).optional(),
+                parent: z.string().max(64).optional(),
+                approval: z.enum(["required", "any"]).optional(),
+              })
+              .strict()
+              .optional(),
+          })
+          .strict(),
+      )
+      .max(64)
+      .nullable(),
+  })
   .strict();
 
 const addSchema = z.object({ path: z.string(), id: z.string().optional() }).strict();
@@ -1181,6 +1216,36 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       }
     },
 
+    async setServeStart(id, body) {
+      const parsed = serveStartSchema.safeParse(body);
+      if (!parsed.success) {
+        return fail(
+          400,
+          "bad_request",
+          "give start: the serve.start rules (pipeline, engine, match), or null for none",
+        );
+      }
+      const found = await homeOf(id);
+      if (!found.ok) return found;
+      const { home } = found;
+      const rules = parsed.data.start as ServeStartRule[] | null;
+      try {
+        // One step under the settings' lock: the place of the pipelines the rules name cannot move meanwhile.
+        return await withSettingsLock(home, async () => {
+          const current = await readProjectSettings(home);
+          const place = await pipelinePlace(home.root, { home });
+          const refused = await serveStartProblem(id, home, place, current, rules);
+          if (refused !== undefined) return refused;
+          // Checked by the parser of the config before anything is written.
+          await serveStartText(home.folder, rules);
+          await writeServeStart(home.folder, rules);
+          return { ok: true as const, ...(await viewOfSettings(home, current)) };
+        });
+      } catch (error) {
+        return settingsRefusal(error);
+      }
+    },
+
     async setTaskSources(id, body) {
       const parsed = taskSourcesSchema.safeParse(body);
       if (!parsed.success) {
@@ -1461,6 +1526,12 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         agents: settings.agents,
         pipelines: { store: place.store, chosen: place.chosen },
         sync: settings.sync,
+        serve: await readServeStart(home.folder).then(
+          (start) => (start === undefined ? {} : { start }),
+          (error: unknown) => ({
+            problem: redactText(error instanceof Error ? error.message : String(error)),
+          }),
+        ),
       },
       folder: tilde(home.root),
       tasks_folder: tilde(folder),
@@ -1471,6 +1542,54 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       },
       adapters: createTaskRegistry(home.folder).kinds(),
     };
+  }
+
+  /**
+   * Why the window may not write these `serve.start` rules: a project whose config is not the node's own (it would be a
+   * file of the checkout), a pipeline the project does not have, a source it does not keep.
+   */
+  async function serveStartProblem(
+    id: string,
+    home: Awaited<ReturnType<typeof projectHome>>,
+    place: Awaited<ReturnType<typeof pipelinePlace>>,
+    next: ProjectSettings,
+    rules: ServeStartRule[] | null,
+  ): Promise<AdminFailure | undefined> {
+    // Only the project's own folder of the node: a home found another way (a `project_id` in the checkout's config)
+    // is not the place the person's rules of this project are kept.
+    if (
+      (await realOrSelf(home.folder)) !== (await realOrSelf(nodeProjectFolder(options.base, id)))
+    ) {
+      return fail(
+        409,
+        "config_in_checkout",
+        "the serve block of this project is in its checkout's .kodel/config.yaml: change it there",
+      );
+    }
+    const pipelines = new Set(
+      (await readdir(place.dir).catch(() => [] as string[]))
+        .filter((n) => n.endsWith(".yaml") || n.endsWith(".yml"))
+        .map((n) => n.replace(/\.ya?ml$/, "")),
+    );
+    const sources = new Set(next.tasks.sources.map((s) => s.name));
+    for (const [n, rule] of (rules ?? []).entries()) {
+      if (!pipelines.has(rule.pipeline)) {
+        return fail(
+          422,
+          "settings_invalid",
+          `serve.start.${n}: the project has no pipeline "${rule.pipeline}"`,
+        );
+      }
+      const unknown = rule.match?.source?.find((name) => !sources.has(name));
+      if (unknown !== undefined) {
+        return fail(
+          422,
+          "settings_invalid",
+          `serve.start.${n}.match.source: the project has no task source "${unknown}"`,
+        );
+      }
+    }
+    return undefined;
   }
 
   /** A refusal of the settings in kodel's words (a CONFIG_INVALID names the file and the key, nothing else). */
@@ -1505,14 +1624,14 @@ async function writeCloned(base: string, list: string[]): Promise<void> {
 }
 
 async function markCloned(base: string, path: string): Promise<void> {
-  const real = await realpath(path).catch(() => path);
+  const real = await realPath(path).catch(() => path);
   const list = (await readCloned(base)).filter((p) => p !== real);
   await writeCloned(base, [...list, real]);
 }
 
 /** Whether the node cloned `path`; it is taken off the list, so only the first add of it counts. */
 async function takeCloned(base: string, path: string): Promise<boolean> {
-  const real = await realpath(path).catch(() => path);
+  const real = await realPath(path).catch(() => path);
   const list = await readCloned(base);
   if (!list.includes(real)) return false;
   await writeCloned(

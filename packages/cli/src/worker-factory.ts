@@ -15,11 +15,11 @@ import {
   type UnattendedEngines,
   unattendedEngines,
 } from "@kodel-ai/local";
-import { connectorToolName, KodelError, resolveToolSet } from "@kodel-ai/pipeline-core";
-import type { ServeWorkerView } from "@kodel-ai/pipeline-core/serve";
+import { connectorToolName, KodelError, redactText, resolveToolSet } from "@kodel-ai/pipeline-core";
+import { limitInFeed, type ServeWorkerView } from "@kodel-ai/pipeline-core/serve";
 import { pipesAdapter } from "./agent-commands";
 import { terminalSizeOf } from "./attach-client";
-import type { WorkerLauncher, WorkerStatus } from "./worker-launcher";
+import type { RestartInput, WorkerLauncher, WorkerStatus } from "./worker-launcher";
 
 export interface WorkerLauncherInput {
   root: string;
@@ -130,20 +130,69 @@ export function serveWorkerOf(status: WorkerStatus): ServeWorkerView {
   };
 }
 
+/** How long after an agent's end its feed may still be written: a read that finds no limit sooner is made again. */
+export const LIMIT_SETTLE_MS = 15_000;
+/** How long a feed that cannot be read keeps an end uncounted; after that the end is one with no limit. */
+export const LIMIT_UNREAD_MS = 2 * 60_000;
+
+export interface ServeLauncherOptions {
+  /** The project's own redaction, applied over the built-in rules to every line kept of an agent's feed. */
+  redact?: (text: string) => string;
+  now?: () => number;
+}
+
 /**
  * The daemon's port over the CLI's launcher: the same calls, and nothing that reads logs, types into a
  * session or stops the worker of a run that goes on (`finish` ends the session of a run that is over).
  */
-export function serveLauncherOf(launcher: WorkerLauncher): ServeLauncherPort {
+export function serveLauncherOf(
+  launcher: WorkerLauncher,
+  options: ServeLauncherOptions = {},
+): ServeLauncherPort {
+  const now = options.now ?? Date.now;
+  const redact = (text: string) => (options.redact ?? ((t: string) => t))(redactText(text));
+  // What the feed of an ended record says of an engine's limit (TASK-NBWQ), kept once the feed is no longer written.
+  const limits = new Map<string, ServeWorkerView["limit"] | null>();
+  const limitOfRecord = async (
+    runId: string,
+    status: WorkerStatus,
+  ): Promise<Pick<ServeWorkerView, "limit" | "limitUnread">> => {
+    const ended = status.state === "lost" || status.state === "killed" || status.state === "exited";
+    if (!ended || status.stopped === true || launcher.feed === undefined) return {};
+    const kept = limits.get(status.id);
+    if (kept !== undefined) return kept === null ? {} : { limit: kept };
+    const endedAt = status.since ?? status.started;
+    let found: ServeWorkerView["limit"] | undefined;
+    try {
+      // Read by the kind of each event: a line an agent prints is a message, never the engine's error.
+      const events = await launcher.feed(runId, status.id);
+      found = events === undefined ? undefined : limitInFeed(events, endedAt);
+    } catch {
+      // Not known in this cycle: the end is not counted as a death while the feed may yet be read.
+      return now() - endedAt < LIMIT_UNREAD_MS ? { limitUnread: true } : {};
+    }
+    // The holder may still be writing the last events of a record that has just ended.
+    if (found === undefined && now() - endedAt < LIMIT_SETTLE_MS) return { limitUnread: true };
+    if (limits.size > 500) limits.clear();
+    const limit = found === undefined ? undefined : { ...found, line: redact(found.line) };
+    limits.set(status.id, limit ?? null);
+    return limit === undefined ? {} : { limit };
+  };
   return {
     preflight: (input) => launcher.preflight(input),
     start: (input) => launcher.start(input),
     resume: (input) => launcher.resume(input),
     finish: (runId) => launcher.finish(runId),
+    ...(launcher.restart === undefined
+      ? {}
+      : {
+          restart: (input: RestartInput) =>
+            (launcher.restart as NonNullable<WorkerLauncher["restart"]>)(input),
+        }),
     async statuses(runIds) {
       const out = new Map<string, ServeWorkerView>();
       for (const [runId, status] of await launcher.statuses(runIds)) {
-        out.set(runId, serveWorkerOf(status));
+        out.set(runId, { ...serveWorkerOf(status), ...(await limitOfRecord(runId, status)) });
       }
       return out;
     },
