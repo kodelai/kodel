@@ -472,6 +472,7 @@ describe("jegn the node's /v1 API", () => {
       "DELETE /v1/projects/{id} device",
       "GET /v1/projects/{id}/settings device",
       "POST /v1/projects/{id}/task-sources device",
+      "POST /v1/projects/{id}/serve-start device",
       "GET /v1/projects/{id}/plugins device",
       "POST /v1/projects/{id}/plugins device",
       "DELETE /v1/projects/{id}/plugins/{plugin} device",

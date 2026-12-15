@@ -116,7 +116,7 @@ describe("TASK-9W9E the settings routes", () => {
       summary: "",
       lines: [
         { setting: "project.worktree.mode", to: "auto" },
-        { setting: "project.agents.max_open", to: 2 },
+        { setting: "project.agents.max_open", to: 3 },
         { setting: "project.secrets.API_KEY", stored: "set" },
       ],
       by: { session: "km-1" },
