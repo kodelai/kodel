@@ -170,6 +170,8 @@ export interface NodeWebOptions {
   connectors?: NodeConnectors;
   /** The node's voice providers (`docs/voice.md`). Absent for `--demo`: those routes are then not found. */
   voice?: import("../voice/node-voice").NodeVoice;
+  /** Dictation into the message field (`docs/voice.md`). Absent for `--demo`: those routes are then not found. */
+  dictation?: import("../voice/dictation").NodeDictation;
   talks?: import("../voice/talks").VoiceTalks;
   /** Whether the node can work on its own (`GET /v1/node/readiness`). Absent for `--demo`: the route is then not found. */
   readiness?: { check(): Promise<NodeReadiness> };
@@ -318,6 +320,7 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
     ...(options.connectors === undefined ? {} : { connectors: options.connectors }),
     ...(options.voice === undefined ? {} : { voice: options.voice }),
+    ...(options.dictation === undefined ? {} : { dictation: options.dictation }),
     ...(options.talks === undefined ? {} : { talks: options.talks }),
     ...(options.readiness === undefined ? {} : { readiness: options.readiness }),
     ...(options.autostart === undefined ? {} : { autostart: options.autostart }),

@@ -317,6 +317,7 @@ export function Conversation<V extends ConversationView>(props: {
               id={`${pre}-text`}
               sendId={`${pre}-send`}
               field={field}
+              scope={`${kind}.${id}`}
               boxClass={`m-${kind}`}
               maxLength={MAX_TEXT}
               value={text}

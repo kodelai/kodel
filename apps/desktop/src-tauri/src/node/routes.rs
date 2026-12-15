@@ -246,6 +246,14 @@ pub const ROUTES: &[Route] = &[
     json("DELETE", "/v1/node/voice/{provider}"),
     json("POST", "/v1/node/voice/{provider}/sample"),
     json("POST", "/v1/node/voice/{provider}/models"),
+    // Dictation into the message field (docs/voice.md): plain JSON, the recording goes in chunks.
+    json("GET", "/v1/node/dictation"),
+    json("POST", "/v1/node/dictation"),
+    json("POST", "/v1/node/dictation/check"),
+    json("POST", "/v1/dictation"),
+    json("POST", "/v1/dictation/{recording}/audio"),
+    json("POST", "/v1/dictation/{recording}/finish"),
+    json("DELETE", "/v1/dictation/{recording}"),
 ];
 
 /// Why a request is not sent.

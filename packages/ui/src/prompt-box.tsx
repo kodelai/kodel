@@ -6,6 +6,7 @@
  */
 import type { ComponentChildren, RefObject } from "preact";
 import { useRef } from "preact/hooks";
+import { DictationButton, LevelBar, useDictation } from "./dictation";
 import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
 
 export function PromptBox(props: {
@@ -37,16 +38,21 @@ export function PromptBox(props: {
   tools?: ComponentChildren;
   /** What the message goes with, at the left of the bar under the field: a manager's engine, model and effort. */
   options?: ComponentChildren;
+  /** Whose field this is, when the box is reused for another one (a manager, a worker): a dictation ends with it. */
+  scope?: string;
 }) {
   const own = useRef<HTMLTextAreaElement>(null);
   const field = props.field ?? own;
   useAutoGrow(field, props.value);
+  // Dictation: the text goes into this field and is never sent; the person sends it with the button.
+  const dictation = useDictation(field, props.value, props.onInput, props.scope);
   const send = () => {
     if (props.canSend) props.onSend();
   };
   return (
     <div class={`ws-cbox${props.boxClass ? ` ${props.boxClass}` : ""}`}>
       {props.above}
+      <LevelBar dictation={dictation} />
       <textarea
         ref={field}
         id={props.id}
@@ -70,6 +76,11 @@ export function PromptBox(props: {
           </span>
         )}
         {props.tools}
+        <DictationButton
+          id={`${props.id}-dictate`}
+          dictation={dictation}
+          {...(props.disabled === undefined ? {} : { disabled: props.disabled })}
+        />
         <button
           type="button"
           id={props.sendId}

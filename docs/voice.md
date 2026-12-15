@@ -70,6 +70,39 @@ manager does stays in sight:
 - A question the voice passes to the manager appears in the manager's feed marked "from voice": it is the manager's
   message as any other, and the manager answers it there.
 
+## Dictation
+
+Beside the talk there is dictation: the microphone in the message field of a manager, of a worker and of New session
+turns what the person says into text **in the field**. The text lands where the cursor stands, the person corrects it, and
+the message goes only when they press Send (or Enter): dictation never sends.
+
+- **Two ways to record.** A click starts the recording and a second click ends it. Held longer than 0.4 s, the button is
+  push-to-talk: the recording lasts while it is held. In the field, **Ctrl+Space** does the same (hold it to record, let
+  go for the text); Esc throws a recording away. The key is the device's own, changed in Settings → Voice → Dictation
+  (a key that would be typed into the field, or that the system or the browser takes, is refused).
+- **The level bar.** While recording, a bar over the field follows the loudness of the input, so the person sees that
+  the microphone hears them, with a clock. The window computes it from the samples it records; nothing is asked of the node.
+- **How it travels.** The window records at 16 kHz and, when the recording ends, sends it to the node in chunks of at
+  most 32 KiB (`POST /v1/dictation`, `…/{recording}/audio`, `…/{recording}/finish`; a body holds at most 64 KiB, and the routes are
+  plain JSON, so they work under Bun and in the desktop app alike). The node runs the engine on the whole recording and answers
+  with the text. A recording lasts 120 seconds by default (up to 300 in the settings). Nothing is kept: no audio, no
+  text; the audit says only that a message was dictated.
+- **Engines.** Settings → Voice → Dictation chooses one (`voice/dictation.json`):
+  - **OpenAI**: `gpt-4o-mini-transcribe` with the key of the OpenAI voice provider. The speech goes to OpenAI.
+  - **A program on this machine**: a preset kodel lists (today `whisper-cli` of whisper.cpp, with the path of a model file)
+    runs with no shell; the WAV is its standard input, the text is its output, and nothing is written to disk. The speech does
+    not leave the machine. **Check** runs the engine on a second of silence.
+  - **A program of the person's own**: `kodel dictation command set <program> [args…]` in a terminal (it refuses
+    without one and asks for a confirmation); the recording is its standard input, as a WAV, and its
+    standard output is the text. The window shows it and cannot change it: the node starts it at every
+    dictation, and a call of the node's API (which a paired device or `node.sock` makes) never names a program.
+- **Adding an engine** is one adapter, `DictationEngine` in `@kodel-ai/pipeline-core` (`dictation.ts`: it takes PCM16 mono
+  at 16 kHz and gives text), and one entry of `DICTATION_ENGINES` in `voice/dictation.ts` (its id, its title and how it is built from the settings:
+  the settings, the routes and the window take any id that list has). **Adding a local program** is one
+  entry of `LOCAL_PRESETS` there (its program, and the arguments from the model, the WAV and the language).
+- **Not yet**: text while the person speaks (the engines take a whole recording), and the microphone in the desktop app on
+  Linux (the same WebKitGTK limit as the voice, below).
+
 ## What the voice remembers
 
 The voice of a conversation remembers what was said with it in that conversation. The node writes each talk down,

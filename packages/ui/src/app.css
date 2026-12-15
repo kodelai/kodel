@@ -3597,6 +3597,62 @@ body:has(.ws) {
   width: 15px;
   height: 15px;
 }
+/* Dictation (dictation.tsx): the level bar over the field, and the microphone beside Send. */
+.ws-mic.dict {
+  background: var(--ws-bg);
+  border-color: var(--ws-line-2);
+  color: var(--ws-ink);
+}
+.ws-mic.dict.on {
+  background: var(--ws-done);
+  border-color: var(--ws-done);
+  color: #fff;
+}
+.ws-mic.dict.off {
+  color: var(--ws-faint);
+}
+.ws-mic.dict.busy {
+  opacity: 0.6;
+  cursor: progress;
+}
+.ws-dict-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px 0;
+  font-size: 12px;
+  color: var(--ws-faint);
+}
+.ws-dict-rec {
+  white-space: nowrap;
+}
+.ws-dict-level {
+  flex: 1;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--ws-line-2);
+  overflow: hidden;
+}
+.ws-dict-fill {
+  display: block;
+  height: 100%;
+  background: var(--ws-done);
+  transform: scaleX(0);
+  transform-origin: left;
+}
+.ws-dict-clock {
+  font-variant-numeric: tabular-nums;
+}
+.ws-dict-problem {
+  color: var(--ws-ink);
+}
+.ws-dict-x {
+  margin-left: auto;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
 .ws-mic-pop {
   position: absolute;
   right: -8px;
