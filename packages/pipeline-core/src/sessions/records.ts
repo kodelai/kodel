@@ -15,6 +15,7 @@ import {
   SESSION_FORMAT_VERSION,
   SESSION_ID_PATTERN,
 } from "../session";
+import { effortSchema } from "./events";
 
 const identity = z
   .object({
@@ -137,6 +138,8 @@ export const agentRecordSchema = z
     resumes: z.string().regex(SESSION_ID_PATTERN).optional(),
     /** The host drives the agent's run one step at a time (decision V13). */
     driver: z.literal("host").optional(),
+    /** How hard the agent reasons, as it was started: later sessions of its run take it (PSCR-C1). */
+    effort: effortSchema.optional(),
   })
   .strict();
 

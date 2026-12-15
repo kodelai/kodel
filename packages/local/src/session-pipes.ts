@@ -492,6 +492,7 @@ export class PipesSessionAdapter implements SessionAdapter {
               : {}),
             ...(agent.resumes !== undefined ? { resumes: agent.resumes } : {}),
             ...(agent.driver === "host" ? { driver: "host" as const } : {}),
+            ...(agent.effort === undefined ? {} : { effort: agent.effort }),
           };
     const record: SessionRecord = {
       v: SESSION_FORMAT_VERSION,

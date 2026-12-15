@@ -25,7 +25,7 @@ import {
   type AskThread,
   type AskTurn,
 } from "./ask";
-import { type Device, DeviceStore } from "./devices";
+import { type Device, DeviceStore, PAIRING_NO_LIMIT_MS, PAIRING_TTL_MS } from "./devices";
 import type { WebApi } from "./handler";
 import { NODE_MCP_PATH } from "./mcp-http";
 import { type McpToken, type TokenAccess, TokenStore } from "./tokens";
@@ -385,17 +385,24 @@ export async function rememberedAddress(dir: string): Promise<string | undefined
 export const PAIRING_SCOPE =
   "Pairing is for this machine: a paired device opens the web UI of every project here, not only this one.";
 
-export async function printPairing(io: WebIo, devices: DeviceStore, url: string | undefined) {
-  const { code, expiresAt } = await devices.createPairing();
-  const minutes = Math.round((expiresAt - Date.now()) / 60_000);
+export async function printPairing(
+  io: WebIo,
+  devices: DeviceStore,
+  url: string | undefined,
+  ttlMs: number = PAIRING_TTL_MS,
+) {
+  const { code } = await devices.createPairing(ttlMs);
+  const minutes = Math.round(ttlMs / 60_000);
+  const use =
+    ttlMs >= PAIRING_NO_LIMIT_MS ? "one use, no time limit" : `one use, ${minutes} minutes`;
   if (url === undefined) {
     io.out(
-      `Pairing code (one use, ${minutes} minutes): ${code}\nOpen the web UI's address with #pair=${code} at the end.\n${PAIRING_SCOPE}\n`,
+      `Pairing code (${use}): ${code}\nOpen the web UI's address with #pair=${code} at the end.\n${PAIRING_SCOPE}\n`,
     );
     return;
   }
   const link = `${url.replace(/\/+$/, "")}/#pair=${code}`;
-  io.out(`\nScan with your phone to pair a new device (one use, ${minutes} minutes):\n\n`);
+  io.out(`\nScan with your phone to pair a new device (${use}):\n\n`);
   io.out(`${renderUnicodeCompact(link, { border: 2 })}\n\n`);
   io.out(`or open ${link}\n${PAIRING_SCOPE}\n\n`);
 }

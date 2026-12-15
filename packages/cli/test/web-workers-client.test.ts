@@ -53,8 +53,15 @@ describe("the node client's calls for sessions started by hand", () => {
 
     // engines, with the flag that says which ask first
     expect(await client.workerEngines()).toEqual([
-      { name: "claude", default: true },
-      { name: "codex" },
+      { name: "claude", default: true, installed: true, signed_in: "unknown", ready: true },
+      { name: "codex", installed: true, signed_in: "unknown", ready: true },
+      {
+        name: "opencode",
+        installed: false,
+        signed_in: "unknown",
+        ready: false,
+        why: "opencode is not installed on the node's machine",
+      },
     ]);
     expect((await client.me()).canWorkers).toBe(true);
 

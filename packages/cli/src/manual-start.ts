@@ -16,6 +16,7 @@ import {
 import {
   type Caller,
   ChoiceNeeded,
+  type Effort,
   type ForcedWarning,
   KodelError,
   type RunOrigin,
@@ -105,6 +106,11 @@ export interface ManualStartInput {
    * that matches the task, used only as committed, else the default (claude). `manager_start_task` gives none.
    */
   engine?: string;
+  /**
+   * How hard the run's agent reasons (PSCR-C1): checked in the preflight, before a run is made. Absent: the config's
+   * (`engines.<name>.effort`). Nothing gives one yet; the window and a pipeline's `runs_with` will.
+   */
+  effort?: Effort;
   /** Set by the path of the call (TUI: person/tui, web: person/web, manager: agent/manager). */
   by: Started["by"];
   via: Started["via"];
@@ -165,8 +171,8 @@ export function warningOf(
     const c = warning.counts;
     const bound = limits === undefined ? "max_agents" : runPlaces(limits).bound;
     const reason =
-      warning.limit === "max_runs"
-        ? `the project's agents.max_runs is reached: ${c.runs} of ${c.max_runs} runs with an agent are open`
+      warning.limit === "max_open"
+        ? `the project's agents.max_open is reached: ${c.workers + c.waiting} of ${c.max_open} runs are open (${c.waiting} wait for you)`
         : bound === "cap" && limits?.project.max !== undefined
           ? `the project's agents.max is reached: ${c.workers + limits.sessions} of ${limits.project.max} of its agents are at work`
           : limits === undefined
@@ -210,6 +216,7 @@ async function assess(
   key: string,
   unattended: boolean,
   asked?: string,
+  effort?: Effort,
 ): Promise<Assessed> {
   const notReady = (reason: string): Assessed => ({
     ok: false,
@@ -253,7 +260,7 @@ async function assess(
       : {
           limits: {
             max_workers: runPlaces(serve.limits).max,
-            max_runs: serve.limits.project.max_runs,
+            max_open: serve.limits.project.max_open,
           },
         }),
   });
@@ -299,6 +306,7 @@ async function assess(
     // The default engine is named by no field, as before engines could be chosen.
     ...(engine === DEFAULT_WORKER_ENGINE ? {} : { engine }),
     ...(rule === undefined ? {} : { rules: [rule] }),
+    ...(effort === undefined ? {} : { effort }),
   });
   if (!check.ok) return notReady(check.reason);
   return {
@@ -410,7 +418,7 @@ async function startLocked(
   input: ManualStartInput,
 ): Promise<ManualStartResult> {
   const { key } = input;
-  const found = await assess(deps, key, unattendedFor(input.via), input.engine);
+  const found = await assess(deps, key, unattendedFor(input.via), input.engine, input.effort);
   if (!found.ok) return found.result;
   const { task, serve } = found;
   const pipeline = pipelineFor(task.view, input.pipeline, found.pipelines, serve);
@@ -472,6 +480,7 @@ async function startLocked(
       ...(input.parent === undefined ? {} : { parent: input.parent }),
       ...(found.engine === DEFAULT_WORKER_ENGINE ? {} : { engine: found.engine }),
       ...(found.rule === undefined ? {} : { rule: found.rule }),
+      ...(input.effort === undefined ? {} : { effort: input.effort }),
     });
     return {
       status: "started",

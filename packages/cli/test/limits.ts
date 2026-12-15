@@ -9,7 +9,7 @@ export const limited = (
 ): ManualServe => ({
   start,
   limits: {
-    project: { max: workers, max_runs: runs, max_parallel: 8 },
+    project: { max: workers, max_open: runs, max_parallel: 8 },
     sessions: 0,
     executor: { max_agents: 64, others: 0 },
   },

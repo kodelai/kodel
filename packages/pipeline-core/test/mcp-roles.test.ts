@@ -86,7 +86,10 @@ const BOTH = { gate: true, pipelineChange: true, answerQuestion: true };
 const CANCEL = "manager_cancel_run";
 /** `manager_exec` (TASK-WSPC): a manager's only, under `decisions.agent.exec`, like the cancel. */
 const EXEC = "manager_exec";
-const withoutCancel = (names: readonly string[]) => names.filter((n) => n !== CANCEL && n !== EXEC);
+/** The Queue's changes (TASK-NBWQ) are served only to a manager's server, never to one with no role. */
+const QUEUE_CHANGES = ["manager_queue_change", "manager_dispatcher_rules"];
+const withoutCancel = (names: readonly string[]) =>
+  names.filter((n) => n !== CANCEL && n !== EXEC && !QUEUE_CHANGES.includes(n));
 
 interface Setup {
   role?: ServerRole;
@@ -234,6 +237,9 @@ describe("5m9d the role tables", () => {
         "manager_session_start",
         "manager_session_send",
         "manager_session_stop",
+        "manager_queue",
+        "manager_queue_change",
+        "manager_dispatcher_rules",
         "manager_workspaces",
         "manager_files",
         "manager_file_read",
@@ -449,6 +455,8 @@ describe("5m9d the marks", () => {
         "manager_session_stop",
         "manager_run_command",
         "manager_exec",
+        "manager_queue_change",
+        "manager_dispatcher_rules",
         "task_create",
         "task_update",
         "task_link_run",

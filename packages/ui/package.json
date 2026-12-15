@@ -14,6 +14,7 @@
     "./workspace-model": "./src/workspace-model.ts",
     "./panels-model": "./src/panels-model.ts",
     "./board-model": "./src/board-model.ts",
+    "./queue-model": "./src/queue-model.ts",
     "./readiness-model": "./src/readiness-model.ts",
     "./draft-store": "./src/draft-store.ts",
     "./task-feed-model": "./src/task-feed-model.ts",

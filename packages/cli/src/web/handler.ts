@@ -22,6 +22,7 @@
  * TCP call whose raw peer is the loopback, that no proxy forwarded, to a node opened at no outside address), or
  * remote (`docs/web.md`).
  */
+
 import { createHash } from "node:crypto";
 import {
   type AnswerCheck,
@@ -52,6 +53,7 @@ import {
   QUESTION_LIMITS,
   redactText,
 } from "@kodel-ai/pipeline-core";
+import { analyzerSettingsPatchSchema } from "@kodel-ai/pipeline-core/analysis";
 import {
   MANAGER_IDLE_STOP_S,
   MANAGER_INSTRUCTIONS_BYTES,
@@ -59,6 +61,7 @@ import {
   type StoredSelection,
 } from "@kodel-ai/pipeline-core/node";
 import { OAUTH_NAME } from "@kodel-ai/pipeline-core/plugins";
+import { QUEUE_OPS } from "@kodel-ai/pipeline-core/queue";
 import type { RunFeedAnswer } from "@kodel-ai/run-feed";
 import { z } from "zod";
 import { type CancelAnswer, checkReason } from "../cancel-run";
@@ -68,6 +71,8 @@ import type { WebWorkspaces } from "../manager-workspaces";
 import type { ManualRestartResult } from "../manual-restart";
 import type { ManualCheck, ManualStartResult } from "../manual-start";
 import type { ManualStopResult } from "../manual-stop";
+import { type AnalyzerService, NoSuchProject } from "../node/analyzer";
+import { NoSuchQueueProject, QueueChanged, type QueueService } from "../node/queue-service";
 import type { SelfUpdate } from "../node/self-update";
 import { plain } from "../plain";
 import type { DecisionRequest } from "../tui/decide";
@@ -110,12 +115,14 @@ import type { WebRepositories } from "./repositories";
 import type { RunFeedStream } from "./run-feed";
 import {
   ADMIN_ROUTES,
+  ANALYSIS_ROUTES,
   CONNECTOR_ROUTES,
   isMcpRoute,
   MCP_ACCESS_ROUTES,
   matchRoute,
   PLUGIN_DEV_ROUTES,
   PLUGIN_ROUTES,
+  QUEUE_ROUTES,
   type RouteKey,
   routeKey,
   SCOPE,
@@ -344,6 +351,10 @@ export interface HandlerOptions {
   };
   /** The node's update of its own kodel (`--self-update`); absent, the routes are not found. */
   selfUpdate?: SelfUpdate;
+  /** The node's analyzer (TASK-JVAR); without it the routes of a project's analysis answer 404. */
+  analysis?: AnalyzerService;
+  /** The Queue of the node's projects (TASK-NBWQ); without it the routes of a project's Queue answer 404. */
+  queue?: QueueService;
   /** Pauses or resumes the queue of the node or of a project (the registry); absent (the demo) the routes are not found. */
   autostart?: (input: {
     project?: string;
@@ -390,6 +401,61 @@ const newTaskBody = z.object({
 });
 
 const TASK_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+
+/** What a person asks of a project's analyzer: an analysis of some tasks, or a change of its settings. */
+const analysisBody = z.union([
+  z
+    .object({
+      analyze: z.union([z.literal("all"), z.array(z.string().regex(TASK_KEY)).min(1).max(500)]),
+    })
+    .strict(),
+  z.object({ settings: analyzerSettingsPatchSchema }).strict(),
+]);
+
+/** What a person changes of a project's Queue (TASK-NBWQ). */
+const queueBody = z.union([
+  z
+    .object({
+      op: z.enum(QUEUE_OPS),
+      keys: z.array(z.string().regex(TASK_KEY)).min(1).max(100),
+      expect: z.string().max(64).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      autostart: z
+        .object({
+          enabled: z.boolean().optional(),
+          size: z.number().int().optional(),
+          min: z.number().int().optional(),
+        })
+        .strict(),
+    })
+    .strict(),
+  z.object({ hold_new: z.boolean() }).strict(),
+  z.object({ retry: z.literal(true) }).strict(),
+  z.object({ pass_limit: z.literal(true) }).strict(),
+  z
+    .object({
+      dispatcher: z
+        .object({
+          enabled: z.boolean().optional(),
+          n: z.number().int().optional(),
+          reconsider: z.boolean().optional(),
+          analyze: z.boolean().optional(),
+          engine: z.enum(["claude", "codex", "opencode"]).optional(),
+          model: z.string().max(200).nullable().optional(),
+          effort: z
+            .enum(["minimal", "low", "medium", "high", "xhigh", "max"])
+            .nullable()
+            .optional(),
+          prompt: z.string().max(16_000).nullable().optional(),
+          budget_usd: z.number().optional(),
+        })
+        .strict(),
+    })
+    .strict(),
+]);
 
 /** How long the list of a project's engines waits for the models the engines are being asked for. */
 const MODELS_WAIT_MS = 1_500;
@@ -3737,6 +3803,119 @@ export function createHandler(options: HandlerOptions): Handler {
     return json(200, { ok: true, ...(pause === undefined ? {} : { paused: pause }) });
   };
 
+  /** A project's analyzer (TASK-JVAR): it only annotates, so a paired device reads it and asks for it. */
+  const analysisRoute = async (
+    key: RouteKey,
+    request: WebRequest,
+    device: Device,
+    params: Record<string, string>,
+    redact: (text: string) => string,
+  ): Promise<WebResponse> => {
+    const analysis = options.analysis;
+    if (!analysis) return fail(404, "not_found", "This node has no analyzer.");
+    const id = params.id ?? "";
+    const who = callerOf(device, request);
+    try {
+      return await analysisAnswer(analysis, key, request, id, params, who, redact);
+    } catch (error) {
+      if (error instanceof NoSuchProject) {
+        return fail(404, "unknown_project", "The node does not serve this project now.");
+      }
+      throw error;
+    }
+  };
+
+  const queueRoute = async (
+    key: RouteKey,
+    request: WebRequest,
+    device: Device,
+    params: Record<string, string>,
+  ): Promise<WebResponse> => {
+    const queue = options.queue;
+    if (!queue) return fail(404, "not_found", "This node keeps no Queue.");
+    const id = params.id ?? "";
+    const who = callerOf(device, request);
+    try {
+      if (key === "GET /v1/projects/{id}/queue") {
+        return json(200, { ok: true, queue: await queue.view(id) });
+      }
+      const body = parseStrict(queueBody, request.body);
+      if (!body)
+        return fail(400, "bad_request", "The request does not say what to change in the queue.");
+      const answer = await queue.change(id, body, { by: "person", who });
+      options.audit(
+        "op" in body
+          ? `${who} changed the queue: ${body.op} ${body.keys.join(", ")}`
+          : "autostart" in body
+            ? `${who} changed Autostart (${Object.keys(body.autostart).sort().join(", ") || "nothing"})`
+            : "dispatcher" in body
+              ? `${who} changed the dispatcher (${Object.keys(body.dispatcher).sort().join(", ") || "nothing"})`
+              : "retry" in body
+                ? `${who} lifted the dispatcher's stop`
+                : "pass_limit" in body
+                  ? `${who} said to start past the engine's limit`
+                  : `${who} turned hold new tasks ${body.hold_new ? "on" : "off"}`,
+        id,
+      );
+      return json(200, { ok: true, queue: answer });
+    } catch (error) {
+      if (error instanceof NoSuchQueueProject) {
+        return fail(404, "unknown_project", "The node does not serve this project now.");
+      }
+      if (error instanceof QueueChanged)
+        return fail(409, "queue_changed", "The queue changed; look again.");
+      if (error instanceof KodelError) return fail(409, "refused", redactText(error.message));
+      throw error;
+    }
+  };
+
+  const analysisAnswer = async (
+    analysis: AnalyzerService,
+    key: RouteKey,
+    request: WebRequest,
+    id: string,
+    params: Record<string, string>,
+    who: string,
+    redact: (text: string) => string,
+  ): Promise<WebResponse> => {
+    switch (key) {
+      case "GET /v1/projects/{id}/analysis":
+        return json(200, { ok: true, analysis: redactAll(await analysis.view(id), redact) });
+      case "GET /v1/projects/{id}/analysis/{key}": {
+        const taskKey = params.key ?? "";
+        if (!TASK_KEY.test(taskKey)) return fail(400, "bad_request", "Which task?");
+        return json(200, { ok: true, ...redactAll(await analysis.task(id, taskKey), redact) });
+      }
+      case "POST /v1/projects/{id}/analysis/stop":
+        await analysis.stop(id);
+        options.audit(`${who} stopped the analyzer`, id);
+        return json(200, { ok: true });
+      case "POST /v1/projects/{id}/analysis": {
+        const body = parseStrict(analysisBody, request.body);
+        if (!body)
+          return fail(
+            400,
+            "bad_request",
+            "The request does not say what to analyze or which settings.",
+          );
+        try {
+          const view = await analysis.request(id, body, who);
+          options.audit(
+            "settings" in body
+              ? `${who} changed the analyzer's settings (${Object.keys(body.settings).sort().join(", ") || "nothing"})`
+              : `${who} asked the analyzer for ${body.analyze === "all" ? "the whole Backlog" : `${body.analyze.length} task(s)`}`,
+            id,
+          );
+          return json(200, { ok: true, analysis: redactAll(view, redact) });
+        } catch (error) {
+          if (error instanceof NoSuchProject) throw error;
+          return fail(409, "refused", redactText(messageOf(error)));
+        }
+      }
+    }
+    return fail(404, "not_found", "No such route.");
+  };
+
   const handle = async (request: WebRequest): Promise<WebResponse> => {
     // The project the request is for, once known: an error of its routes is redacted by its own rules too.
     let own: ((text: string) => string) | undefined;
@@ -3784,6 +3963,10 @@ export function createHandler(options: HandlerOptions): Handler {
       if (PLUGIN_DEV_ROUTES.has(key)) return await pluginDevRoute(key, request, device, params);
       if (!project) return fail(404, "unknown_project", "No project is served under this id.");
       own = project.redact;
+      if (ANALYSIS_ROUTES.has(key)) {
+        return await analysisRoute(key, request, device, params, project.redact);
+      }
+      if (QUEUE_ROUTES.has(key)) return await queueRoute(key, request, device, params);
       return await routesOf(project)(key, request, device, params);
     } catch (error) {
       const text = messageOf(error);

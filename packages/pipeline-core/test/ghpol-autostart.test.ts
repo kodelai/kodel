@@ -39,7 +39,7 @@ const input = (list: ServeTaskView[], over: Partial<ServeInput> = {}): ServeInpu
   now: 10_000_000,
   rules: {
     max_workers: 4,
-    max_runs: 4,
+    max_open: 4,
     stalled_after_s: 1800,
     start: [{ pipeline: "dev", match: { approval: "required" } }],
   },

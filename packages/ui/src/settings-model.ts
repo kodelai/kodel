@@ -20,7 +20,7 @@ export interface SettingsDraft {
   defaultCreate: string;
   /** The limits of the project's agents, as typed; `max` empty means no cap of the project. */
   max: string;
-  maxRuns: string;
+  maxOpen: string;
   maxParallel: string;
   /** Where the pipelines are kept (`pipelines.store`). */
   pipelines: PipelineStore;
@@ -42,7 +42,7 @@ export function draftOf(settings: ProjectSettings): SettingsDraft {
     defaultCreate: settings.tasks.default_create,
     // A node of an older build says nothing of the limits: its defaults.
     max: settings.agents?.max === undefined ? "" : String(settings.agents.max),
-    maxRuns: String(settings.agents?.max_runs ?? 1),
+    maxOpen: String(settings.agents?.max_open ?? 2),
     maxParallel: String(settings.agents?.max_parallel ?? 8),
     // A node of an older build keeps them in the project.
     pipelines: settings.pipelines?.store ?? "project",
@@ -84,7 +84,7 @@ export function draftProblem(draft: SettingsDraft): string | undefined {
 export function agentsProblem(draft: SettingsDraft): string | undefined {
   const ok =
     (draft.max === "" || LIMIT.test(draft.max)) &&
-    LIMIT.test(draft.maxRuns) &&
+    LIMIT.test(draft.maxOpen) &&
     LIMIT.test(draft.maxParallel);
   return ok
     ? undefined
@@ -96,7 +96,7 @@ export const sameDraft = (a: SettingsDraft, b: SettingsDraft): boolean =>
   a.prefix === b.prefix &&
   a.defaultCreate === b.defaultCreate &&
   a.max === b.max &&
-  a.maxRuns === b.maxRuns &&
+  a.maxOpen === b.maxOpen &&
   a.maxParallel === b.maxParallel &&
   a.pipelines === b.pipelines;
 
@@ -118,7 +118,7 @@ export function patchOf(saved: ProjectSettings, draft: SettingsDraft): ProjectSe
   }
   const agents: NonNullable<ProjectSettingsPatch["agents"]> = {};
   if (draft.max !== was.max) agents.max = draft.max === "" ? null : Number(draft.max);
-  if (draft.maxRuns !== was.maxRuns) agents.max_runs = Number(draft.maxRuns);
+  if (draft.maxOpen !== was.maxOpen) agents.max_open = Number(draft.maxOpen);
   if (draft.maxParallel !== was.maxParallel) agents.max_parallel = Number(draft.maxParallel);
   return {
     ...(Object.keys(tasks).length === 0 ? {} : { tasks }),

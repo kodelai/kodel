@@ -310,7 +310,7 @@ const settingsPatchSchema = z
     agents: z
       .object({
         max: z.number().int().min(1).max(AGENT_LIMIT_MAX).nullable().optional(),
-        max_runs: z.number().int().min(1).max(AGENT_LIMIT_MAX).optional(),
+        max_open: z.number().int().min(1).max(AGENT_LIMIT_MAX).optional(),
         max_parallel: z.number().int().min(1).max(AGENT_LIMIT_MAX).optional(),
       })
       .strict()
@@ -1269,7 +1269,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         return fail(
           400,
           "bad_request",
-          `only tasks.store (home or project), tasks.sources, tasks.default_create, agents.max, agents.max_runs, agents.max_parallel (1 to 64; max may be null), pipelines.store (home or project, with bring to copy the pipelines over), repositories (each name with its default_branch), sync.enabled and sync.interval_s (${SYNC_INTERVAL_MIN_S} to ${SYNC_INTERVAL_MAX_S}) and serve.start (rules of pipeline, engine and match) can be set here`,
+          `only tasks.store (home or project), tasks.sources, tasks.default_create, agents.max, agents.max_open, agents.max_parallel (1 to 64; max may be null), pipelines.store (home or project, with bring to copy the pipelines over), repositories (each name with its default_branch), sync.enabled and sync.interval_s (${SYNC_INTERVAL_MIN_S} to ${SYNC_INTERVAL_MAX_S}) and serve.start (rules of pipeline, engine and match) can be set here`,
         );
       }
       const found = await homeOf(id);
@@ -1327,7 +1327,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
             },
             agents: {
               ...(max === undefined ? {} : { max }),
-              max_runs: limits.max_runs ?? current.agents.max_runs,
+              max_open: limits.max_open ?? current.agents.max_open,
               max_parallel: limits.max_parallel ?? current.agents.max_parallel,
             },
             ...((parsed.data.pipelines?.store ?? current.pipelines.store) === undefined

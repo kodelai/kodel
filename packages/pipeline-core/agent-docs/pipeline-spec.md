@@ -13,17 +13,17 @@ between them. The engine runs the first node, decides itself whether it is done,
   success label. A node with no edge for its label ends the run.
 - A failed `command` or `human` node must have an edge for the failure label. A failed agent node with
   no edge for it is given back to the agent with the reason.
-- An edge's `when` must be a label its node can end with (`approved` on an agent node is refused), and an
-  edge from a node to itself is refused.
+- An edge's `when` must be a label its node can end with, and an edge from a node to
+  itself is refused.
 - Every node must be reachable from the first one.
 - Text fields may use `{{task}}` (the user's words), `{{task.slug}}` (a short file-name form of it),
-  `{{run.slug}}` (the name the agent gave the run when it started it, or one made from the task text:
-  lowercase letters, digits and dashes, at most 40 characters) and `{{run.start_date}}` (the UTC day the
+  `{{run.slug}}` (the run's name, given at its start or made from the task text: lowercase letters,
+  digits and dashes, at most 40 characters) and `{{run.start_date}}` (the UTC day the
   run started, `YYYY-MM-DD`). `{{task}}` is not allowed in a `command`: it is free input and would be
   injected into the shell; the others are safe there.
 - `{{run.slug}}` is a label, not an identity: two runs may have the same one. A path that must differ
   between runs (`docs/plans/{{run.start_date}}-{{run.slug}}.md`) is the pipeline's to make different.
-  In a dry run (`pipeline_plan`) there is no run yet, so `{{run.start_date}}` shows as `YYYY-MM-DD`.
+  In a dry run (`pipeline_plan`) `{{run.start_date}}` shows as `YYYY-MM-DD`.
 - Times (`timeout`, `expected_duration`) are in seconds, and `expected_duration` may not exceed `timeout`.
   `max_consecutive_failures` may not exceed `max_attempts`.
 - To write a literal `{{` in a text field, write `\{{`.
@@ -46,8 +46,7 @@ subagent started on the model (in Claude Code the Agent tool's `model`; the fami
 is what the tool takes), or, when the project works a fork's steps in parallel, start that step's worker
 on the model. `kodel report` then shows the model asked for and the models seen in the agent's logs, and
 says `match`, `mismatch` or `not observed`; it decides nothing. The value is a model id (letters, digits,
-`.`, `_`, `:`, `[`, `]`, `-`, at least one letter, at most 128 characters). A run written in run-state
-format 1 refuses a pipeline with such a step (`kodel migrate` is the way up).
+`.`, `_`, `:`, `[`, `]`, `-`, at least one letter, at most 128 characters).
 
 ## Forks: steps that run at the same time
 

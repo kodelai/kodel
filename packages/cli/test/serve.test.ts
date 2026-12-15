@@ -635,7 +635,7 @@ describe("t44 kodel serve --status", () => {
       expect(out).toContain(`serve: active (pid ${process.pid}, since`);
       expect(out).toContain(`state base:  ${stateDir}`);
       expect(out).toContain(
-        "limits:      working 0 (agents.max none, the executor's max_agents 4), sessions started by hand 0, alive 0, runs with a worker 0 of 1",
+        "limits:      working 0 (agents.max none, the executor's max_agents 4), sessions started by hand 0, alive 0, open runs 0 of 2 (0 wait for you)",
       );
       expect(out).toContain("rule 1:      pipeline one, approval required");
       // What the next cycle would do is not shown here (TASK-H9QP).
@@ -1144,7 +1144,7 @@ describe("t44 kodel serve --status with workers that stay alive at a wait (T-47)
     const settings = await readProjectSettings(home);
     await writeProjectSettings(home, {
       ...settings,
-      agents: { ...settings.agents, max: 1, max_runs: 3 },
+      agents: { ...settings.agents, max: 1, max_open: 3 },
     });
     const h = host();
     const launcher = new FakeLauncher();
@@ -1198,7 +1198,7 @@ describe("t44 kodel serve --status with workers that stay alive at a wait (T-47)
     // The worker at its gate is alive and holds no worker place; both runs hold a run place.
     const out = await status(h, launcher, launcher.started + 60_000);
     expect(out).toContain(
-      "limits:      working 1 (agents.max 1, the executor's max_agents 4), sessions started by hand 0, alive 2, runs with a worker 2 of 3",
+      "limits:      working 1 (agents.max 1, the executor's max_agents 4), sessions started by hand 0, alive 2, open runs 2 of 3 (1 wait for you)",
     );
     expect(out).not.toContain("stalled:");
     // It reads and writes nothing, and acts on nothing.
@@ -1212,10 +1212,16 @@ describe("t44 kodel serve --status with workers that stay alive at a wait (T-47)
       await record.writeCycle({
         state: "active",
         cycle_at: Date.now(),
-        counts: { workers: 1, alive: 2, max_workers: 1, runs: 2, max_runs: 3 },
+        counts: { workers: 1, alive: 2, max_workers: 1, waiting: 2, max_open: 3 },
       });
       const stored = JSON.parse(readFileSync(place.file, "utf8")) as { counts: unknown };
-      expect(stored.counts).toEqual({ workers: 1, alive: 2, max_workers: 1, runs: 2, max_runs: 3 });
+      expect(stored.counts).toEqual({
+        workers: 1,
+        alive: 2,
+        max_workers: 1,
+        waiting: 2,
+        max_open: 3,
+      });
     } finally {
       await record.release();
     }
@@ -1233,7 +1239,7 @@ describe("t44 kodel serve --status with workers that stay alive at a wait (T-47)
     );
     expect(out).not.toContain(`stalled:     kw-${waiting}`);
     expect(out).toContain(
-      "limits:      working 1 (agents.max 1, the executor's max_agents 4), sessions started by hand 0, alive 2, runs with a worker 2 of 3",
+      "limits:      working 1 (agents.max 1, the executor's max_agents 4), sessions started by hand 0, alive 2, open runs 2 of 3 (1 wait for you)",
     );
     // A daemon that started a moment ago has not watched it for that long: nothing is listed yet.
     const place = servePlace({ base: stateDir, root: dir });

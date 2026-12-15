@@ -385,7 +385,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
       }
     >(),
     /** The limits of each project's agents, as the node keeps them in the same settings. */
-    limits: new Map<string, { max?: number; max_runs: number; max_parallel: number }>(),
+    limits: new Map<string, { max?: number; max_open: number; max_parallel: number }>(),
     managers: new Map<string, FakeManager>(),
     /** By `<project>/<wid>`. */
     workers: new Map<string, FakeWorker>(),
@@ -981,7 +981,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
             sources: [{ kind: "local", name: "local", options: {} }],
             default_create: "local",
           };
-          const agents = state.limits.get(id) ?? { max_runs: 1, max_parallel: 8 };
+          const agents = state.limits.get(id) ?? { max_open: 1, max_parallel: 8 };
           return {
             ok: true,
             settings: { tasks, agents },
@@ -1006,7 +1006,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
               }[];
               default_create?: string;
             };
-            agents?: { max?: number | null; max_runs?: number; max_parallel?: number };
+            agents?: { max?: number | null; max_open?: number; max_parallel?: number };
           };
           const was = view().settings.tasks;
           const limits = view().settings.agents;
@@ -1015,7 +1015,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
           const asked = body.agents ?? {};
           if (
             !bounded(asked.max ?? undefined) ||
-            !bounded(asked.max_runs) ||
+            !bounded(asked.max_open) ||
             !bounded(asked.max_parallel)
           ) {
             return fail(400, "bad_request", "agents: each limit is 1 to 64");
@@ -1023,7 +1023,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
           const max = asked.max === undefined ? limits.max : (asked.max ?? undefined);
           state.limits.set(id, {
             ...(max === undefined ? {} : { max }),
-            max_runs: asked.max_runs ?? limits.max_runs,
+            max_open: asked.max_open ?? limits.max_open,
             max_parallel: asked.max_parallel ?? limits.max_parallel,
           });
           const prefix = body.tasks?.sources?.find((s) => s.kind === "local")?.prefix;
@@ -1162,7 +1162,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
             ...(t.key === "T-3"
               ? {
                   warnings: [
-                    { why: "full", reason: "serve.max_runs is reached: 3 of 3 runs are open" },
+                    { why: "full", reason: "serve.max_open is reached: 3 of 3 runs are open" },
                   ],
                 }
               : {}),

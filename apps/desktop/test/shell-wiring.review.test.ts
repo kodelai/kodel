@@ -41,12 +41,19 @@ const EVERYTHING = {
   node: { pid: 1, started: 0, build: "0.1.0", url: "", mcp: false, ask: false },
 };
 
-const LOCAL: NodeEntry = { id: "local", kind: "local", name: "This node", address: "" };
+const LOCAL: NodeEntry = {
+  id: "local",
+  kind: "local",
+  name: "This node",
+  address: "",
+  openElsewhere: false,
+};
 const REMOTE: NodeEntry = {
   id: "n-remote",
   kind: "remote",
   name: "Build box",
   address: "https://box.example:4317",
+  openElsewhere: false,
 };
 
 interface Fake {
@@ -65,6 +72,9 @@ interface Fake {
   nodes: NodeEntry[];
   current: string;
 }
+
+/** This machine's node is set up, and the app does not ask how to start. */
+const SETUP = { local: "on", onboarding: false, canStart: false } as const;
 
 function updateCheckOf(install: UpdateInstall, node: UpdateNode = "app"): UpdateCheck {
   return {
@@ -94,13 +104,13 @@ function fakeShellIpc(nodes: NodeEntry[] = [LOCAL], current = "local"): Fake {
       case "node_config":
         return { socket: "/test/node.sock", canStart: false };
       case "nodes_list":
-        return { current: fake.current, nodes: fake.nodes };
+        return { current: fake.current, nodes: fake.nodes, setup: SETUP };
       case "node_select": {
         const id = a.id as string;
         if (!fake.nodes.some((n) => n.id === id))
           throw { code: "NODE_UNKNOWN", message: `no node ${id}` };
         fake.current = id;
-        return { current: fake.current, nodes: fake.nodes };
+        return { current: fake.current, nodes: fake.nodes, setup: SETUP };
       }
       case "node_fetch":
         return {

@@ -85,8 +85,14 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/{id}/plugins/{plugin}/untrust"),
     // A person's sign-in to a plugin's own service (TASK-DRME); the service's callback is not the window's.
     json("POST", "/v1/projects/{id}/plugins/{plugin}/sign-in/{name}"),
-    json("POST", "/v1/projects/{id}/plugins/{plugin}/sign-in/{name}/finish"),
-    json("DELETE", "/v1/projects/{id}/plugins/{plugin}/sign-in/{name}"),
+    json(
+        "POST",
+        "/v1/projects/{id}/plugins/{plugin}/sign-in/{name}/finish",
+    ),
+    json(
+        "DELETE",
+        "/v1/projects/{id}/plugins/{plugin}/sign-in/{name}",
+    ),
     // The node's MCP connectors (TASK-YX58): its catalog, approvals, secrets, a project's grants.
     json("GET", "/v1/node/connectors"),
     json("POST", "/v1/node/connectors"),
@@ -215,6 +221,12 @@ pub const ROUTES: &[Route] = &[
     json("GET", "/v1/projects/{id}/workers/{wid}/task/draft"),
     json("POST", "/v1/projects/{id}/workers/{wid}/task"),
     json("GET", "/v1/projects/{id}/engines"),
+    json("GET", "/v1/projects/{id}/analysis"),
+    json("POST", "/v1/projects/{id}/analysis"),
+    json("POST", "/v1/projects/{id}/analysis/stop"),
+    json("GET", "/v1/projects/{id}/analysis/{key}"),
+    json("GET", "/v1/projects/{id}/queue"),
+    json("POST", "/v1/projects/{id}/queue"),
     json("GET", "/v1/projects/{id}/tasks"),
     json("POST", "/v1/projects/{id}/tasks"),
     json("GET", "/v1/projects/{id}/tasks/{key}"),

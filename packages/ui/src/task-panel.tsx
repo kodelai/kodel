@@ -7,6 +7,7 @@
  */
 import { type CardSlot, formatAge, type Session } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
+import { TaskAnalysis } from "./analyzer";
 import { ApproveButton } from "./approve";
 import { useClient } from "./context";
 import { Markdown, TitleText } from "./md";
@@ -209,6 +210,9 @@ export function TaskPanel(props: {
       <div class="ws-tp-body">
         {card.body ? <Markdown text={card.body} /> : <p class="ws-faint">No description.</p>}
       </div>
+      {card.state === "done" ? null : (
+        <TaskAnalysis key={`${project ?? ""}:${card.key}`} project={project} taskKey={card.key} />
+      )}
       {card.parent ||
       card.dependsOn?.length ||
       card.blocks?.length ||

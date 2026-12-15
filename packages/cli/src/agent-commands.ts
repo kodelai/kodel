@@ -314,6 +314,8 @@ export interface StartFlags {
   pipeline?: string;
   /** The engine of the agent; the default (claude) without it. */
   engine?: string;
+  /** How hard the agent of a run reasons (`--pipeline` only); the config's without it. */
+  effort?: string;
   name?: string;
   resume?: string;
   bg?: boolean;
@@ -930,6 +932,10 @@ export function registerAgentCommands(
     )
     .option("--pipeline <name>", "make a run of this pipeline with the prompt as its task")
     .option("--engine <name>", "the engine of the agent (claude unless given)")
+    .option(
+      "--effort <level>",
+      "with --pipeline: how hard the agent reasons, one its engine takes (engines.<name>.effort unless given)",
+    )
     .option("--name <name>", "a name to find the agent again by")
     .option("--resume <agent>", "continue the conversation of a finished agent, under its name")
     .option("--bg", "do not connect this terminal to it")

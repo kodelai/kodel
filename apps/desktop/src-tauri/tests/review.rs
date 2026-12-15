@@ -486,40 +486,40 @@ async fn review_a_closed_voice_frees_its_place() {
     let voices = Voices::default();
     let mut ids = Vec::new();
     for _ in 0..MAX_VOICES {
-        let id = voices.reserve("box").unwrap();
+        let id = voices.reserve("main", "box").unwrap();
         let (send, keep) = tokio::sync::mpsc::unbounded_channel();
         std::mem::forget(keep);
         let task = tokio::spawn(std::future::pending::<()>()).abort_handle();
         voices.insert(id, send, task).unwrap();
         ids.push(id);
     }
-    assert!(voices.reserve("box").is_err());
+    assert!(voices.reserve("main", "box").is_err());
     voices.close(ids[0]).unwrap();
     // Closing one that is gone is no error, and a closed one takes no more messages.
     voices.close(ids[0]).unwrap();
     assert!(voices.send(ids[0], Outgoing::Text("x".into())).is_err());
-    let id = voices.reserve("box").expect("a place again");
+    let id = voices.reserve("main", "box").expect("a place again");
     assert!(!ids.contains(&id), "ids are not reused");
-    voices.close_all();
+    voices.close_all("main");
 }
 
 #[test]
 fn review_reserving_a_voice_holds_its_place() {
     let voices = Voices::default();
     for _ in 0..MAX_VOICES {
-        voices.reserve("box").unwrap();
+        voices.reserve("main", "box").unwrap();
     }
-    assert!(voices.reserve("box").is_err());
+    assert!(voices.reserve("main", "box").is_err());
 }
 
 #[tokio::test]
 async fn review_a_voice_closed_while_it_opens_is_not_kept_and_a_node_s_voices_end() {
     let voices = Voices::default();
-    let opening = voices.reserve("box").unwrap();
-    let other = voices.reserve("local").unwrap();
+    let opening = voices.reserve("main", "box").unwrap();
+    let other = voices.reserve("main", "local").unwrap();
     // A place given back is free again.
     voices.release(other);
-    let other = voices.reserve("local").unwrap();
+    let other = voices.reserve("main", "local").unwrap();
     voices.close_for("box");
     let (send, _keep) = tokio::sync::mpsc::unbounded_channel();
     let task = tokio::spawn(std::future::pending::<()>());
@@ -534,7 +534,7 @@ async fn review_a_voice_closed_while_it_opens_is_not_kept_and_a_node_s_voices_en
     voices.insert(other, send, task.abort_handle()).unwrap();
     voices.close_for("local");
     assert!(matches!(outgoing.recv().await, Some(Outgoing::Close(1000))));
-    voices.close_all();
+    voices.close_all("main");
 }
 
 #[test]
@@ -1013,7 +1013,8 @@ fn review_a_node_whose_secret_cannot_be_removed_is_not_forgotten() {
     let err = block(remotes.forget(&node.id)).unwrap_err();
     assert_eq!(err.code, SECRET_STORE_LOCKED);
     assert_eq!(remotes.list().len(), 1);
-    assert_eq!(remotes.current(), node.id);
+    // Which window shows it is the windows' to say (`node/windows.rs`); the node itself is still there.
+    assert!(remotes.get(&node.id).is_ok());
 }
 
 #[test]

@@ -58,7 +58,7 @@ const saved: ProjectSettings = {
     sources: [{ kind: "local", name: "local", options: {}, create: "agent", transition: "agent" }],
     default_create: "local",
   },
-  agents: { max_runs: 1, max_parallel: 8 },
+  agents: { max_open: 1, max_parallel: 8 },
   pipelines: { store: "project", chosen: true },
 };
 
@@ -75,15 +75,15 @@ describe("review_settings the draft of a project's settings", () => {
       expect(draftProblem({ ...draft, prefix: bad })).toContain("2 to 10 capital letters");
     }
     // A bad prefix is said first; with a good one, the limits are checked.
-    expect(draftProblem({ ...draft, prefix: "x", maxRuns: "0" })).toContain("prefix");
-    expect(draftProblem({ ...draft, maxRuns: "0" })).toContain("1 to 64");
+    expect(draftProblem({ ...draft, prefix: "x", maxOpen: "0" })).toContain("prefix");
+    expect(draftProblem({ ...draft, maxOpen: "0" })).toContain("1 to 64");
   });
 
   test("review_settings_a_node_of_an_older_build_gets_the_defaults", () => {
     const old = { tasks: saved.tasks } as ProjectSettings;
     expect(draftOf(old)).toMatchObject({
       max: "",
-      maxRuns: "1",
+      maxOpen: "2",
       maxParallel: "8",
       pipelines: "project",
       prefix: "",

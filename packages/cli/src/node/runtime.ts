@@ -5,6 +5,7 @@
  * changes; the old one takes no new call and finishes the ones in hand.
  */
 import { realpathSync } from "node:fs";
+import { relative } from "node:path";
 import {
   createCheckoutSyncer,
   createHostDriver,
@@ -12,6 +13,7 @@ import {
   createRunGatherer,
   createServeDaemon,
   ensureProjectIdentity,
+  fileQueuePort,
   type LocalPipelineHost,
   liveUsersAmong,
   openTaskService,
@@ -21,6 +23,7 @@ import {
   readProjectSettings,
   realPath,
   resolveBase,
+  type ServeDispatchPort,
   type ServeRecordHandle,
   type ServeSlotsPort,
   type ServeTasksPort,
@@ -31,7 +34,7 @@ import {
   type WorkspaceOccupant,
 } from "@kodel-ai/local";
 import type { HostQueue, InboxItem, SessionListEntry } from "@kodel-ai/pipeline-core";
-import type { RegistryEntry } from "@kodel-ai/pipeline-core/node";
+import { DEFAULT_RUN_AGENTS, type RegistryEntry } from "@kodel-ai/pipeline-core/node";
 import type { ServeMemory } from "@kodel-ai/pipeline-core/serve";
 import { servePlaces } from "@kodel-ai/pipeline-core/serve";
 import { liveHandSessions } from "../host-limits";
@@ -84,6 +87,8 @@ export interface OpenRuntimeInput<S extends RuntimeScope> {
   webs: Map<string, NodeWebProject>;
   /** The host's queue of the node's executor; absent: the project counts its places alone. */
   queue?: HostQueue;
+  /** The node's Dispatcher for this project (TASK-NBWQ); absent: Autostart takes the Backlog's order. */
+  dispatch?: ServeDispatchPort;
 }
 
 /** Every string of a value through the project's redaction: what leaves the process is redacted. */
@@ -234,9 +239,23 @@ export async function openProjectRuntime<S extends RuntimeScope>(
         root,
         storeRoot: dataDir,
         host,
-        launcher: serveLauncherOf(launcher),
+        // The limit line of an agent's feed and a failed launch's words go through the project's own redaction.
+        launcher: serveLauncherOf(launcher, { redact: built.redact }),
+        redact: built.redact,
         ...(tasks === undefined ? {} : { tasks }),
         ...(slots === undefined ? {} : { slots }),
+        ...(input.dispatch === undefined ? {} : { dispatch: input.dispatch }),
+        // The node keeps the project's Queue: only its members start, and Autostart refills it (TASK-NBWQ).
+        // The project's folder under this node's own state base, whatever the environment names (a node given its
+        // base by `--state` or a test): the Queue is never written outside it.
+        queue: fileQueuePort(input.base, async () =>
+          relative(
+            input.base,
+            (await projectHome(root, { ...input.environment, KODEL_STATE_DIR: input.base })).folder,
+          )
+            .split("\\")
+            .join("/"),
+        ),
         record,
         log: input.log,
         version: input.version,
@@ -246,13 +265,21 @@ export async function openProjectRuntime<S extends RuntimeScope>(
     async report() {
       if (queue === undefined || launcher === undefined) return;
       // What the project has at work without a serve cycle: its runs' agents that work and its live sessions.
-      reports ??= createRunGatherer({ host, launcher: serveLauncherOf(launcher), now: Date.now });
+      reports ??= createRunGatherer({
+        host,
+        launcher: serveLauncherOf(launcher, { redact: built.redact }),
+        now: Date.now,
+      });
       const gathered = await reports.gather();
       const limits = await readAgentLimits(root, input.environment);
+      // As a cycle counts: without a cap of the person's, one agent of a run and no session counted (TASK-NBWQ).
+      const own = limits.limits.max;
       queue.report(entry.id, {
-        working: servePlaces(gathered.runs, gathered.unreadable).workers + (await sessions()),
+        working:
+          servePlaces(gathered.runs, gathered.unreadable).workers +
+          (own === undefined ? 0 : await sessions()),
         wanted: 0,
-        ...(limits.limits.max === undefined ? {} : { cap: limits.limits.max }),
+        cap: own ?? DEFAULT_RUN_AGENTS,
       });
     },
     async drive() {
