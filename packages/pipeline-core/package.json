@@ -13,6 +13,7 @@
     "./plugins": "./src/plugins/index.ts",
     "./serve": "./src/serve/index.ts",
     "./settings": "./src/settings/index.ts",
+    "./settings/topics": "./src/settings/topics.ts",
     "./queue": "./src/queue/index.ts"
   },
   "dependencies": {

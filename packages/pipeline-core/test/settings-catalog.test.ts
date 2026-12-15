@@ -6,13 +6,11 @@ import {
   encodeSettingsProposal,
   resolveSetting,
   SETTINGS,
-  SETTINGS_TOPICS,
   type SettingsProposal,
   settingId,
-  settingsTopic,
-  settingsTopicIndex,
   settingValueProblem,
 } from "../src/settings";
+import { SETTINGS_TOPICS, settingsTopic, settingsTopicIndex } from "../src/settings/topics";
 
 describe("the settings catalog (TASK-9W9E)", () => {
   test("9w9e_every_setting_has_one_id_and_a_default_its_schema_takes", () => {
