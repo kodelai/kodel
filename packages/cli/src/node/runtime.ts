@@ -246,8 +246,13 @@ export async function openProjectRuntime<S extends RuntimeScope>(
         ...(slots === undefined ? {} : { slots }),
         ...(input.dispatch === undefined ? {} : { dispatch: input.dispatch }),
         // The node keeps the project's Queue: only its members start, and Autostart refills it (TASK-NBWQ).
+        // The project's folder under this node's own state base, whatever the environment names (a node given its
+        // base by `--state` or a test): the Queue is never written outside it.
         queue: fileQueuePort(input.base, async () =>
-          relative(input.base, (await projectHome(root, input.environment)).folder)
+          relative(
+            input.base,
+            (await projectHome(root, { ...input.environment, KODEL_STATE_DIR: input.base })).folder,
+          )
             .split("\\")
             .join("/"),
         ),

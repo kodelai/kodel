@@ -48,7 +48,7 @@ export function registerQueueCommands(program: Command, ctx: QueueContext): void
   const queue = program
     .command("queue")
     .description(
-      "The project's Queue: the tasks the node starts from the top, and its Autostart (reading is open to agents)",
+      "The project's Queue: what the node starts next, from the top, and its Autostart (reading is open to agents)",
     )
     .option("--json", "print the record as JSON")
     .action(async (opts: { json?: boolean }) => {

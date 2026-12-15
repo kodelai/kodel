@@ -1049,7 +1049,13 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       }
       // With a Queue the tasks are read even when nothing can start here: the board shows the Queue all the same.
       if ((env.ok || deps.queue !== undefined) && source !== undefined) {
-        const listed = await source.read(serve.start);
+        // Read only for the board when nothing can start: a read that fails then is the board's loss, never the cycle's.
+        const listed = env.ok
+          ? await source.read(serve.start)
+          : await source.read(serve.start).catch((error: unknown) => ({
+              ok: false as const,
+              reason: messageOf(error),
+            }));
         if (listed.ok) {
           tasks = {
             list: listed.list,
@@ -1063,7 +1069,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
               : { priority_places: listed.priority_places }),
             ...(listed.graph === undefined ? {} : { graph: listed.graph }),
           };
-        } else {
+        } else if (env.ok) {
           env = { ok: false, reason: listed.reason };
         }
       }
