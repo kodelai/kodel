@@ -1,12 +1,13 @@
 /**
- * The shell tells when the open node runs another release of kodel than the app (`node/build.ts`): a hint at the foot
- * of the left column, and the node's screens open all the same.
+ * The shell tells when the open node runs another release of kodel than the app (`node/build.ts`): a yellow mark at the
+ * node switch at the top of the left column and at the node in its menu, which says what differs on hover and opens the
+ * screen where the older side is updated; the node's screens open all the same.
  */
 import "./setup-window.ts";
 import { installMiniDom } from "./mini-dom.ts";
 
 const { body } = installMiniDom("#/");
-// The theme button at the foot of the left column, where the hint is, draws on the root element.
+// The theme button at the foot of the left column draws on the root element.
 const doc = globalThis.document as unknown as { documentElement?: unknown };
 doc.documentElement ??= { dataset: {} };
 
@@ -30,7 +31,7 @@ const EVERYTHING = {
 };
 
 /** A window whose app runs kodel `app`, on a node that runs `build`. */
-function fakeShellIpc(app: string, build: string) {
+function fakeShellIpc(app: string, build: string, own?: string) {
   mockIPC((cmd, args) => {
     const a = (args ?? {}) as Record<string, unknown>;
     switch (cmd) {
@@ -40,6 +41,7 @@ function fakeShellIpc(app: string, build: string) {
         return {
           current: "local",
           nodes: [{ id: "local", kind: "local", name: "This node", address: "" }],
+          setup: { local: "on", onboarding: false, canStart: false },
         };
       case "node_fetch": {
         const request = a.request as { path: string };
@@ -68,7 +70,7 @@ function fakeShellIpc(app: string, build: string) {
       case "cli_command_status":
         return { state: "installed", path: "/usr/local/bin/kodel" };
       case "kodel_version":
-        return { version: app };
+        return own === undefined ? { version: app } : { version: app, app: own };
       default:
         return null;
     }
@@ -91,16 +93,21 @@ afterEach(() => {
   clearMocks();
 });
 
-test("a node of an older release is told at the foot, and its screens open", async () => {
+test("a node of an older release is told under the node switch, and its screens open", async () => {
   fakeShellIpc("0.1.0-beta.3", "0.1.0-beta.2+3f4e38d");
   render(h(Shell, null), root);
-  await until("the hint", () => body.find("#node-build-hint") !== undefined);
+  await until("the flag", () => body.find("#node-build-flag") !== undefined);
   expect(state()).toBe("ready");
-  const hint = body.find("#node-build-hint");
-  expect(hint?.getAttribute("data-update")).toBe("node");
-  expect(hint?.textContent).toContain(
-    "This node runs kodel 0.1.0-beta.2, and this app 0.1.0-beta.3",
+  expect(body.find("#node-build-flag")?.getAttribute("data-update")).toBe("node");
+  expect(body.find("#node-build-flag")?.getAttribute("title")).toContain(
+    "The node runs an older kodel (0.1.0-beta.2) than this app (0.1.0-beta.3)",
   );
+  body.find("#ws-node-switch")?.fire("click");
+  await until("the mark in the menu", () => body.find("#node-build-hint") !== undefined);
+  expect(body.find("#node-build-hint")?.getAttribute("data-update")).toBe("node");
+  body.find("#node-build-hint")?.fire("click");
+  expect(location.hash).toBe("#/node/kodel");
+  location.hash = "#/";
 });
 
 test("a node of the app's own release is not told about", async () => {
@@ -112,5 +119,21 @@ test("a node of the app's own release is not told about", async () => {
     () => body.find("#kodel-status")?.getAttribute("data-state") === "ok",
   );
   await new Promise((r) => setTimeout(r, 50));
+  expect(body.find("#node-build-flag")).toBeUndefined();
+  body.find("#ws-node-switch")?.fire("click");
+  await until("the menu", () => body.find("#ws-node-menu") !== undefined);
   expect(body.find("#node-build-hint")).toBeUndefined();
+});
+
+test("a build from source is compared by its own release, not by the kodel of the PATH", async () => {
+  // The window and the node were built from one checkout (0.1.0); the kodel the app found is a beta installed apart.
+  fakeShellIpc("0.1.0-beta.1", "0.1.0+3f4e38d", "0.1.0");
+  render(h(Shell, null), root);
+  await until("the node ready", () => state() === "ready");
+  await until(
+    "the app's kodel",
+    () => body.find("#kodel-status")?.getAttribute("data-state") === "ok",
+  );
+  await new Promise((r) => setTimeout(r, 50));
+  expect(body.find("#node-build-flag")).toBeUndefined();
 });
