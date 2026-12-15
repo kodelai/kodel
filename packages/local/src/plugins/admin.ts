@@ -18,6 +18,7 @@ import {
   LOCAL_SOURCE,
   type ProjectSettings,
   type StoredSelection,
+  sourcePrefixes,
   type TaskSourcePolicy,
   type TaskSourceSettings,
 } from "@kodel-ai/pipeline-core/node";
@@ -123,6 +124,10 @@ export interface PluginStatus {
   query?: boolean;
   /** The sign-ins of its own its manifest describes (`oauth`, TASK-DRME), and whether the person signed in to each. */
   sign_ins?: PluginSignInView[];
+  /** Its tracker holds several spaces or projects, each a key prefix the person picks (TASK-DRME). */
+  multi_prefix?: boolean;
+  /** Every prefix of the source now: `prefix`, then `prefixes`. */
+  key_prefixes?: string[];
 }
 
 const entryOf = (source: TaskSourceSettings): PluginEntry => ({
@@ -165,6 +170,7 @@ export async function pluginStatuses(place: PluginPlace): Promise<PluginStatus[]
       from: source.from ?? "",
       state: "broken",
       options: source.options,
+      key_prefixes: sourcePrefixes(source),
       policies: effectivePolicies(kept.sources[source.kind], source, defaultAutostart(source.kind)),
     };
     try {
@@ -174,6 +180,7 @@ export async function pluginStatuses(place: PluginPlace): Promise<PluginStatus[]
       if (manifest.options) status.options_schema = manifest.options;
       status.labels = manifest.tasks?.capabilities.labels === true;
       status.query = manifest.tasks?.capabilities.query === true;
+      if (manifest.tasks?.capabilities.prefixes === true) status.multi_prefix = true;
       status.secrets = await place.secrets.status(manifest.env);
       if (manifest.oauth !== undefined) {
         status.sign_ins = await pluginSignIns(place.base, manifest.id, manifest.oauth);
@@ -309,8 +316,10 @@ async function addedSource(
       previous?.prefix ??
       defaultPrefix(
         id,
-        others.map((s) => s.prefix ?? (s.kind === "local" ? "TASK" : "")),
+        others.flatMap((s) => sourcePrefixes(s)),
       ),
+    // A source's spaces or projects (TASK-DRME) stay with it when it is added again or updated.
+    ...(previous?.prefixes === undefined ? {} : { prefixes: previous.prefixes }),
     options: input.options ?? previous?.options ?? {},
     from: formatFrom(from),
   };
@@ -385,6 +394,40 @@ export async function setPluginOptions(
       throw new KodelError("PLUGIN_NOT_FOUND", `no source of this project is the plugin "${id}"`);
     const next = { ...source, options };
     await place.store.inspect(place.project, id, entryOf(next));
+    return {
+      ...settings,
+      tasks: {
+        ...settings.tasks,
+        sources: settings.tasks.sources.map((s) => (s.kind === kind ? next : s)),
+      },
+    };
+  });
+  const status = (await pluginStatuses(place)).find((s) => s.id === id);
+  if (!status) throw new KodelError("PLUGIN_NOT_FOUND", `plugin "${id}" cannot be read back`);
+  return status;
+}
+
+/**
+ * Set the prefixes of a plugin's source (TASK-DRME): `prefix`, the one its new tasks carry, and `prefixes`, the others
+ * (a tracker's spaces or projects). A prefix another source has is refused by the settings' own check, so the file is
+ * never written with a key two sources could own. Like options, they are part of what the person trusted.
+ */
+export async function setSourcePrefixes(
+  place: PluginPlace,
+  id: string,
+  prefixes: { prefix: string; prefixes: string[] },
+): Promise<PluginStatus> {
+  const kind = pluginKind(id);
+  await updateProjectSettings(place.home, async (settings) => {
+    const source = settings.tasks.sources.find((s) => s.kind === kind);
+    if (!source)
+      throw new KodelError("PLUGIN_NOT_FOUND", `no source of this project is the plugin "${id}"`);
+    const { prefixes: _old, ...rest } = source;
+    const next: TaskSourceSettings = {
+      ...rest,
+      prefix: prefixes.prefix,
+      ...(prefixes.prefixes.length === 0 ? {} : { prefixes: prefixes.prefixes }),
+    };
     return {
       ...settings,
       tasks: {

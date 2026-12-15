@@ -58,7 +58,7 @@ async function serviceWith(select: SourceSelection | undefined, options: MemoryT
     me: "octodev",
     ...options,
   });
-  const other = new MemoryTaskAdapter({});
+  const other = new MemoryTaskAdapter({ keyPrefix: "OTH" });
   const service = new TaskService([
     { name: "tracker", adapter: tracker, prefix: "MEM", ...(select ? { select } : {}) },
     { name: "other", adapter: other, prefix: "OTH" },

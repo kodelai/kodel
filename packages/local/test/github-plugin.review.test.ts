@@ -84,6 +84,7 @@ function harness(
   const host: PluginHost = {
     options: opts.options ?? { api_url: API },
     prefix: opts.prefix ?? "GH",
+    prefixes: [opts.prefix ?? "GH"],
     env: () => undefined,
     fetch: fakeFetch as unknown as typeof fetch,
     credentials: { get: async () => token },

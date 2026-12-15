@@ -10781,6 +10781,30 @@ body:has(.ws.phone) {
   color: var(--ws-ink);
 }
 
+/* The spaces of a tracker a source holds (TASK-DRME): one per line, its key prefix first. */
+.ws-src-spaces {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 6px 12px;
+}
+.ws-src-space {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+}
+.ws-src-space input {
+  flex: none;
+  width: auto;
+  margin: 0;
+}
+.ws-src-space > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* The analyzer of a project (TASK-JVAR): its line under the Backlog's title and its word on a card. */
 .ws-ahead-stop {
   margin: 4px 2px;

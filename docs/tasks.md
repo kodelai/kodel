@@ -82,6 +82,14 @@ beside it as one more entry of `tasks.sources`, not in its place.
   bare number) is asked of every source, and one that two sources know is refused rather than guessed: give
   the whole key. `task_get`, `task_update`, `task_schema` with a key, `kodel task approve` and a run's
   `task_key` all go to the source that owns the key.
+- **A tracker of several spaces** (TASK-DRME): one source may hold several prefixes, a tracker's spaces or projects
+  (ORION's `MDA` and `OSA`, Jira's projects): `prefix`, the one of the tasks kodel makes there, and `prefixes`, the
+  others (`prefixes: [OSA, VTB]`, at most 20). Every prefix of every source is one source's, the local tracker's
+  default `TASK` included: settings that give one twice are refused, naming both. A key with any of them goes to that
+  source, and the tracker is given them all and holds no task outside them. A key a source hands back with another
+  source's prefix is never taken for its task: a list leaves it out with a problem, and a key resolves to the source
+  whose prefix it has. The person picks them in the source's card ("Spaces", from what the tracker offers); they are
+  part of what the person trusted, so a change turns a third-party plugin off until it is trusted again.
 - **A list is every source.** `task_list` (and `kodel task list`, the board, `kodel daemon`) reads the sources one
   after another, in the order of the settings, each in its own order; every task carries `source`. The cursor
   of a page names the source it stopped in (`<source>:<that source's cursor>`), so an answer may be cut at the

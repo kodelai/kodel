@@ -525,7 +525,9 @@ function ValueChooser(props: {
 
 /**
  * "N of M issues" for the filters as they are now: asked half a second after the last change, one question at a
- * time, an older answer dropped. A refusal keeps the last number, greyed, with what the tracker said.
+ * time, an older answer dropped. While a newer question waits, the last number stays greyed with "counting…": a
+ * tracker may take many seconds, and a bare old number would read as the count of the filters on the screen. A
+ * refusal keeps the last number, greyed, with what the tracker said.
  */
 function MatchCounter(props: {
   project: string;
@@ -539,22 +541,29 @@ function MatchCounter(props: {
   const key = JSON.stringify(where);
   const [count, setCount] = useState<SourceCountView | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
+  const [pending, setPending] = useState(false);
   const asked = useRef(0);
   useEffect(() => {
     // Every change ends the question before it, a half-edited form too: an answer still on its way would show the
     // count of filters that are no longer there.
     const id = ++asked.current;
-    if (!props.valid) return;
+    if (!props.valid) {
+      setPending(false);
+      return;
+    }
+    setPending(true);
     const timer = setTimeout(() => {
       api.sourceQueryCount(props.project, props.target, where).then(
         (c) => {
           if (id !== asked.current) return;
           setCount(c);
           setError(undefined);
+          setPending(false);
         },
         (e) => {
           if (id !== asked.current) return;
           setError(messageOf(e));
+          setPending(false);
         },
       );
     }, 500);
@@ -562,7 +571,8 @@ function MatchCounter(props: {
   }, [key, props.valid, JSON.stringify(props.target)]);
   return (
     <span
-      class={`ws-src-count${error !== undefined || !props.valid ? " stale" : ""}`}
+      class={`ws-src-count${error !== undefined || !props.valid || (pending && count !== undefined) ? " stale" : ""}`}
+      aria-busy={pending}
       id="ws-source-count"
       title={error ?? ""}
     >
@@ -571,7 +581,10 @@ function MatchCounter(props: {
           ? "Counting…"
           : ""
         : countWords(count, props.noun)}
-      {error !== undefined ? <span class="ws-src-help"> {shortError(error)}</span> : null}
+      {pending && count !== undefined ? <span class="ws-src-help"> counting…</span> : null}
+      {error !== undefined && !pending ? (
+        <span class="ws-src-help"> {shortError(error)}</span>
+      ) : null}
     </span>
   );
 }

@@ -54,6 +54,7 @@ import {
   trackerTiles,
 } from "./source-form-model";
 import { SelectionBlocks, useSourceFields } from "./source-selection";
+import { prefixesOf, SourceSpaces, spacesProblem, useSpaceOptions } from "./source-spaces";
 import { Switch } from "./ui";
 import { settingsHash } from "./workspace-model";
 
@@ -270,8 +271,15 @@ export function PluginsSection(props: { project: string }) {
                 {...(open.doctor === undefined ? {} : { doctor: open.doctor })}
                 labels={open.plugin.labels === true}
                 busy={busy}
-                onSave={async (input, options, selection) => {
+                taken={takenPrefixes(view.plugins, open.plugin?.id)}
+                onSave={async (input, options, selection, prefixes) => {
                   const p = open.plugin as PluginView;
+                  if (prefixes !== undefined) {
+                    const failed = await act(() =>
+                      api.setPluginPrefixes(project, p.id, prefixes.prefix, prefixes.prefixes),
+                    );
+                    if (failed !== undefined) return failed;
+                  }
                   if (selection !== undefined) {
                     const failed = await act(() =>
                       api.setSourceSelection(project, p.source, selection),
@@ -359,7 +367,10 @@ function SourceCard(props: {
     input: SourcePoliciesInput | undefined,
     options?: Record<string, unknown>,
     selection?: SourceSelectionView,
+    prefixes?: { prefix: string; prefixes: string[] },
   ): Promise<string | undefined>;
+  /** The prefixes of the project's other sources, by prefix: the source's name (TASK-DRME). */
+  taken?: ReadonlyMap<string, string>;
   onTrust?(hashes: PluginSummaryView["hashes"]): Promise<string | undefined>;
   onUntrust?(): Promise<string | undefined>;
   onUpdate?(): Promise<string | undefined>;
@@ -394,6 +405,12 @@ function SourceCard(props: {
   const queried = useSourceFields(props.project, filters ? target : undefined);
   const savedForm = formOf(props.source.select);
   const [form, setForm] = useState<SelectionForm>(savedForm);
+  // A tracker of several spaces (TASK-DRME): the person picks which this source holds.
+  const multi = p?.multi_prefix === true && p.state === "trusted";
+  const spaceOptions = useSpaceOptions(props.project, multi ? props.source.name : undefined);
+  const savedSpaces = p?.key_prefixes ?? [];
+  const [spaces, setSpaces] = useState<string[]>(savedSpaces);
+  const taken = props.taken ?? new Map<string, string>();
 
   const reset = () => {
     setForm(formOf(props.source.select));
@@ -404,12 +421,14 @@ function SourceCard(props: {
     setMatch(was.match);
     setStatus(was.status);
     setTexts(initialTexts());
+    setSpaces(p?.key_prefixes ?? []);
     setError(undefined);
   };
   useEffect(reset, [
     JSON.stringify(policies),
     JSON.stringify(p?.options ?? {}),
     JSON.stringify(props.source.select ?? {}),
+    JSON.stringify(p?.key_prefixes ?? []),
   ]);
 
   const autostart = autostartOf(choice, labels, match, status);
@@ -423,17 +442,21 @@ function SourceCard(props: {
     options !== undefined && JSON.stringify(options) !== JSON.stringify(p?.options ?? {});
   const selectionChanged = filters && formChanged(form, savedForm);
   const problems = filters ? formProblems(form, queried.fields) : {};
-  const dirty = policiesChanged || optionsChanged || selectionChanged;
+  const spacesChanged = multi && JSON.stringify(spaces) !== JSON.stringify(savedSpaces);
+  const spacesWhy = spacesChanged ? spacesProblem(spaces, taken) : undefined;
+  const dirty = policiesChanged || optionsChanged || selectionChanged || spacesChanged;
   const why =
     autostart === undefined
       ? "Name at least one label"
-      : selectionChanged && Object.keys(problems).length > 0
-        ? "A filter needs attention"
-        : !dirty
-          ? "Nothing changed"
-          : props.busy
-            ? "Saving…"
-            : undefined;
+      : spacesWhy !== undefined
+        ? spacesWhy
+        : selectionChanged && Object.keys(problems).length > 0
+          ? "A filter needs attention"
+          : !dirty
+            ? "Nothing changed"
+            : props.busy
+              ? "Saving…"
+              : undefined;
   const builtin = p?.from === BUILTIN_GITHUB;
   const locked = readOnly(create, transition);
   const badge = sourceBadge(p, props.doctor);
@@ -560,10 +583,20 @@ function SourceCard(props: {
               policiesChanged ? { create, transition, autostart } : undefined,
               optionsChanged ? options : undefined,
               selectionChanged ? storedOf(form, queried.fields) : undefined,
+              spacesChanged ? prefixesOf(spaces) : undefined,
             ),
           );
         }}
       >
+        {multi ? (
+          <SourceSpaces
+            options={spaceOptions.options}
+            error={spaceOptions.error}
+            chosen={spaces}
+            taken={taken}
+            onChange={setSpaces}
+          />
+        ) : null}
         {filters ? (
           <SelectionBlocks
             project={props.project}
@@ -780,6 +813,19 @@ function SourceCard(props: {
       </form>
     </article>
   );
+}
+
+/** The prefixes the project's other plugin sources hold, by prefix: the source's name (TASK-DRME). */
+function takenPrefixes(
+  plugins: readonly PluginView[],
+  self: string | undefined,
+): Map<string, string> {
+  const taken = new Map<string, string>();
+  for (const other of plugins) {
+    if (other.id === self) continue;
+    for (const prefix of other.key_prefixes ?? []) taken.set(prefix, other.source);
+  }
+  return taken;
 }
 
 function Notice(props: { tone: "bad" | "wait"; children: ComponentChildren }) {

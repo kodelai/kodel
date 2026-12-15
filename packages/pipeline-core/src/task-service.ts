@@ -85,6 +85,8 @@ export interface TaskSource {
   adapter: TaskAdapter;
   /** The part of its keys before the dash; a key with it is routed here without asking the others. */
   prefix?: string;
+  /** More prefixes of its keys (TASK-DRME): a tracker's spaces or projects; routed here like `prefix`. */
+  prefixes?: readonly string[];
   /** Who may create tasks here; `agent` when absent. */
   create?: TaskSourcePolicy;
   /** Who may move the status of its tasks; `agent` when absent. */
@@ -107,6 +109,8 @@ export interface TaskSourceInfo {
   name: string;
   kind: string;
   prefix?: string;
+  /** Its other prefixes, when it has some (TASK-DRME). */
+  prefixes?: string[];
   capabilities: TaskAdapterCapabilities;
   default_create: boolean;
   create: TaskSourcePolicy;
@@ -148,6 +152,8 @@ export function unionCapabilities(
 }
 
 const PREFIX_OF = /^([A-Za-z][A-Za-z0-9_]*)-/;
+/** How many spaces or projects a tracker may offer a source's form (`keyPrefixOptions`). */
+const PREFIX_OPTIONS_MAX = 200;
 const CURSOR = /^([a-z][a-z0-9_-]{0,31}):(.*)$/s;
 
 /** A short tag of a selection (FNV-1a): a cursor made under one selection is not taken under another. */
@@ -353,6 +359,7 @@ export class TaskService {
       name: source.name,
       kind: source.adapter.kind,
       ...(source.prefix === undefined ? {} : { prefix: source.prefix }),
+      ...(source.prefixes?.length ? { prefixes: [...source.prefixes] } : {}),
       capabilities: this.capsOf(source),
       default_create: source.name === this.defaultCreate,
       create: source.create ?? "agent",
@@ -598,16 +605,17 @@ export class TaskService {
    * source alone; anything else of every source, and two that know it are an error, not a guess.
    */
   private async locate(typed: string): Promise<{ source: TaskSource; key: string } | undefined> {
-    const prefix = PREFIX_OF.exec(typed)?.[1]?.toUpperCase();
-    const owner =
-      prefix === undefined
-        ? undefined
-        : this.sources.find((source) => source.prefix?.toUpperCase() === prefix);
+    const prefix = PREFIX_OF.exec(typed)?.[1];
+    const owner = prefix === undefined ? undefined : this.ownerOfPrefix(prefix);
     const asked = owner === undefined ? this.sources : [owner];
     const found: { source: TaskSource; key: string }[] = [];
     for (const source of asked) {
       const key = await this.call(source, (o) => source.adapter.resolveKey(typed, o));
-      if (key !== undefined) found.push({ source, key: checkResolvedKey(key) });
+      if (key === undefined) continue;
+      const checked = checkResolvedKey(key);
+      // A source never answers for a key whose prefix is another source's (TASK-DRME): that task is the other one's.
+      if (this.foreign(source, checked)) continue;
+      found.push({ source, key: checked });
     }
     if (found.length > 1) {
       throw new KodelError(
@@ -616,6 +624,22 @@ export class TaskService {
       );
     }
     return found[0];
+  }
+
+  /** The source whose prefix (or one of whose prefixes) this is, without case. */
+  private ownerOfPrefix(prefix: string): TaskSource | undefined {
+    const wanted = prefix.toUpperCase();
+    return this.sources.find((source) =>
+      [source.prefix, ...(source.prefixes ?? [])].some((p) => p?.toUpperCase() === wanted),
+    );
+  }
+
+  /** Whether a key a source handed back carries the prefix of another source. */
+  private foreign(source: TaskSource, key: string): boolean {
+    const prefix = PREFIX_OF.exec(key)?.[1];
+    if (prefix === undefined) return false;
+    const owner = this.ownerOfPrefix(prefix);
+    return owner !== undefined && owner !== source;
   }
 
   private async resolve(
@@ -957,6 +981,22 @@ export class TaskService {
     const over = answer.tasks.length > filter.limit;
     let kept = over ? answer.tasks.slice(0, filter.limit) : answer.tasks;
     if (own.where !== undefined) kept = kept.filter((task) => this.meets(task, own.where ?? []));
+    // A key with another source's prefix is that source's task, never this one's (TASK-DRME): it is left out and said.
+    const foreign = kept.filter((task) => this.foreign(source, task.key));
+    if (foreign.length > 0) kept = kept.filter((task) => !this.foreign(source, task.key));
+    const strays: TaskProblem[] =
+      foreign.length === 0
+        ? []
+        : [
+            {
+              message: `${this.label(source)} returned ${foreign
+                .slice(0, 3)
+                .map((t) => redactText(t.key))
+                .join(
+                  ", ",
+                )}${foreign.length > 3 ? " and more" : ""}, keys of another source; they are left out`,
+            },
+          ];
     const marked = this.kept(source)
       ? await Promise.all(kept.map((task) => this.summaryWithRecord(source, task)))
       : kept;
@@ -964,7 +1004,7 @@ export class TaskService {
     return {
       tasks: marked.map((task) => this.withBlocked(source, task)),
       truncated: answer.truncated || over,
-      problems: [...selected.problems, ...answer.problems].map((p) => ({
+      problems: [...selected.problems, ...answer.problems, ...strays].map((p) => ({
         ...p,
         source: source.name,
       })),
@@ -1143,6 +1183,37 @@ export class TaskService {
       }
     }
     return { tasks, truncated, problems, narrowed };
+  }
+
+  /**
+   * The spaces or projects a source could hold, by key prefix (TASK-DRME), for the person to choose from in its form.
+   * What the tracker says is checked: a value that is not a key prefix is left out.
+   */
+  keyPrefixOptions(input: { source: string }): Promise<ToolResult> {
+    return this.guarded(async () => {
+      const source = this.sources.find((s) => s.name === input.source);
+      if (source === undefined) {
+        throw new KodelError(
+          "INVALID_ARGUMENTS",
+          `there is no task source "${redactText(input.source)}"`,
+        );
+      }
+      const read = source.adapter.keyPrefixOptions;
+      if (source.adapter.capabilities.prefixes !== true || read === undefined) {
+        throw new KodelError("TASK_UNSUPPORTED", `${this.label(source)} holds one space of keys`);
+      }
+      const values = await this.call(source, (o) => read.call(source.adapter, o));
+      const options = (Array.isArray(values) ? values : [])
+        .filter(
+          (v) =>
+            typeof v?.id === "string" &&
+            /^[A-Z][A-Z0-9_]{0,31}$/.test(v.id) &&
+            typeof v.name === "string",
+        )
+        .slice(0, PREFIX_OPTIONS_MAX)
+        .map((v) => ({ id: v.id, name: v.name.slice(0, TASK_LIMITS.name) }));
+      return ok({ source: source.name, options: redactDeep(options) });
+    });
   }
 
   /** What a source's selection may filter and sort by (the form of a source in the window). */

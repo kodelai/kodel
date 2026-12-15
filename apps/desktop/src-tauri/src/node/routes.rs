@@ -147,6 +147,9 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/{id}/source-query/values"),
     json("POST", "/v1/projects/{id}/source-query/count"),
     json("POST", "/v1/projects/{id}/sources/{source}/selection"),
+    // The spaces or projects a tracker's source could hold, and the person's choice (TASK-DRME).
+    json("POST", "/v1/projects/{id}/source-query/prefixes"),
+    json("POST", "/v1/projects/{id}/plugins/{plugin}/prefixes"),
     // The secrets of a project (TASK-PSBC): set and removed from the window, never read back.
     json("GET", "/v1/projects/{id}/secrets"),
     json("POST", "/v1/projects/{id}/secrets"),

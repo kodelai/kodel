@@ -471,6 +471,10 @@ export default {
   The ids of the values of `label`, `type` and `priority` are the text the task's summary carries, so Kodel checks
   those conditions again on what it gets. A kodel from before this flag refuses the manifest. A tracker without it
   shows no Filters or Order in the window.
+- A tracker of several spaces or projects (TASK-DRME, `docs/tasks.md`, "A tracker of several spaces") declares
+  `"prefixes": true` and provides `keyPrefixOptions()`: the spaces it could hold, each `{ id, name }` with its key
+  prefix as `id`. The person ticks those the source holds in its card; `host.prefixes` lists them all (`host.prefix`
+  first), and the tracker reads those spaces and no other. A kodel from before this flag refuses the manifest.
 - `host.prefix` is the source's `prefix` (`ENG` of `ENG-12`): the keys the tracker makes carry it, since Kodel
   routes a key to the source that owns its prefix.
 - `provide` takes a plain object or an instance of a class (methods on its prototype count); an own function that is

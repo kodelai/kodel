@@ -154,6 +154,7 @@ class PluginTrackerAdapter implements TaskAdapter {
   readonly capabilities: TaskAdapterCapabilities;
   readonly approve?: TaskAdapter["approve"];
   readonly queryFields?: TaskAdapter["queryFields"];
+  readonly keyPrefixOptions?: TaskAdapter["keyPrefixOptions"];
   readonly queryValues?: TaskAdapter["queryValues"];
   readonly count?: TaskAdapter["count"];
   private proc: PluginProcess | undefined;
@@ -187,6 +188,12 @@ class PluginTrackerAdapter implements TaskAdapter {
         >;
       this.count = (query, opts) =>
         this.call("count", [query], opts) as ReturnType<NonNullable<TaskAdapter["count"]>>;
+    }
+    if (this.capabilities.prefixes) {
+      this.keyPrefixOptions = (opts) =>
+        this.call("keyPrefixOptions", [], opts) as ReturnType<
+          NonNullable<TaskAdapter["keyPrefixOptions"]>
+        >;
     }
   }
 
@@ -242,7 +249,13 @@ class PluginTrackerAdapter implements TaskAdapter {
         },
         ...(() => {
           const prefix = prefixOf(this.o.entry);
-          return prefix === undefined ? {} : { prefix };
+          const prefixes = Array.isArray(this.o.entry.prefixes)
+            ? (this.o.entry.prefixes as unknown[]).filter((p): p is string => typeof p === "string")
+            : undefined;
+          return {
+            ...(prefix === undefined ? {} : { prefix }),
+            ...(prefixes === undefined || prefixes.length === 0 ? {} : { prefixes }),
+          };
         })(),
         onLog: (line) => this.log(line),
         onExit: (reason) => {
