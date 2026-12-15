@@ -148,8 +148,9 @@ describe("the desktop window's path against a real node", () => {
           ],
           default_create: "local",
         },
-        agents: { max_runs: 1, max_parallel: 8 },
+        agents: { max_open: 2, max_parallel: 8 },
         pipelines: { store: "home", chosen: false },
+        serve: {},
         // A folder that was there is the person's to pull: only a checkout the node cloned is kept up to date.
         sync: { enabled: false, interval_s: 60 },
       });
@@ -216,7 +217,28 @@ describe("the desktop window's path against a real node", () => {
 
       // A fresh project starts agents with nothing in its config: the engines found on the node's machine, driven
       // over their own protocol (worker: sdk).
-      expect(await node.workerEngines()).toEqual([{ name: "claude", default: true }]);
+      // Every engine kodel knows is listed; only the one installed is ready, and it is the default.
+      const missing = (name: string, login: string) => ({
+        name,
+        installed: false,
+        login,
+        signed_in: "unknown" as const,
+        ready: false,
+        why: `${name} is not installed on the node's machine`,
+      });
+      expect(await node.workerEngines()).toEqual([
+        {
+          name: "claude",
+          default: true,
+          installed: true,
+          version: "2.1.335",
+          login: "claude auth login",
+          signed_in: "unknown",
+          ready: true,
+        },
+        missing("codex", "codex login"),
+        missing("opencode", "opencode auth login"),
+      ]);
       // "Run pipeline": the start asks first, with the project's pipeline and no choice of engine (one is found).
       const asked = await node.startTask(key, {});
       if (asked.step !== "confirm")

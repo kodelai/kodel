@@ -466,7 +466,7 @@ describe("t44 a worker in a terminal that ended (T-47)", () => {
 
   test("t44_older_print_worker_at_a_gate_keeps_its_place", () => {
     // A `claude -p` worker from before the `agent` record: exited at its gate, its id read from its
-    // argv. It keeps its `max_runs` place while the run waits and is resumed once after the decision.
+    // argv. It keeps its `max_open` place while the run waits and is resumed once after the decision.
     const old = worker();
     expect(old.terminal).toBeUndefined();
     const view = (journal: JournalRecord[], waitsForPerson: boolean) => ({
@@ -476,13 +476,16 @@ describe("t44 a worker in a terminal that ended (T-47)", () => {
       worker: old,
     });
     expect(verdict(view(WAITING, true), old)).toBe("waiting_person");
-    expect(servePlaces([view(WAITING, true)])).toEqual({ workers: 0, runs: [RUN] });
+    expect(servePlaces([view(WAITING, true)])).toEqual({ workers: 0, waiting: [RUN] });
     expect(verdict(view(GATE, false), old)).toBe("resume");
-    expect(servePlaces([view(GATE, false)])).toEqual({ workers: 0, runs: [RUN] });
+    expect(servePlaces([view(GATE, false)])).toEqual({ workers: 0, waiting: [RUN] });
     // Without the id from its argv it would be released for good: that is the case the reader avoids.
     const { sessionId: _none, ...noId } = old;
     expect(verdict(view(GATE, false), noId)).toBe("no_session_id");
-    expect(servePlaces([{ ...view(GATE, false), worker: noId }])).toEqual({ workers: 0, runs: [] });
+    expect(servePlaces([{ ...view(GATE, false), worker: noId }])).toEqual({
+      workers: 0,
+      waiting: [],
+    });
     // Resumed once: the record of the decision exists.
     expect(verdict(view(GATE, false), { ...old, resumed: [4] })).toBe("already_resumed");
   });

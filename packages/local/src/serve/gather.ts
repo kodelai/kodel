@@ -129,6 +129,7 @@ export function createRunGatherer(deps: {
       const base: ServeRunView = {
         runId,
         status: state.status,
+        startedAt: summary.meta.createdAt,
         canNote: false,
         ...(state.taskKey === undefined ? {} : { taskKey: state.taskKey }),
         ...(deps.host.foreignRootOf?.(summary.meta) === undefined
@@ -206,6 +207,7 @@ export function createRunGatherer(deps: {
       const base: ServeRunView = {
         runId,
         status: state.status,
+        startedAt: summary.meta.createdAt,
         canNote: capabilitiesOf(state.v).workerNotes,
         ...(state.taskKey === undefined ? {} : { taskKey: state.taskKey }),
         waitsForPerson: false,

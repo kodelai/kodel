@@ -36,6 +36,12 @@ exports[`mcpa: the rights of a token over the node's manager mcpa_the_catalog_of
     "manager_propose_plugin",
     "pipeline_propose_change",
   ],
+  "queue": [
+    "manager_queue_change",
+  ],
+  "queue_settings": [
+    "manager_dispatcher_rules",
+  ],
   "see": [
     "history_agent_log",
     "history_run_details",
@@ -46,6 +52,7 @@ exports[`mcpa: the rights of a token over the node's manager mcpa_the_catalog_of
     "manager_gate_changes",
     "manager_inbox",
     "manager_projects",
+    "manager_queue",
     "manager_run_report",
     "manager_serve_status",
     "manager_session_log",

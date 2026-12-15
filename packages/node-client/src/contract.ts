@@ -1020,10 +1020,38 @@ export interface AutostartView {
   paused?: AutostartPause;
   /** Why nothing starts now, in kodel's words; absent when the ready tasks start. */
   why?: string;
+  /**
+   * Why the starts stop, as the board says it short (TASK-NBWQ): an engine's limit until a time, an agent that did not
+   * start (tried again at a time), the pause after agents that died, or an environment no agent starts in (`blocked`).
+   * `line` is the engine's or the node's own words; `command` is the person's command that fixes it, when one does,
+   * as a field of its own: the window copies only that.
+   */
+  stop?: {
+    kind: "limit" | "launch" | "dead" | "blocked";
+    until?: number;
+    agent?: string;
+    line: string;
+    command?: string;
+  };
   /** The tasks the node would start, in their order, as its last cycle saw them. */
   queue?: string[];
   /** The limits that hold the queue back, when they do. */
-  full?: { workers: number; max_workers: number; runs: number; max_runs: number };
+  full?: { workers: number; max_workers: number; waiting: number; max_open: number };
+  /** The Queue's members in its order, with who put each in and what holds it back (TASK-NBWQ). */
+  members?: {
+    key: string;
+    by: "person" | "manager" | "autostart" | "dispatcher";
+    pinned: boolean;
+    why?: string;
+  }[];
+  /** Why Autostart does not take a task of the Backlog, by key; a task it may take has none. */
+  why_not?: Record<string, string>;
+  /** The place of each open task in the Backlog's order. */
+  places?: Record<string, number>;
+  /** The agents at work and the runs that wait for the person, against their limits, as the last cycle counted. */
+  counts?: { workers: number; max_workers: number; waiting: number; max_open: number };
+  /** Whether Autostart refills the Queue, its window and "Hold new tasks". */
+  autostart?: { enabled: boolean; size: number; min: number; hold_new: boolean };
 }
 
 /** One engine the node can start on this machine (`GET /v1/engines`); `problem` is in kodel's own words. */
@@ -1131,10 +1159,10 @@ export interface ProjectSettings {
   pipelines: { store: PipelineStore; chosen: boolean };
   /** The limits of the project's agents at the host (`docs/serve.md`, "The limits"). */
   agents: {
-    /** The cap of the project's agents at work at once; absent: only the executor's `max_agents` holds. */
+    /** The cap of the project's agents at work at once; absent: one agent of a run, sessions by hand not counted. */
     max?: number;
-    /** Open runs with an agent, waiting ones too. */
-    max_runs: number;
+    /** Open runs whose agent waits for the person; no new task starts while this many wait. */
+    max_open: number;
     /** Steps of one fork held at once by the subagents of one session. */
     max_parallel: number;
   };
@@ -1638,7 +1666,7 @@ export interface ProjectSettingsPatch {
     default_create?: string;
   };
   /** Each from 1 to 64; `max: null` takes the project's cap away. */
-  agents?: { max?: number | null; max_runs?: number; max_parallel?: number };
+  agents?: { max?: number | null; max_open?: number; max_parallel?: number };
   /**
    * `bring`: the pipelines of the place left are copied into the new one, when it has none (`docs/pipelines.md`).
    */
@@ -1866,6 +1894,19 @@ export interface PipelineCheckSpec {
   params: Record<string, unknown>;
 }
 
+/**
+ * One report of an agent step (`params.reports`): an attachment the step is asked to keep with the run. A
+ * recommendation in the step's text, not a check.
+ */
+export interface PipelineReportSpec {
+  /** The attachment's name, such as `plan.md` or `shot.png`. */
+  name: string;
+  /** The skeleton the report follows, the person's text; only for a text report. */
+  format?: string;
+  /** The language to write it in, free text; only for a text report. */
+  language?: string;
+}
+
 /** One step as the engine reads it, with the labels it can end with. */
 export interface PipelineNodeSpec {
   slug: string;
@@ -1873,7 +1914,10 @@ export interface PipelineNodeSpec {
   /** One line on what the step does, as the pipeline says it; absent when it says none. */
   description?: string;
   kind: PipelineNodeKind;
-  /** Kind-specific: `prompt`, `command`, `instructions`, `model`, `engine`, `fresh_context`, `outcomes`, `results`. */
+  /**
+   * Kind-specific: `prompt`, `command`, `instructions`, `model`, `engine`, `fresh_context`, `outcomes`, `results`,
+   * `reports` (`PipelineReportSpec[]`).
+   */
   params: Record<string, unknown>;
   checks: PipelineCheckSpec[];
   timeout?: number;
@@ -2059,3 +2103,175 @@ export interface PipelineProposalView {
   refused?: string;
   redacted?: boolean;
 }
+
+// The analyzer of a project (TASK-JVAR, `docs/analyzer.md`).
+
+/** The analyzer's settings, as the node keeps them. */
+export interface AnalyzerSettingsView {
+  v: number;
+  enabled: boolean;
+  engine: "claude" | "codex" | "opencode";
+  model?: string;
+  effort?: Effort;
+  /** How many tasks at the top of the Backlog it keeps analyzed. */
+  ahead: number;
+  /** The person's prompt; absent: kodel's default. */
+  prompt?: string;
+  changed_at?: string;
+  changed_by?: string;
+}
+
+/** A person's change of the analyzer's settings; `null` clears `model`, `effort` or `prompt`. */
+export interface AnalyzerSettingsPatch {
+  enabled?: boolean;
+  engine?: AnalyzerSettingsView["engine"];
+  model?: string | null;
+  effort?: Effort | null;
+  ahead?: number;
+  prompt?: string | null;
+}
+
+/** One task of the Backlog as the analyzer sees it. */
+export interface AnalysisMark {
+  key: string;
+  /** `changed`: its tracker says it changed since it was read, not yet compared; `stale`: its text is about an older task. */
+  status: "none" | "done" | "stale" | "failed" | "changed";
+  /** Inside the top `ahead`. */
+  window: boolean;
+  analyzed_at?: string;
+  other_prompt?: boolean;
+  /** The first lines of the text. */
+  peek?: string;
+  last_failure?: { at: string; problem: string };
+}
+
+export interface AnalysisView {
+  settings: AnalyzerSettingsView;
+  default_prompt: string;
+  signed_in?: boolean;
+  sandbox: "none" | "disk" | "docker";
+  backlog: number;
+  ready: number;
+  not_analyzed: number;
+  marks: AnalysisMark[];
+  running?: string;
+  queued: string[];
+  /** The tasks it will read by itself next; absent from an older node. */
+  due?: string[];
+  stopped?: { kind: "broken" | "cap" | "held"; why: string; at: string };
+  calls_24h: number;
+  cap: number;
+  usd_per_call?: number;
+  tasks_unreadable?: boolean;
+  /** The settings on disk cannot be read: these are the defaults, and a save writes over them. */
+  settings_problem?: string;
+}
+
+/** What the analyzer keeps of one task. */
+export interface AnalysisRecordView {
+  status: "done" | "pending" | "failed";
+  text?: string;
+  analyzed_at?: string;
+  commit?: string;
+  trigger?: "auto" | "manual";
+  engine?: AnalyzerSettingsView["engine"];
+  model?: string;
+  effort?: Effort;
+  usage?: { input?: number; output?: number; total?: number; usd?: number; estimated?: boolean };
+  last_failure?: { at: string; problem: string; kind: "engine" | "task" };
+}
+
+export interface AnalysisTaskView {
+  record?: AnalysisRecordView;
+  fresh: boolean;
+  other_prompt: boolean;
+  /** Being read now. */
+  running: boolean;
+  /** Waits its turn: asked for, or due by itself. */
+  waiting: boolean;
+}
+
+/** A task in a project's Queue as it is kept (TASK-NBWQ). */
+export interface QueueEntryView {
+  key: string;
+  by: "person" | "manager" | "autostart" | "dispatcher";
+  who?: string;
+  at: number;
+  place: number;
+}
+
+/** A held task and why: by a person, by a manager, or after a run that left it open. */
+export interface QueueHoldView {
+  key: string;
+  why: "person" | "manager" | "run_failed" | "run_cancelled" | "run_ended_open";
+  run?: string;
+  who?: string;
+  at: number;
+}
+
+/** A project's Queue as `GET /v1/projects/{id}/queue` gives it (TASK-NBWQ). */
+export interface QueueView {
+  record: {
+    v: number;
+    entries: QueueEntryView[];
+    pins: string[];
+    hold: QueueHoldView[];
+    released: string[];
+    hold_new: boolean;
+  };
+  /** Autostart's settings; `readable: false` when they cannot be read (then it is off). */
+  autostart: { enabled: boolean; size: number; min: number; readable: boolean };
+  /** The Dispatcher's settings; `readable: false` when they cannot be read. */
+  dispatcher: {
+    enabled: boolean;
+    n: number;
+    reconsider: boolean;
+    analyze: boolean;
+    engine: "claude" | "codex" | "opencode";
+    model?: string;
+    effort?: string;
+    prompt?: string;
+    budget_usd: number;
+    changed_by?: string;
+    readable: boolean;
+  };
+  /** The Dispatcher's state: its last error, failures in a row, whether it waits for a person's Retry. */
+  state: { last_error?: string; failures: number; stopped: boolean; next_try?: number };
+  /** Its calls of the last 24 hours and their cost. */
+  calls: { day: number; cost_usd: number };
+  default_prompt: string;
+  /** The members in order, as the node's last cycle saw them. */
+  members: NonNullable<AutostartView["members"]>;
+  /** Why Autostart does not take a task of the Backlog, by key. */
+  why_not: Record<string, string>;
+  /** The place of each open task in the Backlog's order. */
+  places: Record<string, number>;
+  /** The hash of the record: `expect` of a change. */
+  version: string;
+}
+
+/** What a person changes of a project's Queue. */
+export type QueueChangeInput =
+  | {
+      op: "add" | "remove" | "pin" | "unpin" | "pin_next" | "hold" | "release" | "dismiss_after";
+      keys: string[];
+      expect?: string;
+    }
+  | { autostart: { enabled?: boolean; size?: number; min?: number } }
+  | { hold_new: boolean }
+  | { retry: true }
+  /** Start past the engine's limit that holds the starts now: only a person's. */
+  | { pass_limit: true }
+  | {
+      dispatcher: {
+        enabled?: boolean;
+        n?: number;
+        reconsider?: boolean;
+        analyze?: boolean;
+        engine?: "claude" | "codex" | "opencode";
+        model?: string | null;
+        effort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | null;
+        prompt?: string | null;
+        budget_usd?: number;
+      };
+    };

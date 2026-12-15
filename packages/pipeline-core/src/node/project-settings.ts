@@ -157,16 +157,26 @@ export const AGENT_LIMIT_MAX = 64;
 export interface ProjectAgentLimits {
   /**
    * The cap of the project's agents at work at once (runs' agents and sessions started by hand), on top of the
-   * executor's `max_agents`; absent: only the executor's limit holds.
+   * executor's `max_agents`. Absent: the node starts and resumes at most `DEFAULT_RUN_AGENTS` agents of runs, and the
+   * sessions a person started by hand do not count against it (TASK-NBWQ).
    */
   max?: number;
-  /** Open runs of the project that have an agent, waiting ones too: how many gates may pile up. Default 1. */
-  max_runs: number;
+  /**
+   * Open runs of the project, at work (Running) and waiting for the person (a gate, a pause, a question) together: no
+   * new task starts while this many are open. Default 2: one at work and one that waits (TASK-NBWQ).
+   */
+  max_open: number;
   /** Steps of one fork held at once by the subagents of one session (`pipeline_take_step`). Default 8. */
   max_parallel: number;
 }
 
-export const DEFAULT_AGENT_LIMITS: Readonly<ProjectAgentLimits> = { max_runs: 1, max_parallel: 8 };
+export const DEFAULT_AGENT_LIMITS: Readonly<ProjectAgentLimits> = {
+  max_open: 2,
+  max_parallel: 8,
+};
+
+/** Agents of runs at work at once when `agents.max` is not set (TASK-NBWQ). */
+export const DEFAULT_RUN_AGENTS = 1;
 
 export interface PipelineSettings {
   /**
@@ -317,7 +327,15 @@ const settingsSchema = z
       .strict()
       .optional(),
     agents: z
-      .object({ max: limit.optional(), max_runs: limit.optional(), max_parallel: limit.optional() })
+      .object({
+        max: limit.optional(),
+        max_open: limit.optional(),
+        // The limit before TASK-NBWQ, of open runs at work and waiting: passed over, `max_open` replaces it.
+        max_runs: z.unknown().optional(),
+        // `max_open` replaced it (TASK-NBWQ), counting the runs at work too: passed over, so a node's settings still load.
+        max_waiting: z.unknown().optional(),
+        max_parallel: limit.optional(),
+      })
       .strict()
       .optional(),
     pipelines: z
@@ -407,7 +425,7 @@ export function parseProjectSettings(raw: unknown): ProjectSettings {
     },
     agents: {
       ...(agents?.max === undefined ? {} : { max: agents.max }),
-      max_runs: agents?.max_runs ?? DEFAULT_AGENT_LIMITS.max_runs,
+      max_open: agents?.max_open ?? DEFAULT_AGENT_LIMITS.max_open,
       max_parallel: agents?.max_parallel ?? DEFAULT_AGENT_LIMITS.max_parallel,
     },
     pipelines:
@@ -561,7 +579,7 @@ function storedSelection(
 function agentsText(agents: ProjectAgentLimits): Partial<ProjectAgentLimits> | undefined {
   const out: Partial<ProjectAgentLimits> = {
     ...(agents.max === undefined ? {} : { max: agents.max }),
-    ...(agents.max_runs === DEFAULT_AGENT_LIMITS.max_runs ? {} : { max_runs: agents.max_runs }),
+    ...(agents.max_open === DEFAULT_AGENT_LIMITS.max_open ? {} : { max_open: agents.max_open }),
     ...(agents.max_parallel === DEFAULT_AGENT_LIMITS.max_parallel
       ? {}
       : { max_parallel: agents.max_parallel }),

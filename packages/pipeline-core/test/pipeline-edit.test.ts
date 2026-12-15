@@ -202,3 +202,71 @@ describe("pscr_e a step duplicated from the form", () => {
     ).toThrow("slug");
   });
 });
+
+describe("pscr_b the reports of a step from the form", () => {
+  test("pscr_b_set_reports_on_a_step", () => {
+    const reports = [
+      { name: "plan.md", language: "Russian", format: "# <title>\n## TL;DR\n" },
+      { name: "shot.png" },
+    ];
+    const added = editPipelineText(TEXT, [
+      { op: "set", path: ["nodes", 0, "reports"], value: reports },
+    ]);
+    // a block list, the skeleton a block scalar: the lines a person would write, and nothing else changed
+    expect(added).toBe(
+      TEXT.replace(
+        "    prompt: write it   # the work\n",
+        [
+          "    prompt: write it   # the work",
+          "    reports:",
+          "      - name: plan.md",
+          "        language: Russian",
+          "        format: |",
+          "          # <title>",
+          "          ## TL;DR",
+          "      - name: shot.png",
+          "",
+        ].join("\n"),
+      ),
+    );
+    expect(parsePipeline(added).nodes[0]?.params.reports).toEqual(reports);
+    // the skeleton changed in place: only its lines
+    const format = editPipelineText(added, [
+      { op: "set", path: ["nodes", 0, "reports", 0, "format"], value: "# <title>\n## Steps\n" },
+    ]);
+    expect(format).toBe(added.replace("          ## TL;DR\n", "          ## Steps\n"));
+    // the whole list replaced: still a block list, the rest as it was
+    const replaced = editPipelineText(added, [
+      { op: "set", path: ["nodes", 0, "reports"], value: [{ name: "notes.md" }] },
+    ]);
+    expect(replaced).toBe(
+      TEXT.replace(
+        "    prompt: write it   # the work\n",
+        "    prompt: write it   # the work\n    reports:\n      - name: notes.md\n",
+      ),
+    );
+    // a comment on the key's line stays; a list written on that line stays on it
+    const commented = added.replace("    reports:\n", "    reports: # what the step keeps\n");
+    expect(
+      editPipelineText(commented, [
+        { op: "set", path: ["nodes", 0, "reports"], value: [{ name: "notes.md" }] },
+      ]),
+    ).toBe(
+      TEXT.replace(
+        "    prompt: write it   # the work\n",
+        "    prompt: write it   # the work\n    reports: # what the step keeps\n      - name: notes.md\n",
+      ),
+    );
+    const flow = TEXT.replace(
+      "    prompt: write it   # the work\n",
+      "    prompt: write it   # the work\n    reports: [{ name: a.md }] # one\n",
+    );
+    expect(
+      editPipelineText(flow, [
+        { op: "set", path: ["nodes", 0, "reports"], value: [{ name: "b.md" }] },
+      ]),
+    ).toBe(flow.replace("[{ name: a.md }]", "[{ name: b.md }]"));
+    // and removed
+    expect(editPipelineText(added, [{ op: "set", path: ["nodes", 0, "reports"] }])).toBe(TEXT);
+  });
+});

@@ -294,8 +294,8 @@ describe("mstart limits, links and force", () => {
     const full = await startManual(d, manager(second));
     if (full.status !== "refused") throw new Error(JSON.stringify(full));
     expect(full.why).toBe("full");
-    expect(full.reason).toContain("agents.max_runs");
-    expect(full.counts).toEqual({ runs: 1, max_runs: 1, workers: 1, max_workers: 1 });
+    expect(full.reason).toContain("agents.max is reached");
+    expect(full.counts).toEqual({ waiting: 0, max_open: 1, workers: 1, max_workers: 1 });
     expect(full.hint).toContain("force");
     expect(launcher.starts).toHaveLength(1);
   }, 30_000);
@@ -769,7 +769,7 @@ describe("mstart the TUI question", () => {
     const check = await opts.prepareStart?.(second);
     expect(check).toMatchObject({ ok: true });
     if (!check?.ok) throw new Error("refused");
-    expect(check.warning).toContain("agents.max_runs");
+    expect(check.warning).toContain("agents.max is reached");
     expect(check.warning).toEndWith("start it anyway?");
     expect((await opts.startTask?.(second, "one"))?.ok).toBe(true);
   }, 30_000);

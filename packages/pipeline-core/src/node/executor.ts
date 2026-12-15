@@ -8,6 +8,7 @@
 import type { Started } from "../origin";
 import type { RunDecision } from "../serve/resume";
 import type { StopVia } from "../session";
+import type { Effort } from "../sessions/events";
 
 /** What an executor can run. */
 export interface ExecutorCapacity {
@@ -32,6 +33,8 @@ export interface RunAgentStart {
   engine?: string;
   /** The place in `serve.start` of the rule the engine is taken from: it is used only as committed. */
   rule?: number;
+  /** How hard the agent reasons (PSCR-C1); the config's (`engines.<name>.effort`) without it. */
+  effort?: Effort;
   startedBy?: Started;
   /** The manager session that asked for it. */
   parent?: string;

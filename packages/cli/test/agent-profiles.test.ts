@@ -614,3 +614,83 @@ describe("fhxb the argv of an sdk worker", () => {
     }
   });
 });
+
+describe("pscr_c1 the effort in a claude argv", () => {
+  const build = (
+    mechanism: "terminal" | "print" | "sdk",
+    extra: { effort?: "low" | "high" | "max"; command?: string[] } = {},
+  ) =>
+    claude().workerArgv({
+      mechanism,
+      prompt: "go on",
+      mcpConfig: "{}",
+      ...lists(mechanism === "terminal"),
+      sessionId: ID,
+      ...extra,
+    });
+  const flagValue = (argv: string[], flag: string) => argv[argv.indexOf(flag) + 1];
+
+  test("pscr_c1_claude_print_argv_has_effort", () => {
+    const argv = build("print", { effort: "high" });
+    expect(flagValue(argv, "--effort")).toBe("high");
+    expect(claude().workerArgvProblem(argv, { mechanism: "print", program: "claude" })).toBe(
+      undefined,
+    );
+    expect(build("print")).not.toContain("--effort");
+  });
+
+  test("pscr_c1_claude_terminal_argv_has_effort", () => {
+    const argv = build("terminal", { effort: "max" });
+    expect(flagValue(argv, "--effort")).toBe("max");
+    // before the prompt, which stays last after `--`
+    expect(argv.indexOf("--effort")).toBeLessThan(argv.indexOf("--"));
+    expect(claude().workerArgvProblem(argv, { mechanism: "terminal", program: "claude" })).toBe(
+      undefined,
+    );
+  });
+
+  test("pscr_c1_claude_sdk_argv_effort_is_read_back", () => {
+    const argv = build("sdk", { effort: "low" });
+    expect(flagValue(argv, "--effort")).toBe("low");
+    expect(claude().workerArgvProblem(argv, { mechanism: "sdk", program: "claude" })).toBe(
+      undefined,
+    );
+  });
+
+  test("pscr_c1_claude_argv_problem_refuses_minimal_effort", () => {
+    const argv = build("sdk", { effort: "low" });
+    argv[argv.indexOf("--effort") + 1] = "minimal";
+    expect(claude().workerArgvProblem(argv, { mechanism: "sdk", program: "claude" })).toContain(
+      "is not a value kodel gives --effort",
+    );
+  });
+
+  test("pscr_c1_claude_terminal_argv_reads_both_forms_of_effort_alike", () => {
+    const terminal = { mechanism: "terminal", program: "claude" } as const;
+    for (const command of [
+      ["claude", "--effort=minimal"],
+      ["claude", "--effort", "minimal"],
+    ]) {
+      const argv = build("terminal");
+      argv.splice(argv.indexOf("--"), 0, ...command.slice(1));
+      expect(claude().workerArgvProblem(argv, terminal), command.join(" ")).toBeDefined();
+    }
+  });
+
+  test("pscr_c1_claude_terminal_argv_refuses_effort_twice", () => {
+    for (const command of [
+      ["claude", "--effort=high"],
+      ["claude", "--effort", "high"],
+    ]) {
+      expect(() => build("terminal", { effort: "low", command }), command.join(" ")).toThrow(
+        "the effort is given twice",
+      );
+      // a person's own effort alone stays theirs
+      const theirs = build("terminal", { command });
+      expect(
+        claude().workerArgvProblem(theirs, { mechanism: "terminal", program: "claude" }),
+        command.join(" "),
+      ).toBeUndefined();
+    }
+  });
+});

@@ -9,6 +9,7 @@
 // time it registers the project (this worktree, or --project) and pauses its queue, so nothing starts on its own.
 // The folder is kept between runs (the paired browser and the tokens stay): --fresh starts it again empty, --clean
 // removes it and stops. `<state>/kodel` runs any kodel command against this node. Ctrl+C stops the node.
+// The pairing link it prints has no time limit (`--pairing-ttl never`; it is still one use).
 //
 // It runs commands that are a person's (`project add`, `project pause`, `daemon run`): they ask for a terminal, and
 // an agent does not run this script (AGENTS.md).
@@ -151,11 +152,21 @@ async function main(): Promise<number> {
     if (kodel(["project", "pause", id]) !== 0) return 1;
   }
 
-  const node = spawn("bun", [MAIN, "daemon", "run", "--port", String(port), ...options.daemon], {
-    cwd: options.project,
-    env,
-    stdio: "inherit",
-  });
+  // A stand's pairing link does not run out while the person gets to it (still one use); --pairing-ttl after -- wins.
+  const pairing = options.daemon.some(
+    (a) => a === "--pairing-ttl" || a.startsWith("--pairing-ttl="),
+  )
+    ? []
+    : ["--pairing-ttl", "never"];
+  const node = spawn(
+    "bun",
+    [MAIN, "daemon", "run", "--port", String(port), ...pairing, ...options.daemon],
+    {
+      cwd: options.project,
+      env,
+      stdio: "inherit",
+    },
+  );
   // Ctrl+C reaches the node through the terminal; this process only waits for it.
   process.on("SIGINT", () => undefined);
   process.on("SIGTERM", () => node.kill("SIGTERM"));

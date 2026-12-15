@@ -232,6 +232,14 @@ export const SCOPE = [
   { method: "GET", path: `${P}/proposals/{name}`, auth: "device" },
   { method: "POST", path: `${P}/proposals/{name}/accept`, auth: "device" },
   { method: "POST", path: `${P}/proposals/{name}/discard`, auth: "device" },
+  // The analyzer of the project (TASK-JVAR): what it keeps of the Backlog, a person's requests and its settings.
+  { method: "GET", path: `${P}/analysis`, auth: "device" },
+  { method: "POST", path: `${P}/analysis`, auth: "device" },
+  { method: "POST", path: `${P}/analysis/stop`, auth: "device" },
+  { method: "GET", path: `${P}/analysis/{key}`, auth: "device" },
+  // The project's Queue and its Autostart (TASK-NBWQ): a person's, from a paired device.
+  { method: "GET", path: `${P}/queue`, auth: "device" },
+  { method: "POST", path: `${P}/queue`, auth: "device" },
   { method: "GET", path: `${P}/tasks`, auth: "device" },
   { method: "POST", path: `${P}/tasks`, auth: "device" },
   { method: "GET", path: `${P}/tasks/{key}`, auth: "device" },
@@ -363,6 +371,18 @@ export const PLUGIN_DEV_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "POST /v1/node/plugins/dev/{plugin}/sessions/{session}/send",
   "POST /v1/node/plugins/dev/{plugin}/sessions/{session}/interrupt",
   "POST /v1/node/plugins/dev/{plugin}/sessions/{session}/stop",
+]);
+/** The routes of a project's analyzer: answered by the node's analyzer (`node/analyzer.ts`, TASK-JVAR). */
+export const ANALYSIS_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  `GET ${P}/analysis`,
+  `POST ${P}/analysis`,
+  `POST ${P}/analysis/stop`,
+  `GET ${P}/analysis/{key}`,
+]);
+/** The routes of a project's Queue: answered by the node's Queue service (`node/queue-service.ts`, TASK-NBWQ). */
+export const QUEUE_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  `GET ${P}/queue`,
+  `POST ${P}/queue`,
 ]);
 export const isMcpRoute = (key: RouteKey): boolean => key.endsWith(" /v1/node/mcp");
 /** The routes of the node's MCP access: answered by `web/mcp-access.ts`. */

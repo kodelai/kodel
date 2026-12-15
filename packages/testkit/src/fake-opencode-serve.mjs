@@ -235,6 +235,15 @@ const raw = (text) => {
   }
 };
 
+/**
+ * A model reference whose variant the model has not (`config.variants`). As opencode 2.0.32 does, the session and a
+ * change of its model keep it, and the turn fails when the model is resolved (`provider.no-route`).
+ */
+const unknownVariant = (model) =>
+  Array.isArray(config.variants) &&
+  typeof model?.variant === "string" &&
+  !config.variants.includes(model.variant);
+
 const sessions = new Map(); // id -> { id, permissions, model, title, parentID, active, queue }
 const asked = new Map(); // request id -> resolve
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -392,6 +401,17 @@ const play = async (step, session, execution, run) => {
 };
 
 const execute = async (session, text) => {
+  if (unknownVariant(session.model)) {
+    emit("session.execution.started", { sessionID: session.id });
+    emit("session.execution.failed", {
+      sessionID: session.id,
+      error: {
+        type: "provider.no-route",
+        message: `Variant unavailable for ${session.model.providerID}/${session.model.id}: ${session.model.variant}`,
+      },
+    });
+    return;
+  }
   const script = (config.turns ?? [])[turnIndex] ?? config.rest ?? { steps: [{ drive: true }] };
   turnIndex++;
   const run = kodelRun(text);

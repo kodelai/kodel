@@ -6,7 +6,9 @@
  */
 import type { WorkerGone } from "@kodel-ai/node-client";
 import type {
+  Effort,
   JournalRecord,
+  SessionEvent,
   SessionMode,
   SessionState,
   SessionWorker,
@@ -120,6 +122,8 @@ export interface WorkerStatus {
   groupUnread?: true;
   /** The latest record's agent is driven by the host one step at a time (its `agent` record says `driver: host`). */
   hostDriven?: true;
+  /** How hard the latest record's agent reasons, as its `agent` record says: every later session of the run takes it. */
+  effort?: Effort;
 }
 
 export interface WorkerProgress {
@@ -130,7 +134,9 @@ export interface WorkerProgress {
 /** `note`: something the starter is told once though the start may go on. */
 export type PreflightResult =
   /** `engines`: every engine a new agent can be started with here, the default first. */
-  { ok: true; note?: string; engines?: string[] } | { ok: false; reason: string };
+  | { ok: true; note?: string; engines?: string[] }
+  /** `command`: the command of the person's that lifts the refusal, when one does (`kodel agent login <engine>`). */
+  | { ok: false; reason: string; command?: string };
 
 export interface PreflightInput {
   /** `decisions.dialog` of the project config: a background agent cannot answer a dialog. */
@@ -151,6 +157,8 @@ export interface PreflightInput {
   engine?: string;
   /** The places in `serve.start` of the rules this engine is taken from: each must name it as committed. */
   rules?: readonly number[];
+  /** The effort a start names (`kodel agent start --effort`): checked against the engine before a run is made. */
+  effort?: Effort;
 }
 
 export interface StartInput {
@@ -168,6 +176,11 @@ export interface StartInput {
   engine?: string;
   /** The place in `serve.start` of the rule the engine is taken from: the engine is then used only as committed. */
   rule?: number;
+  /**
+   * How hard the agent reasons (PSCR-C1); the config's (`engines.<name>.effort`) without it. Kept in the agent's
+   * record: every later session of the run takes it from there.
+   */
+  effort?: Effort;
   /**
    * `host`: the node drives the run one step at a time (decision V13). Only an sdk agent is driven so: it gets no
    * watcher, and its record says so for every later look; another mechanism drives its run itself as before.
@@ -209,6 +222,8 @@ export interface ContinueSessionInput {
   startedBy?: Started;
   /** The model to continue with (the one it ran with last, or a person's choice); the config's when absent. */
   model?: string;
+  /** The effort it ran with, as its record says; the config's when absent. */
+  effort?: Effort;
 }
 
 export interface ResumeInput {
@@ -273,6 +288,11 @@ export interface WorkerLauncher {
   statuses(runIds: readonly string[]): Promise<Map<string, WorkerStatus>>;
   progress(runId: string): Promise<WorkerProgress>;
   logs(runId: string, bytes?: number): Promise<string>;
+  /**
+   * The events the feed of a run's latest record kept, when that record is `id` and an sdk session's: what its engine
+   * reported, by kind. Nothing for another record, or one with no feed (a terminal, `claude -p`).
+   */
+  feed?(runId: string, id: string): Promise<SessionEvent[] | undefined>;
   /**
    * Stops the latest record of a run for a person: it reads `stopped` from then on. `via` only notes that
    * a manager's server asked; every reader takes the stop as the person's.

@@ -20,6 +20,7 @@ import { runCli } from "../src/cli";
 import { CONNECTOR_HUMAN_COMMANDS } from "../src/connector-commands";
 import { HUMAN_ONLY_COMMANDS, INSIDE_SESSION_REFUSAL } from "../src/human-only";
 import { PLUGIN_HUMAN_COMMANDS } from "../src/plugin-commands";
+import { QUEUE_HUMAN_COMMANDS } from "../src/queue-command";
 
 const RUN = "r_0mw53d7fj_none";
 const SESSION = "a_000000001_0000";
@@ -49,6 +50,14 @@ const ARGS: Record<string, string[]> = {
   "daemon stop": ["daemon", "stop"],
   "project add": ["project", "add"],
   "project rm": ["project", "rm", "none"],
+  "queue add": ["queue", "add", "T-1"],
+  "queue rm": ["queue", "rm", "T-1"],
+  "queue pin": ["queue", "pin", "T-1"],
+  "queue unpin": ["queue", "unpin", "T-1"],
+  "queue hold": ["queue", "hold", "T-1"],
+  "queue release": ["queue", "release", "T-1"],
+  "queue hold-new": ["queue", "hold-new", "on"],
+  "queue autostart": ["queue", "autostart", "on"],
   "project pause": ["project", "pause", "none"],
   "project resume": ["project", "resume", "none"],
   "plugin add": ["plugin", "add", "/nowhere", "--prefix", "ACM"],
@@ -155,8 +164,14 @@ describe("t47 a person's commands inside an agent session", () => {
       HUMAN_ONLY_COMMANDS.length -
         AGENT_HUMAN_COMMANDS.length -
         PLUGIN_HUMAN_COMMANDS.length -
-        CONNECTOR_HUMAN_COMMANDS.length +
+        CONNECTOR_HUMAN_COMMANDS.length -
+        QUEUE_HUMAN_COMMANDS.length +
         1,
+    );
+    // One call per command of `kodel queue` that changes it (TASK-NBWQ); `kodel queue` alone only reads.
+    expect(source("queue-command.ts").match(/ctx\.requireHuman\(\);/g)?.length).toBe(
+      // add, rm, pin, unpin, hold and release share one action.
+      QUEUE_HUMAN_COMMANDS.length - 5,
     );
     // One call per command of `kodel plugin` and of `kodel secret` (set and rm; ls only names them).
     expect(source("plugin-commands.ts").match(/ctx\.requireHuman\(\);/g)?.length).toBe(

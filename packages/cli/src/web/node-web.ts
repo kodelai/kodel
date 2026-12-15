@@ -146,6 +146,8 @@ export interface NodeWebOptions {
   };
   /** Whether a person is at the terminal (a pairing code is shown only then); `io.interactive` when absent. */
   interactive?: boolean;
+  /** How long the pairing code shown at the start lives (`--pairing-ttl`); five minutes when absent. */
+  pairingTtlMs?: number;
   /** The caller calls `announce` itself once the projects are open (`kodel daemon run`). */
   announceLater?: boolean;
   /** For tests: the event stream's reading interval and keep-alive, and the page's files. */
@@ -175,6 +177,9 @@ export interface NodeWebOptions {
   autostart?: HandlerOptions["autostart"];
   /** The node's update of its own kodel (`kodel daemon run --self-update`). */
   selfUpdate?: HandlerOptions["selfUpdate"];
+  /** The node's analyzer (TASK-JVAR). Absent for `--demo`: those routes are then not found. */
+  analysis?: HandlerOptions["analysis"];
+  queue?: HandlerOptions["queue"];
 }
 
 const NOT_YET: AdminFailure = {
@@ -317,6 +322,8 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     ...(options.readiness === undefined ? {} : { readiness: options.readiness }),
     ...(options.autostart === undefined ? {} : { autostart: options.autostart }),
     ...(options.selfUpdate === undefined ? {} : { selfUpdate: options.selfUpdate }),
+    ...(options.analysis === undefined ? {} : { analysis: options.analysis }),
+    ...(options.queue === undefined ? {} : { queue: options.queue }),
     ...(options.managerMcp === undefined
       ? {}
       : {
@@ -434,7 +441,7 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     if (options.interactive ?? io.interactive) {
       // A new code each start, paired devices or not: a person at the terminal needs no second one for `kodel web pair`.
       if (paired.length > 0) io.out(`${paired.length} device(s) paired.\n`);
-      await printPairing(io, devices, main);
+      await printPairing(io, devices, main, options.pairingTtlMs);
     } else if (paired.length === 0) {
       io.out("No device is paired yet: run `kodel web pair` at a terminal.\n");
     }

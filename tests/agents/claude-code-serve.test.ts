@@ -4,7 +4,7 @@
  * CLI process from source (`kodel daemon run`), its workers are real background sessions, and the person decides the gate through the host,
  * as `kodel gate` does. It covers the two done-when cases of the plan in one run: a matching task is
  * started, its worker stops at the gate, the daemon resumes it after the decision in a later cycle and
- * the run finishes; and with `max_runs: 1` a second matching task starts only after the first run
+ * the run finishes; and with `max_waiting: 1` a second matching task starts only after the first run
  * ended. Runs outside the sandbox only (`KODEL_AGENT_TESTS=1`): it needs `claude`, the process table
  * and the API.
  */
@@ -177,7 +177,7 @@ describe("t44 kodel daemon serving a project with the real claude", () => {
       expect(exitedA.state).toBe("exited");
       expect(journalRecords(sandbox, runA).map((r) => r.event)).toContain("gate_waiting");
 
-      // (b) While the first run holds the one place (`max_runs: 1`), the second task is not started.
+      // (b) While the first run holds the one place (`max_waiting: 1`), the second task is not started.
       await pause(12_000);
       expect((await taskOf(second))?.runs ?? []).toEqual([]);
 

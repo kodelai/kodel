@@ -122,3 +122,16 @@ describe("the settings of an engine against the commit, as data", () => {
     expect(engineFingerprint(await against(p), "codex")).toBe(engineFingerprint(after, "codex"));
   });
 });
+
+describe("pscr_c1 the effort against the commit", () => {
+  test("pscr_c1_engines_question_shows_effort_value", async () => {
+    const p = await project(SDK);
+    await writeFile(
+      join(p.store, CONFIG_FILE),
+      "engines:\n  claude:\n    worker: sdk\n    effort: max\n  codex:\n    worker: sdk\n",
+    );
+    expect(enginesQuestion(await against(p)).slice(1)).toEqual([
+      '  engines.claude.effort: committed absent, now "max"',
+    ]);
+  });
+});

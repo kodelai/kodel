@@ -17,13 +17,16 @@ import {
   DEFAULT_WORKER_ENGINE,
   engineSignedIn,
   engineStartEnv,
+  OPENCODE_EFFORT_NEEDS_MODEL,
   ruleEngineProblem,
+  terminalEffort,
   type UnattendedEngines,
   type WorkerMechanism,
   type WorkerSettings,
   workspaceSandboxSettings,
 } from "@kodel-ai/local";
 import type {
+  Effort,
   SandboxSettings,
   SessionAdapter,
   SessionListEntry,
@@ -35,6 +38,7 @@ import type {
 } from "@kodel-ai/pipeline-core";
 import {
   agentProblem,
+  effortProblem,
   isLocalSessionId,
   type RedactRule,
   redactText,
@@ -229,6 +233,7 @@ function parseAgent(raw: unknown): SessionListEntry["agent"] {
     ...(source === undefined ? {} : { source }),
     ...(typeof agent.resumes === "string" ? { resumes: agent.resumes } : {}),
     ...(agent.driver === "host" ? { driver: "host" as const } : {}),
+    ...(typeof agent.effort === "string" ? { effort: agent.effort as Effort } : {}),
   };
 }
 
@@ -405,8 +410,44 @@ export function workerStatusOf(
     ...(!unknown && entry.mode === "sdk" && entry.agent?.driver === "host"
       ? { hostDriven: true as const }
       : {}),
+    ...(!unknown && entry.agent?.effort !== undefined ? { effort: entry.agent.effort } : {}),
   };
 }
+
+/**
+ * Why this effort cannot be given to the agent of `engine` with these settings, or nothing (PSCR-C1): one the engine
+ * does not take, opencode's with no model to make a variant of, or a terminal's that its `terminal.command` already
+ * gives.
+ */
+export function startEffortProblem(
+  profile: AgentProfile,
+  mechanism: WorkerMechanism,
+  settings: WorkerSettings | undefined,
+  effort: Effort | undefined,
+): string | undefined {
+  if (effort === undefined) return undefined;
+  const why = effortProblem(profile.name, effort);
+  if (why !== undefined) return why;
+  if (profile.name === "opencode" && settings?.model === undefined) {
+    return OPENCODE_EFFORT_NEEDS_MODEL;
+  }
+  if (
+    mechanism === "terminal" &&
+    terminalEffort(settings?.terminal?.command, profile.terminalFlags)
+  ) {
+    return `the effort is given twice, by kodel (${effort}) and by --effort in engines.${profile.name}.terminal.command; keep one`;
+  }
+  return undefined;
+}
+
+/** The effort of a session: the one named (a start's, or its run's record's), else the config's. */
+const effortFrom = (
+  named: Effort | undefined,
+  settings: WorkerSettings | undefined,
+): { effort?: Effort } => {
+  const effort = named ?? settings?.effort;
+  return effort === undefined ? {} : { effort };
+};
 
 /** The TUI's environment as a child gets it: every string value, `KODEL_STATE_DIR` among them. */
 function childEnv(environment: Record<string, string | undefined>): Record<string, string> {
@@ -614,8 +655,10 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     takeName?: string;
     /** The host drives the run one step at a time (decision V13); taken by an sdk agent only. */
     driver?: "host";
+    /** How hard it reasons: given in every mechanism and kept in its record (PSCR-C1). */
+    effort?: Effort;
   }) => {
-    const { profile: p, mechanism, settings, conversation } = input;
+    const { profile: p, mechanism, settings, conversation, effort } = input;
     // The connectors' tools the project's server may serve (TASK-YX58): the server lists only those of the run's
     // steps and checks every call; an engine with an allow list must still name them.
     const connectorNames = (await deps.connectorTools?.().catch(() => [])) ?? [];
@@ -625,6 +668,10 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
         : [...new Set([...input.allowed, ...p.allowlist(connectorNames)])];
     const refused = cannotRun(p, mechanism);
     if (refused !== undefined) throw new Error(refused);
+    const effortRefused = startEffortProblem(p, mechanism, settings, effort);
+    if (effortRefused !== undefined) {
+      throw new Error(`the agent's command was not started: ${effortRefused}`);
+    }
     const terminal = mechanism === "terminal";
     const sdk = mechanism === "sdk";
     // Only an sdk agent takes turns from the host; a terminal or print agent drives its run itself.
@@ -663,6 +710,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       ...(command === undefined ? {} : { command }),
       ...(sdk ? { permissions } : {}),
       ...(model === undefined ? {} : { model }),
+      ...(effort === undefined ? {} : { effort }),
     });
     // The argv is read back before anything is started: the person's flags are beside kodel's own.
     const problem = p.workerArgvProblem(argv, {
@@ -719,6 +767,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
                 engine: p.name,
                 permissions,
                 ...(model === undefined ? {} : { model }),
+                ...(effort === undefined ? {} : { effort }),
                 prompt,
                 ...(id === undefined
                   ? {}
@@ -763,6 +812,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
           ...(id === undefined ? {} : { session: id }),
           ...("resumes" in conversation ? { resumes: conversation.resumes } : {}),
           ...(hostDrives ? { driver: "host" as const } : {}),
+          ...(effort === undefined ? {} : { effort }),
         },
       },
       input.takeName === undefined ? undefined : { takeName: input.takeName },
@@ -795,6 +845,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       ...(input.startedBy === undefined ? {} : { startedBy: input.startedBy }),
       ...(input.parent === undefined ? {} : { parent: input.parent }),
       ...(input.driver === undefined ? {} : { driver: input.driver }),
+      ...effortFrom(input.effort, found.settings),
     });
   };
 
@@ -845,6 +896,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       settings: found.settings,
       allowed,
       conversation: { resume: latest.sessionId, resumes: latest.id },
+      ...effortFrom(latest.effort, found.settings),
       // the link survives a resume by a person's decision: the manager is woken by this run still
       ...(latest.parent === undefined ? {} : { parent: latest.parent }),
       // A run the host drove stays the host's to drive.
@@ -899,6 +951,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       ...(input.startedBy === undefined ? {} : { startedBy: input.startedBy }),
       ...(latest.parent === undefined ? {} : { parent: latest.parent }),
       ...(latest.hostDriven === true ? { driver: "host" as const } : {}),
+      ...effortFrom(latest.effort, found.settings),
     });
   };
 
@@ -950,6 +1003,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       startedBy: { by: "person", via: input.via },
       ...(latest.parent === undefined ? {} : { parent: latest.parent }),
       ...(latest.hostDriven === true ? { driver: "host" as const } : {}),
+      ...effortFrom(latest.effort, found.settings),
     });
   };
 
@@ -997,6 +1051,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       ...(input.parent === undefined ? {} : { parent: input.parent }),
       personFirst: true,
       worker: input.worker,
+      ...effortFrom(undefined, input.settings),
     });
   };
 
@@ -1038,6 +1093,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       personFirst: true,
       worker: input.worker,
       takeName: input.previous.id,
+      ...effortFrom(input.effort, found.settings),
     });
   };
 
@@ -1071,6 +1127,14 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     const mechanism = workerMechanismOf(found.settings);
     const refused = cannotRun(profile, mechanism);
     if (refused !== undefined) return refuse(refused);
+    // Before a run is made: an effort the agent cannot be given would leave a run with no agent.
+    const effortRefused = startEffortProblem(
+      profile,
+      mechanism,
+      found.settings,
+      input.effort ?? found.settings?.effort,
+    );
+    if (effortRefused !== undefined) return refuse(effortRefused);
     const program = workerProgramOf(profile, found.settings, mechanism);
     // A program given by its path is the person's committed choice; a bare name is looked up.
     if (!program.includes("/") && (await deps.which(program)) === undefined) {
@@ -1083,6 +1147,30 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       return refuse(
         `${profile.name} is not signed in (${profile.auth.status}): run ${profile.auth.login}`,
       );
+    }
+    // An agent in the sandbox signs in with what the person gave it there (`kodel agent login`): without it the start
+    // would make a run and leave it with no agent, so no run is made at all.
+    const nodeSandbox = deps.sandbox === undefined ? undefined : await deps.sandbox();
+    if (
+      nodeSandbox !== undefined &&
+      nodeSandbox.mode !== "none" &&
+      mechanism === "sdk" &&
+      profile.name !== "opencode"
+    ) {
+      const env = {
+        ...profile.env(deps.environment),
+        ...engineStartEnv(deps.stateBase, profile.name),
+      };
+      if (!engineSignedIn(deps.stateBase, profile.name, env)) {
+        // The command goes as a field of its own: the window copies that, never a piece of the sentence.
+        return {
+          ok: false,
+          reason: `${profile.name} is not signed in for the agents' sandbox: run \`kodel agent login ${profile.name}\` on the node's machine`,
+          ...(/^[a-z0-9-]+$/.test(profile.name)
+            ? { command: `kodel agent login ${profile.name}` }
+            : {}),
+        };
+      }
     }
     if (!input.taskLink && input.noTask !== true) {
       return refuse("tasks.on_run.mode is disabled, or the tracker cannot attach runs");
@@ -1207,6 +1295,13 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     async logs(runId, bytes) {
       const latest = await latestOf(runId);
       return (await deps.adapter.tail(latest.id, bytes, "both")).text;
+    },
+    async feed(runId, id) {
+      const latest = await latestOf(runId);
+      if (latest.id !== id || latest.mode !== "sdk" || deps.adapter.feed === undefined) {
+        return undefined;
+      }
+      return deps.adapter.feed(id, 0);
     },
     async stop(runId, via) {
       // Read again, not from the cache: a resume by the daemon may have made a newer record since.

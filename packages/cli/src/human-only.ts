@@ -8,6 +8,7 @@
 import { AGENT_HUMAN_COMMANDS } from "./agent-commands";
 import { CONNECTOR_HUMAN_COMMANDS } from "./connector-commands";
 import { PLUGIN_HUMAN_COMMANDS } from "./plugin-commands";
+import { QUEUE_HUMAN_COMMANDS } from "./queue-command";
 
 export const HUMAN_ONLY_COMMANDS: readonly string[] = [
   "gate",
@@ -43,6 +44,7 @@ export const HUMAN_ONLY_COMMANDS: readonly string[] = [
   "port unshare",
   "project repo add",
   "project repo rm",
+  ...QUEUE_HUMAN_COMMANDS,
   ...PLUGIN_HUMAN_COMMANDS,
   ...CONNECTOR_HUMAN_COMMANDS,
   ...AGENT_HUMAN_COMMANDS,
