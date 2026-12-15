@@ -68,6 +68,8 @@ const FIELDS: FieldInfo[] = [
 
 export interface MemoryTaskOptions {
   capabilities?: Partial<TaskAdapterCapabilities>;
+  /** The prefix of its keys (`MEM` when not set): two trackers of one project never share one. */
+  keyPrefix?: string;
   /** Moves a status allows (by name); a status that is not listed allows every move. */
   workflow?: Record<string, string[]>;
   /** Called first in every method: a test throws or hangs here. */
@@ -176,6 +178,10 @@ export class MemoryTaskAdapter implements TaskAdapter {
   private seq = 0;
   private tick = Date.UTC(2026, 0, 1);
 
+  private get keyPrefix(): string {
+    return this.options.keyPrefix ?? "MEM";
+  }
+
   constructor(private readonly options: MemoryTaskOptions = {}) {
     this.capabilities = {
       subtasks: true,
@@ -205,7 +211,7 @@ export class MemoryTaskAdapter implements TaskAdapter {
   }
 
   private find(input: string): Row | undefined {
-    const wanted = input.trim().toUpperCase().replace(/^#/, "MEM-");
+    const wanted = input.trim().toUpperCase().replace(/^#/, `${this.keyPrefix}-`);
     for (const row of this.rows.values()) {
       if (row.key === wanted || row.id === input.trim()) return row;
     }
@@ -215,8 +221,10 @@ export class MemoryTaskAdapter implements TaskAdapter {
   async resolveKey(input: string, o: CallOptions): Promise<string | undefined> {
     await this.enter("resolveKey", o);
     const typed = input.trim().toUpperCase().replace(/^#/, "");
-    const bare = /^\d+$/.test(typed) ? `MEM-${typed}` : typed;
-    return /^MEM-[1-9]\d{0,8}$/.test(bare) ? bare : undefined;
+    const bare = /^\d+$/.test(typed) ? `${this.keyPrefix}-${typed}` : typed;
+    return bare.startsWith(`${this.keyPrefix}-`) && /^[A-Z][A-Z0-9_]*-[1-9]\d{0,8}$/.test(bare)
+      ? bare
+      : undefined;
   }
 
   async schema(query: { key?: string; type?: string }, o: CallOptions): Promise<TaskSchema> {
@@ -437,7 +445,7 @@ export class MemoryTaskAdapter implements TaskAdapter {
     const row: Row = {
       seq: this.seq,
       id: String(1000 + this.seq),
-      key: `MEM-${this.seq}`,
+      key: `${this.keyPrefix}-${this.seq}`,
       title: input.title,
       status: "Backlog",
       comments: input.comment === undefined ? [] : [{ text: input.comment, at }],
