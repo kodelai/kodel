@@ -394,6 +394,8 @@ export async function execInCopy(input: ExecInput): Promise<ExecResult> {
       changed: sorted.carry.map((c) => c.path),
     };
   } finally {
+    // The sandbox keeps a private home for each area: the copy's goes with it.
+    await input.sandbox.release(copy).catch(() => undefined);
     if (added) {
       await gitIn(dir, ["worktree", "remove", "--force", "--force", copy]).catch(() => undefined);
     }

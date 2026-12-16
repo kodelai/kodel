@@ -9,6 +9,9 @@
  * person (`PLUGIN_PERMISSION_DENIED`), the path is a path of the working copy and no link is followed. With the node's
  * sandbox off (`sandbox.mode: none`) `write`, `apply` and `exec` are refused.
  */
+
+import { lstat } from "node:fs/promises";
+import { join } from "node:path";
 import { KodelError, type ProcessSandbox, type SandboxMode } from "@kodel-ai/pipeline-core";
 import {
   applyHunks,
@@ -245,8 +248,10 @@ async function files(binding: RunBinding, p: RunParams["host.run.files"]): Promi
       read: { path: n.path, repo: repo.name, ...(entry.ignored ? { ignored: true } : {}) },
     });
     if (!check.allowed) continue;
-    // Deleted from the working copy, a link or a folder (a submodule): not a file to read.
-    if (!(await runFileExists(repo.dir, n.path).catch(() => false))) continue;
+    // Deleted from the working copy, a link or a folder (a submodule): not a file to read. git lists no path through
+    // a link, so the file itself is enough to look at here; a read checks the whole way.
+    const info = await lstat(join(repo.dir, n.path)).catch(() => undefined);
+    if (!info?.isFile()) continue;
     out.add(n.path);
     if (out.size > RUN_LIMITS.files) {
       throw new KodelError(
