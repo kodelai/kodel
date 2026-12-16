@@ -316,9 +316,29 @@ export interface ConnectorCallResult {
   structuredContent?: Record<string, unknown>;
 }
 
+/**
+ * The step of a run a call is made on, as the server that serves the run reads it from the run's state: never from the
+ * agent's arguments. A plugin's tool gets the run's working copy (`ctx.run`) through it.
+ */
+export interface ConnectorCallRun {
+  id: string;
+  attempt: number;
+  /** The step's slug. */
+  step: string;
+}
+
+export interface ConnectorCallOptions extends CallOptions {
+  /** The run step the call is made on; absent for a session with no run, a manager, or a run with no single open step. */
+  run?: ConnectorCallRun;
+}
+
 /** An open connection to one connector, for one scope. */
 export interface ConnectorChannel {
-  call(tool: string, args: Record<string, unknown>, o: CallOptions): Promise<ConnectorCallResult>;
+  call(
+    tool: string,
+    args: Record<string, unknown>,
+    o: ConnectorCallOptions,
+  ): Promise<ConnectorCallResult>;
   close(): Promise<void>;
 }
 

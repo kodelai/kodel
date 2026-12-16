@@ -12,6 +12,7 @@ import {
   KodelError,
 } from "@kodel-ai/pipeline-core";
 import { readRegistry } from "../node/registry-file";
+import type { PluginRunResolver } from "../plugins/run-context";
 import { ProjectSecrets } from "../project-secrets";
 import { projectHome, readProjectSettings, updateProjectSettings } from "../project-settings";
 import { commandSandbox } from "../sandbox";
@@ -34,6 +35,10 @@ export interface ConnectorPlace {
 export async function connectorPlace(
   root: string,
   env: Record<string, string | undefined> = process.env,
+  o: {
+    /** The run a plugin's call on a run's step is made in (`ctx.run`), for the node's state base. */
+    pluginRuns?: (base: string) => PluginRunResolver;
+  } = {},
 ): Promise<ConnectorPlace> {
   const base = resolveBase(env);
   const home = await projectHome(root, env);
@@ -48,6 +53,7 @@ export async function connectorPlace(
     secrets: (scope) => (scope.kind === "project" ? [projectSecrets, nodeSecrets] : [nodeSecrets]),
     env,
     sandbox: commandSandbox({ stateBase: base, env }),
+    ...(o.pluginRuns === undefined ? {} : { pluginRuns: o.pluginRuns(base) }),
   });
   return {
     base,

@@ -24,6 +24,7 @@ import {
   servedToolNameProblem,
   toolSourceKindOf,
 } from "@kodel-ai/pipeline-core";
+import type { PluginRunResolver } from "../plugins/run-context";
 import type { ProjectSecrets } from "../project-secrets";
 import { connectMcp, type McpConnection, scrubSecrets } from "./client";
 import { connectToolsPlugin, inspectToolsPlugin, pluginTools } from "./plugin";
@@ -41,6 +42,8 @@ export interface LocalConnectorSourceInput {
   connect?: typeof connectMcp;
   /** The node's sandbox a stdio connector starts in (TASK-M4CA); absent: none. */
   sandbox?: () => ProcessSandbox;
+  /** The run of a plugin's call made on a run's step (its `ctx.run`); absent where no run is served. */
+  pluginRuns?: PluginRunResolver;
 }
 
 /** The tools of an approval the entry's own masks let through and an engine can name. */
@@ -240,6 +243,7 @@ export class LocalConnectorSource implements ConnectorSource {
         project: scope.kind === "project" ? scope.project : "@manager",
         ...(this.input.sandbox === undefined ? {} : { sandbox: this.input.sandbox }),
         ...(this.input.env === undefined ? {} : { env: this.input.env }),
+        ...(this.input.pluginRuns === undefined ? {} : { runs: this.input.pluginRuns }),
       });
     }
     return (this.input.connect ?? connectMcp)({
@@ -302,7 +306,11 @@ function channelOf(
           { connector: id, tool },
         );
       }
-      const result = await connection.callTool(tool, args, { signal: o.signal, timeoutMs });
+      const result = await connection.callTool(tool, args, {
+        signal: o.signal,
+        timeoutMs,
+        ...(o.run === undefined ? {} : { run: o.run }),
+      });
       // A server that echoes its own credential never hands it to the agent.
       return JSON.parse(
         scrubSecrets(JSON.stringify(result), jsonEscaped(secrets)),
