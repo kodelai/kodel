@@ -501,6 +501,11 @@ export async function managerConnectorTools(
     const names: string[] = [];
     for (const c of await source.list(scope, o)) {
       if (c.facts.grant === undefined) continue;
+      // A plugin of dynamic tools (part 8) is named whole: its tools change while the session goes.
+      if (c.facts.dynamic === true) {
+        names.push(servedToolName("plugin", c.id, "*"));
+        continue;
+      }
       for (const t of await source.tools(c.id, scope, o))
         names.push(servedToolName(toolSourceKindOf(c.transport), c.id, t.name));
     }

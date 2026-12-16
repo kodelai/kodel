@@ -181,6 +181,50 @@ export default {
   `<state base>/plugins/storage/<id>/`, with only the variables its manifest's `env` names, from the project's or the
   node's secrets by those names. The network is open to it, as to a plugin.
 
+### Tools that change: `dynamic_tools`
+
+A plugin of api 2 may build its tools at run time from its settings (a tool for each method of an OpenAPI description
+the person names): `"dynamic_tools": true` in its manifest (or `{}`), and in its code one `host.tools.dynamic(fn)`.
+`fn(ctx)` gets the project's context (`options`, `project`, `signal`; no `run`) and returns a list of tools, each with
+its `name`, `description`, `input`, optionally `read_only` and `timeout_s`, and its `call(args, ctx)`.
+`host.tools.changed()` asks kodel to read the list again. The tools of the manifest live beside the list as usual.
+
+- **When the list is read**: when the plugin's process starts (a call that finds a process other than the one that gave
+  the list asks it first: the process restarted, or its options or secrets changed and a new one started), when the
+  plugin calls `host.tools.changed()` (at most once in 5 s, of the process that runs now: it never starts a process or
+  keeps one from idling out), and when kodel's server starts for a session.
+- **What kodel takes of it** is checked as a manifest's tool: a name is brought to the rules (`getUserById` →
+  `get_user_by_id`, `users.list` → `users_list`); a tool whose name then collides with another or with a tool of the
+  manifest, runs past `<id>__<name>` of 48 characters, has no description (at most 1,000 characters), no `call`, an
+  input that is not an object schema or is over 16,000 characters, a control, direction or zero-width character in its
+  description or anywhere in its input, or comes past the 128th, is not served. A
+  list that cannot be read (the plugin threw, timed out, answered something else) serves none of its tools; the tools
+  of the manifest stay.
+- **No approval one by one.** The person agreed to the set changing when they trusted the plugin; a dynamic tool is
+  never `explicit`. The person's narrowing applies as to the other tools: the entry's `tools.allow`, the project's
+  grant (`--tools` masks), a pipeline's `tools` (`acme-api.get_*`, `!acme-api.purge_cache`), and every call is checked
+  against the steps being worked. The arguments of a call are checked against the tool's `input` before the plugin
+  gets them, and the call goes to the `call` of the last list the process gave.
+- **The agents see the change.** kodel's server declares `tools.listChanged` and, when a plugin's list changes, adds
+  and removes the tools and sends `notifications/tools/list_changed`. What an engine does with it (spike of
+  2026-12-16: claude 2.1.345, codex 0.165 and 0.178, opencode 2.0.32):
+
+  | Engine | New tools |
+  | --- | --- |
+  | Claude Code (terminal, `-p`, `worker: sdk`) | in the same session, at once |
+  | opencode (terminal, `worker: sdk`) | in the same session, from its next tool call |
+  | Codex (`exec`, `worker: sdk`) | from its next session (a new process, `thread/resume`) |
+
+  A tool that is gone is refused at the next call (`CONNECTOR_NOT_IN_STEP`, or the plugin's `PLUGIN_INVALID`: no
+  longer listed). The server's instructions name the plugins whose tools change.
+- **claude needs the whole server allowed.** A tool claude learns of later is shown to it but refused at the call
+  unless its allow list has a rule for the whole server, `mcp__kodel`, not a list of names. kodel gives its background
+  agents that rule when a plugin of dynamic tools is granted to the project (the deny list still refuses the decision
+  tools); opencode gets `kodel_<plugin>__*`. For your own Claude Code with `.mcp.json`, allow `mcp__kodel` in your own
+  settings; kodel never writes `.mcp.json` or `.claude/settings*.json`.
+- Not yet: the plugin screen and `kodel plugin doctor` showing the current list, what changed and the tools refused,
+  and a change of settings telling a live session before its next call (the list is read again then).
+
 ## The person's approval
 
 A connector in the catalog serves nothing until the person approves it: `kodel connector approve <id>` shows how it is
@@ -317,7 +361,8 @@ sees neither the connector's address nor its credential.
   at the first call and the tools are compared then.
 - **Answers** are given as the server gives them, with the connector's secret values taken out (in the text and in
   JSON) and the redaction rules applied. A refusal or a failure is the tool's error, with kodel's code.
-- **claude** gets each served name in its `--allowedTools`; codex and opencode take every tool of kodel's server.
+- **claude** gets each served name in its `--allowedTools` (the whole server, `mcp__kodel`, when a plugin of dynamic
+  tools is granted: see "Tools that change"); codex and opencode take every tool of kodel's server.
 - **The start of a run** is refused (`CONNECTOR_UNAVAILABLE`, with each connector's status in `details`) when a
   plugin or connector a step names (not `optional`) is not available; a run that goes on is not stopped.
 - Not yet: an agent the person runs themselves (Claude Code with `.mcp.json`) gets no connector from kodel;

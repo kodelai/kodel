@@ -136,10 +136,23 @@ const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REASON_CHARS = 200;
 
+/**
+ * The allow list of kodel's tools: `mcp__kodel__<tool>` for each, or, when one names a plugin of dynamic tools
+ * (`<plugin>__*`, part 8), the whole server (`mcp__kodel`): claude lets a tool that came later be called only under a
+ * rule for its server (spike 2026-12-16, claude 2.1.345). The deny list still refuses what it names.
+ */
+export function kodelAllowlist(served: readonly string[]): string[] {
+  if (served.some((name) => name.endsWith("__*"))) return [KODEL_SERVER_RULE];
+  return served.map((name) => `mcp__kodel__${name}`);
+}
+
+/** Claude's rule for every tool of kodel's server, the ones it lists later included. */
+export const KODEL_SERVER_RULE = "mcp__kodel";
+
 /** Every `mcp__kodel__<tool>` the worker's server serves, then the plain tools. */
 export function workerAllowlist(served: readonly string[]): string[] {
   const denied = new Set<string>(WORKER_DENIED);
-  const kodel = served.map((name) => `mcp__kodel__${name}`).filter((name) => !denied.has(name));
+  const kodel = kodelAllowlist(served).filter((name) => !denied.has(name));
   return [...kodel, ...WORKER_TOOLS];
 }
 

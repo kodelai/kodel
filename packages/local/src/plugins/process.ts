@@ -257,6 +257,11 @@ export interface PluginProcessOptions {
   onLog?: (line: string) => void;
   /** Called once when the process ends, for whatever reason. */
   onExit?: (reason: string) => void;
+  /**
+   * The plugin asked the node to read its dynamic list again (`host.tools.changed()`, part 8). The node decides when:
+   * the caller keeps the pace (at most once in `DYNAMIC_TOOLS_LIMITS.changedMs`). Absent: refused as unsupported.
+   */
+  onToolsChanged?: () => void;
   startTimeoutMs?: number;
   /** For tests: no `--permission` (Bun cannot run the host under it). */
   noPermission?: boolean;
@@ -736,6 +741,8 @@ export class PluginProcess {
         const target = (msg.params as { id?: unknown } | undefined)?.id;
         if (typeof target === "string") this.hostAborts.get(target)?.abort();
       }
+      // `host.tools.changed()` may come at any time, outside a call too (a timer of the plugin): a notification.
+      if (msg.method === "host.tools.changed" && this.v2) this.o.onToolsChanged?.();
       return;
     }
     if ("method" in msg) {
@@ -876,6 +883,11 @@ export class PluginProcess {
         reason: check.reason,
         ...(check.allowed && rule !== undefined ? { rule } : {}),
       };
+    }
+    if (req.method === "host.tools.changed" && extra === undefined) {
+      if (this.o.onToolsChanged === undefined) throw unsupported(plugin, "dynamic tools");
+      this.o.onToolsChanged();
+      return null;
     }
     const call = this.bindingOf(params);
     if (extra !== undefined) return extra(params, call);
