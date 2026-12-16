@@ -11,10 +11,10 @@ import {
   closeTaskService,
   createPluginAuth,
   locateProject,
+  type NodePluginAuth,
   NodeSecrets,
   openDraftTaskService,
   openTaskService,
-  type PluginAuth,
   type PluginDoctorReport,
   type PluginPlace,
   type PluginStatus,
@@ -194,7 +194,7 @@ export interface NodePlugins {
    * The secrets and sign-ins of the plugins of api 2 (docs/plans/plugin_api_design.md, sections 5 and 6): the
    * person's calls (`view`, `setSecret`, `signIn`, …) and what the runtime asks while a plugin works.
    */
-  auth: PluginAuth;
+  auth: NodePluginAuth;
 }
 
 /** How long a count of the form is kept, and how many are kept at most. */

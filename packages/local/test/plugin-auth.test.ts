@@ -6,9 +6,8 @@ import { fileURLToPath } from "node:url";
 import type { KodelError } from "@kodel-ai/pipeline-core";
 import { type PluginManifest, parseManifest } from "@kodel-ai/pipeline-core/plugins";
 import {
-  answerAuthCall,
   createPluginAuth,
-  type PluginAuth,
+  type NodePluginAuth,
   PluginAuthStore,
   pluginAuthValues,
   writeGitHubCredential,
@@ -276,7 +275,8 @@ describe("papi2auth: the device flow", () => {
     expect(
       await auth.header("weather", "p1", "account", "https://api.weather.example.com/v1"),
     ).toEqual({
-      authorization: "Bearer acc-1",
+      name: "Authorization",
+      value: "Bearer acc-1",
     });
     expect(await auth.token("weather", "p1", "account")).toBe("acc-1");
     expect(await auth.status("weather", "p1", "account")).toMatchObject({
@@ -380,7 +380,7 @@ describe("papi2auth: the device flow", () => {
 });
 
 describe("papi2auth: tokens, renewal and sign-out", () => {
-  const signedIn = async (auth: PluginAuth) => {
+  const signedIn = async (auth: NodePluginAuth) => {
     await auth.signIn("weather", "p1", "account", "local");
     await auth.settled();
   };
@@ -449,12 +449,14 @@ describe("papi2auth: the node's GitHub sign-in", () => {
       githubHosts: ["ghe.corp.example"],
     });
     expect(await auth.header("weather", "p1", "github", "https://api.github.com/user")).toEqual({
-      authorization: "Bearer gho_node",
+      name: "Authorization",
+      value: "Bearer gho_node",
     });
     expect(
       await auth.header("weather", "p1", "github", "https://ghe.corp.example/api/v3/user"),
     ).toEqual({
-      authorization: "Bearer gho_node",
+      name: "Authorization",
+      value: "Bearer gho_node",
     });
     expect(
       await codeOf(auth.header("weather", "p1", "github", "https://api.weather.example.com/")),
@@ -482,7 +484,8 @@ describe("papi2auth: the node's GitHub sign-in", () => {
       set_at: 1,
     });
     expect(await auth.header("weather", "p1", "github", "https://api.github.com/")).toEqual({
-      authorization: "Bearer gho_kept",
+      name: "Authorization",
+      value: "Bearer gho_kept",
     });
     expect(await auth.status("weather", "p1", "github")).toEqual({
       signed_in: true,
@@ -490,21 +493,10 @@ describe("papi2auth: the node's GitHub sign-in", () => {
     });
   });
 
-  test("papi2auth_host_calls_answer_status_and_token", async () => {
+  test("papi2auth_runtime_calls_answer_status_and_token", async () => {
     const auth = make(undefined, { github: { token: async () => "gho_node" } });
-    expect(
-      await answerAuthCall(auth, "weather", "p1", "host.auth.status", { name: "github" }),
-    ).toEqual({
-      signed_in: true,
-    });
-    expect(
-      await codeOf(answerAuthCall(auth, "weather", "p1", "host.auth.token", { name: "github" })),
-    ).toBe("PLUGIN_PERMISSION_DENIED");
-    expect(
-      await codeOf(answerAuthCall(auth, "weather", "p1", "host.auth.token", { name: "account" })),
-    ).toBe("PLUGIN_SIGNED_OUT");
-    expect(await codeOf(answerAuthCall(auth, "weather", "p1", "host.auth.token", {}))).toBe(
-      "PLUGIN_INVALID",
-    );
+    expect(await auth.status("weather", "p1", "github")).toEqual({ signed_in: true });
+    expect(await codeOf(auth.token("weather", "p1", "account"))).toBe("PLUGIN_SIGNED_OUT");
+    expect(await codeOf(auth.status("weather", "p1", "nope"))).toBe("PLUGIN_INVALID");
   });
 });

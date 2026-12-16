@@ -1,7 +1,7 @@
 /** Plugins on this machine (TASK-PC62): the plugin process, trust, sources, the tracker proxy. */
 
 export * from "./admin";
-export * from "./auth";
+export * from "./auth-service";
 export * from "./auth-store";
 export * from "./bundled";
 export * from "./code-host";

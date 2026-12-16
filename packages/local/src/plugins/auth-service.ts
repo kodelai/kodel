@@ -139,17 +139,30 @@ export interface PluginAuthOptions {
   changed?: () => Promise<void>;
 }
 
-export interface PluginAuth {
-  /** The `Authorization` header of a request of the plugin with its sign-in `name` (`fetch(url, { auth })`). */
+/**
+ * The node's secrets and sign-ins of plugins. It is part 3's `PluginAuth` (`auth.ts`, what the runtime calls for
+ * `fetch(url, { auth })`, `host.auth.status` and `host.auth.token`) with the person's calls besides.
+ */
+export interface NodePluginAuth {
+  /**
+   * The header of a request of the plugin with its sign-in `name` (`fetch(url, { auth })`): `Authorization` with a
+   * fresh token. Throws `PLUGIN_SIGNED_OUT`, `PLUGIN_PERMISSION_DENIED` (the node's GitHub sign-in to a host that is
+   * not GitHub's) or `PLUGIN_INVALID` (no such sign-in). Called for every hop of redirects.
+   */
   header(
     plugin: string,
     project: string,
     name: string,
     url: string,
-  ): Promise<{ authorization: string }>;
+  ): Promise<{ name: string; value: string }>;
   status(plugin: string, project: string, name: string): Promise<AuthStatus>;
   /** A fresh token of an `oauth2` sign-in (`ctx.auth.token`); `opts` is a place for later refinements. */
-  token(plugin: string, project: string, name: string, opts?: unknown): Promise<string>;
+  token(
+    plugin: string,
+    project: string,
+    name: string,
+    opts?: Record<string, unknown>,
+  ): Promise<string>;
   /** `ctx.options`: the stored options, any secret in them dropped, with the secret fields of the project added. */
   options(
     plugin: string,
@@ -233,7 +246,7 @@ interface Flow {
   done: Promise<void>;
 }
 
-export function createPluginAuth(o: PluginAuthOptions): PluginAuth {
+export function createPluginAuth(o: PluginAuthOptions): NodePluginAuth {
   const get = o.fetch ?? fetch;
   const now = o.now ?? Date.now;
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -559,11 +572,11 @@ export function createPluginAuth(o: PluginAuthOptions): PluginAuth {
         }
         const token = await github.token();
         if (token === undefined) throw signedOut(plugin, decl);
-        return { authorization: `Bearer ${token}` };
+        return { name: "Authorization", value: `Bearer ${token}` };
       }
       const kept = await current(plugin, decl);
       if (kept === undefined) throw signedOut(plugin, decl);
-      return { authorization: `${tokenType(kept.token_type)} ${kept.access_token}` };
+      return { name: "Authorization", value: `${tokenType(kept.token_type)} ${kept.access_token}` };
     },
 
     async status(plugin, project, name) {
@@ -791,36 +804,6 @@ const hostOf = (url: string): string => {
     return "an address that is not one";
   }
 };
-
-/** The two methods a plugin calls Kodel back with for its sign-ins (`ctx.auth`). */
-export const AUTH_HOST_METHODS = ["host.auth.status", "host.auth.token"] as const;
-export type AuthHostMethod = (typeof AUTH_HOST_METHODS)[number];
-
-/**
- * The node's answer to `host.auth.status` (`{ name }` → `AuthStatus`) and `host.auth.token` (`{ name, opts? }` →
- * `{ token }`) of the plugin's process. A refusal is a `KodelError` (`PLUGIN_SIGNED_OUT`, `PLUGIN_PERMISSION_DENIED`,
- * `PLUGIN_INVALID`): the runtime answers it as an RPC error with `data.code`.
- */
-export async function answerAuthCall(
-  auth: PluginAuth,
-  plugin: string,
-  project: string,
-  method: string,
-  params: unknown,
-): Promise<AuthStatus | { token: string }> {
-  const p = (typeof params === "object" && params !== null ? params : {}) as {
-    name?: unknown;
-    opts?: unknown;
-  };
-  if (typeof p.name !== "string" || p.name === "") {
-    throw new KodelError("PLUGIN_INVALID", `${method} needs the name of a sign-in`);
-  }
-  if (method === "host.auth.status") return auth.status(plugin, project, p.name);
-  if (method === "host.auth.token") {
-    return { token: await auth.token(plugin, project, p.name, p.opts) };
-  }
-  throw new KodelError("PLUGIN_INVALID", `${method} is not a method of kodel`);
-}
 
 /**
  * The key of a project in the secrets of its plugins: its id in the node's registry, else (a checkout the node does
