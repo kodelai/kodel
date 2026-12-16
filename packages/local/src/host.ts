@@ -3543,11 +3543,16 @@ export class LocalRun {
   }
 
   /**
-   * The run's working copies as a plugin's `ctx.run` reaches them (plugin api 2, part 6): the top of each repository,
-   * its branch and the commit the run began at.
+   * The run as a plugin's `ctx.run` reaches it (plugin api 2, part 6): where it works (the area of its sandbox), its
+   * task, and its working copies (the top of each repository, its branch and the commit the run began at).
    */
-  async pluginRepos(): Promise<RunRepoBinding[]> {
-    return runReposOf(await this.hostContext(AbortSignal.timeout(60_000)), this.host.options.root);
+  async pluginRun(): Promise<{ cwd: string; task?: string; repos: RunRepoBinding[] }> {
+    const ctx = await this.hostContext(AbortSignal.timeout(60_000));
+    return {
+      cwd: ctx.cwd,
+      ...(ctx.task === undefined ? {} : { task: ctx.task }),
+      repos: await runReposOf(ctx, this.host.options.root),
+    };
   }
 
   /**

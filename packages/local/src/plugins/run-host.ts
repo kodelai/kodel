@@ -27,10 +27,18 @@ import { gitIn } from "./run-git";
 /** What `host.supports` answers for the working copy, for `PluginProcessOptions.features`. */
 export const RUN_HOST_FEATURES: readonly string[] = RUN_FEATURES;
 
-const keyOf = (k: { plugin: string; project: string; run: string; attempt: number }) =>
-  `${k.plugin}\0${k.project}\0${k.run}\0${k.attempt}`;
+const keyOf = (k: {
+  plugin: string;
+  project: string;
+  run: string;
+  attempt: number;
+  step: string | undefined;
+}) => `${k.plugin}\0${k.project}\0${k.run}\0${k.attempt}\0${k.step ?? ""}`;
 
-/** The runs calls are made for now, by (plugin, project, run, attempt). */
+/**
+ * The runs calls are made for now, by (plugin, project, run, attempt, step): two steps of one run that go at once with
+ * the same attempt never lend each other their rights (`push`).
+ */
 export class RunBindings {
   private readonly held = new Map<string, { binding: RunBinding; count: number }>();
 
@@ -41,6 +49,7 @@ export class RunBindings {
       project,
       run: binding.run.id,
       attempt: binding.run.attempt,
+      step: binding.step?.slug,
     });
     const entry = this.held.get(key);
     if (entry) entry.count += 1;
@@ -65,6 +74,7 @@ export class RunBindings {
         project: call.project,
         run: call.run.id,
         attempt: call.run.attempt,
+        step: call.run.step,
       }),
     )?.binding;
   }
@@ -86,7 +96,8 @@ export function runHostMethods(
         binding !== undefined &&
         (binding.plugin !== call.plugin ||
           binding.run.id !== call.run?.id ||
-          binding.run.attempt !== call.run?.attempt)
+          binding.run.attempt !== call.run?.attempt ||
+          binding.step?.slug !== call.run?.step)
       ) {
         throw new KodelError("PLUGIN_NO_RUN", `the call is not bound to run ${binding.run.id}`);
       }

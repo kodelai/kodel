@@ -424,7 +424,7 @@ export function runStateText(s: Session): string {
  * whose id is `run:<id>` or `session:<wid>`. With its project: two projects may each have a task of the same key.
  */
 export interface WinRef {
-  kind: "task" | "run" | "file" | "step" | "workspace" | "files" | "history" | "wfile";
+  kind: "task" | "run" | "file" | "step" | "workspace" | "files" | "history" | "wfile" | "plugin";
   id: string;
   project?: string;
 }

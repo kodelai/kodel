@@ -164,13 +164,21 @@ export interface CallBinding {
   id: string;
   plugin: string;
   project: string;
-  run?: { id: string; attempt: number };
+  /** The run and the step the call is made on (a hook or a check of the run may name no step). */
+  run?: CallRun;
   signal: AbortSignal;
   /**
    * What the call did outside, as the node sees it (`plugin_call` of the run's journal): the methods of its requests,
    * and whether it wrote or pushed (the `host.run.*` methods mark these). Present when the caller asked for it.
    */
   effects?: CallEffects;
+}
+
+/** The run a call of the node is made in: its id, the attempt and the step. */
+export interface CallRun {
+  id: string;
+  attempt: number;
+  step?: string;
 }
 
 /** A host method a later part serves (`host.run.read`, `host.tools.changed`, …): params as the plugin sent them. */
@@ -528,7 +536,7 @@ export class PluginProcess {
     o: {
       timeoutMs: number;
       signal?: AbortSignal;
-      run?: { id: string; attempt: number };
+      run?: CallRun;
       ctx?: CallCtxWire;
       /** Filled with what the call does outside while it lives (`CallBinding.effects`). */
       effects?: CallEffects;

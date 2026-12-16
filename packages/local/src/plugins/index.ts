@@ -19,6 +19,7 @@ export * from "./pool";
 export * from "./process";
 export * from "./proposals";
 export * from "./run-access";
+export * from "./run-context";
 export * from "./run-exec";
 export * from "./run-fs";
 export * from "./run-host";
