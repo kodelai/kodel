@@ -12,10 +12,11 @@ import {
   startManagerSession,
 } from "@kodel-ai/local";
 import {
-  connectorToolName,
   ENGINE_EFFORTS,
   type ModelChoice,
   redactText,
+  servedToolName,
+  toolSourceKindOf,
 } from "@kodel-ai/pipeline-core";
 import type { ManagerConfig, RegistryEntry } from "@kodel-ai/pipeline-core/node";
 import type { AgentProfile } from "./agent-profiles";
@@ -488,7 +489,7 @@ export function withTestSleep(service: ManagerService, seconds: number): Manager
   };
 }
 
-/** The connectors' tools of the node's manager (`<connector>__<tool>`), approved and granted now; none on a fault. */
+/** The tools of plugins and connectors of the node's manager (`<plugin>__<tool>`, `mcp_<id>__<tool>`), approved and granted now; none on a fault. */
 export async function managerConnectorTools(
   base: string,
   environment: Record<string, string | undefined>,
@@ -501,7 +502,7 @@ export async function managerConnectorTools(
     for (const c of await source.list(scope, o)) {
       if (c.facts.grant === undefined) continue;
       for (const t of await source.tools(c.id, scope, o))
-        names.push(connectorToolName(c.id, t.name));
+        names.push(servedToolName(toolSourceKindOf(c.transport), c.id, t.name));
     }
     return names;
   } catch {

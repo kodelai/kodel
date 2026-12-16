@@ -221,6 +221,8 @@ export const connectorToolSchema = z
     description: z.string().max(10_000).optional(),
     input_schema: z.record(z.unknown()),
     read_only: z.boolean().optional(),
+    /** A plugin's tool given only where a pipeline names its plugin (plugin API 2, `explicit`). */
+    explicit: z.boolean().optional(),
   })
   .strict();
 

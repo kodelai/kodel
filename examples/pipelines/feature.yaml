@@ -39,9 +39,12 @@
 #     slug and the same path write the same file, so add the date, or let the agent pick another title.
 #   * When a node is re-entered, the engine adds the reason (command output tail, blocking
 #     findings, the human's rejection reason) to the next_step prompt.
-#   * `mcp:` (top level, and on an agent node) asks for outside MCP servers of the node's catalog:
-#     { servers: [{ name, tools?, optional? }] }; a node may set inherit: false and remove: [names].
+#   * `tools:` (top level, and on an agent node) names the tools of plugins and MCP connectors an agent
+#     step is given: "<plugin>.<tool>", "mcp.<connector>.<tool>", masks with *, "!" takes out what came
+#     before, { use, optional: true }; a node adds to the pipeline's list, or starts with "!*" for only
+#     its own. Without `tools` anywhere, an agent step is given every granted tool that is not explicit.
 #     A request only: a step gets what the person granted the project (docs/connectors.md).
+#   * `push: true` on a node lets a plugin push the run's branch from that step, and nowhere else.
 
 version: 1
 name: feature

@@ -84,6 +84,7 @@ export const pluginTools = (manifest: PluginManifest): ConnectorTool[] =>
     description: t.description,
     input_schema: t.input as unknown as Record<string, unknown>,
     ...(t.read_only === undefined ? {} : { read_only: t.read_only }),
+    ...(t.explicit === true ? { explicit: true } : {}),
   }));
 
 /**

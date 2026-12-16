@@ -22,9 +22,10 @@ import {
   type ConnectorInfo,
   type ConnectorTool,
   diffTools,
-  engineToolNameProblem,
   KodelError,
   secretRefsOf,
+  servedToolNameProblem,
+  toolSourceKindOf,
 } from "@kodel-ai/pipeline-core";
 import { PLUGIN_VERSION_REF } from "@kodel-ai/pipeline-core/plugins";
 import type { Command } from "commander";
@@ -389,7 +390,7 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
                 ? "  [changed]"
                 : "";
         ctx.out(`${toolLine(t)}${mark}\n`);
-        const problem = engineToolNameProblem(id, t.name);
+        const problem = servedToolNameProblem(toolSourceKindOf(entry.transport.kind), id, t.name);
         if (problem !== undefined) ctx.out(`    not served: ${problem}\n`);
       }
       if (diff !== undefined && diff.removed.length > 0)

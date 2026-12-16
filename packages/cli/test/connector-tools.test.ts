@@ -24,7 +24,8 @@ async function connected(calls: { name: string; args: unknown }[]) {
       connectors: {
         tools: [
           {
-            name: "github__get_issue",
+            name: "mcp_github__get_issue",
+            kind: "mcp",
             connector: "github",
             tool: "get_issue",
             description: "[connector github] Get an issue.",
@@ -58,15 +59,21 @@ describe("yx58 the connectors on kodel's server", () => {
   test("yx58_listed_with_their_own_schema_and_called_through_the_gateway", async () => {
     const calls: { name: string; args: unknown }[] = [];
     const { client, instructions } = await connected(calls);
-    const listed = (await client.listTools()).tools.find((t) => t.name === "github__get_issue");
+    const listed = (await client.listTools()).tools.find((t) => t.name === "mcp_github__get_issue");
     expect(listed?.inputSchema as unknown).toEqual(SCHEMA);
     expect(listed?.annotations?.readOnlyHint).toBe(true);
-    expect(instructions).toContain("<connector>__<tool> (github)");
-    const answer = await client.callTool({ name: "github__get_issue", arguments: { number: 7 } });
+    expect(instructions).toContain("mcp_<connector>__<tool> (github)");
+    const answer = await client.callTool({
+      name: "mcp_github__get_issue",
+      arguments: { number: 7 },
+    });
     expect(answer.content).toEqual([{ type: "text", text: "issue 7" }]);
-    expect(calls).toEqual([{ name: "github__get_issue", args: { number: 7 } }]);
+    expect(calls).toEqual([{ name: "mcp_github__get_issue", args: { number: 7 } }]);
     // A refusal is the tool's error, with kodel's code, never a crash of the server.
-    const refused = await client.callTool({ name: "github__get_issue", arguments: { number: 0 } });
+    const refused = await client.callTool({
+      name: "mcp_github__get_issue",
+      arguments: { number: 0 },
+    });
     expect(refused.isError).toBe(true);
     expect(JSON.stringify(refused.content)).toContain("CONNECTOR_NOT_IN_STEP");
     // The pipeline tools are listed as before.

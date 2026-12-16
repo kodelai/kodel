@@ -161,7 +161,7 @@ export interface SessionLauncherDeps {
    * block), and then nothing is spawned: a worker whose server would not start has no kodel tool.
    */
   servedTools: readonly string[] | (() => Promise<readonly string[]>);
-  /** The connectors' tools of the project (`<connector>__<tool>`), approved and granted (TASK-YX58). */
+  /** The tools of the project's plugins and connectors (`<plugin>__<tool>`, `mcp_<id>__<tool>`), approved and granted (TASK-YX58). */
   connectorTools?: () => Promise<readonly string[]>;
   /** Finds a program on PATH. */
   which: (name: string) => Promise<string | undefined>;
