@@ -52,7 +52,9 @@ export const ciGreenCheck: CheckHandler = {
     no_ci: z
       .enum(["pass", "fail"])
       .optional()
-      .describe("What a head with no check at all comes to; pass if absent."),
+      .describe(
+        "What a head with no check at all comes to; fail if absent (a commit that skips CI does not pass it).",
+      ),
     wait_s: z
       .number()
       .int()
@@ -164,9 +166,9 @@ export function judgeCiGreen(
   };
   if (checks.length === 0) {
     if (waitedS < CI_GREEN_NO_CHECKS_S) return { pending: true, facts };
-    return params.no_ci === "fail"
-      ? { passed: false, reason: `no check ran on ${short(head)}`, facts }
-      : { passed: true, reason: "", facts };
+    return params.no_ci === "pass"
+      ? { passed: true, reason: "", facts }
+      : { passed: false, reason: `no check ran on ${short(head)}`, facts };
   }
   const counted = checks.filter(counts);
   if (counted.some((c) => c.status !== "completed")) return { pending: true, facts };

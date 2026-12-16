@@ -1311,6 +1311,8 @@ export interface PluginStepCheckRecord {
 export const PLUGIN_PROMPT_MAX = 16_000;
 /** The longest text (a reason, an error) a plugin's event keeps. */
 const PLUGIN_TEXT_MAX = 4_000;
+/** The most characters of the checks (their params included) a `plugin_step_prepared` event keeps. */
+const PLUGIN_CHECKS_MAX = 64 * 1024;
 /** The most bytes of facts or details a `plugin_check` event keeps. */
 const PLUGIN_FACTS_MAX = 256 * 1024;
 const PLUGIN_NAME = /^[a-z][a-z0-9-]{1,30}$/;
@@ -3505,7 +3507,10 @@ class Machine {
       (event.prompt !== undefined && typeof event.prompt !== "string") ||
       (event.error !== undefined && typeof event.error !== "string") ||
       (event.error === undefined && (event.prompt === undefined || event.checks === undefined)) ||
-      (event.checks !== undefined && !Array.isArray(event.checks))
+      (event.checks !== undefined &&
+        (!Array.isArray(event.checks) ||
+          event.checks.length > 32 ||
+          (JSON.stringify(event.checks) ?? "").length > PLUGIN_CHECKS_MAX))
     ) {
       throw new Repeat();
     }

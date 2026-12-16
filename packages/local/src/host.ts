@@ -156,9 +156,9 @@ import {
 import {
   type CallEffects,
   isAction,
-  PLAIN_COMMAND,
   PLUGIN_STEP_CHECK,
   pluginOfKind,
+  pluginText,
   withPluginKinds,
 } from "@kodel-ai/pipeline-core/plugins";
 import { type AgentLogRun, AgentLogWriter } from "./agent-log";
@@ -214,6 +214,7 @@ import { nodeProjectOfFolder } from "./node-roots";
 import { MAX_PATCH_KB, PATCH_READ_MARGIN } from "./patch-text";
 import { pipelinePlace, withPipelineLock } from "./pipeline-store";
 import type { RunRepoBinding } from "./plugins/run-access";
+import { callRun, type RunBinding } from "./plugins/run-access";
 import { runReposOf } from "./plugins/run-host";
 import {
   failureText,
@@ -3948,14 +3949,7 @@ export class LocalRun {
   }
 
   /** The runner of plugins' steps and checks for this run (plugin api 2, part 7); none when no plugin is given. */
-  private async pluginRunner(
-    at: { node: string; attempt: number; index: number; restart: boolean } = {
-      node: "",
-      attempt: 0,
-      index: 0,
-      restart: false,
-    },
-  ): Promise<StepRunnerDeps | undefined> {
+  private async pluginRunner(): Promise<StepRunnerDeps | undefined> {
     const steps = this.host.options.pluginSteps;
     if (steps === undefined) return undefined;
     const state = await this.state();
@@ -3965,73 +3959,28 @@ export class LocalRun {
       ...(state.driverEngine === undefined ? {} : { engine: state.driverEngine }),
       note: (event) => this.notePlugin(event),
       journal: () => this.host.store.readJournal(this.runId),
-      binding: async (plugin, attempt) => {
-        const repos = await this.pluginRepos();
-        const cwd = await this.cwd();
-        return {
-          plugin,
-          run: {
-            id: this.runId,
-            attempt,
-            ...(state.taskKey === undefined ? {} : { task: state.taskKey }),
-          },
-          repos: repos.map((r) =>
-            state.baseBranch === undefined ? r : { ...r, baseBranch: state.baseBranch },
-          ),
-          permissions: steps.manifest(plugin)?.permissions,
-          // A plugin's check or hook pushes nothing: a push is the step's own, made by its tools on `push: true`.
-          step: { push: false },
-          sandbox: () => steps.runSandbox(cwd),
-          live: async () => (await this.state()).status === "running",
-          ...(steps.credential === undefined
-            ? {}
-            : {
-                credential: (name: string) =>
-                  steps.credential?.(name) ?? Promise.resolve(undefined),
-              }),
-          env: this.host.options.environment ?? process.env,
-        };
-      },
+      binding: (plugin, attempt) => this.pluginBindingFor(steps, state, plugin, attempt),
       builtin: async (kind, params, signal) => {
         if (kind === "pr_current" || kind === "ci_green")
           return this.codeCheck(kind, params, signal);
-        if (kind === "command") {
-          const command = String(params.command);
-          // A plugin's command runs as a check command does, but only a plain one: no shell syntax reaches it.
-          if (!PLAIN_COMMAND.test(command)) {
-            return {
-              passed: false,
-              reason: "a plugin's command check is a plain command line: no quotes or shell syntax",
-            };
-          }
-          const timeout = (params.timeout as number | undefined) ?? DEFAULT_COMMAND_TIMEOUT_S;
-          const output = await this.host.runner(
-            command,
-            this.commandOptions(
-              signal,
-              timeout,
-              at,
-              await this.cwd(),
-              await this.host.tailLimit(this.runId),
-            ),
-            {
-              runId: this.runId,
-              node: at.node,
-              attempt: at.attempt,
-              source: "check",
-              checkIndex: at.index,
-              restart: at.restart,
-            },
-          );
-          const expect = (params.expect as { exit: number } | undefined) ?? { exit: 0 };
-          return output.exit === expect.exit && !output.timedOut && !output.aborted
-            ? { passed: true, reason: "" }
-            : {
-                passed: false,
-                reason: `the command ${command} exited ${output.exit}${output.timedOut ? " (timed out)" : ""}`,
-              };
-        }
         return { passed: false, reason: `a plugin's step cannot name the check ${kind}` };
+      },
+      exec: async (plugin, attempt, command, timeoutS, signal, effects) => {
+        const binding = await this.pluginBindingFor(steps, state, plugin, attempt);
+        const marked: RunBinding = {
+          ...binding,
+          onAction: (action) => {
+            if (action.kind === "push") effects.pushed = true;
+            else effects.wrote = true;
+          },
+        };
+        const r = (await callRun(
+          marked,
+          "host.run.exec",
+          { command, timeout_s: timeoutS },
+          signal,
+        )) as { code: number };
+        return { code: r.code };
       },
       sleep: (ms, s) =>
         new Promise<void>((resolve, reject) => {
@@ -4047,6 +3996,41 @@ export class LocalRun {
           s.addEventListener("abort", stop, { once: true });
         }),
       now: () => this.host.clock(),
+    };
+  }
+
+  /**
+   * The run's binding for a call of a plugin's hook or check on an attempt (part 6): what its `ctx.run` reaches. A hook
+   * or a check pushes nothing: a push is the step's own, made by its tools on `push: true`.
+   */
+  private async pluginBindingFor(
+    steps: PluginSteps,
+    state: RunState,
+    plugin: string,
+    attempt: number,
+  ): Promise<RunBinding> {
+    const repos = await this.pluginRepos();
+    const cwd = await this.cwd();
+    return {
+      plugin,
+      run: {
+        id: this.runId,
+        attempt,
+        ...(state.taskKey === undefined ? {} : { task: state.taskKey }),
+      },
+      repos: repos.map((r) =>
+        state.baseBranch === undefined ? r : { ...r, baseBranch: state.baseBranch },
+      ),
+      permissions: steps.manifest(plugin)?.permissions,
+      step: { push: false },
+      sandbox: () => steps.runSandbox(cwd),
+      live: async () => (await this.state()).status === "running",
+      ...(steps.credential === undefined
+        ? {}
+        : {
+            credential: (name: string) => steps.credential?.(name) ?? Promise.resolve(undefined),
+          }),
+      env: this.host.options.environment ?? process.env,
     };
   }
 
@@ -4111,12 +4095,7 @@ export class LocalRun {
     effect: RunCheckEffect,
     signal: AbortSignal,
   ): Promise<LoopCheckFacts> {
-    const deps = await this.pluginRunner({
-      node: effect.node,
-      attempt: effect.attempt,
-      index: effect.index,
-      restart: effect.restart,
-    });
+    const deps = await this.pluginRunner();
     if (deps === undefined) {
       return {
         kind: "broken",
@@ -4221,8 +4200,9 @@ export class LocalRun {
       }
       const head =
         prepared.error !== undefined
-          ? `The plugin ${plugin} could not give this step its instructions (${prepared.error}). Do not work on it: ` +
-            "say so in your summary and complete the step; its check stops the run for the person."
+          ? `The plugin ${plugin} could not give this step its instructions. Do not work on it: say so in your ` +
+            "summary and complete the step; its check stops the run for the person. What went wrong, as the plugin " +
+            `or the node said it:\n${pluginText(plugin, prepared.error, 1_000)}`
           : prepared.prompt === undefined || prepared.prompt === ""
             ? first
             : `Instructions of the plugin ${plugin} for this step (the person trusted it to drive this step):\n\n${prepared.prompt}`;

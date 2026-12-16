@@ -46,6 +46,10 @@ export const PLUGIN_STEP_LIMITS = {
   retryAfterMaxS: 600,
   /** Errors of a check in a row before the run waits for the person. */
   errorsInARow: 3,
+  /** A `command` check a step gives: seconds it may run, at most (as `ctx.run.exec`). */
+  commandTimeoutS: 600,
+  /** The parameters of one check a hook gives, as JSON. */
+  checkParamsBytes: 16 * 1024,
   /** Rounds of a plugin's checks on one visit of its step before the person decides, by default. */
   rounds: 3,
 } as const;
@@ -357,6 +361,13 @@ export function readStepChecks(
       return;
     }
     const params = isRecord(c.params) ? c.params : {};
+    const size = jsonBytes(params);
+    if (size > PLUGIN_STEP_LIMITS.checkParamsBytes) {
+      problems.push(
+        `${at}.params are ${size} bytes; at most ${PLUGIN_STEP_LIMITS.checkParamsBytes}`,
+      );
+      return;
+    }
     const own = pluginOfKind(c.kind);
     if (own !== undefined) {
       const decl =

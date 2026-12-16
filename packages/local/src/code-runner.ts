@@ -1005,10 +1005,17 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
         }
         const waitS = typeof params.wait_s === "number" ? params.wait_s : CI_GREEN_WAIT_S.default;
         const started = now();
+        // A green verdict counts only when the same checks were there at the poll before: a fast workflow that is
+        // done before a slower one shows up does not make the head green.
+        let before: string | undefined;
         for (;;) {
           const waited = (now() - started) / 1000;
-          const judged = judgeCiGreen(head, await host.checks(repo, head, o), params, waited);
-          if (!("pending" in judged)) return judged;
+          const answer = await host.checks(repo, head, o);
+          const names = JSON.stringify(answer.checks.map((c) => c.name).sort());
+          const judged = judgeCiGreen(head, answer, params, waited);
+          const settled = names === before;
+          before = names;
+          if (!("pending" in judged) && (!judged.passed || settled)) return judged;
           if (waited >= waitS) {
             return {
               passed: false,

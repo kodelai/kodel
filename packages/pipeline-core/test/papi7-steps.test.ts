@@ -395,11 +395,11 @@ describe("papi7 checks of the code host", () => {
     ).toMatchObject({ passed: false });
   });
 
-  test("papi7_ci_green_without_checks_waits_then_follows_no_ci", () => {
+  test("papi7_ci_green_without_checks_waits_then_fails_unless_no_ci_pass", () => {
     const none = { checks: [], required_known: true };
     expect("pending" in judgeCiGreen(HEAD, none, {}, 10)).toBe(true);
-    expect(judgeCiGreen(HEAD, none, {}, 200)).toMatchObject({ passed: true });
-    expect(judgeCiGreen(HEAD, none, { no_ci: "fail" }, 200)).toMatchObject({ passed: false });
+    expect(judgeCiGreen(HEAD, none, {}, 200)).toMatchObject({ passed: false });
+    expect(judgeCiGreen(HEAD, none, { no_ci: "pass" }, 200)).toMatchObject({ passed: true });
   });
 
   test("papi7_code_checks_are_kinds_of_every_registry", () => {

@@ -51,6 +51,19 @@ export interface StepRunnerDeps {
     params: Record<string, unknown>,
     signal: AbortSignal,
   ): Promise<{ passed: boolean; reason: string }>;
+  /**
+   * A `command` check a plugin's step gives: the plugin's own command, run as `ctx.run.exec` runs it (its `exec`
+   * permission, the run's sandbox, a copy of the working copy), never as an author's check command. `effects` is marked
+   * with what it changed.
+   */
+  exec(
+    plugin: string,
+    attempt: number,
+    command: string,
+    timeoutS: number,
+    signal: AbortSignal,
+    effects: CallEffects,
+  ): Promise<{ code: number }>;
   sleep(ms: number, signal: AbortSignal): Promise<void>;
   now(): number;
 }
@@ -91,7 +104,11 @@ export function preparedOf(
   };
 }
 
-const message = (e: unknown): string =>
+/** The most of a plugin's own error message that a reason keeps. */
+const MESSAGE_CHARS = 1_000;
+
+const message = (e: unknown): string => fullMessage(e).slice(0, MESSAGE_CHARS);
+const fullMessage = (e: unknown): string =>
   e instanceof PluginAnswerError
     ? e.problems.join("; ")
     : e instanceof Error
@@ -339,7 +356,9 @@ export async function runPluginCheck(
         ...(c.round === undefined ? {} : { round: c.round }),
       });
       if (errors >= PLUGIN_STEP_LIMITS.errorsInARow) {
-        return { error: `the check ${c.kind} failed ${errors} times in a row: ${message(error)}` };
+        return {
+          error: `the check ${c.kind} failed ${errors} times in a row; the last error, as the plugin said it:\n${pluginText(plugin, message(error), MESSAGE_CHARS)}`,
+        };
       }
       await deps.sleep(5_000 * errors, c.signal);
       continue;
@@ -380,6 +399,37 @@ export async function runPluginCheck(
   }
 }
 
+/** A `command` check of a plugin's step, run as the plugin's own `ctx.run.exec`, and journaled as its call. */
+async function runCommand(
+  deps: StepRunnerDeps,
+  plugin: string,
+  c: { node: string; attempt: number; signal: AbortSignal },
+  params: Record<string, unknown>,
+): Promise<{ passed: boolean; reason: string }> {
+  const command = String(params.command);
+  const timeoutS = Math.min(
+    typeof params.timeout === "number" ? params.timeout : PLUGIN_STEP_LIMITS.commandTimeoutS,
+    PLUGIN_STEP_LIMITS.commandTimeoutS,
+  );
+  const expect = (params.expect as { exit?: unknown } | undefined)?.exit;
+  try {
+    const r = await journaled(
+      deps,
+      { plugin, call: "check", name: "command", node: c.node, attempt: c.attempt },
+      (effects) => deps.exec(plugin, c.attempt, command, timeoutS, c.signal, effects),
+    );
+    return r.code === (typeof expect === "number" ? expect : 0)
+      ? { passed: true, reason: "" }
+      : { passed: false, reason: `the plugin's command ${command.slice(0, 200)} exited ${r.code}` };
+  } catch (error) {
+    if (c.signal.aborted) throw error;
+    return {
+      passed: false,
+      reason: `the plugin's command ${command.slice(0, 200)} could not run: ${message(error)}`,
+    };
+  }
+}
+
 /** The text the agent is told for a failed check of a plugin: its reason and facts, as the plugin's data. */
 export function failureText(plugin: string, reason: string, facts?: unknown): string {
   const parts = [pluginText(plugin, reason, PLUGIN_STEP_LIMITS.reasonChars)];
@@ -414,7 +464,9 @@ export async function runStepChecks(
   const plugin = pluginOfKind(c.kind) ?? "";
   const prepared = await prepareStep(deps, c);
   if (prepared.error !== undefined) {
-    return { broken: `the step of the plugin ${plugin} cannot go on: ${prepared.error}` };
+    return {
+      broken: `the step of the plugin ${plugin} cannot go on:\n${pluginText(plugin, prepared.error, MESSAGE_CHARS)}`,
+    };
   }
   // Read again here, whatever the journal says: what runs is what the plugin may name, and a step with nothing that
   // checks it is never passed.
@@ -425,7 +477,7 @@ export async function runStepChecks(
     checks = readStepChecks(owner, deps.registry, prepared.checks ?? []).checks;
   } catch (error) {
     return {
-      broken: `the checks kept for the step of the plugin ${plugin} cannot be used: ${message(error)}`,
+      broken: `the checks kept for the step of the plugin ${plugin} cannot be used:\n${pluginText(plugin, message(error), MESSAGE_CHARS)}`,
     };
   }
   if (checks.length === 0 && c.authorChecks === 0) {
@@ -469,7 +521,10 @@ export async function runStepChecks(
       }
       break;
     }
-    const r = await deps.builtin(check.kind, check.params, c.signal);
+    const r =
+      check.kind === "command"
+        ? await runCommand(deps, plugin, c, check.params)
+        : await deps.builtin(check.kind, check.params, c.signal);
     if (r.passed) continue;
     failures.push({ kind: check.kind, reason: r.reason });
     break;

@@ -34,7 +34,10 @@ function worktree(): { root: string; head: string } {
   return { root, head: git(root, "rev-parse", "HEAD") };
 }
 
-function fakeHost(pr: PullRequest | undefined, checks: CheckRun[][]): OpenedCodeHost & { pushed: number } {
+function fakeHost(
+  pr: PullRequest | undefined,
+  checks: CheckRun[][],
+): OpenedCodeHost & { pushed: number } {
   let asked = 0;
   return {
     contract: 1,
@@ -88,13 +91,17 @@ describe("papi7 the checks of the code host on the node", () => {
     });
     const run = (p: PullRequest | undefined) =>
       codeHostRunner({ base: root, projectRoot: root, openHost: async () => fakeHost(p, []) });
-    expect(await run(pr()).checkCode?.("pr_current", ctx(root), {}, "alpha")).toMatchObject({ passed: true });
+    expect(await run(pr()).checkCode?.("pr_current", ctx(root), {}, "alpha")).toMatchObject({
+      passed: true,
+    });
     // the base the run goes back into, unless the check names its own; the default branch without either
     expect(await run(pr()).checkCode?.("pr_current", ctx(root), {}, undefined)).toMatchObject({
       passed: false,
       reason: expect.stringMatching(/not into main/),
     });
-    expect(await run(pr()).checkCode?.("pr_current", ctx(root), { base: "alpha" }, undefined)).toMatchObject({
+    expect(
+      await run(pr()).checkCode?.("pr_current", ctx(root), { base: "alpha" }, undefined),
+    ).toMatchObject({
       passed: true,
     });
     expect(
@@ -136,23 +143,44 @@ describe("papi7 the checks of the code host on the node", () => {
           clock += ms;
         },
       });
-    expect(await make([[going], [going], [green]]).checkCode?.("ci_green", ctx(root), {}, undefined)).toMatchObject({
+    expect(
+      await make([[going], [going], [green]]).checkCode?.("ci_green", ctx(root), {}, undefined),
+    ).toMatchObject({
       passed: true,
     });
     expect(sleeps).toEqual([1_000, 1_000]);
+    // a fast check is done before a slower one shows up: green only once the set of checks holds
+    const slow: CheckRun = { id: "2", name: "e2e", status: "in_progress", required: false };
+    const lone: CheckRun = { ...green, required: false };
+    expect(
+      await make([
+        [lone],
+        [lone, slow],
+        [lone, { ...slow, status: "completed", conclusion: "failure" }],
+      ]).checkCode?.("ci_green", ctx(root), {}, undefined),
+    ).toMatchObject({ passed: false, reason: expect.stringMatching(/e2e \(failure\)/) });
     expect(await make([[red]]).checkCode?.("ci_green", ctx(root), {}, undefined)).toMatchObject({
       passed: false,
       reason: expect.stringMatching(/test \(failure\)/),
     });
-    expect(await make([[going]]).checkCode?.("ci_green", ctx(root), { wait_s: 5 }, undefined)).toMatchObject({
+    expect(
+      await make([[going]]).checkCode?.("ci_green", ctx(root), { wait_s: 5 }, undefined),
+    ).toMatchObject({
       passed: false,
       reason: expect.stringMatching(/did not finish within 5 s/),
     });
     // a head nobody pushed: its checks say nothing
     expect(
-      await make([[green]], { ...pr, head_sha: "f".repeat(40) }).checkCode?.("ci_green", ctx(root), {}, undefined),
+      await make([[green]], { ...pr, head_sha: "f".repeat(40) }).checkCode?.(
+        "ci_green",
+        ctx(root),
+        {},
+        undefined,
+      ),
     ).toMatchObject({ passed: false, reason: expect.stringMatching(/push the run's HEAD/) });
-    expect(await make([[green]], null).checkCode?.("ci_green", ctx(root), {}, undefined)).toMatchObject({
+    expect(
+      await make([[green]], null).checkCode?.("ci_green", ctx(root), {}, undefined),
+    ).toMatchObject({
       passed: false,
       reason: expect.stringMatching(/no open pull request/),
     });
