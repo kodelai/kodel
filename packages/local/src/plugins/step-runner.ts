@@ -13,15 +13,9 @@
  * Every call of the plugin is journaled with what it did outside (`plugin_call`); every answer of a check with its
  * facts and the fields this kodel passed over (`plugin_check`).
  */
-import {
-  type JournalRecord,
-  KodelError,
-  type Registry,
-  type RunEvent,
-} from "@kodel-ai/pipeline-core";
+import type { JournalRecord, Registry, RunEvent } from "@kodel-ai/pipeline-core";
 import {
   agentToolName,
-  brokeReadOnly,
   type CallEffects,
   emptyEffects,
   isAction,
@@ -519,10 +513,3 @@ export async function runStepChecks(
       .join("\n\n"),
   };
 }
-
-/** A refusal for a check kind of a plugin this host does not have. */
-export const noPluginSteps = (kind: string): KodelError =>
-  new KodelError(
-    "PLUGIN_UNTRUSTED",
-    `the check ${kind} belongs to a plugin that is not given to this project`,
-  );
