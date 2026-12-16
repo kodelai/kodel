@@ -821,10 +821,8 @@ const permissionKey = z.string().min(1).max(600);
 const updateToBody = z
   .object({
     version: z.string().min(1).max(64),
-    commit: z
-      .string()
-      .regex(/^([0-9a-f]{40}|[0-9a-f]{64})$/)
-      .optional(),
+    /** The commit the person was shown: required, so a newer commit of the same version is never taken unseen. */
+    commit: z.string().regex(/^([0-9a-f]{40}|[0-9a-f]{64})$/),
     allow: z.array(permissionKey).max(512),
   })
   .strict();
@@ -3244,7 +3242,9 @@ export function createHandler(options: HandlerOptions): Handler {
           r.ok
             ? r.plugin.update !== undefined
               ? `found ${r.plugin.update.version} of plugin ${plugin}; not updated`
-              : `updated plugin ${plugin} to ${r.plugin.from}`
+              : r.plugin.api === 2 && r.plugin.state === "trusted"
+                ? `looked for an update of plugin ${plugin}: none`
+                : `updated plugin ${plugin} to ${r.plugin.from}`
             : undefined,
         );
       }

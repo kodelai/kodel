@@ -234,12 +234,33 @@ describe("papi4 trust", () => {
     const record = await place.store.readTrust(place.project, ID);
     if (record === undefined) throw new Error("not trusted");
     const guard = new TrustGuard(place.store, place.project, ID, record, 10);
-    let lost = 0;
-    await guard.check(() => lost++);
+    let stops = 0;
+    let reloads = 0;
+    const hooks = {
+      stop: () => {
+        stops++;
+      },
+      reload: async () => {
+        reloads++;
+        const now = await place.store.readTrust(place.project, ID);
+        if (now === undefined) throw new Error("gone");
+        return now;
+      },
+    };
+    await guard.check(hooks);
+    expect(stops).toBe(0);
+    // The person changes the grant: the process stops and the next call runs under the new record, not refused.
+    await setPluginPermissions(place, ID, ["push"], { kind: "terminal" }, NOW);
+    await guard.check(hooks);
+    expect([stops, reloads]).toEqual([1, 1]);
+    await guard.check(hooks);
+    expect(stops).toBe(1);
+    // The trust is taken away: this call and every later one are refused.
     await untrustPluginSource(place, ID, "device d_2", NOW);
-    const e = await failure(guard.check(() => lost++));
+    const e = await failure(guard.check(hooks));
     expect(e.code).toBe("PLUGIN_UNTRUSTED");
-    expect(lost).toBe(1);
+    expect((await failure(guard.check(hooks))).code).toBe("PLUGIN_UNTRUSTED");
+    expect(stops).toBe(2);
     // A process held while it lives is stopped by the watch, without a call.
     const guard2 = new TrustGuard(place.store, place.project, ID, record, 10);
     let stopped = false;
@@ -247,7 +268,7 @@ describe("papi4 trust", () => {
       stopped = true;
     });
     await new Promise((r) => setTimeout(r, 60));
-    guard2.stop();
+    guard2.halt();
     expect(stopped).toBe(true);
   });
 
@@ -260,6 +281,7 @@ describe("papi4 trust", () => {
       "trust terminal",
       "grant device d_1",
       "update local",
+      "grant terminal",
       "untrust device d_2",
       "trust terminal",
       "remove local",
@@ -267,8 +289,32 @@ describe("papi4 trust", () => {
     const update = lines.find((l) => l.action === "update");
     expect(update?.allowed).toEqual(["network:files.weather.example.com"]);
     expect(update?.withheld).toEqual(["exec:npm run lint", "push"]);
-    // A secret's value is never in the audit: the lines name permissions, versions and code hashes only.
+    // The settings' option values are never in the audit: the lines name permissions, versions and code hashes only.
     expect(JSON.stringify(lines)).not.toContain("https://b.example.com");
+  });
+});
+
+describe("papi4 a plugin that follows a branch", () => {
+  test("papi4_a_branch_is_followed_by_its_commits_not_by_the_version_tag", async () => {
+    const head = g("rev-parse", "HEAD").trim();
+    const added = await addPluginSource(place, {
+      git: { url: repo, ref: "main" },
+      prefix: "WX",
+      options: { api_url: "https://b.example.com" },
+    });
+    expect(added.from.endsWith(head)).toBe(true);
+    await trustPluginSource(place, ID, { kind: "terminal" }, NOW);
+    // Nothing new on the branch, though the tag of its version (v1.1.0) names this very commit: no update, no warning.
+    expect((await checkPluginUpdate(place, ID, undefined, NOW)).update).toBeUndefined();
+    // A new commit of the branch, the version unchanged: an update, said to change the code without a new version.
+    writeFileSync(join(repo, "more.txt"), "y");
+    g("add", ".");
+    g("commit", "-q", "-m", "more");
+    const s = await checkPluginUpdate(place, ID, undefined, NOW);
+    expect(s.update?.retagged).toBeUndefined();
+    expect(s.update?.commit).toBe(g("rev-parse", "HEAD").trim());
+    expect(s.update?.changes[0]).toBe("The code changed without a new version");
+    await removePluginSource(place, ID, "terminal", NOW);
   });
 });
 

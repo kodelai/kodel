@@ -35,6 +35,7 @@ import {
   parseFrom,
   parseSemver,
   permissionLines,
+  plainText,
   pluginKind,
   type TrustHashes,
   type TrustRecord,
@@ -287,6 +288,8 @@ export async function addPluginSource(place: PluginPlace, input: AddPlugin): Pro
   await updateProjectSettings(place.home, (settings) =>
     addedSource(place, input, { id, kind, from }, settings),
   );
+  // The ref it follows for updates (part 4): what the person named, a branch or a tag.
+  if (input.git) await place.store.writeRef(place.project, id, input.git.ref);
   const status = (await pluginStatuses(place)).find((s) => s.id === id);
   if (!status)
     throw new KodelError("PLUGIN_NOT_FOUND", `plugin "${id}" was added but cannot be read back`);
@@ -675,8 +678,10 @@ async function updateOf(
   }
   try {
     const text = await readFile(join(dir, "CHANGELOG.md"), "utf8");
+    // The plugin's own text: no escape of a terminal, no bidi sign, before anyone shows it.
+    const plain = plainText(text);
     update.changelog =
-      text.length > CHANGELOG_LIMIT ? `${text.slice(0, CHANGELOG_LIMIT)}\n…` : text;
+      plain.length > CHANGELOG_LIMIT ? `${plain.slice(0, CHANGELOG_LIMIT)}\n…` : plain;
   } catch {
     // no changelog
   }
@@ -713,32 +718,23 @@ export async function checkPluginUpdate(
       { plugin: id },
     );
   }
-  const current = c.manifest.version;
-  let target = ref;
+  // The ref it follows: the one named now, else the one it was added or updated with, else the default branch.
+  const tracked = ref ?? (await place.store.readRef(place.project, id)) ?? "HEAD";
+  let target: string | undefined = tracked;
   let retagged: string | undefined;
-  if (target === undefined) {
+  if (parseSemver(tracked) !== undefined) {
+    // A tag: its newer semver tags. The same tag naming another commit now is a warning.
     const tags = await remoteTags(from.url);
-    // It follows tags when a semver tag names the commit in use, or the tag of its version exists (rewritten or not).
-    const follows = tags.some(
-      (t) =>
-        parseSemver(t.name) !== undefined &&
-        (t.commit === from.commit || t.name.replace(/^v/, "") === current),
+    target = newestTag(
+      tracked.replace(/^v/, ""),
+      tags.map((t) => t.name),
     );
-    if (follows) {
-      target = newestTag(
-        current,
-        tags.map((t) => t.name),
-      );
-      if (target === undefined) {
-        const own = tags.find(
-          (t) => parseSemver(t.name) !== undefined && t.name.replace(/^v/, "") === current,
-        );
-        if (own !== undefined && own.commit !== from.commit) retagged = own.commit;
-      }
-    } else {
-      target = "HEAD";
+    if (target === undefined) {
+      const own = tags.find((t) => t.name === tracked);
+      if (own !== undefined && own.commit !== from.commit) retagged = own.commit;
     }
   }
+  const current = c.manifest.version;
   if (retagged !== undefined) {
     await place.store.writeOffer(place.project, {
       v: 1,
@@ -746,7 +742,7 @@ export async function checkPluginUpdate(
       from: formatFrom({ ...from, commit: retagged }),
       version: current,
       commit: retagged,
-      ref: current,
+      ref: tracked,
       found_at: now.toISOString(),
       retagged: true,
     });
@@ -830,6 +826,26 @@ export async function applyPluginUpdate(
     );
   }
   const source = await sourceOf(place, id);
+  const kind = pluginKind(id);
+  const moveTo = (from: string) =>
+    updateProjectSettings(place.home, (settings) => ({
+      ...settings,
+      tasks: {
+        ...settings.tasks,
+        sources: settings.tasks.sources.map((s) =>
+          s.kind === kind ? ({ ...s, from } as TaskSourceSettings) : s,
+        ),
+      },
+    }));
+  // An update the person made whose source did not move yet (the node stopped in between): the record is their
+  // decision already; only the source follows it.
+  const kept = await place.store.readTrust(place.project, id);
+  if (kept !== undefined && kept.from === offer.from && source.from !== offer.from) {
+    await moveTo(offer.from);
+    await place.store.writeRef(place.project, id, offer.ref);
+    await place.store.removeOffer(place.project, id);
+    return statusOf(place, id);
+  }
   const c = await place.store.inspect(place.project, id, entryOf(source), { api: "any" });
   if (c.record === undefined || c.changed.length > 0) {
     throw new KodelError(
@@ -883,35 +899,22 @@ export async function applyPluginUpdate(
       { plugin: id },
     );
   }
-  const kind = pluginKind(id);
   const moved = { ...source, from: formatFrom(nextFrom) };
-  // The source moves and is trusted in one go: a reader in between sees the old trust no longer fitting, never the new
-  // code running untrusted.
-  await updateProjectSettings(place.home, (settings) => ({
-    ...settings,
-    tasks: {
-      ...settings.tasks,
-      sources: settings.tasks.sources.map((s) =>
-        s.kind === kind ? ({ ...s, from: moved.from } as TaskSourceSettings) : s,
-      ),
-    },
-  }));
-  let record: TrustRecord;
-  try {
-    record = await place.store.trust(place.project, id, entryOf(moved), via, now, undefined, off);
-  } catch (e) {
-    // The trust failed (the code changed under it): the source goes back to what the person trusted.
-    await updateProjectSettings(place.home, (settings) => ({
-      ...settings,
-      tasks: {
-        ...settings.tasks,
-        sources: settings.tasks.sources.map((s) =>
-          s.kind === kind ? ({ ...s, from: source.from } as TaskSourceSettings) : s,
-        ),
-      },
-    }));
-    throw e;
-  }
+  // The record of the new version is written first, then the source moves: a reader in between sees the old source
+  // no longer trusted (it fails closed), never new code running untrusted; a node stopped in between finishes the
+  // update when the person takes it again (above).
+  const record = await place.store.trust(
+    place.project,
+    id,
+    entryOf(moved),
+    via,
+    now,
+    undefined,
+    off,
+    { exact: true },
+  );
+  await moveTo(moved.from);
+  await place.store.writeRef(place.project, id, offer.ref);
   await place.store.removeOffer(place.project, id);
   await place.store.audit(place.project, {
     at: now.toISOString(),

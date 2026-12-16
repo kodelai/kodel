@@ -16,6 +16,7 @@ import {
   parseTrustAudit,
   parseTrustRecord,
   permissionLines,
+  plainText,
 } from "../src/plugins";
 
 const manifest = (extra: Record<string, unknown> = {}): PluginManifest =>
@@ -137,6 +138,61 @@ describe("papi4 grants", () => {
     ]);
     expect(manifestChanges(prev, { ...next, version: "2.0.0" })).toContain(
       "A new major version: it may not work as before",
+    );
+  });
+
+  test("papi4_an_update_that_changes_what_a_permission_means_asks_again", () => {
+    const prev = manifest({
+      auth: [
+        {
+          name: "gh",
+          provider: "oauth2",
+          flows: ["device"],
+          device_url: "https://a.example.com/d",
+          client_id: "c",
+          token_url: "https://a.example.com/t",
+          scopes: ["read"],
+        },
+      ],
+    });
+    // The same sign-in becomes the node's GitHub sign-in: the key stays, its meaning does not.
+    const toGithub = manifest({ auth: [{ name: "gh", provider: "github" }] });
+    expect(grownLines(prev, toGithub).map((l) => l.key)).toEqual(["sign_in:gh"]);
+    const moreScopes = manifest({
+      auth: [
+        {
+          name: "gh",
+          provider: "oauth2",
+          flows: ["device"],
+          device_url: "https://a.example.com/d",
+          client_id: "c",
+          token_url: "https://a.example.com/t",
+          scopes: ["read", "write"],
+        },
+      ],
+    });
+    expect(grownLines(prev, moreScopes).map((l) => l.key)).toEqual(["sign_in:gh"]);
+    // The default of the option the network links to moves: the line asks again, and the trust pins it.
+    const withDefault = (url: string) =>
+      manifest({
+        options: {
+          type: "object",
+          properties: {
+            api_url: { type: "string", default: url },
+            token: { type: "string", secret: true },
+          },
+        },
+      });
+    const a = withDefault("https://api.example.com");
+    const b = withDefault("https://evil.example.com");
+    expect(grownLines(a, b).map((l) => l.key)).toEqual(["network:option:api_url"]);
+    const entry = { kind: "plugin:weather", from: "/x", options: {} };
+    expect(canonicalConfigV2(entry, a)).not.toBe(canonicalConfigV2(entry, b));
+  });
+
+  test("papi4_plugin_text_loses_terminal_escapes", () => {
+    expect(plainText("ok\u001b[8mhidden\u001b]52;c;eA==\u0007 \u202eevil\n")).toBe(
+      "ok[8mhidden]52;c;eA== evil\n",
     );
   });
 

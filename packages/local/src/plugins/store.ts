@@ -7,6 +7,7 @@
  *   <base>/plugins/storage/<id>/          each plugin's own writable folder
  *   <base>/trust/<project>/<id>.json      a person's trust, per project and plugin
  *   <base>/trust/<project>/<id>.offer.json a newer version the node found (api 2, part 4): an update to show
+ *   <base>/trust/<project>/<id>.ref.json  the branch or tag a git plugin follows (api 2, part 4)
  *   <base>/trust/<project>/audit.jsonl    every trust decision of the project's plugins (part 4)
  *   <base>/verified/<tree hash>/          the copy that runs, written at trust
  *   <base>/secrets/projects/<project>.json the project's secrets (../project-secrets.ts)
@@ -42,6 +43,7 @@ import {
   POLICY_KEYS,
   parseFrom,
   parsePluginOffer,
+  parsePluginRef,
   parseTrustAudit,
   parseTrustRecord,
   TRUST_AUDIT_VERSION,
@@ -130,6 +132,10 @@ export class PluginStore {
   offerFile(project: string, id: string): string {
     return join(this.base, "trust", ...project.split("/"), `${id}.offer.json`);
   }
+  /** The branch or tag a git plugin of the project follows. */
+  refFile(project: string, id: string): string {
+    return join(this.base, "trust", ...project.split("/"), `${id}.ref.json`);
+  }
   /** Every trust decision of the project's plugins, one JSON line each. */
   auditFile(project: string): string {
     return join(this.base, "trust", ...project.split("/"), "audit.jsonl");
@@ -161,6 +167,7 @@ export class PluginStore {
   async removeTrust(project: string, id: string): Promise<boolean> {
     const file = this.trustFile(project, id);
     await rm(this.offerFile(project, id), { force: true });
+    await rm(this.refFile(project, id), { force: true });
     try {
       await rm(file);
       return true;
@@ -210,6 +217,22 @@ export class PluginStore {
 
   async removeOffer(project: string, id: string): Promise<void> {
     await rm(this.offerFile(project, id), { force: true });
+  }
+
+  /** The ref a git plugin follows; undefined when none was kept (an older add, a folder). */
+  async readRef(project: string, id: string): Promise<string | undefined> {
+    try {
+      return parsePluginRef(await readFile(this.refFile(project, id), "utf8")).ref;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async writeRef(project: string, id: string, ref: string): Promise<void> {
+    await this.writePrivate(
+      this.refFile(project, id),
+      `${JSON.stringify({ v: 1, plugin: id, ref }, null, 2)}\n`,
+    );
   }
 
   /** Add one line to the audit of the project's trust decisions. */
@@ -360,6 +383,8 @@ export class PluginStore {
      * name a permission (a person's cuts carry over to a new version).
      */
     off?: readonly string[],
+    /** `exact`: `off` is the whole list (an update computed it), not added to the cuts of the record. */
+    o: { exact?: boolean } = {},
   ): Promise<TrustRecord> {
     const c = await this.inspect(project, id, entry);
     if (c.accepted) {
@@ -395,9 +420,13 @@ export class PluginStore {
     const cut =
       c.manifest.api !== 2
         ? []
-        : off !== undefined
-          ? checkOffKeys(c.manifest, off)
-          : carriedOff(c.manifest, c.record?.off ?? []);
+        : // The person's earlier cuts always carry over; `off` adds to them (`setOff` takes one back).
+          checkOffKeys(
+            c.manifest,
+            o.exact === true && off !== undefined
+              ? off
+              : [...carriedOff(c.manifest, c.record?.off ?? []), ...(off ?? [])],
+          );
     if (c.manifest.api !== 2 && off !== undefined && off.length > 0) {
       throw new KodelError(
         "INVALID_ARGUMENTS",
@@ -490,9 +519,14 @@ export class PluginStore {
     if (c.bundled || c.accepted) {
       const storageDir = this.storageDir(id);
       await mkdir(storageDir, { recursive: true, mode: 0o700 });
+      // A version accepted on the node keeps the cuts the person made of the plugin in this project.
+      const kept = c.accepted
+        ? await this.readTrust(project, id).catch(() => undefined)
+        : undefined;
+      const cuts = kept === undefined ? [] : carriedOff(c.manifest, kept.off ?? []);
       return {
         id,
-        manifest: c.manifest,
+        manifest: grantedManifest(c.manifest, cuts),
         options: c.options,
         root: c.root,
         entry: join(c.root, ...c.manifest.entry.split("/")),

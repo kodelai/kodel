@@ -414,3 +414,38 @@ export function parsePluginOffer(text: string): PluginOffer {
   }
   return parsed.data;
 }
+
+/** The version of the record of the ref a git plugin follows (`<id>.ref.json`). */
+export const PLUGIN_REF_VERSION = 1;
+
+/**
+ * The ref a git plugin of a project follows (api 2, part 4): the branch or the tag the person added it with, or updated
+ * it to. A tag is followed by its newer semver tags; a branch by its newest commit. Written by kodel, never by a person.
+ */
+export const pluginRefSchema = z
+  .object({
+    v: z.literal(PLUGIN_REF_VERSION),
+    plugin: z.string().min(1).max(40),
+    ref: z.string().min(1).max(250),
+  })
+  .strict();
+
+export type PluginRef = z.infer<typeof pluginRefSchema>;
+
+export function parsePluginRef(text: string): PluginRef {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new KodelError("UNSUPPORTED_FORMAT", "the ref record of a plugin is not JSON");
+  }
+  const v = (raw as { v?: unknown } | null)?.v;
+  if (typeof v === "number" && v > PLUGIN_REF_VERSION) {
+    throw new KodelError("UNSUPPORTED_FORMAT", `the ref record of a plugin of version ${v}: upgrade kodel`);
+  }
+  const parsed = pluginRefSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new KodelError("UNSUPPORTED_FORMAT", "the ref record of a plugin cannot be read", parsed.error.issues);
+  }
+  return parsed.data;
+}

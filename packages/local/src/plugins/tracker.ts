@@ -179,7 +179,7 @@ class PluginTrackerAdapter implements TaskAdapter {
 
   constructor(
     private readonly o: PluginTrackerOptions,
-    private readonly p: Prepared,
+    private p: Prepared,
   ) {
     this.kind = pluginKind(o.id);
     this.guard = p.record ? new TrustGuard(o.store, o.project, o.id, p.record) : undefined;
@@ -313,7 +313,15 @@ class PluginTrackerAdapter implements TaskAdapter {
   }
 
   private async call(method: string, args: unknown[], opts: CallOptions): Promise<unknown> {
-    await this.guard?.check(() => this.revoked());
+    await this.guard?.check({
+      stop: () => this.revoked(),
+      reload: async () => {
+        // The person changed the grant or trusted it again: the next process runs under the record as it is now.
+        this.p = await this.o.store.prepare(this.o.project, this.o.id, this.o.entry);
+        if (this.p.record === undefined) throw new Error("it has no trust record now");
+        return this.p.record;
+      },
+    });
     let proc: PluginProcess;
     try {
       proc = await this.process();
@@ -340,7 +348,8 @@ class PluginTrackerAdapter implements TaskAdapter {
       this.crashes = 0;
       return result;
     } catch (e) {
-      if (!proc.alive) this.crash();
+      // A process the person's change of trust stopped did not crash.
+      if (!proc.alive && this.proc === proc) this.crash();
       throw e;
     }
   }
@@ -360,13 +369,15 @@ class PluginTrackerAdapter implements TaskAdapter {
 
   /** Close the process (the node lets the project go, a one-shot command ends). */
   async close(): Promise<void> {
-    this.guard?.stop();
+    this.guard?.halt();
     await this.proc?.stop();
   }
 
   /** The person took the trust away: the process stops at once, with the calls it has. */
   private revoked(): void {
-    this.proc?.kill("the person took its trust away");
+    const proc = this.proc;
+    this.proc = undefined;
+    proc?.kill("the person took its trust away or changed it");
   }
 
   async resolveKey(input: string, o: CallOptions): Promise<string | undefined> {

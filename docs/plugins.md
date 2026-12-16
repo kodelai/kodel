@@ -333,15 +333,18 @@ A plugin of api 2 (`"api": 2`) is trusted the same way, with these differences (
 - **One line per permission.** `kodel plugin ls --json` and the window list what it may do (`permissions`: each host,
   path, command, `push`, secret and sign-in, with a stable `key` and a risk, red for commands, `push`, `"**"`, files git
   ignores and the node's GitHub sign-in). The person turns any of them off, at the trust
-  (`kodel plugin trust <id> --off <key>`) or later (`kodel plugin grant <id> --off <key>`, `--on <key>`; the window's
+  (`kodel plugin trust <id> --off <key>`, added to the cuts made before, which a new trust keeps) or later (`kodel plugin grant <id> --off <key>`, `--on <key>`; the window's
   switches, `POST /v1/projects/{id}/plugins/{plugin}/permissions` with `{ off: [keys] }`). A permission that is off
   behaves as if the manifest had not asked for it: the call is refused (`PLUGIN_PERMISSION_DENIED`,
   `PLUGIN_NETWORK_DENIED`), a secret that is off is not given, a sign-in that is off is not declared.
 - **Update is the person's trust in the new version.** `kodel plugin update <id>` (the window's Check for updates,
-  `POST …/update` with no body) looks for something newer: the newest semver tag above the version in use when a tag
-  names its commit, else the newest commit of the branch (`--ref` names another). It fetches it and shows what changes:
-  the version, tools, steps, checks, sign-ins, its `CHANGELOG.md`, and, apart, the permissions it adds. Updating
-  (`POST …/update` with `{ version, commit, allow }`, or yes at the terminal) moves the source to the new commit and
+  `POST …/update` with no body) looks for something newer along the ref it was added or last updated with
+  (`<state base>/trust/<project folder>/<id>.ref.json`): the newest semver tag above it for a tag, the newest commit for
+  a branch (`--ref`, `{ ref }` name another). It fetches it and shows what changes:
+  the version, tools, steps, checks, sign-ins, its `CHANGELOG.md` (without control or bidi signs), and, apart, the
+  permissions it adds or whose meaning it changes (a sign-in that becomes the node's GitHub sign-in, other scopes,
+  another default host of a linked option). Updating (`POST …/update` with `{ version, commit, allow }`, the commit
+  shown required, or yes at the terminal) moves the source to the new commit and
   trusts it at once: the person's cuts carry over, and each added permission is granted only when the person ticked it
   (`allow`); the others stay off. The tag of the version in use pointing at another commit is a warning, never an
   update. A folder that changed is trusted again as a whole.

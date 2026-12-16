@@ -74,10 +74,12 @@ export function permissionLines(
   for (const rule of p.network ?? []) {
     if ("option" in rule) {
       hosts.push(`the host of the option ${rule.option}`);
+      const prop = manifest.options?.properties[rule.option];
+      const fallback = prop !== undefined && prop.type !== "array" ? prop.default : undefined;
       lines.push({
         key: `network:option:${rule.option}`,
         kind: "network",
-        text: `Talks to the host the option ${rule.option} names`,
+        text: `Talks to the host the option ${rule.option} names${typeof fallback === "string" ? ` (${fallback} unless you set it)` : ""}`,
         risk: "normal",
       });
       continue;
@@ -163,6 +165,9 @@ export function permissionLines(
         ? "Sends requests to GitHub as the node's sign-in"
         : `Uses your sign-in ${a.title ?? a.name}${host === "" ? "" : ` at ${host}`}`,
       risk: github ? "high" : "normal",
+      ...(!github && (a.scopes ?? []).length > 0
+        ? { need: `with the scopes ${[...(a.scopes ?? [])].sort().join(", ")}` }
+        : {}),
     });
   }
   if (manifest.dynamic_tools) {
@@ -281,10 +286,19 @@ export function grantedManifest(manifest: PluginManifest, off: readonly string[]
  * (decision 16). A line only shown (a step) is not one of them; a tool set that stops being fixed is.
  */
 export function grownLines(prev: PluginManifest, next: PluginManifest): PermissionLine[] {
-  const had = new Set(permissionLines(prev).map((l) => l.key));
-  return permissionLines(next).filter(
-    (l) => !had.has(l.key) && (GRANTABLE_KINDS.includes(l.kind) || l.kind === "tools"),
-  );
+  // A line is grown when it is new, or when its key stays but what it means changed (a sign-in that becomes the node's
+  // GitHub sign-in, other scopes, another default host): the person ticks it again.
+  const had = new Map(permissionLines(prev).map((l) => [l.key, l]));
+  const same = (a: PermissionLine, b: PermissionLine) =>
+    a.text === b.text && a.risk === b.risk && a.need === b.need;
+  return permissionLines(next).filter((l) => {
+    if (!(GRANTABLE_KINDS.includes(l.kind) || l.kind === "tools")) return false;
+    const before = had.get(l.key);
+    // A secret's `need` names the hosts it may go to; a new host is its own line already.
+    return (
+      before === undefined || (l.kind === "secret" ? before.text !== l.text : !same(before, l))
+    );
+  });
 }
 
 /** The names of the options `permissions.network` links to (`{ "option": … }`): their values are pinned by the trust. */
@@ -309,7 +323,11 @@ export function canonicalConfigV2(
   const options = (entry.options ?? {}) as Record<string, unknown>;
   const linked: Record<string, unknown> = {};
   for (const name of networkOptionNames(manifest)) {
-    if (options[name] !== undefined) linked[name] = options[name];
+    // A default counts as a value: a new version that moves it moves the host.
+    const prop = manifest.options?.properties[name];
+    const fallback = prop !== undefined && prop.type !== "array" ? prop.default : undefined;
+    const value = options[name] ?? fallback;
+    if (value !== undefined) linked[name] = value;
   }
   pinned.network_options = linked;
   return stableJson(pinned);
@@ -388,3 +406,11 @@ export function newestTag(current: string, tags: readonly string[]): string | un
   }
   return best;
 }
+
+/** Control signs (C0 but tab and newline, DEL, C1) and bidi signs. */
+const UNSAFE_SIGNS =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control signs are what is taken out
+  /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/** Text from a plugin's repository for a person's screen: no control or bidi sign (a terminal escape, a hidden line). */
+export const plainText = (text: string): string => text.replace(UNSAFE_SIGNS, "");

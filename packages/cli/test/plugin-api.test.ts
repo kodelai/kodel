@@ -255,8 +255,15 @@ describe("papi4 trust from the window", () => {
     const added = bodyOf(await call("POST", "/v1/projects/a/plugins", { folder, prefix: "WX" }));
     const shown = (added.plugin as { summary: { hashes: unknown } }).summary.hashes;
     await call("POST", "/v1/projects/a/plugins/wx/trust", { hashes: shown });
+    // The commit shown is required: an update of the same version with other code is never taken unseen.
+    const unseen = await call("POST", "/v1/projects/a/plugins/wx/update", {
+      version: "2.0.0",
+      allow: [],
+    });
+    expect(unseen.status).toBe(400);
     const r = await call("POST", "/v1/projects/a/plugins/wx/update", {
       version: "2.0.0",
+      commit: "c".repeat(40),
       allow: [],
     });
     expect(r.status).toBe(400);

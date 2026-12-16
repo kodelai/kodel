@@ -130,6 +130,8 @@ export class PluginProcessPool {
       }
       fresh.ready.catch(() => {
         if (this.entries.get(name) === fresh) this.entries.delete(name);
+        if (fresh.watch !== undefined) clearInterval(fresh.watch);
+        fresh.watch = undefined;
       });
     }
     const current = entry;
