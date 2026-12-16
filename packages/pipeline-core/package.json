@@ -11,6 +11,7 @@
     "./mcp": "./src/mcp/index.ts",
     "./node": "./src/node/index.ts",
     "./plugins": "./src/plugins/index.ts",
+    "./plugins/author": "./src/plugins/author-index.ts",
     "./serve": "./src/serve/index.ts",
     "./settings": "./src/settings/index.ts",
     "./settings/topics": "./src/settings/topics.ts",

@@ -1074,3 +1074,16 @@ export function readManifestV2(
   if (Object.keys(meta).length > 0) out.meta = meta;
   return out;
 }
+
+/**
+ * Read `permissions` alone, as a manifest writes them (strings, `push: true`), into their object form, with the
+ * problems a whole manifest would report about them. `options` is the schema `{ "option": … }` entries name.
+ */
+export function readPluginPermissions(
+  value: unknown,
+  options?: ObjectSchema,
+): { permissions?: PluginPermissions; issues: string[] } {
+  const r: Reading = { id: undefined, issues: [], warnings: [] };
+  const permissions = readPermissions(r, value, options);
+  return permissions === undefined ? { issues: r.issues } : { permissions, issues: r.issues };
+}

@@ -152,6 +152,8 @@ export async function importsLeavingTree(root: string, tree: PluginTree): Promis
       for (const m of text.matchAll(re)) {
         const spec = m[1] as string;
         if (spec.startsWith("node:")) continue;
+        // Plugin api 2: the node gives its own copy of this package to the plugin's process.
+        if (spec === "@kodel-ai/plugin-api") continue;
         if (spec.startsWith("./") || spec.startsWith("../")) {
           const target = posix.normalize(posix.join(posix.dirname(f.path), spec));
           if (target.startsWith("../") || target === "..")

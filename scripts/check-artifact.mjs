@@ -147,6 +147,40 @@ for (const inside of [
   }
 }
 
+// papi11: a plugin of api 2 from `kodel plugin new` is tried by the built file on plain Node, through the node's own
+// copy of `@kodel-ai/plugin-api` and the test runner beside kodel.js (no Bun to build them on the fly).
+{
+  const dir = tempDir("kodel-artifact-papi11-");
+  const folder = join(dir, "weather");
+  execFileSync(
+    process.execPath,
+    [artifact, "plugin", "new", "weather", "--tools", "--dir", folder],
+    {
+      encoding: "utf8",
+    },
+  );
+  const out = execFileSync(
+    process.execPath,
+    [
+      artifact,
+      "plugin",
+      "test",
+      folder,
+      "--tool",
+      "hello",
+      "--args",
+      '{"name":"Ann"}',
+      "--option",
+      "token=test-123",
+      "--mock-fetch",
+      join(folder, "fixtures", "hello.json"),
+    ],
+    { encoding: "utf8" },
+  );
+  if (!out.includes("tool weather.hello  ok") || !out.includes('"greeting": "Hello, Ann!"'))
+    fail(`kodel plugin test of a new plugin of api 2 did not answer:\n${out}`);
+}
+
 const hookArtifact = join(root, "packages/cli/dist/kodel-hook.js");
 const HOOK_BUDGET_BYTES = 100 * 1024;
 const HOOK_BUDGET_OVERHEAD_MS = 35;

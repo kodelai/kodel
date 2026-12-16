@@ -5016,6 +5016,7 @@ Examples:
   registerPluginCommands(program, {
     out: env.out,
     environment: env.environment ?? {},
+    cwd: env.cwd,
     root: async () => (await project()).root,
     fail: (message: string): never => {
       throw new UserError(message);

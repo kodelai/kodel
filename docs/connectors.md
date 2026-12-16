@@ -161,9 +161,10 @@ export default {
 - A handler gets the agent's arguments and returns JSON (given to the agent as text) or MCP's `{ content: [...] }`; an
   error it throws is the tool's error, its message shown to the agent. A declared tool with no handler, or a handler
   of a tool not declared, stops the plugin.
-- `kodel plugin new <id> --tools [--dir <folder>]` writes one to start from (a tool `hello`, its handler, a README)
-  into `.kodel/plugins/<id>` of the project (shared with the team through git) or the folder given; it runs and trusts
-  nothing, so an agent may write one when asked.
+- `kodel plugin new <id> --tools --api 1 [--dir <folder>]` writes one to start from (a tool `hello`, its handler, a
+  README) into `.kodel/plugins/<id>` of the project (shared with the team through git) or the folder given; it runs and
+  trusts nothing, so an agent may write one when asked. Without `--api 1` it writes a plugin of api 2
+  (`docs/plugins.md`, "Plugin api 2: the author's tools"), which the node runs once its api 2 runtime is there.
 - `kodel plugin test <folder> --tool <name> --args '<json>' [--option name=value]… [--env-file <file>]` calls one tool
   of the folder as it is, untrusted: its arguments are checked against its input, it runs in a plugin process under
   Node's `--permission` with only the variables given (this environment or the file: test values, never the node's
