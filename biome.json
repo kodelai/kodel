@@ -6,6 +6,7 @@
       "**",
       "!**/dist",
       "!**/node_modules",
+      "!**/kodel-plugin.d.ts",
       "!notes",
       "!examples",
       "!**/.kodel/runs",
