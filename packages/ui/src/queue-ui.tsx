@@ -57,12 +57,22 @@ export function LaneSwitch(props: Parameters<typeof Switch>[0] & { word: string 
 }
 
 /** The project's limits as its settings say them: `agents.max` (1 when not set) and `agents.max_open`. */
+export interface ProjectLimits {
+  max: number;
+  max_open: number;
+  /** `agents.max` as it is set, `null` when it is not: what a change of it is made from. */
+  set_max: number | null;
+}
+
+/** The setting of the catalog each limit is (`docs/settings.md`). */
+const LIMIT_SETTING = { max: "project.agents.max", max_open: "project.agents.max_open" } as const;
+
 export function useProjectLimits(
   project: string | undefined,
   tick: unknown,
-): { max: number; max_open: number } | undefined {
+): ProjectLimits | undefined {
   const api = useClient();
-  const [limits, setLimits] = useState<{ max: number; max_open: number } | undefined>(undefined);
+  const [limits, setLimits] = useState<ProjectLimits | undefined>(undefined);
   useEffect(() => {
     if (project === undefined) return;
     let live = true;
@@ -71,7 +81,7 @@ export function useProjectLimits(
       .then((v) => {
         if (!live) return;
         const a = v.settings.agents;
-        setLimits({ max: a.max ?? 1, max_open: a.max_open });
+        setLimits({ max: a.max ?? 1, max_open: a.max_open, set_max: a.max ?? null });
       })
       .catch(() => live && setLimits(undefined));
     return () => {
@@ -87,6 +97,8 @@ function LimitControl(props: {
   project: string;
   used: number;
   limit: number;
+  /** What the person saw it to be: a change is made from it. */
+  from: number | null;
   field: "max" | "max_open";
   word: string;
   title: string;
@@ -103,7 +115,11 @@ function LimitControl(props: {
     setBusy(true);
     setAsked(next);
     api
-      .setProjectSettings(props.project, { agents: { [props.field]: next } })
+      .changeSettings({
+        scope: "project",
+        project: props.project,
+        values: [{ setting: LIMIT_SETTING[props.field], from: props.from, to: next }],
+      })
       .catch((e: unknown) => {
         setAsked(undefined);
         props.notify(`The limit could not be changed: ${messageOf(e)}`, false);
@@ -150,7 +166,7 @@ function LimitControl(props: {
 export function RunningLimit(props: {
   project: string | undefined;
   autostart: AutostartView | undefined;
-  limits: { max: number; max_open: number } | undefined;
+  limits: ProjectLimits | undefined;
   notify: (text: string, ok: boolean) => void;
 }) {
   const c = props.autostart?.counts;
@@ -161,6 +177,7 @@ export function RunningLimit(props: {
       project={props.project}
       used={c?.workers ?? 0}
       limit={props.limits.max}
+      from={props.limits.set_max}
       field="max"
       word=""
       title="Agents of this project at work at once (agents.max). The sessions you start by hand count only when you set it."
@@ -173,7 +190,7 @@ export function RunningLimit(props: {
 export function WaitingLimit(props: {
   project: string | undefined;
   autostart: AutostartView | undefined;
-  limits: { max: number; max_open: number } | undefined;
+  limits: ProjectLimits | undefined;
   notify: (text: string, ok: boolean) => void;
 }) {
   const c = props.autostart?.counts;
@@ -184,6 +201,7 @@ export function WaitingLimit(props: {
       project={props.project}
       used={(c?.workers ?? 0) + (c?.waiting ?? 0)}
       limit={props.limits.max_open}
+      from={props.limits.max_open}
       field="max_open"
       word="open"
       title="Runs open at once, in Running and Waiting for me together (agents.max_open): nothing new starts while this many are open."

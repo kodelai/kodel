@@ -61,8 +61,9 @@ tasks:
   a password or a token in it is refused: credentials stay with the machine. A file of an older version is not
   read: version 2 had `tasks.adapter` and `tasks.adapters` in place of `tasks.sources`; set `version: 3` and
   write the prefix of `tasks.adapters.local` as `sources: [{ kind: local, prefix: ... }]`, keeping `project:`.
-- The desktop app and the page change them in the settings of the project (`GET` and
-  `POST /v1/projects/{id}/settings`, `docs/web.md`, open to a call from the node's machine only); you
+- The desktop app and the page change them in the settings of the project (`GET /v1/projects/{id}/settings`,
+  `POST /v1/projects/{id}/task-sources` and `POST /v1/settings`, `docs/web.md`, `docs/settings.md`; a person's
+  calls), and a manager may propose them in a card (`docs/settings.md`); you
   may edit the file yourself as well. The node opens the project again when the file changes; an MCP
   server reads them when it starts, so restart it (in Claude Code, reconnect with `/mcp`).
 - Settings that cannot be used (an unknown kind, a bad block, two sources with one prefix, a file that does not parse) do not stop

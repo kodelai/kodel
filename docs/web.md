@@ -488,7 +488,9 @@ any other host of this API (Kodel Server, once it serves it) is held to the same
 | `/v1/projects/<project>/workers`, `/workers/<wid>/send`, `/interrupt`, `/stop`, `/task` | POST | a device |
 | `/v1/projects/<project>/pipelines`, `/pipelines/<name>`, `/pipelines/<name>/versions/<n>`, `/proposals/<name>` | GET | a device |
 | `/v1/projects/<project>/pipelines` (save), `/pipelines/check`, `/proposals/<name>/accept`, `/proposals/<name>/discard` | POST | a device |
-| `/v1/node/mcp-access` (MCP access: the switch, the groups, the tokens) | GET, POST | a device |
+| `/v1/node/mcp-access` (MCP access: the switch, the groups, the tokens; the switch is changed as the setting `node.mcp.enabled`) | GET | a device |
+| `/v1/settings` (the settings of the node or a project, `docs/settings.md`), `/v1/settings/proposals`, `/v1/settings/proposals/<id>` | GET | a device |
+| `/v1/settings` (a change, each value from what was shown), `/v1/settings/proposals/<id>/accept`, `/v1/settings/proposals/<id>/discard` | POST | a device |
 | `/v1/node/mcp-tokens` (make one; the secret comes back once), `/v1/node/mcp-tokens/<id>` (change one) | POST | a device |
 | `/v1/node/mcp-tokens/<id>` (revoke one) | DELETE | a device |
 | `/v1/node/mcp` (while MCP access is on) | POST, GET, DELETE | a token |
@@ -630,7 +632,6 @@ socket**: it may make them from anywhere, over Tailscale, a reverse proxy or a p
 | --- | --- | --- |
 | GET | `/v1/engines` | which of claude, codex and opencode the node can start |
 | GET | `/v1/node/settings` | the node's own settings: its projects folder and its GitHub sign-in (never the token) |
-| POST | `/v1/node/settings` | changes the projects folder |
 | GET | `/v1/node/github` | how the node's sign-in to GitHub stands, a sign-in under way included |
 | POST | `/v1/node/github/connect` | starts a GitHub device sign-in: a code for the person to type at GitHub |
 | POST | `/v1/node/github/disconnect` | forgets the node's GitHub token |
@@ -642,7 +643,8 @@ socket**: it may make them from anywhere, over Tailscale, a reverse proxy or a p
 | POST | `/v1/projects` | adds a project, setting up an empty folder |
 | DELETE | `/v1/projects/<project>` | takes a project out of the registry |
 | GET | `/v1/projects/<project>/settings` | reads your settings of a project, kept by the node (where its tasks are kept, their sources, the limits of its agents, its `serve.start` rules) |
-| POST | `/v1/projects/<project>/settings` | changes them; `{"serve":{"start":[...]}}` replaces the rules in their order (`[]`: start nothing; `null`: no rule), `docs/serve.md` |
+| POST | `/v1/projects/<project>/task-sources` | changes the list of its task sources (the other settings change through `POST /v1/settings`, `docs/settings.md`) |
+| POST | `/v1/projects/<project>/serve-start` | replaces its `serve.start` rules in their order (`{"start":[...]}`; `[]`: start nothing; `null`: no rule), `docs/serve.md` |
 
 Every answer is `{"ok":true,...}` or `{"ok":false,"code","message"}`; the text of a message is kodel's own words;
 the only path in one is the project root a refusal names (`not_project_root`, `check`'s `problem`).
@@ -656,10 +658,9 @@ the only path in one is the project root a refusal names (`not_project_root`, `c
 - **`GET /v1/node/settings`** answers `{"ok":true,"settings":{"projects_folder","projects_folder_path","projects_folder_default","github"}}`:
   `projects_folder` is where a clone goes by default as it is set (`~/Projects` unless the person changed it; `~` is the
   home folder of the node's machine), `projects_folder_path` the same with `~` expanded there, and `github` as
-  `GET /v1/node/github` answers it. **`POST /v1/node/settings`** takes `{"projects_folder"}` (an absolute path or one
-  that starts with `~/`; `null` goes back to `~/Projects`), writes it into the registry (`docs/daemon.md`, "The
-  registry") and answers as the `GET` does. The folder need not exist: the first clone makes it. Codes: `bad_request`
-  400, `path_not_usable` 422, `registry_busy` and `registry_unreadable` 503.
+  `GET /v1/node/github` answers it. The folder is changed as a setting of the node, `node.projects_folder` through
+  `POST /v1/settings` (`docs/settings.md`): an absolute path or one that starts with `~/`, `null` back to
+  `~/Projects`. The folder need not exist: the first clone makes it.
 - **`GET /v1/node/github`** answers `{"ok":true,"github":{"available","connected","login"?,"connected_at"?,"flow"?}}`:
   `available` says whether the node has the client id of a GitHub OAuth app (`docs/daemon.md`, "Connect GitHub");
   `flow` is a sign-in under way, `{"state","user_code","verification_uri","expires_at","message"?}`, with `state`
@@ -776,15 +777,21 @@ the only path in one is the project root a refusal names (`not_project_root`, `c
   kept"; the defaults when there is no file), the project's folder and the folder the task files are in (the home folder written `~`), and the
   kinds of source this node knows (`adapters`). Codes: `unknown_project` 404, `settings_invalid` 422 (a file that does
   not read; the message names the key), `registry_unreadable` 503.
-- **`POST /v1/projects/<project>/settings`** takes `{"tasks":{"store"?,"sources"?,"default_create"?},"agents":{"max"?,"max_open"?,"max_parallel"?},"pipelines":{"store","bring"?},"repositories":[{"name","default_branch"}],"sync":{"enabled"?,"interval_s"?}}`
-  (at least one of them; `repositories` sets the branch work starts from of each repository named, `sync` keeps the checkout up to date with `origin`, `interval_s` from 10 to 86400, `docs/workspaces.md`) and answers as the `GET` does, with what was written. Only the keys given change; `sources`
-  replaces the whole list (each entry `{"kind","name"?,"prefix"?,"options"?}`, the local one added when it is not in it); each limit is 1 to 64, and `"max": null` takes the project's cap away
-  (`docs/serve.md`, "The limits"). The result is checked as the tracker reads it (a kind of source this node does not know, a block its adapter refuses, two sources with one prefix)
-  before the file is written, with a rename. Changing `store` moves no file. It never touches the project's config or
-  its repository. Codes: `bad_request` 400 (an empty body, an unknown key, a value of the wrong kind),
-  `unknown_project` 404, `settings_invalid` 422, `settings_unusable` 422 (the folder cannot be
-  written) and `registry_unreadable` 503. The node does not announce the change: it opens the project again at its
-  next look (it watches the file), so a client reads `GET /v1/projects/<project>/tasks` again.
+- **`POST /v1/projects/<project>/task-sources`** takes `{"sources":[{"kind","name"?,"prefix"?,"options"?}]}` (1 to 16;
+  the local one added when it is not in it) and answers as the `GET` does, with what was written. The result is checked
+  as the tracker reads it (a kind of source this node does not know, a block its adapter refuses, two sources with one
+  prefix) before the file is written, under the lock every writer of the settings takes; the policies of a source are
+  not changed here. It never touches the project's config or
+  its repository. The other settings of the project (where its tasks and pipelines are kept, the limits of its agents,
+  the branch work starts from, sync) are settings of the catalog, changed through `POST /v1/settings`
+  (`docs/settings.md`). Codes: `bad_request` 400, `unknown_project` 404, `settings_invalid` 422, `settings_unusable`
+  422 and `registry_unreadable` 503. The node does not announce the change: it opens the project again at its next look
+  (it watches the file), so a client reads `GET /v1/projects/<project>/tasks` again.
+- **`POST /v1/projects/<project>/serve-start`** takes `{"start":[{"pipeline","engine"?,"match"?}] | null}` (64 rules at
+  most) and answers as the `GET` does. Each rule is checked as the parser of the config reads it and must name a
+  pipeline of the place the project keeps them in, under the settings' lock, before the rules are written. A list,
+  not one value, so not a setting of the catalog. Codes: `bad_request` 400, `unknown_project` 404, `settings_invalid`
+  422 and `registry_unreadable` 503.
 
 **Where a call comes from** is written in its audit line, and decides nothing: the socket is `local`; **this
 machine** is a TCP call whose peer address is loopback (`127.0.0.1`, `::1`, `::ffff:127.0.0.1`), with none of the
@@ -801,7 +808,7 @@ id it does not hold is `404 unknown_project`).
   looks like this machine: its calls are written `device <id> (this machine) ...`. A test pins this
   (`onboard_known_gap_tcp_forward_without_headers_is_local`) and turns red when the gap is closed.
 - Every call, done or refused, is a line of the audit (`local checked a folder`, `local added project <id>`,
-  `local changed the settings of <id>`; `device <id> (this machine) ...` or `device <id> (remote) ...` over TCP; a
+  `local changed the task sources of <id>`; `device <id> (this machine) ...` or `device <id> (remote) ...` over TCP; a
   refusal is `... was refused: <code> (<what>)`, with the call in words, for example `(list engines)`). The path is
   never written there.
 

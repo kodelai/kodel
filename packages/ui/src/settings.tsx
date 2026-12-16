@@ -15,13 +15,18 @@ import { PLAIN_TEXT } from "./prompt";
 import { QueueSection } from "./queue-ui";
 import { RepositoriesSection } from "./repositories";
 import { SecretsSection } from "./secrets";
+import { SettingsForm } from "./settings-form";
 import { InfoTip, SectionHead, SettingsFrame } from "./settings-frame";
-import { FORM_SECTIONS, PROJECT_SECTIONS, type ProjectSection } from "./settings-menu";
 import {
-  agentsProblem,
+  CATALOG_SECTIONS,
+  FORM_SECTIONS,
+  PROJECT_SECTIONS,
+  type ProjectSection,
+} from "./settings-menu";
+import {
+  changeOf,
   draftOf,
   draftProblem,
-  patchOf,
   pipelinesLeft,
   type SettingsDraft,
   sameDraft,
@@ -53,25 +58,6 @@ const PIPELINE_STORES: { value: PipelineStore; title: string; text: string }[] =
     value: "project",
     title: "In the project",
     text: "In .kodel/pipelines of the repository, where they are committed with the code.",
-  },
-];
-
-/** The limits of the project's agents (`docs/serve.md`, "The limits"). */
-const LIMITS: { field: "max" | "maxOpen" | "maxParallel"; name: string; tip: string }[] = [
-  {
-    field: "max",
-    name: "At work at once",
-    tip: "The most agents of this project at work at once. Empty: one agent of a run, and the sessions you start by hand do not count. Set, it counts those sessions too.",
-  },
-  {
-    field: "maxOpen",
-    name: "Open runs",
-    tip: "Runs of this project open at once: at work and waiting for you (a gate, a pause, a question) together. No new task starts while this many are open.",
-  },
-  {
-    field: "maxParallel",
-    name: "Steps of a fork",
-    tip: "Steps of one fork that the subagents of one session work at once.",
   },
 ];
 
@@ -120,12 +106,26 @@ export function ProjectSettingsScreen(props: {
     setBusy(true);
     setError(undefined);
     try {
-      const next = await api.setProjectSettings(project, patchOf(view.settings, draft));
+      const { values, sources, bring } = changeOf(view.settings, draft);
+      // The values first: they are what may have changed elsewhere since; the list of sources after them.
+      if (values.length > 0) {
+        await api.changeSettings({
+          scope: "project",
+          project,
+          values,
+          ...(bring ? { follow: { bring_pipelines: true } } : {}),
+        });
+      }
+      if (sources !== undefined) await api.setTaskSources(project, sources);
+      const next = await api.projectSettings(project);
       setView(next);
       setDraft(draftOf(next.settings));
       setSaved(true);
     } catch (e) {
       setError(messageOf(e));
+      // What the node holds now: a second save is made from it, not from what was shown before.
+      const next = await api.projectSettings(project).catch(() => undefined);
+      if (next !== undefined) setView(next);
     } finally {
       setBusy(false);
     }
@@ -147,6 +147,9 @@ export function ProjectSettingsScreen(props: {
     sources: "",
     pipelines: "Where the project's pipelines are kept.",
     agents: "How many agents of this project work at once.",
+    runs: CATALOG_SECTIONS.runs ?? "",
+    rights: CATALOG_SECTIONS.rights ?? "",
+    history: CATALOG_SECTIONS.history ?? "",
     analyzer: "",
     queue: "",
     repositories: "",
@@ -297,9 +300,7 @@ export function ProjectSettingsScreen(props: {
                       change({ prefix: (e.target as HTMLInputElement).value.trim().toUpperCase() })
                     }
                   />
-                  {problem !== undefined && problem !== agentsProblem(draft) ? (
-                    <span class="ws-bad ws-set-note">{problem}</span>
-                  ) : null}
+                  {problem !== undefined ? <span class="ws-bad ws-set-note">{problem}</span> : null}
                 </Row>
                 {view.settings.tasks.sources.length > 1 ? (
                   <Row
@@ -319,31 +320,6 @@ export function ProjectSettingsScreen(props: {
                 ) : null}
               </section>
             ) : null}
-            {section === "agents" ? (
-              <section class="ws-set-sec" id="ws-set-agents">
-                {LIMITS.map((limit) => (
-                  <Row key={limit.field} name={limit.name} tip={limit.tip}>
-                    <input
-                      id={`ws-set-${limit.field}`}
-                      class="ws-ap-input ws-set-short"
-                      inputMode="numeric"
-                      placeholder={limit.field === "max" ? "none" : ""}
-                      aria-label={limit.name}
-                      value={draft[limit.field]}
-                      {...PLAIN_TEXT}
-                      onInput={(e) =>
-                        change({ [limit.field]: (e.target as HTMLInputElement).value.trim() })
-                      }
-                    />
-                  </Row>
-                ))}
-                {agentsProblem(draft) !== undefined ? (
-                  <p class="ws-bad ws-set-note" id="ws-set-agents-problem">
-                    {agentsProblem(draft)}
-                  </p>
-                ) : null}
-              </section>
-            ) : null}
           </form>
         )}
         {section === "analyzer" || section === "queue" ? <QueueSection project={project} /> : null}
@@ -352,6 +328,15 @@ export function ProjectSettingsScreen(props: {
         {section === "repositories" ? <RepositoriesSection project={project} /> : null}
         {section === "workspaces" ? <WorkspacesSection project={project} /> : null}
         {section === "connectors" ? <ProjectConnectorsSection project={project} /> : null}
+        {Object.hasOwn(CATALOG_SECTIONS, section) ? (
+          <SettingsForm
+            scope="project"
+            project={project}
+            section={section}
+            title={title}
+            lead={lead[section]}
+          />
+        ) : null}
         {section === "remove" ? (
           <RemoveSection
             project={project}

@@ -7,7 +7,7 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { ProcessProbe } from "@kodel-ai/local";
-import { bindNodeSocket } from "@kodel-ai/local";
+import { bindNodeSocket, listSettingsProposals } from "@kodel-ai/local";
 import type {
   AutostartView,
   NodeReadiness,
@@ -171,6 +171,8 @@ export interface NodeWebOptions {
   /** The node's voice providers (`docs/voice.md`). Absent for `--demo`: those routes are then not found. */
   voice?: import("../voice/node-voice").NodeVoice;
   talks?: import("../voice/talks").VoiceTalks;
+  /** The settings of the node and its projects (TASK-9W9E). Absent for `--demo`: those routes are then not found. */
+  settings?: import("@kodel-ai/local").SettingsService;
   /** Whether the node can work on its own (`GET /v1/node/readiness`). Absent for `--demo`: the route is then not found. */
   readiness?: { check(): Promise<NodeReadiness> };
   /** Pauses the queue of the node or of a project (`POST /v1/node/autostart`, `/v1/projects/{id}/autostart`). Absent for `--demo`. */
@@ -209,7 +211,10 @@ export function adminOnceReady(admin: NodeAdmin, ready: () => boolean): NodeAdmi
     planDelete: (id) => (ready() ? admin.planDelete(id) : Promise.resolve(NOT_YET)),
     deleteFiles: (plan) => (ready() ? admin.deleteFiles(plan) : Promise.resolve(NOT_YET)),
     settings: (id) => (ready() ? admin.settings(id) : Promise.resolve(NOT_YET)),
-    setSettings: (id, patch) => (ready() ? admin.setSettings(id, patch) : Promise.resolve(NOT_YET)),
+    setTaskSources: (id, body) =>
+      ready() ? admin.setTaskSources(id, body) : Promise.resolve(NOT_YET),
+    setServeStart: (id, body) =>
+      ready() ? admin.setServeStart(id, body) : Promise.resolve(NOT_YET),
     has: (id) => (ready() ? admin.has(id) : Promise.resolve(NOT_YET)),
   };
 }
@@ -318,6 +323,7 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
     ...(options.connectors === undefined ? {} : { connectors: options.connectors }),
     ...(options.voice === undefined ? {} : { voice: options.voice }),
+    ...(options.settings === undefined ? {} : { settings: options.settings }),
     ...(options.talks === undefined ? {} : { talks: options.talks }),
     ...(options.readiness === undefined ? {} : { readiness: options.readiness }),
     ...(options.autostart === undefined ? {} : { autostart: options.autostart }),
@@ -349,6 +355,17 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
   const web = startWebServer({
     handler,
     source,
+    ...(options.settings === undefined
+      ? {}
+      : {
+          settings: {
+            // Only the records, read at each tick: a full view would ask Docker and read every store.
+            waiting: async () =>
+              (await listSettingsProposals(options.base))
+                .filter((p) => p.decision === undefined)
+                .map((p) => p.id),
+          },
+        }),
     forwards: createForwardProxy({
       stateBase: options.base,
       secureCookie: publicUrl?.protocol === "https:",

@@ -8,7 +8,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { withFileLock } from "./file-lock";
+import { withFileLock } from "@kodel-ai/local";
 
 /** How long a pairing code can be used, once. */
 export const PAIRING_TTL_MS = 5 * 60_000;

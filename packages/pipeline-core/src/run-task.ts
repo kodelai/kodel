@@ -9,17 +9,11 @@
 import { KodelError } from "./errors";
 import { redactText } from "./redact";
 import type { RunStatus } from "./run";
+import { DEFAULT_TASK_ON_RUN, TASK_ON_RUN_MODES, type TaskOnRunMode } from "./run-task-modes";
 import { policyAllows, type TaskService } from "./task-service";
 import type { Task, TaskSourcePolicy } from "./tasks";
 
-/**
- * `auto`: attach at the start, `progress` at the start, `done` when the run completes.
- * `ask`: the same at the start; at the end the agent is told to ask the person and does it with
- * `task_update`. `disabled`: the engine does nothing and `pipeline_start` has no `task_key`.
- */
-export const TASK_ON_RUN_MODES = ["auto", "ask", "disabled"] as const;
-export type TaskOnRunMode = (typeof TASK_ON_RUN_MODES)[number];
-export const DEFAULT_TASK_ON_RUN: TaskOnRunMode = "auto";
+export { DEFAULT_TASK_ON_RUN, TASK_ON_RUN_MODES, type TaskOnRunMode };
 
 export type RunEnd = Extract<RunStatus, "completed" | "failed" | "canceled">;
 export const isRunEnd = (status: RunStatus): status is RunEnd =>

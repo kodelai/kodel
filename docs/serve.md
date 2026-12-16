@@ -110,7 +110,7 @@ message a person sends to the session is a turn of theirs and does not count for
 
 Only you edit this block. For a project of the node you may also change its `start` rules in the window (the
 settings of the pipelines: which pipeline takes a task, and in which order): the window sends them with
-`POST /v1/projects/<project>/settings` (`{"serve":{"start":[...]}}`, `docs/web.md`), a call only a paired device
+`POST /v1/projects/<project>/serve-start` (`{"start":[...]}`, `docs/web.md`), a call only a paired device
 makes, never an agent or an MCP token. The node writes only the `start` list of the config in its folder
 (`~/.kodel/projects/<id>/config.yaml`), keeps the rest of the file and its comments, refuses a rule that names a
 pipeline or a task source the project does not have (and a save that also moves where the pipelines are kept), and keeps a rule's `engine` as it was sent back. `start: []`
@@ -372,7 +372,8 @@ where they belong, never in the repository's config, so neither a commit nor an 
 They replace `serve.max_workers`, `serve.max_runs` and `agents.max_parallel` of the project config. `agents.max_runs`
 and `agents.max_waiting` are no longer read: `agents.max_open` replaces them, and `agents.max` now defaults to one
 agent (TASK-NBWQ). The settings file is
-written by the page (`POST /v1/projects/{id}/settings` with `agents`) or by hand:
+written by the page (`POST /v1/settings` with `project.agents.max`, `project.agents.max_open` and
+`project.agents.max_parallel`, `docs/settings.md`) or by hand:
 
 ```yaml
 # <state base>/checkouts/<key>/settings.yaml, or <state base>/projects/<project_id>/settings.yaml

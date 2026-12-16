@@ -7637,6 +7637,8 @@ select.pl-select.sm {
   line-height: 1.45;
   min-width: 0;
   overflow: hidden;
+  /* A card in a scrolling feed keeps its height: with overflow hidden it would shrink to its border. */
+  flex: none;
 }
 :root[data-theme="dark"] .uc {
   --uc-wait-soft: #33281a;
@@ -7867,6 +7869,210 @@ a.uc-item:hover {
   color: var(--ws-fail);
   overflow-wrap: anywhere;
 }
+/* A proposal of settings (card-settings.tsx, TASK-9W9E): lines grouped by what they belong to and their section. */
+.uc-setgroups {
+  display: grid;
+  gap: 10px;
+}
+.uc-setgroup {
+  border: 1px solid var(--ws-line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.uc-setgh {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  background: var(--ws-sunk);
+  font-size: 12.5px;
+  color: var(--ws-muted);
+}
+.uc-setgh b {
+  color: var(--ws-ink);
+  font-weight: 600;
+}
+.uc-scope {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ws-faint);
+}
+.uc-open {
+  margin-left: auto;
+  color: var(--ws-muted);
+  font-size: 12px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.uc-open:hover {
+  color: var(--ws-ink);
+  text-decoration: underline;
+}
+.uc-setrow {
+  display: grid;
+  grid-template-columns: minmax(140px, 200px) minmax(0, 1fr) auto;
+  gap: 6px 12px;
+  align-items: center;
+  padding: 9px 10px;
+  border-top: 1px solid var(--ws-line);
+}
+.uc-setrow.dropped {
+  opacity: 0.45;
+}
+.uc-setrow.dropped .uc-setval {
+  text-decoration: line-through;
+}
+/* A value the person changed from the proposed one: the whole line, not a word beside it. */
+.uc-setrow.edited {
+  background: var(--uc-run-soft);
+  box-shadow: inset 3px 0 0 var(--ws-run);
+}
+.uc-setrow.edited .ws-seg button[aria-pressed="true"],
+.uc-setrow.edited .ws-picker-btn,
+.uc-setrow.edited .ws-ap-input {
+  outline: 1.5px solid var(--ws-run);
+  outline-offset: -1px;
+}
+.uc-setname {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  font-weight: 500;
+}
+.uc-setval {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+.uc-setval .ws-seg {
+  margin: 0;
+}
+.uc-was {
+  color: var(--ws-muted);
+  font-size: 12.5px;
+}
+.uc-was s {
+  text-decoration-color: var(--ws-faint);
+}
+.uc-arrow {
+  color: var(--ws-faint);
+}
+.uc-proposed {
+  grid-column: 2 / 4;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ws-run);
+}
+.uc-proposed button {
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: var(--ws-run);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.uc-when {
+  font-size: 11.5px;
+  color: var(--ws-muted);
+  border: 1px solid var(--ws-line-2);
+  border-radius: 999px;
+  padding: 0 7px;
+  white-space: nowrap;
+}
+.uc-drop {
+  border: 0;
+  background: none;
+  color: var(--ws-faint);
+  cursor: pointer;
+  font-size: 15px;
+  padding: 2px 6px;
+}
+.uc-drop:hover {
+  color: var(--ws-ink);
+}
+.uc-warn {
+  grid-column: 2 / 4;
+  font-size: 12.5px;
+  color: var(--ws-wait);
+  background: var(--uc-wait-soft, var(--ws-wait-soft));
+  border-radius: 7px;
+  padding: 5px 9px;
+  overflow-wrap: anywhere;
+}
+.uc-hint {
+  grid-column: 2 / 4;
+  font-size: 12.5px;
+  color: var(--ws-done);
+}
+.uc-hint.bad {
+  color: var(--ws-fail);
+}
+/* The note of the whole card, in the card's one column: `uc-warn` alone spans the columns of a row. */
+.uc-setnote {
+  grid-column: 1 / -1;
+  margin-top: 2px;
+}
+.uc-secret {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+.uc-secret .ws-ap-input {
+  padding: 5px 10px;
+}
+.uc-secret small {
+  color: var(--ws-muted);
+  font-size: 12px;
+}
+.uc-plate {
+  grid-column: 2 / 4;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px dashed var(--ws-line-2);
+  border-radius: 9px;
+  padding: 8px 10px;
+  background: var(--ws-sunk);
+  font-size: 13px;
+}
+.uc-plate .ws-btn {
+  margin-left: auto;
+  font-size: 12.5px;
+  padding: 4px 12px;
+  text-decoration: none;
+}
+.uc-proposals {
+  display: grid;
+  gap: 14px;
+  margin-top: 12px;
+}
+/* Where a value of a settings form comes from, when it is not the person's own. */
+.ws-src {
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.ws-srow-val .uc-warn,
+.ws-srow-val .uc-hint {
+  flex-basis: 100%;
+}
+.ws-set-area {
+  width: 100%;
+  min-height: 80px;
+  resize: vertical;
+  font: inherit;
+  font-size: 13px;
+}
+
 .uc-note {
   font-size: 12.5px;
   color: var(--ws-muted);

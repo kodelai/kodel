@@ -34,9 +34,8 @@ import {
   type TrustSummary,
   type TrustVia,
 } from "@kodel-ai/pipeline-core/plugins";
-import { updateProjectSettings } from "../project-identity";
 import { ProjectSecrets } from "../project-secrets";
-import { projectHome, readProjectSettings } from "../project-settings";
+import { projectHome, readProjectSettings, updateProjectSettings } from "../project-settings";
 import { resolveBase } from "../storage-paths";
 import { fetchGitSource } from "./git-source";
 import {

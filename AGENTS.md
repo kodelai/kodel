@@ -40,6 +40,10 @@ This repository adds these rules:
   the person whether to change it now, and then use `pipeline_propose_change`; the run stops at the end of
   its current step until the person accepts the change. A pipeline file edited by hand is noticed all the
   same and waits for the person in the same way, but the tool is the way to do it.
+- A manager of the node changes no setting of the node or a project: it reads them with `settings_docs` and
+  `settings_get`, and when the person agrees to a change it calls `settings_propose_change`, which shows a card the
+  person accepts, edits or discards (`docs/settings.md`). It never asks for a credential in the chat: it proposes the
+  line, and the card has a field for it. Never write `<base>/settings/` (the proposals, the history) yourself.
 - To add a pipeline, or to change one outside a run, use `pipeline_propose_change` without `run_id`; never
   write a pipeline file yourself (in `.kodel/pipelines/`, or in the project's folder under the state base). The
   proposal waits in `.kodel/proposals/` (with `storage: home`, in the project's folder under `~/.kodel`; do not edit
@@ -67,8 +71,16 @@ This repository adds these rules:
   node such as kodel-box) with its own state base (`KODEL_STATE_DIR` in that folder). There you may play the person
   and run the person's commands (`answer`, `gate`, `resume`, ...) through a pseudo-terminal (`script -q /dev/null
   kodel ...` with the answers on its input), so that the test goes the person's way and the journal says `person`.
-  Never sign an engine in for someone (`agent login` takes their credentials), never add a way around the terminal
-  check to kodel itself, and say in your report which decisions you made as the person.
+  To check the window of such a node you may pair a browser of your own with it, as the person: open the `#pair=` link
+  the node prints when it starts, or one `kodel web pair` makes for it through a pseudo-terminal with
+  `KODEL_STATE_DIR` set to that throwaway base in the same command (the stand's own `kodel` wrapper sets it), and press
+  Pair. Only with a node of a throwaway state base (`try-node`'s `/tmp/kodel-try/…`, or one you made in a temporary
+  folder), never with the person's node, kodel-box or any node whose state base is not yours to throw away, and only
+  in a browser profile of your own that is paired with no other node (the device cookie is the host's, not the port's:
+  one profile paired with two local nodes sends each one the other's credential); the pairing goes with that state
+  base when it is removed. Never sign an engine in for someone (`agent login` takes their credentials),
+  never add a way around the terminal check to kodel itself, and say in your report which decisions you made as the
+  person, a pairing included.
 - A connector (an outside MCP server, `docs/connectors.md`) is the person's: never write the node's catalog
   (`connectors/` in the state base), its approvals (`trust/connectors/`), the node's secrets (`secrets/node.json`) or
   the `connectors` grants of a project's settings, and never make a call of the node's API for them
@@ -123,9 +135,9 @@ This repository adds these rules:
   here is the rule. The same holds for the sockets the desktop app forwards to a node on a server it reaches through
   SSH (`<temp>/kodel-desktop-<uid>/s/*/node.sock`, `docs/daemon.md`, "Accepted risks"): each is that node's
   `node.sock`.
-- Eight calls of the node's API are the person's commands, like `kodel project add|rm`: `GET /v1/engines`,
+- Nine calls of the node's API are the person's commands, like `kodel project add|rm`: `GET /v1/engines`,
   `POST /v1/projects/check`, `POST /v1/projects/clone`, `POST /v1/projects`, `DELETE /v1/projects/{id}`,
-  `GET /v1/projects/{id}/settings` and `POST /v1/projects/{id}/settings`
+  `GET /v1/projects/{id}/settings`, `POST /v1/projects/{id}/task-sources` and `POST /v1/projects/{id}/serve-start`
   (`docs/web.md`, "Projects of this machine").
   They are open to the socket and to every paired device (a device is the person, TASK-PSBC), and so is
   `POST /v1/pair/code`, which makes a pairing code for another device; the socket and these calls are
@@ -133,8 +145,9 @@ This repository adds these rules:
   and `.kodel/config.yaml` in a folder, register it, and change where its tasks are kept, which is the person's
   to decide. The calls of the node's own settings, of its sign-in to GitHub (`/v1/node/settings`,
   `/v1/node/github`, `/v1/node/github/connect|disconnect|repos`) and of the update of its own kodel
-  (`/v1/node/update`, `docs/daemon.md`, "Updating the node") and of the manager's settings (`/v1/node/manager`, the
-  `manager:` block of the registry) are the person's in the same way: never make one, and so
+  (`/v1/node/update`, `docs/daemon.md`, "Updating the node"), of the manager's settings (`/v1/node/manager`, the
+  `manager:` block of the registry) and of the settings of the node and its projects (`/v1/settings…`,
+  `docs/settings.md`: every setting, a proposal's accept and discard) are the person's in the same way: never make one, and so
   are the calls of a project's repositories (`/v1/projects/{id}/repositories…`, `docs/workspaces.md`) and of the
   node's voice providers and their keys (`/v1/node/voice…`, `docs/voice.md`); never read or write their files
   (`voice/` and `secrets/voice.json` in the state base) either.
@@ -292,7 +305,7 @@ The engine is meant to be shared with Kodel Server: the server implements the sa
 3. **Redact at every write path.** Nothing reaches history without going through `redact`. The one exception is an image a step keeps with the run: it cannot be redacted, so it is stored as given and marked `not scanned for secrets` everywhere it is listed (`docs/attachments.md`).
 4. **The engine knows nothing about transport or I/O.** Keep `@kodel-ai/pipeline-core` free of MCP, CLI, `node:fs`, `node:child_process` and clock access; those come in through adapters.
 5. **Side effects behind traits** (clock, filesystem, process execution) so tests can fake them.
-6. **Humans decide trust.** Trust, gate decisions, `ack`, `seal`, cancelling a run (`kodel run cancel`) and accepting a change of a run's pipeline, or a new or changed pipeline outside a run, are never available as agent-callable MCP tools. The agent may propose (`pipeline_propose_change`); only a person's command puts it in place. The one exception is a project that turns it on in its config (`decisions.agent`, off by default, never for `ack`; a cancel only on a manager's server, `decisions.agent.cancel_run`): the server's instructions then say when the agent may decide, and the journal marks it (`docs/decisions.md`). One door is open by design, not through a tool: the node's local socket (`node.sock`, `docs/daemon.md`, "Local sign-in") signs in any process of the person's OS user as the person, an agent with a shell included. That is an accepted risk, taken for the desktop app, and what comes over it is marked `local` in the audit and in the history of a run; the risk now also covers the eight calls that clone, add, remove and set up a project (a clone, a `.git` and a `.kodel/config.yaml` in any folder, serve, where the tasks of a registered project are kept), which no agent tool offers and no agent may make; everything that comes over the network stays under this principle.
+6. **Humans decide trust.** Trust, gate decisions, `ack`, `seal`, cancelling a run (`kodel run cancel`) and accepting a change of a run's pipeline, or a new or changed pipeline outside a run, are never available as agent-callable MCP tools. The agent may propose (`pipeline_propose_change`); only a person's command puts it in place. The one exception is a project that turns it on in its config (`decisions.agent`, off by default, never for `ack`; a cancel only on a manager's server, `decisions.agent.cancel_run`): the server's instructions then say when the agent may decide, and the journal marks it (`docs/decisions.md`). One door is open by design, not through a tool: the node's local socket (`node.sock`, `docs/daemon.md`, "Local sign-in") signs in any process of the person's OS user as the person, an agent with a shell included. That is an accepted risk, taken for the desktop app, and what comes over it is marked `local` in the audit and in the history of a run; the risk now also covers the nine calls that clone, add, remove and set up a project (a clone, a `.git` and a `.kodel/config.yaml` in any folder, serve, where the tasks of a registered project are kept), which no agent tool offers and no agent may make; everything that comes over the network stays under this principle.
 7. **Node kinds and check kinds are adapters.** Handlers sit behind traits and are registered by `kind`; the engine never matches on concrete kinds, so a plugin system can be added later without engine changes.
 8. **Formats are versioned, but not kept compatible yet** (`version` on user files, `v` on every machine-written record). Until the first release a format may change in place; see "Direction and compatibility".
 

@@ -57,7 +57,6 @@ export const SCOPE = [
   { method: "POST", path: "/v1/managers/{manager}/interrupt", auth: "device" },
   { method: "POST", path: "/v1/managers/{manager}/options", auth: "device" },
   { method: "GET", path: "/v1/node/manager", auth: "device" },
-  { method: "POST", path: "/v1/node/manager", auth: "device" },
   { method: "POST", path: "/v1/managers/{manager}/stop", auth: "device" },
   // The voice of a conversation (`docs/voice.md`): a WebSocket, the node's only one; its Origin is checked as a write's.
   { method: "GET", path: "/v1/managers/{manager}/voice", auth: "device" },
@@ -66,8 +65,6 @@ export const SCOPE = [
   { method: "GET", path: "/v1/managers/{manager}/voice/talks", auth: "device" },
   // The node's voice providers (`docs/voice.md`): the person's, like the node's settings; a key never goes back.
   { method: "GET", path: "/v1/node/voice", auth: "device" },
-  { method: "POST", path: "/v1/node/voice", auth: "device" },
-  { method: "POST", path: "/v1/node/voice/{provider}", auth: "device" },
   { method: "DELETE", path: "/v1/node/voice/{provider}", auth: "device" },
   { method: "POST", path: "/v1/node/voice/{provider}/sample", auth: "device" },
   { method: "POST", path: "/v1/node/voice/{provider}/models", auth: "device" },
@@ -75,7 +72,6 @@ export const SCOPE = [
   // The node's own settings and its sign-in to GitHub (`docs/daemon.md`, "Connect GitHub"): a person's, like the
   // calls below; the token never goes back.
   { method: "GET", path: "/v1/node/settings", auth: "device" },
-  { method: "POST", path: "/v1/node/settings", auth: "device" },
   { method: "GET", path: "/v1/node/github", auth: "device" },
   { method: "POST", path: "/v1/node/github/connect", auth: "device" },
   { method: "POST", path: "/v1/node/github/disconnect", auth: "device" },
@@ -88,7 +84,8 @@ export const SCOPE = [
   { method: "POST", path: "/v1/projects", auth: "device" },
   { method: "DELETE", path: P, auth: "device" },
   { method: "GET", path: `${P}/settings`, auth: "device" },
-  { method: "POST", path: `${P}/settings`, auth: "device" },
+  { method: "POST", path: `${P}/task-sources`, auth: "device" },
+  { method: "POST", path: `${P}/serve-start`, auth: "device" },
   // The plugins of a project (TASK-PC62): data on the node until trust, which the node checks itself.
   { method: "GET", path: `${P}/plugins`, auth: "device" },
   { method: "POST", path: `${P}/plugins`, auth: "device" },
@@ -241,10 +238,17 @@ export const SCOPE = [
   // The node's MCP access (`web/mcp-access.ts`): the person's, from the window, like `kodel web token`; a token never
   // reaches it. `mcp-access` and `mcp-tokens` are literals of their own, not under `/v1/node/mcp`.
   { method: "GET", path: "/v1/node/mcp-access", auth: "device" },
-  { method: "POST", path: "/v1/node/mcp-access", auth: "device" },
   { method: "POST", path: "/v1/node/mcp-tokens", auth: "device" },
   { method: "POST", path: "/v1/node/mcp-tokens/{token}", auth: "device" },
   { method: "DELETE", path: "/v1/node/mcp-tokens/{token}", auth: "device" },
+  // The settings of the node and its projects (TASK-9W9E, `docs/settings.md`): the person's, from the window; a
+  // manager only proposes, through its own tools.
+  { method: "GET", path: "/v1/settings", auth: "device" },
+  { method: "POST", path: "/v1/settings", auth: "device" },
+  { method: "GET", path: "/v1/settings/proposals", auth: "device" },
+  { method: "GET", path: "/v1/settings/proposals/{proposal}", auth: "device" },
+  { method: "POST", path: "/v1/settings/proposals/{proposal}/accept", auth: "device" },
+  { method: "POST", path: "/v1/settings/proposals/{proposal}/discard", auth: "device" },
   // The node's manager over MCP: a token and nothing else, served while MCP access is on.
   { method: "POST", path: "/v1/node/mcp", auth: "token" },
   { method: "GET", path: "/v1/node/mcp", auth: "token" },
@@ -278,8 +282,6 @@ export const UPGRADE_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
 export const VOICE_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/managers/{manager}/voice/talks",
   "GET /v1/node/voice",
-  "POST /v1/node/voice",
-  "POST /v1/node/voice/{provider}",
   "DELETE /v1/node/voice/{provider}",
   "POST /v1/node/voice/{provider}/sample",
   "POST /v1/node/voice/{provider}/models",
@@ -292,7 +294,6 @@ export const TUNNEL_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
 export const ADMIN_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/engines",
   "GET /v1/node/settings",
-  "POST /v1/node/settings",
   "GET /v1/node/github",
   "POST /v1/node/github/connect",
   "POST /v1/node/github/disconnect",
@@ -302,7 +303,8 @@ export const ADMIN_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "POST /v1/projects",
   `DELETE ${P}`,
   `GET ${P}/settings`,
-  `POST ${P}/settings`,
+  `POST ${P}/task-sources`,
+  `POST ${P}/serve-start`,
 ]);
 /** The routes of a project's plugins and its secrets: answered by the node's plugins port, `web/plugins.ts`. */
 export const PLUGIN_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
@@ -373,10 +375,19 @@ export const isMcpRoute = (key: RouteKey): boolean => key.endsWith(" /v1/node/mc
 /** The routes of the node's MCP access: answered by `web/mcp-access.ts`. */
 export const MCP_ACCESS_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/node/mcp-access",
-  "POST /v1/node/mcp-access",
   "POST /v1/node/mcp-tokens",
   "POST /v1/node/mcp-tokens/{token}",
   "DELETE /v1/node/mcp-tokens/{token}",
+]);
+
+/** The routes of the settings (TASK-9W9E): answered by the node's settings service. */
+export const SETTINGS_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  "GET /v1/settings",
+  "POST /v1/settings",
+  "GET /v1/settings/proposals",
+  "GET /v1/settings/proposals/{proposal}",
+  "POST /v1/settings/proposals/{proposal}/accept",
+  "POST /v1/settings/proposals/{proposal}/discard",
 ]);
 
 /**

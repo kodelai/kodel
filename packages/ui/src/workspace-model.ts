@@ -550,6 +550,9 @@ export function systemCommentOf(c: { text: string; by?: string }): string | unde
 export const settingsHash = (project: string, section?: string): string =>
   `#/settings/${encodeURIComponent(project)}${section === undefined ? "" : `/${section}`}`;
 
+/** The address of a section of the node's settings. */
+export const nodeSettingsHash = (section: string): string => `#/node/${section}`;
+
 /** Whether a run's title is a slug of its branch (`percent-coupons-lose-a-cent-on-multi-lin`), not words. */
 export const isSlugTitle = (title: string): boolean =>
   /^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(title.trim());
