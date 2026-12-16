@@ -97,6 +97,8 @@ export interface ExecResult {
   code: number;
   stdout: string;
   stderr: string;
+  /** A stream passed 1 MB and was cut. */
+  truncated?: boolean;
 }
 
 /** The run of a call (`ctx.run`): only inside a run. Each action is checked against `permissions`. */
@@ -110,8 +112,11 @@ export interface RunContext {
   /** A file of the working copy (`read`). */
   read(path: string, opts?: RunCallOptions): Promise<string>;
   /** The files that match a glob (`read`). */
-  files(glob: string, opts?: RunCallOptions): Promise<string[]>;
-  /** The changes of the run against its base (`read`). */
+  files(glob: string, opts?: RunCallOptions & { ignored?: boolean }): Promise<string[]>;
+  /**
+   * The changes of the run against its base (`read`). Files `read` does not reach are left out and named in a first
+   * line `# kodel: hidden by permissions.read: …`.
+   */
   diff(opts?: RunCallOptions): Promise<string>;
   /** A command, argv or one line split without a shell (`exec`). */
   exec(
