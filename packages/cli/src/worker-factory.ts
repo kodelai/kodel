@@ -15,7 +15,13 @@ import {
   type UnattendedEngines,
   unattendedEngines,
 } from "@kodel-ai/local";
-import { connectorToolName, KodelError, redactText, resolveToolSet } from "@kodel-ai/pipeline-core";
+import {
+  KodelError,
+  redactText,
+  resolveToolSet,
+  servedToolName,
+  toolSourceKindOf,
+} from "@kodel-ai/pipeline-core";
 import { limitInFeed, type ServeWorkerView } from "@kodel-ai/pipeline-core/serve";
 import { pipesAdapter } from "./agent-commands";
 import { terminalSizeOf } from "./attach-client";
@@ -199,7 +205,10 @@ export function serveLauncherOf(
   };
 }
 
-/** The connectors' tools a project's agents may be served (`<connector>__<tool>`): approved and granted now. */
+/**
+ * The tools of plugins and connectors a project's agents may be served (`<plugin>__<tool>`, `mcp_<id>__<tool>`):
+ * approved and granted now. What one session is served is narrower (its steps' `tools`); this is the allow list.
+ */
 export async function projectConnectorTools(
   root: string,
   environment: Record<string, string | undefined>,
@@ -211,7 +220,7 @@ export async function projectConnectorTools(
   for (const c of await place.source.list(place.scope, o)) {
     if (c.facts.grant === undefined) continue;
     for (const t of await place.source.tools(c.id, place.scope, o))
-      names.push(connectorToolName(c.id, t.name));
+      names.push(servedToolName(toolSourceKindOf(c.transport), c.id, t.name));
   }
   return names;
 }

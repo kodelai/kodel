@@ -18,10 +18,11 @@ import {
   type ConnectorTool,
   DEFAULT_CONNECTOR_TIMEOUT_S,
   diffTools,
-  engineToolNameProblem,
   filterTools,
   KodelError,
   type ProcessSandbox,
+  servedToolNameProblem,
+  toolSourceKindOf,
 } from "@kodel-ai/pipeline-core";
 import type { ProjectSecrets } from "../project-secrets";
 import { connectMcp, type McpConnection, scrubSecrets } from "./client";
@@ -54,8 +55,9 @@ export function servedTools(
       entry.tools?.allow,
     ),
   );
+  const kind = toolSourceKindOf(entry.transport.kind);
   return approval.tools.filter(
-    (t) => allowed.has(t.name) && engineToolNameProblem(id, t.name) === undefined,
+    (t) => allowed.has(t.name) && servedToolNameProblem(kind, id, t.name) === undefined,
   );
 }
 
@@ -96,7 +98,11 @@ export class LocalConnectorSource implements ConnectorSource {
         detail: `the person approves it: kodel connector approve ${id}`,
       };
     }
-    const tools = servedTools(id, entry, approval).map((t) => t.name);
+    const served = servedTools(id, entry, approval);
+    const tools = served.map((t) => t.name);
+    const kind = toolSourceKindOf(entry.transport.kind);
+    const explicit = served.filter((t) => t.explicit === true).map((t) => t.name);
+    const more = { kind, ...(explicit.length === 0 ? {} : { explicit }) };
     const names = await this.input.store.secretNames(id, entry);
     const values = await this.secretValues(scope, names);
     const missing = names.filter((n) => values[n] === undefined);
@@ -107,9 +113,10 @@ export class LocalConnectorSource implements ConnectorSource {
         tools,
         grant: granted,
         detail: `not set: ${missing.join(", ")} (kodel secret set ${missing[0]})`,
+        ...more,
       };
     }
-    return { id, state: "ready", tools, grant: granted };
+    return { id, state: "ready", tools, grant: granted, ...more };
   }
 
   async list(scope: ConnectorScope, _o: CallOptions): Promise<ConnectorInfo[]> {
