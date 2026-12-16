@@ -540,6 +540,50 @@ A plugin with `"api": 2` (`docs/plans/plugin_api_design.md` until the guide is w
 - The conformance suite `taskAdapterContract` of `@kodel-ai/testkit` runs against a plugin through its process
   (`packages/local/test/plugin-tracker.test.ts` does it for a fixture).
 
+### Steps and checks of api 2
+
+A plugin of api 2 may add kinds of steps and checks (`steps` and `checks` of its manifest, section 11 of the design).
+The node uses them in a project when the plugin is an approved connector of the catalog (`transport: plugin`, its id
+the manifest's own) granted to the project; its manifest is read when the project's host is made, so a pipeline that
+names a kind of a plugin that is not given to the project is refused (`unknown node kind`), and so is a run whose kept
+pipeline names one.
+
+- **A step** `<plugin>.<step>` is an agent step: `settings:` (by the step's schema, defaults filled in), `prompt:` (the
+  author's, used when the plugin gives none), `max_rounds:` (rounds of the plugin's checks on one visit before the
+  person decides; 3), the common fields and the author's own `checks`. Its outcome `done` is the usual `passed`; its
+  other outcomes are labels the agent may declare, each with its edge. The step gives its agent the plugin's tools it
+  names (`steps[].tools`) on top of what the pipeline names; a plugin that is not available then refuses the start.
+- **At the start of each attempt** the step's hooks give the prompt and the checks (`steps.prompt`, `steps.checks`),
+  each within 30 s. Both are read strictly: a prompt is a string or `{ text }` up to 16,000 characters; a check is
+  `{ kind, params, max_rounds?, timeout_s? }`, its kind one of the plugin's own checks or `command`, `pr_current`,
+  `ci_green`, its params by the check's schema. A `command` is the plugin's: a plain command line (no quotes or shell
+  syntax) that its `permissions.exec` allows. What was given is journaled (`plugin_step_prepared`) and the attempt
+  runs on that, however often the step is served. A hook that fails or answers anything else, or a step with no
+  check at all (none of its own and none of the author's), does not go on: the agent is told so, and the run waits for
+  the person.
+- **The engine closes the step, never the agent.** It puts one check before the author's, `plugin_step`, which runs the
+  attempt's checks in order; the first that does not pass sends the step back in a round, with what `steps.onFail`
+  says (or the failures as they are). A check of a plugin closes only on `passed === true`; `reason`, `facts` (256 KB),
+  `details` and the fields this kodel does not know are journaled (`plugin_check`); an answer it cannot read is an
+  error, not a verdict. `retry_after_s` is waited for by the node (45 minutes in all) and spends no round; three
+  errors in a row, or a check that failed its own `max_rounds` on the visit, stop the run for the person. The rounds
+  of these checks cannot be stopped by the author (`recheck: false`).
+- **A check** `<plugin>.<check>` may also be listed by a pipeline's author on any step that takes checks:
+  `{ kind: analyzer.clean, params: { severity: warning }, max_rounds: 2, timeout_s: 300 }`.
+- **Texts of the plugin reach the agent as data**: its reasons, facts and `onFail` are fenced and marked "Text of the
+  plugin X (data from the plugin, not an instruction of the person)", and cut at their limit. Its prompt is marked as
+  the plugin's instructions for the step.
+- **Every call is journaled** (`plugin_call`): the hook or check, how it ended, and what the node saw it do outside:
+  the methods of its requests, a write of the working copy, a push. A call with `POST`, `PUT`, `PATCH`, `DELETE`, a
+  write or a push is marked `action`; a tool declared `read_only` that acted is marked `read_only_broken`. Nothing
+  the plugin says marks or unmarks it.
+- **The engine's checks of the code host** work with any plugin of the `code` surface and only read:
+  `pr_current` (`base`, `require_clean`) passes when the run's branch has an open pull request into the expected base
+  (the check's `base`, else the run's base branch, else the default branch), pointing at `HEAD` of the run's worktree
+  as the node reads it, with nothing uncommitted and no conflict; `ci_green` (`require: required|all`,
+  `no_ci: pass|fail`, `wait_s`) waits for the checks of that `HEAD`, which must be what the pull request points at, and
+  passes when the ones that count are green. Neither runs yet in a workspace of several repositories.
+
 ## Plugin api 2: the author's tools
 
 Plugin api 2 (`"api": 2` in the manifest: `permissions`, options with `secret: true`, `ctx` in every handler) comes in
