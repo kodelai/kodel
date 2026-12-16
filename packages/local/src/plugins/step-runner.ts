@@ -422,6 +422,10 @@ export async function runStepChecks(
   if (prepared.error !== undefined) {
     return { broken: `the step of the plugin ${plugin} cannot go on: ${prepared.error}` };
   }
+  // Read again here, whatever the journal says: a step with nothing that checks it is never passed.
+  if ((prepared.checks ?? []).length === 0 && c.authorChecks === 0) {
+    return { broken: `the step of the plugin ${plugin} has no checks: nothing can close it` };
+  }
   const failures: { kind: string; reason: string; facts?: unknown }[] = [];
   for (const check of prepared.checks ?? []) {
     if (pluginOfKind(check.kind) !== undefined) {
