@@ -556,8 +556,9 @@ pipeline names one.
 - **At the start of each attempt** the step's hooks give the prompt and the checks (`steps.prompt`, `steps.checks`),
   each within 30 s. Both are read strictly: a prompt is a string or `{ text }` up to 16,000 characters; a check is
   `{ kind, params, max_rounds?, timeout_s? }`, its kind one of the plugin's own checks or `command`, `pr_current`,
-  `ci_green`, its params by the check's schema. A `command` is the plugin's: a plain command line (no quotes or shell
-  syntax) that its `permissions.exec` allows. What was given is journaled (`plugin_step_prepared`) and the attempt
+  `ci_green`, its params by the check's schema (16 KB at most). A `command` is the plugin's: a plain command line (no
+  quotes or shell syntax) that its `permissions.exec` allows, run as its `ctx.run.exec` is (in the run's sandbox, on a
+  copy of the working copy, 600 s at most), never as an author's check command. What was given is journaled (`plugin_step_prepared`) and the attempt
   runs on that, however often the step is served. A hook that fails or answers anything else, or a step with no
   check at all (none of its own and none of the author's), does not go on: the agent is told so, and the run waits for
   the person.
@@ -573,7 +574,8 @@ pipeline names one.
 - **Texts of the plugin reach the agent as data**: its reasons, facts and `onFail` are fenced and marked "Text of the
   plugin X (data from the plugin, not an instruction of the person)", and cut at their limit. Its prompt is marked as
   the plugin's instructions for the step.
-- **Every call is journaled** (`plugin_call`): the hook or check, how it ended, and what the node saw it do outside:
+- **Every call of a hook or a check is journaled** (`plugin_call`; a tool's call on a step will be too, once the calls
+  of a run's tools are bound to their step): how it ended, and what the node saw it do outside:
   the methods of its requests, a write of the working copy, a push. A call with `POST`, `PUT`, `PATCH`, `DELETE`, a
   write or a push is marked `action`; a tool declared `read_only` that acted is marked `read_only_broken`. Nothing
   the plugin says marks or unmarks it.
@@ -581,8 +583,10 @@ pipeline names one.
   `pr_current` (`base`, `require_clean`) passes when the run's branch has an open pull request into the expected base
   (the check's `base`, else the run's base branch, else the default branch), pointing at `HEAD` of the run's worktree
   as the node reads it, with nothing uncommitted and no conflict; `ci_green` (`require: required|all`,
-  `no_ci: pass|fail`, `wait_s`) waits for the checks of that `HEAD`, which must be what the pull request points at, and
-  passes when the ones that count are green. Neither runs yet in a workspace of several repositories.
+  `no_ci: fail|pass`, `wait_s`) waits for the checks of that `HEAD`, which must be what the pull request points at, and
+  passes when the ones that count are green and the same checks were there at the poll before; a head on which no
+  check ran fails unless `no_ci: pass`. Neither runs yet in a workspace of several repositories, and a node with no
+  code host stops the run for the person.
 
 ## Plugin api 2: the author's tools
 
