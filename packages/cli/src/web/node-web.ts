@@ -5,9 +5,10 @@
  * serves what `NodeWebSource` hands it, under `/v1` (`scope.ts`).
  */
 import { mkdir } from "node:fs/promises";
+import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import type { ProcessProbe } from "@kodel-ai/local";
-import { bindNodeSocket, listSettingsProposals } from "@kodel-ai/local";
+import { bindNodeSocket, listSettingsProposals, nodeNetwork } from "@kodel-ai/local";
 import type {
   AutostartView,
   NodeReadiness,
@@ -416,6 +417,11 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     const a = web.server.address();
     return typeof a === "object" && a !== null ? a.port : options.port;
   })();
+  // The node's own port is closed to every plugin's fetch, on its loopback and on its own addresses.
+  nodeNetwork.ports.add(port);
+  for (const list of Object.values(networkInterfaces())) {
+    for (const a of list ?? []) nodeNetwork.addresses.add(a.address);
+  }
   const addresses = publicUrl ? [publicUrl.origin] : addressesOf(options.host, port);
   const main = addresses[0] ?? `http://127.0.0.1:${port}`;
   mainAddress = main;
