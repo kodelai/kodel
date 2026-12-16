@@ -70,6 +70,11 @@ export interface ConnectorFacts {
   kind?: "plugin" | "mcp";
   /** Tools its manifest marks `explicit`: never given implicitly, only where a pipeline names its plugin. */
   explicit?: readonly string[];
+  /**
+   * A plugin of dynamic tools (part 8): `tools` holds the list its process gave last, which may change while a session
+   * goes; an engine's allow list names the whole plugin (`<plugin>__*`) rather than each tool.
+   */
+  dynamic?: true;
 }
 
 export const CONNECTOR_STATUSES = [
@@ -307,6 +312,8 @@ export interface ConnectorTool {
   read_only?: boolean;
   /** A plugin's tool its manifest marks `explicit`: given only where a pipeline names its plugin. */
   explicit?: boolean;
+  /** A tool of a plugin's dynamic list (part 8): approved with the plugin, not one by one; it may go away. */
+  dynamic?: boolean;
 }
 
 /** What one call returns, as MCP's `tools/call` result. */

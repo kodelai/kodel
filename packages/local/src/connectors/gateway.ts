@@ -3,7 +3,8 @@
  * servers of their own). The server runs outside the agent's sandbox (in the session's holder, TASK-M4CA), so the
  * secrets are put in here and the agent never sees one.
  *
- * - The tools: fixed when the server starts, from the approved snapshots, so nothing is started to list them. For a
+ * - The tools: from the approved snapshots, so nothing is started to list them, except a plugin of dynamic tools (part 8),
+ *   whose process gives its list; when such a list changes (`onToolsChanged`) the server lists them again. For a
  *   run, the union of what its pipeline's agent steps are given (each step's `tools`, `step-tools.ts`); for a session
  *   with no run or a manager, the implicit grant (every granted tool that is not `explicit`). A plugin's tool is
  *   `<plugin>__<tool>`, an MCP connector's `mcp_<id>__<tool>`.
@@ -38,6 +39,7 @@ import {
   type ToolSourceKind,
   toolSourceKindOf,
 } from "@kodel-ai/pipeline-core";
+import { type DynamicToolsKeeper, dynamicTools } from "../plugins/dynamic-tools";
 
 /** The refusal of a tool a channel does not serve (`source.ts`), as opposed to a connector that went away. */
 const NOT_SERVED = /^tool ".*" of connector ".*" is not served/;
@@ -52,6 +54,8 @@ export interface GatewayTool {
   description: string;
   input_schema: Record<string, unknown>;
   read_only?: boolean;
+  /** A tool of a plugin's dynamic list (part 8). */
+  dynamic?: true;
 }
 
 /** What the gateway reads of the run its agent works, at each call. */
@@ -73,6 +77,8 @@ export interface GatewayInput {
   /** The session that serves (`kw-…`, `kx-…`), for the records. */
   session?: string;
   now?: () => Date;
+  /** The dynamic tool lists of the plugins (part 8) the source reads; the module's own by default. */
+  dynamic?: DynamicToolsKeeper;
 }
 
 const o = (signal?: AbortSignal) => ({ signal: signal ?? AbortSignal.timeout(600_000) });
@@ -102,7 +108,17 @@ export class ConnectorGateway {
     const { source, scope } = this.input;
     const lists = await this.lists();
     if (lists.length === 0) return [];
-    const facts = await this.facts(signal);
+    let facts = await this.facts(signal);
+    // A plugin of dynamic tools gives its list once its process runs: asked here (the facts read only what is kept).
+    const dynamic = facts.filter(
+      (f) => f.dynamic === true && f.grant !== undefined && f.state === "ready",
+    );
+    if (dynamic.length > 0) {
+      await Promise.all(
+        dynamic.map((f) => source.tools(f.id, scope, o(signal)).catch(() => undefined)),
+      );
+      facts = await this.facts(signal);
+    }
     const kinds = new Map(facts.map((f) => [f.id, f.kind ?? "mcp"]));
     const out: GatewayTool[] = [];
     for (const [id, names] of allowanceOf(lists, facts)) {
@@ -118,10 +134,23 @@ export class ConnectorGateway {
           description: `[${kind === "plugin" ? "plugin" : "connector"} ${id}] ${t.description ?? t.name}`,
           input_schema: t.input_schema,
           ...(t.read_only === undefined ? {} : { read_only: t.read_only }),
+          ...(t.dynamic === true ? { dynamic: true as const } : {}),
         });
       }
     }
     return out;
+  }
+
+  /**
+   * Be told when the dynamic tools a plugin gives this scope changed (part 8): the server then lists its tools again and
+   * tells its agent (`notifications/tools/list_changed`). Returns the way to stop.
+   */
+  onToolsChanged(fn: () => void): () => void {
+    const { scope } = this.input;
+    const project = scope.kind === "project" ? scope.project : "@manager";
+    return (this.input.dynamic ?? dynamicTools).onChange((key) => {
+      if (key.project === project) fn();
+    });
   }
 
   /** What a call may reach now, and the step it is made in (the only open one, when there is one). */

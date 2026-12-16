@@ -6,7 +6,13 @@
  */
 import { type Effort, MANAGER_NODE_RULES } from "@kodel-ai/pipeline-core";
 import type { ProfileWorkerArgv } from "./agent-profiles";
-import { sdkWorkerArgv, WORKER_DENIED, workerArgvProblem } from "./claude-worker";
+import {
+  KODEL_SERVER_RULE,
+  kodelAllowlist,
+  sdkWorkerArgv,
+  WORKER_DENIED,
+  workerArgvProblem,
+} from "./claude-worker";
 
 /** The built-in tools of claude, denied as a second layer beside `--tools ""`. */
 export const MANAGER_DENIED_BUILTINS = [
@@ -46,8 +52,7 @@ export function claudeManagerMcpConfig(input: ManagerMcpInput): string {
 }
 
 /** `mcp__kodel__<tool>` for each tool the node's manager server serves; no plain tool. */
-export const managerAllowlist = (served: readonly string[]): string[] =>
-  served.map((name) => `mcp__kodel__${name}`);
+export const managerAllowlist = (served: readonly string[]): string[] => kodelAllowlist(served);
 
 export const managerDenylist = (): string[] => [...WORKER_DENIED, ...MANAGER_DENIED_BUILTINS];
 
@@ -97,7 +102,12 @@ export function claudeManagerArgvProblem(
   if (rest[mode + 1] !== "dontAsk") return "a manager runs with --permission-mode dontAsk";
   const allowed = rest[rest.indexOf("--allowedTools") + 1] ?? "";
   const names = allowed.split(",").filter((name) => name !== "");
-  const bad = names.find((name) => !expected.served.some((tool) => name === `mcp__kodel__${tool}`));
+  const whole = expected.served.some((tool) => tool.endsWith("__*"));
+  const bad = names.find(
+    (name) =>
+      !(whole && name === KODEL_SERVER_RULE) &&
+      !expected.served.some((tool) => name === `mcp__kodel__${tool}`),
+  );
   if (bad !== undefined) return `${bad} is not a tool of the node's manager server`;
   return undefined;
 }

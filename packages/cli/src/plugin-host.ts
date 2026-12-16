@@ -88,6 +88,9 @@ const tasks = new Map<string, Handler>();
 const code = new Map<string, Handler>();
 const tools = new Map<string, Handler>();
 let declaredTools: string[] = [];
+// Dynamic tools (part 8): the function that gives the list, and the `call` of each tool of the last list it gave.
+let dynamicList: ((ctx: unknown) => unknown) | undefined;
+let dynamicCalls = new Map<string, Handler>();
 let declaredEnv: string[] = [];
 let declaredCredentials: string[] = [];
 // Calls of the plugin to Kodel, by their string id; Kodel answers each on stdin.
@@ -573,6 +576,12 @@ function checkProvided(surfaces: string[]): void {
       });
     }
   }
+  if (surfaces.includes("dynamic_tools") && dynamicList === undefined) {
+    throw Object.assign(
+      new Error("dynamic_tools is declared but setup does not call host.tools.dynamic"),
+      { code: "PLUGIN_INVALID" },
+    );
+  }
   if (surfaces.includes("tools")) {
     const missing = declaredTools.filter((t) => !tools.has(t));
     if (missing.length > 0) {
@@ -642,6 +651,18 @@ function hostV2(
         if (tools.has(name)) throw invalid(`the tool ${name} is handled twice`);
         if (surfaces.includes("tools")) tools.set(name, handler as Handler);
       },
+      dynamic(fn: unknown): void {
+        if (!declared.includes("dynamic_tools")) {
+          throw invalid("host.tools.dynamic: the manifest does not declare dynamic_tools");
+        }
+        if (typeof fn !== "function") throw invalid("host.tools.dynamic takes a function");
+        if (dynamicList !== undefined) throw invalid("host.tools.dynamic is called twice");
+        dynamicList = fn as (ctx: unknown) => unknown;
+      },
+      changed(): void {
+        // The node keeps the pace and decides when to ask; outside a call too, so a notification.
+        if (declared.includes("dynamic_tools")) send({ method: "host.tools.changed", params: {} });
+      },
       result(r: unknown): unknown {
         const content = (r as { content?: unknown } | null)?.content;
         if (!Array.isArray(content)) {
@@ -679,6 +700,8 @@ function hostV2(
 async function call(id: number, method: string, params: unknown): Promise<void> {
   if (!initialized) return failure(id, -32600, new Error("not initialized"));
   if (method === "tools.call") return callTool(id, params);
+  if (protocol === 2 && method === "tools.dynamic.list") return listDynamic(id, params);
+  if (protocol === 2 && method === "tools.dynamic.call") return callTool(id, params, dynamicCalls);
   const fn = method.startsWith("tasks.")
     ? tasks.get(method.slice("tasks.".length))
     : method.startsWith("code.")
@@ -707,9 +730,13 @@ async function call(id: number, method: string, params: unknown): Promise<void> 
 }
 
 /** `tools.call { name, args }`: MCP's `{ content }` as the handler gives it, else its JSON as one text part. */
-async function callTool(id: number, params: unknown): Promise<void> {
+async function callTool(
+  id: number,
+  params: unknown,
+  from: Map<string, Handler> = tools,
+): Promise<void> {
   const p = (params ?? {}) as { name?: unknown; args?: unknown };
-  const fn = typeof p.name === "string" ? tools.get(p.name) : undefined;
+  const fn = typeof p.name === "string" ? from.get(p.name) : undefined;
   if (!fn)
     return failure(
       id,
@@ -766,6 +793,61 @@ async function callTool(id: number, params: unknown): Promise<void> {
     send({ id, result: content });
   } catch (e) {
     failure(id, -32000, e);
+  } finally {
+    calls.delete(id);
+  }
+}
+
+/** A dynamic tool's name as Kodel serves it; the node applies the same rule and is the one that decides. */
+function normalizeToolName(name: string): string {
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^[_0-9]+|_+$/g, "");
+}
+
+/**
+ * `tools.dynamic.list { call }`: the list `host.tools.dynamic` gives now, without the functions (the node reads and
+ * checks it); the `call` of each is kept for `tools.dynamic.call`, by the name the node serves it under. A name two
+ * tools share keeps no call: the node gives neither.
+ */
+async function listDynamic(id: number, params: unknown): Promise<void> {
+  const fn = dynamicList;
+  if (fn === undefined) return failure(id, -32601, new Error("this plugin has no dynamic tools"));
+  const controller = new AbortController();
+  calls.set(id, controller);
+  try {
+    const call = String((params as { call?: unknown })?.call ?? "");
+    const ctx = contextOf(call, undefined, controller.signal);
+    const list = await currentCall.run({ call }, () => fn(ctx));
+    if (!Array.isArray(list)) throw new Error("host.tools.dynamic answered no list of tools");
+    const next = new Map<string, Handler>();
+    const twice = new Set<string>();
+    const out = list.map((t: unknown) => {
+      if (t === null || typeof t !== "object" || Array.isArray(t)) return null;
+      const tool = t as Record<string, unknown>;
+      const call = tool.call;
+      if (typeof tool.name === "string" && typeof call === "function") {
+        const name = normalizeToolName(tool.name);
+        if (next.has(name)) twice.add(name);
+        next.set(name, (args: Json, ctx: Json) => (call as Handler).call(tool, args, ctx));
+      }
+      return {
+        name: tool.name,
+        description: tool.description,
+        input: tool.input,
+        read_only: tool.read_only,
+        timeout_s: tool.timeout_s,
+        call: typeof call === "function",
+      };
+    });
+    for (const name of twice) next.delete(name);
+    dynamicCalls = next;
+    send({ id, result: { tools: out } });
+  } catch (e) {
+    failureV2(id, e);
   } finally {
     calls.delete(id);
   }
