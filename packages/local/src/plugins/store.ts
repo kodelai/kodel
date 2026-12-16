@@ -154,7 +154,13 @@ export class PluginStore {
    * Read a plugin as it is now, against the person's entry and the trust record: data only. This is
    * what `trust` shows and what every start checks.
    */
-  async inspect(project: string, id: string, entry: PluginEntry): Promise<PluginCandidate> {
+  async inspect(
+    project: string,
+    id: string,
+    entry: PluginEntry,
+    /** `any`: a plugin of an api this kodel does not run yet is read too (its manifest as data, nothing runs). */
+    opts: { api?: "runnable" | "any" } = {},
+  ): Promise<PluginCandidate> {
     const from = parseFrom(entry.from);
     let accepted: PluginVersionRecord | undefined;
     if (from.kind === "version") {
@@ -170,7 +176,7 @@ export class PluginStore {
     }
     const dir = this.sourceDir(id, from);
     const inspected = await inspectPlugin(dir, id);
-    checkApi(inspected.manifest);
+    if (opts.api !== "any") checkApi(inspected.manifest);
     const checked = validateOptions(inspected.manifest.options, entry.options);
     if (!checked.ok) {
       throw new KodelError(

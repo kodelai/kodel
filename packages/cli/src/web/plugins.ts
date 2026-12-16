@@ -7,9 +7,12 @@
  */
 
 import {
+  type AuthPlugin,
   addPluginSource,
   closeTaskService,
+  createPluginAuth,
   locateProject,
+  type NodePluginAuth,
   NodeSecrets,
   openDraftTaskService,
   openTaskService,
@@ -17,6 +20,7 @@ import {
   type PluginPlace,
   type PluginStatus,
   parseFromSafe,
+  pluginAuthValues,
   pluginDoctor,
   pluginPlace,
   pluginStatuses,
@@ -35,6 +39,7 @@ import {
   setWithheldVariables,
   sourcePolicyViews,
   suppliedValuesOf,
+  trustedManifestOf,
   trustPluginSource,
   untrustPluginSource,
   VoiceSecrets,
@@ -186,6 +191,11 @@ export interface NodePlugins {
     source: string,
     selection: StoredSelection | undefined,
   ): Promise<AdminResult<{ source: SourcePolicyView }>>;
+  /**
+   * The secrets and sign-ins of the plugins of api 2 (docs/plans/plugin_api_design.md, sections 5 and 6): the
+   * person's calls (`view`, `setSecret`, `signIn`, …) and what the runtime asks while a plugin works.
+   */
+  auth: NodePluginAuth;
 }
 
 /** How long a count of the form is kept, and how many are kept at most. */
@@ -262,6 +272,8 @@ export async function refreshWithheldVariables(
     ...node,
     ...voice,
     ...(github === undefined ? [] : [github.token]),
+    // And the secrets and tokens of the plugins of api 2.
+    ...(await pluginAuthValues(base)),
   ]);
 }
 
@@ -401,6 +413,18 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
       }
     });
   const changed = () => refreshWithheldVariables(o.base, o.env).catch(() => undefined);
+  /** A task source's plugin of the project as the person trusted it. */
+  const manifestOf = async (plugin: string, project: string): Promise<AuthPlugin | undefined> => {
+    const p = await place(project);
+    return p === undefined ? undefined : trustedManifestOf(p, plugin);
+  };
+  const auth = createPluginAuth({
+    base: o.base,
+    manifestOf,
+    changed: async () => {
+      await changed();
+    },
+  });
   const guarded = async <T>(project: string, work: (p: PluginPlace) => Promise<AdminResult<T>>) => {
     try {
       const p = await place(project);
@@ -609,6 +633,7 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
       }),
     doctor: (project) =>
       guarded(project, async (p) => ({ ok: true, doctor: await pluginDoctor(p, { env: o.env }) })),
+    auth,
     policies: (project, source, body, by) =>
       guarded(project, async (p) => ({
         ok: true,

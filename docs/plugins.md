@@ -360,6 +360,53 @@ with a token (`docs/web.md`), or add one yourself: `git config credential.https:
 Later, not now: a GitHub App in place of the OAuth sign-in, references to an outside vault
 (`op://`, `vault://`), and a value encrypted to the node's key behind a TLS proxy.
 
+## Secrets and sign-ins of a plugin of api 2
+
+A plugin of `"api": 2` (docs/plans/plugin_api_design.md, sections 5 and 6) declares its secrets as option fields
+with `"secret": true` and its sign-ins in `auth`; it has no `env`. The node keeps both, and the plugin never sees how.
+They are kept for the plugin the person trusted in the project: one not trusted, or changed since it was trusted, is
+refused (`PLUGIN_UNTRUSTED`), and nothing of a sign-in (its addresses, hosts, client id) is read from a manifest
+edited after the trust. They are kept per source of the plugin (its git address, its folder; not its version), in
+`<state base>/secrets/plugins/<id>/<source hash>/`: a plugin of the same id from another source never gets them.
+
+- **Secrets by scope.** `options.json` there, mode 0600: a field of `"scope": "node"` (the default) has one value for
+  every project of the node, a field of `"scope": "project"` one per project (by its id in the node's registry). The
+  value is written, never read back: `kodel plugin options <id>` and the node's API show who set it and when. A secret
+  is never in the project's settings: a required one is not asked there, and one written there by hand is never taken.
+- **Sign-ins.** A sign-in of `provider: oauth2` is run by the node, never by the plugin, with a flow of `flows` this
+  kodel knows: the device flow (RFC 8628) today. A way the node does not know is no error of the manifest; when none of
+  `flows` is one it knows, the sign-in is said to come in a later version. Every address of a sign-in is `https`,
+  never an internal one, written or resolved; the page the service sends the person to (`verification_uri`) must be on
+  one of the sign-in's own hosts of the manifest, else the sign-in is refused. A code is waited for 30 minutes at most,
+  polled every 5 seconds at least, and a service out of reach five polls in a row ends the sign-in. The tokens are kept
+  in `sign-ins.json` there, mode 0600, one per node, and renewed by the node with the refresh token five minutes
+  before they expire (a refused renewal is tried again a minute later at the soonest); a terminal only reads them;
+  **Sign out** removes them. The token goes over `https` only. The manifest's `client_id` is the default: a person
+  sets their own OAuth app (client id and, if it needs one, a secret) for the sign-in. It is kept with the sign-in's
+  addresses of the moment and used only while the manifest names the same ones, so its secret never goes elsewhere; a
+  change of the client id ends the sign-in made with the other.
+- **The node's GitHub sign-in** (`provider: github`) is the one the node already has (`docs/daemon.md`, "Connect
+  GitHub"). The plugin never gets that token: `fetch(url, { auth: "github" })` has the node add the header, and only
+  for `github.com`, `api.github.com` and `uploads.github.com` over https; any other host is refused, and
+  `ctx.auth.token("github")` is `PLUGIN_PERMISSION_DENIED`. A plugin with it acts with every right of the node's sign-in
+  on those hosts.
+- **Required.** A required secret that is not set, or a required sign-in the person has not signed in to, is what the
+  plugin waits for (`…/auth` lists it).
+- **Redacted.** Every secret and token value kept here is redacted like a project's secret, from the moment the node
+  sets or renews it; a value a terminal set is redacted before the node gives it to a plugin.
+
+What a running plugin gets of them (`ctx.options`, `ctx.auth`, `fetch(url, { auth })`) and the start held back for a
+required one come with the runtime of api 2; the plugin's screen in the window comes later. Until then the node's API
+and the terminal are the way to set them.
+
+The node's API (`docs/web.md`): `GET /v1/projects/{id}/plugins/{plugin}/auth` (the secrets and sign-ins, never a
+value, and what the plugin waits for), `POST …/secrets` (`{ field, value }`) and `DELETE …/secrets/{field}`,
+`POST …/sign-ins/{name}/start` (the code and the page to enter it on; ask `…/auth` again to see how it went),
+`POST …/sign-ins/{name}/sign-out` and `POST …/sign-ins/{name}/client` (`{ client_id?, client_secret? }`, `null` takes
+one away). In a terminal on the node: `kodel plugin options <id>` lists them, and
+`kodel plugin options <id> --set-secret <field>` asks the value without showing it (or reads it from piped input);
+`--rm-secret <field>` removes one.
+
 ## Writing a plugin
 
 ```text
@@ -549,9 +596,9 @@ its own already.
 | `PLUGIN_FAILED` | the process could not start, died, or passed its deadline (api 1); a request of `fetch` failed on its way |
 | `PLUGIN_UNSUPPORTED` | the plugin asks for what this Kodel does not offer yet (`host.supports` would say `false`) |
 | `PLUGIN_NETWORK_DENIED` | a request outside `permissions.network`, to an internal address no entry names, to the node's own port, or outside a call |
-| `PLUGIN_PERMISSION_DENIED` | `read`, `write`, `exec` or `push` outside what the plugin declares |
+| `PLUGIN_PERMISSION_DENIED` | `read`, `write`, `exec` or `push` outside what the plugin declares; `ctx.auth.token` of the node's GitHub sign-in, `fetch` with `auth: "github"` to a host that is not GitHub's, a sign-in's token over plain http |
 | `PLUGIN_NO_RUN` | `ctx.run.*` of a run that ended |
-| `PLUGIN_SIGNED_OUT` | a sign-in nobody signed in to |
+| `PLUGIN_SIGNED_OUT` | a sign-in nobody signed in to (`fetch` with `auth`, `ctx.auth.token`) |
 | `PLUGIN_RATE_LIMITED` | more requests at once than the limit (`details.retry_after_s`), or more bodies kept with the node than its limit |
 | `PLUGIN_RESPONSE_TOO_LARGE` | a body of `fetch` over 10 MB (a response after it is decompressed) |
 | `PLUGIN_TIMEOUT` | a call or a request of api 2 passed its deadline |

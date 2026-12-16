@@ -61,6 +61,7 @@ import {
   PROJECT_ID_PATTERN,
   type StoredSelection,
 } from "@kodel-ai/pipeline-core/node";
+import { AUTH_NAME } from "@kodel-ai/pipeline-core/plugins";
 import { QUEUE_OPS } from "@kodel-ai/pipeline-core/queue";
 import { resolveSetting } from "@kodel-ai/pipeline-core/settings";
 import type { RunFeedAnswer } from "@kodel-ai/run-feed";
@@ -826,6 +827,20 @@ const secretBody = z
   })
   .strict();
 const SECRET_NAME = /^[A-Z_][A-Z0-9_]{0,127}$/;
+/** A secret field of a plugin of api 2 (docs/plans/plugin_api_design.md, section 5): its value is never sent back. */
+const pluginSecretBody = z
+  .object({
+    field: z.string().regex(AUTH_NAME),
+    value: z.string().min(1).max(16_384),
+  })
+  .strict();
+/** The person's own OAuth app for a sign-in of a plugin; `null` takes a key away. */
+const signInClientBody = z
+  .object({
+    client_id: z.string().min(1).max(4096).nullable().optional(),
+    client_secret: z.string().min(1).max(4096).nullable().optional(),
+  })
+  .strict();
 const hash64 = z.string().regex(/^[0-9a-f]{64}$/);
 const trustBody = z
   .object({ hashes: z.object({ tree: hash64, manifest: hash64, config: hash64 }).strict() })
@@ -3241,6 +3256,55 @@ export function createHandler(options: HandlerOptions): Handler {
         return answer(await plugins.untrust(id, plugin), `untrusted plugin ${plugin}`);
       case "GET /v1/projects/{id}/plugins/doctor":
         return answer(await plugins.doctor(id));
+      case "GET /v1/projects/{id}/plugins/{plugin}/auth":
+        return answer(await plugins.auth.view(plugin, id));
+      case "POST /v1/projects/{id}/plugins/{plugin}/secrets": {
+        const body = parseStrict(pluginSecretBody, request.body);
+        if (!body) return bad();
+        const by = isLocal(device) ? "local" : `device ${device.id}`;
+        return answer(
+          await plugins.auth.setSecret(plugin, id, body.field, body.value, by),
+          `set the secret ${body.field} of plugin ${plugin}`,
+        );
+      }
+      case "DELETE /v1/projects/{id}/plugins/{plugin}/secrets/{field}": {
+        const field = params.field ?? "";
+        if (!AUTH_NAME.test(field)) return fail(404, "not_found", "No such secret.");
+        const r = await plugins.auth.removeSecret(plugin, id, field);
+        return answer(
+          r,
+          r.ok && r.removed ? `removed the secret ${field} of plugin ${plugin}` : undefined,
+        );
+      }
+      case "POST /v1/projects/{id}/plugins/{plugin}/sign-ins/{name}/start": {
+        const name = params.name ?? "";
+        if (!AUTH_NAME.test(name)) return fail(404, "not_found", "No such sign-in.");
+        const by = isLocal(device) ? "local" : `device ${device.id}`;
+        return answer(
+          await plugins.auth.signIn(plugin, id, name, by),
+          `started the sign-in ${name} of plugin ${plugin}`,
+        );
+      }
+      case "POST /v1/projects/{id}/plugins/{plugin}/sign-ins/{name}/sign-out": {
+        const name = params.name ?? "";
+        if (!AUTH_NAME.test(name)) return fail(404, "not_found", "No such sign-in.");
+        const r = await plugins.auth.signOut(plugin, id, name);
+        return answer(
+          r,
+          r.ok && r.removed ? `signed out of ${name} of plugin ${plugin}` : undefined,
+        );
+      }
+      case "POST /v1/projects/{id}/plugins/{plugin}/sign-ins/{name}/client": {
+        const name = params.name ?? "";
+        if (!AUTH_NAME.test(name)) return fail(404, "not_found", "No such sign-in.");
+        const body = parseStrict(signInClientBody, request.body);
+        if (!body) return bad();
+        const by = isLocal(device) ? "local" : `device ${device.id}`;
+        return answer(
+          await plugins.auth.setClient(plugin, id, name, body, by),
+          `changed the OAuth app of the sign-in ${name} of plugin ${plugin}`,
+        );
+      }
       case "POST /v1/projects/{id}/sources/{source}/policies": {
         const source = params.source ?? "";
         if (!SOURCE_NAME_PATTERN.test(source))

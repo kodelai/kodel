@@ -378,7 +378,9 @@ export function validateOptions(
   for (const [name, prop] of Object.entries(properties)) {
     const v = (Object.hasOwn(given, name) ? given[name] : undefined) ?? prop.default;
     if (v === undefined) {
-      if (schema?.required?.includes(name)) issues.push(`options.${name} is required`);
+      // A secret is kept by the node, never in the settings: a required one waits for the person there (`authWaits`).
+      const kept = prop.type !== "array" && prop.secret === true;
+      if (!kept && schema?.required?.includes(name)) issues.push(`options.${name} is required`);
       continue;
     }
     if (prop.type === "array") {

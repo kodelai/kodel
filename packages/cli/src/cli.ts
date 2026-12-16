@@ -2966,6 +2966,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             (await import("@kodel-ai/local")).onGitHubTokenRenewed(() =>
               refreshWithheldVariables(base, environment),
             );
+            // And so is a plugin's secret or token written by a process of a plugin of api 2 (a renewal).
+            (await import("@kodel-ai/local")).onPluginAuthChanged(() =>
+              refreshWithheldVariables(base, environment),
+            );
             let selfUpdate: import("./node/self-update").SelfUpdate | undefined;
             if (selfUpdateChannel !== undefined && isNodeChannel(selfUpdateChannel)) {
               const { createSelfUpdate } = await import("./node/self-update");

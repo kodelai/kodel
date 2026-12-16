@@ -6,9 +6,11 @@
 
 import { resolve } from "node:path";
 import {
+  type AuthResult,
   acceptDevPlugin,
   addPluginSource,
   createDevPlugin,
+  createPluginAuth,
   devPaths,
   devPluginIds,
   hashTree,
@@ -18,6 +20,7 @@ import {
   type PluginStatus,
   pluginDoctor,
   pluginPlace,
+  pluginProjectKey,
   pluginStatuses,
   readProjectSettings,
   removePluginSource,
@@ -27,6 +30,7 @@ import {
   setTaskSourcePolicies,
   snapshotDevPlugin,
   sourcePolicyViews,
+  trustedManifestOf,
   trustPluginSource,
   untrustPluginSource,
 } from "@kodel-ai/local";
@@ -45,6 +49,7 @@ export const PLUGIN_HUMAN_COMMANDS = [
   "plugin trust",
   "plugin untrust",
   "plugin policy",
+  "plugin options",
   "plugin accept",
   "plugin dev new",
   "plugin dev restore",
@@ -488,6 +493,81 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
       ctx.out(
         "trusted. The node picks it up now; reconnect the agent's MCP server (Claude Code: /mcp) to use it there.\n",
       );
+    });
+
+  plugin
+    .command("options <id>")
+    .description(
+      "The secrets and sign-ins of a plugin of api 2: which are set, by whom and when (never a value); with --set-secret, set one",
+    )
+    .option(
+      "--set-secret <field>",
+      "set a secret field; the value is asked at the terminal (not shown) or read from piped stdin, never from an argument",
+    )
+    .option("--rm-secret <field>", "remove a secret field")
+    .action(async (id: string, opts: { setSecret?: string; rmSecret?: string }) => {
+      if (opts.setSecret !== undefined && opts.rmSecret !== undefined) {
+        ctx.fail("give --set-secret or --rm-secret, not both");
+      }
+      const changes = opts.setSecret !== undefined || opts.rmSecret !== undefined;
+      // Reading is anyone's; a change of a secret is the person's.
+      if (changes) ctx.requireHuman();
+      const p = await place();
+      const project = await pluginProjectKey(p);
+      const auth = createPluginAuth({
+        base: p.base,
+        manifestOf: async (plugin) => trustedManifestOf(p, plugin),
+        // A terminal only reads tokens: the node, which redacts them, is the one to renew them.
+        renew: false,
+      });
+      const done = <T extends object>(r: AuthResult<T>): { ok: true } & T =>
+        r.ok ? r : ctx.fail(r.message);
+      if (opts.setSecret !== undefined) {
+        const field = opts.setSecret;
+        let value: string;
+        if (ctx.readSecretLine) {
+          const typed = await ctx.readSecretLine(`Value of ${field} (not shown): `);
+          if (typed === undefined) ctx.fail("no value was given");
+          value = typed;
+        } else {
+          if (!ctx.readStdin) ctx.fail("cannot read the value: no input");
+          value = (await ctx.readStdin()).replace(/\r?\n$/, "");
+        }
+        if (value === "") ctx.fail("no value was given");
+        const { secret } = done(await auth.setSecret(id, project, field, value, "terminal"));
+        ctx.out(
+          `${field} of ${id} is set (${secret.scope === "project" ? "this project" : "every project of the node"}). A running node redacts it before it gives it to the plugin.\n`,
+        );
+        return;
+      }
+      if (opts.rmSecret !== undefined) {
+        const { removed } = done(await auth.removeSecret(id, project, opts.rmSecret));
+        ctx.out(removed ? `${opts.rmSecret} is removed\n` : `${opts.rmSecret} was not set\n`);
+        return;
+      }
+      const { auth: view } = done(await auth.view(id, project));
+      for (const s of view.secrets) {
+        const state = s.set
+          ? `set by ${s.set_by} on ${new Date(s.set_at ?? 0).toISOString().slice(0, 10)}`
+          : "not set";
+        ctx.out(`secret   ${s.field}  ${s.scope}${s.required ? "  required" : ""}  ${state}\n`);
+      }
+      for (const a of view.sign_ins) {
+        const state = a.disabled
+          ? `not usable here: ${a.disabled}`
+          : a.signed_in
+            ? `signed in${a.account ? ` as ${a.account}` : ""}`
+            : a.provider === "oauth2" && a.flows.length === 0
+              ? "signing in this way comes in a later version of kodel"
+              : "not signed in";
+        ctx.out(`sign-in  ${a.name}  ${a.provider}${a.required ? "  required" : ""}  ${state}\n`);
+      }
+      if (view.secrets.length + view.sign_ins.length === 0) ctx.out("no secret and no sign-in\n");
+      for (const w of view.waits) {
+        ctx.out(
+          `waits for ${w.kind === "secret" ? `the secret ${w.title}` : `the sign-in ${w.title}`}${w.reason ? ` (${w.reason})` : ""}\n`,
+        );
+      }
     });
 
   plugin
