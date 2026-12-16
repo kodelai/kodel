@@ -11,6 +11,7 @@ import { z } from "zod";
 import { PROJECT_ID_PATTERN } from "./node/project-id";
 import { UUID_PATTERN } from "./project";
 import { RUN_ID_PATTERN } from "./run-id";
+import { SETTINGS_PROPOSAL_ID } from "./settings/records";
 
 /** The window checks an id in an agent's text against it before it makes a link of it. */
 export { RUN_ID_PATTERN };
@@ -23,6 +24,7 @@ export const CARD_TOOLS = [
   "show_tasks",
   "show_inbox",
   "show_plugin_proposal",
+  "show_settings_proposal",
 ] as const;
 export type CardTool = (typeof CARD_TOOLS)[number];
 
@@ -33,6 +35,7 @@ export const CARD_URIS = {
   show_tasks: "ui://kodel/tasks",
   show_inbox: "ui://kodel/inbox",
   show_plugin_proposal: "ui://kodel/plugin-proposal",
+  show_settings_proposal: "ui://kodel/settings-proposal",
 } as const satisfies Record<CardTool, string>;
 export type CardUri = (typeof CARD_URIS)[CardTool];
 export const CARD_URI_LIST = Object.values(CARD_URIS) as [CardUri, ...CardUri[]];
@@ -58,6 +61,7 @@ export const INBOX_KINDS = [
   "worker_stalled",
   "worker_not_moving",
   "unreadable",
+  "settings_proposal",
 ] as const;
 
 /** The id of a plugin an agent proposed (`manager_propose_plugin`, TASK-YX58). */
@@ -153,6 +157,12 @@ export const CARD_INPUT_SHAPES = {
       .regex(PLUGIN_PROPOSAL_ID_PATTERN, "not the id of a proposal (`pp_…`)")
       .describe("The proposal's id (`pp_…`), as manager_propose_plugin answered it."),
   },
+  show_settings_proposal: {
+    proposal: z
+      .string()
+      .regex(SETTINGS_PROPOSAL_ID, "not the id of a settings proposal (`sp_…`)")
+      .describe("The proposal's id (`sp_…`), as settings_propose_change answered it."),
+  },
 } as const satisfies Record<CardTool, z.ZodRawShape>;
 
 const inputSchemas = {
@@ -162,6 +172,7 @@ const inputSchemas = {
   show_tasks: z.object(CARD_INPUT_SHAPES.show_tasks).strict(),
   show_inbox: z.object(CARD_INPUT_SHAPES.show_inbox).strict(),
   show_plugin_proposal: z.object(CARD_INPUT_SHAPES.show_plugin_proposal).strict(),
+  show_settings_proposal: z.object(CARD_INPUT_SHAPES.show_settings_proposal).strict(),
 } as const;
 
 export type CardArgs<T extends CardTool> = z.infer<(typeof inputSchemas)[T]>;
@@ -224,6 +235,98 @@ const group = <R extends z.ZodTypeAny>(row: R) =>
       rows: z.array(row).max(CARD_LIMITS.rows),
     })
     .strict();
+
+/** A value of a setting in a card: what the catalog's controls hold (a switch, a choice, a number, a line). */
+const settingValue = z.union([z.boolean(), z.number(), z.string().max(8_192), z.null()]);
+const settingRef = z.string().min(1).max(200);
+const controlText = z.string().max(300);
+
+/**
+ * The catalog's control of a row, spelled out: an event's reader rebuilds every object of a card with only the keys
+ * its schema names (`loosen` in `sessions/events.ts`), so a passthrough here would lose the options of a choice.
+ */
+const settingControl = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("switch") }).strict(),
+  z
+    .object({
+      kind: z.literal("choice"),
+      options: z
+        .array(
+          z
+            .object({
+              value: z.string().max(200),
+              label: controlText,
+              note: controlText.optional(),
+            })
+            .strict(),
+        )
+        .max(50),
+      as: z.enum(["seg", "picker"]),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("number"),
+      min: z.number().optional(),
+      max: z.number().optional(),
+      empty: controlText.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("text"),
+      multiline: z.boolean().optional(),
+      empty: controlText.optional(),
+    })
+    .strict(),
+  z.object({ kind: z.literal("stored") }).strict(),
+  z
+    .object({
+      kind: z.literal("plate"),
+      opens: z.string().max(500),
+      label: controlText,
+      note: controlText.optional(),
+    })
+    .strict(),
+]);
+
+const settingRow = z
+  .object({
+    setting: settingRef,
+    label: title,
+    help: z.string().max(1_000),
+    warning: z.string().max(1_000).optional(),
+    widens: z.literal(true).optional(),
+    widens_with: z.array(settingValue).max(10).optional(),
+    hint: z
+      .object({ ok: z.boolean(), text: z.string().max(300) })
+      .strict()
+      .optional(),
+    effect: z.enum(["now", "next_run", "next_agent", "node_restart"]),
+    kind: z.enum(["value", "stored", "plate"]),
+    control: settingControl,
+    optional: z.literal(true).optional(),
+    requires: z
+      .object({ when: settingValue, settings: z.array(settingRef).max(10) })
+      .strict()
+      .optional(),
+    device: z.literal(true).optional(),
+    required: z.literal(true).optional(),
+    was: settingValue.optional(),
+    was_stored: z.boolean().optional(),
+    to: settingValue.optional(),
+    action: z.enum(["set", "remove"]).optional(),
+    result: z
+      .object({
+        to: settingValue.optional(),
+        stored: z.enum(["set", "removed"]).optional(),
+        edited: z.boolean().optional(),
+        dropped: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
 
 const SNAPSHOTS = {
   show_gate: z
@@ -324,6 +427,35 @@ const SNAPSHOTS = {
       by: z.enum(["manager", "worker"]),
       run: runId.optional(),
       proposed_at: time,
+    })
+    .strict(),
+  /**
+   * Settings a manager proposed (TASK-9W9E): every label, control and current value comes from the node's catalog
+   * and its reads, never from the agent; the agent's only words are the title. No credential is in it.
+   */
+  show_settings_proposal: z
+    .object({
+      id: z.string().regex(SETTINGS_PROPOSAL_ID),
+      title,
+      scope: z.enum(["node", "project", "app"]),
+      project: projectId.optional(),
+      state: z.enum(["waits", "applied", "discarded", "replaced"]),
+      by: z.enum(["manager", "mcp"]),
+      groups: z
+        .array(
+          z
+            .object({
+              scope: z.enum(["node", "project", "app"]),
+              owner: z.string().max(64),
+              section: name,
+              section_label: name,
+              rows: z.array(settingRow).max(40),
+            })
+            .strict(),
+        )
+        .max(40),
+      proposed_at: z.number().int().nonnegative(),
+      decided_at: z.number().int().nonnegative().optional(),
     })
     .strict(),
 } as const satisfies Record<CardTool, z.ZodTypeAny>;
@@ -462,7 +594,7 @@ export const CARD_NOTE_LINES = 20;
  * What the person did through a card, as the node recorded it (`docs/plans/agent_cards.md`, "Telling the agent what
  * the person did"): ids, an outcome and counts, never a word of the person's or of the card. Strict.
  */
-const cardNoteSchema = z
+const runNoteSchema = z
   .object({
     /** The `ui.show` event the decision came through. */
     card: z.string().regex(UUID_PATTERN),
@@ -479,11 +611,48 @@ const cardNoteSchema = z
   })
   .strict();
 
+/**
+ * A proposal of settings the person accepted or discarded in its card (TASK-9W9E): the settings by id, whether the
+ * person changed or left out each, and a value only where it is one of the catalog's own (a switch, a choice, a
+ * number); a line the person typed and every credential are left for the agent to read with `settings_get`.
+ */
+const settingsNoteSchema = z
+  .object({
+    card: z.string().regex(UUID_PATTERN),
+    kind: z.literal("settings"),
+    outcome: z.enum(["applied", "discarded"]),
+    proposal: z.string().regex(SETTINGS_PROPOSAL_ID),
+    project: projectId.optional(),
+    rows: z
+      .array(
+        z
+          .object({
+            setting: settingRef,
+            edited: z.boolean(),
+            dropped: z.boolean(),
+            to: z.union([z.boolean(), z.number(), z.string().max(100), z.null()]).optional(),
+          })
+          .strict(),
+      )
+      .max(40),
+    at: z.number().int().nonnegative(),
+  })
+  .strict();
+
+const cardNoteSchema = z.union([runNoteSchema, settingsNoteSchema]);
+
 export type CardNote = z.infer<typeof cardNoteSchema>;
+export type RunCardNote = z.infer<typeof runNoteSchema>;
+export type SettingsCardNote = z.infer<typeof settingsNoteSchema>;
 
 export function checkCardNote(raw: unknown): CardCheck<CardNote> {
   const parsed = cardNoteSchema.safeParse(raw);
   return parsed.success ? { ok: true, value: parsed.data } : problemOf("note", parsed.error);
+}
+
+/** Whether a card is the one of this proposal of settings. */
+export function cardNamesProposal(card: { args: unknown }, proposal: string): boolean {
+  return (card.args as { proposal?: unknown } | null)?.proposal === proposal;
 }
 
 /** Whether a card (its arguments or its snapshot) names this run: a note goes only to the card the decision was about. */
@@ -500,7 +669,20 @@ export function cardNamesRun(card: { args: unknown; snapshot: unknown }, run: st
 
 const timeOf = (at: number): string => `${new Date(at).toISOString().slice(11, 16)} UTC`;
 
+const settingsLine = (note: SettingsCardNote): string => {
+  if (note.outcome === "discarded") {
+    return `the person discarded the settings proposal ${note.proposal} at ${timeOf(note.at)}`;
+  }
+  const rows = note.rows.map((row) =>
+    row.dropped
+      ? `${row.setting} left out`
+      : `${row.setting}${row.to === undefined ? " set (read it with settings_get)" : ` → ${JSON.stringify(row.to)}`}${row.edited ? " (changed by the person)" : ""}`,
+  );
+  return `the person applied the settings proposal ${note.proposal} at ${timeOf(note.at)}: ${rows.join("; ") || "nothing to apply"}`;
+};
+
 const noteLine = (note: CardNote): string => {
+  if (note.kind === "settings") return settingsLine(note);
   const verb =
     note.outcome === "approved"
       ? "approved"

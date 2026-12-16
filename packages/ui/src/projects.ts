@@ -81,6 +81,7 @@ export function inboxText(entry: InboxView): string {
     question: "Answer",
     pipeline_change: "Pipeline change",
     proposal: "Pipeline proposal",
+    settings_proposal: "Settings proposal",
     task_approval: "Approve task",
     task_open: "Close task",
     run_failed: "Run failed",

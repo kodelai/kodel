@@ -20,6 +20,7 @@ import { KodelError } from "@kodel-ai/pipeline-core";
 import { ENV_NAME } from "@kodel-ai/pipeline-core/plugins";
 import { withDirLock } from "./dir-lock";
 import { githubToken } from "./github-credential";
+import { writeAtomic } from "./pipeline-store";
 
 export const SECRETS_VERSION = 1;
 const MAX_VALUE = 16 * 1024;
@@ -229,11 +230,20 @@ export class ProjectSecrets {
       return true;
     });
   }
+  /** Why `value` cannot be the value of the secret `name`, checked before anything is written; or undefined. */
+  static valueProblem(name: string, value: string): string | undefined {
+    const problem = secretNameProblem(name);
+    if (problem !== undefined) return problem;
+    if (value === "" || value.length > MAX_VALUE || /[\r\n\0]/.test(value)) {
+      return `the value of ${name} must be one line of at most ${MAX_VALUE} characters`;
+    }
+    return undefined;
+  }
 
   /** Which of the names are set here; never the values. */
   async status(names: readonly string[]): Promise<Record<string, boolean>> {
     const { secrets } = await this.read();
-    return Object.fromEntries(names.map((n) => [n, secrets[n] !== undefined]));
+    return Object.fromEntries(names.map((n) => [n, Object.hasOwn(secrets, n)]));
   }
 
   /** The value a secret stands for now: its own, or the node's sign-in it links to (none when signed out). */

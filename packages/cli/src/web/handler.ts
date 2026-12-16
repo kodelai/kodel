@@ -24,6 +24,7 @@
  */
 
 import { createHash } from "node:crypto";
+import type { SettingsService } from "@kodel-ai/local";
 import {
   type AnswerCheck,
   type HandEditLook,
@@ -61,6 +62,7 @@ import {
   type StoredSelection,
 } from "@kodel-ai/pipeline-core/node";
 import { QUEUE_OPS } from "@kodel-ai/pipeline-core/queue";
+import { resolveSetting } from "@kodel-ai/pipeline-core/settings";
 import type { RunFeedAnswer } from "@kodel-ai/run-feed";
 import { z } from "zod";
 import { type CancelAnswer, checkReason } from "../cancel-run";
@@ -124,6 +126,7 @@ import {
   type RouteKey,
   routeKey,
   SCOPE,
+  SETTINGS_ROUTES,
   STREAM_ROUTES,
   TUNNEL_ROUTES,
   UPGRADE_ROUTES,
@@ -337,6 +340,8 @@ export interface HandlerOptions {
   mcpAccess?: NodeMcpAccess;
   /** The node's voice providers (`docs/voice.md`); without it the voice routes answer 404. */
   voice?: NodeVoice;
+  /** The settings of the node and its projects (TASK-9W9E); without it the settings routes answer 404. */
+  settings?: SettingsService;
   /** What was said with the voice of each conversation. */
   talks?: VoiceTalks;
   /** The node runs with `--url`: opened from outside, so no TCP call to it is written as one from this machine. */
@@ -363,6 +368,49 @@ export interface HandlerOptions {
 }
 
 // ── request bodies ──────────────────────────────────────────────────────────
+
+const settingValueBody = z.union([z.boolean(), z.number(), z.string().max(8_192), z.null()]);
+const settingIdBody = z.string().min(1).max(200);
+/** A credential typed in the window: one line, at most what a secret of a project holds. */
+const credentialBody = z.string().min(1).max(16_384);
+const settingsChangeBody = z
+  .object({
+    scope: z.enum(["node", "project"]),
+    project: z.string().min(1).max(64).optional(),
+    follow: z.object({ bring_pipelines: z.boolean().optional() }).strict().optional(),
+    values: z
+      .array(
+        z.object({ setting: settingIdBody, from: settingValueBody, to: settingValueBody }).strict(),
+      )
+      .max(80)
+      .optional(),
+    credentials: z
+      .array(
+        z
+          .object({
+            setting: settingIdBody,
+            action: z.enum(["set", "remove"]),
+            value: credentialBody.optional(),
+          })
+          .strict(),
+      )
+      .max(3)
+      .optional(),
+  })
+  .strict();
+const settingsAcceptBody = z
+  .object({
+    overrides: z.record(settingIdBody, settingValueBody).optional(),
+    dropped: z.array(settingIdBody).max(40).optional(),
+    credentials: z.record(settingIdBody, credentialBody).optional(),
+    seen: z.record(settingIdBody, settingValueBody).optional(),
+    via: z.string().max(64).optional(),
+  })
+  .strict()
+  .refine((body) => Object.keys(body.credentials ?? {}).length <= 3, {
+    message: "at most three credentials at once",
+  });
+const settingsDiscardBody = z.object({ via: z.string().max(64).optional() }).strict();
 
 const refSchema = z.object({
   kind: z.enum(["gate", "pause"]),
@@ -677,7 +725,6 @@ const cloneBody = z
     github: z.boolean().optional(),
   })
   .strict();
-const nodeSettingsBody = z.object({ projects_folder: z.string().max(4096).nullable() }).strict();
 const mcpSwitchBody = z.object({ enabled: z.boolean() }).strict();
 const mcpRights = z.union([
   z.literal("all"),
@@ -872,23 +919,15 @@ const policyBody = z
   })
   .strict()
   .refine((b) => Object.values(b).some((v) => v !== undefined));
-/** Only the keys the window may change, and at least one; the admin checks the values. */
-const settingsBody = z
-  .object({
-    tasks: z.record(z.unknown()).optional(),
-    agents: z.record(z.unknown()).optional(),
-    pipelines: z.record(z.unknown()).optional(),
-    repositories: z.array(z.record(z.unknown())).optional(),
-    sync: z.record(z.unknown()).optional(),
-    // Of the `serve` block only its `start` rules: the rest is the config's (`docs/serve.md`).
-    serve: z
-      .object({ start: z.unknown() })
-      .strict()
-      .refine((serve) => serve.start !== undefined)
-      .optional(),
-  })
-  .strict()
-  .refine((b) => Object.keys(b).length > 0);
+/** The task sources of a project, a list; the admin checks each source as the tracker reads it. */
+const taskSourcesBody = z
+  .object({ sources: z.array(z.record(z.unknown())).min(1).max(16) })
+  .strict();
+
+/** The `serve.start` rules of a project, or `null` for none; the admin checks each rule. */
+const serveStartBody = z
+  .object({ start: z.array(z.record(z.unknown())).max(64).nullable() })
+  .strict();
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 
@@ -2480,8 +2519,6 @@ function whatOf(key: RouteKey, id: string | undefined): string {
       return "list engines";
     case "GET /v1/node/settings":
       return "read the node's settings";
-    case "POST /v1/node/settings":
-      return "change the node's settings";
     case "GET /v1/node/github":
       return "read the node's GitHub sign-in";
     case "POST /v1/node/github/connect":
@@ -2500,6 +2537,10 @@ function whatOf(key: RouteKey, id: string | undefined): string {
       return `remove project ${auditId(id)}`;
     case "GET /v1/projects/{id}/settings":
       return `read the settings of ${auditId(id)}`;
+    case "POST /v1/projects/{id}/task-sources":
+      return `change the task sources of ${auditId(id)}`;
+    case "POST /v1/projects/{id}/serve-start":
+      return `change the serve.start rules of ${auditId(id)}`;
     default:
       return `change the settings of ${auditId(id)}`;
   }
@@ -2664,7 +2705,7 @@ export function createHandler(options: HandlerOptions): Handler {
         const told = await source.managers?.()?.note(note);
         if (told === "told" || told === "kept") {
           options.audit(
-            `told the manager that showed card ${note.card} of ${note.outcome} ${note.run} ${note.node} (${told})`,
+            `told the manager that showed card ${note.card} of ${note.outcome} ${note.kind === "settings" ? note.proposal : `${note.run} ${note.node}`} (${told})`,
             project.id,
           );
         }
@@ -2707,24 +2748,6 @@ export function createHandler(options: HandlerOptions): Handler {
         case "GET /v1/node/manager": {
           if (service.settings === undefined) return fail(404, "not_found", "No settings here.");
           return json(200, { ok: true, settings: await service.settings() });
-        }
-        case "POST /v1/node/manager": {
-          if (service.setSettings === undefined) return fail(404, "not_found", "No settings here.");
-          const body = parse(managerSettingsBody, request.body);
-          if (!body) return fail(400, "bad_request", "Those are not the manager's settings.");
-          const settings = await service.setSettings(body);
-          // who changed what, never the words of the instructions
-          const said =
-            body.instructions === undefined
-              ? []
-              : [`instructions (${Buffer.byteLength(body.instructions)} bytes)`];
-          const what = [
-            ...said,
-            ...(body.idle_stop_s === undefined ? [] : ["the sleep after idle"]),
-            ...(body.wake === undefined ? [] : [`the wake-up (${body.wake ? "on" : "off"})`]),
-          ].join(", ");
-          options.audit(`device ${device.id} set the manager's ${what || "settings"}`);
-          return json(200, { ok: true, settings });
         }
         case "GET /v1/managers":
           return json(200, { ok: true, managers: clean(await service.list()) });
@@ -3006,14 +3029,6 @@ export function createHandler(options: HandlerOptions): Handler {
           const r = await admin.nodeSettings();
           return r.ok ? json(200, { ok: true, settings: r.settings }) : refused(r);
         }
-        case "POST /v1/node/settings": {
-          const body = parseStrict(nodeSettingsBody, request.body);
-          if (!body) return bad();
-          const r = await admin.setNodeSettings(body);
-          return r.ok
-            ? done("changed the node's folder for clones", { settings: r.settings })
-            : refused(r);
-        }
         case "GET /v1/node/github": {
           const r = await admin.github();
           return r.ok ? json(200, { ok: true, github: r.github }) : refused(r);
@@ -3092,13 +3107,22 @@ export function createHandler(options: HandlerOptions): Handler {
           const { ok: _ok, ...view } = r;
           return json(200, { ok: true, ...view });
         }
-        case "POST /v1/projects/{id}/settings": {
-          const body = parseStrict(settingsBody, request.body);
+        case "POST /v1/projects/{id}/task-sources": {
+          const body = parseStrict(taskSourcesBody, request.body);
           if (!body) return bad();
-          const r = await admin.setSettings(id, body as ProjectSettingsPatch);
+          const r = await admin.setTaskSources(id, body);
           if (!r.ok) return refused(r);
           const { ok: _ok, ...view } = r;
-          return done(`changed the settings of ${auditId(id)}`, view);
+          return done(`changed the task sources of ${auditId(id)}`, view);
+        }
+        case "POST /v1/projects/{id}/serve-start": {
+          // The rules are checked by the admin, as the parser of the config reads them.
+          const body = parseStrict(serveStartBody, request.body);
+          if (!body) return bad();
+          const r = await admin.setServeStart(id, body);
+          if (!r.ok) return refused(r);
+          const { ok: _ok, ...view } = r;
+          return done(`changed the serve.start rules of ${auditId(id)}`, view);
         }
         default:
           return fail(404, "not_found", "No such thing.");
@@ -3458,31 +3482,6 @@ export function createHandler(options: HandlerOptions): Handler {
     switch (key) {
       case "GET /v1/node/voice":
         return answer(await voice.settings());
-      case "POST /v1/node/voice": {
-        const body = parseStrict(voiceDefaultBody, request.body);
-        if (!body) return bad();
-        return answer(
-          await voice.setDefault(body.default),
-          body.default === null
-            ? "cleared the default voice provider"
-            : `made ${body.default} the default voice provider`,
-        );
-      }
-      case "POST /v1/node/voice/{provider}": {
-        const body = parseStrict(voiceProviderBody, request.body);
-        if (!body) return bad();
-        const { key: newKey, ...rest } = body;
-        const by = isLocal(device) ? "local" : `device ${device.id}`;
-        const patch = Object.fromEntries(
-          Object.entries({ ...rest, ...(newKey === undefined ? {} : { key: newKey }) }).filter(
-            ([, v]) => v !== undefined,
-          ),
-        );
-        return answer(
-          await voice.save(provider, patch, by),
-          `changed the voice provider ${provider}${newKey === undefined ? "" : " and its key"}`,
-        );
-      }
       case "DELETE /v1/node/voice/{provider}":
         return answer(await voice.remove(provider), `removed the voice provider ${provider}`);
       case "POST /v1/node/voice/{provider}/sample": {
@@ -3530,14 +3529,6 @@ export function createHandler(options: HandlerOptions): Handler {
     switch (key) {
       case "GET /v1/node/mcp-access":
         return answer(await access.view());
-      case "POST /v1/node/mcp-access": {
-        const body = parseStrict(mcpSwitchBody, request.body);
-        if (!body) return bad();
-        return answer(
-          await access.setEnabled(body.enabled),
-          `turned MCP access ${body.enabled ? "on" : "off"}`,
-        );
-      }
       case "POST /v1/node/mcp-tokens": {
         const body = parseStrict(mcpTokenBody, request.body);
         if (!body) return bad();
@@ -3567,6 +3558,178 @@ export function createHandler(options: HandlerOptions): Handler {
         return answer(await access.revoke(id), `revoked MCP token ${id}`);
       default:
         return fail(404, "not_found", "No such thing.");
+    }
+  };
+
+  /**
+   * The settings of the node and its projects (TASK-9W9E): read, changed from a settings screen, and a manager's
+   * proposal accepted (with the person's edits) or discarded from its card. A credential's value comes in a body and
+   * goes to its store; no audit line, answer or note carries it.
+   */
+  const settingsRoute = async (
+    key: RouteKey,
+    request: WebRequest,
+    device: Device,
+    params: Record<string, string>,
+  ): Promise<WebResponse> => {
+    const settings = options.settings;
+    if (!settings) return fail(404, "not_found", "This node serves no settings.");
+    const who = callerOf(device, request);
+    const bad = (why = "The request does not say what to change, or not as this node reads it.") =>
+      fail(400, "bad_request", why);
+    const refusal = (error: unknown): WebResponse => {
+      if (!(error instanceof KodelError)) throw error;
+      const status =
+        error.code === "SETTINGS_CHANGED"
+          ? 409
+          : error.code === "SETTINGS_INVALID"
+            ? 422
+            : error.code === "SETTINGS_NOT_ON_NODE"
+              ? 404
+              : error.code === "SETTINGS_WRITE_FAILED"
+                ? 500
+                : 400;
+      options.audit(`${who} was refused: ${error.code} (settings)`);
+      return json(status, {
+        ok: false,
+        code: error.code.toLowerCase(),
+        message: redactText(error.message),
+        ...(error.code === "SETTINGS_CHANGED" ? { changed: error.details?.changed ?? [] } : {}),
+        ...(typeof error.details?.reason === "string" ? { reason: error.details.reason } : {}),
+      });
+    };
+    const names = (list: readonly { setting: string }[]) => list.map((c) => c.setting).join(", ");
+    /** The card's note: ids, whether each line was changed or left out, and a value only of a switch, a choice or a number. */
+    const noteOf = (
+      via: string | undefined,
+      proposal: import("@kodel-ai/pipeline-core/settings").SettingsProposal,
+    ) => {
+      const card = cardOfVia(via);
+      if (card === undefined) return;
+      const decision = proposal.decision;
+      if (decision === undefined || decision.outcome === "replaced") return;
+      const applied = new Map(decision.applied.map((a) => [a.setting, a]));
+      const rows = proposal.lines
+        .filter((line) => line.kind !== "plate")
+        .map((line) => {
+          const def = resolveSetting(line.setting)?.def;
+          const value = applied.get(line.setting)?.to;
+          const plainValue =
+            def !== undefined &&
+            ["switch", "choice", "number"].includes(def.control.kind) &&
+            (typeof value === "boolean" || typeof value === "number" || typeof value === "string")
+              ? { to: typeof value === "string" ? value.slice(0, 100) : value }
+              : {};
+          return {
+            setting: line.setting,
+            edited: decision.edited.includes(line.setting),
+            dropped: decision.dropped.includes(line.setting),
+            ...plainValue,
+          };
+        });
+      const note = checkCardNote({
+        card,
+        kind: "settings",
+        outcome: decision.outcome,
+        proposal: proposal.id,
+        ...(proposal.project === undefined ? {} : { project: proposal.project }),
+        rows,
+        at: decision.at,
+      });
+      if (!note.ok) return;
+      void (async () => {
+        const told = await source.managers?.()?.note(note.value);
+        if (told === "told" || told === "kept") {
+          options.audit(
+            `told the manager that showed card ${card} of ${decision.outcome} ${proposal.id} (${told})`,
+          );
+        }
+      })().catch(() => undefined);
+    };
+    try {
+      switch (key) {
+        case "GET /v1/settings": {
+          const scope = request.query.get("scope");
+          if (scope !== "node" && scope !== "project")
+            return bad("Say the scope: node or project.");
+          const project = request.query.get("project") ?? undefined;
+          const section = request.query.get("section") ?? undefined;
+          const views = await settings.view({
+            scope,
+            ...(project === undefined ? {} : { project }),
+            ...(section === undefined ? {} : { section }),
+          });
+          const interrupted = await settings.interrupted({
+            scope,
+            ...(project === undefined ? {} : { project }),
+          });
+          return json(200, {
+            ok: true,
+            settings: views,
+            ...(interrupted === undefined ? {} : { interrupted }),
+          });
+        }
+        case "POST /v1/settings": {
+          const body = parseStrict(settingsChangeBody, request.body);
+          if (!body) return bad();
+          const applied = await settings.change({
+            scope: body.scope,
+            ...(body.project === undefined ? {} : { project: body.project }),
+            ...(body.values === undefined ? {} : { values: body.values }),
+            ...(body.credentials === undefined ? {} : { credentials: body.credentials }),
+            ...(body.follow?.bring_pipelines === undefined
+              ? {}
+              : { follow: { bring_pipelines: body.follow.bring_pipelines } }),
+            by: who,
+            via: "settings",
+          });
+          options.audit(`${who} changed settings in Settings: ${names(applied)}`, body.project);
+          return json(200, { ok: true, applied });
+        }
+        case "GET /v1/settings/proposals":
+          return json(200, { ok: true, proposals: await settings.proposals() });
+        case "GET /v1/settings/proposals/{proposal}": {
+          const view = await settings.proposal(params.proposal ?? "");
+          if (view === undefined)
+            return fail(404, "not_found", "There is no such settings proposal.");
+          return json(200, { ok: true, proposal: view });
+        }
+        case "POST /v1/settings/proposals/{proposal}/accept": {
+          const body = parseStrict(settingsAcceptBody, request.body);
+          if (!body) return bad();
+          const { proposal, applied } = await settings.accept(params.proposal ?? "", {
+            ...(body.overrides === undefined ? {} : { overrides: body.overrides }),
+            ...(body.dropped === undefined ? {} : { dropped: body.dropped }),
+            ...(body.credentials === undefined ? {} : { credentials: body.credentials }),
+            ...(body.seen === undefined ? {} : { seen: body.seen }),
+            by: who,
+            ...(cardOfVia(body.via) === undefined
+              ? { via: "settings" }
+              : { via: body.via as string }),
+          });
+          options.audit(
+            `${who} accepted settings ${proposal.id}${cardOfVia(body.via) === undefined ? " in Settings" : " from a card"}: ${names(applied) || "nothing applied"}`,
+            proposal.project,
+          );
+          noteOf(body.via, proposal);
+          return json(200, { ok: true, applied, proposal: await settings.proposal(proposal.id) });
+        }
+        case "POST /v1/settings/proposals/{proposal}/discard": {
+          const body = parseStrict(settingsDiscardBody, request.body ?? "{}");
+          if (!body) return bad();
+          const proposal = await settings.discard(params.proposal ?? "", who);
+          options.audit(
+            `${who} discarded settings ${proposal.id}${cardOfVia(body.via) === undefined ? "" : " from a card"}`,
+            proposal.project,
+          );
+          noteOf(body.via, proposal);
+          return json(200, { ok: true, proposal: await settings.proposal(proposal.id) });
+        }
+        default:
+          return fail(404, "not_found", "No such thing.");
+      }
+    } catch (error) {
+      return refusal(error);
     }
   };
 
@@ -3883,6 +4046,7 @@ export function createHandler(options: HandlerOptions): Handler {
       if (PLUGIN_ROUTES.has(key)) return await pluginRoute(key, request, device, params);
       if (CONNECTOR_ROUTES.has(key)) return await connectorRoute(key, request, device, params);
       if (MCP_ACCESS_ROUTES.has(key)) return await mcpAccessRoute(key, request, device, params);
+      if (SETTINGS_ROUTES.has(key)) return await settingsRoute(key, request, device, params);
       if (PLUGIN_DEV_ROUTES.has(key)) return await pluginDevRoute(key, request, device, params);
       if (!project) return fail(404, "unknown_project", "No project is served under this id.");
       own = project.redact;

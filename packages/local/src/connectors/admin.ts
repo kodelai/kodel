@@ -12,9 +12,8 @@ import {
   KodelError,
 } from "@kodel-ai/pipeline-core";
 import { readRegistry } from "../node/registry-file";
-import { updateProjectSettings } from "../project-identity";
 import { ProjectSecrets } from "../project-secrets";
-import { projectHome, readProjectSettings } from "../project-settings";
+import { projectHome, readProjectSettings, updateProjectSettings } from "../project-settings";
 import { commandSandbox } from "../sandbox";
 import { resolveBase } from "../storage-paths";
 import { LocalConnectorSource } from "./source";

@@ -59,6 +59,11 @@ export interface WebServerOptions {
   keepAliveMs?: number;
   /** The node's MCP endpoint (`/v1/node/mcp`); without it that path is not found. */
   mcp?: WebServerMcp;
+  /**
+   * The proposals of settings that wait (TASK-9W9E): a manager's server writes them from its own process, so the node
+   * reads them at each tick and says `event: settings` when they changed; the pages read their inbox and cards again.
+   */
+  settings?: { waiting(): Promise<readonly string[]> };
   /** The proxy of the ports of workspaces (`ws-<id>.localhost`); without it such a host is not found. */
   forwards?: ForwardProxy;
   /**
@@ -173,6 +178,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
   let lastNode: string | undefined;
   /** The last list of manager conversations the pages were sent, compared by what changes it for them (last word to 5 s). */
   let lastManagersKey: string | undefined;
+  let lastSettings: string | undefined;
   let lastManagers: string | undefined;
   let polling = false;
   /** The calls being answered: a stop waits for them. */
@@ -273,12 +279,26 @@ export function startWebServer(options: WebServerOptions): WebServer {
       }
       for (const id of [...last.keys()]) if (!listed.has(id)) last.delete(id);
       await pollManagers();
+      await pollSettings();
       for (const id of [...lastWorkers.keys()]) if (!listed.has(id)) lastWorkers.delete(id);
       for (const id of [...lastProposals.keys()]) if (!listed.has(id)) lastProposals.delete(id);
     } catch {
       // The same: the next tick tries again.
     } finally {
       polling = false;
+    }
+  };
+  /** `event: settings` when the proposals of settings that wait changed: one proposed, replaced or decided. */
+  const pollSettings = async () => {
+    if (options.settings === undefined) return;
+    try {
+      const text = JSON.stringify({ waiting: await options.settings.waiting() });
+      if (text === lastSettings) return;
+      const first = lastSettings === undefined;
+      lastSettings = text;
+      if (!first) broadcast("settings", text);
+    } catch {
+      // tried again at the next tick
     }
   };
   /** `event: managers` when the list of conversations changed: state, title or the last word (to 5 s), once. */

@@ -28,6 +28,7 @@ import {
   readPrefs,
   stateBadge,
   type VoiceDraft,
+  voiceChangeOf,
   voiceLabel,
   writePrefs,
 } from "./voice-settings-model";
@@ -36,7 +37,11 @@ import {
 const MENU_WIDTH = 240;
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
-const codeOf = (e: unknown) => (e as { code?: string }).code;
+/** The code of a refusal; a refusal of the settings carries the provider's own as its `reason`. */
+const codeOf = (e: unknown) => {
+  const reason = (e as { data?: { reason?: unknown } }).data?.reason;
+  return typeof reason === "string" ? reason : (e as { code?: string }).code;
+};
 
 export function VoiceSettingsSection() {
   const api = useClient();
@@ -160,7 +165,16 @@ export function VoiceSettingsSection() {
               placeholder="None"
               options={usable.map((p) => ({ value: p.id, label: p.title }))}
               onChange={(id) =>
-                void api.setVoiceDefault(id).then(setView, (e: unknown) => setError(messageOf(e)))
+                void api
+                  .changeSettings({
+                    scope: "node",
+                    values: [{ setting: "node.voice.default", from: view.default ?? null, to: id }],
+                  })
+                  .then(() => api.voiceSettings())
+                  .then(setView, (e: unknown) => {
+                    setError(messageOf(e));
+                    void api.voiceSettings().then(setView, () => undefined);
+                  })
               }
             />
           </div>
@@ -328,12 +342,19 @@ function ProviderCard(props: {
     } catch (e) {
       if (codeOf(e) === "voice_key_refused") setKeyError(messageOf(e));
       else setError(messageOf(e));
+      // What the node holds now: a second save is made from it.
+      const now = await api.voiceSettings().catch(() => undefined);
+      if (now !== undefined) props.onView(now);
       return false;
     } finally {
       setBusy(false);
     }
   };
-  const save = () => void run(() => api.saveVoiceProvider(entry.id, patchOf(draft, provider)));
+  const save = () =>
+    void run(async () => {
+      await api.changeSettings(voiceChangeOf(entry.id, patchOf(draft, provider), provider));
+      return api.voiceSettings();
+    });
   const sample = async () => {
     setSampling(true);
     setError(undefined);
@@ -411,7 +432,12 @@ function ProviderCard(props: {
             title={provider.enabled ? "On: turn it off" : "Off: turn it on"}
             checked={provider.enabled}
             disabled={busy}
-            onChange={(enabled) => void run(() => api.saveVoiceProvider(entry.id, { enabled }))}
+            onChange={(enabled) =>
+              void run(async () => {
+                await api.changeSettings(voiceChangeOf(entry.id, { enabled }, provider));
+                return api.voiceSettings();
+              })
+            }
           />
         ) : null}
       </div>

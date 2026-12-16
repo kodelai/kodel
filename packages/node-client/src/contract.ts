@@ -2075,6 +2075,50 @@ export interface PipelineProposalView {
   redacted?: boolean;
 }
 
+// ── settings (TASK-9W9E) ──────────────────────────────────────────────────────
+
+export type {
+  ProposalGroupView,
+  ProposalRowView,
+  ProposalView,
+  SettingControl,
+  SettingValueView,
+} from "@kodel-ai/pipeline-core/settings";
+
+/** A value of a setting as the API carries it: `null` is "not set". */
+export type SettingValue = boolean | number | string | null;
+
+export interface SettingsAnswer {
+  settings: import("@kodel-ai/pipeline-core/settings").SettingValueView[];
+  /** A change a process left half written: the settings it may have changed. */
+  interrupted?: { at: number; scope: string; project?: string; settings: string[] };
+}
+
+export interface SettingsChangeBody {
+  scope: "node" | "project";
+  project?: string;
+  /** At a change of where the pipelines are kept: copy them from the place left into the new one. */
+  follow?: { bring_pipelines?: boolean };
+  values?: { setting: string; from: SettingValue; to: SettingValue }[];
+  credentials?: { setting: string; action: "set" | "remove"; value?: string }[];
+}
+
+export interface SettingsAcceptBody {
+  overrides?: Record<string, SettingValue>;
+  dropped?: string[];
+  credentials?: Record<string, string>;
+  seen?: Record<string, SettingValue>;
+  via?: string;
+}
+
+export interface SettingsApplied {
+  setting: string;
+  from?: unknown;
+  to?: unknown;
+  stored?: "set" | "removed";
+  edited?: true;
+  proposed?: unknown;
+}
 // The analyzer of a project (TASK-JVAR, `docs/analyzer.md`).
 
 /** The analyzer's settings, as the node keeps them. */

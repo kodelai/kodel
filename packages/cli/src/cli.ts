@@ -2022,6 +2022,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             ...(input.session === undefined ? {} : { session: input.session }),
           },
         }),
+      // Read and proposed here; only the node's own process writes a setting (TASK-9W9E).
+      settings: (await import("./settings-node")).nodeSettingsService({ base }),
     };
   }
 
@@ -2052,6 +2054,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       ...(testSleepS === undefined ? {} : { testSleepS }),
       refusal,
       session: () => (own?.ok ? own.session.id : undefined),
+      conversation: () => (own?.ok ? own.session.chain[own.session.chain.length - 1] : undefined),
       // The holder above this server keeps the card in its feed; it is reached on its socket, as `kodel agent` does.
       showCard: async (card) => {
         const why = refusal();
@@ -3095,6 +3098,15 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
               }),
               voice,
               talks,
+              // The settings of the node and its projects (TASK-9W9E): this process is the one that writes them.
+              settings: (await import("./settings-node")).nodeSettingsService({
+                base,
+                voice,
+                mcpFlag: opts.mcp === true,
+                github: async () => await github.view(),
+                secretsChanged: async () =>
+                  (await import("./web/plugins")).refreshWithheldVariables(base, environment),
+              }),
               connectors: nodeConnectors({
                 base,
                 env: environment,

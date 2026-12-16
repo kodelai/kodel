@@ -121,8 +121,13 @@ function fakeAdmin(over: Partial<NodeAdmin> = {}) {
       return { ok: true, deleted: [...plan.worktrees, plan.root] };
     },
     settings: async () => ({ ok: true, ...SETTINGS_VIEW }),
-    setSettings: async (id, patch) => {
-      writes.push(`settings ${id} ${patch.tasks?.store}`);
+    setTaskSources: async (id, body) => {
+      const sources = (body as { sources?: { kind?: string }[] }).sources ?? [];
+      writes.push(`task-sources ${id} ${sources.map((s) => s.kind).join(",")}`);
+      return { ok: true, ...SETTINGS_VIEW };
+    },
+    setServeStart: async (id) => {
+      writes.push(`serve-start ${id}`);
       return { ok: true, ...SETTINGS_VIEW };
     },
     has: async (id) => {
@@ -239,9 +244,8 @@ const SIX = [
   { method: "POST", path: "/v1/projects", body: { path: "/Users/me/new-app" } },
   { method: "DELETE", path: "/v1/projects/a", body: undefined },
   { method: "GET", path: "/v1/projects/a/settings", body: undefined },
-  { method: "POST", path: "/v1/projects/a/settings", body: { tasks: { store: "project" } } },
+  { method: "POST", path: "/v1/projects/a/task-sources", body: { sources: [{ kind: "local" }] } },
   { method: "GET", path: "/v1/node/settings", body: undefined },
-  { method: "POST", path: "/v1/node/settings", body: { projects_folder: "~/code" } },
   { method: "GET", path: "/v1/node/github", body: undefined },
   { method: "POST", path: "/v1/node/github/connect", body: {} },
   { method: "POST", path: "/v1/node/github/disconnect", body: {} },
@@ -257,9 +261,9 @@ describe("onboard the routes", () => {
       "POST /v1/projects",
       "DELETE /v1/projects/{id}",
       "GET /v1/projects/{id}/settings",
-      "POST /v1/projects/{id}/settings",
+      "POST /v1/projects/{id}/task-sources",
+      "POST /v1/projects/{id}/serve-start",
       "GET /v1/node/settings",
-      "POST /v1/node/settings",
       "GET /v1/node/github",
       "POST /v1/node/github/connect",
       "POST /v1/node/github/disconnect",
@@ -296,14 +300,13 @@ describe("onboard the routes", () => {
         foreignOrigin: 200,
         notJson: 200,
       },
-      "POST /v1/projects/a/settings": {
+      "POST /v1/projects/a/task-sources": {
         bearer: 401,
         noCookie: 401,
         foreignOrigin: 403,
         notJson: 415,
       },
       "GET /v1/node/settings": { bearer: 401, noCookie: 401, foreignOrigin: 200, notJson: 200 },
-      "POST /v1/node/settings": { bearer: 401, noCookie: 401, foreignOrigin: 403, notJson: 415 },
       "GET /v1/node/github": { bearer: 401, noCookie: 401, foreignOrigin: 200, notJson: 200 },
       "POST /v1/node/github/connect": {
         bearer: 401,
@@ -485,7 +488,7 @@ describe("onboard who reaches the six", () => {
 
   test("psbc_a_remote_device_meets_the_registry_like_the_socket", async () => {
     const n = await node();
-    for (const path of ["/v1/projects/nope", "/v1/projects/nope/settings"]) {
+    for (const path of ["/v1/projects/nope", "/v1/projects/nope/task-sources"]) {
       const method = path === "/v1/projects/nope" ? "DELETE" : "POST";
       // A DELETE says what goes by its address alone; only the settings carry a body.
       const body = method === "DELETE" ? undefined : { tasks: { store: "home" } };
@@ -530,16 +533,16 @@ describe("onboard what the calls answer and audit", () => {
       );
       answers.push(
         await n.handler.handle(
-          req("POST", "/v1/projects/new-app/settings", {
-            body: { tasks: { store: "project" } },
+          req("POST", "/v1/projects/new-app/task-sources", {
+            body: { sources: [{ kind: "local", prefix: "APP" }] },
             ...options,
           }),
         ),
       );
       answers.push(
         await n.handler.handle(
-          req("POST", "/v1/projects/new-app/settings", {
-            body: { tasks: { store: "home" } },
+          req("POST", "/v1/projects/new-app/task-sources", {
+            body: { sources: [{ kind: "local" }] },
             ...options,
           }),
         ),
@@ -553,8 +556,8 @@ describe("onboard what the calls answer and audit", () => {
       "local listed engines",
       "local checked a folder",
       "local added project new-app (prepared: git, config)",
-      "local changed the settings of new-app",
-      "local changed the settings of new-app",
+      "local changed the task sources of new-app",
+      "local changed the task sources of new-app",
       "local removed project new-app",
     ]);
     // The answers: the shapes of the contract, the path only to who gave it.
@@ -591,8 +594,8 @@ describe("onboard what the calls answer and audit", () => {
         "local was refused: unknown_project (remove project <invalid>)",
       ],
       [
-        req("POST", "/v1/projects/a/settings", { body: { decisions: {} }, local: true }),
-        "local was refused: bad_request (change the settings of a)",
+        req("POST", "/v1/projects/a/task-sources", { body: { decisions: {} }, local: true }),
+        "local was refused: bad_request (change the task sources of a)",
       ],
       [
         req("POST", "/v1/projects/check", { body: { nopath: marker }, local: true }),
@@ -664,62 +667,55 @@ describe("onboard what the calls answer and audit", () => {
     const n = await node({
       admin: {
         ...fakeAdmin().admin,
-        setSettings: async () => results[next++] ?? { ok: true, ...SETTINGS_VIEW },
+        setTaskSources: async () => results[next++] ?? { ok: true, ...SETTINGS_VIEW },
       },
     });
     const set = (body: unknown, options: Call = { local: true }) =>
-      n.handler.handle(req("POST", "/v1/projects/a/settings", { body, ...options }));
-    const home = { tasks: { store: "home" } };
-    expect((await set(home)).status).toBe(422);
-    expect((await set(home)).status).toBe(422);
-    expect((await set({ tasks: "yes" })).status).toBe(400);
-    expect((await set(home, { cookie: n.cookie, peer: "10.1.2.3" })).status).toBe(200);
-    expect((await set(home)).status).toBe(200);
-    expect((await set(home, { cookie: n.cookie })).status).toBe(200);
+      n.handler.handle(req("POST", "/v1/projects/a/task-sources", { body, ...options }));
+    const local = { sources: [{ kind: "local" }] };
+    expect((await set(local)).status).toBe(422);
+    expect((await set(local)).status).toBe(422);
+    expect((await set({ sources: "yes" })).status).toBe(400);
+    expect((await set(local, { cookie: n.cookie, peer: "10.1.2.3" })).status).toBe(200);
+    expect((await set(local)).status).toBe(200);
+    expect((await set(local, { cookie: n.cookie })).status).toBe(200);
     expect(n.audit).toEqual([
-      "local was refused: settings_invalid (change the settings of a)",
-      "local was refused: settings_unusable (change the settings of a)",
-      "local was refused: bad_request (change the settings of a)",
-      `device ${n.deviceId} (remote) changed the settings of a`,
-      "local changed the settings of a",
-      `device ${n.deviceId} (this machine) changed the settings of a`,
+      "local was refused: settings_invalid (change the task sources of a)",
+      "local was refused: settings_unusable (change the task sources of a)",
+      "local was refused: bad_request (change the task sources of a)",
+      `device ${n.deviceId} (remote) changed the task sources of a`,
+      "local changed the task sources of a",
+      `device ${n.deviceId} (this machine) changed the task sources of a`,
     ]);
   });
 
   test("onboard_settings_takes_only_the_allow_list", async () => {
     const n = await node();
     const set = (raw: string, options: Call = { local: true }) =>
-      n.handler.handle(req("POST", "/v1/projects/a/settings", { raw, ...options }));
+      n.handler.handle(req("POST", "/v1/projects/a/task-sources", { raw, ...options }));
     for (const ok of [
-      '{"tasks":{"store":"project"}}',
-      '{"tasks":{"store":"home"}}',
-      // The window's Agents section: how many runs and agents at once.
-      '{"agents":{"max_open":2}}',
+      '{"sources":[{"kind":"local"}]}',
+      '{"sources":[{"kind":"local","prefix":"APP"},{"kind":"plugin:github"}]}',
     ]) {
       expect([ok, (await set(ok)).status]).toEqual([ok, 200]);
     }
-    expect(n.writes).toEqual(["settings a project", "settings a home", "settings a undefined"]);
+    expect(n.writes).toEqual(["task-sources a local", "task-sources a local,plugin:github"]);
     n.writes.splice(0);
     const huge = JSON.stringify({ tasks: true, pad: "x".repeat(60_000) });
     for (const bad of [
       "{}",
       "[]",
       "null",
-      '{"tasks":null}',
-      '{"tasks":1}',
-      '{"tasks":"yes"}',
+      '{"sources":null}',
+      '{"sources":[]}',
+      '{"sources":"yes"}',
       '{"decisions":{}}',
       '{"storage":"project"}',
-      '{"project_id":"x"}',
-      '{"serve":{}}',
-      '{"mcp":{}}',
-      '{"engines":{}}',
-      '{"tasks":true}',
-      '{"tasks":{},"serve":{}}',
-      '{"tasks\\u0000\\u001b[31m":true}',
-      '{"tasks":true,"tasks":false}',
-      '{"tasks":true,"t\\u0061sks":false}',
-      "{tasks:true}",
+      '{"tasks":{"store":"home"}}',
+      '{"sources":[{"kind":"local"}],"serve":{}}',
+      '{"sources\\u0000\\u001b[31m":[]}',
+      '{"sources":[{"kind":"local"}],"sources":[]}',
+      "{sources:[]}",
       huge,
     ]) {
       const answer = await set(bad);
@@ -734,18 +730,21 @@ describe("onboard what the calls answer and audit", () => {
       }
     }
     expect(n.writes).toEqual([]);
-    const notJson = await set('{"tasks":{"store":"home"}}', { local: true, json: false });
+    const notJson = await set('{"sources":[{"kind":"local"}]}', { local: true, json: false });
     expect(notJson.status).toBe(415);
     const unknown = await n.handler.handle(
-      req("POST", "/v1/projects/nope/settings", {
-        body: { tasks: { store: "home" } },
+      req("POST", "/v1/projects/nope/task-sources", {
+        body: { sources: [{ kind: "local" }] },
         local: true,
       }),
     );
     expect([unknown.status, bodyOf(unknown).code]).toEqual([404, "unknown_project"]);
-    const remote = await set('{"tasks":{"store":"home"}}', { cookie: n.cookie, peer: "10.0.0.2" });
+    const remote = await set('{"sources":[{"kind":"local"}]}', {
+      cookie: n.cookie,
+      peer: "10.0.0.2",
+    });
     expect(remote.status).toBe(200);
-    expect(n.writes).toEqual(["settings a home"]);
+    expect(n.writes).toEqual(["task-sources a local"]);
   });
 
   test("onboard_settings_takes_only_the_allow_list: a repeated key is found in any object", () => {

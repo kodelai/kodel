@@ -676,6 +676,11 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       "AMBIGUOUS_STEP",
       "FINDINGS_UNANSWERED",
       "RECHECK_NOT_ALLOWED",
+      "SETTINGS_CHANGED",
+      "SETTINGS_INVALID",
+      "SETTINGS_WRITE_FAILED",
+      "SETTINGS_NOT_ON_NODE",
+      "NOTHING_TO_CHANGE",
     ]);
   });
 });

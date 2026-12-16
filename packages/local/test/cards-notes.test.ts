@@ -17,6 +17,7 @@ import {
   FRAME,
   type Frame,
   parseBye,
+  type RunCardNote,
   type SessionEvent,
 } from "@kodel-ai/pipeline-core";
 import { FakeEngineAdapter, type FakeEngineTurn } from "../../testkit/src/fake-engine-adapter";
@@ -29,7 +30,7 @@ import { shortDir, uid } from "./helpers/socket-env";
 const RUN = "r_0mxaxhwbv_3och";
 const AT = Date.UTC(2026, 11, 7, 12, 40);
 
-const noteOf = (over: Partial<CardNote> = {}): CardNote => ({
+const noteOf = (over: Partial<RunCardNote> = {}): RunCardNote => ({
   card: "0190a000-0000-7000-8000-00000000c0de",
   kind: "gate",
   outcome: "approved",
