@@ -17,7 +17,7 @@ import {
   type PluginManifest,
   parseManifest,
   validateOptions,
-} from "@kodel-ai/pipeline-core/plugins";
+} from "@kodel-ai/pipeline-core/plugins/author";
 import { isPluginError, PluginError } from "./errors";
 import type { PermissionDecision } from "./permissions";
 import { isAgentStep, isToolResult, toolResult } from "./step";

@@ -4,7 +4,7 @@ import {
   type PermissionRequest,
   type PluginPermissions,
   readPluginPermissions,
-} from "@kodel-ai/pipeline-core/plugins";
+} from "@kodel-ai/pipeline-core/plugins/author";
 
 /** One decision of a check: what was asked, whether it is allowed, by which rule or why not. */
 export interface PermissionDecision {
