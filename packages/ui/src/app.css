@@ -11526,3 +11526,325 @@ body:has(.ws.phone) {
   border-radius: 4px;
   background: var(--ws-hover);
 }
+
+/* ── the screen of one plugin (plugin api 2, part 9): a panel beside the centre ───────────── */
+.pp-body {
+  padding: 14px 16px 40px;
+  font-size: 13px;
+  color: var(--ws-ink);
+}
+.pp-hd {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  margin: 0 0 12px;
+}
+.pp-nm {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+.pp-hd h2 {
+  font-size: 17px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.pp-meta {
+  font-size: 12.5px;
+  color: var(--ws-muted);
+  display: flex;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.pp-src {
+  overflow-wrap: anywhere;
+}
+.pp-btnlg {
+  padding: 5px 14px;
+  font-size: 13px;
+  flex: none;
+}
+.pp-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--ws-sunk);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--ws-muted);
+}
+.pp-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.pp-badge.is-ok {
+  color: var(--ws-done);
+}
+.pp-badge.is-wait {
+  color: var(--ws-wait);
+}
+.pp-badge.is-bad {
+  color: var(--ws-fail);
+}
+.pp-badge.is-update {
+  color: var(--ws-run);
+}
+.pp-note {
+  padding: 10px 12px;
+  border-radius: 10px;
+  margin: 0 0 12px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+.pp-note .t {
+  flex: 1;
+  line-height: 1.5;
+}
+.pp-note.is-wait {
+  background: var(--ws-wait-soft);
+  border: 1px solid color-mix(in srgb, var(--ws-wait) 45%, transparent);
+}
+.pp-note.is-ok {
+  background: color-mix(in srgb, var(--ws-done) 10%, var(--ws-bg));
+  border: 1px solid color-mix(in srgb, var(--ws-done) 40%, transparent);
+}
+.pp-note.is-bad {
+  background: color-mix(in srgb, var(--ws-fail) 9%, var(--ws-bg));
+  border: 1px solid color-mix(in srgb, var(--ws-fail) 40%, transparent);
+}
+.pp-sec {
+  border-top: 1px solid var(--ws-line);
+  padding: 12px 0;
+}
+.pp-sec h3,
+.pp-box h3 {
+  font-size: 13px;
+  margin: 0 0 8px;
+}
+.pp-lead {
+  color: var(--ws-muted);
+  margin: 0 0 8px;
+  line-height: 1.5;
+}
+.pp-sub {
+  color: var(--ws-muted);
+  font-size: 12.5px;
+  font-weight: 400;
+}
+.pp-warn {
+  color: var(--ws-wait);
+}
+.pp-line {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 3px 0;
+}
+.pp-line i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ws-line-2);
+  flex: none;
+  transform: translateY(-1px);
+}
+.pp-lt {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pp-line.red,
+.pp-grown.red {
+  color: var(--ws-fail);
+}
+.pp-line.red i {
+  background: var(--ws-fail);
+}
+.pp-line.off .pp-lt {
+  text-decoration: line-through;
+  color: var(--ws-muted);
+}
+.pp-line .r {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.pp-a,
+.pp-line .r a {
+  color: inherit;
+  text-decoration: underline;
+}
+.pp-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.pp-link:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.pp-box {
+  border: 1px solid var(--ws-line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin: 0 0 12px;
+}
+.pp-box.upd {
+  border-color: color-mix(in srgb, var(--ws-run) 40%, transparent);
+}
+.pp-box h3 {
+  font-size: 14px;
+}
+.pp-grown {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  background: var(--ws-wait-soft);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin: 4px 0;
+}
+.pp-need {
+  display: block;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+}
+.pp-check {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  white-space: nowrap;
+  cursor: pointer;
+  color: var(--ws-ink);
+}
+.pp-check input {
+  width: auto;
+  margin: 0;
+}
+.pp-cl {
+  margin: 8px 0 6px;
+  padding: 8px 10px;
+  background: var(--ws-sunk);
+  border-radius: 8px;
+}
+.pp-cl p {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+}
+.pp-actrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.pp-dl {
+  display: grid;
+  gap: 4px;
+  margin: 0 0 8px;
+}
+.pp-dl > div {
+  display: grid;
+  grid-template-columns: 90px 1fr;
+  gap: 10px;
+}
+.pp-dl dt {
+  color: var(--ws-muted);
+}
+.pp-dl dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.pp-form {
+  margin: 0 0 6px;
+}
+.pp-field {
+  display: grid;
+  gap: 5px;
+  margin: 0 0 12px;
+}
+.pp-flabel {
+  font-weight: 500;
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+.pp-field > .ws-btn {
+  justify-self: start;
+}
+.pp-in {
+  display: flex;
+  gap: 8px;
+}
+.pp-in input {
+  flex: 1;
+  min-width: 0;
+}
+.pp-signin {
+  padding: 8px 0 10px;
+}
+.pp-signin + .pp-signin {
+  border-top: 1px dashed var(--ws-line);
+}
+.pp-signin-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.pp-signin .pp-sub {
+  margin: 4px 0 0;
+}
+.pp-flow {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--ws-sunk);
+}
+.pp-code {
+  font-family: var(--mono);
+  font-size: 20px;
+  letter-spacing: 0.12em;
+  user-select: all;
+}
+.pp-more {
+  margin-top: 8px;
+}
+.pp-client {
+  margin-top: 8px;
+}
+.pp-kv {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 14px;
+  font-size: 12.5px;
+}
+.pp-kv > span:nth-child(odd) {
+  color: var(--ws-muted);
+}
+.pp-kv > span {
+  overflow-wrap: anywhere;
+}
+.pp-code,
+.pp-kv .pp-code {
+  font-family: var(--mono);
+}
+.pp-kv .pp-code {
+  font-size: 12px;
+}
