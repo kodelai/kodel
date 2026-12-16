@@ -1,16 +1,16 @@
 /** @jsxImportSource preact */
 /**
  * The task sources of a project in its settings (TASK-PC62, `docs/plugins.md`, `docs/ui.md`): one card per source,
- * the local tracker and each tracker plugin, with whether it works, what it may do, its settings and its actions; and
- * adding a source in steps, GitHub (bundled with kodel) first. Adding and settings change data on the node only;
- * turning a plugin on (trust) is the one step that lets its code run, and the bundled one is trusted with kodel.
+ * the local tracker and each tracker plugin, with whether it works and what is common to the tasks of every source
+ * (the agent's rights, autostart, the filters and order of the selection); and adding a source in steps, GitHub
+ * (bundled with kodel) first. What belongs to the plugin itself (its address, space, token, sign-ins, trust and
+ * updates) is on the plugin's screen, which "Plugin" opens beside (plugin api 2, part 9; decision 7).
  */
 import type {
   AddPluginInput,
+  PluginAuthWaitView,
   PluginDoctorEntryView,
   PluginDoctorView,
-  PluginOptionsSchema,
-  PluginSummaryView,
   PluginsView,
   PluginView,
   SourceAutostart,
@@ -25,20 +25,17 @@ import { useEffect, useState } from "preact/hooks";
 import { PENDING_SOURCE_KEY } from "./board-model";
 import { useClient } from "./context";
 import { Picker } from "./picker";
+import { openPluginWindow, PLUGIN_CHANGED_EVENT } from "./plugin-screen";
 import {
   agentMay,
   agentPolicy,
   autostartOf,
   BUILTIN_GITHUB,
-  optionLabel,
-  optionsFromInputs,
-  optionText,
   problemText,
   readOnly,
   sourceBadge,
   sourceOrigin,
   sourceTitle,
-  summaryLines,
 } from "./plugins-model";
 import { PLAIN_TEXT } from "./prompt";
 import { InfoTip, SectionHead } from "./settings-frame";
@@ -54,7 +51,6 @@ import {
 } from "./source-form-model";
 import { SelectionBlocks, useSourceFields } from "./source-selection";
 import { Switch } from "./ui";
-import { settingsHash } from "./workspace-model";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -84,17 +80,36 @@ export function PluginsSection(props: { project: string }) {
   const [adding, setAdding] = useState(false);
   const [picked, setPicked] = useState<string | undefined>(undefined);
 
+  /** What keeps each trusted plugin of api 2 from starting: its token or sign-in, set on its screen. */
+  const [waits, setWaits] = useState<Record<string, PluginAuthWaitView[]>>({});
   const load = () => {
     api.pluginDoctor(project).then(setDoctor, () => setDoctor(undefined));
     return api.plugins(project).then(
       (v) => {
         setView(v);
         setError(undefined);
+        const api2 = v.plugins.filter((p) => (p.api ?? 1) >= 2 && p.state === "trusted");
+        void Promise.all(
+          api2.map((p) =>
+            api.pluginAuth(project, p.id).then(
+              (a) => [p.id, a.waits] as const,
+              () => [p.id, []] as const,
+            ),
+          ),
+        ).then((list) => setWaits(Object.fromEntries(list)));
       },
       (e) => setError(messageOf(e)),
     );
   };
   const [addKind, setAddKind] = useState<Kind | undefined>(undefined);
+  // A change on a plugin's screen (trust, a token, an update) changes what its source card says.
+  useEffect(() => {
+    const onChanged = (e: Event) => {
+      if ((e as CustomEvent<{ project: string }>).detail?.project === project) void load();
+    };
+    window.addEventListener(PLUGIN_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(PLUGIN_CHANGED_EVENT, onChanged);
+  }, [project]);
   useEffect(() => {
     setView(undefined);
     setDoctor(undefined);
@@ -145,7 +160,7 @@ export function PluginsSection(props: { project: string }) {
         key: p.id,
         plugin: p,
         ...(d === undefined ? {} : { doctor: d }),
-        badge: sourceBadge(p, d),
+        badge: sourceBadge(p, d, waits[p.id]),
         source: sources.find((s) => s.kind === `plugin:${p.id}`) ?? {
           name: p.source,
           kind: `plugin:${p.id}`,
@@ -248,7 +263,7 @@ export function PluginsSection(props: { project: string }) {
                 source={open.source}
                 labels={true}
                 busy={busy}
-                onSave={async (input, _options, selection) => {
+                onSave={async (input, selection) => {
                   if (selection !== undefined) {
                     const failed = await act(() =>
                       api.setSourceSelection(project, open.source.name, selection),
@@ -267,9 +282,10 @@ export function PluginsSection(props: { project: string }) {
                 source={open.source}
                 plugin={open.plugin}
                 {...(open.doctor === undefined ? {} : { doctor: open.doctor })}
+                badge={open.badge}
                 labels={open.plugin.labels === true}
                 busy={busy}
-                onSave={async (input, options, selection) => {
+                onSave={async (input, selection) => {
                   const p = open.plugin as PluginView;
                   if (selection !== undefined) {
                     const failed = await act(() =>
@@ -277,17 +293,10 @@ export function PluginsSection(props: { project: string }) {
                     );
                     if (failed !== undefined) return failed;
                   }
-                  if (options !== undefined) {
-                    const failed = await act(() => api.setPluginOptions(project, p.id, options));
-                    if (failed !== undefined) return failed;
-                  }
                   return input === undefined
                     ? undefined
                     : act(() => api.setSourcePolicies(project, p.source, input));
                 }}
-                onTrust={(hashes) => act(() => api.trustPlugin(project, open.key, hashes))}
-                onUntrust={() => act(() => api.untrustPlugin(project, open.key))}
-                onUpdate={() => act(() => api.updatePlugin(project, open.key))}
                 onRemove={async () => {
                   const failed = await act(() => api.removePlugin(project, open.key));
                   if (failed === undefined) setPicked(undefined);
@@ -335,17 +344,15 @@ function SourceCard(props: {
   source: SourcePolicyView;
   plugin?: PluginView;
   doctor?: PluginDoctorEntryView;
+  /** Its badge as the list worked it out (with the waits of its plugin's screen). */
+  badge?: { text: string; tone: string };
   labels: boolean;
   busy: boolean;
-  /** Saves what changed: the policies, the options of a plugin and the selection; the error, if any. */
+  /** Saves what changed: the policies and the selection; the error, if any. */
   onSave(
     input: SourcePoliciesInput | undefined,
-    options?: Record<string, unknown>,
     selection?: SourceSelectionView,
   ): Promise<string | undefined>;
-  onTrust?(hashes: PluginSummaryView["hashes"]): Promise<string | undefined>;
-  onUntrust?(): Promise<string | undefined>;
-  onUpdate?(): Promise<string | undefined>;
   onRemove?(): Promise<string | undefined>;
 }) {
   const p = props.plugin;
@@ -357,17 +364,7 @@ function SourceCard(props: {
   const [labels, setLabels] = useState(was.labels);
   const [match, setMatch] = useState<"any" | "all">(was.match);
   const [status, setStatus] = useState(was.status);
-  const initialTexts = () =>
-    Object.fromEntries(Object.entries(p?.options ?? {}).map(([k, v]) => [k, optionText(v)]));
-  const [texts, setTexts] = useState<Record<string, string>>(initialTexts);
-  const [flags, setFlags] = useState<Record<string, boolean>>(
-    () =>
-      Object.fromEntries(
-        Object.entries(p?.options ?? {}).filter(([, v]) => typeof v === "boolean"),
-      ) as Record<string, boolean>,
-  );
   const [more, setMore] = useState(false);
-  const [review, setReview] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   // The local tracker always filters; a plugin when its tracker says so and it is on.
   const filters = p === undefined || (p.query === true && p.state === "trusted");
@@ -384,27 +381,18 @@ function SourceCard(props: {
     setLabels(was.labels);
     setMatch(was.match);
     setStatus(was.status);
-    setTexts(initialTexts());
     setError(undefined);
   };
-  useEffect(reset, [
-    JSON.stringify(policies),
-    JSON.stringify(p?.options ?? {}),
-    JSON.stringify(props.source.select ?? {}),
-  ]);
+  useEffect(reset, [JSON.stringify(policies), JSON.stringify(props.source.select ?? {})]);
 
   const autostart = autostartOf(choice, labels, match, status);
   const policiesChanged =
     create !== policies.create ||
     transition !== policies.transition ||
     JSON.stringify(autostart) !== JSON.stringify(policies.autostart);
-  const schema = p?.options_schema;
-  const options = schema ? optionsFromInputs(schema, texts, flags) : undefined;
-  const optionsChanged =
-    options !== undefined && JSON.stringify(options) !== JSON.stringify(p?.options ?? {});
   const selectionChanged = filters && formChanged(form, savedForm);
   const problems = filters ? formProblems(form, queried.fields) : {};
-  const dirty = policiesChanged || optionsChanged || selectionChanged;
+  const dirty = policiesChanged || selectionChanged;
   const why =
     autostart === undefined
       ? "Name at least one label"
@@ -415,9 +403,8 @@ function SourceCard(props: {
           : props.busy
             ? "Saving…"
             : undefined;
-  const builtin = p?.from === BUILTIN_GITHUB;
   const locked = readOnly(create, transition);
-  const badge = sourceBadge(p, props.doctor);
+  const badge = props.badge ?? sourceBadge(p, props.doctor);
   const notices = (props.doctor?.problems ?? []).filter((x) => x.kind !== "untrusted");
 
   const run = async (work: (() => Promise<string | undefined>) | undefined) => {
@@ -453,61 +440,51 @@ function SourceCard(props: {
               Open the node's GitHub sign-in
             </a>
           ) : x.kind === "secrets" ? (
-            <a class="ws-btn" href={settingsHash(props.project, "secrets")}>
-              Set them in Secrets
-            </a>
+            <button
+              type="button"
+              class="ws-btn"
+              onClick={() => openPluginWindow(props.project, p?.id ?? "")}
+            >
+              Set them on the plugin's screen
+            </button>
           ) : null}
         </Notice>
       ))}
-      {p && (p.state === "untrusted" || p.state === "changed") && p.summary ? (
+      {p?.state === "trusted" &&
+      badge.tone === "wait" &&
+      !notices.some((x) => x.kind === "secrets") ? (
         <Notice tone="wait">
           <span>
-            {p.state === "changed"
-              ? `Its ${(p.changed ?? ["code"]).join(", ")} changed since you turned it on, so it is off.`
-              : "It is off until you read what it may do and turn it on."}
+            {badge.text === "Needs sign-in"
+              ? "It does not start until you sign in, on the plugin's screen."
+              : "It does not start until you set its token, on the plugin's screen."}
           </span>
           <button
             type="button"
             class="ws-btn primary"
-            disabled={props.busy}
-            onClick={() => setReview(!review)}
+            data-open-plugin={p.id}
+            onClick={() => openPluginWindow(props.project, p.id)}
           >
-            {review ? "Hide" : "Review and turn on"}
+            {badge.text === "Needs sign-in" ? "Sign in" : "Set the token"}
           </button>
         </Notice>
       ) : null}
-      {review && p?.summary ? (
-        <div class="ws-src-review" id={`ws-plugin-trust-${p.id}`}>
-          <dl class="ws-src-dl">
-            {summaryLines(p.summary).map(([k, v]) => (
-              <div key={k}>
-                <dt>{k}</dt>
-                <dd>{v}</dd>
-              </div>
-            ))}
-          </dl>
-          <p class="ws-src-help">
-            Its code runs on the node with what is listed above, and may send what it receives to
-            the hosts it talks to.
-          </p>
-          <div class="ws-src-acts">
-            <button
-              type="button"
-              class="ws-btn primary"
-              disabled={props.busy}
-              onClick={() => {
-                setReview(false);
-                void run(() =>
-                  props.onTrust
-                    ? props.onTrust(p.summary?.hashes as PluginSummaryView["hashes"])
-                    : Promise.resolve(undefined),
-                );
-              }}
-            >
-              Turn it on
-            </button>
-          </div>
-        </div>
+      {p && (p.state === "untrusted" || p.state === "changed") ? (
+        <Notice tone="wait">
+          <span>
+            {p.state === "changed"
+              ? `Its ${(p.changed ?? ["code"]).join(", ")} changed since you turned it on, so it is off.`
+              : "It is off until you read what it may do and trust it."}
+          </span>
+          <button
+            type="button"
+            class="ws-btn primary"
+            data-open-plugin={p.id}
+            onClick={() => openPluginWindow(props.project, p.id)}
+          >
+            Review and trust
+          </button>
+        </Notice>
       ) : null}
 
       <form
@@ -518,7 +495,6 @@ function SourceCard(props: {
           void run(() =>
             props.onSave(
               policiesChanged ? { create, transition, autostart } : undefined,
-              optionsChanged ? options : undefined,
               selectionChanged ? storedOf(form, queried.fields) : undefined,
             ),
           );
@@ -621,20 +597,7 @@ function SourceCard(props: {
             </Field>
           </>
         ) : null}
-        {p && Object.keys(p.secrets ?? {}).length > 0 ? (
-          <Field label="Secrets it reads" help="Set on the Secrets screen of the project.">
-            <span class="ws-src-secrets" data-plugin-secrets={p.id}>
-              {Object.entries(p.secrets ?? {}).map(([name, set]) => (
-                <span key={name} data-secret={name} data-set={set}>
-                  <code>{name}</code>{" "}
-                  <span class={set ? "ws-faint" : "ws-bad"}>{set ? "set" : "not set"}</span>
-                </span>
-              ))}
-            </span>
-          </Field>
-        ) : null}
-
-        {p || (schema && Object.keys(schema.properties).length > 0) ? (
+        {p ? (
           <div class="ws-src-more">
             <button
               type="button"
@@ -645,7 +608,7 @@ function SourceCard(props: {
               <span class={`ws-src-caret ${more ? "open" : ""}`} aria-hidden="true" />
               More settings
             </button>
-            {more && p ? (
+            {more ? (
               <Field
                 label="Read only"
                 help="Kodel never writes to this tracker: neither you nor the agent create tasks or move their status from kodel. The tracker's own page still can."
@@ -659,20 +622,6 @@ function SourceCard(props: {
                   }}
                 />
               </Field>
-            ) : null}
-            {more && schema && Object.keys(schema.properties).length > 0 ? (
-              <OptionFields
-                schema={schema}
-                texts={texts}
-                flags={flags}
-                onText={(name, v) => setTexts({ ...texts, [name]: v })}
-                onFlag={(name, v) => setFlags({ ...flags, [name]: v })}
-              />
-            ) : null}
-            {more && optionsChanged && !builtin ? (
-              <p class="ws-src-help">
-                Saving new settings turns the plugin off until you review it again.
-              </p>
             ) : null}
           </div>
         ) : null}
@@ -698,26 +647,16 @@ function SourceCard(props: {
           </div>
           {p ? (
             <div class="ws-src-acts">
-              {p.state === "trusted" && !builtin ? (
-                <button
-                  type="button"
-                  class="ws-btn quiet"
-                  disabled={props.busy}
-                  onClick={() => void run(props.onUntrust)}
-                >
-                  Turn off
-                </button>
-              ) : null}
-              {p.from.startsWith("git:") ? (
-                <button
-                  type="button"
-                  class="ws-btn quiet"
-                  disabled={props.busy}
-                  onClick={() => void run(props.onUpdate)}
-                >
-                  Fetch the latest
-                </button>
-              ) : null}
+              <button
+                type="button"
+                class="ws-btn"
+                id={`ws-open-plugin-${p.id}`}
+                data-open-plugin={p.id}
+                title="Its address, token, sign-ins, trust and updates"
+                onClick={() => openPluginWindow(props.project, p.id)}
+              >
+                Plugin →
+              </button>
               <button
                 type="button"
                 class="ws-btn quiet"
@@ -754,55 +693,6 @@ function Field(props: { label: string; help?: string; children: ComponentChildre
         {props.help ? <InfoTip tip={props.help} /> : null}
       </div>
       <div class="ws-src-ctl">{props.children}</div>
-    </div>
-  );
-}
-
-function OptionFields(props: {
-  schema: PluginOptionsSchema;
-  texts: Record<string, string>;
-  flags: Record<string, boolean>;
-  onText(name: string, value: string): void;
-  onFlag(name: string, value: boolean): void;
-}) {
-  return (
-    <div class="ws-src-options">
-      {Object.entries(props.schema.properties).map(([name, prop]) => {
-        const required = props.schema.required?.includes(name) ?? false;
-        const label = `${optionLabel(name)}${required ? "" : " (optional)"}`;
-        return (
-          <Field key={name} label={label} help={prop.description}>
-            {prop.type === "boolean" ? (
-              <input
-                type="checkbox"
-                aria-label={label}
-                checked={props.flags[name] ?? (prop.default as boolean | undefined) ?? false}
-                onChange={(e) => props.onFlag(name, (e.target as HTMLInputElement).checked)}
-              />
-            ) : prop.enum ? (
-              <Picker
-                class="ws-src-pick"
-                label={label}
-                value={props.texts[name] ?? ""}
-                options={[
-                  { value: "", label: "Not set" },
-                  ...prop.enum.map((v) => ({ value: String(v), label: String(v) })),
-                ]}
-                onChange={(v) => props.onText(name, v)}
-              />
-            ) : (
-              <input
-                class="ws-ap-input ws-src-input"
-                aria-label={label}
-                placeholder={prop.default !== undefined ? optionText(prop.default) : ""}
-                value={props.texts[name] ?? ""}
-                {...PLAIN_TEXT}
-                onInput={(e) => props.onText(name, (e.target as HTMLInputElement).value)}
-              />
-            )}
-          </Field>
-        );
-      })}
     </div>
   );
 }

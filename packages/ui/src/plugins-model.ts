@@ -3,6 +3,7 @@
  * before trusting a plugin, and the options typed by the manifest's schema.
  */
 import type {
+  PluginAuthWaitView,
   PluginDoctorEntryView,
   PluginDoctorView,
   PluginOptionsSchema,
@@ -188,11 +189,16 @@ export type BadgeTone = "ok" | "wait" | "bad";
 export function sourceBadge(
   plugin: PluginView | undefined,
   doctor: PluginDoctorEntryView | undefined,
+  /** What keeps a plugin of api 2 from starting (its screen's secrets and sign-ins); none when unread. */
+  waits?: readonly PluginAuthWaitView[],
 ): { text: string; tone: BadgeTone } {
   if (plugin === undefined) return { text: "Working", tone: "ok" };
   if (plugin.state === "broken") return { text: "Cannot be used", tone: "bad" };
   if (plugin.state === "untrusted") return { text: "Off · needs your review", tone: "wait" };
   if (plugin.state === "changed") return { text: "Off · changed", tone: "wait" };
+  const wait = waits?.[0];
+  if (wait !== undefined)
+    return { text: wait.kind === "secret" ? "Needs a token" : "Needs sign-in", tone: "wait" };
   if (doctor !== undefined && !doctor.ok) return { text: "Needs attention", tone: "bad" };
   return { text: "Working", tone: "ok" };
 }

@@ -67,11 +67,16 @@ import type {
   PipelineProposalView,
   PipelineSaveAnswer,
   PipelineView,
+  PluginAuthView,
   PluginDoctorView,
   PluginProposalView,
+  PluginSecretFieldView,
   PluginSessionView,
+  PluginSignInFlowView,
+  PluginSignInView,
   PluginSummaryView,
   PluginsView,
+  PluginUpdateInput,
   PluginView,
   ProjectAdded,
   ProjectCheck,
@@ -691,6 +696,62 @@ export function createNodeClient(options: NodeClientOptions) {
         "POST",
         `/v1/projects/${encodeURIComponent(id)}/plugins/${encodeURIComponent(plugin)}/untrust`,
         {},
+      ),
+    /**
+     * The secrets and sign-ins of a plugin of api 2: whether each secret is set (never its value), whether the person
+     * signed in, the sign-in under way, and what keeps the plugin from starting.
+     */
+    pluginAuth: (id: string, plugin: string) =>
+      call<{ auth: PluginAuthView }>("GET", `${pluginPath(id, plugin)}/auth`).then((r) => r.auth),
+    /** Keep a secret of a plugin in the node's store; the answer says it is set, never what it is. */
+    setPluginSecret: (id: string, plugin: string, field: string, value: string) =>
+      call<{ secret: PluginSecretFieldView }>("POST", `${pluginPath(id, plugin)}/secrets`, {
+        field,
+        value,
+      }).then((r) => r.secret),
+    removePluginSecret: (id: string, plugin: string, field: string) =>
+      call<{ removed: boolean }>(
+        "DELETE",
+        `${pluginPath(id, plugin)}/secrets/${encodeURIComponent(field)}`,
+        {},
+      ).then((r) => r.removed),
+    /** Start a sign-in of a plugin: the code the person enters at the service's page. */
+    startPluginSignIn: (id: string, plugin: string, name: string) =>
+      call<{ flow: PluginSignInFlowView }>(
+        "POST",
+        `${pluginPath(id, plugin)}/sign-ins/${encodeURIComponent(name)}/start`,
+        {},
+      ).then((r) => r.flow),
+    signOutOfPlugin: (id: string, plugin: string, name: string) =>
+      call<{ removed: boolean }>(
+        "POST",
+        `${pluginPath(id, plugin)}/sign-ins/${encodeURIComponent(name)}/sign-out`,
+        {},
+      ).then((r) => r.removed),
+    /** The person's own OAuth app for a sign-in; `null` takes a key away. The secret is never sent back. */
+    setPluginSignInClient: (
+      id: string,
+      plugin: string,
+      name: string,
+      client: { client_id?: string | null; client_secret?: string | null },
+    ) =>
+      call<{ sign_in: PluginSignInView }>(
+        "POST",
+        `${pluginPath(id, plugin)}/sign-ins/${encodeURIComponent(name)}/client`,
+        client,
+      ).then((r) => r.sign_in),
+    /**
+     * Update a plugin to a version the node offers (`PluginView.update`), allowing the added permissions named in
+     * `allow`: the person's trust in that version (plugin api 2, part 4).
+     */
+    updatePluginTo: (id: string, plugin: string, input: PluginUpdateInput) =>
+      call<{ plugin: PluginView }>("POST", `${pluginPath(id, plugin)}/update`, input).then(
+        (r) => r.plugin,
+      ),
+    /** Turn permissions of a plugin off (or on again); `off` names every key that is off now (part 4). */
+    setPluginPermissions: (id: string, plugin: string, off: string[]) =>
+      call<{ plugin: PluginView }>("POST", `${pluginPath(id, plugin)}/permissions`, { off }).then(
+        (r) => r.plugin,
       ),
     /** The node's MCP access: whether `/v1/node/mcp` is served, its address, the groups a token may allow, the tokens. */
     mcpAccess: () =>
@@ -1335,3 +1396,7 @@ export function createNodeClient(options: NodeClientOptions) {
 }
 
 export type NodeClient = ReturnType<typeof createNodeClient>;
+
+/** The address of a plugin of a project. */
+const pluginPath = (id: string, plugin: string) =>
+  `/v1/projects/${encodeURIComponent(id)}/plugins/${encodeURIComponent(plugin)}`;

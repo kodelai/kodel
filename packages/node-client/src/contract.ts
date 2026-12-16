@@ -1255,6 +1255,122 @@ export interface PluginView {
   labels?: boolean;
   /** Its tracker filters and orders: the card has Filters and Order (TASK-NXKZ). */
   query?: boolean;
+  /** The version of the plugin api its manifest declares (1 or 2); absent from an older node. */
+  api?: number;
+  /**
+   * What it may do, one line per permission, as the person granted it (plugin api 2, part 4: trust). Absent from a
+   * node without it: the window then reads the lines from `summary`.
+   */
+  permissions?: PluginPermissionView[];
+  /** A newer version the person may update to (plugin api 2, part 4); absent when there is none. */
+  update?: PluginUpdateView;
+}
+
+/** One permission of a plugin as the person reads it (docs/plans/plugin_api_design.md, section 13). */
+export interface PluginPermissionView {
+  /** Stable while the manifest names the same permission: what a person's change sends back. */
+  key: string;
+  kind: "network" | "read" | "write" | "exec" | "push" | "secret" | "sign_in" | "tools" | "step";
+  /** The line itself, in the person's words: "Talks to api.example.com". */
+  text: string;
+  /** `high`: drawn red (commands, push, `**` in the network, the node's GitHub sign-in, ...). */
+  risk: "normal" | "high";
+  /** The person turned it off: the plugin behaves as if it had not asked for it. */
+  off?: boolean;
+  /** What needs it, for a permission an update adds ("the tool scan"). */
+  need?: string;
+}
+
+/**
+ * A newer version of a plugin (plugin api 2, part 4): what changed and which permissions it adds. Updating is the
+ * person's trust in it; each added permission is granted only when the person ticks it (decision 16).
+ */
+export interface PluginUpdateView {
+  version: string;
+  commit?: string;
+  /** What changed besides the permissions, one line each: tools, steps, sign-ins. */
+  changes: string[];
+  /** The permissions it asks for that the version in use does not. */
+  grown: PluginPermissionView[];
+  /** Its CHANGELOG for this version, as plain text. */
+  changelog?: string;
+  /** The same tag now names another commit: a warning, not an update. */
+  retagged?: boolean;
+}
+
+/** The person's update of a plugin to a version, with the added permissions they allow (part 4). */
+export interface PluginUpdateInput {
+  version: string;
+  /** The commit the person was shown: the node refuses the update when the version names another one now. */
+  commit?: string;
+  allow: string[];
+}
+
+/** One secret field of a plugin of api 2 (`"secret": true` in its options): whether it is set, never its value. */
+export interface PluginSecretFieldView {
+  field: string;
+  title?: string;
+  description?: string;
+  scope: "node" | "project";
+  required: boolean;
+  set: boolean;
+  /** `local`, `terminal` or `device <id>`. */
+  set_by?: string;
+  /** Milliseconds since the epoch. */
+  set_at?: number;
+}
+
+/** A sign-in under way (OAuth `device`): the code the person enters at the service's page. */
+export interface PluginSignInFlowView {
+  state: "waiting" | "done" | "expired" | "denied" | "failed";
+  /** The plugin that asks and the host the person signs in at: the button shows both. */
+  plugin: string;
+  host: string;
+  user_code: string;
+  verification_uri: string;
+  verification_uri_complete?: string;
+  /** Milliseconds since the epoch. */
+  expires_at: number;
+  message?: string;
+}
+
+/** One sign-in a plugin declares (`auth` of its manifest) and whether the person signed in. */
+export interface PluginSignInView {
+  name: string;
+  provider: string;
+  title?: string;
+  required: boolean;
+  /** Why this kodel cannot use it (a provider it does not know). */
+  disabled?: string;
+  signed_in: boolean;
+  account?: string;
+  /** Milliseconds since the epoch. */
+  expires_at?: number;
+  scopes?: string[];
+  /** The flows this kodel runs; empty: signing in this way comes in a later version. */
+  flows: string[];
+  hosts: string[];
+  client_id?: string;
+  client_overridden: boolean;
+  client_secret_set: boolean;
+  client_stale?: boolean;
+  flow?: PluginSignInFlowView;
+}
+
+/** What keeps a plugin from starting: a secret not set or a sign-in not made. */
+export interface PluginAuthWaitView {
+  kind: "secret" | "sign_in";
+  name: string;
+  title: string;
+  reason?: string;
+}
+
+/** The secrets and sign-ins of a plugin of api 2 (`GET /v1/projects/{id}/plugins/{plugin}/auth`). */
+export interface PluginAuthView {
+  plugin: string;
+  secrets: PluginSecretFieldView[];
+  sign_ins: PluginSignInView[];
+  waits: PluginAuthWaitView[];
 }
 
 /**
@@ -1379,7 +1495,13 @@ export interface PluginOptionsSchema {
     string,
     {
       type: "string" | "number" | "integer" | "boolean" | "array";
+      /** Api 2: the field's label. */
+      title?: string;
       description?: string;
+      /** Api 2: the value is kept in the node's store of secrets and never sent back. */
+      secret?: boolean;
+      /** Api 2: one value for the node, or one per project. */
+      scope?: "node" | "project";
       enum?: (string | number)[];
       default?: unknown;
       format?: string;
