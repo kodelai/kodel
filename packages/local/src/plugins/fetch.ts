@@ -14,9 +14,7 @@
  * - No unix sockets, no other schemes, no streaming.
  */
 import { lookup as dnsLookup } from "node:dns/promises";
-import http from "node:http";
-import https from "node:https";
-import { isIP, type Socket } from "node:net";
+import net, { isIP, type Socket } from "node:net";
 import tls from "node:tls";
 import zlib from "node:zlib";
 import { KodelError } from "@kodel-ai/pipeline-core";
@@ -33,6 +31,7 @@ import {
   redirectTarget,
 } from "@kodel-ai/pipeline-core/plugins";
 import type { PluginAuth } from "./auth";
+import { exchange, type Http1Response } from "./http1";
 
 export interface NodeFetchRequest {
   url: string;
@@ -139,47 +138,77 @@ export function proxyFor(
   }
 }
 
-/** A tunnel through the proxy to exactly the checked address. */
-function tunnel(proxy: URL, address: string, port: number, signal: AbortSignal): Promise<Socket> {
+/** A tunnel through the proxy to exactly the checked address: a CONNECT on a socket of the node's own. */
+async function tunnel(
+  proxy: URL,
+  address: string,
+  port: number,
+  signal: AbortSignal,
+): Promise<Socket> {
   const authority = `${isIP(address) === 6 ? `[${address}]` : address}:${port}`;
-  const headers: Record<string, string> = { host: authority };
+  const lines = [`CONNECT ${authority} HTTP/1.1`, `Host: ${authority}`];
   if (proxy.username !== "") {
     const user = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`;
-    headers["proxy-authorization"] = `Basic ${Buffer.from(user).toString("base64")}`;
+    lines.push(`Proxy-Authorization: Basic ${Buffer.from(user).toString("base64")}`);
   }
-  const mod = proxy.protocol === "https:" ? https : http;
-  return new Promise((resolve, reject) => {
-    const req = mod.request({
-      host: proxy.hostname.replace(/^\[|\]$/g, ""),
-      port: proxy.port === "" ? (proxy.protocol === "https:" ? 443 : 80) : Number(proxy.port),
-      method: "CONNECT",
-      path: authority,
-      headers,
-      agent: false,
-      signal,
-    });
-    req.on("connect", (res, socket) => {
-      if (res.statusCode === 200) resolve(socket);
-      else {
+  const host = proxy.hostname.replace(/^\[|\]$/g, "");
+  const proxyPort =
+    proxy.port === "" ? (proxy.protocol === "https:" ? 443 : 80) : Number(proxy.port);
+  const socket = await new Promise<Socket>((resolve, reject) => {
+    const s =
+      proxy.protocol === "https:"
+        ? tls.connect({ host, port: proxyPort, ...(isIP(host) ? {} : { servername: host }) })
+        : net.connect({ host, port: proxyPort });
+    s.once(proxy.protocol === "https:" ? "secureConnect" : "connect", () => resolve(s));
+    s.once("error", reject);
+    signal.addEventListener("abort", () => s.destroy(), { once: true });
+  });
+  socket.write(`${lines.join("\r\n")}\r\n\r\n`);
+  return await new Promise<Socket>((resolve, reject) => {
+    let head = Buffer.alloc(0);
+    const done = (e?: Error) => {
+      socket.off("data", onData);
+      socket.off("error", done);
+      socket.off("end", onEnd);
+      if (e) {
         socket.destroy();
-        reject(new Error(`the node's proxy answered ${res.statusCode} to CONNECT`));
+        reject(e);
       }
-    });
-    req.on("error", reject);
-    req.end();
+    };
+    const onEnd = () => done(new Error("the node's proxy closed the connection"));
+    const onData = (chunk: Buffer) => {
+      head = Buffer.concat([head, chunk]);
+      const end = head.indexOf("\r\n\r\n");
+      if (end < 0) {
+        if (head.length > 16 * 1024) done(new Error("the node's proxy answered too long a head"));
+        return;
+      }
+      const status = /^HTTP\/1\.[01] (\d{3})/.exec(head.subarray(0, end).toString("latin1"))?.[1];
+      if (status !== "200") {
+        done(new Error(`the node's proxy answered ${status ?? "something else"} to CONNECT`));
+        return;
+      }
+      done();
+      const rest = head.subarray(end + 4);
+      if (rest.length > 0) socket.unshift(rest);
+      resolve(socket);
+    };
+    socket.on("data", onData);
+    socket.once("error", done);
+    socket.once("end", onEnd);
   });
 }
 
 /** Decode a body as its `Content-Encoding` says, capped after decoding. */
 async function readBody(
-  res: http.IncomingMessage,
+  res: Http1Response,
   plugin: string,
 ): Promise<{ body: Buffer; decoded: boolean }> {
   const encodings = String(res.headers["content-encoding"] ?? "")
     .split(",")
     .map((e) => e.trim().toLowerCase())
     .filter((e) => e !== "" && e !== "identity");
-  let stream: NodeJS.ReadableStream = res;
+  let stream: NodeJS.ReadableStream = res.body;
   let decoded = encodings.length > 0;
   for (const e of [...encodings].reverse()) {
     let next: NodeJS.ReadWriteStream;
@@ -188,7 +217,7 @@ async function readBody(
     else if (e === "br") next = zlib.createBrotliDecompress();
     else {
       // an encoding the node does not read: the plugin gets the bytes as they came
-      stream = res;
+      stream = res.body;
       decoded = false;
       break;
     }
@@ -196,7 +225,7 @@ async function readBody(
   }
   const declared = Number(res.headers["content-length"]);
   if (!decoded && Number.isFinite(declared) && declared > PLUGIN_FETCH_LIMITS.responseBytes) {
-    res.destroy();
+    res.body.destroy();
     throw tooLarge(plugin, "the response");
   }
   const chunks: Buffer[] = [];
@@ -205,7 +234,7 @@ async function readBody(
     for await (const chunk of stream as AsyncIterable<Buffer>) {
       size += chunk.length;
       if (size > PLUGIN_FETCH_LIMITS.responseBytes) {
-        res.destroy();
+        res.body.destroy();
         throw tooLarge(plugin, "the response (after it is decompressed)");
       }
       chunks.push(chunk);
@@ -222,83 +251,74 @@ async function readBody(
   return { body: Buffer.concat(chunks), decoded };
 }
 
+/** A socket to exactly the checked address (through the proxy when the node has one), TLS to the host over it. */
+async function connectTo(
+  target: FetchTarget,
+  address: string,
+  deps: NodeFetchDeps,
+  signal: AbortSignal,
+): Promise<Socket> {
+  const proxy = proxyFor(target, deps.env ?? process.env);
+  const raw =
+    proxy !== undefined
+      ? await tunnel(proxy, address, target.port, signal)
+      : await new Promise<Socket>((resolve, reject) => {
+          const s = net.connect({ host: address, port: target.port });
+          s.once("connect", () => resolve(s));
+          s.once("error", reject);
+          signal.addEventListener("abort", () => s.destroy(), { once: true });
+        });
+  if (target.scheme === "http") return raw;
+  return await new Promise<Socket>((resolve, reject) => {
+    const t = tls.connect({
+      socket: raw,
+      // the certificate is checked against the host of the url, never the address
+      host: target.host,
+      ...(isIP(target.host) ? {} : { servername: target.host }),
+      ...(deps.ca === undefined ? {} : { ca: deps.ca }),
+      ALPNProtocols: ["http/1.1"],
+    });
+    t.once("secureConnect", () => resolve(t));
+    t.once("error", (e: Error) => {
+      raw.destroy();
+      reject(e);
+    });
+  });
+}
+
 /** One hop: connect to the checked address and send the request as it is. */
-function send(
+async function send(
   target: FetchTarget,
   address: string,
   req: { method: string; headers: [string, string][]; body?: Buffer },
   deps: NodeFetchDeps,
   signal: AbortSignal,
-): Promise<http.IncomingMessage> {
-  const env = deps.env ?? process.env;
-  const proxy = proxyFor(target, env);
-  const family = isIP(address) === 6 ? 6 : 4;
-  const pinned = (
-    _host: string,
-    opts: { all?: boolean } | number | undefined,
-    cb: (...args: unknown[]) => void,
-  ) => {
-    if (typeof opts === "object" && opts?.all) cb(null, [{ address, family }]);
-    else cb(null, address, family);
-  };
-  const headers: Record<string, string> = {
-    Host:
+): Promise<Http1Response> {
+  const headers: [string, string][] = [
+    [
+      "Host",
       target.url.port === "" ? target.url.hostname : `${target.url.hostname}:${target.url.port}`,
-  };
-  const seen = new Map<string, string>();
-  for (const [k, v] of req.headers) {
-    const key = seen.get(k.toLowerCase()) ?? k;
-    seen.set(k.toLowerCase(), key);
-    headers[key] = headers[key] === undefined ? v : `${headers[key]}, ${v}`;
+    ],
+    ...req.headers,
+  ];
+  if (req.body !== undefined || !["GET", "HEAD"].includes(req.method)) {
+    headers.push(["Content-Length", String(req.body?.length ?? 0)]);
   }
-  if (req.body !== undefined) headers["Content-Length"] = String(req.body.length);
-  const path = `${target.url.pathname}${target.url.search}`;
-  const tlsOptions = {
-    ...(isIP(target.host) ? {} : { servername: target.host }),
-    ...(deps.ca === undefined ? {} : { ca: deps.ca }),
-  };
-  return new Promise((resolve, reject) => {
-    const start = async () => {
-      let socket: Socket | undefined;
-      if (proxy !== undefined) socket = await tunnel(proxy, address, target.port, signal);
-      const common = {
-        host: target.host,
-        port: target.port,
-        method: req.method,
-        path,
-        headers,
-        agent: false,
-        signal,
-        setHost: false,
-        lookup: pinned as never,
-      };
-      const r =
-        target.scheme === "https"
-          ? https.request({
-              ...common,
-              ...tlsOptions,
-              ...(socket === undefined
-                ? {}
-                : {
-                    createConnection: () =>
-                      tls.connect({
-                        socket: socket as Socket,
-                        ...tlsOptions,
-                        ALPNProtocols: ["http/1.1"],
-                      }),
-                  }),
-            })
-          : http.request({
-              ...common,
-              ...(socket === undefined ? {} : { createConnection: () => socket as Socket }),
-            });
-      r.on("response", resolve);
-      r.on("error", reject);
-      if (req.body !== undefined) r.end(req.body);
-      else r.end();
-    };
-    start().catch(reject);
-  });
+  const socket = await connectTo(target, address, deps, signal);
+  const onAbort = () => socket.destroy(new Error("aborted"));
+  signal.addEventListener("abort", onAbort, { once: true });
+  socket.once("close", () => signal.removeEventListener("abort", onAbort));
+  try {
+    return await exchange(socket, {
+      method: req.method,
+      path: `${target.url.pathname}${target.url.search}`,
+      headers,
+      ...(req.body === undefined ? {} : { body: req.body }),
+    });
+  } catch (error) {
+    socket.destroy();
+    throw error;
+  }
 }
 
 /**
@@ -369,7 +389,7 @@ export async function nodeFetch(
       const h = await deps.auth.header(plugin, deps.project, request.auth, target.url.href);
       hopHeaders.push([h.name, h.value]);
     }
-    let res: http.IncomingMessage;
+    let res: Http1Response;
     try {
       res = await send(
         target,
@@ -382,10 +402,10 @@ export async function nodeFetch(
       if (signal.aborted) throw aborted(plugin, timeout.aborted);
       throw failedFetch(plugin, `${target.url.origin} could not be reached`, error);
     }
-    const status = res.statusCode ?? 0;
+    const status = res.status;
     const location = res.headers.location;
     if (status >= 300 && status < 400 && location !== undefined && request.redirect !== "manual") {
-      res.resume();
+      res.body.resume();
       if (request.redirect === "error") {
         throw failedFetch(
           plugin,
@@ -411,7 +431,7 @@ export async function nodeFetch(
     const noBody =
       method === "HEAD" || status === 204 || status === 304 || (status >= 100 && status < 200);
     let read: { body: Buffer; decoded: boolean } = { body: Buffer.alloc(0), decoded: false };
-    if (noBody) res.resume();
+    if (noBody) res.body.resume();
     else {
       try {
         read = await readBody(res, plugin);
@@ -429,7 +449,7 @@ export async function nodeFetch(
     }
     return {
       status,
-      statusText: res.statusMessage ?? "",
+      statusText: res.statusText,
       headers: out,
       url: target.url.href,
       redirected,

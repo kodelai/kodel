@@ -707,7 +707,7 @@ export class PluginProcess {
 
   private toCallError(method: string, e: RpcError): Error {
     if (method === "initialize") return this.toError(method, e);
-    const data = e.data as (RpcError["data"] & { retryable?: unknown }) | undefined;
+    const data = e.data;
     return new PluginCallError(
       pluginErrorCode(data?.code),
       e.message,
@@ -1114,7 +1114,7 @@ function errorWire(e: unknown): RpcError {
         ...(e.code === "PLUGIN_RATE_LIMITED" || e.code === "PLUGIN_TIMEOUT"
           ? { retryable: true }
           : {}),
-      } as RpcError["data"],
+      },
     };
   }
   return {

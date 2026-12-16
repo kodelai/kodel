@@ -69,7 +69,7 @@ export interface RpcError {
   code: number;
   message: string;
   /** `code` here is a Kodel error code the plugin chose (`TASK_AUTH_FAILED`, …), if any. */
-  data?: { code?: string; details?: Record<string, unknown> };
+  data?: { code?: string; details?: Record<string, unknown>; retryable?: boolean };
 }
 
 export type RpcResponse =
@@ -144,6 +144,7 @@ export function parsePluginLine(
         const data: RpcError["data"] = {};
         if (typeof v.error.data.code === "string") data.code = v.error.data.code;
         if (isRecord(v.error.data.details)) data.details = v.error.data.details;
+        if (typeof v.error.data.retryable === "boolean") data.retryable = v.error.data.retryable;
         error.data = data;
       }
       return { jsonrpc: "2.0", id: v.id, error };
