@@ -12,6 +12,7 @@ export * from "./options-schema";
 export * from "./patterns";
 export * from "./policies";
 export * from "./protocol";
+export * from "./run-access";
 export * from "./runtime";
 export * from "./trust";
 export * from "./versions";

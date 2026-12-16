@@ -197,6 +197,39 @@ export async function pushWithToken(input: {
   }
 }
 
+/**
+ * Push `HEAD` of a run's worktree to the run's branch on its remote `origin`, never with force (a code-host step, and a
+ * plugin's `ctx.run.push`). For an https remote on github.com the node's sign-in pushes it, from an empty bare
+ * repository (`pushWithToken`); any other remote is pushed with the person's own git setup. The caller has checked the
+ * branch. Returns the commit pushed; an error says why it was refused, without the token.
+ */
+export async function pushRunHead(input: {
+  cwd: string;
+  branch: string;
+  credential: (name: string) => Promise<string | undefined>;
+}): Promise<string> {
+  const head = await readHead(input.cwd);
+  if (head === undefined) throw new Error("the run's worktree has no commit to push");
+  const pushUrl = (
+    await git(["remote", "get-url", "--push", "origin"], input.cwd).catch(() => ({ stdout: "" }))
+  ).stdout.trim();
+  const token = tokenRemote(pushUrl) ? await input.credential("github") : undefined;
+  try {
+    if (token === undefined) {
+      // The person's own git setup pushes it, as they would by hand.
+      const command = pushCommand({ branch: input.branch, pushUrl, source: head });
+      await git(command.args, input.cwd, command.env, undefined, 300_000);
+    } else {
+      await pushWithToken({ cwd: input.cwd, branch: input.branch, head, pushUrl, token });
+    }
+  } catch (error) {
+    throw new Error(
+      `the push of ${input.branch} was refused: ${tail(scrub(describe(error), token))}`,
+    );
+  }
+  return head;
+}
+
 /** Whether a push url is one the node's GitHub sign-in is given to: https on github.com. */
 export function tokenRemote(url: string): boolean {
   return /^https:\/\//i.test(url.trim()) && parseRemoteUrl(url)?.host === "github.com";
@@ -293,26 +326,11 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
 
   /** Push `HEAD` of the run's worktree to the run's branch on origin. */
   async function push(ctx: RunHostContext, branch: string): Promise<string> {
-    const head = await readHead(ctx.cwd);
-    if (head === undefined) throw new Refused("the run's worktree has no commit to push");
-    const pushUrl = (
-      await git(["remote", "get-url", "--push", "origin"], ctx.cwd).catch(() => ({ stdout: "" }))
-    ).stdout.trim();
-    const token = tokenRemote(pushUrl) ? await credential("github") : undefined;
     try {
-      if (token === undefined) {
-        // The person's own git setup pushes it, as they would by hand.
-        const command = pushCommand({ branch, pushUrl, source: head });
-        await git(command.args, ctx.cwd, command.env, undefined, 300_000);
-      } else {
-        await pushWithToken({ cwd: ctx.cwd, branch, head, pushUrl, token });
-      }
+      return await pushRunHead({ cwd: ctx.cwd, branch, credential });
     } catch (error) {
-      throw new Refused(
-        `the push of ${branch} was refused: ${tail(scrub(describe(error), token))}`,
-      );
+      throw new Refused(describe(error));
     }
-    return head;
   }
 
   async function firstSubject(ctx: RunHostContext): Promise<string | undefined> {
