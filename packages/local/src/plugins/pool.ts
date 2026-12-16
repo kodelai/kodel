@@ -146,6 +146,19 @@ export class PluginProcessPool {
     }
   }
 
+  /**
+   * The process now running for exactly this key (same fingerprint, started, alive, not retiring), or none. Nothing is
+   * started and its idle time is not renewed: what a plugin asks for itself (`host.tools.changed()`) never keeps a
+   * process alive or brings back one started with other options or code.
+   */
+  running(key: PoolKey): PluginProcess | undefined {
+    const entry = this.entries.get(`${key.plugin}\u0000${key.project}`);
+    if (entry === undefined || entry.retiring || entry.fingerprint !== key.fingerprint)
+      return undefined;
+    const proc = entry.started;
+    return proc?.alive === true ? proc : undefined;
+  }
+
   private retire(name: string, entry: Entry): void {
     if (this.entries.get(name) === entry) this.entries.delete(name);
     entry.retiring = true;

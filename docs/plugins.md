@@ -570,6 +570,10 @@ A plugin with `"api": 2` (`docs/plans/plugin_api_design.md` until the guide is w
 - **Api 1 on Node 25 or later** has its network go through the node too (Node 25 closes it to the process): its
   `network` hosts and its options of `format: "url"` are checked, and a redirect may lead to any public https address
   (a log behind a storage host's link), without the `Authorization` of another origin.
+- **Dynamic tools** (`"dynamic_tools": true`): `host.tools.dynamic(fn)` gives the list, `host.tools.changed()` asks
+  for it again (`host.supports("tools.changed")`); the node reads and checks the list, serves it beside the manifest's
+  tools and tells live sessions (`docs/connectors.md`, "Tools that change"). A manifest that declares `dynamic_tools`
+  and a `setup` that never calls `host.tools.dynamic` stop the plugin (`PLUGIN_INVALID`).
 - **Errors** have one form both ways: `{ code, message, details?, retryable? }`. A plugin's own code is capitals, digits
   and `_` without `PLUGIN_`; a plain `Error` is `PLUGIN_FAILED`.
 - **The node's GitHub sign-in.** A plugin that works with GitHub declares `"credentials": ["github"]` in its manifest

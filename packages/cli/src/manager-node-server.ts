@@ -12,6 +12,7 @@
  */
 
 import {
+  type GatewayTool,
   PLUGIN_PROPOSAL_KINDS,
   PLUGIN_PROPOSAL_TEXT,
   type PluginProposalKind,
@@ -623,11 +624,28 @@ function servedConnectors(
   const allowed = (connector: string, rights: TokenRights) =>
     rightAllowed(rights, connectorRight(connector));
   const tools = served.tools.filter((tool) => allowed(tool.connector, token.snapshot.rights));
+  // The tools as last listed: a dynamic tool (part 8) that came later is checked against the token like the others.
+  let latest: readonly GatewayTool[] = served.tools;
+  const changes = served.changes;
   return {
     tools,
+    ...(changes === undefined
+      ? {}
+      : {
+          changes: {
+            on: changes.on,
+            tools: async () => {
+              latest = await changes.tools();
+              const access = await token.current();
+              return access === undefined
+                ? []
+                : latest.filter((tool) => allowed(tool.connector, access.rights));
+            },
+          },
+        }),
     gateway: {
       call: async (name, args, signal) => {
-        const tool = served.tools.find((candidate) => candidate.name === name);
+        const tool = latest.find((candidate) => candidate.name === name);
         const access = await token.current();
         if (tool === undefined || access === undefined || !allowed(tool.connector, access.rights)) {
           throw new Error(`${name} is not allowed for this token`);

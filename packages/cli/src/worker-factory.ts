@@ -219,6 +219,11 @@ export async function projectConnectorTools(
   const names: string[] = [];
   for (const c of await place.source.list(place.scope, o)) {
     if (c.facts.grant === undefined) continue;
+    // A plugin of dynamic tools (part 8) is named whole: its tools change while the session goes.
+    if (c.facts.dynamic === true) {
+      names.push(servedToolName("plugin", c.id, "*"));
+      continue;
+    }
     for (const t of await place.source.tools(c.id, place.scope, o))
       names.push(servedToolName(toolSourceKindOf(c.transport), c.id, t.name));
   }

@@ -25,6 +25,7 @@ import {
 import {
   type CallCtxWire,
   checkApi,
+  type DynamicToolDecl,
   optionDefaultsOf,
   PLUGIN_RUNTIME_LIMITS,
   PLUGIN_VERSION_REF,
@@ -36,6 +37,7 @@ import {
 } from "@kodel-ai/pipeline-core/plugins";
 import { runtimeAuthFor } from "../plugins/auth-service";
 import { preparedVersion } from "../plugins/dev";
+import { type DynamicKey, type DynamicToolsKeeper, dynamicTools } from "../plugins/dynamic-tools";
 import { defaultPluginHost } from "../plugins/host-script";
 import { fingerprintOf, PluginProcessPool } from "../plugins/pool";
 import { type CallRun, PluginCallError, PluginProcess, permissionsOf } from "../plugins/process";
@@ -73,10 +75,10 @@ export async function inspectToolsPlugin(
           (await preparedVersion(base, version[1] as string, Number(version[2]))).dir,
           version[1] as string,
         );
-  if (inspected.manifest.tools === undefined) {
+  if (inspected.manifest.tools === undefined && inspected.manifest.dynamic_tools !== true) {
     throw new KodelError(
       "PLUGIN_INVALID",
-      `plugin "${id}" declares no tools: a connector serves the tools surface of a plugin`,
+      `plugin "${id}" declares no tools: a connector serves the tools surface of a plugin (tools or dynamic_tools)`,
       undefined,
       { plugin: id },
     );
@@ -132,6 +134,8 @@ export interface PluginConnectInput {
   sandbox?: () => ProcessSandbox;
   /** The processes of api 2 plugins, shared by the connections of a node; the module's own by default. */
   pool?: PluginProcessPool;
+  /** The dynamic lists of those processes (part 8); the module's own by default. */
+  dynamic?: DynamicToolsKeeper;
   /**
    * The run of a call made on a run's step (plugin api 2, part 6): its working copy is the plugin's `ctx.run` while the
    * call goes. Absent (a manager, a session with no run): no call has a run.
@@ -286,6 +290,9 @@ async function connectApiTwo(
   const store = new PluginStore(input.base);
   const permissions = permissionsOf(manifest);
   const pool = input.pool ?? pluginPool;
+  const keeper = input.dynamic ?? dynamicTools;
+  const dynamic = manifest.dynamic_tools === true;
+  const fixed = (manifest.tools ?? []).map((tool) => tool.name);
   const bindings = input.runBindings ?? pluginRunBindings;
   const t = input.entry.transport as PluginTransport;
   const version = PLUGIN_VERSION_REF.exec(t.from);
@@ -311,7 +318,22 @@ async function connectApiTwo(
     fingerprint: fingerprintOf({ root, options: withSecrets, permissions, mode: sandbox.mode }),
     ...(input.stillApproved === undefined ? {} : { valid: input.stillApproved }),
   });
-  const make = (runtime: Awaited<ReturnType<typeof runtimeOf>>) => () =>
+  /** The key of the latest start: its options with the secrets of now (a secret the person sets starts it anew). */
+  let key = keyOf(options);
+  const listKey: DynamicKey = { plugin: input.id, project };
+  const surfaces = dynamic ? ["tools", "dynamic_tools"] : ["tools"];
+  // The list of the process a call runs on: asked first when that process did not give the one kept (it restarted).
+  const listOn = (proc: PluginProcess) =>
+    keeper.listedBy(listKey, proc)
+      ? Promise.resolve(keeper.current(listKey) ?? { tools: [], refused: [], at: 0 })
+      : keeper.ask(listKey, proc, fixed);
+  /** The key and the start of a process with the secrets and sign-ins of now. */
+  const startOf = async () => {
+    const runtime = await runtimeOf();
+    key = keyOf(runtime.options);
+    return { key, make: make(runtime) };
+  };
+  const make = (runtime: Awaited<ReturnType<typeof runtimeOf>>) => (): PluginProcess =>
     new PluginProcess({
       plugin: input.id,
       api: 2,
@@ -325,14 +347,28 @@ async function connectApiTwo(
       permissions,
       optionDefaults: optionDefaultsOf(manifest.options),
       project: { id: project, repos: [] },
-      surfaces: ["tools"],
-      serve: ["tools"],
-      tools: (manifest.tools ?? []).map((tool) => tool.name),
+      surfaces,
+      serve: surfaces,
+      tools: fixed,
+      ...(dynamic
+        ? {
+            // Asked again only on the process that runs now with this very start: never one started for it.
+            onToolsChanged: () =>
+              keeper.changed(listKey, async () => {
+                const proc = pool.running(key);
+                if (proc !== undefined) await keeper.ask(listKey, proc, fixed, true);
+              }),
+          }
+        : {}),
       sandbox,
       nodeEnv: { ...process.env, ...(input.env ?? {}) },
       // `ctx.run.*`: a method finds the run of the call the node made, never one the plugin names.
       hostMethods: runHostMethods((call) => bindings.resolve(call)),
-      features: [...RUN_HOST_FEATURES, "auth"],
+      features: [
+        ...RUN_HOST_FEATURES,
+        "auth",
+        ...(dynamic ? ["tools.dynamic", "tools.changed"] : []),
+      ],
       ...(input.onLog === undefined ? {} : { onLog: input.onLog }),
     });
   /**
@@ -365,24 +401,62 @@ async function connectApiTwo(
   return {
     id: input.id,
     async listTools() {
-      return pluginTools(manifest);
+      if (!dynamic) return pluginTools(manifest);
+      // The static tools stay served when the list cannot be read: the list's fault is its own.
+      const list = await startOf()
+        .then((start) => pool.use(start.key, start.make, listOn))
+        .catch(() => undefined);
+      return [...pluginTools(manifest), ...dynamicConnectorTools(list?.tools ?? [])];
     },
+    ...(dynamic
+      ? { servesNow: (tool: string) => servesDynamic(keeper.current(listKey), tool) }
+      : {}),
     async callTool(tool, args, o) {
       let bound: Awaited<ReturnType<typeof bindRun>>;
       try {
-        const runtime = await runtimeOf();
         bound = await bindRun(o.run);
-        const result = (await pool.use(keyOf(runtime.options), make(runtime), (proc) =>
-          proc.call(
-            "tools.call",
-            { name: tool, args },
+        const runOf = bound === undefined ? {} : { run: bound.run, ctx: bound.ctx };
+        const start = await startOf();
+        const result = (await pool.use(start.key, start.make, async (proc) => {
+          if (!dynamic || timeouts.has(tool)) {
+            return proc.call(
+              "tools.call",
+              { name: tool, args },
+              {
+                timeoutMs: Math.min(o.timeoutMs, timeouts.get(tool) ?? o.timeoutMs),
+                signal: o.signal,
+                ...runOf,
+              },
+            );
+          }
+          // A dynamic tool goes to the `call` of the last list this process gave: asked first on a new process.
+          const decl = (await listOn(proc)).tools.find((t) => t.name === tool);
+          if (decl === undefined) {
+            throw new PluginCallError(
+              "PLUGIN_INVALID",
+              `plugin "${input.id}" no longer lists the tool ${tool}: its dynamic list changed`,
+            );
+          }
+          const checked = validateOptions(decl.input, args);
+          if (!checked.ok) {
+            throw new PluginCallError(
+              "INVALID_ARGUMENTS",
+              `the arguments do not fit ${tool}: ${checked.issues.join("; ")}`,
+            );
+          }
+          return proc.call(
+            "tools.dynamic.call",
+            { name: tool, args: checked.options },
             {
-              timeoutMs: Math.min(o.timeoutMs, timeouts.get(tool) ?? o.timeoutMs),
+              timeoutMs: Math.min(
+                o.timeoutMs,
+                Math.min((decl.timeout_s ?? 60) * 1000, PLUGIN_RUNTIME_LIMITS.toolMaxMs),
+              ),
               signal: o.signal,
-              ...(bound === undefined ? {} : { run: bound.run, ctx: bound.ctx }),
+              ...runOf,
             },
-          ),
-        )) as ConnectorCallResult;
+          );
+        })) as ConnectorCallResult;
         return {
           content: Array.isArray(result?.content) ? result.content : [],
           ...(result?.isError === true ? { isError: true } : {}),
@@ -404,6 +478,19 @@ async function connectApiTwo(
     },
   };
 }
+
+/** The tools of a dynamic list as a connector lists them (never `explicit`: section 9). */
+export const dynamicConnectorTools = (tools: readonly DynamicToolDecl[]): ConnectorTool[] =>
+  tools.map((t) => ({
+    name: t.name,
+    description: t.description,
+    input_schema: t.input as unknown as Record<string, unknown>,
+    ...(t.read_only === undefined ? {} : { read_only: t.read_only }),
+    dynamic: true,
+  }));
+
+const servesDynamic = (list: { tools: readonly DynamicToolDecl[] } | undefined, tool: string) =>
+  list?.tools.some((t) => t.name === tool) === true;
 
 /** The codes of a plugin process that did not start or died: the connector is unavailable, not the call wrong. */
 const NOT_STARTED = new Set<string>(["PLUGIN_FAILED", "PLUGIN_INVALID", "PLUGIN_API_UNSUPPORTED"]);
