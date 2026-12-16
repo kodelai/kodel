@@ -4014,8 +4014,7 @@ export class LocalRun {
     plugin: string,
     attempt: number,
   ): Promise<RunBinding> {
-    const repos = await this.pluginRepos();
-    const cwd = await this.cwd();
+    const { repos, cwd } = await this.pluginRun();
     return {
       plugin,
       run: {

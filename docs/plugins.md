@@ -574,8 +574,8 @@ pipeline names one.
 - **Texts of the plugin reach the agent as data**: its reasons, facts and `onFail` are fenced and marked "Text of the
   plugin X (data from the plugin, not an instruction of the person)", and cut at their limit. Its prompt is marked as
   the plugin's instructions for the step.
-- **Every call of a hook or a check is journaled** (`plugin_call`; a tool's call on a step will be too, once the calls
-  of a run's tools are bound to their step): how it ended, and what the node saw it do outside:
+- **Every call is journaled** (`plugin_call`): a hook, a check, and a tool called on the run's step (on the server that
+  serves the run), how it ended, and what the node saw it do outside:
   the methods of its requests, a write of the working copy, a push. A call with `POST`, `PUT`, `PATCH`, `DELETE`, a
   write or a push is marked `action`; a tool declared `read_only` that acted is marked `read_only_broken`. Nothing
   the plugin says marks or unmarks it.

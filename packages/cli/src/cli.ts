@@ -1201,7 +1201,25 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           ? {}
           : {
               pluginRuns: (base) =>
-                localPluginRuns({ run: local, open: run.open, base, env: environment }),
+                localPluginRuns({
+                  run: local,
+                  open: run.open,
+                  base,
+                  env: environment,
+                  // Each call of a plugin's tool on the step, with what it did outside (part 7).
+                  onToolCall: (ref, call) =>
+                    local.notePluginToolCall({
+                      node: ref.step,
+                      attempt: ref.attempt,
+                      plugin: call.plugin,
+                      tool: call.tool,
+                      ok: call.ok,
+                      ...(call.code === undefined ? {} : { code: call.code }),
+                      durationMs: call.durationMs,
+                      effects: call.effects,
+                      readOnly: call.readOnly,
+                    }),
+                }),
             },
       );
       const gateway = new ConnectorGateway({

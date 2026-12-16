@@ -159,6 +159,34 @@ describe("papi6 a plugin's tool on a run's step gets its run", () => {
     expect(await runs({ id: "r-1", attempt: 2, step: "impl" })).toBeUndefined();
   });
 
+  test("papi7_a_tool_call_on_the_step_is_told_with_its_step_and_attempt", async () => {
+    const state = { status: "running" as RunStatus, open: [{ slug: "impl", attempt: 2 }] };
+    const { run, open } = fakeRun(state);
+    const told: unknown[] = [];
+    const runs = localPluginRuns({
+      run,
+      open,
+      base: top,
+      env: {},
+      sandbox: () => disk,
+      credential: async () => undefined,
+      onToolCall: async (ref, call) => {
+        told.push({ ref, call });
+      },
+    });
+    const got = await runs({ id: "r-1", attempt: 2, step: "impl" });
+    const call = {
+      plugin: "docs",
+      tool: "fix",
+      ok: true,
+      durationMs: 3,
+      effects: { methods: ["POST"], wrote: false, pushed: false },
+      readOnly: true,
+    };
+    await got?.onToolCall?.(call);
+    expect(told).toEqual([{ ref: { id: "r-1", attempt: 2, step: "impl" }, call }]);
+  });
+
   test("papi6_push_of_a_call_comes_from_its_step_in_the_pinned_pipeline", async () => {
     const state = {
       status: "running" as RunStatus,

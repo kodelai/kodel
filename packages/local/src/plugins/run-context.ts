@@ -10,12 +10,30 @@ import {
   type RunStatus,
   stepAllowsPush,
 } from "@kodel-ai/pipeline-core";
+import type { CallEffects } from "@kodel-ai/pipeline-core/plugins";
 import { githubToken } from "../github-credential";
 import { commandSandbox } from "../sandbox";
 import type { RunAction, RunBinding, RunRepoBinding } from "./run-access";
 
-/** What a run gives a plugin's call: all of its binding but the plugin's own id and permissions. */
-export type PluginRunContext = Omit<RunBinding, "plugin" | "permissions" | "narrowed">;
+/** One call of a plugin's tool on a run's step, as the node saw it (part 7): for the run's journal (`plugin_call`). */
+export interface PluginToolCallRecord {
+  plugin: string;
+  tool: string;
+  ok: boolean;
+  code?: string;
+  durationMs: number;
+  effects: CallEffects;
+  /** The manifest declares the tool `read_only`. */
+  readOnly: boolean;
+}
+
+/**
+ * What a run gives a plugin's call: all of its binding but the plugin's own id and permissions, and where the call is
+ * journaled once it ends.
+ */
+export type PluginRunContext = Omit<RunBinding, "plugin" | "permissions" | "narrowed"> & {
+  onToolCall?: (call: PluginToolCallRecord) => Promise<void>;
+};
 
 /** The run of a call by the step it is made on; undefined when that step is not the run's, or not open now. */
 export type PluginRunResolver = (ref: ConnectorCallRun) => Promise<PluginRunContext | undefined>;
@@ -43,6 +61,8 @@ export interface LocalPluginRunsInput {
   credential?: (name: string) => Promise<string | undefined>;
   /** Told of each change a plugin made in the run's working copy, with the step of its call (the run's journal). */
   onAction?: (ref: ConnectorCallRun, action: RunAction) => void | Promise<void>;
+  /** Told of each call of a plugin's tool on the run's step once it ended, with what it did outside (part 7). */
+  onToolCall?: (ref: ConnectorCallRun, call: PluginToolCallRecord) => Promise<void>;
 }
 
 /**
@@ -89,6 +109,12 @@ export function localPluginRuns(input: LocalPluginRunsInput): PluginRunResolver 
       ...(input.onAction === undefined
         ? {}
         : { onAction: (action: RunAction) => input.onAction?.(ref, action) }),
+      ...(input.onToolCall === undefined
+        ? {}
+        : {
+            onToolCall: (call: PluginToolCallRecord) =>
+              input.onToolCall?.(ref, call) ?? Promise.resolve(),
+          }),
     };
   };
 }
