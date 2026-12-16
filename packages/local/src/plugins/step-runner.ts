@@ -422,12 +422,23 @@ export async function runStepChecks(
   if (prepared.error !== undefined) {
     return { broken: `the step of the plugin ${plugin} cannot go on: ${prepared.error}` };
   }
-  // Read again here, whatever the journal says: a step with nothing that checks it is never passed.
-  if ((prepared.checks ?? []).length === 0 && c.authorChecks === 0) {
+  // Read again here, whatever the journal says: what runs is what the plugin may name, and a step with nothing that
+  // checks it is never passed.
+  const owner = deps.steps.manifest(plugin);
+  if (owner === undefined) return { broken: `the plugin ${plugin} is not given to this project` };
+  let checks: StepCheck[];
+  try {
+    checks = readStepChecks(owner, deps.registry, prepared.checks ?? []).checks;
+  } catch (error) {
+    return {
+      broken: `the checks kept for the step of the plugin ${plugin} cannot be used: ${message(error)}`,
+    };
+  }
+  if (checks.length === 0 && c.authorChecks === 0) {
     return { broken: `the step of the plugin ${plugin} has no checks: nothing can close it` };
   }
   const failures: { kind: string; reason: string; facts?: unknown }[] = [];
-  for (const check of prepared.checks ?? []) {
+  for (const check of checks) {
     if (pluginOfKind(check.kind) !== undefined) {
       const r = await runPluginCheck(deps, {
         kind: check.kind,
