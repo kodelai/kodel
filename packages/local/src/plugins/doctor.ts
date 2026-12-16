@@ -10,6 +10,7 @@ import { readGitHubCredential } from "../github-credential";
 import { readProjectSettings } from "../project-settings";
 import { type PluginPlace, type PluginStatus, pluginStatuses } from "./admin";
 import { defaultPluginHost } from "./host-script";
+import { findNode, MIN_NODE_V2 } from "./process";
 import { pluginTracker } from "./tracker";
 
 export type PluginProblemKind =
@@ -97,8 +98,18 @@ export async function pluginDoctor(
         message: "it uses the node's GitHub sign-in, and the node is not signed in to GitHub",
       });
     }
+    let noNode = false;
+    if (s.api === 2) {
+      try {
+        findNode(env as NodeJS.ProcessEnv, MIN_NODE_V2);
+      } catch (e) {
+        noNode = true;
+        // No Node to run it is a plugin that cannot be used, said with the Node to install.
+        problems.push({ kind: "broken", message: e instanceof Error ? e.message : String(e) });
+      }
+    }
     let verified: boolean | undefined;
-    if (s.state === "trusted") {
+    if (s.state === "trusted" && !noNode) {
       try {
         const found = options.verify
           ? await options.verify(s)

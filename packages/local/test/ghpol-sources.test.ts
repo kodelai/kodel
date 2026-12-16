@@ -118,6 +118,38 @@ describe("ghpol the node's policies in the task service and the daemon", () => {
 });
 
 describe("ghpol doctor", () => {
+  test("papi3_doctor_says_which_node_a_plugin_of_api_2_needs", async () => {
+    // KODEL_NODE is a Node 22 stand-in: a script that answers --version as Node 22 does
+    const fake = join(state, "node22");
+    await writeFile(fake, "#!/bin/sh\necho v22.22.3\n", { mode: 0o755 });
+    const env = { ...process.env, KODEL_STATE_DIR: state, KODEL_NODE: fake };
+    await mkdir(join(root, ".kodel"), { recursive: true });
+    const dir = writePlugin(
+      join(state, "plugins", "local", "jira"),
+      "jira",
+      trackerSource("return { tasks: [], truncated: false, problems: [] };"),
+      {
+        api: 2,
+        tasks: {
+          capabilities: {
+            subtasks: false,
+            runs: "none",
+            comment: "none",
+            fields: false,
+            priority: false,
+            types: false,
+          },
+        },
+      },
+    );
+    const place = await pluginPlace(root, env);
+    await addPluginSource(place, { folder: dir, prefix: "JR" });
+    const report = await pluginDoctor(place, { env, verify: async () => [] });
+    const node = report.plugins[0]?.problems.find((p) => p.message.includes("Node 25"));
+    expect(node?.kind).toBe("broken");
+    expect(node?.message).toContain("install Node 25+");
+  });
+
   test("ghpol_doctor_names_untrusted_secrets_and_sign_in", async () => {
     const env = { ...process.env, KODEL_STATE_DIR: state };
     await mkdir(join(root, ".kodel"), { recursive: true });
