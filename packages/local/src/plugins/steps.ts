@@ -212,7 +212,11 @@ class LocalPluginSteps implements PluginSteps {
         // Its setup handles its tools too: they are named so that it may, and served by the connector's process.
         tools: (p.manifest.tools ?? []).map((x) => x.name),
         checks: (p.manifest.checks ?? []).map((x) => x.name),
-        steps: (p.manifest.steps ?? []).filter((x) => x.disabled === undefined).map((x) => x.name),
+        // Every step it declares may be defined; those this kodel turned off need not be (a base it does not know).
+        steps: (p.manifest.steps ?? []).map((x) => x.name),
+        stepsOff: (p.manifest.steps ?? [])
+          .filter((x) => x.disabled !== undefined)
+          .map((x) => x.name),
         sandbox,
         nodeEnv: { ...process.env, ...this.o.env },
         hostMethods: runHostMethods((call) => this.bindings.resolve(call)),

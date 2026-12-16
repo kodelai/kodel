@@ -3909,6 +3909,7 @@ export class LocalRun {
     if (gathered && effect.kind === "agent") return this.reviewFacts(effect, signal);
     if (gathered && (effect.kind === "pr_current" || effect.kind === "ci_green")) {
       const verdict = await this.codeCheck(effect.kind, effect.params, signal);
+      if ("broken" in verdict) return { kind: "broken", reason: verdict.broken };
       return { kind: "verdict", verdict: { passed: verdict.passed, reason: verdict.reason } };
     }
     if (gathered && effect.kind === PLUGIN_STEP_CHECK) return this.pluginStepFacts(effect, signal);
@@ -3939,11 +3940,10 @@ export class LocalRun {
     kind: "pr_current" | "ci_green",
     params: Record<string, unknown>,
     signal: AbortSignal,
-  ): Promise<{ passed: boolean; reason: string }> {
+  ): Promise<{ passed: boolean; reason: string } | { broken: string }> {
     const code = this.host.options.codeTools?.checkCode;
-    if (code === undefined) {
-      return { passed: false, reason: `this node has no code host for a check ${kind}` };
-    }
+    // Not the agent's to fix: the run waits for the person.
+    if (code === undefined) return { broken: `this node has no code host for a check ${kind}` };
     const state = await this.state();
     return code(kind, await this.hostContext(signal), params, state.baseBranch);
   }

@@ -151,6 +151,15 @@ describe("papi7 the host script serves steps and checks", () => {
     });
   }, 20_000);
 
+  test("papi7_a_step_this_kodel_turned_off_need_not_be_defined_and_may_be", async () => {
+    const without = start(PLUGIN.replace('host.steps.define("bare", agentStep({}));', ""));
+    expect((await without("initialize", init({ steps_off: ["bare"] }))).result).toMatchObject({
+      provides: { steps: ["fix"] },
+    });
+    const withIt = start(PLUGIN);
+    expect((await withIt("initialize", init({ steps_off: ["bare"] }))).result).toBeDefined();
+  }, 20_000);
+
   test("papi7_a_process_that_serves_tools_takes_the_setup_of_steps_as_it_is", async () => {
     const rpc = start(PLUGIN);
     const r = await rpc(

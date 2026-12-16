@@ -379,6 +379,62 @@ describe("papi7 checks of a plugin on a step", () => {
     });
   });
 
+  test("papi7_an_author_listed_check_gets_its_params_with_their_defaults", async () => {
+    const h = harness((method, params) => {
+      if (method === "checks.run") {
+        expect(params.params).toEqual({ severity: "error" });
+        return { passed: true };
+      }
+      return { none: true };
+    });
+    expect(
+      await runPluginCheck(h.deps, {
+        kind: "analyzer.clean",
+        params: {},
+        node: "lint",
+        attempt: 1,
+        signal,
+      }),
+    ).toEqual({ passed: true });
+    expect(
+      await runPluginCheck(h.deps, {
+        kind: "analyzer.clean",
+        params: { colour: "red" },
+        node: "lint",
+        attempt: 1,
+        signal,
+      }),
+    ).toEqual({ error: expect.stringMatching(/colour/) });
+  });
+
+  test("papi7_a_check_run_again_on_one_attempt_is_one_round", async () => {
+    const h = harness(stepWith(() => ({ passed: false, reason: "dirty" })));
+    await runStepChecks(h.deps, { ...at, visitAttempts: [1], signal });
+    const again = await runStepChecks(h.deps, { ...at, visitAttempts: [1], signal });
+    expect(again).toMatchObject({ passed: false });
+  });
+
+  test("papi7_a_stopped_preparation_keeps_nothing", async () => {
+    const stop = new AbortController();
+    const h = harness(() => {
+      stop.abort();
+      throw new Error("aborted");
+    });
+    await expect(prepareStep(h.deps, { ...at, signal: stop.signal })).rejects.toThrow("aborted");
+    expect(h.journal.some((r) => r.event === "plugin_step_prepared")).toBe(false);
+  });
+
+  test("papi7_a_node_without_a_code_host_stops_for_the_person", async () => {
+    const h = harness(
+      (method) =>
+        method === "steps.checks" ? { value: [{ kind: "pr_current" }] } : { none: true },
+      async () => ({ broken: "this node has no code host for a check pr_current" }),
+    );
+    expect(await runStepChecks(h.deps, { ...at, visitAttempts: [1], signal })).toEqual({
+      broken: "this node has no code host for a check pr_current",
+    });
+  });
+
   test("papi7_a_check_of_a_plugin_not_given_to_the_project_is_no_verdict", async () => {
     const h = harness(() => ({ passed: true }));
     const r = await runPluginCheck(h.deps, {

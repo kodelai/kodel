@@ -400,6 +400,10 @@ describe("papi7 checks of the code host", () => {
     expect("pending" in judgeCiGreen(HEAD, none, {}, 10)).toBe(true);
     expect(judgeCiGreen(HEAD, none, {}, 200)).toMatchObject({ passed: false });
     expect(judgeCiGreen(HEAD, none, { no_ci: "pass" }, 200)).toMatchObject({ passed: true });
+    // a short wait bounds the wait for a first check
+    expect(judgeCiGreen(HEAD, none, { no_ci: "pass", wait_s: 60 }, 60)).toMatchObject({
+      passed: true,
+    });
   });
 
   test("papi7_code_checks_are_kinds_of_every_registry", () => {

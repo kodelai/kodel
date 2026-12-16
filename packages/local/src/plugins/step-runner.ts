@@ -17,6 +17,7 @@ import type { JournalRecord, Registry, RunEvent } from "@kodel-ai/pipeline-core"
 import {
   agentToolName,
   type CallEffects,
+  checkParams,
   emptyEffects,
   isAction,
   PLUGIN_STEP_LIMITS,
@@ -50,7 +51,7 @@ export interface StepRunnerDeps {
     kind: string,
     params: Record<string, unknown>,
     signal: AbortSignal,
-  ): Promise<{ passed: boolean; reason: string }>;
+  ): Promise<{ passed: boolean; reason: string } | { broken: string }>;
   /**
    * A `command` check a plugin's step gives: the plugin's own command, run as `ctx.run.exec` runs it (its `exec`
    * permission, the run's sandbox, a copy of the working copy), never as an author's check command. `effects` is marked
@@ -270,6 +271,8 @@ export async function prepareStep(
               }
             : { prompt: text, checks: list };
       } catch (error) {
+        // A call stopped from outside (the work was stopped) says nothing about the plugin: nothing is kept.
+        if (c.signal.aborted) throw error;
         prepared = { error: message(error) };
       }
     }
@@ -313,6 +316,11 @@ export async function runPluginCheck(
   if (manifest === undefined || decl === undefined) {
     return { error: `the plugin ${plugin} with the check ${c.kind} is not given to this project` };
   }
+  // The check's own parameters, by its schema with its defaults, whoever lists it: a hook (read already) or an author.
+  const fitted = checkParams(decl, c.params);
+  if (!fitted.ok)
+    return { error: `the params of ${c.kind} do not fit it: ${fitted.issues.join("; ")}` };
+  const params = fitted.params;
   const timeoutMs =
     Math.min(
       c.timeout_s ?? decl.timeout_s ?? PLUGIN_STEP_LIMITS.checkTimeoutS.default,
@@ -331,7 +339,7 @@ export async function runPluginCheck(
           deps.steps.call(
             plugin,
             "checks.run",
-            { name: decl.name, params: c.params },
+            { name: decl.name, params },
             {
               timeoutMs,
               signal: c.signal,
@@ -503,16 +511,21 @@ export async function runStepChecks(
         ...(r.facts === undefined ? {} : { facts: r.facts }),
       });
       if (check.max_rounds !== undefined) {
-        const failed = (await deps.journal()).filter(
-          (x) =>
-            x.event === "plugin_check" &&
-            x.node === c.node &&
-            x.kind === check.kind &&
-            x.passed === false &&
-            x.error === undefined &&
-            typeof x.attempt === "number" &&
-            c.visitAttempts.includes(x.attempt),
-        ).length;
+        // Rounds are attempts: a check run again on one attempt (a restart) is one round.
+        const failed = new Set(
+          (await deps.journal())
+            .filter(
+              (x) =>
+                x.event === "plugin_check" &&
+                x.node === c.node &&
+                x.kind === check.kind &&
+                x.passed === false &&
+                x.error === undefined &&
+                typeof x.attempt === "number" &&
+                c.visitAttempts.includes(x.attempt),
+            )
+            .map((x) => x.attempt),
+        ).size;
         if (failed >= check.max_rounds) {
           return {
             broken: `the check ${check.kind} did not pass in ${failed} rounds (its max_rounds is ${check.max_rounds}): the person decides. Last: ${r.reason}`,
@@ -525,6 +538,7 @@ export async function runStepChecks(
       check.kind === "command"
         ? await runCommand(deps, plugin, c, check.params)
         : await deps.builtin(check.kind, check.params, c.signal);
+    if ("broken" in r) return { broken: r.broken };
     if (r.passed) continue;
     failures.push({ kind: check.kind, reason: r.reason });
     break;

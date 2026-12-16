@@ -62,6 +62,10 @@ export const NOT_A_SIGN_OF_LIFE: readonly string[] = [
   "manager_command",
   "repo_added",
   "repo_requested",
+  // The node's own records of a plugin's step and its checks: a long wait for CI is not the agent at work.
+  "plugin_step_prepared",
+  "plugin_call",
+  "plugin_check",
 ];
 
 const WAIT_EVENTS: Record<string, RunDecision["kind"]> = {

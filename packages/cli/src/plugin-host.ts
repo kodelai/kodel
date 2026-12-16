@@ -92,6 +92,7 @@ const stepDefs = new Map<string, Record<string, unknown>>();
 let declaredTools: string[] = [];
 let declaredChecks: string[] = [];
 let declaredSteps: string[] = [];
+let stepsOff: string[] = [];
 let declaredEnv: string[] = [];
 let declaredCredentials: string[] = [];
 // Calls of the plugin to Kodel, by their string id; Kodel answers each on stdin.
@@ -459,6 +460,7 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
   declaredTools = Array.isArray(params.tools) ? (params.tools as string[]) : [];
   declaredChecks = Array.isArray(params.checks) ? (params.checks as string[]) : [];
   declaredSteps = Array.isArray(params.steps) ? (params.steps as string[]) : [];
+  stepsOff = Array.isArray(params.steps_off) ? (params.steps_off as string[]) : [];
   protocol = params.protocol === 2 ? 2 : 1;
   netThroughNode = protocol === 2 || params.net === "node";
   if (protocol === 2) {
@@ -618,7 +620,7 @@ function checkProvided(surfaces: string[]): void {
     }
   }
   if (surfaces.includes("steps")) {
-    const missing = declaredSteps.filter((n) => !stepDefs.has(n));
+    const missing = declaredSteps.filter((n) => !stepDefs.has(n) && !stepsOff.includes(n));
     if (missing.length > 0) {
       throw Object.assign(
         new Error(`the plugin does not define the steps ${missing.join(", ")} (host.steps.define)`),

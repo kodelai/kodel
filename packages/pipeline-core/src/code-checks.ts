@@ -165,7 +165,12 @@ export function judgeCiGreen(
     })),
   };
   if (checks.length === 0) {
-    if (waitedS < CI_GREEN_NO_CHECKS_S) return { pending: true, facts };
+    // A shorter wait of the check bounds the wait for a first check too, so `no_ci` is reachable.
+    const firstWaitS = Math.min(
+      CI_GREEN_NO_CHECKS_S,
+      typeof params.wait_s === "number" ? params.wait_s : CI_GREEN_WAIT_S.default,
+    );
+    if (waitedS < firstWaitS) return { pending: true, facts };
     return params.no_ci === "pass"
       ? { passed: true, reason: "", facts }
       : { passed: false, reason: `no check ran on ${short(head)}`, facts };

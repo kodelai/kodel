@@ -104,6 +104,8 @@ export interface InitializeV2Params {
   /** The checks and steps the manifest declares that this process must handle (`host.checks.handle`, `steps.define`). */
   checks?: string[];
   steps?: string[];
+  /** Of `steps`, those this kodel turned off (an open enumeration it does not know): defining them is optional. */
+  steps_off?: string[];
   project: ProjectWire;
   prefix?: string;
 }

@@ -245,6 +245,8 @@ export interface PluginProcessOptions {
   /** Api 2: the checks and the steps the manifest declares, which the plugin must handle and define. */
   checks?: string[];
   steps?: string[];
+  /** Of `steps`, those this kodel turned off: the plugin may define them, nothing calls them. */
+  stepsOff?: string[];
   /** The git remotes of the project's checkout, given to the plugin as `host.project.repos`. */
   repos?: ProjectRepo[];
   /** The prefix of the task source the plugin serves (`ABC` of `ABC-12`), which its keys must carry. */
@@ -460,6 +462,7 @@ export class PluginProcess {
           ...(o.tools === undefined ? {} : { tools: o.tools }),
           ...(o.checks === undefined ? {} : { checks: o.checks }),
           ...(o.steps === undefined ? {} : { steps: o.steps }),
+          ...(o.stepsOff === undefined ? {} : { steps_off: o.stepsOff }),
           project: o.project ?? { id: "", repos: [] },
           inline_bytes: PLUGIN_FETCH_LIMITS.inlineBytes,
           ...(o.prefix === undefined ? {} : { prefix: o.prefix }),

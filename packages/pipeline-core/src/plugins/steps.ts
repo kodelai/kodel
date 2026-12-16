@@ -102,8 +102,9 @@ export function checkParams(
 
 /** What the agent of a step is told before it has the plugin's prompt (and what a host without plugins says). */
 export const pluginStepPlaceholder = (plugin: string, step: PluginStepDecl): string =>
-  `This is the step "${step.title ?? step.name}" of the plugin ${plugin}. Its instructions come from the plugin; ` +
-  "if they are missing here, the plugin could not give them: say so in your summary and complete the step.";
+  `Do the step "${step.title ?? step.name}" of the plugin ${plugin}` +
+  (step.description === undefined ? "." : `: ${step.description}`) +
+  " Its checks decide when it is done.";
 
 /** The node handler of a kind of step a plugin declares. */
 export function pluginStepHandler(plugin: string, step: PluginStepDecl): NodeHandler {
