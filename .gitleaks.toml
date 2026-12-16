@@ -86,3 +86,12 @@ regexes = ['''sk-test-abcd1234''', '''AKIAABCDEFGHIJKLMNOP''', '''abcdef012345''
 [[allowlists]]
 description = "The public key of the desktop app's updater: public by design"
 paths = ['''^apps/desktop/updater-key\.pub$''']
+
+[[allowlists]]
+description = "A made-up token the settings must refuse to keep as a value (TASK-9W9E)"
+condition = "AND"
+paths = [
+  '''^packages/pipeline-core/test/settings-catalog\.test\.ts$''',
+  '''^packages/local/test/settings-service\.test\.ts$''',
+]
+regexes = ['''ghp_0123456789abcdefghijABCDEFGHIJ012345''']
