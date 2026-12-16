@@ -9,6 +9,7 @@ import { mkdir } from "node:fs/promises";
 import {
   type CatalogEntry,
   type ConnectorCallResult,
+  type ConnectorCallRun,
   type ConnectorTool,
   fillSecrets,
   KodelError,
@@ -35,7 +36,7 @@ export interface McpConnection {
   callTool(
     tool: string,
     args: Record<string, unknown>,
-    o: { signal: AbortSignal; timeoutMs: number },
+    o: { signal: AbortSignal; timeoutMs: number; run?: ConnectorCallRun },
   ): Promise<ConnectorCallResult>;
   close(): Promise<void>;
 }

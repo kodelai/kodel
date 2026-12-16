@@ -1,0 +1,94 @@
+/**
+ * The run of a plugin's tool called on a run's step (plugin api 2, part 6): what the server that serves the run gives
+ * the call besides the plugin's own facts. The step and its attempt come from the run's state as the gateway reads it,
+ * never from the agent's arguments; the step's `push` from the run's pinned pipeline (`stepAllowsPush`).
+ */
+import {
+  type ConnectorCallRun,
+  type PipelineSpec,
+  type ProcessSandbox,
+  type RunStatus,
+  stepAllowsPush,
+} from "@kodel-ai/pipeline-core";
+import { githubToken } from "../github-credential";
+import { commandSandbox } from "../sandbox";
+import type { RunAction, RunBinding, RunRepoBinding } from "./run-access";
+
+/** What a run gives a plugin's call: all of its binding but the plugin's own id and permissions. */
+export type PluginRunContext = Omit<RunBinding, "plugin" | "permissions" | "narrowed">;
+
+/** The run of a call by the step it is made on; undefined when that step is not the run's, or not open now. */
+export type PluginRunResolver = (ref: ConnectorCallRun) => Promise<PluginRunContext | undefined>;
+
+/** What the resolver reads of the run (`LocalRun`). */
+export interface PluginRunSource {
+  readonly runId: string;
+  pinnedPipeline(): Promise<{ spec: PipelineSpec }>;
+  state(): Promise<{ status: RunStatus }>;
+  pluginRun(): Promise<{ cwd: string; task?: string; repos: RunRepoBinding[] }>;
+}
+
+export interface LocalPluginRunsInput {
+  /** The run the server's agent works: a call names no other. */
+  run: PluginRunSource;
+  /** The steps an agent works now, with their attempts (what the gateway checks a call against). */
+  open(): Promise<{ slug: string; attempt: number }[]>;
+  /** The node's state base: its sandbox settings and its sign-in to GitHub. */
+  base: string;
+  /** The node's environment: the sandbox's mode, and `PATH` and the locale given to a command. */
+  env: Record<string, string | undefined>;
+  /** The sandbox of an area; the node's (`commandSandbox`) by default. */
+  sandbox?: (area: string) => ProcessSandbox;
+  /** The node's sign-in of a name; GitHub's by default. */
+  credential?: (name: string) => Promise<string | undefined>;
+  /** Told of each change a plugin made in the run's working copy, with the step of its call (the run's journal). */
+  onAction?: (ref: ConnectorCallRun, action: RunAction) => void | Promise<void>;
+}
+
+/**
+ * The resolver of a server that serves one run. A call gets the run only while its step is open with the attempt the
+ * gateway read and the run is going, and loses it (`live`, `PLUGIN_NO_RUN`) as soon as either stops being true.
+ */
+export function localPluginRuns(input: LocalPluginRunsInput): PluginRunResolver {
+  let made: ((area: string) => ProcessSandbox) | undefined;
+  const sandboxOf =
+    input.sandbox ??
+    ((area: string) => {
+      made ??= commandSandbox({ stateBase: input.base, env: input.env });
+      return made(area);
+    });
+  const credential =
+    input.credential ??
+    (async (name: string) => (name === "github" ? await githubToken(input.base) : undefined));
+  const isOpen = async (ref: ConnectorCallRun): Promise<boolean> => {
+    const [state, open] = await Promise.all([input.run.state(), input.open()]);
+    return (
+      state.status === "running" &&
+      open.some((s) => s.slug === ref.step && s.attempt === ref.attempt)
+    );
+  };
+  return async (ref) => {
+    if (ref.id !== input.run.runId) return undefined;
+    if (!(await isOpen(ref))) return undefined;
+    const [{ spec }, where] = await Promise.all([
+      input.run.pinnedPipeline(),
+      input.run.pluginRun(),
+    ]);
+    return {
+      run: {
+        id: ref.id,
+        attempt: ref.attempt,
+        ...(where.task === undefined ? {} : { task: where.task }),
+      },
+      repos: where.repos,
+      step: { slug: ref.step, push: stepAllowsPush(spec, ref.step) },
+      sandbox: () => sandboxOf(where.cwd),
+      live: () => isOpen(ref),
+      credential,
+      env: input.env,
+      ...(input.onAction === undefined
+        ? {}
+        : { onAction: (action: RunAction) => input.onAction?.(ref, action) }),
+    };
+  };
+}

@@ -209,7 +209,17 @@ export class ConnectorGateway {
       const opened = this.channel(parsed.connector);
       const channel = await opened;
       try {
-        result = redactDeep(await channel.call(parsed.tool, args, o(signal)));
+        // A plugin's tool called on the one open step of a run gets that run (`ctx.run`), as the run's state says.
+        const run =
+          served.kind === "plugin" && this.input.run !== undefined && step !== undefined
+            ? { id: this.input.run.id, attempt: step.attempt, step: step.slug }
+            : undefined;
+        result = redactDeep(
+          await channel.call(parsed.tool, args, {
+            ...o(signal),
+            ...(run === undefined ? {} : { run }),
+          }),
+        );
       } catch (error) {
         // A connector that went away (its process ended, its server is gone) is closed and opened again at the next
         // call; a tool that is not served is a refusal of that tool, and the channel stays.
