@@ -26,7 +26,7 @@ import {
   type TaskSchema,
   type TaskSummary,
 } from "@kodel-ai/pipeline-core";
-import { manifestSurfaces, pluginKind } from "@kodel-ai/pipeline-core/plugins";
+import { checkApi, manifestSurfaces, pluginKind } from "@kodel-ai/pipeline-core/plugins";
 import { githubToken } from "../github-credential";
 import type { ProjectSecrets } from "../project-secrets";
 import { GITHUB_API_ENV, projectRepos } from "./bundled";
@@ -213,6 +213,7 @@ class PluginTrackerAdapter implements TaskAdapter {
     if (this.proc?.alive) return this.proc;
     if (this.starting) return this.starting;
     this.starting = (async () => {
+      checkApi(this.p.manifest);
       const env = await this.o.secrets.valuesFor(this.p.manifest.env, this.o.env);
       this.secretValues = Object.values(env);
       // The bundled GitHub plugin may be pointed at another API (a fake one in tests); a url, never a secret.
