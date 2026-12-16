@@ -2,6 +2,8 @@
 
 export * from "./admin";
 export * from "./auth";
+export * from "./author";
+export * from "./author-test";
 export * from "./bundled";
 export * from "./code-host";
 export * from "./dev";

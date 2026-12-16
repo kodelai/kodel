@@ -493,6 +493,51 @@ A plugin with `"api": 2` (`docs/plans/plugin_api_design.md` until the guide is w
 - The conformance suite `taskAdapterContract` of `@kodel-ai/testkit` runs against a plugin through its process
   (`packages/local/test/plugin-tracker.test.ts` does it for a fixture).
 
+## Plugin api 2: the author's tools
+
+Plugin api 2 (`"api": 2` in the manifest: `permissions`, options with `secret: true`, `ctx` in every handler) comes in
+parts; these tools of an author are there now. The node runs a plugin of api 2 once its api 2 runtime is there (until
+then `kodel connector add --plugin` and the task sources refuse it): `kodel plugin test` runs one in a test process of
+its own already.
+
+- **`@kodel-ai/plugin-api`** (`packages/plugin-api`): the types of the JS-API (`KodelPlugin`, `PluginHost`,
+  `CallContext`, `ProjectContext`, `RunContext`, `AgentStep`, `CheckResult`, `TaskTracker`, the task types),
+  `PluginError` and `isPluginError`, `agentStep`, `checkPermission`; and `@kodel-ai/plugin-api/testing` with
+  `createTestHost(plugin, { manifest, options, run, fetch })` (`callTool`, `callCheck`, `callStep`, `dynamicTools`,
+  `callTasks`, `requests`, `permissions`). A plugin imports it as it is: the node gives its process its own copy
+  (`kodel-plugin-api.mjs` beside `kodel.js`), so the plugin's folder needs no `node_modules`; from npm it is for the
+  types and the tests. `node scripts/build-plugin-api.mjs` builds the npm package into
+  `packages/plugin-api/dist/package` and type-checks a plugin against it; publishing it is the person's.
+- **`kodel plugin new <id> --tools [--tool <name>] [--dir <folder>]`** writes `./<id>`: the manifest (a tool,
+  `permissions.network`, a secret `token`), `plugin.ts` (reads `ctx.options.token`), `kodel-plugin.d.ts`,
+  `package.json` (`devDependencies` only), `tsconfig.json` for erasable TypeScript, `README.md`, `CHANGELOG.md`,
+  `test/plugin.test.ts` (`node --test`, with `createTestHost`) and a fixture for `--mock-fetch`. A tool whose
+  `<id>__<name>` passes 48 characters is refused, with how many are too many.
+- **`kodel plugin types [folder]`** writes `kodel-plugin.d.ts`: the manifest as a literal type. With
+  `import type manifest from "./kodel-plugin.js"` and `satisfies KodelPlugin<typeof manifest>`, a handler of a tool
+  the manifest does not declare is a compiler error, and the arguments, the check params, the step settings and
+  `ctx.options` are typed by their schemas.
+- **`kodel plugin permissions [folder] --network <url> --read <path> --write <path> --exec "<command>" --push`**
+  (each may repeat; `--plugin <id>` reads a plugin of this project instead of a folder, `--option name=value` gives
+  the value a `{ "option": … }` entry of `network` reads) says for each action `allowed: … by rule …` or
+  `denied: …`, by the code the node runs; it exits 1 when one is denied.
+- **`kodel plugin test <folder>`** tries one thing without an agent and without installing anything:
+  `--tool <name> --args '<json>'`, `--tools` (the manifest's tools and the dynamic list, names as Kodel normalises
+  them), `--check <name> --params '<json>'`, `--step <name> --settings '<json>' [--failures '<json>']` (what the hooks
+  answer, read as Kodel reads them: a step Kodel would refuse exits 1), `--tasks` (the tracker's reads: `verify`,
+  `schema`, `list`, `get`, `resolveKey`; `--prefix`). Options come from `--option name=value` and `--options <file>`,
+  the run from `--run fixtures/run.json`, its working copy from `--workdir <folder>`, of which a temporary copy is
+  used: your folder is never changed and nothing is pushed. It is safer than a node by default: no request goes out
+  but to loopback and those `--mock-fetch <file>` answers (the file's JSON is the body of every request, or
+  `{ "responses": [{ "method", "url", "status", "headers", "body" }] }`, `url` a prefix or with `*`), and
+  `ctx.run.exec` runs nothing; `--allow-net` and `--allow-exec` open them (the manifest's `permissions` still apply).
+  `--trace-permissions` prints every decision. The plugin runs on Node under `--permission` with no network, child
+  process or worker; its requests and its actions on the run go through kodel. `--ui` waits for the views of api 2.
+  A plugin of api 1 is tried as before (`--tool`, `--env-file`).
+- **`kodel plugin dev <folder> --project <id>`** will run the folder's plugin as if installed and granted to the
+  project while the command runs. Until the node's api 2 runtime is there it checks the folder the way a start would
+  (the manifest, the code against it, the tools an agent would see, marked `(dev)`) and says it cannot serve it yet.
+
 ## Errors
 
 | Code | When |

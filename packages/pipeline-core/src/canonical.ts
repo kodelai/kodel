@@ -8,6 +8,7 @@
  * host hashes them (see `EngineOptions.fingerprint`).
  */
 import { z } from "zod";
+import { KodelError } from "./errors";
 import { type NodeSpec, type PipelineSpec, parsePipeline } from "./pipeline";
 import { type CheckHandler, defaultRegistry, type Registry } from "./registry";
 
@@ -109,10 +110,33 @@ export function parseSnapshot(
     extraChecks?: readonly CheckHandler[];
   } = {},
 ): PipelineSpec {
-  return parsePipeline(source, {
-    registry: snapshotRegistry(options.extraChecks ?? []),
-    ...(options.firstDuplicateEdgeWins ? { firstDuplicateEdgeWins: true } : {}),
-  });
+  try {
+    return parsePipeline(source, {
+      registry: snapshotRegistry(options.extraChecks ?? []),
+      ...(options.firstDuplicateEdgeWins ? { firstDuplicateEdgeWins: true } : {}),
+    });
+  } catch (error) {
+    // A pipeline kept before `tools` replaced the `mcp` block (plugin API 2): a format this engine no longer
+    // reads, not a pipeline someone broke. No compatibility before the first release (AGENTS.md).
+    if (
+      error instanceof KodelError &&
+      error.code === "PIPELINE_INVALID" &&
+      (error.issues ?? []).some(
+        (issue) =>
+          typeof issue === "object" &&
+          issue !== null &&
+          String((issue as { message?: unknown }).message).startsWith(
+            "the mcp block is replaced by tools",
+          ),
+      )
+    ) {
+      throw new KodelError(
+        "UNSUPPORTED_FORMAT",
+        "the pipeline kept with this run has an mcp block, written before tools replaced it: this kodel cannot read it (clear the run)",
+      );
+    }
+    throw error;
+  }
 }
 
 /**

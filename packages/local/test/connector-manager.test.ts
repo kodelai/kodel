@@ -71,16 +71,15 @@ describe("yx58 the node's manager and its connectors", () => {
     const gateway = new ConnectorGateway({
       source,
       scope,
-      granted: async () => ["echo"],
       journalDir: join(base, "connectors", "calls", "manager"),
       session: "m-1",
     });
     try {
-      expect((await gateway.tools()).map((t) => t.name)).toEqual(["echo__echo"]);
-      expect((await gateway.call("echo__echo", { text: "hi" })).content).toEqual([
+      expect((await gateway.tools()).map((t) => t.name)).toEqual(["mcp_echo__echo"]);
+      expect((await gateway.call("mcp_echo__echo", { text: "hi" })).content).toEqual([
         { type: "text", text: "hi" },
       ]);
-      await expect(gateway.call("echo__whoami", {})).rejects.toThrow("not available");
+      await expect(gateway.call("mcp_echo__whoami", {})).rejects.toThrow("not available");
     } finally {
       await gateway.close();
     }

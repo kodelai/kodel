@@ -68,7 +68,6 @@ import {
 import { MAX_PAYLOAD_BYTES, runHook } from "@kodel-ai/local/hooks";
 import {
   connectorRight,
-  connectorsOfStep,
   type Decision,
   deadBranchNote,
   HostQueue,
@@ -101,6 +100,7 @@ import {
   type TaskService,
   type TaskSummary,
   type ToolResult,
+  toolsOfStep,
   type WorkspaceRecord,
   workspaceUserLabel,
 } from "@kodel-ai/pipeline-core";
@@ -1174,7 +1174,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                   const { spec } = await opened.pinnedPipeline();
                   return spec.nodes.map((n) => ({
                     slug: n.slug,
-                    refs: connectorsOfStep(spec, n.slug, registry),
+                    tools: toolsOfStep(spec, n.slug, registry),
                   }));
                 },
                 open: async () => {
@@ -1189,10 +1189,6 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 },
               },
             }),
-        granted: async () =>
-          (await place.source.list(place.scope, { signal: AbortSignal.timeout(30_000) }))
-            .filter((c) => c.facts.grant !== undefined)
-            .map((c) => c.id),
         journalDir: join(place.home.folder, "connector-calls"),
       });
       const tools = await gateway.tools(AbortSignal.timeout(30_000));
@@ -1963,10 +1959,6 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       const gateway = new ConnectorGateway({
         source: manager.source,
         scope: manager.scope,
-        granted: async () =>
-          (await manager.source.list(manager.scope, { signal: AbortSignal.timeout(30_000) }))
-            .filter((c) => c.facts.grant !== undefined)
-            .map((c) => c.id),
         journalDir: join(base, "connectors", "calls", "manager"),
         ...(input.session === undefined ? {} : { session: input.session }),
       });
@@ -5024,6 +5016,7 @@ Examples:
   registerPluginCommands(program, {
     out: env.out,
     environment: env.environment ?? {},
+    cwd: env.cwd,
     root: async () => (await project()).root,
     fail: (message: string): never => {
       throw new UserError(message);
