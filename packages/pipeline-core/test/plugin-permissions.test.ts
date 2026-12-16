@@ -47,7 +47,7 @@ describe("plugin api 2: the pattern grammar", () => {
     expect(checkPathPattern("src/**/test/*.ts")).toBeUndefined();
   });
 
-  test("papi2_host_star_is_one_label_and_double_star_only_the_whole_entry", () => {
+  test("papi2_host_star_is_any_subdomain_depth_never_the_apex", () => {
     expect(parseHostPattern("*.example.com")).toEqual({
       scheme: "https",
       host: "*.example.com",
@@ -69,7 +69,11 @@ describe("plugin api 2: the pattern grammar", () => {
     const p: PluginPermissions = { network: [{ host: "*.example.com" }] };
     expect(allowed(p, { network: "https://a.example.com/x" })).toBe(true);
     expect(allowed(p, { network: "https://example.com/x" })).toBe(false);
-    expect(allowed(p, { network: "https://a.b.example.com/x" })).toBe(false);
+    expect(allowed(p, { network: "https://a.b.example.com/x" })).toBe(true);
+    expect(allowed(p, { network: "https://x.y.z.example.com/x" })).toBe(true);
+    expect(allowed(p, { network: "https://badexample.com/x" })).toBe(false);
+    expect(allowed(p, { network: "https://a.example.com.evil.org/x" })).toBe(false);
+    expect(allowed(p, { network: "https://a..example.com/x" })).toBe(false);
   });
 
   test("papi2_exec_pattern_matches_the_table_of_section_7", () => {

@@ -5,7 +5,7 @@
  * is what the node does.
  *
  * | sign | in a path | in a host | in a command |
- * | `*` | any name inside one folder | one label: `*.example.com` | exactly one argument |
+ * | `*` | any name inside one folder | any subdomain, any depth, not the domain itself: `*.example.com` | exactly one argument |
  * | `**` | any depth | any public host (only as the whole entry) | any tail of arguments (only at the end) |
  * | `! ? [ ] { } \` | reserved: a manifest error today | the same | the same |
  *
@@ -260,8 +260,9 @@ function matchHost(entry: HostEntry, scheme: string, host: string, port: number)
   if (!entry.host.startsWith("*.")) return entry.host === host;
   const suffix = entry.host.slice(1);
   if (!host.endsWith(suffix)) return false;
-  const label = host.slice(0, -suffix.length);
-  return LABEL.test(label);
+  // Any depth of subdomains (`a.b.example.com`), never the domain itself.
+  const labels = host.slice(0, -suffix.length).split(".");
+  return labels.every((l) => LABEL.test(l));
 }
 
 // ---------------------------------------------------------------------------------------------- commands
