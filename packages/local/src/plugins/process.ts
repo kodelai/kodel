@@ -3,28 +3,89 @@
  * `--permission`, speaks JSON-RPC over its stdin and stdout, and keeps the deadline of every call by
  * killing the process group. A plugin cannot write on Kodel's own stdout (it has none of it), cannot
  * crash the caller (a dead process only fails its calls) and cannot outlive its deadline.
+ *
+ * A plugin of api 2 (part 3 of the plugin api) runs on Node 25+ under `--permission` without `--allow-net` (no network,
+ * no programs, no workers, no addons), always in the node's sandbox, with only `BASE_ENV`. Its network goes through
+ * the node (`host.fetch`, `plugins/fetch.ts`). Every call carries an id the node issued and bound to the plugin, the
+ * project and the run; a host method names it, and the node answers only for a call that is still going.
  */
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
+import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join, relative } from "node:path";
 import { createInterface } from "node:readline";
-import { KodelError } from "@kodel-ai/pipeline-core";
+import { KodelError, type ProcessSandbox } from "@kodel-ai/pipeline-core";
 import {
+  apiOneNetwork,
+  type CallCtxWire,
+  checkPermission,
   HOST_METHODS,
+  HOST_METHODS_V1_NET,
   type InitializeResult,
   MAX_HOST_CALLS,
+  type PermissionRequest,
+  PLUGIN_BASE_FEATURES,
   PLUGIN_CODE_CODES,
+  PLUGIN_FETCH_LIMITS,
   PLUGIN_PROTOCOL_SUPPORTED,
+  PLUGIN_PROTOCOL_V2,
+  PLUGIN_RUNTIME_LIMITS,
   PLUGIN_TASK_CODES,
+  type PluginManifest,
+  type PluginPermissions,
   PROTOCOL_LIMITS,
   type ProjectRepo,
+  type ProjectWire,
   parsePluginLine,
+  pluginErrorCode,
   type RpcError,
   type RpcPluginRequest,
+  RUN_HOST_PREFIX,
+  RUNTIME_HOST_METHODS,
 } from "@kodel-ai/pipeline-core/plugins";
 import { killTree } from "../command";
+import type { PluginAuth } from "./auth";
+import { type NodeFetchDeps, nodeFetch } from "./fetch";
 
 /** The oldest Node that runs a plugin: it strips the types of a `.ts` entry and has a stable `--permission`. */
 export const MIN_NODE = [22, 18] as const;
+
+/**
+ * The oldest Node that runs a plugin of api 2: the first whose `--permission` closes the network (without
+ * `--allow-net`), so the node's `fetch` is the plugin's only way out (decision 2 of the plugin api).
+ */
+export const MIN_NODE_V2 = [25, 0] as const;
+
+/**
+ * What a plugin may reach: the `permissions` of api 2; for api 1, its top-level `network` and the hosts of its url
+ * options, enforced where the node makes its requests (Node 25+). `extraHosts` are entries the node itself adds (the
+ * API the bundled GitHub plugin is pointed at in tests, `KODEL_GITHUB_API`).
+ */
+export function permissionsOf(
+  manifest: PluginManifest,
+  extraHosts: readonly string[] = [],
+): PluginPermissions {
+  if (manifest.api === 2) return manifest.permissions ?? {};
+  const p = apiOneNetwork(manifest.network, manifest.options);
+  return { network: [...(p.network ?? []), ...extraHosts.map((host) => ({ host }))] };
+}
+
+/** A url as an entry of `network`: `http://127.0.0.1:8080`, `https://api.example.com`; undefined when not a url. */
+export function hostEntryOf(url: string | undefined): string | undefined {
+  if (url === undefined || url === "") return undefined;
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" && u.port === "" ? u.hostname : `${u.protocol}//${u.host}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether a Node's `--permission` closes the network: 25 and later (22 and 24 do not know `--allow-net`). */
+export const closesNet = (node: NodeInfo): boolean =>
+  Number(/^v(\d+)\./.exec(node.version)?.[1] ?? 0) >= 25;
 
 /** The variables of the caller a plugin process always gets, besides the ones its manifest declares. */
 export const BASE_ENV = [
@@ -45,11 +106,20 @@ export interface NodeInfo {
 
 const nodeCache = new Map<string, NodeInfo>();
 
-/** The Node that runs plugins: `KODEL_NODE`, else `node` on `PATH`; refused when missing or too old. */
-export function findNode(env: NodeJS.ProcessEnv = process.env): NodeInfo {
+/**
+ * The Node that runs plugins: `KODEL_NODE`, else `node` on `PATH`; refused when missing or older than `min` (a plugin of
+ * api 2 needs `MIN_NODE_V2`, and the refusal says which Node to install).
+ */
+export function findNode(
+  env: NodeJS.ProcessEnv = process.env,
+  min: readonly [number, number] = MIN_NODE,
+): NodeInfo {
   const path = env.KODEL_NODE || "node";
   const cached = nodeCache.get(path);
-  if (cached) return cached;
+  if (cached) {
+    checkNodeVersion(cached, min);
+    return cached;
+  }
   let version: string;
   try {
     version = execFileSync(path, ["--version"], {
@@ -66,24 +136,86 @@ export function findNode(env: NodeJS.ProcessEnv = process.env): NodeInfo {
       { plugin: null },
     );
   }
-  const m = /^v(\d+)\.(\d+)\./.exec(version);
+  const info = { path, version };
+  checkNodeVersion(info, MIN_NODE);
+  nodeCache.set(path, info);
+  checkNodeVersion(info, min);
+  return info;
+}
+
+function checkNodeVersion(node: NodeInfo, min: readonly [number, number]): void {
+  const m = /^v(\d+)\.(\d+)\./.exec(node.version);
   const major = Number(m?.[1] ?? 0);
   const minor = Number(m?.[2] ?? 0);
-  if (major < MIN_NODE[0] || (major === MIN_NODE[0] && minor < MIN_NODE[1])) {
-    throw new KodelError(
-      "PLUGIN_FAILED",
-      `plugins need Node ${MIN_NODE.join(".")} or later; "${path}" is ${version}`,
-      undefined,
-      { plugin: null },
-    );
+  if (major > min[0] || (major === min[0] && minor >= min[1])) return;
+  const v2 = min[0] >= MIN_NODE_V2[0];
+  throw new KodelError(
+    "PLUGIN_FAILED",
+    v2
+      ? `plugins of api 2 need Node ${min[0]} or later, whose --permission closes their network; "${node.path}" is ${node.version}: install Node ${min[0]}+ and put it on PATH or in KODEL_NODE`
+      : `plugins need Node ${min.join(".")} or later; "${node.path}" is ${node.version}`,
+    undefined,
+    { plugin: null, node: node.version, need: min.join(".") },
+  );
+}
+
+/** What a call of the node is bound to while it goes: a host method that names its id acts for exactly this. */
+export interface CallBinding {
+  id: string;
+  plugin: string;
+  project: string;
+  run?: { id: string; attempt: number };
+  signal: AbortSignal;
+}
+
+/** A host method a later part serves (`host.run.read`, `host.tools.changed`, …): params as the plugin sent them. */
+export type HostMethodHandler = (
+  params: Record<string, unknown>,
+  call: CallBinding,
+) => Promise<unknown>;
+
+/** An error a plugin of api 2 answered a call with: its own code or a Kodel code it passed on. */
+export class PluginCallError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly details?: Record<string, unknown>,
+    readonly retryable?: boolean,
+  ) {
+    super(message);
+    this.name = "PluginCallError";
   }
-  const info = { path, version };
-  nodeCache.set(path, info);
-  return info;
 }
 
 export interface PluginProcessOptions {
   plugin: string;
+  /** The plugin api of the manifest: 2 runs the runtime of part 3. 1 when absent. */
+  api?: 1 | 2;
+  /**
+   * What the plugin may reach (`permissions` of api 2, as the person cut them down). For api 1 on a Node that closes
+   * the net, its `network` as `apiOneNetwork` reads it. Nothing is allowed when absent.
+   */
+  permissions?: PluginPermissions;
+  /** The project the process serves (one process per plugin and project in api 2). */
+  project?: ProjectWire;
+  /** The version of this kodel, given to the plugin in `initialize`. */
+  kodel?: string;
+  /** Features the node turns on besides the base ones (`host.supports`): `auth` (part 2), `run.read` (part 6), … */
+  features?: readonly string[];
+  /** The node's sign-ins (part 2); without them a sign-in is refused (`PLUGIN_UNSUPPORTED`). */
+  auth?: PluginAuth;
+  /** Host methods of later parts, by name (`host.run.read`, `host.tools.changed`). */
+  hostMethods?: Readonly<Record<string, HostMethodHandler>>;
+  /** For tests of the network: a resolver, the node's ports and addresses, a proxy's environment, a test CA. */
+  network?: Partial<Pick<NodeFetchDeps, "lookup" | "nodePorts" | "localAddresses" | "env" | "ca">>;
+  /**
+   * The node's sandbox (api 2 always runs in one): the process works in an area of its own under the temporary folder
+   * (a copy of its code and of the host script, its `storageDir`), since the sandbox opens no folder of the state base.
+   * `mode: "none"` (the person turned the sandbox off) runs it as it is.
+   */
+  sandbox?: ProcessSandbox;
+  /** The environment `findNode` reads (`KODEL_NODE`, `PATH`). */
+  nodeEnv?: NodeJS.ProcessEnv;
   /** The host script (`kodel-plugin-host.js`, or `plugin-host.ts` in development). */
   hostScript: string;
   /** The verified copy of the plugin: the only code the process may read. */
@@ -135,6 +267,19 @@ interface Pending {
   method: string;
 }
 
+/** A body of `fetch` in parts, as the plugin sends it or reads it (a protocol line carries 4 MB at most). */
+interface Blob {
+  call: string;
+  parts: Buffer[];
+  size: number;
+}
+
+/** The binding of a plugin of api 1: its calls carry no id, its requests act for the process. */
+const PROCESS_CALL = "process";
+
+/** How long a plugin may take to answer a call it was told to cancel before its process is ended. */
+const CANCEL_GRACE_MS = 10_000;
+
 const failed = (plugin: string, message: string, extra: Record<string, unknown> = {}) =>
   new KodelError("PLUGIN_FAILED", `plugin "${plugin}": ${message}`, undefined, {
     plugin,
@@ -148,6 +293,21 @@ export class PluginProcess {
   private readonly pending = new Map<number, Pending>();
   private ended: string | undefined;
   private hostCalls = 0;
+  /** The calls of the node now going, by the id it issued; a host method acts only for one of these. */
+  private readonly bindings = new Map<string, CallBinding & { abort: AbortController }>();
+  /** The plugin's own requests to the node in flight that can be cancelled (`host.cancel`), by their id. */
+  private readonly hostAborts = new Map<string, AbortController>();
+  private readonly blobs = new Map<string, Blob>();
+  private fetches = 0;
+  /** Calls of api 2 waiting for one of the `concurrentCalls` places. */
+  private readonly queue: (() => void)[] = [];
+  private running = 0;
+  /** Calls the node gave up on (their deadline) that the plugin has not answered yet. */
+  private readonly abandoned = new Map<number, NodeJS.Timeout>();
+  /** Whether the plugin's network goes through the node (api 2, or api 1 on Node 25+). */
+  private netThroughNode = false;
+  /** The area of a sandboxed process, released when it ends. */
+  private area: string | undefined;
   provides: InitializeResult["provides"] = {};
 
   constructor(private readonly o: PluginProcessOptions) {}
@@ -156,15 +316,35 @@ export class PluginProcess {
     return this.child !== undefined && this.ended === undefined;
   }
 
+  /** Calls of the node to this process now going or waiting (the pool drains a process to none). */
+  get busy(): number {
+    return this.pending.size + this.queue.length;
+  }
+
+  private get v2(): boolean {
+    return this.o.api === 2;
+  }
+
   async start(): Promise<void> {
     const o = this.o;
-    const node = o.node ?? findNode();
+    const node = o.node ?? findNode(o.nodeEnv ?? process.env, this.v2 ? MIN_NODE_V2 : MIN_NODE);
+    if (this.v2 && o.node !== undefined) checkNodeVersion(o.node, MIN_NODE_V2);
+    if (this.v2 && o.sandbox === undefined && !o.noPermission) {
+      throw new KodelError(
+        "PLUGIN_FAILED",
+        `plugin "${o.plugin}" is of api 2, which runs only in the node's sandbox, and none was given`,
+        undefined,
+        { plugin: o.plugin },
+      );
+    }
+    this.netThroughNode = this.v2 || (!o.noPermission && closesNet(node));
     const env: Record<string, string> = {};
     for (const name of BASE_ENV) {
       const v = process.env[name];
       if (v !== undefined) env[name] = v;
     }
-    Object.assign(env, o.env);
+    // A plugin of api 2 gets no variable of its own: its secrets are options (part 2), never the environment.
+    if (!this.v2) Object.assign(env, o.env);
     // The permission model compares real paths (a temporary folder on macOS is behind a symlink).
     const real = (path: string): string => {
       try {
@@ -173,10 +353,26 @@ export class PluginProcess {
         return path;
       }
     };
-    const root = real(o.root);
-    const hostScript = real(o.hostScript);
-    const storage = real(o.storageDir);
-    const entry = real(o.entry);
+    let root = real(o.root);
+    let hostScript = real(o.hostScript);
+    let storage = real(o.storageDir);
+    let entry = real(o.entry);
+    const sandbox = o.sandbox !== undefined && o.sandbox.mode !== "none" ? o.sandbox : undefined;
+    if (this.v2 && sandbox !== undefined) {
+      const area = await pluginArea({
+        plugin: o.plugin,
+        project: o.project?.id ?? "",
+        root,
+        hostScript,
+      });
+      this.area = area.area;
+      root = area.root;
+      entry = join(area.root, relative(real(o.root), entry));
+      hostScript = area.hostScript;
+      storage = area.storageDir;
+    } else if (this.v2) {
+      await trimStorage(storage);
+    }
     const args = o.noPermission
       ? []
       : [
@@ -186,9 +382,15 @@ export class PluginProcess {
           `--allow-fs-read=${storage}`,
           `--allow-fs-write=${storage}`,
         ];
+    if (this.v2) args.push(`--max-old-space-size=${PLUGIN_RUNTIME_LIMITS.memoryMb}`);
     args.push("--disable-warning=ExperimentalWarning", hostScript, entry, storage);
     const plain = { argv: [node.path, ...args], cwd: root, env };
-    const started = o.wrap === undefined ? plain : o.wrap(plain);
+    const started =
+      sandbox !== undefined && this.area !== undefined
+        ? sandbox.wrap({ ...plain, area: this.area })
+        : o.wrap === undefined
+          ? plain
+          : o.wrap(plain);
     const child = spawn(started.argv[0] as string, started.argv.slice(1), {
       cwd: started.cwd,
       env: started.env,
@@ -215,11 +417,23 @@ export class PluginProcess {
     });
     errs.on("line", (line) => o.onLog?.(line.slice(0, 4_000)));
     let result: InitializeResult | undefined;
-    try {
-      result = (await this.request(
-        "initialize",
-        {
-          api: PLUGIN_PROTOCOL_SUPPORTED[1],
+    const params = this.v2
+      ? {
+          protocol: PLUGIN_PROTOCOL_V2,
+          api: 2,
+          kodel: o.kodel ?? "0.0.0",
+          features: [...new Set([...PLUGIN_BASE_FEATURES, ...(o.features ?? [])])],
+          limits: PLUGIN_RUNTIME_LIMITS,
+          options: o.options,
+          surfaces: o.surfaces,
+          ...(o.serve === undefined ? {} : { serve: o.serve }),
+          ...(o.tools === undefined ? {} : { tools: o.tools }),
+          project: o.project ?? { id: "", repos: [] },
+          inline_bytes: PLUGIN_FETCH_LIMITS.inlineBytes,
+          ...(o.prefix === undefined ? {} : { prefix: o.prefix }),
+        }
+      : {
+          api: 1,
           options: o.options,
           surfaces: o.surfaces,
           ...(o.serve === undefined ? {} : { serve: o.serve }),
@@ -228,8 +442,18 @@ export class PluginProcess {
           env: Object.keys(o.env),
           credentials: [...(o.credentials ?? [])],
           ...(o.prefix === undefined ? {} : { prefix: o.prefix }),
-        },
-        o.startTimeoutMs ?? PROTOCOL_LIMITS.startMs,
+          ...(this.netThroughNode
+            ? { net: "node", inline_bytes: PLUGIN_FETCH_LIMITS.inlineBytes }
+            : {}),
+        };
+    try {
+      result = (await this.request(
+        "initialize",
+        params,
+        o.startTimeoutMs ??
+          (this.v2
+            ? PLUGIN_RUNTIME_LIMITS.setupMs + PROTOCOL_LIMITS.startMs
+            : PROTOCOL_LIMITS.startMs),
       )) as InitializeResult | undefined;
     } catch (error) {
       // A plugin that refused to start is ended here: its caller keeps no handle on it, and a process left
@@ -237,11 +461,13 @@ export class PluginProcess {
       this.kill(`it did not start: ${error instanceof Error ? error.message : String(error)}`);
       throw error;
     }
-    const api = (result as { api?: unknown } | undefined)?.api;
+    const answered = result as { api?: unknown; protocol?: unknown } | undefined;
+    const api = this.v2 ? answered?.protocol : answered?.api;
     if (
       typeof api !== "number" ||
       api < PLUGIN_PROTOCOL_SUPPORTED[0] ||
-      api > PLUGIN_PROTOCOL_SUPPORTED[1]
+      api > PLUGIN_PROTOCOL_SUPPORTED[1] ||
+      (this.v2 && api !== PLUGIN_PROTOCOL_V2)
     ) {
       this.kill("it answered initialize with an api this kodel does not speak");
       throw new KodelError(
@@ -255,6 +481,89 @@ export class PluginProcess {
   }
 
   /**
+   * One call of a plugin of api 2 (`tools.call`, `tasks.<m>`, `code.<m>`): the node issues its id and binds it to the
+   * plugin, the project and the run, sends it with the call's `ctx`, and forgets it when the call ends. At most
+   * `concurrentCalls` go at once; the rest wait their turn. Past `timeoutMs` the call fails with `PLUGIN_TIMEOUT` and
+   * its `ctx.signal` fires; a plugin that does not let go of it soon after loses its process. A failure the plugin
+   * answers is a `PluginCallError` with its code; the process going away is `PLUGIN_FAILED`.
+   */
+  async call(
+    method: string,
+    params: Record<string, unknown>,
+    o: {
+      timeoutMs: number;
+      signal?: AbortSignal;
+      run?: { id: string; attempt: number };
+      ctx?: CallCtxWire;
+    },
+  ): Promise<unknown> {
+    if (!this.v2) throw new Error("call() is the api 2 protocol; api 1 uses request()");
+    await this.turn(o.signal);
+    const id = `c_${randomUUID()}`;
+    const abort = new AbortController();
+    const binding = {
+      id,
+      plugin: this.o.plugin,
+      project: this.o.project?.id ?? "",
+      ...(o.run === undefined ? {} : { run: o.run }),
+      signal: abort.signal,
+      abort,
+    };
+    this.bindings.set(id, binding);
+    const onAbort = () => abort.abort();
+    o.signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      return await this.request(
+        method,
+        { call: id, ...params, ctx: o.ctx ?? {} },
+        o.timeoutMs,
+        o.signal,
+        {
+          softDeadline: true,
+        },
+      );
+    } finally {
+      o.signal?.removeEventListener("abort", onAbort);
+      abort.abort();
+      this.bindings.delete(id);
+      for (const [key, blob] of this.blobs) if (blob.call === id) this.blobs.delete(key);
+      this.running -= 1;
+      this.queue.shift()?.();
+    }
+  }
+
+  private turn(signal?: AbortSignal): Promise<void> {
+    if (this.running < PLUGIN_RUNTIME_LIMITS.concurrentCalls) {
+      this.running += 1;
+      return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+      const go = () => {
+        signal?.removeEventListener("abort", gone);
+        this.running += 1;
+        resolve();
+      };
+      const gone = () => {
+        const i = this.queue.indexOf(go);
+        if (i >= 0) this.queue.splice(i, 1);
+        reject(
+          new KodelError(
+            "PLUGIN_CANCELLED",
+            `plugin "${this.o.plugin}": the call was cancelled`,
+            undefined,
+            {
+              plugin: this.o.plugin,
+            },
+          ),
+        );
+      };
+      if (signal?.aborted) return gone();
+      signal?.addEventListener("abort", gone, { once: true });
+      this.queue.push(go);
+    });
+  }
+
+  /**
    * One call. Past `timeoutMs` the process is killed and every call in flight fails: a plugin that
    * does not answer in time cannot be trusted to answer the next one either.
    */
@@ -263,24 +572,58 @@ export class PluginProcess {
     params: unknown,
     timeoutMs: number,
     signal?: AbortSignal,
+    how: { softDeadline?: boolean } = {},
   ): Promise<unknown> {
     if (this.ended !== undefined) return Promise.reject(failed(this.o.plugin, this.ended));
     const child = this.child;
     if (!child?.stdin) return Promise.reject(failed(this.o.plugin, "it is not started"));
     const id = this.nextId++;
+    const plugin = this.o.plugin;
     return new Promise((resolve, reject) => {
+      // A call of api 2 past its deadline is cancelled, not the whole process: the plugin gets a grace to let go.
       const timer = setTimeout(() => {
-        this.kill(`${method} did not answer within ${Math.round(timeoutMs / 1000)} s`);
+        if (!how.softDeadline) {
+          this.kill(`${method} did not answer within ${Math.round(timeoutMs / 1000)} s`);
+          return;
+        }
+        giveUp(
+          new KodelError(
+            "PLUGIN_TIMEOUT",
+            `plugin "${plugin}": ${method} did not answer within ${Math.round(timeoutMs / 1000)} s`,
+            undefined,
+            { plugin },
+          ),
+        );
       }, timeoutMs);
       timer.unref?.();
-      const cancel = () => {
+      const giveUp = (error: Error) => {
         this.notify("$/cancel", { id });
         const p = this.pending.get(id);
         if (!p) return;
         clearTimeout(p.timer);
         this.pending.delete(id);
-        p.reject(failed(this.o.plugin, `${method} was cancelled`));
+        if (how.softDeadline) {
+          const grace = setTimeout(() => {
+            this.kill(`it kept working on ${method} after it was cancelled`);
+          }, CANCEL_GRACE_MS);
+          grace.unref?.();
+          this.abandoned.set(id, grace);
+        }
+        p.reject(error);
       };
+      const cancel = () =>
+        giveUp(
+          how.softDeadline
+            ? new KodelError(
+                "PLUGIN_CANCELLED",
+                `plugin "${plugin}": ${method} was cancelled`,
+                undefined,
+                {
+                  plugin,
+                },
+              )
+            : failed(plugin, `${method} was cancelled`),
+        );
       // A long-lived signal (a session's) outlives many calls: each call takes its listener away when it settles.
       const settled = () => signal?.removeEventListener("abort", cancel);
       this.pending.set(id, {
@@ -335,17 +678,42 @@ export class PluginProcess {
       this.kill("it wrote something on stdout that is not a protocol message");
       return;
     }
-    if (!("id" in msg)) return; // a notification from the plugin; none are defined yet
+    if (!("id" in msg)) {
+      // The plugin gave up on one of its requests (its fetch was aborted).
+      if (msg.method === "host.cancel") {
+        const target = (msg.params as { id?: unknown } | undefined)?.id;
+        if (typeof target === "string") this.hostAborts.get(target)?.abort();
+      }
+      return;
+    }
     if ("method" in msg) {
       void this.answerHost(msg);
+      return;
+    }
+    const late = this.abandoned.get(msg.id);
+    if (late !== undefined) {
+      clearTimeout(late);
+      this.abandoned.delete(msg.id);
       return;
     }
     const p = this.pending.get(msg.id);
     if (!p) return;
     clearTimeout(p.timer);
     this.pending.delete(msg.id);
-    if ("error" in msg) p.reject(this.toError(p.method, msg.error));
+    if ("error" in msg)
+      p.reject(this.v2 ? this.toCallError(p.method, msg.error) : this.toError(p.method, msg.error));
     else p.resolve(msg.result);
+  }
+
+  private toCallError(method: string, e: RpcError): Error {
+    if (method === "initialize") return this.toError(method, e);
+    const data = e.data as (RpcError["data"] & { retryable?: unknown }) | undefined;
+    return new PluginCallError(
+      pluginErrorCode(data?.code),
+      e.message,
+      data?.details,
+      typeof data?.retryable === "boolean" ? data.retryable : undefined,
+    );
   }
 
   /** A call of the plugin to Kodel. A failure is an answer to the plugin, never a failure of Kodel's call. */
@@ -356,6 +724,20 @@ export class PluginProcess {
     };
     if (this.hostCalls >= MAX_HOST_CALLS) {
       this.kill(`it asked kodel more than ${MAX_HOST_CALLS} things at once`);
+      return;
+    }
+    if (
+      this.v2 ||
+      (this.netThroughNode && (HOST_METHODS_V1_NET as readonly string[]).includes(req.method))
+    ) {
+      this.hostCalls += 1;
+      try {
+        reply({ result: await this.hostMethod(req) });
+      } catch (e) {
+        reply({ error: errorWire(e) });
+      } finally {
+        this.hostCalls -= 1;
+      }
       return;
     }
     if (!(HOST_METHODS as readonly string[]).includes(req.method)) {
@@ -386,6 +768,236 @@ export class PluginProcess {
       });
     } finally {
       this.hostCalls -= 1;
+    }
+  }
+
+  /** The call a host method acts for: one the node issued and that is still going (api 1: the process). */
+  private bindingOf(params: Record<string, unknown>): CallBinding {
+    if (!this.v2) {
+      const process = this.bindings.get(PROCESS_CALL);
+      if (process) return process;
+      const abort = new AbortController();
+      const binding = {
+        id: PROCESS_CALL,
+        plugin: this.o.plugin,
+        project: this.o.project?.id ?? "",
+        signal: abort.signal,
+        abort,
+      };
+      this.bindings.set(PROCESS_CALL, binding);
+      return binding;
+    }
+    const id = params.call;
+    const binding = typeof id === "string" ? this.bindings.get(id) : undefined;
+    if (binding === undefined) {
+      throw new KodelError(
+        "PLUGIN_CANCELLED",
+        `plugin "${this.o.plugin}": the call ${typeof id === "string" ? id : "(none)"} is not going: kodel acts only inside a call it made`,
+        undefined,
+        { plugin: this.o.plugin },
+      );
+    }
+    return binding;
+  }
+
+  /** A host method: what the plugin asks of the node, for the call it names. */
+  private async hostMethod(req: RpcPluginRequest): Promise<unknown> {
+    const params = (req.params ?? {}) as Record<string, unknown>;
+    const plugin = this.o.plugin;
+    const extra = this.o.hostMethods?.[req.method];
+    const known =
+      (RUNTIME_HOST_METHODS as readonly string[]).includes(req.method) ||
+      req.method.startsWith(RUN_HOST_PREFIX) ||
+      extra !== undefined;
+    if (!known) throw new RpcMethodNotFound(req.method);
+    if (req.method === "host.permissions.check") {
+      const check = checkPermission(this.o.permissions, params.request as PermissionRequest, {
+        options: this.o.options,
+      });
+      const rule = check.decisions.find((d) => d.allowed)?.rule;
+      return {
+        allowed: check.allowed,
+        reason: check.reason,
+        ...(check.allowed && rule !== undefined ? { rule } : {}),
+      };
+    }
+    const call = this.bindingOf(params);
+    if (extra !== undefined) return extra(params, call);
+    switch (req.method) {
+      case "host.fetch":
+        return this.hostFetch(req.id, params, call);
+      case "host.blob.put":
+        return this.blobPut(params, call);
+      case "host.blob.get":
+        return this.blobGet(params, call);
+      case "host.auth.status": {
+        if (this.o.auth === undefined) throw unsupported(plugin, "sign-ins (ctx.auth)");
+        return this.o.auth.status(plugin, call.project, String(params.name));
+      }
+      case "host.auth.token": {
+        if (this.o.auth === undefined) throw unsupported(plugin, "sign-ins (ctx.auth)");
+        const opts = params.opts;
+        return {
+          token: await this.o.auth.token(
+            plugin,
+            call.project,
+            String(params.name),
+            opts !== null && typeof opts === "object"
+              ? (opts as Record<string, unknown>)
+              : undefined,
+          ),
+        };
+      }
+      default:
+        throw unsupported(
+          plugin,
+          req.method.startsWith(RUN_HOST_PREFIX)
+            ? `the working copy of a run (ctx.run.${req.method.slice(RUN_HOST_PREFIX.length)})`
+            : req.method,
+        );
+    }
+  }
+
+  private blobPut(params: Record<string, unknown>, call: CallBinding): { blob: string } {
+    const data = Buffer.from(typeof params.data === "string" ? params.data : "", "base64");
+    let id = typeof params.blob === "string" ? params.blob : undefined;
+    let blob = id === undefined ? undefined : this.blobs.get(id);
+    if (id !== undefined && (blob === undefined || blob.call !== call.id)) {
+      throw new KodelError(
+        "PLUGIN_FAILED",
+        `plugin "${this.o.plugin}": no such body ${id}`,
+        undefined,
+        {
+          plugin: this.o.plugin,
+        },
+      );
+    }
+    if (blob === undefined) {
+      id = `b_${randomUUID()}`;
+      blob = { call: call.id, parts: [], size: 0 };
+      this.blobs.set(id, blob);
+    }
+    blob.size += data.length;
+    if (blob.size > PLUGIN_FETCH_LIMITS.requestBytes) {
+      this.blobs.delete(id as string);
+      throw new KodelError(
+        "PLUGIN_RESPONSE_TOO_LARGE",
+        `plugin "${this.o.plugin}": the body of a request is larger than ${PLUGIN_FETCH_LIMITS.requestBytes / 1024 / 1024} MB`,
+        undefined,
+        { plugin: this.o.plugin },
+      );
+    }
+    blob.parts.push(data);
+    return { blob: id as string };
+  }
+
+  private blobGet(
+    params: Record<string, unknown>,
+    call: CallBinding,
+  ): { data: string; next?: number } {
+    const id = String(params.blob ?? "");
+    const blob = this.blobs.get(id);
+    if (blob === undefined || blob.call !== call.id) {
+      throw new KodelError(
+        "PLUGIN_FAILED",
+        `plugin "${this.o.plugin}": no such body ${id}`,
+        undefined,
+        {
+          plugin: this.o.plugin,
+        },
+      );
+    }
+    const all = blob.parts.length === 1 ? (blob.parts[0] as Buffer) : Buffer.concat(blob.parts);
+    blob.parts = [all];
+    const offset = Math.max(0, Number(params.offset ?? 0) || 0);
+    const end = Math.min(all.length, offset + PLUGIN_FETCH_LIMITS.inlineBytes);
+    const data = all.subarray(offset, end).toString("base64");
+    if (end >= all.length) {
+      this.blobs.delete(id);
+      return { data };
+    }
+    return { data, next: end };
+  }
+
+  private async hostFetch(
+    hostId: string,
+    params: Record<string, unknown>,
+    call: CallBinding,
+  ): Promise<Record<string, unknown>> {
+    const plugin = this.o.plugin;
+    if (this.fetches >= PLUGIN_RUNTIME_LIMITS.concurrentFetch) {
+      throw new KodelError(
+        "PLUGIN_RATE_LIMITED",
+        `plugin "${plugin}": more than ${PLUGIN_RUNTIME_LIMITS.concurrentFetch} requests at once`,
+        undefined,
+        { plugin, retry_after_s: 1 },
+      );
+    }
+    let body: Buffer | undefined;
+    if (typeof params.body_blob === "string") {
+      const blob = this.blobs.get(params.body_blob);
+      if (blob === undefined || blob.call !== call.id) {
+        throw new KodelError(
+          "PLUGIN_FAILED",
+          `plugin "${plugin}": no such body ${params.body_blob}`,
+          undefined,
+          {
+            plugin,
+          },
+        );
+      }
+      this.blobs.delete(params.body_blob);
+      body = Buffer.concat(blob.parts);
+    } else if (typeof params.body === "string") body = Buffer.from(params.body, "base64");
+    const headers = (Array.isArray(params.headers) ? params.headers : []).filter(
+      (h): h is [string, string] =>
+        Array.isArray(h) && typeof h[0] === "string" && typeof h[1] === "string",
+    );
+    const redirect =
+      params.redirect === "manual" || params.redirect === "error" ? params.redirect : "follow";
+    const abort = new AbortController();
+    this.hostAborts.set(hostId, abort);
+    this.fetches += 1;
+    try {
+      const n = this.o.network ?? {};
+      const res = await nodeFetch(
+        {
+          url: String(params.url ?? ""),
+          method: typeof params.method === "string" ? params.method : "GET",
+          headers,
+          ...(body === undefined ? {} : { body }),
+          ...(typeof params.auth === "string" ? { auth: params.auth } : {}),
+          redirect,
+        },
+        {
+          plugin,
+          project: call.project,
+          permissions: this.o.permissions,
+          options: this.o.options,
+          signal: AbortSignal.any([call.signal, abort.signal]),
+          ...(this.o.auth === undefined ? {} : { auth: this.o.auth }),
+          ...n,
+        },
+      );
+      const out: Record<string, unknown> = {
+        status: res.status,
+        status_text: res.statusText,
+        headers: res.headers,
+        url: res.url,
+        redirected: res.redirected,
+        size: res.body.length,
+      };
+      if (res.body.length <= PLUGIN_FETCH_LIMITS.inlineBytes)
+        out.body = res.body.toString("base64");
+      else {
+        const id = `b_${randomUUID()}`;
+        this.blobs.set(id, { call: call.id, parts: [res.body], size: res.body.length });
+        out.body_blob = id;
+      }
+      return out;
+    } finally {
+      this.fetches -= 1;
+      this.hostAborts.delete(hostId);
     }
   }
 
@@ -458,6 +1070,121 @@ export class PluginProcess {
       p.reject(failed(this.o.plugin, reason));
       this.pending.delete(id);
     }
+    for (const timer of this.abandoned.values()) clearTimeout(timer);
+    this.abandoned.clear();
+    for (const b of this.bindings.values()) b.abort.abort();
+    for (const a of this.hostAborts.values()) a.abort();
+    this.blobs.clear();
+    for (const go of this.queue.splice(0)) go();
+    if (this.area !== undefined && this.o.sandbox !== undefined) {
+      void this.o.sandbox.release(this.area).catch(() => undefined);
+    }
     this.o.onExit?.(reason);
   }
+}
+
+class RpcMethodNotFound extends Error {
+  constructor(readonly method: string) {
+    super(`${method} is not a method of kodel`);
+  }
+}
+
+const unsupported = (plugin: string, what: string) =>
+  new KodelError(
+    "PLUGIN_UNSUPPORTED",
+    `plugin "${plugin}": this kodel does not offer ${what} yet`,
+    undefined,
+    {
+      plugin,
+    },
+  );
+
+/** A failure of the node, as a plugin of api 2 reads it: `{ code, message, details?, retryable? }`. */
+function errorWire(e: unknown): RpcError {
+  if (e instanceof RpcMethodNotFound) return { code: -32601, message: e.message };
+  if (e instanceof KodelError) {
+    const details = { ...(e.details ?? {}) } as Record<string, unknown>;
+    delete details.plugin;
+    return {
+      code: -32000,
+      message: e.message,
+      data: {
+        code: e.code,
+        ...(Object.keys(details).length > 0 ? { details } : {}),
+        ...(e.code === "PLUGIN_RATE_LIMITED" || e.code === "PLUGIN_TIMEOUT"
+          ? { retryable: true }
+          : {}),
+      } as RpcError["data"],
+    };
+  }
+  return {
+    code: -32000,
+    message: e instanceof Error ? e.message : String(e),
+    data: { code: "PLUGIN_FAILED" },
+  };
+}
+
+/** Bytes a folder holds, all levels; stops counting past `limit`. */
+async function folderSize(dir: string, limit: number): Promise<number> {
+  let total = 0;
+  const walk = async (d: string): Promise<void> => {
+    let entries: import("node:fs").Dirent[];
+    try {
+      entries = await readdir(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (total > limit) return;
+      const p = join(d, e.name);
+      if (e.isDirectory()) await walk(p);
+      else if (e.isFile()) total += (await stat(p).catch(() => ({ size: 0 }))).size;
+    }
+  };
+  await walk(dir);
+  return total;
+}
+
+/** `storageDir` is a cache: past its limit it is emptied before the process starts. */
+async function trimStorage(dir: string): Promise<void> {
+  if (
+    (await folderSize(dir, PLUGIN_RUNTIME_LIMITS.storageBytes)) > PLUGIN_RUNTIME_LIMITS.storageBytes
+  ) {
+    await rm(dir, { recursive: true, force: true });
+  }
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+}
+
+/**
+ * The area of a plugin process in the node's sandbox: `<tmp>/kodel-plugins/<plugin>-<hash of the project>`, outside the
+ * state base and the home folder, which the sandbox closes. It holds a copy of the plugin's code (made again at every
+ * start, so nothing the process wrote there runs next time), of the host script, and its `storageDir`, kept between
+ * starts as the cache it is.
+ */
+export async function pluginArea(input: {
+  plugin: string;
+  project: string;
+  root: string;
+  hostScript: string;
+  base?: string;
+}): Promise<{ area: string; root: string; hostScript: string; storageDir: string }> {
+  const key = createHash("sha256").update(input.project).digest("hex").slice(0, 12);
+  const parent = join(realpathSync(input.base ?? tmpdir()), "kodel-plugins");
+  await mkdir(parent, { recursive: true, mode: 0o700 });
+  const area = join(parent, `${input.plugin}-${key}`);
+  const root = join(area, "code");
+  const host = join(area, "host");
+  const storageDir = join(area, "storage");
+  await rm(root, { recursive: true, force: true });
+  await rm(host, { recursive: true, force: true });
+  await cp(input.root, root, { recursive: true, dereference: false, verbatimSymlinks: true });
+  await mkdir(host, { recursive: true, mode: 0o700 });
+  // Named as the module it is: no package.json beside it says so.
+  const hostScript = join(
+    host,
+    basename(input.hostScript).replace(/\.js$/, ".mjs").replace(/\.ts$/, ".mts"),
+  );
+  await writeFile(hostScript, await readFile(input.hostScript));
+  await trimStorage(storageDir);
+  return { area, root, hostScript, storageDir };
 }

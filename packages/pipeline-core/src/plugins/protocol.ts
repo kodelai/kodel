@@ -37,6 +37,8 @@ export type TaskMethod = (typeof TASK_METHODS)[number];
 
 /** What a plugin may ask of Kodel while it works. */
 export const HOST_METHODS = ["host.credential"] as const;
+/** What a plugin of api 1 may ask of Kodel on a Node that closes its net (Node 25+): its `fetch`, through the node. */
+export const HOST_METHODS_V1_NET = ["host.fetch", "host.blob.put", "host.blob.get"] as const;
 export type HostMethod = (typeof HOST_METHODS)[number];
 
 /** The most calls back a plugin may have waiting at once; one more ends the process. */
@@ -78,7 +80,7 @@ export type RpcResponse =
  * The versions of the private protocol between kodel and a plugin process: its own, not the manifest's `api` (a
  * plugin author never sees it). `initialize` sends the newest; the process answers the one it speaks.
  */
-export const PLUGIN_PROTOCOL_SUPPORTED = [1, 1] as const;
+export const PLUGIN_PROTOCOL_SUPPORTED = [1, 2] as const;
 
 export interface InitializeParams {
   api: number;

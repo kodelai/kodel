@@ -229,6 +229,8 @@ export class LocalConnectorSource implements ConnectorSource {
         base: this.input.store.base,
         approved: approval.config,
         secrets: async (names) => this.secretValues(scope, names),
+        project: scope.kind === "project" ? scope.project : "manager",
+        ...(this.input.sandbox === undefined ? {} : { sandbox: this.input.sandbox }),
         ...(this.input.env === undefined ? {} : { env: this.input.env }),
       });
     }

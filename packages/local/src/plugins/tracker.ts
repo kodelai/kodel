@@ -13,6 +13,7 @@ import {
   type CallOptions,
   KodelError,
   type NewTask,
+  type ProcessSandbox,
   type RedactRule,
   redactText,
   type SubtaskRef,
@@ -26,11 +27,16 @@ import {
   type TaskSchema,
   type TaskSummary,
 } from "@kodel-ai/pipeline-core";
-import { checkApi, manifestSurfaces, pluginKind } from "@kodel-ai/pipeline-core/plugins";
+import {
+  checkApi,
+  manifestSurfaces,
+  PLUGIN_TASK_CODES,
+  pluginKind,
+} from "@kodel-ai/pipeline-core/plugins";
 import { githubToken } from "../github-credential";
 import type { ProjectSecrets } from "../project-secrets";
 import { GITHUB_API_ENV, projectRepos } from "./bundled";
-import { PluginProcess } from "./process";
+import { hostEntryOf, PluginCallError, PluginProcess, permissionsOf } from "./process";
 import type { PluginEntry, PluginStore } from "./store";
 
 /** What a source allows of creating tasks and moving their status (`off` refuses before any call). */
@@ -60,6 +66,8 @@ export interface PluginTrackerOptions {
   credential?: (name: string) => Promise<string | undefined>;
   /** For tests: run without `--permission`. */
   noPermission?: boolean;
+  /** The node's sandbox: a plugin of api 2 runs only in it. */
+  sandbox?: () => ProcessSandbox;
   /**
    * Who may create and move tasks here, as the node keeps it (`policies.ts`); the entry's own values without it.
    * Given apart from the entry: the entry is what the trust pins.
@@ -219,8 +227,23 @@ class PluginTrackerAdapter implements TaskAdapter {
       // The bundled GitHub plugin may be pointed at another API (a fake one in tests); a url, never a secret.
       const api = (this.o.env ?? process.env)[GITHUB_API_ENV];
       if (this.p.bundled && api) env[GITHUB_API_ENV] = api;
+      const extra = this.p.bundled ? hostEntryOf(api) : undefined;
+      const v2 = this.p.manifest.api === 2;
+      const repos = this.o.projectRoot ? await projectRepos(this.o.projectRoot) : [];
       const proc = new PluginProcess({
         plugin: this.o.id,
+        permissions: permissionsOf(this.p.manifest, extra === undefined ? [] : [extra]),
+        ...(v2
+          ? {
+              api: 2 as const,
+              project: {
+                id: this.o.project,
+                repos: [{ name: "main", remotes: repos.map((r) => r.url) }],
+              },
+              ...(this.o.sandbox === undefined ? {} : { sandbox: this.o.sandbox() }),
+              nodeEnv: { ...process.env, ...(this.o.env ?? {}) },
+            }
+          : {}),
         hostScript: this.o.hostScript,
         root: this.p.root,
         entry: this.p.entry,
@@ -229,7 +252,7 @@ class PluginTrackerAdapter implements TaskAdapter {
         options: this.p.options,
         surfaces: manifestSurfaces(this.p.manifest),
         serve: ["tasks"],
-        repos: this.o.projectRoot ? await projectRepos(this.o.projectRoot) : [],
+        repos,
         credentials: this.p.manifest.credentials,
         credential: async (name) => {
           const token = await (this.o.credential
@@ -275,12 +298,19 @@ class PluginTrackerAdapter implements TaskAdapter {
       throw e;
     }
     try {
-      const result = await proc.request(
-        `tasks.${method}`,
-        { args },
-        this.o.timeoutMs ?? 30_000,
-        opts.signal,
-      );
+      const timeoutMs = this.o.timeoutMs ?? 30_000;
+      const result =
+        this.p.manifest.api === 2
+          ? await proc
+              .call(
+                `tasks.${method}`,
+                { args },
+                { timeoutMs, ...(opts.signal ? { signal: opts.signal } : {}) },
+              )
+              .catch((e) => {
+                throw surfaceError(e, PLUGIN_TASK_CODES, "TASK_ADAPTER_FAILED", this.o.id);
+              })
+          : await proc.request(`tasks.${method}`, { args }, timeoutMs, opts.signal);
       this.crashes = 0;
       return result;
     } catch (e) {
@@ -369,4 +399,27 @@ class PluginTrackerAdapter implements TaskAdapter {
     });
     return Array.isArray(r) ? (r as TaskProblem[]) : [];
   }
+}
+
+/**
+ * A failure a plugin of api 2 answered a call of a surface with, as the surface's contract says: a code of the surface
+ * passes (`TASK_RATE_LIMITED`), anything else is the adapter's failure with the plugin's code kept.
+ */
+export function surfaceError(
+  e: unknown,
+  codes: readonly string[],
+  fallback: "TASK_ADAPTER_FAILED" | "CODE_ADAPTER_FAILED",
+  plugin: string,
+): unknown {
+  if (!(e instanceof PluginCallError)) return e;
+  if (codes.includes(e.code)) {
+    return new KodelError(e.code as KodelError["code"], e.message, undefined, {
+      ...(e.details ?? {}),
+      plugin,
+    });
+  }
+  return new KodelError(fallback, `plugin "${plugin}": ${e.message}`, undefined, {
+    plugin,
+    plugin_code: e.code,
+  });
 }

@@ -1,0 +1,157 @@
+/**
+ * The runtime of plugin api 2 (part 3): the private protocol 2 between the node and a plugin process, its limits and
+ * the error form. Pure shapes and helpers; the process (`@kodel-ai/local`, `plugins/process.ts`) and the host script
+ * (`packages/cli/src/plugin-host.ts`) speak it.
+ *
+ * - `initialize` carries `{ protocol, api, kodel, features, limits, options, project, … }`; the answer names the
+ *   protocol the host speaks.
+ * - Every call of the node carries a call id the node issued (`c_<uuid>`) and bound to the plugin, the project and,
+ *   inside a run, the run and its attempt; a host method the plugin calls names that id, and an id that is not live (its
+ *   call ended, or it never was) is refused. The run comes from the binding, never from the plugin's arguments.
+ * - Errors both ways: a JSON-RPC error whose `data` is `{ code, details?, retryable? }`.
+ */
+import { ERROR_CODES } from "../errors";
+
+/** The protocol of api 2 plugins. Protocol 1 is api 1's (`PLUGIN_PROTOCOL_SUPPORTED` covers both). */
+export const PLUGIN_PROTOCOL_V2 = 2;
+
+/** The limits a node keeps for a plugin process; given to the plugin as `host.limits` (they only ever grow). */
+export const PLUGIN_RUNTIME_LIMITS = {
+  /** Calls of the node to one process at once; more wait their turn. */
+  concurrentCalls: 8,
+  /** `fetch` requests of one process at once; one more is `PLUGIN_RATE_LIMITED`. */
+  concurrentFetch: 8,
+  /** `ctx.run.exec` of one process at once (part 6). */
+  concurrentExec: 2,
+  /** The heap of a plugin process, in MB (`--max-old-space-size`). */
+  memoryMb: 512,
+  /** `host.storageDir`, in bytes: past it the node empties it before the next start (it is a cache). */
+  storageBytes: 1024 * 1024 * 1024,
+  /** The plugin's log, in bytes, before it is rotated. */
+  logBytes: 10 * 1024 * 1024,
+  /** `setup(host)`, in ms. */
+  setupMs: 30_000,
+  /** A process with no call this long is stopped; the next call starts it again. */
+  idleMs: 10 * 60_000,
+  /** A tool's deadline when the manifest gives none, and the most it may give. */
+  toolMs: 60_000,
+  toolMaxMs: 600_000,
+  /** Request and response bodies of `fetch` (the response after it is decompressed). */
+  fetchBytes: 10 * 1024 * 1024,
+} as const;
+
+export type PluginRuntimeLimits = typeof PLUGIN_RUNTIME_LIMITS;
+
+/**
+ * What a node of this kodel can do for a plugin, by name (`host.supports`). A part that brings a feature adds its
+ * name where the node turns it on (`PluginProcessOptions.features`): `auth` (part 2), `run.read`, `run.exec`, … (part 6),
+ * `tools.changed` (part 8).
+ */
+export const PLUGIN_BASE_FEATURES = ["fetch", "permissions.check"] as const;
+
+/** The host methods of protocol 2 (plugin → node). Others are answered `methodNotFound`. */
+export const RUNTIME_HOST_METHODS = [
+  "host.fetch",
+  "host.blob.put",
+  "host.blob.get",
+  "host.permissions.check",
+  "host.auth.status",
+  "host.auth.token",
+  "host.tools.changed",
+] as const;
+
+/** The prefix of the methods of a run's working copy (part 6): `host.run.read`, `host.run.exec`, … */
+export const RUN_HOST_PREFIX = "host.run.";
+
+/** A repository of the project, as `ctx.project.repos` lists it. */
+export interface ProjectRepoV2 {
+  name: string;
+  remotes: string[];
+}
+
+/** The project of a process, as `initialize` gives it and `ctx.project` shows it. */
+export interface ProjectWire {
+  id: string;
+  repos: ProjectRepoV2[];
+}
+
+/** The run of a call (part 6 fills it): `ctx.run` exists only when the call's ctx has it. */
+export interface RunWire {
+  id: string;
+  attempt: number;
+  round?: number;
+  task?: string;
+  repos: { name: string; branch: string; base: string; head: string }[];
+}
+
+/** The per-call part of `ctx` on the wire; the options and the project are the process's. */
+export interface CallCtxWire {
+  run?: RunWire;
+}
+
+export interface InitializeV2Params {
+  protocol: number;
+  api: 2;
+  kodel: string;
+  features: string[];
+  limits: PluginRuntimeLimits;
+  options: Record<string, unknown>;
+  surfaces: string[];
+  serve?: string[];
+  tools?: string[];
+  project: ProjectWire;
+  prefix?: string;
+}
+
+/** A request of the plugin's `fetch`, as the host script sends it. */
+export interface HostFetchRequest {
+  call: string;
+  url: string;
+  method: string;
+  headers: [string, string][];
+  /** The body, base64, when it fits in one line; else the blob it was put in. */
+  body?: string;
+  body_blob?: string;
+  /** `init.auth`: the name of a sign-in whose header the node sets (part 2). */
+  auth?: string;
+  redirect: "follow" | "manual" | "error";
+}
+
+export interface HostFetchResponse {
+  status: number;
+  status_text: string;
+  headers: [string, string][];
+  url: string;
+  redirected: boolean;
+  size: number;
+  body?: string;
+  body_blob?: string;
+}
+
+/** The error form on the wire, both ways. */
+export interface PluginErrorWire {
+  code: string;
+  message: string;
+  details?: Record<string, unknown>;
+  retryable?: boolean;
+}
+
+/** An author's own code: capitals, digits and `_`, not `PLUGIN_` (Kodel's). */
+export const PLUGIN_OWN_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
+
+const KODEL_PLUGIN_CODES = ERROR_CODES.filter((c) => c.startsWith("PLUGIN_"));
+
+/**
+ * The code of an error a plugin threw, as the node keeps it: its own code (`SPACE_NOT_FOUND`), a Kodel code it was
+ * given and passes on (`PLUGIN_NETWORK_DENIED`), or `PLUGIN_FAILED` for anything else (a plain `Error`, a code that
+ * claims a `PLUGIN_` code Kodel does not have, a code not in the form).
+ */
+export function pluginErrorCode(code: unknown): string {
+  if (typeof code !== "string") return "PLUGIN_FAILED";
+  if (code.startsWith("PLUGIN_"))
+    return (KODEL_PLUGIN_CODES as readonly string[]).includes(code) ? code : "PLUGIN_FAILED";
+  return PLUGIN_OWN_CODE.test(code) ? code : "PLUGIN_FAILED";
+}
+
+/** A node-issued call id: never guessed, never reused. */
+export const CALL_ID = /^c_[0-9a-f-]{36}$/;

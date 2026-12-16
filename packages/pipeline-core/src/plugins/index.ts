@@ -7,9 +7,11 @@
 export type * from "./api";
 export * from "./manifest";
 export * from "./manifest-v2";
+export * from "./net";
 export * from "./options-schema";
 export * from "./patterns";
 export * from "./policies";
 export * from "./protocol";
+export * from "./runtime";
 export * from "./trust";
 export * from "./versions";

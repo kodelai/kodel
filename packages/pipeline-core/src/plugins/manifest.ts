@@ -38,10 +38,10 @@ export { isInsidePath, MANIFEST_FILE, PLUGIN_ID };
 export const PLUGIN_API_SUPPORTED = [1, 2] as const;
 
 /**
- * The manifest versions this Kodel also runs. Api 2 is read (and checked, and shown) before its runtime exists: a
- * plugin of api 2 is refused at start, never run by the host of api 1.
+ * The manifest versions this Kodel also runs: api 1 by the host of protocol 1, api 2 by the runtime of protocol 2 (on
+ * Node 25+, its network through the node).
  */
-export const PLUGIN_API_RUNNABLE = [1, 1] as const;
+export const PLUGIN_API_RUNNABLE = [1, 2] as const;
 
 /** Every surface a manifest may name, in the order the trust summary lists them. */
 export const PLUGIN_SURFACES = ["tasks", "code", "tools", "events", "ui"] as const;
@@ -536,8 +536,8 @@ export const manifestSurfaces = (m: PluginManifest): PluginSurface[] =>
  * called before a plugin process starts, so a plugin of api 2 is never run by the host of api 1.
  */
 export function checkApi(m: PluginManifest): void {
-  const [low, high] = PLUGIN_API_RUNNABLE;
-  if (m.api < low || m.api > high) {
+  const [low, high]: readonly number[] = PLUGIN_API_RUNNABLE;
+  if (m.api < (low as number) || m.api > (high as number)) {
     throw new KodelError(
       "PLUGIN_API_UNSUPPORTED",
       `plugin "${m.id}" is written for plugin api ${m.api}; this kodel runs plugin api ${low === high ? low : `${low}-${high}`} so far`,

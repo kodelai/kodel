@@ -7,8 +7,15 @@
  * It imports nothing but `node:` modules and uses only erasable TypeScript, so Node runs this file as it
  * is in development and the build bundles it as `dist/kodel-plugin-host.js`.
  *
+ * Two protocols (`initialize` says which): 1 for plugins of api 1, as before; 2 for plugins of api 2 (part 3 of the
+ * plugin api): `setup(host)` registers handlers that get `(input, ctx)`, every call carries the call id the node issued,
+ * `globalThis.fetch` is replaced before the plugin's code is imported and asks the node (`host.fetch`), and the import
+ * of `@kodel-ai/plugin-api` is answered by this host. A plugin of api 1 on a Node that closes the net (25+) gets the
+ * node's `fetch` too (`net: "node"`).
+ *
  * argv: <entry file> <storage dir>
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
@@ -87,24 +94,327 @@ let declaredCredentials: string[] = [];
 const hostCalls = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
 let nextHostCall = 1;
 
-function askKodel(method: string, params: Record<string, unknown>): Promise<unknown> {
+function askKodel(
+  method: string,
+  params: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<unknown> {
   const id = `h${nextHostCall++}`;
   return new Promise((resolve, reject) => {
-    hostCalls.set(id, { resolve, reject });
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const onAbort = () => {
+      if (!hostCalls.has(id)) return;
+      hostCalls.delete(id);
+      send({ method: "host.cancel", params: { id } });
+      reject(signal?.reason);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    hostCalls.set(id, {
+      resolve: (v) => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve(v);
+      },
+      reject: (e) => {
+        signal?.removeEventListener("abort", onAbort);
+        reject(e);
+      },
+    });
     send({ id, method, params });
   });
 }
+
+// ------------------------------------------------------------------------------------------------ api 2
+
+/** The error a plugin throws with a code, and the form Kodel's errors reach it in (`@kodel-ai/plugin-api`). */
+class PluginError extends Error {
+  readonly code: string;
+  readonly details?: Record<string, unknown>;
+  readonly retryable?: boolean;
+  constructor(
+    code: string,
+    message: string,
+    options: { details?: Record<string, unknown>; retryable?: boolean; cause?: unknown } = {},
+  ) {
+    super(message, options.cause === undefined ? undefined : { cause: options.cause });
+    this.name = "PluginError";
+    this.code = code;
+    if (options.details !== undefined) this.details = options.details;
+    if (options.retryable !== undefined) this.retryable = options.retryable;
+  }
+}
+
+function isPluginError(e: unknown, code?: string): e is PluginError {
+  const c = (e as { code?: unknown } | null)?.code;
+  return (
+    e instanceof Error &&
+    (e instanceof PluginError || typeof c === "string") &&
+    (code === undefined || c === code)
+  );
+}
+
+/** An `agentStep` of part 7 is data the host reads: a mark and its hooks. */
+const agentStep = (def: Record<string, unknown>) => Object.freeze({ kind: "agentStep", ...def });
+
+const API_MODULE = Symbol.for("kodel.plugin-api");
+
+/** Kodel's error, as a plugin sees it: a `PluginError` with Kodel's code. */
+const kodelError = (error: unknown): PluginError => {
+  const e = (error ?? {}) as { message?: unknown; data?: Record<string, unknown> };
+  const data = (e.data ?? {}) as { code?: unknown; details?: unknown; retryable?: unknown };
+  return new PluginError(
+    typeof data.code === "string" ? data.code : "PLUGIN_FAILED",
+    String(e.message ?? "kodel refused the call"),
+    {
+      ...(data.details && typeof data.details === "object"
+        ? { details: data.details as Record<string, unknown> }
+        : {}),
+      ...(typeof data.retryable === "boolean" ? { retryable: data.retryable } : {}),
+    },
+  );
+};
+
+/** The call a piece of the plugin's code runs for: its id goes with every request it makes of the node. */
+const currentCall = new AsyncLocalStorage<{ call: string }>();
+let protocol = 1;
+/** Where a plugin's network goes: straight out (api 1 on Node 22), or through the node. */
+let netThroughNode = false;
+let fetchInline = 2 * 1024 * 1024;
+let fetchLimit = 10 * 1024 * 1024;
+
+const toBase64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base64");
+
+async function readBlob(
+  call: string | undefined,
+  blob: string,
+  signal: AbortSignal,
+): Promise<Buffer> {
+  const parts: Buffer[] = [];
+  let offset = 0;
+  for (;;) {
+    const r = (await askKodel(
+      "host.blob.get",
+      { ...(call === undefined ? {} : { call }), blob, offset },
+      signal,
+    )) as { data?: unknown; next?: unknown };
+    const part = Buffer.from(typeof r?.data === "string" ? r.data : "", "base64");
+    parts.push(part);
+    if (typeof r?.next !== "number") break;
+    offset = r.next;
+  }
+  return Buffer.concat(parts);
+}
+
+/** `fetch` of a plugin whose network goes through the node: the same call, made by the node after its checks. */
+async function kodelFetch(input: unknown, init?: Record<string, unknown>): Promise<Response> {
+  const { auth, ...rest } = (init ?? {}) as { auth?: unknown } & Record<string, unknown>;
+  const request = new Request(input as string, rest as RequestInit);
+  const call = currentCall.getStore()?.call;
+  if (protocol >= 2 && call === undefined) {
+    throw new PluginError(
+      "PLUGIN_NETWORK_DENIED",
+      "fetch runs only inside a call of kodel (a handler), not in setup or after its call ended",
+    );
+  }
+  const signal = request.signal;
+  if (signal.aborted) throw signal.reason;
+  const bytes = request.body === null ? undefined : Buffer.from(await request.arrayBuffer());
+  if (bytes !== undefined && bytes.length > fetchLimit) {
+    throw new PluginError(
+      "PLUGIN_RESPONSE_TOO_LARGE",
+      `the body of a request is larger than ${fetchLimit / 1024 / 1024} MB`,
+    );
+  }
+  const params: Record<string, unknown> = {
+    ...(call === undefined ? {} : { call }),
+    url: request.url,
+    method: request.method,
+    headers: headerPairs(request.headers),
+    redirect: request.redirect,
+    ...(typeof auth === "string" ? { auth } : {}),
+  };
+  if (bytes !== undefined) {
+    if (bytes.length <= fetchInline) params.body = toBase64(bytes);
+    else {
+      let blob: string | undefined;
+      for (let at = 0; at < bytes.length; at += fetchInline) {
+        const r = (await askKodel(
+          "host.blob.put",
+          {
+            ...(call === undefined ? {} : { call }),
+            ...(blob === undefined ? {} : { blob }),
+            data: toBase64(bytes.subarray(at, at + fetchInline)),
+          },
+          signal,
+        )) as { blob?: unknown };
+        blob = String(r?.blob ?? "");
+      }
+      params.body_blob = blob;
+    }
+  }
+  let answer: Record<string, unknown>;
+  try {
+    answer = (await askKodel("host.fetch", params, signal)) as Record<string, unknown>;
+  } catch (error) {
+    if (signal.aborted) throw signal.reason;
+    const e = error instanceof PluginError ? error : kodelError(error);
+    // A request that failed on its way is what fetch throws for it everywhere: a TypeError.
+    if (e.code === "PLUGIN_FAILED") throw new TypeError(e.message, { cause: e });
+    throw e;
+  }
+  const status = Number(answer.status);
+  const body =
+    typeof answer.body_blob === "string"
+      ? await readBlob(call, answer.body_blob, signal)
+      : Buffer.from(typeof answer.body === "string" ? answer.body : "", "base64");
+  const nullBody = [101, 103, 204, 205, 304].includes(status) || request.method === "HEAD";
+  const headers = new Headers();
+  for (const pair of Array.isArray(answer.headers) ? answer.headers : []) {
+    const [k, v] = pair as [unknown, unknown];
+    if (typeof k === "string" && typeof v === "string") {
+      try {
+        headers.append(k, v);
+      } catch {
+        // a header the Response cannot carry (set-cookie): left out, as fetch does
+      }
+    }
+  }
+  const response = new Response(nullBody ? null : new Uint8Array(body), {
+    status,
+    statusText: typeof answer.status_text === "string" ? answer.status_text : "",
+    headers,
+  });
+  Object.defineProperty(response, "url", { value: String(answer.url ?? request.url) });
+  Object.defineProperty(response, "redirected", { value: answer.redirected === true });
+  return response;
+}
+
+function headerPairs(headers: Headers): [string, string][] {
+  const pairs: [string, string][] = [];
+  headers.forEach((value, key) => {
+    pairs.push([key, value]);
+  });
+  return pairs;
+}
+
+/** Answer `import "@kodel-ai/plugin-api"` with this host's implementation, and refuse every other package. */
+async function installImports(): Promise<void> {
+  (globalThis as Record<symbol, unknown>)[API_MODULE] = Object.freeze({
+    PluginError,
+    isPluginError,
+    agentStep,
+  });
+  const source =
+    "const a = globalThis[Symbol.for('kodel.plugin-api')];" +
+    "export const PluginError = a.PluginError; export const isPluginError = a.isPluginError;" +
+    "export const agentStep = a.agentStep;";
+  const api = `data:text/javascript,${encodeURIComponent(source)}`;
+  const { registerHooks } = (await import("node:module")) as unknown as {
+    registerHooks: (hooks: {
+      resolve: (
+        spec: string,
+        ctx: unknown,
+        next: (spec: string, ctx: unknown) => unknown,
+      ) => unknown;
+    }) => void;
+  };
+  registerHooks({
+    resolve(spec, ctx, next) {
+      if (spec === "@kodel-ai/plugin-api") return { url: api, shortCircuit: true };
+      const relative =
+        spec.startsWith("./") ||
+        spec.startsWith("../") ||
+        spec.startsWith("/") ||
+        spec.startsWith("file:") ||
+        spec.startsWith("node:") ||
+        spec.startsWith("data:");
+      if (!relative) {
+        throw Object.assign(
+          new Error(
+            `the plugin imports the package ${JSON.stringify(spec)}: a plugin imports only its own files and @kodel-ai/plugin-api; bundle its libraries into one file (esbuild --bundle) and name it in entry`,
+          ),
+          { code: "PLUGIN_INVALID" },
+        );
+      }
+      return next(spec, ctx);
+    },
+  });
+}
+
+/** Marks what `host.tools.result` made: MCP's answer, sent as it is; anything else a tool returns is data. */
+const TOOL_RESULT = Symbol("kodel.tool-result");
+
+let features: string[] = [];
+let limits: Record<string, number> = {};
+let processOptions: Readonly<Record<string, unknown>> = Object.freeze({});
+let processProject: Readonly<Record<string, unknown>> = Object.freeze({ id: "", repos: [] });
+
+const RUN_METHODS = ["read", "files", "diff", "exec", "write", "apply", "push", "head"] as const;
+
+/** The `ctx` of one call: the process's options and project, the call's signal, and what asks the node for it. */
+function contextOf(call: string, wire: unknown, signal: AbortSignal): Record<string, unknown> {
+  const ask = (method: string, params: Record<string, unknown>, s?: AbortSignal) =>
+    askKodel(method, { call, ...params }, s ?? signal).catch((e) => {
+      throw e instanceof PluginError ? e : kodelError(e);
+    });
+  const auth = Object.freeze({
+    status: (name: string) => ask("host.auth.status", { name }),
+    token: (name: string, opts?: Record<string, unknown>) =>
+      ask("host.auth.token", { name, ...(opts === undefined ? {} : { opts }) }),
+  });
+  const ctx: Record<string, unknown> = {
+    options: processOptions,
+    project: processProject,
+    signal,
+    auth,
+  };
+  const run = (wire as { run?: Record<string, unknown> } | undefined)?.run;
+  if (run && typeof run === "object") {
+    const methods: Record<string, unknown> = {};
+    for (const m of RUN_METHODS) {
+      methods[m] = (...args: unknown[]) => {
+        const last = args[args.length - 1] as { signal?: AbortSignal } | undefined;
+        const opts =
+          last && typeof last === "object" && !Array.isArray(last) && args.length > 0
+            ? last
+            : undefined;
+        return ask(`host.run.${m}`, { args }, opts?.signal);
+      };
+    }
+    ctx.run = Object.freeze({ ...run, ...methods });
+  }
+  return Object.freeze(ctx);
+}
+
+/** The error a handler threw, in the one form of the wire: `{ code, message, details?, retryable? }`. */
+const failureV2 = (id: number, e: unknown): void => {
+  const err = (e ?? {}) as {
+    code?: unknown;
+    message?: unknown;
+    details?: unknown;
+    retryable?: unknown;
+  };
+  const message = typeof err.message === "string" ? err.message : String(e);
+  const data: Record<string, unknown> = {
+    code: typeof err.code === "string" ? err.code : "PLUGIN_FAILED",
+  };
+  if (err.details && typeof err.details === "object") data.details = err.details;
+  if (typeof err.retryable === "boolean") data.retryable = err.retryable;
+  send({ id, error: { code: -32000, message: message.slice(0, 4000), data } });
+};
 let initialized = false;
 const calls = new Map<number, AbortController>();
 
-interface PluginError {
+interface ThrownShape {
   code?: unknown;
   message?: unknown;
   details?: unknown;
 }
 
 const failure = (id: number, rpcCode: number, e: unknown): void => {
-  const err = (e ?? {}) as PluginError;
+  const err = (e ?? {}) as ThrownShape;
   const message = typeof err.message === "string" ? err.message : String(e);
   const data: Record<string, unknown> = {};
   if (typeof err.code === "string") data.code = err.code;
@@ -122,6 +432,23 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
   declaredEnv = Array.isArray(params.env) ? (params.env as string[]) : [];
   declaredCredentials = Array.isArray(params.credentials) ? (params.credentials as string[]) : [];
   declaredTools = Array.isArray(params.tools) ? (params.tools as string[]) : [];
+  protocol = params.protocol === 2 ? 2 : 1;
+  netThroughNode = protocol === 2 || params.net === "node";
+  if (protocol === 2) {
+    features = Array.isArray(params.features)
+      ? (params.features as unknown[]).filter((f): f is string => typeof f === "string")
+      : [];
+    limits = Object.freeze({ ...((params.limits ?? {}) as Record<string, number>) });
+    if (typeof limits.fetchBytes === "number") fetchLimit = limits.fetchBytes;
+    processOptions = deepFreeze({ ...options }) as Readonly<Record<string, unknown>>;
+    processProject = deepFreeze(projectOf(params.project)) as Readonly<Record<string, unknown>>;
+    await installImports();
+  }
+  if (typeof params.inline_bytes === "number") fetchInline = params.inline_bytes;
+  // Before the plugin's code runs: a client it builds at import time keeps this fetch, never the real one.
+  if (netThroughNode) {
+    (globalThis as { fetch: unknown }).fetch = kodelFetch;
+  }
   const mod = (await import(pathToFileURL(entry as string).href)) as { default?: unknown };
   const plugin = mod.default as { setup?: (host: unknown) => unknown } | undefined;
   if (!plugin || typeof plugin.setup !== "function") {
@@ -162,13 +489,21 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
         if (typeof fn === "function") into.set(name, (fn as Handler).bind(impl));
       }
     };
+  if (protocol === 2) {
+    const host = hostV2(declared, surfaces, provider);
+    await plugin.setup(host);
+    checkProvided(surfaces);
+    initialized = true;
+    send({ id, result: { protocol: 2, api: 2, provides: providedOf(surfaces) } });
+    return;
+  }
   const host = {
     options: Object.freeze({ ...options }),
     project: Object.freeze({ repos: Object.freeze(repos) }),
     ...(typeof params.prefix === "string" ? { prefix: params.prefix } : {}),
     env: (name: string): string | undefined =>
       declaredEnv.includes(name) ? process.env[name] : undefined,
-    fetch: globalThis.fetch,
+    fetch: netThroughNode ? kodelFetch : globalThis.fetch,
     credentials: Object.freeze({
       async get(name: string): Promise<string | undefined> {
         if (!declaredCredentials.includes(name)) {
@@ -211,6 +546,12 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
     },
   };
   await plugin.setup(host);
+  checkProvided(surfaces);
+  initialized = true;
+  send({ id, result: { api: API, provides: providedOf(surfaces) } });
+}
+
+function checkProvided(surfaces: string[]): void {
   if (surfaces.includes("tasks")) {
     const missing = ["resolveKey", "schema", "create", "get", "list", "update"].filter(
       (m) => !tasks.has(m),
@@ -237,12 +578,99 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
       });
     }
   }
-  initialized = true;
+}
+
+function providedOf(surfaces: string[]): Record<string, string[]> {
   const provides: Record<string, string[]> = {};
   if (surfaces.includes("tools")) provides.tools = [...tools.keys()];
   if (surfaces.includes("tasks")) provides.tasks = [...tasks.keys()];
   if (surfaces.includes("code")) provides.code = [...code.keys()];
-  send({ id, result: { api: API, provides } });
+  return provides;
+}
+
+function deepFreeze(v: unknown): unknown {
+  if (v !== null && typeof v === "object" && !Object.isFrozen(v)) {
+    for (const k of Object.keys(v)) deepFreeze((v as Record<string, unknown>)[k]);
+    Object.freeze(v);
+  }
+  return v;
+}
+
+function projectOf(raw: unknown): { id: string; repos: { name: string; remotes: string[] }[] } {
+  const p = (raw ?? {}) as { id?: unknown; repos?: unknown };
+  const repos = (Array.isArray(p.repos) ? p.repos : [])
+    .filter((r) => typeof (r as { name?: unknown })?.name === "string")
+    .map((r) => {
+      const remotes = (r as { remotes?: unknown }).remotes;
+      return {
+        name: (r as { name: string }).name,
+        remotes: Array.isArray(remotes)
+          ? remotes.filter((x): x is string => typeof x === "string")
+          : [],
+      };
+    });
+  return { id: typeof p.id === "string" ? p.id : "", repos };
+}
+
+type Provider = (
+  surface: string,
+  methods: string[],
+  into: Map<string, Handler>,
+  what: string,
+) => (impl: Record<string, unknown>) => void;
+
+/** `host` of api 2: what is one for the whole process; everything about a call is in its `ctx`. */
+function hostV2(
+  declared: string[],
+  surfaces: string[],
+  provider: Provider,
+): Record<string, unknown> {
+  const invalid = (message: string) =>
+    Object.assign(new Error(message), { code: "PLUGIN_INVALID" });
+  return Object.freeze({
+    tools: Object.freeze({
+      handle(name: string, handler: unknown): void {
+        if (!declared.includes("tools") || !declaredTools.includes(name)) {
+          throw invalid(`the manifest does not declare the tool ${JSON.stringify(name)}`);
+        }
+        if (typeof handler !== "function") {
+          throw invalid(`the handler of the tool ${name} is not a function`);
+        }
+        if (tools.has(name)) throw invalid(`the tool ${name} is handled twice`);
+        if (surfaces.includes("tools")) tools.set(name, handler as Handler);
+      },
+      result(r: unknown): unknown {
+        const content = (r as { content?: unknown } | null)?.content;
+        if (!Array.isArray(content)) {
+          throw invalid("host.tools.result takes { content: [...] }");
+        }
+        return Object.freeze({
+          [TOOL_RESULT]: true,
+          content,
+          ...((r as { isError?: unknown }).isError === true ? { isError: true } : {}),
+        });
+      },
+    }),
+    tasks: Object.freeze({ provide: provider("tasks", TASK_METHODS, tasks, "a tracker") }),
+    code: Object.freeze({ provide: provider("code", CODE_METHODS, code, "a code host") }),
+    permissions: Object.freeze({
+      async check(request: unknown): Promise<unknown> {
+        const call = currentCall.getStore()?.call;
+        try {
+          return await askKodel("host.permissions.check", {
+            ...(call === undefined ? {} : { call }),
+            request,
+          });
+        } catch (e) {
+          throw kodelError(e);
+        }
+      },
+    }),
+    supports: (feature: string): boolean => features.includes(feature),
+    limits,
+    log: (...args: unknown[]) => toErr(...args),
+    storageDir,
+  });
 }
 
 async function call(id: number, method: string, params: unknown): Promise<void> {
@@ -260,10 +688,16 @@ async function call(id: number, method: string, params: unknown): Promise<void> 
   const controller = new AbortController();
   calls.set(id, controller);
   try {
-    const result = await fn(...args, { signal: controller.signal });
+    let result: unknown;
+    if (protocol === 2) {
+      const call = String((params as { call?: unknown })?.call ?? "");
+      const ctx = contextOf(call, (params as { ctx?: unknown })?.ctx, controller.signal);
+      result = await currentCall.run({ call }, () => fn(...args, ctx));
+    } else result = await fn(...args, { signal: controller.signal });
     send({ id, result: result === undefined ? null : result });
   } catch (e) {
-    failure(id, -32000, e);
+    if (protocol === 2) failureV2(id, e);
+    else failure(id, -32000, e);
   } finally {
     calls.delete(id);
   }
@@ -283,6 +717,34 @@ async function callTool(id: number, params: unknown): Promise<void> {
     p.args !== null && typeof p.args === "object" && !Array.isArray(p.args) ? p.args : {};
   const controller = new AbortController();
   calls.set(id, controller);
+  if (protocol === 2) {
+    try {
+      const call = String((params as { call?: unknown })?.call ?? "");
+      const ctx = contextOf(call, (params as { ctx?: unknown })?.ctx, controller.signal);
+      const result = await currentCall.run({ call }, () => fn(args, ctx));
+      const marked =
+        result !== null && typeof result === "object" && TOOL_RESULT in (result as object);
+      const r = result as { content: unknown[]; isError?: boolean };
+      send({
+        id,
+        result: marked
+          ? { content: r.content, ...(r.isError === true ? { isError: true } : {}) }
+          : {
+              content: [
+                {
+                  type: "text",
+                  text: typeof result === "string" ? result : safeJson(result ?? null),
+                },
+              ],
+            },
+      });
+    } catch (e) {
+      failureV2(id, e);
+    } finally {
+      calls.delete(id);
+    }
+    return;
+  }
   try {
     const result = await fn(args, { signal: controller.signal });
     const content =
@@ -327,9 +789,11 @@ lines.on("line", (line) => {
     const error = msg.error as { message?: unknown; data?: { code?: unknown } } | undefined;
     if (error) {
       waiting.reject(
-        Object.assign(new Error(String(error.message ?? "kodel refused the call")), {
-          ...(typeof error.data?.code === "string" ? { code: error.data.code } : {}),
-        }),
+        protocol === 2 || netThroughNode
+          ? kodelError(error)
+          : Object.assign(new Error(String(error.message ?? "kodel refused the call")), {
+              ...(typeof error.data?.code === "string" ? { code: error.data.code } : {}),
+            }),
       );
     } else waiting.resolve(msg.result);
     return;
