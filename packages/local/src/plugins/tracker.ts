@@ -36,6 +36,7 @@ import {
 } from "@kodel-ai/pipeline-core/plugins";
 import { githubToken } from "../github-credential";
 import type { ProjectSecrets } from "../project-secrets";
+import { runtimeAuthOf } from "./auth-service";
 import { GITHUB_API_ENV, projectRepos } from "./bundled";
 import { hostEntryOf, PluginCallError, PluginProcess, permissionsOf } from "./process";
 import type { PluginEntry, PluginStore } from "./store";
@@ -231,6 +232,21 @@ class PluginTrackerAdapter implements TaskAdapter {
       const extra = this.p.bundled ? hostEntryOf(api) : undefined;
       const v2 = this.p.manifest.api === 2;
       const repos = this.o.projectRoot ? await projectRepos(this.o.projectRoot) : [];
+      const given = (value: string) => {
+        if (!this.secretValues.includes(value)) this.secretValues = [...this.secretValues, value];
+      };
+      // Api 2: its secrets and sign-ins, kept by the node; it does not start while a required one is missing.
+      const runtime = v2
+        ? await runtimeAuthOf({
+            store: this.o.store,
+            id: this.o.id,
+            project: this.o.project,
+            entry: this.o.entry,
+            manifest: this.p.manifest,
+            options: this.p.options,
+            given,
+          })
+        : undefined;
       const proc = new PluginProcess({
         plugin: this.o.id,
         permissions: permissionsOf(this.p.manifest, extra === undefined ? [] : [extra]),
@@ -244,6 +260,7 @@ class PluginTrackerAdapter implements TaskAdapter {
               },
               ...(this.o.sandbox === undefined ? {} : { sandbox: this.o.sandbox() }),
               nodeEnv: { ...process.env, ...(this.o.env ?? {}) },
+              ...(runtime === undefined ? {} : { auth: runtime.auth, features: ["auth"] }),
             }
           : {}),
         hostScript: this.o.hostScript,
@@ -251,7 +268,7 @@ class PluginTrackerAdapter implements TaskAdapter {
         entry: this.p.entry,
         storageDir: this.p.storageDir,
         env,
-        options: this.p.options,
+        options: runtime?.options ?? this.p.options,
         surfaces: manifestSurfaces(this.p.manifest),
         serve: ["tasks"],
         repos,
@@ -295,8 +312,9 @@ class PluginTrackerAdapter implements TaskAdapter {
     try {
       proc = await this.process();
     } catch (e) {
-      // A plugin that does not start counts as one that crashed: it is not started again at every call for ever.
-      this.crash();
+      // A plugin that does not start counts as one that crashed: it is not started again at every call for ever. One
+      // that waits for a secret or a sign-in of the person did not crash: it starts once they are set.
+      if (!(e instanceof KodelError && e.details?.waits !== undefined)) this.crash();
       throw e;
     }
     try {

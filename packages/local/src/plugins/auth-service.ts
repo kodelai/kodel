@@ -19,6 +19,8 @@
  * The values reach the node's redaction through `values`: the node calls `changed` after every write, and before a
  * value is given out that it was not told of (one a terminal wrote).
  */
+
+import { join } from "node:path";
 import { KodelError } from "@kodel-ai/pipeline-core";
 import {
   type AuthWait,
@@ -42,6 +44,7 @@ import { githubToken, readGitHubCredential } from "../github-credential";
 import { nodeProjectOfFolder } from "../node-roots";
 import { readProjectSettings } from "../project-settings";
 import type { PluginPlace } from "./admin";
+import type { PluginAuth } from "./auth";
 import { PluginAuthStore, pluginAuthValues } from "./auth-store";
 import {
   type OAuthClient,
@@ -55,7 +58,7 @@ import {
   startDeviceFlow,
   type TokenGranted,
 } from "./oauth";
-import { pluginEntriesOf } from "./store";
+import { type PluginEntry, type PluginStore, pluginEntriesOf } from "./store";
 
 /** A token is renewed this long before it expires, so a call made with it has time to end. */
 export const PLUGIN_TOKEN_REFRESH_MARGIN_MS = 5 * 60_000;
@@ -297,6 +300,19 @@ const ownClient = (
   return same ? { client: kept, stale: false } : { client: undefined, stale: true };
 };
 
+/** Those told when a process wrote a secret or a token with no `changed` of its own: the node redacts them. */
+const authListeners = new Set<() => unknown>();
+
+/** Be told of every write of a plugin's secret or token in this process (the node refreshes its redaction). */
+export function onPluginAuthChanged(listener: () => unknown): () => void {
+  authListeners.add(listener);
+  return () => authListeners.delete(listener);
+}
+
+const notifyAuthChanged = async (): Promise<void> => {
+  for (const listener of authListeners) await Promise.resolve(listener()).catch(() => undefined);
+};
+
 interface Flow {
   view: SignInFlowView;
   done: Promise<void>;
@@ -323,7 +339,7 @@ export function createPluginAuth(o: PluginAuthOptions): NodePluginAuth {
    */
   let known: Promise<Set<string>> = readKnown();
   const changed = async () => {
-    await o.changed?.().catch(() => undefined);
+    await (o.changed ?? notifyAuthChanged)().catch(() => undefined);
     known = readKnown();
     await known;
   };
@@ -994,9 +1010,98 @@ export async function trustedManifestOf(
       { plugin, command: `kodel plugin trust ${plugin}` },
     );
   }
-  const from = parseFrom(source.from);
-  // A folder is the one it names on this machine, however the settings spell it.
-  const key =
-    from.kind === "folder" ? { ...from, path: place.store.sourceDir(plugin, from) } : from;
-  return { manifest: c.manifest, source: pluginSourceKey(key) };
+  return { manifest: c.manifest, source: authSourceOf(place.store, plugin, source) };
+}
+
+/** The source key of a plugin's entry; a folder is the one it names on this machine, however the settings spell it. */
+export function authSourceOf(store: PluginStore, plugin: string, entry: PluginEntry): string {
+  const from = parseFrom(entry.from);
+  return pluginSourceKey(
+    from.kind === "folder" ? { ...from, path: store.sourceDir(plugin, from) } : from,
+  );
+}
+
+/** What the process of a plugin of api 2 gets of its secrets and sign-ins. */
+export interface RuntimeAuth {
+  /** `ctx.options`: the stored options with the secret fields of the project. */
+  options: Record<string, unknown>;
+  /** The process's `auth`: the project is the one this was made for, whatever a call names. */
+  auth: PluginAuth;
+}
+
+/**
+ * The secrets and sign-ins of a task source's plugin of api 2 as its process starts (`manifest` is what
+ * `PluginStore.prepare` checked against the trust). Throws, before anything starts, when a required secret is not set
+ * or a required sign-in is not signed in to (`details.waits`). `given` is told of every value handed to the plugin,
+ * which its log redacts.
+ */
+export async function runtimeAuthOf(o: {
+  store: PluginStore;
+  id: string;
+  /** The project's folder relative to the state base (`projects/<id>`). */
+  project: string;
+  entry: PluginEntry;
+  manifest: PluginManifest;
+  options: Record<string, unknown>;
+  given?: (value: string) => void;
+}): Promise<RuntimeAuth> {
+  const base = o.store.base;
+  const project = (await nodeProjectOfFolder(join(base, ...o.project.split("/"))))?.id ?? o.project;
+  const source = authSourceOf(o.store, o.id, o.entry);
+  const auth = createPluginAuth({
+    base,
+    manifestOf: async (plugin) => (plugin === o.id ? { manifest: o.manifest, source } : undefined),
+  });
+  const waits = await auth.waits(o.id, project);
+  if (waits.length > 0) {
+    const what = waits
+      .map((w) => (w.kind === "secret" ? `the secret ${w.title}` : `the sign-in ${w.title}`))
+      .join(", ");
+    throw new KodelError(
+      waits.some((w) => w.kind === "sign_in") ? "PLUGIN_SIGNED_OUT" : "CONFIG_INVALID",
+      `plugin "${o.id}" waits for ${what}: kodel plugin options ${o.id} says how to set them`,
+      undefined,
+      { plugin: o.id, waits },
+    );
+  }
+  const options = await auth.options(o.id, project, o.options);
+  for (const field of secretFields(o.manifest.options)) {
+    const v = options[field];
+    if (typeof v === "string") o.given?.(v);
+  }
+  // A sign-in the manifest does not declare is one the plugin may not use (part 3's contract).
+  const denied = (e: unknown) =>
+    e instanceof KodelError && e.code === "PLUGIN_INVALID"
+      ? new KodelError("PLUGIN_PERMISSION_DENIED", e.message, undefined, e.details)
+      : e;
+  return {
+    options,
+    auth: {
+      async header(plugin, _project, name, url) {
+        try {
+          const h = await auth.header(plugin, project, name, url);
+          o.given?.(h.value.slice(h.value.indexOf(" ") + 1));
+          return h;
+        } catch (e) {
+          throw denied(e);
+        }
+      },
+      async status(plugin, _project, name) {
+        try {
+          return await auth.status(plugin, project, name);
+        } catch (e) {
+          throw denied(e);
+        }
+      },
+      async token(plugin, _project, name, opts) {
+        try {
+          const t = await auth.token(plugin, project, name, opts);
+          o.given?.(t);
+          return t;
+        } catch (e) {
+          throw denied(e);
+        }
+      },
+    },
+  };
 }

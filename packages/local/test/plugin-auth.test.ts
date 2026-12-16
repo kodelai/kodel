@@ -4,13 +4,15 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { KodelError } from "@kodel-ai/pipeline-core";
-import { type PluginManifest, parseManifest } from "@kodel-ai/pipeline-core/plugins";
+import { formatFrom, type PluginManifest, parseManifest } from "@kodel-ai/pipeline-core/plugins";
 import {
   createPluginAuth,
   type NodePluginAuth,
   PluginAuthStore,
+  PluginStore,
   pluginAuthDir,
   pluginAuthValues,
+  runtimeAuthOf,
   writeGitHubCredential,
 } from "../src";
 
@@ -717,5 +719,53 @@ describe("papi2auth: what the reviews found", () => {
         status: 422,
       });
     }
+  });
+});
+
+describe("papi2auth: what a process of api 2 gets", () => {
+  test("papi2auth_runtime_waits_then_gives_secrets_and_sign_ins_for_its_project", async () => {
+    const store = new PluginStore(base);
+    const entry = {
+      kind: "plugin:weather",
+      from: formatFrom({
+        kind: "git",
+        url: "https://example.com/weather.git",
+        commit: "a".repeat(40),
+      }),
+    };
+    manifest = weather([{ name: "github", provider: "github" }]);
+    const given: string[] = [];
+    const start = () =>
+      runtimeAuthOf({
+        store,
+        id: "weather",
+        project: "projects/p1",
+        entry,
+        manifest,
+        options: { space: "ENG", token: "from-settings" },
+        given: (v) => given.push(v),
+      });
+    const waiting = await start().catch((e: KodelError) => e);
+    expect(waiting).toMatchObject({
+      code: "CONFIG_INVALID",
+      details: { waits: expect.any(Array) },
+    });
+    // The person sets them for this source and project (a terminal, the window).
+    const person = make();
+    await person.setSecret("weather", "projects/p1", "token", "node-secret", "terminal");
+    await person.setSecret("weather", "projects/p1", "team_token", "team-secret", "terminal");
+    const runtime = await start();
+    expect(runtime.options).toEqual({
+      space: "ENG",
+      token: "node-secret",
+      team_token: "team-secret",
+    });
+    expect(given.sort()).toEqual(["node-secret", "team-secret"]);
+    expect(await codeOf(runtime.auth.status("weather", "anything", "account"))).toBe(
+      "PLUGIN_PERMISSION_DENIED",
+    );
+    expect(await codeOf(runtime.auth.token("weather", "anything", "github"))).toBe(
+      "PLUGIN_PERMISSION_DENIED",
+    );
   });
 });

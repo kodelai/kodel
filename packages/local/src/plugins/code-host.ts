@@ -40,6 +40,7 @@ import { githubToken } from "../github-credential";
 import { ProjectSecrets } from "../project-secrets";
 import { projectHome, readProjectSettings } from "../project-settings";
 import { commandSandbox } from "../sandbox";
+import { runtimeAuthOf } from "./auth-service";
 import { GITHUB_API_ENV, projectRepos } from "./bundled";
 import { defaultPluginHost } from "./host-script";
 import { hostEntryOf, PluginProcess, permissionsOf } from "./process";
@@ -128,6 +129,21 @@ class PluginCodeHostAdapter implements OpenedCodeHost {
       const extra = this.p.bundled ? hostEntryOf(api) : undefined;
       const v2 = this.p.manifest.api === 2;
       const repos = this.o.projectRoot ? await projectRepos(this.o.projectRoot) : [];
+      const given = (value: string) => {
+        if (!this.secretValues.includes(value)) this.secretValues = [...this.secretValues, value];
+      };
+      // Api 2: its secrets and sign-ins, kept by the node; it does not start while a required one is missing.
+      const runtime = v2
+        ? await runtimeAuthOf({
+            store: this.o.store,
+            id: this.o.id,
+            project: this.o.project,
+            entry: this.o.entry,
+            manifest: this.p.manifest,
+            options: this.p.options,
+            given,
+          })
+        : undefined;
       const proc = new PluginProcess({
         plugin: this.o.id,
         permissions: permissionsOf(this.p.manifest, extra === undefined ? [] : [extra]),
@@ -141,6 +157,7 @@ class PluginCodeHostAdapter implements OpenedCodeHost {
               },
               ...(this.o.sandbox === undefined ? {} : { sandbox: this.o.sandbox() }),
               nodeEnv: { ...process.env, ...(this.o.env ?? {}) },
+              ...(runtime === undefined ? {} : { auth: runtime.auth, features: ["auth"] }),
             }
           : {}),
         hostScript: this.o.hostScript,
@@ -148,7 +165,7 @@ class PluginCodeHostAdapter implements OpenedCodeHost {
         entry: this.p.entry,
         storageDir: this.p.storageDir,
         env,
-        options: this.p.options,
+        options: runtime?.options ?? this.p.options,
         surfaces: manifestSurfaces(this.p.manifest),
         serve: ["code"],
         repos,
