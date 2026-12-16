@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -352,6 +353,70 @@ describe("papi6 write and apply", () => {
   });
 });
 
+describe("papi6 review fixes", () => {
+  test("papi6_apply_reaches_an_ignored_file_only_by_an_ignored_rule", async () => {
+    const wide = binding({ permissions: { read: [{ path: "**" }], write: [{ path: "**" }] } });
+    const copy =
+      "diff --git a/.env b/leak.txt\nsimilarity index 100%\ncopy from .env\ncopy to leak.txt\n";
+    expect(await codeOf(callRun(wide, "host.run.apply", { patch: copy }))).toBe(
+      "PLUGIN_PERMISSION_DENIED",
+    );
+    expect(existsSync(join(repo.dir, "leak.txt"))).toBe(false);
+  });
+
+  test("papi6_apply_changes_only_utf8_text", async () => {
+    writeFileSync(join(repo.dir, "docs", "bin.md"), Buffer.from([0xff, 0xfe, 0x0a]));
+    const rename =
+      "diff --git a/docs/bin.md b/docs/bin2.md\nsimilarity index 100%\nrename from docs/bin.md\nrename to docs/bin2.md\n";
+    expect(await codeOf(callRun(binding(), "host.run.apply", { patch: rename }))).toBe(
+      "INVALID_ARGUMENTS",
+    );
+    expect(readFileSync(join(repo.dir, "docs", "bin.md"))).toEqual(Buffer.from([0xff, 0xfe, 0x0a]));
+  });
+
+  test("papi6_head_runs_nothing_a_submodule_config_names", async () => {
+    const sub = join(repo.dir, "sub");
+    mkdirSync(sub);
+    git(sub, "init", "-q", "-b", "main");
+    writeFileSync(join(sub, "f"), "x\n");
+    git(sub, "add", "f");
+    git(sub, "commit", "-q", "-m", "s");
+    const marker = join(repo.dir, "..", "filter-ran");
+    git(sub, "config", "filter.evil.clean", `touch ${marker}; cat`);
+    writeFileSync(join(sub, ".gitattributes"), "* filter=evil\n");
+    writeFileSync(join(sub, "f"), "changed\n");
+    git(repo.dir, "add", "sub");
+    await callRun(binding(), "host.run.head", {});
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  test("papi6_exec_leaves_no_worktree_of_its_copy", async () => {
+    await callRun(binding(), "host.run.exec", {
+      command: [
+        "sh",
+        "-c",
+        'mkdir -p "$(git rev-parse --git-dir)/modules/x" && echo x > "$(git rev-parse --git-dir)/modules/x/f"',
+      ],
+    });
+    expect(git(repo.dir, "worktree", "list").split("\n")).toHaveLength(1);
+    expect(
+      existsSync(join(repo.dir, ".git", "worktrees"))
+        ? readdirSync(join(repo.dir, ".git", "worktrees"))
+        : [],
+    ).toEqual([]);
+  });
+
+  test("papi6_apply_journals_every_file_it_wrote", async () => {
+    mkdirSync(join(repo.dir, "docs", "dir"));
+    writeFileSync(join(repo.dir, "docs", "dir", "x"), "x\n");
+    const patch =
+      "--- a/docs/a.md\n+++ b/docs/a.md\n@@ -1 +1 @@\n-one\n+ONE\n" +
+      "diff --git a/docs/dir/x b/docs/dir/x\ndeleted file mode 100644\n--- a/docs/dir/x\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n";
+    await callRun(binding(), "host.run.apply", { patch });
+    expect(actions.at(-1)).toMatchObject({ kind: "apply", paths: ["docs/a.md", "docs/dir/x"] });
+  });
+});
+
 describe("papi6 exec", () => {
   test("papi6_exec_is_matched_by_the_grammar_without_a_shell", async () => {
     // `semgrep scan *` would not match two arguments; here `sh -c *` takes exactly one.
@@ -404,19 +469,19 @@ describe("papi6 exec", () => {
     expect(git(repo.dir, "rev-parse", "HEAD")).toBe(head);
     expect(git(repo.dir, "for-each-ref")).toBe(refs);
     expect(git(repo.dir, "diff", "--cached", "--name-only")).toBe("");
-    // A shared ref (the sandbox closes them; this one opens everything) is put back and the call fails.
+    // The run's own branch moved while the command ran (the sandbox closes it; this one opens everything): the call
+    // fails, nothing is carried back, and nothing is rewound: other refs are other runs' and the person's.
     const e = await refusal(
       callRun(binding(), "host.run.exec", {
         command: [
           "sh",
           "-c",
-          "git -c user.name=x -c user.email=x@x commit -q --allow-empty -m evil && git branch -f main HEAD && git update-ref refs/heads/kodel/run-1 HEAD && echo x > docs/a.md",
+          "git -c user.name=x -c user.email=x@x commit -q --allow-empty -m evil && git update-ref refs/heads/kodel/run-1 HEAD && echo x > docs/a.md",
         ],
       }),
     );
     expect(e.code).toBe("PLUGIN_FAILED");
-    expect(e.message).toContain("put back");
-    expect(git(repo.dir, "for-each-ref")).toBe(refs);
+    expect(e.message).toContain("changed while the command ran");
     expect(readFileSync(join(repo.dir, "docs/a.md"), "utf8")).toBe("one\ntwo\nthree\n");
   });
 

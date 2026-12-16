@@ -207,8 +207,10 @@ export async function pushRunHead(input: {
   cwd: string;
   branch: string;
   credential: (name: string) => Promise<string | undefined>;
+  /** The commit to push, read by the caller where it checked it; `HEAD` of the worktree when absent. */
+  head?: string;
 }): Promise<string> {
-  const head = await readHead(input.cwd);
+  const head = input.head ?? (await readHead(input.cwd));
   if (head === undefined) throw new Error("the run's worktree has no commit to push");
   const pushUrl = (
     await git(["remote", "get-url", "--push", "origin"], input.cwd).catch(() => ({ stdout: "" }))

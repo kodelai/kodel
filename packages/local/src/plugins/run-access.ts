@@ -34,11 +34,11 @@ import {
   splitCommand,
 } from "@kodel-ai/pipeline-core/plugins";
 import { pushRunHead } from "../code-runner";
-import { GitSnapshotter } from "../git";
 import { BASE_ENV } from "./process";
 import { execInCopy } from "./run-exec";
-import { PathRefused, readRunFile, removeRunFile, runFileExists, writeRunFile } from "./run-fs";
+import { inspectRunPath, PathRefused } from "./run-fs";
 import { gitIn, gitText, isObjectId, nulPaths } from "./run-git";
+import { boxedIo, directIo, type RunIo } from "./run-io";
 
 /** One working copy of the run. */
 export interface RunRepoBinding {
@@ -151,11 +151,10 @@ function pathOf(binding: RunBinding, kind: "read" | "write", path: string): stri
   return n.path;
 }
 
-/** `write`, `apply` and `exec` change the working copy: only in a sandbox. */
-function boxed(binding: RunBinding, kind: string): ProcessSandbox {
-  let sandbox: ProcessSandbox;
+/** The sandbox of the run's workspace; refused when the person's mode does not work here. */
+function sandboxOf(binding: RunBinding, kind: string): ProcessSandbox {
   try {
-    sandbox = binding.sandbox();
+    return binding.sandbox();
   } catch (error) {
     throw new KodelError(
       "PLUGIN_FAILED",
@@ -164,14 +163,30 @@ function boxed(binding: RunBinding, kind: string): ProcessSandbox {
       { plugin: binding.plugin },
     );
   }
+}
+
+/**
+ * Where the files of a repository are read and written for this call (`run-io.ts`): inside the run's sandbox, or by
+ * the node when it has none, and then only read: `write`, `apply` and `exec` are refused without a sandbox.
+ */
+function ioFor(
+  binding: RunBinding,
+  repo: RunRepoBinding,
+  kind: string,
+  changes: boolean,
+): { io: RunIo; sandbox: ProcessSandbox } {
+  const sandbox = sandboxOf(binding, kind);
   const mode: SandboxMode = sandbox.mode;
   if (mode === "none") {
-    throw denied(
-      binding.plugin,
-      `${kind}: the node runs without a sandbox (sandbox.mode: none), and a plugin then never changes a working copy`,
-    );
+    if (changes) {
+      throw denied(
+        binding.plugin,
+        `${kind}: the node runs without a sandbox (sandbox.mode: none), and a plugin then never changes a working copy`,
+      );
+    }
+    return { io: directIo(repo.dir), sandbox };
   }
-  return sandbox;
+  return { io: boxedIo(sandbox, repo.dir), sandbox };
 }
 
 /** Whether git ignores a path of the working copy (a tracked file never is). Read from stdin: no pathspec magic. */
@@ -213,18 +228,15 @@ async function read(binding: RunBinding, p: RunParams["host.run.read"]): Promise
   const path = pathOf(binding, "read", p.path);
   // The permission first: a file the plugin may not read is not even looked for.
   grant(binding, { read: { path, repo: repo.name } });
+  const { io } = ioFor(binding, repo, "read", false);
+  const what = `read ${JSON.stringify(path)}`;
   // The way to it is looked at before git is asked about it: no link on the way, the names as on disk.
-  const exists = await guarded(binding, `read ${JSON.stringify(path)}`, () =>
-    runFileExists(repo.dir, path),
-  );
-  if (!exists) throw new KodelError("FILE_NOT_FOUND", `${path}: no such file in ${repo.name}`);
+  const at = await guarded(binding, what, () => inspectRunPath(repo.dir, path));
+  if (!at.exists) throw new KodelError("FILE_NOT_FOUND", `${path}: no such file in ${repo.name}`);
   if (await ignored(repo.dir, path)) {
     grant(binding, { read: { path, repo: repo.name, ignored: true } });
   }
-  const bytes = await guarded(binding, `read ${JSON.stringify(path)}`, () =>
-    readRunFile(repo.dir, path, RUN_LIMITS.readBytes),
-  );
-  return bytes.toString("utf8");
+  return (await guarded(binding, what, () => io.read(path, RUN_LIMITS.readBytes))).toString("utf8");
 }
 
 async function files(binding: RunBinding, p: RunParams["host.run.files"]): Promise<string[]> {
@@ -248,8 +260,8 @@ async function files(binding: RunBinding, p: RunParams["host.run.files"]): Promi
       read: { path: n.path, repo: repo.name, ...(entry.ignored ? { ignored: true } : {}) },
     });
     if (!check.allowed) continue;
-    // Deleted from the working copy, a link or a folder (a submodule): not a file to read. git lists no path through
-    // a link, so the file itself is enough to look at here; a read checks the whole way.
+    // Deleted from the working copy, a link or a folder (a submodule): not a file to read. Only names are answered
+    // here, never content; a read checks the whole way.
     const info = await lstat(join(repo.dir, n.path)).catch(() => undefined);
     if (!info?.isFile()) continue;
     out.add(n.path);
@@ -263,22 +275,29 @@ async function files(binding: RunBinding, p: RunParams["host.run.files"]): Promi
   return [...out].sort();
 }
 
-async function diff(
-  binding: RunBinding,
-  p: RunParams["host.run.diff"],
-): Promise<{ diff: string; hidden: string[] }> {
-  const repo = repoOf(binding, p.repo);
+const baseOf = (binding: RunBinding, repo: RunRepoBinding): string => {
   if (repo.base === undefined || !isObjectId(repo.base)) {
     throw new KodelError(
       "PLUGIN_FAILED",
       `plugin "${binding.plugin}": the run has no base commit in ${repo.name} to diff against`,
     );
   }
+  return repo.base;
+};
+
+async function diff(
+  binding: RunBinding,
+  p: RunParams["host.run.diff"],
+): Promise<{ diff: string; hidden: string[] }> {
+  const repo = repoOf(binding, p.repo);
+  const base = baseOf(binding, repo);
   readsAnything(binding);
+  const { io } = ioFor(binding, repo, "diff", false);
   // The working copy as it is now, changes not yet committed and new files included; ignored files are not in it.
-  const tree = await new GitSnapshotter(repo.dir).snapshot();
+  // The tree is made where the agent's races reach nothing more than the agent; what follows reads only objects.
+  const tree = await io.snapshot();
   const changed = nulPaths(
-    await gitText(repo.dir, ["diff", "--name-only", "-z", "--no-renames", repo.base, tree]),
+    await gitText(repo.dir, ["diff", "--name-only", "-z", "--no-renames", base, tree]),
   );
   const shown: string[] = [];
   const hidden: string[] = [];
@@ -298,7 +317,7 @@ async function diff(
         "--no-renames",
         "--no-textconv",
         "--no-ext-diff",
-        repo.base,
+        base,
         tree,
         "--",
         ...shown.slice(i, i + 200),
@@ -324,29 +343,42 @@ async function head(
   p: RunParams["host.run.head"],
 ): Promise<{ head: string; clean: boolean }> {
   const repo = repoOf(binding, p.repo);
-  const at = (await gitIn(repo.dir, ["rev-parse", "--verify", "--quiet", "HEAD"])).stdout
+  const { io } = ioFor(binding, repo, "head", false);
+  const at = (await gitIn(repo.dir, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])).stdout
     .toString()
     .trim();
-  const status = await gitText(repo.dir, [
-    "status",
-    "--porcelain=v1",
-    "-z",
-    "--untracked-files=normal",
-    "--ignore-submodules=none",
-  ]);
-  return { head: at, clean: status === "" };
+  const tree = (await gitIn(repo.dir, ["rev-parse", "--verify", "--quiet", "HEAD^{tree}"])).stdout
+    .toString()
+    .trim();
+  // Clean: the working copy's tree is HEAD's. No `git status`: it would run what the agent put in a submodule's config.
+  const now = await io.snapshot([]);
+  return { head: at, clean: isObjectId(tree) && now === tree };
 }
 
 async function write(binding: RunBinding, p: RunParams["host.run.write"]): Promise<void> {
   const repo = repoOf(binding, p.repo);
   const path = pathOf(binding, "write", p.path);
   grant(binding, { write: { path, repo: repo.name } });
-  boxed(binding, "write");
-  await guarded(binding, `write ${JSON.stringify(path)}`, () =>
-    writeRunFile(repo.dir, path, p.text),
-  );
+  const { io } = ioFor(binding, repo, "write", true);
+  const what = `write ${JSON.stringify(path)}`;
+  const at = await guarded(binding, what, () => inspectRunPath(repo.dir, path));
+  await guarded(binding, what, () => io.write(path, p.text, at.mode ?? 0o644));
   await record(binding, { kind: "write", repo: repo.name, paths: [path] });
 }
+
+/** The most files one patch may change. */
+const PATCH_MAX_FILES = 1_000;
+
+const utf8 = (bytes: Buffer, path: string): string => {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `${path} is not UTF-8 text: a patch changes only text files`,
+    );
+  }
+};
 
 async function apply(
   binding: RunBinding,
@@ -355,6 +387,9 @@ async function apply(
   const repo = repoOf(binding, p.repo);
   const parsed = parsePatch(p.patch);
   if ("problem" in parsed) throw denied(binding.plugin, `apply the patch: ${parsed.problem}`);
+  if (parsed.files.length > PATCH_MAX_FILES) {
+    throw invalid(`the patch changes ${parsed.files.length} files; at most ${PATCH_MAX_FILES}`);
+  }
   // Every path of the patch is checked before anything is read or written: one refusal refuses the patch.
   const plan = parsed.files.map((f) => {
     const oldPath = f.oldPath === undefined ? undefined : pathOf(binding, "write", f.oldPath);
@@ -370,19 +405,28 @@ async function apply(
     if (newPath !== undefined) grant(binding, { write: { path: newPath, repo: repo.name } });
     return { ...f, oldPath, newPath };
   });
-  boxed(binding, "apply");
-  const results: { path: string; text?: string }[] = [];
+  const { io } = ioFor(binding, repo, "apply", true);
+  const results: { path: string; text?: string; mode: number }[] = [];
+  let bytes = 0;
   await guarded(binding, "apply the patch", async () => {
     for (const f of plan) {
       let original: string | undefined;
+      let mode = 0o644;
       if (f.op === "add") {
-        if (await runFileExists(repo.dir, f.newPath as string)) {
+        if ((await inspectRunPath(repo.dir, f.newPath as string)).exists) {
           throw denied(binding.plugin, `apply the patch: ${f.newPath} exists already`);
         }
       } else {
-        original = (
-          await readRunFile(repo.dir, f.oldPath as string, RUN_LIMITS.writeBytes)
-        ).toString("utf8");
+        const from = f.oldPath as string;
+        const at = await inspectRunPath(repo.dir, from);
+        if (!at.exists)
+          throw new KodelError("FILE_NOT_FOUND", `${from}: no such file in ${repo.name}`);
+        // A file git ignores (.env) is reached only as `read` reaches it: by a rule with ignored: true.
+        if (await ignored(repo.dir, from)) {
+          grant(binding, { read: { path: from, repo: repo.name, ignored: true } });
+        }
+        mode = at.mode ?? mode;
+        original = utf8(await io.read(from, RUN_LIMITS.writeBytes), from);
       }
       const next = applyHunks(original, f.hunks);
       if ("problem" in next) {
@@ -398,28 +442,40 @@ async function apply(
             `the patch deletes ${f.oldPath} but leaves lines in it`,
           );
         }
-        results.push({ path: f.oldPath as string });
+        results.push({ path: f.oldPath as string, mode });
         continue;
       }
-      if (f.op !== "add" && f.op !== "modify" && f.newPath !== f.oldPath) {
-        if (await runFileExists(repo.dir, f.newPath as string)) {
+      if (f.op === "rename" || f.op === "copy") {
+        if ((await inspectRunPath(repo.dir, f.newPath as string)).exists) {
           throw denied(binding.plugin, `apply the patch: ${f.newPath} exists already`);
         }
       }
-      results.push({ path: f.newPath as string, text: next.text });
-      if (f.op === "rename") results.push({ path: f.oldPath as string });
-    }
-    for (const r of results) {
-      if (r.text === undefined) await removeRunFile(repo.dir, r.path);
-      else await writeRunFile(repo.dir, r.path, r.text);
+      bytes += Buffer.byteLength(next.text);
+      if (bytes > RUN_LIMITS.writeBytes) {
+        throw invalid(`the patch writes more than ${RUN_LIMITS.writeBytes} bytes`);
+      }
+      results.push({ path: f.newPath as string, text: next.text, mode });
+      if (f.op === "rename") results.push({ path: f.oldPath as string, mode });
     }
   });
-  const changed = results.map((r) => r.path);
-  await record(binding, { kind: "apply", repo: repo.name, paths: changed });
-  return { changed };
+  const written: string[] = [];
+  try {
+    await guarded(binding, "apply the patch", async () => {
+      for (const r of results) {
+        if (r.text === undefined) await io.remove(r.path);
+        else await io.write(r.path, r.text, r.mode);
+        written.push(r.path);
+      }
+    });
+  } finally {
+    // What was changed is said, even when the patch stopped halfway.
+    if (written.length > 0)
+      await record(binding, { kind: "apply", repo: repo.name, paths: written });
+  }
+  return { changed: written };
 }
 
-/** Only one at a time over the limit, per plugin process: the runtime makes one binding source per process. */
+/** Commands of a plugin at once in one run. */
 const running = new Map<string, number>();
 
 async function exec(
@@ -431,7 +487,7 @@ async function exec(
   const argv = typeof p.command === "string" ? splitCommand(p.command) : [...p.command];
   if (!Array.isArray(argv)) throw invalid(`exec: ${argv.problem}`);
   grant(binding, { exec: { command: argv, repo: repo.name } });
-  const sandbox = boxed(binding, "exec");
+  const { io, sandbox } = ioFor(binding, repo, "exec", true);
   const key = `${binding.plugin}\0${binding.run.id}`;
   const busy = running.get(key) ?? 0;
   if (busy >= RUN_LIMITS.execPerProcess) {
@@ -443,6 +499,7 @@ async function exec(
     );
   }
   running.set(key, busy + 1);
+  const written: string[] = [];
   try {
     const env: Record<string, string> = {};
     const source = binding.env ?? process.env;
@@ -453,10 +510,12 @@ async function exec(
     const result = await execInCopy({
       plugin: binding.plugin,
       dir: repo.dir,
+      branch: repo.branch,
       argv,
       timeoutMs: (p.timeout_s ?? RUN_LIMITS.execDefaultS) * 1000,
       ...(signal === undefined ? {} : { signal }),
       sandbox,
+      runIo: io,
       env,
       mayWrite: (path) => {
         const check = checkGranted(binding.permissions, binding.narrowed, {
@@ -465,15 +524,10 @@ async function exec(
         return check.decisions[0] ?? { kind: "write", allowed: false, reason: check.reason };
       },
       maxOutputBytes: RUN_LIMITS.execOutputBytes,
+      onWritten: (path) => {
+        written.push(path);
+      },
     });
-    if (result.changed.length > 0) {
-      await record(binding, {
-        kind: "exec",
-        repo: repo.name,
-        paths: result.changed,
-        detail: JSON.stringify(argv),
-      });
-    }
     return {
       code: result.code,
       stdout: result.stdout,
@@ -484,6 +538,14 @@ async function exec(
     const left = (running.get(key) ?? 1) - 1;
     if (left <= 0) running.delete(key);
     else running.set(key, left);
+    if (written.length > 0) {
+      await record(binding, {
+        kind: "exec",
+        repo: repo.name,
+        paths: written,
+        detail: JSON.stringify(argv),
+      });
+    }
   }
 }
 
@@ -536,9 +598,14 @@ async function push(
       `push to "${branch}": it is the repository's default branch or the base of the run's work`,
     );
   }
+  // One commit, read once: the one checked is the one pushed, whatever the agent commits meanwhile.
+  const sha = (await gitIn(repo.dir, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])).stdout
+    .toString()
+    .trim();
+  if (!isObjectId(sha)) throw denied(binding.plugin, "push: the run's branch has no commit");
   if (repo.base !== undefined && isObjectId(repo.base)) {
     const paths = nulPaths(
-      await gitText(repo.dir, ["diff", "--name-only", "-z", "--no-renames", repo.base, "HEAD"]),
+      await gitText(repo.dir, ["diff", "--name-only", "-z", "--no-renames", repo.base, sha]),
     );
     if (paths.some(isWorkflowPath)) grant(binding, { push: { workflows: true } });
   } else {
@@ -548,7 +615,7 @@ async function push(
   const credential = binding.credential ?? (async () => undefined);
   let pushed: string;
   try {
-    pushed = await pushRunHead({ cwd: repo.dir, branch, credential });
+    pushed = await pushRunHead({ cwd: repo.dir, branch, credential, head: sha });
   } catch (error) {
     throw new KodelError(
       "PLUGIN_FAILED",

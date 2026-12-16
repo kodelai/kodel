@@ -77,5 +77,16 @@ describe("papi6 exec in the node's sandbox", () => {
     expect(readFileSync(join(dir, "package.json"), "utf8")).toBe("{}\n");
     expect(git(dir, "rev-parse", "main")).toBe(base);
     expect(git(dir, "worktree", "list").split("\n")).toHaveLength(1);
+    // read, write, diff and head are done inside the same sandbox.
+    const rw: RunBinding = {
+      ...binding,
+      permissions: { read: [{ path: "**" }], write: [{ path: "docs/**" }] },
+    };
+    await callRun(rw, "host.run.write", { path: "docs/new/b.md", text: "b\n" });
+    expect(await callRun(rw, "host.run.read", { path: "docs/new/b.md" })).toBe("b\n");
+    const d = (await callRun(rw, "host.run.diff", {})) as { diff: string };
+    expect(d.diff).toContain("+fixed");
+    expect(d.diff).toContain("docs/new/b.md");
+    expect(await callRun(rw, "host.run.head", {})).toEqual({ head: base, clean: false });
   });
 });

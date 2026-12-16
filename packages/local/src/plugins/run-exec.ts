@@ -16,18 +16,18 @@
  */
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
-import { access, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, lstat, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { KodelError, type ProcessSandbox } from "@kodel-ai/pipeline-core";
 import {
   classifyExecChanges,
   type PermissionDecision,
   parseRawDiff,
 } from "@kodel-ai/pipeline-core/plugins";
-import { GitSnapshotter } from "../git";
-import { readRunFile, removeRunFile, runFileExists, writeRunFile } from "./run-fs";
+import { inspectRunPath, PathRefused } from "./run-fs";
 import { gitIn, gitText, isObjectId } from "./run-git";
+import { boxedIo, type RunIo, runInBox } from "./run-io";
 
 export interface ExecInput {
   plugin: string;
@@ -40,6 +40,12 @@ export interface ExecInput {
   sandbox: ProcessSandbox;
   /** The environment of the command, before the sandbox: no secret of the plugin is in it. */
   env: Record<string, string>;
+  /** The run's branch, when it has one. */
+  branch?: string | undefined;
+  /** The run's working copy as the sandbox of its workspace reads and writes it: what is carried back goes there. */
+  runIo: RunIo;
+  /** Told of each path carried back, as it is written: a call that stops halfway still says what it changed. */
+  onWritten?: (path: string) => void;
   /** Whether a change of this path may be carried back (`write`, as the person granted it). */
   mayWrite: (path: string) => PermissionDecision;
   maxOutputBytes: number;
@@ -61,67 +67,30 @@ const failed = (plugin: string, message: string, details?: Record<string, unknow
     ...details,
   });
 
-/** What must not move in the run's repository while a command runs: `HEAD`, every ref and the index. */
-interface RepoState {
-  head: Buffer;
-  headPath: string;
-  index: Buffer | undefined;
-  indexPath: string;
-  refs: Map<string, string>;
-}
-
-async function repoState(dir: string): Promise<RepoState> {
-  const path = async (name: string) =>
-    (await gitText(dir, ["rev-parse", "--path-format=absolute", "--git-path", name])).trim();
-  const headPath = await path("HEAD");
-  const indexPath = await path("index");
-  const refs = new Map<string, string>();
-  for (const line of (
-    await gitText(dir, ["for-each-ref", "--format=%(objectname) %(refname)"])
-  ).split("\n")) {
-    const at = line.indexOf(" ");
-    if (at > 0) refs.set(line.slice(at + 1), line.slice(0, at));
-  }
-  return {
-    head: await readFile(headPath),
-    headPath,
-    index: await readFile(indexPath).catch(() => undefined),
-    indexPath,
-    refs,
-  };
-}
-
-const sameBytes = (a: Buffer | undefined, b: Buffer | undefined) =>
-  a === undefined || b === undefined ? a === b : a.equals(b);
-
 /**
- * Put back what moved in the run's repository (the sandbox keeps a command from it; this is the second fence) and say
- * whether anything had.
+ * What must not move in the run's repository while a command runs: its `HEAD`, the branch `HEAD` names and its index
+ * (looked at, never read: the index is the agent's to swap for a link). Other refs of the repository are other runs'
+ * and the person's: they may move meanwhile. Nothing is ever put back: the sandbox keeps the command from them, and
+ * a change means the call fails.
  */
-async function restoreState(dir: string, before: RepoState): Promise<boolean> {
-  const now = await repoState(dir);
-  let moved = false;
-  for (const [ref, oid] of now.refs) {
-    const was = before.refs.get(ref);
-    if (was === oid) continue;
-    moved = true;
-    await gitIn(dir, was === undefined ? ["update-ref", "-d", ref] : ["update-ref", ref, was]);
-  }
-  for (const [ref, oid] of before.refs) {
-    if (now.refs.has(ref)) continue;
-    moved = true;
-    await gitIn(dir, ["update-ref", ref, oid]);
-  }
-  if (!sameBytes(now.head, before.head)) {
-    moved = true;
-    await writeFile(before.headPath, before.head);
-  }
-  if (!sameBytes(now.index, before.index)) {
-    moved = true;
-    if (before.index === undefined) await rm(before.indexPath, { force: true });
-    else await writeFile(before.indexPath, before.index);
-  }
-  return moved;
+async function repoState(dir: string): Promise<string> {
+  const head = (await gitIn(dir, ["rev-parse", "--verify", "--quiet", "HEAD"])).stdout
+    .toString()
+    .trim();
+  const symbolic = (await gitIn(dir, ["symbolic-ref", "--quiet", "HEAD"])).stdout.toString().trim();
+  const branch =
+    symbolic === ""
+      ? ""
+      : (await gitIn(dir, ["rev-parse", "--verify", "--quiet", symbolic])).stdout.toString().trim();
+  const indexPath = (
+    await gitText(dir, ["rev-parse", "--path-format=absolute", "--git-path", "index"])
+  ).trim();
+  const index = await lstat(indexPath).catch(() => undefined);
+  const seen =
+    index === undefined
+      ? "none"
+      : `${index.isSymbolicLink() ? "link" : "file"} ${index.ino} ${index.size} ${index.mtimeMs}`;
+  return [head, symbolic, branch, seen].join("\0");
 }
 
 /** Copy the entries of `from` (but `.git`) into `to`, as clones of the files where the file system makes them. */
@@ -256,17 +225,10 @@ function runBoxed(
       streams.stderr.push(Buffer.from(String(error.message)));
       done(127);
     });
+    // The command is done: what it left in its group (holding its output open, say) goes with it.
+    child.on("exit", () => killGroup());
     child.on("close", (code, sig) => done(code ?? (sig ? 128 : 1)));
   });
-}
-
-/** Put back the git files of the copy the command could have changed, before the node runs git in it again. */
-async function restorePointers(copy: string, gitdir: string): Promise<void> {
-  await rm(join(copy, ".git"), { recursive: true, force: true });
-  await writeFile(join(copy, ".git"), `gitdir: ${gitdir}\n`);
-  await writeFile(join(gitdir, "gitdir"), `${join(copy, ".git")}\n`);
-  await writeFile(join(gitdir, "commondir"), "../..\n");
-  await rm(join(gitdir, "config.worktree"), { force: true });
 }
 
 export async function execInCopy(input: ExecInput): Promise<ExecResult> {
@@ -279,6 +241,7 @@ export async function execInCopy(input: ExecInput): Promise<ExecResult> {
   const holder = await mkdtemp(join(tmpdir(), "kodel-exec-"));
   const copy = join(holder, "copy");
   let added = false;
+  let gitdir: string | undefined;
   try {
     await gitText(dir, [
       "worktree",
@@ -291,13 +254,13 @@ export async function execInCopy(input: ExecInput): Promise<ExecResult> {
       head,
     ]);
     added = true;
-    const gitdir = (
-      await gitText(copy, ["rev-parse", "--path-format=absolute", "--git-dir"])
-    ).trim();
+    // Read while the copy is still the node's alone: after the command its `.git` pointer is the command's.
+    gitdir = (await gitText(copy, ["rev-parse", "--path-format=absolute", "--git-dir"])).trim();
     await copyEntries(dir, copy);
     await gitText(copy, ["read-tree", head]);
-    const snapshots = new GitSnapshotter(copy, { exclude: [] });
-    const t0 = await snapshots.snapshot();
+    // Both snapshots are made in the copy's sandbox: after the command, a folder of the copy may be a link anywhere.
+    const copyIo = boxedIo(input.sandbox, copy);
+    const t0 = await copyIo.snapshot([]);
     const program = await findProgram(input.argv[0] as string, copy, input.env.PATH ?? "");
     if (program === undefined) {
       throw failed(
@@ -319,13 +282,6 @@ export async function execInCopy(input: ExecInput): Promise<ExecResult> {
       input.maxOutputBytes,
       input.signal,
     );
-    // First, whatever else the command did: the run's HEAD, refs and index as they were.
-    if (await restoreState(dir, before)) {
-      throw failed(
-        plugin,
-        "moved the run's HEAD, refs or index: they were put back, and nothing was carried back",
-      );
-    }
     if (out.cancelled) {
       throw new KodelError(
         "PLUGIN_CANCELLED",
@@ -344,9 +300,17 @@ export async function execInCopy(input: ExecInput): Promise<ExecResult> {
         { plugin },
       );
     }
-    await restorePointers(copy, gitdir);
-    const t1 = await snapshots.snapshot();
-    const raw = await gitText(copy, ["diff-tree", "-r", "-z", "--raw", "--no-renames", t0, t1]);
+    if ((await repoState(dir)) !== before) {
+      throw failed(
+        plugin,
+        "found the run's HEAD, branch or index changed while the command ran: nothing was carried back",
+      );
+    }
+    // The copy's own index is the command's to change: it is read again from HEAD so it lists what t0 listed.
+    await runInBox(input.sandbox, copy, ["git", "read-tree", head]);
+    const t1 = await copyIo.snapshot([]);
+    // From here only objects are read, in the run's repository (which shares them with the copy).
+    const raw = await gitText(dir, ["diff-tree", "-r", "-z", "--raw", "--no-renames", t0, t1]);
     const parsed = parseRawDiff(raw);
     if ("problem" in parsed) throw failed(plugin, parsed.problem);
     const sorted = classifyExecChanges(parsed.changes, input.mayWrite);
@@ -358,20 +322,19 @@ export async function execInCopy(input: ExecInput): Promise<ExecResult> {
         { plugin, refused: sorted.refused.slice(0, 50), code: out.code },
       );
     }
-
     // Carried only where the run's file is still the one the copy started from.
     const was = new Map(parsed.changes.map((c) => [c.path, c.oldSha]));
+    const modes = new Map<string, number>();
     for (const c of sorted.carry) {
       const old = was.get(c.path) ?? "";
-      const zero = /^0+$/.test(old);
-      const now = (await runFileExists(dir, c.path))
-        ? (
-            await gitText(dir, ["hash-object", "--no-filters", "--stdin"], {
-              input: await readRunFile(dir, c.path, Number.MAX_SAFE_INTEGER),
-            })
-          ).trim()
-        : undefined;
-      if (zero ? now !== undefined : now !== old) {
+      const at = await inspectRunPath(dir, c.path).catch((error: unknown) => {
+        if (error instanceof PathRefused)
+          throw failed(plugin, `cannot carry ${c.path} back: ${error.message}`);
+        throw error;
+      });
+      if (at.mode !== undefined) modes.set(c.path, at.mode);
+      const now = at.exists ? await input.runIo.hash(c.path) : undefined;
+      if (/^0+$/.test(old) ? now !== undefined : now !== old) {
         throw failed(
           plugin,
           `found ${c.path} changed in the run meanwhile: nothing was carried back`,
@@ -379,12 +342,13 @@ export async function execInCopy(input: ExecInput): Promise<ExecResult> {
       }
     }
     for (const c of sorted.carry) {
-      if (c.op === "delete") await removeRunFile(dir, c.path);
+      if (c.op === "delete") await input.runIo.remove(c.path);
       else {
         const blob = await gitIn(dir, ["cat-file", "blob", c.sha as string]);
         if (blob.code !== 0) throw failed(plugin, `lost the content of ${c.path}`);
-        await writeRunFile(dir, c.path, blob.stdout);
+        await input.runIo.write(c.path, blob.stdout, modes.get(c.path) ?? 0o644);
       }
+      input.onWritten?.(c.path);
     }
     return {
       code: out.code,
@@ -400,5 +364,12 @@ export async function execInCopy(input: ExecInput): Promise<ExecResult> {
       await gitIn(dir, ["worktree", "remove", "--force", "--force", copy]).catch(() => undefined);
     }
     await rm(holder, { recursive: true, force: true }).catch(() => undefined);
+    // What the command wrote in the copy's own folder of `.git/worktrees` can make `worktree remove` refuse: the
+    // folder goes all the same (`rm` follows no link inside it), unless it is itself a link.
+    if (gitdir !== undefined && basename(dirname(gitdir)) === "worktrees") {
+      const info = await lstat(gitdir).catch(() => undefined);
+      if (info?.isDirectory())
+        await rm(gitdir, { recursive: true, force: true }).catch(() => undefined);
+    }
   }
 }
