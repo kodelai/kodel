@@ -25,6 +25,7 @@ import {
   toolSourceKindOf,
 } from "@kodel-ai/pipeline-core";
 import { type DynamicToolsKeeper, dynamicTools } from "../plugins/dynamic-tools";
+import type { PluginRunResolver } from "../plugins/run-context";
 import type { ProjectSecrets } from "../project-secrets";
 import { connectMcp, type McpConnection, scrubSecrets } from "./client";
 import {
@@ -49,6 +50,8 @@ export interface LocalConnectorSourceInput {
   sandbox?: () => ProcessSandbox;
   /** The dynamic tool lists of the plugins' processes (part 8); the module's own by default. */
   dynamic?: DynamicToolsKeeper;
+  /** The run of a plugin's call made on a run's step (its `ctx.run`); absent where no run is served. */
+  pluginRuns?: PluginRunResolver;
 }
 
 /** How long a plugin that could not give its first dynamic list is left before it is started again to ask. */
@@ -357,6 +360,7 @@ export class LocalConnectorSource implements ConnectorSource {
         project: scope.kind === "project" ? scope.project : "@manager",
         ...(this.input.sandbox === undefined ? {} : { sandbox: this.input.sandbox }),
         ...(this.input.env === undefined ? {} : { env: this.input.env }),
+        ...(this.input.pluginRuns === undefined ? {} : { runs: this.input.pluginRuns }),
       });
     }
     return (this.input.connect ?? connectMcp)({
@@ -419,7 +423,11 @@ function channelOf(
           { connector: id, tool },
         );
       }
-      const result = await connection.callTool(tool, args, { signal: o.signal, timeoutMs });
+      const result = await connection.callTool(tool, args, {
+        signal: o.signal,
+        timeoutMs,
+        ...(o.run === undefined ? {} : { run: o.run }),
+      });
       // A server that echoes its own credential never hands it to the agent.
       return JSON.parse(
         scrubSecrets(JSON.stringify(result), jsonEscaped(secrets)),

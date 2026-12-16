@@ -16,12 +16,14 @@ import { basename, join } from "node:path";
 import {
   type CatalogEntry,
   type ConnectorCallResult,
+  type ConnectorCallRun,
   type ConnectorTool,
   connectorConfigText,
   KodelError,
   type ProcessSandbox,
 } from "@kodel-ai/pipeline-core";
 import {
+  type CallCtxWire,
   checkApi,
   type DynamicToolDecl,
   optionDefaultsOf,
@@ -34,7 +36,10 @@ import { preparedVersion } from "../plugins/dev";
 import { type DynamicKey, type DynamicToolsKeeper, dynamicTools } from "../plugins/dynamic-tools";
 import { defaultPluginHost } from "../plugins/host-script";
 import { fingerprintOf, PluginProcessPool } from "../plugins/pool";
-import { PluginCallError, PluginProcess, permissionsOf } from "../plugins/process";
+import { type CallRun, PluginCallError, PluginProcess, permissionsOf } from "../plugins/process";
+import { runInfoOf } from "../plugins/run-access";
+import type { PluginRunResolver } from "../plugins/run-context";
+import { RUN_HOST_FEATURES, RunBindings, runHostMethods, runWireOf } from "../plugins/run-host";
 import { PluginStore } from "../plugins/store";
 import { copyTree, hashTree, type InspectedPlugin, inspectPlugin } from "../plugins/tree";
 import { realPath } from "../real-path";
@@ -127,10 +132,20 @@ export interface PluginConnectInput {
   pool?: PluginProcessPool;
   /** The dynamic lists of those processes (part 8); the module's own by default. */
   dynamic?: DynamicToolsKeeper;
+  /**
+   * The run of a call made on a run's step (plugin api 2, part 6): its working copy is the plugin's `ctx.run` while the
+   * call goes. Absent (a manager, a session with no run): no call has a run.
+   */
+  runs?: PluginRunResolver;
+  /** The runs the calls of the pool's processes are made for; the module's own by default (one with the pool). */
+  runBindings?: RunBindings;
 }
 
 /** The processes of plugins of api 2 a node keeps (one per plugin and project). */
 export const pluginPool = new PluginProcessPool();
+
+/** The runs the calls of `pluginPool`'s processes are made for: a `host.run.*` method finds its call's run here. */
+export const pluginRunBindings = new RunBindings();
 
 /** A tool's answer for a failure the plugin of api 2 answered: its code and message, as the agent reads them. */
 const callFailure = (error: PluginCallError | KodelError) => ({
@@ -251,7 +266,8 @@ async function connectApiTwo(
   options: Record<string, unknown>,
   timeouts: Map<string, number>,
 ): Promise<McpConnection> {
-  const project = input.project ?? "manager";
+  // No project id starts with "@": a connection that names no project never shares a project's process.
+  const project = input.project ?? "@manager";
   let sandbox: ProcessSandbox;
   try {
     if (input.sandbox === undefined) throw new Error("this node gives it no sandbox");
@@ -268,6 +284,7 @@ async function connectApiTwo(
   const keeper = input.dynamic ?? dynamicTools;
   const dynamic = manifest.dynamic_tools === true;
   const fixed = (manifest.tools ?? []).map((tool) => tool.name);
+  const bindings = input.runBindings ?? pluginRunBindings;
   const key = {
     plugin: input.id,
     project,
@@ -298,7 +315,6 @@ async function connectApiTwo(
       tools: fixed,
       ...(dynamic
         ? {
-            features: ["tools.dynamic", "tools.changed"],
             // Asked again only on the process that runs now with this very start: never one started for it.
             onToolsChanged: () =>
               keeper.changed(listKey, async () => {
@@ -309,8 +325,38 @@ async function connectApiTwo(
         : {}),
       sandbox,
       nodeEnv: { ...process.env, ...(input.env ?? {}) },
+      // `ctx.run.*`: a method finds the run of the call the node made, never one the plugin names.
+      hostMethods: runHostMethods((call) => bindings.resolve(call)),
+      features: [...RUN_HOST_FEATURES, ...(dynamic ? ["tools.dynamic", "tools.changed"] : [])],
       ...(input.onLog === undefined ? {} : { onLog: input.onLog }),
     });
+  /**
+   * The run of a call on a run's step, held while the call goes; none when the server serves no run or the step is not
+   * open now. A run whose working copy cannot be read fails the call (`PLUGIN_NO_RUN`): the plugin is never told of a
+   * run it cannot reach.
+   */
+  const bindRun = async (
+    ref: ConnectorCallRun | undefined,
+  ): Promise<{ run: CallRun; ctx: CallCtxWire; release: () => void } | undefined> => {
+    if (ref === undefined || input.runs === undefined) return undefined;
+    let release: (() => void) | undefined;
+    try {
+      const context = await input.runs(ref);
+      if (context === undefined) return undefined;
+      const binding = { ...context, plugin: input.id, permissions };
+      release = bindings.hold(project, binding);
+      const ctx = { run: runWireOf(await runInfoOf(binding)) };
+      return { run: { id: ref.id, attempt: ref.attempt, step: ref.step }, ctx, release };
+    } catch (error) {
+      release?.();
+      throw new KodelError(
+        "PLUGIN_NO_RUN",
+        `the working copy of run ${ref.id} could not be read: ${error instanceof Error ? error.message : String(error)}`,
+        undefined,
+        { plugin: input.id },
+      );
+    }
+  };
   return {
     id: input.id,
     async listTools() {
@@ -323,7 +369,10 @@ async function connectApiTwo(
       ? { servesNow: (tool: string) => servesDynamic(keeper.current(listKey), tool) }
       : {}),
     async callTool(tool, args, o) {
+      let bound: Awaited<ReturnType<typeof bindRun>>;
       try {
+        bound = await bindRun(o.run);
+        const runOf = bound === undefined ? {} : { run: bound.run, ctx: bound.ctx };
         const result = (await pool.use(key, make, async (proc) => {
           if (!dynamic || timeouts.has(tool)) {
             return proc.call(
@@ -332,6 +381,7 @@ async function connectApiTwo(
               {
                 timeoutMs: Math.min(o.timeoutMs, timeouts.get(tool) ?? o.timeoutMs),
                 signal: o.signal,
+                ...runOf,
               },
             );
           }
@@ -359,6 +409,7 @@ async function connectApiTwo(
                 Math.min((decl.timeout_s ?? 60) * 1000, PLUGIN_RUNTIME_LIMITS.toolMaxMs),
               ),
               signal: o.signal,
+              ...runOf,
             },
           );
         })) as ConnectorCallResult;
@@ -374,6 +425,8 @@ async function connectApiTwo(
           "CONNECTOR_UNAVAILABLE",
           `connector "${input.id}": ${error instanceof Error ? error.message : String(error)}`,
         );
+      } finally {
+        bound?.release();
       }
     },
     async close() {

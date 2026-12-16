@@ -1153,42 +1153,55 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     runId: string | undefined,
   ): Promise<ServedConnectors | undefined> {
     try {
-      const { connectorPlace, ConnectorGateway } = await import("@kodel-ai/local");
+      const { connectorPlace, ConnectorGateway, LocalRun, localPluginRuns } = await import(
+        "@kodel-ai/local"
+      );
       const environment = env.environment ?? process.env;
-      const place = await connectorPlace(resolved.root, environment);
       const opened = runId === undefined ? undefined : await host.open(runId);
       if (runId !== undefined && opened === undefined) {
         env.err(`kodel: no run ${plain(runId)}: no connector is served\n`);
         return undefined;
       }
       const registry = host.registry;
+      const run =
+        opened === undefined
+          ? undefined
+          : {
+              id: opened.runId,
+              steps: async () => {
+                const { spec } = await opened.pinnedPipeline();
+                return spec.nodes.map((n) => ({
+                  slug: n.slug,
+                  tools: toolsOfStep(spec, n.slug, registry),
+                }));
+              },
+              open: async () => {
+                const [{ spec }, state] = await Promise.all([
+                  opened.pinnedPipeline(),
+                  opened.state(),
+                ]);
+                return openAgentSteps(spec, state.nodes, registry).map((slug) => ({
+                  slug,
+                  attempt: state.nodes[slug]?.attempt ?? 0,
+                }));
+              },
+            };
+      // A plugin's tool called on the run's open step reaches the run's working copy (`ctx.run`, plugin api 2).
+      const local = opened instanceof LocalRun ? opened : undefined;
+      const place = await connectorPlace(
+        resolved.root,
+        environment,
+        local === undefined || run === undefined
+          ? {}
+          : {
+              pluginRuns: (base) =>
+                localPluginRuns({ run: local, open: run.open, base, env: environment }),
+            },
+      );
       const gateway = new ConnectorGateway({
         source: place.source,
         scope: place.scope,
-        ...(opened === undefined
-          ? {}
-          : {
-              run: {
-                id: opened.runId,
-                steps: async () => {
-                  const { spec } = await opened.pinnedPipeline();
-                  return spec.nodes.map((n) => ({
-                    slug: n.slug,
-                    tools: toolsOfStep(spec, n.slug, registry),
-                  }));
-                },
-                open: async () => {
-                  const [{ spec }, state] = await Promise.all([
-                    opened.pinnedPipeline(),
-                    opened.state(),
-                  ]);
-                  return openAgentSteps(spec, state.nodes, registry).map((slug) => ({
-                    slug,
-                    attempt: state.nodes[slug]?.attempt ?? 0,
-                  }));
-                },
-              },
-            }),
+        ...(run === undefined ? {} : { run }),
         journalDir: join(place.home.folder, "connector-calls"),
       });
       const tools = await gateway.tools(AbortSignal.timeout(30_000));

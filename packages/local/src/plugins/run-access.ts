@@ -66,7 +66,7 @@ export interface RunBinding {
   /** The person's narrowing of them at the trust, where trust keeps one. */
   narrowed?: NarrowedPermissions;
   /** The step the call is made on: `push: true` there lets the plugin push (the pipeline author's yes). */
-  step?: { push?: boolean };
+  step?: { slug?: string; push?: boolean };
   /** The sandbox of the run's workspace (the one its `command` steps run in); throws when it cannot be had. */
   sandbox: () => ProcessSandbox;
   /** Whether the run is still going: an ended run answers `PLUGIN_NO_RUN`. */
@@ -552,6 +552,7 @@ async function exec(
 async function push(
   binding: RunBinding,
   p: RunParams["host.run.push"],
+  signal?: AbortSignal,
 ): Promise<{ pushed: string }> {
   const repo = repoOf(binding, p.repo);
   if (binding.step?.push !== true) {
@@ -613,6 +614,15 @@ async function push(
     grant(binding, { push: { workflows: true } });
   }
   const credential = binding.credential ?? (async () => undefined);
+  // The checks above take time: a step that closed or a call given up on meanwhile pushes nothing.
+  if (signal?.aborted || !(await binding.live())) {
+    throw new KodelError(
+      "PLUGIN_NO_RUN",
+      `push: the step of run ${binding.run.id} ended before the push`,
+      undefined,
+      { plugin: binding.plugin, run: binding.run.id },
+    );
+  }
   let pushed: string;
   try {
     pushed = await pushRunHead({ cwd: repo.dir, branch, credential, head: sha });
@@ -675,6 +685,6 @@ export async function callRun(
     case "host.run.exec":
       return exec(binding, parsed.params as RunParams["host.run.exec"], signal);
     case "host.run.push":
-      return push(binding, parsed.params as RunParams["host.run.push"]);
+      return push(binding, parsed.params as RunParams["host.run.push"], signal);
   }
 }
