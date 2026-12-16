@@ -7,6 +7,7 @@
  */
 
 import {
+  type AuthPlugin,
   addPluginSource,
   closeTaskService,
   createPluginAuth,
@@ -36,9 +37,9 @@ import {
   setSuppliedVariables,
   setTaskSourcePolicies,
   setWithheldVariables,
-  sourceManifestOf,
   sourcePolicyViews,
   suppliedValuesOf,
+  trustedManifestOf,
   trustPluginSource,
   untrustPluginSource,
   VoiceSecrets,
@@ -60,7 +61,7 @@ import {
   selectionOf,
   type TaskSourcePolicy,
 } from "@kodel-ai/pipeline-core/node";
-import type { PluginManifest, TrustHashes, TrustVia } from "@kodel-ai/pipeline-core/plugins";
+import type { TrustHashes, TrustVia } from "@kodel-ai/pipeline-core/plugins";
 import type { AdminResult } from "./admin";
 
 export interface PluginsView {
@@ -412,13 +413,10 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
       }
     });
   const changed = () => refreshWithheldVariables(o.base, o.env).catch(() => undefined);
-  /** The manifest of a task source's plugin of the project, read as data from its source. */
-  const manifestOf = async (
-    plugin: string,
-    project: string,
-  ): Promise<PluginManifest | undefined> => {
+  /** A task source's plugin of the project as the person trusted it. */
+  const manifestOf = async (plugin: string, project: string): Promise<AuthPlugin | undefined> => {
     const p = await place(project);
-    return p === undefined ? undefined : sourceManifestOf(p, plugin);
+    return p === undefined ? undefined : trustedManifestOf(p, plugin);
   };
   const auth = createPluginAuth({
     base: o.base,

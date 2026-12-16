@@ -9,10 +9,13 @@ import {
   createPluginAuth,
   type NodePluginAuth,
   PluginAuthStore,
+  pluginAuthDir,
   pluginAuthValues,
   writeGitHubCredential,
 } from "../src";
 
+/** The source the test's plugin comes from (`pluginSourceKey`). */
+const SOURCE = "git:https://example.com/weather.git";
 const FIXTURES = resolve(fileURLToPath(import.meta.url), "..", "fixtures", "plugin-auth");
 
 const weather = (auth?: unknown[]): PluginManifest =>
@@ -100,7 +103,9 @@ const make = (
 ) =>
   createPluginAuth({
     base,
-    manifestOf: async (plugin) => (plugin === manifest.id ? manifest : undefined),
+    manifestOf: async (plugin) =>
+      plugin === manifest.id ? { manifest, source: SOURCE } : undefined,
+    resolve: async () => ["93.184.216.34"],
     now: () => clock,
     sleep: async (ms) => {
       clock += ms;
@@ -124,11 +129,11 @@ const codeOf = async (p: Promise<unknown>): Promise<string> => {
 
 describe("papi2auth: the secret store", () => {
   test("papi2auth_golden_records_read_and_write_back_the_same_bytes", async () => {
-    const dir = join(base, "secrets", "plugins", "weather");
+    const dir = pluginAuthDir(base, "weather", SOURCE);
     await mkdir(dir, { recursive: true, mode: 0o700 });
     await cp(join(FIXTURES, "options.json"), join(dir, "options.json"));
     await cp(join(FIXTURES, "sign-ins.json"), join(dir, "sign-ins.json"));
-    const store = new PluginAuthStore(base, "weather");
+    const store = new PluginAuthStore(base, "weather", SOURCE);
     const secrets = await store.readSecrets();
     expect(secrets.node.token?.value).toBe("golden-node-token");
     expect(secrets.projects["p-alpha"]?.team_token?.set_by).toBe("terminal");
@@ -136,7 +141,7 @@ describe("papi2auth: the secret store", () => {
     expect(signIns.sign_ins.account?.refresh_token).toBe("golden-refresh");
     expect(signIns.clients.account?.client_id).toBe("acme-weather");
     // A change that changes nothing writes the same bytes as the golden files.
-    await store.changeSecrets(() => undefined);
+    await store.changeSecrets(() => ({ value: undefined, write: true }));
     await store.changeSignIns(() => ({ value: undefined, write: true }));
     expect(await readFile(join(dir, "options.json"), "utf8")).toBe(
       await readFile(join(FIXTURES, "options.json"), "utf8"),
@@ -405,7 +410,8 @@ describe("papi2auth: tokens, renewal and sign-out", () => {
     expect(changes).toBe(before + 1);
     // The refresh token is kept when the service gives no new one.
     expect(
-      (await new PluginAuthStore(base, "weather").readSignIns()).sign_ins.account?.refresh_token,
+      (await new PluginAuthStore(base, "weather", SOURCE).readSignIns()).sign_ins.account
+        ?.refresh_token,
     ).toBe("ref-1");
   });
 
@@ -472,7 +478,10 @@ describe("papi2auth: the node's GitHub sign-in", () => {
   });
 
   test("papi2auth_github_signed_out_node_and_its_own_credential_by_default", async () => {
-    const auth = createPluginAuth({ base, manifestOf: async () => manifest });
+    const auth = createPluginAuth({
+      base,
+      manifestOf: async () => ({ manifest, source: SOURCE }),
+    });
     expect(await codeOf(auth.header("weather", "p1", "github", "https://api.github.com/"))).toBe(
       "PLUGIN_SIGNED_OUT",
     );
@@ -498,5 +507,215 @@ describe("papi2auth: the node's GitHub sign-in", () => {
     expect(await auth.status("weather", "p1", "github")).toEqual({ signed_in: true });
     expect(await codeOf(auth.token("weather", "p1", "account"))).toBe("PLUGIN_SIGNED_OUT");
     expect(await codeOf(auth.status("weather", "p1", "nope"))).toBe("PLUGIN_INVALID");
+  });
+});
+
+describe("papi2auth: what the reviews found", () => {
+  const granted = { body: { access_token: "acc-1", expires_in: 3600, refresh_token: "ref-1" } };
+
+  test("papi2auth_a_name_that_resolves_to_an_internal_address_is_never_called", async () => {
+    const svc = service({ [DEVICE]: [started()] });
+    const r = await make(svc.fetch, { resolve: async () => ["10.0.0.5"] }).signIn(
+      "weather",
+      "p1",
+      "account",
+      "local",
+    );
+    expect(r).toMatchObject({ ok: false, code: "plugin_permission_denied" });
+    expect(svc.calls).toEqual([]);
+  });
+
+  test("papi2auth_the_person_s_client_secret_never_goes_to_addresses_it_was_not_set_for", async () => {
+    const auth = make(service({}).fetch);
+    await auth.setClient(
+      "weather",
+      "p1",
+      "account",
+      { client_id: "acme", client_secret: "shh" },
+      "local",
+    );
+    // The manifest now names another service: the person's app is not used there.
+    const other = "https://login.other.example.com";
+    manifest = weather([
+      {
+        name: "account",
+        provider: "oauth2",
+        flows: ["device"],
+        token_url: `${other}/token`,
+        device_url: `${other}/device`,
+        client_id: "kodel-weather",
+      },
+    ]);
+    const svc = service({
+      [`${other}/device`]: [
+        started({ verification_uri: "https://login.other.example.com/activate" }),
+      ],
+      [`${other}/token`]: [{ status: 400, body: { error: "expired_token" } }],
+    });
+    const moved = make(svc.fetch);
+    await moved.signIn("weather", "p1", "account", "local");
+    await moved.settled();
+    expect(svc.calls[0]?.form).toEqual({ client_id: "kodel-weather" });
+    expect(JSON.stringify(svc.calls)).not.toContain("shh");
+    const view = await moved.view("weather", "p1");
+    if (!view.ok) throw new Error(view.message);
+    expect(view.auth.sign_ins[0]).toMatchObject({
+      client_overridden: false,
+      client_secret_set: false,
+      client_stale: true,
+    });
+  });
+
+  test("papi2auth_a_plugin_of_the_same_id_from_another_source_gets_nothing", async () => {
+    const auth = make();
+    await auth.setSecret("weather", "p1", "token", "node-value", "local");
+    const elsewhere = createPluginAuth({
+      base,
+      manifestOf: async () => ({ manifest, source: "folder:/tmp/weather" }),
+    });
+    expect(await elsewhere.options("weather", "p1", {})).toEqual({});
+    expect((await elsewhere.waits("weather", "p1")).map((w) => w.name)).toContain("token");
+  });
+
+  test("papi2auth_a_process_that_only_reads_never_renews", async () => {
+    const svc = service({ [DEVICE]: [started()], [TOKEN]: [granted] });
+    await (async () => {
+      const auth = make(svc.fetch);
+      await auth.signIn("weather", "p1", "account", "local");
+      await auth.settled();
+    })();
+    const calls = svc.calls.length;
+    clock += 3600_000 - 60_000;
+    const reader = make(svc.fetch, { renew: false });
+    expect(await reader.status("weather", "p1", "account")).toMatchObject({ signed_in: true });
+    expect(svc.calls.length).toBe(calls);
+    clock += 120_000;
+    expect(await reader.status("weather", "p1", "account")).toEqual({ signed_in: false });
+    expect(svc.calls.length).toBe(calls);
+  });
+
+  test("papi2auth_a_value_written_elsewhere_is_redacted_before_it_is_given", async () => {
+    const node = make();
+    // A terminal sets the secret after the node started: the node is not told.
+    await make(undefined, { changed: undefined }).setSecret(
+      "weather",
+      "p1",
+      "token",
+      "from-terminal",
+      "terminal",
+    );
+    const before = changes;
+    expect(await node.options("weather", "p1", {})).toMatchObject({ token: "from-terminal" });
+    expect(changes).toBe(before + 1);
+    await node.options("weather", "p1", {});
+    expect(changes).toBe(before + 1);
+  });
+
+  test("papi2auth_a_refused_renewal_waits_before_it_is_tried_again", async () => {
+    const svc = service({
+      [DEVICE]: [started()],
+      [TOKEN]: [granted, { status: 400, body: { error: "invalid_grant" } }],
+    });
+    const auth = make(svc.fetch);
+    await auth.signIn("weather", "p1", "account", "local");
+    await auth.settled();
+    clock += 3600_000 - 4 * 60_000;
+    const calls = svc.calls.length;
+    expect(await auth.token("weather", "p1", "account")).toBe("acc-1");
+    expect(await auth.token("weather", "p1", "account")).toBe("acc-1");
+    expect(svc.calls.length).toBe(calls + 1);
+    clock += 61_000;
+    await auth.token("weather", "p1", "account");
+    expect(svc.calls.length).toBe(calls + 2);
+  });
+
+  test("papi2auth_another_client_id_ends_the_sign_in_made_with_the_first", async () => {
+    const svc = service({ [DEVICE]: [started()], [TOKEN]: [granted] });
+    const auth = make(svc.fetch);
+    await auth.signIn("weather", "p1", "account", "local");
+    await auth.settled();
+    await auth.setClient("weather", "p1", "account", { client_secret: "s" }, "local");
+    expect(await auth.token("weather", "p1", "account")).toBe("acc-1");
+    await auth.setClient("weather", "p1", "account", { client_id: "acme" }, "local");
+    expect(await codeOf(auth.token("weather", "p1", "account"))).toBe("PLUGIN_SIGNED_OUT");
+  });
+
+  test("papi2auth_a_service_out_of_reach_ends_the_sign_in_and_its_times_are_capped", async () => {
+    let device = true;
+    const calls: string[] = [];
+    const flaky = (async (input: string | URL | Request) => {
+      calls.push(String(input));
+      if (device) {
+        device = false;
+        return new Response(JSON.stringify(started({ expires_in: 86_400, interval: 0 }).body));
+      }
+      throw new Error("unreachable");
+    }) as typeof fetch;
+    const auth = make(flaky);
+    const startedAt = clock;
+    const r = await auth.signIn("weather", "p1", "account", "local");
+    if (!r.ok) throw new Error(r.message);
+    expect(r.flow.expires_at).toBe(startedAt + 30 * 60_000);
+    await auth.settled();
+    const view = await auth.view("weather", "p1");
+    if (!view.ok) throw new Error(view.message);
+    expect(view.auth.sign_ins[0]?.flow).toMatchObject({ state: "failed" });
+    expect(calls.length).toBe(1 + 5);
+    expect(clock - startedAt).toBe(5 * 5_000);
+  });
+
+  test("papi2auth_slow_down_never_shortens_the_wait", async () => {
+    const svc = service({
+      [DEVICE]: [started()],
+      [TOKEN]: [{ status: 400, body: { error: "slow_down", interval: 1 } }, granted],
+    });
+    const auth = make(svc.fetch);
+    const t0 = clock;
+    await auth.signIn("weather", "p1", "account", "local");
+    await auth.settled();
+    expect(clock - t0).toBe(5_000 + 10_000);
+  });
+
+  test("papi2auth_the_token_of_a_sign_in_goes_over_https_only", async () => {
+    const svc = service({ [DEVICE]: [started()], [TOKEN]: [granted] });
+    const auth = make(svc.fetch);
+    await auth.signIn("weather", "p1", "account", "local");
+    await auth.settled();
+    expect(
+      await codeOf(auth.header("weather", "p1", "account", "http://api.weather.example.com/")),
+    ).toBe("PLUGIN_PERMISSION_DENIED");
+  });
+
+  test("papi2auth_two_starts_at_once_start_one_sign_in", async () => {
+    const svc = service({ [DEVICE]: [started()], [TOKEN]: [granted] });
+    const auth = make(svc.fetch);
+    const [a, b] = await Promise.all([
+      auth.signIn("weather", "p1", "account", "local"),
+      auth.signIn("weather", "p1", "account", "local"),
+    ]);
+    expect([a.ok, b.ok].sort()).toEqual([false, true]);
+    expect(b.ok ? a : b).toMatchObject({ status: 409, code: "sign_in_starting" });
+    await auth.settled();
+    expect(svc.calls.filter((c) => c.url === DEVICE).length).toBe(1);
+  });
+
+  test("papi2auth_removing_nothing_writes_nothing", async () => {
+    const auth = make();
+    expect(await auth.removeSecret("weather", "p1", "token")).toEqual({
+      ok: true,
+      removed: false,
+    });
+    expect(await auth.signOut("weather", "p1", "account")).toEqual({ ok: true, removed: false });
+    expect(changes).toBe(0);
+  });
+
+  test("papi2auth_names_an_object_has_of_its_own_are_no_field_or_sign_in", async () => {
+    const auth = make();
+    for (const name of ["constructor", "__proto__", "toString"]) {
+      expect(await auth.setSecret("weather", "p1", name, "x", "local")).toMatchObject({
+        ok: false,
+        status: 422,
+      });
+    }
   });
 });

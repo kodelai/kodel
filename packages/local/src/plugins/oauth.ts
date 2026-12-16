@@ -1,12 +1,15 @@
 /**
  * The OAuth calls the node makes for a plugin's `oauth2` sign-in (docs/plans/plugin_api_design.md, section 6): the
  * device authorization grant (RFC 8628) and the renewal with a refresh token (RFC 6749, 6). The node makes them, never
- * the plugin; every address goes through `oauthUrlProblem` (https only, no internal address written in it) and through
- * the fetch the node gives, which is meant to be the same guarded fetch as `host.fetch` (the address it resolves to is
- * checked too). The answers are read strictly; a message the node shows is its own words, never the service's text.
+ * the plugin; every address goes through `oauthUrlProblem` (https only, no internal address written in it), and the
+ * addresses its name resolves to are checked before the call (`OAuthNet.resolve`). The answers are read strictly and
+ * no further than `MAX_ANSWER`; a message the node shows is its own words, never the service's text.
  */
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
 import { KodelError } from "@kodel-ai/pipeline-core";
 import {
+  isInternalHost,
   isSignInPage,
   oauthUrlProblem,
   type PluginAuthDecl,
@@ -20,6 +23,22 @@ const CALL_TIMEOUT_MS = 15_000;
 export const SLOW_DOWN_S = 5;
 /** The largest answer the node reads from a sign-in's service. */
 const MAX_ANSWER = 64 * 1024;
+/** The longest a device code is waited for, whatever the service says: a sign-in is the person's of the moment. */
+export const DEVICE_MAX_S = 30 * 60;
+/** The shortest wait between two polls, whatever the service says. */
+export const POLL_MIN_S = 5;
+/** Polls in a row the service could not be reached for before the sign-in fails. */
+export const POLL_UNREACHABLE_MAX = 5;
+
+/** How the node reaches a sign-in's service. */
+export interface OAuthNet {
+  fetch: typeof fetch;
+  /** The addresses a host name resolves to; none may be internal. */
+  resolve: (host: string) => Promise<string[]>;
+}
+
+export const resolveHost = async (host: string): Promise<string[]> =>
+  (await lookup(host, { all: true })).map((a) => a.address);
 
 const word = z.string().regex(TOKEN_WORD);
 
@@ -78,6 +97,8 @@ export interface TokenGranted {
 export type TokenPoll =
   | { kind: "granted"; token: TokenGranted }
   | { kind: "pending" }
+  /** The service could not be reached this time. */
+  | { kind: "unreachable" }
   | { kind: "slow_down"; interval?: number }
   | { kind: "denied" }
   | { kind: "expired" }
@@ -85,14 +106,49 @@ export type TokenPoll =
 
 const signInFailed = (message: string) => new KodelError("PLUGIN_FAILED", message);
 
+/** The body of an answer, read no further than `MAX_ANSWER`; undefined past it. */
+async function readCapped(response: Response): Promise<string | undefined> {
+  const declared = Number(response.headers.get("content-length") ?? "0");
+  if (declared > MAX_ANSWER) {
+    await response.body?.cancel().catch(() => undefined);
+    return undefined;
+  }
+  const reader = response.body?.getReader();
+  if (reader === undefined) return "";
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_ANSWER) {
+      await reader.cancel().catch(() => undefined);
+      return undefined;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 async function post(
-  get: typeof fetch,
+  net: OAuthNet,
   url: string,
   fields: Record<string, string>,
 ): Promise<{ status: number; body: unknown }> {
   const problem = oauthUrlProblem(url);
   if (problem !== undefined) throw new KodelError("PLUGIN_PERMISSION_DENIED", problem);
-  const response = await get(url, {
+  const host = new URL(url).hostname.replace(/^\[|\]$/g, "");
+  if (isIP(host) === 0) {
+    // Checked here, not pinned: a name that resolves elsewhere at the call is the guarded fetch's to refuse (part 3).
+    const addresses = await net.resolve(host);
+    if (addresses.length === 0 || addresses.some((a) => isInternalHost(a))) {
+      throw new KodelError(
+        "PLUGIN_PERMISSION_DENIED",
+        `${host} resolves to an internal address, which is never a sign-in's`,
+      );
+    }
+  }
+  const response = await net.fetch(url, {
     method: "POST",
     headers: {
       accept: "application/json",
@@ -103,8 +159,8 @@ async function post(
     redirect: "error",
     signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
   });
-  const text = await response.text();
-  if (text.length > MAX_ANSWER) return { status: response.status, body: undefined };
+  const text = await readCapped(response);
+  if (text === undefined) return { status: response.status, body: undefined };
   try {
     return { status: response.status, body: JSON.parse(text) };
   } catch {
@@ -124,12 +180,12 @@ const clientFields = (c: OAuthClient): Record<string, string> => ({
 export async function startDeviceFlow(
   decl: PluginAuthDecl,
   client: OAuthClient,
-  get: typeof fetch,
+  net: OAuthNet,
 ): Promise<DeviceStarted> {
   if (decl.device_url === undefined) throw signInFailed(`sign-in ${decl.name} has no device_url`);
   let answer: { status: number; body: unknown };
   try {
-    answer = await post(get, decl.device_url, {
+    answer = await post(net, decl.device_url, {
       ...clientFields(client),
       ...(decl.scopes && decl.scopes.length > 0 ? { scope: decl.scopes.join(" ") } : {}),
     });
@@ -157,8 +213,8 @@ export async function startDeviceFlow(
     user_code: d.user_code,
     verification_uri: d.verification_uri,
     ...(complete === undefined ? {} : { verification_uri_complete: complete }),
-    expires_in: d.expires_in,
-    interval: d.interval ?? 5,
+    expires_in: Math.min(d.expires_in, DEVICE_MAX_S),
+    interval: Math.max(d.interval ?? POLL_MIN_S, POLL_MIN_S),
   };
 }
 
@@ -189,13 +245,13 @@ export async function pollDeviceToken(
   decl: PluginAuthDecl,
   client: OAuthClient,
   deviceCode: string,
-  get: typeof fetch,
+  net: OAuthNet,
 ): Promise<TokenPoll> {
   const tokenUrl = decl.token_url;
   if (tokenUrl === undefined) return { kind: "failed", message: "the sign-in has no token_url" };
   let answer: { status: number; body: unknown };
   try {
-    answer = await post(get, tokenUrl, {
+    answer = await post(net, tokenUrl, {
       ...clientFields(client),
       grant_type: DEVICE_GRANT,
       device_code: deviceCode,
@@ -204,8 +260,7 @@ export async function pollDeviceToken(
     if (e instanceof KodelError && e.code === "PLUGIN_PERMISSION_DENIED") {
       return { kind: "failed", message: e.message };
     }
-    // Out of reach for a moment: the caller tries again until the code expires.
-    return { kind: "pending" };
+    return { kind: "unreachable" };
   }
   const granted = tokenAnswer.safeParse(answer.body);
   if (answer.status >= 200 && answer.status < 300 && granted.success) {
@@ -237,10 +292,10 @@ export async function refreshToken(
   tokenUrl: string,
   client: OAuthClient,
   refresh: string,
-  get: typeof fetch,
+  net: OAuthNet,
 ): Promise<TokenGranted | undefined> {
   try {
-    const answer = await post(get, tokenUrl, {
+    const answer = await post(net, tokenUrl, {
       ...clientFields(client),
       grant_type: "refresh_token",
       refresh_token: refresh,

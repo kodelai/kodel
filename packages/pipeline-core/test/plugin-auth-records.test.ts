@@ -11,9 +11,11 @@ import {
   oauthUrlProblem,
   type PluginManifest,
   parseManifest,
+  pluginSourceKey,
   runnableFlows,
   secretScope,
   signInHosts,
+  validateOptions,
 } from "../src/plugins";
 
 const manifest = (extra: Record<string, unknown> = {}): PluginManifest =>
@@ -68,11 +70,14 @@ const manifest = (extra: Record<string, unknown> = {}): PluginManifest =>
     }),
   );
 
+const SOURCE = "git:https://example.com/weather.git";
+
 describe("papi2auth: the records of secrets and sign-ins", () => {
   test("papi2auth_secrets_record_round_trips_in_a_fixed_order", () => {
     const text = encodePluginSecrets({
       v: 1,
       plugin: "weather",
+      source: SOURCE,
       node: { token: { value: "t-1", set_by: "local", set_at: 5 } },
       projects: {
         zeta: { team_token: { value: "z", set_by: "device d1", set_at: 7 } },
@@ -80,18 +85,20 @@ describe("papi2auth: the records of secrets and sign-ins", () => {
         empty: {},
       },
     });
-    const back = decodePluginSecrets(JSON.parse(text), "weather");
+    const back = decodePluginSecrets(JSON.parse(text), "weather", SOURCE);
     expect(Object.keys(back.projects)).toEqual(["alpha", "zeta"]);
     expect(encodePluginSecrets(back)).toBe(text);
   });
 
   test("papi2auth_newer_record_says_upgrade_and_a_bad_one_cannot_be_read", () => {
-    const newer = () => decodePluginSecrets({ v: 2, plugin: "weather" }, "weather");
+    const newer = () =>
+      decodePluginSecrets({ v: 2, plugin: "weather", source: SOURCE }, "weather", SOURCE);
     expect(newer).toThrow(/version 2: upgrade kodel/);
     const bad = () =>
       decodePluginSecrets(
-        { v: 1, plugin: "weather", node: { t: { value: 1 } }, projects: {} },
+        { v: 1, plugin: "weather", source: SOURCE, node: { t: { value: 1 } }, projects: {} },
         "weather",
+        SOURCE,
       );
     expect(bad).toThrow(/cannot be read/);
     try {
@@ -101,14 +108,37 @@ describe("papi2auth: the records of secrets and sign-ins", () => {
     }
     // A record of another plugin is never read as this one's.
     expect(() =>
-      decodePluginSecrets({ v: 1, plugin: "other", node: {}, projects: {} }, "weather"),
+      decodePluginSecrets(
+        { v: 1, plugin: "other", source: SOURCE, node: {}, projects: {} },
+        "weather",
+        SOURCE,
+      ),
     ).toThrow();
+    // Nor a record of the same plugin from another source.
+    expect(() =>
+      decodePluginSecrets(
+        { v: 1, plugin: "weather", source: "folder:/x", node: {}, projects: {} },
+        "weather",
+        SOURCE,
+      ),
+    ).toThrow();
+    // Nor one whose names an object has of its own.
+    expect(() =>
+      decodePluginSecrets(
+        JSON.parse(
+          `{"v":1,"plugin":"weather","source":${JSON.stringify(SOURCE)},"node":{"__proto__":{"value":"x","set_by":"local","set_at":1}},"projects":{}}`,
+        ),
+        "weather",
+        SOURCE,
+      ),
+    ).toThrow(/cannot be read/);
   });
 
   test("papi2auth_sign_ins_record_round_trips", () => {
     const text = encodePluginSignIns({
       v: 1,
       plugin: "weather",
+      source: SOURCE,
       sign_ins: {
         account: {
           access_token: "at",
@@ -122,17 +152,45 @@ describe("papi2auth: the records of secrets and sign-ins", () => {
           set_at: 1,
         },
       },
-      clients: { account: { client_id: "own", client_secret: "s", set_by: "local", set_at: 2 } },
+      clients: {
+        account: {
+          client_id: "own",
+          client_secret: "s",
+          token_url: "https://auth.weather.example.com/token",
+          device_url: "https://auth.weather.example.com/device",
+          set_by: "local",
+          set_at: 2,
+        },
+      },
     });
-    expect(encodePluginSignIns(decodePluginSignIns(JSON.parse(text), "weather"))).toBe(text);
+    expect(encodePluginSignIns(decodePluginSignIns(JSON.parse(text), "weather", SOURCE))).toBe(
+      text,
+    );
     // A token kept for an address that is not https is not read.
     const raw = JSON.parse(text);
     raw.sign_ins.account.token_url = "http://auth.weather.example.com/token";
-    expect(() => decodePluginSignIns(raw, "weather")).toThrow(/cannot be read/);
+    expect(() => decodePluginSignIns(raw, "weather", SOURCE)).toThrow(/cannot be read/);
   });
 });
 
 describe("papi2auth: the rules", () => {
+  test("papi2auth_a_required_secret_is_not_asked_of_the_settings", () => {
+    expect(validateOptions(manifest().options, {})).toMatchObject({ ok: true });
+  });
+
+  test("papi2auth_source_key_keeps_the_source_and_drops_the_version", () => {
+    expect(
+      pluginSourceKey({
+        kind: "git",
+        url: "https://example.com/w.git",
+        commit: "abc",
+        subdir: "p",
+      }),
+    ).toBe("git:https://example.com/w.git//p");
+    expect(pluginSourceKey({ kind: "version", id: "w", version: 3 })).toBe("plugin:w");
+    expect(pluginSourceKey({ kind: "folder", path: "/x/w" })).toBe("folder:/x/w");
+  });
+
   test("papi2auth_oauth_addresses_are_https_and_never_internal", () => {
     expect(oauthUrlProblem("https://auth.example.com/token")).toBeUndefined();
     expect(oauthUrlProblem("http://auth.example.com/token")).toMatch(/https only/);

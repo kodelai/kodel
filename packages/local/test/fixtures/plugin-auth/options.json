@@ -1,6 +1,7 @@
 {
   "v": 1,
   "plugin": "weather",
+  "source": "git:https://example.com/weather.git",
   "node": {
     "token": {
       "value": "golden-node-token",

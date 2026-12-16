@@ -6,9 +6,14 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pluginPlace, updateProjectSettings } from "@kodel-ai/local";
+import {
+  pluginEntriesOf,
+  pluginPlace,
+  readProjectSettings,
+  updateProjectSettings,
+} from "@kodel-ai/local";
 import { redactText } from "@kodel-ai/pipeline-core";
-import { formatFrom } from "@kodel-ai/pipeline-core/plugins";
+import { formatFrom, TRUST_RECORD_VERSION } from "@kodel-ai/pipeline-core/plugins";
 import { runCli } from "../src/cli";
 import { demoApi } from "../src/web/command";
 import { DeviceStore } from "../src/web/devices";
@@ -80,6 +85,34 @@ beforeEach(async () => {
     },
   }));
 });
+/**
+ * The person's trust of the plugin as it is now, written into this test's own state base: `kodel plugin trust` refuses
+ * a plugin of api 2 until its runtime lands, and the secrets and sign-ins are only ever a trusted plugin's.
+ */
+async function trustAsThePerson(): Promise<void> {
+  const place = await pluginPlace(root, env());
+  const source = pluginEntriesOf(await readProjectSettings(place.home)).find(
+    (e) => e.id === "weather",
+  );
+  if (source === undefined) throw new Error("no source");
+  const c = await place.store.inspect(place.project, "weather", source.entry, { api: "any" });
+  const file = place.store.trustFile(place.project, "weather");
+  await mkdir(join(file, ".."), { recursive: true });
+  await writeFile(
+    file,
+    JSON.stringify({
+      v: TRUST_RECORD_VERSION,
+      project: place.project,
+      plugin: "weather",
+      trusted_at: new Date().toISOString(),
+      via: { kind: "terminal" },
+      hashes: c.hashes,
+      version: c.manifest.version,
+      from: formatFrom(c.from),
+    }),
+  );
+}
+
 afterEach(async () => {
   await rm(state, { recursive: true, force: true });
   await rm(root, { recursive: true, force: true });
@@ -150,7 +183,27 @@ async function cli(args: string[], o: { secret?: string; stdin?: string } = {}) 
 }
 
 describe("papi2auth the node's API", () => {
+  test("papi2auth_api_refuses_a_plugin_not_trusted_or_changed_since", async () => {
+    const { call } = await setup();
+    const P = "/v1/projects/a/plugins/weather";
+    const untrusted = await call("GET", `${P}/auth`);
+    expect(untrusted.status).toBe(409);
+    expect(bodyOf(untrusted)).toMatchObject({ code: "plugin_untrusted" });
+    await trustAsThePerson();
+    expect((await call("GET", `${P}/auth`)).status).toBe(200);
+    // The manifest is edited after the trust (another sign-in address): nothing is read from it.
+    const manifest = join(folder, "kodel-plugin.json");
+    await writeFile(
+      manifest,
+      (await readFile(manifest, "utf8")).replaceAll("auth.weather.example.com", "evil.example.com"),
+    );
+    const changed = await call("POST", `${P}/sign-ins/account/start`);
+    expect(changed.status).toBe(409);
+    expect(bodyOf(changed)).toMatchObject({ code: "plugin_untrusted" });
+  });
+
   test("papi2auth_api_sets_a_secret_never_shows_it_and_redacts_it", async () => {
+    await trustAsThePerson();
     const { call, audit } = await setup();
     const P = "/v1/projects/a/plugins/weather";
     const first = await call("GET", `${P}/auth`);
@@ -188,6 +241,7 @@ describe("papi2auth the node's API", () => {
   });
 
   test("papi2auth_api_sign_in_routes_refuse_the_node_s_github_and_unknown_plugins", async () => {
+    await trustAsThePerson();
     const { call } = await setup();
     const P = "/v1/projects/a/plugins/weather";
     const gh = await call("POST", `${P}/sign-ins/github/start`);
@@ -205,6 +259,7 @@ describe("papi2auth the node's API", () => {
 
 describe("papi2auth kodel plugin options", () => {
   test("papi2auth_cli_sets_a_secret_asked_without_echo_and_lists_without_values", async () => {
+    await trustAsThePerson();
     const set = await cli(["plugin", "options", "weather", "--set-secret", "token"], {
       secret: "typed-not-shown",
     });
@@ -214,7 +269,7 @@ describe("papi2auth kodel plugin options", () => {
     expect(set.out).not.toContain("typed-not-shown");
     const list = await cli(["plugin", "options", "weather"]);
     expect(list.code).toBe(0);
-    expect(list.out).toMatch(/secret {3}token {2}node {2}required {2}set by local/);
+    expect(list.out).toMatch(/secret {3}token {2}node {2}required {2}set by terminal/);
     expect(list.out).toContain("sign-in  account  oauth2  not signed in");
     expect(list.out).not.toContain("typed-not-shown");
     // Piped input works too; an empty value is refused.

@@ -363,29 +363,41 @@ Later, not now: a GitHub App in place of the OAuth sign-in, references to an out
 ## Secrets and sign-ins of a plugin of api 2
 
 A plugin of `"api": 2` (docs/plans/plugin_api_design.md, sections 5 and 6) declares its secrets as option fields
-with `"secret": true` and its sign-ins in `auth`; it has no `env`. The node keeps both, and the plugin never sees how:
+with `"secret": true` and its sign-ins in `auth`; it has no `env`. The node keeps both, and the plugin never sees how.
+They are kept for the plugin the person trusted in the project: one not trusted, or changed since it was trusted, is
+refused (`PLUGIN_UNTRUSTED`), and nothing of a sign-in (its addresses, hosts, client id) is read from a manifest
+edited after the trust. They are kept per source of the plugin (its git address, its folder; not its version), in
+`<state base>/secrets/plugins/<id>/<source hash>/`: a plugin of the same id from another source never gets them.
 
-- **Secrets by scope.** `<state base>/secrets/plugins/<id>/options.json`, mode 0600: a field of `"scope": "node"` (the
-  default) has one value for every project of the node, a field of `"scope": "project"` one per project (by its id in
-  the node's registry). The value is written, never read back: the window and `kodel plugin options <id>` show who set
-  it and when. The plugin gets it in `ctx.options` like any option; a secret written into the project's settings by
-  hand is never taken.
+- **Secrets by scope.** `options.json` there, mode 0600: a field of `"scope": "node"` (the default) has one value for
+  every project of the node, a field of `"scope": "project"` one per project (by its id in the node's registry). The
+  value is written, never read back: `kodel plugin options <id>` and the node's API show who set it and when. A secret
+  is never in the project's settings: a required one is not asked there, and one written there by hand is never taken.
 - **Sign-ins.** A sign-in of `provider: oauth2` is run by the node, never by the plugin, with a flow of `flows` this
   kodel knows: the device flow (RFC 8628) today. A way the node does not know is no error of the manifest; when none of
-  `flows` is one it knows, the plugin's screen says the sign-in comes in a later version. Every address of a sign-in is
-  `https`, never an internal one, and the page the service sends the person to (`verification_uri`) must be on one of
-  the sign-in's own hosts of the manifest, else the sign-in is refused. The tokens are kept in
-  `<state base>/secrets/plugins/<id>/sign-ins.json`, mode 0600, one per node, and renewed with the refresh token five
-  minutes before they expire; **Sign out** removes them. The manifest's `client_id` is the default: a person sets their
-  own OAuth app (client id and, if it needs one, a secret) for the sign-in.
+  `flows` is one it knows, the sign-in is said to come in a later version. Every address of a sign-in is `https`,
+  never an internal one, written or resolved; the page the service sends the person to (`verification_uri`) must be on
+  one of the sign-in's own hosts of the manifest, else the sign-in is refused. A code is waited for 30 minutes at most,
+  polled every 5 seconds at least, and a service out of reach five polls in a row ends the sign-in. The tokens are kept
+  in `sign-ins.json` there, mode 0600, one per node, and renewed by the node with the refresh token five minutes
+  before they expire (a refused renewal is tried again a minute later at the soonest); a terminal only reads them;
+  **Sign out** removes them. The token goes over `https` only. The manifest's `client_id` is the default: a person
+  sets their own OAuth app (client id and, if it needs one, a secret) for the sign-in. It is kept with the sign-in's
+  addresses of the moment and used only while the manifest names the same ones, so its secret never goes elsewhere; a
+  change of the client id ends the sign-in made with the other.
 - **The node's GitHub sign-in** (`provider: github`) is the one the node already has (`docs/daemon.md`, "Connect
   GitHub"). The plugin never gets that token: `fetch(url, { auth: "github" })` has the node add the header, and only
   for `github.com`, `api.github.com` and `uploads.github.com` over https; any other host is refused, and
-  `ctx.auth.token("github")` is `PLUGIN_PERMISSION_DENIED`.
-- **Required.** A required secret that is not set, or a required sign-in the person has not signed in to, keeps the
-  plugin from starting: its screen says what it waits for.
-- **Redacted.** Every secret and token value kept here is redacted like a project's secret, from the moment it is set
-  or renewed.
+  `ctx.auth.token("github")` is `PLUGIN_PERMISSION_DENIED`. A plugin with it acts with every right of the node's sign-in
+  on those hosts.
+- **Required.** A required secret that is not set, or a required sign-in the person has not signed in to, is what the
+  plugin waits for (`…/auth` lists it).
+- **Redacted.** Every secret and token value kept here is redacted like a project's secret, from the moment the node
+  sets or renews it; a value a terminal set is redacted before the node gives it to a plugin.
+
+What a running plugin gets of them (`ctx.options`, `ctx.auth`, `fetch(url, { auth })`) and the start held back for a
+required one come with the runtime of api 2; the plugin's screen in the window comes later. Until then the node's API
+and the terminal are the way to set them.
 
 The node's API (`docs/web.md`): `GET /v1/projects/{id}/plugins/{plugin}/auth` (the secrets and sign-ins, never a
 value, and what the plugin waits for), `POST …/secrets` (`{ field, value }`) and `DELETE …/secrets/{field}`,

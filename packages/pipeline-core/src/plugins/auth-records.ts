@@ -1,6 +1,6 @@
 /**
  * The secrets and sign-ins of a plugin of api 2 (docs/plans/plugin_api_design.md, sections 5 and 6): the records the
- * node keeps of them, and the pure rules around them. No I/O: the store is `@kodel-ai/local` (`plugins/auth.ts`).
+ * node keeps of them, and the pure rules around them. No I/O: the store is `@kodel-ai/local` (`plugins/auth-store.ts`).
  *
  * - The secrets are the option fields with `"secret": true`, kept by the node, never in the settings: one for the node
  *   (`scope: node`, the default) or one per project (`scope: project`). A record says who set each and when; its value
@@ -17,6 +17,7 @@ import type { PluginManifest } from "./manifest";
 import type { PluginAuthDecl } from "./manifest-v2";
 import { secretFields } from "./options-schema";
 import { isInternalHost } from "./patterns";
+import type { PluginFrom } from "./trust";
 
 export const PLUGIN_SECRETS_VERSION = 1;
 export const PLUGIN_SIGN_INS_VERSION = 1;
@@ -25,8 +26,11 @@ export const PLUGIN_SIGN_INS_VERSION = 1;
 export const PLUGIN_SECRET_MAX = 16 * 1024;
 /** A token or a client id the node keeps: one word of printable text. */
 export const TOKEN_WORD = /^[\x21-\x7e]{1,4096}$/;
-/** The name of an option field or a sign-in, as it may appear in a path and a record. */
-export const AUTH_NAME = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
+/**
+ * The name of an option field or a sign-in, as it may appear in a path and a record. The names an object has of its
+ * own (`__proto__`, `constructor`, `prototype`) are never one: a record is a map of them.
+ */
+export const AUTH_NAME = /^(?!(?:__proto__|constructor|prototype)$)[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 
 /** The flows of `oauth2` this kodel runs; `flows` may name others, which wait for a later kodel. */
 export const SIGN_IN_FLOWS_RUN = ["device"] as const;
@@ -42,10 +46,15 @@ export interface StoredPluginSecret {
   set_at: number;
 }
 
-/** `<base>/secrets/plugins/<plugin>/options.json`. */
+/**
+ * `<base>/secrets/plugins/<plugin>/<source hash>/options.json`: the values are a plugin's of one source, so a plugin
+ * of the same id from another source never gets them.
+ */
 export interface PluginSecretsRecord {
   v: typeof PLUGIN_SECRETS_VERSION;
   plugin: string;
+  /** The source the values are for (`pluginSourceKey`). */
+  source: string;
   /** The fields of `scope: node`. */
   node: Record<string, StoredPluginSecret>;
   /** The fields of `scope: project`, by the project's id in the node's registry. */
@@ -71,18 +80,27 @@ export interface StoredSignIn {
   set_at: number;
 }
 
-/** A person's own OAuth app for a sign-in, in place of the manifest's client id. */
+/**
+ * A person's own OAuth app for a sign-in, in place of the manifest's client id. It is kept with the addresses it was
+ * set for: when the manifest names others, it is not used (its secret never goes to an address the person did not see).
+ */
 export interface StoredSignInClient {
   client_id?: string;
   client_secret?: string;
+  token_url: string;
+  device_url?: string;
   set_by: string;
   set_at: number;
 }
 
-/** `<base>/secrets/plugins/<plugin>/sign-ins.json`: one per node (a sign-in is the person's, not a project's). */
+/**
+ * `<base>/secrets/plugins/<plugin>/<source hash>/sign-ins.json`: one per node and source (a sign-in is the person's,
+ * not a project's).
+ */
 export interface PluginSignInsRecord {
   v: typeof PLUGIN_SIGN_INS_VERSION;
   plugin: string;
+  source: string;
   sign_ins: Record<string, StoredSignIn>;
   clients: Record<string, StoredSignInClient>;
 }
@@ -121,9 +139,18 @@ function readSecretMap(raw: unknown): Record<string, StoredPluginSecret> | undef
 }
 
 /** Read the secrets of a plugin as stored; `UNSUPPORTED_FORMAT` for anything this kodel does not read. */
-export function decodePluginSecrets(raw: unknown, plugin: string): PluginSecretsRecord {
+export function decodePluginSecrets(
+  raw: unknown,
+  plugin: string,
+  source: string,
+): PluginSecretsRecord {
   const what = `the secrets of plugin "${plugin}"`;
-  if (!isObject(raw) || raw.v !== PLUGIN_SECRETS_VERSION || raw.plugin !== plugin) {
+  if (
+    !isObject(raw) ||
+    raw.v !== PLUGIN_SECRETS_VERSION ||
+    raw.plugin !== plugin ||
+    raw.source !== source
+  ) {
     return cannotRead(what, raw, PLUGIN_SECRETS_VERSION);
   }
   const node = readSecretMap(raw.node);
@@ -131,10 +158,32 @@ export function decodePluginSecrets(raw: unknown, plugin: string): PluginSecrets
   const projects: Record<string, Record<string, StoredPluginSecret>> = {};
   for (const [project, fields] of Object.entries(raw.projects)) {
     const read = readSecretMap(fields);
-    if (read === undefined || project === "") return cannotRead(what, raw, 1);
+    if (read === undefined || !isProjectKey(project)) return cannotRead(what, raw, 1);
     projects[project] = read;
   }
-  return { v: PLUGIN_SECRETS_VERSION, plugin, node, projects };
+  return { v: PLUGIN_SECRETS_VERSION, plugin, source, node, projects };
+}
+
+/** A project's key in a record: its id in the node's registry, or its folder relative to the base. */
+export const isProjectKey = (key: string): boolean =>
+  key !== "" && key.length <= 512 && !["__proto__", "constructor", "prototype"].includes(key);
+
+/**
+ * Who a plugin's secrets and sign-ins belong to: its id and where its code comes from, without the version (an update
+ * of the same source keeps them). A git source is its address and folder in it, a folder its path, a plugin bundled
+ * with kodel its name, a plugin developed on the node its id.
+ */
+export function pluginSourceKey(from: PluginFrom): string {
+  switch (from.kind) {
+    case "git":
+      return `git:${from.url}${from.subdir === undefined ? "" : `//${from.subdir}`}`;
+    case "folder":
+      return `folder:${from.path}`;
+    case "builtin":
+      return `builtin:${from.name}`;
+    case "version":
+      return `plugin:${from.id}`;
+  }
 }
 
 const sorted = <T>(o: Record<string, T>): Record<string, T> =>
@@ -154,7 +203,7 @@ export function encodePluginSecrets(r: PluginSecretsRecord): string {
       .filter(([, fields]) => Object.keys(fields).length > 0)
       .map(([p, fields]) => [p, map(fields)]),
   );
-  return `${JSON.stringify({ v: r.v, plugin: r.plugin, node: map(r.node), projects }, null, 2)}\n`;
+  return `${JSON.stringify({ v: r.v, plugin: r.plugin, source: r.source, node: map(r.node), projects }, null, 2)}\n`;
 }
 
 function readSignIn(raw: unknown): StoredSignIn | undefined {
@@ -199,7 +248,14 @@ function readSignIn(raw: unknown): StoredSignIn | undefined {
 
 function readClient(raw: unknown): StoredSignInClient | undefined {
   if (!isObject(raw)) return undefined;
-  const { client_id, client_secret, set_by, set_at } = raw;
+  const { client_id, client_secret, token_url, device_url, set_by, set_at } = raw;
+  if (typeof token_url !== "string" || oauthUrlProblem(token_url) !== undefined) return undefined;
+  if (
+    device_url !== undefined &&
+    (typeof device_url !== "string" || oauthUrlProblem(device_url) !== undefined)
+  ) {
+    return undefined;
+  }
   if (client_id !== undefined && (typeof client_id !== "string" || !TOKEN_WORD.test(client_id)))
     return undefined;
   if (
@@ -213,15 +269,26 @@ function readClient(raw: unknown): StoredSignInClient | undefined {
   return {
     ...(client_id === undefined ? {} : { client_id: client_id as string }),
     ...(client_secret === undefined ? {} : { client_secret: client_secret as string }),
+    token_url,
+    ...(device_url === undefined ? {} : { device_url: device_url as string }),
     set_by,
     set_at,
   };
 }
 
 /** Read the sign-ins of a plugin as stored; `UNSUPPORTED_FORMAT` for anything this kodel does not read. */
-export function decodePluginSignIns(raw: unknown, plugin: string): PluginSignInsRecord {
+export function decodePluginSignIns(
+  raw: unknown,
+  plugin: string,
+  source: string,
+): PluginSignInsRecord {
   const what = `the sign-ins of plugin "${plugin}"`;
-  if (!isObject(raw) || raw.v !== PLUGIN_SIGN_INS_VERSION || raw.plugin !== plugin) {
+  if (
+    !isObject(raw) ||
+    raw.v !== PLUGIN_SIGN_INS_VERSION ||
+    raw.plugin !== plugin ||
+    raw.source !== source
+  ) {
     return cannotRead(what, raw, PLUGIN_SIGN_INS_VERSION);
   }
   if (!isObject(raw.sign_ins) || !isObject(raw.clients)) return cannotRead(what, raw, 1);
@@ -237,7 +304,7 @@ export function decodePluginSignIns(raw: unknown, plugin: string): PluginSignIns
     if (c === undefined || !AUTH_NAME.test(name)) return cannotRead(what, raw, 1);
     clients[name] = c;
   }
-  return { v: PLUGIN_SIGN_INS_VERSION, plugin, sign_ins, clients };
+  return { v: PLUGIN_SIGN_INS_VERSION, plugin, source, sign_ins, clients };
 }
 
 export function encodePluginSignIns(r: PluginSignInsRecord): string {
@@ -256,12 +323,15 @@ export function encodePluginSignIns(r: PluginSignInsRecord): string {
   const client = (c: StoredSignInClient) => ({
     ...(c.client_id === undefined ? {} : { client_id: c.client_id }),
     ...(c.client_secret === undefined ? {} : { client_secret: c.client_secret }),
+    token_url: c.token_url,
+    ...(c.device_url === undefined ? {} : { device_url: c.device_url }),
     set_by: c.set_by,
     set_at: c.set_at,
   });
   const body = {
     v: r.v,
     plugin: r.plugin,
+    source: r.source,
     sign_ins: Object.fromEntries(
       Object.entries(sorted(r.sign_ins)).map(([k, s]) => [k, signIn(s)]),
     ),
@@ -392,7 +462,9 @@ export function secretScope(
   manifest: PluginManifest,
   field: string,
 ): "node" | "project" | undefined {
-  const prop = manifest.options?.properties[field];
+  const properties = manifest.options?.properties;
+  if (properties === undefined || !Object.hasOwn(properties, field)) return undefined;
+  const prop = properties[field];
   if (prop === undefined || prop.type === "array" || prop.secret !== true) return undefined;
   return prop.scope === "project" ? "project" : "node";
 }

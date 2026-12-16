@@ -29,8 +29,8 @@ import {
   type SourcePolicyView,
   setTaskSourcePolicies,
   snapshotDevPlugin,
-  sourceManifestOf,
   sourcePolicyViews,
+  trustedManifestOf,
   trustPluginSource,
   tryPluginTool,
   untrustPluginSource,
@@ -612,7 +612,9 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
       const project = await pluginProjectKey(p);
       const auth = createPluginAuth({
         base: p.base,
-        manifestOf: async (plugin) => sourceManifestOf(p, plugin),
+        manifestOf: async (plugin) => trustedManifestOf(p, plugin),
+        // A terminal only reads tokens: the node, which redacts them, is the one to renew them.
+        renew: false,
       });
       const done = <T extends object>(r: AuthResult<T>): { ok: true } & T =>
         r.ok ? r : ctx.fail(r.message);
@@ -628,9 +630,9 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
           value = (await ctx.readStdin()).replace(/\r?\n$/, "");
         }
         if (value === "") ctx.fail("no value was given");
-        const { secret } = done(await auth.setSecret(id, project, field, value, "local"));
+        const { secret } = done(await auth.setSecret(id, project, field, value, "terminal"));
         ctx.out(
-          `${field} of ${id} is set (${secret.scope === "project" ? "this project" : "every project of the node"}). A running node takes it at its next change of a plugin or a secret, or its next start.\n`,
+          `${field} of ${id} is set (${secret.scope === "project" ? "this project" : "every project of the node"}). A running node redacts it before it gives it to the plugin.\n`,
         );
         return;
       }

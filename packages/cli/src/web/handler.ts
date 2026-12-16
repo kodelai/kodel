@@ -61,6 +61,7 @@ import {
   PROJECT_ID_PATTERN,
   type StoredSelection,
 } from "@kodel-ai/pipeline-core/node";
+import { AUTH_NAME } from "@kodel-ai/pipeline-core/plugins";
 import { QUEUE_OPS } from "@kodel-ai/pipeline-core/queue";
 import { resolveSetting } from "@kodel-ai/pipeline-core/settings";
 import type { RunFeedAnswer } from "@kodel-ai/run-feed";
@@ -829,7 +830,7 @@ const SECRET_NAME = /^[A-Z_][A-Z0-9_]{0,127}$/;
 /** A secret field of a plugin of api 2 (docs/plans/plugin_api_design.md, section 5): its value is never sent back. */
 const pluginSecretBody = z
   .object({
-    field: z.string().regex(/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/),
+    field: z.string().regex(AUTH_NAME),
     value: z.string().min(1).max(16_384),
   })
   .strict();
@@ -840,7 +841,6 @@ const signInClientBody = z
     client_secret: z.string().min(1).max(4096).nullable().optional(),
   })
   .strict();
-const AUTH_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 const hash64 = z.string().regex(/^[0-9a-f]{64}$/);
 const trustBody = z
   .object({ hashes: z.object({ tree: hash64, manifest: hash64, config: hash64 }).strict() })
@@ -3269,15 +3269,16 @@ export function createHandler(options: HandlerOptions): Handler {
       }
       case "DELETE /v1/projects/{id}/plugins/{plugin}/secrets/{field}": {
         const field = params.field ?? "";
-        if (!AUTH_NAME_PATTERN.test(field)) return fail(404, "not_found", "No such secret.");
+        if (!AUTH_NAME.test(field)) return fail(404, "not_found", "No such secret.");
+        const r = await plugins.auth.removeSecret(plugin, id, field);
         return answer(
-          await plugins.auth.removeSecret(plugin, id, field),
-          `removed the secret ${field} of plugin ${plugin}`,
+          r,
+          r.ok && r.removed ? `removed the secret ${field} of plugin ${plugin}` : undefined,
         );
       }
       case "POST /v1/projects/{id}/plugins/{plugin}/sign-ins/{name}/start": {
         const name = params.name ?? "";
-        if (!AUTH_NAME_PATTERN.test(name)) return fail(404, "not_found", "No such sign-in.");
+        if (!AUTH_NAME.test(name)) return fail(404, "not_found", "No such sign-in.");
         const by = isLocal(device) ? "local" : `device ${device.id}`;
         return answer(
           await plugins.auth.signIn(plugin, id, name, by),
@@ -3286,15 +3287,16 @@ export function createHandler(options: HandlerOptions): Handler {
       }
       case "POST /v1/projects/{id}/plugins/{plugin}/sign-ins/{name}/sign-out": {
         const name = params.name ?? "";
-        if (!AUTH_NAME_PATTERN.test(name)) return fail(404, "not_found", "No such sign-in.");
+        if (!AUTH_NAME.test(name)) return fail(404, "not_found", "No such sign-in.");
+        const r = await plugins.auth.signOut(plugin, id, name);
         return answer(
-          await plugins.auth.signOut(plugin, id, name),
-          `signed out of ${name} of plugin ${plugin}`,
+          r,
+          r.ok && r.removed ? `signed out of ${name} of plugin ${plugin}` : undefined,
         );
       }
       case "POST /v1/projects/{id}/plugins/{plugin}/sign-ins/{name}/client": {
         const name = params.name ?? "";
-        if (!AUTH_NAME_PATTERN.test(name)) return fail(404, "not_found", "No such sign-in.");
+        if (!AUTH_NAME.test(name)) return fail(404, "not_found", "No such sign-in.");
         const body = parseStrict(signInClientBody, request.body);
         if (!body) return bad();
         const by = isLocal(device) ? "local" : `device ${device.id}`;
