@@ -208,7 +208,11 @@ export function authorPluginFiles(id: string, o: AuthorPluginOptions = {}): Reco
     version: "0.1.0",
     private: true,
     type: "module",
-    scripts: { test: "node --test test/", types: "kodel plugin types .", check: "tsc" },
+    scripts: {
+      test: 'node --test "test/**/*.test.ts"',
+      types: "kodel plugin types .",
+      check: "tsc",
+    },
     devDependencies: {
       "@kodel-ai/plugin-api": PLUGIN_API_VERSION,
       "@types/node": "^22.0.0",

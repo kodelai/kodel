@@ -46,7 +46,16 @@ async function cli(args: string[], extra: Record<string, string> = {}) {
 describe("yx58 writing your own tools", () => {
   test("yx58_new_writes_a_plugin_of_tools_and_test_calls_it_untrusted", async () => {
     // Not a person's command: an agent writes the folder, without a terminal.
-    const made = await cli(["plugin", "new", "mytools", "--tools", "--api", "1", "--description", "My tools"]);
+    const made = await cli([
+      "plugin",
+      "new",
+      "mytools",
+      "--tools",
+      "--api",
+      "1",
+      "--description",
+      "My tools",
+    ]);
     expect(made.code, made.err).toBe(0);
     const folder = join(dir, ".kodel", "plugins", "mytools");
     const manifest = parseManifest(await readFile(join(folder, "kodel-plugin.json"), "utf8"));

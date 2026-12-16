@@ -152,9 +152,13 @@ for (const inside of [
 {
   const dir = tempDir("kodel-artifact-papi11-");
   const folder = join(dir, "weather");
-  execFileSync(process.execPath, [artifact, "plugin", "new", "weather", "--tools", "--dir", folder], {
-    encoding: "utf8",
-  });
+  execFileSync(
+    process.execPath,
+    [artifact, "plugin", "new", "weather", "--tools", "--dir", folder],
+    {
+      encoding: "utf8",
+    },
+  );
   const out = execFileSync(
     process.execPath,
     [
