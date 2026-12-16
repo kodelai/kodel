@@ -660,6 +660,8 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       "PLUGIN_API_UNSUPPORTED",
       "PLUGIN_INVALID",
       "PLUGIN_FAILED",
+      "PLUGIN_SIGNED_OUT",
+      "PLUGIN_PERMISSION_DENIED",
       "GATE_COMMENTS_UNDECIDED",
       "NOT_AT_GATE",
       "CONNECTOR_UNAVAILABLE",
