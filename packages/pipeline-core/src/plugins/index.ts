@@ -5,6 +5,7 @@
  */
 
 export type * from "./api";
+export * from "./auth-records";
 export * from "./manifest";
 export * from "./manifest-v2";
 export * from "./options-schema";

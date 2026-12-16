@@ -458,6 +458,8 @@ export default {
 | `PLUGIN_API_UNSUPPORTED` | the plugin speaks a protocol this Kodel does not |
 | `PLUGIN_INVALID` | a bad manifest, an import that leaves the folder, a link, `node_modules`, a surface this Kodel does not build yet (`ui`, `events`) |
 | `PLUGIN_FAILED` | the process could not start, died, or passed its deadline |
+| `PLUGIN_SIGNED_OUT` | api 2: a sign-in of the manifest the person has not signed in to (`fetch` with `auth`, `ctx.auth.token`) |
+| `PLUGIN_PERMISSION_DENIED` | api 2: what the plugin may not do, such as `ctx.auth.token` of the node's GitHub sign-in or `fetch` with `auth: "github"` to a host that is not GitHub |
 | `CODE_AUTH_FAILED` | the code host refused the sign-in, or the node is not signed in |
 | `CODE_RATE_LIMITED` | the code host's rate limit is used up (`details.retry_after_s`) |
 | `CODE_NOT_FOUND` | the repository or what was asked of it is not there, or the sign-in cannot see it |
