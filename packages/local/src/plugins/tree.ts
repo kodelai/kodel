@@ -141,7 +141,11 @@ const SPECIFIERS = [
  * of it. A plugin bundles what it uses. This reads the text, so an import built at run time is not
  * seen; the permission model of the plugin process is the fence for that one.
  */
-export async function importsLeavingTree(root: string, tree: PluginTree): Promise<string[]> {
+export async function importsLeavingTree(
+  root: string,
+  tree: PluginTree,
+  o: { api?: number } = {},
+): Promise<string[]> {
   const out: string[] = [];
   for (const f of tree.files) {
     if (!CODE_FILE.test(f.path)) continue;
@@ -152,6 +156,8 @@ export async function importsLeavingTree(root: string, tree: PluginTree): Promis
       for (const m of text.matchAll(re)) {
         const spec = m[1] as string;
         if (spec.startsWith("node:")) continue;
+        // The host of api 2 answers this import itself (part 3 of the plugin api); nothing is read for it.
+        if (o.api === 2 && spec === "@kodel-ai/plugin-api") continue;
         if (spec.startsWith("./") || spec.startsWith("../")) {
           const target = posix.normalize(posix.join(posix.dirname(f.path), spec));
           if (target.startsWith("../") || target === "..")
@@ -225,7 +231,7 @@ export async function inspectPlugin(root: string, expectedId?: string): Promise<
   if (!tree.files.some((f) => f.path === manifest.entry)) {
     throw invalid(manifest.id, [`the entry ${manifest.entry} is not in the folder`]);
   }
-  const leaving = await importsLeavingTree(root, tree);
+  const leaving = await importsLeavingTree(root, tree, { api: manifest.api });
   if (leaving.length > 0) throw invalid(manifest.id, leaving);
   return { root, manifest, manifestText, tree };
 }
