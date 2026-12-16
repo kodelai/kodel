@@ -19,6 +19,7 @@ import type {
   PluginUpdateView,
   PluginView,
 } from "@kodel-ai/node-client";
+import { ApiError } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
@@ -104,7 +105,8 @@ export function PluginPanel(props: { project: string; plugin: string }) {
         setAuth(a);
         setAuthError(undefined);
       },
-      (e) => setAuthError(messageOf(e)),
+      // A node without the secrets and sign-ins of plugins (before plugin api 2, part 2) has nothing to show here.
+      (e) => setAuthError(e instanceof ApiError && e.status === 404 ? undefined : messageOf(e)),
     );
   };
   const load = async () => {
@@ -139,6 +141,15 @@ export function PluginPanel(props: { project: string; plugin: string }) {
     const t = setInterval(() => void readAuth(p), FLOW_POLL_MS);
     return () => clearInterval(t);
   }, [waiting, p?.id, p?.state]);
+  // When it ends, the plugin's state and its Task sources card change: read them again.
+  const wasWaiting = useRef(false);
+  useEffect(() => {
+    if (wasWaiting.current && !waiting) {
+      void load();
+      changed(project);
+    }
+    wasWaiting.current = waiting;
+  }, [waiting]);
 
   /** Runs a change, reads the plugin again and tells the Task sources; the error, if any. */
   const act = async (work: () => Promise<unknown>, after?: string): Promise<string | undefined> => {
@@ -226,7 +237,7 @@ export function PluginPanel(props: { project: string; plugin: string }) {
       ) : null}
       {error !== undefined ? <p class="ws-bad">{error}</p> : null}
 
-      {review && p.summary ? (
+      {review && state.action?.kind === "trust" && p.summary ? (
         <TrustBlock
           p={p}
           busy={busy}
@@ -254,7 +265,12 @@ export function PluginPanel(props: { project: string; plugin: string }) {
           busy={busy}
           onUpdate={(allow) =>
             act(
-              () => api.updatePluginTo(project, p.id, { version: p.update?.version ?? "", allow }),
+              () =>
+                api.updatePluginTo(project, p.id, {
+                  version: p.update?.version ?? "",
+                  ...(p.update?.commit === undefined ? {} : { commit: p.update.commit }),
+                  allow,
+                }),
               `Updated to ${p.update?.version}.`,
             )
           }
@@ -341,6 +357,14 @@ export function PluginPanel(props: { project: string; plugin: string }) {
     </div>
   );
 }
+
+/** JSON with the keys of the top object in order, so the same options compare equal whatever their order. */
+const sortedJson = (o: Record<string, unknown>): string =>
+  JSON.stringify(
+    Object.keys(o)
+      .sort()
+      .map((k) => [k, o[k]]),
+  );
 
 function focusById(id: string) {
   const el = document.getElementById(id);
@@ -654,8 +678,14 @@ function OptionsForm(props: {
     setFlags(flagsOf());
     setError(undefined);
   }, [key]);
-  const next = optionsFromInputs(props.schema, texts, flags);
-  const dirty = JSON.stringify(next) !== JSON.stringify(saved);
+  const known = new Set(Object.keys(props.schema.properties));
+  const formed = optionsFromInputs(props.schema, texts, flags);
+  // What the form does not show (an option the schema no longer names) is kept as it is.
+  const next = {
+    ...Object.fromEntries(Object.entries(saved).filter(([k]) => !known.has(k))),
+    ...formed,
+  };
+  const dirty = sortedJson(next) !== sortedJson(saved);
   const why = !dirty ? "Nothing changed" : props.busy ? "Saving…" : undefined;
   return (
     <form
@@ -673,7 +703,7 @@ function OptionsForm(props: {
         const id = `pp-opt-${name}`;
         return (
           <div class="pp-field" key={name} data-option={name}>
-            <label class="pp-flabel" for={id}>
+            <label class="pp-flabel" for={prop.enum && prop.type !== "boolean" ? undefined : id}>
               {label}
               {prop.description ? <InfoTip tip={prop.description} /> : null}
             </label>
@@ -785,7 +815,7 @@ function SecretField(props: {
           onKeyDown={(e) => {
             if (e.key === "Enter") {
               e.preventDefault();
-              void save();
+              if (!props.busy) void save();
             }
           }}
         />
@@ -905,11 +935,11 @@ function SignIn(props: {
       ) : null}
       {flow ? (
         <div class="pp-flow" id={`pp-flow-${s.name}`}>
-          <span>Enter this code at {flow.host}:</span>
+          <span>Enter this code at {link === undefined ? flow.host : new URL(link).hostname}:</span>
           <code class="pp-code">{flow.user_code}</code>
           {link ? (
             <a class="ws-btn primary" href={link} target="_blank" rel="noopener noreferrer">
-              Open {flow.host}
+              Open {new URL(link).hostname}
             </a>
           ) : null}
           <span class="pp-sub">

@@ -450,7 +450,9 @@ function SourceCard(props: {
           ) : null}
         </Notice>
       ))}
-      {p?.state === "trusted" && badge.tone === "wait" ? (
+      {p?.state === "trusted" &&
+      badge.tone === "wait" &&
+      !notices.some((x) => x.kind === "secrets") ? (
         <Notice tone="wait">
           <span>
             {badge.text === "Needs sign-in"

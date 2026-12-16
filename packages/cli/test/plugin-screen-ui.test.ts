@@ -258,6 +258,8 @@ describe("plugin api 2, part 9: the plugin's screen", () => {
       expires_at: 1,
     };
     expect(verificationLink(signIn({ flow }))).toBe("https://gitlab.example.com/oauth/device");
+    // A sign-in that names no host offers no link: the page cannot tell where it leads.
+    expect(verificationLink(signIn({ flow, hosts: [] }))).toBeUndefined();
     expect(
       verificationLink(
         signIn({ flow: { ...flow, verification_uri: "https://evil.example.net/x" } }),

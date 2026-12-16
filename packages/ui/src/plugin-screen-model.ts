@@ -314,8 +314,8 @@ export function flowEnd(s: PluginSignInView): string | undefined {
 }
 
 /**
- * The page the person opens to enter the code: only an https address on one of the sign-in's hosts, which the node
- * already checked; anything else is not offered as a link.
+ * The page the person opens to enter the code: only an https address on one of the sign-in's hosts (the node checks
+ * this too); anything else, and any address of a sign-in that names no host, is not offered as a link.
  */
 export function verificationLink(s: PluginSignInView): string | undefined {
   const f = s.flow;
@@ -324,8 +324,7 @@ export function verificationLink(s: PluginSignInView): string | undefined {
     if (raw === undefined) continue;
     try {
       const url = new URL(raw);
-      if (url.protocol === "https:" && (s.hosts.length === 0 || s.hosts.includes(url.hostname)))
-        return url.href;
+      if (url.protocol === "https:" && s.hosts.includes(url.hostname)) return url.href;
     } catch {
       // Not an address.
     }

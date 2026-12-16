@@ -1301,6 +1301,8 @@ export interface PluginUpdateView {
 /** The person's update of a plugin to a version, with the added permissions they allow (part 4). */
 export interface PluginUpdateInput {
   version: string;
+  /** The commit the person was shown: the node refuses the update when the version names another one now. */
+  commit?: string;
   allow: string[];
 }
 
