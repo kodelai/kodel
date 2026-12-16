@@ -23,6 +23,8 @@ export * from "./run-exec";
 export * from "./run-fs";
 export * from "./run-host";
 export * from "./scaffold";
+export * from "./step-runner";
+export * from "./steps";
 export * from "./store";
 export * from "./tracker";
 export * from "./tree";

@@ -36,6 +36,7 @@ import {
   type ChangesRef,
   type CheckHandler,
   type CheckVerdict,
+  type CodeCheckVerdict,
   CURRENT_RECORD_VERSION,
   cannotHoldError,
   cannotHoldMessage,
@@ -89,6 +90,7 @@ import {
   type NextStep,
   type NextStepOptions,
   type NextStepRequest,
+  type NodeHandler,
   nextStep,
   type OutputRef,
   onlyForeignInVisit,
@@ -122,6 +124,7 @@ import {
   redactText,
   renderContextOf,
   renderDeep,
+  renderTemplate,
   requestedModelOf,
   resolveMode,
   runSlug,
@@ -150,6 +153,14 @@ import {
   type WorkspaceRecord,
   withAttachmentKinds,
 } from "@kodel-ai/pipeline-core";
+import {
+  type CallEffects,
+  isAction,
+  PLAIN_COMMAND,
+  PLUGIN_STEP_CHECK,
+  pluginOfKind,
+  withPluginKinds,
+} from "@kodel-ai/pipeline-core/plugins";
 import { type AgentLogRun, AgentLogWriter } from "./agent-log";
 import type { AgentLogTickers } from "./agent-log-ticker";
 import {
@@ -204,6 +215,16 @@ import { MAX_PATCH_KB, PATCH_READ_MARGIN } from "./patch-text";
 import { pipelinePlace, withPipelineLock } from "./pipeline-store";
 import type { RunRepoBinding } from "./plugins/run-access";
 import { runReposOf } from "./plugins/run-host";
+import {
+  failureText,
+  type Prepared,
+  preparedOf,
+  prepareStep,
+  runPluginCheck,
+  runStepChecks,
+  type StepRunnerDeps,
+} from "./plugins/step-runner";
+import type { PluginSteps } from "./plugins/steps";
 import { ensureProjectIdentity, newUuid, readProjectIdentity } from "./project-identity";
 import {
   addRepositoryToWorkspace,
@@ -377,6 +398,16 @@ export interface RunCodeTools {
     sha: string,
   ): Promise<{ name: string; url?: string; log: string }[]>;
   rerunFailed(ctx: RunHostContext, sha: string): Promise<{ rerun: number }>;
+  /**
+   * The engine's checks of the code host (`pr_current`, `ci_green`): read only, never a push. `baseBranch` is the run's
+   * base (`{{run.base_branch}}`), the base `pr_current` expects when its params name none. Absent: no such checks here.
+   */
+  checkCode?(
+    kind: "pr_current" | "ci_green",
+    ctx: RunHostContext,
+    params: Record<string, unknown>,
+    baseBranch: string | undefined,
+  ): Promise<CodeCheckVerdict>;
 }
 
 /** How many times an agent may run the failed checks of one head commit of its run again. */
@@ -438,6 +469,11 @@ export interface HostOptions {
   /** Makes and checks the directories runs work in; by default git worktrees of `root`. */
   workdirs?: WorkdirProvider;
   checkRunners?: Record<string, CheckRunner>;
+  /**
+   * The plugins of api 2 given to the project with kinds of steps and checks (plugin api 2, part 7): their hooks and
+   * checks run here. Absent: a pipeline cannot name such a kind (the registry has none).
+   */
+  pluginSteps?: PluginSteps;
   /** How often running engine work sends a heartbeat; 0 turns the timer off (tests). */
   heartbeatMs?: number;
   /** How long the end of a step waits for the lock on copying the agent's log; 5 s by default (tests). */
@@ -876,6 +912,15 @@ export function localRegistry(): Registry {
   return withAttachmentKinds(defaultRegistry());
 }
 
+/** The node kinds a registry has beyond the built-in ones (a plugin's kinds of steps). */
+export function extraNodesOf(registry: Registry): NodeHandler[] {
+  const builtin = defaultRegistry();
+  return registry
+    .nodeKinds()
+    .filter((kind) => builtin.node(kind) === undefined)
+    .flatMap((kind) => registry.node(kind) ?? []);
+}
+
 /** The check kinds a registry has beyond the built-in ones: what a kept pipeline is read with besides. */
 export function extraChecksOf(registry: Registry): CheckHandler[] {
   const builtin = defaultRegistry();
@@ -973,11 +1018,14 @@ export class LocalHost {
   ) {
     this.rules = options.rules ?? [];
     const storeRoot = options.storeRoot ?? `${options.root}/.kodel`;
-    const registry = options.engine?.registry ?? localRegistry();
+    const registry =
+      options.engine?.registry ??
+      withPluginKinds(localRegistry(), options.pluginSteps?.manifests ?? []);
     this.store = new FileStore({
       root: storeRoot,
       rules: this.rules,
       extraChecks: extraChecksOf(registry),
+      extraNodes: extraNodesOf(registry),
       ...(options.storage === undefined ? {} : { place: options.storage }),
       taskMoves: projectTaskMoves(options.root, options.environment ?? process.env),
     });
@@ -3858,6 +3906,14 @@ export class LocalRun {
       };
     }
     if (gathered && effect.kind === "agent") return this.reviewFacts(effect, signal);
+    if (gathered && (effect.kind === "pr_current" || effect.kind === "ci_green")) {
+      const verdict = await this.codeCheck(effect.kind, effect.params, signal);
+      return { kind: "verdict", verdict: { passed: verdict.passed, reason: verdict.reason } };
+    }
+    if (gathered && effect.kind === PLUGIN_STEP_CHECK) return this.pluginStepFacts(effect, signal);
+    if (gathered && pluginOfKind(effect.kind) !== undefined) {
+      return this.pluginCheckFacts(effect, signal);
+    }
     const runner = this.host.checkRunners[effect.kind];
     if (!runner) {
       return {
@@ -3875,6 +3931,303 @@ export class LocalRun {
         cwd,
       }),
     };
+  }
+
+  /** A check of the code host (`pr_current`, `ci_green`): read only, over the code host of the run's origin. */
+  private async codeCheck(
+    kind: "pr_current" | "ci_green",
+    params: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<{ passed: boolean; reason: string }> {
+    const code = this.host.options.codeTools?.checkCode;
+    if (code === undefined) {
+      return { passed: false, reason: `this node has no code host for a check ${kind}` };
+    }
+    const state = await this.state();
+    return code(kind, await this.hostContext(signal), params, state.baseBranch);
+  }
+
+  /** The runner of plugins' steps and checks for this run (plugin api 2, part 7); none when no plugin is given. */
+  private async pluginRunner(
+    at: { node: string; attempt: number; index: number; restart: boolean } = {
+      node: "",
+      attempt: 0,
+      index: 0,
+      restart: false,
+    },
+  ): Promise<StepRunnerDeps | undefined> {
+    const steps = this.host.options.pluginSteps;
+    if (steps === undefined) return undefined;
+    const state = await this.state();
+    return {
+      steps,
+      registry: this.host.engine.registry ?? localRegistry(),
+      ...(state.driverEngine === undefined ? {} : { engine: state.driverEngine }),
+      note: (event) => this.notePlugin(event),
+      journal: () => this.host.store.readJournal(this.runId),
+      binding: async (plugin, attempt) => {
+        const repos = await this.pluginRepos();
+        const cwd = await this.cwd();
+        return {
+          plugin,
+          run: {
+            id: this.runId,
+            attempt,
+            ...(state.taskKey === undefined ? {} : { task: state.taskKey }),
+          },
+          repos: repos.map((r) =>
+            state.baseBranch === undefined ? r : { ...r, baseBranch: state.baseBranch },
+          ),
+          permissions: steps.manifest(plugin)?.permissions,
+          // A plugin's check or hook pushes nothing: a push is the step's own, made by its tools on `push: true`.
+          step: { push: false },
+          sandbox: () => steps.runSandbox(cwd),
+          live: async () => (await this.state()).status === "running",
+          ...(steps.credential === undefined
+            ? {}
+            : {
+                credential: (name: string) =>
+                  steps.credential?.(name) ?? Promise.resolve(undefined),
+              }),
+          env: this.host.options.environment ?? process.env,
+        };
+      },
+      builtin: async (kind, params, signal) => {
+        if (kind === "pr_current" || kind === "ci_green")
+          return this.codeCheck(kind, params, signal);
+        if (kind === "command") {
+          const command = String(params.command);
+          // A plugin's command runs as a check command does, but only a plain one: no shell syntax reaches it.
+          if (!PLAIN_COMMAND.test(command)) {
+            return {
+              passed: false,
+              reason: "a plugin's command check is a plain command line: no quotes or shell syntax",
+            };
+          }
+          const timeout = (params.timeout as number | undefined) ?? DEFAULT_COMMAND_TIMEOUT_S;
+          const output = await this.host.runner(
+            command,
+            this.commandOptions(
+              signal,
+              timeout,
+              at,
+              await this.cwd(),
+              await this.host.tailLimit(this.runId),
+            ),
+            {
+              runId: this.runId,
+              node: at.node,
+              attempt: at.attempt,
+              source: "check",
+              checkIndex: at.index,
+              restart: at.restart,
+            },
+          );
+          const expect = (params.expect as { exit: number } | undefined) ?? { exit: 0 };
+          return output.exit === expect.exit && !output.timedOut && !output.aborted
+            ? { passed: true, reason: "" }
+            : {
+                passed: false,
+                reason: `the command ${command} exited ${output.exit}${output.timedOut ? " (timed out)" : ""}`,
+              };
+        }
+        return { passed: false, reason: `a plugin's step cannot name the check ${kind}` };
+      },
+      sleep: (ms, s) =>
+        new Promise<void>((resolve, reject) => {
+          if (s.aborted) return reject(s.reason);
+          const timer = setTimeout(() => {
+            s.removeEventListener("abort", stop);
+            resolve();
+          }, ms);
+          const stop = () => {
+            clearTimeout(timer);
+            reject(s.reason);
+          };
+          s.addEventListener("abort", stop, { once: true });
+        }),
+      now: () => this.host.clock(),
+    };
+  }
+
+  /**
+   * Journal one call of a plugin's tool on a step of this run (plugin api 2, part 7): how it ended and what it did
+   * outside, as the node saw it while the call lived (`CallBinding.effects`). The node marks the action; nothing the
+   * plugin says does. A tool declared `read_only` that acted is marked so.
+   */
+  async notePluginToolCall(input: {
+    node?: string;
+    attempt?: number;
+    plugin: string;
+    tool: string;
+    ok: boolean;
+    code?: string;
+    durationMs: number;
+    effects: CallEffects;
+    readOnly?: boolean;
+  }): Promise<void> {
+    const action = isAction(input.effects);
+    await this.notePlugin({
+      type: "plugin_call",
+      ...(input.node === undefined ? {} : { node: input.node }),
+      ...(input.attempt === undefined ? {} : { attempt: input.attempt }),
+      plugin: input.plugin,
+      call: "tool",
+      name: input.tool,
+      ok: input.ok,
+      ...(input.code === undefined ? {} : { code: input.code }),
+      duration_ms: input.durationMs,
+      methods: input.effects.methods,
+      wrote: input.effects.wrote,
+      pushed: input.effects.pushed,
+      action,
+      ...(input.readOnly === true && action ? { read_only_broken: true } : {}),
+    });
+  }
+
+  /** Journal what a plugin did on the run (`plugin_*`); a prepared step is written once per attempt. */
+  private async notePlugin(event: RunEvent): Promise<void> {
+    await this.loop.serial(async () => {
+      if (event.type === "plugin_step_prepared") {
+        const journal = await this.host.store.readJournal(this.runId);
+        if (preparedOf(journal, event.node, event.attempt) !== undefined) return;
+      }
+      const decision = await this.loop.decideHeld(event, false);
+      if (!decision.ok) throw decision.error;
+    });
+  }
+
+  /** The attempts of the current visit of a node, from the journal (its rounds). */
+  private async visitAttempts(node: string, state: RunState): Promise<number[]> {
+    const visit = state.nodes[node]?.visitId;
+    const journal = await this.host.store.readJournal(this.runId);
+    return journal
+      .filter((r) => r.event === "node_entered" && r.node === node && r.visit === visit)
+      .flatMap((r) => (typeof r.attempt === "number" ? [r.attempt] : []));
+  }
+
+  /** The engine's check of a plugin's step: its attempt's checks, then what the agent is told. */
+  private async pluginStepFacts(
+    effect: RunCheckEffect,
+    signal: AbortSignal,
+  ): Promise<LoopCheckFacts> {
+    const deps = await this.pluginRunner({
+      node: effect.node,
+      attempt: effect.attempt,
+      index: effect.index,
+      restart: effect.restart,
+    });
+    if (deps === undefined) {
+      return {
+        kind: "broken",
+        reason: "no plugin is given to this project: its step cannot be checked",
+      };
+    }
+    const state = await this.state();
+    const spec =
+      effect.spec === undefined ? await this.currentSpec(state) : await this.specFor(effect.spec);
+    const node = spec.nodes.find((n) => n.slug === effect.node);
+    if (node === undefined)
+      return { kind: "broken", reason: `the pipeline has no node ${effect.node}` };
+    const outcome = await runStepChecks(deps, {
+      node: effect.node,
+      attempt: effect.attempt,
+      ...(effect.round === undefined ? {} : { round: effect.round }),
+      kind: node.kind,
+      settings: node.params.settings,
+      authorChecks: node.checks.filter((c) => c.kind !== PLUGIN_STEP_CHECK).length,
+      visitAttempts: await this.visitAttempts(effect.node, state),
+      signal,
+    });
+    if ("broken" in outcome) return { kind: "broken", reason: outcome.broken };
+    return {
+      kind: "verdict",
+      verdict: outcome.passed
+        ? { passed: true, reason: "" }
+        : { passed: false, reason: outcome.reason },
+    };
+  }
+
+  /** A check of a plugin's kind that a pipeline's author lists on a step. */
+  private async pluginCheckFacts(
+    effect: RunCheckEffect,
+    signal: AbortSignal,
+  ): Promise<LoopCheckFacts> {
+    const deps = await this.pluginRunner();
+    if (deps === undefined) {
+      return {
+        kind: "broken",
+        reason: `the plugin of the check ${effect.kind} is not given to this project`,
+      };
+    }
+    const params = effect.params;
+    const r = await runPluginCheck(deps, {
+      kind: effect.kind,
+      params: (params.params ?? {}) as Record<string, unknown>,
+      ...(typeof params.timeout_s === "number" ? { timeout_s: params.timeout_s } : {}),
+      node: effect.node,
+      attempt: effect.attempt,
+      ...(effect.round === undefined ? {} : { round: effect.round }),
+      signal,
+    });
+    if ("error" in r) return { kind: "broken", reason: r.error };
+    if (r.passed) return { kind: "verdict", verdict: { passed: true, reason: "" } };
+    return {
+      kind: "verdict",
+      verdict: {
+        passed: false,
+        reason: failureText(pluginOfKind(effect.kind) as string, r.reason, r.facts),
+      },
+    };
+  }
+
+  /**
+   * The prompt an agent step of a plugin's kind is served with: the plugin's own for this attempt (asked once and
+   * journaled), in place of the author's prompt or the placeholder, and the rest of the step's text as it was.
+   */
+  private async withPluginPrompts(step: NextStep, state: RunState): Promise<void> {
+    if (!("node" in step)) return;
+    const steps = this.host.options.pluginSteps;
+    if (steps === undefined) return;
+    const registry = this.host.engine.registry ?? localRegistry();
+    const spec = await this.currentSpec(state);
+    const render = (text: string) => renderTemplate(text, renderContextOf(state));
+    const deps = await this.pluginRunner();
+    if (deps === undefined) return;
+    const served = [step.node, ...(step.node.steps ?? [])];
+    for (const agent of served) {
+      const plugin = pluginOfKind(agent.kind);
+      if (plugin === undefined) continue;
+      const node = spec.nodes.find((n) => n.slug === agent.slug);
+      const handler = registry.node(agent.kind);
+      if (node === undefined || handler === undefined) continue;
+      const begin = handler.begin(node.params, render);
+      const first = begin.needs === "agent" ? begin.prompt : "";
+      const rest = agent.prompt.startsWith(first)
+        ? agent.prompt.slice(first.length)
+        : `\n\n${agent.prompt}`;
+      let prepared: Prepared;
+      try {
+        prepared = await prepareStep(deps, {
+          node: agent.slug,
+          attempt: agent.attempt,
+          kind: agent.kind,
+          settings: node.params.settings,
+          authorChecks: node.checks.filter((c) => c.kind !== PLUGIN_STEP_CHECK).length,
+          signal: AbortSignal.timeout(2 * 30_000 + 10_000),
+        });
+      } catch (error) {
+        prepared = { error: error instanceof Error ? error.message : String(error) };
+      }
+      const head =
+        prepared.error !== undefined
+          ? `The plugin ${plugin} could not give this step its instructions (${prepared.error}). Do not work on it: ` +
+            "say so in your summary and complete the step; its check stops the run for the person."
+          : prepared.prompt === undefined || prepared.prompt === ""
+            ? first
+            : `Instructions of the plugin ${plugin} for this step (the person trusted it to drive this step):\n\n${prepared.prompt}`;
+      agent.prompt = `${head}${rest}`;
+    }
   }
 
   /**
@@ -4213,6 +4566,7 @@ export class LocalRun {
       }
     }
     await this.withQuestionTexts(step);
+    await this.withPluginPrompts(step, state);
     if ("waiting" in step && step.waiting.reason === "gate") {
       const notes = reviewNotes(await this.host.store.readJournal(this.runId));
       if (notes.length > 0) {

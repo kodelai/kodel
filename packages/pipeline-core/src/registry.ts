@@ -5,6 +5,7 @@
  */
 import { z } from "zod";
 import { attachmentNameProblem, attachmentTypeOfName } from "./attachments";
+import { ciGreenCheck, prCurrentCheck } from "./code-checks";
 import type { EngineLaunchRequest } from "./engine-launch";
 import type { PipelineFeature } from "./formats/types";
 import { MODEL_ID } from "./model-id";
@@ -145,6 +146,20 @@ export interface NodeHandler {
    * node of this kind.
    */
   feature?: PipelineFeature;
+  /**
+   * Checks the kind puts before the ones the pipeline's author lists (a step of a plugin: the check that runs the
+   * plugin's own checks). They are added when the node is read, from its fields, so a kept copy gets the same.
+   */
+  implicitChecks?(params: Record<string, unknown>): CheckSpecOfKind[];
+  /** Tools the kind gives the agent of its nodes besides the pipeline's (`<plugin>.<tool>`, a plugin's step). */
+  tools?(params: Record<string, unknown>): string[];
+}
+
+/** A check as a kind adds it to its nodes (`NodeHandler.implicitChecks`). */
+export interface CheckSpecOfKind {
+  kind: string;
+  on_fail: string;
+  params: Record<string, unknown>;
 }
 
 /**
@@ -213,6 +228,13 @@ export interface CheckHandler {
    * heartbeat; the host keeps the heartbeat going while it runs.
    */
   long?: boolean;
+  /**
+   * For a check judged in rounds: whether the author may stop the rounds (`recheck: false`). False for a check whose
+   * verdict is not the author's to answer (a plugin's): only its passing ends the rounds, or the person.
+   */
+  authorCanStop?: false;
+  /** Only a kind adds this check to its nodes (`NodeHandler.implicitChecks`): a pipeline that lists it is refused. */
+  implicitOnly?: true;
 }
 
 /** The rounds of a check judged in rounds (`CheckHandler.rounds`), with their defaults. */
@@ -241,7 +263,8 @@ export function roundsOf(
   return {
     min,
     max,
-    authorCanStop: check.params.author_can_stop !== false,
+    authorCanStop:
+      registry.check(check.kind)?.authorCanStop !== false && check.params.author_can_stop !== false,
     carryFindings: check.params.carry_findings === true,
   };
 }
@@ -954,5 +977,7 @@ export function defaultRegistry(): Registry {
     .registerCheck(diffCheck)
     .registerCheck(commandCheck)
     .registerCheck(resultCheck)
-    .registerCheck(agentCheck);
+    .registerCheck(agentCheck)
+    .registerCheck(prCurrentCheck)
+    .registerCheck(ciGreenCheck);
 }

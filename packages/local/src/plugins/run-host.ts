@@ -92,7 +92,20 @@ export function runHostMethods(
       }
       const named = runParamsFromArgs(method, params.args ?? []);
       if ("problem" in named) throw new KodelError("INVALID_ARGUMENTS", named.problem);
-      const answer = await callRun(binding, method, named.params, call.signal);
+      // What the call wrote or pushed is the call's: marked on it for the run's journal (`plugin_call`).
+      const effects = call.effects;
+      const marked: RunBinding | undefined =
+        binding === undefined || effects === undefined
+          ? binding
+          : {
+              ...binding,
+              onAction: async (action) => {
+                if (action.kind === "push") effects.pushed = true;
+                else effects.wrote = true;
+                await binding.onAction?.(action);
+              },
+            };
+      const answer = await callRun(marked, method, named.params, call.signal);
       switch (method) {
         case "host.run.diff": {
           const d = answer as { diff: string; hidden: string[] };

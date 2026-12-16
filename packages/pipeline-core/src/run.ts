@@ -1233,6 +1233,62 @@ export type RunEvent =
    * it until the repository is in the workspace. Only journaled; the state keeps nothing.
    */
   | { type: "repo_requested"; name: string; workspace: string; base_branch?: string }
+  /**
+   * What a plugin's step was given at the start of an attempt (plugin api 2): the prompt and the checks its hooks
+   * answered, or why they could not be used (`error`). Only journaled; the node reads it back to run the checks.
+   */
+  | {
+      type: "plugin_step_prepared";
+      node: string;
+      attempt: number;
+      plugin: string;
+      prompt?: string;
+      checks?: PluginStepCheckRecord[];
+      error?: string;
+      /** Fields of the hooks' answers this kodel does not know: passed over. */
+      ignored?: string[];
+    }
+  /**
+   * One call of a plugin on a step of the run (a tool, a check, a hook): what it was, how it ended, and whether it acted
+   * outside, as the node saw it (`action`). Only journaled.
+   */
+  | {
+      type: "plugin_call";
+      node?: string;
+      attempt?: number;
+      plugin: string;
+      /** `tool`, `check` or `hook`. */
+      call: "tool" | "check" | "hook";
+      name: string;
+      ok: boolean;
+      code?: string;
+      duration_ms: number;
+      methods: string[];
+      wrote: boolean;
+      pushed: boolean;
+      action: boolean;
+      /** A tool declared `read_only` acted all the same. */
+      read_only_broken?: boolean;
+    }
+  /**
+   * What a check of a plugin answered on a step (beyond the verdict the check event keeps): its facts and details,
+   * and the fields this kodel passed over. Only journaled.
+   */
+  | {
+      type: "plugin_check";
+      node: string;
+      attempt: number;
+      plugin: string;
+      kind: string;
+      passed: boolean;
+      /** The answer could not be read, or the call failed: no verdict. */
+      error?: string;
+      reason?: string;
+      facts?: unknown;
+      details?: unknown;
+      ignored?: string[];
+      round?: number;
+    }
   | {
       type: "manager_command";
       kind: "named" | "exec";
@@ -1242,6 +1298,24 @@ export type RunEvent =
       timed_out: boolean;
       duration_ms: number;
     };
+
+/** A check of a plugin's step, as `plugin_step_prepared` keeps it. */
+export interface PluginStepCheckRecord {
+  kind: string;
+  params: Record<string, unknown>;
+  max_rounds?: number;
+  timeout_s?: number;
+}
+
+/** The longest prompt a `plugin_step_prepared` event keeps. */
+export const PLUGIN_PROMPT_MAX = 16_000;
+/** The longest text (a reason, an error) a plugin's event keeps. */
+const PLUGIN_TEXT_MAX = 4_000;
+/** The most bytes of facts or details a `plugin_check` event keeps. */
+const PLUGIN_FACTS_MAX = 256 * 1024;
+const PLUGIN_NAME = /^[a-z][a-z0-9-]{1,30}$/;
+const isPlainRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** The longest command line a `manager_command` event keeps. */
 export const MANAGER_COMMAND_MAX = 2_000;
@@ -2584,6 +2658,9 @@ class Machine {
     if (event.type === "worker_note") return this.workerNote(event);
     if (event.type === "agent_stopped") return this.agentStopped(event);
     if (event.type === "manager_command") return this.managerCommand(event);
+    if (event.type === "plugin_step_prepared") return this.pluginStepPrepared(event);
+    if (event.type === "plugin_call") return this.pluginCall(event);
+    if (event.type === "plugin_check") return this.pluginCheck(event);
     if (event.type === "repo_added") return this.repoAdded(event);
     if (event.type === "repo_requested") return this.repoRequested(event);
     if (event.type === "usage_recorded") return this.usageRecorded(event);
@@ -3410,6 +3487,142 @@ class Machine {
       exit: event.exit,
       ...(event.timed_out ? { timed_out: true } : {}),
       duration_ms: Math.max(0, Math.trunc(event.duration_ms)),
+    });
+  }
+
+  /**
+   * Journal what a plugin's step was given for an attempt of a visit that is open. The host writes it once per attempt
+   * (it reads the journal under the run's lock first); were there two, the first is what the attempt runs on. A
+   * malformed event or a run that ended is a no-op.
+   */
+  private pluginStepPrepared(event: Extract<RunEvent, { type: "plugin_step_prepared" }>) {
+    if (
+      this.ended ||
+      typeof event.node !== "string" ||
+      !Number.isInteger(event.attempt) ||
+      typeof event.plugin !== "string" ||
+      !PLUGIN_NAME.test(event.plugin) ||
+      (event.prompt !== undefined && typeof event.prompt !== "string") ||
+      (event.error !== undefined && typeof event.error !== "string") ||
+      (event.error === undefined && (event.prompt === undefined || event.checks === undefined)) ||
+      (event.checks !== undefined && !Array.isArray(event.checks))
+    ) {
+      throw new Repeat();
+    }
+    const visit = this.s.active.find((v) => v.node === event.node && v.attempt === event.attempt);
+    if (visit === undefined) throw new Repeat();
+    const checks = (event.checks ?? []).flatMap((c) =>
+      typeof c?.kind === "string" && isPlainRecord(c.params)
+        ? [
+            {
+              kind: c.kind.slice(0, 128),
+              params: c.params,
+              ...(Number.isInteger(c.max_rounds) ? { max_rounds: c.max_rounds } : {}),
+              ...(Number.isInteger(c.timeout_s) ? { timeout_s: c.timeout_s } : {}),
+            },
+          ]
+        : [],
+    );
+    this.log("plugin_step_prepared", {
+      node: event.node,
+      attempt: event.attempt,
+      plugin: event.plugin,
+      ...(event.error === undefined
+        ? { prompt: (event.prompt as string).slice(0, PLUGIN_PROMPT_MAX), checks }
+        : { error: event.error.slice(0, PLUGIN_TEXT_MAX) }),
+      ...(event.ignored === undefined || event.ignored.length === 0
+        ? {}
+        : {
+            ignored: event.ignored
+              .filter((k) => typeof k === "string")
+              .slice(0, 32)
+              .map((k) => k.slice(0, 64)),
+          }),
+    });
+  }
+
+  /** Journal one call of a plugin on a step of the run; a run that ended or a malformed event is a no-op. */
+  private pluginCall(event: Extract<RunEvent, { type: "plugin_call" }>) {
+    if (
+      this.ended ||
+      typeof event.plugin !== "string" ||
+      !PLUGIN_NAME.test(event.plugin) ||
+      !["tool", "check", "hook"].includes(event.call) ||
+      typeof event.name !== "string" ||
+      typeof event.ok !== "boolean" ||
+      !Array.isArray(event.methods) ||
+      typeof event.wrote !== "boolean" ||
+      typeof event.pushed !== "boolean" ||
+      typeof event.action !== "boolean" ||
+      !Number.isFinite(event.duration_ms) ||
+      (event.node !== undefined && typeof event.node !== "string") ||
+      (event.attempt !== undefined && !Number.isInteger(event.attempt))
+    ) {
+      throw new Repeat();
+    }
+    this.log("plugin_call", {
+      ...(event.node === undefined ? {} : { node: event.node }),
+      ...(event.attempt === undefined ? {} : { attempt: event.attempt }),
+      plugin: event.plugin,
+      call: event.call,
+      name: event.name.slice(0, 128),
+      ok: event.ok,
+      ...(event.code === undefined ? {} : { code: String(event.code).slice(0, 64) }),
+      duration_ms: Math.max(0, Math.trunc(event.duration_ms)),
+      methods: event.methods
+        .filter((m) => typeof m === "string" && /^[A-Z]{1,16}$/.test(m))
+        .slice(0, 16),
+      ...(event.wrote ? { wrote: true } : {}),
+      ...(event.pushed ? { pushed: true } : {}),
+      action: event.action,
+      ...(event.read_only_broken === true ? { read_only_broken: true } : {}),
+    });
+  }
+
+  /** Journal what a check of a plugin answered; a run that ended or a malformed event is a no-op. */
+  private pluginCheck(event: Extract<RunEvent, { type: "plugin_check" }>) {
+    if (
+      this.ended ||
+      typeof event.node !== "string" ||
+      !Number.isInteger(event.attempt) ||
+      typeof event.plugin !== "string" ||
+      !PLUGIN_NAME.test(event.plugin) ||
+      typeof event.kind !== "string" ||
+      typeof event.passed !== "boolean"
+    ) {
+      throw new Repeat();
+    }
+    const bounded = (value: unknown) => {
+      try {
+        const text = JSON.stringify(value);
+        return text !== undefined && text.length <= PLUGIN_FACTS_MAX ? value : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    const facts = event.facts === undefined ? undefined : bounded(event.facts);
+    const details = event.details === undefined ? undefined : bounded(event.details);
+    this.log("plugin_check", {
+      node: event.node,
+      attempt: event.attempt,
+      plugin: event.plugin,
+      kind: event.kind.slice(0, 128),
+      passed: event.passed,
+      ...(typeof event.error === "string" ? { error: event.error.slice(0, PLUGIN_TEXT_MAX) } : {}),
+      ...(typeof event.reason === "string"
+        ? { reason: event.reason.slice(0, PLUGIN_TEXT_MAX) }
+        : {}),
+      ...(facts === undefined ? {} : { facts }),
+      ...(details === undefined ? {} : { details }),
+      ...(event.ignored === undefined || event.ignored.length === 0
+        ? {}
+        : {
+            ignored: event.ignored
+              .filter((k) => typeof k === "string")
+              .slice(0, 32)
+              .map((k) => k.slice(0, 64)),
+          }),
+      ...(Number.isInteger(event.round) ? { round: event.round } : {}),
     });
   }
 

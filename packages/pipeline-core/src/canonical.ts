@@ -10,7 +10,7 @@
 import { z } from "zod";
 import { KodelError } from "./errors";
 import { type NodeSpec, type PipelineSpec, parsePipeline } from "./pipeline";
-import { type CheckHandler, defaultRegistry, type Registry } from "./registry";
+import { type CheckHandler, defaultRegistry, type NodeHandler, type Registry } from "./registry";
 
 /** JSON with the keys of every object sorted, so the same value always gives the same text. */
 export function stableJson(value: unknown): string {
@@ -108,11 +108,13 @@ export function parseSnapshot(
     firstDuplicateEdgeWins?: boolean;
     /** The kinds a host adds to the built-in ones (a check kind of its own); read as they are now. */
     extraChecks?: readonly CheckHandler[];
+    /** The node kinds a host adds (a plugin's kinds of steps); read as they are now. */
+    extraNodes?: readonly NodeHandler[];
   } = {},
 ): PipelineSpec {
   try {
     return parsePipeline(source, {
-      registry: snapshotRegistry(options.extraChecks ?? []),
+      registry: snapshotRegistry(options.extraChecks ?? [], options.extraNodes ?? []),
       ...(options.firstDuplicateEdgeWins ? { firstDuplicateEdgeWins: true } : {}),
     });
   } catch (error) {
@@ -150,10 +152,14 @@ const REMOVED_NODE_FIELDS: Record<string, z.ZodRawShape> = {
   human: { files: z.array(z.string()).optional() },
 };
 
-const snapshotRegistry = (extra: readonly CheckHandler[]): Registry => {
-  if (extra.length > 0) {
+const snapshotRegistry = (
+  extra: readonly CheckHandler[],
+  nodes: readonly NodeHandler[],
+): Registry => {
+  if (extra.length > 0 || nodes.length > 0) {
     const registry = withRemovedFields(defaultRegistry());
     for (const check of extra) registry.registerCheck(check);
+    for (const node of nodes) registry.registerNode(node);
     return registry;
   }
   snapshotKinds ??= withRemovedFields(defaultRegistry());

@@ -44,6 +44,7 @@ import {
   isTreeId,
   type JournalRecord,
   KodelError,
+  type NodeHandler,
   type PipelineSpec,
   parseSnapshot,
   proposalNameProblem,
@@ -96,6 +97,8 @@ export interface StoreOptions {
    * with it. Without them such a copy reads as written by a newer kodel.
    */
   extraChecks?: readonly CheckHandler[];
+  /** The node kinds the host has beyond the built-in ones (a plugin's kinds of steps), as for `extraChecks`. */
+  extraNodes?: readonly NodeHandler[];
   /** The `.kodel` directory. */
   root: string;
   /**
@@ -657,9 +660,13 @@ export class FileStore {
   }
 
   /** The kinds a kept pipeline is read with beyond the built-in ones. */
-  private kinds(): { extraChecks?: readonly CheckHandler[] } {
+  private kinds(): { extraChecks?: readonly CheckHandler[]; extraNodes?: readonly NodeHandler[] } {
     const extra = this.options.extraChecks;
-    return extra === undefined || extra.length === 0 ? {} : { extraChecks: extra };
+    const nodes = this.options.extraNodes;
+    return {
+      ...(extra === undefined || extra.length === 0 ? {} : { extraChecks: extra }),
+      ...(nodes === undefined || nodes.length === 0 ? {} : { extraNodes: nodes }),
+    };
   }
 
   private async parseKeptAs(

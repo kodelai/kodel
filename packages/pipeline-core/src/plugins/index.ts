@@ -15,5 +15,6 @@ export * from "./policies";
 export * from "./protocol";
 export * from "./run-access";
 export * from "./runtime";
+export * from "./steps";
 export * from "./trust";
 export * from "./versions";

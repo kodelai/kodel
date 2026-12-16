@@ -531,6 +531,13 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
         return;
       }
       const ch = registry.check(ckind);
+      if (ch?.implicitOnly === true) {
+        c.add(
+          [...cpath, "kind"],
+          `a check of kind "${ckind}" is added by its step's kind; a pipeline does not list it`,
+        );
+        return;
+      }
       if (!ch) {
         c.add(
           [...cpath, "kind"],
@@ -565,6 +572,8 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
     const params = Object.fromEntries(
       Object.entries(data).filter(([key]) => !GENERIC_NODE_FIELDS.has(key)),
     );
+    // What the kind adds goes first: the author's checks come after the kind's own.
+    checks.unshift(...(handler.implicitChecks?.(params) ?? []));
     const maxConsecutive =
       (data.max_consecutive_failures as number | undefined) ??
       defaults?.max_consecutive_failures ??
@@ -1167,7 +1176,12 @@ export function toolsOfStep(
 ): ToolList | undefined {
   const node = spec.nodes.find((n) => n.slug === slug);
   if (node === undefined) throw new KodelError("UNKNOWN_NODE", `no node "${slug}" in ${spec.name}`);
-  return agentWorks(registry, node) ? stepToolList(spec.tools, node.tools) : [];
+  if (!agentWorks(registry, node)) return [];
+  const listed = stepToolList(spec.tools, node.tools);
+  // A plugin's kind of step gives its agent its own tools on top of what the pipeline names; with nothing named, the
+  // implicit grant (`*`) stays as it was.
+  const own = registry.node(node.kind)?.tools?.(node.params) ?? [];
+  return own.length === 0 ? listed : [...(listed ?? ["*"]), ...own];
 }
 
 /** Whether the pipeline's author lets a plugin push the run's branch from this step (`push: true`). */

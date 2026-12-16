@@ -87,6 +87,8 @@ export interface RunWire {
 /** The per-call part of `ctx` on the wire; the options and the project are the process's. */
 export interface CallCtxWire {
   run?: RunWire;
+  /** The names the agent of the call sees the plugin's own tools by (`ctx.tool(name)`), by the tool's name. */
+  tools?: Record<string, string>;
 }
 
 export interface InitializeV2Params {
@@ -99,6 +101,9 @@ export interface InitializeV2Params {
   surfaces: string[];
   serve?: string[];
   tools?: string[];
+  /** The checks and steps the manifest declares that this process must handle (`host.checks.handle`, `steps.define`). */
+  checks?: string[];
+  steps?: string[];
   project: ProjectWire;
   prefix?: string;
 }
