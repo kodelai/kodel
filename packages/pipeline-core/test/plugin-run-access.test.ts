@@ -3,12 +3,15 @@ import {
   applyHunks,
   checkGranted,
   classifyExecChanges,
+  diffWithHidden,
+  HIDDEN_PREFIX,
   isWorkflowPath,
   type PluginPermissions,
   parsePatch,
   parseRawDiff,
   parseRunParams,
   RUN_FEATURES,
+  runParamsFromArgs,
   runPath,
   type TreeChange,
 } from "../src/plugins";
@@ -262,5 +265,25 @@ describe("papi6 exec changes", () => {
       ["A", "new"],
     ]);
     expect("problem" in parseRawDiff(":bad\0x\0")).toBe(true);
+  });
+});
+
+describe("papi6 the wire", () => {
+  test("papi6_positional_arguments_become_checked_parameters", () => {
+    expect(runParamsFromArgs("host.run.read", ["a.ts", { repo: "web", signal: {} }])).toEqual({
+      params: { path: "a.ts", repo: "web" },
+    });
+    expect(runParamsFromArgs("host.run.exec", [["x"], { timeout_s: 5 }])).toEqual({
+      params: { command: ["x"], timeout_s: 5 },
+    });
+    expect(runParamsFromArgs("host.run.diff", [])).toEqual({ params: {} });
+    expect("problem" in runParamsFromArgs("host.run.read", ["a", {}, "extra"])).toBe(true);
+    expect("problem" in runParamsFromArgs("host.run.read", ["a", { run: "r-2" }])).toBe(true);
+    expect("problem" in runParamsFromArgs("host.run.read", "a")).toBe(true);
+  });
+
+  test("papi6_diff_names_the_hidden_files_first", () => {
+    expect(diffWithHidden("d\n", [])).toBe("d\n");
+    expect(diffWithHidden("d\n", ["a", "b"])).toBe(`${HIDDEN_PREFIX}a, b\nd\n`);
   });
 });

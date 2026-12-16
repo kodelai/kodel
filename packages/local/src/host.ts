@@ -202,6 +202,8 @@ import { MultiSnapshotter } from "./multi-snapshotter";
 import { nodeProjectOfFolder } from "./node-roots";
 import { MAX_PATCH_KB, PATCH_READ_MARGIN } from "./patch-text";
 import { pipelinePlace, withPipelineLock } from "./pipeline-store";
+import type { RunRepoBinding } from "./plugins/run-access";
+import { runReposOf } from "./plugins/run-host";
 import { ensureProjectIdentity, newUuid, readProjectIdentity } from "./project-identity";
 import {
   addRepositoryToWorkspace,
@@ -3489,6 +3491,14 @@ export class LocalRun {
       ...(await this.cloneRepos(cwd)),
       signal,
     };
+  }
+
+  /**
+   * The run's working copies as a plugin's `ctx.run` reaches them (plugin api 2, part 6): the top of each repository,
+   * its branch and the commit the run began at.
+   */
+  async pluginRepos(): Promise<RunRepoBinding[]> {
+    return runReposOf(await this.hostContext(AbortSignal.timeout(60_000)), this.host.options.root);
   }
 
   /**

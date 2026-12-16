@@ -431,8 +431,10 @@ async function exec(
   const busy = running.get(key) ?? 0;
   if (busy >= RUN_LIMITS.execPerProcess) {
     throw new KodelError(
-      "INVALID_ARGUMENTS",
+      "PLUGIN_RATE_LIMITED",
       `plugin "${binding.plugin}" already runs ${busy} commands in this run: wait for one to end`,
+      undefined,
+      { plugin: binding.plugin, retry_after_s: 5 },
     );
   }
   running.set(key, busy + 1);

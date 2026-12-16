@@ -635,3 +635,72 @@ export function classifyExecChanges(
   }
   return refused.length > 0 ? { carry: [], refused } : { carry, refused };
 }
+
+// ---------------------------------------------------------------------------------------------- the wire
+
+/**
+ * The line a `diff` begins with when files were left out of it (the files `read` does not reach): a reader of a
+ * unified diff skips it as a preamble.
+ */
+export const HIDDEN_PREFIX = "# kodel: hidden by permissions.read: ";
+
+/** The text `ctx.run.diff()` returns: the diff, after a line that names the hidden files when there are any. */
+export const diffWithHidden = (diff: string, hidden: readonly string[]): string =>
+  hidden.length === 0 ? diff : `${HIDDEN_PREFIX}${hidden.join(", ")}\n${diff}`;
+
+/** The positional arguments of each `ctx.run` method, before its options (the last argument, an object). */
+const POSITIONAL: Record<RunMethod, readonly string[]> = {
+  "host.run.read": ["path"],
+  "host.run.files": ["glob"],
+  "host.run.diff": [],
+  "host.run.head": [],
+  "host.run.write": ["path", "text"],
+  "host.run.apply": ["patch"],
+  "host.run.exec": ["command"],
+  "host.run.push": [],
+};
+
+/** The options of each method a plugin may pass besides `signal` (which stays in the process) and `repo`. */
+const OPTIONS: Record<RunMethod, readonly string[]> = {
+  "host.run.read": [],
+  "host.run.files": ["ignored"],
+  "host.run.diff": [],
+  "host.run.head": [],
+  "host.run.write": [],
+  "host.run.apply": [],
+  "host.run.exec": ["timeout_s"],
+  "host.run.push": [],
+};
+
+/**
+ * The parameters of a call from the arguments the plugin gave its `ctx.run` method, as the host script sends them
+ * (`{ args: [...] }`): `read(path, opts?)` is `{ path, repo? }`. They are then checked by `parseRunParams`.
+ */
+export function runParamsFromArgs(
+  method: RunMethod,
+  args: unknown,
+): { params: Record<string, unknown> } | { problem: string } {
+  if (!Array.isArray(args)) return { problem: `${method}: the arguments are not a list` };
+  const names = POSITIONAL[method];
+  if (args.length > names.length + 1) {
+    return { problem: `${method}: takes ${names.length} arguments and an options object` };
+  }
+  const params: Record<string, unknown> = {};
+  names.forEach((name, i) => {
+    if (args[i] !== undefined) params[name] = args[i];
+  });
+  const opts = args[names.length];
+  if (opts !== undefined && opts !== null) {
+    if (typeof opts !== "object" || Array.isArray(opts)) {
+      return { problem: `${method}: the last argument is an options object` };
+    }
+    for (const [key, value] of Object.entries(opts as Record<string, unknown>)) {
+      if (key === "signal") continue;
+      if (key !== "repo" && !OPTIONS[method].includes(key)) {
+        return { problem: `${method}: "${key}" is not an option of this method` };
+      }
+      if (value !== undefined) params[key] = value;
+    }
+  }
+  return { params };
+}

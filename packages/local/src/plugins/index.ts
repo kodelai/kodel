@@ -18,6 +18,7 @@ export * from "./proposals";
 export * from "./run-access";
 export * from "./run-exec";
 export * from "./run-fs";
+export * from "./run-host";
 export * from "./scaffold";
 export * from "./store";
 export * from "./tracker";
