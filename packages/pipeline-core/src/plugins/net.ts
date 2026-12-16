@@ -7,7 +7,7 @@
  * - Only `http:` and `https:`; a url with a user name or password is refused (a secret in the url is not a header).
  * - An internal address (loopback, private, link-local, shared, unique local, the node's own addresses, IPv4 inside
  *   IPv6) is reached only through an entry that names an internal host (`localhost:8080`, `10.0.0.5`) or an option the
- *   person set (`{ "option": "api_url" }`): a public name of the manifest that resolves to one is refused, so changing
+ *   person set (`{ "option": "api_url" }`, to a value that is not the manifest's default): a public name of the manifest that resolves to one is refused, so changing
  *   DNS between the check and the connection reaches nothing new.
  * - The node's own ports are closed on its loopback and its own addresses, whatever the entries say.
  */
@@ -53,6 +53,24 @@ export interface FetchCheckContext extends PermissionContext {
   nodePorts?: readonly number[];
   /** The node's own addresses (its interfaces): internal to it, whatever their range. */
   localAddresses?: readonly string[];
+  /**
+   * The defaults of the plugin's options (`optionDefaultsOf`): an option leads to an internal address only with a value
+   * the person set, never with the one the manifest brings.
+   */
+  optionDefaults?: Readonly<Record<string, unknown>>;
+  /** False when the options were not the person's (an agent's try): then no option leads to an internal address. */
+  internalByOption?: boolean;
+}
+
+/** The defaults the options schema of a manifest gives its options. */
+export function optionDefaultsOf(schema: unknown): Record<string, unknown> {
+  const props = (schema as { properties?: Record<string, { default?: unknown }> } | undefined)
+    ?.properties;
+  const out: Record<string, unknown> = {};
+  for (const [name, p] of Object.entries(props ?? {})) {
+    if (p !== null && typeof p === "object" && "default" in p) out[name] = p.default;
+  }
+  return out;
 }
 
 export type FetchDecision<T> = { ok: true; value: T } | { ok: false; reason: string };
@@ -138,7 +156,8 @@ export function isInternalAddress(
   localAddresses: readonly string[] = [],
 ): boolean {
   const a = stripBrackets(address);
-  if (localAddresses.some((l) => stripBrackets(l) === a)) return true;
+  const own = canonicalAddress(a);
+  if (localAddresses.some((l) => canonicalAddress(stripBrackets(l)) === own)) return true;
   if (isInternalHost(a)) return true;
   if (!a.includes(":")) return false;
   const b = parseV6(a);
@@ -158,9 +177,30 @@ export function isInternalAddress(
   );
 }
 
+/**
+ * One spelling of an address: an IPv6 address in full lower-case hex, an IPv4 one inside IPv6 (`::ffff:a.b.c.d`) as
+ * the IPv4 address it is, so a node's own address is known whichever way a record writes it.
+ */
+function canonicalAddress(address: string): string {
+  if (!address.includes(":")) return address;
+  const b = parseV6(address);
+  if (b === undefined) return address.toLowerCase();
+  if (b.slice(0, 10).every((x) => x === 0) && b[10] === 0xff && b[11] === 0xff)
+    return v4Text(v4Of(b, 12));
+  const groups: string[] = [];
+  for (let i = 0; i < 16; i += 2)
+    groups.push((((b[i] as number) << 8) | (b[i + 1] as number)).toString(16));
+  return groups.join(":");
+}
+
 /** Whether the entry that allowed a request may lead to an internal address. */
-function entryReachesInternal(rule: string): boolean {
-  if (rule.startsWith("{ option:")) return true;
+function entryReachesInternal(rule: string, context: FetchCheckContext): boolean {
+  const option = /^\{ option: (.+) \}$/.exec(rule)?.[1];
+  if (option !== undefined) {
+    if (context.internalByOption === false) return false;
+    const value = context.options?.[option];
+    return value !== undefined && value !== context.optionDefaults?.[option];
+  }
   const parsed = parseHostPattern(rule);
   if ("problem" in parsed) return false;
   if (parsed.host === "**" || parsed.host.startsWith("*.")) return false;
@@ -205,7 +245,7 @@ export function checkFetchUrl(
       host,
       port,
       rule: decision.rule,
-      mayReachInternal: entryReachesInternal(decision.rule),
+      mayReachInternal: entryReachesInternal(decision.rule, context),
     },
   };
 }

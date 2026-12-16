@@ -12,10 +12,9 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
-import { createInterface } from "node:readline";
 import { KodelError, type ProcessSandbox } from "@kodel-ai/pipeline-core";
 import {
   apiOneNetwork,
@@ -224,6 +223,10 @@ export interface PluginProcessOptions {
   entry: string;
   /** The plugin's own writable folder. */
   storageDir: string;
+  /** The defaults of the manifest's options (`optionDefaultsOf`): no internal address through a default. */
+  optionDefaults?: Readonly<Record<string, unknown>>;
+  /** False when the options come from an agent (a try): no option leads to an internal address. */
+  internalByOption?: boolean;
   /** The values of the variables the manifest declares (from the secret store or the node's environment). */
   env: Record<string, string>;
   options: Record<string, unknown>;
@@ -272,7 +275,16 @@ interface Blob {
   call: string;
   parts: Buffer[];
   size: number;
+  at: number;
 }
+
+/**
+ * The most bytes of bodies a process may keep with the node at once (its requests' and its responses' together), and
+ * how long one is kept: a body is memory of the node, which a plugin must not be able to fill.
+ */
+const BLOBS_MAX_BYTES =
+  PLUGIN_FETCH_LIMITS.responseBytes * (PLUGIN_RUNTIME_LIMITS.concurrentFetch + 2);
+const BLOB_TTL_MS = PLUGIN_RUNTIME_LIMITS.toolMaxMs;
 
 /** The binding of a plugin of api 1: its calls carry no id, its requests act for the process. */
 const PROCESS_CALL = "process";
@@ -308,6 +320,7 @@ export class PluginProcess {
   private netThroughNode = false;
   /** The area of a sandboxed process, released when it ends. */
   private area: string | undefined;
+  private releaseArea: ((sandbox: ProcessSandbox) => Promise<void>) | undefined;
   provides: InitializeResult["provides"] = {};
 
   constructor(private readonly o: PluginProcessOptions) {}
@@ -366,6 +379,7 @@ export class PluginProcess {
         hostScript,
       });
       this.area = area.area;
+      this.releaseArea = area.release;
       root = area.root;
       entry = join(area.root, relative(real(o.root), entry));
       hostScript = area.hostScript;
@@ -385,12 +399,19 @@ export class PluginProcess {
     if (this.v2) args.push(`--max-old-space-size=${PLUGIN_RUNTIME_LIMITS.memoryMb}`);
     args.push("--disable-warning=ExperimentalWarning", hostScript, entry, storage);
     const plain = { argv: [node.path, ...args], cwd: root, env };
-    const started =
-      sandbox !== undefined && this.area !== undefined
-        ? sandbox.wrap({ ...plain, area: this.area })
-        : o.wrap === undefined
-          ? plain
-          : o.wrap(plain);
+    let started: { argv: string[]; cwd: string; env: Record<string, string> };
+    try {
+      started =
+        sandbox !== undefined && this.area !== undefined
+          ? sandbox.wrap({ ...plain, area: this.area })
+          : o.wrap === undefined
+            ? plain
+            : o.wrap(plain);
+    } catch (error) {
+      if (sandbox !== undefined) await this.releaseArea?.(sandbox);
+      this.releaseArea = undefined;
+      throw error;
+    }
     const child = spawn(started.argv[0] as string, started.argv.slice(1), {
       cwd: started.cwd,
       env: started.env,
@@ -406,16 +427,16 @@ export class PluginProcess {
       this.end(signal ? `it was ended by ${signal}` : `it exited with code ${code}`),
     );
     child.stdin?.on("error", () => {});
-    const lines = createInterface({
-      input: child.stdout as NodeJS.ReadableStream,
-      crlfDelay: Infinity,
+    // Lines are cut by the node itself: a plugin that writes without a newline must not fill the node's memory.
+    splitLines(child.stdout as NodeJS.ReadableStream, PROTOCOL_LIMITS.lineBytes, (line) => {
+      if (line === undefined)
+        this.kill("it wrote a line on stdout longer than the protocol allows");
+      else this.onLine(line);
     });
-    lines.on("line", (line) => this.onLine(line));
-    const errs = createInterface({
-      input: child.stderr as NodeJS.ReadableStream,
-      crlfDelay: Infinity,
+    splitLines(child.stderr as NodeJS.ReadableStream, 4_000, (line, cut) => {
+      if (line !== undefined) o.onLog?.(line);
+      else if (cut !== undefined) o.onLog?.(cut);
     });
-    errs.on("line", (line) => o.onLog?.(line.slice(0, 4_000)));
     let result: InitializeResult | undefined;
     const params = this.v2
       ? {
@@ -528,12 +549,22 @@ export class PluginProcess {
       this.bindings.delete(id);
       for (const [key, blob] of this.blobs) if (blob.call === id) this.blobs.delete(key);
       this.running -= 1;
-      this.queue.shift()?.();
+      this.next();
     }
   }
 
+  /** Start a waiting call if the plugin has room for it. */
+  private next(): void {
+    if (this.working() < PLUGIN_RUNTIME_LIMITS.concurrentCalls) this.queue.shift()?.();
+  }
+
+  /** Calls the plugin still works on: those running, and those given up on that are in their grace. */
+  private working(): number {
+    return this.running + this.abandoned.size;
+  }
+
   private turn(signal?: AbortSignal): Promise<void> {
-    if (this.running < PLUGIN_RUNTIME_LIMITS.concurrentCalls) {
+    if (!signal?.aborted && this.working() < PLUGIN_RUNTIME_LIMITS.concurrentCalls) {
       this.running += 1;
       return Promise.resolve();
     }
@@ -577,8 +608,23 @@ export class PluginProcess {
     if (this.ended !== undefined) return Promise.reject(failed(this.o.plugin, this.ended));
     const child = this.child;
     if (!child?.stdin) return Promise.reject(failed(this.o.plugin, "it is not started"));
-    const id = this.nextId++;
     const plugin = this.o.plugin;
+    // A call cancelled before it went out never reaches the plugin.
+    if (signal?.aborted) {
+      return Promise.reject(
+        how.softDeadline
+          ? new KodelError(
+              "PLUGIN_CANCELLED",
+              `plugin "${plugin}": ${method} was cancelled`,
+              undefined,
+              {
+                plugin,
+              },
+            )
+          : failed(plugin, `${method} was cancelled`),
+      );
+    }
+    const id = this.nextId++;
     return new Promise((resolve, reject) => {
       // A call of api 2 past its deadline is cancelled, not the whole process: the plugin gets a grace to let go.
       const timer = setTimeout(() => {
@@ -641,11 +687,9 @@ export class PluginProcess {
         method,
       });
       this.hold();
-      if (signal) {
-        if (signal.aborted) cancel();
-        else signal.addEventListener("abort", cancel, { once: true });
-      }
+      // The request goes out before any cancel of it can: a cancel the plugin gets first names an id it does not know.
       child.stdin?.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+      signal?.addEventListener("abort", cancel, { once: true });
     });
   }
 
@@ -694,6 +738,7 @@ export class PluginProcess {
     if (late !== undefined) {
       clearTimeout(late);
       this.abandoned.delete(msg.id);
+      this.next();
       return;
     }
     const p = this.pending.get(msg.id);
@@ -804,7 +849,10 @@ export class PluginProcess {
   private async hostMethod(req: RpcPluginRequest): Promise<unknown> {
     const params = (req.params ?? {}) as Record<string, unknown>;
     const plugin = this.o.plugin;
-    const extra = this.o.hostMethods?.[req.method];
+    const extra =
+      this.o.hostMethods !== undefined && Object.hasOwn(this.o.hostMethods, req.method)
+        ? this.o.hostMethods[req.method]
+        : undefined;
     const known =
       (RUNTIME_HOST_METHODS as readonly string[]).includes(req.method) ||
       req.method.startsWith(RUN_HOST_PREFIX) ||
@@ -858,6 +906,24 @@ export class PluginProcess {
     }
   }
 
+  /** Drop bodies kept past their time, and refuse one that would take the bodies of the process past the limit. */
+  private roomForBlob(bytes: number): void {
+    const now = Date.now();
+    let total = bytes;
+    for (const [key, blob] of this.blobs) {
+      if (now - blob.at > BLOB_TTL_MS) this.blobs.delete(key);
+      else total += blob.size;
+    }
+    if (total > BLOBS_MAX_BYTES) {
+      throw new KodelError(
+        "PLUGIN_RATE_LIMITED",
+        `plugin "${this.o.plugin}": it keeps more than ${BLOBS_MAX_BYTES / 1024 / 1024} MB of bodies with kodel`,
+        undefined,
+        { plugin: this.o.plugin, limit: BLOBS_MAX_BYTES },
+      );
+    }
+  }
+
   private blobPut(params: Record<string, unknown>, call: CallBinding): { blob: string } {
     const data = Buffer.from(typeof params.data === "string" ? params.data : "", "base64");
     let id = typeof params.blob === "string" ? params.blob : undefined;
@@ -872,9 +938,10 @@ export class PluginProcess {
         },
       );
     }
+    this.roomForBlob(data.length);
     if (blob === undefined) {
       id = `b_${randomUUID()}`;
-      blob = { call: call.id, parts: [], size: 0 };
+      blob = { call: call.id, parts: [], size: 0, at: Date.now() };
       this.blobs.set(id, blob);
     }
     blob.size += data.length;
@@ -973,7 +1040,18 @@ export class PluginProcess {
           plugin,
           project: call.project,
           permissions: this.o.permissions,
+          ...(this.v2 || this.o.permissions === undefined
+            ? {}
+            : {
+                redirectPermissions: {
+                  network: [...(this.o.permissions.network ?? []), { host: "**" }],
+                },
+              }),
           options: this.o.options,
+          ...(this.o.optionDefaults === undefined ? {} : { optionDefaults: this.o.optionDefaults }),
+          ...(this.o.internalByOption === undefined
+            ? {}
+            : { internalByOption: this.o.internalByOption }),
           signal: AbortSignal.any([call.signal, abort.signal]),
           ...(this.o.auth === undefined ? {} : { auth: this.o.auth }),
           ...n,
@@ -990,8 +1068,25 @@ export class PluginProcess {
       if (res.body.length <= PLUGIN_FETCH_LIMITS.inlineBytes)
         out.body = res.body.toString("base64");
       else {
+        // The call that asked may be gone by now: nobody would read the body.
+        if (!this.bindings.has(call.id)) {
+          throw new KodelError(
+            "PLUGIN_CANCELLED",
+            `plugin "${plugin}": the call ended`,
+            undefined,
+            {
+              plugin,
+            },
+          );
+        }
+        this.roomForBlob(res.body.length);
         const id = `b_${randomUUID()}`;
-        this.blobs.set(id, { call: call.id, parts: [res.body], size: res.body.length });
+        this.blobs.set(id, {
+          call: call.id,
+          parts: [res.body],
+          size: res.body.length,
+          at: Date.now(),
+        });
         out.body_blob = id;
       }
       return out;
@@ -1076,8 +1171,8 @@ export class PluginProcess {
     for (const a of this.hostAborts.values()) a.abort();
     this.blobs.clear();
     for (const go of this.queue.splice(0)) go();
-    if (this.area !== undefined && this.o.sandbox !== undefined) {
-      void this.o.sandbox.release(this.area).catch(() => undefined);
+    if (this.releaseArea !== undefined && this.o.sandbox !== undefined) {
+      void this.releaseArea(this.o.sandbox).catch(() => undefined);
     }
     this.o.onExit?.(reason);
   }
@@ -1157,9 +1252,12 @@ async function trimStorage(dir: string): Promise<void> {
 
 /**
  * The area of a plugin process in the node's sandbox: `<tmp>/kodel-plugins/<plugin>-<hash of the project>`, outside the
- * state base and the home folder, which the sandbox closes. It holds a copy of the plugin's code (made again at every
- * start, so nothing the process wrote there runs next time), of the host script, and its `storageDir`, kept between
- * starts as the cache it is.
+ * state base and the home folder, which the sandbox closes. Every process of the plugin and project shares it (a new
+ * one starts while the old one drains its calls; each surface may start its own): it keeps their `storageDir`, the
+ * cache it is, and a folder of each process's own, `p-<random>`, with a fresh copy of the plugin's code and of the host
+ * script, so nothing a process wrote there runs next time and no start pulls the code from under another process.
+ * `release` takes the process's own folder away, and the area's sandbox state only when no process of this node holds
+ * the area any longer.
  */
 export async function pluginArea(input: {
   plugin: string;
@@ -1167,24 +1265,126 @@ export async function pluginArea(input: {
   root: string;
   hostScript: string;
   base?: string;
-}): Promise<{ area: string; root: string; hostScript: string; storageDir: string }> {
+}): Promise<{
+  area: string;
+  root: string;
+  hostScript: string;
+  storageDir: string;
+  release: (sandbox: ProcessSandbox) => Promise<void>;
+}> {
   const key = createHash("sha256").update(input.project).digest("hex").slice(0, 12);
   const parent = join(realpathSync(input.base ?? tmpdir()), "kodel-plugins");
   await mkdir(parent, { recursive: true, mode: 0o700 });
+  await ownFolder(parent, true);
   const area = join(parent, `${input.plugin}-${key}`);
-  const root = join(area, "code");
-  const host = join(area, "host");
+  await mkdir(area, { recursive: true, mode: 0o700 });
+  // Inside a folder closed to others, being this user's own is enough.
+  await ownFolder(area, false);
+  const own = join(area, `p-${randomUUID()}`);
+  const root = join(own, "code");
+  const host = join(own, "host");
   const storageDir = join(area, "storage");
-  await rm(root, { recursive: true, force: true });
-  await rm(host, { recursive: true, force: true });
-  await cp(input.root, root, { recursive: true, dereference: false, verbatimSymlinks: true });
-  await mkdir(host, { recursive: true, mode: 0o700 });
-  // Named as the module it is: no package.json beside it says so.
-  const hostScript = join(
-    host,
-    basename(input.hostScript).replace(/\.js$/, ".mjs").replace(/\.ts$/, ".mts"),
-  );
-  await writeFile(hostScript, await readFile(input.hostScript));
-  await trimStorage(storageDir);
-  return { area, root, hostScript, storageDir };
+  await mkdir(own, { mode: 0o700 });
+  areaHolders.set(area, (areaHolders.get(area) ?? 0) + 1);
+  let released = false;
+  const release = async (sandbox: ProcessSandbox) => {
+    if (released) return;
+    released = true;
+    await rm(own, { recursive: true, force: true }).catch(() => undefined);
+    const left = (areaHolders.get(area) ?? 1) - 1;
+    if (left > 0) {
+      areaHolders.set(area, left);
+      return;
+    }
+    areaHolders.delete(area);
+    await sandbox.release(area).catch(() => undefined);
+  };
+  try {
+    await cp(input.root, root, { recursive: true, dereference: false, verbatimSymlinks: true });
+    await mkdir(host, { recursive: true, mode: 0o700 });
+    // Named as the module it is: no package.json beside it says so.
+    const hostScript = join(
+      host,
+      basename(input.hostScript).replace(/\.js$/, ".mjs").replace(/\.ts$/, ".mts"),
+    );
+    await writeFile(hostScript, await readFile(input.hostScript));
+    // Another process of the plugin may be running on the storage: it is trimmed only when none is.
+    if ((areaHolders.get(area) ?? 0) <= 1) await trimStorage(storageDir);
+    else await mkdir(storageDir, { recursive: true, mode: 0o700 });
+    return { area, root, hostScript, storageDir, release };
+  } catch (error) {
+    await rm(own, { recursive: true, force: true }).catch(() => undefined);
+    const left = (areaHolders.get(area) ?? 1) - 1;
+    if (left > 0) areaHolders.set(area, left);
+    else areaHolders.delete(area);
+    throw error;
+  }
+}
+
+/** How many processes of this node work in each plugin area. */
+const areaHolders = new Map<string, number>();
+
+/**
+ * A folder under the shared temporary folder is used only when it is this user's own and closed to everyone else: on
+ * a machine of several users another one could have made it first, to swap the code a plugin runs.
+ */
+async function ownFolder(path: string, closed: boolean): Promise<void> {
+  const st = await lstat(path);
+  const uid = process.getuid?.();
+  if (
+    !st.isDirectory() ||
+    (uid !== undefined && st.uid !== uid) ||
+    (closed && (st.mode & 0o077) !== 0)
+  ) {
+    throw new KodelError(
+      "PLUGIN_FAILED",
+      `${path} is not a folder of this user's own, closed to others: kodel runs no plugin from it`,
+    );
+  }
+}
+
+/**
+ * Calls `onLine` for each line of a stream, read in bytes so no line grows past `max`. A longer line is cut: `onLine`
+ * gets `undefined` and its first `max` bytes as `cut`, and the rest of it up to its newline is dropped.
+ */
+function splitLines(
+  stream: NodeJS.ReadableStream,
+  max: number,
+  onLine: (line: string | undefined, cut?: string) => void,
+): void {
+  let parts: Buffer[] = [];
+  let size = 0;
+  let dropping = false;
+  stream.on("data", (chunk: Buffer) => {
+    let from = 0;
+    for (;;) {
+      const eol = chunk.indexOf(10, from);
+      const piece = chunk.subarray(from, eol < 0 ? chunk.length : eol);
+      if (!dropping) {
+        if (size + piece.length > max) {
+          const head = Buffer.concat([...parts, piece]).subarray(0, max);
+          parts = [];
+          size = 0;
+          dropping = true;
+          onLine(undefined, head.toString("utf8"));
+        } else {
+          parts.push(piece);
+          size += piece.length;
+        }
+      }
+      if (eol < 0) return;
+      if (!dropping) {
+        let line = Buffer.concat(parts).toString("utf8");
+        if (line.endsWith("\r")) line = line.slice(0, -1);
+        onLine(line);
+      }
+      parts = [];
+      size = 0;
+      dropping = false;
+      from = eol + 1;
+    }
+  });
+  stream.on("end", () => {
+    if (!dropping && size > 0) onLine(Buffer.concat(parts).toString("utf8"));
+  });
 }

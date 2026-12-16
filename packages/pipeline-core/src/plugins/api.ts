@@ -160,6 +160,8 @@ export interface ProjectContext {
   readonly project: PluginProject;
   readonly signal: AbortSignal;
   readonly auth: AuthContext;
+  /** The prefix of the keys of the task source this plugin serves (`ABC` of `ABC-12`), in a tracker's methods. */
+  readonly prefix?: string;
 }
 
 /** The context of one call: the handler's last argument. */

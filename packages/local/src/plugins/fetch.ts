@@ -15,6 +15,7 @@
  */
 import { lookup as dnsLookup } from "node:dns/promises";
 import net, { isIP, type Socket } from "node:net";
+import { pipeline } from "node:stream";
 import tls from "node:tls";
 import zlib from "node:zlib";
 import { KodelError } from "@kodel-ai/pipeline-core";
@@ -58,7 +59,16 @@ export interface NodeFetchDeps {
   plugin: string;
   project: string;
   permissions: PluginPermissions | undefined;
+  /**
+   * What a redirect may reach, when it is not `permissions`. Api 1 declares only the hosts it calls, not where they
+   * send it (a log behind a storage host's link), so the node lets it follow to any public https address; its
+   * `Authorization` stays behind all the same.
+   */
+  redirectPermissions?: PluginPermissions;
   options: Record<string, unknown>;
+  /** See `FetchCheckContext`: what decides whether an option leads to an internal address. */
+  optionDefaults?: Readonly<Record<string, unknown>>;
+  internalByOption?: boolean;
   signal: AbortSignal;
   timeoutMs?: number;
   /** The node's own ports and addresses, closed to plugins. `nodeNetwork` by default. */
@@ -199,6 +209,12 @@ async function tunnel(
   });
 }
 
+/** The statuses fetch follows (WHATWG fetch: a redirect status). */
+const REDIRECTS = new Set([301, 302, 303, 307, 308]);
+
+/** The most layers of `Content-Encoding` the node decodes: each one is a decoder with its own memory. */
+const MAX_ENCODINGS = 3;
+
 /** Decode a body as its `Content-Encoding` says, capped after decoding. */
 async function readBody(
   res: Http1Response,
@@ -208,21 +224,30 @@ async function readBody(
     .split(",")
     .map((e) => e.trim().toLowerCase())
     .filter((e) => e !== "" && e !== "identity");
-  let stream: NodeJS.ReadableStream = res.body;
-  let decoded = encodings.length > 0;
+  if (encodings.length > MAX_ENCODINGS) {
+    res.body.destroy();
+    throw failedFetch(
+      plugin,
+      `the response is encoded ${encodings.length} times (at most ${MAX_ENCODINGS})`,
+    );
+  }
+  // Every encoding is known before anything is piped: one the node does not read gives the plugin the bytes as
+  // they came.
+  const decoders: NodeJS.ReadWriteStream[] = [];
   for (const e of [...encodings].reverse()) {
-    let next: NodeJS.ReadWriteStream;
-    if (e === "gzip" || e === "x-gzip") next = zlib.createGunzip();
-    else if (e === "deflate") next = zlib.createInflate();
-    else if (e === "br") next = zlib.createBrotliDecompress();
+    if (e === "gzip" || e === "x-gzip") decoders.push(zlib.createGunzip());
+    else if (e === "deflate") decoders.push(zlib.createInflate());
+    else if (e === "br") decoders.push(zlib.createBrotliDecompress());
     else {
-      // an encoding the node does not read: the plugin gets the bytes as they came
-      stream = res.body;
-      decoded = false;
+      decoders.length = 0;
       break;
     }
-    stream = stream.pipe(next);
   }
+  const decoded = decoders.length > 0;
+  // pipeline, not pipe: an error or an early end of the body destroys every decoder, so the read below ends.
+  const stream: NodeJS.ReadableStream = decoded
+    ? (pipeline([res.body, ...decoders], () => {}) as unknown as NodeJS.ReadableStream)
+    : res.body;
   const declared = Number(res.headers["content-length"]);
   if (!decoded && Number.isFinite(declared) && declared > PLUGIN_FETCH_LIMITS.responseBytes) {
     res.body.destroy();
@@ -343,6 +368,8 @@ export async function nodeFetch(
   const signal = AbortSignal.any([deps.signal, timeout]);
   const context: FetchCheckContext = {
     options: deps.options,
+    ...(deps.optionDefaults === undefined ? {} : { optionDefaults: deps.optionDefaults }),
+    ...(deps.internalByOption === undefined ? {} : { internalByOption: deps.internalByOption }),
     nodePorts: deps.nodePorts ?? [...nodeNetwork.ports],
     localAddresses: deps.localAddresses ?? [...nodeNetwork.addresses],
   };
@@ -357,7 +384,13 @@ export async function nodeFetch(
   let redirected = false;
   for (let hop = 0; ; hop++) {
     if (signal.aborted) throw aborted(plugin, timeout.aborted);
-    const checked = checkFetchUrl(deps.permissions, url, context);
+    const checked = checkFetchUrl(
+      hop > 0 && deps.redirectPermissions !== undefined
+        ? deps.redirectPermissions
+        : deps.permissions,
+      url,
+      context,
+    );
     if (!checked.ok) throw networkDenied(plugin, checked.reason, hostOf(url));
     const target = checked.value;
     let addresses: { address: string }[];
@@ -369,6 +402,7 @@ export async function nodeFetch(
         throw failedFetch(plugin, `${target.host} cannot be resolved`, error);
       }
     }
+    if (signal.aborted) throw aborted(plugin, timeout.aborted);
     if (addresses.length === 0) throw failedFetch(plugin, `${target.host} has no address`);
     // Every address is checked: one internal answer among public ones refuses the name.
     for (const a of addresses) {
@@ -388,6 +422,7 @@ export async function nodeFetch(
       }
       const h = await deps.auth.header(plugin, deps.project, request.auth, target.url.href);
       hopHeaders.push([h.name, h.value]);
+      if (signal.aborted) throw aborted(plugin, timeout.aborted);
     }
     let res: Http1Response;
     try {
@@ -404,8 +439,8 @@ export async function nodeFetch(
     }
     const status = res.status;
     const location = res.headers.location;
-    if (status >= 300 && status < 400 && location !== undefined && request.redirect !== "manual") {
-      res.body.resume();
+    if (REDIRECTS.has(status) && location !== undefined && request.redirect !== "manual") {
+      res.body.destroy();
       if (request.redirect === "error") {
         throw failedFetch(
           plugin,
@@ -431,7 +466,7 @@ export async function nodeFetch(
     const noBody =
       method === "HEAD" || status === 204 || status === 304 || (status >= 100 && status < 200);
     let read: { body: Buffer; decoded: boolean } = { body: Buffer.alloc(0), decoded: false };
-    if (noBody) res.body.resume();
+    if (noBody) res.body.destroy();
     else {
       try {
         read = await readBody(res, plugin);

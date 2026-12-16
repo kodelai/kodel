@@ -350,6 +350,7 @@ let features: string[] = [];
 let limits: Record<string, number> = {};
 let processOptions: Readonly<Record<string, unknown>> = Object.freeze({});
 let processProject: Readonly<Record<string, unknown>> = Object.freeze({ id: "", repos: [] });
+let processPrefix: string | undefined;
 
 const RUN_METHODS = ["read", "files", "diff", "exec", "write", "apply", "push", "head"] as const;
 
@@ -369,6 +370,7 @@ function contextOf(call: string, wire: unknown, signal: AbortSignal): Record<str
     project: processProject,
     signal,
     auth,
+    ...(processPrefix === undefined ? {} : { prefix: processPrefix }),
   };
   const run = (wire as { run?: Record<string, unknown> } | undefined)?.run;
   if (run && typeof run === "object") {
@@ -442,6 +444,7 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
     if (typeof limits.fetchBytes === "number") fetchLimit = limits.fetchBytes;
     processOptions = deepFreeze({ ...options }) as Readonly<Record<string, unknown>>;
     processProject = deepFreeze(projectOf(params.project)) as Readonly<Record<string, unknown>>;
+    processPrefix = typeof params.prefix === "string" ? params.prefix : undefined;
     await installImports();
   }
   if (typeof params.inline_bytes === "number") fetchInline = params.inline_bytes;

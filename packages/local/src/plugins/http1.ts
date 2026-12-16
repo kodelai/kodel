@@ -17,15 +17,26 @@ export interface Http1Response {
 }
 
 const HEAD_LIMIT = 64 * 1024;
+const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
 /** Write a request and read the head of its answer. */
 export function exchange(
   socket: Socket,
   request: { method: string; path: string; headers: [string, string][]; body?: Buffer },
 ): Promise<Http1Response> {
+  // The method and the names come from the plugin's process, which may write any line: only a token passes.
+  if (!TOKEN.test(request.method)) {
+    return Promise.reject(
+      new Error(`${JSON.stringify(request.method.slice(0, 40))} is not a method`),
+    );
+  }
+  if (/[\s\0]/.test(request.path))
+    return Promise.reject(new Error("the path holds a space or a line break"));
   const lines = [`${request.method} ${request.path} HTTP/1.1`];
   for (const [k, v] of request.headers) {
-    if (/[\r\n]/.test(k) || /[\r\n]/.test(v)) {
+    if (!TOKEN.test(k))
+      return Promise.reject(new Error(`${JSON.stringify(k.slice(0, 40))} is not a header name`));
+    if (/[\r\n\0]/.test(v)) {
       return Promise.reject(new Error(`the header ${JSON.stringify(k)} holds a line break`));
     }
     lines.push(`${k}: ${v}`);
@@ -78,7 +89,12 @@ export function exchange(
             : /\bchunked\b/i.test(headers["transfer-encoding"] ?? "")
               ? { kind: "chunked" as const }
               : headers["content-length"] !== undefined
-                ? { kind: "length" as const, left: Number(headers["content-length"]) }
+                ? {
+                    kind: "length" as const,
+                    left: /^\d{1,15}$/.test(headers["content-length"].trim())
+                      ? Number(headers["content-length"].trim())
+                      : Number.NaN,
+                  }
                 : { kind: "close" as const };
         pump(socket, buffered, framing, body);
         resolve({ status, statusText: m[2] ?? "", rawHeaders, headers, body });
@@ -115,6 +131,10 @@ function pump(socket: Socket, first: Buffer, framing: Framing, out: PassThrough)
     socket.destroy();
   };
   socket.once("error", fail);
+  // A body nobody reads to its end (a redirect's) must not take the node down with its error, and a body its reader
+  // dropped closes its connection.
+  out.on("error", () => {});
+  out.once("close", () => socket.destroy());
   if (framing.kind === "none") {
     finish();
     return;
@@ -163,11 +183,9 @@ function pump(socket: Socket, first: Buffer, framing: Framing, out: PassThrough)
           if (buf.length > 1024) fail(new Error("a chunk size line is too long"));
           return;
         }
-        const size = Number.parseInt(
-          buf.subarray(0, eol).toString("latin1").split(";")[0] ?? "",
-          16,
-        );
-        if (!Number.isFinite(size) || size < 0) {
+        const digits = (buf.subarray(0, eol).toString("latin1").split(";")[0] ?? "").trim();
+        const size = /^[0-9A-Fa-f]{1,12}$/.test(digits) ? Number.parseInt(digits, 16) : Number.NaN;
+        if (!Number.isFinite(size)) {
           fail(new Error("a chunk size is not a number"));
           return;
         }
@@ -191,6 +209,10 @@ function pump(socket: Socket, first: Buffer, framing: Framing, out: PassThrough)
       }
       if (state === "crlf") {
         if (buf.length < 2) return;
+        if (buf[0] !== 0x0d || buf[1] !== 0x0a) {
+          fail(new Error("a chunk does not end where its size says"));
+          return;
+        }
         buf = buf.subarray(2);
         state = "size";
       }

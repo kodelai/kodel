@@ -23,6 +23,7 @@ import {
 } from "@kodel-ai/pipeline-core";
 import {
   checkApi,
+  optionDefaultsOf,
   PLUGIN_RUNTIME_LIMITS,
   PLUGIN_VERSION_REF,
   type PluginManifest,
@@ -176,6 +177,7 @@ export async function connectToolsPlugin(input: PluginConnectInput): Promise<Mcp
   const values = await input.secrets(manifest.env);
   const proc = new PluginProcess({
     permissions: permissionsOf(manifest),
+    optionDefaults: optionDefaultsOf(manifest.options),
     plugin: input.id,
     hostScript: defaultPluginHost(input.env ?? process.env),
     root,
@@ -274,6 +276,7 @@ async function connectApiTwo(
       env: {},
       options,
       permissions,
+      optionDefaults: optionDefaultsOf(manifest.options),
       project: { id: project, repos: [] },
       surfaces: ["tools"],
       serve: ["tools"],
@@ -305,8 +308,8 @@ async function connectApiTwo(
         };
       } catch (error) {
         if (error instanceof PluginCallError) return callFailure(error);
-        if (error instanceof KodelError && error.code !== "PLUGIN_FAILED")
-          return callFailure(error);
+        // What failed the call is the agent's to read; a plugin that cannot start is a connector that is not there.
+        if (error instanceof KodelError && !NOT_STARTED.has(error.code)) return callFailure(error);
         throw new KodelError(
           "CONNECTOR_UNAVAILABLE",
           `connector "${input.id}": ${error instanceof Error ? error.message : String(error)}`,
@@ -318,6 +321,9 @@ async function connectApiTwo(
     },
   };
 }
+
+/** The codes of a plugin process that did not start or died: the connector is unavailable, not the call wrong. */
+const NOT_STARTED = new Set<string>(["PLUGIN_FAILED", "PLUGIN_INVALID", "PLUGIN_API_UNSUPPORTED"]);
 
 export interface TryToolInput {
   /** The plugin's folder as it is: nothing is approved. It is read once, and that reading is copied and run. */
@@ -425,6 +431,9 @@ export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult>
           }
         : {}),
       permissions: permissionsOf(manifest),
+      optionDefaults: optionDefaultsOf(manifest.options),
+      // An agent's try names its own options: none of them opens an internal address.
+      internalByOption: sandbox === undefined,
       hostScript,
       root,
       entry: join(root, ...manifest.entry.split("/")),

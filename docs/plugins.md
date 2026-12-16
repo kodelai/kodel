@@ -452,8 +452,10 @@ A plugin with `"api": 2` (`docs/plans/plugin_api_design.md` until the guide is w
   or `--allow-wasi`: the process has no network, programs, workers or native code, and only the base variables of the
   environment (`PATH`, `HOME`, `LANG`, …; its secrets are options, never variables).
 - **In the node's sandbox**, always (the one of `command` steps, `docs/sandbox.md`), in an area of its own under the
-  temporary folder (`<tmp>/kodel-plugins/<plugin>-<hash of the project>`): a copy of its code made again at every
-  start, the host script, and its `storageDir` (a cache: emptied past 1 GB). With the sandbox off
+  temporary folder (`<tmp>/kodel-plugins/<plugin>-<hash of the project>`, used only when it is the node's user's own
+  and `kodel-plugins` is closed to others): each process gets a fresh copy of its code and of the host script in a
+  folder of its own there, removed when it ends, and every process of the plugin and project shares its `storageDir`
+  (a cache: emptied past 1 GB when no process runs on it). With the sandbox off
   (`executor.sandbox.mode: none`) it runs where it is.
 - **One process per plugin and project**, started at the first call, stopped after 10 minutes without one, started
   again when its options, permissions or code change; the calls the old process has finish there. At most 8 calls go
@@ -470,9 +472,16 @@ A plugin with `"api": 2` (`docs/plans/plugin_api_design.md` until the guide is w
   checks every request against `permissions.network` and makes it: it connects to the address it checked, checks every
   redirect again and drops `Authorization`, `Cookie` and `Proxy-Authorization` when the origin changes, refuses an
   internal address (loopback, private, link-local, every written form of them) unless an entry names it or an option
-  the person set leads to it, never opens the node's own ports, goes through the node's proxy
+  the person set leads to it (a value of the person's, not the manifest's default; never in an agent's try), never
+  opens the node's own ports, goes through the node's proxy
   (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`) to the checked address, and caps both bodies at 10 MB (the response after
-  it is decompressed). 8 requests at once at most.
+  it is decompressed, through at most 3 encodings). 8 requests at once at most, and at most 100 MB of bodies kept with
+  the node for a process at once. Only a token is a method or a header name; a chunked body is read strictly. Only
+  the statuses 301, 302, 303, 307 and 308 are followed. A line the process writes is cut by the node at its limit
+  (4 MB on stdout, which ends the process; 4,000 bytes of the log).
+- **Api 1 on Node 25 or later** has its network go through the node too (Node 25 closes it to the process): its
+  `network` hosts and its options of `format: "url"` are checked, and a redirect may lead to any public https address
+  (a log behind a storage host's link), without the `Authorization` of another origin.
 - **Errors** have one form both ways: `{ code, message, details?, retryable? }`. A plugin's own code is capitals, digits
   and `_` without `PLUGIN_`; a plain `Error` is `PLUGIN_FAILED`.
 - **The node's GitHub sign-in.** A plugin that works with GitHub declares `"credentials": ["github"]` in its manifest
@@ -498,7 +507,7 @@ A plugin with `"api": 2` (`docs/plans/plugin_api_design.md` until the guide is w
 | `PLUGIN_PERMISSION_DENIED` | `read`, `write`, `exec` or `push` outside what the plugin declares |
 | `PLUGIN_NO_RUN` | `ctx.run.*` of a run that ended |
 | `PLUGIN_SIGNED_OUT` | a sign-in nobody signed in to |
-| `PLUGIN_RATE_LIMITED` | more requests at once than the limit (`details.retry_after_s`) |
+| `PLUGIN_RATE_LIMITED` | more requests at once than the limit (`details.retry_after_s`), or more bodies kept with the node than its limit |
 | `PLUGIN_RESPONSE_TOO_LARGE` | a body of `fetch` over 10 MB (a response after it is decompressed) |
 | `PLUGIN_TIMEOUT` | a call or a request of api 2 passed its deadline |
 | `PLUGIN_CANCELLED` | a call of api 2 was cancelled, or a request names a call that ended |

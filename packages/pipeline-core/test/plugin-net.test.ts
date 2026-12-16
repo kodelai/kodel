@@ -5,6 +5,7 @@ import {
   checkResolvedAddress,
   type FetchTarget,
   isInternalAddress,
+  optionDefaultsOf,
   type PluginPermissions,
   pluginErrorCode,
   redirectHeaders,
@@ -203,5 +204,50 @@ describe("plugin api 2: the checks of fetch", () => {
     expect(pluginErrorCode("lower_case")).toBe("PLUGIN_FAILED");
     expect(pluginErrorCode(undefined)).toBe("PLUGIN_FAILED");
     expect(pluginErrorCode(42)).toBe("PLUGIN_FAILED");
+  });
+
+  test("papi3_an_option_leads_inside_only_with_a_value_the_person_set", () => {
+    const p = net({ option: "api_url" });
+    const schema = {
+      type: "object",
+      properties: { api_url: { type: "string", format: "url", default: "http://169.254.169.254" } },
+    };
+    const defaults = optionDefaultsOf(schema);
+    expect(defaults).toEqual({ api_url: "http://169.254.169.254" });
+    // the manifest's own default reaches its host, never an internal address through it
+    const byDefault = allowed(p, "http://169.254.169.254/latest", {
+      options: { api_url: "http://169.254.169.254" },
+      optionDefaults: defaults,
+    });
+    expect(byDefault.mayReachInternal).toBe(false);
+    expect(checkResolvedAddress(byDefault, "169.254.169.254").ok).toBe(false);
+    // the person's own value does
+    const set = allowed(p, "https://jira.corp/x", {
+      options: { api_url: "https://jira.corp" },
+      optionDefaults: defaults,
+    });
+    expect(set.mayReachInternal).toBe(true);
+    // an agent's try: no option leads inside, whatever its value
+    const tried = allowed(p, "https://jira.corp/x", {
+      options: { api_url: "https://jira.corp" },
+      internalByOption: false,
+    });
+    expect(tried.mayReachInternal).toBe(false);
+  });
+
+  test("papi3_the_node_own_address_is_known_inside_ipv6", () => {
+    const local = ["203.0.113.7", "2001:db8::1"];
+    expect(isInternalAddress("::ffff:203.0.113.7", local)).toBe(true);
+    expect(isInternalAddress("::ffff:cb00:7107", local)).toBe(true);
+    expect(isInternalAddress("2001:0db8:0000:0000:0000:0000:0000:0001", local)).toBe(true);
+    expect(isInternalAddress("203.0.113.8", local)).toBe(false);
+    const p = net({ host: "http://api.test:4317" });
+    const t = allowed(p, "http://api.test:4317/", { nodePorts: [4317], localAddresses: local });
+    const r = checkResolvedAddress(t, "::ffff:203.0.113.7", {
+      nodePorts: [4317],
+      localAddresses: local,
+    });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.reason).toContain("node's own port");
   });
 });

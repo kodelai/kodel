@@ -31,6 +31,7 @@ import {
   checkApi,
   MANIFEST_FILE,
   manifestSurfaces,
+  optionDefaultsOf,
   PLUGIN_CODE_CODES,
   parseFrom,
   parseManifest,
@@ -130,6 +131,7 @@ class PluginCodeHostAdapter implements OpenedCodeHost {
       const proc = new PluginProcess({
         plugin: this.o.id,
         permissions: permissionsOf(this.p.manifest, extra === undefined ? [] : [extra]),
+        optionDefaults: optionDefaultsOf(this.p.manifest.options),
         ...(v2
           ? {
               api: 2 as const,

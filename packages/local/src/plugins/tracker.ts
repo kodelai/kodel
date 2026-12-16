@@ -30,6 +30,7 @@ import {
 import {
   checkApi,
   manifestSurfaces,
+  optionDefaultsOf,
   PLUGIN_TASK_CODES,
   pluginKind,
 } from "@kodel-ai/pipeline-core/plugins";
@@ -233,6 +234,7 @@ class PluginTrackerAdapter implements TaskAdapter {
       const proc = new PluginProcess({
         plugin: this.o.id,
         permissions: permissionsOf(this.p.manifest, extra === undefined ? [] : [extra]),
+        optionDefaults: optionDefaultsOf(this.p.manifest.options),
         ...(v2
           ? {
               api: 2 as const,

@@ -5,6 +5,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
@@ -36,6 +37,10 @@ let tlsServer: https.Server | undefined;
 let tlsPort = 0;
 let ca: string | undefined;
 let dir = "";
+/** A server that answers with bytes written by hand: framings and encodings no real server would send. */
+let raw: net.Server;
+let rawPort = 0;
+const rawSeen: string[] = [];
 
 const listen = (s: net.Server): Promise<number> =>
   new Promise((resolve) =>
@@ -110,6 +115,41 @@ beforeAll(async () => {
     });
   });
   proxyPort = await listen(proxy);
+  raw = net.createServer((socket) => {
+    socket.on("error", () => {});
+    socket.once("data", (head: Buffer) => {
+      const line = head.toString("latin1").split("\r\n")[0] ?? "";
+      rawSeen.push(line);
+      const path = line.split(" ")[1] ?? "";
+      const gz = zlib.gzipSync(randomBytes(64 * 1024));
+      if (path === "/redirect-cut") {
+        // a redirect whose body ends before its length: nobody reads it, and it must not take the node down
+        socket.end("HTTP/1.1 302 Found\r\nLocation: /plain\r\nContent-Length: 100\r\n\r\nabc");
+      } else if (path === "/gzip-cut") {
+        socket.end(
+          Buffer.concat([
+            Buffer.from(
+              `HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: ${gz.length}\r\n\r\n`,
+            ),
+            gz.subarray(0, 200),
+          ]),
+        );
+      } else if (path === "/layers") {
+        socket.end(
+          "HTTP/1.1 200 OK\r\nContent-Encoding: gzip, gzip, gzip, gzip\r\nContent-Length: 3\r\n\r\nabc",
+        );
+      } else if (path === "/three-hundred") {
+        socket.end(
+          "HTTP/1.1 300 Multiple Choices\r\nLocation: /plain\r\nContent-Length: 0\r\n\r\n",
+        );
+      } else if (path === "/bad-chunk") {
+        socket.end("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1g\r\nab\r\n0\r\n\r\n");
+      } else {
+        socket.end("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nplain");
+      }
+    });
+  });
+  rawPort = await listen(raw);
   try {
     execFileSync(
       "openssl",
@@ -149,6 +189,7 @@ beforeAll(async () => {
 afterAll(() => {
   server?.close();
   proxy?.close();
+  raw?.close();
   tlsServer?.close();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -441,5 +482,72 @@ describe("plugin api 2: the node makes a plugin's request", () => {
       nodeFetch(get(`${local}/slow`), { ...deps({ network: [{ host: local }] }), timeoutMs: 100 }),
     );
     expect(late.code).toBe("PLUGIN_TIMEOUT");
+  });
+});
+
+describe("plugin api 2: what a server or a plugin sends cannot break the node", () => {
+  const local = () => `http://127.0.0.1:${rawPort}`;
+  const allow = () => deps({ network: [{ host: local() }] });
+
+  test("papi3_fetch_a_redirect_whose_body_breaks_is_left_behind_without_an_error", async () => {
+    const res = await nodeFetch(get(`${local()}/redirect-cut`), allow());
+    expect(res.status).toBe(200);
+    expect(res.body.toString()).toBe("plain");
+    // an error event nobody listened for would have failed the test by now
+    await new Promise((r) => setTimeout(r, 50));
+  });
+
+  test("papi3_fetch_a_compressed_body_that_breaks_fails_and_does_not_hang", async () => {
+    const e = await refusal(
+      nodeFetch(get(`${local()}/gzip-cut`), { ...allow(), timeoutMs: 5_000 }),
+    );
+    expect(e.code).toBe("PLUGIN_FAILED");
+    expect(e.message).toContain("could not be read");
+  });
+
+  test("papi3_fetch_refuses_more_than_three_encodings", async () => {
+    const e = await refusal(nodeFetch(get(`${local()}/layers`), allow()));
+    expect(e.code).toBe("PLUGIN_FAILED");
+    expect(e.message).toContain("encoded 4 times");
+  });
+
+  test("papi3_fetch_follows_only_the_statuses_of_a_redirect", async () => {
+    const res = await nodeFetch(get(`${local()}/three-hundred`), allow());
+    expect(res.status).toBe(300);
+    expect(res.redirected).toBe(false);
+  });
+
+  test("papi3_fetch_a_chunk_size_that_is_not_hex_is_refused", async () => {
+    const e = await refusal(nodeFetch(get(`${local()}/bad-chunk`), allow()));
+    expect(e.code).toBe("PLUGIN_FAILED");
+  });
+
+  test("papi3_fetch_a_method_or_header_that_smuggles_a_request_never_reaches_the_wire", async () => {
+    const before = rawSeen.length;
+    const smuggled = await refusal(
+      nodeFetch(
+        { ...get(`${local()}/plain`), method: "GET /x HTTP/1.1\r\nHost: other\r\n\r\nGET" },
+        allow(),
+      ),
+    );
+    expect(smuggled.code).toBe("PLUGIN_FAILED");
+    const named = await refusal(nodeFetch(get(`${local()}/plain`, [["Host ", "other"]]), allow()));
+    expect(named.code).toBe("PLUGIN_FAILED");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(rawSeen.slice(before)).toEqual([]);
+  });
+
+  test("papi3_fetch_of_api_1_follows_a_redirect_beyond_its_hosts", async () => {
+    const other = `http://127.0.0.1:${port}`;
+    const p: PluginPermissions = { network: [{ host: other }] };
+    const to = encodeURIComponent(`${local()}/plain`);
+    const strict = await refusal(nodeFetch(get(`${other}/a?to=${to}`), deps(p)));
+    expect(strict.code).toBe("PLUGIN_NETWORK_DENIED");
+    const res = await nodeFetch(
+      get(`${other}/a?to=${to}`),
+      deps(p, { redirectPermissions: { network: [{ host: other }, { host: local() }] } }),
+    );
+    expect(res.status).toBe(200);
+    expect(res.body.toString()).toBe("plain");
   });
 });
