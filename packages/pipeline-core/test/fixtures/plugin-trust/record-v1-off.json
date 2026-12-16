@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "project": "projects/p1",
+  "plugin": "weather",
+  "trusted_at": "2026-12-16T10:00:00.000Z",
+  "via": { "kind": "device", "device": "d_1" },
+  "hashes": { "tree": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "config": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+  "version": "1.0.0",
+  "from": "git:https://example.com/weather.git#cccccccccccccccccccccccccccccccccccccccc",
+  "off": ["exec:semgrep scan **", "network:**"]
+}

@@ -46,6 +46,7 @@ import { defaultPluginHost } from "./host-script";
 import { hostEntryOf, PluginProcess, permissionsOf } from "./process";
 import { type PluginEntry, PluginStore, type PreparedPlugin, pluginEntriesOf } from "./store";
 import { surfaceError } from "./tracker";
+import { TrustGuard } from "./trust-guard";
 
 export interface PluginCodeHostOptions {
   id: string;
@@ -95,12 +96,15 @@ class PluginCodeHostAdapter implements OpenedCodeHost {
   private proc: PluginProcess | undefined;
   private starting: Promise<PluginProcess> | undefined;
   private secretValues: string[] = [];
+  /** The person's trust the process runs under; none for a plugin bundled with kodel or accepted on the node. */
+  private readonly guard: TrustGuard | undefined;
 
   constructor(
     private readonly o: PluginCodeHostOptions,
     private readonly p: PreparedPlugin,
   ) {
     this.plugin = o.id;
+    this.guard = p.record ? new TrustGuard(o.store, o.project, o.id, p.record) : undefined;
   }
 
   private log(line: string): void {
@@ -190,6 +194,7 @@ class PluginCodeHostAdapter implements OpenedCodeHost {
       });
       await proc.start();
       this.proc = proc;
+      this.guard?.watch(() => this.revoked());
       return proc;
     })();
     try {
@@ -200,6 +205,7 @@ class PluginCodeHostAdapter implements OpenedCodeHost {
   }
 
   private async call(method: string, args: unknown[], opts: CallOptions): Promise<unknown> {
+    await this.guard?.check(() => this.revoked());
     const proc = await this.process();
     const timeoutMs = this.o.timeoutMs ?? 60_000;
     if (this.p.manifest.api !== 2)
@@ -216,7 +222,13 @@ class PluginCodeHostAdapter implements OpenedCodeHost {
   }
 
   async close(): Promise<void> {
+    this.guard?.stop();
     await this.proc?.stop();
+  }
+
+  /** The person took the trust away: the process stops at once, with the calls it has. */
+  private revoked(): void {
+    this.proc?.kill("the person took its trust away");
   }
 
   async resolveRepo(remoteUrl: string, o: CallOptions): Promise<RepoRef | undefined> {

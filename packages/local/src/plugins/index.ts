@@ -27,3 +27,4 @@ export * from "./scaffold";
 export * from "./store";
 export * from "./tracker";
 export * from "./tree";
+export * from "./trust-guard";

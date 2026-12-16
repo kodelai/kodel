@@ -83,6 +83,7 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/{id}/plugins/{plugin}/options"),
     json("POST", "/v1/projects/{id}/plugins/{plugin}/trust"),
     json("POST", "/v1/projects/{id}/plugins/{plugin}/untrust"),
+    json("POST", "/v1/projects/{id}/plugins/{plugin}/permissions"),
     json("GET", "/v1/projects/{id}/plugins/{plugin}/auth"),
     json("POST", "/v1/projects/{id}/plugins/{plugin}/secrets"),
     json(

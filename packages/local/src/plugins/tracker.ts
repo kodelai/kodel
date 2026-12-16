@@ -40,6 +40,7 @@ import { runtimeAuthOf } from "./auth-service";
 import { GITHUB_API_ENV, projectRepos } from "./bundled";
 import { hostEntryOf, PluginCallError, PluginProcess, permissionsOf } from "./process";
 import type { PluginEntry, PluginStore } from "./store";
+import { TrustGuard } from "./trust-guard";
 
 /** What a source allows of creating tasks and moving their status (`off` refuses before any call). */
 export type SourcePolicy = "off" | "person" | "agent";
@@ -171,6 +172,8 @@ class PluginTrackerAdapter implements TaskAdapter {
   private crashes = 0;
   private disabled: KodelError | undefined;
   private secretValues: string[] = [];
+  /** The person's trust the process runs under; none for a plugin bundled with kodel or accepted on the node. */
+  private readonly guard: TrustGuard | undefined;
   private readonly create_: SourcePolicy;
   private readonly transition: SourcePolicy;
 
@@ -179,6 +182,7 @@ class PluginTrackerAdapter implements TaskAdapter {
     private readonly p: Prepared,
   ) {
     this.kind = pluginKind(o.id);
+    this.guard = p.record ? new TrustGuard(o.store, o.project, o.id, p.record) : undefined;
     this.capabilities = (
       p.manifest.tasks as { capabilities: TaskAdapterCapabilities }
     ).capabilities;
@@ -298,6 +302,7 @@ class PluginTrackerAdapter implements TaskAdapter {
       });
       await proc.start();
       this.proc = proc;
+      this.guard?.watch(() => this.revoked());
       return proc;
     })();
     try {
@@ -308,6 +313,7 @@ class PluginTrackerAdapter implements TaskAdapter {
   }
 
   private async call(method: string, args: unknown[], opts: CallOptions): Promise<unknown> {
+    await this.guard?.check(() => this.revoked());
     let proc: PluginProcess;
     try {
       proc = await this.process();
@@ -354,7 +360,13 @@ class PluginTrackerAdapter implements TaskAdapter {
 
   /** Close the process (the node lets the project go, a one-shot command ends). */
   async close(): Promise<void> {
+    this.guard?.stop();
     await this.proc?.stop();
+  }
+
+  /** The person took the trust away: the process stops at once, with the calls it has. */
+  private revoked(): void {
+    this.proc?.kill("the person took its trust away");
   }
 
   async resolveKey(input: string, o: CallOptions): Promise<string | undefined> {

@@ -28,9 +28,13 @@ import {
   optionDefaultsOf,
   PLUGIN_RUNTIME_LIMITS,
   PLUGIN_VERSION_REF,
+  type PluginFrom,
   type PluginManifest,
+  parseFrom,
+  pluginSourceKey,
   validateOptions,
 } from "@kodel-ai/pipeline-core/plugins";
+import { runtimeAuthFor } from "../plugins/auth-service";
 import { preparedVersion } from "../plugins/dev";
 import { defaultPluginHost } from "../plugins/host-script";
 import { fingerprintOf, PluginProcessPool } from "../plugins/pool";
@@ -135,6 +139,11 @@ export interface PluginConnectInput {
   runs?: PluginRunResolver;
   /** The runs the calls of the pool's processes are made for; the module's own by default (one with the pool). */
   runBindings?: RunBindings;
+  /**
+   * Whether the person's approval still holds (plugin api 2, part 4): asked before every call and while the process
+   * lives. Once it is a no, the process stops at once and no call starts it again.
+   */
+  stillApproved?: () => Promise<boolean>;
 }
 
 /** The processes of plugins of api 2 a node keeps (one per plugin and project). */
@@ -278,12 +287,31 @@ async function connectApiTwo(
   const permissions = permissionsOf(manifest);
   const pool = input.pool ?? pluginPool;
   const bindings = input.runBindings ?? pluginRunBindings;
-  const key = {
+  const t = input.entry.transport as PluginTransport;
+  const version = PLUGIN_VERSION_REF.exec(t.from);
+  const from: PluginFrom =
+    version === null ? { kind: "folder", path: pluginFolderOf(t) } : parseFrom(t.from);
+  /**
+   * Its secrets and sign-ins, kept by the node under its manifest's id (`kodel plugin options <id>`, the node's API):
+   * read at each call, so a secret the person sets is used by the next one. It does not start while a required one
+   * is missing.
+   */
+  const runtimeOf = () =>
+    runtimeAuthFor({
+      base: input.base,
+      id: manifest.id,
+      project,
+      source: pluginSourceKey(from),
+      manifest,
+      options,
+    });
+  const keyOf = (withSecrets: Record<string, unknown>) => ({
     plugin: input.id,
     project,
-    fingerprint: fingerprintOf({ root, options, permissions, mode: sandbox.mode }),
-  };
-  const make = () =>
+    fingerprint: fingerprintOf({ root, options: withSecrets, permissions, mode: sandbox.mode }),
+    ...(input.stillApproved === undefined ? {} : { valid: input.stillApproved }),
+  });
+  const make = (runtime: Awaited<ReturnType<typeof runtimeOf>>) => () =>
     new PluginProcess({
       plugin: input.id,
       api: 2,
@@ -292,7 +320,8 @@ async function connectApiTwo(
       entry: join(root, ...manifest.entry.split("/")),
       storageDir: join(store.storageDir(input.id), project.replace(/[^A-Za-z0-9._-]/g, "_")),
       env: {},
-      options,
+      options: runtime.options,
+      auth: runtime.auth,
       permissions,
       optionDefaults: optionDefaultsOf(manifest.options),
       project: { id: project, repos: [] },
@@ -303,7 +332,7 @@ async function connectApiTwo(
       nodeEnv: { ...process.env, ...(input.env ?? {}) },
       // `ctx.run.*`: a method finds the run of the call the node made, never one the plugin names.
       hostMethods: runHostMethods((call) => bindings.resolve(call)),
-      features: RUN_HOST_FEATURES,
+      features: [...RUN_HOST_FEATURES, "auth"],
       ...(input.onLog === undefined ? {} : { onLog: input.onLog }),
     });
   /**
@@ -341,8 +370,9 @@ async function connectApiTwo(
     async callTool(tool, args, o) {
       let bound: Awaited<ReturnType<typeof bindRun>>;
       try {
+        const runtime = await runtimeOf();
         bound = await bindRun(o.run);
-        const result = (await pool.use(key, make, (proc) =>
+        const result = (await pool.use(keyOf(runtime.options), make(runtime), (proc) =>
           proc.call(
             "tools.call",
             { name: tool, args },

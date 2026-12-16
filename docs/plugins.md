@@ -321,6 +321,42 @@ changed, and the files that changed.
 What this holds against: a cloned repository, a pulled branch, an agent that writes only the repository and its
 history folder (your settings included). It does not hold against an agent with an unsandboxed shell of your user.
 
+### Trust of a plugin of api 2
+
+A plugin of api 2 (`"api": 2`) is trusted the same way, with these differences (plugin api 2, part 4):
+
+- **The trust pins the commit.** A git source is always kept as `git:<url>#<commit>`, whatever branch or tag the person
+  named; a tag that is rewritten later never changes the code that runs.
+- **Options are set before or after the trust** without touching it, except an option its `permissions.network` links
+  to (`{ "option": "api_url" }`): its value is pinned, and a change asks for the person's trust again, with the host.
+  Secrets and sign-ins are never part of the trust.
+- **One line per permission.** `kodel plugin ls --json` and the window list what it may do (`permissions`: each host,
+  path, command, `push`, secret and sign-in, with a stable `key` and a risk, red for commands, `push`, `"**"`, files git
+  ignores and the node's GitHub sign-in). The person turns any of them off, at the trust
+  (`kodel plugin trust <id> --off <key>`) or later (`kodel plugin grant <id> --off <key>`, `--on <key>`; the window's
+  switches, `POST /v1/projects/{id}/plugins/{plugin}/permissions` with `{ off: [keys] }`). A permission that is off
+  behaves as if the manifest had not asked for it: the call is refused (`PLUGIN_PERMISSION_DENIED`,
+  `PLUGIN_NETWORK_DENIED`), a secret that is off is not given, a sign-in that is off is not declared.
+- **Update is the person's trust in the new version.** `kodel plugin update <id>` (the window's Check for updates,
+  `POST …/update` with no body) looks for something newer: the newest semver tag above the version in use when a tag
+  names its commit, else the newest commit of the branch (`--ref` names another). It fetches it and shows what changes:
+  the version, tools, steps, checks, sign-ins, its `CHANGELOG.md`, and, apart, the permissions it adds. Updating
+  (`POST …/update` with `{ version, commit, allow }`, or yes at the terminal) moves the source to the new commit and
+  trusts it at once: the person's cuts carry over, and each added permission is granted only when the person ticked it
+  (`allow`); the others stay off. The tag of the version in use pointing at another commit is a warning, never an
+  update. A folder that changed is trusted again as a whole.
+- **Revoking reaches what runs.** Untrusting, removing the plugin, changing its permissions or updating it writes or
+  removes its record: every process of the plugin started under the old record stops (the node's own at once, an
+  agent's server at its next call and within five seconds without one), and no call starts it again until the person
+  trusts it. The same holds for a plugin of tools served as a connector: `kodel connector unapprove`, `rm`, a change of
+  its entry and a project's `revoke` stop its processes.
+- **Every decision is audited:** `<state base>/trust/<project folder>/audit.jsonl` has one line per trust, update,
+  change of the permissions, untrust and removal, with who made it, the version, the code's hash, the keys off and,
+  for an update, what was allowed and what withheld. The node's audit (`web/audit.log`) has the window's calls too.
+
+Only a person trusts, updates and grants: `kodel plugin trust|update|grant|untrust|rm` refuse to run without a
+terminal and inside an agent's session, the routes are a paired device's, and no MCP tool does any of it.
+
 ## Secrets
 
 A project's secrets (TASK-PSBC) are one store and one screen for everything of the project that needs a token or a
@@ -405,7 +441,9 @@ value, and what the plugin waits for), `POST …/secrets` (`{ field, value }`) a
 `POST …/sign-ins/{name}/sign-out` and `POST …/sign-ins/{name}/client` (`{ client_id?, client_secret? }`, `null` takes
 one away). In a terminal on the node: `kodel plugin options <id>` lists them, and
 `kodel plugin options <id> --set-secret <field>` asks the value without showing it (or reads it from piped input);
-`--rm-secret <field>` removes one.
+`--rm-secret <field>` removes one. A plugin of tools served as a connector of the node (`docs/connectors.md`) is found
+the same way, by its manifest's id, once its connector is approved; its process gets its secrets and sign-ins at each
+call.
 
 ## Writing a plugin
 

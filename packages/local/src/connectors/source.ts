@@ -238,6 +238,9 @@ export class LocalConnectorSource implements ConnectorSource {
         entry,
         base: this.input.store.base,
         approved: approval.config,
+        // Taking the approval away (or removing the connector) stops its process at once (part 4).
+        stillApproved: async () =>
+          (await this.input.store.readApproval(id))?.config === approval.config,
         secrets: async (names) => this.secretValues(scope, names),
         // No project id starts with "@": the manager never shares a project's process.
         project: scope.kind === "project" ? scope.project : "@manager",

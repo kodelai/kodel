@@ -7,6 +7,7 @@
 import { z } from "zod";
 import { stableJson } from "../canonical";
 import { KodelError } from "../errors";
+import { MAX_OFF_KEYS } from "./grants";
 import type { PluginManifest } from "./manifest";
 import { manifestSurfaces } from "./manifest";
 import { POLICY_KEYS } from "./policies";
@@ -145,6 +146,11 @@ export const trustRecordSchema = z
     hashes: z.object({ tree: hash, manifest: hash, config: hash }).strict(),
     version: z.string().max(64),
     from: z.string().max(2_000),
+    /**
+     * Plugin api 2 (part 4): the keys of the permissions the person turned off (`grants.ts`); they behave as if the
+     * manifest had not asked for them. Absent: every permission is granted.
+     */
+    off: z.array(z.string().min(1).max(600)).max(MAX_OFF_KEYS).optional(),
   })
   .strict();
 
@@ -292,4 +298,119 @@ export function trustSummary(input: {
     );
   }
   return summary;
+}
+
+/** The version of a line of the audit of a project's plugin trust (`<base>/trust/<project>/audit.jsonl`). */
+export const TRUST_AUDIT_VERSION = 1;
+
+/** What a person decided about a plugin: each decision is one line of the audit. */
+export const TRUST_ACTIONS = ["trust", "update", "grant", "untrust", "remove"] as const;
+export type TrustAction = (typeof TRUST_ACTIONS)[number];
+
+export const trustAuditSchema = z
+  .object({
+    v: z.literal(TRUST_AUDIT_VERSION),
+    at: z.string(),
+    plugin: z.string().min(1).max(40),
+    action: z.enum(TRUST_ACTIONS),
+    /** Who decided: `terminal`, `local` or `device <id>`. */
+    by: z.string().min(1).max(220),
+    version: z.string().max(64).optional(),
+    from: z.string().max(2_000).optional(),
+    /** The hash of the code the decision is about. */
+    tree: hash.optional(),
+    /** The keys that are off after it. */
+    off: z.array(z.string().max(600)).max(MAX_OFF_KEYS).optional(),
+    /** At an update: the added permissions the person ticked, and those left off. */
+    allowed: z.array(z.string().max(600)).max(MAX_OFF_KEYS).optional(),
+    withheld: z.array(z.string().max(600)).max(MAX_OFF_KEYS).optional(),
+  })
+  .strict();
+
+export type TrustAuditLine = z.infer<typeof trustAuditSchema>;
+
+/** Read the audit of a project's plugin trust; a line this kodel cannot read is refused with its number. */
+export function parseTrustAudit(text: string): TrustAuditLine[] {
+  const out: TrustAuditLine[] = [];
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = (lines[i] as string).trim();
+    if (line === "") continue;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(line);
+    } catch {
+      throw new KodelError(
+        "UNSUPPORTED_FORMAT",
+        `line ${i + 1} of the plugin trust audit is not JSON`,
+      );
+    }
+    const v = (raw as { v?: unknown } | null)?.v;
+    if (typeof v === "number" && v > TRUST_AUDIT_VERSION) {
+      throw new KodelError(
+        "UNSUPPORTED_FORMAT",
+        `line ${i + 1} of the plugin trust audit is of version ${v}: upgrade kodel`,
+      );
+    }
+    const parsed = trustAuditSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new KodelError(
+        "UNSUPPORTED_FORMAT",
+        `line ${i + 1} of the plugin trust audit cannot be read`,
+        parsed.error.issues,
+      );
+    }
+    out.push(parsed.data);
+  }
+  return out;
+}
+
+/** The version of the record of a newer version the node found for a plugin (`<id>.offer.json`). */
+export const PLUGIN_OFFER_VERSION = 1;
+
+/**
+ * A newer version of a git plugin the node fetched for a project (api 2, part 4): kept until the person updates to it
+ * (the update is their trust in it) or it is gone. The code is on the node already; nothing of it runs.
+ */
+export const pluginOfferSchema = z
+  .object({
+    v: z.literal(PLUGIN_OFFER_VERSION),
+    plugin: z.string().min(1).max(40),
+    /** The source of the new version: `git:<url>[//<folder>]#<commit>`. */
+    from: z.string().max(2_000),
+    version: z.string().max(64),
+    commit: z.string().regex(/^([0-9a-f]{40}|[0-9a-f]{64})$/),
+    /** The ref the node followed: a tag, a branch, or `HEAD` (the remote's default branch). */
+    ref: z.string().min(1).max(250),
+    found_at: z.string(),
+    /** The tag of the version in use names another commit now: a warning, never an update. */
+    retagged: z.boolean().optional(),
+  })
+  .strict();
+
+export type PluginOffer = z.infer<typeof pluginOfferSchema>;
+
+export function parsePluginOffer(text: string): PluginOffer {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new KodelError("UNSUPPORTED_FORMAT", "a plugin update record is not JSON");
+  }
+  const v = (raw as { v?: unknown } | null)?.v;
+  if (typeof v === "number" && v > PLUGIN_OFFER_VERSION) {
+    throw new KodelError(
+      "UNSUPPORTED_FORMAT",
+      `a plugin update record of version ${v}: upgrade kodel`,
+    );
+  }
+  const parsed = pluginOfferSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new KodelError(
+      "UNSUPPORTED_FORMAT",
+      "a plugin update record cannot be read",
+      parsed.error.issues,
+    );
+  }
+  return parsed.data;
 }

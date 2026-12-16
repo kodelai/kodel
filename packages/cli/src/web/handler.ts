@@ -815,6 +815,21 @@ const selectionBody = z
   })
   .strict();
 const updatePluginBody = z.object({ ref: z.string().min(1).max(200).optional() }).strict();
+/** A permission key of a plugin (`grants.ts`): what the person turns off or allows. */
+const permissionKey = z.string().min(1).max(600);
+/** The person's update of a plugin to the version the node offers (plugin api 2, part 4). */
+const updateToBody = z
+  .object({
+    version: z.string().min(1).max(64),
+    commit: z
+      .string()
+      .regex(/^([0-9a-f]{40}|[0-9a-f]{64})$/)
+      .optional(),
+    allow: z.array(permissionKey).max(512),
+  })
+  .strict();
+/** Which permissions of a plugin are off now (plugin api 2, part 4). */
+const permissionsBody = z.object({ off: z.array(permissionKey).max(512) }).strict();
 const optionsBody = z.object({ options: z.record(z.unknown()) }).strict();
 /** A secret of a project (TASK-PSBC): a new value, or what is known about it; the value is never sent back. */
 const secretBody = z
@@ -843,7 +858,11 @@ const signInClientBody = z
   .strict();
 const hash64 = z.string().regex(/^[0-9a-f]{64}$/);
 const trustBody = z
-  .object({ hashes: z.object({ tree: hash64, manifest: hash64, config: hash64 }).strict() })
+  .object({
+    hashes: z.object({ tree: hash64, manifest: hash64, config: hash64 }).strict(),
+    /** Api 2: the permissions the person turns off as they trust it. */
+    off: z.array(z.string().min(1).max(600)).max(512).optional(),
+  })
   .strict();
 const PLUGIN_ID_PATTERN = /^[a-z][a-z0-9-]{1,30}$/;
 /** A repository the person adds to a project (TASK-WS); the catalog checks the name and the URL again. */
@@ -3168,6 +3187,10 @@ export function createHandler(options: HandlerOptions): Handler {
       return fail(404, "plugin_not_found", "No such plugin.");
     }
     const who = callerOf(device, request);
+    const caller = () => ({
+      local: isLocalCall(request),
+      device: isLocal(device) ? "local" : device.id,
+    });
     const bad = () =>
       fail(
         400,
@@ -3200,12 +3223,38 @@ export function createHandler(options: HandlerOptions): Handler {
         );
       }
       case "DELETE /v1/projects/{id}/plugins/{plugin}":
-        return answer(await plugins.remove(id, plugin), `removed plugin ${plugin}`);
+        return answer(await plugins.remove(id, plugin, caller()), `removed plugin ${plugin}`);
       case "POST /v1/projects/{id}/plugins/{plugin}/update": {
+        // With a version: the person updates to what the node offers (part 4); without: look for something newer.
+        const to = parseStrict(updateToBody, request.body ?? "{}");
+        if (to) {
+          const r = await plugins.updateTo(id, plugin, to, caller());
+          return answer(
+            r,
+            r.ok
+              ? `updated plugin ${plugin} to ${to.version} (${r.plugin.from}); allowed ${to.allow.length === 0 ? "no added permission" : to.allow.join(", ")}`
+              : undefined,
+          );
+        }
         const body = parseStrict(updatePluginBody, request.body ?? "{}");
         if (!body) return bad();
         const r = await plugins.update(id, plugin, body.ref);
-        return answer(r, r.ok ? `updated plugin ${plugin} to ${r.plugin.from}` : undefined);
+        return answer(
+          r,
+          r.ok
+            ? r.plugin.update !== undefined
+              ? `found ${r.plugin.update.version} of plugin ${plugin}; not updated`
+              : `updated plugin ${plugin} to ${r.plugin.from}`
+            : undefined,
+        );
+      }
+      case "POST /v1/projects/{id}/plugins/{plugin}/permissions": {
+        const body = parseStrict(permissionsBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await plugins.permissions(id, plugin, body.off, caller()),
+          `set the permissions of plugin ${plugin}: ${body.off.length === 0 ? "all granted" : `off ${body.off.join(", ")}`}`,
+        );
       }
       case "POST /v1/projects/{id}/plugins/{plugin}/options": {
         const body = parseStrict(optionsBody, request.body);
@@ -3246,14 +3295,14 @@ export function createHandler(options: HandlerOptions): Handler {
       case "POST /v1/projects/{id}/plugins/{plugin}/trust": {
         const body = parseStrict(trustBody, request.body);
         if (!body) return bad();
-        const r = await plugins.trust(id, plugin, body.hashes, {
-          local: isLocalCall(request),
-          device: isLocal(device) ? "local" : device.id,
-        });
-        return answer(r, `trusted plugin ${plugin} (code ${body.hashes.tree.slice(0, 12)})`);
+        const r = await plugins.trust(id, plugin, body.hashes, caller(), body.off);
+        return answer(
+          r,
+          `trusted plugin ${plugin} (code ${body.hashes.tree.slice(0, 12)})${body.off?.length ? `; off ${body.off.join(", ")}` : ""}`,
+        );
       }
       case "POST /v1/projects/{id}/plugins/{plugin}/untrust":
-        return answer(await plugins.untrust(id, plugin), `untrusted plugin ${plugin}`);
+        return answer(await plugins.untrust(id, plugin, caller()), `untrusted plugin ${plugin}`);
       case "GET /v1/projects/{id}/plugins/doctor":
         return answer(await plugins.doctor(id));
       case "GET /v1/projects/{id}/plugins/{plugin}/auth":

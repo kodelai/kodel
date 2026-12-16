@@ -6,8 +6,8 @@
  *
  * Nothing here runs plugin code: adding fetches files and reads the manifest; trust records hashes.
  */
-import { mkdir, rename, rm, stat } from "node:fs/promises";
-import { dirname, relative, sep } from "node:path";
+import { mkdir, readFile, rename, rm, stat } from "node:fs/promises";
+import { dirname, join, relative, sep } from "node:path";
 import {
   defaultAutostart,
   KodelError,
@@ -25,9 +25,16 @@ import {
   type EffectivePolicies,
   effectivePolicies,
   formatFrom,
+  grownLines,
+  manifestChanges,
+  newestTag,
   type ObjectSchema,
+  type PermissionLine,
   type PluginFrom,
+  type PluginManifest,
   parseFrom,
+  parseSemver,
+  permissionLines,
   pluginKind,
   type TrustHashes,
   type TrustRecord,
@@ -37,7 +44,7 @@ import {
 import { ProjectSecrets } from "../project-secrets";
 import { projectHome, readProjectSettings, updateProjectSettings } from "../project-settings";
 import { resolveBase } from "../storage-paths";
-import { fetchGitSource } from "./git-source";
+import { fetchGitSource, remoteCommit, remoteTags } from "./git-source";
 import {
   type PolicyChange,
   readSourcePolicies,
@@ -120,7 +127,31 @@ export interface PluginStatus {
   labels?: boolean;
   /** Whether its tracker filters and orders (a selection, TASK-NXKZ); absent when unread. */
   query?: boolean;
+  /**
+   * Api 2 (part 4): what it may do, one line per permission, as the person granted it (`off` for one turned off).
+   * Absent for a plugin of api 1, whose lines are read from `summary`.
+   */
+  permissions?: PermissionLine[];
+  /** Api 2 (part 4): a newer version the node found, which the person may update to. */
+  update?: PluginUpdate;
 }
+
+/** A newer version of a plugin and what it changes: updating to it is the person's trust in it (decision 16). */
+export interface PluginUpdate {
+  version: string;
+  commit: string;
+  /** What changes besides the permissions. */
+  changes: string[];
+  /** The permissions it adds; each is granted only when the person allows it. */
+  grown: PermissionLine[];
+  /** Its CHANGELOG.md, cut to `CHANGELOG_LIMIT` characters. */
+  changelog?: string;
+  /** The tag of the version in use names another commit now: a warning, not an update. */
+  retagged?: boolean;
+}
+
+/** How much of a CHANGELOG.md the update shows. */
+export const CHANGELOG_LIMIT = 8_000;
 
 const entryOf = (source: TaskSourceSettings): PluginEntry => ({
   ...source,
@@ -188,6 +219,13 @@ export async function pluginStatuses(place: PluginPlace): Promise<PluginStatus[]
             : "changed";
       if (c.record && c.changed.length > 0) status.changed = c.changed;
       status.secrets = await place.secrets.status(c.manifest.env);
+      if (c.manifest.api === 2) {
+        status.permissions = permissionLines(c.manifest, c.record?.off ?? []);
+        if (status.state === "trusted" && c.record !== undefined) {
+          const update = await updateOf(place, id, c.manifest).catch(() => undefined);
+          if (update !== undefined) status.update = update;
+        }
+      }
     } catch (e) {
       if (!(e instanceof KodelError)) throw e;
       status.problem = { code: e.code, message: e.message };
@@ -366,7 +404,12 @@ export async function setPluginOptions(
 }
 
 /** Remove the plugin's source and its trust record; the project's secrets stay, they may serve others. */
-export async function removePluginSource(place: PluginPlace, id: string): Promise<void> {
+export async function removePluginSource(
+  place: PluginPlace,
+  id: string,
+  by: PolicyActor = "terminal",
+  now: Date = new Date(),
+): Promise<void> {
   const kind = pluginKind(id);
   await updateProjectSettings(place.home, (settings) => {
     if (!settings.tasks.sources.some((s) => s.kind === kind)) {
@@ -380,8 +423,15 @@ export async function removePluginSource(place: PluginPlace, id: string): Promis
         : settings.tasks.default_create;
     return { ...settings, tasks: { ...settings.tasks, sources, default_create: defaultCreate } };
   });
-  await place.store.removeTrust(place.project, id);
+  const had = await place.store.removeTrust(place.project, id);
   await removeSourcePolicies(place.base, place.project, kind);
+  if (had)
+    await place.store.audit(place.project, {
+      at: now.toISOString(),
+      plugin: id,
+      action: "remove",
+      by,
+    });
 }
 
 /** Trust the plugin as it is now (or exactly as it was shown: `shown`). */
@@ -391,9 +441,22 @@ export async function trustPluginSource(
   via: TrustVia,
   now: Date,
   shown?: TrustHashes,
+  /** Api 2: the permissions the person turns off as they trust it; those off before, when absent. */
+  off?: readonly string[],
 ): Promise<TrustRecord> {
   const source = await sourceOf(place, id);
-  const record = await place.store.trust(place.project, id, entryOf(source), via, now, shown);
+  const record = await place.store.trust(place.project, id, entryOf(source), via, now, shown, off);
+  await place.store.removeOffer(place.project, id);
+  await place.store.audit(place.project, {
+    at: now.toISOString(),
+    plugin: id,
+    action: "trust",
+    by: actorOf(via),
+    version: record.version,
+    from: record.from,
+    tree: record.hashes.tree,
+    ...(record.off === undefined ? {} : { off: record.off }),
+  });
   // From here the trust no longer pins the settings' policies: the node keeps them, from the values they had.
   await setSourcePolicies(
     place.base,
@@ -536,8 +599,333 @@ async function keepsLabels(place: PluginPlace, source: TaskSourceSettings): Prom
   }
 }
 
-export async function untrustPluginSource(place: PluginPlace, id: string): Promise<boolean> {
-  return place.store.removeTrust(place.project, id);
+export async function untrustPluginSource(
+  place: PluginPlace,
+  id: string,
+  by: PolicyActor = "terminal",
+  now: Date = new Date(),
+): Promise<boolean> {
+  const had = await place.store.removeTrust(place.project, id);
+  if (had)
+    await place.store.audit(place.project, {
+      at: now.toISOString(),
+      plugin: id,
+      action: "untrust",
+      by,
+    });
+  return had;
+}
+
+/** Who decided, as the audit names them. */
+export const actorOf = (via: TrustVia): PolicyActor =>
+  via.kind === "device" ? `device ${via.device}` : via.kind;
+
+/**
+ * A person's choice of which permissions of a trusted plugin of api 2 are off (`off` names every key that is off now;
+ * the others are granted). Takes effect at once: the processes started under the old trust stop (`stillTrusted`).
+ */
+export async function setPluginPermissions(
+  place: PluginPlace,
+  id: string,
+  off: readonly string[],
+  via: TrustVia,
+  now: Date,
+): Promise<PluginStatus> {
+  const source = await sourceOf(place, id);
+  const record = await place.store.setOff(place.project, id, entryOf(source), off, via, now);
+  await place.store.audit(place.project, {
+    at: now.toISOString(),
+    plugin: id,
+    action: "grant",
+    by: actorOf(via),
+    version: record.version,
+    tree: record.hashes.tree,
+    off: record.off ?? [],
+  });
+  return statusOf(place, id);
+}
+
+async function statusOf(place: PluginPlace, id: string): Promise<PluginStatus> {
+  const status = (await pluginStatuses(place)).find((s) => s.id === id);
+  if (!status) throw new KodelError("PLUGIN_NOT_FOUND", `plugin "${id}" cannot be read back`);
+  return status;
+}
+
+/** The update the node found for a trusted plugin, as the person reads it; none when it found none. */
+async function updateOf(
+  place: PluginPlace,
+  id: string,
+  current: PluginManifest,
+): Promise<PluginUpdate | undefined> {
+  const offer = await place.store.readOffer(place.project, id);
+  if (offer === undefined) return undefined;
+  if (offer.retagged) {
+    return { version: offer.version, commit: offer.commit, changes: [], grown: [], retagged: true };
+  }
+  const dir = place.store.sourceDir(id, parseFrom(offer.from));
+  const next = (await inspectPlugin(dir, id)).manifest;
+  const update: PluginUpdate = {
+    version: next.version,
+    commit: offer.commit,
+    changes: next.api === 2 ? manifestChanges(current, next) : [],
+    grown: next.api === 2 ? grownLines(current, next) : [],
+  };
+  if (current.version === next.version) {
+    update.changes.unshift("The code changed without a new version");
+  }
+  try {
+    const text = await readFile(join(dir, "CHANGELOG.md"), "utf8");
+    update.changelog =
+      text.length > CHANGELOG_LIMIT ? `${text.slice(0, CHANGELOG_LIMIT)}\n…` : text;
+  } catch {
+    // no changelog
+  }
+  return update;
+}
+
+/**
+ * Look for a newer version of a trusted git plugin of api 2 (`kodel plugin update`, Update in the window): a plugin
+ * that follows tags (a semver tag names the commit in use) is offered the newest tag above its version; one that
+ * follows a branch, the branch's newest commit (`ref`, else the remote's default branch). The new code is fetched and
+ * kept as an offer; nothing of it runs until the person updates to it. A tag of the version in use that names another
+ * commit now is a warning, never an update.
+ */
+export async function checkPluginUpdate(
+  place: PluginPlace,
+  id: string,
+  ref?: string,
+  now: Date = new Date(),
+): Promise<PluginStatus> {
+  const source = await sourceOf(place, id);
+  const from = parseFrom(source.from ?? "");
+  if (from.kind !== "git") {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `plugin "${id}" does not come from git; a change of its folder is trusted again as it is`,
+    );
+  }
+  const c = await place.store.inspect(place.project, id, entryOf(source), { api: "any" });
+  if (c.record === undefined || c.changed.length > 0) {
+    throw new KodelError(
+      "PLUGIN_UNTRUSTED",
+      `plugin "${id}" is not trusted as it is: trust it first, then look for updates`,
+      undefined,
+      { plugin: id },
+    );
+  }
+  const current = c.manifest.version;
+  let target = ref;
+  let retagged: string | undefined;
+  if (target === undefined) {
+    const tags = await remoteTags(from.url);
+    // It follows tags when a semver tag names the commit in use, or the tag of its version exists (rewritten or not).
+    const follows = tags.some(
+      (t) =>
+        parseSemver(t.name) !== undefined &&
+        (t.commit === from.commit || t.name.replace(/^v/, "") === current),
+    );
+    if (follows) {
+      target = newestTag(
+        current,
+        tags.map((t) => t.name),
+      );
+      if (target === undefined) {
+        const own = tags.find(
+          (t) => parseSemver(t.name) !== undefined && t.name.replace(/^v/, "") === current,
+        );
+        if (own !== undefined && own.commit !== from.commit) retagged = own.commit;
+      }
+    } else {
+      target = "HEAD";
+    }
+  }
+  if (retagged !== undefined) {
+    await place.store.writeOffer(place.project, {
+      v: 1,
+      plugin: id,
+      from: formatFrom({ ...from, commit: retagged }),
+      version: current,
+      commit: retagged,
+      ref: current,
+      found_at: now.toISOString(),
+      retagged: true,
+    });
+    return statusOf(place, id);
+  }
+  if (target === undefined) {
+    await place.store.removeOffer(place.project, id);
+    return statusOf(place, id);
+  }
+  const head = await remoteCommit(from.url, target).catch(() => undefined);
+  if (head === from.commit) {
+    await place.store.removeOffer(place.project, id);
+    return statusOf(place, id);
+  }
+  const commit = await fetchGitSource(place.store, id, from.url, target);
+  if (commit === from.commit) {
+    await place.store.removeOffer(place.project, id);
+    return statusOf(place, id);
+  }
+  const next: PluginFrom = { ...from, commit };
+  const manifest = (await inspectPlugin(place.store.sourceDir(id, next), id)).manifest;
+  if (manifest.id !== id) {
+    throw new KodelError(
+      "PLUGIN_INVALID",
+      `the new version of "${id}" is another plugin ("${manifest.id}")`,
+      undefined,
+      { plugin: id },
+    );
+  }
+  await place.store.writeOffer(place.project, {
+    v: 1,
+    plugin: id,
+    from: formatFrom(next),
+    version: manifest.version,
+    commit,
+    ref: target,
+    found_at: now.toISOString(),
+  });
+  return statusOf(place, id);
+}
+
+/** The person's update to the version the node offers, with the added permissions they allow. */
+export interface PluginUpdateChoice {
+  /** The version and commit the person was shown: the update is refused when the offer is another one now. */
+  version: string;
+  commit?: string;
+  /** The keys of the added permissions the person ticked; every other added one stays off. */
+  allow: readonly string[];
+}
+
+/**
+ * Update a trusted plugin to the version the node offers: the person's trust in it (decision 16). The source moves to
+ * the new commit and is trusted at once, with the person's cuts carried over and each added permission they did not
+ * tick left off. Refused when the offer is not what the person was shown, or names an added permission it lacks.
+ */
+export async function applyPluginUpdate(
+  place: PluginPlace,
+  id: string,
+  choice: PluginUpdateChoice,
+  via: TrustVia,
+  now: Date,
+): Promise<PluginStatus> {
+  const offer = await place.store.readOffer(place.project, id);
+  if (offer === undefined || offer.retagged) {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `there is no update of plugin "${id}" to take: look for one first (kodel plugin update ${id})`,
+      undefined,
+      { plugin: id },
+    );
+  }
+  if (
+    offer.version !== choice.version ||
+    (choice.commit !== undefined && choice.commit !== offer.commit)
+  ) {
+    throw new KodelError(
+      "PLUGIN_UNTRUSTED",
+      `the update of plugin "${id}" is not the one shown (now ${offer.version} at ${offer.commit.slice(0, 7)}); look at it again`,
+      undefined,
+      { plugin: id },
+    );
+  }
+  const source = await sourceOf(place, id);
+  const c = await place.store.inspect(place.project, id, entryOf(source), { api: "any" });
+  if (c.record === undefined || c.changed.length > 0) {
+    throw new KodelError(
+      "PLUGIN_UNTRUSTED",
+      `plugin "${id}" is not trusted as it is: trust it first`,
+      undefined,
+      { plugin: id },
+    );
+  }
+  const nextFrom = parseFrom(offer.from);
+  const next = (await inspectPlugin(place.store.sourceDir(id, nextFrom), id)).manifest;
+  if (next.version !== offer.version) {
+    throw new KodelError(
+      "PLUGIN_UNTRUSTED",
+      `the code of the update of "${id}" changed; look again`,
+    );
+  }
+  if (c.manifest.api !== 2 || next.api !== 2) {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `plugin "${id}" is of plugin api 1: move it to the new commit and trust it again`,
+      undefined,
+      { plugin: id },
+    );
+  }
+  const grown = grownLines(c.manifest, next).map((l) => l.key);
+  const stray = choice.allow.filter((k) => !grown.includes(k));
+  if (stray.length > 0) {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `the update of "${id}" adds no permission ${stray.map((k) => `"${k}"`).join(", ")}`,
+      undefined,
+      { plugin: id },
+    );
+  }
+  const withheld = grown.filter((k) => !choice.allow.includes(k));
+  const grantable = new Set(
+    permissionLines(next)
+      .filter((l) => l.kind !== "tools" && l.kind !== "step")
+      .map((l) => l.key),
+  );
+  const off = [
+    ...(c.record.off ?? []).filter((k) => grantable.has(k)),
+    ...withheld.filter((k) => grantable.has(k)),
+  ];
+  if (withheld.includes("tools:dynamic")) {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `the new version of "${id}" gives tools that are not fixed: it cannot run without that; allow it or stay on ${c.manifest.version}`,
+      undefined,
+      { plugin: id },
+    );
+  }
+  const kind = pluginKind(id);
+  const moved = { ...source, from: formatFrom(nextFrom) };
+  // The source moves and is trusted in one go: a reader in between sees the old trust no longer fitting, never the new
+  // code running untrusted.
+  await updateProjectSettings(place.home, (settings) => ({
+    ...settings,
+    tasks: {
+      ...settings.tasks,
+      sources: settings.tasks.sources.map((s) =>
+        s.kind === kind ? ({ ...s, from: moved.from } as TaskSourceSettings) : s,
+      ),
+    },
+  }));
+  let record: TrustRecord;
+  try {
+    record = await place.store.trust(place.project, id, entryOf(moved), via, now, undefined, off);
+  } catch (e) {
+    // The trust failed (the code changed under it): the source goes back to what the person trusted.
+    await updateProjectSettings(place.home, (settings) => ({
+      ...settings,
+      tasks: {
+        ...settings.tasks,
+        sources: settings.tasks.sources.map((s) =>
+          s.kind === kind ? ({ ...s, from: source.from } as TaskSourceSettings) : s,
+        ),
+      },
+    }));
+    throw e;
+  }
+  await place.store.removeOffer(place.project, id);
+  await place.store.audit(place.project, {
+    at: now.toISOString(),
+    plugin: id,
+    action: "update",
+    by: actorOf(via),
+    version: record.version,
+    from: record.from,
+    tree: record.hashes.tree,
+    ...(record.off === undefined ? {} : { off: record.off }),
+    allowed: [...choice.allow].sort(),
+    withheld,
+  });
+  return statusOf(place, id);
 }
 
 /**
