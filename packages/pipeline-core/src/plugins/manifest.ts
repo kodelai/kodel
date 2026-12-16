@@ -8,12 +8,40 @@
  */
 import { KodelError } from "../errors";
 import type { TaskAdapterCapabilities } from "../tasks";
+import {
+  CODE_HOST,
+  invalid,
+  isInsidePath,
+  isRecord,
+  MANIFEST_FILE,
+  PLUGIN_ID,
+  stringList,
+} from "./manifest-shared";
+import {
+  type PluginAuthDecl,
+  type PluginCheckDecl,
+  type PluginMeta,
+  type PluginStepDecl,
+  type PluginUi,
+  readManifestV2,
+} from "./manifest-v2";
 import { checkOptionsSchema, type ObjectSchema } from "./options-schema";
+import type { PluginPermissions } from "./patterns";
 
-export const MANIFEST_FILE = "kodel-plugin.json";
+export { isInsidePath, MANIFEST_FILE, PLUGIN_ID };
 
-/** The protocol majors this Kodel speaks with a plugin process. */
-export const PLUGIN_API_SUPPORTED = [1, 1] as const;
+/**
+ * The manifest versions (`"api"`) this Kodel reads: the version of the manifest and of the JS API (`host`, `ctx`) a
+ * plugin is written for. The protocol between kodel and the plugin process has its own version
+ * (`PLUGIN_PROTOCOL_SUPPORTED`).
+ */
+export const PLUGIN_API_SUPPORTED = [1, 2] as const;
+
+/**
+ * The manifest versions this Kodel also runs. Api 2 is read (and checked, and shown) before its runtime exists: a
+ * plugin of api 2 is refused at start, never run by the host of api 1.
+ */
+export const PLUGIN_API_RUNNABLE = [1, 1] as const;
 
 /** Every surface a manifest may name, in the order the trust summary lists them. */
 export const PLUGIN_SURFACES = ["tasks", "code", "tools", "events", "ui"] as const;
@@ -29,13 +57,9 @@ export const BUILT_SURFACES: readonly PluginSurface[] = ["tasks", "code", "tools
 export const PLUGIN_CREDENTIALS = ["github"] as const;
 export type PluginCredential = (typeof PLUGIN_CREDENTIALS)[number];
 
-export const PLUGIN_ID = /^[a-z][a-z0-9-]{1,30}$/;
 export const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,127}$/;
 const HOST =
   /^(\*\.)?[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)*(:\d{1,5})?$/;
-
-/** A host name of a code host, as a remote url names it: no wildcard, no port. */
-const CODE_HOST = /^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)+$/;
 
 export const MANIFEST_LIMITS = {
   bytes: 64 * 1024,
@@ -52,12 +76,35 @@ export interface PluginManifest {
   /** The module the plugin process imports, relative to the plugin's folder. */
   entry: string;
   description?: string;
-  /** The only variables the plugin process gets. */
+  /** Api 1: the only variables the plugin process gets. Always empty in api 2 (secrets are options). */
   env: string[];
-  /** Hosts it talks to: shown at trust, not enforced (Node has no network permission). */
+  /** Api 1: hosts it talks to, shown at trust, not enforced. Always empty in api 2 (`permissions.network`). */
   network: string[];
-  /** The node's sign-ins it asks for at run time (`host.credentials.get`); shown at trust. */
+  /** Api 1: the node's sign-ins it asks for (`host.credentials.get`). Always empty in api 2 (`auth`). */
   credentials: PluginCredential[];
+  /** Api 2: what the plugin needs of the node; `kodel` is the oldest Kodel it works on. */
+  requires?: { kodel: string };
+  /** Api 2: its name for people; the `id` is shown beside it. */
+  title?: string;
+  /** Api 2: everything the plugin may do, enforced by the node (`checkPermission`). */
+  permissions?: PluginPermissions;
+  /** Api 2: its sign-ins. */
+  auth?: PluginAuthDecl[];
+  /** Api 2: the process gives a list of tools that may change (`host.tools.dynamic`). */
+  dynamic_tools?: true;
+  /** Api 2: kinds of steps. */
+  steps?: PluginStepDecl[];
+  /** Api 2: kinds of checks. */
+  checks?: PluginCheckDecl[];
+  /** Api 2: views in the window. */
+  ui?: PluginUi;
+  /** Api 2: for people and the catalog. */
+  meta?: PluginMeta;
+  /**
+   * Api 2: what this kodel passed over or turned off (unknown keys of the display zone, unknown values of open
+   * enumerations), for `kodel plugin doctor`. Absent when there is none.
+   */
+  warnings?: string[];
   options?: ObjectSchema;
   tasks?: { capabilities: TaskAdapterCapabilities };
   /** A code host (`CodeHost`): the host names of the remotes it serves (`github.com`). */
@@ -80,6 +127,10 @@ export interface PluginToolDecl {
   read_only?: boolean;
   /** How long one call may take; 60 s when absent. */
   timeout_s?: number;
+  /** Api 2: given only where a tool list names it, never implicitly. */
+  explicit?: boolean;
+  /** Api 2: how many times one attempt of a step may call it; no limit when absent. */
+  per_attempt?: number;
 }
 
 export const PLUGIN_TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/;
@@ -163,24 +214,6 @@ const KNOWN_KEYS = new Set([
   ...PLUGIN_SURFACES,
 ]);
 
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
-
-const invalid = (id: string | undefined, issues: string[]) =>
-  new KodelError(
-    "PLUGIN_INVALID",
-    `the manifest${id ? ` of plugin "${id}"` : ""} cannot be used: ${issues.join("; ")}`,
-    issues,
-    { plugin: id ?? null, issues },
-  );
-
-/** A path inside the plugin's folder: relative, no `..`, no backslash, no drive. */
-export function isInsidePath(path: string): boolean {
-  if (path === "" || path.startsWith("/") || path.includes("\\") || /^[a-zA-Z]:/.test(path))
-    return false;
-  return path.split("/").every((part) => part !== ".." && part !== "");
-}
-
 function checkCapabilities(value: unknown, issues: string[]): TaskAdapterCapabilities | undefined {
   if (!isRecord(value)) {
     issues.push("tasks.capabilities must be an object");
@@ -233,37 +266,86 @@ function checkCapabilities(value: unknown, issues: string[]): TaskAdapterCapabil
   return caps;
 }
 
-function stringList(
-  key: string,
-  value: unknown,
-  max: number,
-  test: RegExp,
-  what: string,
-  issues: string[],
-): string[] {
-  if (value === undefined) return [];
-  if (!Array.isArray(value) || value.length > max) {
-    issues.push(`${key} must be a list of at most ${max} ${what}`);
-    return [];
+/** Top-level keys of api 2: a manifest that uses one is written for api 2 and must say so. */
+const API2_KEYS = [
+  "requires",
+  "title",
+  "permissions",
+  "auth",
+  "dynamic_tools",
+  "steps",
+  "checks",
+  "ui",
+  "author",
+  "homepage",
+  "repository",
+  "license",
+  "icon",
+  "categories",
+  "keywords",
+  "screenshots",
+] as const;
+
+/** The api 2 keys an api 1 manifest uses, at the top, in its tools and in its options. */
+function api2KeysOf(raw: Record<string, unknown>): string[] {
+  const found: string[] = API2_KEYS.filter((k) => raw[k] !== undefined);
+  if (Array.isArray(raw.tools)) {
+    for (const t of raw.tools) {
+      if (!isRecord(t)) continue;
+      for (const k of ["explicit", "per_attempt", "audience"]) {
+        if (t[k] !== undefined && !found.includes(`tools[].${k}`)) found.push(`tools[].${k}`);
+      }
+    }
   }
-  const out: string[] = [];
-  for (const item of value) {
-    if (typeof item !== "string" || !test.test(item)) {
-      issues.push(`${key}: ${JSON.stringify(item)} is not ${what}`);
-    } else if (out.includes(item)) {
-      issues.push(`${key}: ${item} is listed twice`);
-    } else out.push(item);
+  const props =
+    isRecord(raw.options) && isRecord(raw.options.properties) ? raw.options.properties : {};
+  for (const p of Object.values(props)) {
+    if (!isRecord(p)) continue;
+    for (const k of ["secret", "scope", "title"]) {
+      if (p[k] !== undefined && !found.includes(`options.${k}`)) found.push(`options.${k}`);
+    }
   }
-  return out;
+  return found;
+}
+
+/** A Kodel version as `requires.kodel` writes it: `0.4`, `0.4.1`, `1.0.0-beta.2`. */
+const KODEL_VERSION =
+  /^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})(?:\.(0|[1-9]\d{0,5}))?(?:-[0-9A-Za-z.-]{1,64})?$/;
+
+/**
+ * Compare two Kodel versions by MAJOR.MINOR.PATCH (a missing PATCH is 0). A pre-release counts as its release: a beta
+ * of 0.4 meets `requires.kodel: "0.4"`, since the betas are how a release is tried.
+ */
+export function compareKodelVersions(a: string, b: string): number | undefined {
+  const pa = KODEL_VERSION.exec(a);
+  const pb = KODEL_VERSION.exec(b);
+  if (!pa || !pb) return undefined;
+  for (const i of [1, 2, 3]) {
+    const d = Number(pa[i] ?? 0) - Number(pb[i] ?? 0);
+    if (d !== 0) return Math.sign(d);
+  }
+  return 0;
+}
+
+export interface ParseManifestOptions {
+  /**
+   * The version of this Kodel, to check `requires.kodel`. Without it the requirement is read and kept, not checked:
+   * every caller that installs or starts a plugin passes it.
+   */
+  kodel?: string;
 }
 
 /**
- * Parse and check a manifest. Every problem is collected and refused at once as `PLUGIN_INVALID`
- * with `details.issues`. A surface this Kodel does not build is refused by name, so a plugin written
- * for a later Kodel never half-loads.
+ * Parse and check a manifest, in two steps (plugin api 2, docs/plans/plugin_api_design.md, section 3).
+ *
+ * 1. The envelope: `id`, `api` (1 when absent) and `requires`. An `api` newer than this Kodel reads, or a
+ *    `requires.kodel` newer than this Kodel, is `PLUGIN_API_UNSUPPORTED` before anything else is read: a plugin
+ *    written for a later Kodel is told apart from a broken one.
+ * 2. The rest, by the rules of its `api`. Every problem is collected and refused at once as `PLUGIN_INVALID` with
+ *    `details.issues`.
  */
-export function parseManifest(text: string): PluginManifest {
-  if (text.length > MANIFEST_LIMITS.bytes) {
+export function parseManifest(text: string, opts: ParseManifestOptions = {}): PluginManifest {
+  if (new TextEncoder().encode(text).length > MANIFEST_LIMITS.bytes) {
     throw invalid(undefined, [`${MANIFEST_FILE} is larger than ${MANIFEST_LIMITS.bytes} bytes`]);
   }
   let raw: unknown;
@@ -277,7 +359,68 @@ export function parseManifest(text: string): PluginManifest {
   const id = typeof raw.id === "string" && PLUGIN_ID.test(raw.id) ? raw.id : undefined;
   if (id === undefined)
     issues.push("id must be 2-31 lower case letters, digits and -, starting with a letter");
+  const named = id ?? (typeof raw.id === "string" ? raw.id.slice(0, 64) : undefined);
 
+  const api = raw.api === undefined ? 1 : raw.api;
+  if (typeof api !== "number" || !Number.isInteger(api) || api < 1) {
+    throw invalid(id, [...issues, "api must be a whole number (2)"]);
+  }
+  const [low, high] = PLUGIN_API_SUPPORTED;
+  if (api > high) {
+    throw new KodelError(
+      "PLUGIN_API_UNSUPPORTED",
+      `plugin${named ? ` "${named}"` : ""} is written for plugin api ${api}; this kodel supports ${low}-${high}: update kodel`,
+      undefined,
+      { plugin: named ?? null, api, supported: [low, high] },
+    );
+  }
+  let requires: PluginManifest["requires"];
+  if (raw.requires !== undefined) {
+    const req = raw.requires;
+    if (!isRecord(req)) issues.push('requires must be an object: { "kodel": "0.4" }');
+    else {
+      for (const key of Object.keys(req)) {
+        if (key !== "kodel") issues.push(`requires.${key} is not a requirement this kodel knows`);
+      }
+      if (typeof req.kodel !== "string" || !KODEL_VERSION.test(req.kodel)) {
+        issues.push('requires.kodel must be a version of kodel: "0.4", "0.4.1"');
+      } else {
+        requires = { kodel: req.kodel };
+        if (opts.kodel !== undefined && (compareKodelVersions(opts.kodel, req.kodel) ?? -1) < 0) {
+          throw new KodelError(
+            "PLUGIN_API_UNSUPPORTED",
+            `plugin${named ? ` "${named}"` : ""} needs kodel ${req.kodel} or newer; this is kodel ${opts.kodel}: update kodel`,
+            undefined,
+            { plugin: named ?? null, requires: req.kodel, kodel: opts.kodel },
+          );
+        }
+      }
+    }
+  }
+  if (api === 1) {
+    const v2 = api2KeysOf(raw);
+    if (v2.length > 0) {
+      throw invalid(id, [
+        `this manifest uses "api": 2 keys (${v2.join(", ")}): ${raw.api === undefined ? "add" : "set"} "api": 2`,
+      ]);
+    }
+    return readManifestV1(raw, id, issues);
+  }
+  const warnings: string[] = [];
+  const body = readManifestV2(raw, id, issues, warnings);
+  if (issues.length > 0) throw invalid(id, issues, warnings);
+  const manifest: PluginManifest = { id: id as string, api, ...body };
+  if (requires) manifest.requires = requires;
+  if (warnings.length > 0) manifest.warnings = warnings;
+  return manifest;
+}
+
+/** The body of a manifest of api 1, read as it always was. */
+function readManifestV1(
+  raw: Record<string, unknown>,
+  id: string | undefined,
+  issues: string[],
+): PluginManifest {
   for (const key of Object.keys(raw)) {
     if (!KNOWN_KEYS.has(key)) issues.push(`"${key}" is not a key of a plugin manifest`);
   }
@@ -294,9 +437,6 @@ export function parseManifest(text: string): PluginManifest {
   if (typeof version !== "string" || version === "" || version.length > MANIFEST_LIMITS.version) {
     issues.push("version must be text");
   }
-  const api = raw.api;
-  if (typeof api !== "number" || !Number.isInteger(api) || api < 1)
-    issues.push("api must be a whole number");
   const entry = raw.entry;
   if (typeof entry !== "string" || !isInsidePath(entry) || !/\.(m?js|ts|mts)$/.test(entry)) {
     issues.push("entry must be a .js, .mjs, .ts or .mts file inside the plugin's folder");
@@ -373,7 +513,7 @@ export function parseManifest(text: string): PluginManifest {
   const manifest: PluginManifest = {
     id: id as string,
     version: version as string,
-    api: api as number,
+    api: 1,
     entry: entry as string,
     env,
     network,
@@ -391,13 +531,16 @@ export function parseManifest(text: string): PluginManifest {
 export const manifestSurfaces = (m: PluginManifest): PluginSurface[] =>
   PLUGIN_SURFACES.filter((s) => (m as unknown as Record<string, unknown>)[s] !== undefined);
 
-/** Refuse an `api` outside the host's range, naming both. */
+/**
+ * Refuse to run a plugin whose `api` this Kodel reads but does not run yet (`PLUGIN_API_RUNNABLE`), naming both:
+ * called before a plugin process starts, so a plugin of api 2 is never run by the host of api 1.
+ */
 export function checkApi(m: PluginManifest): void {
-  const [low, high] = PLUGIN_API_SUPPORTED;
+  const [low, high] = PLUGIN_API_RUNNABLE;
   if (m.api < low || m.api > high) {
     throw new KodelError(
       "PLUGIN_API_UNSUPPORTED",
-      `plugin "${m.id}" speaks plugin api ${m.api}; this kodel supports ${low === high ? low : `${low}-${high}`}`,
+      `plugin "${m.id}" is written for plugin api ${m.api}; this kodel runs plugin api ${low === high ? low : `${low}-${high}`} so far`,
       undefined,
       { plugin: m.id, api: m.api, supported: [low, high] },
     );

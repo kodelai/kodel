@@ -22,6 +22,7 @@ import {
   type ProcessSandbox,
 } from "@kodel-ai/pipeline-core";
 import {
+  checkApi,
   PLUGIN_VERSION_REF,
   type PluginManifest,
   validateOptions,
@@ -146,6 +147,7 @@ export async function connectToolsPlugin(input: PluginConnectInput): Promise<Mcp
   const { mkdir } = await import("node:fs/promises");
   await mkdir(store.storageDir(input.id), { recursive: true, mode: 0o700 });
   const manifest = inspected.manifest;
+  checkApi(manifest);
   const values = await input.secrets(manifest.env);
   const proc = new PluginProcess({
     plugin: input.id,
@@ -300,6 +302,7 @@ export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult>
       await writeFile(copied, await readFile(hostScript));
       hostScript = copied;
     }
+    checkApi(manifest);
     const proc = new PluginProcess({
       plugin: manifest.id,
       hostScript,

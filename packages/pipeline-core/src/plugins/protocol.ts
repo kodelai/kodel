@@ -74,6 +74,12 @@ export type RpcResponse =
   | { jsonrpc: "2.0"; id: number; result: unknown }
   | { jsonrpc: "2.0"; id: number; error: RpcError };
 
+/**
+ * The versions of the private protocol between kodel and a plugin process: its own, not the manifest's `api` (a
+ * plugin author never sees it). `initialize` sends the newest; the process answers the one it speaks.
+ */
+export const PLUGIN_PROTOCOL_SUPPORTED = [1, 1] as const;
+
 export interface InitializeParams {
   api: number;
   options: Record<string, unknown>;

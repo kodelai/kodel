@@ -27,6 +27,7 @@ import {
   redactText,
 } from "@kodel-ai/pipeline-core";
 import {
+  checkApi,
   MANIFEST_FILE,
   manifestSurfaces,
   parseFrom,
@@ -112,6 +113,7 @@ class PluginCodeHostAdapter implements OpenedCodeHost {
     if (this.proc?.alive) return this.proc;
     if (this.starting) return this.starting;
     this.starting = (async () => {
+      checkApi(this.p.manifest);
       const env = await this.o.secrets.valuesFor(this.p.manifest.env, this.o.env);
       this.secretValues = Object.values(env);
       const api = (this.o.env ?? process.env)[GITHUB_API_ENV];

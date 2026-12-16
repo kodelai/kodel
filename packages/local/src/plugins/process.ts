@@ -12,8 +12,8 @@ import {
   HOST_METHODS,
   type InitializeResult,
   MAX_HOST_CALLS,
-  PLUGIN_API_SUPPORTED,
   PLUGIN_CODE_CODES,
+  PLUGIN_PROTOCOL_SUPPORTED,
   PLUGIN_TASK_CODES,
   PROTOCOL_LIMITS,
   type ProjectRepo,
@@ -219,7 +219,7 @@ export class PluginProcess {
       result = (await this.request(
         "initialize",
         {
-          api: PLUGIN_API_SUPPORTED[1],
+          api: PLUGIN_PROTOCOL_SUPPORTED[1],
           options: o.options,
           surfaces: o.surfaces,
           ...(o.serve === undefined ? {} : { serve: o.serve }),
@@ -238,13 +238,17 @@ export class PluginProcess {
       throw error;
     }
     const api = (result as { api?: unknown } | undefined)?.api;
-    if (typeof api !== "number" || api < PLUGIN_API_SUPPORTED[0] || api > PLUGIN_API_SUPPORTED[1]) {
+    if (
+      typeof api !== "number" ||
+      api < PLUGIN_PROTOCOL_SUPPORTED[0] ||
+      api > PLUGIN_PROTOCOL_SUPPORTED[1]
+    ) {
       this.kill("it answered initialize with an api this kodel does not speak");
       throw new KodelError(
         "PLUGIN_API_UNSUPPORTED",
-        `plugin "${o.plugin}" answered with api ${String(api)}; this kodel supports ${PLUGIN_API_SUPPORTED.join("-")}`,
+        `plugin "${o.plugin}" answered with api ${String(api)}; this kodel supports ${PLUGIN_PROTOCOL_SUPPORTED.join("-")}`,
         undefined,
-        { plugin: o.plugin, api, supported: [...PLUGIN_API_SUPPORTED] },
+        { plugin: o.plugin, api, supported: [...PLUGIN_PROTOCOL_SUPPORTED] },
       );
     }
     this.provides = result?.provides ?? {};
