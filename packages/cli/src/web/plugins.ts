@@ -9,14 +9,17 @@
 import {
   addPluginSource,
   closeTaskService,
+  createPluginAuth,
   locateProject,
   NodeSecrets,
   openDraftTaskService,
   openTaskService,
+  type PluginAuth,
   type PluginDoctorReport,
   type PluginPlace,
   type PluginStatus,
   parseFromSafe,
+  pluginAuthValues,
   pluginDoctor,
   pluginPlace,
   pluginStatuses,
@@ -33,6 +36,7 @@ import {
   setSuppliedVariables,
   setTaskSourcePolicies,
   setWithheldVariables,
+  sourceManifestOf,
   sourcePolicyViews,
   suppliedValuesOf,
   trustPluginSource,
@@ -56,7 +60,7 @@ import {
   selectionOf,
   type TaskSourcePolicy,
 } from "@kodel-ai/pipeline-core/node";
-import type { TrustHashes, TrustVia } from "@kodel-ai/pipeline-core/plugins";
+import type { PluginManifest, TrustHashes, TrustVia } from "@kodel-ai/pipeline-core/plugins";
 import type { AdminResult } from "./admin";
 
 export interface PluginsView {
@@ -186,6 +190,11 @@ export interface NodePlugins {
     source: string,
     selection: StoredSelection | undefined,
   ): Promise<AdminResult<{ source: SourcePolicyView }>>;
+  /**
+   * The secrets and sign-ins of the plugins of api 2 (docs/plans/plugin_api_design.md, sections 5 and 6): the
+   * person's calls (`view`, `setSecret`, `signIn`, …) and what the runtime asks while a plugin works.
+   */
+  auth: PluginAuth;
 }
 
 /** How long a count of the form is kept, and how many are kept at most. */
@@ -262,6 +271,8 @@ export async function refreshWithheldVariables(
     ...node,
     ...voice,
     ...(github === undefined ? [] : [github.token]),
+    // And the secrets and tokens of the plugins of api 2.
+    ...(await pluginAuthValues(base)),
   ]);
 }
 
@@ -401,6 +412,21 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
       }
     });
   const changed = () => refreshWithheldVariables(o.base, o.env).catch(() => undefined);
+  /** The manifest of a task source's plugin of the project, read as data from its source. */
+  const manifestOf = async (
+    plugin: string,
+    project: string,
+  ): Promise<PluginManifest | undefined> => {
+    const p = await place(project);
+    return p === undefined ? undefined : sourceManifestOf(p, plugin);
+  };
+  const auth = createPluginAuth({
+    base: o.base,
+    manifestOf,
+    changed: async () => {
+      await changed();
+    },
+  });
   const guarded = async <T>(project: string, work: (p: PluginPlace) => Promise<AdminResult<T>>) => {
     try {
       const p = await place(project);
@@ -609,6 +635,7 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
       }),
     doctor: (project) =>
       guarded(project, async (p) => ({ ok: true, doctor: await pluginDoctor(p, { env: o.env }) })),
+    auth,
     policies: (project, source, body, by) =>
       guarded(project, async (p) => ({
         ok: true,

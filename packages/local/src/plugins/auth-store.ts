@@ -27,7 +27,10 @@ const PLUGIN_ID = /^[a-z][a-z0-9-]{0,63}$/;
 
 export const pluginAuthDir = (base: string, plugin: string): string => {
   if (!PLUGIN_ID.test(plugin)) {
-    throw new KodelError("INVALID_ARGUMENTS", `${JSON.stringify(plugin)} is not the id of a plugin`);
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `${JSON.stringify(plugin)} is not the id of a plugin`,
+    );
   }
   return join(base, "secrets", "plugins", plugin);
 };
@@ -108,7 +111,9 @@ export class PluginAuthStore {
 
   /** Read, change and write the sign-ins under the lock. `f` returns `{ write: false }` to leave the file as it is. */
   changeSignIns<T>(
-    f: (r: PluginSignInsRecord) => Promise<{ value: T; write: boolean }> | { value: T; write: boolean },
+    f: (
+      r: PluginSignInsRecord,
+    ) => Promise<{ value: T; write: boolean }> | { value: T; write: boolean },
   ): Promise<T> {
     return this.locked(this.signInsFile, async () => {
       const r = await this.readSignIns();

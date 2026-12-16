@@ -38,7 +38,10 @@ const deviceAnswer = z.object({
 
 const tokenAnswer = z.object({
   access_token: word,
-  token_type: z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,31}$/).optional(),
+  token_type: z
+    .string()
+    .regex(/^[A-Za-z][A-Za-z0-9_-]{0,31}$/)
+    .optional(),
   expires_in: z.number().int().positive().optional(),
   refresh_token: word.optional(),
   scope: z.string().max(4096).optional(),

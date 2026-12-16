@@ -83,6 +83,24 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/{id}/plugins/{plugin}/options"),
     json("POST", "/v1/projects/{id}/plugins/{plugin}/trust"),
     json("POST", "/v1/projects/{id}/plugins/{plugin}/untrust"),
+    json("GET", "/v1/projects/{id}/plugins/{plugin}/auth"),
+    json("POST", "/v1/projects/{id}/plugins/{plugin}/secrets"),
+    json(
+        "DELETE",
+        "/v1/projects/{id}/plugins/{plugin}/secrets/{field}",
+    ),
+    json(
+        "POST",
+        "/v1/projects/{id}/plugins/{plugin}/sign-ins/{name}/start",
+    ),
+    json(
+        "POST",
+        "/v1/projects/{id}/plugins/{plugin}/sign-ins/{name}/sign-out",
+    ),
+    json(
+        "POST",
+        "/v1/projects/{id}/plugins/{plugin}/sign-ins/{name}/client",
+    ),
     // The node's MCP connectors (TASK-YX58): its catalog, approvals, secrets, a project's grants.
     json("GET", "/v1/node/connectors"),
     json("POST", "/v1/node/connectors"),

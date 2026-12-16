@@ -103,7 +103,8 @@ function cannotRead(what: string, raw: unknown, version: number): never {
 function readSecret(raw: unknown): StoredPluginSecret | undefined {
   if (!isObject(raw)) return undefined;
   const { value, set_by, set_at } = raw;
-  if (typeof value !== "string" || value === "" || value.length > PLUGIN_SECRET_MAX) return undefined;
+  if (typeof value !== "string" || value === "" || value.length > PLUGIN_SECRET_MAX)
+    return undefined;
   if (!isWho(set_by) || !isTime(set_at)) return undefined;
   return { value, set_by, set_at };
 }
@@ -141,7 +142,11 @@ const sorted = <T>(o: Record<string, T>): Record<string, T> =>
 
 /** The text of the record: keys in a fixed order, so the same record is always the same bytes. */
 export function encodePluginSecrets(r: PluginSecretsRecord): string {
-  const secret = (s: StoredPluginSecret) => ({ value: s.value, set_by: s.set_by, set_at: s.set_at });
+  const secret = (s: StoredPluginSecret) => ({
+    value: s.value,
+    set_by: s.set_by,
+    set_at: s.set_at,
+  });
   const map = (m: Record<string, StoredPluginSecret>) =>
     Object.fromEntries(Object.entries(sorted(m)).map(([k, s]) => [k, secret(s)]));
   const projects = Object.fromEntries(
@@ -160,16 +165,24 @@ function readSignIn(raw: unknown): StoredSignIn | undefined {
     return undefined;
   }
   if (typeof r.client_id !== "string" || !TOKEN_WORD.test(r.client_id)) return undefined;
-  if (typeof r.token_url !== "string" || oauthUrlProblem(r.token_url) !== undefined) return undefined;
-  if (!Array.isArray(r.scopes) || !r.scopes.every((s) => typeof s === "string" && TOKEN_WORD.test(s))) {
+  if (typeof r.token_url !== "string" || oauthUrlProblem(r.token_url) !== undefined)
+    return undefined;
+  if (
+    !Array.isArray(r.scopes) ||
+    !r.scopes.every((s) => typeof s === "string" && TOKEN_WORD.test(s))
+  ) {
     return undefined;
   }
   if (!isWho(r.set_by) || !isTime(r.set_at)) return undefined;
-  if (r.refresh_token !== undefined && (typeof r.refresh_token !== "string" || !TOKEN_WORD.test(r.refresh_token))) {
+  if (
+    r.refresh_token !== undefined &&
+    (typeof r.refresh_token !== "string" || !TOKEN_WORD.test(r.refresh_token))
+  ) {
     return undefined;
   }
   if (r.expires_at !== undefined && !isTime(r.expires_at)) return undefined;
-  if (r.account !== undefined && (typeof r.account !== "string" || r.account.length > 200)) return undefined;
+  if (r.account !== undefined && (typeof r.account !== "string" || r.account.length > 200))
+    return undefined;
   return {
     access_token: r.access_token,
     token_type: r.token_type,
@@ -187,7 +200,8 @@ function readSignIn(raw: unknown): StoredSignIn | undefined {
 function readClient(raw: unknown): StoredSignInClient | undefined {
   if (!isObject(raw)) return undefined;
   const { client_id, client_secret, set_by, set_at } = raw;
-  if (client_id !== undefined && (typeof client_id !== "string" || !TOKEN_WORD.test(client_id))) return undefined;
+  if (client_id !== undefined && (typeof client_id !== "string" || !TOKEN_WORD.test(client_id)))
+    return undefined;
   if (
     client_secret !== undefined &&
     (typeof client_secret !== "string" || !TOKEN_WORD.test(client_secret))
@@ -248,7 +262,9 @@ export function encodePluginSignIns(r: PluginSignInsRecord): string {
   const body = {
     v: r.v,
     plugin: r.plugin,
-    sign_ins: Object.fromEntries(Object.entries(sorted(r.sign_ins)).map(([k, s]) => [k, signIn(s)])),
+    sign_ins: Object.fromEntries(
+      Object.entries(sorted(r.sign_ins)).map(([k, s]) => [k, signIn(s)]),
+    ),
     clients: Object.fromEntries(Object.entries(sorted(r.clients)).map(([k, c]) => [k, client(c)])),
   };
   return `${JSON.stringify(body, null, 2)}\n`;
@@ -268,7 +284,8 @@ export function oauthUrlProblem(url: string): string | undefined {
     return `${url} is not an address`;
   }
   if (u.protocol !== "https:") return `${url}: a sign-in goes over https only`;
-  if (u.username !== "" || u.password !== "") return `${url}: an address of a sign-in carries no user`;
+  if (u.username !== "" || u.password !== "")
+    return `${url}: an address of a sign-in carries no user`;
   if (isInternalHost(u.hostname)) return `${url}: an internal address is never a sign-in's`;
   return undefined;
 }
@@ -371,7 +388,10 @@ export function authWaits(manifest: PluginManifest, state: AuthState): AuthWait[
 }
 
 /** The scope of a secret field: `node` unless the schema says `project`. */
-export function secretScope(manifest: PluginManifest, field: string): "node" | "project" | undefined {
+export function secretScope(
+  manifest: PluginManifest,
+  field: string,
+): "node" | "project" | undefined {
   const prop = manifest.options?.properties[field];
   if (prop === undefined || prop.type === "array" || prop.secret !== true) return undefined;
   return prop.scope === "project" ? "project" : "node";

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { KodelError } from "../src";
+import type { KodelError } from "../src";
 import {
   authWaits,
   decodePluginSecrets,
@@ -48,11 +48,22 @@ const manifest = (extra: Record<string, unknown> = {}): PluginManifest =>
           client_id: "kodel-weather",
         },
         { name: "github", provider: "github", required: true },
-        { name: "later", provider: "oauth2", flows: ["code"], required: false,
+        {
+          name: "later",
+          provider: "oauth2",
+          flows: ["code"],
+          required: false,
           authorize_url: "https://auth.weather.example.com/authorize",
-          token_url: "https://auth.weather.example.com/token" },
+          token_url: "https://auth.weather.example.com/token",
+        },
       ],
-      tools: [{ name: "forecast", description: "The forecast.", input: { type: "object", properties: {} } }],
+      tools: [
+        {
+          name: "forecast",
+          description: "The forecast.",
+          input: { type: "object", properties: {} },
+        },
+      ],
       ...extra,
     }),
   );
@@ -78,7 +89,10 @@ describe("papi2auth: the records of secrets and sign-ins", () => {
     const newer = () => decodePluginSecrets({ v: 2, plugin: "weather" }, "weather");
     expect(newer).toThrow(/version 2: upgrade kodel/);
     const bad = () =>
-      decodePluginSecrets({ v: 1, plugin: "weather", node: { t: { value: 1 } }, projects: {} }, "weather");
+      decodePluginSecrets(
+        { v: 1, plugin: "weather", node: { t: { value: 1 } }, projects: {} },
+        "weather",
+      );
     expect(bad).toThrow(/cannot be read/);
     try {
       bad();
@@ -86,7 +100,9 @@ describe("papi2auth: the records of secrets and sign-ins", () => {
       expect((e as KodelError).code).toBe("UNSUPPORTED_FORMAT");
     }
     // A record of another plugin is never read as this one's.
-    expect(() => decodePluginSecrets({ v: 1, plugin: "other", node: {}, projects: {} }, "weather")).toThrow();
+    expect(() =>
+      decodePluginSecrets({ v: 1, plugin: "other", node: {}, projects: {} }, "weather"),
+    ).toThrow();
   });
 
   test("papi2auth_sign_ins_record_round_trips", () => {
@@ -179,8 +195,14 @@ describe("papi2auth: the rules", () => {
     const m = manifest({
       auth: [
         { name: "sso", provider: "saml", required: true },
-        { name: "code_only", provider: "oauth2", flows: ["code"], required: true,
-          authorize_url: "https://a.example.com/authorize", token_url: "https://a.example.com/token" },
+        {
+          name: "code_only",
+          provider: "oauth2",
+          flows: ["code"],
+          required: true,
+          authorize_url: "https://a.example.com/authorize",
+          token_url: "https://a.example.com/token",
+        },
       ],
     });
     const waits = authWaits(m, { secretSet: () => true, signedIn: () => true });

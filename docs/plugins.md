@@ -360,6 +360,41 @@ with a token (`docs/web.md`), or add one yourself: `git config credential.https:
 Later, not now: a GitHub App in place of the OAuth sign-in, references to an outside vault
 (`op://`, `vault://`), and a value encrypted to the node's key behind a TLS proxy.
 
+## Secrets and sign-ins of a plugin of api 2
+
+A plugin of `"api": 2` (docs/plans/plugin_api_design.md, sections 5 and 6) declares its secrets as option fields
+with `"secret": true` and its sign-ins in `auth`; it has no `env`. The node keeps both, and the plugin never sees how:
+
+- **Secrets by scope.** `<state base>/secrets/plugins/<id>/options.json`, mode 0600: a field of `"scope": "node"` (the
+  default) has one value for every project of the node, a field of `"scope": "project"` one per project (by its id in
+  the node's registry). The value is written, never read back: the window and `kodel plugin options <id>` show who set
+  it and when. The plugin gets it in `ctx.options` like any option; a secret written into the project's settings by
+  hand is never taken.
+- **Sign-ins.** A sign-in of `provider: oauth2` is run by the node, never by the plugin, with a flow of `flows` this
+  kodel knows: the device flow (RFC 8628) today. A way the node does not know is no error of the manifest; when none of
+  `flows` is one it knows, the plugin's screen says the sign-in comes in a later version. Every address of a sign-in is
+  `https`, never an internal one, and the page the service sends the person to (`verification_uri`) must be on one of
+  the sign-in's own hosts of the manifest, else the sign-in is refused. The tokens are kept in
+  `<state base>/secrets/plugins/<id>/sign-ins.json`, mode 0600, one per node, and renewed with the refresh token five
+  minutes before they expire; **Sign out** removes them. The manifest's `client_id` is the default: a person sets their
+  own OAuth app (client id and, if it needs one, a secret) for the sign-in.
+- **The node's GitHub sign-in** (`provider: github`) is the one the node already has (`docs/daemon.md`, "Connect
+  GitHub"). The plugin never gets that token: `fetch(url, { auth: "github" })` has the node add the header, and only
+  for `github.com`, `api.github.com` and `uploads.github.com` over https; any other host is refused, and
+  `ctx.auth.token("github")` is `PLUGIN_PERMISSION_DENIED`.
+- **Required.** A required secret that is not set, or a required sign-in the person has not signed in to, keeps the
+  plugin from starting: its screen says what it waits for.
+- **Redacted.** Every secret and token value kept here is redacted like a project's secret, from the moment it is set
+  or renewed.
+
+The node's API (`docs/web.md`): `GET /v1/projects/{id}/plugins/{plugin}/auth` (the secrets and sign-ins, never a
+value, and what the plugin waits for), `POST …/secrets` (`{ field, value }`) and `DELETE …/secrets/{field}`,
+`POST …/sign-ins/{name}/start` (the code and the page to enter it on; ask `…/auth` again to see how it went),
+`POST …/sign-ins/{name}/sign-out` and `POST …/sign-ins/{name}/client` (`{ client_id?, client_secret? }`, `null` takes
+one away). In a terminal on the node: `kodel plugin options <id>` lists them, and
+`kodel plugin options <id> --set-secret <field>` asks the value without showing it (or reads it from piped input);
+`--rm-secret <field>` removes one.
+
 ## Writing a plugin
 
 ```text

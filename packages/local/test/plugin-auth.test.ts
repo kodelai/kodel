@@ -3,13 +3,13 @@ import { cp, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type KodelError } from "@kodel-ai/pipeline-core";
+import type { KodelError } from "@kodel-ai/pipeline-core";
 import { type PluginManifest, parseManifest } from "@kodel-ai/pipeline-core/plugins";
 import {
   answerAuthCall,
   createPluginAuth,
-  PluginAuthStore,
   type PluginAuth,
+  PluginAuthStore,
   pluginAuthValues,
   writeGitHubCredential,
 } from "../src";
@@ -48,7 +48,13 @@ const weather = (auth?: unknown[]): PluginManifest =>
         },
         { name: "github", provider: "github" },
       ],
-      tools: [{ name: "forecast", description: "The forecast.", input: { type: "object", properties: {} } }],
+      tools: [
+        {
+          name: "forecast",
+          description: "The forecast.",
+          input: { type: "object", properties: {} },
+        },
+      ],
     }),
   );
 
@@ -89,7 +95,10 @@ afterEach(async () => {
   await rm(base, { recursive: true, force: true });
 });
 
-const make = (fetchImpl?: typeof fetch, extra: Partial<Parameters<typeof createPluginAuth>[0]> = {}) =>
+const make = (
+  fetchImpl?: typeof fetch,
+  extra: Partial<Parameters<typeof createPluginAuth>[0]> = {},
+) =>
   createPluginAuth({
     base,
     manifestOf: async (plugin) => (plugin === manifest.id ? manifest : undefined),
@@ -147,7 +156,10 @@ describe("papi2auth: the secret store", () => {
     const auth = make();
     expect((await auth.setSecret("weather", "p1", "token", "node-value", "local")).ok).toBe(true);
     const set = await auth.setSecret("weather", "p1", "team_token", "p1-value", "device d9");
-    expect(set).toMatchObject({ ok: true, secret: { field: "team_token", scope: "project", set: true, set_by: "device d9" } });
+    expect(set).toMatchObject({
+      ok: true,
+      secret: { field: "team_token", scope: "project", set: true, set_by: "device d9" },
+    });
     expect(JSON.stringify(set)).not.toContain("p1-value");
     // Another project has the node's field and not this project's.
     expect(await auth.options("weather", "p2", { space: "ENG" })).toEqual({
@@ -201,7 +213,10 @@ describe("papi2auth: the secret store", () => {
     await auth.setSecret("weather", "p1", "team_token", "w", "local");
     expect((await auth.waits("weather", "p1")).map((w) => w.name)).toEqual(["account"]);
     // The project's field is the project's: another project still waits for it.
-    expect((await auth.waits("weather", "p2")).map((w) => w.name)).toEqual(["team_token", "account"]);
+    expect((await auth.waits("weather", "p2")).map((w) => w.name)).toEqual([
+      "team_token",
+      "account",
+    ]);
   });
 });
 
@@ -240,7 +255,12 @@ describe("papi2auth: the device flow", () => {
     const flow = await auth.signIn("weather", "p1", "account", "device d1");
     expect(flow).toMatchObject({
       ok: true,
-      flow: { state: "waiting", plugin: "weather", host: "auth.weather.example.com", user_code: "WDJB-MJHT" },
+      flow: {
+        state: "waiting",
+        plugin: "weather",
+        host: "auth.weather.example.com",
+        user_code: "WDJB-MJHT",
+      },
     });
     await auth.settled();
     expect(svc.calls[0]?.form).toEqual({ client_id: "kodel-weather", scope: "forecast:read" });
@@ -253,7 +273,9 @@ describe("papi2auth: the device flow", () => {
     const account = view.auth.sign_ins.find((s) => s.name === "account");
     expect(account).toMatchObject({ signed_in: true, flows: ["device"], flow: { state: "done" } });
     expect(JSON.stringify(view)).not.toContain("acc-1");
-    expect(await auth.header("weather", "p1", "account", "https://api.weather.example.com/v1")).toEqual({
+    expect(
+      await auth.header("weather", "p1", "account", "https://api.weather.example.com/v1"),
+    ).toEqual({
       authorization: "Bearer acc-1",
     });
     expect(await auth.token("weather", "p1", "account")).toBe("acc-1");
@@ -274,7 +296,10 @@ describe("papi2auth: the device flow", () => {
   });
 
   test("papi2auth_denied_and_expired_sign_ins_end_without_a_token", async () => {
-    const denied = service({ [DEVICE]: [started()], [TOKEN]: [{ status: 400, body: { error: "access_denied" } }] });
+    const denied = service({
+      [DEVICE]: [started()],
+      [TOKEN]: [{ status: 400, body: { error: "access_denied" } }],
+    });
     const auth = make(denied.fetch);
     await auth.signIn("weather", "p1", "account", "local");
     await auth.settled();
@@ -302,25 +327,52 @@ describe("papi2auth: the device flow", () => {
   });
 
   test("papi2auth_the_person_s_client_id_replaces_the_manifest_s", async () => {
-    const svc = service({ [DEVICE]: [started()], [TOKEN]: [{ status: 400, body: { error: "expired_token" } }] });
+    const svc = service({
+      [DEVICE]: [started()],
+      [TOKEN]: [{ status: 400, body: { error: "expired_token" } }],
+    });
     const auth = make(svc.fetch);
-    const set = await auth.setClient("weather", "p1", "account", { client_id: "acme", client_secret: "shh" }, "local");
-    expect(set).toMatchObject({ ok: true, sign_in: { client_id: "acme", client_overridden: true, client_secret_set: true } });
+    const set = await auth.setClient(
+      "weather",
+      "p1",
+      "account",
+      { client_id: "acme", client_secret: "shh" },
+      "local",
+    );
+    expect(set).toMatchObject({
+      ok: true,
+      sign_in: { client_id: "acme", client_overridden: true, client_secret_set: true },
+    });
     expect(JSON.stringify(set)).not.toContain("shh");
     await auth.signIn("weather", "p1", "account", "local");
     await auth.settled();
     expect(svc.calls[0]?.form).toMatchObject({ client_id: "acme", client_secret: "shh" });
     expect(await pluginAuthValues(base)).toContain("shh");
-    await auth.setClient("weather", "p1", "account", { client_id: null, client_secret: null }, "local");
+    await auth.setClient(
+      "weather",
+      "p1",
+      "account",
+      { client_id: null, client_secret: null },
+      "local",
+    );
     const view = await auth.view("weather", "p1");
     if (!view.ok) throw new Error(view.message);
-    expect(view.auth.sign_ins[0]).toMatchObject({ client_id: "kodel-weather", client_overridden: false });
+    expect(view.auth.sign_ins[0]).toMatchObject({
+      client_id: "kodel-weather",
+      client_overridden: false,
+    });
   });
 
   test("papi2auth_a_flow_this_kodel_does_not_run_is_said_not_failed", async () => {
     manifest = weather([
-      { name: "account", provider: "oauth2", flows: ["code"], authorize_url: "https://a.example.com/a",
-        token_url: "https://a.example.com/t", client_id: "c" },
+      {
+        name: "account",
+        provider: "oauth2",
+        flows: ["code"],
+        authorize_url: "https://a.example.com/a",
+        token_url: "https://a.example.com/t",
+        client_id: "c",
+      },
     ]);
     const r = await make(service({}).fetch).signIn("weather", "p1", "account", "local");
     expect(r).toMatchObject({ ok: false, code: "flow_unsupported" });
@@ -346,12 +398,15 @@ describe("papi2auth: tokens, renewal and sign-out", () => {
     const before = changes;
     clock += 3600_000 - 60_000; // a minute before it expires: inside the margin
     expect(await auth.token("weather", "p1", "account")).toBe("acc-2");
-    expect(svc.calls.at(-1)?.form).toMatchObject({ grant_type: "refresh_token", refresh_token: "ref-1" });
+    expect(svc.calls.at(-1)?.form).toMatchObject({
+      grant_type: "refresh_token",
+      refresh_token: "ref-1",
+    });
     expect(changes).toBe(before + 1);
     // The refresh token is kept when the service gives no new one.
-    expect((await new PluginAuthStore(base, "weather").readSignIns()).sign_ins.account?.refresh_token).toBe(
-      "ref-1",
-    );
+    expect(
+      (await new PluginAuthStore(base, "weather").readSignIns()).sign_ins.account?.refresh_token,
+    ).toBe("ref-1");
   });
 
   test("papi2auth_refused_renewal_of_an_expired_token_is_signed_out", async () => {
@@ -380,9 +435,9 @@ describe("papi2auth: tokens, renewal and sign-out", () => {
     const auth = make(svc.fetch);
     await signedIn(auth);
     expect(await auth.signOut("weather", "p1", "account")).toEqual({ ok: true, removed: true });
-    expect(await codeOf(auth.header("weather", "p1", "account", "https://api.weather.example.com/"))).toBe(
-      "PLUGIN_SIGNED_OUT",
-    );
+    expect(
+      await codeOf(auth.header("weather", "p1", "account", "https://api.weather.example.com/")),
+    ).toBe("PLUGIN_SIGNED_OUT");
     expect(await pluginAuthValues(base)).not.toContain("acc-1");
   });
 });
@@ -396,15 +451,22 @@ describe("papi2auth: the node's GitHub sign-in", () => {
     expect(await auth.header("weather", "p1", "github", "https://api.github.com/user")).toEqual({
       authorization: "Bearer gho_node",
     });
-    expect(await auth.header("weather", "p1", "github", "https://ghe.corp.example/api/v3/user")).toEqual({
+    expect(
+      await auth.header("weather", "p1", "github", "https://ghe.corp.example/api/v3/user"),
+    ).toEqual({
       authorization: "Bearer gho_node",
     });
-    expect(await codeOf(auth.header("weather", "p1", "github", "https://api.weather.example.com/"))).toBe(
-      "PLUGIN_PERMISSION_DENIED",
-    );
+    expect(
+      await codeOf(auth.header("weather", "p1", "github", "https://api.weather.example.com/")),
+    ).toBe("PLUGIN_PERMISSION_DENIED");
     expect(await codeOf(auth.token("weather", "p1", "github"))).toBe("PLUGIN_PERMISSION_DENIED");
-    expect(await auth.status("weather", "p1", "github")).toEqual({ signed_in: true, account: "octo" });
-    expect(await codeOf(auth.header("weather", "p1", "nope", "https://api.github.com/"))).toBe("PLUGIN_INVALID");
+    expect(await auth.status("weather", "p1", "github")).toEqual({
+      signed_in: true,
+      account: "octo",
+    });
+    expect(await codeOf(auth.header("weather", "p1", "nope", "https://api.github.com/"))).toBe(
+      "PLUGIN_INVALID",
+    );
   });
 
   test("papi2auth_github_signed_out_node_and_its_own_credential_by_default", async () => {
@@ -412,24 +474,37 @@ describe("papi2auth: the node's GitHub sign-in", () => {
     expect(await codeOf(auth.header("weather", "p1", "github", "https://api.github.com/"))).toBe(
       "PLUGIN_SIGNED_OUT",
     );
-    await writeGitHubCredential(base, { token: "gho_kept", login: "octo", scope: "repo", set_by: "local", set_at: 1 });
+    await writeGitHubCredential(base, {
+      token: "gho_kept",
+      login: "octo",
+      scope: "repo",
+      set_by: "local",
+      set_at: 1,
+    });
     expect(await auth.header("weather", "p1", "github", "https://api.github.com/")).toEqual({
       authorization: "Bearer gho_kept",
     });
-    expect(await auth.status("weather", "p1", "github")).toEqual({ signed_in: true, account: "octo" });
+    expect(await auth.status("weather", "p1", "github")).toEqual({
+      signed_in: true,
+      account: "octo",
+    });
   });
 
   test("papi2auth_host_calls_answer_status_and_token", async () => {
     const auth = make(undefined, { github: { token: async () => "gho_node" } });
-    expect(await answerAuthCall(auth, "weather", "p1", "host.auth.status", { name: "github" })).toEqual({
+    expect(
+      await answerAuthCall(auth, "weather", "p1", "host.auth.status", { name: "github" }),
+    ).toEqual({
       signed_in: true,
     });
-    expect(await codeOf(answerAuthCall(auth, "weather", "p1", "host.auth.token", { name: "github" }))).toBe(
-      "PLUGIN_PERMISSION_DENIED",
+    expect(
+      await codeOf(answerAuthCall(auth, "weather", "p1", "host.auth.token", { name: "github" })),
+    ).toBe("PLUGIN_PERMISSION_DENIED");
+    expect(
+      await codeOf(answerAuthCall(auth, "weather", "p1", "host.auth.token", { name: "account" })),
+    ).toBe("PLUGIN_SIGNED_OUT");
+    expect(await codeOf(answerAuthCall(auth, "weather", "p1", "host.auth.token", {}))).toBe(
+      "PLUGIN_INVALID",
     );
-    expect(await codeOf(answerAuthCall(auth, "weather", "p1", "host.auth.token", { name: "account" }))).toBe(
-      "PLUGIN_SIGNED_OUT",
-    );
-    expect(await codeOf(answerAuthCall(auth, "weather", "p1", "host.auth.token", {}))).toBe("PLUGIN_INVALID");
   });
 });

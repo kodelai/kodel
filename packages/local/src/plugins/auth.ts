@@ -19,10 +19,11 @@ import {
   type AuthWait,
   authWaits,
   isGitHubRequest,
+  PLUGIN_SECRET_MAX,
   type PluginAuthDecl,
   type PluginManifest,
   type PluginSignInsRecord,
-  PLUGIN_SECRET_MAX,
+  parseFrom,
   runnableFlows,
   type StoredSignIn,
   secretFields,
@@ -31,6 +32,9 @@ import {
   TOKEN_WORD,
 } from "@kodel-ai/pipeline-core/plugins";
 import { githubToken, readGitHubCredential } from "../github-credential";
+import { nodeProjectOfFolder } from "../node-roots";
+import { readProjectSettings } from "../project-settings";
+import type { PluginPlace } from "./admin";
 import { PluginAuthStore, pluginAuthValues } from "./auth-store";
 import {
   type OAuthClient,
@@ -40,6 +44,7 @@ import {
   startDeviceFlow,
   type TokenGranted,
 } from "./oauth";
+import { inspectPlugin } from "./tree";
 
 /** A token is renewed this long before it expires, so a call made with it has time to end. */
 export const PLUGIN_TOKEN_REFRESH_MARGIN_MS = 5 * 60_000;
@@ -176,11 +181,7 @@ export interface PluginAuth {
     name: string,
     by: string,
   ): Promise<AuthResult<{ flow: SignInFlowView }>>;
-  signOut(
-    plugin: string,
-    project: string,
-    name: string,
-  ): Promise<AuthResult<{ removed: boolean }>>;
+  signOut(plugin: string, project: string, name: string): Promise<AuthResult<{ removed: boolean }>>;
   /** The person's own OAuth app for a sign-in; `null` for a key takes it away. */
   setClient(
     plugin: string,
@@ -320,10 +321,7 @@ export function createPluginAuth(o: PluginAuthOptions): PluginAuth {
   };
 
   /** Renew the tokens under the file's lock; what is kept after it (undefined: signed out or expired for good). */
-  const renew = async (
-    plugin: string,
-    decl: PluginAuthDecl,
-  ): Promise<StoredSignIn | undefined> => {
+  const renew = async (plugin: string, decl: PluginAuthDecl): Promise<StoredSignIn | undefined> => {
     const store = new PluginAuthStore(o.base, plugin);
     let wrote = false;
     const result = await store.changeSignIns(async (r) => {
@@ -708,14 +706,20 @@ export function createPluginAuth(o: PluginAuthOptions): PluginAuth {
           done: Promise.resolve(),
         };
         flows.set(key, flow);
-        flow.done = poll(flow, plugin, decl, client, started.device_code, started.interval, by).catch(
-          () => {
-            if (flows.get(key) === flow) {
-              flow.view.state = "failed";
-              flow.view.message = "the node could not keep the sign-in";
-            }
-          },
-        );
+        flow.done = poll(
+          flow,
+          plugin,
+          decl,
+          client,
+          started.device_code,
+          started.interval,
+          by,
+        ).catch(() => {
+          if (flows.get(key) === flow) {
+            flow.view.state = "failed";
+            flow.view.message = "the node could not keep the sign-in";
+          }
+        });
         return { ok: true, flow: { ...flow.view } };
       }),
 
@@ -816,4 +820,25 @@ export async function answerAuthCall(
     return { token: await auth.token(plugin, project, p.name, p.opts) };
   }
   throw new KodelError("PLUGIN_INVALID", `${method} is not a method of kodel`);
+}
+
+/**
+ * The key of a project in the secrets of its plugins: its id in the node's registry, else (a checkout the node does
+ * not serve) its folder relative to the base.
+ */
+export async function pluginProjectKey(place: PluginPlace): Promise<string> {
+  return (await nodeProjectOfFolder(place.home.folder))?.id ?? place.project;
+}
+
+/** The manifest of a task source's plugin of the project, read as data from its source (no code runs). */
+export async function sourceManifestOf(
+  place: PluginPlace,
+  plugin: string,
+): Promise<PluginManifest | undefined> {
+  const source = (await readProjectSettings(place.home)).tasks.sources.find(
+    (s) => s.kind === `plugin:${plugin}` && s.from !== undefined,
+  );
+  if (source?.from === undefined) return undefined;
+  return (await inspectPlugin(place.store.sourceDir(plugin, parseFrom(source.from)), plugin))
+    .manifest;
 }
