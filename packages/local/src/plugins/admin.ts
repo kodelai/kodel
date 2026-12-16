@@ -105,6 +105,8 @@ export interface PluginStatus {
   changed?: ("code" | "manifest" | "config")[];
   problem?: { code: string; message: string };
   summary?: TrustSummary;
+  /** The plugin api of its manifest: 2 needs Node 25+ (`kodel plugin doctor` says so). */
+  api?: number;
   record?: TrustRecord;
   /** For each variable the manifest declares: whether the node's secret store holds it. */
   secrets?: Record<string, boolean>;
@@ -166,6 +168,7 @@ export async function pluginStatuses(place: PluginPlace): Promise<PluginStatus[]
       // The manifest alone (data): the form and the secrets are shown even when the options do not fit yet.
       const from = parseFrom(source.from ?? "");
       const manifest = (await inspectPlugin(place.store.sourceDir(id, from), id)).manifest;
+      status.api = manifest.api;
       if (manifest.options) status.options_schema = manifest.options;
       status.labels = manifest.tasks?.capabilities.labels === true;
       status.query = manifest.tasks?.capabilities.query === true;

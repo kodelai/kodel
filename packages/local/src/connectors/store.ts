@@ -226,6 +226,7 @@ export class ConnectorStore {
         ...(t.description === undefined ? {} : { description: t.description }),
         input_schema: t.input_schema,
         ...(t.read_only === undefined ? {} : { read_only: t.read_only }),
+        ...(t.explicit === true ? { explicit: true } : {}),
       })),
       approved_at: now.toISOString(),
       via,

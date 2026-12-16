@@ -10,13 +10,13 @@ import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import {
   type Caller,
   ChoiceNeeded,
+  type ConnectorAccess,
   canonicalPipeline,
   commandsOf,
   connectorPlan,
-  connectorsOfPipeline,
   connectorsUnavailableError,
   diffNodes,
-  evaluateConnectorAccess,
+  evaluateToolAccess,
   type HistoryAgentLogData,
   type HistoryConfig,
   type HistoryRunData,
@@ -51,8 +51,10 @@ import {
   type ServedSurface,
   type StartOutcome,
   type StartWorkspace,
-  sessionConnectors,
   summarizeRun,
+  type ToolList,
+  toolListsOfPipeline,
+  toolSourceKindOf,
 } from "@kodel-ai/pipeline-core";
 import { AgentLogWriter, logVisitOf, readStoredAgentLog } from "./agent-log";
 import { AgentLogTickers, type Timers } from "./agent-log-ticker";
@@ -1193,19 +1195,24 @@ export class LocalPipelineHost implements PipelineHost {
    * (`CONNECTOR_UNAVAILABLE`, naming each and what the person does), TASK-YX58. A run that goes on is not.
    */
   private async assertConnectors(spec: PipelineSpec, input: { task: string; restart: boolean }) {
-    const asked = connectorsOfPipeline(spec, this.registry);
-    if (asked.length === 0) return;
-    const required = sessionConnectors(asked).filter((ref) => ref.optional !== true);
-    if (required.length === 0) return;
+    // Only a named plugin or connector that is not optional can block: the implicit grant and `*` never do.
+    const lists = toolListsOfPipeline(spec, this.registry).filter(
+      (list): list is ToolList =>
+        list?.some((e) => typeof e === "string" || e.optional !== true) === true,
+    );
+    if (lists.length === 0) return;
     if (await this.runExists(spec.name, input)) return;
     const place = await connectorPlace(this.options.root, this.options.environment ?? process.env);
-    const facts = await place.source.facts(
-      required.map((r) => r.name),
-      place.scope,
-      { signal: AbortSignal.timeout(30_000) },
-    );
-    const { blocking } = connectorPlan(evaluateConnectorAccess(required, facts));
-    if (blocking.length > 0) throw connectorsUnavailableError(blocking);
+    const facts = (
+      await place.source.list(place.scope, { signal: AbortSignal.timeout(30_000) })
+    ).map((c) => ({ ...c.facts, kind: c.facts.kind ?? toolSourceKindOf(c.transport) }));
+    const blocking = new Map<string, ConnectorAccess>();
+    for (const list of lists) {
+      for (const access of connectorPlan(evaluateToolAccess(list, facts)).blocking) {
+        if (!blocking.has(access.name)) blocking.set(access.name, access);
+      }
+    }
+    if (blocking.size > 0) throw connectorsUnavailableError([...blocking.values()]);
   }
 
   private async runExists(name: string, input: { task: string; restart: boolean }) {

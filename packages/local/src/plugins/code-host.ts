@@ -15,6 +15,7 @@ import {
   type MergeMethod,
   type MergeResult,
   type NewPullRequest,
+  type ProcessSandbox,
   type PullRequest,
   parseRemoteUrl,
   type RedactRule,
@@ -30,16 +31,20 @@ import {
   checkApi,
   MANIFEST_FILE,
   manifestSurfaces,
+  optionDefaultsOf,
+  PLUGIN_CODE_CODES,
   parseFrom,
   parseManifest,
 } from "@kodel-ai/pipeline-core/plugins";
 import { githubToken } from "../github-credential";
 import { ProjectSecrets } from "../project-secrets";
 import { projectHome, readProjectSettings } from "../project-settings";
+import { commandSandbox } from "../sandbox";
 import { GITHUB_API_ENV, projectRepos } from "./bundled";
 import { defaultPluginHost } from "./host-script";
-import { PluginProcess } from "./process";
+import { hostEntryOf, PluginProcess, permissionsOf } from "./process";
 import { type PluginEntry, PluginStore, type PreparedPlugin, pluginEntriesOf } from "./store";
+import { surfaceError } from "./tracker";
 
 export interface PluginCodeHostOptions {
   id: string;
@@ -59,6 +64,8 @@ export interface PluginCodeHostOptions {
   credential?: (name: string) => Promise<string | undefined>;
   /** For tests: run without `--permission`. */
   noPermission?: boolean;
+  /** The node's sandbox: a plugin of api 2 runs only in it. */
+  sandbox?: () => ProcessSandbox;
 }
 
 export type OpenedCodeHost = CodeHost & {
@@ -118,8 +125,24 @@ class PluginCodeHostAdapter implements OpenedCodeHost {
       this.secretValues = Object.values(env);
       const api = (this.o.env ?? process.env)[GITHUB_API_ENV];
       if (this.p.bundled && api) env[GITHUB_API_ENV] = api;
+      const extra = this.p.bundled ? hostEntryOf(api) : undefined;
+      const v2 = this.p.manifest.api === 2;
+      const repos = this.o.projectRoot ? await projectRepos(this.o.projectRoot) : [];
       const proc = new PluginProcess({
         plugin: this.o.id,
+        permissions: permissionsOf(this.p.manifest, extra === undefined ? [] : [extra]),
+        optionDefaults: optionDefaultsOf(this.p.manifest.options),
+        ...(v2
+          ? {
+              api: 2 as const,
+              project: {
+                id: this.o.project,
+                repos: [{ name: "main", remotes: repos.map((r) => r.url) }],
+              },
+              ...(this.o.sandbox === undefined ? {} : { sandbox: this.o.sandbox() }),
+              nodeEnv: { ...process.env, ...(this.o.env ?? {}) },
+            }
+          : {}),
         hostScript: this.o.hostScript,
         root: this.p.root,
         entry: this.p.entry,
@@ -128,7 +151,7 @@ class PluginCodeHostAdapter implements OpenedCodeHost {
         options: this.p.options,
         surfaces: manifestSurfaces(this.p.manifest),
         serve: ["code"],
-        repos: this.o.projectRoot ? await projectRepos(this.o.projectRoot) : [],
+        repos,
         credentials: this.p.manifest.credentials,
         credential: async (name) => {
           const token = await (this.o.credential
@@ -161,7 +184,18 @@ class PluginCodeHostAdapter implements OpenedCodeHost {
 
   private async call(method: string, args: unknown[], opts: CallOptions): Promise<unknown> {
     const proc = await this.process();
-    return proc.request(`code.${method}`, { args }, this.o.timeoutMs ?? 60_000, opts.signal);
+    const timeoutMs = this.o.timeoutMs ?? 60_000;
+    if (this.p.manifest.api !== 2)
+      return proc.request(`code.${method}`, { args }, timeoutMs, opts.signal);
+    return proc
+      .call(
+        `code.${method}`,
+        { args },
+        { timeoutMs, ...(opts.signal ? { signal: opts.signal } : {}) },
+      )
+      .catch((e) => {
+        throw surfaceError(e, PLUGIN_CODE_CODES, "CODE_ADAPTER_FAILED", this.plugin);
+      });
   }
 
   async close(): Promise<void> {
@@ -277,6 +311,7 @@ export async function openCodeHost(o: OpenCodeHostOptions): Promise<OpenedCodeHo
     hostScript: o.hostScript ?? defaultPluginHost(env),
     projectRoot: home.root,
     env,
+    sandbox: () => commandSandbox({ stateBase: o.base, env })(),
     ...(o.credential ? { credential: o.credential } : {}),
     ...(o.timeoutMs === undefined ? {} : { timeoutMs: o.timeoutMs }),
     ...(o.noPermission ? { noPermission: true } : {}),

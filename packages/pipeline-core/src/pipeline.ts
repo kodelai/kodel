@@ -5,15 +5,6 @@
 import type { Document } from "yaml";
 import { isMap, isScalar, isSeq, LineCounter, parseDocument } from "yaml";
 import { z } from "zod";
-import {
-  type McpServerRef,
-  mcpBlockProblems,
-  type NodeMcp,
-  nodeMcpSchema,
-  type PipelineMcp,
-  pipelineMcpSchema,
-  stepConnectors,
-} from "./connectors";
 import { type ErrorCode, KodelError } from "./errors";
 import { hiddenCharacterProblem } from "./new-pipeline";
 import {
@@ -25,6 +16,7 @@ import {
   roundsOf,
   routeLabel,
 } from "./registry";
+import { stepToolList, type ToolList, toolListProblems, toolListSchema } from "./step-tools";
 import { MAX_SUPPORTED_MAJOR, parseVersion, resolveVersion } from "./version";
 
 export type Path = (string | number)[];
@@ -74,8 +66,13 @@ export interface NodeSpec {
    * two or more edges with the same `from` and `when`; nested forks are not supported.
    */
   join?: "all";
-  /** What this step changes in the pipeline's connectors (`docs/connectors.md`); agent steps only. */
-  mcp?: NodeMcp;
+  /**
+   * The tools of plugins and connectors this step names, added to the pipeline's (`"!*"` first: only its own);
+   * agent steps only (`docs/connectors.md`).
+   */
+  tools?: ToolList;
+  /** The pipeline's author lets a plugin push the run's branch from this step (`push: true`); never elsewhere. */
+  push?: true;
 }
 
 export interface EdgeSpec {
@@ -93,8 +90,8 @@ export interface PipelineSpec {
   entry: string;
   nodes: NodeSpec[];
   edges: EdgeSpec[];
-  /** The connectors every agent step asks for unless it says otherwise (`docs/connectors.md`). */
-  mcp?: PipelineMcp;
+  /** The tools every agent step is given, before its own (`docs/connectors.md`). */
+  tools?: ToolList;
   /**
    * Set on a snapshot written before forks: of two edges for one `(from, when)` the first is taken
    * and the other is never (a run of run-state format 1 ran them so). Absent on every other spec,
@@ -145,7 +142,8 @@ const GENERIC_NODE_FIELDS = new Set([
   "on_fail",
   "checks",
   "join",
-  "mcp",
+  "tools",
+  "push",
 ]);
 
 const nonEmpty = z.string().min(1);
@@ -174,10 +172,10 @@ export const topSchema = z
       .describe(
         "Values for timeout, max_consecutive_failures and max_attempts that a node does not set.",
       ),
-    mcp: pipelineMcpSchema
+    tools: toolListSchema
       .optional()
       .describe(
-        "The outside MCP servers (connectors of the node's catalog) each agent step may call. A request: a step gets only what the person granted the project.",
+        'Tools of plugins and MCP connectors every agent step asks for: "<plugin>.<tool>", "mcp.<connector>.<tool>", masks with *, "!" takes out, { use, optional }. With no tools anywhere a step gets every granted tool not marked explicit.',
       ),
     nodes: z.array(z.unknown()).min(1).describe("The steps; the first one is where a run starts."),
     // `edges:` with nothing under it reads as null; that means no edges.
@@ -227,11 +225,12 @@ export const commonNodeShape = {
     .describe(
       "Where the branches of a fork meet (a fork: several edges with the same from and when). The step starts when every branch has arrived; an agent join may finish with restart_failed to run the failed branches again.",
     ),
-  mcp: nodeMcpSchema
+  tools: toolListSchema
     .optional()
     .describe(
-      "Agent steps only. Starts from the pipeline's connectors (unless inherit: false); an entry of servers replaces the pipeline's entry of that name or adds one; remove drops one.",
+      'Agent steps only. Added to the pipeline\'s tools in order; "!*" first: only its own.',
     ),
+  push: z.boolean().optional().describe("true: a plugin may push the run's branch from this step."),
 };
 
 export const edgeSchema = z
@@ -353,6 +352,57 @@ function checkPlaceholders(c: Collector, text: string, path: Path) {
   }
 }
 
+// ── the `mcp` block, replaced by `tools` ────────────────────────────────────
+
+/** One old `servers` entry as the `tools` entries that ask for the same. */
+function mcpServerAsTools(server: unknown): ToolList {
+  if (!isRecord(server) || typeof server.name !== "string") return [];
+  const masks =
+    Array.isArray(server.tools) && server.tools.length > 0
+      ? server.tools.filter((m): m is string => typeof m === "string")
+      : ["*"];
+  return masks.map((mask) => {
+    const use = `mcp.${server.name}.${mask}`;
+    return server.optional === true ? { use, optional: true } : use;
+  });
+}
+
+/** The `tools` that ask for what an old `mcp` block asked for, when it can be read; undefined otherwise. */
+function mcpAsTools(mcp: unknown, onStep: boolean): ToolList | undefined {
+  if (!isRecord(mcp)) return undefined;
+  const servers = Array.isArray(mcp.servers) ? mcp.servers : [];
+  const out: ToolList = [];
+  if (onStep && mcp.inherit === false) out.push("!*");
+  if (onStep && mcp.inherit !== false) {
+    // A step's entry replaced the pipeline's entry of that name whole: take the pipeline's out first.
+    for (const server of servers) {
+      if (isRecord(server) && typeof server.name === "string") out.push(`!mcp.${server.name}.*`);
+    }
+    if (Array.isArray(mcp.remove)) {
+      for (const name of mcp.remove) if (typeof name === "string") out.push(`!mcp.${name}.*`);
+    }
+  }
+  for (const server of servers) out.push(...mcpServerAsTools(server));
+  return out.length === 0 ? undefined : out;
+}
+
+/**
+ * Refuse an `mcp` block (replaced by `tools`, plugin API 2) with the list to write instead, and give the rest of the
+ * mapping to the schema, so the block is one issue and not an unknown key besides.
+ */
+function takeMcp(c: Collector, raw: Record<string, unknown>, base: Path): Record<string, unknown> {
+  if (!("mcp" in raw)) return raw;
+  const { mcp, ...rest } = raw;
+  const tools = mcpAsTools(mcp, base.length > 0);
+  c.add(
+    [...base, "mcp"],
+    `the mcp block is replaced by tools: name each tool as "mcp.<connector>.<tool>" (a plugin's as "<plugin>.<tool>"), masks with *${
+      tools === undefined ? "" : `; this block reads as tools: ${JSON.stringify(tools)}`
+    }`,
+  );
+  return rest;
+}
+
 // ── parsing ─────────────────────────────────────────────────────────────────
 
 /** Parse and validate pipeline YAML. Does not throw for invalid input; see `parsePipeline`. */
@@ -393,14 +443,16 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
     }
   }
 
-  const top = topSchema.safeParse(root);
+  // The `mcp` block is replaced by `tools`: refused with what to write instead, not as an unknown key.
+  const rootFields = takeMcp(c, root, []);
+  const top = topSchema.safeParse(rootFields);
   if (!top.success) {
     c.fromZod(top.error, []);
     return failure(c);
   }
-  const { name, description, defaults, mcp: pipelineMcp, nodes: rawNodes } = top.data;
-  for (const problem of mcpBlockProblems(pipelineMcp, undefined)) {
-    c.add(["mcp", ...problem.path], problem.message);
+  const { name, description, defaults, tools: pipelineTools, nodes: rawNodes } = top.data;
+  for (const problem of toolListProblems(pipelineTools, undefined)) {
+    c.add(["tools", ...problem.path], problem.message);
   }
   const rawEdges = top.data.edges ?? [];
 
@@ -455,7 +507,10 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
       ...handler.shape,
       ...(handler.allowsChecks ? { checks: z.array(z.unknown()).optional() } : {}),
     };
-    const parsed = z.object(shape).strict().safeParse(raw);
+    const parsed = z
+      .object(shape)
+      .strict()
+      .safeParse(takeMcp(c, raw, base));
     if (!parsed.success) {
       c.fromZod(parsed.error, base, ` for node kind "${kind}"`);
       return;
@@ -558,8 +613,9 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
     if (timeout !== undefined) node.timeout = timeout;
     if (expected !== undefined) node.expected_duration = expected;
     if (data.join !== undefined) node.join = data.join as "all";
-    if (data.mcp !== undefined) {
-      const mcp = data.mcp as NodeMcp;
+    if (data.push === true) node.push = true;
+    if (data.tools !== undefined) {
+      const tools = data.tools as ToolList;
       let needs: string | undefined;
       try {
         needs = handler.begin(params, (text) => text).needs;
@@ -568,18 +624,18 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
       }
       if (needs !== "agent") {
         c.add(
-          [...base, "mcp"],
-          `node "${node.slug}": only a step an agent works through the tools takes mcp; ${
+          [...base, "tools"],
+          `node "${node.slug}": only a step an agent works through the tools takes tools; ${
             needs === "session"
-              ? "a step with engine gets no connectors yet"
+              ? "a step with engine gets no tools of plugins or connectors yet"
               : "no agent works this step"
           }`,
         );
       }
-      for (const problem of mcpBlockProblems(pipelineMcp, mcp)) {
-        c.add([...base, "mcp", ...problem.path], problem.message);
+      for (const problem of toolListProblems(pipelineTools, tools)) {
+        c.add([...base, "tools", ...problem.path], problem.message);
       }
-      node.mcp = mcp;
+      node.tools = tools;
     }
     for (const problem of handler.validateNode?.(node) ?? []) {
       c.add([...base, "slug"], `node "${node.slug}": ${problem}`);
@@ -626,7 +682,7 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
   if (!first) return failure(c);
   const spec: PipelineSpec = { version, name, entry: first.slug, nodes, edges };
   if (description !== undefined) spec.description = description;
-  if (pipelineMcp !== undefined) spec.mcp = pipelineMcp;
+  if (pipelineTools !== undefined) spec.tools = pipelineTools;
   if (options.firstDuplicateEdgeWins) spec.firstDuplicateEdgeWins = true;
   return { ok: true, spec };
 }
@@ -1091,24 +1147,32 @@ export function parsePipeline(text: string, options: ParseOptions = {}): Pipelin
   return result.spec;
 }
 
+const agentWorks = (registry: Registry, node: NodeSpec): boolean => {
+  try {
+    return registry.node(node.kind)?.begin(node.params, (text) => text).needs === "agent";
+  } catch {
+    return false;
+  }
+};
+
 /**
- * The connectors a step asks for (`stepConnectors` over the spec): empty for a step no agent works through the
- * tools, whatever the pipeline lists. Throws `UNKNOWN_NODE` for a slug the pipeline lacks.
+ * The `tools` list one step works from (`stepToolList` over the spec): undefined for an agent step that is given
+ * tools implicitly (neither it nor the pipeline names any), empty for a step no agent works through the tools,
+ * whatever the pipeline lists. Throws `UNKNOWN_NODE` for a slug the pipeline lacks.
  */
-export function connectorsOfStep(
+export function toolsOfStep(
   spec: PipelineSpec,
   slug: string,
   registry: Registry = defaultRegistry(),
-): McpServerRef[] {
+): ToolList | undefined {
   const node = spec.nodes.find((n) => n.slug === slug);
   if (node === undefined) throw new KodelError("UNKNOWN_NODE", `no node "${slug}" in ${spec.name}`);
-  let needs: string | undefined;
-  try {
-    needs = registry.node(node.kind)?.begin(node.params, (text) => text).needs;
-  } catch {
-    needs = undefined;
-  }
-  return needs === "agent" ? stepConnectors(spec.mcp, node.mcp) : [];
+  return agentWorks(registry, node) ? stepToolList(spec.tools, node.tools) : [];
+}
+
+/** Whether the pipeline's author lets a plugin push the run's branch from this step (`push: true`). */
+export function stepAllowsPush(spec: PipelineSpec, slug: string): boolean {
+  return spec.nodes.find((n) => n.slug === slug)?.push === true;
 }
 
 /**
@@ -1125,16 +1189,13 @@ export function openAgentSteps(
       const status = nodes[n.slug]?.status;
       return status === "running" || status === "rework";
     })
-    .filter((n) => {
-      try {
-        return registry.node(n.kind)?.begin(n.params, (text) => text).needs === "agent";
-      } catch {
-        return false;
-      }
-    })
+    .filter((n) => agentWorks(registry, n))
     .map((n) => n.slug);
 }
 
-/** The connectors every agent step of the pipeline asks for, one list a step: what a session of the run is given. */
-export const connectorsOfPipeline = (spec: PipelineSpec, registry: Registry = defaultRegistry()) =>
-  spec.nodes.map((n) => connectorsOfStep(spec, n.slug, registry)).filter((refs) => refs.length > 0);
+/** The `tools` list of every agent step of the pipeline, one a step: what a session of the run is given. */
+export const toolListsOfPipeline = (
+  spec: PipelineSpec,
+  registry: Registry = defaultRegistry(),
+): (ToolList | undefined)[] =>
+  spec.nodes.filter((n) => agentWorks(registry, n)).map((n) => toolsOfStep(spec, n.slug, registry));

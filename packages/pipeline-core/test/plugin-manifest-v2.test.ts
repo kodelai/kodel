@@ -249,13 +249,14 @@ describe("plugin api 2: the envelope", () => {
     expect(compareKodelVersions("x", "0.4")).toBeUndefined();
   });
 
-  test("papi2_api_2_is_read_but_not_run_yet", () => {
+  test("papi3_api_2_is_run_by_the_runtime_of_part_3", () => {
     const m = parse(weather);
     expect(m.api).toBe(2);
-    const e = refusal(() => checkApi(m));
-    expect(e.code).toBe("PLUGIN_API_UNSUPPORTED");
-    expect(e.message).toContain("runs plugin api 1 so far");
+    expect(() => checkApi(m)).not.toThrow();
     expect(() => checkApi(parse(tracker1))).not.toThrow();
+    const e = refusal(() => checkApi({ ...m, api: 3 }));
+    expect(e.code).toBe("PLUGIN_API_UNSUPPORTED");
+    expect(e.message).toContain("runs plugin api 1-2 so far");
   });
 });
 

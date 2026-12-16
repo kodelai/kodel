@@ -486,7 +486,51 @@ export default {
 - Never print to stdout: it is the protocol. `console.*` and `host.log` go to the plugin's log
   (`<state base>/plugins/logs/<id>.log`, redacted).
 - The process runs on Node 22.18 or later (`KODEL_NODE` names one) under `--permission`: it reads only its own folder
-  and writes only `host.storageDir`. A call that passes its deadline kills the process.
+  and writes only `host.storageDir`. A call that passes its deadline kills the process. On Node 25 and later,
+  `--permission` closes the process's network: its `fetch` (and `host.fetch`) then goes through the node, which allows
+  the hosts of the manifest's `network` and of its options of `format: url` (see "The runtime of api 2" below).
+
+### The runtime of api 2
+
+A plugin with `"api": 2` (`docs/plans/plugin_api_design.md` until the guide is written) runs differently:
+
+- **Node 25 or later**, always: an older one refuses to start it and says which Node to install (or to name in
+  `KODEL_NODE`). Its `--permission` has no `--allow-net`, `--allow-child-process`, `--allow-worker`, `--allow-addons`
+  or `--allow-wasi`: the process has no network, programs, workers or native code, and only the base variables of the
+  environment (`PATH`, `HOME`, `LANG`, …; its secrets are options, never variables).
+- **In the node's sandbox**, always (the one of `command` steps, `docs/sandbox.md`), in an area of its own under the
+  temporary folder (`<tmp>/kodel-plugins/<plugin>-<hash of the project>`, used only when it is the node's user's own
+  and `kodel-plugins` is closed to others): each process gets a fresh copy of its code and of the host script in a
+  folder of its own there, removed when it ends, and every process of the plugin and project shares its `storageDir`
+  (a cache: emptied past 1 GB when no process runs on it). With the sandbox off
+  (`executor.sandbox.mode: none`) it runs where it is.
+- **One process per plugin and project**, started at the first call, stopped after 10 minutes without one, started
+  again when its options, permissions or code change; the calls the old process has finish there. At most 8 calls go
+  to a process at once; a call past its deadline fails with `PLUGIN_TIMEOUT`, its `ctx.signal` fires, and a process
+  that does not let go of it within 10 s is ended. Its heap is capped at 512 MB.
+- **`setup(host)`, then handlers of `(input, ctx)`.** `ctx` is the call's: `options`, `project` (`{ id, repos }`),
+  `signal`, `auth` and, inside a run, `run`. `host` is the process's: `tools.handle`, `tools.result`, `tasks.provide`,
+  `code.provide`, `permissions.check`, `supports`, `limits`, `log`, `storageDir`. `import "@kodel-ai/plugin-api"` is
+  answered by the host (`PluginError`, `isPluginError`); any other package is refused.
+- **Every call carries an id the node issued**, bound to the plugin, the project and the run; what the plugin asks of
+  the node names it, and the node answers only while that call goes (a timer that outlives its call gets
+  `PLUGIN_CANCELLED`).
+- **The network goes through the node.** `globalThis.fetch` is replaced before the plugin's code is imported; the node
+  checks every request against `permissions.network` and makes it: it connects to the address it checked, checks every
+  redirect again and drops `Authorization`, `Cookie` and `Proxy-Authorization` when the origin changes, refuses an
+  internal address (loopback, private, link-local, every written form of them) unless an entry names it or an option
+  the person set leads to it (a value of the person's, not the manifest's default; never in an agent's try), never
+  opens the node's own ports, goes through the node's proxy
+  (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`) to the checked address, and caps both bodies at 10 MB (the response after
+  it is decompressed, through at most 3 encodings). 8 requests at once at most, and at most 100 MB of bodies kept with
+  the node for a process at once. Only a token is a method or a header name; a chunked body is read strictly. Only
+  the statuses 301, 302, 303, 307 and 308 are followed. A line the process writes is cut by the node at its limit
+  (4 MB on stdout, which ends the process; 4,000 bytes of the log).
+- **Api 1 on Node 25 or later** has its network go through the node too (Node 25 closes it to the process): its
+  `network` hosts and its options of `format: "url"` are checked, and a redirect may lead to any public https address
+  (a log behind a storage host's link), without the `Authorization` of another origin.
+- **Errors** have one form both ways: `{ code, message, details?, retryable? }`. A plugin's own code is capitals, digits
+  and `_` without `PLUGIN_`; a plain `Error` is `PLUGIN_FAILED`.
 - **The node's GitHub sign-in.** A plugin that works with GitHub declares `"credentials": ["github"]` in its manifest
   and asks for the token when it needs it: `const token = await host.credentials.get("github")` (undefined when the
   node is not signed in). The node reads its sign-in at each call, so ask again for every request rather than keeping
@@ -496,6 +540,51 @@ export default {
 - The conformance suite `taskAdapterContract` of `@kodel-ai/testkit` runs against a plugin through its process
   (`packages/local/test/plugin-tracker.test.ts` does it for a fixture).
 
+## Plugin api 2: the author's tools
+
+Plugin api 2 (`"api": 2` in the manifest: `permissions`, options with `secret: true`, `ctx` in every handler) comes in
+parts; these tools of an author are there now. The node runs a plugin of api 2 once its api 2 runtime is there (until
+then `kodel connector add --plugin` and the task sources refuse it): `kodel plugin test` runs one in a test process of
+its own already.
+
+- **`@kodel-ai/plugin-api`** (`packages/plugin-api`): the types of the JS-API (`KodelPlugin`, `PluginHost`,
+  `CallContext`, `ProjectContext`, `RunContext`, `AgentStep`, `CheckResult`, `TaskTracker`, the task types),
+  `PluginError` and `isPluginError`, `agentStep`, `checkPermission`; and `@kodel-ai/plugin-api/testing` with
+  `createTestHost(plugin, { manifest, options, run, fetch })` (`callTool`, `callCheck`, `callStep`, `dynamicTools`,
+  `callTasks`, `requests`, `permissions`). A plugin imports it as it is: the node gives its process its own copy
+  (`kodel-plugin-api.mjs` beside `kodel.js`), so the plugin's folder needs no `node_modules`; from npm it is for the
+  types and the tests. `node scripts/build-plugin-api.mjs` builds the npm package into
+  `packages/plugin-api/dist/package` and type-checks a plugin against it; publishing it is the person's.
+- **`kodel plugin new <id> --tools [--tool <name>] [--dir <folder>]`** writes `./<id>`: the manifest (a tool,
+  `permissions.network`, a secret `token`), `plugin.ts` (reads `ctx.options.token`), `kodel-plugin.d.ts`,
+  `package.json` (`devDependencies` only), `tsconfig.json` for erasable TypeScript, `README.md`, `CHANGELOG.md`,
+  `test/plugin.test.ts` (`node --test`, with `createTestHost`) and a fixture for `--mock-fetch`. A tool whose
+  `<id>__<name>` passes 48 characters is refused, with how many are too many.
+- **`kodel plugin types [folder]`** writes `kodel-plugin.d.ts`: the manifest as a literal type. With
+  `import type manifest from "./kodel-plugin.js"` and `satisfies KodelPlugin<typeof manifest>`, a handler of a tool
+  the manifest does not declare is a compiler error, and the arguments, the check params, the step settings and
+  `ctx.options` are typed by their schemas.
+- **`kodel plugin permissions [folder] --network <url> --read <path> --write <path> --exec "<command>" --push`**
+  (each may repeat; `--plugin <id>` reads a plugin of this project instead of a folder, `--option name=value` gives
+  the value a `{ "option": … }` entry of `network` reads) says for each action `allowed: … by rule …` or
+  `denied: …`, by the code the node runs; it exits 1 when one is denied.
+- **`kodel plugin test <folder>`** tries one thing without an agent and without installing anything:
+  `--tool <name> --args '<json>'`, `--tools` (the manifest's tools and the dynamic list, names as Kodel normalises
+  them), `--check <name> --params '<json>'`, `--step <name> --settings '<json>' [--failures '<json>']` (what the hooks
+  answer, read as Kodel reads them: a step Kodel would refuse exits 1), `--tasks` (the tracker's reads: `verify`,
+  `schema`, `list`, `get`, `resolveKey`; `--prefix`). Options come from `--option name=value` and `--options <file>`,
+  the run from `--run fixtures/run.json`, its working copy from `--workdir <folder>`, of which a temporary copy is
+  used: your folder is never changed and nothing is pushed. It is safer than a node by default: no request goes out
+  but to loopback and those `--mock-fetch <file>` answers (the file's JSON is the body of every request, or
+  `{ "responses": [{ "method", "url", "status", "headers", "body" }] }`, `url` a prefix or with `*`), and
+  `ctx.run.exec` runs nothing; `--allow-net` and `--allow-exec` open them (the manifest's `permissions` still apply).
+  `--trace-permissions` prints every decision. The plugin runs on Node under `--permission` with no network, child
+  process or worker; its requests and its actions on the run go through kodel. `--ui` waits for the views of api 2.
+  A plugin of api 1 is tried as before (`--tool`, `--env-file`).
+- **`kodel plugin dev <folder> --project <id>`** will run the folder's plugin as if installed and granted to the
+  project while the command runs. Until the node's api 2 runtime is there it checks the folder the way a start would
+  (the manifest, the code against it, the tools an agent would see, marked `(dev)`) and says it cannot serve it yet.
+
 ## Errors
 
 | Code | When |
@@ -504,9 +593,16 @@ export default {
 | `PLUGIN_UNTRUSTED` | not trusted, or changed since (`details.changed`: code, manifest, config); the person trusts it. For a version (`plugin:<id>@v<N>`): never accepted, or its code is not what was accepted |
 | `PLUGIN_API_UNSUPPORTED` | the plugin speaks a protocol this Kodel does not |
 | `PLUGIN_INVALID` | a bad manifest, an import that leaves the folder, a link, `node_modules`, a surface this Kodel does not build yet (`ui`, `events`) |
-| `PLUGIN_FAILED` | the process could not start, died, or passed its deadline |
-| `PLUGIN_SIGNED_OUT` | api 2: a sign-in of the manifest the person has not signed in to (`fetch` with `auth`, `ctx.auth.token`) |
-| `PLUGIN_PERMISSION_DENIED` | api 2: what the plugin may not do, such as `ctx.auth.token` of the node's GitHub sign-in or `fetch` with `auth: "github"` to a host that is not GitHub |
+| `PLUGIN_FAILED` | the process could not start, died, or passed its deadline (api 1); a request of `fetch` failed on its way |
+| `PLUGIN_UNSUPPORTED` | the plugin asks for what this Kodel does not offer yet (`host.supports` would say `false`) |
+| `PLUGIN_NETWORK_DENIED` | a request outside `permissions.network`, to an internal address no entry names, to the node's own port, or outside a call |
+| `PLUGIN_PERMISSION_DENIED` | `read`, `write`, `exec` or `push` outside what the plugin declares; `ctx.auth.token` of the node's GitHub sign-in, `fetch` with `auth: "github"` to a host that is not GitHub's, a sign-in's token over plain http |
+| `PLUGIN_NO_RUN` | `ctx.run.*` of a run that ended |
+| `PLUGIN_SIGNED_OUT` | a sign-in nobody signed in to (`fetch` with `auth`, `ctx.auth.token`) |
+| `PLUGIN_RATE_LIMITED` | more requests at once than the limit (`details.retry_after_s`), or more bodies kept with the node than its limit |
+| `PLUGIN_RESPONSE_TOO_LARGE` | a body of `fetch` over 10 MB (a response after it is decompressed) |
+| `PLUGIN_TIMEOUT` | a call or a request of api 2 passed its deadline |
+| `PLUGIN_CANCELLED` | a call of api 2 was cancelled, or a request names a call that ended |
 | `CODE_AUTH_FAILED` | the code host refused the sign-in, or the node is not signed in |
 | `CODE_RATE_LIMITED` | the code host's rate limit is used up (`details.retry_after_s`) |
 | `CODE_NOT_FOUND` | the repository or what was asked of it is not there, or the sign-in cannot see it |

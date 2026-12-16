@@ -31,6 +31,7 @@ import {
   readProjectSettings,
   taskStoreRoot,
 } from "../project-settings";
+import { commandSandbox } from "../sandbox";
 import { resolveBase } from "../storage-paths";
 import { DEFAULT_PREFIX, localTaskAdapter } from "./local-adapter";
 import { fileTaskMoveStore, movesFolder } from "./move-store";
@@ -175,6 +176,8 @@ async function openPluginSource(
     secrets: new ProjectSecrets(base, project),
     hostScript: defaultPluginHost(env),
     projectRoot: home.root,
+    // Made only for a plugin of api 2, which runs only in the node's sandbox.
+    sandbox: () => commandSandbox({ stateBase: base, env: env ?? process.env })(),
     ...(env === undefined ? {} : { env: env as NodeJS.ProcessEnv }),
   });
 }

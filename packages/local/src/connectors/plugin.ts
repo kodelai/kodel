@@ -23,16 +23,20 @@ import {
 } from "@kodel-ai/pipeline-core";
 import {
   checkApi,
+  optionDefaultsOf,
+  PLUGIN_RUNTIME_LIMITS,
   PLUGIN_VERSION_REF,
   type PluginManifest,
   validateOptions,
 } from "@kodel-ai/pipeline-core/plugins";
 import { preparedVersion } from "../plugins/dev";
 import { defaultPluginHost } from "../plugins/host-script";
-import { PluginProcess } from "../plugins/process";
+import { fingerprintOf, PluginProcessPool } from "../plugins/pool";
+import { PluginCallError, PluginProcess, permissionsOf } from "../plugins/process";
 import { PluginStore } from "../plugins/store";
 import { copyTree, hashTree, type InspectedPlugin, inspectPlugin } from "../plugins/tree";
 import { realPath } from "../real-path";
+import { noneSandbox } from "../sandbox";
 import type { McpConnection } from "./client";
 
 type PluginTransport = Extract<CatalogEntry["transport"], { kind: "plugin" }>;
@@ -84,6 +88,7 @@ export const pluginTools = (manifest: PluginManifest): ConnectorTool[] =>
     description: t.description,
     input_schema: t.input as unknown as Record<string, unknown>,
     ...(t.read_only === undefined ? {} : { read_only: t.read_only }),
+    ...(t.explicit === true ? { explicit: true } : {}),
   }));
 
 /**
@@ -112,7 +117,22 @@ export interface PluginConnectInput {
   secrets(names: readonly string[]): Promise<Record<string, string>>;
   env?: Record<string, string | undefined>;
   onLog?: (line: string) => void;
+  /** The project the connection serves (one process per plugin and project in api 2); `manager` for the manager's. */
+  project?: string;
+  /** The node's sandbox: a plugin of api 2 runs only in it. */
+  sandbox?: () => ProcessSandbox;
+  /** The processes of api 2 plugins, shared by the connections of a node; the module's own by default. */
+  pool?: PluginProcessPool;
 }
+
+/** The processes of plugins of api 2 a node keeps (one per plugin and project). */
+export const pluginPool = new PluginProcessPool();
+
+/** A tool's answer for a failure the plugin of api 2 answered: its code and message, as the agent reads them. */
+const callFailure = (error: PluginCallError | KodelError) => ({
+  content: [{ type: "text", text: `${error.code}: ${error.message}` }],
+  isError: true as const,
+});
 
 /** A connection to a plugin connector: its process, started with the verified copy, serving its tools only. */
 export async function connectToolsPlugin(input: PluginConnectInput): Promise<McpConnection> {
@@ -148,8 +168,17 @@ export async function connectToolsPlugin(input: PluginConnectInput): Promise<Mcp
   await mkdir(store.storageDir(input.id), { recursive: true, mode: 0o700 });
   const manifest = inspected.manifest;
   checkApi(manifest);
+  const timeouts = new Map(
+    (manifest.tools ?? []).map((tool) => [
+      tool.name,
+      Math.min((tool.timeout_s ?? 60) * 1000, PLUGIN_RUNTIME_LIMITS.toolMaxMs),
+    ]),
+  );
+  if (manifest.api === 2) return connectApiTwo(input, manifest, root, checked.options, timeouts);
   const values = await input.secrets(manifest.env);
   const proc = new PluginProcess({
+    permissions: permissionsOf(manifest),
+    optionDefaults: optionDefaultsOf(manifest.options),
     plugin: input.id,
     hostScript: defaultPluginHost(input.env ?? process.env),
     root,
@@ -170,9 +199,6 @@ export async function connectToolsPlugin(input: PluginConnectInput): Promise<Mcp
       `connector "${input.id}" did not start: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  const timeouts = new Map(
-    (manifest.tools ?? []).map((tool) => [tool.name, (tool.timeout_s ?? 60) * 1000]),
-  );
   return {
     id: input.id,
     async listTools() {
@@ -209,6 +235,96 @@ export async function connectToolsPlugin(input: PluginConnectInput): Promise<Mcp
     },
   };
 }
+
+/**
+ * The connection of a plugin of api 2: its process is the pool's, one per plugin and project, started at the first call
+ * in the node's sandbox and kept until it idles; a connection that closes leaves it to the next.
+ */
+async function connectApiTwo(
+  input: PluginConnectInput,
+  manifest: PluginManifest,
+  root: string,
+  options: Record<string, unknown>,
+  timeouts: Map<string, number>,
+): Promise<McpConnection> {
+  const project = input.project ?? "manager";
+  let sandbox: ProcessSandbox;
+  try {
+    if (input.sandbox === undefined) throw new Error("this node gives it no sandbox");
+    sandbox = input.sandbox();
+  } catch (error) {
+    throw new KodelError(
+      "CONNECTOR_UNAVAILABLE",
+      `connector "${input.id}": a plugin of api 2 runs only in the node's sandbox: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  const store = new PluginStore(input.base);
+  const permissions = permissionsOf(manifest);
+  const pool = input.pool ?? pluginPool;
+  const key = {
+    plugin: input.id,
+    project,
+    fingerprint: fingerprintOf({ root, options, permissions, mode: sandbox.mode }),
+  };
+  const make = () =>
+    new PluginProcess({
+      plugin: input.id,
+      api: 2,
+      hostScript: defaultPluginHost(input.env ?? process.env),
+      root,
+      entry: join(root, ...manifest.entry.split("/")),
+      storageDir: join(store.storageDir(input.id), project.replace(/[^A-Za-z0-9._-]/g, "_")),
+      env: {},
+      options,
+      permissions,
+      optionDefaults: optionDefaultsOf(manifest.options),
+      project: { id: project, repos: [] },
+      surfaces: ["tools"],
+      serve: ["tools"],
+      tools: (manifest.tools ?? []).map((tool) => tool.name),
+      sandbox,
+      nodeEnv: { ...process.env, ...(input.env ?? {}) },
+      ...(input.onLog === undefined ? {} : { onLog: input.onLog }),
+    });
+  return {
+    id: input.id,
+    async listTools() {
+      return pluginTools(manifest);
+    },
+    async callTool(tool, args, o) {
+      try {
+        const result = (await pool.use(key, make, (proc) =>
+          proc.call(
+            "tools.call",
+            { name: tool, args },
+            {
+              timeoutMs: Math.min(o.timeoutMs, timeouts.get(tool) ?? o.timeoutMs),
+              signal: o.signal,
+            },
+          ),
+        )) as ConnectorCallResult;
+        return {
+          content: Array.isArray(result?.content) ? result.content : [],
+          ...(result?.isError === true ? { isError: true } : {}),
+        };
+      } catch (error) {
+        if (error instanceof PluginCallError) return callFailure(error);
+        // What failed the call is the agent's to read; a plugin that cannot start is a connector that is not there.
+        if (error instanceof KodelError && !NOT_STARTED.has(error.code)) return callFailure(error);
+        throw new KodelError(
+          "CONNECTOR_UNAVAILABLE",
+          `connector "${input.id}": ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    },
+    async close() {
+      // The process is the pool's: it serves the next connection of this project, and stops when it idles.
+    },
+  };
+}
+
+/** The codes of a plugin process that did not start or died: the connector is unavailable, not the call wrong. */
+const NOT_STARTED = new Set<string>(["PLUGIN_FAILED", "PLUGIN_INVALID", "PLUGIN_API_UNSUPPORTED"]);
 
 export interface TryToolInput {
   /** The plugin's folder as it is: nothing is approved. It is read once, and that reading is copied and run. */
@@ -303,8 +419,22 @@ export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult>
       hostScript = copied;
     }
     checkApi(manifest);
+    const v2 = manifest.api === 2;
     const proc = new PluginProcess({
       plugin: manifest.id,
+      ...(v2
+        ? {
+            api: 2 as const,
+            project: { id: "try", repos: [] },
+            // The person's own try runs where the person runs it; an agent's always in the node's sandbox (below).
+            sandbox: sandbox ?? noneSandbox,
+            nodeEnv: { ...process.env, ...(input.hostEnv ?? {}) },
+          }
+        : {}),
+      permissions: permissionsOf(manifest),
+      optionDefaults: optionDefaultsOf(manifest.options),
+      // An agent's try names its own options: none of them opens an internal address.
+      internalByOption: sandbox === undefined,
       hostScript,
       root,
       entry: join(root, ...manifest.entry.split("/")),
@@ -315,7 +445,7 @@ export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult>
       serve: ["tools"],
       tools: (manifest.tools ?? []).map((t) => t.name),
       onLog: (line) => log.push(line),
-      ...(sandbox === undefined
+      ...(sandbox === undefined || v2
         ? {}
         : {
             wrap: (spawn: { argv: string[]; cwd: string; env: Record<string, string> }) =>
@@ -331,12 +461,21 @@ export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult>
       });
     }
     try {
-      const result = (await proc.request(
-        "tools.call",
-        { name: input.tool, args: args.options },
-        (decl.timeout_s ?? 60) * 1000,
-        input.signal,
-      )) as ConnectorCallResult;
+      const timeoutMs = (decl.timeout_s ?? 60) * 1000;
+      const result = (
+        v2
+          ? await proc.call(
+              "tools.call",
+              { name: input.tool, args: args.options },
+              { timeoutMs, ...(input.signal === undefined ? {} : { signal: input.signal }) },
+            )
+          : await proc.request(
+              "tools.call",
+              { name: input.tool, args: args.options },
+              timeoutMs,
+              input.signal,
+            )
+      ) as ConnectorCallResult;
       return done({
         ok: true,
         result: {
@@ -345,7 +484,15 @@ export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult>
         },
       });
     } catch (error) {
-      return done({ ok: false, problem: error instanceof Error ? error.message : String(error) });
+      return done({
+        ok: false,
+        problem:
+          error instanceof PluginCallError
+            ? `${error.code}: ${error.message}`
+            : error instanceof Error
+              ? error.message
+              : String(error),
+      });
     } finally {
       await proc.stop();
     }

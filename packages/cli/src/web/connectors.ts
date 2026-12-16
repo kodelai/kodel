@@ -27,10 +27,11 @@ import {
   type ConnectorScope,
   type ConnectorTool,
   diffTools,
-  engineToolNameProblem,
   KodelError,
+  servedToolNameProblem,
   stableJson,
   type ToolsDiff,
+  toolSourceKindOf,
 } from "@kodel-ai/pipeline-core";
 import type { TrustVia } from "@kodel-ai/pipeline-core/plugins";
 import type { AdminResult } from "./admin";
@@ -219,7 +220,7 @@ export function nodeConnectors(o: NodeConnectorsOptions): NodeConnectors {
     return {
       config: await store.configHash(id, entry),
       tools: tools.map((t) => {
-        const problem = engineToolNameProblem(id, t.name);
+        const problem = servedToolNameProblem(toolSourceKindOf(entry.transport.kind), id, t.name);
         return problem === undefined ? t : { ...t, problem };
       }),
       tools_hash: toolsHash(tools),
