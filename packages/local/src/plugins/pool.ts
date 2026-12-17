@@ -6,8 +6,12 @@
  * - A change of what the process was started with (its options, its permissions, its code: the `fingerprint`) starts a
  *   new process for the next call; the old one finishes the calls it has and then stops. No call in flight is lost.
  * - A process that died is replaced at the next call.
+ * - A key with `valid` (the person's trust of the plugin, part 4) is checked before every call and, while its process
+ *   lives, every `watchMs`: once it fails, no call starts the plugin again and its process stops at once, the calls
+ *   in flight with it. Revoking trust or removing the plugin thus reaches the runs already going.
  */
 import { createHash } from "node:crypto";
+import { KodelError } from "@kodel-ai/pipeline-core";
 import { PLUGIN_RUNTIME_LIMITS } from "@kodel-ai/pipeline-core/plugins";
 import type { PluginProcess } from "./process";
 
@@ -16,6 +20,11 @@ export interface PoolKey {
   project: string;
   /** What the process was started with: a different one starts a new process. */
   fingerprint: string;
+  /**
+   * Whether the plugin may still run: false (or a throw) refuses the call with `PLUGIN_UNTRUSTED` and stops the
+   * process. Asked before each call and while the process lives.
+   */
+  valid?: () => Promise<boolean>;
 }
 
 interface Entry {
@@ -26,7 +35,11 @@ interface Entry {
   inflight: number;
   retiring: boolean;
   idle?: NodeJS.Timeout;
+  watch?: NodeJS.Timeout;
 }
+
+/** How often the pool asks whether a live process may still run (`PoolKey.valid`). */
+export const POOL_WATCH_MS = 5_000;
 
 /** The fingerprint of a start: its options, permissions and code, in a stable order. */
 export function fingerprintOf(parts: Record<string, unknown>): string {
@@ -48,9 +61,11 @@ export function fingerprintOf(parts: Record<string, unknown>): string {
 export class PluginProcessPool {
   private readonly entries = new Map<string, Entry>();
   private readonly idleMs: number;
+  private readonly watchMs: number;
 
-  constructor(o: { idleMs?: number } = {}) {
+  constructor(o: { idleMs?: number; watchMs?: number } = {}) {
     this.idleMs = o.idleMs ?? PLUGIN_RUNTIME_LIMITS.idleMs;
+    this.watchMs = o.watchMs ?? POOL_WATCH_MS;
   }
 
   /** The processes now kept (for tests and the plugin screen). */
@@ -68,6 +83,15 @@ export class PluginProcessPool {
     work: (proc: PluginProcess) => Promise<T>,
   ): Promise<T> {
     const name = `${key.plugin}\u0000${key.project}`;
+    if (key.valid !== undefined && !(await stillValid(key.valid))) {
+      await this.close(key.plugin, key.project, { revoked: true });
+      throw new KodelError(
+        "PLUGIN_UNTRUSTED",
+        `plugin "${key.plugin}" is no longer trusted here: only the person can turn it on again`,
+        undefined,
+        { plugin: key.plugin },
+      );
+    }
     let entry = this.entries.get(name);
     if (
       entry !== undefined &&
@@ -90,8 +114,24 @@ export class PluginProcessPool {
       };
       entry = fresh;
       this.entries.set(name, fresh);
+      const valid = key.valid;
+      if (valid !== undefined) {
+        // The person may take the trust away while the process lives: it stops then, not at its next call.
+        fresh.watch = setInterval(() => {
+          void stillValid(valid).then((ok) => {
+            if (!ok && !fresh.retiring) {
+              if (this.entries.get(name) === fresh) this.entries.delete(name);
+              fresh.retiring = true;
+              void this.stopEntry(fresh, true);
+            }
+          });
+        }, this.watchMs);
+        fresh.watch.unref?.();
+      }
       fresh.ready.catch(() => {
         if (this.entries.get(name) === fresh) this.entries.delete(name);
+        if (fresh.watch !== undefined) clearInterval(fresh.watch);
+        fresh.watch = undefined;
       });
     }
     const current = entry;
@@ -104,6 +144,19 @@ export class PluginProcessPool {
       current.inflight -= 1;
       this.settle(name, current);
     }
+  }
+
+  /**
+   * The process now running for exactly this key (same fingerprint, started, alive, not retiring), or none. Nothing is
+   * started and its idle time is not renewed: what a plugin asks for itself (`host.tools.changed()`) never keeps a
+   * process alive or brings back one started with other options or code.
+   */
+  running(key: PoolKey): PluginProcess | undefined {
+    const entry = this.entries.get(`${key.plugin}\u0000${key.project}`);
+    if (entry === undefined || entry.retiring || entry.fingerprint !== key.fingerprint)
+      return undefined;
+    const proc = entry.started;
+    return proc?.alive === true ? proc : undefined;
   }
 
   private retire(name: string, entry: Entry): void {
@@ -126,25 +179,42 @@ export class PluginProcessPool {
     entry.idle.unref?.();
   }
 
-  private async stopEntry(entry: Entry): Promise<void> {
+  /** `revoked`: killed at once, its calls failing, rather than let finish (the person took its trust away). */
+  private async stopEntry(entry: Entry, revoked = false): Promise<void> {
+    if (entry.watch !== undefined) clearInterval(entry.watch);
+    entry.watch = undefined;
+    if (entry.idle !== undefined) clearTimeout(entry.idle);
     try {
       const proc = await entry.ready;
-      await proc.stop();
+      if (revoked) proc.kill("the person took its trust away");
+      else await proc.stop();
     } catch {
       // it never started, or it is gone already
     }
   }
 
-  /** Stop every process (the node stops, or the plugin was removed: `plugin` alone). */
-  async close(plugin?: string): Promise<void> {
+  /**
+   * Stop processes at once, with the calls they have: every one (the node stops), a plugin's (it was removed or its
+   * trust taken away), or a plugin's in one project.
+   */
+  async close(plugin?: string, project?: string, o: { revoked?: boolean } = {}): Promise<void> {
     const all: Promise<void>[] = [];
     for (const [name, entry] of this.entries) {
       if (plugin !== undefined && !name.startsWith(`${plugin}\u0000`)) continue;
+      if (project !== undefined && name !== `${plugin}\u0000${project}`) continue;
       this.entries.delete(name);
       entry.retiring = true;
       if (entry.idle !== undefined) clearTimeout(entry.idle);
-      all.push(this.stopEntry(entry));
+      all.push(this.stopEntry(entry, o.revoked === true));
     }
     await Promise.all(all);
   }
 }
+
+const stillValid = async (valid: () => Promise<boolean>): Promise<boolean> => {
+  try {
+    return await valid();
+  } catch {
+    return false;
+  }
+};

@@ -16,13 +16,23 @@ import {
   checkApi,
   manifestSurfaces,
   optionDefaultsOf,
+  PLUGIN_VERSION_REF,
   type PluginManifest,
+  parseFrom,
+  pluginSourceKey,
   validateOptions,
 } from "@kodel-ai/pipeline-core/plugins";
 import { connectorPlace } from "../connectors/admin";
-import { inspectToolsPlugin, keepVerifiedCopy, pluginConfigHash } from "../connectors/plugin";
+import {
+  inspectToolsPlugin,
+  keepVerifiedCopy,
+  pluginConfigHash,
+  pluginFolderOf,
+} from "../connectors/plugin";
+import type { ConnectorStore } from "../connectors/store";
 import { readProjectSettings } from "../project-settings";
 import { commandSandbox } from "../sandbox";
+import { runtimeAuthFor } from "./auth-service";
 import { defaultPluginHost } from "./host-script";
 import { fingerprintOf, PluginProcessPool } from "./pool";
 import { PluginProcess, permissionsOf } from "./process";
@@ -67,6 +77,10 @@ interface Approved {
   manifest: PluginManifest;
   root: string;
   options: Record<string, unknown>;
+  /** The configuration the person approved (`pluginConfigHash`): a change of the approval stops the plugin here. */
+  approved: string;
+  /** The source of its code, by which its secrets and sign-ins are kept. */
+  source: string;
 }
 
 /** The surfaces of a manifest with its kinds of checks and steps, which a process of this module serves. */
@@ -120,7 +134,20 @@ export async function loadPluginSteps(input: {
       const options = validateOptions(inspected.manifest.options, entry.transport.options);
       if (!options.ok) continue;
       const root = await keepVerifiedCopy(place.base, inspected);
-      found.push({ id, entry, manifest: inspected.manifest, root, options: options.options });
+      const t = entry.transport;
+      const from =
+        PLUGIN_VERSION_REF.exec(t.from) === null
+          ? { kind: "folder" as const, path: pluginFolderOf(t) }
+          : parseFrom(t.from);
+      found.push({
+        id,
+        entry,
+        manifest: inspected.manifest,
+        root,
+        options: options.options,
+        approved: approval.config,
+        source: pluginSourceKey(from),
+      });
     } catch (error) {
       input.onProblem?.(
         `plugin "${id}": ${error instanceof Error ? error.message : String(error)}`,
@@ -130,6 +157,8 @@ export async function loadPluginSteps(input: {
   if (found.length === 0) return undefined;
   return new LocalPluginSteps({
     base: place.base,
+    home: place.home,
+    store: place.store,
     project: place.project,
     env,
     plugins: found,
@@ -148,6 +177,9 @@ class LocalPluginSteps implements PluginSteps {
   constructor(
     private readonly o: {
       base: string;
+      /** The project's folder under the state base, whose settings grant it the connectors. */
+      home: Awaited<ReturnType<typeof connectorPlace>>["home"];
+      store: ConnectorStore;
       project: string;
       env: Record<string, string | undefined>;
       plugins: Approved[];
@@ -160,6 +192,13 @@ class LocalPluginSteps implements PluginSteps {
 
   manifest(plugin: string): PluginManifest | undefined {
     return this.o.plugins.find((p) => p.id === plugin)?.manifest;
+  }
+
+  /** Whether the connector is still approved as it was read and still granted to the project. */
+  private async stillGiven(p: Approved): Promise<boolean> {
+    if ((await this.o.store.readApproval(p.id))?.config !== p.approved) return false;
+    const grants = (await readProjectSettings(this.o.home))?.connectors ?? {};
+    return grants[p.id] !== undefined;
   }
 
   runSandbox(cwd: string): ProcessSandbox {
@@ -184,15 +223,27 @@ class LocalPluginSteps implements PluginSteps {
     const store = new PluginStore(this.o.base);
     const sandbox = this.sandboxOf();
     const permissions = permissionsOf(p.manifest);
+    // Its secrets and sign-ins of now (part 4), read at each call as a connector's are: a missing one refuses the call.
+    const runtime = await runtimeAuthFor({
+      base: this.o.base,
+      id: plugin,
+      project: this.o.project,
+      source: p.source,
+      manifest: p.manifest,
+      options: p.options,
+    });
     const key = {
       plugin,
       project: this.o.project,
       fingerprint: fingerprintOf({
         root: p.root,
-        options: p.options,
+        options: runtime.options,
         permissions,
         mode: sandbox.mode,
       }),
+      // The person's approval and the project's grant, asked before each call and while the process lives (part 4):
+      // taking either away stops the plugin's steps and checks as it stops its tools.
+      valid: () => this.stillGiven(p),
     };
     const make = () =>
       new PluginProcess({
@@ -203,7 +254,8 @@ class LocalPluginSteps implements PluginSteps {
         entry: join(p.root, ...p.manifest.entry.split("/")),
         storageDir: join(store.storageDir(plugin), this.o.project.replace(/[^A-Za-z0-9._-]/g, "_")),
         env: {},
-        options: p.options,
+        options: runtime.options,
+        auth: runtime.auth,
         permissions,
         optionDefaults: optionDefaultsOf(p.manifest.options),
         project: { id: this.o.project, repos: [] },
@@ -220,7 +272,7 @@ class LocalPluginSteps implements PluginSteps {
         sandbox,
         nodeEnv: { ...process.env, ...this.o.env },
         hostMethods: runHostMethods((call) => this.bindings.resolve(call)),
-        features: RUN_HOST_FEATURES,
+        features: [...RUN_HOST_FEATURES, "auth"],
       });
     const release = c.run === undefined ? undefined : this.bindings.hold(this.o.project, c.run);
     try {

@@ -15,6 +15,7 @@ import {
   grantConnector,
   LocalConnectorSource,
   NodeSecrets,
+  pluginPool,
   readRegistry,
   revokeConnector,
   secretNameProblem,
@@ -264,9 +265,16 @@ export function nodeConnectors(o: NodeConnectorsOptions): NodeConnectors {
     put: (id, entry) =>
       guarded(async () => {
         await store.put(id, entry);
+        // A changed entry is no longer the one approved: what runs of it stops (part 4).
+        await pluginPool.close(id, undefined, { revoked: true });
         return { ok: true, connector: await one(id) };
       }),
-    remove: (id) => guarded(async () => ({ ok: true, removed: await store.remove(id) })),
+    remove: (id) =>
+      guarded(async () => {
+        const removed = await store.remove(id);
+        await pluginPool.close(id, undefined, { revoked: true });
+        return { ok: true, removed };
+      }),
     probe: (id, project) =>
       guarded(async () => {
         const probe = await probeOf(id, project);
@@ -296,7 +304,13 @@ export function nodeConnectors(o: NodeConnectorsOptions): NodeConnectors {
         );
         return { ok: true, connector: await one(id) };
       }),
-    unapprove: (id) => guarded(async () => ({ ok: true, removed: await store.unapprove(id) })),
+    unapprove: (id) =>
+      guarded(async () => {
+        const removed = await store.unapprove(id);
+        // Its processes stop now, with the calls they have; no call starts them again (part 4).
+        await pluginPool.close(id, undefined, { revoked: true });
+        return { ok: true, removed };
+      }),
     secrets: () =>
       guarded(async () => ({
         ok: true,
@@ -349,6 +363,8 @@ export function nodeConnectors(o: NodeConnectorsOptions): NodeConnectors {
         const p = await placeOf(project);
         if (p === undefined) return unknownProject;
         await revokeConnector(p, id);
+        // The project's process of it stops now (part 4); the grant is read again at its next call.
+        await pluginPool.close(id, project, { revoked: true });
         return ofProject(project);
       }),
   };

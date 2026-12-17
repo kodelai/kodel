@@ -33,6 +33,8 @@ const PASSED_ENV = ["PATH", "HOME", "LANG", "TMPDIR"] as const;
 export interface McpConnection {
   readonly id: string;
   listTools(signal?: AbortSignal): Promise<ConnectorTool[]>;
+  /** A plugin of dynamic tools (part 8): whether its current list has the tool, which no approval names. */
+  servesNow?(tool: string): boolean;
   callTool(
     tool: string,
     args: Record<string, unknown>,

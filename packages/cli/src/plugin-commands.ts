@@ -1,7 +1,7 @@
 /**
  * `kodel plugin …` (TASK-PC62, docs/plans/plugin_design.md, "Commands"). `ls` and `doctor` only read
  * and run only trusted code; everything that changes what runs or what a plugin may do is the
- * person's (`requireHuman`): `add`, `update`, `rm`, `secret`, `trust`, `untrust`.
+ * person's (`requireHuman`): `add`, `update`, `rm`, `secret`, `trust`, `untrust`, `grant`.
  */
 
 import { resolve } from "node:path";
@@ -9,6 +9,9 @@ import {
   type AuthResult,
   acceptDevPlugin,
   addPluginSource,
+  applyPluginUpdate,
+  checkPluginUpdate,
+  connectorPluginOf,
   createDevPlugin,
   createPluginAuth,
   devPaths,
@@ -27,6 +30,7 @@ import {
   resolveBase,
   restoreDevPlugin,
   type SourcePolicyView,
+  setPluginPermissions,
   setTaskSourcePolicies,
   snapshotDevPlugin,
   sourcePolicyViews,
@@ -35,7 +39,7 @@ import {
   untrustPluginSource,
 } from "@kodel-ai/local";
 import { autostartText, KodelError, type SourceAutostart } from "@kodel-ai/pipeline-core";
-import { parseFrom, type TrustSummary } from "@kodel-ai/pipeline-core/plugins";
+import { type PermissionLine, parseFrom, type TrustSummary } from "@kodel-ai/pipeline-core/plugins";
 import type { Command } from "commander";
 import { registerAuthorCommands, registerDevRun } from "./plugin-author-commands";
 
@@ -48,6 +52,7 @@ export const PLUGIN_HUMAN_COMMANDS = [
   "secret rm",
   "plugin trust",
   "plugin untrust",
+  "plugin grant",
   "plugin policy",
   "plugin options",
   "plugin accept",
@@ -62,6 +67,8 @@ export interface PluginContext {
   fail(message: string): never;
   requireHuman(): void;
   mustConfirm(question: string): Promise<void>;
+  /** A yes or no of the person at the terminal (an added permission of an update); `mustConfirm` when absent. */
+  confirm?(question: string): Promise<boolean>;
   readStdin?(): Promise<string>;
   /** One line typed at a terminal, not echoed; given only when stdin is a terminal. */
   readSecretLine?(question: string): Promise<string | undefined>;
@@ -131,6 +138,16 @@ export function summaryText(s: TrustSummary): string {
     `  code       sha256 ${s.hashes.tree.slice(0, 4)}…${s.hashes.tree.slice(-4)} (${s.files} files, ${Math.ceil(s.bytes / 1024)} KB)`,
   ];
   return `${lines.join("\n")}\n`;
+}
+
+/** The permissions of a plugin of api 2, one per line with its key; red ones marked `!`. */
+export function permissionText(lines: readonly PermissionLine[]): string {
+  return lines
+    .map(
+      (l) =>
+        `  ${l.off ? "off" : l.risk === "high" ? " ! " : "   "} ${l.text}${l.need ? ` (${l.need})` : ""}\n        key ${l.key}\n`,
+    )
+    .join("");
 }
 
 /** The policies of a source in one line, and its selection under it (read only: the window or settings.yaml change it). */
@@ -422,20 +439,91 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
   plugin
     .command("update <id>")
     .description(
-      "Fetch another commit of a git plugin source (the same ref's latest without --ref); never trusts it",
+      "Update a git plugin source: for a trusted plugin of api 2, show what the newer version changes and update to it (your trust in it), asking for each permission it adds; else fetch another commit to trust again",
     )
-    .option("--ref <ref>", "the branch, tag or commit", "HEAD")
-    .action(async (id: string, opts: { ref: string }) => {
+    .option(
+      "--ref <ref>",
+      "the branch, tag or commit (without it: the newest tag, or the branch's newest commit)",
+    )
+    .action(async (id: string, opts: { ref?: string }) => {
       ctx.requireHuman();
       const p = await place();
       const s = await find(p, id);
       const from = parseFrom(s.from);
       if (from.kind !== "git")
         ctx.fail(`plugin "${id}" comes from a folder; change the folder, then trust it again`);
+      const now = ctx.now?.() ?? new Date();
+      if (s.api === 2 && s.state === "trusted") {
+        let checked: PluginStatus;
+        try {
+          checked = await checkPluginUpdate(p, id, opts.ref, now);
+        } catch (e) {
+          if (e instanceof KodelError) ctx.fail(e.message);
+          throw e;
+        }
+        const u = checked.update;
+        if (u === undefined) {
+          ctx.out(`${id} ${checked.summary?.version ?? ""} is the newest; nothing to update\n`);
+          return;
+        }
+        if (u.retagged) {
+          ctx.out(
+            `the tag of ${id} ${u.version} now names another commit (${u.commit.slice(0, 7)}): Kodel does not update to it; ask the author\n`,
+          );
+          return;
+        }
+        ctx.out(
+          `${id} ${checked.summary?.version ?? "?"} → ${u.version} (${u.commit.slice(0, 7)})\n`,
+        );
+        for (const line of u.changes) ctx.out(`  ${line}\n`);
+        if (u.changelog !== undefined) ctx.out(`\nCHANGELOG.md:\n${u.changelog.trimEnd()}\n\n`);
+        await ctx.mustConfirm(`Update ${id} to ${u.version}?`);
+        const allow: string[] = [];
+        if (u.grown.length > 0) {
+          ctx.out(
+            "It asks for more than the version in use. Each is granted only if you say yes:\n",
+          );
+          const ask =
+            ctx.confirm ??
+            (async (q: string) => {
+              await ctx.mustConfirm(q);
+              return true;
+            });
+          for (const g of u.grown) {
+            if (
+              await ask(
+                `  ${g.risk === "high" ? "! " : ""}${g.text}${g.need ? ` (${g.need})` : ""}: allow it?`,
+              )
+            )
+              allow.push(g.key);
+          }
+        }
+        try {
+          const updated = await applyPluginUpdate(
+            p,
+            id,
+            { version: u.version, commit: u.commit, allow },
+            { kind: "terminal" },
+            now,
+          );
+          const off = (updated.permissions ?? []).filter((l) => l.off).map((l) => l.key);
+          ctx.out(
+            `${id} is at ${u.version} and trusted${off.length > 0 ? `; off: ${off.join(", ")}` : ""}\n`,
+          );
+        } catch (e) {
+          if (e instanceof KodelError) ctx.fail(e.message);
+          throw e;
+        }
+        return;
+      }
       const settings = await readProjectSettings(p.home);
       const entry = settings.tasks.sources.find((x) => x.kind === `plugin:${id}`);
       const status = await addPluginSource(p, {
-        git: { url: from.url, ref: opts.ref, ...(from.subdir ? { subdir: from.subdir } : {}) },
+        git: {
+          url: from.url,
+          ref: opts.ref ?? "HEAD",
+          ...(from.subdir ? { subdir: from.subdir } : {}),
+        },
         prefix: entry?.prefix ?? ctx.fail(`the source of "${id}" has no prefix`),
       });
       ctx.out(
@@ -446,12 +534,61 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
     });
 
   plugin
+    .command("grant <id>")
+    .description(
+      "What a trusted plugin of api 2 may do, one permission per line; with --off or --on, turn one off or on again (yours alone; it takes effect on runs already going)",
+    )
+    .option("--off <key>", "turn this permission off; repeat for more", collect)
+    .option("--on <key>", "grant this permission again; repeat for more", collect)
+    .action(async (id: string, opts: { off?: string[]; on?: string[] }) => {
+      // What a plugin may do is the person's alone, even to read it here: an agent asks `kodel plugin ls --json`.
+      ctx.requireHuman();
+      const p = await place();
+      const s = await find(p, id);
+      if (s.permissions === undefined)
+        ctx.fail(
+          `plugin "${id}" is not of plugin api 2: its permissions are granted as a whole by its trust`,
+        );
+      const offNow = new Set(s.permissions.filter((l) => l.off).map((l) => l.key));
+      if ((opts.off ?? []).length === 0 && (opts.on ?? []).length === 0) {
+        ctx.out(permissionText(s.permissions));
+        return;
+      }
+      for (const k of opts.off ?? []) offNow.add(k);
+      for (const k of opts.on ?? []) offNow.delete(k);
+      const turnedOn = (opts.on ?? []).filter((k) =>
+        s.permissions?.some((l) => l.key === k && l.off),
+      );
+      if (turnedOn.length > 0) {
+        const lines = s.permissions.filter((l) => turnedOn.includes(l.key));
+        ctx.out(permissionText(lines));
+        await ctx.mustConfirm(`Grant ${id} ${turnedOn.length === 1 ? "this" : "these"} again?`);
+      }
+      try {
+        const updated = await setPluginPermissions(
+          p,
+          id,
+          [...offNow],
+          { kind: "terminal" },
+          ctx.now?.() ?? new Date(),
+        );
+        ctx.out(permissionText(updated.permissions ?? []));
+        ctx.out(
+          "the node stops what runs of it under the old grant; the next call runs with this one\n",
+        );
+      } catch (e) {
+        if (e instanceof KodelError) ctx.fail(e.message);
+        throw e;
+      }
+    });
+
+  plugin
     .command("rm <id>")
     .description("Remove a plugin source with its trust (the project's secrets stay)")
     .action(async (id: string) => {
       ctx.requireHuman();
       await ctx.mustConfirm(`Remove the task source of plugin "${id}" and its trust?`);
-      await removePluginSource(await place(), id);
+      await removePluginSource(await place(), id, "terminal", ctx.now?.() ?? new Date());
       ctx.out(`removed ${id}\n`);
     });
 
@@ -462,7 +599,12 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
     .description(
       "Turn a plugin source on: shows what it reads, where it talks and what changed, then asks",
     )
-    .action(async (id: string) => {
+    .option(
+      "--off <key>",
+      "api 2: trust it with this permission off (keys: kodel plugin grant <id>); repeat for more",
+      collect,
+    )
+    .action(async (id: string, opts: { off?: string[] }) => {
       ctx.requireHuman();
       const p = await place();
       const s = await find(p, id);
@@ -473,6 +615,16 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
       }
       if (!s.summary) ctx.fail(`plugin "${id}" cannot be read`);
       ctx.out(summaryText(s.summary));
+      if (s.permissions !== undefined) {
+        const off = new Set(opts.off ?? []);
+        ctx.out(
+          `  may do\n${permissionText(s.permissions.map((l) => (off.has(l.key) ? { ...l, off: true } : l)))}`,
+        );
+      } else if ((opts.off ?? []).length > 0) {
+        ctx.fail(
+          `plugin "${id}" is not of plugin api 2: its permissions cannot be turned off one by one`,
+        );
+      }
       if (s.state === "changed") {
         ctx.out(`  changed since the last trust: ${(s.changed ?? []).join(", ")}\n`);
         for (const line of await codeDiff(p, s)) ctx.out(`    ${line}\n`);
@@ -485,6 +637,7 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
           { kind: "terminal" },
           ctx.now?.() ?? new Date(),
           s.summary.hashes,
+          opts.off,
         );
       } catch (e) {
         if (e instanceof KodelError) ctx.fail(e.message);
@@ -516,7 +669,9 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
       const project = await pluginProjectKey(p);
       const auth = createPluginAuth({
         base: p.base,
-        manifestOf: async (plugin) => trustedManifestOf(p, plugin),
+        // A task source of this project, else the plugin of a connector of the node (its tools).
+        manifestOf: async (plugin) =>
+          (await trustedManifestOf(p, plugin)) ?? connectorPluginOf(p.base, plugin),
         // A terminal only reads tokens: the node, which redacts them, is the one to renew them.
         renew: false,
       });
@@ -576,7 +731,12 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
     .action(async (id: string) => {
       ctx.requireHuman();
       await ctx.mustConfirm(`Stop running plugin "${id}" for this project?`);
-      const removed = await untrustPluginSource(await place(), id);
+      const removed = await untrustPluginSource(
+        await place(),
+        id,
+        "terminal",
+        ctx.now?.() ?? new Date(),
+      );
       ctx.out(removed ? `${id} is no longer trusted\n` : `${id} was not trusted\n`);
     });
 

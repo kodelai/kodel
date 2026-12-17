@@ -8,8 +8,12 @@
 
 import {
   type AuthPlugin,
+  actorOf,
   addPluginSource,
+  applyPluginUpdate,
+  checkPluginUpdate,
   closeTaskService,
+  connectorPluginOf,
   createPluginAuth,
   locateProject,
   type NodePluginAuth,
@@ -19,10 +23,12 @@ import {
   type PluginDoctorReport,
   type PluginPlace,
   type PluginStatus,
+  type PluginUpdateChoice,
   parseFromSafe,
   pluginAuthValues,
   pluginDoctor,
   pluginPlace,
+  pluginPool,
   pluginStatuses,
   projectStamp,
   readGitHubCredential,
@@ -33,6 +39,7 @@ import {
   secretNameProblem,
   secretValuesOf,
   setPluginOptions,
+  setPluginPermissions,
   setSourceSelection,
   setSuppliedVariables,
   setTaskSourcePolicies,
@@ -63,6 +70,17 @@ import {
 } from "@kodel-ai/pipeline-core/node";
 import type { TrustHashes, TrustVia } from "@kodel-ai/pipeline-core/plugins";
 import type { AdminResult } from "./admin";
+
+/** Who makes a call: this machine (`local`) or a paired device. */
+export interface Caller {
+  local: boolean;
+  device: string;
+}
+
+const viaOf = (caller: Caller | undefined): TrustVia =>
+  caller === undefined || caller.local
+    ? { kind: "local" }
+    : { kind: "device", device: caller.device };
 
 export interface PluginsView {
   plugins: PluginStatus[];
@@ -135,7 +153,11 @@ export interface NodePlugins {
     plugin: string,
     ref?: string,
   ): Promise<AdminResult<{ plugin: PluginStatus }>>;
-  remove(project: string, plugin: string): Promise<AdminResult<Record<never, never>>>;
+  remove(
+    project: string,
+    plugin: string,
+    caller?: Caller,
+  ): Promise<AdminResult<Record<never, never>>>;
   options(
     project: string,
     plugin: string,
@@ -150,14 +172,33 @@ export interface NodePlugins {
     by: string,
   ): Promise<AdminResult<{ secret: ProjectSecretView }>>;
   removeSecret(project: string, name: string): Promise<AdminResult<{ removed: boolean }>>;
-  /** `local`: the call comes from this machine. */
+  /** `local`: the call comes from this machine. `off`: api 2, the permissions the person turns off as they trust it. */
   trust(
     project: string,
     plugin: string,
     hashes: TrustHashes,
-    caller: { local: boolean; device: string },
+    caller: Caller,
+    off?: string[],
   ): Promise<AdminResult<{ plugin: PluginStatus }>>;
-  untrust(project: string, plugin: string): Promise<AdminResult<Record<never, never>>>;
+  untrust(
+    project: string,
+    plugin: string,
+    caller?: Caller,
+  ): Promise<AdminResult<Record<never, never>>>;
+  /** Api 2 (part 4): which permissions of a trusted plugin are off; `off` names every key that is off now. */
+  permissions(
+    project: string,
+    plugin: string,
+    off: string[],
+    caller: Caller,
+  ): Promise<AdminResult<{ plugin: PluginStatus }>>;
+  /** Api 2 (part 4): update to the version the node offers, with the added permissions the person allows. */
+  updateTo(
+    project: string,
+    plugin: string,
+    choice: PluginUpdateChoice,
+    caller: Caller,
+  ): Promise<AdminResult<{ plugin: PluginStatus }>>;
   /** What `kodel plugin doctor` says, for the board's banner: trust, options, secrets, the sign-in, verify. */
   doctor(project: string): Promise<AdminResult<{ doctor: PluginDoctorReport }>>;
   /** A person's change of the policies of a task source; `by`: `local` or `device <id>`. */
@@ -414,9 +455,11 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
     });
   const changed = () => refreshWithheldVariables(o.base, o.env).catch(() => undefined);
   /** A task source's plugin of the project as the person trusted it. */
+  /** A task source's plugin of the project as the person trusted it, else the plugin of a connector of the node. */
   const manifestOf = async (plugin: string, project: string): Promise<AuthPlugin | undefined> => {
     const p = await place(project);
-    return p === undefined ? undefined : trustedManifestOf(p, plugin);
+    if (p === undefined) return undefined;
+    return (await trustedManifestOf(p, plugin)) ?? connectorPluginOf(o.base, plugin);
   };
   const auth = createPluginAuth({
     base: o.base,
@@ -425,6 +468,13 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
       await changed();
     },
   });
+  /**
+   * The processes of the plugin this node keeps for the project stop at once, with the calls they have (part 4): its
+   * trust was taken away or changed. Other processes (an agent's server) stop at their next call (`TrustGuard`).
+   */
+  const stopped = async (project: string, plugin: string) => {
+    await pluginPool.close(plugin, project, { revoked: true }).catch(() => undefined);
+  };
   const guarded = async <T>(project: string, work: (p: PluginPlace) => Promise<AdminResult<T>>) => {
     try {
       const p = await place(project);
@@ -467,6 +517,14 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
     update: (project, id, ref) =>
       guarded(project, async (p) => {
         const s = await status(p, id);
+        // A trusted plugin of api 2 is updated by the person's choice (part 4): the node fetches what is newer and
+        // offers it; nothing changes until the person updates to it.
+        if (s.api === 2 && s.state === "trusted" && parseFromSafe(s.from)?.kind === "git") {
+          return {
+            ok: true,
+            plugin: await checkPluginUpdate(p, id, ref, o.now?.() ?? new Date()),
+          };
+        }
         const from = parseFromSafe(s.from);
         if (from?.kind !== "git") {
           throw new KodelError(
@@ -489,9 +547,11 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
         await changed();
         return { ok: true, plugin };
       }),
-    remove: (project, id) =>
+    remove: (project, id, caller) =>
       guarded(project, async (p) => {
-        await removePluginSource(p, id);
+        const now = o.now?.() ?? new Date();
+        await removePluginSource(p, id, actorOf(viaOf(caller)), now);
+        await stopped(project, id);
         drop(project);
         await changed();
         return { ok: true };
@@ -544,22 +604,50 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
         await changed();
         return { ok: true, removed };
       }),
-    trust: (project, id, hashes, caller) =>
+    trust: (project, id, hashes, caller, off) =>
       guarded(project, async (p) => {
-        const via: TrustVia = caller.local
-          ? { kind: "local" }
-          : { kind: "device", device: caller.device };
-        await trustPluginSource(p, id, via, o.now?.() ?? new Date(), hashes);
+        await trustPluginSource(p, id, viaOf(caller), o.now?.() ?? new Date(), hashes, off);
+        // A process started under an older trust stops: the next one runs what the person trusted now.
+        await stopped(project, id);
         drop(project);
         await changed();
         return { ok: true, plugin: await status(p, id) };
       }),
-    untrust: (project, id) =>
+    untrust: (project, id, caller) =>
       guarded(project, async (p) => {
-        await untrustPluginSource(p, id);
+        await untrustPluginSource(p, id, actorOf(viaOf(caller)), o.now?.() ?? new Date());
+        await stopped(project, id);
         drop(project);
         await changed();
         return { ok: true };
+      }),
+    permissions: (project, id, off, caller) =>
+      guarded(project, async (p) => {
+        const plugin = await setPluginPermissions(
+          p,
+          id,
+          off,
+          viaOf(caller),
+          o.now?.() ?? new Date(),
+        );
+        await stopped(project, id);
+        drop(project);
+        await changed();
+        return { ok: true, plugin };
+      }),
+    updateTo: (project, id, choice, caller) =>
+      guarded(project, async (p) => {
+        const plugin = await applyPluginUpdate(
+          p,
+          id,
+          choice,
+          viaOf(caller),
+          o.now?.() ?? new Date(),
+        );
+        await stopped(project, id);
+        drop(project);
+        await changed();
+        return { ok: true, plugin };
       }),
     queryFields: (project, t) =>
       ask(

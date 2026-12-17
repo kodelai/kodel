@@ -1229,7 +1229,14 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         journalDir: join(place.home.folder, "connector-calls"),
       });
       const tools = await gateway.tools(AbortSignal.timeout(30_000));
-      return { gateway, tools };
+      return {
+        gateway,
+        tools,
+        changes: {
+          on: (fn) => gateway.onToolsChanged(fn),
+          tools: () => gateway.tools(AbortSignal.timeout(30_000)),
+        },
+      };
     } catch (error) {
       env.err(
         `kodel: the connectors are not served: ${plain(error instanceof Error ? error.message : String(error))}\n`,
@@ -2006,11 +2013,16 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         journalDir: join(base, "connectors", "calls", "manager"),
         ...(input.session === undefined ? {} : { session: input.session }),
       });
-      connectors = { gateway, tools: await gateway.tools(AbortSignal.timeout(30_000)) };
+      const changes = {
+        on: (fn: () => void) => gateway.onToolsChanged(fn),
+        tools: () => gateway.tools(AbortSignal.timeout(30_000)),
+      };
+      connectors = { gateway, tools: await gateway.tools(AbortSignal.timeout(30_000)), changes };
       const kept = connectors;
       connectorsNow = async () => ({
         gateway,
         tools: await gateway.tools(AbortSignal.timeout(30_000)).catch(() => kept.tools),
+        changes,
       });
     } catch (error) {
       env.err(
@@ -5071,6 +5083,7 @@ Examples:
     },
     requireHuman,
     mustConfirm,
+    confirm: (question: string) => env.confirm(question),
     ...(env.readStdin ? { readStdin: env.readStdin } : {}),
     ...(env.readSecretLine ? { readSecretLine: env.readSecretLine } : {}),
   });

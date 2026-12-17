@@ -116,3 +116,17 @@ export async function remoteCommit(url: string, ref: string): Promise<string | u
   const first = out.split("\n").find((l) => l.trim() !== "");
   return first?.split(/\s+/)[0];
 }
+
+/** The tags of the remote with the commit each names (an annotated tag peeled to its commit). */
+export async function remoteTags(url: string): Promise<{ name: string; commit: string }[]> {
+  const out = await git(["ls-remote", "--tags", "--", url]);
+  const tags = new Map<string, string>();
+  for (const line of out.split("\n")) {
+    const [commit, ref] = line.trim().split(/\s+/);
+    if (commit === undefined || ref === undefined || !ref.startsWith("refs/tags/")) continue;
+    const name = ref.slice("refs/tags/".length);
+    if (name.endsWith("^{}")) tags.set(name.slice(0, -3), commit);
+    else if (!tags.has(name)) tags.set(name, commit);
+  }
+  return [...tags].map(([name, commit]) => ({ name, commit }));
+}
