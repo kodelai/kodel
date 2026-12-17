@@ -13,6 +13,7 @@ import {
   connectorPlace,
   connectorStatuses,
   grantConnector,
+  inspectToolsPlugin,
   LocalConnectorSource,
   NodeSecrets,
   pluginPool,
@@ -34,7 +35,12 @@ import {
   type ToolsDiff,
   toolSourceKindOf,
 } from "@kodel-ai/pipeline-core";
-import type { TrustVia } from "@kodel-ai/pipeline-core/plugins";
+import {
+  networkHosts,
+  type PermissionLine,
+  permissionLines,
+  type TrustVia,
+} from "@kodel-ai/pipeline-core/plugins";
 import type { AdminResult } from "./admin";
 
 /** A connector of the node's catalog as the window shows it: its entry (secrets by name only) and its approval. */
@@ -65,6 +71,8 @@ export interface ConnectorProbeView {
   /** The hash the window sends back with the approval: what the person saw. */
   tools_hash: string;
   diff?: ToolsDiff;
+  /** A plugin's: where it talks, and with api 2 what else it may do, as `kodel connector approve` shows them. */
+  plugin?: { talks_to: string[]; permissions?: PermissionLine[] };
 }
 
 export interface NodeSecretView {
@@ -218,8 +226,21 @@ export function nodeConnectors(o: NodeConnectorsOptions): NodeConnectors {
     if (at === undefined) return undefined;
     const tools = await at.source.probe(id, at.scope, timeout());
     const before = await store.readApproval(id).catch(() => undefined);
+    const t = entry.transport;
+    const manifest =
+      t.kind === "plugin" ? (await inspectToolsPlugin(id, t, store.base)).manifest : undefined;
     return {
       config: await store.configHash(id, entry),
+      ...(manifest === undefined
+        ? {}
+        : {
+            plugin: {
+              talks_to: networkHosts(manifest),
+              ...(manifest.permissions === undefined
+                ? {}
+                : { permissions: permissionLines(manifest) }),
+            },
+          }),
       tools: tools.map((t) => {
         const problem = servedToolNameProblem(toolSourceKindOf(entry.transport.kind), id, t.name);
         return problem === undefined ? t : { ...t, problem };

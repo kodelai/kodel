@@ -1618,6 +1618,8 @@ export interface ConnectorProbeView {
   tools: ConnectorToolView[];
   tools_hash: string;
   diff?: { added: string[]; removed: string[]; changed: string[]; same: string[] };
+  /** A plugin's: where it talks, and with plugin api 2 what else it may do. */
+  plugin?: { talks_to: string[]; permissions?: PluginPermissionView[] };
 }
 
 /** A plugin developed on the node (`GET /v1/node/plugins/dev`): its last accepted version and what changed since. */
