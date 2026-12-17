@@ -5492,6 +5492,35 @@ body:has(.ws) {
 .tf-skip-warn {
   color: var(--ws-ink);
 }
+/* Skip in advance (TASK-S8RK): a future step of the rail offers Skip…, a marked one reads Will skip. */
+.tf-ri.markable {
+  cursor: pointer;
+}
+.tf-ri.markable:hover .tf-ri-skip,
+.tf-ri.markable:focus-visible .tf-ri-skip,
+.tf-ri.open .tf-ri-skip {
+  visibility: visible;
+}
+.tf-ri-skip {
+  visibility: hidden;
+  color: var(--ws-muted);
+}
+.tf-ri.open {
+  background: var(--ws-hover);
+}
+.pl-badge.tf-will-skip {
+  color: var(--ws-wait);
+  border-color: color-mix(in srgb, var(--ws-wait) 45%, transparent);
+}
+.tf-rail-skip {
+  margin: 2px 0 6px 28px;
+  padding: 8px 10px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  background: var(--ws-bg);
+  position: relative;
+  z-index: 1;
+}
 .tf-pin-text,
 .tf-cancel textarea {
   width: 100%;

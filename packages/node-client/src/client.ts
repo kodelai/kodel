@@ -98,6 +98,7 @@ import type {
   RunLinkView,
   RunPluginView,
   RunSkipCheckView,
+  RunSkipMarkCheckView,
   RunSkipView,
   RunStopView,
   SelectConditionView,
@@ -1114,6 +1115,17 @@ export function createNodeClient(options: NodeClientOptions) {
     /** Skips the step a check named, with the person's reason. */
     skip: (id: string, flow: number, reason: string, project?: string) =>
       call<{ result: RunSkipView }>("POST", `${run(id, project)}/skip`, { flow, reason }).then(
+        (r) => r.result,
+      ),
+    /** What a mark to skip `node` on its next entry would do, with the flow the mark names (`skip` takes it). */
+    skipMarkCheck: (id: string, node: string, project?: string) =>
+      call<{ check: RunSkipMarkCheckView }>("POST", `${run(id, project)}/skip/check`, {
+        node,
+        mark: true,
+      }).then((r) => r.check),
+    /** Lifts a mark to skip `node` on its next entry. */
+    clearSkipMark: (id: string, node: string, project?: string) =>
+      call<{ result: RunSkipView }>("POST", `${run(id, project)}/skip`, { node, clear: true }).then(
         (r) => r.result,
       ),
     /** A task drafted from the run's history, for the person to edit before "Create task from this". */

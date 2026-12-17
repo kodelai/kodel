@@ -24,7 +24,7 @@
  */
 
 import { createHash } from "node:crypto";
-import type { SettingsService, SkipCheck } from "@kodel-ai/local";
+import type { SettingsService, SkipCheck, SkipMarkCheck } from "@kodel-ai/local";
 import {
   type AnswerCheck,
   type HandEditLook,
@@ -267,6 +267,15 @@ export interface WebApi {
   skipCheck?(runId: string, ask: SkipAsk): Promise<SkipCheck | undefined>;
   /** Skip a step at a pause with the person's reason. */
   skip?(runId: string, node: string, reason: string, source?: DecidedVia): Promise<RunSkipView>;
+  /** What a mark to skip a step on its next entry would do (`kodel run skip --mark`); undefined for no such run. */
+  skipMarkCheck?(runId: string, node: string): Promise<SkipMarkCheck | undefined>;
+  /** Marks a step to be skipped on its next entry with the person's reason, or lifts the mark (`clear`). */
+  skipMark?(
+    runId: string,
+    node: string,
+    change: { mark: string } | { clear: true },
+    source?: DecidedVia,
+  ): Promise<RunSkipView>;
   /**
    * Ties a run started without a task to one afterwards (TS5, `kodel run link`); absent where nothing can be written
    * or tasks cannot be read.
@@ -668,9 +677,19 @@ const skipCheckBody = z
   .object({
     node: z.string().min(1).max(200).optional(),
     pause: z.string().min(1).max(200).optional(),
+    /** A mark to skip `node` on its next entry (step 6), not a skip at a pause. */
+    mark: z.literal(true).optional(),
   })
-  .refine((b) => (b.node === undefined) !== (b.pause === undefined));
-const skipBody = z.object({ flow: z.number().int(), reason: z.string().max(20_000) });
+  .refine(
+    (b) =>
+      (b.node === undefined) !== (b.pause === undefined) &&
+      (b.mark !== true || b.node !== undefined),
+  );
+/** The skip (or the mark) a check named with the person's reason, or a mark lifted. */
+const skipBody = z.union([
+  z.object({ flow: z.number().int(), reason: z.string().max(20_000) }),
+  z.object({ node: z.string().min(1).max(200), clear: z.literal(true) }),
+]);
 
 /** How long the cancel check waits for the tracker to say whether the run's task is closed (F21). */
 export const CANCEL_TASK_READ_MS = 2_000;
@@ -1249,6 +1268,7 @@ function projectRoutes(
     | { kind: "restart"; device: string; runId: string; at: number }
     | { kind: "run_stop"; device: string; runId: string; at: number }
     | { kind: "run_skip"; device: string; runId: string; node: string; at: number }
+    | { kind: "run_skip_mark"; device: string; runId: string; node: string; at: number }
     | {
         /** The settings of a session started by hand that the person was shown: only that very block is started. */
         kind: "worker";
@@ -1612,6 +1632,7 @@ function projectRoutes(
           canRestartAgent: api.restartAgent !== undefined,
           canStopRun: api.stopRun !== undefined,
           canSkip: api.skip !== undefined && api.skipCheck !== undefined,
+          canMarkSkip: api.skipMark !== undefined && api.skipMarkCheck !== undefined,
           canLinkTask: api.linkTask !== undefined,
           canAck: api.handEdit !== undefined,
           canChat: api.agentSend !== undefined && api.agentInterrupt !== undefined,
@@ -1986,6 +2007,48 @@ function projectRoutes(
         if (!skipCheck || !api.skip) return fail(403, "read_only", "Steps cannot be skipped here.");
         const body = parse(skipCheckBody, request.body);
         if (!body) return fail(400, "bad_request", "The skip is not understood.");
+        if (body.mark === true) {
+          const { skipMarkCheck } = api;
+          if (!skipMarkCheck || !api.skipMark) {
+            return fail(403, "read_only", "Steps cannot be marked to skip here.");
+          }
+          const marking = await skipMarkCheck(runId, body.node ?? "");
+          if (marking === undefined) return fail(404, "unknown_run", "There is no such run.");
+          if (!marking.ok) {
+            return json(200, {
+              ok: true,
+              check: {
+                ok: false,
+                node: redact(marking.node),
+                code: marking.error.code,
+                reason: redact(marking.error.message),
+              },
+            });
+          }
+          const markFlow = nextFlow++;
+          remember(markFlow, {
+            kind: "run_skip_mark",
+            device: device.id,
+            runId,
+            node: marking.node,
+            at: clock(),
+          });
+          return json(200, {
+            ok: true,
+            check: {
+              ok: true,
+              node: redact(marking.node),
+              label: redact(marking.label),
+              next: redact(marking.next),
+              attachments: marking.dependents.attachments.map(redact),
+              readers: marking.dependents.readers.map((r) => ({
+                node: redact(r.node),
+                reads: r.reads.map(redact),
+              })),
+              flow: markFlow,
+            },
+          });
+        }
         const check = await skipCheck(
           runId,
           body.node !== undefined ? { node: body.node } : { pause: body.pause ?? "" },
@@ -2034,16 +2097,56 @@ function projectRoutes(
         if (!skip) return fail(403, "read_only", "Steps cannot be skipped here.");
         const body = parse(skipBody, request.body);
         if (!body) return fail(400, "bad_request", "The skip is not understood.");
+        const via = isLocal(device) ? "local" : undefined;
+        if ("clear" in body) {
+          const { skipMark } = api;
+          if (!skipMark) return fail(403, "read_only", "Steps cannot be marked to skip here.");
+          const cleared = await skipMark(runId, body.node, { clear: true }, via);
+          if (cleared.status === "cleared" && cleared.noop !== true) {
+            audit(`${whoOf(device)} lifted the mark to skip ${body.node} in ${runId}`);
+          }
+          return json(200, {
+            ok: true,
+            result:
+              cleared.status === "refused"
+                ? { ...cleared, reason: redact(cleared.reason) }
+                : { ...cleared, node: redact(cleared.node) },
+          });
+        }
         const asked = actions.get(body.flow);
-        if (asked?.kind !== "run_skip" || asked.device !== device.id || asked.runId !== runId) {
+        if (
+          (asked?.kind !== "run_skip" && asked?.kind !== "run_skip_mark") ||
+          asked.device !== device.id ||
+          asked.runId !== runId
+        ) {
           actions.delete(body.flow);
           return fail(409, "not_checked", "Nothing was checked for this skip; look again.");
         }
         // A reason the engine refuses leaves the check standing, so the person can say it again.
         const reason = cleanText(body.reason);
         if (reason.trim() === "") return fail(400, "bad_reason", "Say why the step is skipped.");
-        const result = await skip(runId, asked.node, reason, isLocal(device) ? "local" : undefined);
-        if (result.status === "skipped" || result.code !== "SECRET_IN_RECORD") {
+        if (asked.kind === "run_skip_mark") {
+          const { skipMark } = api;
+          if (!skipMark) return fail(403, "read_only", "Steps cannot be marked to skip here.");
+          const marked = await skipMark(runId, asked.node, { mark: reason }, via);
+          if (marked.status !== "refused" || marked.code !== "SECRET_IN_RECORD") {
+            actions.delete(body.flow);
+          }
+          audit(
+            marked.status === "refused"
+              ? `${whoOf(device)} tried to mark ${asked.node} to skip in ${runId}: refused (${marked.code})`
+              : `${whoOf(device)} marked ${asked.node} to skip in ${runId} (reason: ${cleanLine(redact(reason))})`,
+          );
+          return json(200, {
+            ok: true,
+            result:
+              marked.status === "refused"
+                ? { ...marked, reason: redact(marked.reason) }
+                : { ...marked, node: redact(marked.node) },
+          });
+        }
+        const result = await skip(runId, asked.node, reason, via);
+        if (result.status !== "refused" || result.code !== "SECRET_IN_RECORD") {
           actions.delete(body.flow);
         }
         audit(

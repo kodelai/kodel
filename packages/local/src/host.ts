@@ -106,6 +106,7 @@ import {
   type ProposeOutcome,
   parsePipeline,
   planSkip,
+  planSkipMark,
   proposalNameProblem,
   type Question,
   type QuestionAnswer,
@@ -820,6 +821,29 @@ export type SkipCheck =
       ok: false;
       node: string;
       targets: string[];
+      dependents: SkipDependents;
+      error: { code: string; message: string };
+    };
+
+/** What a mark to skip a step in advance would do (`LocalRun.skipMarkCheck`), shown before the person confirms. */
+export type SkipMarkCheck =
+  | {
+      ok: true;
+      node: string;
+      /** The steps marked to be skipped now. */
+      marked: string[];
+      dependents: SkipDependents;
+      /** The label the step is routed by when it is skipped. */
+      label: string;
+      /** The step its edge leads to. */
+      next: string;
+      /** The step is marked already: a mark again changes nothing. */
+      already: boolean;
+    }
+  | {
+      ok: false;
+      node: string;
+      marked: string[];
       dependents: SkipDependents;
       error: { code: string; message: string };
     };
@@ -5804,6 +5828,64 @@ export class LocalRun {
     return looked.warning !== undefined && decision.ok
       ? { ...decision, warning: looked.warning }
       : decision;
+  }
+
+  /**
+   * What a person's mark to skip `node` in advance would do (TASK-S8RK, `kodel run skip --mark`), before they
+   * confirm: whether the step may be marked (`planSkipMark`), where the run would go instead, and what later in the
+   * pipeline stands on it. Reads only.
+   */
+  async skipMarkCheck(node: string): Promise<SkipMarkCheck> {
+    const state = await this.state();
+    const spec = await this.currentSpec(state);
+    const dependents = skipDependents(spec, this.registry, node);
+    const marked = (state.skipMarks ?? []).map((m) => m.node);
+    const planned = planSkipMark(state, spec, this.registry, node);
+    if (!planned.ok) {
+      return {
+        ok: false,
+        node,
+        marked,
+        dependents,
+        error: { code: planned.error.code, message: planned.error.message },
+      };
+    }
+    return {
+      ok: true,
+      node,
+      marked,
+      dependents,
+      label: planned.plan.label,
+      next: planned.plan.next,
+      already: marked.includes(node),
+    };
+  }
+
+  /**
+   * A person marks a step to be skipped on its next entry (TASK-S8RK): `kodel run skip --mark` and the node's API. The
+   * step does not start when the run comes to it; the mark is used up. No agent's tool comes here.
+   */
+  async markSkip(node: string, reason: string, source?: DecidedVia): Promise<Decision> {
+    await this.assertOurs();
+    let kept: string;
+    try {
+      kept = skipReason(reason);
+    } catch (error) {
+      if (error instanceof KodelError) return { ok: false, error };
+      throw error;
+    }
+    return this.apply({
+      type: "skip_mark",
+      node,
+      reason: kept,
+      ...(source === undefined ? {} : { source }),
+    });
+  }
+
+  /** A person lifts a mark to skip a step (`kodel run skip --clear`); a step not marked is a no-op. */
+  async clearSkipMark(node: string, source?: DecidedVia): Promise<Decision> {
+    await this.assertOurs();
+    return this.apply({ type: "skip_clear", node, ...(source === undefined ? {} : { source }) });
   }
 
   /**
