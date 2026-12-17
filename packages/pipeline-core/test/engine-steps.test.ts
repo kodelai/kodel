@@ -690,6 +690,9 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       "SETTINGS_WRITE_FAILED",
       "SETTINGS_NOT_ON_NODE",
       "NOTHING_TO_CHANGE",
+      "WORKSPACE_SETUP_MISSING",
+      "SANDBOX_MODE_UNAVAILABLE",
+      "WORKSPACE_MODE_CHANGED",
     ]);
   });
 });
