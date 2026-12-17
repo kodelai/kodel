@@ -6,6 +6,7 @@
  * window of the workspace's right column. The model is `@kodel-ai/run-feed`, glued to the screen by
  * `task-feed-model.ts`.
  */
+
 import type {
   AgentView,
   DecisionRef,
@@ -111,6 +112,7 @@ import {
 import { WhereLine } from "./where";
 import { runWorkspace } from "./where-model";
 import { type FileRef, fileWinId, pipelineHash, workHash } from "./workspace-model";
+import { WorkspacePrepCard } from "./workspace-prep";
 
 type Notify = (text: string, ok: boolean) => void;
 
@@ -2203,6 +2205,8 @@ export function TaskFeedScreen(props: {
         }}
       >
         <div class="tf-col" ref={column}>
+          {/* How the run's workspace was prepared (TASK-8K3T): the first card. */}
+          <WorkspacePrepCard project={project} runId={runId} />
           {items.length === 0 ? <p class="ws-faint">Nothing yet.</p> : null}
           {items.map((item) => {
             if (item.kind === "system") {
