@@ -22,6 +22,7 @@ import {
   type SocketConnect,
   servePlace,
   sweepSandbox,
+  sweepTrialWorkspaces,
   syncRoots,
 } from "@kodel-ai/local";
 import { type HostQueue, redactText } from "@kodel-ai/pipeline-core";
@@ -276,11 +277,14 @@ export async function runNode(input: RunNodeInput): Promise<number> {
       ...(input.platform === "win32"
         ? {}
         : {
-            sweepSandbox: () =>
-              sweepSandbox(input.base, {}, (id) => {
+            sweepSandbox: () => {
+              // The window's checks of setups older than an hour go too (TASK-8K3T).
+              void sweepTrialWorkspaces(input.base).catch(() => undefined);
+              return sweepSandbox(input.base, {}, (id) => {
                 const status = readWorkspaceRecord(input.base, id)?.status;
                 return status !== undefined && status !== "deleted" && status !== "failed";
-              }),
+              });
+            },
           }),
       exists: (path) =>
         stat(path).then(

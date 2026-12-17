@@ -7,6 +7,7 @@
  * no agent tool reaches any of them.
  */
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -16,6 +17,7 @@ import {
   dockerClientEnv,
   engineSignedIn,
   listWorkspaceRecords,
+  makeTrialWorkspace,
   nodeProjectFolder,
   readRegistry,
   readSetupLog,
@@ -23,8 +25,11 @@ import {
   readWorkspaceTemplates,
   registryCredentialViews,
   removeRegistryCredential,
+  removeTrialWorkspace,
   removeWorkspaceSetup,
   SANDBOX_ENGINES,
+  trialRecordOf,
+  trialWid,
   writeRegistryCredential,
   writeWorkspaceSetup,
 } from "@kodel-ai/local";
@@ -32,6 +37,7 @@ import type {
   NodeSandboxView,
   RegistryView,
   SandboxBackendView,
+  SetupTryView,
   WorkspaceSetupLogView,
   WorkspaceSetupView,
 } from "@kodel-ai/node-client";
@@ -41,6 +47,7 @@ import {
   KodelError,
   parseWorkspaceSetup,
   pinnedSetupOf,
+  redactText,
   resolveWorkspaceSandbox,
   SANDBOX_ENV,
   SANDBOX_MODES,
@@ -76,6 +83,11 @@ export interface NodeSandbox {
     workspace: string,
     tail?: number,
   ): Promise<AdminResult<WorkspaceSetupLogView>>;
+  /** Try it: a real workspace made with the setup as given (saved or not); one at a time per project, two per node. */
+  startTry(project: string, setup: unknown): Promise<AdminResult<{ try: SetupTryView }>>;
+  tryView(project: string, id: string): Promise<AdminResult<{ try: SetupTryView }>>;
+  /** Ends it and takes its workspace away (at once, or when its preparation ends). */
+  stopTry(project: string, id: string): Promise<AdminResult<{ try: SetupTryView }>>;
 }
 
 export interface NodeSandboxOptions {
@@ -83,6 +95,10 @@ export interface NodeSandboxOptions {
   env: Record<string, string | undefined>;
   /** After a registry's sign-in changes: the node's redaction takes the password at once. */
   secretsChanged?: () => Promise<void>;
+  /** Redaction of what a trial's failure and log say; the node's own by default. */
+  redact?: (text: string) => string;
+  /** Makes a trial's workspace (tests replace it). */
+  makeTrial?: typeof makeTrialWorkspace;
   /** One `docker` command (tests replace it). */
   docker?: (
     args: readonly string[],
@@ -239,7 +255,126 @@ export function nodeSandbox(options: NodeSandboxOptions): NodeSandbox {
     }
   };
 
+  interface Trial {
+    id: string;
+    project: string;
+    wid: string;
+    state: SetupTryView["state"];
+    started_at: number;
+    message?: string;
+    workspace?: string;
+    check?: SetupTryView["check"];
+    stopping?: boolean;
+  }
+  const trials = new Map<string, Trial>();
+  const redact = options.redact ?? ((t: string) => redactText(t));
+  const makeTrial = options.makeTrial ?? makeTrialWorkspace;
+
+  const tryViewOf = (t: Trial): SetupTryView => {
+    const record =
+      t.workspace !== undefined
+        ? readWorkspaceRecord(base, t.workspace)
+        : trialRecordOf(base, t.wid);
+    return {
+      id: t.id,
+      state: t.state,
+      started_at: t.started_at,
+      ...(t.message === undefined ? {} : { message: t.message }),
+      ...(record === undefined
+        ? {}
+        : { workspace: { id: record.id, status: record.status, setup: record.setup ?? [] } }),
+      ...(t.check === undefined ? {} : { check: t.check }),
+      log: record === undefined ? "" : readSetupLog(base, record.id, 40),
+    };
+  };
+
   return {
+    async startTry(id, raw) {
+      try {
+        const p = await projectOf(id);
+        if (p === undefined) return NO_PROJECT;
+        const setup = parseWorkspaceSetup(raw, "the workspace setup");
+        checkAgainstNode(setup, await registry());
+        const running = [...trials.values()].filter((t) => t.state === "running");
+        if (running.some((t) => t.project === id)) {
+          return refused(
+            409,
+            "try_running",
+            "A check of a setup of this project is running: stop it first.",
+          );
+        }
+        if (running.length >= 2) {
+          return refused(
+            409,
+            "try_running",
+            "Two checks are running on this node: wait for one to end.",
+          );
+        }
+        const defaultSetup = readWorkspaceTemplates(base, p.folder).find(
+          (s) => s.slug === "default",
+        );
+        const trial: Trial = {
+          id: randomUUID(),
+          project: id,
+          wid: trialWid(),
+          state: "running",
+          started_at: Date.now(),
+        };
+        trials.set(trial.id, trial);
+        void makeTrial({
+          stateBase: base,
+          root: p.path,
+          dataDir: p.folder,
+          env,
+          redact,
+          setup,
+          ...(defaultSetup === undefined ? {} : { defaultSetup }),
+          wid: trial.wid,
+        }).then(
+          async (done) => {
+            trial.workspace = done.workspace;
+            trial.check = done.check;
+            trial.state = trial.stopping === true ? "stopped" : "done";
+            if (trial.stopping === true) await removeTrialWorkspace(base, done.workspace);
+          },
+          async (error: unknown) => {
+            const details = (error as { details?: { workspace?: unknown } }).details;
+            if (typeof details?.workspace === "string") trial.workspace = details.workspace;
+            trial.state = trial.stopping === true ? "stopped" : "failed";
+            trial.message = redact(error instanceof Error ? error.message : String(error)).slice(
+              0,
+              2_000,
+            );
+          },
+        );
+        return { ok: true, try: tryViewOf(trial) };
+      } catch (e) {
+        return failure(e);
+      }
+    },
+
+    async tryView(id, tryId) {
+      const t = trials.get(tryId);
+      if (t === undefined || t.project !== id)
+        return refused(404, "try_not_found", "No such check.");
+      return { ok: true, try: tryViewOf(t) };
+    },
+
+    async stopTry(id, tryId) {
+      const t = trials.get(tryId);
+      if (t === undefined || t.project !== id)
+        return refused(404, "try_not_found", "No such check.");
+      if (t.state === "running") {
+        // A command under way ends first; the workspace goes as soon as the preparation stops.
+        t.stopping = true;
+      } else {
+        if (t.workspace !== undefined) await removeTrialWorkspace(base, t.workspace);
+        trials.delete(tryId);
+        t.state = "stopped";
+      }
+      return { ok: true, try: tryViewOf(t) };
+    },
+
     async view() {
       try {
         return { ok: true, sandbox: viewOf(await registry()) };
@@ -319,6 +454,8 @@ export function nodeSandbox(options: NodeSandboxOptions): NodeSandbox {
         }
         const existing = readWorkspaceTemplates(base, p.folder);
         if ("create" in target) {
+          if (setup.slug === "try")
+            return refused(422, "config_invalid", "a setup cannot be called try");
           if (existing.some((s) => s.slug === setup.slug)) {
             return refused(409, "setup_exists", `There is a setup ${setup.slug} already.`);
           }
