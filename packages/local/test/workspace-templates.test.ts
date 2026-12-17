@@ -22,6 +22,7 @@ import { parse } from "yaml";
 import { DEFAULT_WORKTREE } from "../src/config";
 import { workspaceSandboxSettings } from "../src/sandbox";
 import { readWorkspaceRecord } from "../src/workspace-records";
+import { readSetupLog } from "../src/workspace-setup-log";
 import { chooseWorkspaceTemplate, readWorkspaceTemplates } from "../src/workspace-templates";
 import { GitWorktreeProvider } from "../src/worktree";
 
@@ -197,6 +198,14 @@ describe("TASK-WS post_setup and the pinned setup", () => {
     expect(readFileSync(join(made?.path as string, "setup.txt"), "utf8")).toBe("one\ntwo\n");
     const record = readWorkspaceRecord(p.base, made?.workspace as string);
     expect(record).toMatchObject({ status: "ready", template: "default", setup_mode: "disk" });
+    // TASK-8K3T: the stages on the record and the output in the log.
+    expect(record?.setup?.map((st) => [st.stage, st.state])).toEqual([
+      ["clone", "done"],
+      ["after_clone", "done"],
+      ["after_clone", "done"],
+    ]);
+    expect(record?.setup?.[1]?.command).toBe("echo one > setup.txt");
+    expect(readSetupLog(p.base, made?.workspace as string)).toContain("$ echo two >> setup.txt");
   });
 
   test("tws_a_failed_post_setup_refuses_the_start_and_keeps_a_failed_record", async () => {
@@ -215,6 +224,11 @@ describe("TASK-WS post_setup and the pinned setup", () => {
     expect(record?.error_message).toContain("exited 3");
     expect(record?.error_message).toContain("[REDACTED]");
     expect(record?.error_message).not.toContain("s3cr3t");
+    expect(record?.setup?.map((st) => st.state)).toEqual(["done", "failed", "skipped"]);
+    expect(record?.setup?.[1]?.exit).toBe(3);
+    const log = readSetupLog(p.base, id);
+    expect(log).toContain("[REDACTED]");
+    expect(log).not.toContain("s3cr3t");
     // The folder is taken away; the second command never ran.
     expect(existsSync(record?.path as string)).toBe(false);
   });
