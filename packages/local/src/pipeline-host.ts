@@ -56,6 +56,7 @@ import {
   toolListsOfPipeline,
   toolSourceKindOf,
 } from "@kodel-ai/pipeline-core";
+import { withPluginKinds } from "@kodel-ai/pipeline-core/plugins";
 import { AgentLogWriter, logVisitOf, readStoredAgentLog } from "./agent-log";
 import { AgentLogTickers, type Timers } from "./agent-log-ticker";
 import { codeHostRunner } from "./code-runner";
@@ -65,6 +66,7 @@ import { GitSnapshotter, git } from "./git";
 import {
   engineStepsRefusal,
   extraChecksOf,
+  extraNodesOf,
   type HostOptions,
   hashSource,
   hashSpec,
@@ -309,10 +311,13 @@ export class LocalPipelineHost implements PipelineHost {
   constructor(private readonly options: LocalPipelineHostOptions) {
     if (options.proposePlugin !== undefined) this.proposePlugin = options.proposePlugin;
     this.storeRoot = options.storeRoot ?? `${options.root}/.kodel`;
-    this.registry = options.engine?.registry ?? localRegistry();
+    this.registry =
+      options.engine?.registry ??
+      withPluginKinds(localRegistry(), options.pluginSteps?.manifests ?? []);
     this.store = new FileStore({
       root: this.storeRoot,
       extraChecks: extraChecksOf(this.registry),
+      extraNodes: extraNodesOf(this.registry),
       ...(options.storage ? { place: options.storage } : {}),
       ...(options.rules ? { rules: options.rules } : {}),
       ...options.workerStartLock,

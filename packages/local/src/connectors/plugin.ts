@@ -26,6 +26,7 @@ import {
   type CallCtxWire,
   checkApi,
   type DynamicToolDecl,
+  emptyEffects,
   optionDefaultsOf,
   PLUGIN_RUNTIME_LIMITS,
   PLUGIN_VERSION_REF,
@@ -42,7 +43,7 @@ import { defaultPluginHost } from "../plugins/host-script";
 import { fingerprintOf, PluginProcessPool } from "../plugins/pool";
 import { type CallRun, PluginCallError, PluginProcess, permissionsOf } from "../plugins/process";
 import { runInfoOf } from "../plugins/run-access";
-import type { PluginRunResolver } from "../plugins/run-context";
+import type { PluginRunContext, PluginRunResolver } from "../plugins/run-context";
 import { RUN_HOST_FEATURES, RunBindings, runHostMethods, runWireOf } from "../plugins/run-host";
 import { PluginStore } from "../plugins/store";
 import { copyTree, hashTree, type InspectedPlugin, inspectPlugin } from "../plugins/tree";
@@ -378,16 +379,30 @@ async function connectApiTwo(
    */
   const bindRun = async (
     ref: ConnectorCallRun | undefined,
-  ): Promise<{ run: CallRun; ctx: CallCtxWire; release: () => void } | undefined> => {
+  ): Promise<
+    | {
+        run: CallRun;
+        ctx: CallCtxWire;
+        release: () => void;
+        onToolCall?: PluginRunContext["onToolCall"];
+      }
+    | undefined
+  > => {
     if (ref === undefined || input.runs === undefined) return undefined;
     let release: (() => void) | undefined;
     try {
       const context = await input.runs(ref);
       if (context === undefined) return undefined;
-      const binding = { ...context, plugin: input.id, permissions };
+      const { onToolCall, ...rest } = context;
+      const binding = { ...rest, plugin: input.id, permissions };
       release = bindings.hold(project, binding);
       const ctx = { run: runWireOf(await runInfoOf(binding)) };
-      return { run: { id: ref.id, attempt: ref.attempt, step: ref.step }, ctx, release };
+      return {
+        run: { id: ref.id, attempt: ref.attempt, step: ref.step },
+        ctx,
+        release,
+        ...(onToolCall === undefined ? {} : { onToolCall }),
+      };
     } catch (error) {
       release?.();
       throw new KodelError(
@@ -413,9 +428,17 @@ async function connectApiTwo(
       : {}),
     async callTool(tool, args, o) {
       let bound: Awaited<ReturnType<typeof bindRun>>;
+      // What the call does outside, as the node sees it: the run's journal marks an action by it (part 7).
+      const effects = emptyEffects();
+      const started = Date.now();
+      let ok = false;
+      let code: string | undefined;
       try {
         bound = await bindRun(o.run);
-        const runOf = bound === undefined ? {} : { run: bound.run, ctx: bound.ctx };
+        const runOf = {
+          ...(bound === undefined ? {} : { run: bound.run, ctx: bound.ctx }),
+          effects,
+        };
         const start = await startOf();
         const result = (await pool.use(start.key, start.make, async (proc) => {
           if (!dynamic || timeouts.has(tool)) {
@@ -457,11 +480,16 @@ async function connectApiTwo(
             },
           );
         })) as ConnectorCallResult;
+        ok = result?.isError !== true;
         return {
           content: Array.isArray(result?.content) ? result.content : [],
           ...(result?.isError === true ? { isError: true } : {}),
         };
       } catch (error) {
+        code =
+          error instanceof PluginCallError || error instanceof KodelError
+            ? error.code
+            : "PLUGIN_FAILED";
         if (error instanceof PluginCallError) return callFailure(error);
         // What failed the call is the agent's to read; a plugin that cannot start is a connector that is not there.
         if (error instanceof KodelError && !NOT_STARTED.has(error.code)) return callFailure(error);
@@ -471,6 +499,17 @@ async function connectApiTwo(
         );
       } finally {
         bound?.release();
+        await bound
+          ?.onToolCall?.({
+            plugin: input.id,
+            tool,
+            ok,
+            ...(code === undefined ? {} : { code }),
+            durationMs: Date.now() - started,
+            effects,
+            readOnly: manifest.tools?.find((t) => t.name === tool)?.read_only === true,
+          })
+          .catch(() => undefined);
       }
     },
     async close() {

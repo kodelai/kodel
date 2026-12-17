@@ -104,7 +104,13 @@ export interface ProjectRepo {
 export interface InitializeResult {
   api: number;
   /** What the plugin registered in `setup`: each surface with its methods (for `tools`, the tools' names). */
-  provides: { tasks?: string[]; code?: string[]; tools?: string[] };
+  provides: {
+    tasks?: string[];
+    code?: string[];
+    tools?: string[];
+    checks?: string[];
+    steps?: string[];
+  };
 }
 
 /** JSON-RPC's own codes; the plugin's failures use -32000. */

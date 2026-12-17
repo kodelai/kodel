@@ -1,0 +1,584 @@
+/**
+ * How the node works a plugin's step and its checks (plugin api 2, part 7), apart from the run's host so that the
+ * rules can be tested without one:
+ *
+ * - `prepareStep`: at the start of an attempt the step's hooks give its prompt and its checks; both are read strictly
+ *   and journaled (`plugin_step_prepared`), and the attempt runs on what the journal says, whoever asks again.
+ * - `runStepChecks`: the engine's check of the step (`plugin_step`) runs the attempt's checks in order, a plugin's
+ *   through its process, a built-in one through the host; the first that does not pass fails the round, and the
+ *   step's `onFail` says what the agent is told. Only checks close the step.
+ * - `runPluginCheck`: one check of a plugin, with `retry_after_s` waited for by the node (no round is spent) and errors
+ *   retried; after `errorsInARow` errors the check is broken and the run waits for the person.
+ *
+ * Every call of the plugin is journaled with what it did outside (`plugin_call`); every answer of a check with its
+ * facts and the fields this kodel passed over (`plugin_check`).
+ */
+import type { JournalRecord, Registry, RunEvent } from "@kodel-ai/pipeline-core";
+import {
+  agentToolName,
+  type CallEffects,
+  checkParams,
+  emptyEffects,
+  isAction,
+  PLUGIN_STEP_LIMITS,
+  PluginAnswerError,
+  type PluginManifest,
+  pluginFactsText,
+  pluginOfKind,
+  pluginText,
+  readCheckAnswer,
+  readHookText,
+  readStepChecks,
+  type StepCheck,
+  stepKindOf,
+  stepSettings,
+} from "@kodel-ai/pipeline-core/plugins";
+import type { RunBinding } from "./run-access";
+import type { PluginSteps } from "./steps";
+
+export interface StepRunnerDeps {
+  steps: PluginSteps;
+  registry: Registry;
+  /** The engine that drives the run (`claude`, ...): the names its agent sees the plugin's tools by. */
+  engine?: string;
+  /** Journal an event that only records (`plugin_*`). */
+  note(event: RunEvent): Promise<void>;
+  journal(): Promise<JournalRecord[]>;
+  /** The run's binding for a call of `plugin` on the attempt (part 6): what `ctx.run` reaches. */
+  binding(plugin: string, attempt: number): Promise<RunBinding>;
+  /** A built-in check a plugin's step names (`command`, `pr_current`, `ci_green`), run by the host. */
+  builtin(
+    kind: string,
+    params: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<{ passed: boolean; reason: string } | { broken: string }>;
+  /**
+   * A `command` check a plugin's step gives: the plugin's own command, run as `ctx.run.exec` runs it (its `exec`
+   * permission, the run's sandbox, a copy of the working copy), never as an author's check command. `effects` is marked
+   * with what it changed.
+   */
+  exec(
+    plugin: string,
+    attempt: number,
+    command: string,
+    timeoutS: number,
+    signal: AbortSignal,
+    effects: CallEffects,
+  ): Promise<{ code: number }>;
+  sleep(ms: number, signal: AbortSignal): Promise<void>;
+  now(): number;
+}
+
+/** What an attempt of a plugin's step runs on, as the journal keeps it. */
+export interface Prepared {
+  /** The plugin's prompt; empty when its step has no prompt hook (the author's stands). */
+  prompt?: string;
+  checks?: StepCheck[];
+  /** Why the step cannot go on: its hooks failed or answered what cannot be used. */
+  error?: string;
+}
+
+/** The names the agent sees the plugin's own tools by (`ctx.tool`). */
+export function toolNamesOf(
+  manifest: PluginManifest,
+  engine: string | undefined,
+): Record<string, string> {
+  return Object.fromEntries(
+    (manifest.tools ?? []).map((t) => [t.name, agentToolName(engine, manifest.id, t.name)]),
+  );
+}
+
+/** The record an attempt of a step was prepared with, if the journal has one. */
+export function preparedOf(
+  journal: readonly JournalRecord[],
+  node: string,
+  attempt: number,
+): Prepared | undefined {
+  const r = journal.find(
+    (x) => x.event === "plugin_step_prepared" && x.node === node && x.attempt === attempt,
+  );
+  if (r === undefined) return undefined;
+  if (typeof r.error === "string") return { error: r.error };
+  return {
+    prompt: typeof r.prompt === "string" ? r.prompt : "",
+    checks: Array.isArray(r.checks) ? (r.checks as StepCheck[]) : [],
+  };
+}
+
+/** The most of a plugin's own error message that a reason keeps. */
+const MESSAGE_CHARS = 1_000;
+
+const message = (e: unknown): string => fullMessage(e).slice(0, MESSAGE_CHARS);
+const fullMessage = (e: unknown): string =>
+  e instanceof PluginAnswerError
+    ? e.problems.join("; ")
+    : e instanceof Error
+      ? e.message
+      : String(e);
+const codeOf = (e: unknown): string =>
+  e instanceof PluginAnswerError
+    ? "PLUGIN_INVALID"
+    : typeof (e as { code?: unknown })?.code === "string"
+      ? String((e as { code: string }).code)
+      : "PLUGIN_FAILED";
+
+/** One call of the plugin, journaled with how it ended and what it did outside. */
+async function journaled<T>(
+  deps: StepRunnerDeps,
+  c: { plugin: string; call: "check" | "hook"; name: string; node: string; attempt: number },
+  work: (effects: CallEffects) => Promise<T>,
+): Promise<T> {
+  const effects = emptyEffects();
+  const started = deps.now();
+  const record = (ok: boolean, code?: string) =>
+    deps
+      .note({
+        type: "plugin_call",
+        node: c.node,
+        attempt: c.attempt,
+        plugin: c.plugin,
+        call: c.call,
+        name: c.name,
+        ok,
+        ...(code === undefined ? {} : { code }),
+        duration_ms: deps.now() - started,
+        methods: effects.methods,
+        wrote: effects.wrote,
+        pushed: effects.pushed,
+        action: isAction(effects),
+      })
+      .catch(() => undefined);
+  try {
+    const out = await work(effects);
+    await record(true);
+    return out;
+  } catch (error) {
+    await record(false, codeOf(error));
+    throw error;
+  }
+}
+
+/** Calls a hook of the step: its answer, or `undefined` when the step defines no such hook. */
+async function hook(
+  deps: StepRunnerDeps,
+  manifest: PluginManifest,
+  c: {
+    step: string;
+    hook: "prompt" | "checks" | "onFail";
+    node: string;
+    attempt: number;
+    signal: AbortSignal;
+  },
+  params: Record<string, unknown>,
+): Promise<{ value: unknown } | undefined> {
+  const binding = await deps.binding(manifest.id, c.attempt);
+  const raw = await journaled(
+    deps,
+    {
+      plugin: manifest.id,
+      call: "hook",
+      name: `${c.step}.${c.hook}`,
+      node: c.node,
+      attempt: c.attempt,
+    },
+    (effects) =>
+      deps.steps.call(
+        manifest.id,
+        `steps.${c.hook}`,
+        { name: c.step, ...params },
+        {
+          timeoutMs: PLUGIN_STEP_LIMITS.hookMs,
+          signal: c.signal,
+          run: binding,
+          tools: toolNamesOf(manifest, deps.engine),
+          effects,
+        },
+      ),
+  );
+  const answer = (raw ?? {}) as { none?: unknown; value?: unknown };
+  if (answer.none === true) return undefined;
+  if (!Object.hasOwn(answer, "value")) {
+    throw new PluginAnswerError(manifest.id, [
+      `steps.${c.hook} answered neither { value } nor { none }`,
+    ]);
+  }
+  return { value: answer.value };
+}
+
+/**
+ * The prompt and the checks of an attempt of a plugin's step: from the journal when they were given already, else
+ * from its hooks, read strictly and journaled. `authorChecks` is how many checks the pipeline's author lists: a step
+ * with none of its own and none of the author's cannot be closed, and does not go on.
+ */
+export async function prepareStep(
+  deps: StepRunnerDeps,
+  c: {
+    node: string;
+    attempt: number;
+    kind: string;
+    settings: unknown;
+    authorChecks: number;
+    signal: AbortSignal;
+  },
+): Promise<Prepared> {
+  const kept = preparedOf(await deps.journal(), c.node, c.attempt);
+  if (kept !== undefined) return kept;
+  const plugin = pluginOfKind(c.kind) ?? "";
+  const manifest = deps.steps.manifest(plugin);
+  const decl = manifest?.steps?.find((s) => stepKindOf(plugin, s.name) === c.kind);
+  let prepared: Prepared;
+  const ignored: string[] = [];
+  if (manifest === undefined || decl === undefined) {
+    prepared = {
+      error: `the plugin ${plugin} with the step ${c.kind} is not given to this project`,
+    };
+  } else {
+    const settings = stepSettings(decl, c.settings);
+    if (!settings.ok) {
+      prepared = { error: settings.issues.join("; ") };
+    } else {
+      try {
+        const at = { step: decl.name, node: c.node, attempt: c.attempt, signal: c.signal };
+        const prompt = await hook(
+          deps,
+          manifest,
+          { ...at, hook: "prompt" },
+          { settings: settings.settings },
+        );
+        const checks = await hook(
+          deps,
+          manifest,
+          { ...at, hook: "checks" },
+          { settings: settings.settings },
+        );
+        let text = "";
+        if (prompt !== undefined) {
+          const t = readHookText(plugin, "prompt", prompt.value, PLUGIN_STEP_LIMITS.promptChars);
+          text = t.text;
+          ignored.push(...t.ignored);
+        }
+        let list: StepCheck[] = [];
+        if (checks !== undefined) {
+          const r = readStepChecks(manifest, deps.registry, checks.value);
+          list = r.checks;
+          ignored.push(...r.ignored);
+        }
+        prepared =
+          list.length === 0 && c.authorChecks === 0
+            ? {
+                error:
+                  "the step has no checks: neither its checks hook nor the pipeline's author gives one",
+              }
+            : { prompt: text, checks: list };
+      } catch (error) {
+        // A call stopped from outside (the work was stopped) says nothing about the plugin: nothing is kept.
+        if (c.signal.aborted) throw error;
+        prepared = { error: message(error) };
+      }
+    }
+  }
+  await deps.note({
+    type: "plugin_step_prepared",
+    node: c.node,
+    attempt: c.attempt,
+    plugin: plugin === "" ? "unknown" : plugin,
+    ...(prepared.error === undefined
+      ? { prompt: prepared.prompt ?? "", checks: prepared.checks ?? [] }
+      : { error: prepared.error }),
+    ...(ignored.length === 0 ? {} : { ignored }),
+  });
+  // Two serves at once may both have asked: the first record is what the attempt runs on.
+  return preparedOf(await deps.journal(), c.node, c.attempt) ?? prepared;
+}
+
+/** How one check of a plugin came out. */
+export type PluginCheckOutcome =
+  | { passed: true }
+  | { passed: false; reason: string; facts?: unknown }
+  | { error: string };
+
+/** One check of a plugin on an attempt of a step: waited for while it asks to be asked again, retried on errors. */
+export async function runPluginCheck(
+  deps: StepRunnerDeps,
+  c: {
+    kind: string;
+    params: Record<string, unknown>;
+    timeout_s?: number;
+    node: string;
+    attempt: number;
+    round?: number;
+    signal: AbortSignal;
+  },
+): Promise<PluginCheckOutcome> {
+  const plugin = pluginOfKind(c.kind) ?? "";
+  const manifest = deps.steps.manifest(plugin);
+  const decl = manifest?.checks?.find((d) => stepKindOf(plugin, d.name) === c.kind);
+  if (manifest === undefined || decl === undefined) {
+    return { error: `the plugin ${plugin} with the check ${c.kind} is not given to this project` };
+  }
+  // The check's own parameters, by its schema with its defaults, whoever lists it: a hook (read already) or an author.
+  const fitted = checkParams(decl, c.params);
+  if (!fitted.ok)
+    return { error: `the params of ${c.kind} do not fit it: ${fitted.issues.join("; ")}` };
+  const params = fitted.params;
+  const timeoutMs =
+    Math.min(
+      c.timeout_s ?? decl.timeout_s ?? PLUGIN_STEP_LIMITS.checkTimeoutS.default,
+      PLUGIN_STEP_LIMITS.checkTimeoutS.max,
+    ) * 1000;
+  const started = deps.now();
+  let errors = 0;
+  for (;;) {
+    const binding = await deps.binding(plugin, c.attempt);
+    let answer: ReturnType<typeof readCheckAnswer>;
+    try {
+      const raw = await journaled(
+        deps,
+        { plugin, call: "check", name: decl.name, node: c.node, attempt: c.attempt },
+        (effects) =>
+          deps.steps.call(
+            plugin,
+            "checks.run",
+            { name: decl.name, params },
+            {
+              timeoutMs,
+              signal: c.signal,
+              run: binding,
+              tools: toolNamesOf(manifest, deps.engine),
+              effects,
+            },
+          ),
+      );
+      answer = readCheckAnswer(plugin, raw);
+    } catch (error) {
+      if (c.signal.aborted) throw error;
+      errors += 1;
+      await deps.note({
+        type: "plugin_check",
+        node: c.node,
+        attempt: c.attempt,
+        plugin,
+        kind: c.kind,
+        passed: false,
+        error: `${codeOf(error)}: ${message(error)}`,
+        ...(c.round === undefined ? {} : { round: c.round }),
+      });
+      if (errors >= PLUGIN_STEP_LIMITS.errorsInARow) {
+        return {
+          error: `the check ${c.kind} failed ${errors} times in a row; the last error, as the plugin said it:\n${pluginText(plugin, message(error), MESSAGE_CHARS)}`,
+        };
+      }
+      await deps.sleep(5_000 * errors, c.signal);
+      continue;
+    }
+    errors = 0;
+    const waited = (deps.now() - started) / 1000;
+    if (
+      !answer.passed &&
+      answer.retry_after_s !== undefined &&
+      waited + answer.retry_after_s <= PLUGIN_STEP_LIMITS.checkWaitS
+    ) {
+      await deps.sleep(answer.retry_after_s * 1000, c.signal);
+      continue;
+    }
+    await deps.note({
+      type: "plugin_check",
+      node: c.node,
+      attempt: c.attempt,
+      plugin,
+      kind: c.kind,
+      passed: answer.passed,
+      ...(answer.reason === undefined ? {} : { reason: answer.reason }),
+      ...(answer.facts === undefined ? {} : { facts: answer.facts }),
+      ...(answer.details === undefined ? {} : { details: answer.details }),
+      ...(answer.ignored.length === 0 ? {} : { ignored: answer.ignored }),
+      ...(c.round === undefined ? {} : { round: c.round }),
+    });
+    if (answer.passed) return { passed: true };
+    const reason =
+      answer.retry_after_s !== undefined
+        ? `${answer.reason ?? "the check did not pass"} (still not passing after ${Math.round(waited)} s of waiting)`
+        : (answer.reason ?? "the check did not pass");
+    return {
+      passed: false,
+      reason,
+      ...(answer.facts === undefined ? {} : { facts: answer.facts }),
+    };
+  }
+}
+
+/** A `command` check of a plugin's step, run as the plugin's own `ctx.run.exec`, and journaled as its call. */
+async function runCommand(
+  deps: StepRunnerDeps,
+  plugin: string,
+  c: { node: string; attempt: number; signal: AbortSignal },
+  params: Record<string, unknown>,
+): Promise<{ passed: boolean; reason: string }> {
+  const command = String(params.command);
+  const timeoutS = Math.min(
+    typeof params.timeout === "number" ? params.timeout : PLUGIN_STEP_LIMITS.commandTimeoutS,
+    PLUGIN_STEP_LIMITS.commandTimeoutS,
+  );
+  const expect = (params.expect as { exit?: unknown } | undefined)?.exit;
+  try {
+    const r = await journaled(
+      deps,
+      { plugin, call: "check", name: "command", node: c.node, attempt: c.attempt },
+      (effects) => deps.exec(plugin, c.attempt, command, timeoutS, c.signal, effects),
+    );
+    return r.code === (typeof expect === "number" ? expect : 0)
+      ? { passed: true, reason: "" }
+      : { passed: false, reason: `the plugin's command ${command.slice(0, 200)} exited ${r.code}` };
+  } catch (error) {
+    if (c.signal.aborted) throw error;
+    return {
+      passed: false,
+      reason: `the plugin's command ${command.slice(0, 200)} could not run: ${message(error)}`,
+    };
+  }
+}
+
+/** The text the agent is told for a failed check of a plugin: its reason and facts, as the plugin's data. */
+export function failureText(plugin: string, reason: string, facts?: unknown): string {
+  const parts = [pluginText(plugin, reason, PLUGIN_STEP_LIMITS.reasonChars)];
+  if (facts !== undefined) parts.push(pluginFactsText(plugin, facts));
+  return parts.join("\n");
+}
+
+/** How the engine's check of a plugin's step came out: a verdict, or no verdict (`broken`: the person decides). */
+export type StepChecksOutcome =
+  | { passed: true }
+  | { passed: false; reason: string }
+  | { broken: string };
+
+/**
+ * The engine's check of a plugin's step (`plugin_step`) on an attempt: the attempt's checks in order; the first that
+ * does not pass fails the round. `visitAttempts` are the attempts of the step's current visit: a check of the plugin
+ * that failed `max_rounds` of them has run out of rounds, and the person decides.
+ */
+export async function runStepChecks(
+  deps: StepRunnerDeps,
+  c: {
+    node: string;
+    attempt: number;
+    round?: number;
+    kind: string;
+    settings: unknown;
+    authorChecks: number;
+    visitAttempts: readonly number[];
+    signal: AbortSignal;
+  },
+): Promise<StepChecksOutcome> {
+  const plugin = pluginOfKind(c.kind) ?? "";
+  const prepared = await prepareStep(deps, c);
+  if (prepared.error !== undefined) {
+    return {
+      broken: `the step of the plugin ${plugin} cannot go on:\n${pluginText(plugin, prepared.error, MESSAGE_CHARS)}`,
+    };
+  }
+  // Read again here, whatever the journal says: what runs is what the plugin may name, and a step with nothing that
+  // checks it is never passed.
+  const owner = deps.steps.manifest(plugin);
+  if (owner === undefined) return { broken: `the plugin ${plugin} is not given to this project` };
+  let checks: StepCheck[];
+  try {
+    checks = readStepChecks(owner, deps.registry, prepared.checks ?? []).checks;
+  } catch (error) {
+    return {
+      broken: `the checks kept for the step of the plugin ${plugin} cannot be used:\n${pluginText(plugin, message(error), MESSAGE_CHARS)}`,
+    };
+  }
+  if (checks.length === 0 && c.authorChecks === 0) {
+    return { broken: `the step of the plugin ${plugin} has no checks: nothing can close it` };
+  }
+  const failures: { kind: string; reason: string; facts?: unknown }[] = [];
+  for (const check of checks) {
+    if (pluginOfKind(check.kind) !== undefined) {
+      const r = await runPluginCheck(deps, {
+        kind: check.kind,
+        params: check.params,
+        ...(check.timeout_s === undefined ? {} : { timeout_s: check.timeout_s }),
+        node: c.node,
+        attempt: c.attempt,
+        ...(c.round === undefined ? {} : { round: c.round }),
+        signal: c.signal,
+      });
+      if ("error" in r) return { broken: r.error };
+      if (r.passed) continue;
+      failures.push({
+        kind: check.kind,
+        reason: r.reason,
+        ...(r.facts === undefined ? {} : { facts: r.facts }),
+      });
+      if (check.max_rounds !== undefined) {
+        // Rounds are attempts: a check run again on one attempt (a restart) is one round.
+        const failed = new Set(
+          (await deps.journal())
+            .filter(
+              (x) =>
+                x.event === "plugin_check" &&
+                x.node === c.node &&
+                x.kind === check.kind &&
+                x.passed === false &&
+                x.error === undefined &&
+                typeof x.attempt === "number" &&
+                c.visitAttempts.includes(x.attempt),
+            )
+            .map((x) => x.attempt),
+        ).size;
+        if (failed >= check.max_rounds) {
+          return {
+            broken: `the check ${check.kind} did not pass in ${failed} rounds (its max_rounds is ${check.max_rounds}): the person decides. Last: ${r.reason}`,
+          };
+        }
+      }
+      break;
+    }
+    const r =
+      check.kind === "command"
+        ? await runCommand(deps, plugin, c, check.params)
+        : await deps.builtin(check.kind, check.params, c.signal);
+    if ("broken" in r) return { broken: r.broken };
+    if (r.passed) continue;
+    failures.push({ kind: check.kind, reason: r.reason });
+    break;
+  }
+  if (failures.length === 0) return { passed: true };
+  // What the agent is told: the step's own words when it has an onFail hook, else each failure as it is.
+  const manifest = deps.steps.manifest(plugin);
+  const decl = manifest?.steps?.find((s) => stepKindOf(plugin, s.name) === c.kind);
+  const asData = failures.map((f) =>
+    pluginOfKind(f.kind) === undefined
+      ? `${f.kind}: ${f.reason}`
+      : failureText(pluginOfKind(f.kind) as string, f.reason, f.facts),
+  );
+  let said: string | undefined;
+  if (manifest !== undefined && decl !== undefined) {
+    const settings = stepSettings(decl, c.settings);
+    try {
+      const answer = await hook(
+        deps,
+        manifest,
+        { step: decl.name, hook: "onFail", node: c.node, attempt: c.attempt, signal: c.signal },
+        { settings: settings.ok ? settings.settings : {}, failures },
+      );
+      if (answer !== undefined) {
+        said = pluginText(
+          plugin,
+          readHookText(plugin, "onFail", answer.value, PLUGIN_STEP_LIMITS.onFailChars).text,
+          PLUGIN_STEP_LIMITS.onFailChars,
+        );
+      }
+    } catch (error) {
+      if (c.signal.aborted) throw error;
+      // A failing onFail never closes the step: the agent is told the failures as they are.
+      said = undefined;
+    }
+  }
+  return {
+    passed: false,
+    reason: [said, ...(said === undefined ? asData : [`The checks said:\n${asData.join("\n")}`])]
+      .filter((x): x is string => x !== undefined)
+      .join("\n\n"),
+  };
+}

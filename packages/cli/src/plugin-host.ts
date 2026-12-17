@@ -87,7 +87,12 @@ if (!entry) {
 const tasks = new Map<string, Handler>();
 const code = new Map<string, Handler>();
 const tools = new Map<string, Handler>();
+const checkHandlers = new Map<string, Handler>();
+const stepDefs = new Map<string, Record<string, unknown>>();
 let declaredTools: string[] = [];
+let declaredChecks: string[] = [];
+let declaredSteps: string[] = [];
+let stepsOff: string[] = [];
 // Dynamic tools (part 8): the function that gives the list, and the `call` of each tool of the last list it gave.
 let dynamicList: ((ctx: unknown) => unknown) | undefined;
 let dynamicCalls = new Map<string, Handler>();
@@ -158,8 +163,13 @@ function isPluginError(e: unknown, code?: string): e is PluginError {
   );
 }
 
-/** An `agentStep` of part 7 is data the host reads: a mark and its hooks. */
-const agentStep = (def: Record<string, unknown>) => Object.freeze({ kind: "agentStep", ...def });
+/** The mark of what `agentStep` makes, the same as `@kodel-ai/plugin-api`'s, so a step built by either is one. */
+const AGENT_STEP = Symbol.for("kodel.plugin.agentStep");
+const STEP_HOOKS = ["prompt", "checks", "onFail"] as const;
+
+/** `agentStep(hooks)`: data the host reads, a mark and the hooks; the defaults are the node's. */
+const agentStep = (def: Record<string, unknown>) =>
+  Object.freeze({ ...def, base: "agent", [AGENT_STEP]: true });
 
 const API_MODULE = Symbol.for("kodel.plugin-api");
 
@@ -368,11 +378,25 @@ function contextOf(call: string, wire: unknown, signal: AbortSignal): Record<str
     token: (name: string, opts?: Record<string, unknown>) =>
       ask("host.auth.token", { name, ...(opts === undefined ? {} : { opts }) }),
   });
+  const names = (wire as { tools?: unknown } | undefined)?.tools;
+  const served: Record<string, unknown> =
+    names !== null && typeof names === "object" ? { ...(names as Record<string, unknown>) } : {};
   const ctx: Record<string, unknown> = {
     options: processOptions,
     project: processProject,
     signal,
     auth,
+    // The name an agent of this call sees one of the plugin's tools by: the node says, by engine.
+    tool(name: string): string {
+      const n = Object.hasOwn(served, name) ? served[name] : undefined;
+      if (typeof n !== "string") {
+        throw new PluginError(
+          "PLUGIN_INVALID",
+          `${JSON.stringify(name)} is not a tool of this plugin`,
+        );
+      }
+      return n;
+    },
     ...(processPrefix === undefined ? {} : { prefix: processPrefix }),
   };
   const run = (wire as { run?: Record<string, unknown> } | undefined)?.run;
@@ -437,6 +461,9 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
   declaredEnv = Array.isArray(params.env) ? (params.env as string[]) : [];
   declaredCredentials = Array.isArray(params.credentials) ? (params.credentials as string[]) : [];
   declaredTools = Array.isArray(params.tools) ? (params.tools as string[]) : [];
+  declaredChecks = Array.isArray(params.checks) ? (params.checks as string[]) : [];
+  declaredSteps = Array.isArray(params.steps) ? (params.steps as string[]) : [];
+  stepsOff = Array.isArray(params.steps_off) ? (params.steps_off as string[]) : [];
   protocol = params.protocol === 2 ? 2 : 1;
   netThroughNode = protocol === 2 || params.net === "node";
   if (protocol === 2) {
@@ -590,6 +617,26 @@ function checkProvided(surfaces: string[]): void {
       });
     }
   }
+  if (surfaces.includes("checks")) {
+    const missing = declaredChecks.filter((c) => !checkHandlers.has(c));
+    if (missing.length > 0) {
+      throw Object.assign(
+        new Error(
+          `the plugin does not handle the checks ${missing.join(", ")} (host.checks.handle)`,
+        ),
+        { code: "PLUGIN_INVALID" },
+      );
+    }
+  }
+  if (surfaces.includes("steps")) {
+    const missing = declaredSteps.filter((n) => !stepDefs.has(n) && !stepsOff.includes(n));
+    if (missing.length > 0) {
+      throw Object.assign(
+        new Error(`the plugin does not define the steps ${missing.join(", ")} (host.steps.define)`),
+        { code: "PLUGIN_INVALID" },
+      );
+    }
+  }
 }
 
 function providedOf(surfaces: string[]): Record<string, string[]> {
@@ -597,6 +644,8 @@ function providedOf(surfaces: string[]): Record<string, string[]> {
   if (surfaces.includes("tools")) provides.tools = [...tools.keys()];
   if (surfaces.includes("tasks")) provides.tasks = [...tasks.keys()];
   if (surfaces.includes("code")) provides.code = [...code.keys()];
+  if (surfaces.includes("checks")) provides.checks = [...checkHandlers.keys()];
+  if (surfaces.includes("steps")) provides.steps = [...stepDefs.keys()];
   return provides;
 }
 
@@ -675,6 +724,39 @@ function hostV2(
         });
       },
     }),
+    checks: Object.freeze({
+      handle(name: string, handler: unknown): void {
+        // A process that does not serve checks (one that serves the plugin's tools) takes the plugin's setup as it is.
+        if (!surfaces.includes("checks")) return;
+        if (!declared.includes("checks") || !declaredChecks.includes(name)) {
+          throw invalid(`the manifest does not declare the check ${JSON.stringify(name)}`);
+        }
+        if (typeof handler !== "function") {
+          throw invalid(`the handler of the check ${name} is not a function`);
+        }
+        if (checkHandlers.has(name)) throw invalid(`the check ${name} is handled twice`);
+        checkHandlers.set(name, handler as Handler);
+      },
+    }),
+    steps: Object.freeze({
+      define(name: string, step: unknown): void {
+        if (!surfaces.includes("steps")) return;
+        if (!declared.includes("steps") || !declaredSteps.includes(name)) {
+          throw invalid(`the manifest does not declare the step ${JSON.stringify(name)}`);
+        }
+        const s = step as Record<PropertyKey, unknown> | null;
+        if (s === null || typeof s !== "object" || s[AGENT_STEP] !== true || s.base !== "agent") {
+          throw invalid(`steps.define("${name}") takes agentStep({ ... })`);
+        }
+        for (const hook of STEP_HOOKS) {
+          if (s[hook] !== undefined && typeof s[hook] !== "function") {
+            throw invalid(`the hook ${hook} of the step ${name} is not a function`);
+          }
+        }
+        if (stepDefs.has(name)) throw invalid(`the step ${name} is defined twice`);
+        stepDefs.set(name, s as Record<string, unknown>);
+      },
+    }),
     tasks: Object.freeze({ provide: provider("tasks", TASK_METHODS, tasks, "a tracker") }),
     code: Object.freeze({ provide: provider("code", CODE_METHODS, code, "a code host") }),
     permissions: Object.freeze({
@@ -700,6 +782,8 @@ function hostV2(
 async function call(id: number, method: string, params: unknown): Promise<void> {
   if (!initialized) return failure(id, -32600, new Error("not initialized"));
   if (method === "tools.call") return callTool(id, params);
+  if (protocol === 2 && method === "checks.run") return callCheck(id, params);
+  if (protocol === 2 && method.startsWith("steps.")) return callStepHook(id, method, params);
   if (protocol === 2 && method === "tools.dynamic.list") return listDynamic(id, params);
   if (protocol === 2 && method === "tools.dynamic.call") return callTool(id, params, dynamicCalls);
   const fn = method.startsWith("tasks.")
@@ -724,6 +808,82 @@ async function call(id: number, method: string, params: unknown): Promise<void> 
   } catch (e) {
     if (protocol === 2) failureV2(id, e);
     else failure(id, -32000, e);
+  } finally {
+    calls.delete(id);
+  }
+}
+
+/** The `ctx` of a check or a hook of a step: the call's, with the step's settings (and, in `onFail`, the failures). */
+function stepContext(
+  call: string,
+  params: Record<string, unknown>,
+  signal: AbortSignal,
+  extra: Record<string, unknown>,
+): Record<string, unknown> {
+  return Object.freeze({ ...contextOf(call, params.ctx, signal), ...extra });
+}
+
+/** `checks.run { name, params }`: the handler's answer as it is; the node reads it, strictly. */
+async function callCheck(id: number, params: unknown): Promise<void> {
+  const p = (params ?? {}) as Record<string, unknown>;
+  const fn = typeof p.name === "string" ? checkHandlers.get(p.name) : undefined;
+  if (!fn)
+    return failure(
+      id,
+      -32601,
+      new Error(`the check ${String(p.name)} is not provided by this plugin`),
+    );
+  const given =
+    p.params !== null && typeof p.params === "object" && !Array.isArray(p.params) ? p.params : {};
+  const controller = new AbortController();
+  calls.set(id, controller);
+  try {
+    const call = String(p.call ?? "");
+    const ctx = stepContext(call, p, controller.signal, {});
+    const result = await currentCall.run({ call }, () => fn(Object.freeze({ ...given }), ctx));
+    send({ id, result: result === undefined ? null : result });
+  } catch (e) {
+    failureV2(id, e);
+  } finally {
+    calls.delete(id);
+  }
+}
+
+/**
+ * `steps.prompt|checks|onFail { name, settings, failures? }`: `{ value }`, what the hook answered, or `{ none: true }`
+ * when the step defines no such hook and the node's default stands in.
+ */
+async function callStepHook(id: number, method: string, params: unknown): Promise<void> {
+  const hook = method.slice("steps.".length);
+  const p = (params ?? {}) as Record<string, unknown>;
+  const step = typeof p.name === "string" ? stepDefs.get(p.name) : undefined;
+  if (!step || !(STEP_HOOKS as readonly string[]).includes(hook)) {
+    return failure(
+      id,
+      -32601,
+      new Error(`${method} of ${String(p.name)} is not provided by this plugin`),
+    );
+  }
+  const fn = step[hook];
+  if (typeof fn !== "function") {
+    send({ id, result: { none: true } });
+    return;
+  }
+  const controller = new AbortController();
+  calls.set(id, controller);
+  try {
+    const call = String(p.call ?? "");
+    const settings = deepFreeze(
+      p.settings !== null && typeof p.settings === "object" ? { ...(p.settings as object) } : {},
+    );
+    const extra: Record<string, unknown> = { settings };
+    if (hook === "onFail")
+      extra.failures = deepFreeze(Array.isArray(p.failures) ? [...p.failures] : []);
+    const ctx = stepContext(call, p, controller.signal, extra);
+    const value = await currentCall.run({ call }, () => (fn as Handler).call(step, ctx));
+    send({ id, result: { value: value === undefined ? null : value } });
+  } catch (e) {
+    failureV2(id, e);
   } finally {
     calls.delete(id);
   }

@@ -19,6 +19,7 @@ import { KodelError, type ProcessSandbox } from "@kodel-ai/pipeline-core";
 import {
   apiOneNetwork,
   type CallCtxWire,
+  type CallEffects,
   checkPermission,
   HOST_METHODS,
   HOST_METHODS_V1_NET,
@@ -166,6 +167,11 @@ export interface CallBinding {
   /** The run and the step the call is made on (a hook or a check of the run may name no step). */
   run?: CallRun;
   signal: AbortSignal;
+  /**
+   * What the call did outside, as the node sees it (`plugin_call` of the run's journal): the methods of its requests,
+   * and whether it wrote or pushed (the `host.run.*` methods mark these). Present when the caller asked for it.
+   */
+  effects?: CallEffects;
 }
 
 /** The run a call of the node is made in: its id, the attempt and the step. */
@@ -244,6 +250,11 @@ export interface PluginProcessOptions {
   serve?: string[];
   /** The tools the manifest declares (`tools` surface): the process serves these and no other (TASK-YX58). */
   tools?: string[];
+  /** Api 2: the checks and the steps the manifest declares, which the plugin must handle and define. */
+  checks?: string[];
+  steps?: string[];
+  /** Of `steps`, those this kodel turned off: the plugin may define them, nothing calls them. */
+  stepsOff?: string[];
   /** The git remotes of the project's checkout, given to the plugin as `host.project.repos`. */
   repos?: ProjectRepo[];
   /** The prefix of the task source the plugin serves (`ABC` of `ABC-12`), which its keys must carry. */
@@ -462,6 +473,9 @@ export class PluginProcess {
           surfaces: o.surfaces,
           ...(o.serve === undefined ? {} : { serve: o.serve }),
           ...(o.tools === undefined ? {} : { tools: o.tools }),
+          ...(o.checks === undefined ? {} : { checks: o.checks }),
+          ...(o.steps === undefined ? {} : { steps: o.steps }),
+          ...(o.stepsOff === undefined ? {} : { steps_off: o.stepsOff }),
           project: o.project ?? { id: "", repos: [] },
           inline_bytes: PLUGIN_FETCH_LIMITS.inlineBytes,
           ...(o.prefix === undefined ? {} : { prefix: o.prefix }),
@@ -529,6 +543,8 @@ export class PluginProcess {
       signal?: AbortSignal;
       run?: CallRun;
       ctx?: CallCtxWire;
+      /** Filled with what the call does outside while it lives (`CallBinding.effects`). */
+      effects?: CallEffects;
     },
   ): Promise<unknown> {
     if (!this.v2) throw new Error("call() is the api 2 protocol; api 1 uses request()");
@@ -540,6 +556,7 @@ export class PluginProcess {
       plugin: this.o.plugin,
       project: this.o.project?.id ?? "",
       ...(o.run === undefined ? {} : { run: o.run }),
+      ...(o.effects === undefined ? {} : { effects: o.effects }),
       signal: abort.signal,
       abort,
     };
@@ -1043,6 +1060,11 @@ export class PluginProcess {
     const redirect =
       params.redirect === "manual" || params.redirect === "error" ? params.redirect : "follow";
     const abort = new AbortController();
+    // Marked before the request goes: a request that fails may still have reached its host.
+    const method = (typeof params.method === "string" ? params.method : "GET").toUpperCase();
+    if (call.effects !== undefined && !call.effects.methods.includes(method)) {
+      call.effects.methods.push(method);
+    }
     this.hostAborts.set(hostId, abort);
     this.fetches += 1;
     try {

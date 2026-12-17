@@ -11,6 +11,7 @@ export * from "./cards";
 export * from "./changes";
 export * from "./checks";
 export * from "./code";
+export * from "./code-checks";
 export * from "./connector-catalog";
 export * from "./connectors";
 export * from "./docs";

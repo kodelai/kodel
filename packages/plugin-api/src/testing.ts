@@ -865,6 +865,7 @@ export async function createTestHost(
               ? v.text
               : undefined;
         if (t === undefined) problems.push(`${hook} answered neither a string nor { text }`);
+        else if (t.trim() === "") problems.push(`${hook} answered a blank text`);
         else if (t.length > LIMITS.prompt_chars)
           problems.push(`${hook} is ${t.length} characters long; at most ${LIMITS.prompt_chars}`);
         return t;

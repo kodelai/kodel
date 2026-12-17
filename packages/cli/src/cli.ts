@@ -35,6 +35,7 @@ import {
   loadAgentHints,
   loadConfig,
   loadMcpRoles,
+  loadPluginSteps,
   makeLoginToken,
   managerPlaceInput,
   nodePlace,
@@ -724,10 +725,15 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     };
     const host = async () => {
       const { root, dataDir } = await project();
+      const pluginSteps = await loadPluginSteps({
+        root,
+        ...(env.environment === undefined ? {} : { env: env.environment }),
+      }).catch(() => undefined);
       return new LocalPipelineHost({
         root,
         storeRoot: dataDir,
         storage: await storagePlace(),
+        ...(pluginSteps === undefined ? {} : { pluginSteps }),
         ...engineHostOptions("human", {
           root,
           ...(env.environment === undefined ? {} : { environment: env.environment }),
@@ -1195,7 +1201,25 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           ? {}
           : {
               pluginRuns: (base) =>
-                localPluginRuns({ run: local, open: run.open, base, env: environment }),
+                localPluginRuns({
+                  run: local,
+                  open: run.open,
+                  base,
+                  env: environment,
+                  // Each call of a plugin's tool on the step, with what it did outside (part 7).
+                  onToolCall: (ref, call) =>
+                    local.notePluginToolCall({
+                      node: ref.step,
+                      attempt: ref.attempt,
+                      plugin: call.plugin,
+                      tool: call.tool,
+                      ok: call.ok,
+                      ...(call.code === undefined ? {} : { code: call.code }),
+                      durationMs: call.durationMs,
+                      effects: call.effects,
+                      readOnly: call.readOnly,
+                    }),
+                }),
             },
       );
       const gateway = new ConnectorGateway({
@@ -1395,9 +1419,16 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       ...(runLink === undefined ? {} : { runLink }),
       agentDecisions: settings.agentDecisions,
     });
+    // The kinds of steps and checks of the plugins given to the project, and the calls of their code (part 7).
+    const pluginSteps = await loadPluginSteps({
+      root: resolved.root,
+      env: env.environment ?? process.env,
+      onProblem: (message) => env.err(`kodel: ${plain(message)}\n`),
+    }).catch(() => undefined);
     const local = new LocalPipelineHost({
       root: resolved.root,
       storeRoot: resolved.dataDir,
+      ...(pluginSteps === undefined ? {} : { pluginSteps }),
       // The node's proposals of plugins (TASK-YX58), named by the project the node registered at this root.
       proposePlugin: async (ask) => {
         const base = resolveBase(env.environment ?? process.env);

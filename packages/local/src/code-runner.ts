@@ -11,7 +11,11 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import {
   type CheckRun,
+  CI_GREEN_WAIT_S,
+  type CodeCheckVerdict,
   type CodeHost,
+  judgeCiGreen,
+  judgePrCurrent,
   KodelError,
   MERGE_METHODS,
   type MergeMethod,
@@ -22,7 +26,7 @@ import {
 } from "@kodel-ai/pipeline-core";
 import { git, readHead } from "./git";
 import { githubToken } from "./github-credential";
-import type { RunHostAnswer, RunHostContext, RunHostOp } from "./host";
+import type { RunCodeTools, RunHostAnswer, RunHostContext, RunHostOp } from "./host";
 import { type OpenedCodeHost, openCodeHost } from "./plugins/code-host";
 import { readPlainFile } from "./sandbox/policy";
 import { HARDENED_ENV, HARDENED_GIT } from "./workspace-clones";
@@ -53,8 +57,8 @@ export interface CodeHostRunnerOptions {
   noChecksAfterMs?: number;
 }
 
-/** What the agent's tools read of the checks of the run's head. */
-export interface CodeHostRunner {
+/** What the agent's tools read of the checks of the run's head, and the engine's checks of the code host. */
+export interface CodeHostRunner extends Pick<RunCodeTools, "checkCode"> {
   /** The work of a `pr`, `ci` or `merge` node. */
   readonly op: RunHostOp;
   /** The tail of the log of each failed check of `sha`. */
@@ -945,5 +949,86 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
       withHost(ctx, (host, repo) => host.rerunFailed(repo, sha, { signal: ctx.signal })).catch(
         toKodel,
       ),
+    checkCode,
   };
+
+  /**
+   * The engine's checks of the code host. They only read: the pull request of the run's branch and the checks of `HEAD`
+   * as the host answers now, against `HEAD` and the state of the run's worktree that the node reads itself. A refusal
+   * or an error of the host is a failed verdict with its reason; an aborted wait throws.
+   */
+  async function checkCode(
+    kind: "pr_current" | "ci_green",
+    ctx: RunHostContext,
+    params: Record<string, unknown>,
+    baseBranch: string | undefined,
+  ): Promise<CodeCheckVerdict> {
+    const failed = (reason: string): CodeCheckVerdict => ({ passed: false, reason, facts: {} });
+    if (ctx.repos !== undefined && ctx.repos.length > 0) {
+      return failed(`a check ${kind} does not run yet in a workspace of several repositories`);
+    }
+    const branch = ctx.branch;
+    if (branch === undefined || branch === "") {
+      return failed("the run has no branch of its own (it works in the repository root)");
+    }
+    try {
+      return await withHost(ctx, async (host, repo) => {
+        const o = { signal: ctx.signal };
+        const head = await readHead(ctx.cwd);
+        if (head === undefined) return failed("the run's worktree has no commit");
+        const found = await host.findPr(repo, branch, o);
+        if (kind === "pr_current") {
+          const status = await git(["status", "--porcelain", "--untracked-files=normal"], ctx.cwd, {
+            GIT_OPTIONAL_LOCKS: "0",
+          });
+          const base =
+            typeof params.base === "string" && params.base !== ""
+              ? params.base
+              : (baseBranch ?? (await host.defaultBranch(repo, o)));
+          return judgePrCurrent(
+            {
+              branch,
+              base,
+              head,
+              clean: status.stdout.trim() === "",
+              ...(found === undefined ? {} : { pr: found }),
+            },
+            params,
+          );
+        }
+        // The checks of a head nobody pushed say nothing: the run's HEAD must be what its pull request points at.
+        if (found === undefined) return failed(`the branch ${branch} has no open pull request`);
+        if (found.head_sha !== head) {
+          return failed(
+            `pull request #${found.number} points at ${found.head_sha.slice(0, 12)}, the run's HEAD is ${head.slice(0, 12)}: push the run's HEAD`,
+          );
+        }
+        const waitS = typeof params.wait_s === "number" ? params.wait_s : CI_GREEN_WAIT_S.default;
+        const started = now();
+        // A green verdict counts only when the same checks were there at the poll before: a fast workflow that is
+        // done before a slower one shows up does not make the head green.
+        let before: string | undefined;
+        for (;;) {
+          const waited = (now() - started) / 1000;
+          const answer = await host.checks(repo, head, o);
+          const names = JSON.stringify(answer.checks.map((c) => c.name).sort());
+          const judged = judgeCiGreen(head, answer, params, waited);
+          const settled = names === before;
+          before = names;
+          if (!("pending" in judged) && (!judged.passed || settled)) return judged;
+          if (waited >= waitS) {
+            return {
+              passed: false,
+              reason: `the checks of ${head.slice(0, 12)} did not finish within ${waitS} s`,
+              facts: judged.facts,
+            };
+          }
+          await sleep(pollMs, ctx.signal);
+        }
+      });
+    } catch (error) {
+      if (ctx.signal.aborted) throw error;
+      return failed(`the code host could not be asked: ${describe(error)}`);
+    }
+  }
 }
