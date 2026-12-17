@@ -50,6 +50,8 @@ export interface SessionSource {
         pipeline: string;
         task: string;
         slug?: string;
+        /** The title of the run's task when it started (F22). */
+        taskTitle?: string;
         createdAt: number;
         workdir?: string;
       };
@@ -151,6 +153,9 @@ async function buildSession(
     pipeline: meta.pipeline,
     ...(meta.workdir === undefined ? {} : { workdir: meta.workdir }),
     ...(state?.taskKey === undefined ? {} : { taskKey: state.taskKey }),
+    ...(state?.taskKey === undefined || typeof meta.taskTitle !== "string" || meta.taskTitle === ""
+      ? {}
+      : { taskTitle: meta.taskTitle.slice(0, 200) }),
     ...(foreignRoot === undefined ? {} : { foreignRoot }),
     steps: [] as StepLine[],
     log: [] as string[],

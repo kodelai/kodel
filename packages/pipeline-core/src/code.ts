@@ -32,6 +32,23 @@ export interface PullRequest {
   title?: string;
   /** What the reviews decided, when the host keeps a decision (contract 2). */
   review?: ReviewDecision;
+  /** How the review stands beyond its decision, when the host says (contract 2). */
+  reviews?: ReviewSummary;
+}
+
+/**
+ * The review of a pull request in counts and names, never the text of a comment: the window shows it as plain words.
+ * Every field is left out when the host cannot say it.
+ */
+export interface ReviewSummary {
+  /** Review threads (comments on lines) not resolved yet. */
+  unresolved?: number;
+  /** Review threads in all. */
+  threads?: number;
+  /** Who asks for changes in their latest review, by their name on the host. */
+  changes_requested_by?: string[];
+  /** The page where the review is read (http or https). */
+  url?: string;
 }
 
 export const REVIEW_DECISIONS = ["approved", "changes_requested", "review_required"] as const;
@@ -211,6 +228,34 @@ export function readRepoRef(v: unknown, plugin?: string): RepoRef | undefined {
   return { host: v.host, owner: v.owner, name: v.name };
 }
 
+const count = (v: unknown): number | undefined =>
+  typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 1_000_000 ? v : undefined;
+
+/** A review summary as far as it reads: a field that does not is left out, never the whole pull request refused. */
+function readReviewSummary(v: unknown): ReviewSummary | undefined {
+  if (!isRecord(v)) return undefined;
+  const out: ReviewSummary = {};
+  const unresolved = count(v.unresolved);
+  if (unresolved !== undefined) out.unresolved = unresolved;
+  const threads = count(v.threads);
+  if (threads !== undefined) out.threads = threads;
+  if (Array.isArray(v.changes_requested_by)) {
+    const names = v.changes_requested_by
+      .filter((n): n is string => typeof n === "string" && /^[^\s<>]{1,100}$/.test(n))
+      .slice(0, 20);
+    if (names.length > 0) out.changes_requested_by = names;
+  }
+  if (typeof v.url === "string" && v.url.length <= 2048) {
+    try {
+      const u = new URL(v.url);
+      if (u.protocol === "https:" || u.protocol === "http:") out.url = u.toString();
+    } catch {
+      // not a link: left out
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export function readPullRequest(v: unknown, plugin?: string): PullRequest {
   if (
     !isRecord(v) ||
@@ -246,6 +291,8 @@ export function readPullRequest(v: unknown, plugin?: string): PullRequest {
   if (typeof v.merged_sha === "string") pr.merged_sha = v.merged_sha;
   if (typeof v.title === "string") pr.title = v.title.slice(0, 512);
   if (typeof v.review === "string") pr.review = v.review as ReviewDecision;
+  const reviews = readReviewSummary(v.reviews);
+  if (reviews !== undefined) pr.reviews = reviews;
   return pr;
 }
 

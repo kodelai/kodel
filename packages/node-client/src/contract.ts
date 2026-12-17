@@ -225,6 +225,11 @@ export interface Session {
   workdir?: string;
   /** The key of the task the engine tied this run to; absent when the run is not tied to one. */
   taskKey?: string;
+  /**
+   * The title of that task as the run was given it (the first line of its task text): the words a run tied to a task
+   * is shown with, where `title` is a slug of its branch. Absent when the run is not tied to a task.
+   */
+  taskTitle?: string;
   /** The root of the checkout that made the run, when it is another one: `kodel serve` here leaves it alone. */
   foreignRoot?: string;
   /** The card's lines about what is asked of the person. */

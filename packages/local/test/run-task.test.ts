@@ -185,6 +185,28 @@ describe("a run tied to a task", () => {
     await c.close();
   });
 
+  test("f22_a_run_of_a_task_keeps_the_tasks_title_with_it", async () => {
+    const t = await tasks();
+    const key = await t.create("Add truncate(text, max)");
+    const c = await connect();
+    const runId = (
+      await c.call("pipeline_start", { task: "work on it", pipeline: "demo", task_key: key })
+    ).body.run_id as string;
+    const meta = JSON.parse(
+      await readFile(join(dir, ".kodel", "runs", runId, "meta.json"), "utf8"),
+    ) as { taskTitle?: string; slug?: string };
+    expect(meta.taskTitle).toBe("Add truncate(text, max)");
+    expect(meta.slug).toBe("work-on-it");
+    // A run with no task has no task title.
+    const free = (await c.call("pipeline_start", { task: "other work", pipeline: "demo" })).body
+      .run_id as string;
+    const freeMeta = JSON.parse(
+      await readFile(join(dir, ".kodel", "runs", free, "meta.json"), "utf8"),
+    ) as { taskTitle?: string };
+    expect(freeMeta.taskTitle).toBeUndefined();
+    await c.close();
+  });
+
   test("run_task_auto_closes_task_when_run_completes", async () => {
     const t = await tasks();
     const key = await t.create();

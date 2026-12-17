@@ -22,6 +22,7 @@ import type {
   PullRequestPatch,
   RepoRef,
   ReviewDecision,
+  ReviewSummary,
 } from "../../packages/pipeline-core/src/code";
 import type {
   CallOptions,
@@ -1300,21 +1301,58 @@ class CodeHost {
     );
     if (r.status === 404) return undefined;
     const pr = this.pr(r.body as Json);
-    const review = await this.review(repo, number, r.body as Json, o).catch(() => undefined);
-    if (review !== undefined) pr.review = review;
+    const [review, threads] = await Promise.all([
+      this.review(repo, number, r.body as Json, o).catch(() => undefined),
+      // Threads change only while the pull request is open: a merged or closed one is not asked again.
+      pr.state === "open"
+        ? this.threads(repo, number, o).catch(() => undefined)
+        : Promise.resolve(undefined),
+    ]);
+    if (review?.decision !== undefined) pr.review = review.decision;
+    const summary: ReviewSummary = { ...threads };
+    if (review !== undefined && review.asking.length > 0)
+      summary.changes_requested_by = review.asking;
+    if (Object.keys(summary).length > 0 && pr.url !== "") {
+      summary.url = `${pr.url}/files`;
+      pr.reviews = summary;
+    }
     return pr;
+  }
+
+  /** How many review threads of a pull request are resolved, from GraphQL (REST does not say); the first 100. */
+  private async threads(
+    repo: RepoRef,
+    number: number,
+    o: CallOptions,
+  ): Promise<{ unresolved: number; threads: number } | undefined> {
+    const g = await this.gh.call("CODE", "POST", this.gh.graphqlUrl, o, {
+      query:
+        "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100) { totalCount nodes { isResolved } } } } }",
+      variables: { owner: repo.owner, name: repo.name, number },
+    });
+    const body = isRecord(g.body) ? g.body : {};
+    const data = isRecord(body.data) ? body.data : {};
+    const repository = isRecord(data.repository) ? data.repository : {};
+    const pull = isRecord(repository.pullRequest) ? repository.pullRequest : {};
+    const t = isRecord(pull.reviewThreads) ? pull.reviewThreads : undefined;
+    if (t === undefined || typeof t.totalCount !== "number" || !Array.isArray(t.nodes))
+      return undefined;
+    const open = t.nodes.filter((n) => isRecord(n) && n.isResolved === false).length;
+    // Past the first 100 the rest are not read: they are counted as not resolved, so none is hidden.
+    return { unresolved: open + Math.max(0, t.totalCount - t.nodes.length), threads: t.totalCount };
   }
 
   /**
    * What the reviews of a pull request decided: changes asked by someone whose latest review asks them, else an
-   * approval, else a review asked of someone; undefined when nobody was asked and nobody reviewed.
+   * approval, else a review asked of someone; undefined when nobody was asked and nobody reviewed. With it, who asks
+   * for changes now.
    */
   private async review(
     repo: RepoRef,
     number: number,
     pr: Json,
     o: CallOptions,
-  ): Promise<ReviewDecision | undefined> {
+  ): Promise<{ decision: ReviewDecision | undefined; asking: string[] }> {
     const { items } = await this.gh.pages("CODE", `${this.base(repo)}/pulls/${number}/reviews`, o);
     const latest = new Map<string, string>();
     for (const r of items) {
@@ -1325,12 +1363,13 @@ class CodeHost {
         continue;
       latest.set(who, state);
     }
+    const asking = [...latest].filter(([, s]) => s === "CHANGES_REQUESTED").map(([who]) => who);
     const states = [...latest.values()];
-    if (states.includes("CHANGES_REQUESTED")) return "changes_requested";
-    if (states.includes("APPROVED")) return "approved";
+    if (asking.length > 0) return { decision: "changes_requested", asking };
+    if (states.includes("APPROVED")) return { decision: "approved", asking };
     const asked = Array.isArray(pr.requested_reviewers) ? pr.requested_reviewers.length : 0;
     const teams = Array.isArray(pr.requested_teams) ? pr.requested_teams.length : 0;
-    return asked + teams > 0 ? "review_required" : undefined;
+    return { decision: asked + teams > 0 ? "review_required" : undefined, asking };
   }
 
   async updatePr(
@@ -1678,6 +1717,7 @@ function prView(pr: PullRequest, repo: RepoRef, head?: string): Json {
     head_sha: pr.head_sha,
     mergeable: pr.mergeable,
     ...(pr.review === undefined ? {} : { review: pr.review }),
+    ...(pr.reviews === undefined ? {} : { reviews: { ...pr.reviews } }),
     ...(head === undefined ? {} : { head_is_yours: pr.head_sha === head }),
   };
 }

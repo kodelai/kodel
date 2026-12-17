@@ -933,6 +933,7 @@ function ProjectTaskPanel(props: {
   const me = useProjectMe(project, data);
   return (
     <TaskPanel
+      key={`${project}\n${props.taskKey}`}
       taskKey={props.taskKey}
       project={project}
       sessions={data.runs.get(project)?.sessions}

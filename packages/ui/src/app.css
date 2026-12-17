@@ -6127,6 +6127,11 @@ button.tf-art:hover {
   gap: 8px;
   flex-wrap: wrap;
 }
+/* Stop agent's question (F24) goes under the row of actions, the whole width, and the row stays as it is. */
+.tf-racts > #tf-stop-agent-confirm {
+  order: 1;
+  flex-basis: 100%;
+}
 .tf-cancel {
   display: grid;
   gap: 8px;
@@ -11963,6 +11968,12 @@ body:has(.ws.phone) {
   font-size: 13px;
   overflow-wrap: anywhere;
 }
+.pv-review {
+  margin: 8px 0 0;
+  color: var(--ink);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
 
 /* The run window's pull requests (F12): a section of its panel, and a chip per pull request in the head of its feed,
  * drawn with the workspace's own colors. */
@@ -11997,6 +12008,14 @@ body:has(.ws.phone) {
   color: var(--ws-fail);
 }
 .tf-pv .pv-required {
+  color: var(--ws-muted);
+}
+.tf-pv .pv-review {
+  margin: 6px 0 0;
+  color: var(--ws-ink);
+  font-size: 12px;
+}
+.tf-pv .pv-review a {
   color: var(--ws-muted);
 }
 .tf-pv .pv-note,

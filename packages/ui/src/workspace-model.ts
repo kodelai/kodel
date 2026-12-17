@@ -568,15 +568,25 @@ export function slugTaskProjects(work: readonly WorkEntry[]): string[] {
   ].sort();
 }
 
-/** The words a work entry is listed with: its task's title when the run's own is a slug and the task is known. */
+/**
+ * The words a run is shown with (F22): a run of a task whose own title is a slug of its branch is headed by the task's
+ * title, as the project lists it now, else as the run was given it; any other run by its own title.
+ */
+export function runTitleOf(
+  run: Pick<Session, "title" | "taskKey" | "taskTitle">,
+  tasks?: readonly { key: string; title: string }[],
+): string {
+  if (run.taskKey === undefined || !isSlugTitle(run.title)) return run.title;
+  const listed = tasks?.find((t) => t.key === run.taskKey)?.title.trim();
+  return listed || run.taskTitle?.trim() || run.title;
+}
+
+/** The words a work entry is listed with: its task's title when the run's own is a slug. */
 export function workTitle(
   entry: WorkEntry,
   tasks: ReadonlyMap<string, readonly { key: string; title: string }[] | undefined>,
 ): string {
-  const { run, project } = entry;
-  if (run.taskKey === undefined || !isSlugTitle(run.title)) return run.title;
-  const task = tasks.get(project)?.find((t) => t.key === run.taskKey);
-  return task?.title.trim() || run.title;
+  return runTitleOf(entry.run, tasks.get(entry.project));
 }
 
 /**

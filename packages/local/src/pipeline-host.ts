@@ -1074,6 +1074,9 @@ export class LocalPipelineHost implements PipelineHost {
     ).start(input.task, {
       restart,
       ...(prepared?.key === undefined ? {} : { taskKey: prepared.key }),
+      ...(prepared?.key === undefined || prepared.title === undefined
+        ? {}
+        : { taskTitle: prepared.title }),
       ...(prepared === undefined
         ? {}
         : {

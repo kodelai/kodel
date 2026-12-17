@@ -4,7 +4,7 @@
  * placement, block or `when` this kodel does not know is not shown (the manifest marks it `disabled`), and a view with
  * `html` waits for the sandboxed frame of part 10. Pure: the node gathers the run's journal and asks the code host.
  */
-import type { CheckRun, PullRequest, RepoRef, ReviewDecision } from "../code";
+import type { CheckRun, PullRequest, RepoRef, ReviewDecision, ReviewSummary } from "../code";
 import { GREEN_CONCLUSIONS } from "../code-checks";
 import type { PluginManifest } from "./manifest";
 import type { PluginUiView } from "./manifest-v2";
@@ -51,6 +51,13 @@ export interface PullRequestCard {
   title?: string;
   state: PullRequestCardState;
   review?: ReviewDecision;
+  /** The review in counts and names, as the code host says it now (never the text of a comment). */
+  reviews?: ReviewSummary;
+  /**
+   * Whether the pull request merges into its base without conflicts, as the code host says it now: `false` is a
+   * conflict, `null` the host has not worked it out yet; absent on a card the host was not asked for.
+   */
+  mergeable?: boolean | null;
   base?: string;
   branch?: string;
   head_sha?: string;
@@ -240,6 +247,9 @@ export function liveCard(
   if (pr.title !== undefined) out.title = pr.title;
   if (pr.review !== undefined) out.review = pr.review;
   else delete out.review;
+  if (pr.reviews !== undefined) out.reviews = pr.reviews;
+  else delete out.reviews;
+  out.mergeable = pr.mergeable;
   delete out.problem;
   return out;
 }

@@ -154,6 +154,7 @@ const runCardSchema = z.object({
   step: z.string(),
   since: z.number(),
   taskKey: z.string().optional(),
+  taskTitle: z.string().optional(),
 });
 fits<Session, typeof runCardSchema>(runCardSchema, true);
 

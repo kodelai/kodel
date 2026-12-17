@@ -77,6 +77,8 @@ export interface RunMeta {
   task: string;
   /** The run's slug; runs from before it existed have none. */
   slug?: string;
+  /** The title of the run's task when it started, redacted: what the run is shown with (F22). */
+  taskTitle?: string;
   specHash: string;
   createdAt: number;
   /** Where the run works, when not in the repository root. Runs from before this read as the root. */
