@@ -16,7 +16,7 @@ const REFRESH_MS = 15_000;
 export function RunPluginSections(props: {
   runId: string;
   project?: string | undefined;
-  /** The run goes: its sections are read again now and then. */
+  /** The run goes or waits at a gate: its sections are read again now and then (CI goes on meanwhile). */
   live: boolean;
 }) {
   const api = useClient();
@@ -76,9 +76,13 @@ function PullRequestItem(props: { row: PullRequestRow }) {
   return (
     <div class="pv-pr" data-pr={r.key}>
       <div class="pv-pr-head">
-        <a class="pv-pr-title" href={r.url} target="_blank" rel="noopener noreferrer">
-          {r.title}
-        </a>
+        {r.url ? (
+          <a class="pv-pr-title" href={r.url} target="_blank" rel="noopener noreferrer">
+            {r.title}
+          </a>
+        ) : (
+          <span class="pv-pr-title">{r.title}</span>
+        )}
         <span class="pv-pr-label">{r.label}</span>
       </div>
       <div class="pv-badges">
@@ -100,7 +104,7 @@ function PullRequestItem(props: { row: PullRequestRow }) {
               ) : (
                 <span>{c.name}</span>
               )}
-              {c.required ? <span class="pv-required">required</span> : null}
+              {c.required ? null : <span class="pv-required">optional</span>}
             </li>
           ))}
         </ul>

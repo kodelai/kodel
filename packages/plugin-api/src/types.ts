@@ -110,6 +110,12 @@ export interface RunContext {
   readonly round: number;
   /** The key of the run's task, when it has one. */
   readonly task?: string;
+  /** The step of the call when it is of one of this plugin's kinds: its settings as the pipeline gives them. */
+  readonly step?: {
+    readonly slug: string;
+    readonly kind: string;
+    readonly settings: Readonly<Record<string, unknown>>;
+  };
   readonly repos: readonly RunRepo[];
   /** A file of the working copy (`read`). */
   read(path: string, opts?: RunCallOptions): Promise<string>;

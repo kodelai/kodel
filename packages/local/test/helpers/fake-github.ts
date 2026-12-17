@@ -67,6 +67,8 @@ export interface FakeGitHubState {
   reruns: string[];
   /** The reviews of a pull request, by its number, as GitHub lists them. */
   reviews: Record<number, { user: { login: string }; state: string }[]>;
+  /** The job logs are behind a redirect to the log storage (as on github.com), served there without a sign-in. */
+  logRedirect?: boolean;
   /** A path prefix that answers 403 with a used-up rate limit. */
   rateLimited?: string;
   /** The answer of the merge endpoint, when a test wants another than a merge. */
@@ -196,6 +198,14 @@ export function startFakeGitHub(o: { serve?: boolean } = {}): FakeGitHub {
     const url = new URL(req.url);
     const path = url.pathname;
     s.requests.push(`${req.method} ${path}${url.search}`);
+    // The log storage a job's log redirects to: a signed address of its own, no sign-in.
+    const stored = /^\/logs\/(\d+)$/.exec(path);
+    if (stored && req.method === "GET") {
+      const log = s.jobLogs[stored[1] as string];
+      return log === undefined
+        ? notFound()
+        : new Response(log, { status: 200, headers: { "content-type": "text/plain" } });
+    }
     if (fake.token === undefined || req.headers.get("authorization") !== `Bearer ${fake.token}`) {
       return json(401, { message: "Bad credentials" });
     }
@@ -466,6 +476,12 @@ export function startFakeGitHub(o: { serve?: boolean } = {}): FakeGitHub {
       return json(201, {});
     }
     m = /^\/actions\/jobs\/(\d+)\/logs$/.exec(rest);
+    if (m && s.logRedirect) {
+      return new Response(null, {
+        status: 302,
+        headers: { location: `https://productionresultssa1.blob.core.windows.net/logs/${m[1]}` },
+      });
+    }
     if (m) {
       const log = s.jobLogs[m[1] as string];
       if (log === undefined) return notFound();

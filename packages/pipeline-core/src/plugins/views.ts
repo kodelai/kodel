@@ -16,15 +16,29 @@ export const SHOWN_BLOCKS = ["pull_request"] as const;
 /** The state of a pull request as the person reads it: a draft is not "open" to them. */
 export type PullRequestCardState = "draft" | "open" | "merged" | "closed";
 
-/** What CI says of the pull request's head. */
+/**
+ * What CI says of the pull request's head, counted as `ci_green` counts it: the checks the branch requires (every
+ * check when it requires none, or when the host cannot say which).
+ */
 export interface CiSummary {
   state: "pending" | "passing" | "failing" | "none" | "unknown";
   /** How many checks the head has. */
   total: number;
-  /** The checks that failed, by name, with their page. */
+  /** The checks that failed, by name, with their page; `required: false` for one the state does not count. */
   failing: { name: string; url?: string; required: boolean }[];
-  /** The checks that have not finished. */
+  /** The counted checks that have not finished. */
   pending: number;
+}
+
+/** A link the window may open: http or https only (a check's page comes from outside, `javascript:` included). */
+export function safeLink(url: unknown): string | undefined {
+  if (typeof url !== "string" || url.length > 2048) return undefined;
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" || u.protocol === "http:" ? u.toString() : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** A pull request of a run, as its card shows it. */
@@ -108,6 +122,7 @@ function journaledPr(result: unknown): PullRequestCard | undefined {
     host === undefined ||
     url === undefined ||
     !/^https:\/\//.test(url) ||
+    safeLink(url) === undefined ||
     typeof number !== "number" ||
     !Number.isInteger(number) ||
     number < 1
@@ -161,9 +176,8 @@ export function journaledPullRequests(
     const pr = journaledPr(r.result);
     if (pr === undefined) continue;
     const key = `${pr.host}/${pr.repo}#${pr.number}`;
-    const before = found.get(key);
-    // A later answer of the same pull request says more of it (a title it was given, the head it has now).
-    found.set(key, before === undefined ? pr : { ...before, ...pr });
+    // The latest answer of a pull request is what it is now: a field it leaves out (a review taken back) is gone.
+    found.set(key, pr);
   }
   return [...found.values()];
 }
@@ -174,26 +188,29 @@ export const repoRefOf = (card: PullRequestCard): RepoRef => {
   return { host: card.host, owner, name };
 };
 
-/** What CI says of a head, from its checks. */
-export function ciSummaryOf(checks: readonly CheckRun[]): CiSummary {
-  const failing = checks
-    .filter(
-      (c) =>
-        c.status === "completed" &&
-        c.conclusion !== undefined &&
-        !GREEN_CONCLUSIONS.includes(c.conclusion),
-    )
-    .map((c) => ({
+/** What CI says of a head, from its checks, counted as `ci_green { require: required }` counts them. */
+export function ciSummaryOf(checks: readonly CheckRun[], requiredKnown = true): CiSummary {
+  const narrowed = requiredKnown && checks.some((c) => c.required);
+  const counts = (c: CheckRun) => (narrowed ? c.required : true);
+  const red = (c: CheckRun) =>
+    c.status === "completed" && !GREEN_CONCLUSIONS.includes(c.conclusion ?? "");
+  const failing = checks.filter(red).map((c) => {
+    const url = safeLink(c.url);
+    return {
       name: c.name.slice(0, 255),
-      ...(c.url === undefined ? {} : { url: c.url }),
-      required: c.required,
-    }));
-  const pending = checks.filter((c) => c.status !== "completed").length;
+      ...(url === undefined ? {} : { url }),
+      required: counts(c),
+    };
+  });
+  // The counted ones first: they are what keeps the step from closing.
+  failing.sort((a, b) => Number(b.required) - Number(a.required));
+  const counted = checks.filter(counts);
+  const pending = counted.filter((c) => c.status !== "completed").length;
   return {
     state:
       checks.length === 0
         ? "none"
-        : failing.length > 0
+        : counted.some(red)
           ? "failing"
           : pending > 0
             ? "pending"
@@ -208,16 +225,16 @@ export function ciSummaryOf(checks: readonly CheckRun[]): CiSummary {
 export function liveCard(
   card: PullRequestCard,
   pr: PullRequest,
-  checks: readonly CheckRun[] | undefined,
+  checks: { checks: readonly CheckRun[]; required_known: boolean } | undefined,
 ): PullRequestCard {
   const out: PullRequestCard = {
     ...card,
-    url: pr.url || card.url,
+    url: (/^https:\/\//.test(pr.url) ? safeLink(pr.url) : undefined) ?? card.url,
     state: pr.state === "open" ? (pr.draft ? "draft" : "open") : pr.state,
     base: pr.base_ref,
     branch: pr.head_ref,
     head_sha: pr.head_sha,
-    ci: checks === undefined ? card.ci : ciSummaryOf(checks),
+    ci: checks === undefined ? card.ci : ciSummaryOf(checks.checks, checks.required_known),
     live: true,
   };
   if (pr.title !== undefined) out.title = pr.title;

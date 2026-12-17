@@ -8,13 +8,19 @@ import { readFileSync } from "node:fs";
 import type { CheckRun, JournalRecord, PullRequest } from "@kodel-ai/pipeline-core";
 import { parseManifest } from "@kodel-ai/pipeline-core/plugins";
 import type { OpenedCodeHost } from "../src";
-import { RUN_VIEW_TTL_MS, runPluginViews } from "../src/plugins/run-views";
+import {
+  keptAnswers,
+  RUN_VIEW_KEPT_MAX,
+  RUN_VIEW_TTL_MS,
+  runPluginViews,
+} from "../src/plugins/run-views";
 
 const github = parseManifest(
   readFileSync(new URL("../../../plugins/github/kodel-plugin.json", import.meta.url), "utf8"),
   { bundled: true },
 );
 const SHA = "a".repeat(40);
+const OURS = new Set(["github.com/acme/app"]);
 
 const record = (
   n: number,
@@ -101,6 +107,7 @@ describe("papi13 the run card's pull requests", () => {
     const input = {
       root: "/p-1",
       base: "/state",
+      repositories: OURS,
       manifests: [github],
       kinds: ["agent", "github.pr"],
       journal: [opened(1), record(2, { pull_request: null }, { name: "pr_get" })],
@@ -155,6 +162,7 @@ describe("papi13 the run card's pull requests", () => {
     const [view] = await runPluginViews({
       root: "/p-2",
       base: "/state",
+      repositories: OURS,
       manifests: [github],
       kinds: ["github.pr"],
       journal: [opened(1)],
@@ -172,6 +180,7 @@ describe("papi13 the run card's pull requests", () => {
     const none = await runPluginViews({
       root: "/p-3",
       base: "/state",
+      repositories: OURS,
       manifests: [github],
       kinds: ["agent"],
       journal: [opened(1)],
@@ -181,11 +190,112 @@ describe("papi13 the run card's pull requests", () => {
     const empty = await runPluginViews({
       root: "/p-3",
       base: "/state",
+      repositories: OURS,
       manifests: [github],
       kinds: ["github.pr"],
       journal: [],
       openHost: async () => undefined,
     });
     expect(empty.map((v) => v.data.pull_requests)).toEqual([[]]);
+  });
+
+  test("papi13_a_pull_request_of_another_repository_is_not_asked_about", async () => {
+    const state = { pr: undefined, checks: [], asked: [] as string[] };
+    const [view] = await runPluginViews({
+      root: "/p-4",
+      base: "/state",
+      repositories: OURS,
+      manifests: [github],
+      kinds: ["github.pr"],
+      journal: [
+        record(1, {
+          pull_request: {
+            repo: "someone/else",
+            host: "github.com",
+            number: 1,
+            url: "https://github.com/someone/else/pull/1",
+          },
+        }),
+      ],
+      openHost: fakeHost(state),
+    });
+    expect(state.asked).toEqual([]);
+    expect(view?.data.pull_requests[0]).toMatchObject({
+      live: false,
+      problem: "it is not a repository of this project",
+    });
+  });
+
+  test("papi13_reads_at_once_ask_the_host_once_and_open_it_once", async () => {
+    let asks = 0;
+    let opens = 0;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const openHost = async () => {
+      opens += 1;
+      return {
+        contract: 2,
+        plugin: "github",
+        close: async () => {},
+        getPr: async () => {
+          asks += 1;
+          await gate;
+          return {
+            number: 7,
+            url: "https://github.com/acme/app/pull/7",
+            head_sha: SHA,
+            head_ref: "b",
+            base_ref: "main",
+            draft: false,
+            state: "open",
+            mergeable: true,
+          } as PullRequest;
+        },
+        checks: async () => ({ checks: [], required_known: true }),
+      } as unknown as OpenedCodeHost;
+    };
+    const input = {
+      root: "/p-5",
+      base: "/state",
+      repositories: OURS,
+      manifests: [github],
+      kinds: ["github.pr"],
+      journal: [opened(1)],
+      openHost,
+    };
+    const both = Promise.all([runPluginViews(input), runPluginViews(input)]);
+    await new Promise((r) => setTimeout(r, 20));
+    release();
+    const [a, b] = await both;
+    expect(asks).toBe(1);
+    expect(a[0]?.data.pull_requests[0]?.live).toBe(true);
+    expect(b[0]?.data.pull_requests[0]?.live).toBe(true);
+    // Each read opens at most one host for the repository, however many pull requests it shows.
+    expect(opens).toBeLessThanOrEqual(2);
+  });
+
+  test("papi13_the_kept_answers_are_bounded", async () => {
+    const openHost = async () =>
+      ({
+        contract: 2,
+        plugin: "github",
+        close: async () => {},
+        getPr: async () => undefined,
+        checks: async () => ({ checks: [], required_known: true }),
+      }) as unknown as OpenedCodeHost;
+    for (let i = 0; i < RUN_VIEW_KEPT_MAX + 50; i++) {
+      await runPluginViews({
+        root: `/bound-${i}`,
+        base: "/state",
+        repositories: OURS,
+        manifests: [github],
+        kinds: ["github.pr"],
+        journal: [opened(1)],
+        openHost,
+      });
+    }
+    expect(keptAnswers()).toBeLessThanOrEqual(RUN_VIEW_KEPT_MAX);
   });
 });

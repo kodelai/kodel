@@ -17,7 +17,8 @@ export interface PullRequestRow {
   /** `acme/app #12`. */
   label: string;
   title: string;
-  url: string;
+  /** Absent when the address is not http or https: the title is then shown without a link. */
+  url?: string;
   badges: Badge[];
   /** The checks that failed, each with its page when the host gave one. */
   failing: { name: string; url?: string; required: boolean }[];
@@ -33,6 +34,17 @@ export interface SectionView {
   rows: PullRequestRow[];
   /** The line of an empty section: what goes here. */
   empty: string;
+}
+
+/** A link the window opens: http or https only (a check's page comes from outside, `javascript:` included). */
+export function safeLink(url: string | undefined): string | undefined {
+  if (url === undefined || url.length > 2048) return undefined;
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" || u.protocol === "http:" ? u.toString() : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function stateBadge(pr: PullRequestCard): Badge {
@@ -67,14 +79,14 @@ export function ciBadge(pr: PullRequestCard): Badge {
   switch (ci.state) {
     case "passing":
       return { word: "CI passing", tone: "ok" };
-    case "failing":
+    case "failing": {
+      // The checks the step waits for; an optional red one is listed but not counted here.
+      const counted = ci.failing.filter((c) => c.required).length;
       return {
-        word:
-          ci.failing.length === 1
-            ? "CI failing: 1 check"
-            : `CI failing: ${ci.failing.length} checks`,
+        word: counted === 1 ? "CI failing: 1 check" : `CI failing: ${counted} checks`,
         tone: "bad",
       };
+    }
     case "pending":
       return {
         word: ci.pending === 1 ? "CI running: 1 check" : `CI running: ${ci.pending} checks`,
@@ -89,13 +101,17 @@ export function ciBadge(pr: PullRequestCard): Badge {
 
 export function pullRequestRow(pr: PullRequestCard): PullRequestRow {
   const review = reviewBadge(pr);
+  const url = safeLink(pr.url);
   return {
     key: `${pr.host}/${pr.repo}#${pr.number}`,
     label: `${pr.repo} #${pr.number}`,
     title: pr.title ?? `Pull request #${pr.number}`,
-    url: pr.url,
+    ...(url === undefined ? {} : { url }),
     badges: [stateBadge(pr), ...(review === undefined ? [] : [review]), ciBadge(pr)],
-    failing: pr.ci.failing,
+    failing: pr.ci.failing.map((c) => {
+      const link = safeLink(c.url);
+      return { name: c.name, ...(link === undefined ? {} : { url: link }), required: c.required };
+    }),
     ...(pr.live
       ? {}
       : {

@@ -303,6 +303,10 @@ async function connectApiTwo(
   const keeper = input.dynamic ?? dynamicTools;
   const dynamic = manifest.dynamic_tools === true;
   const fixed = (manifest.tools ?? []).map((tool) => tool.name);
+  // A tool's answer is kept in the run's journal only for a plugin whose view of the run shows pull requests.
+  const showsPullRequests = (manifest.ui?.views ?? []).some(
+    (v) => v.block === "pull_request" && v.disabled === undefined,
+  );
   const bindings = input.runBindings ?? pluginRunBindings;
   const t = input.entry.transport as PluginTransport;
   const version = PLUGIN_VERSION_REF.exec(t.from);
@@ -407,7 +411,15 @@ async function connectApiTwo(
       const { onToolCall, ...rest } = context;
       const binding = { ...rest, plugin: input.id, permissions };
       release = bindings.hold(project, binding);
-      const ctx = { run: runWireOf(await runInfoOf(binding)) };
+      const wire = runWireOf(await runInfoOf(binding));
+      // A step of the plugin's own kind tells it its settings (the base of `github.pr`); another plugin's step does not.
+      const step = binding.step;
+      const ctx = {
+        run:
+          step?.slug !== undefined && step.kind?.startsWith(`${input.id}.`) === true
+            ? { ...wire, step: { slug: step.slug, kind: step.kind, settings: step.settings ?? {} } }
+            : wire,
+      };
       return {
         run: { id: ref.id, attempt: ref.attempt, step: ref.step },
         ctx,
@@ -493,7 +505,7 @@ async function connectApiTwo(
           );
         })) as ConnectorCallResult;
         ok = result?.isError !== true;
-        if (ok) answered = dataOf(result);
+        if (ok && showsPullRequests) answered = pullRequestOf(dataOf(result));
         return {
           content: Array.isArray(result?.content) ? result.content : [],
           ...(result?.isError === true ? { isError: true } : {}),
@@ -523,13 +535,48 @@ async function connectApiTwo(
             readOnly: manifest.tools?.find((t) => t.name === tool)?.read_only === true,
             ...(answered === undefined ? {} : { result: answered }),
           })
-          .catch(() => undefined);
+          // The call is the agent's answer either way; a journal that refused it is said in the plugin's log.
+          .catch((error: unknown) =>
+            input.onLog?.(
+              `kodel: the call of ${tool} could not be journaled: ${error instanceof Error ? error.message : String(error)}`,
+            ),
+          );
       }
     },
     async close() {
       // The process is the pool's: it serves the next connection of this project, and stops when it idles.
     },
   };
+}
+
+/** The fields of a pull request a tool's answer may leave in the run's journal, for the plugin's view of the run. */
+const PR_FIELDS = [
+  "repo",
+  "host",
+  "number",
+  "url",
+  "title",
+  "state",
+  "draft",
+  "base",
+  "branch",
+  "head_sha",
+  "review",
+] as const;
+
+/** Only `{ pull_request }` of an answer, with only the fields its view reads; nothing else goes to history. */
+export function pullRequestOf(data: unknown): unknown {
+  const pr =
+    typeof data === "object" && data !== null
+      ? (data as { pull_request?: unknown }).pull_request
+      : undefined;
+  if (typeof pr !== "object" || pr === null || Array.isArray(pr)) return undefined;
+  const kept: Record<string, unknown> = {};
+  for (const field of PR_FIELDS) {
+    const v = (pr as Record<string, unknown>)[field];
+    if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") kept[field] = v;
+  }
+  return { pull_request: kept };
 }
 
 /** The data of a tool's answer: the JSON of its one text part, when it is JSON (what a plugin's handler returned). */

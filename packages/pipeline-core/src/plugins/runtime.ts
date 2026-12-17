@@ -82,6 +82,8 @@ export interface RunWire {
   round?: number;
   task?: string;
   repos: { name: string; branch: string; base: string; head: string; remote?: string }[];
+  /** The step of the call, when it is a step of this plugin's own kind: its settings as the pipeline gives them. */
+  step?: { slug: string; kind: string; settings: Record<string, unknown> };
 }
 
 /** The per-call part of `ctx` on the wire; the options and the project are the process's. */

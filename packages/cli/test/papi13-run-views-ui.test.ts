@@ -82,4 +82,27 @@ describe("papi13 the run card's pull requests", () => {
       "As the run last saw it: the code host could not be asked now (GitHub cannot be reached).",
     );
   });
+
+  test("papi13_links_are_http_or_https_and_optional_red_checks_are_not_counted", () => {
+    const row = pullRequestRow(
+      card({
+        url: "javascript:alert(1)",
+        ci: {
+          state: "failing",
+          total: 3,
+          failing: [
+            { name: "test", url: "https://x/1", required: true },
+            { name: "docs", url: "javascript:alert(2)", required: false },
+          ],
+          pending: 0,
+        },
+      }),
+    );
+    expect(row.url).toBeUndefined();
+    expect(row.failing).toEqual([
+      { name: "test", url: "https://x/1", required: true },
+      { name: "docs", required: false },
+    ]);
+    expect(row.badges.at(-1)).toEqual({ word: "CI failing: 1 check", tone: "bad" });
+  });
 });

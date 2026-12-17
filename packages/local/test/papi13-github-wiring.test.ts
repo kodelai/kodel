@@ -98,8 +98,18 @@ describe("papi13 the bundled GitHub plugin as a connector", () => {
   }, 60_000);
 });
 
+/** The connector added, approved and granted, whatever ran before: each test of the processes stands alone. */
+async function given(): Promise<void> {
+  if ((await place.store.readCatalog()).connectors.github === undefined) {
+    await place.store.put("github", { transport: { kind: "plugin", from: "builtin:github" } });
+  }
+  if ((await place.store.readApproval("github")) === undefined) await approve("github");
+  await grantConnector(place, "github", {});
+}
+
 describe25("papi13 its processes on Node 25", () => {
   test("papi13_the_steps_process_answers_the_hooks_of_github_pr", async () => {
+    await given();
     const steps = await loadPluginSteps({ root, env: env() });
     if (steps === undefined) throw new Error("the plugin is not given to the project");
     const call = { timeoutMs: 60_000, signal: AbortSignal.timeout(60_000) };
@@ -129,11 +139,12 @@ describe25("papi13 its processes on Node 25", () => {
     )) as { value: unknown };
     expect(checks.value).toEqual([
       { kind: "pr_current", params: { base: "alpha" } },
-      { kind: "ci_green", params: { require: "required", no_ci: "pass" }, max_rounds: 3 },
+      { kind: "ci_green", params: { require: "required", no_ci: "fail" }, max_rounds: 3 },
     ]);
   }, 60_000);
 
   test("papi13_a_tool_called_outside_a_run_says_so", async () => {
+    await given();
     const channel = await place.source.open("github", place.scope, o());
     try {
       const r = await channel.call("pr_get", {}, o());

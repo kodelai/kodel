@@ -323,11 +323,16 @@ interface Flow {
   done: Promise<void>;
 }
 
-/** Whether a url is of the origin of `api`. */
-function sameOrigin(url: string, api: string | undefined): boolean {
+/**
+ * Whether a url is of the origin of `api`, the fake GitHub of kodel's own tests: on the loopback only, so a variable
+ * of the node's environment never sends the sign-in to another machine.
+ */
+export function sameOrigin(url: string, api: string | undefined): boolean {
   if (api === undefined || api === "") return false;
   try {
-    return new URL(url).origin === new URL(api).origin;
+    const fake = new URL(api);
+    if (!["127.0.0.1", "localhost", "[::1]"].includes(fake.hostname)) return false;
+    return new URL(url).origin === fake.origin;
   } catch {
     return false;
   }

@@ -8,7 +8,12 @@
   "categories": ["tasks", "tools", "steps", "ui"],
   "auth": [{ "name": "github", "provider": "github", "title": "GitHub" }],
   "permissions": {
-    "network": ["api.github.com", { "option": "api_url" }],
+    "network": [
+      "api.github.com",
+      { "option": "api_url" },
+      "*.actions.githubusercontent.com",
+      "*.blob.core.windows.net"
+    ],
     "push": true
   },
   "options": {
@@ -64,7 +69,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 255,
-            "description": "The branch the pull request goes into, as the step names it; the repository's default branch when not given."
+            "description": "The branch the pull request goes into; the step's base when it names one (another one is refused), else the repository's default branch."
           },
           "draft": { "type": "boolean", "description": "Open it as a draft; true when not given." }
         }
@@ -74,7 +79,7 @@
       "name": "pr_update",
       "explicit": true,
       "per_attempt": 10,
-      "description": "Change the title or the description of your run's pull request; nothing else of it (base, state, labels) changes.",
+      "description": "Change the title or the description of your run's pull request. A pull request into another branch than the step's base is put back on it; nothing else of it (state, labels) changes.",
       "input": {
         "type": "object",
         "properties": {
@@ -158,7 +163,7 @@
             "type": "string",
             "title": "A commit with no checks",
             "enum": ["pass", "fail"],
-            "default": "pass"
+            "default": "fail"
           },
           "language": {
             "type": "string",

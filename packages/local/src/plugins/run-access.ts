@@ -34,6 +34,7 @@ import {
   splitCommand,
 } from "@kodel-ai/pipeline-core/plugins";
 import { pushRunHead } from "../code-runner";
+import { withoutCredential } from "../project-remote";
 import { BASE_ENV } from "./process";
 import { execInCopy } from "./run-exec";
 import { inspectRunPath, PathRefused } from "./run-fs";
@@ -54,6 +55,14 @@ export interface RunRepoBinding {
   baseBranch?: string;
   /** A repository of a workspace of clones, published from the node's mirror: not pushed by a plugin yet. */
   clone?: boolean;
+  /**
+   * Its remote as the node knows it (`projectRemote`: the project's catalog, else the main checkout's `origin`), as it
+   * is written: what a push goes to and what the plugin is told (without a credential). Never the working copy's own
+   * configuration, which the run's agent may rewrite. No remote: the plugin is told none and a push is refused.
+   */
+  remote?: string;
+  /** Where its push goes, when the node knows another address for that than `remote` (a `pushurl` of origin). */
+  pushUrl?: string;
 }
 
 /** What the runtime binds to one call of a plugin made inside a run. */
@@ -66,7 +75,7 @@ export interface RunBinding {
   /** The person's narrowing of them at the trust, where trust keeps one. */
   narrowed?: NarrowedPermissions;
   /** The step the call is made on: `push: true` there lets the plugin push (the pipeline author's yes). */
-  step?: { slug?: string; push?: boolean };
+  step?: { slug?: string; push?: boolean; kind?: string; settings?: Record<string, unknown> };
   /** The sandbox of the run's workspace (the one its `command` steps run in); throws when it cannot be had. */
   sandbox: () => ProcessSandbox;
   /** Whether the run is still going: an ended run answers `PLUGIN_NO_RUN`. */
@@ -104,13 +113,8 @@ export async function runInfoOf(binding: RunBinding): Promise<RunInfo> {
       )?.stdout
         .toString()
         .trim();
-      const url = (
-        await gitIn(r.dir, ["remote", "get-url", "origin"]).catch(() => undefined)
-      )?.stdout
-        .toString()
-        .trim();
-      // A credential kept in a url is the checkout's, never the plugin's.
-      const remote = url?.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]*@/i, "$1");
+      // The node's own record of the remote; a credential kept in it is the person's, never the plugin's.
+      const remote = r.remote === undefined ? undefined : withoutCredential(r.remote);
       return {
         name: r.name,
         ...(r.branch === undefined ? {} : { branch: r.branch }),
@@ -633,7 +637,16 @@ async function push(
   }
   let pushed: string;
   try {
-    pushed = await pushRunHead({ cwd: repo.dir, branch, credential, head: sha });
+    if (repo.remote === undefined) {
+      throw denied(binding.plugin, "push: the node knows no remote of this repository to push to");
+    }
+    pushed = await pushRunHead({
+      cwd: repo.dir,
+      branch,
+      credential,
+      head: sha,
+      pushUrl: repo.pushUrl ?? repo.remote,
+    });
   } catch (error) {
     throw new KodelError(
       "PLUGIN_FAILED",

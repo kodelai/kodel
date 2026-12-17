@@ -91,7 +91,15 @@ const binding = (over: Partial<RunBinding> = {}): RunBinding => ({
   plugin: "lint",
   run: { id: "r-1", attempt: 1 },
   repos: [
-    { name: "app", dir: repo.dir, branch: "kodel/run-1", base: repo.base, baseBranch: "main" },
+    {
+      name: "app",
+      dir: repo.dir,
+      branch: "kodel/run-1",
+      base: repo.base,
+      baseBranch: "main",
+      // The remote as the node pinned it: a push goes there, never to the working copy's own origin.
+      remote: join(repo.dir, "..", "origin.git"),
+    },
   ],
   permissions: PERMS,
   sandbox: () => fakeDisk,
@@ -149,7 +157,15 @@ describe("papi6 the run", () => {
     expect(info).toEqual({
       id: "r-1",
       attempt: 1,
-      repos: [{ name: "app", branch: "kodel/run-1", base: repo.base, head: repo.base }],
+      repos: [
+        {
+          name: "app",
+          branch: "kodel/run-1",
+          base: repo.base,
+          head: repo.base,
+          remote: join(repo.dir, "..", "origin.git"),
+        },
+      ],
     });
   });
 });
@@ -579,7 +595,16 @@ describe("papi6 push", () => {
     git(repo.dir, "checkout", "-q", "main");
     const onMain = binding({
       step: { push: true },
-      repos: [{ name: "app", dir: repo.dir, branch: "main", base: repo.base, baseBranch: "main" }],
+      repos: [
+        {
+          name: "app",
+          dir: repo.dir,
+          branch: "main",
+          base: repo.base,
+          baseBranch: "main",
+          remote: join(repo.dir, "..", "origin.git"),
+        },
+      ],
     });
     expect(await codeOf(callRun(onMain, "host.run.push", {}))).toBe("PLUGIN_PERMISSION_DENIED");
   });

@@ -1279,7 +1279,7 @@ export function RunScreen(props: {
           <RunPluginSections
             runId={id}
             project={props.project}
-            live={session?.status === "running"}
+            live={session?.status === "running" || session?.status === "waiting"}
           />
 
           {detail.changedAfterChecks.length > 0 ? (

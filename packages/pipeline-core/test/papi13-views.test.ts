@@ -15,6 +15,7 @@ import {
   parsePipeline,
   type RunState,
   readPullRequest,
+  redactRunEvent,
 } from "../src";
 import {
   ciSummaryOf,
@@ -22,6 +23,7 @@ import {
   liveCard,
   parseManifest,
   runSectionViews,
+  safeLink,
   withPluginKinds,
 } from "../src/plugins";
 
@@ -173,7 +175,8 @@ describe("papi13 views of a run's card", () => {
       state: "failing",
       total: 2,
       failing: [{ name: "test", url: "https://x/1", required: true }],
-      pending: 1,
+      // Only the required checks count, as for ci_green: the one still going is not.
+      pending: 0,
     });
   });
 
@@ -200,9 +203,10 @@ describe("papi13 views of a run's card", () => {
       "github",
     );
     if (card === undefined) throw new Error("no card");
-    const merged = liveCard(card, pr({ state: "merged", title: "Add X", review: "approved" }), [
-      check("a"),
-    ]);
+    const merged = liveCard(card, pr({ state: "merged", title: "Add X", review: "approved" }), {
+      checks: [check("a")],
+      required_known: true,
+    });
     expect(merged).toMatchObject({
       state: "merged",
       title: "Add X",
@@ -214,6 +218,105 @@ describe("papi13 views of a run's card", () => {
       state: "draft",
       ci: { state: "unknown" },
     });
+  });
+});
+
+describe("papi13 review fixes of the card", () => {
+  test("papi13_links_are_http_or_https_only", () => {
+    const summary = ciSummaryOf([
+      check("evil", { conclusion: "failure", url: "javascript:alert(1)" }),
+      check("ok", { conclusion: "failure", url: "https://github.com/acme/app/runs/2" }),
+    ]);
+    expect(summary.failing.map((f) => f.url)).toEqual([
+      undefined,
+      "https://github.com/acme/app/runs/2",
+    ]);
+    expect(safeLink("data:text/html,x")).toBeUndefined();
+    expect(safeLink("https://github.com/x")).toBe("https://github.com/x");
+    const [card] = journaledPullRequests(
+      [
+        {
+          event: "plugin_call",
+          plugin: "github",
+          call: "tool",
+          ok: true,
+          result: {
+            pull_request: {
+              repo: "acme/app",
+              host: "github.com",
+              number: 7,
+              url: "https://github.com/acme/app/pull/7",
+            },
+          },
+        },
+      ],
+      "github",
+    );
+    if (card === undefined) throw new Error("no card");
+    expect(liveCard(card, pr({ url: "javascript:alert(1)" }), undefined).url).toBe(card.url);
+  });
+
+  test("papi13_a_later_answer_that_leaves_out_review_and_title_drops_them", () => {
+    const answer = (extra: Record<string, unknown>) => ({
+      event: "plugin_call",
+      plugin: "github",
+      call: "tool",
+      ok: true,
+      result: {
+        pull_request: {
+          repo: "acme/app",
+          host: "github.com",
+          number: 7,
+          url: "https://github.com/acme/app/pull/7",
+          ...extra,
+        },
+      },
+    });
+    const cards = journaledPullRequests(
+      [answer({ title: "Old", review: "approved" }), answer({ state: "open" })],
+      "github",
+    );
+    expect(cards[0]?.title).toBeUndefined();
+    expect(cards[0]?.review).toBeUndefined();
+  });
+
+  test("papi13_ci_counts_the_required_checks_as_ci_green_does", () => {
+    const optionalRed = ciSummaryOf([
+      check("test", { required: true }),
+      check("docs", { conclusion: "failure", required: false }),
+    ]);
+    expect(optionalRed.state).toBe("passing");
+    expect(optionalRed.failing).toEqual([{ name: "docs", required: false }]);
+    // A branch that requires nothing counts every check.
+    expect(ciSummaryOf([check("docs", { conclusion: "failure" })]).state).toBe("failing");
+    // A host that cannot say which are required: every check counts.
+    expect(
+      ciSummaryOf(
+        [check("test", { required: true }), check("docs", { conclusion: "failure" })],
+        false,
+      ).state,
+    ).toBe("failing");
+  });
+
+  test("papi13_a_tools_result_is_redacted_on_the_way_in", () => {
+    const secret = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
+    const out = redactRunEvent(
+      {
+        type: "plugin_call",
+        plugin: "github",
+        call: "tool",
+        name: "pr_get",
+        ok: true,
+        duration_ms: 1,
+        methods: [],
+        wrote: false,
+        pushed: false,
+        action: false,
+        result: { pull_request: { title: `key ${secret}` } },
+      },
+      [],
+    ) as { result: { pull_request: { title: string } } };
+    expect(out.result.pull_request.title).not.toContain(secret);
   });
 });
 

@@ -37,10 +37,14 @@ export interface PullRequest {
 export const REVIEW_DECISIONS = ["approved", "changes_requested", "review_required"] as const;
 export type ReviewDecision = (typeof REVIEW_DECISIONS)[number];
 
-/** What `updatePr` changes: only the text of a pull request, never its base, state or labels. */
+/**
+ * What `updatePr` changes: the text of a pull request, and its base when the caller (the engine, or a step's tool that
+ * puts it back on the step's base) gives one; never its state or labels.
+ */
 export interface PullRequestPatch {
   title?: string;
   body?: string;
+  base?: string;
 }
 
 export const CHECK_STATUSES = ["queued", "in_progress", "completed"] as const;

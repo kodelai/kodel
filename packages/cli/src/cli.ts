@@ -1228,6 +1228,13 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         scope: place.scope,
         ...(run === undefined ? {} : { run }),
         journalDir: join(place.home.folder, "connector-calls"),
+        // The project's own rules too: a tool's answer (a CI log) may hold what the project keeps secret.
+        ...("historyRedact" in host
+          ? {
+              redact: (text: string) =>
+                (host as { historyRedact(t: string): string }).historyRedact(text),
+            }
+          : {}),
       });
       const tools = await gateway.tools(AbortSignal.timeout(30_000));
       return {

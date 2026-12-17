@@ -476,7 +476,26 @@ export async function createTestHost(
           `no network in this test: give createTestHost a fetch (asked ${request.method} ${url.href})`,
         );
       }
-      return await o.fetch(request);
+      // Redirects are followed as the node follows them: each hop checked against the permissions, and the sign-in's
+      // header kept to the origin first asked.
+      let res = await o.fetch(request);
+      const origin = url.origin;
+      for (let hop = 0; hop < 20 && request.redirect !== "manual"; hop++) {
+        const location = res.headers.get("location");
+        if (![301, 302, 303, 307, 308].includes(res.status) || location === null) break;
+        const next = new URL(location, request.url);
+        must(
+          { network: next.href },
+          `network ${request.method} ${next.href}`,
+          "PLUGIN_NETWORK_DENIED",
+        );
+        const headers = new Headers(request.headers);
+        if (next.origin !== origin) headers.delete("authorization");
+        const again = new Request(next.href, { method: "GET", headers });
+        requests.push(again.clone());
+        res = await o.fetch(again);
+      }
+      return res;
     },
   };
   const fetchState = openFetch(route);
@@ -558,6 +577,16 @@ export async function createTestHost(
       attempt: run.attempt ?? 1,
       round: run.round ?? 1,
       ...(run.task === undefined ? {} : { task: run.task }),
+      // As the node gives it: only a step of one of this plugin's own kinds.
+      ...(run.step?.slug !== undefined && run.step.kind?.startsWith(`${id}.`) === true
+        ? {
+            step: Object.freeze({
+              slug: run.step.slug,
+              kind: run.step.kind,
+              settings: Object.freeze({ ...(run.step.settings ?? {}) }),
+            }),
+          }
+        : {}),
       repos,
       async read(path: string, opts?: RunCallOptions) {
         must({ read: withRepo(path, opts) }, `read ${path}`);
