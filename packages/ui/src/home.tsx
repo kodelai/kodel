@@ -320,6 +320,25 @@ function CardView(props: {
           Approve…
         </a>
       </span>
+    ) : card.kind === "task" &&
+      card.canceled === true &&
+      (card.column === "backlog" || card.column === "queue") ? (
+      // Its last run was canceled: starting it again is the likely next step, so it is in sight (F10 of the GitHub e2e).
+      <span class="ws-cacts start">
+        <button
+          type="button"
+          class="ws-btn"
+          data-start={card.task.key}
+          title="Its last run was canceled: start the task again now"
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            cardAct(cardActId(card.project, card.task.key), "start");
+          }}
+        >
+          Start
+        </button>
+      </span>
     ) : card.kind === "run" &&
       props.restartable === true &&
       card.run.status === "running" &&

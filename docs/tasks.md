@@ -290,7 +290,9 @@ Say which task a run is for ("work on KDL-7K3Q through the pipeline") and the ag
    `progress` and adds a comment ("started by run ..."). The key is kept in the run's state
    (`taskKey`), and `kodel status <run>` and `kodel report <run>` show it.
 2. **When the run completes** the engine moves the task to the state `done` and comments with the run id.
-   A run that fails or is canceled leaves the status alone and only adds a comment. A run whose code-host step
+   A run that fails leaves the status alone and only adds a comment. A run that is canceled moves the task back to a
+   status of the state `todo` ("run ... canceled: the task is open again"), so the board shows it in the Backlog with
+   Start on its card, not "in progress" with nothing at work. A run whose code-host step
    (`github.pr`, say) left its pull request open or in draft has not put its work in the base yet: the task stays in
    `progress` with a comment that names the pull request ("the task closes when it merges"), and the journal a
    `task_link` line `awaits_merge`. The node asks the code host about that pull request about once a minute, for 30
@@ -306,8 +308,8 @@ Say which task a run is for ("work on KDL-7K3Q through the pipeline") and the ag
 
 | Mode | At the start | At the end |
 |---|---|---|
-| `auto` (default) | attaches the run, `progress` | `done`; a comment when the run fails or is canceled |
-| `ask` | the same | nothing: the agent is told to ask you whether to close the task and does it with `task_update` if you agree |
+| `auto` (default) | attaches the run, `progress` | `done` (when its pull request merges, if it left one open); `todo` when the run is canceled; a comment when it fails |
+| `ask` | the same | nothing when it completes: the agent is told to ask you whether to close the task and does it with `task_update` if you agree; `todo` when the run is canceled |
 | `disabled` | nothing; `pipeline_start` has no `task_key` | nothing |
 
 The engine moves a status only in a source whose `transition` is `agent` (see "Who may create and move"). In any

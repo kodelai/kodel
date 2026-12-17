@@ -214,7 +214,7 @@ describe("a run tied to a task", () => {
     await agent.close();
   });
 
-  test("run_task_canceled_run_only_comments", async () => {
+  test("run_task_f10_a_canceled_run_gives_its_task_back_to_the_backlog", async () => {
     const t = await tasks();
     const key = await t.create();
     const c = await connect();
@@ -223,9 +223,10 @@ describe("a run tied to a task", () => {
     ).body.run_id as string;
     await (await c.host.open(runId))?.cancel();
 
+    // F10 of the GitHub e2e: the task is back in the Backlog, ready to start again, not "in progress".
     const task = await t.get(key);
-    expect(task.state).toBe("progress");
-    expect(task.comment).toContain("canceled");
+    expect(task.state).toBe("todo");
+    expect(task.comment).toContain("canceled: the task is open again");
     expect((await taskNotes(runId)).map((r) => r.what)).toEqual(["linked", "commented"]);
     await c.close();
   });

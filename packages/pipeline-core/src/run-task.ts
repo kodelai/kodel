@@ -31,11 +31,16 @@ export interface OpenPullRequest {
   url: string;
 }
 
-/** What the engine does to the task when its run ends. */
-export type EndAction = "close" | "hint" | "comment" | "none";
+/**
+ * What the engine does to the task when its run ends. `reopen`: a canceled run gives the task back to the Backlog (a
+ * `todo` status), so the board shows it ready to start again, not "in progress" with nothing at work (F10 of the GitHub
+ * e2e).
+ */
+export type EndAction = "close" | "hint" | "comment" | "reopen" | "none";
 
 export function endAction(mode: TaskOnRunMode, status: RunEnd): EndAction {
   if (mode === "disabled") return "none";
+  if (status === "canceled") return "reopen";
   if (status !== "completed") return "comment";
   return mode === "auto" ? "close" : "hint";
 }
@@ -206,6 +211,12 @@ export function createRunTaskLink(service: TaskService, mode: TaskOnRunMode): Ru
         if (action === "close") {
           await service.advanceForRun(task, "done", { comment: `done: run ${runId} completed` });
           return { what: "closed" };
+        }
+        if (action === "reopen" && task.state === "progress" && (await service.engineMoves(task))) {
+          await service.advanceForRun(task, "todo", {
+            comment: `run ${runId} canceled: the task is open again`,
+          });
+          return { what: "commented", note: "the task is open again" };
         }
         await service.advanceForRun(task, undefined, { comment: `run ${runId} ${status}` });
         return { what: "commented" };

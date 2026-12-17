@@ -11360,6 +11360,11 @@ body:has(.ws.phone) {
   display: flex;
   gap: 2px;
 }
+/* Start on the card of a task whose last run was canceled: on the left, clear of the icons in the right corner. */
+.ws-card .ws-cacts.start {
+  justify-content: flex-start;
+  padding-right: 60px;
+}
 /* The card's state keeps clear of its icons in the bottom right corner. */
 .ws-card.acts .ws-foot {
   padding-right: 52px;
