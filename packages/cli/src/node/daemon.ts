@@ -255,6 +255,8 @@ interface Slot {
   resumedAt?: number;
   /** Since when the node starts the project's tasks on its own: a turn-on is announced once (AC-27). */
   servingSince?: number;
+  /** Why the project's rules start no task, as last said: said again only when it changes. */
+  noRule?: string;
   /** The queue of the project's last cycle. */
   queue?: {
     tasks: string[];
@@ -455,6 +457,19 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
           "active",
           result.blocked === undefined ? undefined : `starts are blocked: ${result.blocked}`,
         );
+        // No rule starts a task: the node is on here but starts nothing on its own, and says so once (F2 of the
+        // GitHub e2e: a source's autostart by labels was set, and the node said it starts tasks).
+        if (result.no_rule !== undefined) {
+          notActing(slot);
+          if (slot.noRule !== result.no_rule) {
+            slot.noRule = result.no_rule;
+            const line = `${slot.entry.id}: autostart is on, but no task starts here on its own: ${result.no_rule}`;
+            deps.log(line);
+            deps.audit(line);
+          }
+          return;
+        }
+        delete slot.noRule;
         if (turnedOn) announce(slot);
         return;
       }

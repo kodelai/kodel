@@ -21,6 +21,7 @@ import {
   type RedactRule,
   type RunState,
   type SlotReport,
+  type SourceAutostart,
   type Task,
   type TaskService,
 } from "@kodel-ai/pipeline-core";
@@ -2991,6 +2992,76 @@ describe("nbwq the daemon with a Queue (TASK-NBWQ)", () => {
     ]);
     expect((await w.task(a)).runs).toHaveLength(1);
     expect((await w.task(c)).runs).toHaveLength(0);
+  });
+
+
+  /**
+   * A tracker like GitHub's (F2 of the GitHub e2e): its source is not `local`, so nothing of it starts unless the
+   * node's policy says so, and the policy names a label the person put on the issue, in another case.
+   */
+  const githubLike = (real: ServeTasksPort, autostart: Record<string, SourceAutostart>) => {
+    const named = <T extends { source?: string }>(task: T): T => ({ ...task, source: "github" });
+    const port: ServeTasksPort = {
+      capabilities: real.capabilities,
+      capabilitiesOf: (source) => (source === "github" ? real.capabilities : undefined),
+      list: async (filter) => {
+        const { source: _s, ...rest } = filter;
+        const page = await real.list(rest);
+        return { ...page, tasks: page.tasks.map(named) };
+      },
+      get: async (key) => {
+        const task = await real.get(key);
+        return task === undefined ? undefined : named(task);
+      },
+      comment: real.comment.bind(real),
+      priorities: real.priorities.bind(real),
+      autostart: () => autostart,
+    };
+    return port;
+  };
+
+  test("t44_ghpol_a_label_policy_starts_the_labelled_issue_through_the_queue", async () => {
+    // No `serve` block: the one pipeline starts what the source's autostart lets into the Queue.
+    await project({ serve: [] });
+    const service = await openTasks();
+    const queue = memoryQueue({ size: 2, min: 1 });
+    const w = await world({
+      deps: {
+        queue,
+        tasks: githubLike(serveTasksOf(service), {
+          github: { labels: ["kodel"], match: "any" },
+        }),
+      },
+    });
+    const labelled = await w.make("Issue with the label", { labels: ["Kodel"] });
+    const other = await w.make("Issue without it");
+    const result = await w.daemon.cycle();
+    expect(queue.record().entries.map((e) => e.key)).toEqual([labelled]);
+    expect((await w.task(labelled)).runs).toHaveLength(1);
+    expect((await w.task(other)).runs).toHaveLength(0);
+    const view = result.kind === "active" ? result.queue : undefined;
+    expect(view?.why).toBeUndefined();
+    expect(view?.why_not?.[other]).toBe("source off");
+  });
+
+  test("t44_ghpol_an_empty_serve_start_says_why_the_labelled_issue_does_not_start", async () => {
+    await project({ serve: ["serve:", "  start: []"] });
+    const service = await openTasks();
+    const queue = memoryQueue({ size: 2, min: 1 });
+    const w = await world({
+      deps: {
+        queue,
+        tasks: githubLike(serveTasksOf(service), {
+          github: { labels: ["kodel"], match: "any" },
+        }),
+      },
+    });
+    const labelled = await w.make("Issue with the label", { labels: ["kodel"] });
+    const result = await w.daemon.cycle();
+    expect((await w.task(labelled)).runs).toHaveLength(0);
+    const view = result.kind === "active" ? result.queue : undefined;
+    expect(view?.why).toContain("serve.start is []");
+    expect(view?.why_not?.[labelled]).toBe("no serve.start rule: start it by hand");
   });
 
   test("t44_nbwq_daemon_starts_nothing_off_the_queue_when_autostart_is_off", async () => {
