@@ -286,6 +286,8 @@ interface AttemptFact {
   checks: CheckFact[];
   gateAt?: number;
   decision?: { at: number; decision: string; reason?: string; byAgent: boolean };
+  /** A person skipped the step at a pause after this attempt (TASK-S8RK). */
+  skipped?: { at: number; reason?: string };
   firstSeq: number;
 }
 
@@ -304,6 +306,8 @@ function attemptsOf(journal: readonly JournalRecord[]): AttemptFact[] {
   const current = new Map<string, number>();
   for (const r of journal) {
     if (typeof r.node !== "string") continue;
+    // A step skipped before it was entered has no attempt of its own: it is on the rail, not in the feed.
+    if (r.event === "node_skipped" && num(r.attempt) === undefined) continue;
     const n = num(r.attempt) ?? current.get(r.node);
     if (n === undefined) continue;
     const key = `${r.node}:${n}`;
@@ -350,6 +354,12 @@ function attemptsOf(journal: readonly JournalRecord[]): AttemptFact[] {
           decision: String(r.decision ?? ""),
           ...(text(r.reason) === undefined ? {} : { reason: text(r.reason) }),
           byAgent: r.decided_by === "agent",
+        };
+        break;
+      case "node_skipped":
+        a.skipped = {
+          at: r.ts,
+          ...(text(r.reason) === undefined ? {} : { reason: text(r.reason) }),
         };
         break;
       case "node_finished":
@@ -708,13 +718,15 @@ function rowOf(
     ? a.status === "passed"
       ? "passed"
       : "failed"
-    : runOver
-      ? "canceled"
-      : type === "human" && a.gateAt !== undefined
-        ? "waiting"
-        : paused
-          ? "escalated"
-          : "running";
+    : a.skipped !== undefined
+      ? "skipped"
+      : runOver
+        ? "canceled"
+        : type === "human" && a.gateAt !== undefined
+          ? "waiting"
+          : paused
+            ? "escalated"
+            : "running";
   const outcome: RunNode["outcome"] =
     type === "human" && a.decision
       ? a.decision.decision === "approved"

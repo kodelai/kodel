@@ -119,6 +119,35 @@ reason, for a later move of a project or a change of executor. The journal keeps
 `set_aside` and the reason), the `run_paused` and `run_resumed` lines of reason `stop`, and `stop_cleared` for a mark
 taken off before anything stood (`docs/run-formats.md`, "Stop after the step").
 
+## Skipping a step at a pause
+
+A step the run cannot get past ("this one cannot be fixed, go on") is skipped by a person with `kodel run skip <run>
+--node <slug> --reason <text>`, or **Skip step…** in the pause's pin in the window (TASK-S8RK). Each shows first what
+the skip does: where the run goes next and what later stands on the step (the attachments it keeps with the run and
+the later steps that name them), and asks for a confirmation. The step closes as `skipped` and the run goes on by its
+edge without a condition (the edge of its first success label).
+
+Which step a pause lets the person skip:
+
+| Pause | The step skipped |
+|---|---|
+| `consecutive` | the step that failed too often in a row |
+| `total` | the step whose route was held back (`blocked.from`), not the step out of attempts |
+| `stop` | the next step, or the open step set aside at the mark; the mark stays, so the run stops again after it |
+| `restarts`, `check_broken` | the step that paused |
+
+Refused: a gate, a step that opens a fork, a join, a step of a kind that declares it cannot be skipped (`pr`, `ci`,
+`merge`: the trait `skippable` of the node's kind, never a match on names), and a step without exactly one edge for
+its first success label. In a fork, a skipped step settles its branch for the join. A skip is neither a failure nor a
+pass: it starts no failure count and is counted apart in `kodel report` (`skips`) and in the stats of the pipeline
+(`skipped`). The reason is trimmed, at most 2000 characters, and a credential in it refuses the skip (`SECRET_IN_RECORD`)
+instead of being masked.
+
+Like `resume`, the skip is a person's command (Principle 6): no agent's tool skips, `run skip` refuses inside an agent's
+session and without a terminal, and `node_skipped` wakes `kodel wait` and a background agent as a resume does. What the
+next steps get is what is there: no template gives them the skipped step's result, and a check that needs what the step
+would have made fails as it would (fail closed). The journal keeps `node_skipped` (`docs/run-formats.md`, "Skipping a step").
+
 ## `decisions.dialog`
 
 A client that can show a form (MCP elicitation) is asked there when a call would answer `waiting`, and

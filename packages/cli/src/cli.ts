@@ -173,6 +173,7 @@ import type { InProcessExecutor } from "./node/executor";
 import { plain, UNSAFE_CODES } from "./plain";
 import { registerPluginCommands } from "./plugin-commands";
 import { registerQueueCommands } from "./queue-command";
+import { checkSkip, dependentLines, skipStep } from "./skip-run";
 import { stopRefusal, stopRunAfterStep } from "./stop-run";
 import { formatTable } from "./table";
 import {
@@ -427,6 +428,8 @@ const DECISION_EVENTS: readonly string[] = [
   "run_resumed",
   "pipeline_accepted",
   "question_answered",
+  // TASK-S8RK: a step a person skipped at a pause; the run goes on.
+  "node_skipped",
 ];
 
 /** A decision record in the words `kodel wait` prints: `approved at "plan"`, `resumed`, `change accepted`. */
@@ -436,6 +439,7 @@ function decisionWords(record: JournalRecord): string {
     return `${record.decision === "approved" ? "approved" : "rejected"} at "${node}"`;
   }
   if (record.event === "question_answered") return `question answered at "${node}"`;
+  if (record.event === "node_skipped") return `skipped "${node}"`;
   return record.event === "run_resumed" ? "resumed" : "change accepted";
 }
 
@@ -516,7 +520,9 @@ async function watchRun(
    */
   const look = async () => {
     const resumed = (await run.journal()).reduce(
-      (last, r) => (r.event === "run_resumed" ? Math.max(last, r.seq) : last),
+      // A skip lifts a pause as a resume does, and may leave the run paused at the same step again (a stop mark).
+      (last, r) =>
+        r.event === "run_resumed" || r.event === "node_skipped" ? Math.max(last, r.seq) : last,
       0,
     );
     const step = await run.inspect();
@@ -1725,6 +1731,18 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         if (!run)
           return { status: "refused", code: "unknown_run", reason: "There is no such run." };
         return stopRunAfterStep(run, source === undefined ? {} : { source });
+      },
+      // Skip a step at a pause (TASK-S8RK): the same engine call as `kodel run skip`.
+      skipCheck: async (runId, ask) => {
+        const run = await h.open(runId).catch(() => undefined);
+        return run === undefined ? undefined : checkSkip(run, ask);
+      },
+      skip: async (runId, node, reason, source) => {
+        const run = await h.open(runId).catch(() => undefined);
+        if (!run)
+          return { status: "refused", code: "unknown_run", reason: "There is no such run." };
+        const { warning: _warning, ...view } = await skipStep(run, node, reason, source);
+        return view;
       },
     };
     // A run made without a task, tied to one afterwards: the same engine call as `kodel run link` (TS5).
@@ -4838,7 +4856,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
   // ── run cancel (NE3N) ───────────────────────────────────────────────────────
 
   const runGroup = withPlural(program.command("run")).description(
-    "A run as a whole (stop holds one after its current step, cancel ends one that will not go on, link ties one to a task)",
+    "A run as a whole (stop holds one after its current step, skip passes a step at a pause, cancel ends one that will not go on, link ties one to a task)",
   );
 
   runGroup
@@ -4867,6 +4885,36 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         `Stop run ${plain(runId)}${named} after its current step? The agent finishes the step it is on and stops; a gate or a pause that waits stays. kodel resume ${plain(runId)} lets it go on.`,
       );
       await said(await stopRunAfterStep(run));
+    });
+
+  runGroup
+    .command("skip <run>")
+    .description(
+      "Skip a step at a pause: it closes as skipped and the run goes on by its edge without a condition (a person's command)",
+    )
+    .requiredOption("--node <slug>", "the step to skip: the one the pause names")
+    .requiredOption("--reason <text>", "why the step is skipped (kept in the run's history)")
+    .action(async (runId: string, opts: { node: string; reason: string }) => {
+      requireHuman();
+      const run = await openRun(await host(), runId);
+      const check = await checkSkip(run, { node: opts.node });
+      if (!check.ok) {
+        throw new UserError(
+          `run ${plain(runId)}: ${plain(check.error.message)} (${plain(check.error.code)})`,
+        );
+      }
+      const seen = await run.state();
+      const named = seen.slug === undefined ? "" : ` (${plain(seen.slug)})`;
+      const lines = dependentLines(check).map(plain);
+      await mustConfirm(
+        `Skip "${plain(opts.node)}" in run ${plain(runId)}${named}? It closes as skipped and the run goes on by its edge; this is kept in the run's history.${lines.length === 0 ? "" : `\n${lines.join("\n")}`}`,
+      );
+      const result = await skipStep(run, opts.node, opts.reason);
+      if (result.status === "refused") {
+        throw new UserError(`run ${plain(runId)}: ${plain(result.reason)} (${plain(result.code)})`);
+      }
+      env.out(`${runId}: skipped "${plain(opts.node)}"; ${describeRun(await run.state())}\n`);
+      if (result.warning !== undefined) env.out(`warning: ${plain(result.warning)}\n`);
     });
 
   runGroup

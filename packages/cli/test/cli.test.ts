@@ -1354,6 +1354,59 @@ describe("wait", () => {
     expect((await wait.result).out).toBe(LINE(run.runId, "resumed"));
   });
 
+  test("s8rk_new_events_wake_wait_and_run_skip_is_the_persons", async () => {
+    await writeFile(
+      join(dir, ".kodel", "pipelines", "flaky.yaml"),
+      [
+        "name: flaky",
+        "nodes:",
+        "  - slug: write",
+        "    kind: agent",
+        "    prompt: write it",
+        "  - slug: build",
+        "    kind: command",
+        `    command: node -e "process.exit(1)"`,
+        "  - slug: ship",
+        "    kind: agent",
+        "    prompt: ship it",
+        "edges:",
+        "  - { from: write, to: build }",
+        "  - { from: build, to: ship }",
+        "  - { from: build, to: write, when: failed }",
+        "",
+      ].join("\n"),
+    );
+    const { run } = await hostOf().start({ pipeline: "flaky", task: "t", restart: false });
+    for (let i = 1; i <= 10 && (await run.state()).status !== "paused"; i++) {
+      await run.completeStep("write", i);
+      await run.waitForRest(5_000);
+    }
+    expect((await run.state()).pauses[0]).toMatchObject({ reason: "consecutive", node: "build" });
+
+    // A person's command: refused inside an engine's command and without a terminal, nothing written.
+    const args = ["run", "skip", run.runId, "--node", "build", "--reason", "flaky"];
+    const inEngine = await cliAs({ environment: { KODEL_ENGINE: "1" } }, ...args);
+    expect(inEngine.code).toBe(1);
+    const noTerminal = await cliAs({ interactive: false }, ...args);
+    expect(noTerminal.code).toBe(1);
+    expect(noTerminal.err).toContain("for a person at a terminal");
+    expect((await run.state()).nodes.build?.status).toBe("failed");
+    // A step the pause does not name is refused with the one it does.
+    const wrong = await cli("run", "skip", run.runId, "--node", "ship", "--reason", "x");
+    expect(wrong.code).toBe(1);
+    expect(wrong.err).toContain('it can skip "build"');
+
+    const wait = started(FAST, "wait", run.runId);
+    await wait.ready();
+    const skipped = await cli(...args);
+    expect(skipped.code).toBe(0);
+    expect(skipped.out).toContain('skipped "build"');
+    expect((await wait.result).out).toBe(LINE(run.runId, 'skipped "build"'));
+    const state = await run.state();
+    expect(state.nodes.build?.status).toBe("skipped");
+    expect(state.active).toEqual([expect.objectContaining({ node: "ship" })]);
+  }, 30_000);
+
   test("t40_wait_ends_when_a_run_is_resumed_and_pauses_again_at_the_same_step", async () => {
     await writeFile(
       join(dir, ".kodel", "pipelines", "stuck.yaml"),
