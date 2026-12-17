@@ -420,6 +420,10 @@ async function guarded(work: () => Promise<ToolResult>): Promise<ToolResult> {
   }
 }
 
+/** What a hand-in of a step that is already closed is told, in place of an error. */
+export const ALREADY_CLOSED_NOTE =
+  "This step was already closed and passed (the engine's own checks closed it, or an earlier call did); this call " +
+  "changed nothing. Do not hand it in again: go on as `next` says.";
 const NO_ATTACHMENTS = failure("INVALID_ARGUMENTS", "this server keeps no attachments");
 const NO_PORTS: ToolResult = {
   ok: false,
@@ -1091,6 +1095,10 @@ export class PipelineService {
         ok: true,
         advanced: decision.noop !== true && node?.status === "passed",
         outcome: node?.outcome ?? null,
+        // Not an error for the agent: the step it hands in is closed, by the engine's own checks or an earlier call.
+        ...(decision.noop === true && node?.status === "passed"
+          ? { already_closed: { note: ALREADY_CLOSED_NOTE } }
+          : {}),
         ...(checkFailed && failed
           ? { failed_check: { kind: failed.source.slice("check:".length), reason: failed.reason } }
           : {}),

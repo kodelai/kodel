@@ -4,6 +4,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
+  ALREADY_CLOSED_NOTE,
   type Decision,
   decide,
   type Effect,
@@ -452,6 +453,27 @@ describe("driving a run", () => {
     const args = { run_id: run_id as string, node_slug: "plan", attempt: 1 };
     expect(asOk(await svc.completeStep(args)).advanced).toBe(true);
     expect(asOk(await svc.completeStep(args)).advanced).toBe(false);
+  });
+
+  test("f14_hand_in_of_a_step_closed_with_the_run_says_it_is_closed", async () => {
+    // The engine closed the last step on its own checks while the agent was in its turn: the run is over when the
+    // agent hands the step in. That is the harmless repeat, said plainly, not NODE_NOT_RUNNING.
+    const { svc } = service([other]);
+    const { run_id } = asOk(await svc.start({ task: "t", pipeline: "other" }));
+    const args = { run_id: run_id as string, node_slug: "a", attempt: 1 };
+    expect(asOk(await svc.completeStep(args)).advanced).toBe(true);
+    const again = asOk(await svc.completeStep({ ...args, summary: "opened the PR" }));
+    expect(again.advanced).toBe(false);
+    expect(again.outcome).toBe("passed");
+    expect(again.already_closed).toEqual({ note: ALREADY_CLOSED_NOTE });
+    expect(again.next).toMatchObject({ done: expect.anything() });
+    // Another ending than the step got, or an attempt it never had, is still refused.
+    expect(await svc.completeStep({ ...args, outcome: "nothing_to_change" })).toMatchObject({
+      code: "NODE_NOT_RUNNING",
+    });
+    expect(await svc.completeStep({ ...args, attempt: 2 })).toMatchObject({
+      code: "NODE_NOT_RUNNING",
+    });
   });
 
   test("the engine's refusals come back as codes, not exceptions", async () => {
