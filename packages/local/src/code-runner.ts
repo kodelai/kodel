@@ -1055,6 +1055,9 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
         // GitHub tells whether a pull request merges only some time after a push: a conflict read as "unknown" would
         // pass `pr_current`, and `ci_green` would then say only that no check ran (no CI runs on a conflicted one).
         if (found !== undefined && found.state === "open" && found.head_sha === head) {
+          // The list of pull requests never says whether one merges: the pull request itself is read at once (which
+          // also has GitHub work it out), and only an answer still unknown is waited for.
+          if (found.mergeable === null) found = (await host.getPr(repo, found.number, o)) ?? found;
           const until = now() + mergeableWaitMs;
           while (found.mergeable === null && now() < until) {
             await sleep(Math.min(pollMs, Math.max(0, until - now())), ctx.signal);
@@ -1103,7 +1106,8 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
           const judged = judgeCiGreen(head, answer, params, waited);
           const settled = names === before;
           before = names;
-          if (!("pending" in judged) && !judged.passed && answer.checks.length === 0) {
+          if (!("pending" in judged) && answer.checks.length === 0) {
+            // With `no_ci: pass` too: a pull request that does not merge is not green for having no CI.
             // GitHub may have found the conflict only while the node waited for a first check.
             const again = await host.getPr(repo, found.number, o).catch(() => undefined);
             const late = again === undefined ? undefined : judgeConflict(again);

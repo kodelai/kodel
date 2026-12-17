@@ -185,6 +185,7 @@
         "self.pr_open",
         "self.pr_update",
         "self.pr_push",
+        "self.pr_sync_base",
         "self.ci_status",
         "self.ci_logs",
         "self.ci_rerun"

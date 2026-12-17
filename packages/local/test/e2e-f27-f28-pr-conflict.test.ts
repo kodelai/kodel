@@ -9,7 +9,13 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type CheckRun, KodelError, type PullRequest } from "@kodel-ai/pipeline-core";
+import {
+  type CheckRun,
+  KodelError,
+  type ProcessSandbox,
+  type PullRequest,
+  SANDBOX_CAPABILITIES,
+} from "@kodel-ai/pipeline-core";
 import type { PluginPermissions } from "@kodel-ai/pipeline-core/plugins";
 import {
   codeHostRunner,
@@ -127,8 +133,10 @@ describe("e2e F27 a conflicted pull request is named, not its missing CI", () =>
     state: "open",
     mergeable: null,
   });
+  let slept = 0;
   const runner = (h: OpenedCodeHost, root: string, env: Record<string, string | undefined>) => {
     let clock = 0;
+    slept = 0;
     return codeHostRunner({
       base: root,
       projectRoot: root,
@@ -137,6 +145,7 @@ describe("e2e F27 a conflicted pull request is named, not its missing CI", () =>
       now: () => clock,
       sleep: async (ms) => {
         clock += ms;
+        slept += ms;
       },
       pollMs: 1_000,
       mergeableWaitMs: 10_000,
@@ -167,10 +176,35 @@ describe("e2e F27 a conflicted pull request is named, not its missing CI", () =>
   test("e2e_f27_a_conflict_found_while_waiting_for_a_first_check_is_named", async () => {
     const { root, head, env } = await worktree();
     // Unknown until the node has waited for a first check longer than for `mergeable`.
-    const h = host(prOf(head), [...Array.from({ length: 11 }, () => null), false]);
+    const h = host(prOf(head), [...Array.from({ length: 12 }, () => null), false]);
     const v = await runner(h, root, env).checkCode?.("ci_green", ctx(root), {}, "main");
     expect(v).toMatchObject({ passed: false, facts: { pr: { mergeable: false } } });
     expect(v?.reason).not.toContain("no check ran");
+  });
+
+  test("e2e_f27_a_pull_request_that_merges_is_not_waited_for", async () => {
+    const { root, head, env } = await worktree();
+    // The list answers `null` (GitHub's never says), the pull request itself `true`: no sleep.
+    const v = await runner(host(prOf(head), [null, true]), root, env).checkCode?.(
+      "pr_current",
+      ctx(root),
+      {},
+      "main",
+    );
+    expect(v).toMatchObject({ passed: true });
+    expect(slept).toBe(0);
+  });
+
+  test("e2e_f27_no_ci_pass_does_not_pass_a_conflicted_pull_request", async () => {
+    const { root, head, env } = await worktree();
+    const h = host(prOf(head), [...Array.from({ length: 12 }, () => null), false]);
+    const v = await runner(h, root, env).checkCode?.(
+      "ci_green",
+      ctx(root),
+      { no_ci: "pass" },
+      "main",
+    );
+    expect(v).toMatchObject({ passed: false, facts: { pr: { mergeable: false } } });
   });
 
   test("e2e_f27_a_pull_request_that_merges_still_needs_its_ci", async () => {
@@ -221,6 +255,19 @@ const baseMoves = (path: string, text: string): string => {
   return git(repo.other, "rev-parse", "HEAD");
 };
 
+/** A sandbox that starts the command as it is, and says what it was asked to start. */
+let boxed: string[][] = [];
+const box: ProcessSandbox = {
+  mode: "disk",
+  capabilities: SANDBOX_CAPABILITIES.disk,
+  wrap: (spec) => {
+    boxed.push(spec.argv);
+    return { argv: spec.argv, cwd: spec.cwd, env: spec.env };
+  },
+  endpoint: () => ({ listen: "127.0.0.1", connect: "127.0.0.1" }),
+  release: async () => {},
+};
+
 const PERMS: PluginPermissions = { read: [{ path: "**" }], push: { workflows: false } };
 
 const binding = (over: Partial<RunBinding> = {}): RunBinding => ({
@@ -237,9 +284,7 @@ const binding = (over: Partial<RunBinding> = {}): RunBinding => ({
     },
   ],
   permissions: PERMS,
-  sandbox: () => {
-    throw new Error("fetchBase runs nothing in the run's sandbox");
-  },
+  sandbox: () => box,
   live: () => true,
   ...over,
 });
@@ -264,6 +309,7 @@ const refusal = async (p: Promise<unknown>): Promise<KodelError> => {
 describe("e2e F28 the node brings the base into a run's branch", () => {
   beforeEach(() => {
     repo = makeRepo();
+    boxed = [];
   });
 
   test("e2e_f28_fetch_base_brings_the_tip_into_the_runs_objects_and_names_the_conflicts", async () => {
@@ -278,6 +324,9 @@ describe("e2e F28 the node brings the base into a run's branch", () => {
       behind: 1,
       conflicts: ["docs/a.md"],
     });
+    // Taken in by git in the run's sandbox, never written by the node itself (a link the agent planted in place of
+    // `objects/pack` would lead the node anywhere).
+    expect(boxed).toEqual([["git", "index-pack", "--stdin", "--fix-thin"]]);
     // The objects are the run's now; no ref, no file and not HEAD changed.
     expect(git(repo.dir, "cat-file", "-t", tip)).toBe("commit");
     expect(git(repo.dir, "for-each-ref")).toBe(refs);
@@ -299,6 +348,28 @@ describe("e2e F28 the node brings the base into a run's branch", () => {
   test("e2e_f28_a_branch_that_holds_the_base_has_nothing_to_merge", async () => {
     const answer = (await callRun(binding(), "host.run.fetchBase", {})) as Fetched;
     expect(answer).toMatchObject({ tip: repo.base, merged: true, behind: 0, conflicts: [] });
+  });
+
+  test("e2e_f28_a_step_that_ended_puts_nothing_into_the_runs_objects", async () => {
+    const tip = baseMoves("docs/a.md", "ended\n");
+    let live = true;
+    const e = await refusal(
+      callRun(
+        binding({
+          live: () => {
+            // Live when the call is made, ended once the fetch is done.
+            const was = live;
+            live = false;
+            return was;
+          },
+        }),
+        "host.run.fetchBase",
+        {},
+      ),
+    );
+    expect(e.code).toBe("PLUGIN_NO_RUN");
+    expect(boxed).toEqual([]);
+    expect(() => git(repo.dir, "cat-file", "-t", tip)).toThrow();
   });
 
   test("e2e_f28_fetch_base_needs_the_push_permission", async () => {
@@ -348,6 +419,9 @@ describe("e2e F28 the node brings the base into a run's branch", () => {
       token: "ghs_not_a_real_token",
     });
     expect(got.tip).toBe(tip);
+    expect(got.pack?.length).toBeGreaterThan(0);
+    // It writes nothing into the run's repository: the objects are not there until the pack is taken in.
+    expect(() => git(repo.dir, "cat-file", "-t", tip)).toThrow();
     // Nothing of the token is left in the run's repository.
     expect(git(repo.dir, "config", "--list", "--local")).not.toContain("ghs_not_a_real_token");
   });

@@ -12,7 +12,7 @@
  */
 
 import { execFile } from "node:child_process";
-import { copyFile, lstat, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { isWorkflowPath } from "@kodel-ai/pipeline-core/plugins";
@@ -285,15 +285,18 @@ export interface FetchedBase {
   behind: number;
   /** The files a merge of `tip` into `head` would leave conflicted; absent when git could not tell. */
   conflicts?: string[];
+  /** The objects `head` lacks, as a thin pack; absent when `head` holds `tip`. */
+  pack?: Buffer;
 }
 
 /**
  * Fetch the base branch of a run's work from the remote the node knows, with the node's sign-in, and put its objects
  * into the run's repository, so that the agent can merge it in its own sandbox, where it has no sign-in (e2e F28).
  * The fetch is made in a repository of the node's own (`borrowingRepo`): the run's config, which the agent can write
- * (`url.*.insteadOf`, a credential helper, hooks), never sees the token or runs anything. Only the fetched pack files
- * are copied into the run's objects; no ref, no file of the working copy and no configuration of it changes. Throws
- * an error that names no address and no output of git when it cannot.
+ * (`url.*.insteadOf`, a credential helper, hooks), never sees the token or runs anything. Nothing is written into the
+ * run's repository here: the node, outside any sandbox, would follow the links the agent may plant there
+ * (`objects/pack` made a link elsewhere). The caller hands `pack` to the run's repository from inside the run's
+ * sandbox. Throws an error that names no address and no output of git when it cannot.
  */
 export async function fetchBaseInto(input: {
   cwd: string;
@@ -314,13 +317,7 @@ export async function fetchBaseInto(input: {
   const { common, dir } = repo;
   try {
     try {
-      // Every object fetched is kept in a pack (none loose): the pack is what is copied.
-      await fetchTip(dir, input, timeoutMs, [
-        "-c",
-        "fetch.unpackLimit=1",
-        "-c",
-        "transfer.unpackLimit=1",
-      ]);
+      await fetchTip(dir, input, timeoutMs);
     } catch {
       unreachable.set(remoteKey(input), Date.now());
       throw new Error(`${input.baseBranch} could not be fetched from the remote`);
@@ -333,51 +330,62 @@ export async function fetchBaseInto(input: {
       () => "",
     );
     if (!OBJECT_ID.test(tip)) throw new Error(`${input.baseBranch} could not be read`);
-    await copyPacks(join(dir, "objects"), join(common, "objects"));
     const merged = await run(["merge-base", "--is-ancestor", tip, input.head]).then(
       () => true,
       () => false,
     );
-    const behind = merged
-      ? 0
-      : Number.parseInt(
-          await run(["rev-list", "--count", `${input.head}..${tip}`]).catch(() => "0"),
-          10,
-        ) || 0;
+    const counted = merged
+      ? "0"
+      : await run(["rev-list", "--count", `${input.head}..${tip}`]).catch(() => "");
+    const behind = Number.parseInt(counted, 10);
+    if (!Number.isInteger(behind)) throw new Error(`${input.baseBranch} could not be compared`);
     const conflicts = merged ? [] : await mergeConflicts(dir, env, input.head, tip, timeoutMs);
-    return { tip, merged, behind, ...(conflicts === undefined ? {} : { conflicts }) };
+    const pack = merged ? undefined : await packOf(dir, env, input.head, tip, timeoutMs);
+    return {
+      tip,
+      merged,
+      behind,
+      ...(conflicts === undefined ? {} : { conflicts }),
+      ...(pack === undefined ? {} : { pack }),
+    };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 }
 
 /**
- * Copy the packs of the node's repository into the run's objects: each `.pack` first and its `.idx` last, each under
- * a temporary name and then moved in place, so git never sees an index without its pack. A pack already there is
- * left as it is.
+ * The objects of `tip` that `head` does not hold, as a thin pack (its deltas may lean on objects of `head`): what the
+ * run's repository takes in with `git index-pack --stdin --fix-thin`, run in the run's sandbox.
  */
-async function copyPacks(from: string, to: string): Promise<void> {
-  const packs = join(from, "pack");
-  const names = await readdir(packs).catch(() => [] as string[]);
-  for (const name of names.filter((n) => /^pack-[0-9a-f]+\.pack$/.test(n))) {
-    const stem = name.slice(0, -".pack".length);
-    const target = join(to, "pack");
-    if (await exists(join(target, `${stem}.idx`))) continue;
-    for (const ext of [".pack", ".rev", ".idx"]) {
-      const source = join(packs, `${stem}${ext}`);
-      if (!(await exists(source))) continue;
-      const tmp = join(target, `tmp_kodel_${process.pid}_${stem}${ext}`);
-      await copyFile(source, tmp);
-      await rename(tmp, join(target, `${stem}${ext}`));
-    }
-  }
+function packOf(
+  dir: string,
+  env: Record<string, string>,
+  head: string,
+  tip: string,
+  timeoutMs: number,
+): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      "git",
+      [...SAFE_CONFIG, ...HARDENED_GIT, "pack-objects", "--stdout", "--revs", "--thin", "-q"],
+      {
+        cwd: dir,
+        env: { ...process.env, ...env },
+        encoding: "buffer",
+        maxBuffer: 512 * 1024 * 1024,
+        timeout: timeoutMs,
+        killSignal: "SIGKILL",
+        windowsHide: true,
+      },
+      (error, stdout) => {
+        if (error !== null) reject(new Error("the base's objects could not be packed"));
+        else resolve(stdout);
+      },
+    );
+    child.stdin?.on("error", () => undefined);
+    child.stdin?.end(`${tip}\n^${head}\n`);
+  });
 }
-
-const exists = (path: string): Promise<boolean> =>
-  lstat(path).then(
-    () => true,
-    () => false,
-  );
 
 /**
  * The files a merge of `tip` into `head` would leave conflicted, read in the node's repository (`merge-tree`, which

@@ -378,6 +378,11 @@ describe("e2e F27 and F28 a pull request that conflicts with its base", () => {
     expect(text).not.toContain("github__ci_logs");
   });
 
+  test("e2e_f28_the_agent_of_the_pr_step_is_given_pr_sync_base", () => {
+    const manifest = JSON.parse(MANIFEST) as { steps: { name: string; tools?: string[] }[] };
+    expect(manifest.steps.find((x) => x.name === "pr")?.tools).toContain("self.pr_sync_base");
+  });
+
   test("e2e_f28_the_prompt_says_how_to_bring_the_base_in", async () => {
     const h = await open();
     const s = await h.callStep("pr", { settings: {} });
