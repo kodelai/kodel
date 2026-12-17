@@ -65,6 +65,8 @@ import {
   RESTART_FAILED,
   type Registry,
   requestedModelOf,
+  rerunnableCheck,
+  rerunnableNode,
   roundsOf,
   routeLabel,
 } from "./registry";
@@ -448,7 +450,35 @@ export interface Visit {
    * carries a tree; the latest is the phase's tree (`checks_settled`) when the phase ends.
    */
   trees?: { first?: string | null; last: string | null };
+  /**
+   * A re-run at a gate the person asked for (TASK-S8RK, step 3): only on a gate's visit, while it runs. The gate is not
+   * decided until it ends; a restart of the process issues `items[next]` again.
+   */
+  rerun?: GateRerun;
+  /** How many re-runs this gate's visit started. */
+  reruns?: number;
 }
+
+/** One result a re-run at a gate runs again: a check of a step (`index`), or the work of a command step (none). */
+export interface RerunItem {
+  node: string;
+  /** The step's attempt whose result runs again: its latest. */
+  attempt: number;
+  index?: number;
+  check_id?: string;
+  params_hash?: string;
+}
+
+/** What a re-run at a gate runs, in order, and the first item that has not finished. */
+export interface GateRerun {
+  items: RerunItem[];
+  next: number;
+  /** Which re-run of this visit it is, from 1. */
+  round: number;
+}
+
+/** The most items one re-run takes: a pipeline has far fewer checks. */
+export const MAX_RERUN_ITEMS = 64;
 
 /** A question the step waits on. */
 export interface OpenQuestion {
@@ -812,6 +842,16 @@ export interface OutputRef {
   truncated: boolean;
 }
 
+/** Which item of which gate's re-run a piece of work is (`Effect.rerun`). */
+export interface RerunTag {
+  gate: string;
+  attempt: number;
+  item: number;
+  /** The gate's visit and how many re-runs it started, so what each keeps has a name of its own. */
+  visitId: number;
+  round: number;
+}
+
 export type RunEvent =
   | {
       type: "start";
@@ -1079,6 +1119,37 @@ export type RunEvent =
       treeAfter: string | null;
       usage?: GateTurnUsage;
       busyBefore?: { node: string; attempt: number }[];
+    }
+  /**
+   * A person asks a gate that waits to run results of the run again, on the files as they are now (TASK-S8RK, step
+   * 3): checks of steps (`check_id`, or `index`) and the work of command steps (neither). Journaled as
+   * `rerun_started`; the route of the run does not change. Never an agent's tool.
+   */
+  | {
+      type: "rerun_requested";
+      node: string;
+      items: { node: string; check_id?: string; index?: number }[];
+      source?: DecidedVia;
+    }
+  /**
+   * One item of a re-run at a gate finished (`item`: its place in the re-run). Journaled as `rerun_finished`, never as
+   * `check_finished`: the checks of the step's attempt stay what they were.
+   */
+  | {
+      type: "rerun_finished";
+      gate: string;
+      attempt: number;
+      item: number;
+      passed: boolean;
+      reason?: string;
+      exit?: number;
+      duration_ms?: number;
+      command?: string;
+      output?: OutputRef;
+      output_error?: string;
+      tree?: string | null;
+      treeAfter?: string | null;
+      attachment?: AttachmentStamp;
     }
   | { type: "heartbeat"; node: string; attempt: number; owner?: string }
   /** The agent noticed a problem in a step description. Journaled; it never changes the run. */
@@ -1453,6 +1524,8 @@ export type Effect =
       spec?: string;
       /** Take the tree before the command, and after it too when `after` (nothing after it takes one). */
       tree?: { after: boolean };
+      /** The command runs again in a re-run at a gate: its result is that item's `rerun_finished`. */
+      rerun?: RerunTag;
     }
   | {
       type: "run_check";
@@ -1473,6 +1546,8 @@ export type Effect =
        * `after` (the next check takes none, so the tree it leaves may be the phase's).
        */
       tree?: { after: boolean };
+      /** The check runs again in a re-run at a gate: its result is that item's `rerun_finished`. */
+      rerun?: RerunTag;
     }
   | { type: "await_human"; node: string; attempt: number; prompt: string; instructions?: string }
   | RunHostEffect
@@ -2864,6 +2939,8 @@ class Machine {
     }
     if (event.type === "stop_after_step") return this.markStop(event);
     if (event.type === "gate_turn") return this.gateTurn(event);
+    if (event.type === "rerun_requested") return this.rerunRequested(event);
+    if (event.type === "rerun_finished") return this.rerunFinished(event);
     if (event.type === "engine_session_started") return this.sessionStarted(event);
     if (event.type === "engine_start_abandoned") {
       const record = this.recordOf(event.node, event.attempt);
@@ -3168,6 +3245,13 @@ class Machine {
       }
       case "human_decided": {
         const visit = this.visitFor(event.node, undefined, ["human"]);
+        // AC-5: what a re-run finds is part of what the gate is decided on.
+        if (visit.rerun !== undefined) {
+          throw fail(
+            "GATE_RERUN_RUNNING",
+            `checks run again at "${event.node}"; decide when they are done`,
+          );
+        }
         const approved = event.decision === "approved";
         if (event.head !== undefined && !COMMIT_HEAD.test(event.head)) {
           throw fail(
@@ -3251,7 +3335,9 @@ class Machine {
         if (
           !visit ||
           visit.suspended ||
-          (visit.phase !== "engine" && visit.phase !== "checks") ||
+          (visit.phase !== "engine" &&
+            visit.phase !== "checks" &&
+            !(visit.phase === "human" && visit.rerun !== undefined)) ||
           this.isSession(visit)
         ) {
           throw new Repeat();
@@ -3270,6 +3356,13 @@ class Machine {
         const dead = new Set(event.deadOwners ?? []);
         for (const visit of [...this.s.active]) {
           if (event.nodes !== undefined && !event.nodes.includes(visit.node)) continue;
+          if (visit.phase === "human" && visit.rerun !== undefined) {
+            const gone = visit.owner !== undefined && dead.has(visit.owner);
+            const stale =
+              visit.heartbeatAt === undefined || this.now - visit.heartbeatAt >= this.staleMs;
+            if (gone || stale) this.restartRerun(visit, gone);
+            continue;
+          }
           const engineWork = visit.phase === "engine" || visit.phase === "checks";
           if (!engineWork || visit.suspended || visit.heartbeatAt === undefined) continue;
           // A session outlives its process: it is joined, never restarted (`engine_session_joined`).
@@ -4734,6 +4827,291 @@ class Machine {
       this.run(blocked.from).consecutiveFailures = 0;
       this.route(this.node(blocked.from), blocked.label, true);
     }
+  }
+
+  // re-runs at a gate (TASK-S8RK, step 3)
+
+  /** A person asks a gate that waits to run results again; see `rerun_requested`. */
+  private rerunRequested(event: Extract<RunEvent, { type: "rerun_requested" }>) {
+    if (this.ended) throw fail("NODE_NOT_RUNNING", `the run is ${this.s.status}`);
+    const gate = this.s.active.find((v) => v.node === event.node && v.phase === "human");
+    if (gate === undefined) {
+      throw fail("NOT_AT_GATE", `the run does not wait at "${event.node}"`);
+    }
+    if (gate.rerun !== undefined) {
+      throw fail("GATE_RERUN_RUNNING", `checks already run again at "${event.node}"`);
+    }
+    if (
+      !Array.isArray(event.items) ||
+      event.items.length === 0 ||
+      event.items.length > MAX_RERUN_ITEMS
+    ) {
+      throw fail(
+        "INVALID_ARGUMENTS",
+        `a re-run names 1 to ${MAX_RERUN_ITEMS} checks or command steps`,
+      );
+    }
+    const items: RerunItem[] = [];
+    const seen = new Set<string>();
+    for (const asked of event.items) {
+      const item = this.rerunItem(asked, gate);
+      const key = `${item.node}|${item.index ?? "work"}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push(item);
+    }
+    gate.reruns = (gate.reruns ?? 0) + 1;
+    gate.rerun = { items, next: 0, round: gate.reruns };
+    gate.restarts = 0;
+    delete gate.takeovers;
+    delete gate.owner;
+    this.log("rerun_started", {
+      gate: gate.node,
+      attempt: gate.attempt,
+      items: items.map((i) => ({
+        node: i.node,
+        ...(i.index === undefined ? {} : { index: i.index }),
+        ...(i.check_id === undefined ? {} : { check_id: i.check_id }),
+        ...(i.params_hash === undefined ? {} : { params_hash: i.params_hash }),
+      })),
+      ...sourceMark(event.source, this.caps),
+    });
+    this.emitRerun(gate, false);
+  }
+
+  /** One item a person asked to run again, as the run knows it; refused when it cannot run again (D-16). */
+  private rerunItem(asked: unknown, gate: Visit): RerunItem {
+    const {
+      node: slug,
+      check_id,
+      index,
+    } = (typeof asked === "object" && asked !== null ? asked : {}) as Record<string, unknown>;
+    if (typeof slug !== "string" || slug.length === 0) {
+      throw fail("INVALID_ARGUMENTS", "an item of a re-run names its step");
+    }
+    const node = this.spec.nodes.find((n) => n.slug === slug);
+    if (node === undefined) throw fail("UNKNOWN_NODE", `the pipeline has no step "${slug}"`);
+    if (slug === gate.node) {
+      throw fail("INVALID_ARGUMENTS", `"${slug}" is the gate itself; it has nothing to run again`);
+    }
+    const run = this.s.nodes[slug];
+    if (run === undefined || run.attempt === 0) {
+      throw fail("INVALID_ARGUMENTS", `"${slug}" has not run yet; there is nothing to run again`);
+    }
+    if (this.s.active.some((v) => v.node === slug)) {
+      throw fail("INVALID_ARGUMENTS", `"${slug}" is running now; its results are not settled`);
+    }
+    if (check_id === undefined && index === undefined) {
+      const begin = rerunnableNode(this.registry, node.kind)
+        ? this.handler(node).begin(node.params, this.render)
+        : undefined;
+      if (begin?.needs !== "engine") {
+        throw fail(
+          "INVALID_ARGUMENTS",
+          `the work of "${slug}" (${node.kind}) does not run again at a gate; only a command step's does. Name one of its checks, or send the step back`,
+        );
+      }
+      return { node: slug, attempt: run.attempt };
+    }
+    const at =
+      typeof check_id === "string"
+        ? node.checks.findIndex((_, i) => checkIdOf(node, i) === check_id)
+        : typeof index === "number" && Number.isInteger(index)
+          ? index
+          : -1;
+    const check = at >= 0 ? node.checks[at] : undefined;
+    if (check === undefined) {
+      throw fail(
+        "INVALID_ARGUMENTS",
+        `"${slug}" has no check ${typeof check_id === "string" ? `"${check_id}"` : `#${String(index)}`}`,
+      );
+    }
+    if (!rerunnableCheck(this.registry, check.kind)) {
+      throw fail(
+        "INVALID_ARGUMENTS",
+        `a "${check.kind}" check does not run again at a gate (it judges what the step's agent did, not the files); override it or send the step back`,
+      );
+    }
+    const id = checkIdOf(node, at);
+    const paramsHash = this.fingerprint?.(stableJson(check.params));
+    return {
+      node: slug,
+      attempt: run.attempt,
+      index: at,
+      ...(id === undefined ? {} : { check_id: id }),
+      ...(paramsHash === undefined ? {} : { params_hash: paramsHash }),
+    };
+  }
+
+  /** Issue the next item of the gate's re-run, or end the re-run when none is left. */
+  private emitRerun(gate: Visit, restart: boolean) {
+    const rerun = gate.rerun;
+    if (rerun === undefined) return;
+    const item = rerun.items[rerun.next];
+    if (item === undefined) {
+      delete gate.rerun;
+      delete gate.owner;
+      delete gate.heartbeatAt;
+      return;
+    }
+    gate.heartbeatAt = this.now;
+    const tag: RerunTag = {
+      gate: gate.node,
+      attempt: gate.attempt,
+      item: rerun.next,
+      visitId: gate.visitId,
+      round: rerun.round,
+    };
+    const node = this.spec.nodes.find((n) => n.slug === item.node);
+    const check = item.index === undefined ? undefined : node?.checks[item.index];
+    // The pipeline changed under the re-run (an accepted change): what was asked is no longer there.
+    const gone = (why: string) => {
+      this.logRerun(gate, item, { passed: false, reason: why });
+      rerun.next += 1;
+      this.emitRerun(gate, false);
+    };
+    if (node === undefined) return gone(`the pipeline no longer has "${item.node}"`);
+    if (item.index === undefined) {
+      const begin = this.handler(node).begin(node.params, this.render);
+      if (begin.needs !== "engine") return gone(`"${item.node}" no longer runs a command`);
+      const effect: Effect = {
+        type: "run_command",
+        node: node.slug,
+        attempt: item.attempt,
+        command: begin.command,
+        expect: begin.expect,
+        restart,
+        tree: { after: true },
+        rerun: tag,
+      };
+      if (node.timeout !== undefined) effect.timeout = node.timeout;
+      this.effects.push(effect);
+      return;
+    }
+    if (check === undefined || checkIdOf(node, item.index) !== item.check_id) {
+      return gone(`the pipeline changed: "${item.node}" no longer has that check`);
+    }
+    // Rendered from the run as it is now; a `diff` is judged against the step's own baseline, as in its visit.
+    const params = renderDeep(check.params, renderContextOf(this.s));
+    const kind = this.registry.check(check.kind)?.baseline?.(params);
+    const visitId = this.s.nodes[node.slug]?.visitId ?? 0;
+    const baseline =
+      kind === "run"
+        ? "run"
+        : kind === "node"
+          ? `visit:${visitId}`
+          : kind === "attempt"
+            ? `attempt:${visitId}:${item.attempt}`
+            : undefined;
+    const effect: Effect = {
+      type: "run_check",
+      node: node.slug,
+      attempt: item.attempt,
+      index: item.index,
+      kind: check.kind,
+      params,
+      restart,
+      rerun: tag,
+    };
+    if (baseline !== undefined) effect.baseline = baseline;
+    if (boundToOf(this.registry, check.kind) === "tree") effect.tree = { after: true };
+    this.effects.push(effect);
+  }
+
+  /** Journal one finished item of a re-run. */
+  private logRerun(
+    gate: Visit,
+    item: RerunItem,
+    result: Omit<
+      Extract<RunEvent, { type: "rerun_finished" }>,
+      "type" | "gate" | "attempt" | "item"
+    >,
+  ) {
+    const node = this.spec.nodes.find((n) => n.slug === item.node);
+    const kind = item.index === undefined ? undefined : node?.checks[item.index]?.kind;
+    const before = result.tree === undefined ? undefined : treeOrNull(result.tree);
+    const after = result.treeAfter === undefined ? undefined : treeOrNull(result.treeAfter);
+    // In a fork, another branch may write while the item runs: the tree it leaves is then not only its own.
+    const others =
+      typeof before === "string" &&
+      typeof after === "string" &&
+      before !== after &&
+      this.s.active.some(
+        (v) =>
+          v !== gate &&
+          v.node !== item.node &&
+          (v.phase === "agent" || v.phase === "engine" || v.phase === "checks"),
+      );
+    this.log("rerun_finished", {
+      gate: gate.node,
+      attempt: gate.attempt,
+      node: item.node,
+      ...(item.index === undefined ? {} : { index: item.index }),
+      ...(kind === undefined ? {} : { kind }),
+      ...(item.check_id === undefined ? {} : { check_id: item.check_id }),
+      ...(item.params_hash === undefined ? {} : { params_hash: item.params_hash }),
+      passed: result.passed,
+      ...(result.exit === undefined ? {} : { exit: result.exit }),
+      ...(result.duration_ms === undefined ? {} : { duration_ms: result.duration_ms }),
+      ...(result.command === undefined ? {} : { command: result.command }),
+      ...(result.output === undefined ? {} : { output: result.output }),
+      ...(result.output_error === undefined ? {} : { output_error: result.output_error }),
+      ...(result.passed ? {} : { reason: result.reason ?? "it failed" }),
+      ...(before === undefined ? {} : { tree: before }),
+      ...(after === undefined ? {} : { tree_after: after }),
+      ...(kind === undefined ? {} : this.attachmentField(kind, result.attachment)),
+      ...(others ? { others_wrote: true } : {}),
+    });
+  }
+
+  /** One item of a re-run finished; see `rerun_finished`. A late or repeated result changes nothing. */
+  private rerunFinished(event: Extract<RunEvent, { type: "rerun_finished" }>) {
+    if (this.ended) throw new Repeat();
+    const gate = this.s.active.find(
+      (v) => v.node === event.gate && v.attempt === event.attempt && v.phase === "human",
+    );
+    const rerun = gate?.rerun;
+    if (gate === undefined || rerun === undefined || rerun.next !== event.item) throw new Repeat();
+    const item = rerun.items[event.item];
+    if (item === undefined) throw new Repeat();
+    const { type: _t, gate: _g, attempt: _a, item: _i, ...result } = event;
+    this.logRerun(gate, item, result);
+    rerun.next += 1;
+    gate.restarts = 0;
+    this.emitRerun(gate, false);
+  }
+
+  /** The process running an item of a re-run went silent or is gone: the item is issued again, a few times. */
+  private restartRerun(gate: Visit, ownerGone: boolean) {
+    const rerun = gate.rerun;
+    const item = rerun?.items[rerun.next];
+    if (rerun === undefined || item === undefined) return;
+    if (ownerGone) gate.takeovers = (gate.takeovers ?? 0) + 1;
+    else gate.restarts += 1;
+    const count = ownerGone ? (gate.takeovers ?? 0) : gate.restarts;
+    if (count > (ownerGone ? MAX_TAKEOVERS : this.maxRestarts)) {
+      this.logRerun(gate, item, {
+        passed: false,
+        reason: "the re-run was restarted too often; run it again",
+      });
+      rerun.next += 1;
+      gate.restarts = 0;
+      delete gate.takeovers;
+      delete gate.owner;
+      this.emitRerun(gate, false);
+      return;
+    }
+    delete gate.owner;
+    this.log("node_restarted", {
+      node: gate.node,
+      attempt: gate.attempt,
+      restarts: gate.restarts,
+      rerun: true,
+      reason: ownerGone
+        ? "the process running the re-run is gone"
+        : "the process running the re-run stopped answering",
+    });
+    this.emitRerun(gate, true);
   }
 
   /** The agent's turn at a gate ended; see the `gate_turn` event. Written only while that gate still waits. */

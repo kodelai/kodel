@@ -85,6 +85,15 @@ the write: a result outdated since the person looked refuses the approval ("look
 a commit (a `merge` names it, or the run opened a pull request) and the files differ from that commit, the
 confirmation says on a line of its own that the edit is not in the approved commit.
 
+What became outdated can run again at the gate instead, without sending the run back: in the window, the pin's boxes
+(the quick ones are ticked) and Re-run, or Re-run first in the confirmation of an approval; at a terminal, `kodel gate
+rerun <run> [--node <gate>] (--check <step>/<kind>#<n> | --step <command step>) ...`, which asks for a confirmation and
+waits for the result. Checks of the files (`command`, `diff`, `attachment`) and command steps run again on the files as
+they are now; a `result` check (the step's agent wrote it) does not, and is overridden or sent back. The gate is not
+decided while a re-run goes on (`GATE_RERUN_RUNNING`), by the person or by an agent. A passing re-run makes its result
+fresh; a failing one stays listed, and an approval past it takes a reason like an outdated one. `kodel wait` and the
+run's agent are woken when a re-run ends.
+
 ## Cancelling a run
 
 A run that will not go on (started by mistake, a duplicate, one whose task was declined) is ended by a

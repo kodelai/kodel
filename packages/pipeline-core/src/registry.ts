@@ -153,6 +153,11 @@ export interface NodeHandler {
   implicitChecks?(params: Record<string, unknown>): CheckSpecOfKind[];
   /** Tools the kind gives the agent of its nodes besides the pipeline's (`<plugin>.<tool>`, a plugin's step). */
   tools?(params: Record<string, unknown>): string[];
+  /**
+   * The engine may run the node's work again at a gate, on the files as they are then (TASK-S8RK, D-15, D-16): a
+   * command the host runs. Absent: not.
+   */
+  rerunnable?: boolean;
 }
 
 /** A check as a kind adds it to its nodes (`NodeHandler.implicitChecks`). */
@@ -207,12 +212,27 @@ export function boundToOf(registry: Registry, kind: string): BoundTo {
   return registry.check(kind)?.boundTo ?? "tree";
 }
 
+/** Whether a check of this kind may run again at a gate (TASK-S8RK, D-16); a kind the registry does not know may not. */
+export function rerunnableCheck(registry: Registry, kind: string): boolean {
+  return registry.check(kind)?.rerunnable === true;
+}
+
+/** Whether the work of a node of this kind may run again at a gate; a kind the registry does not know may not. */
+export function rerunnableNode(registry: Registry, kind: string): boolean {
+  return registry.node(kind)?.rerunnable === true;
+}
+
 export interface CheckHandler {
   kind: string;
   /** Kind-specific fields (`kind` and `on_fail` are added by the parser). */
   shape: z.ZodRawShape;
   /** What a result of the check stands on: what, when it changes, makes the result outdated (`BoundTo`). */
   boundTo: BoundTo;
+  /**
+   * The engine may run the check again at a gate, on the files as they are then (TASK-S8RK, D-16): it judges what the
+   * host finds, not what the step's agent wrote for it. Absent: not (a `result` check, a review in rounds).
+   */
+  rerunnable?: boolean;
   /** Cross-field validation; return one message per problem. */
   validate?(params: Record<string, unknown>): string[];
   /** The snapshot this check compares against, if it needs one. */
@@ -552,6 +572,7 @@ const agentNode: NodeHandler = {
 
 const commandNode: NodeHandler = {
   kind: "command",
+  rerunnable: true,
   shape: {
     command: nonEmpty.describe(
       "A shell command the engine runs; {{task}} is not allowed, {{task.slug}}, {{task.key}} and {{run.base_branch}} are.",
@@ -754,6 +775,7 @@ const humanNode: NodeHandler = {
 const diffCheck: CheckHandler = {
   kind: "diff",
   boundTo: "tree",
+  rerunnable: true,
   shape: {
     paths: z.array(nonEmpty).min(1).describe("Glob patterns of the files the check looks at."),
     mode: z
@@ -792,6 +814,7 @@ const diffCheck: CheckHandler = {
 const commandCheck: CheckHandler = {
   kind: "command",
   boundTo: "tree",
+  rerunnable: true,
   shape: {
     command: nonEmpty.describe("A shell command the engine runs; it must exit as expected."),
     timeout: positiveInt.optional().describe("Seconds the command may take."),
@@ -936,6 +959,7 @@ export const agentCheck: CheckHandler = {
 export const attachmentCheck: CheckHandler = {
   kind: "attachment",
   boundTo: "attachment",
+  rerunnable: true,
   agentFed: true,
   feature: "attachment",
   shape: {

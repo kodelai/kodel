@@ -5,6 +5,7 @@ import type {
   JournalRecord,
   NextStep,
   PipelineSpec,
+  RerunProgress,
   ResultRef,
   ResultReport,
   RunState,
@@ -64,6 +65,8 @@ export interface GateRun {
   freshness?(): Promise<RunFreshnessFound>;
   /** The tree of the commit the run is at, as a snapshot takes it (`LocalRun.headTree`, TASK-S8RK). */
   headTree?(): Promise<string | undefined>;
+  /** The latest re-run at the gate that waits (`LocalRun.rerunProgress`, TASK-S8RK step 3). */
+  rerunProgress?(node?: string): Promise<RerunProgress | undefined>;
   listAttachments?(input?: { name?: string }): Promise<AttachmentInfo[]>;
   readAttachment?(input: {
     name: string;
@@ -106,7 +109,30 @@ export function freshnessOf(
       ...(r.kind === undefined ? {} : { kind: r.kind }),
       ...(r.check_id === undefined ? {} : { check_id: r.check_id }),
       bound: r.bound,
+      ...(r.rerunnable === true ? { rerunnable: true as const } : {}),
+      ...(r.durationMs === undefined ? {} : { durationMs: r.durationMs }),
+      ...(r.failed === true ? { failed: true as const } : {}),
     })),
+  };
+}
+
+/** The latest re-run at a gate as its detail says it; nothing when none ran. */
+export function rerunOf(found: RerunProgress | undefined): Pick<GateDetail, "rerun"> {
+  if (found === undefined) return {};
+  return {
+    rerun: {
+      running: found.running,
+      items: found.items.map((i) => ({
+        node: i.node,
+        ...(i.index === undefined ? {} : { index: i.index }),
+        ...(i.kind === undefined ? {} : { kind: i.kind }),
+        ...(i.check_id === undefined ? {} : { check_id: i.check_id }),
+        status: i.status,
+        ...(i.durationMs === undefined ? {} : { durationMs: i.durationMs }),
+        ...(i.reason === undefined ? {} : { reason: i.reason }),
+        ...(i.othersWrote === true ? { othersWrote: true as const } : {}),
+      })),
+    },
   };
 }
 
@@ -197,24 +223,36 @@ async function build(
   const attempt = gate?.attempt ?? active?.attempt ?? 1;
   const since = journal.findLast((r) => r.event === "gate_waiting" && r.node === node)?.ts;
 
-  const [changed, afterGate, comments, reports, said, tokens, spoken, attachments, head, fresh] =
-    await Promise.all([
-      run.changesSinceStart().catch((e: unknown) => unavailable(e)),
-      waiting
-        ? run.changesSinceGate(node).catch((e: unknown) => unavailable(e))
-        : { kind: "changes" as const, files: {} },
-      gate ? run.resultsOf(node, attempt).catch(() => undefined) : undefined,
-      readReports(run, journal),
-      waiting ? run.agentReport?.(since ?? state.startedAt).catch(() => undefined) : undefined,
-      run
-        .report?.()
-        .then((r) => tokensOf(r.usage))
-        .catch(() => undefined),
-      run.agentLog?.().catch(() => undefined),
-      readAttachments(run, node).catch(() => undefined),
-      waiting ? run.head?.().catch(() => undefined) : undefined,
-      waiting ? run.freshness?.().catch(() => undefined) : undefined,
-    ]);
+  const [
+    changed,
+    afterGate,
+    comments,
+    reports,
+    said,
+    tokens,
+    spoken,
+    attachments,
+    head,
+    fresh,
+    rerun,
+  ] = await Promise.all([
+    run.changesSinceStart().catch((e: unknown) => unavailable(e)),
+    waiting
+      ? run.changesSinceGate(node).catch((e: unknown) => unavailable(e))
+      : { kind: "changes" as const, files: {} },
+    gate ? run.resultsOf(node, attempt).catch(() => undefined) : undefined,
+    readReports(run, journal),
+    waiting ? run.agentReport?.(since ?? state.startedAt).catch(() => undefined) : undefined,
+    run
+      .report?.()
+      .then((r) => tokensOf(r.usage))
+      .catch(() => undefined),
+    run.agentLog?.().catch(() => undefined),
+    readAttachments(run, node).catch(() => undefined),
+    waiting ? run.head?.().catch(() => undefined) : undefined,
+    waiting ? run.freshness?.().catch(() => undefined) : undefined,
+    waiting ? run.rerunProgress?.(node).catch(() => undefined) : undefined,
+  ]);
   const code = codeOf(spec, journal);
   const uncommitted =
     waiting !== undefined && head !== undefined
@@ -243,6 +281,7 @@ async function build(
     ...(head === undefined ? {} : { head }),
     ...(code === undefined ? {} : { code }),
     ...freshnessOf(fresh),
+    ...rerunOf(rerun),
     ...(uncommitted ? { uncommitted: true as const } : {}),
     ...(branchesWrote ? { branchesWrote: true as const } : {}),
   };

@@ -115,6 +115,7 @@ import {
   type RedactRule,
   type RefusedFollowUp,
   type Registry,
+  type RerunProgress,
   type ResultRef,
   type ResultReport,
   type RunEvent,
@@ -132,6 +133,9 @@ import {
   renderDeep,
   renderTemplate,
   requestedModelOf,
+  rerunnableCheck,
+  rerunnableNode,
+  rerunProgress,
   resolveMode,
   runSlug,
   type ServedSurface,
@@ -3207,7 +3211,7 @@ export class LocalRun {
    * off, hand-ins that ran out of time) the tree is taken here.
    */
   private async treeForWork(request: TreeRequest): Promise<string | null | undefined> {
-    if (request.when === "before" && request.index !== undefined) {
+    if (request.when === "before" && request.index !== undefined && request.rerun !== true) {
       const handedIn = await this.handInTree(request.node, request.attempt).catch(() => undefined);
       if (handedIn !== undefined) return handedIn;
     }
@@ -3233,26 +3237,31 @@ export class LocalRun {
    * `outdated` (with what), `unknown` (the tree could not be taken, or a result's phase left none) or `no_repo`.
    */
   async freshness(): Promise<RunFreshness> {
-    const [now, journal] = await Promise.all([
+    const [now, journal, mark] = await Promise.all([
       this.currentTree(),
       this.host.store.readJournal(this.runId),
+      this.rerunnableMarker(),
     ]);
     if (now.kind === "no_repo") return { state: "no_repo" };
+    const found = this.markRerunnable(
+      outdatedResults(journal, now.kind === "tree" ? now.tree : ""),
+      mark,
+    );
     if (now.kind === "unknown") {
-      // The attachments are judged without a tree; the rest cannot be.
-      const found = outdatedResults(journal, "");
-      const outdated = found.outdated.filter((r) => r.bound === "attachment");
+      // The attachments are judged without a tree; the rest cannot be. A re-run that failed is listed as it is: it does not stand on any tree.
+      const outdated = found.outdated.filter((r) => r.bound === "attachment" || r.failed === true);
       return {
         state: outdated.length > 0 ? "outdated" : "unknown",
         reason: now.reason,
         outdated,
         unknown: [
           ...found.unknown,
-          ...[...found.fresh, ...found.outdated].filter((r) => r.bound === "tree"),
+          ...[...found.fresh, ...found.outdated].filter(
+            (r) => r.bound === "tree" && r.failed !== true,
+          ),
         ],
       };
     }
-    const found = outdatedResults(journal, now.tree);
     return {
       state:
         found.outdated.length > 0 ? "outdated" : found.unknown.length > 0 ? "unknown" : "fresh",
@@ -3260,6 +3269,51 @@ export class LocalRun {
       outdated: found.outdated,
       unknown: found.unknown,
     };
+  }
+
+  /** Which results may run again at a gate, by the traits of their kinds in the run's pipeline (D-15). */
+  private async rerunnableMarker(): Promise<(r: ResultRef) => boolean> {
+    try {
+      const spec = await this.currentSpec();
+      const registry = this.registry;
+      return (r) => {
+        const node = spec.nodes.find((n) => n.slug === r.node);
+        if (node === undefined) return false;
+        if (r.index === undefined) return rerunnableNode(registry, node.kind);
+        const check = node.checks[r.index];
+        return check !== undefined && rerunnableCheck(registry, check.kind);
+      };
+    } catch {
+      return () => false;
+    }
+  }
+
+  private markRerunnable(
+    found: ReturnType<typeof outdatedResults>,
+    rerunnable: (r: ResultRef) => boolean,
+  ): ReturnType<typeof outdatedResults> {
+    const mark = (r: ResultRef): ResultRef => (rerunnable(r) ? { ...r, rerunnable: true } : r);
+    return {
+      outdated: found.outdated.map(mark),
+      unknown: found.unknown.map(mark),
+      fresh: found.fresh.map(mark),
+    };
+  }
+
+  /**
+   * The latest re-run at the gate the run waits at (TASK-S8RK, step 3), or none: what it ran or runs, and how each
+   * item came out. `node` names the gate when more than one waits.
+   */
+  async rerunProgress(node?: string): Promise<RerunProgress | undefined> {
+    const [state, journal] = await Promise.all([
+      this.state(),
+      this.host.store.readJournal(this.runId),
+    ]);
+    const gate = state.active.find(
+      (v) => v.phase === "human" && (node === undefined || v.node === node),
+    );
+    if (gate === undefined) return undefined;
+    return rerunProgress(journal, gate.node, gate.attempt, gate.rerun?.next);
   }
 
   /**
@@ -5788,6 +5842,101 @@ export class LocalRun {
     return found.kind === "unreadable" && decision.ok
       ? { ...decision, warning: found.warning }
       : decision;
+  }
+
+  /**
+   * Runs results of the run again at the gate that waits (TASK-S8RK, step 3): a person's `kodel gate rerun` and the
+   * node's API, never an agent's tool. Checks of steps (`check_id`) and the work of command steps (no `check_id`) run
+   * on the files as they are now, one after another, in this process; the gate is not decided until they are done.
+   * `node` names the gate when more than one waits.
+   */
+  async rerun(input: {
+    node?: string;
+    items: { node: string; check_id?: string; index?: number }[];
+    source?: DecidedVia;
+  }): Promise<Decision & { gate?: string }> {
+    await this.assertOurs();
+    const state = await this.state();
+    const gates = state.active.filter((v) => v.phase === "human");
+    const gate =
+      input.node === undefined
+        ? gates.length === 1
+          ? gates[0]
+          : undefined
+        : gates.find((v) => v.node === input.node);
+    if (gate === undefined) {
+      return {
+        ok: false,
+        error: new KodelError(
+          "NOT_AT_GATE",
+          input.node !== undefined
+            ? `the run does not wait at "${input.node}"`
+            : gates.length === 0
+              ? "the run does not wait at a gate"
+              : `more than one gate waits (${gates.map((g) => `"${g.node}"`).join(", ")}); name one with --node`,
+        ),
+      };
+    }
+    const decision = await this.apply({
+      type: "rerun_requested",
+      node: gate.node,
+      items: input.items,
+      ...(input.source === undefined ? {} : { source: input.source }),
+    });
+    return { ...decision, gate: gate.node };
+  }
+
+  /**
+   * Whether `rerun` would be taken now, and what it would run, without writing anything: the engine's own decision on
+   * the run as it is (the node's API asks this before the person confirms).
+   */
+  async checkRerun(input: {
+    node?: string;
+    items: { node: string; check_id?: string; index?: number }[];
+  }): Promise<
+    | { ok: true; gate: string; items: { node: string; check_id?: string; index?: number }[] }
+    | { ok: false; error: KodelError }
+  > {
+    await this.assertOurs();
+    const state = await this.state();
+    const gates = state.active.filter((v) => v.phase === "human");
+    const gate =
+      input.node === undefined
+        ? gates.length === 1
+          ? gates[0]
+          : undefined
+        : gates.find((v) => v.node === input.node);
+    if (gate === undefined) {
+      return {
+        ok: false,
+        error: new KodelError(
+          "NOT_AT_GATE",
+          input.node !== undefined
+            ? `the run does not wait at "${input.node}"`
+            : gates.length === 0
+              ? "the run does not wait at a gate"
+              : "more than one gate waits; name one",
+        ),
+      };
+    }
+    const spec = await this.currentSpec(state);
+    const decision = decide(
+      spec,
+      state,
+      { type: "rerun_requested", node: gate.node, items: input.items },
+      this.host.clock(),
+      await this.host.engineFor(),
+    );
+    if (!decision.ok) return { ok: false, error: decision.error };
+    const started = decision.journal.find((r) => r.event === "rerun_started");
+    const items = Array.isArray(started?.items)
+      ? (started.items as { node: string; check_id?: string; index?: number }[]).map((i) => ({
+          node: i.node,
+          ...(i.check_id === undefined ? {} : { check_id: i.check_id }),
+          ...(i.index === undefined ? {} : { index: i.index }),
+        }))
+      : [];
+    return { ok: true, gate: gate.node, items };
   }
 
   /**

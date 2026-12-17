@@ -602,6 +602,8 @@ describe("t41 a consumer that has to know every event", () => {
     attachment_written: true,
     stop_after_step: true,
     gate_turn: true,
+    rerun_requested: true,
+    rerun_finished: true,
     task_linked: true,
     question_asked: true,
     question_answered: true,

@@ -174,6 +174,9 @@ export const SCOPE = [
   { method: "POST", path: `${R}/cancel/check`, auth: "device" },
   { method: "POST", path: `${R}/cancel/decide`, auth: "device" },
   { method: "POST", path: `${R}/stop`, auth: "device" },
+  // Results run again at the gate that waits (TASK-S8RK, step 3): checked, then run; a person's action.
+  { method: "POST", path: `${R}/rerun/check`, auth: "device" },
+  { method: "POST", path: `${R}/rerun`, auth: "device" },
   // A run made without a task tied to one afterwards (TS5), and the task drafted from its history.
   { method: "GET", path: `${R}/task/draft`, auth: "device" },
   { method: "POST", path: `${R}/task`, auth: "device" },

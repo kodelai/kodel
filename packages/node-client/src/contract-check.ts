@@ -20,6 +20,8 @@ import type {
   Me,
   NodeView,
   ProjectView,
+  RerunCheckView,
+  RerunView,
   Session,
   TasksLoad,
   WorkerView,
@@ -251,16 +253,61 @@ export const gateFreshnessSchema = z.object({
         kind: z.string().optional(),
         check_id: z.string().optional(),
         bound: z.enum(["tree", "attachment"]),
+        rerunnable: z.literal(true).optional(),
+        durationMs: z.number().optional(),
+        failed: z.literal(true).optional(),
       }),
     )
     .optional(),
   uncommitted: z.literal(true).optional(),
   branchesWrote: z.literal(true).optional(),
+  // The latest re-run at the gate (TASK-S8RK, step 3).
+  rerun: z
+    .object({
+      running: z.boolean(),
+      items: z.array(
+        z.object({
+          node: z.string().min(1),
+          index: z.number().optional(),
+          kind: z.string().optional(),
+          check_id: z.string().optional(),
+          status: z.enum(["queued", "running", "passed", "failed"]),
+          durationMs: z.number().optional(),
+          reason: z.string().optional(),
+          othersWrote: z.literal(true).optional(),
+        }),
+      ),
+    })
+    .optional(),
 });
 fits<
-  Pick<GateDetail, "freshness" | "outdated" | "uncommitted" | "branchesWrote">,
+  Pick<GateDetail, "freshness" | "outdated" | "uncommitted" | "branchesWrote" | "rerun">,
   typeof gateFreshnessSchema
 >(gateFreshnessSchema, true);
+
+/** What a re-run at a gate would run (`POST /v1/projects/{id}/runs/{run}/rerun/check`, TASK-S8RK step 3). */
+export const rerunCheckSchema = z.union([
+  z.object({
+    ok: z.literal(true),
+    gate: z.string().min(1),
+    items: z.array(
+      z.object({
+        node: z.string().min(1),
+        check_id: z.string().optional(),
+        index: z.number().optional(),
+      }),
+    ),
+  }),
+  z.object({ ok: z.literal(false), code: z.string(), message: z.string() }),
+]);
+fits<RerunCheckView, typeof rerunCheckSchema>(rerunCheckSchema, true);
+
+/** What came of a confirmed re-run (`POST /v1/projects/{id}/runs/{run}/rerun`). */
+export const rerunSchema = z.union([
+  z.object({ ok: z.literal(true), gate: z.string().min(1) }),
+  z.object({ ok: z.literal(false), code: z.string(), message: z.string() }),
+]);
+fits<RerunView, typeof rerunSchema>(rerunSchema, true);
 
 const ok = z.object({ ok: z.literal(true) });
 

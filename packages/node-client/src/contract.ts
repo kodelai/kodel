@@ -498,7 +498,37 @@ export interface GateDetail {
   uncommitted?: true;
   /** For a gate: an edit at it changed the files while another branch of the fork was at work (`edited_while_running`). */
   branchesWrote?: true;
+  /** For a gate: the latest re-run there (TASK-S8RK, step 3), while it runs and after; absent when none ran. */
+  rerun?: GateRerunView;
 }
+
+/** A re-run at a gate: what it runs, in order, and how each item came out. The gate is not decided while it runs. */
+export interface GateRerunView {
+  running: boolean;
+  items: GateRerunItem[];
+}
+
+export interface GateRerunItem {
+  node: string;
+  /** The check's place among the step's checks; absent for the work of a command step. */
+  index?: number;
+  kind?: string;
+  check_id?: string;
+  status: "queued" | "running" | "passed" | "failed";
+  durationMs?: number;
+  /** Why it failed. */
+  reason?: string;
+  /** Another branch of the fork wrote while it ran. */
+  othersWrote?: true;
+}
+
+/** What a re-run at a gate would run, before the person confirms it (`POST …/rerun/check`). */
+export type RerunCheckView =
+  | { ok: true; gate: string; items: { node: string; check_id?: string; index?: number }[] }
+  | { ok: false; code: string; message: string };
+
+/** What came of the confirmed re-run: it started (and runs on the node), or it was refused. */
+export type RerunView = { ok: true; gate: string } | { ok: false; code: string; message: string };
 
 export type Freshness = "fresh" | "outdated" | "unknown";
 
@@ -513,6 +543,12 @@ export interface OutdatedResult {
   check_id?: string;
   /** What it stood on and changed since: the files, or a version of an attachment. */
   bound: "tree" | "attachment";
+  /** It may run again at the gate (`Re-run`): a check of the files, or a command step. */
+  rerunnable?: true;
+  /** How long it took when it last ran, so the quick ones can be offered first. */
+  durationMs?: number;
+  /** It ran again at the gate and failed there: listed whatever the files, and an approval past it takes a reason. */
+  failed?: true;
 }
 
 /** A worker of a run that `kodel serve` saw gone, as its `worker_note` says (TASK-G8KM, T-44). */

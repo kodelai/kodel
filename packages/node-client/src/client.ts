@@ -94,6 +94,8 @@ import type {
   QueueView,
   ReadinessGroup,
   RepositoryView,
+  RerunCheckView,
+  RerunView,
   RestartResultView,
   RunLinkView,
   RunPluginView,
@@ -1103,6 +1105,25 @@ export function createNodeClient(options: NodeClientOptions) {
         "POST",
         `${run(id, project)}/stop`,
         flow === undefined ? {} : { flow },
+      ),
+    /**
+     * Checks a re-run at the run's gate (TASK-S8RK, step 3): what it would run, or why not. The answer's `flow` is
+     * what `rerun` takes once the person confirmed.
+     */
+    rerunCheck: (
+      id: string,
+      body: { node?: string; items: { node: string; check_id?: string }[] },
+      project?: string,
+    ) =>
+      call<{ flow: number; result: RerunCheckView }>(
+        "POST",
+        `${run(id, project)}/rerun/check`,
+        body,
+      ),
+    /** Runs what `rerunCheck` showed again at the gate; it goes on on the node, the run's detail shows how. */
+    rerun: (id: string, flow: number, project?: string) =>
+      call<{ result: RerunView }>("POST", `${run(id, project)}/rerun`, { flow }).then(
+        (r) => r.result,
       ),
     /** A task drafted from the run's history, for the person to edit before "Create task from this". */
     runTaskDraft: (id: string, project?: string) =>
