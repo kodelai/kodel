@@ -720,11 +720,11 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     if (problem !== undefined) throw new Error(`the agent's command was not started: ${problem}`);
     // The environment of the moment: a PATH or an auth changed since the start is the resume's.
     const nodeSandbox = deps.sandbox === undefined ? undefined : await deps.sandbox();
-    // A workspace the node made keeps the sandbox of its template (TASK-WS).
+    // A workspace the node made keeps the blocks of its setup (TASK-WS, TASK-8K3T); the mode is the node's.
     const sandbox =
       nodeSandbox === undefined
         ? undefined
-        : workspaceSandboxSettings(deps.stateBase, input.workdir, nodeSandbox);
+        : workspaceSandboxSettings(deps.stateBase, input.workdir, nodeSandbox, deps.environment);
     const boxed = sandbox !== undefined && sandbox.mode !== "none";
     if (boxed && !sdk) {
       throw new Error(
