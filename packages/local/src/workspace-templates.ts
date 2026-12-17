@@ -1,21 +1,23 @@
 /**
- * The workspace templates of a project of the node (TASK-WS): the person's files
- * `<state base>/projects/<id>/workspace-templates/<slug>.yaml`, and the node's layer of each in the registry
- * (`executor.sandbox.templates.<slug>`). Only a project of the node has templates: its folder lies under the state
- * base, which no sandbox opens, so no agent writes a template (and its `post_setup`, which the node runs).
+ * The workspace setups of a project of the node (TASK-WS, TASK-8K3T): the person's files
+ * `<state base>/projects/<id>/workspace-templates/<slug>.yaml`. Only a project of the node has setups: its folder lies
+ * under the state base, which no sandbox opens, so no agent writes a setup (and its commands, which the node runs).
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import {
   chooseTemplate,
+  DEFAULT_TEMPLATE_SLUG,
   KodelError,
   POST_SETUP_TIMEOUT_MS,
-  parseWorkspaceTemplate,
-  type SandboxSettings,
+  parseWorkspaceSetup,
+  pinnedSetupOf,
+  type SandboxMode,
+  type SetupSandbox,
   TEMPLATE_SLUG,
   type TemplateFacts,
-  type TemplateSandboxLayer,
   type WorkspacePlacement,
+  type WorkspaceSetup,
 } from "@kodel-ai/pipeline-core";
 import { sandboxOf } from "@kodel-ai/pipeline-core/node";
 import { parse } from "yaml";
@@ -25,13 +27,15 @@ import { createSandbox, effectiveMode, workspaceSandboxSettings } from "./sandbo
 
 export const TEMPLATES_FOLDER = "workspace-templates";
 
-/** A template as a workspace is made with it. */
+/** A setup as a workspace is made with it. */
 export interface ChosenTemplate {
   slug: string;
   workspace?: WorkspacePlacement;
   post_setup: string[];
-  /** The node's layer of it, when the registry has one. */
-  layer?: TemplateSandboxLayer;
+  /** Its block of each sandbox mode, the Default's where its own has none: kept on the workspace's record. */
+  pinned: SetupSandbox;
+  /** The sandbox mode in force when it was chosen: the workspace is prepared in it. */
+  mode: SandboxMode;
 }
 
 const isNodeFolder = (stateBase: string, dataDir: string): boolean => {
@@ -39,8 +43,8 @@ const isNodeFolder = (stateBase: string, dataDir: string): boolean => {
   return rel !== "" && !rel.startsWith("..") && !rel.startsWith(sep) && !rel.includes(sep);
 };
 
-/** The templates of a project; none for a project that is not the node's. A file that is not a template throws. */
-export function readWorkspaceTemplates(stateBase: string, dataDir: string) {
+/** The setups of a project; none for a project that is not the node's. A file that is not a setup throws. */
+export function readWorkspaceTemplates(stateBase: string, dataDir: string): WorkspaceSetup[] {
   if (!isNodeFolder(stateBase, dataDir)) return [];
   const dir = join(dataDir, TEMPLATES_FOLDER);
   let names: string[];
@@ -60,7 +64,7 @@ export function readWorkspaceTemplates(stateBase: string, dataDir: string) {
         `${file} cannot be read: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
-    const template = parseWorkspaceTemplate(raw, file);
+    const template = parseWorkspaceSetup(raw, file);
     const slug = name.replace(/\.ya?ml$/, "");
     if (template.slug !== slug || !TEMPLATE_SLUG.test(slug)) {
       throw new KodelError("CONFIG_INVALID", `${file}: its slug must be its file name (${slug})`);
@@ -69,20 +73,46 @@ export function readWorkspaceTemplates(stateBase: string, dataDir: string) {
   });
 }
 
-/** The template a new workspace of a task is made with, and the node's layer of it; none when the project has none. */
+/**
+ * The setup a new workspace of a task is made with; none when the project has no setups at all (the workspace is
+ * made as it is, in the node's sandbox). A project that has setups but none for this task and no Default is refused
+ * (`WORKSPACE_SETUP_MISSING`): the person removed the Default on purpose.
+ */
 export function chooseWorkspaceTemplate(
   stateBase: string,
   dataDir: string,
   facts: TemplateFacts,
+  env: Record<string, string | undefined> = process.env,
 ): ChosenTemplate | undefined {
-  const template = chooseTemplate(readWorkspaceTemplates(stateBase, dataDir), facts);
-  if (template === undefined) return undefined;
-  const layer = sandboxOf(readRegistrySync(stateBase)).templates?.[template.slug];
+  const setups = readWorkspaceTemplates(stateBase, dataDir);
+  if (setups.length === 0) return undefined;
+  const template = chooseTemplate(setups, facts);
+  if (template === undefined) {
+    throw new KodelError(
+      "WORKSPACE_SETUP_MISSING",
+      "No workspace setup for this task: add one in Settings › Workspaces (or a Default setup)",
+    );
+  }
+  const defaultSetup = setups.find((s) => s.slug === DEFAULT_TEMPLATE_SLUG);
+  const raw = sandboxOf(readRegistrySync(stateBase));
+  const pinned = pinnedSetupOf(template, defaultSetup);
+  // Not run by this kodel yet (TASK-8K3T, the next step): refused, never quietly skipped.
+  const notYet = [
+    ...((pinned.docker?.before_clone ?? []).length > 0 ? ["sandbox.docker.before_clone"] : []),
+    ...(pinned.docker?.pull === "always" ? ["sandbox.docker.pull: always"] : []),
+  ];
+  if (notYet.length > 0) {
+    throw new KodelError(
+      "CONFIG_INVALID",
+      `the workspace setup ${template.slug} uses ${notYet.join(" and ")}, which this kodel does not run yet: update kodel or remove it`,
+    );
+  }
   return {
     slug: template.slug,
     ...(template.workspace === undefined ? {} : { workspace: template.workspace }),
     post_setup: [...template.post_setup],
-    ...(layer === undefined ? {} : { layer }),
+    pinned,
+    mode: effectiveMode({ settings: raw, env }),
   };
 }
 
@@ -100,9 +130,12 @@ export async function runPostSetup(input: {
   homeDir?: string;
 }): Promise<string | undefined> {
   if (input.commands.length === 0) return undefined;
-  const raw = sandboxOf(readRegistrySync(input.stateBase));
-  const node = { ...raw, mode: effectiveMode({ settings: raw, env: input.env }) };
-  const settings = workspaceSandboxSettings(input.stateBase, input.path, node);
+  const settings = workspaceSandboxSettings(
+    input.stateBase,
+    input.path,
+    sandboxOf(readRegistrySync(input.stateBase)),
+    input.env,
+  );
   const sandbox = createSandbox(
     { settings, stateBase: input.stateBase, env: {} },
     input.homeDir === undefined ? {} : { homeDir: input.homeDir },

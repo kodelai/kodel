@@ -17,12 +17,6 @@ import {
   SANDBOX_MODES,
   type SandboxSettings,
 } from "../sandbox";
-import {
-  narrowSandbox,
-  TEMPLATE_SLUG,
-  type TemplateSandboxLayer,
-  templateLayerSchema,
-} from "../workspace-template";
 import { PROJECT_ID_PATTERN } from "./project-id";
 
 /** The one version this build reads and writes. */
@@ -160,7 +154,8 @@ const sandboxSchema = z
     write_paths: z.array(sandboxPathSchema).max(64).optional(),
     docker: dockerSandboxSchema.optional(),
     workspace_paths: z.array(sandboxPathSchema).max(64).optional(),
-    templates: z.record(z.string().regex(TEMPLATE_SLUG), templateLayerSchema).optional(),
+    // Read only to say plainly that it moved (TASK-8K3T): a setup's file now holds what a workspace's sandbox is.
+    templates: z.unknown().optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
@@ -171,36 +166,13 @@ const sandboxSchema = z
         message: 'is required with mode "docker" (at least its image)',
       });
     }
-    // A template's layer that would widen the node's sandbox refuses the whole registry, not the start.
-    for (const [slug, layer] of Object.entries(value.templates ?? {})) {
-      try {
-        narrowSandbox(
-          {
-            mode: value.mode,
-            read_paths: value.read_paths ?? [],
-            write_paths: value.write_paths ?? [],
-            ...(value.docker === undefined
-              ? {}
-              : {
-                  docker: {
-                    image: value.docker.image,
-                    memory: value.docker.memory ?? DOCKER_SANDBOX_DEFAULTS.memory,
-                    pids: value.docker.pids ?? DOCKER_SANDBOX_DEFAULTS.pids,
-                    cpus: value.docker.cpus ?? DOCKER_SANDBOX_DEFAULTS.cpus,
-                  },
-                }),
-            workspace_paths: value.workspace_paths ?? [],
-          },
-          layer as TemplateSandboxLayer,
-          slug,
-        );
-      } catch (error) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["templates", slug],
-          message: error instanceof Error ? error.message : String(error),
-        });
-      }
+    if (value.templates !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["templates"],
+        message:
+          "is no longer read: what a workspace's sandbox is now lives in its workspace setup (docs/workspaces.md); remove executor.sandbox.templates",
+      });
     }
   });
 
@@ -475,9 +447,6 @@ const executorOf = (raw: z.infer<typeof executorSchema>): ExecutorSettings => ({
           ...(raw.sandbox.workspace_paths === undefined
             ? {}
             : { workspace_paths: [...raw.sandbox.workspace_paths] }),
-          ...(raw.sandbox.templates === undefined
-            ? {}
-            : { templates: raw.sandbox.templates as Record<string, TemplateSandboxLayer> }),
         },
       }),
 });
@@ -507,9 +476,6 @@ const executorText = (executor: ExecutorSettings): Record<string, unknown> => ({
           executor.sandbox.workspace_paths.length === 0
             ? {}
             : { workspace_paths: [...executor.sandbox.workspace_paths] }),
-          ...(executor.sandbox.templates === undefined
-            ? {}
-            : { templates: executor.sandbox.templates }),
         },
       }),
 });

@@ -153,59 +153,72 @@ another format is not read (a workspace made before records goes by the folder's
 
 A folder that is taken away after a start that did not complete keeps its record, marked `deleted`.
 
-## Templates
+## Workspace setups
 
-A **workspace template** says what a new workspace of a project is prepared with. It is the person's file
-`<state base>/projects/<id>/workspace-templates/<slug>.yaml`. Only a project of the node has templates: the file lies
-under the state base, which no sandbox opens, so no agent writes one. The same file in a checkout's `.kodel` is never
-read.
+A **workspace setup** (a template, as Kodel Server calls it) says what a new workspace of a project is prepared with
+and what its sandbox is. It is the person's file `<state base>/projects/<id>/workspace-templates/<slug>.yaml`. Only a
+project of the node has setups: the file lies under the state base, which no sandbox opens, so no agent writes one.
+The same file in a checkout's `.kodel` is never read. A file of another format is refused plainly ("cannot read …
+format 1"): rewrite it in this one.
 
 ```yaml
-version: 1
+version: 2
 slug: mobile            # the file's name
 name: Mobile
-post_setup:             # run in order in the new workspace; the first failure stops them
+post_setup:             # "After the clone": once, from the workspace's root, after every repository is cloned
   - bun install --frozen-lockfile
 select:                 # which tasks take it
   labels: [mobile]      # any one of them on the task (case ignored)
   types: [bug]          # and the task's type is one of them
   pipelines: [feature]  # and the run's pipeline is one of them
   priority: 10          # the highest of the matching ones wins
+sandbox:                # per mode; the mode itself is the node's
+  disk:
+    volumes:            # folders of the node opened to the workspace, at the same path
+      - { path: ~/caches/gradle, access: write }
+  docker:
+    image: registry.acme.dev/android:3   # absent: the Default setup's, else the node's (executor.sandbox.docker.image)
+    pull: always        # or missing (the default): pull only when the node lacks the image
+    before_clone:       # as root, in a copy of the image, before the clone
+      - sdkmanager --install "platforms;android-35"
+    limits: { memory: 6g, cpus: 2 }      # or: off (no memory and CPU limit; the processes limit stays)
+    volumes:            # mounted where `to` says (the same path without it)
+      - { path: ~/caches/gradle, to: /root/.gradle, access: write }
 ```
 
-The template of a new run's workspace is chosen at the start, by the task's labels and type and the run's pipeline.
-- The matching template with the highest `priority` wins.
+The setup of a new run's workspace is chosen at the start, by the task's labels and type and the run's pipeline.
+- The matching setup with the highest `priority` wins.
 - Two matches with the same priority refuse the start (`TEMPLATE_AMBIGUOUS`): the person orders them.
-- When none matches, the template `default` is used, if the project has one.
-- A project without templates works as before.
+- When none matches, the setup `default` is used. A project that has setups but no `default`, and none that matches,
+  refuses the start (`WORKSPACE_SETUP_MISSING`, "No workspace setup for this task: add one in Settings ›
+  Workspaces").
+- A project without setups works as before: its workspaces take the node's sandbox as it is.
 
-### The node's layer
+### The sandbox of a workspace
 
-The image and the resources are the node's, as on Kodel Server the runner's operator sets them. They live in the
-registry, by the template's slug:
+The **mode** and the **shared folders** (`read_paths`, `write_paths`, `workspace_paths`) are the node's, read again
+at every start. The setup gives the rest of the mode in force:
+- its own block of that mode; without one, the `default` setup's;
+- for docker without an image anywhere, the node's image (`executor.sandbox.docker.image`); with none at all, the
+  start is refused (`WORKSPACE_SETUP_MISSING`).
 
-```yaml
-executor:
-  sandbox:
-    mode: docker
-    docker: { image: kodel/agent:1, memory: 8g }
-    workspace_paths: [~/caches]              # where a template may open folders of its own
-    templates:
-      mobile:
-        docker: { image: kodel/agent-mobile:1, memory: 4g, cpus: 2 }
-        write_paths: [~/caches/gradle]
-```
+The blocks are pinned on the workspace's record when the folder is made (`setup_pinned`, with the mode it was made
+in, `setup_mode`). A later edit of the setup does not change a workspace that exists. A start is refused rather than
+run:
+- in a mode the person took off `executor.sandbox.available` (`SANDBOX_MODE_UNAVAILABLE`; what runs in it goes on);
+- in another mode than the workspace was prepared in (`WORKSPACE_MODE_CHANGED`: remove the workspace or switch the
+  node back); `KODEL_SANDBOX` of one process is the machine owner's override and is not such a change;
+- with a volume that is no longer inside the node's `workspace_paths` (`CONFIG_INVALID`).
 
-A template's layer only ever narrows the node's sandbox. A registry whose layer would widen it is refused as a whole:
-- a mode weaker than the node's;
-- more memory, CPUs or processes than the node's;
-- a folder outside `workspace_paths`;
-- a docker key other than `image`, `memory`, `pids` and `cpus`.
+A volume opens a folder of the node:
+- only inside `workspace_paths`, never through `..`;
+- in docker, its place inside the container (`to`) is an absolute path that is no system folder (`/`, `/tmp`, `/etc`,
+  `/usr`, …) and does not cover the workspace;
+- a folder that is not there is refused rather than made by docker as root.
 
-The layer is pinned on the workspace's record when the folder is made. A later edit of the template does not change a
-workspace that exists. A node tightened afterwards so that the pinned layer no longer narrows it refuses the next
-start in that workspace rather than widen it. Every start in a workspace takes its sandbox this way: the session's
-engine, the run's commands and checks, a manager's commands.
+Every start in a workspace takes its sandbox this way: the session's engine, the run's commands and checks, a
+manager's commands. `executor.sandbox.templates` of the registry (the node's layer of each template) is no longer
+read: a registry that still has it is refused with a message that says so.
 
 ### post_setup
 
@@ -215,8 +228,13 @@ engine, the run's commands and checks, a manager's commands.
 - the workspace is `preparing` until they pass.
 
 A failure leaves the record `failed`, with the end of the output (redacted, the command too), takes the folder away
-and refuses the start (`WORKSPACE_SETUP_FAILED`, the workspace's id in `details.workspace`). Only the template file
+and refuses the start (`WORKSPACE_SETUP_FAILED`, the workspace's id in `details.workspace`). Only the setup file
 names commands: neither a pipeline nor a start can add one.
+
+The commands reach the network: the workspace's network is the agent's (`docs/sandbox.md`). Under `disk` they run as
+the node's user without root and write only the workspace and a private home that is removed afterwards: a system
+package or a global `npm install -g` cannot be installed this way. That is what `before_clone` of the docker block is
+for; or build an image that has it.
 
 ## Where a run works
 

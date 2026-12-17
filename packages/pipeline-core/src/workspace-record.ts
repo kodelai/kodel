@@ -12,13 +12,7 @@ import { SESSION_WID_PATTERN } from "./manager-view";
 import { REPOSITORY_NAME, UUID_PATTERN } from "./project";
 import { RUN_ID_PATTERN } from "./run-id";
 import { SANDBOX_MODES, type SandboxMode } from "./sandbox";
-import {
-  type SetupSandbox,
-  setupSandboxSchema,
-  TEMPLATE_SLUG,
-  type TemplateSandboxLayer,
-  templateLayerSchema,
-} from "./workspace-template";
+import { type SetupSandbox, setupSandboxSchema, TEMPLATE_SLUG } from "./workspace-template";
 
 export const WORKSPACE_RECORD_VERSION = 1;
 
@@ -60,11 +54,6 @@ export interface WorkspaceRecord {
   task?: string;
   /** The template it was prepared with. */
   template?: string;
-  /**
-   * The node's layer of that template as it was when the folder was made: its sandbox is the node's narrowed by this
-   * one, so a later edit of the template does not change a workspace that exists.
-   */
-  sandbox_layer?: TemplateSandboxLayer;
   /**
    * What the workspace kept of its setup when it was made (TASK-8K3T, `pinnedSetupOf`): the block of each mode. The
    * mode and the shared folders are the node's, read at every start.
@@ -152,7 +141,6 @@ const record = z
     owner: user,
     task: z.string().min(1).max(200).optional(),
     template: z.string().regex(TEMPLATE_SLUG).optional(),
-    sandbox_layer: templateLayerSchema.optional(),
     setup_pinned: setupSandboxSchema.optional(),
     setup_mode: z.enum(SANDBOX_MODES).optional(),
     prepared_image: z.string().min(1).max(512).optional(),

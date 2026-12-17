@@ -13,14 +13,22 @@ executor:
   max_agents: 4
   sandbox:
     mode: disk                  # none | disk | docker; disk when the block is absent
+    available: [disk, docker]   # optional: the modes the window may choose; all when absent
     read_paths: [~/tools]       # optional: opened read-only to every sandboxed process
     write_paths: [~/.cache/go]  # optional: opened read-write (a shared cache)
+    workspace_paths: [~/caches] # optional: where a workspace setup may open folders of its own (volumes)
     docker:                     # required with mode: docker
-      image: kodel/agent:1      # the image every area runs in
+      image: kodel/agent:1      # the default image: where no workspace setup names one
       memory: 4g                # optional, default 4g (swap equal to it)
       pids: 1024                # optional, default 1024
       cpus: 2                   # optional, default 2
 ```
+
+`available` is only the window's: a mode taken off it refuses new starts in it (`SANDBOX_MODE_UNAVAILABLE`), while
+what runs in it goes on; it never makes the registry unreadable. A workspace setup (`docs/workspaces.md`, "Workspace
+setups") gives its workspaces their own image, pull, limits and volumes; the node's `docker` block is what the rest
+starts with: a connector, a plugin developed on the node, a command in the main checkout, a setup with no docker
+block.
 
 `KODEL_SANDBOX=none|disk|docker` in the node's environment overrides the mode for that process (a test, a person trying a
 mode once); `kodel agent doctor` says when it does.

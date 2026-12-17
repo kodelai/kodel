@@ -8,7 +8,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
-  narrowSandbox,
   type ProcessSandbox,
   SANDBOX_CAPABILITIES,
   SANDBOX_ENV,
@@ -100,8 +99,15 @@ export function createSandbox(
     return new DiskSandbox({
       stateBase: input.stateBase,
       backend: state,
-      readPaths: input.settings.read_paths.map((p) => expandHome(p, home)),
-      writePaths: input.settings.write_paths.map((p) => expandHome(p, home)),
+      // A setup's volumes are opened at their own paths, read or read-write (TASK-8K3T).
+      readPaths: [
+        ...input.settings.read_paths,
+        ...(input.settings.volumes ?? []).filter((v) => v.access === "read").map((v) => v.path),
+      ].map((p) => expandHome(p, home)),
+      writePaths: [
+        ...input.settings.write_paths,
+        ...(input.settings.volumes ?? []).filter((v) => v.access === "write").map((v) => v.path),
+      ].map((p) => expandHome(p, home)),
       homeDir: home,
       ...(input.env?.PATH === undefined ? {} : { pathEnv: input.env.PATH }),
     });
@@ -116,7 +122,15 @@ export function createSandbox(
   }
   const state = detectDockerBackend(docker, deps.docker);
   if (!state.ok) throw new SandboxUnavailableError("docker", state.reason, state.hint);
-  return createDockerSandbox({ stateBase: input.stateBase, settings: docker }, deps.docker);
+  return createDockerSandbox(
+    {
+      stateBase: input.stateBase,
+      settings: docker,
+      ...(deps.homeDir === undefined ? {} : { homeDir: deps.homeDir }),
+      ...(input.settings.volumes === undefined ? {} : { volumes: input.settings.volumes }),
+    },
+    deps.docker,
+  );
 }
 
 /** What the readiness of a node says of its sandbox. */
@@ -195,17 +209,10 @@ export function commandSandbox(input: {
   return (area?: string) => {
     const now = Date.now();
     if (read === undefined || now - read.at > SETTINGS_TTL_MS) {
-      const raw = sandboxOf(readRegistrySync(input.stateBase));
-      read = {
-        at: now,
-        settings: { ...raw, mode: effectiveMode({ settings: raw, env: input.env }) },
-      };
+      read = { at: now, settings: sandboxOf(readRegistrySync(input.stateBase)) };
     }
-    // A workspace the node made keeps the sandbox of its template (TASK-WS).
-    const settings =
-      area === undefined
-        ? narrowSandbox(read.settings, undefined)
-        : workspaceSandboxSettings(input.stateBase, area, read.settings);
+    // A workspace the node made keeps the blocks of its setup (TASK-WS, TASK-8K3T); the mode is the node's.
+    const settings = workspaceSandboxSettings(input.stateBase, area, read.settings, input.env);
     const key = JSON.stringify(settings);
     let sandbox = made.get(key);
     if (sandbox === undefined) {

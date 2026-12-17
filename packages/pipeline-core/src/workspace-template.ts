@@ -1,23 +1,22 @@
 /**
- * Workspace templates (TASK-WS): what a new workspace of a project is prepared with, as Kodel Server's
- * `workspace_template` names it. The template file is the person's (the project's folder under the node's state base);
- * the image and the resources of its sandbox are the node's (`executor.sandbox.templates.<slug>` of the registry), as
- * on the server the runner's operator sets them. A template's sandbox only ever narrows the node's: `narrowSandbox`.
+ * Workspace setups (TASK-WS, TASK-8K3T): what a new workspace of a project is prepared with, as Kodel Server's
+ * `workspace_template` names it. The setup file is the person's (the project's folder under the node's state base): the
+ * commands after the clone and, per sandbox mode, the image, the commands before the clone, the limits and the folders
+ * of the node a workspace opens. The mode, the shared folders and the default image are the node's
+ * (`executor.sandbox` of the registry), read again at every start.
  *
- * Pure: the shapes, the codec, the choice of a template for a task and the narrowing.
+ * Pure: the shapes, the codec, the choice of a setup for a task and the sandbox of one start.
  */
 import { z } from "zod";
 import { KodelError } from "./errors";
 import {
   availableModesOf,
   DOCKER_SANDBOX_DEFAULTS,
-  SANDBOX_MODES,
   type SandboxMode,
   type SandboxSettings,
   type SandboxVolume,
 } from "./sandbox";
 
-export const WORKSPACE_TEMPLATE_VERSION = 1;
 export const TEMPLATE_SLUG = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 /** The template a project falls back to when no other one is chosen for a task. */
 export const DEFAULT_TEMPLATE_SLUG = "default";
@@ -47,49 +46,7 @@ export interface TemplateSelect {
   priority?: number;
 }
 
-export interface WorkspaceTemplate {
-  version: typeof WORKSPACE_TEMPLATE_VERSION;
-  slug: string;
-  name: string;
-  /** The default placement of the runs of a task; `per_task` when absent. */
-  workspace?: WorkspacePlacement;
-  /** Run in order in the new workspace, in its sandbox, before anyone works there; the first failure stops them. */
-  post_setup: string[];
-  select?: TemplateSelect;
-}
-
 const words = z.array(z.string().min(1).max(100)).min(1).max(50);
-
-const templateSchema = z
-  .object({
-    version: z.literal(WORKSPACE_TEMPLATE_VERSION),
-    slug: z.string().regex(TEMPLATE_SLUG),
-    name: z.string().min(1).max(200),
-    workspace: z.enum(WORKSPACE_PLACEMENTS).optional(),
-    post_setup: z.array(z.string().min(1).max(4_000)).max(20).default([]),
-    select: z
-      .object({
-        labels: words.optional(),
-        types: words.optional(),
-        pipelines: words.optional(),
-        priority: z.number().int().min(-1000).max(1000).optional(),
-      })
-      .strict()
-      .optional(),
-  })
-  .strict();
-
-/** A template from what its file holds (parsed YAML); `CONFIG_INVALID` with what is wrong. */
-export function parseWorkspaceTemplate(raw: unknown, where: string): WorkspaceTemplate {
-  const parsed = templateSchema.safeParse(raw);
-  if (!parsed.success) {
-    const issues = parsed.error.issues
-      .map((i) => `${i.path.join(".") || "(file)"}: ${i.message}`)
-      .join("; ");
-    throw new KodelError("CONFIG_INVALID", `${where} is not a workspace template: ${issues}`);
-  }
-  return parsed.data as WorkspaceTemplate;
-}
 
 /** What a template is chosen by. */
 export interface TemplateFacts {
@@ -127,10 +84,10 @@ function matches(select: TemplateSelect | undefined, facts: TemplateFacts): bool
  * The template for a task: the one whose `select` matches with the highest `priority`; two matches of that priority
  * are refused (`TEMPLATE_AMBIGUOUS`: the person orders them). None matches: `default`, when the project has one.
  */
-export function chooseTemplate(
-  templates: readonly WorkspaceTemplate[],
+export function chooseTemplate<T extends { slug: string; select?: TemplateSelect }>(
+  templates: readonly T[],
   facts: TemplateFacts,
-): WorkspaceTemplate | undefined {
+): T | undefined {
   const matched = templates.filter((t) => matches(t.select, facts));
   if (matched.length === 0) return templates.find((t) => t.slug === DEFAULT_TEMPLATE_SLUG);
   const top = Math.max(...matched.map((t) => t.select?.priority ?? 0));
@@ -147,14 +104,6 @@ export function chooseTemplate(
   return best[0];
 }
 
-/** The node's part of a template: its sandbox, by slug, in `executor.sandbox.templates`. */
-export interface TemplateSandboxLayer {
-  mode?: SandboxMode;
-  read_paths?: string[];
-  write_paths?: string[];
-  docker?: { image?: string; memory?: string; pids?: number; cpus?: number };
-}
-
 const layerPath = z
   .string()
   .min(1)
@@ -165,29 +114,6 @@ const layerPath = z
     (path) => path.startsWith("/") || path.startsWith("~/"),
     "must be absolute or start with ~/",
   );
-
-/** The shape of a template's layer, in the registry and pinned on a workspace's record. */
-export const templateLayerSchema = z
-  .object({
-    mode: z.enum(SANDBOX_MODES).optional(),
-    read_paths: z.array(layerPath).max(64).optional(),
-    write_paths: z.array(layerPath).max(64).optional(),
-    docker: z
-      .object({
-        image: z.string().min(1).max(512).optional(),
-        memory: z
-          .string()
-          .regex(/^[1-9][0-9]*[bkmg]?$/, "is not a docker memory size (4g, 512m)")
-          .optional(),
-        pids: z.number().int().min(16).max(65536).optional(),
-        cpus: z.number().positive().max(256).optional(),
-      })
-      .strict()
-      .optional(),
-  })
-  .strict();
-
-const STRENGTH: Record<SandboxMode, number> = { none: 0, disk: 1, docker: 2 };
 
 const UNITS: Record<string, number> = { b: 1, k: 1024, m: 1024 ** 2, g: 1024 ** 3 };
 /** A docker memory size in bytes (`4g`, `512m`, a plain number of bytes). */
@@ -209,56 +135,6 @@ const insideRoot = (root: string, path: string): boolean => {
   const p = plainPath(path);
   return r !== "" && p !== "" && (p === r || p.startsWith(`${r}/`));
 };
-
-/**
- * The sandbox of a workspace of a template: the node's, narrowed by the template's layer. Never wider on any axis:
- * a mode weaker than the node's, a resource above the node's or a folder outside the node's `workspace_paths` is
- * refused (`CONFIG_INVALID`), not quietly cut. The layer's folders are added to the node's.
- */
-export function narrowSandbox(
-  node: SandboxSettings,
-  layer: TemplateSandboxLayer | undefined,
-  slug = "(template)",
-): SandboxSettings {
-  const { templates: _t, workspace_paths: roots = [], ...base } = node;
-  if (layer === undefined) return { ...base };
-  const refuse = (why: string): never => {
-    throw new KodelError("CONFIG_INVALID", `executor.sandbox.templates.${slug}: ${why}`);
-  };
-  const mode = layer.mode ?? node.mode;
-  if (STRENGTH[mode] < STRENGTH[node.mode]) {
-    refuse(`mode "${mode}" is weaker than the node's "${node.mode}"`);
-  }
-  for (const path of [...(layer.read_paths ?? []), ...(layer.write_paths ?? [])]) {
-    if (!roots.some((root) => insideRoot(root, path))) {
-      refuse(`${path} is not inside executor.sandbox.workspace_paths`);
-    }
-  }
-  const result: SandboxSettings = {
-    mode,
-    read_paths: [...node.read_paths, ...(layer.read_paths ?? [])],
-    write_paths: [...node.write_paths, ...(layer.write_paths ?? [])],
-  };
-  if (mode === "docker") {
-    const from = node.docker;
-    const image = layer.docker?.image ?? from?.image;
-    if (image === undefined) refuse("a docker template needs an image");
-    const memory = layer.docker?.memory ?? from?.memory ?? DOCKER_SANDBOX_DEFAULTS.memory;
-    const pids = layer.docker?.pids ?? from?.pids ?? DOCKER_SANDBOX_DEFAULTS.pids;
-    const cpus = layer.docker?.cpus ?? from?.cpus ?? DOCKER_SANDBOX_DEFAULTS.cpus;
-    if (from !== undefined) {
-      if (dockerMemoryBytes(memory) > dockerMemoryBytes(from.memory)) {
-        refuse(`docker.memory ${memory} is above the node's ${from.memory}`);
-      }
-      if (pids > from.pids) refuse(`docker.pids ${pids} is above the node's ${from.pids}`);
-      if (cpus > from.cpus) refuse(`docker.cpus ${cpus} is above the node's ${from.cpus}`);
-    }
-    result.docker = { image: image as string, memory, pids, cpus };
-  } else if (layer.docker !== undefined) {
-    refuse(`docker settings need mode "docker"`);
-  }
-  return result;
-}
 
 // ── Workspace setups (TASK-8K3T) ─────────────────────────────────────────────────────────────────────────────────
 //
@@ -462,7 +338,13 @@ export function resolveWorkspaceSandbox(input: ResolveWorkspaceSandbox): Sandbox
       `the node's sandbox mode "${mode}" is not in executor.sandbox.available (${availableModesOf(node).join(", ")}): choose another mode in the node's settings`,
     );
   }
-  if (input.preparedIn !== undefined && input.preparedIn !== mode && pinned !== undefined) {
+  // `KODEL_SANDBOX` is the machine owner's override for one process (a test, a try): it is not a change of the node.
+  if (
+    envMode === undefined &&
+    input.preparedIn !== undefined &&
+    input.preparedIn !== mode &&
+    pinned !== undefined
+  ) {
     throw new KodelError(
       "WORKSPACE_MODE_CHANGED",
       `the workspace was prepared for the sandbox mode "${input.preparedIn}" and the node now runs "${mode}": remove the workspace or switch the node back`,

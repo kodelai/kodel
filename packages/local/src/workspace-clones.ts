@@ -13,7 +13,12 @@ import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { TemplateSandboxLayer, WorkspaceRecord, WorkspaceUser } from "@kodel-ai/pipeline-core";
+import type {
+  SandboxMode,
+  SetupSandbox,
+  WorkspaceRecord,
+  WorkspaceUser,
+} from "@kodel-ai/pipeline-core";
 import { runCommand } from "./command";
 import { withDirLock } from "./dir-lock";
 import { git } from "./git";
@@ -175,9 +180,10 @@ export interface NewCloneWorkspace {
   branch: string;
   owner: WorkspaceUser;
   task?: string;
-  /** The template the workspace is made with, and the node's layer of it (pinned on the record before the checkout). */
+  /** The setup the workspace is made with, and its blocks (pinned on the record before the checkout). */
   template?: string;
-  sandbox_layer?: TemplateSandboxLayer;
+  setup_pinned?: SetupSandbox;
+  setup_mode?: SandboxMode;
   /** Leaves the record `preparing` after the checkout: `post_setup` comes next and says when it is ready. */
   stayPreparing?: boolean;
   /** Checks out the files of each clone, in the workspace's sandbox; the node never writes them itself. */
@@ -228,7 +234,8 @@ export async function makeCloneWorkspace(input: NewCloneWorkspace): Promise<Work
     owner: input.owner,
     ...(input.task === undefined ? {} : { task: input.task }),
     ...(input.template === undefined ? {} : { template: input.template }),
-    ...(input.sandbox_layer === undefined ? {} : { sandbox_layer: input.sandbox_layer }),
+    ...(input.setup_pinned === undefined ? {} : { setup_pinned: input.setup_pinned }),
+    ...(input.setup_mode === undefined ? {} : { setup_mode: input.setup_mode }),
     isolation: "clone",
     status: "preparing",
     repos: made,

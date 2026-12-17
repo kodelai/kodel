@@ -5303,10 +5303,10 @@ Examples:
         );
         where =
           chosen === undefined
-            ? "no workspace template"
-            : `workspace template ${plain(chosen.slug)}${chosen.post_setup.length > 0 ? ` (post_setup: ${chosen.post_setup.length} command(s))` : ""}${chosen.layer?.mode === undefined ? "" : `, sandbox ${chosen.layer.mode}`}${chosen.layer?.docker?.image === undefined ? "" : `, image ${plain(chosen.layer.docker.image)}`}`;
+            ? "no workspace setup"
+            : `workspace setup ${plain(chosen.slug)}${chosen.post_setup.length > 0 ? ` (after the clone: ${chosen.post_setup.length} command(s))` : ""}, sandbox ${chosen.mode}${chosen.mode === "docker" && chosen.pinned.docker?.image !== undefined ? `, image ${plain(chosen.pinned.docker.image)}` : ""}`;
       } catch (error) {
-        where = `the workspace template cannot be chosen: ${plain(error instanceof Error ? error.message : String(error))}`;
+        where = `the workspace setup cannot be chosen: ${plain(error instanceof Error ? error.message : String(error))}`;
       }
       env.out(`${where}\n`);
       await mustConfirm(`Approve ${plain(shown.key)} as shown, so that kodel daemon may start it?`);
