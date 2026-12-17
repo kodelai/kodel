@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   parseWatchLine,
+  RUN_OVER_TURN_MAX_MS,
   SdkWatcher,
   turnEndsSession,
   WATCH_FAILED_TEXT,
@@ -264,6 +265,38 @@ describe("the watcher of an sdk session (TASK-FHXB, D-10)", () => {
     await flush();
     expect(t.ends).toEqual([{ code: 0 }]);
     expect(t.watch.live).toBe(0);
+  });
+
+  test("f14_a_run_over_during_a_turn_ends_the_session_with_that_turn", async () => {
+    // The engine closed the run's last step on its own checks while the agent was in its turn: ended now, the turn
+    // would read as an error. The session ends when the turn does.
+    const t = setup();
+    t.watcher.start();
+    t.setBusy(true);
+    t.watch.answer({ run: RUN, outcome: "not_waiting", run_over: true });
+    await flush();
+    expect(t.ends).toEqual([]);
+    expect(t.watch.live).toBe(0);
+    t.setBusy(false);
+    t.watcher.idle();
+    expect(t.ends).toEqual([{ code: 0 }]);
+    // Nothing more comes of it: the longest wait was cancelled with the turn's end.
+    t.timers.advance(RUN_OVER_TURN_MAX_MS);
+    expect(t.ends).toEqual([{ code: 0 }]);
+  });
+
+  test("f14_a_turn_that_runs_on_after_its_run_is_over_is_ended_after_the_longest_wait", async () => {
+    const t = setup();
+    t.watcher.start();
+    t.setBusy(true);
+    t.watch.answer({ run: RUN, outcome: "not_waiting", run_over: true });
+    await flush();
+    t.timers.advance(RUN_OVER_TURN_MAX_MS - 1);
+    expect(t.ends).toEqual([]);
+    t.timers.advance(1);
+    expect(t.ends).toEqual([{ code: 0 }]);
+    t.watcher.idle();
+    expect(t.ends).toEqual([{ code: 0 }]);
   });
 
   test("ph1stop_a_run_stopped_after_its_step_ends_the_session_as_its_end_does", async () => {

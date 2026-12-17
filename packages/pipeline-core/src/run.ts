@@ -1659,6 +1659,15 @@ class Machine {
     return event.specHash !== (visit?.spec ?? this.s.specHash);
   }
 
+  /** The attempt a hand-in names passed already, with the ending it asks for (or it asks for none). */
+  private passedAlready(event: { node: string; attempt?: number; outcome?: string }): boolean {
+    const node = this.s.nodes[event.node];
+    if (node === undefined || node.status !== "passed") return false;
+    if (this.s.active.some((v) => v.node === event.node)) return false;
+    if (event.attempt !== undefined && event.attempt !== node.attempt) return false;
+    return event.outcome === undefined || event.outcome === (node.outcome ?? "passed");
+  }
+
   /** The active visit an event is about, or a precise error, or `Repeat` for a duplicate. */
   private visitFor(slug: string, attempt: number | undefined, phases: Phase[]): Visit {
     this.node(slug);
@@ -2724,6 +2733,16 @@ class Machine {
         this.s.active.some(
           (v) => v.node === event.node && v.attempt === event.attempt && v.suspended === true,
         )
+      ) {
+        throw new Repeat();
+      }
+      // The engine closed the step on its own checks (a pull request current and green) while its agent was still in
+      // its turn, and that closed the run: the agent's own hand-in that follows is the same repeat as in a run that
+      // goes on, not an error, so long as it asks for the ending the step got. A run canceled or failed since says so.
+      if (
+        event.type === "agent_completed" &&
+        this.s.status === "completed" &&
+        this.passedAlready(event)
       ) {
         throw new Repeat();
       }

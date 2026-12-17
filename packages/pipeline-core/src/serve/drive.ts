@@ -10,12 +10,23 @@ import type { NextStep } from "../next-step";
 /** How many turns the host gives for one attempt of a step: the first, and one more when the agent ended its turn without handing it in. */
 export const HOST_TURNS_PER_ATTEMPT = 2;
 
+/**
+ * How long the agent of a run that is over must have said nothing before its session is ended. The engine may close
+ * the run while the agent is still in its turn (its last step closed on the engine's own checks): ended at once, that
+ * turn would read as an error. A turn that ends goes quiet; one that does not is ended after `FINISH_WAIT_MAX_MS`.
+ */
+export const FINISH_QUIET_MS = 20_000;
+/** The longest the host lets the agent of a run that is over finish its turn. */
+export const FINISH_WAIT_MAX_MS = 180_000;
+
 /** What the host knows of the agent of a run it drives. */
 export interface DrivenAgent {
   /** The latest session of the run's agent lives (`running`). */
   live: boolean;
   /** That session was started for the host to drive (its `agent` record says `driver: host`). */
   hostDriven: boolean;
+  /** How long ago the agent last said anything, when its record tells. */
+  quietMs?: number;
 }
 
 export interface DriveInput {
@@ -25,6 +36,8 @@ export interface DriveInput {
   agent: DrivenAgent;
   /** How many turns this host gave for an attempt of a step, by `turnKey`. */
   given(key: string): number;
+  /** How long the host has seen the run over, when it has. */
+  overForMs?: number;
 }
 
 export type DriveAction =
@@ -42,7 +55,9 @@ export type DriveIdle =
   | "running"
   | "stopped"
   | "taken"
-  | "given";
+  | "given"
+  /** The run is over and its agent still talks: its turn ends before its session does. */
+  | "finishing";
 
 /** The key of one attempt of one step, for the memory of the turns given. */
 export const turnKey = (runId: string, node: string, attempt: number, answered?: string): string =>
@@ -79,7 +94,13 @@ export function planHostTurn(input: DriveInput): DriveAction {
   const { step, agent, runId } = input;
   if (!agent.hostDriven) return { kind: "none", why: "not_driven" };
   if (!agent.live) return { kind: "none", why: "not_live" };
-  if ("done" in step) return { kind: "finish" };
+  if ("done" in step) {
+    const talking = agent.quietMs !== undefined && agent.quietMs < FINISH_QUIET_MS;
+    if (talking && (input.overForMs ?? 0) < FINISH_WAIT_MAX_MS) {
+      return { kind: "none", why: "finishing" };
+    }
+    return { kind: "finish" };
+  }
   // A run that stands after its step keeps its agent, idle: after a person's resume the host gives it the next step.
   if ("stopped" in step) return { kind: "none", why: "stopped" };
   if ("waiting" in step) return { kind: "none", why: "waiting" };
