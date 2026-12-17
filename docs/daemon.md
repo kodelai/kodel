@@ -690,7 +690,8 @@ project (its `autostart` is on by default), the agents work, and the desktop app
 shows what waits for you. Nothing on the server needs a desktop session. As the user the node will run as (one
 user for the node, its agents and their sign-ins):
 
-1. **Install** Node 22.19 or newer, git and kodel, and the engines your projects use (`claude`, `codex`,
+1. **Install** Node 26 LTS (kodel itself runs on 22.19 or newer, but plugins of api 2, the bundled GitHub plugin
+   among them, need 26: `docs/plugins.md`), git and kodel, and the engines your projects use (`claude`, `codex`,
    `opencode`). Sign each one in on the server (`claude auth login`, ...): the node never signs in for you.
 2. **Give git access** to the repositories: a deploy key or an SSH key in `~/.ssh` with its host in `known_hosts`, or
    a credential helper. The node asks for no password and accepts no host key: a prompt would wait forever.
