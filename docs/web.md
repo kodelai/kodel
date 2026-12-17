@@ -129,6 +129,15 @@ and the run holds until it is resumed. The page then says "Stops after its curre
 its end, and "Stopped after its step" once the run stands; a stopped run waits like a paused one, and its Resume
 lets it go on. Each stop is a line of the server's audit log.
 
+## Overriding a check
+
+A paused run's pin has **Override check…** beside Resume when a check of the step failed, except with `--demo`
+(`Me.canOverride`), and so does each outdated result in the gate's pin. It asks the node what the override would do
+(`POST /v1/projects/{id}/runs/{run}/override/check` with the pause's node, or with the check's id); the person writes a
+reason and confirms; `POST .../override` with the check's flow and the reason overrides it, as `kodel run override`
+does (`docs/decisions.md`, "Overriding a check"). A flow is the same device's and run's only. The final gate lists every
+override of the run ("Overrides · N"). Each override is a line of the server's audit log with the reason, redacted.
+
 ## Starting a task and stopping an agent
 
 Three buttons act on the machine the server runs on, through the same functions as `s` in `kodel tui` and the manager's
@@ -488,7 +497,7 @@ any other host of this API (Kodel Server, once it serves it) is held to the same
 | `/v1/node`, `/v1/node/readiness`, `/v1/projects`, `/v1/inbox`, `/v1/events` (event stream) | GET | a device |
 | `/v1/node/autostart`, `/v1/projects/<project>/autostart` (pause or resume a queue) | POST | a device |
 | `/v1/projects/<project>/me`, `/runs`, `/runs/<id>`, `/runs/<id>/diff?path=[&since=<node>:<attempt>][&full=1]`, `/runs/<id>/feed`, `/runs/<id>/feed/events`, `/runs/<id>/ask`, `/runs/<id>/agent`, `/runs/<id>/agent/events`, `/runs/<id>/task/draft`, `/tasks`, `/tasks/<key>` | GET | a device |
-| `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/answers/check`, `/answers`, `/cancel/check`, `/cancel/decide`, `/stop`, `/task`, `/ask`, `/agent/stop`, `/agent/restart`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
+| `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/answers/check`, `/answers`, `/cancel/check`, `/cancel/decide`, `/stop`, `/override/check`, `/override`, `/task`, `/ask`, `/agent/stop`, `/agent/restart`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
 | `/v1/projects/<project>/runs/<id>/comments` | POST, DELETE | a device |
 | `/v1/projects/<project>/workers`, `/workers/<wid>`, `/workers/<wid>/events`, `/workers/<wid>/task/draft`, `/engines` | GET | a device |
 | `/v1/projects/<project>/workspaces/<ws>` (where a run or a session works), `/tree`, `/view`, `/changes`, `/log`, `/commits/<sha>` | GET | a device |

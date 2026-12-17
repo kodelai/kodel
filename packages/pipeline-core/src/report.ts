@@ -34,6 +34,8 @@ export interface AttemptReport {
   usage?: AttemptUsage;
   /** At a gate: what the person decided, and the words they gave with it. */
   decision?: { outcome: string; reason?: string };
+  /** The checks of this attempt a person overrode (TASK-S8RK), with their reasons. */
+  overridden?: { check_id: string; reason: string }[];
   /**
    * The findings of the attempt's reports, counted by severity. Added by a host that can read the
    * reports; the journal only knows how many rows there were.
@@ -251,6 +253,8 @@ export interface RunReport {
   tracker_task?: { key: string; restarted: boolean };
   restarts: number;
   pauses: number;
+  /** The checks a person overrode (TASK-S8RK), in order. Absent when none was. */
+  overrides?: OverrideReport[];
   feedback: number;
   /** Calls of the agent the engine refused (journaled up to a limit). */
   refused: number;
@@ -313,6 +317,19 @@ function serverRoles(journal: readonly JournalRecord[]): RunReport["server_roles
   };
 }
 
+/** A check a person overrode (`check_overridden`): at a pause, or at a gate. */
+export interface OverrideReport {
+  ts: number;
+  node: string;
+  attempt?: number;
+  check_id: string;
+  reason: string;
+  at: "pause" | "gate";
+  /** At a pause: the pause's reason; at a gate: the gate. */
+  pause?: string;
+  gate?: string;
+}
+
 /** A worker of the run that is gone, as its `worker_note` says. */
 export interface WorkerGoneReport {
   at: number;
@@ -340,6 +357,7 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
   const gates = new Set<string>();
   let restarts = 0;
   let pauses = 0;
+  const overrides: OverrideReport[] = [];
   let feedback = 0;
   let taskRestarted = false;
   const first = journal[0]?.ts ?? state.startedAt;
@@ -744,6 +762,24 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
       case "node_restarted":
         restarts += 1;
         break;
+      case "check_overridden":
+        if (name && typeof record.check_id === "string") {
+          const reason = typeof record.reason === "string" ? record.reason : "";
+          overrides.push({
+            ts: record.ts,
+            node: name,
+            ...(attempt === undefined ? {} : { attempt }),
+            check_id: record.check_id,
+            reason,
+            at: record.at === "gate" ? "gate" : "pause",
+            ...(typeof record.pause === "string" ? { pause: record.pause } : {}),
+            ...(typeof record.gate === "string" ? { gate: record.gate } : {}),
+          });
+          const found = attempt === undefined ? undefined : attemptOf(name, attempt);
+          if (found)
+            found.overridden = [...(found.overridden ?? []), { check_id: record.check_id, reason }];
+        }
+        break;
       case "run_paused":
         pauses += 1;
         break;
@@ -843,6 +879,7 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
     failed_branches: failedBranches,
     restarts,
     pauses,
+    ...(overrides.length === 0 ? {} : { overrides }),
     feedback,
     // the number counted by the engine can be higher than the list: only the first are journaled
     refused: Math.max(state.refusals ?? 0, refusals.length),

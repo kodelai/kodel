@@ -1354,6 +1354,55 @@ describe("wait", () => {
     expect((await wait.result).out).toBe(LINE(run.runId, "resumed"));
   });
 
+  test("s8rk_override_wakes_wait_and_run_override_is_the_persons", async () => {
+    await writeFile(
+      join(dir, ".kodel", "pipelines", "flaky.yaml"),
+      [
+        "name: flaky",
+        "nodes:",
+        "  - slug: write",
+        "    kind: agent",
+        "    prompt: write it",
+        "    max_consecutive_failures: 2",
+        "    checks:",
+        `      - { kind: command, command: 'node -e "process.exit(1)"' }`,
+        "  - slug: ship",
+        "    kind: agent",
+        "    prompt: ship it",
+        "edges:",
+        "  - { from: write, to: ship }",
+        "",
+      ].join("\n"),
+    );
+    const { run } = await hostOf().start({ pipeline: "flaky", task: "t", restart: false });
+    for (let i = 1; i <= 10 && (await run.state()).status !== "paused"; i++) {
+      await run.completeStep("write", i);
+      await run.waitForRest(5_000);
+    }
+    expect((await run.state()).pauses[0]).toMatchObject({ reason: "consecutive", node: "write" });
+
+    // A person's command: refused inside an engine's command and without a terminal, nothing written.
+    const args = ["run", "override", run.runId, "--check", "write/command#1", "--reason", "flaky"];
+    const inEngine = await cliAs({ environment: { KODEL_ENGINE: "1" } }, ...args);
+    expect(inEngine.code).toBe(1);
+    const noTerminal = await cliAs({ interactive: false }, ...args);
+    expect(noTerminal.code).toBe(1);
+    expect(noTerminal.err).toContain("for a person at a terminal");
+    expect((await run.state()).pauses.length).toBe(1);
+
+    const wait = started(FAST, "wait", run.runId);
+    await wait.ready();
+    const done = await cli(...args);
+    expect(done.code).toBe(0);
+    expect(done.out).toContain("overrode write/command#1");
+    expect((await wait.result).out).toBe(
+      LINE(run.runId, "check write/command#1 overridden at the pause"),
+    );
+    const state = await run.state();
+    expect(state.nodes.write?.status).toBe("passed");
+    expect(state.active).toEqual([expect.objectContaining({ node: "ship" })]);
+  }, 30_000);
+
   test("t40_wait_ends_when_a_run_is_resumed_and_pauses_again_at_the_same_step", async () => {
     await writeFile(
       join(dir, ".kodel", "pipelines", "stuck.yaml"),

@@ -24,7 +24,7 @@
  */
 
 import { createHash } from "node:crypto";
-import type { SettingsService } from "@kodel-ai/local";
+import type { OverrideCheck, SettingsService } from "@kodel-ai/local";
 import {
   type AnswerCheck,
   type HandEditLook,
@@ -34,6 +34,7 @@ import {
   type ProjectSettingsPatch,
   type ReadinessGroup,
   type RunLinkView,
+  type RunOverrideView,
   type RunStopView,
   type TaskDraftView,
   type WebDiff,
@@ -77,6 +78,7 @@ import type { ManualStopResult } from "../manual-stop";
 import { type AnalyzerService, NoSuchProject } from "../node/analyzer";
 import { NoSuchQueueProject, QueueChanged, type QueueService } from "../node/queue-service";
 import type { SelfUpdate } from "../node/self-update";
+import type { OverrideAsk } from "../override-run";
 import { plain } from "../plain";
 import type { DecisionRequest } from "../tui/decide";
 import { highlight, languageOf, parseDiff, placeOf } from "../tui/diffview";
@@ -258,6 +260,18 @@ export interface WebApi {
   };
   /** Stop a run after its current step (`kodel run stop`); absent where nothing can be written. */
   stopRun?(runId: string, source?: DecidedVia): Promise<RunStopView>;
+  /**
+   * What an override of a check would do (`kodel run override`, TASK-S8RK step 4); undefined for no such run. Absent with
+   * `override`, where nothing can be written.
+   */
+  overrideCheck?(runId: string, ask: OverrideAsk): Promise<OverrideCheck | undefined>;
+  /** Override a check with the person's reason. */
+  override?(
+    runId: string,
+    check: string,
+    reason: string,
+    source?: DecidedVia,
+  ): Promise<RunOverrideView>;
   /**
    * Ties a run started without a task to one afterwards (TS5, `kodel run link`); absent where nothing can be written
    * or tasks cannot be read.
@@ -655,6 +669,14 @@ const ackBody = z.object({
 
 /** Longer than a cancel takes, so that the length is refused with `checkReason`'s own words. */
 const cancelCheckBody = z.object({ reason: z.string().max(20_000) });
+/** The check to override, or the pause whose failed check it is (the window knows the pause, not the check). */
+const overrideCheckBody = z
+  .object({
+    check: z.string().min(1).max(300).optional(),
+    pause: z.string().min(1).max(200).optional(),
+  })
+  .refine((b) => (b.check === undefined) !== (b.pause === undefined));
+const overrideBody = z.object({ flow: z.number().int(), reason: z.string().max(20_000) });
 
 /** How long the cancel check waits for the tracker to say whether the run's task is closed (F21). */
 export const CANCEL_TASK_READ_MS = 2_000;
@@ -1232,6 +1254,7 @@ function projectRoutes(
     | { kind: "stop"; device: string; runId: string; at: number }
     | { kind: "restart"; device: string; runId: string; at: number }
     | { kind: "run_stop"; device: string; runId: string; at: number }
+    | { kind: "run_override"; device: string; runId: string; check: string; at: number }
     | {
         /** The settings of a session started by hand that the person was shown: only that very block is started. */
         kind: "worker";
@@ -1594,6 +1617,7 @@ function projectRoutes(
           canStopAgent: api.stopAgent !== undefined,
           canRestartAgent: api.restartAgent !== undefined,
           canStopRun: api.stopRun !== undefined,
+          canOverride: api.override !== undefined && api.overrideCheck !== undefined,
           canLinkTask: api.linkTask !== undefined,
           canAck: api.handEdit !== undefined,
           canChat: api.agentSend !== undefined && api.agentInterrupt !== undefined,
@@ -1964,6 +1988,87 @@ function projectRoutes(
             result.status === "refused"
               ? { ...result, reason: redact(result.reason) }
               : { ...result, at: result.at.map(redact) },
+        });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/override/check": {
+        const { overrideCheck } = api;
+        if (!overrideCheck || !api.override)
+          return fail(403, "read_only", "Checks cannot be overridden here.");
+        const body = parse(overrideCheckBody, request.body);
+        if (!body) return fail(400, "bad_request", "The override is not understood.");
+        const found = await overrideCheck(
+          runId,
+          body.check !== undefined ? { check: body.check } : { pause: body.pause ?? "" },
+        );
+        if (found === undefined) return fail(404, "unknown_run", "There is no such run.");
+        if (!found.ok) {
+          return json(200, {
+            ok: true,
+            check: {
+              ok: false,
+              check: redact(found.check),
+              code: found.error.code,
+              reason: redact(found.error.message),
+              targets: found.targets.map(redact),
+            },
+          });
+        }
+        const flow = nextFlow++;
+        remember(flow, {
+          kind: "run_override",
+          device: device.id,
+          runId,
+          check: found.check,
+          at: clock(),
+        });
+        return json(200, {
+          ok: true,
+          check: {
+            ok: true,
+            check: redact(found.check),
+            node: redact(found.node),
+            attempt: found.attempt,
+            at: found.at,
+            ...(found.pause === undefined ? {} : { pause: found.pause }),
+            ...(found.gate === undefined ? {} : { gate: redact(found.gate) }),
+            flow,
+          },
+        });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/override": {
+        const override = api.override;
+        if (!override) return fail(403, "read_only", "Checks cannot be overridden here.");
+        const body = parse(overrideBody, request.body);
+        if (!body) return fail(400, "bad_request", "The override is not understood.");
+        const asked = actions.get(body.flow);
+        if (asked?.kind !== "run_override" || asked.device !== device.id || asked.runId !== runId) {
+          actions.delete(body.flow);
+          return fail(409, "not_checked", "Nothing was checked for this override; look again.");
+        }
+        // A reason the engine refuses leaves the check standing, so the person can say it again.
+        const reason = cleanText(body.reason);
+        if (reason.trim() === "")
+          return fail(400, "bad_reason", "Say why the check is overridden.");
+        const result = await override(
+          runId,
+          asked.check,
+          reason,
+          isLocal(device) ? "local" : undefined,
+        );
+        if (result.status === "overridden" || result.code !== "SECRET_IN_RECORD") {
+          actions.delete(body.flow);
+        }
+        audit(
+          result.status === "refused"
+            ? `${whoOf(device)} tried to override ${asked.check} in ${runId}: refused (${result.code})`
+            : `${whoOf(device)} overrode ${asked.check} in ${runId} at the ${result.at} (reason: ${cleanLine(redact(reason))})`,
+        );
+        return json(200, {
+          ok: true,
+          result:
+            result.status === "refused"
+              ? { ...result, reason: redact(result.reason) }
+              : { ...result, check: redact(result.check) },
         });
       }
       case "GET /v1/projects/{id}/runs/{run}/task/draft": {

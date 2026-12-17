@@ -455,7 +455,7 @@ function bar(share: number, cells = 12): string {
 }
 
 /** What a step, or one version of it, shows in detail. */
-type Numbers = Omit<NodeStats, "node" | "elsewhere">;
+type Numbers = Omit<NodeStats, "node" | "elsewhere" | "overridden"> & { overridden?: number };
 
 /** The numbers of a step or of a version: time, how its attempts ended and why, findings, people, cost. */
 function metricLines(n: Numbers, width: number): string[] {
@@ -477,6 +477,9 @@ function metricLines(n: Numbers, width: number): string[] {
       `${outcome.padEnd(label)} ${String(count).padStart(4)}  ${bar(count / n.attempts)} ${percent(count, n.attempts)}`,
     );
   }
+  // A check a person overrode is no outcome of an attempt: counted apart (TASK-S8RK).
+  if (n.overridden !== undefined && n.overridden > 0)
+    out.push(`checks overridden by a person ${n.overridden}×`);
   // At a gate the reasons are the person's words, which the decisions below show.
   if (n.failures.length > 0 && !n.decisions) {
     out.push("", dim("WHY THEY FAILED"));

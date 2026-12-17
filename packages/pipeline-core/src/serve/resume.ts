@@ -19,7 +19,7 @@ export interface RunDecision {
   ts: number;
   kind: "gate" | "pause" | "pipeline_change" | "question";
   node: string;
-  outcome: "approved" | "rejected" | "resumed" | "accepted" | "dropped" | "answered";
+  outcome: "approved" | "rejected" | "resumed" | "overridden" | "accepted" | "dropped" | "answered";
   reason?: string;
 }
 
@@ -115,6 +115,19 @@ function decisionRecord(record: JournalRecord): DecisionMark | undefined {
     }
     case "run_resumed":
       return { ...base, kind: "pause", node: text(record.node) ?? "?", outcome: "resumed" };
+    // A person overrode the failed check of a paused step (TASK-S8RK): the run goes on, as after a resume. One at a
+    // gate leaves the gate waiting, so it is no decision a worker goes on after.
+    case "check_overridden": {
+      if (record.at !== "pause") return undefined;
+      const reason = text(record.reason);
+      return {
+        ...base,
+        kind: "pause",
+        node: text(record.node) ?? "?",
+        outcome: "overridden",
+        ...(reason === undefined ? {} : { reason }),
+      };
+    }
     case "question_answered": {
       const reason = text(record.reply);
       return {

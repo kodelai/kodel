@@ -61,6 +61,11 @@ export interface NodeStats {
   };
   /** Attempts of the step that the scope left out: they ran on another definition. */
   elsewhere: number;
+  /**
+   * Checks of the step a person overrode (TASK-S8RK), over every run: a sign of a check that is flaky or too strict.
+   * Not an outcome of the attempts.
+   */
+  overridden: number;
   /** Over the attempts that recorded their usage. */
   usage: {
     attempts: number;
@@ -75,7 +80,7 @@ export interface NodeStats {
 }
 
 /** One definition of a step, with everything a step shows, counted over the attempts that ran on it. */
-export interface NodeVersion extends Omit<NodeStats, "node" | "elsewhere"> {
+export interface NodeVersion extends Omit<NodeStats, "node" | "elsewhere" | "overridden"> {
   /** 1 for the oldest definition seen. */
   index: number;
   /** The definition is the one the pipeline has now. */
@@ -159,7 +164,7 @@ function describeAttempts(
   gate: boolean,
   runs: number,
   attempts: AttemptReport[],
-): Omit<NodeStats, "elsewhere"> {
+): Omit<NodeStats, "elsewhere" | "overridden"> {
   const outcomes: Record<string, number> = {};
   const failures = new Map<string, { source: string; reason: string; n: number }>();
   const findings = { attempts: 0, rows: 0, bySeverity: {} as Record<string, number> };
@@ -251,9 +256,14 @@ export function summarizePipeline(runs: StatsRun[], options: StatsOptions): Pipe
   let withUsage = 0;
   let used = 0;
   let scoped = 0;
+  /** Per step: the checks a person overrode, over every run (an override has no definition to scope by). */
+  const overrides = new Map<string, number>();
 
   for (const run of ordered) {
     byStatus[run.report.status] = (byStatus[run.report.status] ?? 0) + 1;
+    for (const o of run.report.overrides ?? []) {
+      overrides.set(o.node, (overrides.get(o.node) ?? 0) + 1);
+    }
     let any = false;
     for (const node of run.report.nodes) {
       const attempts = node.attempts.filter(ended);
@@ -303,6 +313,7 @@ export function summarizePipeline(runs: StatsRun[], options: StatsOptions): Pipe
             cache_write: 0,
           },
           elsewhere: elsewhere.get(name) ?? 0,
+          overridden: overrides.get(name) ?? 0,
         },
       ];
     }
@@ -316,6 +327,7 @@ export function summarizePipeline(runs: StatsRun[], options: StatsOptions): Pipe
           visits.flatMap((v) => v.attempts),
         ),
         elsewhere: elsewhere.get(name) ?? 0,
+        overridden: overrides.get(name) ?? 0,
       },
     ];
   });

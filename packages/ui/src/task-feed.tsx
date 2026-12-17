@@ -12,6 +12,7 @@ import type {
   EventStream,
   GateCode,
   GateDetail,
+  GateOverride,
   HandEditLook,
   Me,
   Session,
@@ -52,6 +53,7 @@ import { Icon } from "./icons";
 import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
 import { OutdatedPin, outdatedKeyOf } from "./outdated-pin";
+import { OverrideFlow, OverridesBlock } from "./override-flow";
 import { PLAIN_TEXT } from "./prompt";
 import { PromptBox } from "./prompt-box";
 import { QuestionPin } from "./question-answer";
@@ -671,6 +673,8 @@ export interface GateLook {
   head?: string;
   /** The pull request and checks of the run, from its `pr` and `ci` steps. */
   code?: GateCode;
+  /** The checks a person overrode in the run (TASK-S8RK): what an approval goes past. */
+  overrides?: GateOverride[];
 }
 
 /**
@@ -787,6 +791,7 @@ function GateReviewView(props: { project: string; runId: string; look: GateLook 
           <AgentWords text={note.text} />
         </div>
       ))}
+      <OverridesBlock overrides={look?.overrides} />
       {look?.code ? <GateCodeBlock code={look.code} head={look.head} /> : null}
       {look ? <PreviousComments project={props.project} runId={props.runId} look={look} /> : null}
       {look ? <GateComments project={props.project} runId={props.runId} look={look} /> : null}
@@ -1232,12 +1237,15 @@ function PausePin(props: {
   runId: string;
   pause: DecisionRef;
   canDecide: boolean;
+  /** The node can override a check (`kodel run override`, TASK-S8RK). */
+  canOverride: boolean;
   notify: (text: string, ok: boolean) => void;
   onResumed: () => void;
 }) {
   const api = useClient();
   const [asked, setAsked] = useState<{ flow: number; questions: string[] } | undefined>();
   const [busy, setBusy] = useState(false);
+  const [overriding, setOverriding] = useState(false);
   const ask = async () => {
     setBusy(true);
     try {
@@ -1292,7 +1300,7 @@ function PausePin(props: {
       <div class="tf-pin-acts">
         {!props.canDecide ? (
           <span class="tf-note">This device may not resume the run.</span>
-        ) : asked ? (
+        ) : overriding ? null : asked ? (
           <>
             <button
               type="button"
@@ -1313,17 +1321,43 @@ function PausePin(props: {
             </button>
           </>
         ) : (
-          <button
-            type="button"
-            class="ws-btn primary"
-            id="tf-resume"
-            disabled={busy}
-            onClick={() => void ask()}
-          >
-            Resume
-          </button>
+          <>
+            {props.canOverride ? (
+              <button
+                type="button"
+                class="ws-btn"
+                id="tf-override"
+                disabled={busy}
+                onClick={() => setOverriding(true)}
+              >
+                Override check…
+              </button>
+            ) : null}
+            <button
+              type="button"
+              class="ws-btn primary"
+              id="tf-resume"
+              disabled={busy}
+              onClick={() => void ask()}
+            >
+              Resume
+            </button>
+          </>
         )}
       </div>
+      {overriding && props.canDecide ? (
+        <OverrideFlow
+          project={props.project}
+          runId={props.runId}
+          ask={{ pause: props.pause.node }}
+          notify={props.notify}
+          onCancel={() => setOverriding(false)}
+          onDone={() => {
+            setOverriding(false);
+            props.onResumed();
+          }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -2210,6 +2244,7 @@ export function TaskFeedScreen(props: {
         ? { head: detail.head }
         : {}),
       ...(detail?.code === undefined ? {} : { code: detail.code }),
+      ...(detail?.overrides === undefined ? {} : { overrides: detail.overrides }),
     };
   }, [run, view, gateCard, detail, windows, changes, gateComments, known]);
   const attemptFiles = useMemo(
@@ -2531,6 +2566,7 @@ export function TaskFeedScreen(props: {
               runId={runId}
               pause={pause}
               canDecide={me.canDecide}
+              canOverride={me.canOverride === true}
               notify={data.notify}
               onResumed={reload}
             />
@@ -2541,7 +2577,13 @@ export function TaskFeedScreen(props: {
               outdatedKey !== undefined &&
               outdatedKey !== dismissed &&
               !turning ? (
-                <OutdatedPin detail={detail} onDismiss={() => setDismissed(outdatedKey)} />
+                <OutdatedPin
+                  detail={detail}
+                  onDismiss={() => setDismissed(outdatedKey)}
+                  {...(me.canDecide && me.canOverride === true
+                    ? { override: { project, runId, notify: data.notify, onDone: reload } }
+                    : {})}
+                />
               ) : null}
               <GatePin
                 key={draftKey}

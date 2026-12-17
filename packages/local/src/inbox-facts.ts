@@ -13,6 +13,7 @@ import {
   type MonitorHash,
   monitorKey,
   type NextStep,
+  overrideTargetOf,
   type PipelineChange,
   type RunState,
   runIdTime,
@@ -242,14 +243,28 @@ export async function openRunFacts(
   };
   const file = { read: false, info: undefined as { mtimeMs: number } | undefined };
   const paused = async (node: string, prompt: string | undefined, command: string) => {
-    const reason = state.pauses.find((p) => p.node === node)?.reason;
+    const pause = state.pauses.find((p) => p.node === node);
+    const reason = pause?.reason;
     const line = pauseLine(journal, node, reason);
+    // TASK-S8RK, step 4: the failed check this pause lets the person override; the command asks for the reason.
+    const target =
+      pause === undefined
+        ? undefined
+        : await run
+            .currentSpec(state)
+            .then((spec) => overrideTargetOf(pause, state, spec))
+            .catch(() => undefined);
     const item = {
       kind: "paused",
       ...base,
       node_slug: node,
       ...(prompt === undefined ? {} : { prompt }),
       command,
+      ...(target === undefined
+        ? {}
+        : {
+            override_command: `kodel run override ${runId} --check ${target.check_id} --reason "<why>"`,
+          }),
       part: "runs" as const,
     };
     if (line !== undefined) {

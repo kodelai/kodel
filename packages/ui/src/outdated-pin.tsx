@@ -6,6 +6,8 @@
  * The list is plain lines for now; it becomes the check card (`CheckCard`) once that lands.
  */
 import type { GateDetail, OutdatedResult } from "@kodel-ai/node-client";
+import { useState } from "preact/hooks";
+import { OverrideFlow } from "./override-flow";
 
 /** The most checks the pin names; the rest are counted. */
 const SHOWN = 6;
@@ -25,7 +27,18 @@ export function outdatedName(r: OutdatedResult): string {
   return r.check_id ?? `${r.kind ?? "check"} #${r.index + 1}`;
 }
 
-export function OutdatedPin(props: { detail: GateDetail; onDismiss: () => void }) {
+export function OutdatedPin(props: {
+  detail: GateDetail;
+  onDismiss: () => void;
+  /** The person may override a check (TASK-S8RK, step 4): each outdated check gets Override…. */
+  override?: {
+    project: string;
+    runId: string;
+    notify: (text: string, ok: boolean) => void;
+    onDone: () => void;
+  };
+}) {
+  const [overriding, setOverriding] = useState<string | undefined>();
   const list = props.detail.outdated ?? [];
   const n = list.length;
   const shown = list.slice(0, SHOWN);
@@ -49,6 +62,18 @@ export function OutdatedPin(props: { detail: GateDetail; onDismiss: () => void }
             {r.index === undefined || outdatedName(r) === r.node ? null : (
               <span class="ws-faint"> · {r.node}</span>
             )}
+            {props.override !== undefined &&
+            r.check_id !== undefined &&
+            overriding === undefined ? (
+              <button
+                type="button"
+                class="ws-btn tf-outdated-act"
+                data-override={r.check_id}
+                onClick={() => setOverriding(r.check_id)}
+              >
+                Override…
+              </button>
+            ) : null}
           </li>
         ))}
         {n > shown.length ? <li>and {n - shown.length} more</li> : null}
@@ -63,11 +88,25 @@ export function OutdatedPin(props: { detail: GateDetail; onDismiss: () => void }
           Other branches were at work during the edit.
         </div>
       ) : null}
-      <div class="tf-pin-acts">
-        <button type="button" class="ws-btn" id="tf-outdated-dismiss" onClick={props.onDismiss}>
-          Dismiss
-        </button>
-      </div>
+      {overriding !== undefined && props.override !== undefined ? (
+        <OverrideFlow
+          project={props.override.project}
+          runId={props.override.runId}
+          ask={{ check: overriding }}
+          notify={props.override.notify}
+          onCancel={() => setOverriding(undefined)}
+          onDone={() => {
+            setOverriding(undefined);
+            props.override?.onDone();
+          }}
+        />
+      ) : (
+        <div class="tf-pin-acts">
+          <button type="button" class="ws-btn" id="tf-outdated-dismiss" onClick={props.onDismiss}>
+            Dismiss
+          </button>
+        </div>
+      )}
     </div>
   );
 }

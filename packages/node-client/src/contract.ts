@@ -498,6 +498,24 @@ export interface GateDetail {
   uncommitted?: true;
   /** For a gate: an edit at it changed the files while another branch of the fork was at work (`edited_while_running`). */
   branchesWrote?: true;
+  /**
+   * The checks a person overrode in this run (TASK-S8RK, step 4), oldest first: what a final approval goes past. Absent
+   * when none was.
+   */
+  overrides?: GateOverride[];
+}
+
+/** A check a person overrode (`check_overridden`), as a gate lists it. */
+export interface GateOverride {
+  node: string;
+  attempt?: number;
+  check_id: string;
+  /** The check's kind (`command`, `agent`, ...). */
+  kind?: string;
+  reason: string;
+  at: "pause" | "gate";
+  /** When (milliseconds). */
+  ts: number;
 }
 
 export type Freshness = "fresh" | "outdated" | "unknown";
@@ -918,6 +936,8 @@ export interface Me {
   canRestartAgent?: boolean;
   /** Stop a run after its current step (`kodel run stop`): off in the demo and where the server writes nothing. */
   canStopRun?: boolean;
+  /** Override a check at a pause or a gate (`kodel run override`, TASK-S8RK): off in the demo and where nothing is written. */
+  canOverride?: boolean;
   /** Tie a run made without a task to one afterwards (`kodel run link`, TS5): off where nothing is written. */
   canLinkTask?: boolean;
   /** Accept the state of a run changed outside kodel, as `kodel ack` does: off where nothing is written. */
@@ -949,6 +969,39 @@ export type ActionAnswer<R> =
 export type StartResultView =
   | { status: "started"; run_id: string; agent: string; pipeline: string; forced?: string[] }
   | { status: "refused"; why: string; reason: string; hint?: string; retry?: true };
+/**
+ * What an override of a check would do (TASK-S8RK, `POST R/override/check`), shown before the person confirms: the check,
+ * the step whose result it waives, and where (at a pause it lets the step go on, at a gate it only waives the result).
+ */
+export type RunOverrideCheckView =
+  | {
+      ok: true;
+      /** The check, by its id (`<step>/<kind>#<n>`). */
+      check: string;
+      node: string;
+      attempt: number;
+      at: "pause" | "gate";
+      /** At a pause: its reason. */
+      pause?: string;
+      /** At a gate: the gate. */
+      gate?: string;
+      /** The flow the override itself names (`POST R/override`). */
+      flow: number;
+    }
+  | {
+      ok: false;
+      check: string;
+      code: string;
+      reason: string;
+      /** The checks the run's pauses let a person override now. */
+      targets: string[];
+    };
+
+/** What an override did (`POST R/override`). */
+export type RunOverrideView =
+  | { status: "overridden"; run_id: string; check: string; at: "pause" | "gate" }
+  | { status: "refused"; code: string; reason: string };
+
 /** What a stop of a run after its step did (`kodel run stop`, the page's button). */
 export type RunStopView =
   | { status: "marked" | "stopped" | "already"; run_id: string; at: string[] }

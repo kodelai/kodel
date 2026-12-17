@@ -38,11 +38,13 @@ import {
   type CheckVerdict,
   type CodeCheckVerdict,
   CURRENT_RECORD_VERSION,
+  type CurrentCheckHash,
   cannotHoldError,
   cannotHoldMessage,
   canonicalPipeline,
   capabilitiesOf,
   checkIdOf,
+  checkIndexOf,
   cleanExecutorText,
   clientOf,
   countLines,
@@ -62,6 +64,7 @@ import {
   type EngineOptions,
   type EngineOutcome,
   type EngineResolver,
+  type ErrorCode,
   type ExecutorRecord,
   effectsOf,
   engineOutcome,
@@ -99,6 +102,8 @@ import {
   onlyForeignInVisit,
   outdatedMarkOf,
   outdatedResults,
+  overrideReason,
+  overrideTargets,
   type PendingChange,
   type PipelineChange,
   type PipelineSpec,
@@ -107,6 +112,7 @@ import {
   type ProjectIdentity,
   type ProposeOutcome,
   parsePipeline,
+  planOverride,
   proposalNameProblem,
   type Question,
   type QuestionAnswer,
@@ -143,6 +149,7 @@ import {
   type StartWorkspace,
   type StepResult,
   type SubagentsDeclaration,
+  stableJson,
   standingOf,
   summarizeRun,
   type TakeOutcome,
@@ -804,7 +811,26 @@ export type RunFreshness =
       reason?: string;
       outdated: ResultRef[];
       unknown: ResultRef[];
+      /** Results a person overrode (TASK-S8RK, step 4): neither outdated nor unknown to an approval. */
+      overridden?: ResultRef[];
     };
+
+/** What an override of a check would do (`LocalRun.overrideCheck`, TASK-S8RK step 4), shown before the person confirms. */
+export type OverrideCheck =
+  | {
+      ok: true;
+      check: string;
+      node: string;
+      /** The attempt of the step whose result is overridden. */
+      attempt: number;
+      at: "pause" | "gate";
+      /** At a pause: its reason. At a gate: the gate. */
+      pause?: string;
+      gate?: string;
+      /** The checks the run's pauses let a person override now. */
+      targets: string[];
+    }
+  | { ok: false; check: string; targets: string[]; error: { code: string; message: string } };
 
 /**
  * What a gate decision records of the results that were outdated (TASK-S8RK, step 2): the tree they were judged
@@ -3233,14 +3259,15 @@ export class LocalRun {
    * `outdated` (with what), `unknown` (the tree could not be taken, or a result's phase left none) or `no_repo`.
    */
   async freshness(): Promise<RunFreshness> {
-    const [now, journal] = await Promise.all([
+    const [now, journal, hashes] = await Promise.all([
       this.currentTree(),
       this.host.store.readJournal(this.runId),
+      this.checkHashes().catch(() => undefined),
     ]);
     if (now.kind === "no_repo") return { state: "no_repo" };
     if (now.kind === "unknown") {
       // The attachments are judged without a tree; the rest cannot be.
-      const found = outdatedResults(journal, "");
+      const found = outdatedResults(journal, "", hashes);
       const outdated = found.outdated.filter((r) => r.bound === "attachment");
       return {
         state: outdated.length > 0 ? "outdated" : "unknown",
@@ -3252,13 +3279,29 @@ export class LocalRun {
         ],
       };
     }
-    const found = outdatedResults(journal, now.tree);
+    const found = outdatedResults(journal, now.tree, hashes);
     return {
       state:
         found.outdated.length > 0 ? "outdated" : found.unknown.length > 0 ? "unknown" : "fresh",
       tree: now.tree,
       outdated: found.outdated,
       unknown: found.unknown,
+      ...(found.overridden === undefined ? {} : { overridden: found.overridden }),
+    };
+  }
+
+  /**
+   * The `params_hash` each check has in the pipeline the run is on now (D-20), as the engine fingerprints it: a result
+   * of another definition is outdated, and an override of it void.
+   */
+  private async checkHashes(): Promise<CurrentCheckHash> {
+    const spec = await this.currentSpec();
+    const fingerprint = this.host.engine.fingerprint ?? hashSource;
+    return (node, checkId) => {
+      const found = spec.nodes.find((n) => n.slug === node);
+      const index = found === undefined ? undefined : checkIndexOf(found, checkId);
+      const check = index === undefined ? undefined : found?.checks[index];
+      return check === undefined ? undefined : fingerprint(stableJson(check.params));
     };
   }
 
@@ -5802,6 +5845,93 @@ export class LocalRun {
       type: "stop_after_step",
       ...(options.reason === undefined ? {} : { reason: options.reason }),
       ...(options.source === undefined ? {} : { source: options.source }),
+    });
+  }
+
+  /**
+   * What a person's override of `check` would do (TASK-S8RK, step 4), before they confirm: at a pause, the failed check
+   * it names (`planOverride`); at a gate, a check whose result an approval would go past as outdated or unknown (a
+   * fresh result is nothing to override). Reads only.
+   */
+  async overrideCheck(check: string): Promise<OverrideCheck> {
+    const state = await this.state();
+    const spec = await this.currentSpec(state);
+    const targets = overrideTargets(state, spec);
+    const refused = (code: string, message: string): OverrideCheck => ({
+      ok: false,
+      check,
+      targets,
+      error: { code, message },
+    });
+    const planned = planOverride(state, spec, check);
+    if (!planned.ok) return refused(planned.error.code, planned.error.message);
+    const { plan } = planned;
+    if (plan.at === "gate") {
+      const found = await this.freshness();
+      const named = (r: ResultRef) => r.node === plan.node && r.check_id === check;
+      if (found.state !== "no_repo" && found.overridden?.some(named)) {
+        return refused("INVALID_ARGUMENTS", `"${check}" is overridden already`);
+      }
+      const waived = found.state !== "no_repo" && [...found.outdated, ...found.unknown].some(named);
+      if (!waived) {
+        return refused(
+          "INVALID_ARGUMENTS",
+          `the result of "${check}" still stands on the files as they are; there is nothing to override at the gate`,
+        );
+      }
+    }
+    return {
+      ok: true,
+      check,
+      node: plan.node,
+      attempt: plan.attempt,
+      at: plan.at,
+      ...(plan.at === "gate" ? { gate: plan.gate } : { pause: plan.pause.reason }),
+      targets,
+    };
+  }
+
+  /**
+   * A person overrides a check (TASK-S8RK, step 4): `kodel run override` and the node's API for a person. No agent's
+   * tool comes here, and the engine refuses an override that names an agent. At a pause the checks go on after the
+   * overridden one when the files are as its phase left them, otherwise from the first; at a gate the route stays.
+   */
+  async override(check: string, reason: string, source?: DecidedVia): Promise<Decision> {
+    await this.assertOurs();
+    // Checked before the event is redacted: a credential in the reason refuses the write, it is not quietly masked.
+    let kept: string;
+    try {
+      kept = overrideReason(reason);
+    } catch (error) {
+      if (error instanceof KodelError) return { ok: false, error };
+      throw error;
+    }
+    const looked = await this.overrideCheck(check);
+    if (!looked.ok) {
+      return {
+        ok: false,
+        error: new KodelError(looked.error.code as ErrorCode, looked.error.message),
+      };
+    }
+    const now = await this.currentTree().catch(() => ({ kind: "unknown" as const }));
+    const tree = now.kind === "tree" ? now.tree : undefined;
+    let resumeAfter = false;
+    if (looked.at === "pause" && tree !== undefined) {
+      // The tree the failed check's phase ended on: the files have not changed since, so the checks before it stand.
+      const journal = await this.host.store.readJournal(this.runId);
+      const settled = journal.findLast(
+        (r) =>
+          r.event === "checks_settled" && r.node === looked.node && r.attempt === looked.attempt,
+      );
+      resumeAfter = settled !== undefined && isTreeId(settled.tree) && settled.tree === tree;
+    }
+    return this.apply({
+      type: "override_check",
+      check,
+      reason: kept,
+      ...(tree === undefined ? {} : { tree }),
+      ...(resumeAfter ? { resumeAfter: true } : {}),
+      ...(source === undefined ? {} : { source }),
     });
   }
 

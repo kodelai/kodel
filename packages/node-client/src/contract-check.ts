@@ -20,6 +20,8 @@ import type {
   Me,
   NodeView,
   ProjectView,
+  RunOverrideCheckView,
+  RunOverrideView,
   Session,
   TasksLoad,
   WorkerView,
@@ -97,6 +99,7 @@ const meSchema = z.object({
   canStopAgent: z.boolean(),
   canRestartAgent: optionalFlag,
   canStopRun: optionalFlag,
+  canOverride: optionalFlag,
   canLinkTask: optionalFlag,
   canAck: optionalFlag,
   canChat: z.boolean(),
@@ -256,11 +259,58 @@ export const gateFreshnessSchema = z.object({
     .optional(),
   uncommitted: z.literal(true).optional(),
   branchesWrote: z.literal(true).optional(),
+  overrides: z
+    .array(
+      z.object({
+        node: z.string().min(1),
+        attempt: z.number().optional(),
+        check_id: z.string().min(1),
+        kind: z.string().optional(),
+        reason: z.string(),
+        at: z.enum(["pause", "gate"]),
+        ts: z.number(),
+      }),
+    )
+    .optional(),
 });
 fits<
-  Pick<GateDetail, "freshness" | "outdated" | "uncommitted" | "branchesWrote">,
+  Pick<GateDetail, "freshness" | "outdated" | "uncommitted" | "branchesWrote" | "overrides">,
   typeof gateFreshnessSchema
 >(gateFreshnessSchema, true);
+
+/** What an override of a check would do (TASK-S8RK, `POST /v1/projects/{id}/runs/{run}/override/check`). */
+export const runOverrideCheckSchema = z.discriminatedUnion("ok", [
+  z.object({
+    ok: z.literal(true),
+    check: z.string().min(1),
+    node: z.string().min(1),
+    attempt: z.number(),
+    at: z.enum(["pause", "gate"]),
+    pause: z.string().optional(),
+    gate: z.string().optional(),
+    flow: z.number(),
+  }),
+  z.object({
+    ok: z.literal(false),
+    check: z.string(),
+    code: z.string(),
+    reason: z.string(),
+    targets: z.array(z.string()),
+  }),
+]);
+fits<RunOverrideCheckView, typeof runOverrideCheckSchema>(runOverrideCheckSchema, true);
+
+/** What an override did (`POST /v1/projects/{id}/runs/{run}/override`). */
+export const runOverrideSchema = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("overridden"),
+    run_id: z.string(),
+    check: z.string(),
+    at: z.enum(["pause", "gate"]),
+  }),
+  z.object({ status: z.literal("refused"), code: z.string(), reason: z.string() }),
+]);
+fits<RunOverrideView, typeof runOverrideSchema>(runOverrideSchema, true);
 
 const ok = z.object({ ok: z.literal(true) });
 

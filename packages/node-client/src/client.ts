@@ -96,6 +96,8 @@ import type {
   RepositoryView,
   RestartResultView,
   RunLinkView,
+  RunOverrideCheckView,
+  RunOverrideView,
   RunPluginView,
   RunStopView,
   SelectConditionView,
@@ -1104,6 +1106,20 @@ export function createNodeClient(options: NodeClientOptions) {
         `${run(id, project)}/stop`,
         flow === undefined ? {} : { flow },
       ),
+    /**
+     * What an override of a check would do, with the flow the override names (TASK-S8RK): of the check `check`, or of
+     * the failed check of the step the pause at `pause` names.
+     */
+    overrideCheck: (id: string, ask: { check: string } | { pause: string }, project?: string) =>
+      call<{ check: RunOverrideCheckView }>("POST", `${run(id, project)}/override/check`, ask).then(
+        (r) => r.check,
+      ),
+    /** Overrides the check a check named, with the person's reason. */
+    override: (id: string, flow: number, reason: string, project?: string) =>
+      call<{ result: RunOverrideView }>("POST", `${run(id, project)}/override`, {
+        flow,
+        reason,
+      }).then((r) => r.result),
     /** A task drafted from the run's history, for the person to edit before "Create task from this". */
     runTaskDraft: (id: string, project?: string) =>
       call<{ draft: TaskDraftView }>("GET", `${run(id, project)}/task/draft`).then((r) => r.draft),

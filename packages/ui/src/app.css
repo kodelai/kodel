@@ -5925,6 +5925,48 @@ button.tf-art:hover {
 .tf-code-check.passed .tf-code-dot {
   background: var(--ok);
 }
+/* Override a check (TASK-S8RK): the confirmation under a pin's buttons, and a final gate's list of overrides. */
+.tf-override {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ws-line-2);
+  min-width: 0;
+}
+.tf-override code {
+  font-size: 12px;
+}
+.tf-overrides {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.tf-overrides ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.tf-overrides li {
+  overflow-wrap: anywhere;
+}
+.tf-badge {
+  font-size: 12px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  white-space: nowrap;
+}
+.tf-badge.waived {
+  background: var(--ws-mgr-soft);
+  color: var(--ws-mgr);
+}
+.tf-outdated-act {
+  margin-left: 6px;
+  padding: 0 6px;
+  font-size: 12px;
+}
 .tf-gcomments {
   display: grid;
   gap: 4px;
