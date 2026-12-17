@@ -67,6 +67,7 @@ export * from "./usage";
 export * from "./workspace-clones";
 export * from "./workspace-lifecycle";
 export * from "./workspace-records";
+export * from "./workspace-setup-log";
 export * from "./workspace-templates";
 export * from "./workspaces";
 export * from "./worktree";

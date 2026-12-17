@@ -150,7 +150,9 @@ This repository adds these rules:
   `docs/settings.md`: every setting, a proposal's accept and discard) are the person's in the same way: never make one, and so
   are the calls of a project's repositories (`/v1/projects/{id}/repositories…`, `docs/workspaces.md`) and of the
   node's voice providers and their keys (`/v1/node/voice…`, `docs/voice.md`); never read or write their files
-  (`voice/` and `secrets/voice.json` in the state base) either.
+  (`voice/` and `secrets/voice.json` in the state base) either. So are the calls of the node's sandbox, its sign-ins
+  to image registries and the projects' workspace setups (`GET /v1/node/sandbox`, `/v1/node/registries…`,
+  `/v1/projects/{id}/workspace-setups…`, `docs/web.md`, "The sandbox of the node and the workspace setups").
 - A release is the person's: never publish one. `bun apps/desktop/scripts/release-local.ts` publishes only after the
   person types the version at a terminal; with `--dry-run` it publishes nothing and is yours to run when asked.
 - `kodel wait <run>` is yours: it only watches and prints one line when the person has decided, so start it
