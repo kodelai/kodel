@@ -17,7 +17,7 @@
  */
 import type { AutostartPause, AutostartView, Session, TaskRow } from "@kodel-ai/node-client";
 import { isNoStartRule } from "@kodel-ai/pipeline-core/serve";
-import { runStateText } from "./workspace-model";
+import { runStateText, runTitleOf } from "./workspace-model";
 
 export type Column = "backlog" | "queue" | "running" | "waiting" | "done";
 
@@ -68,7 +68,7 @@ export const BOARD_COLUMN = "minmax(112px, 260px)";
 
 /** The words a card is headed with: the task's title, else the run's. */
 export const cardTitle = (c: Card): string =>
-  c.kind === "task" ? c.task.title : (c.taskTitle ?? c.run.title);
+  c.kind === "task" ? c.task.title : (c.taskTitle ?? runTitleOf(c.run));
 
 /** What the board reads of one project. `tasks` is absent where tasks are off or not read yet. */
 export interface BoardProject {

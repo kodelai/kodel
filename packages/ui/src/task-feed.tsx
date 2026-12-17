@@ -112,7 +112,7 @@ import {
 } from "./task-feed-model";
 import { WhereLine } from "./where";
 import { runWorkspace } from "./where-model";
-import { type FileRef, fileWinId, pipelineHash, workHash } from "./workspace-model";
+import { type FileRef, fileWinId, pipelineHash, runTitleOf, workHash } from "./workspace-model";
 
 type Notify = (text: string, ok: boolean) => void;
 
@@ -1685,6 +1685,86 @@ function CancelFlow(props: {
   );
 }
 
+/**
+ * Stop agent (F24): the run's agent is stopped and the run stays open with its task, as on the run's old screen: the
+ * node asks first (`confirm`), and the person says yes here before anything stops.
+ */
+function StopAgent(props: { project: string; runId: string; allowed: boolean; notify: Notify }) {
+  const api = useClient();
+  const [flow, setFlow] = useState<number | undefined>();
+  const [busy, setBusy] = useState(false);
+  const act = async (step: () => Promise<void>) => {
+    setBusy(true);
+    try {
+      await step();
+    } catch (e) {
+      setFlow(undefined);
+      props.notify((e as Error).message, false);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const ask = () =>
+    act(async () => {
+      const r = await api.stopAgent(props.runId, undefined, props.project);
+      if (r.step === "confirm") setFlow(r.flow);
+      else
+        props.notify(
+          r.result.status === "stopped" ? "Agent stopped" : r.result.reason,
+          r.result.status === "stopped",
+        );
+    });
+  const confirm = () =>
+    act(async () => {
+      if (flow === undefined) return;
+      const r = await api.stopAgent(props.runId, flow, props.project);
+      setFlow(undefined);
+      if (r.step === "done") {
+        const { result } = r;
+        props.notify(
+          result.status === "stopped" ? `${result.agent} stopped. ${result.note}` : result.reason,
+          result.status === "stopped",
+        );
+      }
+    });
+  return (
+    <>
+      <button
+        type="button"
+        class="ws-btn"
+        id="tf-stop-agent"
+        disabled={busy || !props.allowed || flow !== undefined}
+        title="Stop the run's agent; the run stays open with its task"
+        onClick={() => void ask()}
+      >
+        Stop agent
+      </button>
+      {flow === undefined ? null : (
+        <div class="tf-cancel" id="tf-stop-agent-confirm">
+          <p class="tf-small">
+            Stop the agent? The run stays open with its task; nothing is cancelled. A terminal
+            attached to the agent is closed with it. The daemon does not start the agent again.
+          </p>
+          <div class="tf-pin-acts">
+            <button type="button" class="ws-btn" onClick={() => setFlow(undefined)}>
+              Keep it
+            </button>
+            <button
+              type="button"
+              class="ws-btn danger"
+              id="tf-stop-agent-yes"
+              disabled={busy}
+              onClick={() => void confirm()}
+            >
+              Stop agent
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 function StopAfterStep(props: {
   project: string;
   runId: string;
@@ -1852,6 +1932,13 @@ export function RunPanel(props: {
   const notHere = here ? undefined : `Open the project ${project} to act on this run`;
   const holdable = here && me.canStopRun === true && session?.stopAfterStep === undefined && live;
   const cancelable = here && me.canCancel && live;
+  // The agent is at work (or starting): it can be stopped, and Restart agent brings it back (F24).
+  const stoppable =
+    here &&
+    me.canStopAgent &&
+    live &&
+    agent !== undefined &&
+    (agent.state === "running" || agent.state === "starting");
 
   return (
     <div class="tf-panel" id="tf-panel" data-run={runId} data-state={state.word}>
@@ -1960,6 +2047,14 @@ export function RunPanel(props: {
                   marked={session?.stopAfterStep !== undefined}
                   notify={data.notify}
                 />
+                {agent !== undefined && me.canStopAgent ? (
+                  <StopAgent
+                    project={project}
+                    runId={runId}
+                    allowed={stoppable}
+                    notify={data.notify}
+                  />
+                ) : null}
                 <button
                   type="button"
                   class="ws-btn danger"
@@ -1997,7 +2092,7 @@ export function RunPanel(props: {
 
 /** The words on the bar of a run's window, after "Run": the run's title, or its pipeline. */
 export function runWindowTitle(session: Session | undefined, id: string): string {
-  return session?.title ?? session?.pipeline ?? id;
+  return (session === undefined ? undefined : runTitleOf(session)) ?? id;
 }
 
 // The screen.
@@ -2207,7 +2302,8 @@ export function TaskFeedScreen(props: {
     }
   };
 
-  const title = session?.title ?? run?.pipelineName ?? runId;
+  const title =
+    (session === undefined ? undefined : runTitleOf(session)) ?? run?.pipelineName ?? runId;
   const taskKey = run?.taskKey ?? session?.taskKey;
   const sub = [run?.pipelineName ?? session?.pipeline, agent?.engine].filter(Boolean).join(" · ");
   // The run keeps the version it started with; the link opens the pipeline as it is now.

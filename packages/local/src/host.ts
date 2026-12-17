@@ -1241,6 +1241,8 @@ export class LocalHost {
       pipelineCopy?: { path: string; text: string };
       /** The key of the task the run is for, already resolved by the tracker. */
       taskKey?: string;
+      /** That task's title as the tracker has it: kept with the run, the words it is shown with (F22). */
+      taskTitle?: string;
       /** The task's labels and type, which choose the template of a new workspace (TASK-WS). */
       taskFacts?: { labels?: string[]; type?: string };
       /** The task's own workspace (`task`, the default for a run of a task) or a new one (`new`). */
@@ -1394,6 +1396,9 @@ export class LocalHost {
           pipeline: this.spec.name,
           task: redactedTask,
           slug,
+          ...(options.taskKey === undefined || options.taskTitle === undefined
+            ? {}
+            : { taskTitle: normalizeTask(options.taskTitle, this.rules).slice(0, 200) }),
           specHash,
           createdAt: now,
           ...(workdir ? { workdir: workdir.path } : {}),

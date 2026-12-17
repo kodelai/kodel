@@ -24,6 +24,8 @@ export interface PullRequestRow {
   failing: { name: string; url?: string; required: boolean }[];
   /** Said under the row: the card is not fresh, or why CI says nothing. */
   note?: string;
+  /** How the review of an open pull request stands, in counts and names, with its page. */
+  review?: { text: string; url?: string };
 }
 
 export interface SectionView {
@@ -74,6 +76,41 @@ export function reviewBadge(pr: PullRequestCard): Badge | undefined {
   }
 }
 
+/** An open pull request that does not merge into its base; nothing while the host has not worked it out. */
+export function conflictBadge(pr: PullRequestCard): Badge | undefined {
+  return prOpen(pr) && pr.mergeable === false ? { word: "Conflicts", tone: "bad" } : undefined;
+}
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * The review of an open pull request beyond its decision: the threads not resolved and who asks for changes. Counts
+ * and names only (the text of a comment is someone else's, never shown here); nothing when the host said nothing.
+ */
+export function reviewLine(pr: PullRequestCard): { text: string; url?: string } | undefined {
+  const r = pr.reviews;
+  if (r === undefined || !prOpen(pr)) return undefined;
+  const parts: string[] = [];
+  if (r.unresolved !== undefined && r.unresolved > 0) {
+    parts.push(`${plural(r.unresolved, "review thread", "review threads")} unresolved`);
+  } else if (r.threads !== undefined && r.threads > 0) {
+    parts.push(`${plural(r.threads, "review thread", "review threads")}, all resolved`);
+  }
+  const by = r.changes_requested_by ?? [];
+  if (by.length > 0) {
+    const names =
+      by.length > 3 ? `${by.slice(0, 3).join(", ")} and ${by.length - 3} more` : by.join(", ");
+    parts.push(`changes requested by ${names}`);
+  }
+  if (parts.length === 0) return undefined;
+  const text = parts.join(" · ");
+  const url = safeLink(r.url);
+  return {
+    text: text.charAt(0).toUpperCase() + text.slice(1),
+    ...(url === undefined ? {} : { url }),
+  };
+}
+
 export function ciBadge(pr: PullRequestCard): Badge {
   const ci = pr.ci;
   switch (ci.state) {
@@ -101,17 +138,25 @@ export function ciBadge(pr: PullRequestCard): Badge {
 
 export function pullRequestRow(pr: PullRequestCard): PullRequestRow {
   const review = reviewBadge(pr);
+  const conflicts = conflictBadge(pr);
+  const line = reviewLine(pr);
   const url = safeLink(pr.url);
   return {
     key: `${pr.host}/${pr.repo}#${pr.number}`,
     label: `${pr.repo} #${pr.number}`,
     title: pr.title ?? `Pull request #${pr.number}`,
     ...(url === undefined ? {} : { url }),
-    badges: [stateBadge(pr), ...(review === undefined ? [] : [review]), ciBadge(pr)],
+    badges: [
+      stateBadge(pr),
+      ...(conflicts === undefined ? [] : [conflicts]),
+      ...(review === undefined ? [] : [review]),
+      ciBadge(pr),
+    ],
     failing: pr.ci.failing.map((c) => {
       const link = safeLink(c.url);
       return { name: c.name, ...(link === undefined ? {} : { url: link }), required: c.required };
     }),
+    ...(line === undefined ? {} : { review: line }),
     ...(pr.live
       ? {}
       : {

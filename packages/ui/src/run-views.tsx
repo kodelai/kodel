@@ -182,6 +182,19 @@ export function PullRequestItem(props: { row: PullRequestRow }) {
           ))}
         </ul>
       ) : null}
+      {r.review ? (
+        <p class="pv-review" data-review={r.key}>
+          {r.review.text}
+          {r.review.url ? (
+            <>
+              {" · "}
+              <a href={r.review.url} target="_blank" rel="noopener noreferrer">
+                Open the review
+              </a>
+            </>
+          ) : null}
+        </p>
+      ) : null}
       {r.note ? <p class="pv-note">{r.note}</p> : null}
     </div>
   );

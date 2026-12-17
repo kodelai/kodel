@@ -54,6 +54,8 @@ export interface PreparedTask {
   /** The task's labels and type, which choose the template of a new workspace (TASK-WS). */
   labels?: string[];
   type?: string;
+  /** The task's title as the tracker has it: the words the run is shown with (F22). */
+  title?: string;
 }
 
 /** What the host needs from the tie; `createRunTaskLink` builds it on a `TaskService`. */
@@ -159,6 +161,7 @@ export function createRunTaskLink(service: TaskService, mode: TaskOnRunMode): Ru
         restarting: task.state === "done",
         ...(task.labels === undefined ? {} : { labels: [...task.labels] }),
         ...(task.type === undefined ? {} : { type: task.type }),
+        ...(task.title === "" ? {} : { title: task.title }),
       };
     },
     async begin(key, runId, restarting) {

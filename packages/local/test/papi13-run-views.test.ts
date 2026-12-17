@@ -60,6 +60,8 @@ function fakeHost(state: {
   checks: CheckRun[];
   asked: string[];
   fail?: string;
+  /** Whether each `getPr` asked for the review summary. */
+  reviews?: boolean[];
 }) {
   return async (remote: string): Promise<OpenedCodeHost | undefined> => {
     state.asked.push(remote);
@@ -67,7 +69,8 @@ function fakeHost(state: {
       contract: 2,
       plugin: "github",
       close: async () => {},
-      getPr: async () => {
+      getPr: async (_repo: unknown, _n: number, o: { reviews?: boolean }) => {
+        state.reviews?.push(o.reviews === true);
         if (state.fail) throw new Error(state.fail);
         return state.pr;
       },
@@ -103,6 +106,7 @@ describe("papi13 the run card's pull requests", () => {
         { id: "2", name: "lint", status: "completed", conclusion: "success", required: false },
       ] as CheckRun[],
       asked: [] as string[],
+      reviews: [] as boolean[],
     };
     let now = 1_000;
     const input = {
@@ -116,6 +120,8 @@ describe("papi13 the run card's pull requests", () => {
       now: () => now,
     };
     const [view] = await runPluginViews(input);
+    // The card asks the host how the review stands as well.
+    expect(state.reviews).toEqual([true]);
     expect(view).toMatchObject({
       plugin: "github",
       id: "pr",
@@ -132,6 +138,7 @@ describe("papi13 the run card's pull requests", () => {
         title: "Add X",
         state: "open",
         review: "changes_requested",
+        mergeable: true,
         base: "main",
         branch: "kodel/r-1",
         head_sha: SHA,
@@ -318,8 +325,10 @@ describe("the node's watch of merges reads pull requests (F13 of the GitHub e2e)
           close: async () => {
             closed += 1;
           },
-          getPr: async (_repo: unknown, n: number) => {
+          getPr: async (_repo: unknown, n: number, o: { reviews?: boolean }) => {
             asked += 1;
+            // The watch of merges does not pay for the review summary.
+            expect(o.reviews).toBeUndefined();
             return { state: n === 7 ? "merged" : "open" } as PullRequest;
           },
         } as unknown as OpenedCodeHost;

@@ -189,7 +189,8 @@ async function ask(
   }
   const call = { signal: AbortSignal.timeout(o.timeoutMs ?? 15_000) };
   const repo = repoRefOf(card);
-  const pr = await host.getPr(repo, card.number, call);
+  // The card alone asks how the review stands: its answer is kept a while (`RUN_VIEW_TTL_MS`).
+  const pr = await host.getPr(repo, card.number, { ...call, reviews: true });
   if (pr === undefined) return { at: 0, pr: undefined, checks: undefined };
   return { at: 0, pr, checks: await host.checks(repo, pr.head_sha, call) };
 }

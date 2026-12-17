@@ -243,7 +243,11 @@ class PluginCodeHostAdapter implements OpenedCodeHost {
       .call(
         `code.${method}`,
         { args },
-        { timeoutMs, ...(opts.signal ? { signal: opts.signal } : {}) },
+        {
+          timeoutMs,
+          ...(opts.signal ? { signal: opts.signal } : {}),
+          ...(opts.reviews === true ? { ctx: { reviews: true } } : {}),
+        },
       )
       .catch((e) => {
         throw surfaceError(e, PLUGIN_CODE_CODES, "CODE_ADAPTER_FAILED", this.plugin);

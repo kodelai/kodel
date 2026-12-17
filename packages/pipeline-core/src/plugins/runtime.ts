@@ -91,6 +91,8 @@ export interface CallCtxWire {
   run?: RunWire;
   /** The names the agent of the call sees the plugin's own tools by (`ctx.tool(name)`), by the tool's name. */
   tools?: Record<string, string>;
+  /** The call asks for the review summary of a pull request as well (`CallOptions.reviews`, `code.getPr`). */
+  reviews?: true;
 }
 
 export interface InitializeV2Params {
