@@ -43,6 +43,7 @@ import {
   RELAUNCH_ATTEMPTS,
   type RunSummary,
   readProjectSettings,
+  resetSaidOncePerProcess,
   type ServeDaemonDeps,
   type ServeHostPort,
   type ServeQueuePort,
@@ -145,6 +146,7 @@ const writeConfig = async (setup: Setup) => {
 };
 
 beforeEach(async () => {
+  resetSaidOncePerProcess();
   tmp = await mkdtemp(join(tmpdir(), "kodel-serve-"));
   dir = join(tmp, "repo");
   await mkdir(dir);
@@ -1177,6 +1179,24 @@ describe("kodel serve on the local host (T-44)", () => {
       l.includes("serve.enabled in .kodel/config.yaml is no longer read"),
     );
     expect(said).toHaveLength(1);
+  });
+
+  test("t44_zdxq_a_key_no_longer_read_is_said_again_when_it_comes_back", async () => {
+    const enabled = ["serve:", "  enabled: true", "  start:", "    - pipeline: gated"];
+    const said = (lines: string[]) =>
+      lines.filter((l) => l.includes("serve.enabled in .kodel/config.yaml is no longer read"));
+    await project({ serve: enabled });
+    const first = await world();
+    await first.daemon.cycle();
+    await writeConfig({ serve: ["serve:", "  start:", "    - pipeline: gated"] });
+    const second = await world();
+    await second.daemon.cycle();
+    await writeConfig({ serve: enabled });
+    const third = await world();
+    await third.daemon.cycle();
+    expect(said(first.lines)).toHaveLength(1);
+    expect(said(second.lines)).toHaveLength(0);
+    expect(said(third.lines)).toHaveLength(1);
   });
 
   test("t44_zdxq_no_rule_starts_with_the_one_pipeline_and_names_why_with_several", async () => {

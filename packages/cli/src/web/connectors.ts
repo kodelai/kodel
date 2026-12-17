@@ -16,6 +16,7 @@ import {
   inspectToolsPlugin,
   LocalConnectorSource,
   NodeSecrets,
+  pluginConfigHash,
   pluginPool,
   readRegistry,
   revokeConnector,
@@ -227,10 +228,14 @@ export function nodeConnectors(o: NodeConnectorsOptions): NodeConnectors {
     const tools = await at.source.probe(id, at.scope, timeout());
     const before = await store.readApproval(id).catch(() => undefined);
     const t = entry.transport;
-    const manifest =
-      t.kind === "plugin" ? (await inspectToolsPlugin(id, t, store.base)).manifest : undefined;
+    // One reading of a plugin gives both the hash an approval pins and what the person is shown of its code.
+    const inspected = t.kind === "plugin" ? await inspectToolsPlugin(id, t, store.base) : undefined;
+    const manifest = inspected?.manifest;
     return {
-      config: await store.configHash(id, entry),
+      config:
+        inspected === undefined
+          ? await store.configHash(id, entry)
+          : pluginConfigHash(entry, inspected),
       ...(manifest === undefined
         ? {}
         : {

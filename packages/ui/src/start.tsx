@@ -48,12 +48,17 @@ export function useStart(
   const [busy, setBusy] = useState(() => startsInHand.has(id));
   /** Whether the start in hand is this hook's: only its owner ends it, and a hook that goes ends its own. */
   const mine = useRef(false);
+  /** Whether the node has not answered yet: a hook that goes then keeps the start, and the answer ends it. */
+  const asking = useRef(false);
+  const gone = useRef(false);
   useEffect(() => {
+    gone.current = false;
     const stop = startsInHand.listen(() => setBusy(startsInHand.has(id)));
     setBusy(startsInHand.has(id));
     return () => {
       stop();
-      if (mine.current) {
+      gone.current = true;
+      if (mine.current && !asking.current) {
         mine.current = false;
         startsInHand.end(id);
       }
@@ -75,10 +80,17 @@ export function useStart(
     // Taken in the shared gate, not read from this render: two clicks in one frame see the first.
     if (!startsInHand.begin(id)) return;
     mine.current = true;
+    asking.current = true;
     api
       .startTask(taskKey, {}, project)
-      .then((r) => (r.step === "confirm" ? setAsk(r) : answered(r.result)))
+      .then((r) => {
+        asking.current = false;
+        // A sheet nobody can see any more asks nothing: the start ends with the hook that would have shown it.
+        if (r.step === "confirm") gone.current ? release() : setAsk(r);
+        else answered(r.result);
+      })
       .catch((e: Error) => {
+        asking.current = false;
         release();
         notify(e.message, false);
       });

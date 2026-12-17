@@ -125,13 +125,19 @@ const mixesCase = (text: string): boolean =>
  * A file path: names joined by `/` (with no `+`, `=` or empty name, which base64 has), none of which mixes lower
  * case, upper case and digits. A path of ordinary names (`/tmp/kodel-workspaces/r_0mxrewip3_wecj/CHANGELOG`) is
  * random as a whole only because its names differ; a base64 blob cut at its slashes still mixes all three in its
- * parts, and a random name in a path keeps the whole path judged as one word.
+ * parts, and a random name in a path keeps the whole path judged as one word. A long name of mixed case is not an
+ * ordinary name either: a random part often misses digits (a Slack webhook's last part, an AWS secret key cut at its
+ * slashes), so it keeps the whole word judged.
  */
+const LONG_NAME = 16;
+const randomName = (name: string): boolean =>
+  mixesCase(name) || (name.length >= LONG_NAME && /[a-z]/.test(name) && /[A-Z]/.test(name));
+
 function isPath(word: string): boolean {
   if (!word.includes("/") || /[+=]/.test(word)) return false;
   const names = word.split("/");
   if (names[0] === "") names.shift();
-  return names.every((name, i) => (name !== "" || i === names.length - 1) && !mixesCase(name));
+  return names.every((name, i) => (name !== "" || i === names.length - 1) && !randomName(name));
 }
 
 function looksRandom(word: string): boolean {

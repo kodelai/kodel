@@ -742,6 +742,14 @@ function sayOncePerProcessWith(say: (line: string) => void, storeRoot: string, l
   saidInProcess.add(key);
   say(line);
 }
+/** Forget what a project was told once: its config no longer has the keys, so their return is said again. */
+function unsayInProcess(storeRoot: string): void {
+  for (const key of saidInProcess) if (key.startsWith(`${storeRoot}\0`)) saidInProcess.delete(key);
+}
+/** For tests: what was said once in this process is said again. */
+export function resetSaidOncePerProcess(): void {
+  saidInProcess.clear();
+}
 
 export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
   const now = deps.now ?? Date.now;
@@ -1740,6 +1748,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     sayOnChange("hold", hold === undefined ? undefined : `no task is started: ${hold}`);
     sayOnChange("no_rule", config.serve.no_rule);
     if (config.moved !== undefined) sayOncePerProcess(deps.storeRoot, movedWords(config.moved));
+    else unsayInProcess(deps.storeRoot);
     let input: Awaited<ReturnType<typeof gather>>;
     let placed: Awaited<ReturnType<typeof placedPlan>>;
     try {

@@ -244,6 +244,18 @@ describe("redactText: entropy", () => {
     expect(redactText(token)).toBe("[REDACTED:high-entropy]");
   });
 
+  test("a webhook or a key whose random parts lack digits is still removed", () => {
+    const webhook = join(
+      "https://hooks.slack",
+      ".com/services/T04QX7ZKM/B05RJ2WNP/qWzRtYxUvKpLmNbHgFdSaJcE",
+    );
+    const out = redactText(`post to ${webhook}`);
+    expect(out).toContain("[REDACTED:high-entropy]");
+    expect(out).not.toContain("qWzRtYxUvKpLmNbHgFdSaJcE");
+    const awsExample = join("wJalrXUtnFEMI/K7MDENG/", "bPxRfiCYEXAMPLEKEY");
+    expect(redactText(awsExample)).toBe("[REDACTED:high-entropy]");
+  });
+
   test("a long word with low entropy is kept", () => {
     const word = "aaaaaaaaaabbbbbbbbbbccccccccccAAAA1111";
     expect(redactText(word)).toBe(word);
