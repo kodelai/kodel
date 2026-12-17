@@ -367,5 +367,9 @@ describe("nbwq the words of a hold", () => {
     expect(whyNotWords({ why: "held", kind: "run_ended_open", run: "r_1" } as WhyNot)).toBe(
       "held: last run ended with the task open",
     );
+    // F25 of the GitHub e2e: the board matches these words to say it on the card.
+    expect(whyNotWords({ why: "held", kind: "pr_closed", run: "r_1" } as WhyNot)).toBe(
+      "held: its pull request was closed unmerged",
+    );
   });
 });

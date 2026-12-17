@@ -114,7 +114,10 @@ and then asks for a second tap ("Tap again to cancel"): only that second request
 cancels. It is the same cancel as `kodel run cancel`: the run ends as `canceled` with your reason, its
 background agents and the engine session of its step are stopped, and its worktree and branch stay. The
 answer says what is left: a task that stays open (its key), the branch, the worktree, the commands that
-remove them, and any agent that could not be stopped. A finished run cannot be canceled. Each cancel is a
+remove them, and any agent that could not be stopped. The second tap says what becomes of the task as its tracker
+has it then: one closed there while the run went on (an issue closed on GitHub, say) "stays closed". Such a run is
+not canceled on its own: its window says, over the feed and in its panel, that its task was closed in its tracker,
+and leaves the cancel to the person. A finished run cannot be canceled. Each cancel is a
 line of the server's audit log with the device and the reason, redacted.
 
 ## Stopping a run after its step

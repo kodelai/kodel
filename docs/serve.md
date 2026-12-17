@@ -229,6 +229,10 @@ may be wrong): it starts, and the node says `started past its links (pinned)` an
 - by a person (⏸ on a card, `H`, a card of the Queue dragged back to the Backlog, `kodel queue hold|rm`);
 - after a run: a run of kodel that ended (failed, canceled, or completed) with its task still open holds the task once,
   with the reason and the run; ⏸ on its card again (`Unhold`, or `kodel queue release`) lets Autostart take it again;
+- after a pull request was turned down: when the node's watch of merges (`docs/tasks.md`) finds every pull request a
+  completed run left open closed without a merge, it gives the task back to the Backlog and holds it ("its pull
+  request was closed unmerged"). The finished run stays in Done; the task's card in the Backlog says "PR closed
+  unmerged" and shows Start: the work was turned down, so only a person starts it again, or lets go of the hold;
 - "Hold new tasks" (`kodel queue hold-new on`): every task of the Backlog and every new one is held, but those a person
   released; turning it off takes these holds away and keeps the others.
 

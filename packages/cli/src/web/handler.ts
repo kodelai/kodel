@@ -2457,7 +2457,19 @@ function projectRoutes(
         for (const [k, f] of cancelFlows) if (now - f.at > CANCEL_FLOW_MS) cancelFlows.delete(k);
         const flow = nextFlow++;
         cancelFlows.set(flow, { device: device.id, runId, reason, at: now });
-        return json(200, { ok: true, flow, task: run.taskKey ?? null });
+        // The dialog says what becomes of the task as it stands in its tracker now: one closed there while the run
+        // waited stays closed (F21 of the GitHub e2e). Unknown when the tracker cannot be asked.
+        let taskClosed: boolean | undefined;
+        if (run.taskKey !== undefined && api.task) {
+          const slot = await api.task(run.taskKey).catch(() => undefined);
+          if (slot?.status === "ready") taskClosed = slot.card.state === "done";
+        }
+        return json(200, {
+          ok: true,
+          flow,
+          task: run.taskKey ?? null,
+          ...(taskClosed === undefined ? {} : { task_closed: taskClosed }),
+        });
       }
       case "POST /v1/projects/{id}/runs/{run}/cancel/decide": {
         if (!api.cancel) return fail(403, "read_only", "Runs cannot be canceled here.");

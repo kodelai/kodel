@@ -28,6 +28,9 @@ export const COLUMNS: readonly { id: Column; title: string }[] = [
   { id: "done", title: "Done" },
 ];
 
+/** The node's words for a task held because the pull request of its last run was closed unmerged (F25). */
+export const PR_CLOSED_HOLD = "held: its pull request was closed unmerged";
+
 /** How many cards the Done column shows: finished runs and tasks done with no run, the newest. */
 export const DONE_SHOWN = 20;
 
@@ -43,6 +46,8 @@ export type Card =
       stop?: string;
       /** Its last run was canceled: the task is open again, and this card stands for both. */
       canceled?: boolean;
+      /** The pull request of its last run was closed without a merge: the task is open again, and held (F25). */
+      prClosed?: boolean;
       /** In the Queue (TASK-NBWQ): pinned, and who put it in. */
       pinned?: boolean;
       by?: "person" | "manager" | "autostart" | "dispatcher";
@@ -172,6 +177,7 @@ export function boardOf(projects: readonly BoardProject[]): Record<Column, Card[
           column: "backlog",
           ...(stop === undefined ? {} : { stop }),
           ...(said?.startsWith("held") || said?.startsWith("run ") ? { held: said } : {}),
+          ...(said === PR_CLOSED_HOLD ? { prClosed: true } : {}),
           ...canceled,
         });
       }
@@ -243,6 +249,9 @@ export function cardNote(c: Card): string {
  * The window cannot approve a task (the approval is a command of the person's terminal); it can start one by hand.
  */
 export function cardNoteHint(c: Card): string | undefined {
+  if (c.kind === "task" && c.prClosed === true) {
+    return "The pull request of its last run was closed without a merge, so the task is open again and Autostart leaves it: start it by hand, or let go of the hold (⏸) to give it back to Autostart.";
+  }
   if (c.kind !== "task" || !c.task.waitsForApproval) return undefined;
   return `The node starts this task on its own once you approve it: Approve… opens it beside the board to read and approve (or kodel task approve ${c.task.key} in a terminal). Start runs it now without the approval.`;
 }
@@ -254,6 +263,8 @@ export function cardNoteHint(c: Card): string | undefined {
 function taskNote(c: Extract<Card, { kind: "task" }>): string {
   if (c.task.waitsForApproval) return "waits for your approval";
   if ((c.task.blockedBy?.length ?? 0) > 0) return `blocked by ${c.task.blockedBy?.join(", ")}`;
+  // A turned-down pull request is said on the card: the task looks ready, and only a person starts it again (F25).
+  if (c.prClosed === true) return "PR closed unmerged";
   // A hold of any kind is the card's ⏸, with its reason on hover: no words for it.
   if (c.stop !== undefined && c.held === undefined) return c.stop;
   if (c.column === "queue") return "";

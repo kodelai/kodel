@@ -54,6 +54,11 @@ export interface MergeWatchInput {
   now: () => number;
   /** Kept by the caller between looks; a fresh one reads every completed run. */
   memory?: MergeWatchMemory;
+  /**
+   * A task was given back to the Backlog because its run's pull requests were all closed without a merge: the node
+   * holds it there with that reason (F25 of the GitHub e2e). A failure is the line's, never the look's.
+   */
+  reopened?: (key: string, runId: string) => Promise<void>;
 }
 
 /** How often the node looks at the pull requests of a project's completed runs. */
@@ -162,6 +167,14 @@ export async function settleMergedRuns(input: MergeWatchInput): Promise<string[]
       memory.quiet.add(runId);
       memory.nextAt.delete(runId);
       lines.push(lineOf(state.taskKey, runId, merged.length > 0, out));
+      if (out.what === "reopened" && input.reopened !== undefined) {
+        const key = state.taskKey;
+        await input.reopened(key, runId).catch((error: unknown) => {
+          lines.push(
+            `task ${key}: it was not held after its pull request was closed (${error instanceof Error ? error.message : String(error)})`,
+          );
+        });
+      }
     }
   } finally {
     await reader?.close().catch(() => undefined);

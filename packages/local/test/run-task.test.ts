@@ -535,7 +535,15 @@ describe("a run that leaves its pull request open (F13 of the GitHub e2e)", () =
   test("f13_pull_requests_all_closed_without_a_merge_give_the_task_back_to_the_backlog", async () => {
     const t = await tasks();
     const { key, runId, c } = await completedWithPr(t);
-    const lines = await settleMergedRuns(watchOf(c, () => "closed").input);
+    const held: string[] = [];
+    const lines = await settleMergedRuns({
+      ...watchOf(c, () => "closed").input,
+      reopened: async (k, r) => {
+        held.push(`${k} ${r}`);
+      },
+    });
+    // F25: the node holds the task it gave back, so Autostart does not redo turned-down work on its own.
+    expect(held).toEqual([`${key} ${runId}`]);
     expect(lines).toEqual([
       `task ${key}: the pull requests of run ${runId} were closed without merging; the task is open again`,
     ]);

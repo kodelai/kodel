@@ -26,13 +26,18 @@ export const QUEUE_LIMITS = {
 export const QUEUE_BY = ["person", "manager", "autostart", "dispatcher"] as const;
 export type QueueBy = (typeof QUEUE_BY)[number];
 
-/** Why a task is held: put by a person or a manager, or by the node after a run that left the task open. */
+/**
+ * Why a task is held: put by a person or a manager, or by the node after a run that left the task open. `pr_closed`:
+ * the pull request of its last run was closed without a merge and the task is open again (F25 of the GitHub e2e): the
+ * work was turned down, so Autostart does not do it again until a person starts it or lets go of the hold.
+ */
 export const HOLD_WHY = [
   "person",
   "manager",
   "run_failed",
   "run_cancelled",
   "run_ended_open",
+  "pr_closed",
 ] as const;
 export type HoldWhy = (typeof HOLD_WHY)[number];
 

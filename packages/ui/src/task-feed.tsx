@@ -1527,7 +1527,54 @@ function Rail(props: { items: RailItem[]; onGo: (step: RunStep) => void }) {
 
 type Canceling =
   | { step: "reason"; reason: string }
-  | { step: "confirm"; reason: string; flow: number; task: string | null };
+  | {
+      step: "confirm";
+      reason: string;
+      flow: number;
+      task: string | null;
+      /** The task is closed in its tracker already; absent when the tracker could not be asked. */
+      taskClosed?: boolean;
+    };
+
+/**
+ * Whether the task of a live run was closed in its tracker while the run goes on (F21 of the GitHub e2e): read again
+ * with the run's steps. `undefined` while unknown, or when the run has no task.
+ */
+function useTaskClosed(
+  project: string,
+  taskKey: string | undefined,
+  live: boolean,
+  tick: string,
+): boolean | undefined {
+  const api = useClient();
+  const [closed, setClosed] = useState<{ key: string; closed: boolean }>();
+  useEffect(() => {
+    if (taskKey === undefined || !live) return;
+    let on = true;
+    api
+      .task(taskKey, project)
+      .then((slot) => {
+        if (on && slot.status === "ready") {
+          setClosed({ key: taskKey, closed: slot.card.state === "done" });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      on = false;
+    };
+  }, [project, taskKey, live, tick]);
+  return closed !== undefined && closed.key === taskKey && live ? closed.closed : undefined;
+}
+
+/** Said over a run that still goes on whose task was closed in its tracker: nothing is canceled on its own (F21). */
+function TaskClosedNote(props: { taskKey: string }) {
+  return (
+    <p class="tf-small tf-closed" id="tf-task-closed">
+      Task {props.taskKey} was closed in its tracker while this run goes on. The run keeps its
+      place; cancel it if the work is no longer needed.
+    </p>
+  );
+}
 
 /** Cancelling the run, in the panel: the reason first, checked, then a second press ends the run. */
 function CancelFlow(props: {
@@ -1576,8 +1623,16 @@ function CancelFlow(props: {
               onClick={() =>
                 void act(async () => {
                   const reason = state.reason.trim();
-                  const { flow, task } = await api.checkCancel(props.runId, reason, props.project);
-                  props.set({ step: "confirm", reason, flow, task });
+                  const checked = await api.checkCancel(props.runId, reason, props.project);
+                  props.set({
+                    step: "confirm",
+                    reason,
+                    flow: checked.flow,
+                    task: checked.task,
+                    ...(checked.task_closed === undefined
+                      ? {}
+                      : { taskClosed: checked.task_closed }),
+                  });
                 })
               }
             >
@@ -1589,7 +1644,11 @@ function CancelFlow(props: {
         <>
           <p class="tf-small">
             The run ends for good and its agents stop; the worktree and the branch stay.
-            {state.task ? ` Task ${state.task} stays open.` : ""}
+            {state.task
+              ? state.taskClosed === true
+                ? ` Task ${state.task} is closed in its tracker already, and stays closed.`
+                : ` Task ${state.task} stays open.`
+              : ""}
           </p>
           <div class="tf-pin-acts">
             <button type="button" class="ws-btn" onClick={() => props.set(undefined)}>
@@ -1759,6 +1818,7 @@ export function RunPanel(props: {
   const arts = useMemo(() => (run ? artifactsOf(run) : []), [run]);
   const time = useMemo(() => (run ? timeOf(run, now) : undefined), [run, now]);
   const pv = useRunViews(runId, project, run === undefined ? undefined : live);
+  const taskClosed = useTaskClosed(project, run?.taskKey ?? session?.taskKey, live, stepsKey);
 
   if (!run || !time) {
     return (
@@ -1794,6 +1854,10 @@ export function RunPanel(props: {
         <span class="ws-sp" />
         <span class="ws-faint">{spanText(time.totalMs)}</span>
       </div>
+      {/* With the feed open beside it, the feed says it over the gate: once is enough. */}
+      {taskClosed === true && !props.feedOpen && (run.taskKey ?? session?.taskKey) !== undefined ? (
+        <TaskClosedNote taskKey={(run.taskKey ?? session?.taskKey) as string} />
+      ) : null}
       <section class="tf-sec">
         <h3>Steps</h3>
         <Rail items={rail} onGo={go} />
@@ -1961,6 +2025,8 @@ export function TaskFeedScreen(props: {
   const known = useMemo(() => (run ? artifactsOf(run) : []), [run]);
   // The run's pull requests, named in the head: the person sees their state without opening the panel.
   const pv = useRunViews(runId, project, run === undefined ? undefined : live);
+  const closedKey = run?.taskKey ?? session?.taskKey;
+  const taskClosed = useTaskClosed(project, closedKey, live, stepsKey);
 
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [tech, setTech] = useTech();
@@ -2307,6 +2373,9 @@ export function TaskFeedScreen(props: {
       ) : null}
       <div class="ws-composer tf-dock">
         <div class="ws-comp">
+          {taskClosed === true && closedKey !== undefined ? (
+            <TaskClosedNote taskKey={closedKey} />
+          ) : null}
           {session?.need === "hand_edit" ? (
             <HandEditPin
               project={project}

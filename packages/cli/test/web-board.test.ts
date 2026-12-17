@@ -15,6 +15,7 @@ import {
   cardTitle,
   cardTone,
   DONE_SHOWN,
+  PR_CLOSED_HOLD,
   pauseLine,
   queueHead,
   taskOfCard,
@@ -599,5 +600,26 @@ describe("nbwq a held card says nothing in words", () => {
     }
     // What is no hold still says why.
     expect(note("after T-2")).toEqual({ note: "after T-2", held: undefined });
+  });
+});
+
+describe("f25 a task whose pull request was closed unmerged", () => {
+  test("f25_the_reopened_task_is_in_the_backlog_held_and_its_card_says_why_with_start_in_sight", () => {
+    const board = boardOf([
+      {
+        id: "p",
+        autostart: { ...ON, queue: [], why_not: { "GH-7": PR_CLOSED_HOLD } },
+        sessions: [run("r-7", "done", 10, "GH-7")],
+        tasks: [task("GH-7", "todo")],
+      },
+    ]);
+    // The finished run stays in Done as history; the task, open again, is a card of its own in the Backlog.
+    expect(ids(board.done)).toEqual(["r-7"]);
+    expect(ids(board.backlog)).toEqual(["GH-7"]);
+    const [card] = board.backlog;
+    expect(card?.kind === "task" ? card.prClosed : undefined).toBe(true);
+    expect(card?.kind === "task" ? card.held : undefined).toBe(PR_CLOSED_HOLD);
+    expect(card === undefined ? "" : cardNote(card)).toBe("PR closed unmerged");
+    expect(card === undefined ? "" : (cardNoteHint(card) ?? "")).toContain("start it by hand");
   });
 });
