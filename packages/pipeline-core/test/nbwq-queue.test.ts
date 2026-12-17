@@ -12,6 +12,7 @@ import {
   emptyQueueRecord,
   encodeQueueRecord,
   holdOf,
+  holdTurnedDown,
   pruneQueue,
   type QueueRecord,
   setHoldNew,
@@ -371,5 +372,30 @@ describe("nbwq the words of a hold", () => {
     expect(whyNotWords({ why: "held", kind: "pr_closed", run: "r_1" } as WhyNot)).toBe(
       "held: its pull request was closed unmerged",
     );
+  });
+});
+
+describe("f25 a task whose pull request was closed unmerged is held", () => {
+  test("f25_the_hold_never_overrides_what_a_person_or_a_manager_said", () => {
+    const hold = { run: "r_9", at: 5 };
+    const fresh = holdTurnedDown(emptyQueueRecord(), "T-1", hold);
+    expect(fresh.hold).toEqual([{ key: "T-1", why: "pr_closed", run: "r_9", at: 5 }]);
+    // An autostart entry gives way to the hold.
+    const auto = addToQueue(emptyQueueRecord(), ["T-1"], { by: "autostart", at: 1 });
+    expect(holdTurnedDown(auto, "T-1", hold).entries).toEqual([]);
+    // A person's entry, a pin, a person's or a manager's hold stay as they are.
+    const added = applyQueueOp(emptyQueueRecord(), "add", ["T-1"], person);
+    expect(holdTurnedDown(added, "T-1", hold)).toBe(added);
+    const pinned = applyQueueOp(emptyQueueRecord(), "pin_next", ["T-1"], person);
+    expect(holdTurnedDown(pinned, "T-1", hold)).toBe(pinned);
+    const mine = applyQueueOp(emptyQueueRecord(), "hold", ["T-1"], person);
+    expect(holdTurnedDown(mine, "T-1", hold)).toBe(mine);
+    const managers = applyQueueOp(emptyQueueRecord(), "hold", ["T-1"], {
+      ...person,
+      by: "manager",
+    });
+    expect(holdTurnedDown(managers, "T-1", hold)).toBe(managers);
+    // A hold after a run becomes this one; the same one again changes nothing.
+    expect(holdTurnedDown(fresh, "T-1", hold)).toBe(fresh);
   });
 });

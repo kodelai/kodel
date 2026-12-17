@@ -55,10 +55,11 @@ export interface MergeWatchInput {
   /** Kept by the caller between looks; a fresh one reads every completed run. */
   memory?: MergeWatchMemory;
   /**
-   * A task was given back to the Backlog because its run's pull requests were all closed without a merge: the node
-   * holds it there with that reason (F25 of the GitHub e2e). A failure is the line's, never the look's.
+   * Every pull request of the run was closed without a merge: the node holds its task before it gives it back to the
+   * Backlog (F25 of the GitHub e2e), so Autostart never finds it open and free. A failure leaves the run unsettled,
+   * and the next look tries both again.
    */
-  reopened?: (key: string, runId: string) => Promise<void>;
+  hold?: (key: string, runId: string) => Promise<void>;
 }
 
 /** How often the node looks at the pull requests of a project's completed runs. */
@@ -162,19 +163,24 @@ export async function settleMergedRuns(input: MergeWatchInput): Promise<string[]
         else pending = true;
       }
       if (pending) continue;
+      if (merged.length === 0 && input.hold !== undefined) {
+        const key = state.taskKey;
+        const failed = await input.hold(key, runId).then(
+          () => undefined,
+          (error: unknown) => (error instanceof Error ? error.message : String(error)),
+        );
+        if (failed !== undefined) {
+          lines.push(
+            `task ${key}: the pull requests of run ${runId} were closed without merging, but the task could not be held (${failed}); tried again later`,
+          );
+          continue;
+        }
+      }
       const out = await run.settlePullRequests({ merged, closed });
       if (out === undefined) continue;
       memory.quiet.add(runId);
       memory.nextAt.delete(runId);
       lines.push(lineOf(state.taskKey, runId, merged.length > 0, out));
-      if (out.what === "reopened" && input.reopened !== undefined) {
-        const key = state.taskKey;
-        await input.reopened(key, runId).catch((error: unknown) => {
-          lines.push(
-            `task ${key}: it was not held after its pull request was closed (${error instanceof Error ? error.message : String(error)})`,
-          );
-        });
-      }
     }
   } finally {
     await reader?.close().catch(() => undefined);

@@ -232,9 +232,14 @@ may be wrong): it starts, and the node says `started past its links (pinned)` an
 - after a pull request was turned down: when the node's watch of merges (`docs/tasks.md`) finds every pull request a
   completed run left open closed without a merge, it gives the task back to the Backlog and holds it ("its pull
   request was closed unmerged"). The finished run stays in Done; the task's card in the Backlog says "PR closed
-  unmerged" and shows Start: the work was turned down, so only a person starts it again, or lets go of the hold;
+  unmerged" and shows Start: the work was turned down, so only a person starts it again, or lets go of the hold. The
+  node holds the task before it gives it back, and not at all when a person or a manager put it in the Queue, pinned
+  it or held it themselves;
 - "Hold new tasks" (`kodel queue hold-new on`): every task of the Backlog and every new one is held, but those a person
   released; turning it off takes these holds away and keeps the others.
+
+A hold whose kind this kodel does not know (written by a newer one) is read as a hold after a run: the task stays held
+and the rest of the Queue is read (`fixtures/queue-formats/`).
 
 **Why a task is not in the Queue** is the node's word on its card: `held …`, `after <key>`, `needs approval`, `no rule
 starts it`, `source off`, `in progress outside kodel`, `its source cannot start runs`, `its source cannot be read now`.

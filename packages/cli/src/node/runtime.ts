@@ -14,6 +14,7 @@ import {
   createServeDaemon,
   ensureProjectIdentity,
   fileQueuePort,
+  holdTurnedDownTask,
   type LocalPipelineHost,
   liveUsersAmong,
   MERGE_WATCH_MS,
@@ -40,7 +41,6 @@ import {
 } from "@kodel-ai/local";
 import type { HostQueue, InboxItem, SessionListEntry } from "@kodel-ai/pipeline-core";
 import { DEFAULT_RUN_AGENTS, type RegistryEntry } from "@kodel-ai/pipeline-core/node";
-import { holdTask } from "@kodel-ai/pipeline-core/queue";
 import type { ServeMemory } from "@kodel-ai/pipeline-core/serve";
 import { servePlaces } from "@kodel-ai/pipeline-core/serve";
 import { liveHandSessions } from "../host-limits";
@@ -316,11 +316,7 @@ export async function openProjectRuntime<S extends RuntimeScope>(
           now: Date.now,
           memory: mergeWatch,
           // Its pull request was turned down: Autostart does not do the work again on its own (F25).
-          reopened: async (key, runId) => {
-            await queuePort.update((r) =>
-              holdTask(r, key, { why: "pr_closed", run: runId, at: Date.now() }),
-            );
-          },
+          hold: (key, runId) => holdTurnedDownTask(queuePort, key, runId),
         });
       } catch (error) {
         input.log(

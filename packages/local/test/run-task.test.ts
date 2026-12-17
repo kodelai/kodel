@@ -18,12 +18,15 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
+  fileQueuePort,
+  holdTurnedDownTask,
   LocalPipelineHost,
   LocalTaskAdapter,
   MERGE_WATCH_DAYS,
   mergeWatchBackOff,
   newMergeWatchMemory,
   openTaskService,
+  queueFile,
   settleMergedRuns,
 } from "../src";
 import { writeTaskSettings } from "./helpers/task-settings";
@@ -535,15 +538,15 @@ describe("a run that leaves its pull request open (F13 of the GitHub e2e)", () =
   test("f13_pull_requests_all_closed_without_a_merge_give_the_task_back_to_the_backlog", async () => {
     const t = await tasks();
     const { key, runId, c } = await completedWithPr(t);
-    const held: string[] = [];
+    // F25: the node holds the task in its Queue (the real file and lock) before it gives it back.
+    const queueBase = join(dir, "node-base");
+    const queue = fileQueuePort(queueBase, async () => "projects/p");
     const lines = await settleMergedRuns({
       ...watchOf(c, () => "closed").input,
-      reopened: async (k, r) => {
-        held.push(`${k} ${r}`);
-      },
+      hold: (k, r) => holdTurnedDownTask(queue, k, r),
     });
-    // F25: the node holds the task it gave back, so Autostart does not redo turned-down work on its own.
-    expect(held).toEqual([`${key} ${runId}`]);
+    const record = JSON.parse(await readFile(queueFile(queueBase, "projects/p"), "utf8"));
+    expect(record.hold).toEqual([expect.objectContaining({ key, why: "pr_closed", run: runId })]);
     expect(lines).toEqual([
       `task ${key}: the pull requests of run ${runId} were closed without merging; the task is open again`,
     ]);
@@ -551,6 +554,33 @@ describe("a run that leaves its pull request open (F13 of the GitHub e2e)", () =
     expect(task.state).toBe("todo");
     expect(task.comment).toContain("closed without merging");
     expect((await taskNotes(runId)).at(-1)).toMatchObject({ what: "commented", prs: [PR] });
+    await c.close();
+  });
+
+  test("f25_a_hold_that_fails_leaves_the_run_unsettled_and_the_next_look_tries_again", async () => {
+    const t = await tasks();
+    const { key, runId, c } = await completedWithPr(t);
+    const failing = await settleMergedRuns({
+      ...watchOf(c, () => "closed").input,
+      hold: async () => {
+        throw new Error("the queue is locked");
+      },
+    });
+    expect(failing).toEqual([
+      `task ${key}: the pull requests of run ${runId} were closed without merging, but the task could not be held (the queue is locked); tried again later`,
+    ]);
+    // Nothing given back unheld: the task is still in progress and the run still waits for its pull request.
+    expect((await t.get(key)).state).toBe("progress");
+    expect((await taskNotes(runId)).at(-1)).toMatchObject({ what: "awaits_merge" });
+    const held: string[] = [];
+    await settleMergedRuns({
+      ...watchOf(c, () => "closed").input,
+      hold: async (k, r) => {
+        held.push(`${k} ${r}`);
+      },
+    });
+    expect(held).toEqual([`${key} ${runId}`]);
+    expect((await t.get(key)).state).toBe("todo");
     await c.close();
   });
 

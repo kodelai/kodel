@@ -15,10 +15,11 @@ import {
   cardTitle,
   cardTone,
   DONE_SHOWN,
-  PR_CLOSED_HOLD,
   pauseLine,
   queueHead,
   taskOfCard,
+  tasksAfterRead,
+  tasksReadKey,
   whenText,
 } from "@kodel-ai/ui/board-model";
 
@@ -604,11 +605,30 @@ describe("nbwq a held card says nothing in words", () => {
 });
 
 describe("f25 a task whose pull request was closed unmerged", () => {
+  const PR_CLOSED = "held: its pull request was closed unmerged";
+
+  test("f25_the_board_matches_the_kind_of_the_hold_never_its_words", () => {
+    const [card] = boardOf([
+      {
+        id: "p",
+        autostart: { ...ON, queue: [], why_not: { "GH-7": PR_CLOSED } },
+        sessions: [],
+        tasks: [task("GH-7", "todo")],
+      },
+    ]).backlog;
+    expect(card?.kind === "task" ? card.prClosed : true).toBeUndefined();
+  });
+
   test("f25_the_reopened_task_is_in_the_backlog_held_and_its_card_says_why_with_start_in_sight", () => {
     const board = boardOf([
       {
         id: "p",
-        autostart: { ...ON, queue: [], why_not: { "GH-7": PR_CLOSED_HOLD } },
+        autostart: {
+          ...ON,
+          queue: [],
+          why_not: { "GH-7": PR_CLOSED },
+          holds: { "GH-7": "pr_closed" },
+        },
         sessions: [run("r-7", "done", 10, "GH-7")],
         tasks: [task("GH-7", "todo")],
       },
@@ -618,8 +638,45 @@ describe("f25 a task whose pull request was closed unmerged", () => {
     expect(ids(board.backlog)).toEqual(["GH-7"]);
     const [card] = board.backlog;
     expect(card?.kind === "task" ? card.prClosed : undefined).toBe(true);
-    expect(card?.kind === "task" ? card.held : undefined).toBe(PR_CLOSED_HOLD);
+    expect(card?.kind === "task" ? card.held : undefined).toBe(PR_CLOSED);
     expect(card === undefined ? "" : cardNote(card)).toBe("PR closed unmerged");
     expect(card === undefined ? "" : (cardNoteHint(card) ?? "")).toContain("start it by hand");
+  });
+});
+
+describe("f25 the board reads the tasks again when the node says something new of them", () => {
+  test("f25_a_change_of_why_not_or_of_a_hold_changes_the_key_and_a_failed_read_keeps_the_rows", () => {
+    const at = (why: Record<string, string>, holds?: Record<string, string>) =>
+      tasksReadKey(
+        [
+          {
+            id: "p",
+            autostart: { ...ON, why_not: why, ...(holds === undefined ? {} : { holds }) },
+          },
+          { id: "other", autostart: { ...ON, why_not: { "X-1": "held by you" } } },
+        ],
+        ["p"],
+      );
+    const before = at(
+      { "GH-7": "held: last run ended with the task open" },
+      { "GH-7": "run_ended_open" },
+    );
+    const after = at(
+      { "GH-7": "held: its pull request was closed unmerged" },
+      { "GH-7": "pr_closed" },
+    );
+    expect(after).not.toBe(before);
+    expect(at({}, {})).toBe(at({}, {}));
+    // A project not shown does not make the board read again.
+    expect(at({ a: "b" })).not.toContain("X-1");
+
+    const rows = [task("GH-7", "todo")];
+    const read = tasksAfterRead(new Map(), "p", rows);
+    expect(read.get("p")).toEqual(rows);
+    // A read that failed keeps what was shown; with nothing shown yet it says tasks are off.
+    expect(tasksAfterRead(read, "p", undefined)).toBe(read);
+    expect(tasksAfterRead(new Map(), "p", undefined).has("p")).toBe(true);
+    const newer = [task("GH-7", "progress")];
+    expect(tasksAfterRead(read, "p", newer).get("p")).toEqual(newer);
   });
 });

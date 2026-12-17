@@ -1046,6 +1046,8 @@ export interface AutostartView {
   }[];
   /** Why Autostart does not take a task of the Backlog, by key; a task it may take has none. */
   why_not?: Record<string, string>;
+  /** The kind of the hold of each held task of the Backlog, by key (`pr_closed`, `person`, ...); absent before F25. */
+  holds?: Record<string, string>;
   /** The place of each open task in the Backlog's order. */
   places?: Record<string, number>;
   /** The agents at work and the runs that wait for the person, against their limits, as the last cycle counted. */

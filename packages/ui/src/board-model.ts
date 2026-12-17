@@ -28,9 +28,6 @@ export const COLUMNS: readonly { id: Column; title: string }[] = [
   { id: "done", title: "Done" },
 ];
 
-/** The node's words for a task held because the pull request of its last run was closed unmerged (F25). */
-export const PR_CLOSED_HOLD = "held: its pull request was closed unmerged";
-
 /** How many cards the Done column shows: finished runs and tasks done with no run, the newest. */
 export const DONE_SHOWN = 20;
 
@@ -177,7 +174,7 @@ export function boardOf(projects: readonly BoardProject[]): Record<Column, Card[
           column: "backlog",
           ...(stop === undefined ? {} : { stop }),
           ...(said?.startsWith("held") || said?.startsWith("run ") ? { held: said } : {}),
-          ...(said === PR_CLOSED_HOLD ? { prClosed: true } : {}),
+          ...(p.autostart?.holds?.[task.key] === "pr_closed" ? { prClosed: true } : {}),
           ...canceled,
         });
       }
@@ -532,3 +529,34 @@ export function boardIsEmpty(input: {
 
 /** Where the board leaves the kind of source the person picked, for the settings to open its form with. */
 export const PENDING_SOURCE_KEY = "kodel.pendingSource";
+
+/**
+ * What the board's read of the tasks follows besides the runs: what the node says of each task of the projects shown
+ * (`why_not`, the kinds of its holds). A task the node moved with no run changing (a pull request closed and its task
+ * given back, F25 of the GitHub e2e) changes it, and the tasks are read again.
+ */
+export function tasksReadKey(
+  projects: readonly { id: string; autostart?: AutostartView }[],
+  shown: readonly string[],
+): string {
+  return projects
+    .filter((p) => shown.includes(p.id))
+    .map(
+      (p) =>
+        `${p.id}:${JSON.stringify(p.autostart?.why_not ?? {})}:${JSON.stringify(p.autostart?.holds ?? {})}`,
+    )
+    .join("\n");
+}
+
+/**
+ * The tasks of the board after one read of a project's: a read that failed keeps the rows shown (one bad answer does
+ * not empty the Backlog), and `undefined` (tasks off) stays only where nothing was read yet.
+ */
+export function tasksAfterRead<R>(
+  old: ReadonlyMap<string, R[] | undefined>,
+  project: string,
+  rows: R[] | undefined,
+): ReadonlyMap<string, R[] | undefined> {
+  if (rows === undefined && old.get(project) !== undefined) return old;
+  return new Map(old).set(project, rows);
+}

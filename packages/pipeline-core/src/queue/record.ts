@@ -57,10 +57,25 @@ const entrySchema = z
   })
   .passthrough();
 
+/**
+ * A hold's reason this kodel does not know (written by a newer one, that added a kind) is read as a hold after a run:
+ * the task stays held, and the rest of the Queue is read, instead of refusing the whole record and stopping the
+ * project's Queue and Autostart.
+ */
+const holdWhy = z.preprocess(
+  (value) =>
+    typeof value === "string" &&
+    value.length > 0 &&
+    !(HOLD_WHY as readonly string[]).includes(value)
+      ? "run_ended_open"
+      : value,
+  z.enum(HOLD_WHY),
+);
+
 const holdSchema = z
   .object({
     key,
-    why: z.enum(HOLD_WHY),
+    why: holdWhy,
     run: z.string().min(1).max(100).optional(),
     who: who.optional(),
     at,

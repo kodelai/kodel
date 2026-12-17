@@ -655,6 +655,9 @@ const ackBody = z.object({
 /** Longer than a cancel takes, so that the length is refused with `checkReason`'s own words. */
 const cancelCheckBody = z.object({ reason: z.string().max(20_000) });
 
+/** How long the cancel check waits for the tracker to say whether the run's task is closed (F21). */
+export const CANCEL_TASK_READ_MS = 2_000;
+
 /** How long a checked cancel may wait for its second tap. */
 const CANCEL_FLOW_MS = 10 * 60_000;
 /** Without `flow` it asks; with the `flow` of that answer it does it. */
@@ -2461,7 +2464,13 @@ function projectRoutes(
         // waited stays closed (F21 of the GitHub e2e). Unknown when the tracker cannot be asked.
         let taskClosed: boolean | undefined;
         if (run.taskKey !== undefined && api.task) {
-          const slot = await api.task(run.taskKey).catch(() => undefined);
+          // A tracker slow to answer does not hold the dialog: past about two seconds it says nothing either way.
+          const slot = await Promise.race([
+            api.task(run.taskKey).catch(() => undefined),
+            new Promise<undefined>((done) => {
+              setTimeout(done, CANCEL_TASK_READ_MS);
+            }),
+          ]);
           if (slot?.status === "ready") taskClosed = slot.card.state === "done";
         }
         return json(200, {
