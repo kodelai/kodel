@@ -1218,6 +1218,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                       durationMs: call.durationMs,
                       effects: call.effects,
                       readOnly: call.readOnly,
+                      ...(call.result === undefined ? {} : { result: call.result }),
                     }),
                 }),
             },
@@ -1629,6 +1630,26 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       await openTasksForTui(dataDir, undefined, env.environment ?? process.env),
     );
     let api = projectApi(h, root, tools, asker, taskReaders, scope.cancelPorts);
+    // The views plugins add to a run's card (plugin api part 10): the pull requests the GitHub plugin's tools opened.
+    api.runViews = async (runId) => {
+      const { loadPluginSteps, runPluginViews } = await import("@kodel-ai/local");
+      const run = await h.open(runId);
+      if (run === undefined) return [];
+      const environment = env.environment ?? process.env;
+      const [journal, pinned, steps] = await Promise.all([
+        run.journal(),
+        run.pinnedPipeline().catch(() => undefined),
+        loadPluginSteps({ root, env: environment }),
+      ]);
+      return runPluginViews({
+        root,
+        base: opts.base,
+        env: environment,
+        manifests: steps?.manifests ?? [],
+        kinds: (pinned?.spec.nodes ?? []).map((n) => n.kind),
+        journal,
+      });
+    };
     // Start and Stop agent: through the same functions as the terminal's `s`; no key is read.
     const { webActing } = await import("./web/acting");
     const opened = await openTaskService({

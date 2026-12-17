@@ -26,6 +26,7 @@ import { pullRequestsOf } from "../src/host";
 import { ProjectSecrets } from "../src/project-secrets";
 import { HARDENED_GIT } from "../src/workspace-clones";
 import { type FakeGitHub, startFakeGitHub } from "./helpers/fake-github";
+import { describe25 } from "./helpers/node25";
 import { HOST_SCRIPT } from "./helpers/plugins";
 
 const PROJECT = "projects/gh";
@@ -99,6 +100,7 @@ function runner(root: string, onSleep: () => void = () => {}): CodeHostRunner {
         projectRoot: root,
         env: { ...process.env, KODEL_STATE_DIR: base, KODEL_GITHUB_API: fake.url },
         credential: async () => fake.token,
+        noPermission: true,
       }),
     now: () => clock,
     sleep: async (ms) => {
@@ -140,7 +142,7 @@ const remoteHead = (bare: string, ref: string) => {
   }
 };
 
-describe("ghcode: the code host runner", () => {
+describe25("ghcode: the code host runner", () => {
   test("ghcode_pr_node_pushes_run_branch_only_and_opens_a_draft", async () => {
     fake.reset();
     const c = checkout();

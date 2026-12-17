@@ -27,6 +27,7 @@ import {
   checkApi,
   type DynamicToolDecl,
   emptyEffects,
+  manifestSurfaces,
   optionDefaultsOf,
   PLUGIN_RUNTIME_LIMITS,
   PLUGIN_VERSION_REF,
@@ -37,6 +38,7 @@ import {
   validateOptions,
 } from "@kodel-ai/pipeline-core/plugins";
 import { runtimeAuthFor } from "../plugins/auth-service";
+import { bundledPluginsDir } from "../plugins/bundled";
 import { preparedVersion } from "../plugins/dev";
 import { type DynamicKey, type DynamicToolsKeeper, dynamicTools } from "../plugins/dynamic-tools";
 import { defaultPluginHost } from "../plugins/host-script";
@@ -55,9 +57,16 @@ type PluginTransport = Extract<CatalogEntry["transport"], { kind: "plugin" }>;
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
-/** The folder a plugin connector names, with `~/` expanded. */
+/**
+ * The folder a plugin connector names, with `~/` expanded; `builtin:<name>` is a plugin kodel ships (its tools and
+ * steps served as a connector's, like the GitHub plugin's).
+ */
 export const pluginFolderOf = (t: PluginTransport, home: string = homedir()): string =>
-  t.from.startsWith("~/") ? join(home, t.from.slice(2)) : t.from;
+  t.from.startsWith("builtin:")
+    ? join(bundledPluginsDir(), t.from.slice("builtin:".length).replace(/[^a-z0-9-]/g, ""))
+    : t.from.startsWith("~/")
+      ? join(home, t.from.slice(2))
+      : t.from;
 
 /**
  * Read the plugin of a connector as data: its manifest (which must declare `tools`), its tree. No code runs. A version
@@ -348,7 +357,9 @@ async function connectApiTwo(
       permissions,
       optionDefaults: optionDefaultsOf(manifest.options),
       project: { id: project, repos: [] },
-      surfaces,
+      // Every surface the manifest declares, so its setup may provide them all (a tracker and a code host too, the
+      // bundled GitHub plugin's); this process serves its tools only.
+      surfaces: [...new Set([...manifestSurfaces(manifest), ...surfaces])],
       serve: surfaces,
       tools: fixed,
       ...(dynamic
@@ -433,6 +444,7 @@ async function connectApiTwo(
       const started = Date.now();
       let ok = false;
       let code: string | undefined;
+      let answered: unknown;
       try {
         bound = await bindRun(o.run);
         const runOf = {
@@ -481,6 +493,7 @@ async function connectApiTwo(
           );
         })) as ConnectorCallResult;
         ok = result?.isError !== true;
+        if (ok) answered = dataOf(result);
         return {
           content: Array.isArray(result?.content) ? result.content : [],
           ...(result?.isError === true ? { isError: true } : {}),
@@ -508,6 +521,7 @@ async function connectApiTwo(
             durationMs: Date.now() - started,
             effects,
             readOnly: manifest.tools?.find((t) => t.name === tool)?.read_only === true,
+            ...(answered === undefined ? {} : { result: answered }),
           })
           .catch(() => undefined);
       }
@@ -516,6 +530,19 @@ async function connectApiTwo(
       // The process is the pool's: it serves the next connection of this project, and stops when it idles.
     },
   };
+}
+
+/** The data of a tool's answer: the JSON of its one text part, when it is JSON (what a plugin's handler returned). */
+function dataOf(result: ConnectorCallResult | undefined): unknown {
+  const parts = Array.isArray(result?.content) ? result.content : [];
+  if (parts.length !== 1) return undefined;
+  const part = parts[0] as { type?: unknown; text?: unknown };
+  if (part.type !== "text" || typeof part.text !== "string") return undefined;
+  try {
+    return JSON.parse(part.text) as unknown;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The tools of a dynamic list as a connector lists them (never `explicit`: section 9). */

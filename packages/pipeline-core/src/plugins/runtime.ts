@@ -81,7 +81,7 @@ export interface RunWire {
   attempt: number;
   round?: number;
   task?: string;
-  repos: { name: string; branch: string; base: string; head: string }[];
+  repos: { name: string; branch: string; base: string; head: string; remote?: string }[];
 }
 
 /** The per-call part of `ctx` on the wire; the options and the project are the process's. */

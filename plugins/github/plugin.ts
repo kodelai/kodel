@@ -1,21 +1,28 @@
 /**
- * The GitHub plugin bundled with kodel (`from: builtin:github`). It serves two surfaces:
+ * The GitHub plugin bundled with kodel (`from: builtin:github`), plugin api 2. It serves:
  *
  * - `tasks`: the issues of the project's own repository (the GitHub remote of its checkout, `origin` first) as a
  *   task source. Open, In progress (the label `in progress`), Closed and Not planned; labels are the task's labels;
  *   the runs of a task are kept as marked comments.
  * - `code`: the code host contract (pull requests, their checks, a merge of exactly the approved commit).
+ * - `tools` and the step `github.pr`: the agent of a run opens and updates the pull request of its branch and reads
+ *   its CI (`pr_get`, `pr_open`, `pr_update`, `pr_push`, `ci_status`, `ci_logs`, `ci_rerun`); the step's checks are
+ *   the engine's own (`pr_current`, `ci_green`), so the engine, not the agent, says the pull request is done.
+ * - `ui`: the pull requests of a run in its card (the window's `pull_request` block).
  *
- * It asks the node for its GitHub sign-in at every request (`host.credentials.get("github")`), so a person who signs
- * in again is seen at once, and keeps no token. Plain erasable TypeScript, no imports: Node runs it as it is.
+ * Every request is the global `fetch` with `auth: "github"`: the node sets its sign-in, to GitHub's hosts only, and
+ * the plugin never holds a token. Plain erasable TypeScript; the one import at run time, `@kodel-ai/plugin-api`, is
+ * answered by the host.
  */
+import { agentStep, PluginError as KodelPluginError } from "@kodel-ai/plugin-api";
 import type {
   CheckRun,
   NewPullRequest,
   PullRequest,
+  PullRequestPatch,
   RepoRef,
+  ReviewDecision,
 } from "../../packages/pipeline-core/src/code";
-import type { KodelPlugin, PluginHost } from "../../packages/pipeline-core/src/plugins";
 import type {
   CallOptions,
   Condition,
@@ -32,6 +39,15 @@ import type {
   TaskSchema,
   TaskSummary,
 } from "../../packages/pipeline-core/src/tasks";
+import type {
+  CallContext,
+  CheckSpec,
+  KodelPlugin,
+  PluginHost,
+  StepContext,
+  StepFailContext,
+  TrackerContext,
+} from "../../packages/plugin-api/src/types";
 
 const DEFAULT_API = "https://api.github.com";
 const PROGRESS_LABEL = "in progress";
@@ -61,13 +77,10 @@ const STATUSES: StatusInfo[] = [
 type Json = Record<string, unknown>;
 type Surface = "TASK" | "CODE";
 
-class PluginError extends Error {
-  code: string | undefined;
-  details: Record<string, unknown> | undefined;
+/** An error with the code the node reads (`TASK_AUTH_FAILED`, `CODE_NOT_FOUND`, …); none is `PLUGIN_FAILED`. */
+class PluginError extends KodelPluginError {
   constructor(code: string | undefined, message: string, details?: Record<string, unknown>) {
-    super(message);
-    this.code = code;
-    this.details = details;
+    super(code ?? "PLUGIN_FAILED", message, details === undefined ? {} : { details });
   }
 }
 
@@ -111,16 +124,20 @@ interface Reply {
   body: unknown;
 }
 
-/** GitHub's REST and GraphQL API with the node's live sign-in. */
+/**
+ * GitHub's REST and GraphQL API with the node's live sign-in: every request is the global `fetch` with
+ * `auth: "github"`, and the node sets the header (to GitHub's hosts only); the plugin never holds the token.
+ */
 class GitHub {
-  readonly api: string;
-  readonly webHost: string;
-  private readonly host: PluginHost;
+  api = DEFAULT_API;
+  webHost = "github.com";
+  private given: string | undefined;
 
-  // No parameter properties: Node strips types only, it does not transform.
-  constructor(host: PluginHost) {
-    this.host = host;
-    const o = host.options as { api_url?: string; web_host?: string };
+  /** Read the options of a call: the same for every call of a process (a change of them starts a new one). */
+  configure(options: unknown): void {
+    const o = (isRecord(options) ? options : {}) as { api_url?: string; web_host?: string };
+    const key = `${o.api_url ?? ""}\n${o.web_host ?? ""}`;
+    if (key === this.given) return;
     // The node's sign-in goes in every request: an API given in the options (trusted by the person with the source)
     // is reached over https only. The variable is set by kodel for its own tests (a fake GitHub).
     if (o.api_url && !/^https:\/\/[^/\s]/i.test(o.api_url)) {
@@ -131,6 +148,7 @@ class GitHub {
     }
     this.api = (o.api_url || process.env.KODEL_GITHUB_API || DEFAULT_API).replace(/\/+$/, "");
     this.webHost = (o.web_host || "github.com").toLowerCase();
+    this.given = key;
   }
 
   get graphqlUrl(): string {
@@ -138,17 +156,6 @@ class GitHub {
     return /\/api\/v3$/.test(this.api)
       ? this.api.replace(/\/v3$/, "/graphql")
       : `${this.api}/graphql`;
-  }
-
-  async token(surface: Surface): Promise<string> {
-    const token = await this.host.credentials.get("github");
-    if (!token) {
-      throw new PluginError(
-        `${surface}_AUTH_FAILED`,
-        "the node is not signed in to GitHub: connect GitHub on the node",
-      );
-    }
-    return token;
   }
 
   async request(
@@ -165,13 +172,12 @@ class GitHub {
     if (!path.startsWith("/") && (api === undefined || originOf(url) !== api)) {
       throw new PluginError(undefined, `${path.split("?")[0]} is not an address of the GitHub API`);
     }
-    const token = await this.token(surface);
     let res: Response;
     try {
-      res = await this.host.fetch(url, {
+      res = await fetch(url, {
         method,
+        auth: "github",
         headers: {
-          authorization: `Bearer ${token}`,
           accept,
           "x-github-api-version": "2022-11-28",
           "user-agent": "kodel",
@@ -181,6 +187,15 @@ class GitHub {
         signal: o.signal,
       });
     } catch (e) {
+      const code = (e as { code?: unknown } | null)?.code;
+      if (code === "PLUGIN_SIGNED_OUT") {
+        throw new PluginError(
+          `${surface}_AUTH_FAILED`,
+          "the node is not signed in to GitHub: connect GitHub on the node",
+        );
+      }
+      // Kodel's own refusal (a host outside the permissions, a sign-in that does not go there) is said as it is.
+      if (typeof code === "string" && code.startsWith("PLUGIN_")) throw e;
       throw new PluginError(undefined, `GitHub cannot be reached: ${(e as Error).message}`);
     }
     const text = await res.text();
@@ -264,19 +279,24 @@ class GitHub {
 // ── tasks: the issues of the project's repository ───────────────────────────
 
 class IssueTracker {
-  private readonly prefix: string;
+  private prefix = "GH";
+  private remotes: string[] = [];
   private readonly gh: GitHub;
-  private readonly host: PluginHost;
 
-  constructor(gh: GitHub, host: PluginHost) {
+  constructor(gh: GitHub) {
     this.gh = gh;
-    this.host = host;
-    this.prefix = (host.prefix ?? "GH").toUpperCase();
+  }
+
+  /** What a call tells of the source: its key prefix (`GH-`) and the remotes of the project's repositories. */
+  configure(ctx: TrackerContext): void {
+    this.gh.configure(ctx.options);
+    this.prefix = (ctx.prefix ?? "GH").replace(/-$/, "").toUpperCase() || "GH";
+    this.remotes = ctx.project.repos.flatMap((r) => [...r.remotes]);
   }
 
   private repo(): RepoRef {
-    for (const r of this.host.project.repos) {
-      const repo = repoOf(r.url, this.gh.webHost);
+    for (const url of this.remotes) {
+      const repo = repoOf(url, this.gh.webHost);
       if (repo) return repo;
     }
     throw new PluginError(
@@ -1211,6 +1231,8 @@ class CodeHost {
       state: merged ? "merged" : p.state === "closed" ? "closed" : "open",
       mergeable: typeof p.mergeable === "boolean" ? p.mergeable : null,
     };
+    const title = str(p.title);
+    if (title !== undefined) pr.title = title;
     const sha = str(p.merge_commit_sha);
     if (merged && sha) pr.merged_sha = sha;
     return pr;
@@ -1276,7 +1298,55 @@ class CodeHost {
       undefined,
       [404],
     );
-    return r.status === 404 ? undefined : this.pr(r.body as Json);
+    if (r.status === 404) return undefined;
+    const pr = this.pr(r.body as Json);
+    const review = await this.review(repo, number, r.body as Json, o).catch(() => undefined);
+    if (review !== undefined) pr.review = review;
+    return pr;
+  }
+
+  /**
+   * What the reviews of a pull request decided: changes asked by someone whose latest review asks them, else an
+   * approval, else a review asked of someone; undefined when nobody was asked and nobody reviewed.
+   */
+  private async review(
+    repo: RepoRef,
+    number: number,
+    pr: Json,
+    o: CallOptions,
+  ): Promise<ReviewDecision | undefined> {
+    const { items } = await this.gh.pages("CODE", `${this.base(repo)}/pulls/${number}/reviews`, o);
+    const latest = new Map<string, string>();
+    for (const r of items) {
+      if (!isRecord(r) || !isRecord(r.user)) continue;
+      const who = str(r.user.login);
+      const state = str(r.state);
+      if (who === undefined || state === undefined || state === "COMMENTED" || state === "PENDING")
+        continue;
+      latest.set(who, state);
+    }
+    const states = [...latest.values()];
+    if (states.includes("CHANGES_REQUESTED")) return "changes_requested";
+    if (states.includes("APPROVED")) return "approved";
+    const asked = Array.isArray(pr.requested_reviewers) ? pr.requested_reviewers.length : 0;
+    const teams = Array.isArray(pr.requested_teams) ? pr.requested_teams.length : 0;
+    return asked + teams > 0 ? "review_required" : undefined;
+  }
+
+  async updatePr(
+    repo: RepoRef,
+    number: number,
+    patch: PullRequestPatch,
+    o: CallOptions,
+  ): Promise<PullRequest> {
+    const change: Json = {};
+    if (isRecord(patch) && typeof patch.title === "string") change.title = patch.title;
+    if (isRecord(patch) && typeof patch.body === "string") change.body = patch.body;
+    if (Object.keys(change).length === 0) {
+      throw new PluginError(undefined, "updatePr changes the title or the body: give one");
+    }
+    const r = await this.gh.call("CODE", "PATCH", `${this.base(repo)}/pulls/${number}`, o, change);
+    return this.pr(r.body as Json);
   }
 
   /** The names of the checks a branch requires, from its protection and its rulesets; undefined when not readable. */
@@ -1574,10 +1644,364 @@ function checkSha(sha: string): void {
   }
 }
 
+// ── the run's pull request: tools and the step `github.pr` ───────────────────
+
+/** How many times `ci_rerun` runs the failed checks of one commit of a run. */
+const CI_RERUN_LIMIT = 2;
+/** A pull request as a tool answers it, and as the run's card shows it. */
+function prView(pr: PullRequest, repo: RepoRef, head?: string): Json {
+  return {
+    repo: `${repo.owner}/${repo.name}`,
+    host: repo.host,
+    number: pr.number,
+    url: pr.url,
+    ...(pr.title === undefined ? {} : { title: pr.title }),
+    state: pr.state,
+    draft: pr.draft,
+    base: pr.base_ref,
+    branch: pr.head_ref,
+    head_sha: pr.head_sha,
+    mergeable: pr.mergeable,
+    ...(pr.review === undefined ? {} : { review: pr.review }),
+    ...(head === undefined ? {} : { head_is_yours: pr.head_sha === head }),
+  };
+}
+
+/** The run's working copy a tool acts on: the one the call names, else the run's first. */
+interface RunPlace {
+  run: NonNullable<CallContext["run"]>;
+  repoName: string;
+  repo: RepoRef;
+  branch: string;
+}
+
+class RunPullRequests {
+  private readonly gh: GitHub;
+  private readonly code: CodeHost;
+  private readonly storage: string;
+
+  constructor(gh: GitHub, code: CodeHost, storage: string) {
+    this.gh = gh;
+    this.code = code;
+    this.storage = storage;
+  }
+
+  place(ctx: CallContext): RunPlace {
+    this.gh.configure(ctx.options);
+    const run = ctx.run;
+    if (run === undefined) {
+      throw new PluginError("NO_RUN", "this tool works on the step of a run: call it from a run");
+    }
+    const first = run.repos[0];
+    if (first === undefined) throw new PluginError("NO_RUN", "the run has no working copy");
+    if (!first.remote) {
+      throw new PluginError(
+        "NO_REMOTE",
+        `the working copy ${first.name} has no origin remote: it has no pull request`,
+      );
+    }
+    const repo = repoOf(first.remote, this.gh.webHost);
+    if (repo === undefined) {
+      throw new PluginError(
+        "NO_REMOTE",
+        `the origin of ${first.name} is not a repository on ${this.gh.webHost}`,
+      );
+    }
+    if (!first.branch) {
+      throw new PluginError(
+        "NO_BRANCH",
+        "the run works in the repository root, not on a branch of its own: there is no pull request to open",
+      );
+    }
+    return { run, repoName: first.name, repo, branch: first.branch };
+  }
+
+  private async head(p: RunPlace, ctx: CallContext): Promise<{ head: string; clean: boolean }> {
+    return p.run.head({ repo: p.repoName, signal: ctx.signal });
+  }
+
+  private find(p: RunPlace, ctx: CallContext): Promise<PullRequest | undefined> {
+    return this.code.findPr(p.repo, p.branch, ctx);
+  }
+
+  async get(ctx: CallContext): Promise<Json> {
+    const p = this.place(ctx);
+    const [pr, { head, clean }] = await Promise.all([this.find(p, ctx), this.head(p, ctx)]);
+    if (pr === undefined) return { pull_request: null, branch: p.branch, head, clean };
+    const full = (await this.code.getPr(p.repo, pr.number, ctx)) ?? pr;
+    return { pull_request: prView(full, p.repo, head), branch: p.branch, head, clean };
+  }
+
+  async open(
+    input: { title: string; body: string; base?: string; draft?: boolean },
+    ctx: CallContext,
+  ): Promise<Json> {
+    const p = this.place(ctx);
+    const existing = await this.find(p, ctx);
+    if (existing !== undefined) {
+      throw new PluginError(
+        "PR_EXISTS",
+        `the branch ${p.branch} already has the pull request #${existing.number} (${existing.url}): use ${ctx.tool("pr_push")} and ${ctx.tool("pr_update")}`,
+      );
+    }
+    const pushed = await this.push(p, ctx);
+    const base = input.base ?? (await this.code.defaultBranch(p.repo, ctx));
+    const pr = await this.code.openPr(
+      p.repo,
+      {
+        head_ref: p.branch,
+        base_ref: base,
+        title: input.title,
+        body: input.body,
+        draft: input.draft ?? true,
+      },
+      ctx,
+    );
+    return { pull_request: prView(pr, p.repo, pushed), pushed };
+  }
+
+  async update(input: { title?: string; body?: string }, ctx: CallContext): Promise<Json> {
+    if (input.title === undefined && input.body === undefined) {
+      throw new PluginError("NOTHING_TO_CHANGE", "give a title or a body to change");
+    }
+    const p = this.place(ctx);
+    const pr = await this.find(p, ctx);
+    if (pr === undefined) {
+      throw new PluginError(
+        "NO_PR",
+        `the branch ${p.branch} has no open pull request: open it with ${ctx.tool("pr_open")}`,
+      );
+    }
+    const patch: PullRequestPatch = {};
+    if (input.title !== undefined) patch.title = input.title;
+    if (input.body !== undefined) patch.body = input.body;
+    const updated = await this.code.updatePr(p.repo, pr.number, patch, ctx);
+    return { pull_request: prView(updated, p.repo) };
+  }
+
+  async pushHead(ctx: CallContext): Promise<Json> {
+    const p = this.place(ctx);
+    const pushed = await this.push(p, ctx);
+    const pr = await this.find(p, ctx);
+    return { pushed, pull_request: pr === undefined ? null : prView(pr, p.repo, pushed) };
+  }
+
+  /** Push the run's `HEAD` to its branch: only a clean working copy (what is pushed is what was committed). */
+  private async push(p: RunPlace, ctx: CallContext): Promise<string> {
+    const { head, clean } = await this.head(p, ctx);
+    if (!clean) {
+      throw new PluginError(
+        "DIRTY",
+        "the working copy has uncommitted changes: commit what belongs to the task first (git commit -s)",
+      );
+    }
+    await p.run.push({ repo: p.repoName, signal: ctx.signal });
+    return head;
+  }
+
+  async ciStatus(ctx: CallContext): Promise<Json> {
+    const p = this.place(ctx);
+    const { head } = await this.head(p, ctx);
+    const { checks, required_known } = await this.code.checks(p.repo, head, ctx);
+    return {
+      head,
+      required_known,
+      checks: checks.map((c) => ({
+        name: c.name,
+        status: c.status,
+        ...(c.conclusion === undefined ? {} : { conclusion: c.conclusion }),
+        required: c.required,
+        ...(c.url === undefined ? {} : { url: c.url }),
+      })),
+    };
+  }
+
+  async ciLogs(input: { check?: string }, ctx: CallContext): Promise<Json> {
+    const p = this.place(ctx);
+    const { head } = await this.head(p, ctx);
+    const logs = await this.code.failedLogs(p.repo, head, ctx);
+    const picked = input.check === undefined ? logs : logs.filter((l) => l.name === input.check);
+    if (input.check !== undefined && picked.length === 0) {
+      throw new PluginError(
+        "NO_SUCH_CHECK",
+        `no failed check named ${JSON.stringify(input.check)} on ${head.slice(0, 12)}: ${logs.map((l) => l.name).join(", ") || "none failed"}`,
+      );
+    }
+    return { head, logs: picked };
+  }
+
+  async ciRerun(ctx: CallContext): Promise<Json> {
+    const p = this.place(ctx);
+    const { head } = await this.head(p, ctx);
+    const counts = await this.readCounts();
+    const key = `${p.run.id}:${head}`;
+    const done = counts[key] ?? 0;
+    if (done >= CI_RERUN_LIMIT) {
+      throw new PluginError(
+        "RERUN_LIMIT",
+        `the failed checks of ${head.slice(0, 12)} were run again ${done} times already: fix the cause and push a new commit`,
+      );
+    }
+    const { rerun } = await this.code.rerunFailed(p.repo, head, ctx);
+    if (rerun > 0) {
+      counts[key] = done + 1;
+      await this.writeCounts(counts);
+    }
+    return { head, rerun, left: CI_RERUN_LIMIT - (counts[key] ?? done) };
+  }
+
+  /** The reruns made, by run and commit: in the plugin's own folder, so a new process counts on. */
+  private async readCounts(): Promise<Record<string, number>> {
+    try {
+      const { readFile } = await import("node:fs/promises");
+      const v = JSON.parse(await readFile(`${this.storage}/ci-reruns.json`, "utf8")) as unknown;
+      return isRecord(v) ? (v as Record<string, number>) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private async writeCounts(counts: Record<string, number>): Promise<void> {
+    const { writeFile } = await import("node:fs/promises");
+    // The newest 200 commits are enough to count reruns by.
+    const kept = Object.fromEntries(Object.entries(counts).slice(-200));
+    await writeFile(`${this.storage}/ci-reruns.json`, JSON.stringify(kept));
+  }
+}
+
+interface PrSettings {
+  base?: string;
+  draft?: boolean;
+  wait_ci?: boolean;
+  max_fix_rounds?: number;
+  ci_require?: "required" | "all";
+  no_ci?: "pass" | "fail";
+  language?: string;
+}
+
+/** What the agent of `github.pr` is told: the pull request through the plugin's tools only. */
+function prPrompt(ctx: StepContext<PrSettings>): string {
+  const s = ctx.settings;
+  const t = (name: string) => ctx.tool(name);
+  const base = s.base ? `\`${s.base}\`` : "the repository's default branch";
+  const lines = [
+    `Open or update the pull request of this run into ${base}, through the github tools only (never git push, never gh).`,
+    "1. Commit everything the run changed that belongs to the task (git commit -s). A file that does not belong (a stray file, local settings, a secret) is not committed: name it in your final message.",
+    `2. Call ${t("pr_get")}. If there is no pull request, call ${t("pr_open")}${s.base ? ` with base "${s.base}"` : ""}${s.draft === false ? " and draft false" : ""}, a title and a description in ${s.language ?? "en"}: what changed and why, how it was tested, what is left out. If there is one, call ${t("pr_push")}, and ${t("pr_update")} when its description no longer says what the branch does.`,
+  ];
+  if (s.wait_ci !== false) {
+    lines.push(
+      `3. The engine waits for CI on your commit after you complete the step. If it is red you get the step back with the failed checks: read them with ${t("ci_logs")}, fix the cause, commit, ${t("pr_push")}, and complete the step again. Use ${t("ci_rerun")} only for a failure your code does not cause.`,
+    );
+  }
+  lines.push("Give the link to the pull request in your final message.");
+  return lines.join("\n");
+}
+
+/** The checks that close `github.pr`: the engine's own, about the run's branch and `HEAD`. */
+function prChecks(ctx: StepContext<PrSettings>): CheckSpec[] {
+  const s = ctx.settings;
+  const checks: CheckSpec[] = [{ kind: "pr_current", params: s.base ? { base: s.base } : {} }];
+  if (s.wait_ci !== false) {
+    checks.push({
+      kind: "ci_green",
+      params: { require: s.ci_require ?? "required", no_ci: s.no_ci ?? "pass" },
+      max_rounds: s.max_fix_rounds ?? 3,
+    });
+  }
+  return checks;
+}
+
+/** What the agent is told after a check failed: the reasons, and which tool to read the failure with. */
+function prOnFail(ctx: StepFailContext<PrSettings>): string {
+  const lines = ctx.failures.map((f) => `- ${f.kind}: ${f.reason}`);
+  const ci = ctx.failures.some((f) => f.kind === "ci_green");
+  lines.push(
+    ci
+      ? `Read the failed checks with ${ctx.tool("ci_logs")}, fix the cause, commit, push with ${ctx.tool("pr_push")} and complete the step again.`
+      : `Bring the pull request in line (${ctx.tool("pr_get")} says where it stands), push with ${ctx.tool("pr_push")} and complete the step again.`,
+  );
+  return lines.join("\n");
+}
+
+/**
+ * The methods of a surface with the call's `ctx` read first (it is the last argument of each): the options and the
+ * project are the call's in api 2.
+ */
+function withContext<T extends object>(
+  impl: T,
+  methods: readonly string[],
+  before: (ctx: unknown) => void,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const name of methods) {
+    const fn = (impl as Record<string, unknown>)[name];
+    if (typeof fn !== "function") continue;
+    // Async, so a refusal of the options is the call's rejection, never a throw at the caller.
+    out[name] = async (...args: unknown[]) => {
+      before(args[args.length - 1]);
+      return await (fn as (...a: unknown[]) => unknown).apply(impl, args);
+    };
+  }
+  return out;
+}
+
+const TRACKER_METHODS = [
+  "resolveKey",
+  "schema",
+  "create",
+  "get",
+  "list",
+  "update",
+  "verify",
+  "queryFields",
+  "queryValues",
+  "count",
+];
+const CODE_HOST_METHODS = [
+  "resolveRepo",
+  "defaultBranch",
+  "findPr",
+  "openPr",
+  "getPr",
+  "updatePr",
+  "checks",
+  "failedLogs",
+  "rerunFailed",
+  "ready",
+  "merge",
+];
+
 export default {
-  setup(host) {
-    const gh = new GitHub(host);
-    host.tasks.provide(new IssueTracker(gh, host));
-    host.code.provide(new CodeHost(gh));
+  setup(host: PluginHost) {
+    const gh = new GitHub();
+    const tracker = new IssueTracker(gh);
+    const code = new CodeHost(gh);
+    const prs = new RunPullRequests(gh, code, host.storageDir);
+    host.tasks.provide(
+      withContext(tracker, TRACKER_METHODS, (ctx) =>
+        tracker.configure(ctx as TrackerContext),
+      ) as never,
+    );
+    host.code.provide(
+      withContext(code, CODE_HOST_METHODS, (ctx) =>
+        gh.configure((ctx as { options?: unknown } | undefined)?.options),
+      ),
+    );
+    host.tools.handle("pr_get", (_input, ctx) => prs.get(ctx));
+    host.tools.handle("pr_open", (input, ctx) => prs.open(input as never, ctx));
+    host.tools.handle("pr_update", (input, ctx) => prs.update(input as never, ctx));
+    host.tools.handle("pr_push", (_input, ctx) => prs.pushHead(ctx));
+    host.tools.handle("ci_status", (_input, ctx) => prs.ciStatus(ctx));
+    host.tools.handle("ci_logs", (input, ctx) => prs.ciLogs(input as never, ctx));
+    host.tools.handle("ci_rerun", (_input, ctx) => prs.ciRerun(ctx));
+    host.steps.define(
+      "pr",
+      agentStep({
+        prompt: (ctx) => prPrompt(ctx as StepContext<PrSettings>),
+        checks: (ctx) => prChecks(ctx as StepContext<PrSettings>),
+        onFail: (ctx) => prOnFail(ctx as StepFailContext<PrSettings>),
+      }),
+    );
   },
 } satisfies KodelPlugin;

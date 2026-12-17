@@ -85,18 +85,48 @@ Its policies (who creates tasks there, who moves them, which start on their own)
   the node's sign-in (`docs/daemon.md`, "Connect GitHub"); without it the source has no issue fields.
 - **Code host**: pull requests, their checks and merges (below) for every remote on `github.com`, with no source to
   add: when no trusted plugin of the project names the host of a remote, the bundled one serves `github.com`.
-- It uses the node's GitHub sign-in at every request (`credentials: ["github"]`), sent only to the API's own origin.
-  Options: `api_url` and `web_host` for a GitHub Enterprise server; `api_url` must be an `https` address, and a source
-  with options needs the person's trust (above).
+- It is a plugin of api 2: it runs on Node 25 or later in the node's sandbox, like every plugin of api 2 (an older
+  Node refuses to start it and says which to install). Every request is `fetch(url, { auth: "github" })`: the node sets
+  its GitHub sign-in, to GitHub's hosts only, and the plugin never holds the token. Options: `api_url` and `web_host`
+  for a GitHub Enterprise server; `api_url` must be an `https` address (its host is in `permissions.network`), and a
+  source with options needs the person's trust (above). The node's sign-in goes to an Enterprise host only once the
+  node lists it among its GitHub hosts.
 - Added as a task source like any plugin, with `builtin:github` for its place: `kodel plugin add builtin:github
   --prefix GH`, or the folder `builtin:github` in the window's add form.
+- **The pull request of a run** (tools and the step `github.pr`): the same plugin served as a connector of the node,
+  `kodel connector add github --plugin builtin:github`, approved (`kodel connector approve github`) and granted to the
+  project (`kodel connector grant github`): the person's commands. Its id is kodel's own: only the folder kodel ships
+  may take it. Then a pipeline names the step:
+
+  ```yaml
+  - slug: pr
+    kind: github.pr
+    push: true            # the step's tools push the run's branch
+    settings: { base: main, wait_ci: true, max_fix_rounds: 3 }
+  ```
+
+  The agent of the step gets `github__pr_get`, `github__pr_open`, `github__pr_update`, `github__pr_push`,
+  `github__ci_status`, `github__ci_logs` and `github__ci_rerun` (explicit tools: given to this step, not to every step).
+  They work on the run's branch of its first working copy only: no merge, no close, no change of base, labels or
+  reviewers. `pr_open` and `pr_push` push a clean working copy only; `ci_rerun` runs the failed checks of one commit
+  twice at most. The step is closed by the engine's own checks, `pr_current` (the pull request is open into the base
+  and points at the run's `HEAD`) and, with `wait_ci`, `ci_green` (CI is green on that commit, with `max_fix_rounds`
+  rounds to fix it), never by the agent's word. Settings: `base`, `draft`, `wait_ci`, `max_fix_rounds`, `ci_require`
+  (`required` or `all`), `no_ci` (`pass` or `fail`), `language` (of the pull request's text).
+- **In the run's card**: the plugin's view `pr` (`ui.views`, `placement: run.section`, `block: pull_request`) shows the
+  pull requests its tools opened in the run, each with its state (draft, open, merged, closed), its review and its CI
+  (passing, running, failing with the failing checks), and links to GitHub. The node reads them from the run's journal
+  (each tool's answer is kept with its call, `plugin_call.result`) and asks the code host for their state now, kept
+  half a minute (`GET /v1/projects/{id}/runs/{run}/views`). A pull request the host cannot be asked about is shown as the
+  run last saw it, and says so.
 
 ## The code host surface
 
 A plugin may serve a **code host** beside a tracker, or alone: `"code": { "hosts": ["github.com"] }` in its manifest
 names the hosts of the remotes it serves, and `host.code.provide(impl)` registers the methods of the contract
-`CodeHost` (`packages/pipeline-core/src/code.ts`): `resolveRepo`, `defaultBranch`, `findPr`, `openPr`, `getPr`,
-`checks` (every check of a commit, each with `required` from the branch's protection and rulesets, and
+`CodeHost` (`packages/pipeline-core/src/code.ts`, contract 2): `resolveRepo`, `defaultBranch`, `findPr`, `openPr`,
+`getPr` (with the pull request's `title` and the reviews' decision, `review`, when the host says them), `updatePr`
+(its title or body only; contract 2, and a code host without it still starts), `checks` (every check of a commit, each with `required` from the branch's protection and rulesets, and
 `required_known: false` when those cannot be read), `failedLogs` (the tail of each failed check's log, 64 KB at
 most), `rerunFailed`, `ready` and `merge` (of exactly `expect_head_sha`: a head that moved is refused, never merged).
 `host.project.repos` lists the git remotes of the project's checkout, so a plugin needs no option to name its

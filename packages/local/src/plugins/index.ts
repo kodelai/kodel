@@ -24,6 +24,7 @@ export * from "./run-context";
 export * from "./run-exec";
 export * from "./run-fs";
 export * from "./run-host";
+export * from "./run-views";
 export * from "./scaffold";
 export * from "./step-runner";
 export * from "./steps";

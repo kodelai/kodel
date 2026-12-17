@@ -214,7 +214,7 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
     .option("--url <url>", "an HTTP MCP server (Streamable HTTP, or SSE)")
     .option(
       "--plugin <folder>",
-      "the folder of a plugin whose tools surface is the connector (your own tools), or a version of one developed on the node: plugin:<id>@v<N>",
+      "the folder of a plugin whose tools surface is the connector (your own tools), a version of one developed on the node (plugin:<id>@v<N>), or one kodel ships (builtin:github)",
     )
     .option("--option <name=value>", "an option of the plugin; repeat for more", collect)
     .option(
@@ -290,7 +290,9 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
               ? {
                   kind: "plugin",
                   from:
-                    plugin.startsWith("~/") || PLUGIN_VERSION_REF.test(plugin)
+                    plugin.startsWith("~/") ||
+                    plugin.startsWith("builtin:") ||
+                    PLUGIN_VERSION_REF.test(plugin)
                       ? plugin
                       : resolve(plugin),
                   ...(Object.keys(options).length ? { options } : {}),

@@ -4053,6 +4053,8 @@ export class LocalRun {
     durationMs: number;
     effects: CallEffects;
     readOnly?: boolean;
+    /** What the tool answered, as data: kept for the plugin's view of the run. */
+    result?: unknown;
   }): Promise<void> {
     const action = isAction(input.effects);
     await this.notePlugin({
@@ -4070,6 +4072,7 @@ export class LocalRun {
       pushed: input.effects.pushed,
       action,
       ...(input.readOnly === true && action ? { read_only_broken: true } : {}),
+      ...(input.result === undefined ? {} : { result: input.result }),
     });
   }
 

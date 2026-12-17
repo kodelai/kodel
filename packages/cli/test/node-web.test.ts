@@ -168,6 +168,35 @@ async function wordyApi(project: string, text: string, done: string[] = []): Pro
     sessions: async () => ({ sessions: [session("r_1", `run ${text}`)], proposals: 0 }),
     detail: async () => detail,
     diff: async () => ({ kind: "text", text: `@@ -1,1 +1,1 @@\n-a\n+${text}\n`, truncated: false }),
+    // The pull requests of the run (plugin api part 10): a title came from outside, and is redacted like the rest.
+    runViews: async () => [
+      {
+        plugin: "github",
+        id: "pr",
+        placement: "run.section",
+        title: "Pull requests",
+        block: "pull_request",
+        data: {
+          pull_requests: [
+            {
+              repo: "acme/app",
+              host: "github.com",
+              number: 7,
+              url: "https://github.com/acme/app/pull/7",
+              title: `pr ${text}`,
+              state: "open",
+              ci: {
+                state: "failing",
+                total: 1,
+                failing: [{ name: "test", required: true }],
+                pending: 0,
+              },
+              live: true,
+            },
+          ],
+        },
+      },
+    ],
     tasks: async () => tasks,
     task: async () => card,
     addTaskComment: async (key) => {
@@ -277,6 +306,7 @@ describe("jegn the node's /v1 API", () => {
         "/runs",
         "/runs/r_1",
         "/runs/r_1/diff?path=a.ts",
+        "/runs/r_1/views",
         "/tasks",
         "/tasks/T-1",
         "/runs/r_1/agent",
@@ -529,6 +559,7 @@ describe("jegn the node's /v1 API", () => {
       "GET /v1/projects/{id}/runs device",
       "GET /v1/projects/{id}/runs/{run} device",
       "GET /v1/projects/{id}/runs/{run}/diff device",
+      "GET /v1/projects/{id}/runs/{run}/views device",
       "GET /v1/projects/{id}/runs/{run}/feed device",
       "GET /v1/projects/{id}/runs/{run}/feed/events device",
       "GET /v1/projects/{id}/runs/{run}/ask device",

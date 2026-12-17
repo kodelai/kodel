@@ -20,3 +20,4 @@ export * from "./runtime";
 export * from "./steps";
 export * from "./trust";
 export * from "./versions";
+export * from "./views";

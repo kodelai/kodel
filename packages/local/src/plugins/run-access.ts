@@ -104,11 +104,19 @@ export async function runInfoOf(binding: RunBinding): Promise<RunInfo> {
       )?.stdout
         .toString()
         .trim();
+      const url = (
+        await gitIn(r.dir, ["remote", "get-url", "origin"]).catch(() => undefined)
+      )?.stdout
+        .toString()
+        .trim();
+      // A credential kept in a url is the checkout's, never the plugin's.
+      const remote = url?.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]*@/i, "$1");
       return {
         name: r.name,
         ...(r.branch === undefined ? {} : { branch: r.branch }),
         ...(r.base === undefined ? {} : { base: r.base }),
         ...(head === undefined || head === "" ? {} : { head }),
+        ...(remote === undefined || remote === "" ? {} : { remote }),
       };
     }),
   );

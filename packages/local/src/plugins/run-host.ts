@@ -144,6 +144,7 @@ export const runWireOf = (info: RunInfo): RunWire => ({
     branch: r.branch ?? "",
     base: r.base ?? "",
     head: r.head ?? "",
+    ...(r.remote === undefined ? {} : { remote: r.remote }),
   })),
 });
 

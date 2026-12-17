@@ -25,6 +25,8 @@ export interface PluginToolCallRecord {
   effects: CallEffects;
   /** The manifest declares the tool `read_only`. */
   readOnly: boolean;
+  /** What the tool answered, as data (the JSON of its text part), when it answered one. */
+  result?: unknown;
 }
 
 /**

@@ -7,8 +7,8 @@
 import { KodelError } from "./errors";
 import type { CallOptions } from "./tasks";
 
-/** The version of the code host contract; a plugin's code host is written for it. */
-export const CODE_CONTRACT = 1;
+/** The version of the code host contract; a plugin's code host is written for it. 2 adds `updatePr`. */
+export const CODE_CONTRACT = 2;
 
 /** A repository on a code host: `github.com`, `kodelai`, `kodel`. */
 export interface RepoRef {
@@ -28,6 +28,19 @@ export interface PullRequest {
   /** `null` while the host has not computed it yet. */
   mergeable: boolean | null;
   merged_sha?: string;
+  /** The title, when the host says it (contract 2). */
+  title?: string;
+  /** What the reviews decided, when the host keeps a decision (contract 2). */
+  review?: ReviewDecision;
+}
+
+export const REVIEW_DECISIONS = ["approved", "changes_requested", "review_required"] as const;
+export type ReviewDecision = (typeof REVIEW_DECISIONS)[number];
+
+/** What `updatePr` changes: only the text of a pull request, never its base, state or labels. */
+export interface PullRequestPatch {
+  title?: string;
+  body?: string;
 }
 
 export const CHECK_STATUSES = ["queued", "in_progress", "completed"] as const;
@@ -71,7 +84,7 @@ export interface NewPullRequest {
 }
 
 export interface CodeHost {
-  readonly contract: 1;
+  readonly contract: 2;
   /** The repository a remote url names, or undefined when it is not on this host. */
   resolveRepo(remoteUrl: string, o: CallOptions): Promise<RepoRef | undefined>;
   defaultBranch(repo: RepoRef, o: CallOptions): Promise<string>;
@@ -79,6 +92,13 @@ export interface CodeHost {
   findPr(repo: RepoRef, headRef: string, o: CallOptions): Promise<PullRequest | undefined>;
   openPr(repo: RepoRef, input: NewPullRequest, o: CallOptions): Promise<PullRequest>;
   getPr(repo: RepoRef, number: number, o: CallOptions): Promise<PullRequest | undefined>;
+  /** Change the title or the body of a pull request (contract 2). */
+  updatePr(
+    repo: RepoRef,
+    number: number,
+    patch: PullRequestPatch,
+    o: CallOptions,
+  ): Promise<PullRequest>;
   /** Every check of a commit; `required_known: false` when the host would not say which are required. */
   checks(
     repo: RepoRef,
@@ -110,6 +130,7 @@ export const CODE_METHODS = [
   "findPr",
   "openPr",
   "getPr",
+  "updatePr",
   "checks",
   "failedLogs",
   "rerunFailed",
@@ -200,7 +221,11 @@ export function readPullRequest(v: unknown, plugin?: string): PullRequest {
     typeof v.draft !== "boolean" ||
     (v.state !== "open" && v.state !== "closed" && v.state !== "merged") ||
     !(v.mergeable === null || typeof v.mergeable === "boolean") ||
-    (v.merged_sha !== undefined && (typeof v.merged_sha !== "string" || !SHA.test(v.merged_sha)))
+    (v.merged_sha !== undefined && (typeof v.merged_sha !== "string" || !SHA.test(v.merged_sha))) ||
+    (v.title !== undefined && typeof v.title !== "string") ||
+    (v.review !== undefined &&
+      v.review !== null &&
+      !(REVIEW_DECISIONS as readonly unknown[]).includes(v.review))
   ) {
     throw bad("a pull request that cannot be read", plugin);
   }
@@ -215,6 +240,8 @@ export function readPullRequest(v: unknown, plugin?: string): PullRequest {
     mergeable: v.mergeable,
   };
   if (typeof v.merged_sha === "string") pr.merged_sha = v.merged_sha;
+  if (typeof v.title === "string") pr.title = v.title.slice(0, 512);
+  if (typeof v.review === "string") pr.review = v.review as ReviewDecision;
   return pr;
 }
 

@@ -29,6 +29,7 @@ import { Icon } from "./icons";
 import { BlockView, blocksOf, Markdown } from "./md";
 import { QuestionPin } from "./question-answer";
 import { commentsQuestion } from "./review-model";
+import { RunPluginSections } from "./run-views";
 import { RestartButton } from "./start";
 import { TaskLinkDialog, type TaskLinkOps } from "./task-link";
 import { AgentTimeline, Entries } from "./timeline";
@@ -1274,6 +1275,12 @@ export function RunScreen(props: {
       {detail ? (
         <>
           <Lead s={session} d={detail} picked={picked} />
+
+          <RunPluginSections
+            runId={id}
+            project={props.project}
+            live={session?.status === "running"}
+          />
 
           {detail.changedAfterChecks.length > 0 ? (
             <div class="warn-line">

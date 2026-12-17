@@ -42,12 +42,15 @@ const CODE_METHODS = [
   "findPr",
   "openPr",
   "getPr",
+  "updatePr",
   "checks",
   "failedLogs",
   "rerunFailed",
   "ready",
   "merge",
 ];
+/** Contract 2 adds `updatePr`; a code host written for contract 1 still starts, and that one call is refused. */
+const CODE_OPTIONAL = ["updatePr"];
 const MAX_LINE = 4 * 1024 * 1024;
 
 // stdout is the protocol. Everything the plugin prints goes to stderr, which Kodel keeps as its log;
@@ -596,7 +599,7 @@ function checkProvided(surfaces: string[]): void {
     }
   }
   if (surfaces.includes("code")) {
-    const missing = CODE_METHODS.filter((m) => !code.has(m));
+    const missing = CODE_METHODS.filter((m) => !code.has(m) && !CODE_OPTIONAL.includes(m));
     if (missing.length > 0) {
       throw Object.assign(new Error(`the code host does not provide ${missing.join(", ")}`), {
         code: "PLUGIN_INVALID",

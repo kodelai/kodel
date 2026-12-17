@@ -48,6 +48,7 @@ export interface FakePull {
   merge_commit_sha: string | null;
   mergeable: boolean | null;
   html_url: string;
+  requested_reviewers?: { login: string }[];
 }
 
 export interface FakeGitHubState {
@@ -64,6 +65,8 @@ export interface FakeGitHubState {
   workflowRuns: Record<string, Json[]>;
   jobLogs: Record<string, string>;
   reruns: string[];
+  /** The reviews of a pull request, by its number, as GitHub lists them. */
+  reviews: Record<number, { user: { login: string }; state: string }[]>;
   /** A path prefix that answers 403 with a used-up rate limit. */
   rateLimited?: string;
   /** The answer of the merge endpoint, when a test wants another than a merge. */
@@ -106,6 +109,8 @@ export function setIssueField(
 
 export interface FakeGitHub {
   url: string;
+  /** Answer one request as the server does: for a plugin run in this process (`createTestHost`). */
+  handle(req: Request): Promise<Response>;
   token: string | undefined;
   state: FakeGitHubState;
   reset(): void;
@@ -125,6 +130,7 @@ const fresh = (): FakeGitHubState => ({
   workflowRuns: {},
   jobLogs: {},
   reruns: [],
+  reviews: {},
   issueTypes: [
     { id: 1, name: "Bug", description: "Something is broken", is_enabled: true },
     { id: 2, name: "Feature", description: null, is_enabled: true },
@@ -165,16 +171,18 @@ const json = (status: number, body: unknown, headers: Record<string, string> = {
 
 const notFound = () => json(404, { message: "Not Found" });
 
-export function startFakeGitHub(): FakeGitHub {
+/** `serve: false`: no server, only `handle` (a plugin run in this process; no port to open). */
+export function startFakeGitHub(o: { serve?: boolean } = {}): FakeGitHub {
   const fake: FakeGitHub = {
     url: "",
+    handle: async () => notFound(),
     token: "gho_first_token_value",
     state: fresh(),
     reset() {
       fake.state = fresh();
     },
     stop() {
-      server.stop(true);
+      server?.stop(true);
     },
   };
 
@@ -385,6 +393,15 @@ export function startFakeGitHub(): FakeGitHub {
       const pr = s.pulls.find((p) => p.number === Number(m?.[1]));
       return pr ? json(200, pr) : notFound();
     }
+    if (m && req.method === "PATCH") {
+      const pr = s.pulls.find((p) => p.number === Number(m?.[1]));
+      if (!pr) return notFound();
+      if (typeof body?.title === "string") pr.title = body.title;
+      if (typeof body?.body === "string") pr.body = body.body;
+      return json(200, pr);
+    }
+    m = /^\/pulls\/(\d+)\/reviews$/.exec(rest);
+    if (m && req.method === "GET") return json(200, paged(s.reviews[Number(m[1])] ?? []));
     m = /^\/pulls\/(\d+)\/merge$/.exec(rest);
     if (m && req.method === "PUT") {
       const pr = s.pulls.find((p) => p.number === Number(m?.[1]));
@@ -457,7 +474,9 @@ export function startFakeGitHub(): FakeGitHub {
     return notFound();
   };
 
-  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: handle });
-  fake.url = `http://127.0.0.1:${server.port}`;
+  const server =
+    o.serve === false ? undefined : Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: handle });
+  fake.url = server === undefined ? "https://api.github.com" : `http://127.0.0.1:${server.port}`;
+  fake.handle = handle;
   return fake;
 }

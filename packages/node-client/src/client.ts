@@ -96,6 +96,7 @@ import type {
   RepositoryView,
   RestartResultView,
   RunLinkView,
+  RunPluginView,
   RunStopView,
   SelectConditionView,
   ServeStartRule,
@@ -976,6 +977,12 @@ export function createNodeClient(options: NodeClientOptions) {
         `${run(id, options.project)}/diff?${q.toString()}`,
       ).then((r) => r.diff);
     },
+    /**
+     * The views plugins add to the run's card (`ui.views`, plugin api part 10): today a section drawn by a block of the
+     * window, the pull requests of the run with their state and CI.
+     */
+    runViews: (id: string, project?: string) =>
+      call<{ views: RunPluginView[] }>("GET", `${run(id, project)}/views`).then((r) => r.views),
     addComment: (id: string, node: string, attempt: number, c: Comment, project?: string) =>
       call<{ ok: true }>("POST", `${run(id, project)}/comments`, { node, attempt, ...c }),
     deleteComment: (id: string, node: string, attempt: number, index: number, project?: string) =>

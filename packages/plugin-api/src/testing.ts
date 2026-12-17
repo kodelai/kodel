@@ -148,6 +148,8 @@ export interface TestHostOptions {
   /** The prefix of the task source (`ABC` of `ABC-12`). */
   prefix?: string;
   storageDir?: string;
+  /** The plugin ships inside kodel: its id may be one kodel keeps for itself (`github`). For kodel's own tests. */
+  bundled?: boolean;
   /** A request this answers `true` for passes without the `network` check (loopback in `kodel plugin test`). */
   allowRequest?(url: URL): boolean;
   /** Each decision on a permission, as it is made. */
@@ -224,6 +226,8 @@ export interface TestHost {
   callTasks(method: string, ...args: unknown[]): Promise<unknown>;
   /** Whether the plugin provided a tracker. */
   readonly hasTracker: boolean;
+  /** One method of the code host (`code`, Kodel's own plugins), with the call's `ctx`. */
+  callCode(method: string, ...args: unknown[]): Promise<unknown>;
   /** Every request the plugin made, after the permission check, with the headers Kodel set. */
   readonly requests: Request[];
   readonly log: string[];
@@ -352,6 +356,7 @@ export async function createTestHost(
 ): Promise<TestHost> {
   const manifest = parseManifest(
     typeof o.manifest === "string" ? o.manifest : JSON.stringify(o.manifest),
+    { bundled: o.bundled === true },
   );
   if (manifest.api !== 2) {
     throw invalid(`createTestHost runs plugins of api 2; this manifest is api ${manifest.api}`);
@@ -380,6 +385,7 @@ export async function createTestHost(
   const steps = new Map<string, AgentStep>();
   let dynamicFn: ((ctx: ProjectContext) => unknown) | undefined;
   let tracker: Record<string, unknown> | undefined;
+  let codeHost: Record<string, unknown> | undefined;
   let dynamicCalls = new Map<string, DynamicTool>();
   let setupDone = false;
 
@@ -693,6 +699,15 @@ export async function createTestHost(
         tracker = t as Record<string, unknown>;
       },
     },
+    code: {
+      provide(c: unknown) {
+        if (manifest.code === undefined)
+          throw invalid("code.provide: the manifest does not declare code");
+        if (codeHost !== undefined) throw invalid("code.provide is called twice");
+        if (!isRecord(c) && typeof c !== "object") throw invalid("code.provide takes an object");
+        codeHost = c as Record<string, unknown>;
+      },
+    },
     permissions: {
       async check(req: PermissionRequest) {
         const c = checkParsed(manifest.permissions, req, { options });
@@ -760,6 +775,8 @@ export async function createTestHost(
       issues.push(`step "${s.name}" is not defined (host.steps.define)`);
   if (manifest.dynamic_tools === true && dynamicFn === undefined)
     issues.push("dynamic_tools is declared but setup does not call host.tools.dynamic");
+  if (manifest.code !== undefined && codeHost === undefined)
+    issues.push("code is declared but setup does not call host.code.provide");
   if (manifest.tasks !== undefined) {
     if (tracker === undefined)
       issues.push("tasks is declared but setup does not call host.tasks.provide");
@@ -995,6 +1012,14 @@ export async function createTestHost(
         });
         return fn.call(t, ...args, ctx);
       });
+    },
+    async callCode(method, ...args) {
+      const c = codeHost as unknown as Record<string, ((...a: unknown[]) => unknown) | undefined>;
+      const fn = c?.[method];
+      if (typeof fn !== "function") throw invalid(`the code host has no method ${method}`);
+      return await call(LIMITS.tool_timeout_s * 1000, `code.${method}`, (signal) =>
+        fn.call(c, ...args, callCtx(signal)),
+      );
     },
     requests,
     log,

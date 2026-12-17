@@ -11848,3 +11848,94 @@ body:has(.ws.phone) {
 .pp-kv .pp-code {
   font-size: 12px;
 }
+
+/* sections plugins add to a run's card (ui.views, plugin api part 10): the pull_request block */
+.pv-section {
+  border-bottom: 1px solid var(--line);
+}
+.pv-pr {
+  padding: 10px 16px 12px;
+  border-top: 1px solid var(--line);
+}
+.pv-section .sub-head + .pv-pr {
+  border-top: none;
+}
+.pv-pr-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+.pv-pr-title {
+  font-weight: 600;
+  color: var(--text);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.pv-pr-title:hover {
+  text-decoration: underline;
+}
+.pv-pr-label {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 13px;
+}
+.pv-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.pv-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--band);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.pv-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.pv-badge.t-ok .pv-dot {
+  background: var(--ok);
+}
+.pv-badge.t-bad .pv-dot {
+  background: var(--bad);
+}
+.pv-badge.t-wait .pv-dot {
+  background: var(--wait);
+}
+.pv-badge.t-run .pv-dot {
+  background: var(--run);
+}
+.pv-failing {
+  margin: 8px 0 0;
+  padding: 0 0 0 18px;
+  font-size: 14px;
+}
+.pv-failing li {
+  margin: 2px 0;
+  overflow-wrap: anywhere;
+}
+.pv-failing a {
+  color: var(--bad);
+}
+.pv-required {
+  margin-left: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.pv-note {
+  margin: 8px 0 0;
+  color: var(--wait);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}

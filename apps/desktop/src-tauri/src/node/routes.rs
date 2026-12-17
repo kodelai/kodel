@@ -179,6 +179,7 @@ pub const ROUTES: &[Route] = &[
     json("GET", "/v1/projects/{id}/runs"),
     json("GET", "/v1/projects/{id}/runs/{run}"),
     json("GET", "/v1/projects/{id}/runs/{run}/diff"),
+    json("GET", "/v1/projects/{id}/runs/{run}/views"),
     // The run's feed (`@kodel-ai/run-feed`), as the task screen follows a run: its rail and agent sessions, and its
     // stream.
     json("GET", "/v1/projects/{id}/runs/{run}/feed"),
