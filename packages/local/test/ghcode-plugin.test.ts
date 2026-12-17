@@ -25,7 +25,7 @@ import {
 } from "../src";
 import { ProjectSecrets } from "../src/project-secrets";
 import { type FakeGitHub, startFakeGitHub } from "./helpers/fake-github";
-import { describe25 } from "./helpers/node25";
+import { describe26 } from "./helpers/node26";
 import { HOST_SCRIPT, writePlugin } from "./helpers/plugins";
 
 const PROJECT = "projects/gh";
@@ -99,7 +99,7 @@ async function failure(work: Promise<unknown>): Promise<KodelError> {
   throw new Error("did not fail");
 }
 
-describe25("the bundled GitHub tracker", () => {
+describe26("the bundled GitHub tracker", () => {
   for (const c of taskAdapterContract(async () => {
     fake.reset();
     const adapter = await tracker();
@@ -202,7 +202,7 @@ describe25("the bundled GitHub tracker", () => {
   }, 30_000);
 });
 
-describe25("the bundled GitHub code host", () => {
+describe26("the bundled GitHub code host", () => {
   test("ghcode_pull_request_opened_found_and_made_ready", async () => {
     fake.reset();
     const h = await codeHost();
@@ -382,7 +382,7 @@ describe("the bundled plugin is part of kodel", () => {
   });
 });
 
-describe25("openCodeHost", () => {
+describe26("openCodeHost", () => {
   test("ghcode_open_code_host_picks_the_plugin_of_the_remote_host", async () => {
     const e = env();
     const place = await pluginPlace(root, e);

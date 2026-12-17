@@ -340,7 +340,8 @@ over SSH (`src/node/ssh-wizard.tsx`, `src-tauri/src/node/ssh.rs`, `src-tauri/src
    pair this app with it. Trusting a host key stays a dialog of the app's own, and only for a key `ssh` does not know:
    a changed key is refused before anything is shown): one program of the app
    (`INSTALL_SCRIPT`), run with `sh -s` over SSH, whose only inputs are variables of checked values. It installs Node
-   in `~/.kodel-node` when the server has none from 22.19 on (the tarball of nodejs.org, checked against the hash in
+   in `~/.kodel-node` when the server has none from 26 on (Node 26 LTS, which plugins of api 2 need; kodel itself would
+   run on 22.19) (the tarball of nodejs.org, checked against the hash in
    the app's `kodel-bundle.json`; never in the state base `~/.kodel`, which the agents' sandbox closes), kodel with npm
    into `~/.kodel-npm` (the app's own version; a development build installs the newest `alpha`, and a debug build, as `tauri dev`
    makes it, the kodel of its own checkout: it packs `packages/cli` (`npm pack` of its `dist`, which `bun run build`
@@ -409,7 +410,9 @@ person needs no Node of their own. `bun run build` passes `src-tauri/tauri.bundl
 
 ```
 kodel/
-  bin/kodel        the launcher: follows a link back to itself, then `exec bin/node lib/kodel.js "$@"`
+  bin/kodel        the launcher: follows a link back to itself, sets `KODEL_NODE` to bin/node unless it is set,
+                   puts bin/ last on `PATH` (the sandbox opens the program folders of `PATH`), then
+                   `exec bin/node lib/kodel.js "$@"`
   bin/node         Node, from the official release tarball
   lib/kodel.js     the single-file build of packages/cli (`bun run build` there), and kodel-hook.js
   lib/package.json `"type": "module"`
@@ -418,7 +421,9 @@ kodel/
   manifest.json    the target, the versions and where each piece came from
 ```
 
-- **Node** is the version pinned in `kodel-bundle.json` (now 24.23.0, an LTS line; kodel needs >= 22.19),
+- **Node** is the version pinned in `kodel-bundle.json` (now 26.15.0, Node 26 LTS; kodel needs >= 22.19, and plugins
+  of api 2 need Node 26 LTS, `docs/plugins.md`: the launcher points `KODEL_NODE` at this Node, so the plugin processes
+  of the app's kodel and of the daemon it starts run on it whatever `node` is on the person's `PATH`),
   for the Rust target being built (`TAURI_ENV_TARGET_TRIPLE`, else the host): `aarch64`/`x86_64` of
   `apple-darwin` and `unknown-linux-gnu`. The `.tar.gz` comes from `nodejs.org/dist` and must match the sha256
   pinned there; the hashes are taken once from the release's `SHASUMS256.txt` (check its signature) and never
@@ -430,8 +435,10 @@ kodel/
   through `createRequire(import.meta.url)`, that is in `lib/node_modules`, as an npm install would.
 - Downloads are kept in `apps/desktop/.cache/downloads` (or `KODEL_DESKTOP_DOWNLOADS`) and checked again on every
   use; CI caches that folder.
-- **Size**: about 120 MB more unpacked (Node 117 MB, kodel.js 3.7 MB, node-pty 0.2 MB). Measured on arm64: the
-  `.app` is 124 MB, the deb 46 MB, the AppImage 114 MB (it also carries the WebKitGTK libraries).
+- **Size**: about 145 MB more unpacked (Node 141 MB, kodel.js 3.7 MB, node-pty 0.2 MB). Measured on arm64 with Node
+  24: the `.app` was 124 MB, the deb 46 MB, the AppImage 114 MB (it also carries the WebKitGTK libraries). Node 26
+  adds about 24.5 MB unpacked to that (its darwin-arm64 binary is 147.3 MB against 122.8 MB) and about 5 MB to a
+  download (its tarball is 58.4 MB against 53.2 MB; the binary gzipped, 44.7 MB against 39.4 MB).
 
 To move Node up: change `node.version` and the four hashes in `kodel-bundle.json` and say so in the release
 notes. The smoke check runs the bundled kodel, so a Node that cannot run it fails there.

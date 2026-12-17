@@ -113,7 +113,7 @@ export interface PluginStatus {
   changed?: ("code" | "manifest" | "config")[];
   problem?: { code: string; message: string };
   summary?: TrustSummary;
-  /** The plugin api of its manifest: 2 needs Node 25+ (`kodel plugin doctor` says so). */
+  /** The plugin api of its manifest: 2 needs Node 26 LTS (`kodel plugin doctor` says so). */
   api?: number;
   record?: TrustRecord;
   /** For each variable the manifest declares: whether the node's secret store holds it. */

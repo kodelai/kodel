@@ -26,7 +26,7 @@ import { pullRequestsOf } from "../src/host";
 import { ProjectSecrets } from "../src/project-secrets";
 import { HARDENED_GIT } from "../src/workspace-clones";
 import { type FakeGitHub, startFakeGitHub } from "./helpers/fake-github";
-import { describe25 } from "./helpers/node25";
+import { describe26 } from "./helpers/node26";
 import { HOST_SCRIPT } from "./helpers/plugins";
 
 const PROJECT = "projects/gh";
@@ -142,7 +142,7 @@ const remoteHead = (bare: string, ref: string) => {
   }
 };
 
-describe25("ghcode: the code host runner", () => {
+describe26("ghcode: the code host runner", () => {
   test("ghcode_pr_node_pushes_run_branch_only_and_opens_a_draft", async () => {
     fake.reset();
     const c = checkout();

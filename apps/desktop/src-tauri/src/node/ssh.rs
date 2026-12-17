@@ -619,8 +619,9 @@ step node run "Node.js"
 need_node=1
 v=$(node --version 2>/dev/null | sed 's/^v//')
 if [ -n "$v" ]; then
-  major=${v%%.*}; rest=${v#*.}; minor=${rest%%.*}
-  if [ "$major" -gt 22 ] || { [ "$major" -eq 22 ] && [ "$minor" -ge 19 ]; }; then need_node=0; fi
+  major=${v%%.*}
+  # Node 26 LTS: plugins of api 2 need it (docs/plugins.md), and ~/.kodel-node comes first on the unit's PATH.
+  if [ "$major" -ge 26 ]; then need_node=0; fi
 fi
 if [ "$need_node" = 1 ]; then
   case $(uname -m) in

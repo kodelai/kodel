@@ -107,6 +107,11 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      # Node 26 LTS for the tests of plugins of api 2, Node 22 for kodel itself (as the `test` job of ci.yml).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 26
+      - run: echo "KODEL_TEST_NODE26=$(command -v node)" >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -123,6 +128,8 @@ jobs:
       # The whole suite gates a release; an alpha build has had the CI of its pull request.
       - if: needs.plan.outputs.channel != 'alpha'
         run: bun test
+        env:
+          KODEL_REQUIRE_NODE26: "1"
 
   desktop:
     needs: [plan, check]

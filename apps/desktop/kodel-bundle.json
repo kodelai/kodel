@@ -1,12 +1,12 @@
 {
   "$comment": "The Node the desktop app carries (scripts/prepare-kodel.mjs). The hashes are those of SHASUMS256.txt of the release, pinned here so a download is checked against this file and never against what the server sends with it. To move up: change the version, copy the four lines for the .tar.gz files from https://nodejs.org/dist/v<version>/SHASUMS256.txt (after checking its signature), and say so in docs/desktop.md.",
   "node": {
-    "version": "24.23.0",
+    "version": "26.15.0",
     "sha256": {
-      "darwin-arm64": "fceeebf57c1f4f18aa6aa92114e60e3a55fa8a31210fffac52a2886b24a957c6",
-      "darwin-x64": "fea7684ed898b204119a840a8283e7062eb61c5a185c1965996d2ebfc36ef666",
-      "linux-arm64": "bf65da170e4379961830989f2ae8e56cc537797ff836568da955ea66a267a7fd",
-      "linux-x64": "87245483164e626bcc267117435d5642609c53df37a26cc51d9545cc9956b49a"
+      "darwin-arm64": "6de622de10ad1bd66a25d6d5d9cef09aafc9b9985a79e83dfa0d52f0c93be406",
+      "darwin-x64": "4cb7bb2d4757f21159359588d340a77df31c6055af4948e0891de910474f7f06",
+      "linux-arm64": "7fee839b2ac4e5f1ed4cf56c2e484b317e9ca8e06b7829fa10ba465a98251e67",
+      "linux-x64": "a531f5c08156828506cb0db029ef0ed4c4411482a2961763bcb1408ff2dbc0c0"
     }
   }
 }

@@ -82,6 +82,13 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      # Plugins of api 2 run on Node 26 LTS (docs/plugins.md): the tests that start one take it from
+      # KODEL_TEST_NODE26, and here they must run. Kodel itself stays on Node 22, its oldest target, which the next
+      # step puts first on PATH.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 26
+      - run: echo "KODEL_TEST_NODE26=$(command -v node)" >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -101,6 +108,8 @@ jobs:
           KODEL_REQUIRE_SOCKET: "1"
           # The onboarding end-to-end test (a real node, an empty folder, the window's six calls) must run, not skip.
           KODEL_REQUIRE_NODE: "1"
+          # The tests of plugins of api 2 (the bundled GitHub plugin among them) must run on Node 26, not skip.
+          KODEL_REQUIRE_NODE26: "1"
       # The shipped artifact must work on plain Node, not only under Bun.
       - run: node scripts/check-artifact.mjs
         env:
@@ -117,9 +126,15 @@ jobs:
     timeout-minutes: 30
     env:
       KODEL_REQUIRE_SANDBOX: "1"
+      KODEL_REQUIRE_NODE26: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      # Node 26 LTS for the plugins of api 2, which always run in this sandbox; Node 22 for kodel (see `test`).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 26
+      - run: echo "KODEL_TEST_NODE26=$(command -v node)" >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -129,7 +144,7 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - run: bun install --frozen-lockfile
-      - run: bun test packages/local/test/sandbox-policy.test.ts packages/local/test/sandbox-attacks.test.ts packages/local/test/connector-sandbox.test.ts packages/local/test/plugin-dev-sandbox.test.ts tests/e2e/sandbox-worker.test.ts
+      - run: bun test packages/local/test/sandbox-policy.test.ts packages/local/test/sandbox-attacks.test.ts packages/local/test/connector-sandbox.test.ts packages/local/test/plugin-dev-sandbox.test.ts packages/local/test/plugin-runtime.test.ts packages/cli/test/source-query-api.test.ts tests/e2e/sandbox-worker.test.ts
       - if: runner.os == 'Linux'
         run: docker pull -q node:22-bookworm-slim && bun test packages/local/test/sandbox-docker.test.ts
         env:

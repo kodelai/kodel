@@ -3,8 +3,8 @@
  * start of a process, after `host.tools.changed()`, again on a new process), as a connector serves it (beside the
  * manifest's tools, through the grant and the entry's masks), and as the gateway tells a server of a change.
  *
- * The process runs on the Node of this machine behind a wrapper that answers `--version` with 25: these tests are of
- * the protocol and the node's side, not of Node 25's permissions (`plugin-runtime.test.ts` has those).
+ * The process runs on the Node of this machine behind a wrapper that answers `--version` with 26: these tests are of
+ * the protocol and the node's side, not of Node 26's permissions (`plugin-runtime.test.ts` has those).
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -28,10 +28,10 @@ const procs: PluginProcess[] = [];
 beforeAll(() => {
   base = realpathSync(mkdtempSync(join(tmpdir(), "kodel-papi8-")));
   dirs.push(base);
-  wrapper = join(base, "node25");
+  wrapper = join(base, "node26");
   writeFileSync(
     wrapper,
-    `#!/bin/sh\nif [ "$1" = "--version" ]; then echo v25.0.0; exit 0; fi\nexec "${process.env.KODEL_TEST_NODE ?? "node"}" "$@"\n`,
+    `#!/bin/sh\nif [ "$1" = "--version" ]; then echo v26.0.0; exit 0; fi\nexec "${process.env.KODEL_TEST_NODE ?? "node"}" "$@"\n`,
   );
   chmodSync(wrapper, 0o755);
 });
@@ -111,7 +111,7 @@ function processOf(root: string, o: Partial<PluginProcessOptions> = {}): PluginP
     serve: ["tools", "dynamic_tools"],
     tools: ["fixed"],
     sandbox: noneSandbox,
-    node: { path: wrapper, version: "v25.0.0" },
+    node: { path: wrapper, version: "v26.0.0" },
     ...o,
   });
   procs.push(p);

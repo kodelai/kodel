@@ -85,7 +85,7 @@ Its policies (who creates tasks there, who moves them, which start on their own)
   the node's sign-in (`docs/daemon.md`, "Connect GitHub"); without it the source has no issue fields.
 - **Code host**: pull requests, their checks and merges (below) for every remote on `github.com`, with no source to
   add: when no trusted plugin of the project names the host of a remote, the bundled one serves `github.com`.
-- It is a plugin of api 2: it runs on Node 25 or later in the node's sandbox, like every plugin of api 2 (an older
+- It is a plugin of api 2: it runs on Node 26 LTS or later in the node's sandbox, like every plugin of api 2 (an older
   Node refuses to start it and says which to install). Every request is `fetch(url, { auth: "github" })`: the node sets
   its GitHub sign-in, to GitHub's hosts only, and the plugin never holds the token. Options: `api_url` and `web_host`
   for a GitHub Enterprise server; `api_url` must be an `https` address (its host is in `permissions.network`), and a
@@ -565,8 +565,11 @@ export default {
 
 A plugin with `"api": 2` (`docs/plans/plugin_api_design.md` until the guide is written) runs differently:
 
-- **Node 25 or later**, always: an older one refuses to start it and says which Node to install (or to name in
-  `KODEL_NODE`). Its `--permission` has no `--allow-net`, `--allow-child-process`, `--allow-worker`, `--allow-addons`
+- **Node 26 LTS or later**, always, the bundled plugins too (the person's choice, 2026-12-17: one LTS line for every
+  plugin): an older one refuses to start it, and `kodel plugin doctor` reports the source as broken, both saying to
+  install Node 26 LTS (on `PATH`, or named in `KODEL_NODE`). Node 25 was the first whose `--permission` closes the
+  network, and is past its end of life. The desktop app carries Node 26 and points `KODEL_NODE` at it
+  (`docs/desktop.md`); a node installed over SSH by the app gets it in `~/.kodel-node`. Its `--permission` has no `--allow-net`, `--allow-child-process`, `--allow-worker`, `--allow-addons`
   or `--allow-wasi`: the process has no network, programs, workers or native code, and only the base variables of the
   environment (`PATH`, `HOME`, `LANG`, …; its secrets are options, never variables).
 - **In the node's sandbox**, always (the one of `command` steps, `docs/sandbox.md`), in an area of its own under the
