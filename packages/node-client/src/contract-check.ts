@@ -9,7 +9,7 @@
  * of `contract.ts` it stands for at compile time (`fits` below), so the two cannot drift apart without the typecheck
  * saying so. A subpath of its own (`@kodel-ai/node-client/contract-check`): the page's bundle does not carry zod.
  */
-import type { RunFeedAnswer } from "@kodel-ai/run-feed";
+import type { CheckItem, RunFeedAnswer } from "@kodel-ai/run-feed";
 import { z } from "zod";
 import { NODE_API_HEADER, NODE_API_VERSION } from "./api-version";
 import type { Fetch } from "./client";
@@ -186,6 +186,32 @@ const managerSchema = z.object({
 fits<ManagerView, typeof managerSchema>(managerSchema, true);
 
 const nullableString = z.string().nullable();
+/** One check of a step's card (`CheckItem`): what the card of a check reads. */
+const checkItemSchema = z.object({
+  id: z.string(),
+  index: z.number(),
+  kind: z.string(),
+  label: z.string(),
+  what: z.string().optional(),
+  status: z.enum(["next", "running", "passed", "failed", "not_run", "overridden", "outdated"]),
+  startedAt: z.string().optional(),
+  durationMs: z.number().optional(),
+  reason: z.string().optional(),
+  command: z.string().optional(),
+  exitCode: z.number().optional(),
+  outputTail: z.string().optional(),
+  output: z.object({ bytes: z.number(), truncated: z.boolean() }).optional(),
+  rounds: z
+    .object({
+      current: z.number(),
+      max: z.number(),
+      history: z.array(z.object({ round: z.number(), passed: z.boolean(), findings: z.number() })),
+    })
+    .optional(),
+  for: z.enum(["step", "gate_rerun"]).optional(),
+});
+fits<CheckItem, typeof checkItemSchema>(checkItemSchema, true);
+
 const runFeedSchema = z.object({
   ok: z.literal(true),
   run: z.object({
@@ -208,6 +234,7 @@ const runFeedSchema = z.object({
           "skipped",
         ]),
         attempt: z.number(),
+        checks: z.array(checkItemSchema).optional(),
       }),
     ),
   }),

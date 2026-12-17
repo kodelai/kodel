@@ -23,6 +23,7 @@ import type {
   CancelAnswer,
   CardSlot,
   ChangesData,
+  CheckOutputView,
   CheckResult,
   CloneResult,
   Comment,
@@ -1191,6 +1192,21 @@ export function createNodeClient(options: NodeClientOptions) {
      */
     runFeed: (id: string, project?: string) =>
       call<RunFeedAnswer>("GET", `${run(id, project)}/feed`),
+    /**
+     * All one check of a step printed (`CheckItem.output`): `index` is the check's place (`CheckItem.index`), or
+     * `command` for a command step's own command.
+     */
+    checkOutput: (
+      id: string,
+      node: string,
+      attempt: number,
+      index: number | "command",
+      project?: string,
+    ) =>
+      call<{ output: CheckOutputView }>(
+        "GET",
+        `${run(id, project)}/checks/${encodeURIComponent(node)}/${attempt}/${index}/output`,
+      ).then((r) => r.output),
     /**
      * The run's feed as it goes on from `from` (the answer's `cursor`): the frames of `RunFeedStreamEvent`, by their
      * event name (`run`, `events`, `turns`, `delta`, `reset`, `end`), each with its JSON as the data.

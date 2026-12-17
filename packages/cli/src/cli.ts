@@ -1782,6 +1782,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     if ((env.platform ?? process.platform) !== "win32") {
       const { webAgent } = await import("./web/agent");
       const { adapterSessions, loadRunFeed, openRunFeedStream } = await import("./web/run-feed");
+      const { readCheckOutput } = await import("./check-items");
       const { runAgentsOver } = await import("./agent-exited");
       const { loadSessions } = await import("./tui/load");
       const environment = env.environment ?? process.env;
@@ -1834,6 +1835,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           );
         },
         runFeed: async (runId) => (await loadRunFeed(feedDeps, runId))?.answer,
+        checkOutput: async (runId, node, attempt, index) => {
+          const run = await h.open(runId).catch(() => undefined);
+          return run ? readCheckOutput(run, node, attempt, index) : undefined;
+        },
         runFeedEvents: (runId, from) => openRunFeedStream(feedDeps, runId, from),
       };
     }
