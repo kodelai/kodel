@@ -31,7 +31,7 @@ import {
   type SettingsDraft,
   sameDraft,
 } from "./settings-model";
-import { WorkspacesSection } from "./workspaces";
+import { WorkspaceSetupsSection } from "./workspace-setups";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -326,7 +326,7 @@ export function ProjectSettingsScreen(props: {
         {section === "sources" ? <PluginsSection project={project} /> : null}
         {section === "secrets" ? <SecretsSection project={project} /> : null}
         {section === "repositories" ? <RepositoriesSection project={project} /> : null}
-        {section === "workspaces" ? <WorkspacesSection project={project} /> : null}
+        {section === "workspaces" ? <WorkspaceSetupsSection project={project} /> : null}
         {section === "connectors" ? <ProjectConnectorsSection project={project} /> : null}
         {Object.hasOwn(CATALOG_SECTIONS, section) ? (
           <SettingsForm

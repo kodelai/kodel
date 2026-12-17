@@ -11917,3 +11917,73 @@ body:has(.ws.phone) {
   color: var(--ws-muted);
   white-space: nowrap;
 }
+
+/* The workspace setups of a project (workspace-setups.tsx, TASK-8K3T). */
+.ws-setup-cmd {
+  display: block;
+  padding: 3px 8px;
+  margin: 0 0 3px;
+  background: var(--ws-sunk);
+  border-radius: 6px;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-setup-mode {
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 10px;
+}
+.ws-setup-mode.on {
+  border-color: var(--ws-ink);
+  border-width: 1.5px;
+}
+.ws-setup-mode h4 {
+  margin: 0;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ws-setup-stages {
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  font-size: 12.5px;
+}
+.ws-setup-stages li {
+  display: grid;
+  grid-template-columns: 16px 1fr auto;
+  gap: 8px;
+  color: var(--ws-faint);
+}
+.ws-setup-stages li.done,
+.ws-setup-stages li.running,
+.ws-setup-stages li.failed {
+  color: var(--ws-ink);
+}
+.ws-setup-stages li.done b {
+  color: var(--ws-ok, #2f8a4c);
+}
+.ws-setup-stages li.running b {
+  color: var(--ws-wait, #b7791f);
+}
+.ws-setup-stages li.failed b,
+.ws-setup-stages li.failed span:nth-child(2) {
+  color: var(--ws-bad, #c0392b);
+}
+.ws-setup-log {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  background: var(--ws-sunk);
+  border-radius: 8px;
+  font-size: 11.5px;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
