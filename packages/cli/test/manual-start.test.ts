@@ -10,8 +10,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LocalPipelineHost, openTaskService } from "@kodel-ai/local";
-import { KodelError } from "@kodel-ai/pipeline-core";
+import { connectorsUnavailableError, KodelError } from "@kodel-ai/pipeline-core";
 import {
+  checkManualStart,
   type ManualServe,
   type ManualStartDeps,
   type ManualStartHost,
@@ -773,4 +774,67 @@ describe("mstart the TUI question", () => {
     expect(check.warning).toEndWith("start it anyway?");
     expect((await opts.startTask?.(second, "one"))?.ok).toBe(true);
   }, 30_000);
+});
+
+describe("e2e github f33 connectors the pipeline cannot have", () => {
+  const github = {
+    name: "github",
+    status: "untrusted" as const,
+    required: true,
+    tools: [],
+    detail: "the person approves it: kodel connector approve github",
+  };
+  /** The real host, but its connectors as the test says and its start refused for them when `refuse`. */
+  const withConnectors = (h: LocalPipelineHost, blocking: (typeof github)[], refuse = false) =>
+    new Proxy(h, {
+      get(target, name) {
+        if (name === "blockingConnectors") return async () => blocking;
+        if (name === "start" && refuse) {
+          return async () => {
+            throw connectorsUnavailableError(blocking);
+          };
+        }
+        const value = Reflect.get(target, name, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as unknown as ManualStartHost;
+
+  test("e2e_github_f33_the_check_refuses_before_the_person_confirms", async () => {
+    const key = await seed();
+    const launcher = new FakeLauncher();
+    const h = host();
+    const checked = await checkManualStart(deps(withConnectors(h, [github]), launcher), {
+      key,
+      via: "web",
+    });
+    expect(checked).toEqual({
+      ok: false,
+      result: {
+        status: "refused",
+        why: "connectors",
+        reason: connectorsUnavailableError([github]).message,
+        connectors: [{ name: "github", status: "untrusted" }],
+      },
+    });
+    // Nothing blocks: the person is asked as before.
+    const ok = await checkManualStart(deps(withConnectors(h, []), launcher), { key, via: "web" });
+    expect(ok.ok).toBe(true);
+    expect(await h.runSummaries()).toEqual([]);
+  });
+
+  test("e2e_github_f33_a_start_the_engine_refuses_for_connectors_names_them", async () => {
+    const key = await seed();
+    const launcher = new FakeLauncher();
+    const h = host();
+    const result = await startManual(
+      deps(withConnectors(h, [github], true), launcher),
+      manager(key),
+    );
+    expect(result).toMatchObject({
+      status: "refused",
+      why: "connectors",
+      connectors: [{ name: "github", status: "untrusted" }],
+    });
+    expect(launcher.starts).toEqual([]);
+  });
 });

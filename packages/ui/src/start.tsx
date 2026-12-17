@@ -18,6 +18,7 @@ import type {
 } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { type ConnectorNeed, needsLink, needsLong, needsShort } from "./connector-needs";
 import { useClient } from "./context";
 import { startId, startsInHand } from "./start-model";
 import { type StartAsk, StartSheet } from "./tasks";
@@ -69,11 +70,17 @@ export function useStart(
     mine.current = false;
     startsInHand.end(id);
   };
+  const [needs, setNeeds] = useState<ConnectorNeed[] | undefined>();
   const answered = (r: StartResultView) => {
     setAsk(undefined);
     release();
-    const said = startText(taskKey, r);
-    notify(said.text, said.ok);
+    // A connector to approve is said where it stays, with the way to the place that fixes it (F33), not in a toast.
+    if (r.status === "refused" && r.connectors !== undefined && r.connectors.length > 0) {
+      if (!gone.current) setNeeds(r.connectors);
+    } else {
+      const said = startText(taskKey, r);
+      notify(said.text, said.ok);
+    }
     onDone?.(r);
   };
   const start = () => {
@@ -95,7 +102,30 @@ export function useStart(
         notify(e.message, false);
       });
   };
-  const sheet = ask ? (
+  const link = needs === undefined ? undefined : needsLink(needs, project);
+  const sheet = needs ? (
+    <Modal
+      title={`${taskKey} cannot start: ${needsShort(needs)}`}
+      onClose={() => setNeeds(undefined)}
+      actions={
+        <>
+          <button type="button" class="btn" onClick={() => setNeeds(undefined)}>
+            Close
+          </button>
+          <a
+            class="btn primary"
+            id="ws-start-connectors"
+            href={link?.href}
+            onClick={() => setNeeds(undefined)}
+          >
+            {link?.label}
+          </a>
+        </>
+      }
+    >
+      <p>{needsLong(needs)}</p>
+    </Modal>
+  ) : ask ? (
     <StartSheet
       taskKey={taskKey}
       {...(project === undefined ? {} : { project })}
