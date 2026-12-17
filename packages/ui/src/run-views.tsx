@@ -14,8 +14,15 @@ import { RunViewsFeed, runViewsFeed, type ViewsState } from "./run-views-store";
 
 const feeds = new WeakMap<NodeClient, Map<string, RunViewsFeed>>();
 
-/** The run's sections as the node gives them, read again at the pace of `RunViewsFeed`. */
-export function useRunViews(runId: string, project: string | undefined, live: boolean): ViewsState {
+/**
+ * The run's sections as the node gives them, read again at the pace of `RunViewsFeed`. `live` is `undefined` while
+ * the run itself is not loaded yet: nothing is read until it is known, so opening the run reads once, not twice.
+ */
+export function useRunViews(
+  runId: string,
+  project: string | undefined,
+  live: boolean | undefined,
+): ViewsState {
   const api = useClient();
   const feed = runViewsFeed(
     feeds,
@@ -29,8 +36,11 @@ export function useRunViews(runId: string, project: string | undefined, live: bo
       ),
   );
   const [state, setState] = useState<ViewsState>(feed.state);
-  useEffect(() => feed.subscribe(setState, live), [feed]);
-  useEffect(() => feed.setLive(live), [feed, live]);
+  const known = live !== undefined;
+  useEffect(() => (live === undefined ? undefined : feed.subscribe(setState, live)), [feed, known]);
+  useEffect(() => {
+    if (live !== undefined) feed.setLive(live);
+  }, [feed, live]);
   return state;
 }
 

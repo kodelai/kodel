@@ -2738,8 +2738,14 @@ class Machine {
       }
       // The engine closed the step on its own checks (a pull request current and green) while its agent was still in
       // its turn, and that closed the run: the agent's own hand-in that follows is the same repeat as in a run that
-      // goes on, not an error, so long as it asks for the ending the step got.
-      if (event.type === "agent_completed" && this.passedAlready(event)) throw new Repeat();
+      // goes on, not an error, so long as it asks for the ending the step got. A run canceled or failed since says so.
+      if (
+        event.type === "agent_completed" &&
+        this.s.status === "completed" &&
+        this.passedAlready(event)
+      ) {
+        throw new Repeat();
+      }
       throw fail("NODE_NOT_RUNNING", `the run is ${this.s.status}`);
     }
 

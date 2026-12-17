@@ -1743,7 +1743,7 @@ export function RunPanel(props: {
   const changes = useMemo(() => runChangesOf(detail), [detail]);
   const arts = useMemo(() => (run ? artifactsOf(run) : []), [run]);
   const time = useMemo(() => (run ? timeOf(run, now) : undefined), [run, now]);
-  const pv = useRunViews(runId, project, live);
+  const pv = useRunViews(runId, project, run === undefined ? undefined : live);
 
   if (!run || !time) {
     return (
@@ -1945,7 +1945,7 @@ export function TaskFeedScreen(props: {
   const detail = useDetail(project, runId, `${stepsKey}|${reportsKey(view)}|${commentsTick}`);
   const known = useMemo(() => (run ? artifactsOf(run) : []), [run]);
   // The run's pull requests, named in the head: the person sees their state without opening the panel.
-  const pv = useRunViews(runId, project, live);
+  const pv = useRunViews(runId, project, run === undefined ? undefined : live);
 
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [tech, setTech] = useTech();

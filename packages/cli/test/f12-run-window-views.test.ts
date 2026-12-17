@@ -13,7 +13,12 @@ import {
   VIEWS_LIVE_MS,
   viewsRefreshMs,
 } from "../../ui/src/run-views-model";
-import { RunViewsFeed, runViewsFeed, type ViewsState } from "../../ui/src/run-views-store";
+import {
+  RunViewsFeed,
+  runViewsFeed,
+  VIEWS_MAX_FAILURES,
+  type ViewsState,
+} from "../../ui/src/run-views-store";
 
 const card = (extra: Partial<PullRequestCard> = {}): PullRequestCard => ({
   repo: "acme/app",
@@ -233,5 +238,74 @@ describe("f15 the pull requests refresh after the run", () => {
     clock.advance(VIEWS_AFTER_MS);
     await flush();
     expect(host.reads).toBe(2);
+  });
+
+  test("f15_a_run_whose_sections_keep_failing_is_read_less_often_then_no_more", async () => {
+    const clock = new Clock();
+    const host = node([]);
+    host.set(new Error("the node cannot be reached"));
+    const feed = new RunViewsFeed(host.read, clock);
+    const leave = feed.subscribe(() => undefined, false);
+    await flush();
+    const waits: number[] = [];
+    while (clock.pending.length > 0) {
+      const ms = clock.pending[0] as number;
+      waits.push(ms);
+      clock.advance(ms);
+      await flush();
+    }
+    expect(waits).toEqual([30_000, 60_000, 120_000, 240_000, 300_000]);
+    expect(host.reads).toBe(VIEWS_MAX_FAILURES);
+    // A screen opened on the run again reads anew.
+    leave();
+    feed.subscribe(() => undefined, false);
+    await flush();
+    expect(host.reads).toBe(VIEWS_MAX_FAILURES + 1);
+  });
+
+  test("f15_a_read_asked_for_while_the_last_screen_left_is_not_made_twice_later", async () => {
+    const clock = new Clock();
+    let reads = 0;
+    let release: () => void = () => undefined;
+    const read = () => {
+      reads++;
+      return new Promise<RunPluginView[]>((resolve) => {
+        release = () => resolve([view(card())]);
+      });
+    };
+    const feed = new RunViewsFeed(read, clock);
+    const off = feed.subscribe(() => undefined, true);
+    feed.setLive(false);
+    off();
+    release();
+    await flush();
+    expect(reads).toBe(1);
+    feed.subscribe(() => undefined, false);
+    release();
+    await flush();
+    expect(reads).toBe(2);
+    expect(clock.pending).toEqual([VIEWS_AFTER_MS]);
+  });
+
+  test("f15_a_run_no_screen_shows_is_let_go", async () => {
+    const clock = new Clock();
+    const host = node([view(card())]);
+    const hubs = new WeakMap<object, Map<string, RunViewsFeed>>();
+    const client = {};
+    const make = () => new RunViewsFeed(host.read, clock);
+    const a = runViewsFeed(hubs, client, "p:r_1", make);
+    const off = a.subscribe(() => undefined, false);
+    await flush();
+    expect(hubs.get(client)?.size).toBe(1);
+    off();
+    expect(hubs.get(client)?.size).toBe(0);
+    expect(runViewsFeed(hubs, client, "p:r_1", make)).not.toBe(a);
+  });
+
+  test("f15_the_run_window_reads_nothing_until_its_run_is_known", async () => {
+    const src = await Bun.file(new URL("../../ui/src/task-feed.tsx", import.meta.url)).text();
+    expect(
+      src.match(/useRunViews\(runId, project, run === undefined \? undefined : live\)/g)?.length,
+    ).toBe(2);
   });
 });

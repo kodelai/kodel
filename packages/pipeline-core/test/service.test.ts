@@ -474,6 +474,13 @@ describe("driving a run", () => {
     expect(await svc.completeStep({ ...args, attempt: 2 })).toMatchObject({
       code: "NODE_NOT_RUNNING",
     });
+    // A run canceled after the step passed is not a completed one: the late hand-in hears so.
+    const f = service();
+    const started = asOk(await f.svc.start({ task: "t" }));
+    const plan = { run_id: started.run_id as string, node_slug: "plan", attempt: 1 };
+    expect(asOk(await f.svc.completeStep(plan)).advanced).toBe(true);
+    await (f.host.runs.get(plan.run_id) as FakeRun).send({ type: "cancel" });
+    expect(await f.svc.completeStep(plan)).toMatchObject({ code: "NODE_NOT_RUNNING" });
   });
 
   test("the engine's refusals come back as codes, not exceptions", async () => {
