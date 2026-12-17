@@ -97,6 +97,14 @@
       "input": { "type": "object", "properties": {} }
     },
     {
+      "name": "pr_sync_base",
+      "explicit": true,
+      "per_attempt": 5,
+      "timeout_s": 300,
+      "description": "Fetch the base branch of your run as GitHub has it now into your working copy (the node signs in, you need not), for a pull request that conflicts with its base. Changes no file: it answers the commit to merge (git merge --signoff --no-edit <tip>) and the files that will conflict.",
+      "input": { "type": "object", "properties": {} }
+    },
+    {
       "name": "ci_status",
       "explicit": true,
       "read_only": true,

@@ -11,12 +11,13 @@
  * work counts from `base`, as before: more is counted, never less.
  */
 
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { copyFile, lstat, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { isWorkflowPath } from "@kodel-ai/pipeline-core/plugins";
 import { git } from "./git";
-import { NO_COMMIT_GRAPH, PLAIN_HISTORY } from "./git-run";
+import { NO_COMMIT_GRAPH, PLAIN_HISTORY, SAFE_CONFIG } from "./git-run";
 import { readPlainFile } from "./sandbox/policy";
 import { HARDENED_GIT as HARDENED, HARDENED_ENV } from "./workspace-clones";
 
@@ -111,68 +112,13 @@ export async function readUpstream(input: UpstreamInput): Promise<Upstream | und
   if (!OBJECT_ID.test(input.base) || !OBJECT_ID.test(input.head)) return undefined;
   if (input.url === "") return undefined;
   const timeoutMs = input.timeoutMs ?? 60_000;
-  let common: string;
-  try {
-    const out = await git(
-      ["rev-parse", "--path-format=absolute", "--git-common-dir"],
-      input.cwd,
-      {},
-      undefined,
-      timeoutMs,
-    );
-    common = out.stdout.trim();
-  } catch {
-    return undefined;
-  }
-  if (!isAbsolute(common)) return undefined;
-  // A repository of the node's own, which sees the run's objects: what is fetched lands here, and nothing of the run's
-  // repository (its refs, its config, its replace refs) is read or written.
-  const dir = await mkdtemp(join(tmpdir(), "kodel-upstream-"));
+  const repo = await borrowingRepo(input.cwd, timeoutMs).catch(() => undefined);
+  if (repo === undefined) return undefined;
+  const { dir } = repo;
   try {
     const env = { ...HARDENED_ENV, ...PLAIN_HISTORY, GIT_DIR: dir };
-    await git([...HARDENED_GIT, "init", "--quiet", "--bare", dir], dir, HARDENED_ENV);
-    await writeFile(join(dir, "objects", "info", "alternates"), `${join(common, "objects")}\n`);
-    const shallow = readPlainFile(join(common, "shallow"), 64 * 1024 * 1024);
-    if (shallow !== undefined) await writeFile(join(dir, "shallow"), shallow);
-    const refspec = `+refs/heads/${input.baseBranch}:refs/kodel/tip`;
     try {
-      if (input.token !== undefined && input.token !== "") {
-        await git(
-          [
-            ...HARDENED_GIT,
-            ...tokenConfig(),
-            "fetch",
-            "--quiet",
-            "--no-tags",
-            "--no-write-fetch-head",
-            "--end-of-options",
-            input.url,
-            refspec,
-          ],
-          dir,
-          { ...env, [TOKEN_ENV]: input.token },
-          undefined,
-          timeoutMs,
-        );
-      } else {
-        // The person's own git setup reads it, as a push without the node's sign-in does.
-        await git(
-          [
-            ...HARDENED_GIT,
-            "fetch",
-            "--quiet",
-            "--no-tags",
-            "--no-write-fetch-head",
-            "--end-of-options",
-            input.url,
-            refspec,
-          ],
-          dir,
-          { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", ...PLAIN_HISTORY, GIT_DIR: dir },
-          undefined,
-          timeoutMs,
-        );
-      }
+      await fetchTip(dir, input, timeoutMs);
     } catch {
       unreachable.set(remoteKey(input), Date.now());
       return undefined;
@@ -252,6 +198,231 @@ export async function readUpstream(input: UpstreamInput): Promise<Upstream | und
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+/**
+ * The common directory of the run's repository (its objects, refs and config), and a bare repository of the node's own
+ * that borrows its objects: what is fetched lands there, and nothing of the run's repository (its refs, its config,
+ * its hooks, its replace refs) is read or written.
+ */
+async function borrowingRepo(
+  cwd: string,
+  timeoutMs: number,
+): Promise<{ common: string; dir: string } | undefined> {
+  let common: string;
+  try {
+    const out = await git(
+      ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+      cwd,
+      {},
+      undefined,
+      timeoutMs,
+    );
+    common = out.stdout.trim();
+  } catch {
+    return undefined;
+  }
+  if (!isAbsolute(common)) return undefined;
+  const dir = await mkdtemp(join(tmpdir(), "kodel-upstream-"));
+  try {
+    await git([...HARDENED_GIT, "init", "--quiet", "--bare", dir], dir, HARDENED_ENV);
+    await writeFile(join(dir, "objects", "info", "alternates"), `${join(common, "objects")}\n`);
+    const shallow = readPlainFile(join(common, "shallow"), 64 * 1024 * 1024);
+    if (shallow !== undefined) await writeFile(join(dir, "shallow"), shallow);
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true });
+    throw error;
+  }
+  return { common, dir };
+}
+
+/** Fetch the base branch's tip into `refs/kodel/tip` of the node's repository `dir`; throws when it cannot. */
+async function fetchTip(
+  dir: string,
+  input: { baseBranch: string; url: string; token?: string },
+  timeoutMs: number,
+  extra: string[] = [],
+): Promise<void> {
+  const refspec = `+refs/heads/${input.baseBranch}:refs/kodel/tip`;
+  const args = (auth: string[]) => [
+    ...HARDENED_GIT,
+    ...auth,
+    ...extra,
+    "fetch",
+    "--quiet",
+    "--no-tags",
+    "--no-write-fetch-head",
+    "--end-of-options",
+    input.url,
+    refspec,
+  ];
+  if (input.token !== undefined && input.token !== "") {
+    await git(
+      args(tokenConfig()),
+      dir,
+      { ...HARDENED_ENV, ...PLAIN_HISTORY, GIT_DIR: dir, [TOKEN_ENV]: input.token },
+      undefined,
+      timeoutMs,
+    );
+    return;
+  }
+  // The person's own git setup reads it, as a push without the node's sign-in does.
+  await git(
+    args([]),
+    dir,
+    { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", ...PLAIN_HISTORY, GIT_DIR: dir },
+    undefined,
+    timeoutMs,
+  );
+}
+
+/** What `fetchBaseInto` brought: the base branch's tip, now in the run's objects, and how `head` stands to it. */
+export interface FetchedBase {
+  tip: string;
+  /** `head` already holds `tip`. */
+  merged: boolean;
+  /** Commits of the base branch `head` does not hold. */
+  behind: number;
+  /** The files a merge of `tip` into `head` would leave conflicted; absent when git could not tell. */
+  conflicts?: string[];
+}
+
+/**
+ * Fetch the base branch of a run's work from the remote the node knows, with the node's sign-in, and put its objects
+ * into the run's repository, so that the agent can merge it in its own sandbox, where it has no sign-in (e2e F28).
+ * The fetch is made in a repository of the node's own (`borrowingRepo`): the run's config, which the agent can write
+ * (`url.*.insteadOf`, a credential helper, hooks), never sees the token or runs anything. Only the fetched pack files
+ * are copied into the run's objects; no ref, no file of the working copy and no configuration of it changes. Throws
+ * an error that names no address and no output of git when it cannot.
+ */
+export async function fetchBaseInto(input: {
+  cwd: string;
+  head: string;
+  baseBranch: string;
+  url: string;
+  token?: string;
+  timeoutMs?: number;
+}): Promise<FetchedBase> {
+  if (!BRANCH.test(input.baseBranch) || input.baseBranch.includes("..")) {
+    throw new Error(`"${input.baseBranch}" is not a branch name`);
+  }
+  if (!OBJECT_ID.test(input.head)) throw new Error("the run's branch has no commit");
+  if (input.url === "") throw new Error("the node knows no remote of this repository");
+  const timeoutMs = input.timeoutMs ?? 120_000;
+  const repo = await borrowingRepo(input.cwd, timeoutMs).catch(() => undefined);
+  if (repo === undefined) throw new Error("the run's repository cannot be read");
+  const { common, dir } = repo;
+  try {
+    try {
+      // Every object fetched is kept in a pack (none loose): the pack is what is copied.
+      await fetchTip(dir, input, timeoutMs, [
+        "-c",
+        "fetch.unpackLimit=1",
+        "-c",
+        "transfer.unpackLimit=1",
+      ]);
+    } catch {
+      unreachable.set(remoteKey(input), Date.now());
+      throw new Error(`${input.baseBranch} could not be fetched from the remote`);
+    }
+    unreachable.delete(remoteKey(input));
+    const env = { ...HARDENED_ENV, ...PLAIN_HISTORY, GIT_DIR: dir };
+    const run = (args: string[]) =>
+      git([...HARDENED_GIT, ...args], dir, env, undefined, timeoutMs).then((r) => r.stdout.trim());
+    const tip = await run(["rev-parse", "--verify", "--quiet", "refs/kodel/tip^{commit}"]).catch(
+      () => "",
+    );
+    if (!OBJECT_ID.test(tip)) throw new Error(`${input.baseBranch} could not be read`);
+    await copyPacks(join(dir, "objects"), join(common, "objects"));
+    const merged = await run(["merge-base", "--is-ancestor", tip, input.head]).then(
+      () => true,
+      () => false,
+    );
+    const behind = merged
+      ? 0
+      : Number.parseInt(
+          await run(["rev-list", "--count", `${input.head}..${tip}`]).catch(() => "0"),
+          10,
+        ) || 0;
+    const conflicts = merged ? [] : await mergeConflicts(dir, env, input.head, tip, timeoutMs);
+    return { tip, merged, behind, ...(conflicts === undefined ? {} : { conflicts }) };
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Copy the packs of the node's repository into the run's objects: each `.pack` first and its `.idx` last, each under
+ * a temporary name and then moved in place, so git never sees an index without its pack. A pack already there is
+ * left as it is.
+ */
+async function copyPacks(from: string, to: string): Promise<void> {
+  const packs = join(from, "pack");
+  const names = await readdir(packs).catch(() => [] as string[]);
+  for (const name of names.filter((n) => /^pack-[0-9a-f]+\.pack$/.test(n))) {
+    const stem = name.slice(0, -".pack".length);
+    const target = join(to, "pack");
+    if (await exists(join(target, `${stem}.idx`))) continue;
+    for (const ext of [".pack", ".rev", ".idx"]) {
+      const source = join(packs, `${stem}${ext}`);
+      if (!(await exists(source))) continue;
+      const tmp = join(target, `tmp_kodel_${process.pid}_${stem}${ext}`);
+      await copyFile(source, tmp);
+      await rename(tmp, join(target, `${stem}${ext}`));
+    }
+  }
+}
+
+const exists = (path: string): Promise<boolean> =>
+  lstat(path).then(
+    () => true,
+    () => false,
+  );
+
+/**
+ * The files a merge of `tip` into `head` would leave conflicted, read in the node's repository (`merge-tree`, which
+ * changes no working copy and, there, follows no merge driver the run's config names); `undefined` when this git
+ * cannot tell (older than 2.38).
+ */
+function mergeConflicts(
+  dir: string,
+  env: Record<string, string>,
+  head: string,
+  tip: string,
+  timeoutMs: number,
+): Promise<string[] | undefined> {
+  return new Promise((resolve) => {
+    execFile(
+      "git",
+      [
+        ...SAFE_CONFIG,
+        ...HARDENED_GIT,
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        head,
+        tip,
+      ],
+      {
+        cwd: dir,
+        env: { ...process.env, ...env },
+        encoding: "utf8",
+        maxBuffer: 16 * 1024 * 1024,
+        timeout: timeoutMs,
+        killSignal: "SIGKILL",
+        windowsHide: true,
+      },
+      (error, stdout) => {
+        const code = (error as { code?: unknown } | null)?.code;
+        if (error !== null && code !== 1) return resolve(undefined);
+        // The tree written, then each conflicted file (a NUL after each).
+        const [, ...files] = stdout.split("\0").filter((x) => x !== "");
+        resolve(code === 1 ? [...new Set(files)] : []);
+      },
+    );
+  });
 }
 
 const TOKEN_ENV = "KODEL_FETCH_TOKEN";
