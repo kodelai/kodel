@@ -7,6 +7,7 @@ import type { SettingControl as Control, SettingValue } from "@kodel-ai/node-cli
 import { useEffect, useState } from "preact/hooks";
 import { Picker } from "./picker";
 import { PLAIN_TEXT } from "./prompt";
+import { InfoTip } from "./settings-frame";
 import { Switch } from "./ui";
 
 export interface SettingControlProps {
@@ -16,6 +17,8 @@ export interface SettingControlProps {
   value: SettingValue;
   optional?: boolean;
   disabled?: boolean;
+  /** Values the node does not allow now, and why (a sandbox mode outside `available`): locked, the reason behind (i). */
+  unavailable?: { values: readonly unknown[]; why: string };
   onChange(value: SettingValue): void;
 }
 
@@ -38,18 +41,25 @@ export function SettingControl(props: SettingControlProps) {
     case "choice":
       return control.as === "seg" ? (
         <fieldset class="ws-seg" id={props.id} aria-label={props.label} disabled={props.disabled}>
-          {control.options.map((o) => (
-            <button
-              key={o.value}
-              type="button"
-              data-value={o.value}
-              aria-pressed={props.value === o.value}
-              title={o.note ?? o.label}
-              onClick={() => props.onChange(o.value)}
-            >
-              {o.label}
-            </button>
-          ))}
+          {control.options.map((o) => {
+            const locked = props.unavailable?.values.includes(o.value) === true;
+            return (
+              <button
+                key={o.value}
+                type="button"
+                data-value={o.value}
+                aria-pressed={props.value === o.value}
+                title={locked ? undefined : (o.note ?? o.label)}
+                disabled={locked}
+                class={locked ? "ws-seg-locked" : undefined}
+                onClick={() => props.onChange(o.value)}
+              >
+                {locked ? "🔒 " : ""}
+                {o.label}
+                {locked ? <InfoTip tip={`${o.label} is ${props.unavailable?.why ?? ""}`} /> : null}
+              </button>
+            );
+          })}
         </fieldset>
       ) : (
         <Picker
@@ -69,6 +79,8 @@ export function SettingControl(props: SettingControlProps) {
       return <NumberField {...props} control={control} />;
     case "text":
       return <TextField {...props} control={control} />;
+    case "paths":
+      return <PathsField {...props} control={control} />;
     default:
       return null;
   }
@@ -129,4 +141,70 @@ export function settingValueText(control: Control, value: unknown): string {
     return control.options.find((o) => o.value === value)?.label ?? String(value);
   }
   return String(value);
+}
+
+/**
+ * A list of folders (TASK-8K3T: the sandbox's shared folders): one row each with its ×, and a field that adds one on
+ * Enter or with its button. A folder is absolute or under `~/`; the node checks it again when the form is saved.
+ */
+function PathsField(props: SettingControlProps & { control: Extract<Control, { kind: "paths" }> }) {
+  const list = Array.isArray(props.value) ? props.value : [];
+  const [typed, setTyped] = useState("");
+  const add = () => {
+    const path = typed.trim();
+    if (path === "" || list.includes(path)) return;
+    props.onChange([...list, path]);
+    setTyped("");
+  };
+  const bad =
+    typed.trim() !== "" && !typed.trim().startsWith("/") && !typed.trim().startsWith("~/");
+  return (
+    <div class="ws-set-paths" id={props.id} aria-label={props.label}>
+      {list.length === 0 ? <span class="ws-faint">{props.control.empty ?? "None"}</span> : null}
+      {list.map((path) => (
+        <div class="ws-set-path" key={path}>
+          <span class="ws-mono">{path}</span>
+          <button
+            type="button"
+            class="ws-btn quiet"
+            aria-label={`Remove ${path}`}
+            disabled={props.disabled}
+            onClick={() => {
+              const next = list.filter((p) => p !== path);
+              props.onChange(next.length === 0 && props.optional ? null : next);
+            }}
+          >
+            ×
+          </button>
+        </div>
+      ))}
+      <div class="ws-set-path">
+        <input
+          class="ws-ap-input"
+          placeholder="~/caches/gradle"
+          aria-label={`Add to ${props.label}`}
+          value={typed}
+          disabled={props.disabled}
+          {...PLAIN_TEXT}
+          onInput={(e) => setTyped((e.target as HTMLInputElement).value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              if (!bad) add();
+            }
+          }}
+        />
+        <button
+          type="button"
+          class="ws-btn quiet"
+          disabled={props.disabled || typed.trim() === "" || bad}
+          title={bad ? "A folder is absolute or starts with ~/" : ""}
+          onClick={add}
+        >
+          Add
+        </button>
+      </div>
+      {bad ? <span class="ws-bad">A folder is absolute or starts with ~/.</span> : null}
+    </div>
+  );
 }

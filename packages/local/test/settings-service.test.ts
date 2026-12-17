@@ -167,6 +167,53 @@ describe("the settings service (TASK-9W9E)", () => {
     expect((await readRegistry(base)).executor?.sandbox?.mode).toBe("docker");
   });
 
+  test("t8k3t_a_mode_the_node_does_not_allow_is_locked_and_refused", async () => {
+    const s = service({
+      unavailable: async (id) =>
+        id === "node.sandbox.mode"
+          ? { values: ["none"], why: "not among the modes this node allows" }
+          : undefined,
+    });
+    const views = await s.view({ scope: "node", section: "sandbox" });
+    expect(views.find((v) => v.id === "node.sandbox.mode")?.unavailable?.values).toEqual(["none"]);
+    let caught: KodelError | undefined;
+    try {
+      await s.change({
+        scope: "node",
+        values: [{ setting: "node.sandbox.mode", from: "disk", to: "none" }],
+        by: "laptop",
+      });
+    } catch (error) {
+      caught = error as KodelError;
+    }
+    expect(caught?.code).toBe("SETTINGS_INVALID");
+    expect(caught?.message).toContain("not among the modes this node allows");
+  });
+
+  test("t8k3t_shared_folders_are_lists_written_to_the_registry", async () => {
+    const s = service();
+    await s.change({
+      scope: "node",
+      values: [
+        { setting: "node.sandbox.read_paths", from: null, to: ["~/tools", "/opt/sdk"] },
+        { setting: "node.sandbox.workspace_paths", from: null, to: ["~/caches"] },
+      ],
+      by: "laptop",
+    });
+    const sandbox = (await readRegistry(base)).executor?.sandbox;
+    expect(sandbox?.read_paths).toEqual(["~/tools", "/opt/sdk"]);
+    expect(sandbox?.workspace_paths).toEqual(["~/caches"]);
+    expect(
+      await codeOf(
+        s.change({
+          scope: "node",
+          values: [{ setting: "node.sandbox.write_paths", from: null, to: ["relative"] }],
+          by: "laptop",
+        }),
+      ),
+    ).toBe("SETTINGS_INVALID");
+  });
+
   test("9w9e_an_image_alone_makes_the_sandbox_block_with_its_default_mode", async () => {
     await service().change({
       scope: "node",
