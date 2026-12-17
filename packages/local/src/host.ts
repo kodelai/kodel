@@ -5432,26 +5432,44 @@ export class LocalRun {
 
   /**
    * The pull requests this completed run left open (its last `task_note` is `awaits_merge`) are settled, as the node
-   * read them on the code host: the task is closed when they all merged, and left to the person with a comment when
-   * one was closed without a merge. What came of it is a `task_note`, so the node asks no more. Never an agent's.
+   * read them on the code host, none open any more: the task is closed when one merged, and back in the Backlog when
+   * they were all closed without a merge. What came of it is a `task_note`, so the node asks no more. `undefined`
+   * when the tracker did not answer: the next look asks again. Never an agent's.
    */
   async settlePullRequests(prs: {
     merged: OpenPullRequest[];
     closed: OpenPullRequest[];
-  }): Promise<void> {
+  }): Promise<{ what: "closed" | "reopened" | "commented" | "hinted"; note?: string } | undefined> {
     await this.assertOurs();
     const key = (await this.state()).taskKey;
     const link = await this.host.taskLink();
-    if (key === undefined || link?.settled === undefined) return;
+    if (key === undefined || link?.settled === undefined) return undefined;
     const out = await link.settled(key, this.runId, prs);
-    // A tracker that did not answer is asked again at the node's next look.
-    if (out.what === "failed") return;
+    if (out.what === "failed") return undefined;
     await this.apply({
       type: "task_note",
-      what: out.what,
+      what: out.what === "reopened" ? "commented" : out.what,
       task: key,
       ...(out.note === undefined ? {} : { note: out.note }),
-      prs: prs.closed.length > 0 ? prs.closed : prs.merged,
+      prs: [...prs.merged, ...prs.closed],
+    });
+    return { what: out.what, ...(out.note === undefined ? {} : { note: out.note }) };
+  }
+
+  /**
+   * The node no longer watches the pull requests this completed run left open (it ended too long ago): the journal
+   * says so, and the task is left as it is. Never an agent's.
+   */
+  async stopWatchingPullRequests(prs: OpenPullRequest[], why: string): Promise<void> {
+    await this.assertOurs();
+    const key = (await this.state()).taskKey;
+    if (key === undefined) return;
+    await this.apply({
+      type: "task_note",
+      what: "commented",
+      task: key,
+      note: `stopped watching the pull requests (${why}); the task is left as it is`,
+      prs,
     });
   }
 

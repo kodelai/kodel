@@ -17,10 +17,11 @@ import {
   type LocalPipelineHost,
   liveUsersAmong,
   MERGE_WATCH_MS,
+  newMergeWatchMemory,
   openTaskService,
   type ProjectRoot,
   projectHome,
-  pullRequestNow,
+  pullRequestReader,
   readAgentLimits,
   readProjectSettings,
   realPath,
@@ -222,6 +223,7 @@ export async function openProjectRuntime<S extends RuntimeScope>(
         };
   // The tasks of completed runs whose pull requests are open: asked about at most once a minute (F13).
   let lastMergeWatch = 0;
+  const mergeWatch = newMergeWatchMemory();
   // Keeping the checkout up to date with origin (`sync` of the settings), for a project of one repository.
   const syncCheckout = createCheckoutSyncer({
     read: async () => {
@@ -298,16 +300,14 @@ export async function openProjectRuntime<S extends RuntimeScope>(
         return await settleMergedRuns({
           runSummaries: () => host.runSummaries(),
           open: async (runId) => (await host.open(runId)) ?? undefined,
-          readPr: (pr) =>
-            pullRequestNow(
-              {
-                root,
-                base: input.base,
-                env: { ...input.environment, KODEL_STATE_DIR: input.base },
-              },
-              pr,
-            ),
+          reader: async () =>
+            pullRequestReader({
+              root,
+              base: input.base,
+              env: { ...input.environment, KODEL_STATE_DIR: input.base },
+            }),
           now: Date.now,
+          memory: mergeWatch,
         });
       } catch (error) {
         input.log(

@@ -100,15 +100,16 @@ export interface RunTaskLink {
     note?: string;
   }>;
   /**
-   * The pull requests a completed run left open (`awaits_merge` before) are settled: all `merged` closes the task as
-   * the end of the run would have; one `closed` without a merge leaves the task open for the person, with a comment.
+   * The pull requests a completed run left open (`awaits_merge` before) are settled, none of them open any more: one
+   * `merged` closes the task when `tasks.on_run.mode` would have closed it at the end of the run (`hinted` otherwise);
+   * all `closed` without a merge give it back to the Backlog (`reopened`, a `todo` status), as a canceled run does.
    * Never throws.
    */
   settled?(
     key: string,
     runId: string,
     prs: { merged: readonly OpenPullRequest[]; closed: readonly OpenPullRequest[] },
-  ): Promise<{ what: "closed" | "commented" | "hinted" | "failed"; note?: string }>;
+  ): Promise<{ what: "closed" | "reopened" | "commented" | "hinted" | "failed"; note?: string }>;
 }
 
 const prWords = (prs: readonly OpenPullRequest[]): string => prs.map((pr) => pr.url).join(", ");
@@ -225,28 +226,43 @@ export function createRunTaskLink(service: TaskService, mode: TaskOnRunMode): Ru
       }
     },
     async settled(key, runId, prs) {
+      // `disabled` leaves the task alone, as at the end of the run.
+      if (mode === "disabled") return { what: "commented" };
       try {
         const task = await service.taskForRun(key);
-        if (prs.closed.length > 0) {
+        const moves = await service.engineMoves(task);
+        const manual = `its task source "${task.source ?? "?"}" lets only the person move its status`;
+        if (prs.merged.length === 0) {
           const words = prWords(prs.closed);
+          if (task.state === "progress" && moves) {
+            await service.advanceForRun(task, "todo", {
+              comment: `the pull requests of run ${runId} were closed without merging (${words}): the task is open again`,
+            });
+            return { what: "reopened", note: `pull request closed without merging: ${words}` };
+          }
           await service.advanceForRun(task, undefined, {
-            comment: `the pull request of run ${runId} was closed without merging (${words}): the task stays open`,
-          });
-          return { what: "commented", note: `pull request closed without merging: ${words}` };
-        }
-        if (task.state === "done") return { what: "closed", note: "the task was already closed" };
-        const words = prWords(prs.merged);
-        if (!(await service.engineMoves(task))) {
-          await service.advanceForRun(task, undefined, {
-            comment: `pull request merged (${words}), run ${runId}`,
+            comment: `the pull requests of run ${runId} were closed without merging (${words})`,
           });
           return {
             what: "hinted",
-            note: `its task source "${task.source ?? "?"}" lets only the person move its status`,
+            note: `pull request closed without merging: ${words}${moves ? "" : `; ${manual}`}`,
+          };
+        }
+        if (task.state === "done") return { what: "closed", note: "the task was already closed" };
+        const words = prWords(prs.merged);
+        const unmerged =
+          prs.closed.length > 0 ? `; closed without merging: ${prWords(prs.closed)}` : "";
+        if (endAction(mode, "completed") !== "close" || !moves) {
+          await service.advanceForRun(task, undefined, {
+            comment: `pull request merged (${words}${unmerged}), run ${runId}`,
+          });
+          return {
+            what: "hinted",
+            note: moves ? `tasks.on_run.mode is ${mode}: the person closes the task` : manual,
           };
         }
         await service.advanceForRun(task, "done", {
-          comment: `done: pull request merged (${words}), run ${runId}`,
+          comment: `done: pull request merged (${words}${unmerged}), run ${runId}`,
         });
         return { what: "closed", note: `pull request merged: ${words}` };
       } catch (error) {

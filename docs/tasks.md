@@ -295,9 +295,12 @@ Say which task a run is for ("work on KDL-7K3Q through the pipeline") and the ag
    Start on its card, not "in progress" with nothing at work. A run whose code-host step
    (`github.pr`, say) left its pull request open or in draft has not put its work in the base yet: the task stays in
    `progress` with a comment that names the pull request ("the task closes when it merges"), and the journal a
-   `task_link` line `awaits_merge`. The node asks the code host about that pull request about once a minute, for 30
-   days after the run: when it merges the task is closed as the end of the run would have closed it; when it is
-   closed without a merge the task stays open for you, with a comment. A pull request the run saw merged before it
+   `task_link` line `awaits_merge`. The node asks the code host about those pull requests, every minute in the first
+   hour after the run, every 5 minutes in its first day and every 30 minutes after that, for 30 days. It settles the
+   task only when none of them is open any more (a closed one that is reopened is watched again): when one merged
+   the task is closed, as `tasks.on_run.mode` would have closed it at the end of the run (`ask` leaves it to you with
+   a comment); when they were all closed without a merge the task goes back to a `todo` status, as for a canceled
+   run. After 30 days the node stops asking, and the run's journal says so with a `task_link` line. A pull request the run saw merged before it
    completed closes the task at the end as usual.
 3. The status is chosen by **state**, not by name: the engine takes the tracker's status whose state is
    `progress` or `done` (and, where the tracker lists the moves allowed, one of those). The run is tied

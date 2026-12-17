@@ -10,6 +10,7 @@ import { parseManifest } from "@kodel-ai/pipeline-core/plugins";
 import type { OpenedCodeHost } from "../src";
 import {
   keptAnswers,
+  pullRequestReader,
   RUN_VIEW_KEPT_MAX,
   RUN_VIEW_TTL_MS,
   runPluginViews,
@@ -297,5 +298,44 @@ describe("papi13 the run card's pull requests", () => {
       });
     }
     expect(keptAnswers()).toBeLessThanOrEqual(RUN_VIEW_KEPT_MAX);
+  });
+});
+
+describe("the node's watch of merges reads pull requests (F13 of the GitHub e2e)", () => {
+  test("f13_one_reader_opens_one_code_host_per_remote_and_never_asks_about_another_repository", async () => {
+    let opened = 0;
+    let closed = 0;
+    let asked = 0;
+    const reader = pullRequestReader({
+      root: "/nowhere",
+      base: "/nowhere",
+      repositories: OURS,
+      openHost: async () => {
+        opened += 1;
+        return {
+          contract: 2,
+          plugin: "github",
+          close: async () => {
+            closed += 1;
+          },
+          getPr: async (_repo: unknown, n: number) => {
+            asked += 1;
+            return { state: n === 7 ? "merged" : "open" } as PullRequest;
+          },
+        } as unknown as OpenedCodeHost;
+      },
+    });
+    const pr = (number: number, repo = "acme/app") => ({
+      host: "github.com",
+      repo,
+      number,
+      url: `https://github.com/${repo}/pull/${number}`,
+    });
+    expect(await reader.read(pr(7))).toBe("merged");
+    expect(await reader.read(pr(8))).toBe("open");
+    expect(await reader.read(pr(9, "someone/else"))).toBeUndefined();
+    expect({ opened, asked }).toEqual({ opened: 1, asked: 2 });
+    await reader.close();
+    expect(closed).toBe(1);
   });
 });
