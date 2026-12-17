@@ -274,6 +274,12 @@ the sandbox. A start that the sandbox refuses says why in the agent's failure, a
 
 ## Tests
 
+`tests/agents/sandbox-setups.test.ts` (TASK-8K3T) runs the workspace setups against the real programs, outside any
+sandbox: Docker pulls an image and makes a workspace's own image from `before_clone`, which the hardened container of a
+workspace then runs; a docker workspace is made by its setup end to end (before and after the clone, the check of git);
+and codex and opencode print a device code without a terminal (nobody signs in). Each is skipped, with the reason
+printed, where its program is not here.
+
 `m4ca_*` tests (decision TASK-M4CA): the policy, the Seatbelt profile and the bubblewrap argv, the registry block
 (`packages/local/test/sandbox-policy.test.ts`); the attack suite of Kodel Server on the real backend, each attack with a
 positive control (`packages/local/test/sandbox-attacks.test.ts`: the home's keys, the registry, `node.sock`, another
