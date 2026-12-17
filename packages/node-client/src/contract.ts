@@ -1186,7 +1186,14 @@ export interface ProjectSettings {
    * (a project with one pipeline starts its tasks with it); `[]`: it starts nothing on its own. `problem`: the config
    * cannot be read.
    */
-  serve?: { start?: ServeStartRule[]; problem?: string };
+  serve?: {
+    start?: ServeStartRule[];
+    problem?: string;
+    /** What a save names as the rules it read (`base`): rules changed since are not written over. */
+    hash?: string;
+    /** The rules are in the project's checkout, in this file (`~` for the home folder): the window does not write them. */
+    in_checkout?: string;
+  };
 }
 
 /** One rule of `serve.start`, as the person wrote it (`docs/serve.md`, "The `serve` block"). */

@@ -81,6 +81,7 @@ import {
   type ServeUnreadableRun,
   type ServeWorkerView,
   START_ATTEMPTS,
+  START_EMPTY,
   servePlaces,
   type WorkSource,
   whyNot,
@@ -523,9 +524,7 @@ export interface ServeQueueView {
 /** Why the project's rules start no task on their own, or nothing when a rule may. */
 function noRuleOf(serve: ServeConfig): string | undefined {
   if (serve.no_rule !== undefined) return serve.no_rule;
-  return serve.start.length === 0
-    ? "serve.start is [] in .kodel/config.yaml: tasks are started by hand"
-    : undefined;
+  return serve.start.length === 0 ? START_EMPTY : undefined;
 }
 
 /** A card's mark when the project has no `serve.start` rule: a source's autostart alone starts nothing. */

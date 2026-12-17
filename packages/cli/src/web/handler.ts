@@ -967,7 +967,10 @@ const taskSourcesBody = z
 
 /** The `serve.start` rules of a project, or `null` for none; the admin checks each rule. */
 const serveStartBody = z
-  .object({ start: z.array(z.record(z.unknown())).max(64).nullable() })
+  .object({
+    start: z.array(z.record(z.unknown())).max(64).nullable(),
+    base: z.string().max(128).optional(),
+  })
   .strict();
 
 // ── helpers ─────────────────────────────────────────────────────────────────
