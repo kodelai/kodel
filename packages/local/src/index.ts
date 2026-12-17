@@ -42,6 +42,7 @@ export * from "./project-secrets";
 export * from "./project-settings";
 export * from "./queue";
 export * from "./real-path";
+export * from "./registry-credentials";
 export * from "./sandbox";
 export * from "./sdk-watcher";
 export * from "./serve";

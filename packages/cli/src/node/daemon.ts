@@ -176,7 +176,7 @@ export interface NodeDaemonDeps {
    * Removes what the agents' sandbox left behind (TASK-M4CA, `sweepSandbox`): asked at most every `SWEEP_MS`, its
    * counts are logged when it removed something.
    */
-  sweepSandbox?: () => { homes: number; containers: number; envFiles: number };
+  sweepSandbox?: () => { homes: number; containers: number; envFiles: number; images?: number };
   /** A fingerprint of the kodel build on disk; a change stops the node with 75. */
   buildStamp?: () => Promise<string | undefined>;
   /** The host's queue of the node's executor: its load goes into the node record, a project taken away frees its places. */
@@ -701,9 +701,10 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
     sweptAt = now;
     try {
       const swept = deps.sweepSandbox();
-      if (swept.homes + swept.containers + swept.envFiles > 0) {
+      const images = swept.images ?? 0;
+      if (swept.homes + swept.containers + swept.envFiles + images > 0) {
         deps.log(
-          `the sandbox's leftovers removed: ${swept.homes} private home(s), ${swept.containers} container(s), ${swept.envFiles} env file(s)`,
+          `the sandbox's leftovers removed: ${swept.homes} private home(s), ${swept.containers} container(s), ${swept.envFiles} env file(s), ${images} workspace image(s)`,
         );
       }
     } catch (error) {

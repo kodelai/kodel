@@ -10,6 +10,12 @@ import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import { type DockerDeps, dockerClientEnv } from "./docker";
 import { LABEL_OWNER, ownerLabel } from "./docker-policy";
+import {
+  LABEL_PREP,
+  LABEL_WORKSPACE,
+  PREP_LEFTOVER_MS,
+  WORKSPACE_IMAGE_REPO,
+} from "./docker-prepare";
 import { liveLeases } from "./leases";
 import { AREA_MARKER, isInside, PRIVATE_HOMES, privateHomeFor, readPlainFile } from "./policy";
 
@@ -124,16 +130,107 @@ export function sweepDockerContainers(stateBase: string, deps: DockerDeps = {}):
   return removed;
 }
 
+const syncRun = (deps: DockerDeps) => (args: string[]) =>
+  deps.run?.(args, 30_000) ??
+  (() => {
+    const r = spawnSync(deps.docker ?? "docker", args, {
+      encoding: "utf8",
+      timeout: 30_000,
+      env: dockerClientEnv(),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return { code: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+  })();
+
+const lines = (text: string): string[] =>
+  text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+/**
+ * The containers of a `before_clone` (TASK-8K3T) whose preparation cannot still be going: older than the longest one
+ * may take, so its process died with them.
+ */
+export function sweepPrepContainers(
+  stateBase: string,
+  deps: DockerDeps = {},
+  now: number = Date.now(),
+): number {
+  const run = syncRun(deps);
+  const listed = run([
+    "ps",
+    "-a",
+    "--filter",
+    `label=${LABEL_PREP}=${ownerLabel(stateBase)}`,
+    "--format",
+    "{{.Names}}",
+  ]);
+  if (listed.code !== 0) return 0;
+  let removed = 0;
+  for (const name of lines(listed.stdout)) {
+    const created = run(["inspect", "-f", "{{.Created}}", name]);
+    const at = Date.parse(created.stdout.trim());
+    if (created.code !== 0 || !Number.isFinite(at) || now - at < PREP_LEFTOVER_MS) continue;
+    if (run(["rm", "-f", name]).code === 0) removed++;
+  }
+  return removed;
+}
+
+/**
+ * The workspaces' own images (TASK-8K3T) whose workspace is gone: no record, or one that is deleted or failed. An
+ * image of this node only (its owner label); one whose workspace is still there is kept.
+ */
+export function sweepWorkspaceImages(
+  stateBase: string,
+  live: (workspaceId: string) => boolean,
+  deps: DockerDeps = {},
+): number {
+  const run = syncRun(deps);
+  const listed = run([
+    "images",
+    "--filter",
+    `label=${LABEL_OWNER}=${ownerLabel(stateBase)}`,
+    "--filter",
+    `label=${LABEL_WORKSPACE}`,
+    "--format",
+    "{{.Repository}}:{{.Tag}}",
+  ]);
+  if (listed.code !== 0) return 0;
+  let removed = 0;
+  for (const image of lines(listed.stdout)) {
+    if (!image.startsWith(`${WORKSPACE_IMAGE_REPO}/`)) continue;
+    const label = run([
+      "image",
+      "inspect",
+      "-f",
+      `{{index .Config.Labels "${LABEL_WORKSPACE}"}}`,
+      image,
+    ]);
+    const id = label.stdout.trim();
+    if (label.code !== 0 || id === "" || live(id)) continue;
+    if (run(["rmi", "-f", image]).code === 0) removed++;
+  }
+  return removed;
+}
+
 export interface SweepResult {
   homes: number;
   containers: number;
   envFiles: number;
+  /** The images of workspaces that are gone, and the containers of preparations that died (TASK-8K3T). */
+  images: number;
 }
 
-export function sweepSandbox(stateBase: string, deps: DockerDeps = {}): SweepResult {
+export function sweepSandbox(
+  stateBase: string,
+  deps: DockerDeps = {},
+  live: (workspaceId: string) => boolean = () => true,
+): SweepResult {
   return {
     homes: sweepPrivateHomes(stateBase),
     envFiles: sweepDockerEnvFiles(stateBase),
-    containers: sweepDockerContainers(stateBase, deps),
+    containers: sweepDockerContainers(stateBase, deps) + sweepPrepContainers(stateBase, deps),
+    images: sweepWorkspaceImages(stateBase, live, deps),
   };
 }

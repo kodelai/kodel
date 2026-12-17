@@ -18,6 +18,7 @@ import {
   projectStamp,
   readNodeRecord,
   readRegistry,
+  readWorkspaceRecord,
   type SocketConnect,
   servePlace,
   sweepSandbox,
@@ -271,7 +272,16 @@ export async function runNode(input: RunNodeInput): Promise<number> {
       },
       ...(input.queue === undefined ? {} : { queue: input.queue.queue }),
       // What the agents' sandbox left behind when a holder or the node died (TASK-M4CA).
-      ...(input.platform === "win32" ? {} : { sweepSandbox: () => sweepSandbox(input.base) }),
+      // The images of workspaces that are gone go too (TASK-8K3T).
+      ...(input.platform === "win32"
+        ? {}
+        : {
+            sweepSandbox: () =>
+              sweepSandbox(input.base, {}, (id) => {
+                const status = readWorkspaceRecord(input.base, id)?.status;
+                return status !== undefined && status !== "deleted" && status !== "failed";
+              }),
+          }),
       exists: (path) =>
         stat(path).then(
           (info) => info.isDirectory(),
