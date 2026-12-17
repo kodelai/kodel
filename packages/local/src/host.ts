@@ -271,7 +271,7 @@ import { resolveBase, type StoragePlace, scrubHome } from "./storage-paths";
 import { artifactFileName, FileStore, META_VERSION, type RunMeta } from "./store";
 import { projectTaskMoves } from "./tasks/move-store";
 import { ToolCallsWriter } from "./tool-calls";
-import { upstreamFor } from "./upstream";
+import { readUpstream, upstreamFor } from "./upstream";
 import { UsageWriter } from "./usage";
 import { mirrorOf, REPO_NAME } from "./workspace-clones";
 import { workspaceHead, workspaceHeads } from "./workspace-heads";
@@ -1366,7 +1366,12 @@ export class LocalHost {
           ...(options.taskKey === undefined ? {} : { task: options.taskKey }),
           ...(template === undefined ? {} : { template }),
           ...(placement === "task"
-            ? { reuse: { busy: (record) => this.workspaceBusy(record) } }
+            ? {
+                reuse: {
+                  busy: (record) => this.workspaceBusy(record),
+                  merged: (work) => this.earlierWorkMerged(work),
+                },
+              }
             : {}),
         });
       } catch (error) {
@@ -1443,6 +1448,7 @@ export class LocalHost {
           ...(baseBranch === undefined ? {} : { baseBranch }),
           ...(workdir?.note === undefined ? {} : { workdirNote: workdir.note }),
           ...(workdir?.earlierWork === true ? { earlierWork: true } : {}),
+          ...(workdir?.earlierMerged === true ? { earlierMerged: true } : {}),
         });
         if (!result.ok) throw result.error;
         return { run, reused: false, terminal: false, ...(workdir ? { workdir } : {}) };
@@ -1542,6 +1548,36 @@ export class LocalHost {
     const [only, ...more] = identity?.repositories ?? [];
     if (only === undefined || more.length > 0 || only.primary !== true) return {};
     return { baseBranch: only.default_branch };
+  }
+
+  /**
+   * Whether the base branch, as the remote has it, already holds an earlier run's work in a task's workspace: read in
+   * a repository of the node's own (`upstream.ts`), never against a ref of the workspace's. `undefined` when the
+   * remote cannot be read: the workspace is then reused, as before.
+   */
+  private async earlierWorkMerged(work: {
+    path: string;
+    base: string;
+    baseBranch: string;
+    head: string;
+  }): Promise<boolean | undefined> {
+    const env = this.options.environment ?? process.env;
+    const url = await projectRemote(this.options.root, env).catch(() => undefined);
+    if (url === undefined) return undefined;
+    const token = tokenRemote(url)
+      ? ((await this.options.pluginSteps?.credential?.("github")) ??
+        (await githubToken(this.nodeStateBase()).catch(() => undefined)))
+      : undefined;
+    const upstream = await readUpstream({
+      cwd: work.path,
+      base: work.base,
+      baseBranch: work.baseBranch,
+      head: work.head,
+      url,
+      ...(token === undefined ? {} : { token }),
+      timeoutMs: 30_000,
+    }).catch(() => undefined);
+    return upstream?.merged;
   }
 
   /** Whether a run that has not ended works in a workspace (TASK-WS): it is then not the task's to reuse. */
@@ -1815,7 +1851,10 @@ export class LocalRun {
     const state = await this.state();
     const baseBranch = state.baseBranch;
     const journal = await this.host.store.readJournal(this.runId).catch(() => []);
-    const base = journal.find((r) => r.event === "run_started")?.base_commit;
+    const started = journal.find((r) => r.event === "run_started");
+    const base = started?.base_commit;
+    // A run that goes on with an earlier run's work asks the remote each time: that work may have been merged since.
+    const always = started?.earlier_work === true;
     if (baseBranch === undefined || typeof base !== "string") return inner;
     const env = this.host.options.environment ?? process.env;
     const root = this.host.options.root;
@@ -1837,8 +1876,17 @@ export class LocalRun {
         url,
         ...(token === undefined ? {} : { token }),
         now: () => this.host.clock(),
+        always,
       });
-      return upstream === undefined ? undefined : { base, fork: upstream.fork, raw: upstream.raw };
+      return upstream === undefined
+        ? undefined
+        : {
+            base,
+            fork: upstream.fork,
+            raw: upstream.raw,
+            tip: upstream.tip,
+            inBase: upstream.inBase,
+          };
     });
   }
 
@@ -5045,13 +5093,42 @@ export class LocalRun {
       };
     }
     try {
-      return { kind: "changes", files: await (await this.snapshotter()).changesSince(tree) };
+      const snapshotter = await this.snapshotter();
+      const files = await snapshotter.changesSince(tree);
+      const note = await this.earlierWorkNote(snapshotter);
+      return { kind: "changes", files, ...(note === undefined ? {} : { note }) };
     } catch (error) {
       return {
         kind: "unavailable",
         reason: scrubHome(describeError(error), this.host.options.storage),
       };
     }
+  }
+
+  /**
+   * What a person reviewing the run's changes should know of the earlier work of its task: the note of its start when
+   * it went on with that work, or did not because the base branch already held it, and the files left out because the
+   * base branch holds them as the run has them.
+   */
+  private async earlierWorkNote(snapshotter: Snapshotter): Promise<string | undefined> {
+    const journal = await this.host.store.readJournal(this.runId).catch(() => []);
+    const started = journal.find((r) => r.event === "run_started");
+    const parts: string[] = [];
+    if (
+      (started?.earlier_work === true || started?.earlier_merged === true) &&
+      typeof started.workdir_note === "string"
+    ) {
+      parts.push(started.workdir_note);
+    }
+    if (snapshotter instanceof RebasedSnapshotter && snapshotter.leftOut.length > 0) {
+      const n = snapshotter.leftOut.length;
+      const shown = snapshotter.leftOut.slice(0, 5).join(", ");
+      const branch = (await this.state().catch(() => undefined))?.baseBranch ?? "the base branch";
+      parts.push(
+        `${n} file${n === 1 ? "" : "s"} the run's branch holds ${n === 1 ? "is" : "are"} already in ${branch} as the run has ${n === 1 ? "it" : "them"} (${shown}${n > 5 ? ", …" : ""}): not counted as this run's.`,
+      );
+    }
+    return parts.length === 0 ? undefined : parts.join(" ");
   }
 
   /**

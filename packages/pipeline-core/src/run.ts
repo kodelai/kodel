@@ -818,6 +818,11 @@ export type RunEvent =
        * counted from that commit, not from the files as they were at the start.
        */
       earlierWork?: boolean;
+      /**
+       * The task's earlier run left work that its base branch already holds (merged): the run does not go on with it
+       * and starts from the base. Only journaled, for the person to be told.
+       */
+      earlierMerged?: boolean;
       /** The coding agent that drives the run, when the host knows it (`RunState.driverEngine`). */
       driverEngine?: string;
     }
@@ -3160,6 +3165,7 @@ class Machine {
       ...(event.earlierWork === true && event.baseCommit !== undefined
         ? { earlier_work: true }
         : {}),
+      ...(event.earlierMerged === true ? { earlier_merged: true } : {}),
     });
     const needsRunBaseline = this.spec.nodes.some((n) =>
       n.checks.some((c) => this.registry.check(c.kind)?.baseline?.(c.params) === "run"),

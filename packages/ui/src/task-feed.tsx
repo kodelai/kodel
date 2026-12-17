@@ -791,8 +791,17 @@ function GateReviewView(props: { project: string; runId: string; look: GateLook 
         {recent.length > 0 ? <span class="ws-faint"> · {recent.length}</span> : null}
       </div>
       {files?.note ? <p class="ws-faint tf-small">{files.note}</p> : null}
+      {files?.runNote ? (
+        <p class="ws-faint tf-small" data-note="earlier-work">
+          {files.runNote}
+        </p>
+      ) : null}
       {files === undefined ? (
         <p class="ws-faint tf-small">Loading…</p>
+      ) : recent.length === 0 && earlier.length === 0 && files.unreadable !== true ? (
+        <p class="tf-small" data-empty="run">
+          This run changed no file of its own: there is nothing new in it to approve.
+        </p>
       ) : recent.length === 0 ? (
         <p class="ws-faint tf-small">No files changed.</p>
       ) : (
@@ -2002,6 +2011,7 @@ export function TaskFeedScreen(props: {
           { slug: gateStep.slug, attempt: gateStep.attempt },
           run,
           changes?.files,
+          changes,
         )
       : undefined;
     return {

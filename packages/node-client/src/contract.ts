@@ -286,8 +286,15 @@ export interface Finding {
 }
 
 export type ChangeSummary =
-  | { kind: "files"; files: [string, number][]; totalFiles: number; totalLines: number }
-  | { kind: "none" }
+  | {
+      kind: "files";
+      files: [string, number][];
+      totalFiles: number;
+      totalLines: number;
+      /** What the list leaves out or goes on from: an earlier run's work of the task, merged or not. */
+      note?: string;
+    }
+  | { kind: "none"; note?: string }
   | { kind: "unavailable"; reason: string }
   | { kind: "no_repo" };
 
