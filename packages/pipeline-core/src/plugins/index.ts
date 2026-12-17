@@ -7,6 +7,7 @@
 export type * from "./api";
 export * from "./auth-records";
 export * from "./dynamic-tools";
+export * from "./grants";
 export * from "./manifest";
 export * from "./manifest-v2";
 export * from "./net";

@@ -6,6 +6,9 @@
  *   <base>/plugins/git/<id>/<commit>/     git sources, fetched by the node
  *   <base>/plugins/storage/<id>/          each plugin's own writable folder
  *   <base>/trust/<project>/<id>.json      a person's trust, per project and plugin
+ *   <base>/trust/<project>/<id>.offer.json a newer version the node found (api 2, part 4): an update to show
+ *   <base>/trust/<project>/<id>.ref.json  the branch or tag a git plugin follows (api 2, part 4)
+ *   <base>/trust/<project>/audit.jsonl    every trust decision of the project's plugins (part 4)
  *   <base>/verified/<tree hash>/          the copy that runs, written at trust
  *   <base>/secrets/projects/<project>.json the project's secrets (../project-secrets.ts)
  *
@@ -19,23 +22,33 @@
  * Nothing here runs plugin code; `prepare` says what may run and from where.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { KodelError } from "@kodel-ai/pipeline-core";
 import {
   canonicalConfig,
+  canonicalConfigV2,
+  carriedOff,
   changedParts,
   checkApi,
+  checkOffKeys,
   formatFrom,
+  grantedManifest,
   legacyCanonicalConfig,
   type PluginFrom,
   type PluginManifest,
+  type PluginOffer,
   type PluginVersionRecord,
   POLICY_KEYS,
   parseFrom,
+  parsePluginOffer,
+  parsePluginRef,
+  parseTrustAudit,
   parseTrustRecord,
+  TRUST_AUDIT_VERSION,
   TRUST_RECORD_VERSION,
+  type TrustAuditLine,
   type TrustHashes,
   type TrustRecord,
   type TrustSummary,
@@ -115,6 +128,18 @@ export class PluginStore {
   trustFile(project: string, id: string): string {
     return join(this.base, "trust", ...project.split("/"), `${id}.json`);
   }
+  /** A newer version of a plugin the node found for the project (api 2): what the person may update to. */
+  offerFile(project: string, id: string): string {
+    return join(this.base, "trust", ...project.split("/"), `${id}.offer.json`);
+  }
+  /** The branch or tag a git plugin of the project follows. */
+  refFile(project: string, id: string): string {
+    return join(this.base, "trust", ...project.split("/"), `${id}.ref.json`);
+  }
+  /** Every trust decision of the project's plugins, one JSON line each. */
+  auditFile(project: string): string {
+    return join(this.base, "trust", ...project.split("/"), "audit.jsonl");
+  }
   verifiedDir(treeHash: string): string {
     return join(this.base, "verified", treeHash);
   }
@@ -141,6 +166,8 @@ export class PluginStore {
 
   async removeTrust(project: string, id: string): Promise<boolean> {
     const file = this.trustFile(project, id);
+    await rm(this.offerFile(project, id), { force: true });
+    await rm(this.refFile(project, id), { force: true });
     try {
       await rm(file);
       return true;
@@ -148,6 +175,93 @@ export class PluginStore {
       if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
       throw e;
     }
+  }
+
+  /**
+   * Whether the trust a process was started under still holds: the same record, with the same permissions off. A
+   * record taken away or written anew (an update, a change of the permissions) is a no: the process stops, and the
+   * next start reads the trust again.
+   */
+  async stillTrusted(project: string, id: string, record: TrustRecord): Promise<boolean> {
+    let now: TrustRecord | undefined;
+    try {
+      now = await this.readTrust(project, id);
+    } catch {
+      return false;
+    }
+    return (
+      now !== undefined &&
+      now.trusted_at === record.trusted_at &&
+      now.hashes.tree === record.hashes.tree &&
+      now.hashes.manifest === record.hashes.manifest &&
+      now.hashes.config === record.hashes.config &&
+      (now.off ?? []).join("\n") === (record.off ?? []).join("\n")
+    );
+  }
+
+  async readOffer(project: string, id: string): Promise<PluginOffer | undefined> {
+    try {
+      return parsePluginOffer(await readFile(this.offerFile(project, id), "utf8"));
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw e;
+    }
+  }
+
+  async writeOffer(project: string, offer: PluginOffer): Promise<void> {
+    await this.writePrivate(
+      this.offerFile(project, offer.plugin),
+      `${JSON.stringify(offer, null, 2)}\n`,
+    );
+  }
+
+  async removeOffer(project: string, id: string): Promise<void> {
+    await rm(this.offerFile(project, id), { force: true });
+  }
+
+  /** The ref a git plugin follows; undefined when none was kept (an older add, a folder). */
+  async readRef(project: string, id: string): Promise<string | undefined> {
+    try {
+      return parsePluginRef(await readFile(this.refFile(project, id), "utf8")).ref;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async writeRef(project: string, id: string, ref: string): Promise<void> {
+    await this.writePrivate(
+      this.refFile(project, id),
+      `${JSON.stringify({ v: 1, plugin: id, ref }, null, 2)}\n`,
+    );
+  }
+
+  /** Add one line to the audit of the project's trust decisions. */
+  async audit(project: string, line: Omit<TrustAuditLine, "v">): Promise<void> {
+    const file = this.auditFile(project);
+    await mkdir(join(file, ".."), { recursive: true, mode: 0o700 });
+    await appendFile(file, `${JSON.stringify({ v: TRUST_AUDIT_VERSION, ...line })}\n`, {
+      mode: 0o600,
+    });
+  }
+
+  /** The trust decisions of the project's plugins, oldest first; of one plugin with `id`. */
+  async readAudit(project: string, id?: string): Promise<TrustAuditLine[]> {
+    let text: string;
+    try {
+      text = await readFile(this.auditFile(project), "utf8");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw e;
+    }
+    const lines = parseTrustAudit(text);
+    return id === undefined ? lines : lines.filter((l) => l.plugin === id);
+  }
+
+  private async writePrivate(file: string, text: string): Promise<void> {
+    await mkdir(join(file, ".."), { recursive: true, mode: 0o700 });
+    const tmp = `${file}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+    await writeFile(tmp, text, { mode: 0o600, flag: "wx" });
+    await rename(tmp, file);
   }
 
   /**
@@ -189,7 +303,12 @@ export class PluginStore {
     const hashes: TrustHashes = {
       tree: inspected.tree.hash,
       manifest: sha256(inspected.manifestText),
-      config: sha256(canonicalConfig(entry)),
+      // Api 2: the options are set before or after the trust without touching it, but those the network links to.
+      config: sha256(
+        inspected.manifest.api === 2
+          ? canonicalConfigV2(entry, inspected.manifest)
+          : canonicalConfig(entry),
+      ),
     };
     const bundled = from.kind === "builtin";
     const bundledWithOptions = bundled && Object.keys(entry.options ?? {}).length > 0;
@@ -215,6 +334,7 @@ export class PluginStore {
           : ["code", "manifest", "config"];
     const legacy =
       !bundled &&
+      inspected.manifest.api !== 2 &&
       record !== undefined &&
       changed.includes("config") &&
       record.hashes.config === sha256(legacyCanonicalConfig(entry));
@@ -258,6 +378,13 @@ export class PluginStore {
     via: TrustVia,
     now: Date,
     shown?: TrustHashes,
+    /**
+     * Api 2: the keys of the permissions the person turned off. Absent: those off in the record before, which still
+     * name a permission (a person's cuts carry over to a new version).
+     */
+    off?: readonly string[],
+    /** `exact`: `off` is the whole list (an update computed it), not added to the cuts of the record. */
+    o: { exact?: boolean } = {},
   ): Promise<TrustRecord> {
     const c = await this.inspect(project, id, entry);
     if (c.accepted) {
@@ -290,8 +417,26 @@ export class PluginStore {
       );
     }
     // A bundled plugin runs from kodel's own folder: its record pins the source, and there is no copy to keep.
+    const cut =
+      c.manifest.api !== 2
+        ? []
+        : // The person's earlier cuts always carry over; `off` adds to them (`setOff` takes one back).
+          checkOffKeys(
+            c.manifest,
+            o.exact === true && off !== undefined
+              ? off
+              : [...carriedOff(c.manifest, c.record?.off ?? []), ...(off ?? [])],
+          );
+    if (c.manifest.api !== 2 && off !== undefined && off.length > 0) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        `plugin "${id}" is of plugin api 1: its permissions cannot be turned off one by one`,
+        undefined,
+        { plugin: id },
+      );
+    }
     if (!c.bundled) await copyTree(c.root, c.tree, this.verifiedDir(c.hashes.tree));
-    const record: TrustRecord = {
+    return this.writeRecord(project, {
       v: TRUST_RECORD_VERSION,
       project,
       plugin: id,
@@ -300,12 +445,56 @@ export class PluginStore {
       hashes: c.hashes,
       version: c.manifest.version,
       from: formatFrom(c.from),
-    };
-    const file = this.trustFile(project, id);
-    await mkdir(join(file, ".."), { recursive: true, mode: 0o700 });
-    const tmp = `${file}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
-    await writeFile(tmp, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600, flag: "wx" });
-    await rename(tmp, file);
+      ...(cut.length === 0 ? {} : { off: cut }),
+    });
+  }
+
+  /**
+   * A person's change of which permissions of a trusted plugin of api 2 are off; the code, the manifest and the config
+   * must be what the record pins. The record is written anew, so every process started under the old one stops.
+   */
+  async setOff(
+    project: string,
+    id: string,
+    entry: PluginEntry,
+    off: readonly string[],
+    via: TrustVia,
+    now: Date,
+  ): Promise<TrustRecord> {
+    const c = await this.inspect(project, id, entry, { api: "any" });
+    if (c.manifest.api !== 2) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        `plugin "${id}" is of plugin api 1: its permissions cannot be turned off one by one`,
+        undefined,
+        { plugin: id },
+      );
+    }
+    if (c.record === undefined || c.changed.length > 0) {
+      throw new KodelError(
+        "PLUGIN_UNTRUSTED",
+        c.record === undefined
+          ? `plugin "${id}" is not trusted: trust it first, then turn its permissions off`
+          : `plugin "${id}" changed since it was trusted (${c.changed.join(", ")}): trust it again first`,
+        undefined,
+        { plugin: id },
+      );
+    }
+    const cut = checkOffKeys(c.manifest, off);
+    const { off: _old, ...rest } = c.record;
+    return this.writeRecord(project, {
+      ...rest,
+      trusted_at: now.toISOString(),
+      via,
+      ...(cut.length === 0 ? {} : { off: cut }),
+    });
+  }
+
+  private async writeRecord(project: string, record: TrustRecord): Promise<TrustRecord> {
+    await this.writePrivate(
+      this.trustFile(project, record.plugin),
+      `${JSON.stringify(record, null, 2)}\n`,
+    );
     return record;
   }
 
@@ -330,9 +519,14 @@ export class PluginStore {
     if (c.bundled || c.accepted) {
       const storageDir = this.storageDir(id);
       await mkdir(storageDir, { recursive: true, mode: 0o700 });
+      // A version accepted on the node keeps the cuts the person made of the plugin in this project.
+      const kept = c.accepted
+        ? await this.readTrust(project, id).catch(() => undefined)
+        : undefined;
+      const cuts = kept === undefined ? [] : carriedOff(c.manifest, kept.off ?? []);
       return {
         id,
-        manifest: c.manifest,
+        manifest: grantedManifest(c.manifest, cuts),
         options: c.options,
         root: c.root,
         entry: join(c.root, ...c.manifest.entry.split("/")),
@@ -363,7 +557,8 @@ export class PluginStore {
     await mkdir(storageDir, { recursive: true, mode: 0o700 });
     return {
       id,
-      manifest: c.manifest,
+      // What runs is what the person granted: a permission turned off is one the plugin never asked for.
+      manifest: grantedManifest(c.manifest, c.record.off ?? []),
       options: c.options,
       root,
       entry: join(root, ...c.manifest.entry.split("/")),

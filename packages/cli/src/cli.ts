@@ -5052,6 +5052,7 @@ Examples:
     },
     requireHuman,
     mustConfirm,
+    confirm: (question: string) => env.confirm(question),
     ...(env.readStdin ? { readStdin: env.readStdin } : {}),
     ...(env.readSecretLine ? { readSecretLine: env.readSecretLine } : {}),
   });

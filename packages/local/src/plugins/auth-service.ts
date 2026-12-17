@@ -1047,7 +1047,32 @@ export async function runtimeAuthOf(o: {
 }): Promise<RuntimeAuth> {
   const base = o.store.base;
   const project = (await nodeProjectOfFolder(join(base, ...o.project.split("/"))))?.id ?? o.project;
-  const source = authSourceOf(o.store, o.id, o.entry);
+  return runtimeAuthFor({
+    base,
+    id: o.id,
+    project,
+    source: authSourceOf(o.store, o.id, o.entry),
+    manifest: o.manifest,
+    options: o.options,
+    ...(o.given === undefined ? {} : { given: o.given }),
+  });
+}
+
+/**
+ * The secrets and sign-ins of a plugin of api 2 as its process starts, wherever it is used: a task source of a project
+ * (`runtimeAuthOf`) or a connector of the node (`connectors/plugin.ts`). `project` is the key of its secrets (the
+ * project's id in the registry; `@manager` for the manager's), `source` the key of where its code comes from.
+ */
+export async function runtimeAuthFor(o: {
+  base: string;
+  id: string;
+  project: string;
+  source: string;
+  manifest: PluginManifest;
+  options: Record<string, unknown>;
+  given?: (value: string) => void;
+}): Promise<RuntimeAuth> {
+  const { base, project, source } = o;
   const auth = createPluginAuth({
     base,
     manifestOf: async (plugin) => (plugin === o.id ? { manifest: o.manifest, source } : undefined),

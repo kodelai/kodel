@@ -714,7 +714,10 @@ async function trustStamp(
   }
   let names: string[];
   try {
-    names = (await readdir(dir)).filter((n) => n.endsWith(".json")).sort();
+    // An update the node found (`.offer.json`) and the ref a plugin follows (`.ref.json`) change nothing it runs.
+    names = (await readdir(dir))
+      .filter((n) => n.endsWith(".json") && !n.endsWith(".offer.json") && !n.endsWith(".ref.json"))
+      .sort();
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT" ? "none" : "unreadable";
   }

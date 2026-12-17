@@ -29,9 +29,13 @@ import {
   optionDefaultsOf,
   PLUGIN_RUNTIME_LIMITS,
   PLUGIN_VERSION_REF,
+  type PluginFrom,
   type PluginManifest,
+  parseFrom,
+  pluginSourceKey,
   validateOptions,
 } from "@kodel-ai/pipeline-core/plugins";
+import { runtimeAuthFor } from "../plugins/auth-service";
 import { preparedVersion } from "../plugins/dev";
 import { type DynamicKey, type DynamicToolsKeeper, dynamicTools } from "../plugins/dynamic-tools";
 import { defaultPluginHost } from "../plugins/host-script";
@@ -139,6 +143,11 @@ export interface PluginConnectInput {
   runs?: PluginRunResolver;
   /** The runs the calls of the pool's processes are made for; the module's own by default (one with the pool). */
   runBindings?: RunBindings;
+  /**
+   * Whether the person's approval still holds (plugin api 2, part 4): asked before every call and while the process
+   * lives. Once it is a no, the process stops at once and no call starts it again.
+   */
+  stillApproved?: () => Promise<boolean>;
 }
 
 /** The processes of plugins of api 2 a node keeps (one per plugin and project). */
@@ -285,11 +294,32 @@ async function connectApiTwo(
   const dynamic = manifest.dynamic_tools === true;
   const fixed = (manifest.tools ?? []).map((tool) => tool.name);
   const bindings = input.runBindings ?? pluginRunBindings;
-  const key = {
+  const t = input.entry.transport as PluginTransport;
+  const version = PLUGIN_VERSION_REF.exec(t.from);
+  const from: PluginFrom =
+    version === null ? { kind: "folder", path: pluginFolderOf(t) } : parseFrom(t.from);
+  /**
+   * Its secrets and sign-ins, kept by the node under its manifest's id (`kodel plugin options <id>`, the node's API):
+   * read at each call, so a secret the person sets is used by the next one. It does not start while a required one
+   * is missing.
+   */
+  const runtimeOf = () =>
+    runtimeAuthFor({
+      base: input.base,
+      id: manifest.id,
+      project,
+      source: pluginSourceKey(from),
+      manifest,
+      options,
+    });
+  const keyOf = (withSecrets: Record<string, unknown>) => ({
     plugin: input.id,
     project,
-    fingerprint: fingerprintOf({ root, options, permissions, mode: sandbox.mode }),
-  };
+    fingerprint: fingerprintOf({ root, options: withSecrets, permissions, mode: sandbox.mode }),
+    ...(input.stillApproved === undefined ? {} : { valid: input.stillApproved }),
+  });
+  /** The key of the latest start: its options with the secrets of now (a secret the person sets starts it anew). */
+  let key = keyOf(options);
   const listKey: DynamicKey = { plugin: input.id, project };
   const surfaces = dynamic ? ["tools", "dynamic_tools"] : ["tools"];
   // The list of the process a call runs on: asked first when that process did not give the one kept (it restarted).
@@ -297,7 +327,13 @@ async function connectApiTwo(
     keeper.listedBy(listKey, proc)
       ? Promise.resolve(keeper.current(listKey) ?? { tools: [], refused: [], at: 0 })
       : keeper.ask(listKey, proc, fixed);
-  const make = (): PluginProcess =>
+  /** The key and the start of a process with the secrets and sign-ins of now. */
+  const startOf = async () => {
+    const runtime = await runtimeOf();
+    key = keyOf(runtime.options);
+    return { key, make: make(runtime) };
+  };
+  const make = (runtime: Awaited<ReturnType<typeof runtimeOf>>) => (): PluginProcess =>
     new PluginProcess({
       plugin: input.id,
       api: 2,
@@ -306,7 +342,8 @@ async function connectApiTwo(
       entry: join(root, ...manifest.entry.split("/")),
       storageDir: join(store.storageDir(input.id), project.replace(/[^A-Za-z0-9._-]/g, "_")),
       env: {},
-      options,
+      options: runtime.options,
+      auth: runtime.auth,
       permissions,
       optionDefaults: optionDefaultsOf(manifest.options),
       project: { id: project, repos: [] },
@@ -327,7 +364,11 @@ async function connectApiTwo(
       nodeEnv: { ...process.env, ...(input.env ?? {}) },
       // `ctx.run.*`: a method finds the run of the call the node made, never one the plugin names.
       hostMethods: runHostMethods((call) => bindings.resolve(call)),
-      features: [...RUN_HOST_FEATURES, ...(dynamic ? ["tools.dynamic", "tools.changed"] : [])],
+      features: [
+        ...RUN_HOST_FEATURES,
+        "auth",
+        ...(dynamic ? ["tools.dynamic", "tools.changed"] : []),
+      ],
       ...(input.onLog === undefined ? {} : { onLog: input.onLog }),
     });
   /**
@@ -362,7 +403,9 @@ async function connectApiTwo(
     async listTools() {
       if (!dynamic) return pluginTools(manifest);
       // The static tools stay served when the list cannot be read: the list's fault is its own.
-      const list = await pool.use(key, make, listOn).catch(() => undefined);
+      const list = await startOf()
+        .then((start) => pool.use(start.key, start.make, listOn))
+        .catch(() => undefined);
       return [...pluginTools(manifest), ...dynamicConnectorTools(list?.tools ?? [])];
     },
     ...(dynamic
@@ -373,7 +416,8 @@ async function connectApiTwo(
       try {
         bound = await bindRun(o.run);
         const runOf = bound === undefined ? {} : { run: bound.run, ctx: bound.ctx };
-        const result = (await pool.use(key, make, async (proc) => {
+        const start = await startOf();
+        const result = (await pool.use(start.key, start.make, async (proc) => {
           if (!dynamic || timeouts.has(tool)) {
             return proc.call(
               "tools.call",

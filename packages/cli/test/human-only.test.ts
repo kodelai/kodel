@@ -67,6 +67,7 @@ const ARGS: Record<string, string[]> = {
   "secret rm": ["secret", "rm", "TOKEN"],
   "plugin trust": ["plugin", "trust", "none"],
   "plugin untrust": ["plugin", "untrust", "none"],
+  "plugin grant": ["plugin", "grant", "none"],
   "plugin policy": ["plugin", "policy", "none", "--autostart", "off"],
   "plugin options": ["plugin", "options", "none", "--set-secret", "token"],
   "plugin accept": ["plugin", "accept", "none"],
