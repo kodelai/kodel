@@ -16,18 +16,19 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { isWorkflowPath } from "@kodel-ai/pipeline-core/plugins";
 import { git } from "./git";
+import { NO_COMMIT_GRAPH, PLAIN_HISTORY } from "./git-run";
 import { readPlainFile } from "./sandbox/policy";
-import { HARDENED_ENV, HARDENED_GIT } from "./workspace-clones";
+import { HARDENED_GIT as HARDENED, HARDENED_ENV } from "./workspace-clones";
 
 /** A ref name as a project's catalog keeps a branch. */
 const BRANCH = /^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$/;
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
-/** No replace refs and no grafts: the history read is the one the objects say. */
-const PLAIN_HISTORY: Record<string, string> = {
-  GIT_NO_REPLACE_OBJECTS: "1",
-  GIT_GRAFT_FILE: "/dev/null",
-};
+/**
+ * The repository borrows the run's objects (alternates), and git would read a commit-graph file of theirs too: one the
+ * agent wrote could give a commit forged parents and make an agent's commit the fork. Commits are read from objects.
+ */
+const HARDENED_GIT = [...HARDENED, ...NO_COMMIT_GRAPH];
 
 export interface UpstreamInput {
   /** The run's working copy: only its objects are read. */
@@ -52,6 +53,12 @@ export interface Upstream {
   fork: string;
   /** The paths the base branch changed from `base` to `fork`, from the repository's top: not the run's work. */
   paths: string[];
+  /**
+   * The same change entry by entry (`git diff --raw`: mode and object before and after), per path from the
+   * repository's top. Read here, in the node's repository: in the run's, the agent's refs could make `fork` another
+   * commit.
+   */
+  raw: Map<string, string>;
   /** The workflow files (`.github/workflows/`) in which `head` differs from the tip. */
   workflowsBehind: string[];
   /** The workflow files the run's own commits change (from `fork` to `head`). */
@@ -60,10 +67,34 @@ export interface Upstream {
 
 const nul = (text: string): string[] => text.split("\0").filter((p) => p !== "");
 
+/** The entries of `git diff --raw -z`, per path: ":<mode> <mode> <object> <object>", the status left out. */
+export function rawEntries(stdout: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const parts = stdout.split("\0");
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const meta = parts[i] ?? "";
+    const path = parts[i + 1] ?? "";
+    if (!meta.startsWith(":") || path === "") continue;
+    out.set(path, meta.slice(1).split(" ").slice(0, 4).join(" "));
+  }
+  return out;
+}
+
+export const RAW_DIFF = [
+  "diff",
+  "--raw",
+  "-z",
+  "--no-abbrev",
+  "--no-renames",
+  "--no-textconv",
+  "--no-ext-diff",
+];
+
 /**
  * Read the base branch from the remote and say where `head` leaves it. `undefined` when it cannot be told: the
  * remote cannot be read, or `base` is not in the base branch's history any more (it was rewritten), or `head` does
- * not come from it.
+ * not come from it. `undefined` too when the base branch already holds `head` (the run's branch was merged, or another
+ * branch was stacked on it): the whole run would then look like the base's, and its work counts from `base`.
  */
 export async function readUpstream(input: UpstreamInput): Promise<Upstream | undefined> {
   if (!BRANCH.test(input.baseBranch) || input.baseBranch.includes("..")) return undefined;
@@ -136,7 +167,7 @@ export async function readUpstream(input: UpstreamInput): Promise<Upstream | und
       return undefined;
     }
     const read = async (args: string[]): Promise<string | undefined> =>
-      git(args, dir, env, undefined, timeoutMs).then(
+      git([...HARDENED_GIT, ...args], dir, env, undefined, timeoutMs).then(
         (r) => r.stdout,
         () => undefined,
       );
@@ -145,9 +176,9 @@ export async function readUpstream(input: UpstreamInput): Promise<Upstream | und
     )?.trim();
     if (tip === undefined || !OBJECT_ID.test(tip)) return undefined;
     const fork = (await read(["merge-base", tip, input.head]))?.trim();
-    if (fork === undefined || !OBJECT_ID.test(fork)) return undefined;
+    if (fork === undefined || !OBJECT_ID.test(fork) || fork === input.head) return undefined;
     const onBase = await git(
-      ["merge-base", "--is-ancestor", input.base, fork],
+      [...HARDENED_GIT, "merge-base", "--is-ancestor", input.base, fork],
       dir,
       env,
       undefined,
@@ -157,20 +188,35 @@ export async function readUpstream(input: UpstreamInput): Promise<Upstream | und
       () => false,
     );
     if (!onBase) return undefined;
-    const paths =
+    // Each must be read: a diff that failed would say "nothing changed", and fewer workflows would be the run's.
+    const rawOut =
       fork === input.base
-        ? []
-        : nul(
-            (await read(["diff", "--name-only", "-z", "--no-renames", input.base, fork, "--"])) ??
-              "",
-          );
-    const workflowsBehind = nul(
-      (await read(["diff", "--name-only", "-z", "--no-renames", tip, input.head, "--"])) ?? "",
-    ).filter(isWorkflowPath);
-    const workflowsOwn = nul(
-      (await read(["diff", "--name-only", "-z", "--no-renames", fork, input.head, "--"])) ?? "",
-    ).filter(isWorkflowPath);
-    return { tip, fork, paths, workflowsBehind, workflowsOwn };
+        ? ""
+        : await read([...RAW_DIFF, "--end-of-options", input.base, fork, "--"]);
+    const behindOut = await read([
+      "diff",
+      "--name-only",
+      "-z",
+      "--no-renames",
+      tip,
+      input.head,
+      "--",
+    ]);
+    const ownOut = await read([
+      "diff",
+      "--name-only",
+      "-z",
+      "--no-renames",
+      fork,
+      input.head,
+      "--",
+    ]);
+    if (rawOut === undefined || behindOut === undefined || ownOut === undefined) return undefined;
+    const raw = rawEntries(rawOut);
+    const paths = [...raw.keys()];
+    const workflowsBehind = nul(behindOut).filter(isWorkflowPath);
+    const workflowsOwn = nul(ownOut).filter(isWorkflowPath);
+    return { tip, fork, paths, raw, workflowsBehind, workflowsOwn };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -216,6 +262,8 @@ export async function mayHaveMoved(input: {
 
 /** One answer per base and head: a head's fork does not change as the base branch grows. */
 const memo = new Map<string, { at: number; value: Upstream | undefined }>();
+/** Reads under way: the views of one gate ask at once, and wait for one fetch. */
+const pending = new Map<string, Promise<Upstream | undefined>>();
 const MEMO_MAX = 128;
 /** A failed read is tried again after this long. */
 const RETRY_MS = 60_000;
@@ -233,12 +281,18 @@ export async function upstreamFor(
   if (known !== undefined && (known.value !== undefined || now() - known.at < RETRY_MS)) {
     return known.value;
   }
-  if (!(await mayHaveMoved(input))) return undefined;
-  const value = await readUpstream({ ...input, timeoutMs: input.timeoutMs ?? 15_000 });
-  if (memo.size >= MEMO_MAX) {
-    const oldest = memo.keys().next().value;
-    if (oldest !== undefined) memo.delete(oldest);
-  }
-  memo.set(key, { at: now(), value });
-  return value;
+  const running = pending.get(key);
+  if (running !== undefined) return running;
+  const read = (async () => {
+    if (!(await mayHaveMoved(input))) return undefined;
+    const value = await readUpstream({ ...input, timeoutMs: input.timeoutMs ?? 15_000 });
+    if (memo.size >= MEMO_MAX) {
+      const oldest = memo.keys().next().value;
+      if (oldest !== undefined) memo.delete(oldest);
+    }
+    memo.set(key, { at: now(), value });
+    return value;
+  })().finally(() => pending.delete(key));
+  pending.set(key, read);
+  return read;
 }

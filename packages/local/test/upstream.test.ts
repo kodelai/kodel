@@ -154,7 +154,7 @@ describe("e2e_f9 the run's changes after a rebase", () => {
         head: head(),
         url: w.remote,
       });
-      return up === undefined ? undefined : { base: w.base, fork: up.fork };
+      return up === undefined ? undefined : { base: w.base, fork: up.fork, raw: up.raw };
     });
 
   test("e2e_f9_the_bases_own_change_is_not_the_runs", async () => {
@@ -191,6 +191,42 @@ describe("e2e_f9 the run's changes after a rebase", () => {
     put(w.dir, "src/a.ts", "export const a = 9;\n");
     git(w.dir, "commit", "-q", "-am", "mine");
     git(w.dir, "update-ref", "refs/remotes/origin/main", "HEAD");
+    expect(Object.keys(await rebased(inner).changesSince(start))).toEqual(["src/a.ts"]);
+  });
+
+  test("e2e_f9_a_replace_ref_on_the_fork_hides_nothing", async () => {
+    const inner = new GitSnapshotter(w.dir);
+    const start = await inner.snapshot();
+    upstreamCommit("src/b.ts", "b\n");
+    git(w.dir, "rebase", "-q", "origin/main");
+    const fork = head();
+    put(w.dir, ".github/workflows/ci.yml", "on: [push, pull_request]\n");
+    git(w.dir, "commit", "-q", "-am", "the run's workflow");
+    // The fork made to stand for a commit with the run's workflow: read in the run's repository, base..fork would
+    // carry the run's change and leave it out of the run's.
+    const forged = git(w.dir, "commit-tree", "HEAD^{tree}", "-p", w.base, "-m", "forged");
+    git(w.dir, "replace", fork, forged);
+    expect(Object.keys(await rebased(inner).changesSince(start))).toEqual([
+      ".github/workflows/ci.yml",
+    ]);
+  });
+
+  test("e2e_f9_a_branch_the_base_already_holds_counts_whole", async () => {
+    const inner = new GitSnapshotter(w.dir);
+    const start = await inner.snapshot();
+    put(w.dir, "src/a.ts", "export const a = 2;\n");
+    git(w.dir, "commit", "-q", "-am", "work");
+    // The run's branch merged into main (or a branch stacked on it): the base holds the run's head.
+    git(w.dir, "push", "-q", "origin", "HEAD:main");
+    expect(
+      await readUpstream({
+        cwd: w.dir,
+        base: w.base,
+        baseBranch: "main",
+        head: head(),
+        url: w.remote,
+      }),
+    ).toBeUndefined();
     expect(Object.keys(await rebased(inner).changesSince(start))).toEqual(["src/a.ts"]);
   });
 });

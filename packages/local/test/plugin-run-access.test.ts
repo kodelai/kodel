@@ -673,6 +673,31 @@ describe("papi6 push", () => {
     const e = await refusal(callRun(binding({ step: { push: true } }), "host.run.push", {}));
     expect(e.code).toBe("PLUGIN_PERMISSION_DENIED");
   });
+
+  test("e2e_f7_a_replace_ref_on_the_fork_does_not_hide_the_runs_workflow_change", async () => {
+    baseMoves("docs/a.md", "upstream\n");
+    git(repo.dir, "rebase", "-q", "origin/main");
+    const fork = git(repo.dir, "rev-parse", "HEAD");
+    put(repo.dir, ".github/workflows/ci.yml", "on: pull_request\n");
+    git(repo.dir, "commit", "-q", "-am", "ci of the run");
+    // The agent makes the fork stand for a commit with its own workflow: diffed in its repository, the change would
+    // look like the base's and the run's commits like none.
+    const forged = git(repo.dir, "commit-tree", "HEAD^{tree}", "-p", repo.base, "-m", "forged");
+    git(repo.dir, "replace", fork, forged);
+    const e = await refusal(callRun(binding({ step: { push: true } }), "host.run.push", {}));
+    expect(e.code).toBe("PLUGIN_PERMISSION_DENIED");
+    expect(e.message).toContain("workflows");
+  });
+
+  test("e2e_f7_a_replace_ref_on_the_base_does_not_hide_the_runs_workflow_change", async () => {
+    withOrigin();
+    put(repo.dir, ".github/workflows/ci.yml", "on: pull_request\n");
+    git(repo.dir, "commit", "-q", "-am", "ci of the run");
+    // The base made to stand for the run's own head: base..head would be empty.
+    git(repo.dir, "replace", repo.base, git(repo.dir, "rev-parse", "HEAD"));
+    const e = await refusal(callRun(binding({ step: { push: true } }), "host.run.push", {}));
+    expect(e.code).toBe("PLUGIN_PERMISSION_DENIED");
+  });
 });
 
 describe("papi6 several repositories and the person's narrowing", () => {

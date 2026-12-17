@@ -1790,7 +1790,7 @@ export class LocalRun {
         ...(token === undefined ? {} : { token }),
         now: () => this.host.clock(),
       });
-      return upstream === undefined ? undefined : { base, fork: upstream.fork };
+      return upstream === undefined ? undefined : { base, fork: upstream.fork, raw: upstream.raw };
     });
   }
 

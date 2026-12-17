@@ -36,8 +36,11 @@ file the run made itself is pushed by a person.
 What the base branch changed after the run began is not the run's work once the branch was brought up to date with
 it: the run's list of changes, the files shown at a gate, the `diff` checks and a plugin's `push.workflows` leave it
 out. Where the branch leaves the base is read against the base branch as the remote has it, fetched by the node into a
-repository of its own, never against a ref of the run's repository (which the agent may move). When the remote cannot
-be read, everything since the run's first commit counts, as before.
+repository of its own, never against a ref of the run's repository (which the agent may move). What the base changed
+and which workflows the run's own commits change are read there too; that repository reads no replace ref, graft or
+commit-graph, and neither does any git call of the node in the run's repository, so none of them can make a commit
+stand for another. When the remote cannot be read, or the base branch already holds the run's head (the branch was
+merged, or another was stacked on it), everything since the run's first commit counts, as before.
 
 For an `https://github.com/...` push url the node gives git its live GitHub sign-in, read at that moment, through a
 credential helper scoped to `https://github.com` that reads the token from the environment of that one `git push`;

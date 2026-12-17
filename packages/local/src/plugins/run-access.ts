@@ -633,7 +633,9 @@ async function push(
         url: repo.remote,
         ...(tokenRemote(repo.remote) ? { token: await credential("github") } : {}),
       });
-      if (upstream !== undefined && upstream.fork !== repo.base) paths = await since(upstream.fork);
+      // The run's own commits are those read in the node's repository: in this one the agent's refs (replace refs, a
+      // commit-graph) could make the fork another commit.
+      if (upstream !== undefined && upstream.fork !== repo.base) paths = upstream.workflowsOwn;
     }
     if (paths.some(isWorkflowPath)) grant(binding, { push: { workflows: true } });
   } else {

@@ -392,6 +392,20 @@ it does not know. The pipeline feature `code` says a format can hold a pipeline 
 refuses such a pipeline before anything is written. A host with no code host fails such a step with a reason that
 says so; the run stays readable. A golden fixture follows with the first runs on a real code host.
 
+## Earlier work in a task's workspace
+
+A run that goes on in the workspace of an earlier run of its task (`docs/workspaces.md`) says so, and counts its work
+from the workspace's base commit, not from the files it found:
+
+- `run_started` has `workdir_note`, the note the agent was shown about its working copy (at most 1000 characters,
+  redacted like every text), and `earlier_work: true` when the working copy already held work of an earlier run.
+- With `earlier_work`, the run's snapshots (`snapshots.json`) have `start`, the files as the run found them, and
+  `run` is the files of the base commit: a `diff` check `since: run` and the run's list of changes count the earlier
+  work as this run's. A step's first visit and attempt that begin with the files as found take `run` too.
+
+Format 3 is amended in place (rule 5): a run without earlier work writes neither field nor `start`, and the codec keeps
+what it does not know. No format feature is needed: an older reader ignores the fields and counts from the files found.
+
 ## When the formats change again
 
 Until the first release a format may change in place or get a new `v`; a reader of an older format is not kept, and

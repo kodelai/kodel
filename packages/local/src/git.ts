@@ -34,7 +34,14 @@ export {
   SAFE_CONFIG,
 } from "./git-run";
 
-import { checkTreeId, type Deadline, DeadlineError, git, NO_HOOKS } from "./git-run";
+import {
+  checkTreeId,
+  type Deadline,
+  DeadlineError,
+  git,
+  NO_COMMIT_GRAPH,
+  NO_HOOKS,
+} from "./git-run";
 
 /** The most commits a run's journal names; the rest is counted as cut off. */
 export const MAX_RUN_COMMITS = 200;
@@ -331,7 +338,16 @@ export class GitSnapshotter implements Snapshotter {
     const { stdout: prefixOut } = await git([...NO_HOOKS, "rev-parse", "--show-prefix"], this.root);
     const prefix = prefixOut.trim();
     const { stdout } = await git(
-      [...NO_HOOKS, "ls-tree", "-r", "-z", "--full-tree", "--end-of-options", `${commit}^{tree}`],
+      [
+        ...NO_HOOKS,
+        ...NO_COMMIT_GRAPH,
+        "ls-tree",
+        "-r",
+        "-z",
+        "--full-tree",
+        "--end-of-options",
+        `${commit}^{tree}`,
+      ],
       this.root,
     );
     const entries: string[] = [];

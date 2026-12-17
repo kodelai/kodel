@@ -10,46 +10,32 @@
 
 import type { ChangeSet } from "@kodel-ai/pipeline-core";
 import type { FileStat, Snapshotter } from "./git";
-import { checkTreeId, type Deadline, git } from "./git-run";
+import { checkTreeId, type Deadline, git, repoPrefix } from "./git-run";
 import type { PatchOptions, PatchOutput } from "./patch";
+import { RAW_DIFF, rawEntries } from "./upstream";
 
-/** Where the run's work began, and where its branch leaves the base branch now (a later commit of it). */
+/** Where the run's work began, where its branch leaves the base branch now, and what the base changed between. */
 export interface MovedBase {
   base: string;
   fork: string;
+  /**
+   * The base branch's change from `base` to `fork`, entry by entry per path from the repository's top
+   * (`Upstream.raw`): read in the node's own repository, never in the run's.
+   */
+  raw: Map<string, string>;
 }
 
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
-/** The raw entries of a diff, per path relative to `cwd`: the side before and after, mode and object. */
+/** The raw entries of a diff of two snapshots (trees), per path relative to `cwd`. */
 async function rawDiff(cwd: string, from: string, to: string): Promise<Map<string, string>> {
-  const { stdout } = await git(
-    [
-      "diff",
-      "--raw",
-      "-z",
-      "--no-abbrev",
-      "--no-renames",
-      "--no-textconv",
-      "--no-ext-diff",
-      "--relative",
-      "--end-of-options",
-      from,
-      to,
-    ],
-    cwd,
-  );
-  const out = new Map<string, string>();
-  const parts = stdout.split("\0");
-  for (let i = 0; i + 1 < parts.length; i += 2) {
-    const meta = parts[i] ?? "";
-    const path = parts[i + 1] ?? "";
-    if (!meta.startsWith(":") || path === "") continue;
-    // ":<mode before> <mode after> <object before> <object after> <status>": the status is left out.
-    out.set(path, meta.slice(1).split(" ").slice(0, 4).join(" "));
-  }
-  return out;
+  const { stdout } = await git([...RAW_DIFF, "--relative", "--end-of-options", from, to], cwd);
+  return rawEntries(stdout);
 }
+
+/** The sets already told, per repository, fork and pair of snapshots: a gate's view asks once per file. */
+const told = new Map<string, Set<string>>();
+const TOLD_MAX = 256;
 
 export class RebasedSnapshotter implements Snapshotter {
   constructor(
@@ -82,14 +68,20 @@ export class RebasedSnapshotter implements Snapshotter {
     checkTreeId(from, "the first snapshot");
     checkTreeId(to, "the second snapshot");
     const moved = await this.moved().catch(() => undefined);
-    if (moved === undefined || moved.base === moved.fork) return new Set();
+    if (moved === undefined || moved.base === moved.fork || moved.raw.size === 0) return new Set();
     if (!OBJECT_ID.test(moved.base) || !OBJECT_ID.test(moved.fork)) return new Set();
-    const [upstream, ours] = await Promise.all([
-      rawDiff(this.root, moved.base, moved.fork),
-      rawDiff(this.root, from, to),
-    ]);
+    const key = `${this.root}\0${moved.base}\0${moved.fork}\0${from}\0${to}`;
+    const known = told.get(key);
+    if (known !== undefined) return known;
+    const [prefix, ours] = await Promise.all([repoPrefix(this.root), rawDiff(this.root, from, to)]);
+    const under = prefix === "" ? "" : `${prefix}/`;
     const out = new Set<string>();
-    for (const [path, entry] of ours) if (upstream.get(path) === entry) out.add(path);
+    for (const [path, entry] of ours) if (moved.raw.get(`${under}${path}`) === entry) out.add(path);
+    if (told.size >= TOLD_MAX) {
+      const oldest = told.keys().next().value;
+      if (oldest !== undefined) told.delete(oldest);
+    }
+    told.set(key, out);
     return out;
   }
 
