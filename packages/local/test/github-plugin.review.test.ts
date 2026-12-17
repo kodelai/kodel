@@ -137,7 +137,13 @@ function harness(
               : args;
           const signal =
             (last as { signal?: AbortSignal } | undefined)?.signal ?? new AbortController().signal;
-          return (fn as (...a: unknown[]) => unknown)(...given, { ...ctx, signal });
+          // The node's ctx carries what the call asks for besides (`CallOptions.reviews`).
+          const reviews = (last as { reviews?: unknown } | undefined)?.reviews === true;
+          return (fn as (...a: unknown[]) => unknown)(...given, {
+            ...ctx,
+            signal,
+            ...(reviews ? { reviews: true } : {}),
+          });
         };
       },
     });
@@ -975,8 +981,9 @@ describe("the GitHub code host's pull requests and merges", () => {
     expect(await h.code.getPr(REPO, 8, o())).toBeUndefined();
   });
 
-  test("pr_card_github_get_pr_says_the_review_in_counts_and_names", async () => {
+  test("pr_card_github_get_pr_says_the_review_in_counts_and_names_when_asked", async () => {
     let state = "open";
+    let total = 3;
     const h = harness((req) => {
       if (req.path === "/repos/acme/app/pulls/7")
         return { body: pull({ state, mergeable: false }) };
@@ -997,7 +1004,7 @@ describe("the GitHub code host's pull requests and merges", () => {
               repository: {
                 pullRequest: {
                   reviewThreads: {
-                    totalCount: 3,
+                    totalCount: total,
                     nodes: [{ isResolved: true }, { isResolved: false }, { isResolved: false }],
                   },
                 },
@@ -1008,7 +1015,13 @@ describe("the GitHub code host's pull requests and merges", () => {
       }
       return undefined;
     });
-    const got = await h.code.getPr(REPO, 7, o());
+    // The engine's own reads (a merge, a push, a watch) do not ask: no GraphQL, no summary.
+    const plain = await h.code.getPr(REPO, 7, o());
+    expect(plain).toMatchObject({ mergeable: false, review: "changes_requested" });
+    expect(plain?.reviews).toBeUndefined();
+    expect(h.seen.some((r) => r.path === "/graphql")).toBe(false);
+    const asks = () => ({ ...o(), reviews: true });
+    const got = await h.code.getPr(REPO, 7, asks());
     expect(got).toMatchObject({ mergeable: false, review: "changes_requested" });
     expect(got?.reviews).toEqual({
       unresolved: 2,
@@ -1019,10 +1032,17 @@ describe("the GitHub code host's pull requests and merges", () => {
     expect(JSON.stringify(got)).not.toContain("secret words");
     const asked = h.seen.find((r) => r.path === "/graphql");
     expect(asked?.body).toMatchObject({ variables: { owner: "acme", name: "app", number: 7 } });
+    // Past the 100 threads read, how many are resolved is not said: only how many there are.
+    total = 150;
+    expect((await h.code.getPr(REPO, 7, asks()))?.reviews).toEqual({
+      threads: 150,
+      changes_requested_by: ["ann"],
+      url: "https://github.com/acme/app/pull/7/files",
+    });
     // A closed pull request is not asked for its threads again.
     state = "closed";
     const before = h.seen.filter((r) => r.path === "/graphql").length;
-    const closed = await h.code.getPr(REPO, 7, o());
+    const closed = await h.code.getPr(REPO, 7, asks());
     expect(h.seen.filter((r) => r.path === "/graphql").length).toBe(before);
     expect(closed?.reviews).toEqual({
       changes_requested_by: ["ann"],
@@ -1036,7 +1056,7 @@ describe("the GitHub code host's pull requests and merges", () => {
       if (req.path === "/graphql") return { body: { errors: [{ message: "no" }] } };
       return undefined;
     });
-    const got = await h.code.getPr(REPO, 7, o());
+    const got = await h.code.getPr(REPO, 7, { ...o(), reviews: true });
     expect(got?.reviews).toBeUndefined();
     expect(got?.state).toBe("open");
   });

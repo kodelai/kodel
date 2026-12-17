@@ -263,6 +263,27 @@ describe25("the bundled GitHub code host", () => {
     }
   }, 30_000);
 
+  test("pr_card_the_review_summary_is_read_only_when_the_call_asks_for_it", async () => {
+    fake.reset();
+    const h = await codeHost();
+    try {
+      const repo = { host: "github.com", owner: "acme", name: "app" };
+      await h.openPr(
+        repo,
+        { head_ref: "kodel/r_2", base_ref: "main", title: "T", body: "B", draft: false },
+        o(),
+      );
+      const graphql = () => fake.state.requests.filter((r) => r.includes("graphql")).length;
+      await h.getPr(repo, 1, o());
+      expect(graphql()).toBe(0);
+      // The ask crosses into the plugin's process with the call's ctx.
+      await h.getPr(repo, 1, { ...o(), reviews: true });
+      expect(graphql()).toBe(1);
+    } finally {
+      await h.close();
+    }
+  }, 30_000);
+
   test("ghcode_checks_are_listed_with_required_from_protection_and_rules", async () => {
     fake.reset();
     const s = fake.state;

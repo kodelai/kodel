@@ -1640,7 +1640,11 @@ function StopAgent(props: { project: string; runId: string; allowed: boolean; no
     act(async () => {
       const r = await api.stopAgent(props.runId, undefined, props.project);
       if (r.step === "confirm") setFlow(r.flow);
-      else props.notify(r.result.status === "stopped" ? "Agent stopped" : r.result.reason, false);
+      else
+        props.notify(
+          r.result.status === "stopped" ? "Agent stopped" : r.result.reason,
+          r.result.status === "stopped",
+        );
     });
   const confirm = () =>
     act(async () => {

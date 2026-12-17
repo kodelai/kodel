@@ -1301,14 +1301,17 @@ class CodeHost {
     );
     if (r.status === 404) return undefined;
     const pr = this.pr(r.body as Json);
+    // The summary is asked for by the run's card only (`o.reviews`): the threads cost a GraphQL query, which a merge,
+    // a push or a watch of merges does not wait for. They change only while the pull request is open.
+    const summarize = o.reviews === true;
     const [review, threads] = await Promise.all([
       this.review(repo, number, r.body as Json, o).catch(() => undefined),
-      // Threads change only while the pull request is open: a merged or closed one is not asked again.
-      pr.state === "open"
+      summarize && pr.state === "open"
         ? this.threads(repo, number, o).catch(() => undefined)
         : Promise.resolve(undefined),
     ]);
     if (review?.decision !== undefined) pr.review = review.decision;
+    if (!summarize) return pr;
     const summary: ReviewSummary = { ...threads };
     if (review !== undefined && review.asking.length > 0)
       summary.changes_requested_by = review.asking;
@@ -1319,12 +1322,12 @@ class CodeHost {
     return pr;
   }
 
-  /** How many review threads of a pull request are resolved, from GraphQL (REST does not say); the first 100. */
+  /** How many review threads of a pull request are resolved, from GraphQL (REST does not say), of up to 100. */
   private async threads(
     repo: RepoRef,
     number: number,
     o: CallOptions,
-  ): Promise<{ unresolved: number; threads: number } | undefined> {
+  ): Promise<{ unresolved?: number; threads: number } | undefined> {
     const g = await this.gh.call("CODE", "POST", this.gh.graphqlUrl, o, {
       query:
         "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100) { totalCount nodes { isResolved } } } } }",
@@ -1337,9 +1340,10 @@ class CodeHost {
     const t = isRecord(pull.reviewThreads) ? pull.reviewThreads : undefined;
     if (t === undefined || typeof t.totalCount !== "number" || !Array.isArray(t.nodes))
       return undefined;
+    // Past the first 100 the rest are not read: how many are resolved is then not said, only how many there are.
+    if (t.totalCount > t.nodes.length) return { threads: t.totalCount };
     const open = t.nodes.filter((n) => isRecord(n) && n.isResolved === false).length;
-    // Past the first 100 the rest are not read: they are counted as not resolved, so none is hidden.
-    return { unresolved: open + Math.max(0, t.totalCount - t.nodes.length), threads: t.totalCount };
+    return { unresolved: open, threads: t.totalCount };
   }
 
   /**

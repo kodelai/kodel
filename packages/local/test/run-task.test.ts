@@ -207,6 +207,28 @@ describe("a run tied to a task", () => {
     await c.close();
   });
 
+  test("f22_a_secret_in_the_tasks_title_is_masked_in_the_runs_meta", async () => {
+    // A tracker gives a task's title as its source keeps it (an issue written on GitHub): the adapter, not the
+    // service that would redact a title it creates, makes this one.
+    const token = `ghp_${"a1B2c3D4e5".repeat(4)}`;
+    const adapter = new LocalTaskAdapter({
+      storeRoot: storeRoot(),
+      prefix: "KDL",
+      clock: Date.now,
+      random: Math.random,
+    });
+    const key = (await adapter.create({ title: `Rotate ${token} now` })).key;
+    const c = await connect();
+    const runId = (
+      await c.call("pipeline_start", { task: "rotate it", pipeline: "demo", task_key: key })
+    ).body.run_id as string;
+    const raw = await readFile(join(dir, ".kodel", "runs", runId, "meta.json"), "utf8");
+    expect(raw).not.toContain(token);
+    const meta = JSON.parse(raw) as { taskTitle?: string };
+    expect(meta.taskTitle).toMatch(/^Rotate .+ now$/);
+    await c.close();
+  });
+
   test("run_task_auto_closes_task_when_run_completes", async () => {
     const t = await tasks();
     const key = await t.create();

@@ -401,6 +401,8 @@ function contextOf(call: string, wire: unknown, signal: AbortSignal): Record<str
       return n;
     },
     ...(processPrefix === undefined ? {} : { prefix: processPrefix }),
+    // `code.getPr` asked for the review summary as well (`CallOptions.reviews`).
+    ...((wire as { reviews?: unknown } | undefined)?.reviews === true ? { reviews: true } : {}),
   };
   const run = (wire as { run?: Record<string, unknown> } | undefined)?.run;
   if (run && typeof run === "object") {
