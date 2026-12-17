@@ -56,6 +56,9 @@ export interface WorkspaceItemView {
   in_use_by: string[];
   /** Why it failed (a `post_setup`), redacted. */
   error_message?: string;
+  /** How its preparation went, stage by stage (TASK-8K3T), and the sandbox mode it was prepared in. */
+  setup?: WorkspaceSetupStage[];
+  setup_mode?: SandboxModeName;
 }
 
 // The runs: the list and the card of a run.
