@@ -10,7 +10,7 @@
     "directory": "packages/cli"
   },
   "engines": {
-    "node": ">=22.19"
+    "node": ">=26"
   },
   "publishConfig": {
     "access": "public"

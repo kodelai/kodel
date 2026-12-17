@@ -117,14 +117,15 @@ export interface NodeInfo {
 const nodeCache = new Map<string, NodeInfo>();
 
 /**
- * The Node that runs plugins: `KODEL_NODE`, else `node` on `PATH`; refused when missing or older than `min` (a plugin of
- * api 2 needs `MIN_NODE_V2`, and the refusal says which Node to install).
+ * The Node that runs plugins: `KODEL_NODE`, else the Node that runs kodel (its own target is Node 26 LTS, as plugins of
+ * api 2 need), else, under Bun (the tests), `node` on `PATH`; refused when missing or older than `min` (a plugin of api
+ * 2 needs `MIN_NODE_V2`, and the refusal says which Node to install).
  */
 export function findNode(
   env: NodeJS.ProcessEnv = process.env,
   min: readonly [number, number] = MIN_NODE,
 ): NodeInfo {
-  const path = env.KODEL_NODE || "node";
+  const path = env.KODEL_NODE || (process.versions.bun === undefined ? process.execPath : "node");
   const cached = nodeCache.get(path);
   if (cached) {
     checkNodeVersion(cached, min);

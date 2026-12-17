@@ -100,7 +100,7 @@ test("tasknshz_only_linux_with_systemd_is_installed_on", () => {
   expect(blocker({ ...facts, systemd: false })).toContain("systemd");
   const row = (f: SshFacts, name: string) => factRows(f).find((r) => r.name.startsWith(name));
   expect(row(facts, "Node.js")?.state).toBe("todo");
-  // Plugins of api 2 need Node 26 LTS: an older Node is replaced in ~/.kodel-node, a newer one is kept.
+  // kodel needs Node 26 LTS: an older Node is replaced in ~/.kodel-node, a newer one is kept.
   expect(row({ ...facts, node: "v22.21.0" }, "Node.js")).toMatchObject({
     state: "todo",
     name: "Node.js v22.21.0",

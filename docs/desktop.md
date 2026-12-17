@@ -340,8 +340,7 @@ over SSH (`src/node/ssh-wizard.tsx`, `src-tauri/src/node/ssh.rs`, `src-tauri/src
    pair this app with it. Trusting a host key stays a dialog of the app's own, and only for a key `ssh` does not know:
    a changed key is refused before anything is shown): one program of the app
    (`INSTALL_SCRIPT`), run with `sh -s` over SSH, whose only inputs are variables of checked values. It installs Node
-   in `~/.kodel-node` when the server has none from 26 on (Node 26 LTS, which plugins of api 2 need; kodel itself would
-   run on 22.19) (the tarball of nodejs.org, checked against the hash in
+   in `~/.kodel-node` when the server has none from 26 on (Node 26 LTS, kodel's target) (the tarball of nodejs.org, checked against the hash in
    the app's `kodel-bundle.json`; never in the state base `~/.kodel`, which the agents' sandbox closes), kodel with npm
    into `~/.kodel-npm` (the app's own version; a development build installs the newest `alpha`, and a debug build, as `tauri dev`
    makes it, the kodel of its own checkout: it packs `packages/cli` (`npm pack` of its `dist`, which `bun run build`
@@ -410,9 +409,8 @@ person needs no Node of their own. `bun run build` passes `src-tauri/tauri.bundl
 
 ```
 kodel/
-  bin/kodel        the launcher: follows a link back to itself, sets `KODEL_NODE` to bin/node unless it is set,
-                   puts bin/ last on `PATH` (the sandbox opens the program folders of `PATH`), then
-                   `exec bin/node lib/kodel.js "$@"`
+  bin/kodel        the launcher: follows a link back to itself, puts bin/ last on `PATH` (the sandbox opens the
+                   program folders of `PATH`, and plugins run on this Node), then `exec bin/node lib/kodel.js "$@"`
   bin/node         Node, from the official release tarball
   lib/kodel.js     the single-file build of packages/cli (`bun run build` there), and kodel-hook.js
   lib/package.json `"type": "module"`
@@ -421,9 +419,9 @@ kodel/
   manifest.json    the target, the versions and where each piece came from
 ```
 
-- **Node** is the version pinned in `kodel-bundle.json` (now 26.15.0, Node 26 LTS; kodel needs >= 22.19, and plugins
-  of api 2 need Node 26 LTS, `docs/plugins.md`: the launcher points `KODEL_NODE` at this Node, so the plugin processes
-  of the app's kodel and of the daemon it starts run on it whatever `node` is on the person's `PATH`),
+- **Node** is the version pinned in `kodel-bundle.json` (now 26.15.0, Node 26 LTS, kodel's target; plugins run on
+  the Node that runs kodel, so those of the app's kodel and of the daemon it starts run on this one whatever `node` is
+  on the person's `PATH`, `docs/plugins.md`),
   for the Rust target being built (`TAURI_ENV_TARGET_TRIPLE`, else the host): `aarch64`/`x86_64` of
   `apple-darwin` and `unknown-linux-gnu`. The `.tar.gz` comes from `nodejs.org/dist` and must match the sha256
   pinned there; the hashes are taken once from the release's `SHASUMS256.txt` (check its signature) and never
@@ -628,7 +626,7 @@ have (it opens a run of the project it shows, by `#/run/<id>`).
 
 ## Building
 
-Needs: Bun, Node >= 22.19, Rust (the version in `apps/desktop/rust-toolchain.toml`; rustup installs it on the
+Needs: Bun, Node 26 LTS or later, Rust (the version in `apps/desktop/rust-toolchain.toml`; rustup installs it on the
 first build). On Linux also the WebKitGTK headers:
 
 ```bash

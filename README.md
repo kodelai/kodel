@@ -10,8 +10,7 @@ Spec-driven pipelines that run inside the coding agent you already use, and are 
 
 ## Quick start
 
-Requirement: Node >= 22.19, and Node 26 LTS for plugins of api 2, the bundled GitHub plugin among them (on `PATH` or
-named in `KODEL_NODE`; `docs/plugins.md`). Kodel works with Claude Code, Codex and OpenCode (see
+Requirement: Node 26 LTS or later (kodel refuses to start on an older one). Kodel works with Claude Code, Codex and OpenCode (see
 [adapters](https://github.com/kodelai/kodel/blob/main/adapters/README.md) for what is checked on a real agent).
 
 **1. Install.**

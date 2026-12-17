@@ -27,7 +27,7 @@ mode once); `kodel agent doctor` says when it does.
 
 ## The image of `docker`
 
-`images/agent/Dockerfile` is the reference image: Node 22 on Debian, git, ripgrep, and the three engines at the
+`images/agent/Dockerfile` is the reference image: Node 26 on Debian, git, ripgrep, and the three engines at the
 versions kodel was checked with. A project adds its own toolchain on top of it (`FROM`). Build it on the node's
 machine and name it in the registry:
 

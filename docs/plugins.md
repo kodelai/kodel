@@ -556,7 +556,8 @@ export default {
   writable.
 - Never print to stdout: it is the protocol. `console.*` and `host.log` go to the plugin's log
   (`<state base>/plugins/logs/<id>.log`, redacted).
-- The process runs on Node 22.18 or later (`KODEL_NODE` names one) under `--permission`: it reads only its own folder
+- The process runs on the Node that runs kodel (Node 26 LTS or later; `KODEL_NODE` names another, of 22.18 or later
+  for api 1) under `--permission`: it reads only its own folder
   and writes only `host.storageDir`. A call that passes its deadline kills the process. On Node 25 and later,
   `--permission` closes the process's network: its `fetch` (and `host.fetch`) then goes through the node, which allows
   the hosts of the manifest's `network` and of its options of `format: url` (see "The runtime of api 2" below).
@@ -566,10 +567,10 @@ export default {
 A plugin with `"api": 2` (`docs/plans/plugin_api_design.md` until the guide is written) runs differently:
 
 - **Node 26 LTS or later**, always, the bundled plugins too (the person's choice, 2026-12-17: one LTS line for every
-  plugin): an older one refuses to start it, and `kodel plugin doctor` reports the source as broken, both saying to
-  install Node 26 LTS (on `PATH`, or named in `KODEL_NODE`). Node 25 was the first whose `--permission` closes the
-  network, and is past its end of life. The desktop app carries Node 26 and points `KODEL_NODE` at it
-  (`docs/desktop.md`); a node installed over SSH by the app gets it in `~/.kodel-node`. Its `--permission` has no `--allow-net`, `--allow-child-process`, `--allow-worker`, `--allow-addons`
+  plugin), which is also kodel's own target: plugins run on the Node that runs kodel. A `KODEL_NODE` older than 26
+  refuses to start it, and `kodel plugin doctor` reports the source as broken, both saying to install Node 26 LTS.
+  Node 25 was the first whose `--permission` closes the network, and is past its end of life. The desktop app carries
+  Node 26 (`docs/desktop.md`); a node installed over SSH by the app gets it in `~/.kodel-node`. Its `--permission` has no `--allow-net`, `--allow-child-process`, `--allow-worker`, `--allow-addons`
   or `--allow-wasi`: the process has no network, programs, workers or native code, and only the base variables of the
   environment (`PATH`, `HOME`, `LANG`, …; its secrets are options, never variables).
 - **In the node's sandbox**, always (the one of `command` steps, `docs/sandbox.md`), in an area of its own under the

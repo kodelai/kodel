@@ -87,8 +87,8 @@ export interface FactRow {
   text?: string;
 }
 
-/** The Node the installer wants on a server (`INSTALL_SCRIPT`): plugins of api 2 run only on Node 26 LTS or later. */
-export const NODE_FOR_PLUGINS = 26;
+/** The Node the installer wants on a server (`INSTALL_SCRIPT`): kodel and its plugins run on Node 26 LTS or later. */
+export const NODE_MIN = 26;
 
 function nodeMajor(version: string): number {
   return Number(/^v?(\d+)\./.exec(version)?.[1] ?? 0);
@@ -107,11 +107,11 @@ export function factRows(facts: SshFacts): FactRow[] {
           name: "Node.js",
           text: "not on the server: Node 26 LTS put in ~/.kodel-node, for kodel only",
         }
-      : nodeMajor(facts.node) < NODE_FOR_PLUGINS
+      : nodeMajor(facts.node) < NODE_MIN
         ? {
             state: "todo",
             name: `Node.js ${facts.node}`,
-            text: `plugins need Node ${NODE_FOR_PLUGINS} LTS: put in ~/.kodel-node, for kodel only`,
+            text: `kodel needs Node ${NODE_MIN} LTS: put in ~/.kodel-node, for kodel only`,
           }
         : { state: "ok", name: `Node.js ${facts.node}` },
     facts.git === ""

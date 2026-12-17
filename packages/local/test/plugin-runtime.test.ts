@@ -28,9 +28,15 @@ import { DiskSandbox, detectDiskBackend, noneSandbox } from "../src/sandbox";
 import { HOST_SCRIPT } from "./helpers/plugins";
 
 function node26(): NodeInfo | undefined {
-  const path = process.env.KODEL_TEST_NODE26 || "node";
   try {
-    const version = execFileSync(path, ["--version"], { encoding: "utf8" }).trim();
+    // Its absolute path, as kodel's own `process.execPath` is: the sandbox test opens the folder it is in.
+    const [path = "", version = ""] = execFileSync(
+      process.env.KODEL_TEST_NODE26 || "node",
+      ["-p", "process.execPath + '\\n' + process.version"],
+      { encoding: "utf8" },
+    )
+      .trim()
+      .split("\n");
     return Number(/^v(\d+)/.exec(version)?.[1] ?? 0) >= 26 ? { path, version } : undefined;
   } catch {
     return undefined;

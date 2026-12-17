@@ -620,7 +620,7 @@ need_node=1
 v=$(node --version 2>/dev/null | sed 's/^v//')
 if [ -n "$v" ]; then
   major=${v%%.*}
-  # Node 26 LTS: plugins of api 2 need it (docs/plugins.md), and ~/.kodel-node comes first on the unit's PATH.
+  # Node 26 LTS: kodel's own target, and the Node its plugins run on (docs/plugins.md).
   if [ "$major" -ge 26 ]; then need_node=0; fi
 fi
 if [ "$need_node" = 1 ]; then

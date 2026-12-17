@@ -191,7 +191,7 @@ An older kodel refuses a config with these keys (`unknown key: …`, or an unkno
 --ws-auth capability-token --ws-token-sha256 <hex>`: a WebSocket on a loopback port that answers only a bearer
 token. The holder makes the token, keeps it in its memory and gives codex its SHA-256; the token is in no argv, file
 or environment (TC-22), and the port refuses a client without it (401, TC-23). The holder's client is the runtime's
-own `WebSocket` (Node 22, Bun): no package. codex gets an environment of its own, an allow-list (`PATH`, `HOME`,
+own `WebSocket` (Node 26, Bun): no package. codex gets an environment of its own, an allow-list (`PATH`, `HOME`,
 `CODEX_HOME`, the locale, proxies and certificates; no `CLAUDE_CODE_*`, no API key of another program) with
 `TMPDIR` set to a folder of the session (`tmp/` beside its records) and `KODEL_ENGINE=1`. The `-c` keys turn off
 what is the person's: `features.hooks=false`, `notify=[]`, `features.plugins=false`, `features.apps=false`, and
@@ -241,7 +241,7 @@ status`.
 holder makes a password, gives it in the server's environment only (`OPENCODE_SERVER_PASSWORD`; opencode takes no
 other way, and in `--stdio` mode drops it from its own environment after reading it) and speaks the server's HTTP API
 with Basic auth (`opencode:<password>`), to the address the server prints on its first line and no other. Its events
-are server-sent events read over the runtime's own `fetch` (Node 22, Bun): no package (TC-54). opencode gets an
+are server-sent events read over the runtime's own `fetch` (Node 26, Bun): no package (TC-54). opencode gets an
 environment of its own, an allow-list (`PATH`, `HOME`, the `XDG_*` folders, the locale, proxies and certificates; no
 `OPENCODE_*` of the person, no `CLAUDE_CODE_*`, no API key: opencode keeps its sign-in in its own database), with
 `OPENCODE_CONFIG_DIR` set to an empty folder of the session (`opencode-config/` beside its records: the person's own

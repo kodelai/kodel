@@ -129,7 +129,7 @@ describe("TASK-M4CA leases of an area", () => {
 });
 
 const settings = {
-  image: process.env.KODEL_DOCKER_TEST_IMAGE ?? "node:22-bookworm-slim",
+  image: process.env.KODEL_DOCKER_TEST_IMAGE ?? "node:26-bookworm-slim",
   ...DOCKER_SANDBOX_DEFAULTS,
 };
 const ready = detectDockerBackend(settings);
