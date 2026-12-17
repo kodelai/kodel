@@ -734,6 +734,93 @@ describe("a run that leaves its pull request open (F13 of the GitHub e2e)", () =
     await c.close();
   });
 
+  test("f29_a_lost_note_is_not_replaced_where_the_task_would_not_have_waited_for_the_merge", async () => {
+    const t = await tasks();
+    const real = t.link;
+    if (real === undefined) throw new Error("no tie to the tracker");
+    // `on_run.mode: ask` leaves the task to the person at the end: a lost note there named no pull request.
+    const link: RunTaskLink = {
+      ...real,
+      mode: "ask",
+      end: async () => {
+        throw new Error("gone");
+      },
+    };
+    const { runId, c } = await completedWithPr(t, [PR], { link });
+    const ended = (await stateOf(runId)).finishedAt ?? 0;
+    const late = watchOf(
+      c,
+      () => "closed",
+      () => ended + 3 * 60_000,
+    );
+    const held: string[] = [];
+    expect(await settleMergedRuns({ ...late.input, hold: async (k) => void held.push(k) })).toEqual(
+      [],
+    );
+    expect(late.counts.asked).toBe(0);
+    expect(held).toEqual([]);
+    await c.close();
+  });
+
+  test("f29_a_note_that_comes_after_the_watch_settled_the_run_is_not_written", async () => {
+    const t = await tasks();
+    const real = t.link;
+    if (real === undefined) throw new Error("no tie to the tracker");
+    let release = () => {};
+    const told = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let asked = () => {};
+    const reached = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    const link: RunTaskLink = {
+      ...real,
+      end: async (...args) => {
+        asked();
+        await told;
+        return real.end(...args);
+      },
+    };
+    const key = await t.create();
+    const c = await connect({ link });
+    const runId = (
+      await c.call("pipeline_start", { task: `work on ${key}`, pipeline: "demo", task_key: key })
+    ).body.run_id as string;
+    await (await c.host.open(runId))?.notePluginToolCall({
+      node: "write",
+      attempt: 1,
+      plugin: "github",
+      tool: "pr_open",
+      ok: true,
+      durationMs: 5,
+      effects: { methods: [], wrote: false, pushed: true },
+      result: { pull_request: { ...PR, draft: true } },
+    });
+    const ending = c.call("pipeline_complete_step", {
+      run_id: runId,
+      node_slug: "write",
+      attempt: 1,
+    });
+    await reached;
+    // The tracker is slow past the grace: the watch takes the pull request from the journal and closes the task.
+    const ended = (await stateOf(runId)).finishedAt ?? 0;
+    const late = watchOf(
+      c,
+      () => "merged",
+      () => ended + 3 * 60_000,
+    );
+    expect(await settleMergedRuns(late.input)).toHaveLength(1);
+    release();
+    await ending;
+    await (await c.host.open(runId))?.waitForRest(10_000);
+    await c.host.settle(10_000);
+    // The late end writes no `awaits_merge` after the watch's note, so a later look never settles the run again.
+    expect((await taskNotes(runId)).map((r) => r.what)).toEqual(["linked", "closed"]);
+    expect((await t.get(key)).state).toBe("done");
+    await c.close();
+  });
+
   test("f29_a_run_whose_end_was_noted_is_never_read_from_its_journal_again", async () => {
     const t = await tasks();
     const { runId, c } = await completedWithPr(t);

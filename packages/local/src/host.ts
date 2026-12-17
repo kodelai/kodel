@@ -64,6 +64,7 @@ import {
   type EngineResolver,
   type ExecutorRecord,
   effectsOf,
+  endAction,
   engineOutcome,
   evaluateAttachment,
   type FindingReply,
@@ -103,6 +104,7 @@ import {
   type ProjectIdentity,
   type ProposeOutcome,
   parsePipeline,
+  policyAllows,
   proposalNameProblem,
   type Question,
   type QuestionAnswer,
@@ -412,6 +414,18 @@ export function openPullRequestsOf(journal: readonly JournalRecord[]): OpenPullR
     .flatMap((plugin) => journaledPullRequests(journal, plugin))
     .filter((card) => card.state === "open" || card.state === "draft")
     .map((card) => ({ host: card.host, repo: card.repo, number: card.number, url: card.url }));
+}
+
+/** The run was tied to a task before it ended: a `task_link` note precedes its end. */
+export function endTied(journal: readonly JournalRecord[]): boolean {
+  const end = journal.findLastIndex((r) => r.event === "run_finished");
+  return end > 0 && journal.slice(0, end).some((r) => r.event === "task_link");
+}
+
+/** The end of the run was noted for its task (by the run, or by the node's merge watch): a `task_link` follows it. */
+export function endNoted(journal: readonly JournalRecord[]): boolean {
+  const end = journal.findLastIndex((r) => r.event === "run_finished");
+  return end >= 0 && journal.slice(end + 1).some((r) => r.event === "task_link");
 }
 
 /** What an agent may ask of the checks of its run's head (`pipeline_ci_logs`, `pipeline_ci_rerun`). */
@@ -2975,8 +2989,9 @@ export class LocalRun {
 
   /**
    * The run has just ended: tell its task, and note in the journal what came of it. The note is an
-   * ordinary event on a finished run, so the state is sealed again with it. If the process dies
-   * between the end of the run and the note, the task stays as it was. This never fails the run.
+   * ordinary event on a finished run, so the state is sealed again with it. A process that leaves waits for
+   * it (`tieJobs`); one that dies first loses the note, and the node's merge watch takes the pull requests
+   * from the journal instead (F29). This never fails the run.
    */
   private tieEndTracked(decision: Decision): Promise<void> {
     const job = this.tieEnd(decision);
@@ -2992,18 +3007,28 @@ export class LocalRun {
     if (key === undefined || !isRunEnd(status)) return;
     if (!decision.journal.some((r) => r.event === "run_finished")) return;
     // The tracker is not the run's business, so the run goes on; but a note that is lost is said, never hidden.
-    const lost = (error: unknown) =>
-      this.host.options.warn?.(
-        `the end of run ${this.runId} was not noted for task ${key}: ${this.changesErrorText(error)}`,
-      );
+    const lost = (error: unknown) => {
+      try {
+        this.host.options.warn?.(
+          `the end of run ${this.runId} was not noted for task ${key}: ${this.changesErrorText(error)}`,
+        );
+      } catch {
+        // A log that cannot be written is no reason to fail the end of the run.
+      }
+    };
     try {
       const link = await this.host.taskLink();
-      if (!link) return;
-      const open =
-        status === "completed"
-          ? openPullRequestsOf(await this.host.store.readJournal(this.runId))
-          : [];
+      const journal = await this.host.store.readJournal(this.runId);
+      if (!link) {
+        // A run tied to its task whose tracker cannot be opened now: the end is lost, and said so.
+        if (endTied(journal)) lost("the task tracker could not be opened");
+        return;
+      }
+      if (endNoted(journal)) return;
+      const open = status === "completed" ? openPullRequestsOf(journal) : [];
       const out = await link.end(key, this.runId, status, open);
+      // The merge watch settled the run while the tracker was being told (a note that came late): not noted twice.
+      if (endNoted(await this.host.store.readJournal(this.runId))) return;
       const noted = await this.apply({
         type: "task_note",
         what: out.what,
@@ -5657,6 +5682,20 @@ export class LocalRun {
    * they were all closed without a merge. What came of it is a `task_note`, so the node asks no more. `undefined`
    * when the tracker did not answer: the next look asks again. Never an agent's.
    */
+  /**
+   * Whether this run's task would have waited for its open pull requests, had the note of its end been written: the
+   * project closes tasks at the end of a run (`tasks.on_run.mode: auto`) and the engine moves the task's status. The
+   * merge watch asks this before it takes them from the journal of a run whose note was lost (F29). Never an agent's.
+   */
+  async lostEndAwaitsMerge(): Promise<boolean> {
+    await this.assertOurs();
+    const key = (await this.state()).taskKey;
+    const link = await this.host.taskLink();
+    if (key === undefined || link === undefined) return false;
+    if (endAction(link.mode, "completed") !== "close") return false;
+    return policyAllows((await link.transitionOf?.(key)) ?? "agent", "agent");
+  }
+
   async settlePullRequests(prs: {
     merged: OpenPullRequest[];
     closed: OpenPullRequest[];
