@@ -1025,6 +1025,30 @@ export class LocalHost {
     });
   }
 
+  /**
+   * Why a new run of a pipeline cannot start: it names a step or a check of a plugin the node knows but that is not
+   * given to the project now. Its kinds are known so that the runs kept with them stay readable; a new run waits.
+   */
+  pluginRefusal(spec: PipelineSpec): KodelError | undefined {
+    const steps = this.options.pluginSteps;
+    if (steps?.withheld === undefined) return undefined;
+    for (const node of spec.nodes) {
+      for (const kind of [node.kind, ...node.checks.map((c) => c.kind)]) {
+        const plugin = pluginOfKind(kind);
+        const why = plugin === undefined ? undefined : steps.withheld(plugin);
+        if (plugin !== undefined && why !== undefined) {
+          return new KodelError(
+            "PLUGIN_UNTRUSTED",
+            `the pipeline ${spec.name} names ${kind} (step ${node.slug}) of the plugin ${plugin}, which is not given to this project: ${why}`,
+            undefined,
+            { plugin },
+          );
+        }
+      }
+    }
+    return undefined;
+  }
+
   /** The adapter an engine step starts or reads its session with; `undefined` when this host has none. */
   engineAdapter(extra: RedactRule[] = []): SessionAdapter | undefined {
     const make = this.options.engineSessions;
@@ -1043,7 +1067,10 @@ export class LocalHost {
     const storeRoot = options.storeRoot ?? `${options.root}/.kodel`;
     const registry =
       options.engine?.registry ??
-      withPluginKinds(localRegistry(), options.pluginSteps?.manifests ?? []);
+      withPluginKinds(
+        localRegistry(),
+        options.pluginSteps?.kinds ?? options.pluginSteps?.manifests ?? [],
+      );
     this.store = new FileStore({
       root: storeRoot,
       rules: this.rules,
@@ -1280,7 +1307,11 @@ export class LocalHost {
     }
     const slug = runSlug(options.title, redactedTask);
     // Before the start lock and before any folder: a run the host cannot carry is never made.
-    const refusal = this.engineRefusal(this.spec);
+    await this.options.pluginSteps?.refresh?.();
+    // Before the run's agent has a worktree (it shares `.git/config` with the main checkout): the project's identity,
+    // and with it the origin the node goes on using (`pinOrigin`), is made now when no node made it at `project add`.
+    await this.recordStamp().catch(() => undefined);
+    const refusal = this.engineRefusal(this.spec) ?? this.pluginRefusal(this.spec);
     if (refusal) throw refusal;
     const started = await this.store.withStartLock(async () => {
       const existing = await this.store.findActive(this.spec.name, redactedTask);
@@ -4065,6 +4096,8 @@ export class LocalRun {
   private async pluginRunner(): Promise<StepRunnerDeps | undefined> {
     const steps = this.host.options.pluginSteps;
     if (steps === undefined) return undefined;
+    // A plugin the person granted again since the host was made is given from this check on.
+    await steps.refresh?.();
     const state = await this.state();
     return {
       steps,

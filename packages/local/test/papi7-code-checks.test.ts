@@ -9,7 +9,12 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CheckRun, PullRequest } from "@kodel-ai/pipeline-core";
-import { codeHostRunner, type OpenedCodeHost, type RunHostContext } from "../src";
+import {
+  codeHostRunner,
+  ensureProjectIdentity,
+  type OpenedCodeHost,
+  type RunHostContext,
+} from "../src";
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -22,16 +27,24 @@ const git = (cwd: string, ...args: string[]) =>
     encoding: "utf8",
   }).trim();
 
-function worktree(): { root: string; head: string } {
+async function worktree(): Promise<{
+  root: string;
+  head: string;
+  env: Record<string, string | undefined>;
+}> {
   const root = mkdtempSync(join(tmpdir(), "kodel-papi7-code-"));
-  dirs.push(root);
+  const state = mkdtempSync(join(tmpdir(), "kodel-papi7-state-"));
+  dirs.push(root, state);
+  const env = { ...process.env, KODEL_STATE_DIR: state };
   git(root, "init", "-q", "-b", "main");
   writeFileSync(join(root, "a.txt"), "a\n");
   git(root, "add", "a.txt");
   git(root, "commit", "-q", "-m", "first");
   git(root, "remote", "add", "origin", "https://github.com/acme/app.git");
   git(root, "checkout", "-q", "-b", "kodel/r1");
-  return { root, head: git(root, "rev-parse", "HEAD") };
+  // The node knows the project, as `project add` makes it: its origin is recorded then.
+  await ensureProjectIdentity(root, env);
+  return { root, head: git(root, "rev-parse", "HEAD"), env };
 }
 
 function fakeHost(
@@ -80,7 +93,7 @@ const ctx = (root: string): RunHostContext => ({
 
 describe("papi7 the checks of the code host on the node", () => {
   test("papi7_pr_current_compares_the_pr_with_the_head_the_node_reads", async () => {
-    const { root, head } = worktree();
+    const { root, head, env } = await worktree();
     const pr = (over: Partial<PullRequest> = {}): PullRequest => ({
       number: 3,
       url: "https://github.com/acme/app/pull/3",
@@ -93,7 +106,12 @@ describe("papi7 the checks of the code host on the node", () => {
       ...over,
     });
     const run = (p: PullRequest | undefined) =>
-      codeHostRunner({ base: root, projectRoot: root, openHost: async () => fakeHost(p, []) });
+      codeHostRunner({
+        base: root,
+        projectRoot: root,
+        env,
+        openHost: async () => fakeHost(p, []),
+      });
     expect(await run(pr()).checkCode?.("pr_current", ctx(root), {}, "alpha")).toMatchObject({
       passed: true,
     });
@@ -118,7 +136,7 @@ describe("papi7 the checks of the code host on the node", () => {
   });
 
   test("papi7_ci_green_waits_for_the_checks_of_the_pushed_head", async () => {
-    const { root, head } = worktree();
+    const { root, head, env } = await worktree();
     const pr: PullRequest = {
       number: 3,
       url: "u",
@@ -138,6 +156,7 @@ describe("papi7 the checks of the code host on the node", () => {
       codeHostRunner({
         base: root,
         projectRoot: root,
+        env,
         openHost: async () => fakeHost(p ?? undefined, seq),
         pollMs: 1_000,
         now: () => clock,

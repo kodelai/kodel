@@ -313,7 +313,10 @@ export class LocalPipelineHost implements PipelineHost {
     this.storeRoot = options.storeRoot ?? `${options.root}/.kodel`;
     this.registry =
       options.engine?.registry ??
-      withPluginKinds(localRegistry(), options.pluginSteps?.manifests ?? []);
+      withPluginKinds(
+        localRegistry(),
+        options.pluginSteps?.kinds ?? options.pluginSteps?.manifests ?? [],
+      );
     this.store = new FileStore({
       root: this.storeRoot,
       extraChecks: extraChecksOf(this.registry),

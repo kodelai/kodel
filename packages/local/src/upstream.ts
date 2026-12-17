@@ -239,8 +239,9 @@ function tokenConfig(): string[] {
 
 /**
  * Whether the run's branch may have been brought up to date with its base, as its own repository tells: where `head`
- * leaves the base branch's ref there (`origin/<branch>`, else `<branch>`) is past `base`. Only a hint, never trusted:
- * it spares the fetch when nothing moved. A ref the agent moved can only make the fetch happen.
+ * leaves the base branch's ref there (`origin/<branch>`, the node's `refs/kodel/base/<branch>`, else `<branch>`) is
+ * past `base`. Only a hint, never trusted: it spares the fetch when nothing moved. A ref the agent moved can only make
+ * the fetch happen.
  */
 export async function mayHaveMoved(input: {
   cwd: string;
@@ -250,7 +251,12 @@ export async function mayHaveMoved(input: {
 }): Promise<boolean> {
   if (!BRANCH.test(input.baseBranch) || input.baseBranch.includes("..")) return false;
   if (input.head === input.base) return false;
-  for (const ref of [`refs/remotes/origin/${input.baseBranch}`, `refs/heads/${input.baseBranch}`]) {
+  for (const ref of [
+    `refs/remotes/origin/${input.baseBranch}`,
+    // Where the node fetched the base of a new worktree (`GitWorktreeProvider`).
+    `refs/kodel/base/${input.baseBranch}`,
+    `refs/heads/${input.baseBranch}`,
+  ]) {
     const fork = await git(["merge-base", ref, input.head], input.cwd, PLAIN_HISTORY).then(
       (r) => r.stdout.trim(),
       () => "",

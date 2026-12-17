@@ -15,6 +15,7 @@ import { isAbsolute, join, resolve, sep } from "node:path";
 import { KodelError, type WorkspaceRecord, type WorkspaceUser } from "@kodel-ai/pipeline-core";
 import { DEFAULT_WORKTREE, type WorktreeConfig } from "./config";
 import { git, readHead } from "./git";
+import { projectRemote, repositoryRewrite } from "./project-remote";
 import type { ProjectClones } from "./project-repositories";
 import { realPath } from "./real-path";
 import { checkoutInSandbox, makeCloneWorkspace } from "./workspace-clones";
@@ -314,7 +315,8 @@ export class GitWorktreeProvider implements WorkdirProvider {
 
   /**
    * Where a new worktree starts. A project of the node names its main branch: that branch as `origin` has it now,
-   * fetched first with no hook and no prompt; when `origin` cannot be reached, as it was last fetched, and said so.
+   * fetched first with no hook and no prompt; when `origin` cannot be reached, as the node last fetched it
+   * (`refs/kodel/base/<branch>`), and said so.
    * Otherwise, and for a branch never fetched, the checkout's HEAD and the branch it is on.
    */
   private async startPoint(
@@ -336,32 +338,50 @@ export class GitWorktreeProvider implements WorkdirProvider {
     const wanted = this.records?.baseBranch;
     if (wanted === undefined || !BASE_BRANCH.test(wanted) || wanted.includes(".."))
       return fromHead();
-    const ref = `refs/remotes/origin/${wanted}`;
-    // git's own words are not passed on: they may hold an address with a credential.
-    let unreachable = false;
+    // A ref of the node's own, never `refs/remotes/origin/*`: an agent's `git fetch` (or `update-ref`) moves those, and
+    // a fetch that fails would then start the next run from whatever they name.
+    const ref = `refs/kodel/base/${wanted}`;
+    // From the remote the node knows (the catalog, else the origin pinned with the project's identity), never `origin`
+    // as git's configuration says it now: an earlier run's agent may have re-pointed it from its worktree (F18), and
+    // the next run would start from that repository's code.
+    let why: string | undefined;
     try {
-      await git(
-        [
-          "fetch",
-          "--quiet",
-          "--no-tags",
-          "--end-of-options",
-          "origin",
-          `+refs/heads/${wanted}:${ref}`,
-        ],
-        this.root,
-        {
-          GIT_TERMINAL_PROMPT: "0",
-          GIT_ASKPASS: "/bin/false",
-          GIT_CONFIG_COUNT: "1",
-          GIT_CONFIG_KEY_0: "core.hooksPath",
-          GIT_CONFIG_VALUE_0: hooks,
-        },
-        undefined,
-        FETCH_TIMEOUT_MS,
-      );
-    } catch {
-      unreachable = true;
+      const from = await projectRemote(this.root, {
+        ...(this.records?.env ?? process.env),
+        KODEL_STATE_DIR: this.records?.stateBase,
+      });
+      if (from === undefined) {
+        why = "the node knows no remote of the project";
+      } else {
+        why = await repositoryRewrite(this.root, from, false);
+        if (why === undefined) {
+          // git's own words are not passed on: they may hold an address with a credential.
+          await git(
+            [
+              "fetch",
+              "--quiet",
+              "--no-tags",
+              "--end-of-options",
+              from,
+              `+refs/heads/${wanted}:${ref}`,
+            ],
+            this.root,
+            {
+              GIT_TERMINAL_PROMPT: "0",
+              GIT_ASKPASS: "/bin/false",
+              GIT_CONFIG_COUNT: "1",
+              GIT_CONFIG_KEY_0: "core.hooksPath",
+              GIT_CONFIG_VALUE_0: hooks,
+            },
+            undefined,
+            FETCH_TIMEOUT_MS,
+          ).catch(() => {
+            why = "origin could not be fetched";
+          });
+        }
+      }
+    } catch (error) {
+      why = (error as Error).message;
     }
     const base = await git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], this.root).then(
       (r) => r.stdout.trim() || undefined,
@@ -371,17 +391,17 @@ export class GitWorktreeProvider implements WorkdirProvider {
       const head = await fromHead();
       return {
         ...head,
-        note: `origin/${wanted} could not be ${unreachable ? "fetched" : "read"}; the worktree starts from the checkout's HEAD instead`,
+        note: `origin/${wanted} could not be ${why === undefined ? "read" : `fetched (${why})`}; the worktree starts from the checkout's HEAD instead`,
       };
     }
     return {
       base,
       baseBranch: wanted,
-      ...(unreachable
-        ? {
-            note: `origin could not be fetched; the worktree starts from origin/${wanted} as it was last fetched`,
-          }
-        : {}),
+      ...(why === undefined
+        ? {}
+        : {
+            note: `${why}; the worktree starts from origin/${wanted} as the node last fetched it`,
+          }),
       fromHead: false,
     };
   }

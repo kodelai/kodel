@@ -94,6 +94,27 @@ describe("e2e_f7 the base of a run's work as it is now", () => {
     expect(after?.workflowsOwn).toEqual([]);
   });
 
+  test("f18_an_insteadof_of_the_runs_repository_does_not_choose_the_base", async () => {
+    put(w.dir, "src/a.ts", "export const a = 2;\n");
+    git(w.dir, "commit", "-q", "-am", "work");
+    upstreamCommit("src/b.ts", "export const b = 1;\n");
+    // The agent's repository, whose `main` holds the run's own commit, and a rule that sends the remote's address there.
+    const evil = join(w.dir, "..", "evil.git");
+    git(w.dir, "init", "-q", "--bare", evil);
+    git(w.dir, "push", "-q", evil, "HEAD:refs/heads/main");
+    git(w.dir, "config", `url.${evil}.insteadOf`, w.remote);
+    const up = await readUpstream({
+      cwd: w.dir,
+      base: w.base,
+      baseBranch: "main",
+      head: head(),
+      url: w.remote,
+    });
+    // Read against the remote the node knows: the run's work is not taken for the base's.
+    expect(up?.tip).toBe(git(w.other, "rev-parse", "HEAD"));
+    expect(up?.fork).toBe(w.base);
+  });
+
   test("e2e_f7_an_unreachable_remote_tells_nothing", async () => {
     upstreamCommit("src/b.ts", "b\n");
     git(w.dir, "rebase", "-q", "origin/main");

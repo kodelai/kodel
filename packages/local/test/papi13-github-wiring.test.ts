@@ -74,9 +74,13 @@ describe("papi13 the bundled GitHub plugin as a connector", () => {
     }
   });
 
-  test("papi13_its_step_is_known_only_while_approved_and_granted", async () => {
+  test("papi13_its_step_is_given_only_while_approved_and_granted", async () => {
     await place.store.put("github", { transport: { kind: "plugin", from: "builtin:github" } });
-    expect(await loadPluginSteps({ root, env: env() })).toBeUndefined();
+    // Known to the node, not given: its kinds are read (a run kept with them stays readable), its calls refuse.
+    const added = await loadPluginSteps({ root, env: env() });
+    expect(added?.manifest("github")).toBeUndefined();
+    expect(added?.kinds?.map((m) => m.id)).toEqual(["github"]);
+    expect(added?.withheld?.("github")).toContain("is not granted to this project");
     const tools = await approve("github");
     expect(tools.map((t) => t.name)).toEqual([
       "pr_get",
@@ -87,14 +91,63 @@ describe("papi13 the bundled GitHub plugin as a connector", () => {
       "ci_logs",
       "ci_rerun",
     ]);
-    // Approved but not granted to the project: still nothing.
-    expect(await loadPluginSteps({ root, env: env() })).toBeUndefined();
+    // Approved but not granted to the project: still not given.
+    expect((await loadPluginSteps({ root, env: env() }))?.manifest("github")).toBeUndefined();
     await grantConnector(place, "github", {});
     const steps = await loadPluginSteps({ root, env: env() });
     expect(steps?.manifest("github")?.steps?.map((s) => s.name)).toEqual(["pr"]);
+    expect(steps?.withheld?.("github")).toBeUndefined();
     await revokeConnector(place, "github");
-    expect(await loadPluginSteps({ root, env: env() })).toBeUndefined();
+    // F16: taken away, the step's kind is still known; a call says why it refuses, never "a newer kodel".
+    const revoked = await loadPluginSteps({ root, env: env() });
+    expect(revoked?.manifest("github")).toBeUndefined();
+    expect(revoked?.kinds?.map((m) => m.id)).toEqual(["github"]);
+    const refused = await revoked
+      ?.call(
+        "github",
+        "steps.prompt",
+        { name: "pr" },
+        { timeoutMs: 1_000, signal: AbortSignal.timeout(5_000) },
+      )
+      .then(
+        () => undefined,
+        (e: unknown) => e as { code?: string; message?: string },
+      );
+    expect(refused?.code).toBe("PLUGIN_UNTRUSTED");
+    expect(refused?.message).toContain("kodel connector grant github");
+    // Granted again: the same host gives it from then on.
     await grantConnector(place, "github", {});
+    await revoked?.refresh?.();
+    expect(revoked?.manifest("github")?.steps?.map((s) => s.name)).toEqual(["pr"]);
+    expect(revoked?.withheld?.("github")).toBeUndefined();
+    // Changed in the catalog since the person approved it: withheld again, by the same host, until approved again.
+    await place.store.put("github", {
+      transport: {
+        kind: "plugin",
+        from: "builtin:github",
+        options: { web_host: "github.example.com" },
+      },
+    });
+    const changed = await revoked
+      ?.call(
+        "github",
+        "steps.prompt",
+        { name: "pr" },
+        { timeoutMs: 1_000, signal: AbortSignal.timeout(5_000) },
+      )
+      .then(
+        () => undefined,
+        (e: unknown) => e as { code?: string; message?: string },
+      );
+    expect(changed?.code).toBe("PLUGIN_UNTRUSTED");
+    expect(changed?.message).toContain("changed since the person approved it");
+    expect(revoked?.manifest("github")).toBeUndefined();
+    expect(revoked?.kinds?.map((m) => m.id)).toEqual(["github"]);
+    const fresh = await loadPluginSteps({ root, env: env() });
+    expect(fresh?.withheld?.("github")).toContain("changed since the person approved it");
+    await approve("github");
+    await revoked?.refresh?.();
+    expect(revoked?.manifest("github")?.steps?.map((s) => s.name)).toEqual(["pr"]);
   }, 60_000);
 });
 

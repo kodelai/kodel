@@ -33,6 +33,7 @@ export * from "./monitor-agents";
 export * from "./new-pipeline";
 export * from "./next-step";
 export * from "./origin";
+export * from "./origin-pin";
 export * from "./pipeline";
 export * from "./pipeline-diff";
 export * from "./pipeline-edit";

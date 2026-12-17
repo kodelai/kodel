@@ -10,7 +10,7 @@
  * hold an address with a credential in it).
  */
 import { readFile } from "node:fs/promises";
-import { pluginPlace, type SecretView } from "@kodel-ai/local";
+import { pluginPlace, projectRemote, repositoryRewrite, type SecretView } from "@kodel-ai/local";
 import type {
   EngineView,
   NodeReadiness,
@@ -54,6 +54,29 @@ export interface ReadinessOptions {
   gitTimeoutMs?: number;
   /** Where the voice of manager conversations stands (`docs/voice.md`); absent, no line for it. */
   voice?: () => Promise<ReadinessItem>;
+  /**
+   * The remote the node knows for a project (`boundRemote`): the catalog's clone URL or the origin pinned with its
+   * identity, never `origin` as the checkout's configuration says it now.
+   */
+  remoteOf?: (root: string) => Promise<BoundRemote>;
+}
+
+/** The project's remote as the node knows it, or why git would not reach it itself. */
+export type BoundRemote = { url?: string; refused?: string };
+
+/** `remoteOf` of a real node: `projectRemote`, refused when the repository's own configuration rewrites it. */
+export async function boundRemote(
+  root: string,
+  environment: Record<string, string | undefined>,
+): Promise<BoundRemote> {
+  try {
+    const url = await projectRemote(root, environment);
+    if (url === undefined) return {};
+    const rewritten = await repositoryRewrite(root, url, false);
+    return rewritten === undefined ? { url } : { url, refused: rewritten };
+  } catch (error) {
+    return { refused: redactText((error as Error).message) };
+  }
 }
 
 const GIT_TIMEOUT_MS = 15_000;
@@ -199,7 +222,7 @@ async function machineGroups(options: ReadinessOptions, git: GitRun): Promise<Re
   ];
 }
 
-/** Whether git reaches the project's `origin`, as a run's push and a clone on another host would need. */
+/** Whether git reaches the project's remote as the node knows it, as a run's push and a clone on another host would need. */
 async function repositoryItem(
   id: string,
   root: string,
@@ -208,8 +231,31 @@ async function repositoryItem(
 ): Promise<ReadinessItem> {
   const timeoutMs = options.gitTimeoutMs ?? GIT_TIMEOUT_MS;
   const base = { id: `repo:${id}`, label: "Git reaches origin" };
-  const remote = await git(["remote", "get-url", "origin"], root, timeoutMs);
-  if (remote.kind === "missing") {
+  const remote = await (options.remoteOf ?? ((r) => boundRemote(r, options.environment)))(root);
+  if (remote.url === undefined) {
+    return item({
+      ...base,
+      state: remote.refused === undefined ? "unknown" : "problem",
+      value: remote.refused ?? "the node knows no remote of the project",
+      fix: "agents can work, but nothing is fetched or pushed: give the project's repository a clone URL in its settings",
+    });
+  }
+  const address = shownAddress(remote.url);
+  if (remote.refused !== undefined) {
+    return item({
+      ...base,
+      state: "problem",
+      value: `${address}: ${remote.refused}`,
+      fix: `remove the rule from the repository's configuration (\`git -C ${root} config --show-scope --get-regexp '^url\\.'\`)`,
+    });
+  }
+  const reached = await git(
+    ["ls-remote", "--exit-code", remote.url, "HEAD"],
+    root,
+    timeoutMs,
+    noPromptGit(options.environment),
+  );
+  if (reached.kind === "missing") {
     return item({
       ...base,
       state: "problem",
@@ -217,21 +263,6 @@ async function repositoryItem(
       fix: "install git on the node",
     });
   }
-  if (remote.kind !== "exit" || remote.code !== 0) {
-    return item({
-      ...base,
-      state: "unknown",
-      value: "the project has no remote named origin",
-      fix: `agents can work, but nothing is pushed: \`git -C ${root} remote add origin <address>\``,
-    });
-  }
-  const address = shownAddress(remote.stdout);
-  const reached = await git(
-    ["ls-remote", "--exit-code", "origin", "HEAD"],
-    root,
-    timeoutMs,
-    noPromptGit(options.environment),
-  );
   if (reached.kind === "exit" && (reached.code === 0 || reached.code === 2)) {
     // 2: the repository answered and has no HEAD yet (an empty one).
     return item({ ...base, state: "ok", value: address });
@@ -241,7 +272,7 @@ async function repositoryItem(
       ...base,
       state: "problem",
       value: `${address}: git did not answer in ${Math.round(timeoutMs / 1000)} s`,
-      fix: `on the node: \`git -C ${root} ls-remote origin\`, and see where it waits (a host key to accept, a password)`,
+      fix: `on the node: \`git -C ${root} ls-remote ${address}\`, and see where it waits (a host key to accept, a password)`,
     });
   }
   const why = cloneFailure(reached.kind === "exit" ? reached.stderr : "");
@@ -250,7 +281,7 @@ async function repositoryItem(
       "the node asks for no password: set up access for git as the user the node runs as (a deploy key or an SSH key with its host in known_hosts, or a credential helper)",
     clone_unreachable: "check the node's network and DNS, and that the address is right",
     clone_not_found:
-      "check the address (`git remote -v`) and that the node's key or token may read the repository",
+      "check the address (the clone URL of the project's repository in its settings) and that the node's key or token may read the repository",
   };
   const said: Record<string, string> = {
     clone_auth: "git could not sign in",
@@ -261,7 +292,9 @@ async function repositoryItem(
     ...base,
     state: "problem",
     value: `${address}: ${said[why.code] ?? "git ls-remote did not succeed"}`,
-    fix: fixes[why.code] ?? `on the node: \`git -C ${root} ls-remote origin\` and see what it says`,
+    fix:
+      fixes[why.code] ??
+      `on the node: \`git -C ${root} ls-remote ${address}\` and see what it says`,
   });
 }
 
