@@ -631,6 +631,9 @@ audited without a password (TASK-8K3T, `docs/sandbox.md`, `docs/workspaces.md`):
 | `GET /v1/node/registries` | the node's sign-ins to image registries, `{host, username, set_by, set_at}`, never a password |
 | `POST /v1/node/registries` | `{"host","username","password"}`: `docker login` tries it first with a client config of its own, thrown away after; only a sign-in that works is kept (`secrets/node/registries.json`), and its password joins the node's redaction. A refusal is `registry_sign_in_refused` 422 |
 | `DELETE /v1/node/registries/<host>` | removes it |
+| `GET /v1/node/engines/<engine>/login` | where the engine's sign-in for the sandbox stands: `{"flow":{"engine","state","url"?,"code"?,"expires_at"?,"message"?}}` (`none`, `waiting` for a device code, `done`, `failed`, `expired`, `cancelled`) |
+| `POST /v1/node/engines/<engine>/login` | `{"method":"device"}` for codex and opencode (OpenAI): the engine's own login runs on the node and answers its link and one-time code, valid 15 minutes; `{"method":"token","token"}` for claude (a token of `claude setup-token`, made on any computer); `{"method":"key","provider","key"}` for another provider of opencode. The audit line says how, never what was pasted |
+| `DELETE /v1/node/engines/<engine>/login` | stops a device code under way |
 | `GET /v1/projects/<project>/workspace-setups` | `{"setups":[{"setup","workspaces","before_clone_s"?}]}`: each setup as its file has it, its live workspaces, how long its `before_clone` took on average |
 | `POST /v1/projects/<project>/workspace-setups` | `{"setup"}`: adds one (`setup_exists` 409 for a slug that is taken) |
 | `POST /v1/projects/<project>/workspace-setups/<slug>` | `{"setup"}`: replaces it (its slug does not change) |

@@ -25,6 +25,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { auditAppender } from "../audit-log";
 import type { ManagerNodeToken } from "../manager-node-server";
 import type { ManagerService } from "../manager-service";
+import type { EngineSignIn } from "../node/engine-sign-in";
 import { plain } from "../plain";
 import type { AdminFailure, NodeAdmin } from "./admin";
 import { loadAssets } from "./assets";
@@ -172,6 +173,8 @@ export interface NodeWebOptions {
   connectors?: NodeConnectors;
   /** The node's sandbox and the workspace setups (TASK-8K3T). */
   sandbox?: NodeSandbox;
+  /** The window's sign-in of an engine for the sandbox (TASK-8K3T). */
+  engineSignIn?: EngineSignIn;
   /** The node's voice providers (`docs/voice.md`). Absent for `--demo`: those routes are then not found. */
   voice?: import("../voice/node-voice").NodeVoice;
   talks?: import("../voice/talks").VoiceTalks;
@@ -327,6 +330,7 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
     ...(options.connectors === undefined ? {} : { connectors: options.connectors }),
     ...(options.sandbox === undefined ? {} : { sandbox: options.sandbox }),
+    ...(options.engineSignIn === undefined ? {} : { engineSignIn: options.engineSignIn }),
     ...(options.voice === undefined ? {} : { voice: options.voice }),
     ...(options.settings === undefined ? {} : { settings: options.settings }),
     ...(options.talks === undefined ? {} : { talks: options.talks }),

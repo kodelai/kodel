@@ -29,6 +29,7 @@ export * from "./detect";
 export * from "./disk";
 export * from "./docker";
 export * from "./docker-prepare";
+export * from "./engine-sign-in";
 export * from "./engines";
 export * from "./git-paths";
 export * from "./leases";
