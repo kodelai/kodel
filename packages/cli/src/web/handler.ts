@@ -377,7 +377,14 @@ export interface HandlerOptions {
 
 // ── request bodies ──────────────────────────────────────────────────────────
 
-const settingValueBody = z.union([z.boolean(), z.number(), z.string().max(8_192), z.null()]);
+const settingValueBody = z.union([
+  z.boolean(),
+  z.number(),
+  z.string().max(8_192),
+  z.null(),
+  // A list of folders (TASK-8K3T, the `paths` control).
+  z.array(z.string().max(4_096)).max(64),
+]);
 const settingIdBody = z.string().min(1).max(200);
 /** A credential typed in the window: one line, at most what a secret of a project holds. */
 const credentialBody = z.string().min(1).max(16_384);

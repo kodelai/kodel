@@ -5,6 +5,7 @@
  * agents work in trusted, and whether it can start an agent in each project. One compact row a thing, with what to
  * do about it on the node's machine. It only reads, so a remote node answers it too.
  */
+
 import type { ReadinessGroup, ReadinessItem, ReadinessState } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { useClient, usePlatform } from "./context";
@@ -23,6 +24,7 @@ import {
   slotsOf,
   slotsSummary,
 } from "./readiness-model";
+import { SandboxSection } from "./sandbox-settings";
 import { SettingsForm } from "./settings-form";
 import { SectionHead, SettingsFrame } from "./settings-frame";
 import { CATALOG_SECTIONS, NODE_SECTIONS, type NodeSection, nodeSection } from "./settings-menu";
@@ -59,7 +61,8 @@ export function ReadinessScreen(props: { section?: string; project?: string; pro
       <div id="ws-readiness" data-section={section}>
         {section === "readiness" ? <ReadinessSection /> : null}
         {section === "proposals" ? <ProposalsSection /> : null}
-        {Object.hasOwn(CATALOG_SECTIONS, section) ? (
+        {section === "sandbox" ? <SandboxSection /> : null}
+        {Object.hasOwn(CATALOG_SECTIONS, section) && section !== "sandbox" ? (
           <SettingsForm
             scope="node"
             section={section}

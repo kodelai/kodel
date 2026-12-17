@@ -216,6 +216,14 @@ A provider's key in the node's environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY
 launcher refuses a sandboxed start of claude or codex that has neither, and names the command. `kodel agent login` is a
 person's command: it refuses inside an agent's session.
 
+### The Sandbox section of the window
+
+Settings › Node › Sandbox shows the mode, the default image and the shared folders as settings of the node
+(`node.sandbox.mode`, `node.sandbox.docker.image`, `node.sandbox.read_paths`, `write_paths`, `workspace_paths`,
+`docs/settings.md`): a change that widens what an agent may do is said before it is saved, and a mode the node does not
+allow (`executor.sandbox.available`) is locked, with why behind its (i). Below them, folded, what each mode isolates and
+whether it works on this machine; then each engine and whether it is signed in for the sandbox.
+
 ### From the window
 
 The window signs an engine in without a terminal (TASK-8K3T, `docs/web.md`): codex and opencode with OpenAI by a
