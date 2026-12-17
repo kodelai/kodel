@@ -16,9 +16,11 @@ import {
   fileQueuePort,
   type LocalPipelineHost,
   liveUsersAmong,
+  MERGE_WATCH_MS,
   openTaskService,
   type ProjectRoot,
   projectHome,
+  pullRequestNow,
   readAgentLimits,
   readProjectSettings,
   realPath,
@@ -29,6 +31,7 @@ import {
   type ServeTasksPort,
   type StoragePlace,
   serveTasksOf,
+  settleMergedRuns,
   sweepWorkspaces,
   syncCheckout as syncCheckoutOf,
   type WorkspaceOccupant,
@@ -217,6 +220,8 @@ export async function openProjectRuntime<S extends RuntimeScope>(
           sessions,
           grant: (report) => queue.report(entry.id, report),
         };
+  // The tasks of completed runs whose pull requests are open: asked about at most once a minute (F13).
+  let lastMergeWatch = 0;
   // Keeping the checkout up to date with origin (`sync` of the settings), for a project of one repository.
   const syncCheckout = createCheckoutSyncer({
     read: async () => {
@@ -284,6 +289,32 @@ export async function openProjectRuntime<S extends RuntimeScope>(
     },
     async drive() {
       await driver?.drive();
+    },
+    async watchMerges() {
+      const at = Date.now();
+      if (at - lastMergeWatch < MERGE_WATCH_MS) return [];
+      lastMergeWatch = at;
+      try {
+        return await settleMergedRuns({
+          runSummaries: () => host.runSummaries(),
+          open: async (runId) => (await host.open(runId)) ?? undefined,
+          readPr: (pr) =>
+            pullRequestNow(
+              {
+                root,
+                base: input.base,
+                env: { ...input.environment, KODEL_STATE_DIR: input.base },
+              },
+              pr,
+            ),
+          now: Date.now,
+        });
+      } catch (error) {
+        input.log(
+          `${entry.id}: the merges of the pull requests of completed runs were not looked at (${error instanceof Error ? error.message : String(error)})`,
+        );
+        return [];
+      }
     },
     async sweepWorkspaces() {
       try {

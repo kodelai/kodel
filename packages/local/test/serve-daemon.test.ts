@@ -180,7 +180,7 @@ interface World {
   launcher: ScriptedLauncher;
   lines: string[];
   daemon: ReturnType<typeof createServeDaemon>;
-  make: (title: string, more?: { priority?: string }) => Promise<string>;
+  make: (title: string, more?: { priority?: string; labels?: string[] }) => Promise<string>;
   task: (key: string) => Promise<Task>;
   runOf: (key: string) => Promise<string>;
   journal: (runId: string) => Promise<JournalRecord[]>;
@@ -2993,7 +2993,6 @@ describe("nbwq the daemon with a Queue (TASK-NBWQ)", () => {
     expect((await w.task(a)).runs).toHaveLength(1);
     expect((await w.task(c)).runs).toHaveLength(0);
   });
-
 
   /**
    * A tracker like GitHub's (F2 of the GitHub e2e): its source is not `local`, so nothing of it starts unless the

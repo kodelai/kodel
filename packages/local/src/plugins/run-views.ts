@@ -192,3 +192,36 @@ async function ask(
   if (pr === undefined) return { at: 0, pr: undefined, checks: undefined };
   return { at: 0, pr, checks: await host.checks(repo, pr.head_sha, call) };
 }
+
+/**
+ * Where a pull request a run left open stands now, for the node's watch of merges (`merge-watch.ts`): `undefined`
+ * when the code host cannot be asked or the repository is not the project's (never asked with the person's sign-in).
+ */
+export async function pullRequestNow(
+  o: Pick<RunViewsInput, "root" | "base" | "env" | "openHost" | "timeoutMs" | "repositories">,
+  pr: { host: string; repo: string; number: number },
+): Promise<"open" | "merged" | "closed" | undefined> {
+  const ours = o.repositories ?? (await projectRepositories(o as RunViewsInput));
+  if (!ours.has(`${pr.host}/${pr.repo}`.toLowerCase())) return undefined;
+  const url = `https://${pr.host}/${pr.repo}.git`;
+  const host = await (
+    o.openHost ??
+    ((remoteUrl: string) =>
+      openCodeHost({
+        base: o.base,
+        projectRoot: o.root,
+        remoteUrl,
+        ...(o.env === undefined ? {} : { env: o.env }),
+      }))
+  )(url).catch(() => undefined);
+  if (host === undefined) return undefined;
+  try {
+    const [owner, name] = pr.repo.split("/") as [string, string];
+    const got = await host.getPr({ host: pr.host, owner, name }, pr.number, {
+      signal: AbortSignal.timeout(o.timeoutMs ?? 15_000),
+    });
+    return got?.state;
+  } finally {
+    await host.close().catch(() => undefined);
+  }
+}

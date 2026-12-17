@@ -266,7 +266,8 @@ describe("the node's loop", () => {
   test("ghpol_a_project_whose_rules_start_nothing_is_not_announced_as_starting", async () => {
     // F2 of the GitHub e2e: `serve.start: []` and a source's autostart by labels; the node said it starts tasks.
     const w = world([entry("etude")]);
-    let rule: string | undefined = "serve.start is [] in .kodel/config.yaml: tasks are started by hand";
+    let rule: string | undefined =
+      "serve.start is [] in .kodel/config.yaml: tasks are started by hand";
     w.results.set("etude", async () => ({
       kind: "active",
       ...(rule === undefined ? {} : { no_rule: rule }),

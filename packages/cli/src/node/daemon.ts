@@ -76,6 +76,11 @@ export interface ProjectRuntime {
    * `sync.interval_s`; says in the log what it did or why not, once per change. Never throws.
    */
   syncCheckout?(): Promise<void>;
+  /**
+   * Closes the tasks of completed runs whose pull requests merged since (F13 of the GitHub e2e), at most every
+   * `MERGE_WATCH_MS`; answers a line for each task it closed or left to the person. Never throws.
+   */
+  watchMerges?(): Promise<string[]>;
 }
 
 /** What the node reads of its registry at a look: the projects and what decides whether it starts their tasks. */
@@ -810,6 +815,7 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
           if (slot.state !== "missing" && runtime !== undefined && slot.chores === undefined) {
             const chores = (async () => {
               await runtime.syncCheckout?.();
+              for (const line of (await runtime.watchMerges?.()) ?? []) deps.log(`${id}: ${line}`);
               if (!sweepWorkspaces) return;
               const removed = (await runtime.sweepWorkspaces?.()) ?? [];
               if (removed.length > 0) {

@@ -290,7 +290,13 @@ Say which task a run is for ("work on KDL-7K3Q through the pipeline") and the ag
    `progress` and adds a comment ("started by run ..."). The key is kept in the run's state
    (`taskKey`), and `kodel status <run>` and `kodel report <run>` show it.
 2. **When the run completes** the engine moves the task to the state `done` and comments with the run id.
-   A run that fails or is canceled leaves the status alone and only adds a comment.
+   A run that fails or is canceled leaves the status alone and only adds a comment. A run whose code-host step
+   (`github.pr`, say) left its pull request open or in draft has not put its work in the base yet: the task stays in
+   `progress` with a comment that names the pull request ("the task closes when it merges"), and the journal a
+   `task_link` line `awaits_merge`. The node asks the code host about that pull request about once a minute, for 30
+   days after the run: when it merges the task is closed as the end of the run would have closed it; when it is
+   closed without a merge the task stays open for you, with a comment. A pull request the run saw merged before it
+   completed closes the task at the end as usual.
 3. The status is chosen by **state**, not by name: the engine takes the tracker's status whose state is
    `progress` or `done` (and, where the tracker lists the moves allowed, one of those). The run is tied
    to the task however it ends: when you approve the last gate with `kodel gate`, the task is closed

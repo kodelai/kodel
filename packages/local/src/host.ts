@@ -92,6 +92,7 @@ import {
   type NextStepRequest,
   type NodeHandler,
   nextStep,
+  type OpenPullRequest,
   type OutputRef,
   onlyForeignInVisit,
   type PendingChange,
@@ -156,6 +157,7 @@ import {
 import {
   type CallEffects,
   isAction,
+  journaledPullRequests,
   PLUGIN_STEP_CHECK,
   pluginOfKind,
   pluginText,
@@ -390,6 +392,21 @@ export function pullRequestsOf(
     }
   }
   return out;
+}
+
+/**
+ * The pull requests a run's journal last saw open or in draft, as its plugins' tools answered them (a code-host step
+ * such as `github.pr`): the work of the run is not in its base until they merge.
+ */
+export function openPullRequestsOf(journal: readonly JournalRecord[]): OpenPullRequest[] {
+  const plugins = new Set<string>();
+  for (const r of journal) {
+    if (r.event === "plugin_call" && typeof r.plugin === "string") plugins.add(r.plugin);
+  }
+  return [...plugins]
+    .flatMap((plugin) => journaledPullRequests(journal, plugin))
+    .filter((card) => card.state === "open" || card.state === "draft")
+    .map((card) => ({ host: card.host, repo: card.repo, number: card.number, url: card.url }));
 }
 
 /** What an agent may ask of the checks of its run's head (`pipeline_ci_logs`, `pipeline_ci_rerun`). */
@@ -2832,12 +2849,17 @@ export class LocalRun {
     try {
       const link = await this.host.taskLink();
       if (!link) return;
-      const out = await link.end(key, this.runId, status);
+      const open =
+        status === "completed"
+          ? openPullRequestsOf(await this.host.store.readJournal(this.runId))
+          : [];
+      const out = await link.end(key, this.runId, status, open);
       await this.apply({
         type: "task_note",
         what: out.what,
         task: key,
         ...(out.note === undefined ? {} : { note: out.note }),
+        ...(out.what === "awaits_merge" ? { prs: open } : {}),
       });
     } catch {
       // The tracker is not the run's business: what could not be noted is only lost from the journal.
@@ -5406,6 +5428,31 @@ export class LocalRun {
       ...(done.note === undefined ? {} : { note: done.note }),
     }).catch(() => undefined);
     return { decision, key, ...(done.note === undefined ? {} : { warning: done.note }) };
+  }
+
+  /**
+   * The pull requests this completed run left open (its last `task_note` is `awaits_merge`) are settled, as the node
+   * read them on the code host: the task is closed when they all merged, and left to the person with a comment when
+   * one was closed without a merge. What came of it is a `task_note`, so the node asks no more. Never an agent's.
+   */
+  async settlePullRequests(prs: {
+    merged: OpenPullRequest[];
+    closed: OpenPullRequest[];
+  }): Promise<void> {
+    await this.assertOurs();
+    const key = (await this.state()).taskKey;
+    const link = await this.host.taskLink();
+    if (key === undefined || link?.settled === undefined) return;
+    const out = await link.settled(key, this.runId, prs);
+    // A tracker that did not answer is asked again at the node's next look.
+    if (out.what === "failed") return;
+    await this.apply({
+      type: "task_note",
+      what: out.what,
+      task: key,
+      ...(out.note === undefined ? {} : { note: out.note }),
+      prs: prs.closed.length > 0 ? prs.closed : prs.merged,
+    });
   }
 
   /** Where the session of an open record stands, for a person's resume. */

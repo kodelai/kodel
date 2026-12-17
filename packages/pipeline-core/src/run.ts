@@ -1183,9 +1183,11 @@ export type RunEvent =
   /** What the tie between the run and its task did (or could not do); only goes to the journal. */
   | {
       type: "task_note";
-      what: "linked" | "restarted" | "closed" | "commented" | "hinted" | "failed";
+      what: "linked" | "restarted" | "closed" | "commented" | "hinted" | "awaits_merge" | "failed";
       task: string;
       note?: string;
+      /** `awaits_merge`: the pull requests the task waits for; `closed` after it: the ones that merged. */
+      prs?: { host: string; repo: string; number: number; url: string }[];
       /** The task had been done and the person allowed starting it again. */
       restarting?: true;
     }
@@ -2605,6 +2607,7 @@ class Machine {
         task: event.task,
         ...(event.note === undefined ? {} : { note: event.note }),
         ...(event.restarting === true ? { restarting: true } : {}),
+        ...(event.prs === undefined ? {} : { prs: event.prs }),
       });
       return;
     }

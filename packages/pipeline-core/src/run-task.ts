@@ -19,6 +19,18 @@ export type RunEnd = Extract<RunStatus, "completed" | "failed" | "canceled">;
 export const isRunEnd = (status: RunStatus): status is RunEnd =>
   status === "completed" || status === "failed" || status === "canceled";
 
+/**
+ * A pull request a run left open (its code-host step closed with the pull request not merged yet): the task of a run
+ * that completed waits for it to merge instead of closing (F13 of the GitHub e2e).
+ */
+export interface OpenPullRequest {
+  host: string;
+  /** `owner/name`. */
+  repo: string;
+  number: number;
+  url: string;
+}
+
 /** What the engine does to the task when its run ends. */
 export type EndAction = "close" | "hint" | "comment" | "none";
 
@@ -77,8 +89,24 @@ export interface RunTaskLink {
     key: string,
     runId: string,
     status: RunEnd,
+    open?: readonly OpenPullRequest[],
+  ): Promise<{
+    what: "closed" | "commented" | "hinted" | "awaits_merge" | "failed";
+    note?: string;
+  }>;
+  /**
+   * The pull requests a completed run left open (`awaits_merge` before) are settled: all `merged` closes the task as
+   * the end of the run would have; one `closed` without a merge leaves the task open for the person, with a comment.
+   * Never throws.
+   */
+  settled?(
+    key: string,
+    runId: string,
+    prs: { merged: readonly OpenPullRequest[]; closed: readonly OpenPullRequest[] },
   ): Promise<{ what: "closed" | "commented" | "hinted" | "failed"; note?: string }>;
 }
+
+const prWords = (prs: readonly OpenPullRequest[]): string => prs.map((pr) => pr.url).join(", ");
 
 const reason = (error: unknown): string =>
   redactText(error instanceof Error ? error.message : String(error));
@@ -154,12 +182,20 @@ export function createRunTaskLink(service: TaskService, mode: TaskOnRunMode): Ru
         return { note: `the task was not updated: ${reason(error)}`, failed: true };
       }
     },
-    async end(key, runId, status) {
+    async end(key, runId, status, open = []) {
       const action = endAction(mode, status);
       if (action === "none") return { what: "commented" };
       if (action === "hint") return { what: "hinted" };
       try {
         const task = await service.taskForRun(key);
+        // The work is not in the base yet: the task stays in progress until its pull request merges.
+        if (action === "close" && open.length > 0 && (await service.engineMoves(task))) {
+          const words = prWords(open);
+          await service.advanceForRun(task, undefined, {
+            comment: `run ${runId} completed; its pull request is open (${words}): the task closes when it merges`,
+          });
+          return { what: "awaits_merge", note: `pull request open: ${words}` };
+        }
         if (action === "close" && !(await service.engineMoves(task))) {
           await service.advanceForRun(task, undefined, { comment: `run ${runId} completed` });
           return {
@@ -173,6 +209,35 @@ export function createRunTaskLink(service: TaskService, mode: TaskOnRunMode): Ru
         }
         await service.advanceForRun(task, undefined, { comment: `run ${runId} ${status}` });
         return { what: "commented" };
+      } catch (error) {
+        return { what: "failed", note: reason(error) };
+      }
+    },
+    async settled(key, runId, prs) {
+      try {
+        const task = await service.taskForRun(key);
+        if (prs.closed.length > 0) {
+          const words = prWords(prs.closed);
+          await service.advanceForRun(task, undefined, {
+            comment: `the pull request of run ${runId} was closed without merging (${words}): the task stays open`,
+          });
+          return { what: "commented", note: `pull request closed without merging: ${words}` };
+        }
+        if (task.state === "done") return { what: "closed", note: "the task was already closed" };
+        const words = prWords(prs.merged);
+        if (!(await service.engineMoves(task))) {
+          await service.advanceForRun(task, undefined, {
+            comment: `pull request merged (${words}), run ${runId}`,
+          });
+          return {
+            what: "hinted",
+            note: `its task source "${task.source ?? "?"}" lets only the person move its status`,
+          };
+        }
+        await service.advanceForRun(task, "done", {
+          comment: `done: pull request merged (${words}), run ${runId}`,
+        });
+        return { what: "closed", note: `pull request merged: ${words}` };
       } catch (error) {
         return { what: "failed", note: reason(error) };
       }

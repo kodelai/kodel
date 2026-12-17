@@ -17,7 +17,7 @@ import { registerPipelineTools } from "@kodel-ai/pipeline-core/mcp";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { LocalPipelineHost, LocalTaskAdapter, openTaskService } from "../src";
+import { LocalPipelineHost, LocalTaskAdapter, openTaskService, settleMergedRuns } from "../src";
 import { writeTaskSettings } from "./helpers/task-settings";
 
 let dir: string;
@@ -423,6 +423,121 @@ describe("a tracker that fails", () => {
     expect(notes.at(-1)).toMatchObject({ what: "failed" });
     expect(String(notes.at(-1)?.note)).toContain("the tracker is down");
     await c2.close();
+  });
+});
+
+describe("a run that leaves its pull request open (F13 of the GitHub e2e)", () => {
+  const PR = {
+    host: "github.com",
+    repo: "acme/app",
+    number: 7,
+    url: "https://github.com/acme/app/pull/7",
+  };
+
+  /** A run whose code-host tool opened a draft pull request, completed. */
+  async function completedWithPr(t: Awaited<ReturnType<typeof tasks>>) {
+    const key = await t.create();
+    const c = await connect();
+    const runId = (
+      await c.call("pipeline_start", { task: "work", pipeline: "demo", task_key: key })
+    ).body.run_id as string;
+    const run = await c.host.open(runId);
+    await run?.notePluginToolCall({
+      node: "write",
+      attempt: 1,
+      plugin: "github",
+      tool: "pr_open",
+      ok: true,
+      durationMs: 5,
+      effects: { methods: [], wrote: false, pushed: true },
+      result: { pull_request: { ...PR, draft: true } },
+    });
+    await finish(c, runId);
+    return { key, runId, c };
+  }
+
+  test("f13_a_completed_run_with_an_open_pull_request_leaves_the_task_in_progress", async () => {
+    const t = await tasks();
+    const { key, runId, c } = await completedWithPr(t);
+    expect((await stateOf(runId)).status).toBe("completed");
+    const task = await t.get(key);
+    expect(task.state).toBe("progress");
+    expect(task.comment).toContain("the task closes when it merges");
+    expect((await taskNotes(runId)).at(-1)).toMatchObject({ what: "awaits_merge", prs: [PR] });
+    await c.close();
+  });
+
+  test("f13_the_merge_of_the_pull_request_closes_the_task", async () => {
+    const t = await tasks();
+    const { key, runId, c } = await completedWithPr(t);
+    const watch = {
+      runSummaries: () => c.host.runSummaries(),
+      open: async (id: string) => (await c.host.open(id)) ?? undefined,
+      now: Date.now,
+    };
+    // Still open: nothing changes, and the next look asks again.
+    expect(await settleMergedRuns({ ...watch, readPr: async () => "open" })).toEqual([]);
+    expect(await settleMergedRuns({ ...watch, readPr: async () => undefined })).toEqual([]);
+    expect((await t.get(key)).state).toBe("progress");
+    const lines = await settleMergedRuns({ ...watch, readPr: async () => "merged" });
+    expect(lines).toEqual([
+      `task ${key}: the pull request of run ${runId} merged; the task is closed`,
+    ]);
+    const task = await t.get(key);
+    expect(task.state).toBe("done");
+    expect(task.comment).toContain("pull request merged");
+    expect((await taskNotes(runId)).at(-1)).toMatchObject({ what: "closed" });
+    // Settled: never asked again.
+    let asked = 0;
+    await settleMergedRuns({
+      ...watch,
+      readPr: async () => {
+        asked += 1;
+        return "merged";
+      },
+    });
+    expect(asked).toBe(0);
+    expect((await stateOf(runId)).status).toBe("completed");
+    expect(await (await c.host.open(runId))?.sealStatus()).toBe("sealed");
+    await c.close();
+  });
+
+  test("f13_a_pull_request_closed_without_a_merge_leaves_the_task_to_the_person", async () => {
+    const t = await tasks();
+    const { key, runId, c } = await completedWithPr(t);
+    await settleMergedRuns({
+      runSummaries: () => c.host.runSummaries(),
+      open: async (id: string) => (await c.host.open(id)) ?? undefined,
+      now: Date.now,
+      readPr: async () => "closed",
+    });
+    const task = await t.get(key);
+    expect(task.state).toBe("progress");
+    expect(task.comment).toContain("closed without merging");
+    expect((await taskNotes(runId)).at(-1)).toMatchObject({ what: "commented" });
+    await c.close();
+  });
+
+  test("f13_a_run_whose_pull_request_merged_in_the_run_closes_the_task_at_its_end", async () => {
+    const t = await tasks();
+    const key = await t.create();
+    const c = await connect();
+    const runId = (
+      await c.call("pipeline_start", { task: "work", pipeline: "demo", task_key: key })
+    ).body.run_id as string;
+    await (await c.host.open(runId))?.notePluginToolCall({
+      node: "write",
+      attempt: 1,
+      plugin: "github",
+      tool: "pr_status",
+      ok: true,
+      durationMs: 5,
+      effects: { methods: [], wrote: false, pushed: false },
+      result: { pull_request: { ...PR, state: "merged" } },
+    });
+    await finish(c, runId);
+    expect((await t.get(key)).state).toBe("done");
+    await c.close();
   });
 });
 
