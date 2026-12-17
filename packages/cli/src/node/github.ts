@@ -7,7 +7,9 @@
  */
 import {
   type GitHubCredential,
+  githubSignInState,
   githubToken,
+  markGitHubTokenRefused,
   readGitHubCredential,
   removeGitHubCredential,
   writeGitHubCredential,
@@ -30,6 +32,9 @@ const CALL_TIMEOUT_MS = 15_000;
 const MAX_PAGES = 10;
 /** What GitHub adds to the interval on `slow_down` when it does not say the new one. */
 const SLOW_DOWN_S = 5;
+/** How long a token GitHub accepted is taken as accepted before the window's view asks again. */
+const CHECK_EVERY_MS = 5 * 60_000;
+const CHECK_TIMEOUT_MS = 5_000;
 
 export interface GitHubOptions {
   /** The state base of the node: where the credential is kept. */
@@ -218,12 +223,64 @@ export function createGitHubAccount(options: GitHubOptions): GitHubAccount {
   /** The token for a call, renewed first when it is about to expire. */
   const fresh = () => githubToken(options.base, { fetch: get, now, sleep, web });
 
+  /** GitHub answered 401 to a call made with `token`: the sign-in is kept as refused (F26). */
+  const refusedToken = (token: string) =>
+    markGitHubTokenRefused(options.base, token, { now, sleep }).catch(() => false);
+
+  // The token GitHub last accepted, and when: the view asks GitHub again only after `CHECK_EVERY_MS`.
+  let checked: { token: string; at: number } | undefined;
+
+  /**
+   * Whether GitHub still accepts the token (a token revoked on GitHub, or one that ran out, says nothing until it is
+   * used). Only a 401 counts: GitHub out of reach, or any other answer, leaves the sign-in as it is.
+   */
+  const check = async (): Promise<void> => {
+    const token = await fresh().catch(() => undefined);
+    if (token === undefined) return;
+    if (checked?.token === token && now() - checked.at < CHECK_EVERY_MS) return;
+    let status: number;
+    try {
+      const response = await get(`${api}/user`, {
+        method: "GET",
+        headers: {
+          accept: "application/vnd.github+json",
+          authorization: `Bearer ${token}`,
+          "user-agent": "kodel",
+          "x-github-api-version": "2022-11-28",
+        },
+        signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
+      });
+      status = response.status;
+      await response.body?.cancel().catch(() => undefined);
+    } catch {
+      status = 0;
+    }
+    // Asked again only after a while, whatever the answer: a GitHub out of reach does not slow every view.
+    if (status === 401) await refusedToken(token);
+    else checked = { token, at: now() };
+  };
+
   const view = async (): Promise<GitHubView> => {
-    const [clientId, kept] = await Promise.all([options.clientId(), credential()]);
+    const clientId = await options.clientId();
+    let kept = await credential();
+    if (kept !== undefined && githubSignInState(kept, now()) === "ok") {
+      await check();
+      kept = await credential();
+    }
+    const state = kept === undefined ? "ok" : githubSignInState(kept, now());
+    // A token that runs out with nothing to renew it: the window says until when it works.
+    const ends =
+      kept?.expires_at !== undefined &&
+      state === "ok" &&
+      (kept.refused !== undefined || kept.refresh_token === undefined)
+        ? kept.expires_at
+        : undefined;
     return {
       available: clientId !== undefined,
       connected: kept !== undefined,
       ...(kept === undefined ? {} : { login: kept.login, connected_at: kept.set_at }),
+      ...(state === "ok" ? {} : { problem: state }),
+      ...(ends === undefined ? {} : { expires_at: ends }),
       ...(flow === undefined ? {} : { flow: { ...flow.view } }),
     };
   };
@@ -375,10 +432,11 @@ export function createGitHubAccount(options: GitHubOptions): GitHubAccount {
           return UNREACHABLE;
         }
         if (response.status === 401) {
+          await refusedToken(token);
           return fail(
             401,
             "github_unauthorized",
-            "GitHub no longer accepts the node's sign-in: disconnect GitHub and connect it again",
+            "GitHub no longer accepts the node's sign-in: connect GitHub again in the node's settings",
           );
         }
         if (!response.ok) return fail(502, "github_failed", "GitHub did not list the repositories");

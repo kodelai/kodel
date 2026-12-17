@@ -375,9 +375,20 @@ What the node does with it:
   with expiring user tokens, as GitHub makes every new one from 2027), the node keeps the refresh token beside it and
   the client id it signed in with, and renews the pair itself, with no client secret (the device flow needs none),
   within 10 minutes of the end, the first time the token is wanted. Every process of the node renews under one lock
-  beside the file, and the node redacts the new token at once. When GitHub refuses the renewal (the refresh token
-  expired or was revoked), the token kept is used as it is and the call says GitHub refused it: connect GitHub again.
-  A sign-in kept before the node did this has no refresh token: connect GitHub again once.
+  beside the file, and the node redacts the new token at once. GitHub's documents say a token of the device flow is
+  renewed with no client secret, but GitHub has refused such a renewal with `incorrect_client_credentials` (F26), so
+  an app used with kodel should not expire its tokens: in the app's settings on GitHub leave **Expire user
+  authorization tokens** off (Optional features of a GitHub App: opt out of user-to-server token expiration). A token
+  that does not expire comes with no refresh token, and the node then never asks for a renewal; the node does not ask
+  for `offline_access`, which would make GitHub expire it all the same.
+- When GitHub refuses a renewal (any error answer: the refresh token expired, was revoked, or the app wants its
+  secret), or answers 401 to a call made with the token, the node keeps that with the sign-in, writes one line to its
+  log (GitHub's error code, never a token) and stops asking. A refused renewal leaves the token working until it runs
+  out; Node → GitHub says until when. Node → GitHub then says **Sign-in expired** or **GitHub refused the sign-in**
+  with a **Reconnect** button (the device flow again), and a task source that uses the sign-in says it needs
+  attention. The window's view of the sign-in asks GitHub at most every 5 minutes whether the token is still accepted,
+  so a token revoked on GitHub shows there too. A sign-in kept before the node did this has no refresh token: connect
+  GitHub again once.
 - The clone form lists the account's repositories (`GET /v1/node/github/repos`, through the node) and clones the one
   you pick over https with the token. The project then gets a `GITHUB_TOKEN` secret that is a **link** to the node's
   sign-in, given to its agents, so they can push and a plugin that reads the variable has it. A link, not a copy: it

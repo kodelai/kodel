@@ -128,6 +128,8 @@ function ProjectsFolder(props: {
   );
 }
 
+const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
 function GitHubSection(props: { github: GitHubView; onChange: (g: GitHubView) => void }) {
   const { github } = props;
   const signIn = useGitHubSignIn(github, props.onChange);
@@ -144,12 +146,53 @@ function GitHubSection(props: { github: GitHubView; onChange: (g: GitHubView) =>
   return (
     <section class="ws-set-sec" id="ws-node-github" data-state={stateOf(github)}>
       <h2 class="ws-set-h">GitHub</h2>
-      {github.connected ? (
+      {github.connected && github.problem !== undefined && !signIn.waiting ? (
+        <>
+          <p class="ws-bad" id="ws-gh-problem">
+            {github.problem === "expired" ? "Sign-in expired" : "GitHub refused the sign-in"} for{" "}
+            <b id="ws-gh-login">{github.login}</b>. Reconnect to use GitHub again.
+          </p>
+          {github.flow?.message !== undefined ? (
+            <p class="ws-faint">{`${capital(github.flow.message)}.`}</p>
+          ) : null}
+          <div class="ws-gh-acts">
+            <button
+              type="button"
+              class="ws-btn primary"
+              id="ws-gh-reconnect"
+              disabled={signIn.busy}
+              onClick={() => void signIn.connect()}
+            >
+              Reconnect
+            </button>
+            <button
+              type="button"
+              class="ws-btn"
+              id="ws-gh-disconnect"
+              disabled={signIn.busy}
+              onClick={disconnect}
+            >
+              Disconnect
+            </button>
+          </div>
+          {signIn.error !== undefined ? <p class="ws-bad">{signIn.error}</p> : null}
+        </>
+      ) : github.connected && !signIn.waiting ? (
         <>
           <p>
             Connected as <b id="ws-gh-login">{github.login}</b>. Clones from GitHub use this
             account.
           </p>
+          {github.expires_at !== undefined ? (
+            <p class="ws-faint" id="ws-gh-expires">
+              Expires{" "}
+              {new Date(github.expires_at).toLocaleString([], {
+                dateStyle: "short",
+                timeStyle: "short",
+              })}
+              . GitHub does not renew it.
+            </p>
+          ) : null}
           <div>
             <button
               type="button"

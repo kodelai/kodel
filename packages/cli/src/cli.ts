@@ -3050,6 +3050,13 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             (await import("@kodel-ai/local")).onGitHubTokenRenewed(() =>
               refreshWithheldVariables(base, environment),
             );
+            // GitHub refusing the sign-in is logged once, when it is found: it is then kept, and nothing asks again (F26).
+            {
+              const { onGitHubSignInRefused, githubRefusedLine } = await import("@kodel-ai/local");
+              onGitHubSignInRefused((why) =>
+                io.out(`${new Date().toISOString()} ${plain(githubRefusedLine(why))}\n`),
+              );
+            }
             // And so is a plugin's secret or token written by a process of a plugin of api 2 (a renewal).
             (await import("@kodel-ai/local")).onPluginAuthChanged(() =>
               refreshWithheldVariables(base, environment),
