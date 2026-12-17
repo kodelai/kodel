@@ -96,17 +96,6 @@ export function chooseWorkspaceTemplate(
   const defaultSetup = setups.find((s) => s.slug === DEFAULT_TEMPLATE_SLUG);
   const raw = sandboxOf(readRegistrySync(stateBase));
   const pinned = pinnedSetupOf(template, defaultSetup);
-  // Not run by this kodel yet (TASK-8K3T, the next step): refused, never quietly skipped.
-  const notYet = [
-    ...((pinned.docker?.before_clone ?? []).length > 0 ? ["sandbox.docker.before_clone"] : []),
-    ...(pinned.docker?.pull === "always" ? ["sandbox.docker.pull: always"] : []),
-  ];
-  if (notYet.length > 0) {
-    throw new KodelError(
-      "CONFIG_INVALID",
-      `the workspace setup ${template.slug} uses ${notYet.join(" and ")}, which this kodel does not run yet: update kodel or remove it`,
-    );
-  }
   return {
     slug: template.slug,
     ...(template.workspace === undefined ? {} : { workspace: template.workspace }),
