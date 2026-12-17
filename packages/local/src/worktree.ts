@@ -12,7 +12,12 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve, sep } from "node:path";
-import { KodelError, type WorkspaceRecord, type WorkspaceUser } from "@kodel-ai/pipeline-core";
+import {
+  KodelError,
+  type SetupStageState,
+  type WorkspaceRecord,
+  type WorkspaceUser,
+} from "@kodel-ai/pipeline-core";
 import { sandboxOf } from "@kodel-ai/pipeline-core/node";
 import { DEFAULT_WORKTREE, type WorktreeConfig } from "./config";
 import { git, readHead } from "./git";
@@ -29,6 +34,7 @@ import {
   updateWorkspaceRecord,
   workspaceOfFolder,
 } from "./workspace-records";
+import { markStage, plannedSetup, SetupLog, skipWaiting } from "./workspace-setup-log";
 import { type ChosenTemplate, runPostSetup } from "./workspace-templates";
 import { worktreesDirOf } from "./worktree-dir";
 
@@ -376,6 +382,7 @@ export class GitWorktreeProvider implements WorkdirProvider {
             template: template.slug,
             setup_pinned: template.pinned,
             setup_mode: template.mode,
+            setup: plannedSetup(template, this.records.redact).stages,
           }),
       status: needsSetUp(template) ? "preparing" : "ready",
       repos: [
@@ -628,6 +635,7 @@ export class GitWorktreeProvider implements WorkdirProvider {
               template: template.slug,
               setup_pinned: template.pinned,
               setup_mode: template.mode,
+              setup: plannedSetup(template, records.redact).stages,
             }),
         stayPreparing: template !== undefined && template.post_setup.length > 0,
         ...(template?.mode === "docker"
@@ -685,6 +693,8 @@ export class GitWorktreeProvider implements WorkdirProvider {
       await updateWorkspaceRecord(records.stateBase, id, (r) => ({ ...r, status: "ready" }));
       return;
     }
+    const planned = plannedSetup(template);
+    const progress = this.progressOf(id);
     let failure: string | undefined;
     try {
       failure = await runPostSetup({
@@ -693,14 +703,19 @@ export class GitWorktreeProvider implements WorkdirProvider {
         stateBase: records.stateBase,
         env: records.env ?? process.env,
         ...(records.redact === undefined ? {} : { redact: records.redact }),
+        onCommand: (index, state, exit) =>
+          progress.mark(planned.afterClone[index], state, exit === undefined ? {} : { exit }),
+        onLine: (line) => progress.log.line(line),
       });
     } catch (error) {
       failure = `post_setup could not run: ${error instanceof Error ? error.message : String(error)}`;
     }
+    await progress.settled();
     if (failure === undefined) {
       await updateWorkspaceRecord(records.stateBase, id, (r) => ({ ...r, status: "ready" }));
       return;
     }
+    await skipWaiting(records.stateBase, id);
     await updateWorkspaceRecord(records.stateBase, id, (r) => ({
       ...r,
       status: "failed",
@@ -718,6 +733,8 @@ export class GitWorktreeProvider implements WorkdirProvider {
     if (records === undefined) return;
     const env = records.env ?? process.env;
     const redact = records.redact ?? ((t: string) => t);
+    const planned = plannedSetup(template);
+    const progress = this.progressOf(id);
     let failure: string | undefined;
     try {
       const settings = workspaceSandboxSettings(
@@ -728,19 +745,31 @@ export class GitWorktreeProvider implements WorkdirProvider {
       );
       const docker = settings.docker;
       if (settings.mode !== "docker" || docker === undefined) return;
-      await pullImage(
+      progress.mark(planned.image, "running");
+      const pulled = await pullImage(
         {
           stateBase: records.stateBase,
           image: docker.image,
           policy: docker.pull ?? "missing",
           redact,
+          onLine: (line) => progress.log.line(line),
         },
         { env },
       );
+      progress.mark(planned.image, "done", { note: pulled.pulled ? "pulled" : "on the node" });
       const commands = docker.before_clone ?? [];
       if (commands.length > 0) {
         const image = await prepareWorkspaceImage(
-          { stateBase: records.stateBase, workspaceId: id, docker, commands, redact },
+          {
+            stateBase: records.stateBase,
+            workspaceId: id,
+            docker,
+            commands,
+            redact,
+            onCommand: (index, state, exit) =>
+              progress.mark(planned.beforeClone[index], state, exit === undefined ? {} : { exit }),
+            onLine: (line) => progress.log.line(line),
+          },
           { env },
         );
         await updateWorkspaceRecord(records.stateBase, id, (r) => ({
@@ -753,14 +782,46 @@ export class GitWorktreeProvider implements WorkdirProvider {
       failure = redact(
         `${error instanceof Error ? error.message : String(error)}${typeof tail === "string" && tail !== "" ? `: ${tail}` : ""}`,
       );
+      // A pull that failed has no command of its own to mark: its stage is the one still running.
+      progress.mark(planned.image, "failed", {}, true);
     }
+    await progress.settled();
     if (failure === undefined) return;
+    await skipWaiting(records.stateBase, id);
     await updateWorkspaceRecord(records.stateBase, id, (r) => ({
       ...r,
       status: "failed",
       error_message: failure.slice(0, 4_000),
     }));
     throw new SetupFailed(`workspace ${id} (setup ${template.slug}): ${failure}`, id);
+  }
+
+  /**
+   * The stages and the log of one workspace's preparation (TASK-8K3T): the marks are written in the order they were
+   * made. `onlyIfRunning` marks a stage only when it is still running (a failure that names no stage of its own).
+   */
+  private progressOf(id: string) {
+    const records = this.records as WorkspaceRecordsPlace;
+    const log = new SetupLog(records.stateBase, id, records.redact);
+    let chain: Promise<void> = Promise.resolve();
+    return {
+      log,
+      mark: (
+        index: number | undefined,
+        state: SetupStageState,
+        extra: { exit?: number; note?: string } = {},
+        onlyIfRunning = false,
+      ) => {
+        chain = chain.then(async () => {
+          if (onlyIfRunning && index !== undefined) {
+            const current = readWorkspaceRecord(records.stateBase, id)?.setup?.[index];
+            if (current?.state !== "running") return;
+          }
+          await markStage(records.stateBase, id, index, state, extra);
+        });
+      },
+      settled: () => chain,
+    };
   }
 
   /** The record of a workspace of clones whose folder is exactly `path`, by the node's records. */

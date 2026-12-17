@@ -117,6 +117,9 @@ export async function runPostSetup(input: {
   redact?: (text: string) => string;
   /** The home folder the sandbox closes; the node's by default (tests). */
   homeDir?: string;
+  /** How each command goes, and its output line by line, raw (TASK-8K3T: the stages and the log). */
+  onCommand?: (index: number, state: "running" | "done" | "failed", exit?: number) => void;
+  onLine?: (line: string) => void;
 }): Promise<string | undefined> {
   if (input.commands.length === 0) return undefined;
   const settings = workspaceSandboxSettings(
@@ -130,7 +133,9 @@ export async function runPostSetup(input: {
     input.homeDir === undefined ? {} : { homeDir: input.homeDir },
   );
   try {
-    for (const command of input.commands) {
+    for (const [index, command] of input.commands.entries()) {
+      input.onCommand?.(index, "running");
+      input.onLine?.(`$ ${command}`);
       const result = await runCommand(command, {
         cwd: input.path,
         timeoutMs: POST_SETUP_TIMEOUT_MS,
@@ -138,7 +143,9 @@ export async function runPostSetup(input: {
         env: { PATH: input.env.PATH ?? "/usr/bin:/bin", LANG: input.env.LANG ?? "C.UTF-8" },
         ...(input.redact === undefined ? {} : { redact: input.redact }),
         sandbox: () => ({ sandbox, area: input.path }),
+        ...(input.onLine === undefined ? {} : { onLine: input.onLine }),
       });
+      input.onCommand?.(index, result.exit === 0 ? "done" : "failed", result.exit);
       if (result.exit !== 0) {
         const why = result.timedOut ? "timed out" : `exited ${result.exit}`;
         const said = `post_setup "${command.slice(0, 200)}" ${why}: ${result.tail.slice(-2_000)}`;

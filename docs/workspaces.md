@@ -236,6 +236,19 @@ the node's user without root and write only the workspace and a private home tha
 package or a global `npm install -g` cannot be installed this way. That is what `before_clone` of the docker block is
 for; or build an image that has it.
 
+### How the preparation goes
+
+The record of a workspace lists the stages of its preparation in the order they run (`setup`): its folder or clones,
+for docker the image and each command of `before_clone`, then each command after the clone; each with its state
+(`waiting`, `running`, `done`, `failed`, `skipped`), its times and the exit of a command. The output of every command
+goes, line by line and redacted, to `<state base>/workspaces/<id>.setup.log` (mode 0600, kept to its last
+megabytes; a private key that spans lines is dropped whole). A workspace whose preparation failed keeps its record and
+its log: the folder goes, what happened stays to be read.
+
+A run's workspace is prepared outside the project's start lock: a pull or a setup's commands may take far longer
+than the lock is held, and another task starts meanwhile. A second start of the same task waits for the first one's
+preparation and then gets its run, as before.
+
 ## Where a run works
 
 A run of a task works in the task's workspace when one is free, as on Kodel Server (`per_task`). A workspace is free
