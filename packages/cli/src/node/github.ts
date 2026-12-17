@@ -9,7 +9,9 @@ import {
   type GitHubCredential,
   githubSignInState,
   githubToken,
+  githubTokenRenewable,
   markGitHubTokenRefused,
+  noteGitHubRefusal,
   readGitHubCredential,
   removeGitHubCredential,
   writeGitHubCredential,
@@ -35,6 +37,8 @@ const SLOW_DOWN_S = 5;
 /** How long a token GitHub accepted is taken as accepted before the window's view asks again. */
 const CHECK_EVERY_MS = 5 * 60_000;
 const CHECK_TIMEOUT_MS = 5_000;
+/** The view waits this long at most for the check (a renewal under way included); the check goes on after it. */
+const VIEW_WAIT_MS = 6_000;
 
 export interface GitHubOptions {
   /** The state base of the node: where the credential is kept. */
@@ -234,7 +238,15 @@ export function createGitHubAccount(options: GitHubOptions): GitHubAccount {
    * Whether GitHub still accepts the token (a token revoked on GitHub, or one that ran out, says nothing until it is
    * used). Only a 401 counts: GitHub out of reach, or any other answer, leaves the sign-in as it is.
    */
-  const check = async (): Promise<void> => {
+  let checking: Promise<void> | undefined;
+  const check = (): Promise<void> => {
+    // Views read at the same time share one question to GitHub.
+    checking ??= askGitHub().finally(() => {
+      checking = undefined;
+    });
+    return checking;
+  };
+  const askGitHub = async (): Promise<void> => {
     const token = await fresh().catch(() => undefined);
     if (token === undefined) return;
     if (checked?.token === token && now() - checked.at < CHECK_EVERY_MS) return;
@@ -264,15 +276,22 @@ export function createGitHubAccount(options: GitHubOptions): GitHubAccount {
     const clientId = await options.clientId();
     let kept = await credential();
     if (kept !== undefined && githubSignInState(kept, now()) === "ok") {
-      await check();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        check().catch(() => undefined),
+        new Promise<void>((r) => {
+          timer = setTimeout(r, VIEW_WAIT_MS);
+        }),
+      ]);
+      clearTimeout(timer);
       kept = await credential();
     }
+    // A refusal another process found is logged here, once.
+    if (kept !== undefined) await noteGitHubRefusal(kept);
     const state = kept === undefined ? "ok" : githubSignInState(kept, now());
     // A token that runs out with nothing to renew it: the window says until when it works.
     const ends =
-      kept?.expires_at !== undefined &&
-      state === "ok" &&
-      (kept.refused !== undefined || kept.refresh_token === undefined)
+      kept?.expires_at !== undefined && state === "ok" && !githubTokenRenewable(kept, now())
         ? kept.expires_at
         : undefined;
     return {

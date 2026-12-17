@@ -156,15 +156,17 @@ function GitHubSection(props: { github: GitHubView; onChange: (g: GitHubView) =>
             <p class="ws-faint">{`${capital(github.flow.message)}.`}</p>
           ) : null}
           <div class="ws-gh-acts">
-            <button
-              type="button"
-              class="ws-btn primary"
-              id="ws-gh-reconnect"
-              disabled={signIn.busy}
-              onClick={() => void signIn.connect()}
-            >
-              Reconnect
-            </button>
+            {github.available ? (
+              <button
+                type="button"
+                class="ws-btn primary"
+                id="ws-gh-reconnect"
+                disabled={signIn.busy}
+                onClick={() => void signIn.connect()}
+              >
+                Reconnect
+              </button>
+            ) : null}
             <button
               type="button"
               class="ws-btn"

@@ -381,7 +381,7 @@ What the node does with it:
   authorization tokens** off (Optional features of a GitHub App: opt out of user-to-server token expiration). A token
   that does not expire comes with no refresh token, and the node then never asks for a renewal; the node does not ask
   for `offline_access`, which would make GitHub expire it all the same.
-- When GitHub refuses a renewal (any error answer: the refresh token expired, was revoked, or the app wants its
+- When GitHub refuses a renewal (an error answer that is not a server error or a rate limit: the refresh token expired, was revoked, or the app wants its
   secret), or answers 401 to a call made with the token, the node keeps that with the sign-in, writes one line to its
   log (GitHub's error code, never a token) and stops asking. A refused renewal leaves the token working until it runs
   out; Node → GitHub says until when. Node → GitHub then says **Sign-in expired** or **GitHub refused the sign-in**

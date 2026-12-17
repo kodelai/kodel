@@ -1,7 +1,7 @@
 /**
  * F26: what Node → GitHub says of a sign-in that no longer works. The node's view says `expired` or `refused` (the
- * window offers Reconnect), asks GitHub at most every few minutes whether the token is still accepted, and a new
- * connect clears it. Against a fake GitHub only.
+ * window offers Reconnect) and asks GitHub at most every few minutes whether the token is still accepted. Against a
+ * fake GitHub only.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";

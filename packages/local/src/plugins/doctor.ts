@@ -6,11 +6,7 @@
  */
 import { selectionProblems, type TaskAdapter } from "@kodel-ai/pipeline-core";
 import { selectionOf } from "@kodel-ai/pipeline-core/node";
-import {
-  githubSignInState,
-  markGitHubTokenRefused,
-  readGitHubCredential,
-} from "../github-credential";
+import { githubSignInState, readGitHubCredential } from "../github-credential";
 import { readProjectSettings } from "../project-settings";
 import { commandSandbox } from "../sandbox";
 import { type PluginPlace, type PluginStatus, pluginStatuses } from "./admin";
@@ -62,9 +58,6 @@ export interface PluginDoctorOptions {
   verify?: (status: PluginStatus) => Promise<{ message: string; select?: true }[]>;
   timeoutMs?: number;
 }
-
-/** How the bundled GitHub plugin says GitHub answered 401 (`plugins/github/plugin.ts`, `failure`). */
-const GITHUB_401 = /^GitHub answered 401 to /;
 
 export async function pluginDoctor(
   place: PluginPlace,
@@ -135,15 +128,6 @@ export async function pluginDoctor(
           ? await options.verify(s)
           : await verifyOf(place, s, env, options.timeoutMs ?? 30_000);
         verified = found.length === 0;
-        // GitHub refused the node's token to the tracker: the sign-in is kept as refused, and the window says so.
-        if (
-          usesGitHub &&
-          kept !== undefined &&
-          signInState === "ok" &&
-          found.some((p) => GITHUB_401.test(p.message))
-        ) {
-          await markGitHubTokenRefused(place.base, kept.token).catch(() => false);
-        }
         for (const p of found) {
           problems.push({ kind: p.select === true ? "select" : "verify", message: p.message });
         }

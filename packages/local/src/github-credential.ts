@@ -117,12 +117,13 @@ export function githubSignInState(c: GitHubCredential, now: number): "ok" | "exp
     if (c.refused === "renewal" && c.expires_at !== undefined && now < c.expires_at) return "ok";
     return c.refused === "renewal" ? "expired" : "refused";
   }
-  if (c.expires_at !== undefined && now >= c.expires_at && !renewable(c, now)) return "expired";
+  if (c.expires_at !== undefined && now >= c.expires_at && !githubTokenRenewable(c, now))
+    return "expired";
   return "ok";
 }
 
-/** Whether there is what renews the token: a refresh token still good and the app it is of. */
-const renewable = (c: GitHubCredential, now: number): boolean =>
+/** Whether there is what renews the token: a refresh token still good, the app it is of, and no refusal. */
+export const githubTokenRenewable = (c: GitHubCredential, now: number): boolean =>
   c.refresh_token !== undefined &&
   c.client_id !== undefined &&
   c.refused_at === undefined &&
@@ -144,7 +145,7 @@ const changed = (file: string): number => {
 async function writeCredentialFile(
   base: string,
   credential: GitHubCredential,
-  still: () => boolean = () => true,
+  still: () => boolean | Promise<boolean> = () => true,
 ): Promise<boolean> {
   const file = githubCredentialFile(base);
   await mkdir(join(file, ".."), { recursive: true, mode: 0o700 });
@@ -155,7 +156,7 @@ async function writeCredentialFile(
       flag: "wx",
     });
     await chmod(tmp, 0o600);
-    if (!still()) return false;
+    if (!(await still())) return false;
     await rename(tmp, file);
     return true;
   } finally {
@@ -223,7 +224,7 @@ export function githubTokenDue(c: GitHubCredential, now: number): boolean {
   return (
     c.expires_at !== undefined &&
     now >= c.expires_at - GITHUB_REFRESH_MARGIN_MS &&
-    renewable(c, now)
+    githubTokenRenewable(c, now)
   );
 }
 
@@ -261,12 +262,39 @@ export function githubRefusedLine(why: GitHubRefused): string {
   return `${what}; connect GitHub again in the node's settings`;
 }
 
-async function tellRefused(why: GitHubRefused): Promise<void> {
+/** The refusals told to the listeners in this process: by the sign-in (when it was made) and the refusal. */
+const told = new Set<string>();
+
+async function tellRefused(why: GitHubRefused, key: string): Promise<void> {
+  if (told.has(key)) return;
+  told.add(key);
   for (const listener of refusedListeners) {
     await Promise.resolve()
       .then(() => listener(why))
       .catch(() => undefined);
   }
+}
+
+/**
+ * Tell the listeners of a refusal kept in `c` that this process has not told of: one found by another process (a
+ * command, a plugin's check) is logged by the node when it reads the sign-in.
+ */
+export async function noteGitHubRefusal(c: GitHubCredential): Promise<void> {
+  if (c.refused_at === undefined || c.refused === undefined) return;
+  await tellRefused(
+    {
+      refused: c.refused,
+      login: c.login,
+      ...(c.refused_error === undefined ? {} : { error: c.refused_error }),
+    },
+    `${c.set_at}:${c.login}:${c.refused}:${c.refused_at}`,
+  );
+}
+
+/** The sign-in on disk is still `kept` (no connect or disconnect since, in any process). */
+async function stillKept(base: string, kept: GitHubCredential): Promise<boolean> {
+  const current = await readGitHubCredential(base).catch(() => undefined);
+  return current !== undefined && current.token === kept.token && current.set_at === kept.set_at;
 }
 
 /**
@@ -283,22 +311,31 @@ export async function markGitHubTokenRefused(
   const file = githubCredentialFile(base);
   const kept = await readGitHubCredential(base).catch(() => undefined);
   if (kept === undefined || kept.token !== token || kept.refused === "token") return false;
+  // A token that ran out and can still be renewed is renewed by the next call, not refused (a node that slept).
+  if (githubTokenDue(kept, now())) return false;
   const lock = `${file}.lock`;
   if (!(await takeLock(lock, sleep))) return false;
   let marked: GitHubCredential | undefined;
   try {
     const before = changeOf(file);
     const current = await readGitHubCredential(base).catch(() => undefined);
-    if (current === undefined || current.token !== token || current.refused === "token") {
+    if (
+      current === undefined ||
+      current.token !== token ||
+      current.refused === "token" ||
+      githubTokenDue(current, now())
+    ) {
       return false;
     }
     const { refused_error: _e, ...rest } = current;
     marked = { ...rest, refused_at: now(), refused: "token" };
-    if (!(await writeCredentialFile(base, marked, () => changeOf(file) === before))) return false;
+    const was = current;
+    const still = async () => changeOf(file) === before && (await stillKept(base, was));
+    if (!(await writeCredentialFile(base, marked, still))) return false;
   } finally {
     await rm(lock, { recursive: true, force: true });
   }
-  await tellRefused({ refused: "token", login: marked.login });
+  await noteGitHubRefusal(marked);
   return true;
 }
 
@@ -375,19 +412,8 @@ async function renewLocked(base: string, o: GitHubTokenOptions): Promise<string 
         refused: "renewal",
         ...(answer.error === undefined ? {} : { refused_error: answer.error }),
       };
-      const current = await readGitHubCredential(base).catch(() => undefined);
-      if (
-        current !== undefined &&
-        current.token === kept.token &&
-        current.set_at === kept.set_at &&
-        (await writeCredentialFile(base, marked, () => changeOf(file) === before))
-      ) {
-        await tellRefused({
-          refused: "renewal",
-          login: kept.login,
-          ...(answer.error === undefined ? {} : { error: answer.error }),
-        });
-      }
+      const still = async () => changeOf(file) === before && (await stillKept(base, kept));
+      if (await writeCredentialFile(base, marked, still)) await noteGitHubRefusal(marked);
       return (await readGitHubCredential(base).catch(() => undefined))?.token;
     }
     const renewed = answer.renewed;
@@ -441,6 +467,8 @@ async function askRenewal(
       }).toString(),
       signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
     });
+    // A server error or a rate limit is not GitHub's answer about this refresh token: asked again later.
+    if (response.status >= 500 || response.status === 429) return undefined;
     answer = await response.json();
   } catch {
     return undefined;

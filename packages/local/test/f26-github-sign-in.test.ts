@@ -5,17 +5,19 @@
  * and said by the doctor the source's card reads.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   addPluginSource,
   GITHUB_REFRESH_MARGIN_MS,
   type GitHubRefused,
+  githubCredentialFile,
   githubRefusedLine,
   githubSignInState,
   githubToken,
   markGitHubTokenRefused,
+  noteGitHubRefusal,
   onGitHubSignInRefused,
   pluginDoctor,
   pluginPlace,
@@ -207,41 +209,88 @@ describe("f26 the doctor of a source", () => {
     });
   });
 
-  test("f26_a_source_github_answers_401_marks_the_sign_in_refused", async () => {
+  test("f26_a_source_github_refused_says_so_and_needs_attention", async () => {
     const { place, env } = await githubSource();
     await signedIn({ expires_at: undefined, refresh_token: undefined });
-    const found = [
-      {
-        message:
-          "GitHub answered 401 to GET /repos/o/r: Bad credentials; the node's GitHub sign-in is not accepted: connect GitHub again",
-      },
-    ];
-    const first = await pluginDoctor(place, { env, verify: async () => found });
-    expect(first.plugins[0]?.ok).toBe(false);
-    expect((await readGitHubCredential(base))?.refused).toBe("token");
-    const second = await pluginDoctor(place, { env, verify: async () => [] });
-    expect(second.plugins[0]).toMatchObject({
+    await markGitHubTokenRefused(base, "gho_old", { now: () => NOW });
+    const report = await pluginDoctor(place, { env, verify: async () => [] });
+    expect(report.plugins[0]).toMatchObject({
       ok: false,
       problems: [{ kind: "sign_in", message: expect.stringContaining("no longer accepts") }],
     });
   });
 
-  test("f26_a_401_from_another_tracker_does_not_touch_the_sign_in", async () => {
-    const env = { ...process.env, KODEL_STATE_DIR: base };
-    await mkdir(join(root, ".kodel"), { recursive: true });
-    const dir = writePlugin(
-      join(base, "plugins", "local", "jr"),
-      "jr",
-      trackerSource("return { tasks: [], truncated: false, problems: [] };"),
-    );
-    const place = await pluginPlace(root, env);
-    await addPluginSource(place, { folder: dir, prefix: "JR" });
-    await trustPluginSource(place, "jr", { kind: "terminal" }, new Date());
+  test("f26_a_401_said_by_a_tracker_never_marks_the_node_sign_in", async () => {
+    // A plugin's words (or a GitHub Enterprise host of its own) do not decide the node's sign-in: the node asks
+    // GitHub itself (Node -> GitHub).
+    const { place, env } = await githubSource();
     await signedIn({ expires_at: undefined, refresh_token: undefined });
-    await pluginDoctor(place, {
+    const report = await pluginDoctor(place, {
       env,
-      verify: async () => [{ message: "GitHub answered 401 to GET /x" }],
+      verify: async () => [{ message: "GitHub answered 401 to GET /repos/o/r: Bad credentials" }],
     });
+    expect(report.plugins[0]?.ok).toBe(false);
     expect((await readGitHubCredential(base))?.refused).toBeUndefined();
+  });
+});
+
+describe("f26 review", () => {
+  test("f26_a_server_error_or_rate_limit_on_renewal_is_not_a_refusal", async () => {
+    for (const status of [500, 502, 429]) {
+      await signedIn();
+      const busy = (async () =>
+        new Response(JSON.stringify({ error: "server_error" }), {
+          status,
+          headers: { "content-type": "application/json" },
+        })) as unknown as typeof fetch;
+      expect(await githubToken(base, { fetch: busy, now: () => NOW })).toBe("gho_old");
+      expect((await readGitHubCredential(base))?.refused).toBeUndefined();
+    }
+  });
+
+  test("f26_a_401_to_a_token_that_ran_out_but_can_be_renewed_is_not_a_refusal", async () => {
+    // A node that slept past the end: the renewal comes first.
+    await signedIn({ expires_at: NOW - 3600_000 });
+    expect(await markGitHubTokenRefused(base, "gho_old", { now: () => NOW })).toBe(false);
+    expect((await readGitHubCredential(base))?.refused).toBeUndefined();
+  });
+
+  test("f26_a_refusal_never_writes_over_a_sign_in_another_process_made", async () => {
+    await signedIn();
+    const fresh = {
+      v: 1,
+      token: "gho_other_process",
+      login: "octo",
+      scope: "repo",
+      set_by: "local",
+      set_at: NOW,
+    };
+    const racing = (async () => {
+      // Another process of the node connects while GitHub answers.
+      await writeFile(githubCredentialFile(base), JSON.stringify(fresh), { mode: 0o600 });
+      return new Response(JSON.stringify({ error: "bad_refresh_token" }), {
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    expect(await githubToken(base, { fetch: racing, now: () => NOW })).toBe("gho_other_process");
+    const kept = await readGitHubCredential(base);
+    expect(kept?.token).toBe("gho_other_process");
+    expect(kept?.refused).toBeUndefined();
+  });
+
+  test("f26_a_refusal_another_process_kept_is_logged_once_here", async () => {
+    await signedIn({ expires_at: undefined, refresh_token: undefined });
+    const kept = await readGitHubCredential(base);
+    if (kept === undefined) throw new Error("no sign-in");
+    const log = heard();
+    try {
+      const marked = { ...kept, refused_at: NOW + 7, refused: "token" as const };
+      await noteGitHubRefusal(marked);
+      await noteGitHubRefusal(marked);
+      await noteGitHubRefusal(kept);
+      expect(log.all).toEqual([{ refused: "token", login: "octo" }]);
+    } finally {
+      log.stop();
+    }
   });
 });
