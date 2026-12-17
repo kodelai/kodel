@@ -23,6 +23,7 @@ const nonEmpty = z.string().min(1);
 
 export const prCurrentCheck: CheckHandler = {
   kind: "pr_current",
+  boundTo: "commit",
   feature: "code",
   long: true,
   shape: {
@@ -40,6 +41,7 @@ export const prCurrentCheck: CheckHandler = {
 
 export const ciGreenCheck: CheckHandler = {
   kind: "ci_green",
+  boundTo: "commit",
   feature: "code",
   long: true,
   shape: {

@@ -14,6 +14,7 @@ import { z } from "zod";
 import { NODE_API_HEADER, NODE_API_VERSION } from "./api-version";
 import type { Fetch } from "./client";
 import type {
+  GateDetail,
   InboxView,
   ManagerView,
   Me,
@@ -234,6 +235,30 @@ const runFeedSchema = z.object({
   cursor: z.string(),
 });
 fits<RunFeedAnswer, typeof runFeedSchema>(runFeedSchema, true);
+
+/**
+ * What a gate says of the freshness of the run's results (TASK-S8RK): the part of a run's detail (`GET
+ * /v1/projects/{id}/runs/{run}`) the gate's screens read to say what is outdated.
+ */
+export const gateFreshnessSchema = z.object({
+  freshness: z.enum(["fresh", "outdated", "unknown"]).optional(),
+  outdated: z
+    .array(
+      z.object({
+        node: z.string().min(1),
+        attempt: z.number(),
+        index: z.number().optional(),
+        kind: z.string().optional(),
+        check_id: z.string().optional(),
+        bound: z.enum(["tree", "attachment"]),
+      }),
+    )
+    .optional(),
+});
+fits<Pick<GateDetail, "freshness" | "outdated">, typeof gateFreshnessSchema>(
+  gateFreshnessSchema,
+  true,
+);
 
 const ok = z.object({ ok: z.literal(true) });
 

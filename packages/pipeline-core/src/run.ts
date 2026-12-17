@@ -34,6 +34,7 @@ import { capabilitiesOf, encodeJournalRecord, encodeRunState } from "./formats/r
 import type { FormatCapabilities } from "./formats/types";
 import type { HistoryConfig } from "./history-config";
 import { normalizeOrigin, type RunOrigin, STOP_INSTRUCTION_MAX } from "./origin";
+import { type AttachmentStamp, cleanAttachmentStamp } from "./outdated";
 import type { NodeSpec, PipelineSpec } from "./pipeline";
 import { type AcceptEffect, diffPipelines, standingOf } from "./pipeline-diff";
 import { assertEpoch, derivedRecordId, FIRST_EPOCH, type RecordStamp } from "./project";
@@ -50,6 +51,7 @@ import {
 } from "./questions";
 import {
   beginsAsSession,
+  boundToOf,
   COMMIT_HEAD,
   checkFeaturesOf,
   defaultRegistry,
@@ -435,6 +437,12 @@ export interface Visit {
    * it is does not re-issue, so a command or check in flight in a sibling branch is kept.
    */
   spec?: string;
+  /**
+   * The working trees the host recorded in this visit's checks phase (TASK-S8RK): the first a check bound to the
+   * tree ran on, and the latest one known. `null`: the host tried and could not take it. Absent until a result
+   * carries a tree; the latest is the phase's tree (`checks_settled`) when the phase ends.
+   */
+  trees?: { first?: string | null; last: string | null };
 }
 
 /** A question the step waits on. */
@@ -904,6 +912,12 @@ export type RunEvent =
       outcome?: string;
       /** What the code host reported (a pull request, the checks), for the journal; never a secret. */
       result?: Record<string, unknown>;
+      /**
+       * For a command the host ran: the working tree it ran on, and the one it left when the host took it too
+       * (`run_command.tree.after`, or a failure). `null`: the host tried and could not take it.
+       */
+      tree?: string | null;
+      treeAfter?: string | null;
     }
   | {
       type: "check_finished";
@@ -926,6 +940,14 @@ export type RunEvent =
       broken?: boolean;
       /** For a check judged in rounds: what its reviewer used in this round, as far as its engine says. */
       usage?: ReviewUsage;
+      /**
+       * For a check bound to the tree (`run_check.tree`): the tree it ran on, and the one it left when the host
+       * took it too. `null`: the host tried and could not take it.
+       */
+      tree?: string | null;
+      treeAfter?: string | null;
+      /** For a check bound to an attachment: the version it judged. */
+      attachment?: AttachmentStamp;
     }
   /**
    * A person accepted another version of the pipeline for this run. The event is decided with the
@@ -1006,6 +1028,8 @@ export type RunEvent =
       carried?: string;
       /** The commit the person was shown (40 hex digits); an approval keeps it on the gate (`approvedHead`). */
       head?: string;
+      /** The working tree when the decision was made, as the host took it (TASK-S8RK). */
+      tree?: string;
     }
   | { type: "heartbeat"; node: string; attempt: number; owner?: string }
   /** The agent noticed a problem in a step description. Journaled; it never changes the run. */
@@ -1378,6 +1402,8 @@ export type Effect =
       restart: boolean;
       /** The pipeline version the work is issued under: the host labels the result with it. */
       spec?: string;
+      /** Take the tree before the command, and after it too when `after` (nothing after it takes one). */
+      tree?: { after: boolean };
     }
   | {
       type: "run_check";
@@ -1393,6 +1419,11 @@ export type Effect =
       restart: boolean;
       /** The pipeline version the check is issued under: the host labels the result with it. */
       spec?: string;
+      /**
+       * The check is bound to the tree (`CheckHandler.boundTo`): take the tree before it, and after it too when
+       * `after` (the next check takes none, so the tree it leaves may be the phase's).
+       */
+      tree?: { after: boolean };
     }
   | { type: "await_human"; node: string; attempt: number; prompt: string; instructions?: string }
   | RunHostEffect
@@ -1469,6 +1500,18 @@ const ENVELOPE_KEYS: ReadonlySet<string> = new Set(["v", "id", "epoch", "seq", "
 class Repeat extends Error {}
 
 const fail = (code: ErrorCode, message: string) => new KodelError(code, message);
+
+/** A tree id the host gave, or `null` for anything else: what it could not take is not known. */
+const treeOrNull = (value: unknown): string | null => (isTreeId(value) ? value : null);
+
+/** The trees a result carries into the journal, as the host gave them (TASK-S8RK). */
+const treeFields = (event: {
+  tree?: string | null;
+  treeAfter?: string | null;
+}): { tree?: string | null; tree_after?: string | null } => ({
+  ...(event.tree === undefined ? {} : { tree: treeOrNull(event.tree) }),
+  ...(event.treeAfter === undefined ? {} : { tree_after: treeOrNull(event.treeAfter) }),
+});
 
 // ── the machine ─────────────────────────────────────────────────────────────
 
@@ -2033,6 +2076,12 @@ class Machine {
       restart,
     };
     effect.spec = this.issuedUnder(visit);
+    // The tree a command runs on is taken before it; the tree it leaves only when no check of the node takes one
+    // next, or it fails (then the phase ends with it).
+    const first = node.checks[0];
+    effect.tree = {
+      after: first === undefined || boundToOf(this.registry, first.kind) !== "tree",
+    };
     if (node.timeout !== undefined) effect.timeout = node.timeout;
     return effect;
   }
@@ -2119,12 +2168,54 @@ class Machine {
     };
     if (baseline !== undefined) effect.baseline = baseline;
     if (round !== undefined) effect.round = round;
+    if (boundToOf(this.registry, check.kind) === "tree") {
+      // The tree it leaves is taken too when the next check takes none: it may be the tree the phase ends on.
+      const next = node.checks[visit.checkIndex + 1];
+      effect.tree = { after: next === undefined || boundToOf(this.registry, next.kind) !== "tree" };
+    }
     this.effects.push(effect);
+  }
+
+  /** Keep the trees a result carries on its visit: the first one of the phase, and the latest known. */
+  private noteTrees(
+    visit: Visit,
+    event: { tree?: string | null; treeAfter?: string | null },
+    check: boolean,
+  ): void {
+    if (event.tree === undefined && event.treeAfter === undefined) return;
+    const before = event.tree === undefined ? undefined : treeOrNull(event.tree);
+    const after = event.treeAfter === undefined ? undefined : treeOrNull(event.treeAfter);
+    const trees = visit.trees ?? { last: null };
+    if (check && trees.first === undefined && before !== undefined) trees.first = before;
+    trees.last = after ?? before ?? trees.last;
+    visit.trees = trees;
+  }
+
+  /**
+   * The checks phase of a visit ended (it passed, or a result failed it): its tree is the one a result is judged
+   * outdated against (TASK-S8RK, D-13), and a phase that left another tree than its first check ran on wrote files.
+   * Only a visit whose results carried a tree says so.
+   */
+  private settleChecks(visit: Visit): void {
+    const trees = visit.trees;
+    if (trees === undefined) return;
+    delete visit.trees;
+    const wrote =
+      typeof trees.first === "string" &&
+      typeof trees.last === "string" &&
+      trees.first !== trees.last;
+    this.log("checks_settled", {
+      node: visit.node,
+      attempt: visit.attempt,
+      tree: trees.last,
+      ...(wrote ? { wrote_files: true } : {}),
+    });
   }
 
   // outcomes and routing
 
   private finish(visit: Visit, label: string, failure: Feedback | undefined) {
+    this.settleChecks(visit);
     const node = this.node(visit.node);
     const run = this.run(visit.node);
     this.s.active = this.s.active.filter((v) => v !== visit);
@@ -2872,6 +2963,8 @@ class Machine {
           ...(event.recheck === undefined ? {} : { recheck: event.recheck }),
           ...(replies.length === 0 ? {} : { replies }),
         });
+        // A new hand-in: the trees of an earlier checks phase of this visit are not this one's.
+        delete visit.trees;
         this.afterWork(visit);
         return;
       }
@@ -2907,7 +3000,9 @@ class Machine {
           ...(outcome.label === undefined ? {} : { outcome: outcome.label }),
           ...(event.result === undefined ? {} : { result: event.result }),
           ...(outcome.passed ? {} : { reason: outcome.reason ?? reason }),
+          ...treeFields(event),
         });
+        this.noteTrees(visit, event, false);
         if (outcome.passed) {
           // Like an agent's declared outcome: the checks still decide, and a pass ends with this label.
           if (outcome.label !== undefined) {
@@ -2995,7 +3090,10 @@ class Machine {
           ...(event.output_error === undefined ? {} : { output_error: event.output_error }),
           ...this.reviewerUsage(event),
           ...(event.passed ? {} : { reason: event.reason }),
+          ...treeFields(event),
+          ...this.attachmentField(check.kind, event.attachment),
         });
+        this.noteTrees(visit, event, true);
         const rounds = roundsOf(this.registry, check);
         if (rounds !== undefined) {
           this.roundFinished(
@@ -3048,6 +3146,7 @@ class Machine {
           ...decidedBy(event.byAgent, this.caps.executorRole),
           ...(event.byAgent === undefined ? sourceMark(event.source, this.caps) : {}),
           ...(event.head === undefined ? {} : { head: event.head }),
+          ...(isTreeId(event.tree) ? { tree: event.tree } : {}),
         });
         // The latest decision is the one a merge stands on: an approval that named no commit, and a
         // rejection, leave it none.
@@ -3999,6 +4098,16 @@ class Machine {
     });
   }
 
+  /** The version of the attachment a check bound to one judged, for the journal; nothing for another check. */
+  private attachmentField(
+    kind: string,
+    stamp: AttachmentStamp | undefined,
+  ): { attachment?: AttachmentStamp } {
+    if (stamp === undefined || boundToOf(this.registry, kind) !== "attachment") return {};
+    const clean = cleanAttachmentStamp(stamp);
+    return clean === undefined ? {} : { attachment: clean };
+  }
+
   /** What a reviewer used in its round, journaled as given: it decides nothing. */
   private reviewerUsage(event: Extract<RunEvent, { type: "check_finished" }>): {
     usage?: ReviewUsage;
@@ -4499,6 +4608,7 @@ class Machine {
         visit.checkIndex = 0;
         visit.heartbeatAt = this.now;
         delete visit.owner;
+        delete visit.trees;
         this.log("checks_rerun", { node: visit.node, attempt: visit.attempt });
         this.emitCheck(visit, true);
         return;

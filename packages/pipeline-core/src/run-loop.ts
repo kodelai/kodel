@@ -581,6 +581,7 @@ export class RunLoop {
     switch (effect.type) {
       case "run_command": {
         if (executor.command === undefined) throw new Error("this host runs no commands");
+        const before = effect.tree ? await this.treeOf(effect, "before", context) : undefined;
         const output = await executor.command(effect, context);
         if (output === undefined) return undefined;
         const specHash = await this.issuedUnder(effect.spec);
@@ -593,6 +594,10 @@ export class RunLoop {
           { node: effect.node, attempt: effect.attempt, part: "command" },
           output,
         );
+        const after =
+          before !== undefined && (effect.tree?.after === true || !verdict.passed)
+            ? await this.treeOf(effect, "after", context)
+            : undefined;
         return {
           type: "work_finished",
           node: effect.node,
@@ -603,15 +608,23 @@ export class RunLoop {
           duration_ms: output.durationMs,
           ...kept,
           ...(specHash === undefined ? {} : { specHash }),
+          ...(before === undefined ? {} : { tree: before }),
+          ...(after === undefined ? {} : { treeAfter: after }),
         };
       }
       case "run_check": {
         if (executor.check === undefined) throw new Error("this host runs no checks");
+        const before = effect.tree ? await this.treeOf(effect, "before", context) : undefined;
         const elapsed = this.o.clock.stopwatch();
         const facts = await executor.check(effect, context);
         if (facts === undefined) return undefined;
         const specHash = await this.issuedUnder(effect.spec);
         const verdict = judgeCheck(effect, facts, this.rules);
+        // The tree the check leaves, when it may be the one the phase ends on (TASK-S8RK).
+        const after =
+          before !== undefined && (effect.tree?.after === true || !verdict.passed)
+            ? await this.treeOf(effect, "after", context)
+            : undefined;
         // Only a failed check keeps its output: a passing one has nothing to explain.
         const kept =
           facts.kind === "command" && !verdict.passed
@@ -634,6 +647,9 @@ export class RunLoop {
           ...(verdict.findings === undefined ? {} : { findings: verdict.findings }),
           ...(verdict.broken === true ? { broken: true } : {}),
           ...(verdict.usage === undefined ? {} : { usage: verdict.usage }),
+          ...(before === undefined ? {} : { tree: before }),
+          ...(after === undefined ? {} : { treeAfter: after }),
+          ...(verdict.attachment === undefined ? {} : { attachment: verdict.attachment }),
         };
       }
       case "run_host": {
@@ -653,6 +669,30 @@ export class RunLoop {
           ),
         };
       }
+    }
+  }
+
+  /** The tree a piece of work runs on or leaves, as the host takes it; `null` when it could not. */
+  private async treeOf(
+    effect: { node: string; attempt: number; index?: number },
+    when: "before" | "after",
+    context: WorkContext,
+  ): Promise<string | null | undefined> {
+    const tree = this.o.executor.tree;
+    if (tree === undefined) return undefined;
+    try {
+      return await tree.call(
+        this.o.executor,
+        {
+          node: effect.node,
+          attempt: effect.attempt,
+          ...(effect.index === undefined ? {} : { index: effect.index }),
+          when,
+        },
+        context,
+      );
+    } catch {
+      return null;
     }
   }
 
@@ -1025,6 +1065,8 @@ export class RunLoop {
     comments?: "carry" | "drop";
     /** The commit the person was shown; an approval keeps it for a `merge` that names the gate. */
     head?: string;
+    /** The working tree the decision is made on (TASK-S8RK). */
+    tree?: string;
     guard?: () => Promise<KodelError | undefined>;
   }): Promise<Decision> {
     const { node } = input;
@@ -1062,6 +1104,7 @@ export class RunLoop {
         ...(input.byAgent === undefined ? {} : { byAgent: input.byAgent }),
         ...(input.source === undefined ? {} : { source: input.source }),
         ...(input.head === undefined ? {} : { head: input.head }),
+        ...(input.tree === undefined ? {} : { tree: input.tree }),
         ...(choice === undefined || recorded === undefined
           ? {}
           : {

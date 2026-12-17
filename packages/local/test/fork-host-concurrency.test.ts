@@ -28,6 +28,7 @@ import {
   projectHome,
   SHARED_TREE_NOTE,
   SNAPSHOT_DEADLINE_MS,
+  WORK_SNAPSHOT_DEADLINE_MS,
   type WorkdirProvider,
   writeProjectSettings,
 } from "../src";
@@ -883,8 +884,10 @@ describe("t40 snapshots under the lock", () => {
     expect((await run.completeStep("a", 1)).ok).toBe(true);
     expect(Date.now() - begun).toBeLessThan(2_000);
     expect(Math.max(...spy.held)).toBeLessThan(1_000);
-    expect(snapshotter.asked.length).toBeGreaterThan(0);
-    for (const timeout of snapshotter.asked) expect(timeout).toBeLessThanOrEqual(250);
+    // The tree a check runs on is taken outside the lock, with a limit of its own (TASK-S8RK): not this question.
+    const underLock = snapshotter.asked.filter((t) => t !== WORK_SNAPSHOT_DEADLINE_MS);
+    expect(underLock.length).toBeGreaterThan(0);
+    for (const timeout of underLock) expect(timeout).toBeLessThanOrEqual(250);
     expect((await run.state()).active.map((v) => v.node)).toEqual(["b", "a-gate"]);
     const found = await run.changesSinceGate("a-gate");
     expect(found.kind).toBe("unavailable");

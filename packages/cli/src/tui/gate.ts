@@ -5,6 +5,7 @@ import type {
   JournalRecord,
   NextStep,
   PipelineSpec,
+  ResultRef,
   ResultReport,
   RunState,
   UsageReport,
@@ -59,6 +60,8 @@ export interface GateRun {
   gateAttachments?(node: string): Promise<GateAttachments>;
   /** The commit the run's worktree is at: what an approval of a gate names. */
   head?(): Promise<string | undefined>;
+  /** Whether the results of the run still stand on the files as they are now (`LocalRun.freshness`, TASK-S8RK). */
+  freshness?(): Promise<RunFreshnessFound>;
   listAttachments?(input?: { name?: string }): Promise<AttachmentInfo[]>;
   readAttachment?(input: {
     name: string;
@@ -75,6 +78,29 @@ export interface GateRun {
     raw: unknown,
     options?: { replace?: boolean },
   ): Promise<Written>;
+}
+
+/** What `GateRun.freshness` finds; the shape of `RunFreshness` of `@kodel-ai/local`. */
+export type RunFreshnessFound =
+  | { state: "no_repo" }
+  | { state: "fresh" | "outdated" | "unknown"; outdated: ResultRef[]; unknown: ResultRef[] };
+
+/** What a gate says of the freshness of the run's results; nothing without a repository. */
+export function freshnessOf(
+  found: RunFreshnessFound | undefined,
+): Pick<GateDetail, "freshness" | "outdated"> {
+  if (found === undefined || found.state === "no_repo") return {};
+  return {
+    freshness: found.state,
+    outdated: found.outdated.map((r) => ({
+      node: r.node,
+      attempt: r.attempt,
+      ...(r.index === undefined ? {} : { index: r.index }),
+      ...(r.kind === undefined ? {} : { kind: r.kind }),
+      ...(r.check_id === undefined ? {} : { check_id: r.check_id }),
+      bound: r.bound,
+    })),
+  };
 }
 
 export interface GateSource {
@@ -164,7 +190,7 @@ async function build(
   const attempt = gate?.attempt ?? active?.attempt ?? 1;
   const since = journal.findLast((r) => r.event === "gate_waiting" && r.node === node)?.ts;
 
-  const [changed, afterGate, comments, reports, said, tokens, spoken, attachments, head] =
+  const [changed, afterGate, comments, reports, said, tokens, spoken, attachments, head, fresh] =
     await Promise.all([
       run.changesSinceStart().catch((e: unknown) => unavailable(e)),
       waiting
@@ -180,6 +206,7 @@ async function build(
       run.agentLog?.().catch(() => undefined),
       readAttachments(run, node).catch(() => undefined),
       waiting ? run.head?.().catch(() => undefined) : undefined,
+      waiting ? run.freshness?.().catch(() => undefined) : undefined,
     ]);
   const code = codeOf(spec, journal);
   const visits = visitsOf(spec, journal, reports, node, gate ? attempt : undefined, now);
@@ -203,6 +230,7 @@ async function build(
     journal: logLines(journal, now, journal.length),
     ...(head === undefined ? {} : { head }),
     ...(code === undefined ? {} : { code }),
+    ...freshnessOf(fresh),
   };
 }
 

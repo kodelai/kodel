@@ -7,7 +7,7 @@
  * hours, so the run is looked at again just before anything is written.
  */
 import type { DecidedVia } from "@kodel-ai/pipeline-core";
-import { gateChangesText } from "../decide-text";
+import { gateChangesText, gateOutdatedText } from "../decide-text";
 import {
   type CommentsChoice,
   commitGateDecision,
@@ -129,6 +129,7 @@ export function createDecisionTools(
         found.kind === "unavailable"
           ? gateChangesText(found)
           : undefined,
+        gateOutdatedText(prepared.outdated),
       ].filter((w): w is string => w !== undefined);
       return { ok: true, questions: [`${lead}${first}`, ...rest], warnings };
     } catch (error) {

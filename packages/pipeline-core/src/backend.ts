@@ -100,6 +100,14 @@ export interface SnapshotKey {
   gate: boolean;
 }
 
+/** Which tree `EffectExecutor.tree` is asked for: of a check (`index`) or of a command, before or after it. */
+export interface TreeRequest {
+  node: string;
+  attempt: number;
+  index?: number;
+  when: "before" | "after";
+}
+
 /** What a check found, for the core to judge; a check kind the core does not know judges itself. */
 export type CheckFacts =
   | { kind: "command"; command: string; output: CommandOutput }
@@ -138,6 +146,12 @@ type Of<T extends Effect["type"]> = Extract<Effect, { type: T }>;
 export interface EffectExecutor {
   /** Record the tree under each key. Never throws: a snapshot that fails is kept as missing. */
   snapshot?(keys: SnapshotKey[]): Promise<void>;
+  /**
+   * The working tree a check bound to it, or a command, runs on (`before`) or leaves (`after`) (TASK-S8RK). Taken
+   * by the process that does the work, outside the run's lock. `null`: it could not be taken (git failed, or it
+   * did not fit the host's limit); `undefined`: there is no tree to record here (no repository). Never throws.
+   */
+  tree?(request: TreeRequest, context: WorkContext): Promise<string | null | undefined>;
   command?(effect: Of<"run_command">, context: WorkContext): Promise<CommandOutput | undefined>;
   check?(effect: Of<"run_check">, context: WorkContext): Promise<CheckFacts | undefined>;
   /** An operation on the code host; answers with the `work_finished` it came to. */

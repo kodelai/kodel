@@ -479,6 +479,29 @@ export interface GateDetail {
   head?: string;
   /** The pull request and checks of the run, when it has `pr` or `ci` steps that ran. */
   code?: GateCode;
+  /**
+   * For a gate: whether the results of the run's steps still stand on the files as they are now (TASK-S8RK). `unknown`:
+   * the files could not be taken (git failed or took too long), or a step's checks left no tree. Absent without a
+   * repository, or from a host that cannot tell.
+   */
+  freshness?: Freshness;
+  /** For a gate: the results that no longer stand on the files as they are now, oldest first. */
+  outdated?: OutdatedResult[];
+}
+
+export type Freshness = "fresh" | "outdated" | "unknown";
+
+/** A result of a step that is outdated: a check of the step, or the work of a command step (no `index`). */
+export interface OutdatedResult {
+  node: string;
+  attempt: number;
+  index?: number;
+  /** The check's kind (`command`, `diff`, ...). */
+  kind?: string;
+  /** The check's id in the pipeline, when it has one. */
+  check_id?: string;
+  /** What it stood on and changed since: the files, or a version of an attachment. */
+  bound: "tree" | "attachment";
 }
 
 /** A worker of a run that `kodel serve` saw gone, as its `worker_note` says (TASK-G8KM, T-44). */

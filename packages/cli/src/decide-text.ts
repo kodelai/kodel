@@ -3,12 +3,13 @@
  * (`kodel gate`, `kodel pipeline changes apply`) and for the dialog the coding agent's client shows.
  * Everything here may come from the agent or from files it can write, so it goes through `plain`.
  */
-import type { ChangeReport, PendingFound } from "@kodel-ai/local";
+import type { ChangeReport, PendingFound, RunFreshness } from "@kodel-ai/local";
 import {
   type AttachmentInfo,
   type GateAttachments,
   NOT_SCANNED,
   type PipelineSpec,
+  type ResultRef,
 } from "@kodel-ai/pipeline-core";
 import { formatChange } from "./format";
 import { plain } from "./plain";
@@ -77,6 +78,32 @@ export function gateChangesText(found: ChangeReport): string | undefined {
     return `WARNING: the engine cannot tell what changed since the run stopped here: ${plain(found.reason)}\nThe agent may have gone on working after its checks passed.`;
   }
   return undefined;
+}
+
+/** The most outdated results a confirmation names; the rest are counted. */
+export const SHOWN_OUTDATED = 5;
+
+/** What a gate's confirmation says of the results the run stands on (TASK-S8RK); nothing when they all hold. */
+export function gateOutdatedText(found: RunFreshness | undefined): string | undefined {
+  if (found === undefined || found.state === "no_repo" || found.state === "fresh") return undefined;
+  if (found.outdated.length > 0) {
+    const names = found.outdated.slice(0, SHOWN_OUTDATED).map(resultName);
+    const more =
+      found.outdated.length > SHOWN_OUTDATED
+        ? ` and ${found.outdated.length - SHOWN_OUTDATED} more`
+        : "";
+    return `Outdated since they ran (the files or an attachment changed): ${names.join(", ")}${more}.`;
+  }
+  return `Whether the checks still hold for the files as they are now could not be told${
+    found.reason === undefined ? "" : ` (${plain(found.reason)})`
+  }.`;
+}
+
+/** A result as a person names it: the step, and the check's id or kind and place. */
+function resultName(r: ResultRef): string {
+  const step = plain(r.node);
+  if (r.index === undefined) return `${step} (command)`;
+  return `${step}: ${plain(r.check_id ?? `${r.kind ?? "check"} #${r.index + 1}`)}`;
 }
 
 /** A size for a person: bytes, then KB and MB with one decimal. */
