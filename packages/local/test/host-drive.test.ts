@@ -10,7 +10,7 @@ import { createHostDriver, type DriveWorkerView } from "../src/serve/drive";
 const node = (slug: string, attempt = 1): NextStep =>
   ({ node: { slug, kind: "agent", attempt, prompt: slug } }) as NextStep;
 
-function rig(input: { status?: string; agent?: DriveWorkerView }) {
+function rig(input: { status?: string; agent?: DriveWorkerView; now?: () => number }) {
   const run = { step: node("a"), status: input.status ?? "running" };
   let busy = false;
   const turns: { runId: string; node: string; attempt: number; text: string }[] = [];
@@ -46,6 +46,7 @@ function rig(input: { status?: string; agent?: DriveWorkerView }) {
       },
     },
     log: (line) => lines.push(line),
+    ...(input.now === undefined ? {} : { now: input.now }),
   });
   return {
     driver,
@@ -102,6 +103,40 @@ describe("the host's drive of a project's runs", () => {
     await r.driver.drive();
     expect(r.finished).toEqual(["r_1"]);
     expect(r.turns).toEqual([]);
+  });
+
+  test("f14_the_agent_of_a_run_that_is_over_is_let_go_once_its_turn_went_quiet", async () => {
+    let clock = 100_000;
+    const r = rig({
+      status: "completed",
+      agent: { state: "running", hostDriven: true, lastOutputAt: clock - 1_000 },
+      now: () => clock,
+    });
+    r.run.step = { done: true, run_status: "completed" } as NextStep;
+    // Still in the turn the engine's close came in: its session is not ended under it.
+    await r.driver.drive();
+    expect(r.finished).toEqual([]);
+    // Its turn ended and it went quiet: let go.
+    clock += 30_000;
+    await r.driver.drive();
+    expect(r.finished).toEqual(["r_1"]);
+  });
+
+  test("f14_an_agent_that_talks_on_after_its_run_is_over_is_let_go_after_the_longest_wait", async () => {
+    let clock = 100_000;
+    const agent: DriveWorkerView = { state: "running", hostDriven: true, lastOutputAt: clock };
+    const r = rig({ status: "completed", agent, now: () => clock });
+    r.run.step = { done: true, run_status: "completed" } as NextStep;
+    for (let i = 0; i < 18; i++) {
+      await r.driver.drive();
+      expect(r.finished).toEqual([]);
+      clock += 10_000;
+      agent.lastOutputAt = clock;
+    }
+    clock += 10_000;
+    agent.lastOutputAt = clock;
+    await r.driver.drive();
+    expect(r.finished).toEqual(["r_1"]);
   });
 
   test("v13_an_agent_that_drives_its_run_itself_is_never_given_a_turn", async () => {

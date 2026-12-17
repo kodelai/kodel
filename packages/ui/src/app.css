@@ -8965,6 +8965,11 @@ a.uc-item:hover {
   background: var(--ws-fail);
   color: var(--ws-bg);
 }
+.ws-cn-may {
+  display: grid;
+  gap: 2px;
+  font-size: 12.5px;
+}
 .ws-cn-review-foot {
   display: flex;
   align-items: center;
@@ -11365,6 +11370,16 @@ body:has(.ws.phone) {
   justify-content: flex-start;
   padding-right: 60px;
 }
+
+/* A Start in hand, from the click until the node answers: said at once, on the card. */
+.ws-cstarting {
+  align-self: center;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--ws-bg);
+  font-size: 12px;
+  color: var(--ws-ink);
+}
 /* The card's state keeps clear of its icons in the bottom right corner. */
 .ws-card.acts .ws-foot {
   padding-right: 52px;
@@ -11518,6 +11533,10 @@ body:has(.ws.phone) {
   flex: 1 1 320px;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+.ws-stopban-a {
+  color: inherit;
+  text-decoration: underline;
 }
 .ws-stopban-cmd {
   display: inline-flex;
@@ -11943,4 +11962,89 @@ body:has(.ws.phone) {
   color: var(--wait);
   font-size: 13px;
   overflow-wrap: anywhere;
+}
+
+/* The run window's pull requests (F12): a section of its panel, and a chip per pull request in the head of its feed,
+ * drawn with the workspace's own colors. */
+.tf-pv .pv-pr {
+  padding: 8px 0;
+  border-top: 1px solid var(--ws-line);
+}
+.tf-pv h3 + .pv-pr {
+  border-top: none;
+  padding-top: 0;
+}
+.tf-pv .pv-pr-title {
+  color: var(--ws-ink);
+}
+.tf-pv .pv-pr-label {
+  color: var(--ws-muted);
+  font-size: 12px;
+}
+.tf-pv .pv-badges {
+  margin-top: 6px;
+}
+.tf-pv .pv-badge {
+  background: var(--ws-sunk);
+  color: var(--ws-ink);
+  font-size: 12px;
+  padding: 1px 8px;
+}
+.tf-pv .pv-failing {
+  font-size: 13px;
+}
+.tf-pv .pv-failing a {
+  color: var(--ws-fail);
+}
+.tf-pv .pv-required {
+  color: var(--ws-muted);
+}
+.tf-pv .pv-note,
+.tf-pv-warn {
+  margin: 6px 0 0;
+  color: var(--ws-wait);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.tf-pv .pv-dot,
+.tf-pr .pv-dot {
+  background: var(--ws-faint);
+}
+.tf-pv .pv-badge.t-ok .pv-dot,
+.tf-pr.t-ok .pv-dot {
+  background: var(--ws-done);
+}
+.tf-pv .pv-badge.t-bad .pv-dot,
+.tf-pr.t-bad .pv-dot {
+  background: var(--ws-fail);
+}
+.tf-pv .pv-badge.t-wait .pv-dot,
+.tf-pr.t-wait .pv-dot {
+  background: var(--ws-wait);
+}
+.tf-pv .pv-badge.t-run .pv-dot,
+.tf-pr.t-run .pv-dot {
+  background: var(--ws-run);
+}
+.tf-prs {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  min-width: 0;
+}
+.tf-pr {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--ws-sunk);
+  color: var(--ws-ink);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  text-decoration: none;
+}
+a.tf-pr:hover {
+  background: var(--ws-hover);
 }

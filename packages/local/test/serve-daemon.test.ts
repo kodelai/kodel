@@ -44,6 +44,7 @@ import {
   RELAUNCH_ATTEMPTS,
   type RunSummary,
   readProjectSettings,
+  resetSaidOncePerProcess,
   type ServeDaemonDeps,
   type ServeHostPort,
   type ServeQueuePort,
@@ -146,6 +147,7 @@ const writeConfig = async (setup: Setup) => {
 };
 
 beforeEach(async () => {
+  resetSaidOncePerProcess();
   tmp = await mkdtemp(join(tmpdir(), "kodel-serve-"));
   dir = join(tmp, "repo");
   await mkdir(dir);
@@ -1163,6 +1165,39 @@ describe("kodel serve on the local host (T-44)", () => {
     tick();
     expect((await w.daemon.cycle()).kind).toBe("active");
     expect(starts(w.launcher)).toHaveLength(1);
+  });
+
+  test("t44_zdxq_a_key_no_longer_read_is_said_once_however_often_the_serve_is_built", async () => {
+    // The node builds a project's serve again on every change of its settings (the e2e of the GitHub plugin, F4).
+    await project({ serve: ["serve:", "  enabled: true", "  start:", "    - pipeline: gated"] });
+    const first = await world();
+    await first.daemon.cycle();
+    tick();
+    await first.daemon.cycle();
+    const second = await world();
+    await second.daemon.cycle();
+    const said = [...first.lines, ...second.lines].filter((l) =>
+      l.includes("serve.enabled in .kodel/config.yaml is no longer read"),
+    );
+    expect(said).toHaveLength(1);
+  });
+
+  test("t44_zdxq_a_key_no_longer_read_is_said_again_when_it_comes_back", async () => {
+    const enabled = ["serve:", "  enabled: true", "  start:", "    - pipeline: gated"];
+    const said = (lines: string[]) =>
+      lines.filter((l) => l.includes("serve.enabled in .kodel/config.yaml is no longer read"));
+    await project({ serve: enabled });
+    const first = await world();
+    await first.daemon.cycle();
+    await writeConfig({ serve: ["serve:", "  start:", "    - pipeline: gated"] });
+    const second = await world();
+    await second.daemon.cycle();
+    await writeConfig({ serve: enabled });
+    const third = await world();
+    await third.daemon.cycle();
+    expect(said(first.lines)).toHaveLength(1);
+    expect(said(second.lines)).toHaveLength(0);
+    expect(said(third.lines)).toHaveLength(1);
   });
 
   test("t44_zdxq_no_rule_starts_with_the_one_pipeline_and_names_why_with_several", async () => {
@@ -3428,6 +3463,28 @@ describe("nbwq the daemon and an agent that does not start (TASK-NBWQ)", () => {
     tick(61_000);
     await w.daemon.cycle();
     expect(starts(w.launcher).filter((c) => c.runId === runId)).toHaveLength(1);
+  });
+
+  test("t44_nbwq_a_refusal_of_the_environment_goes_when_no_cycle_asks_it_again", async () => {
+    // The e2e of the GitHub plugin (F3): a refusal kept from an earlier cycle stayed on the board after its cause.
+    await project();
+    const w = await world();
+    await w.make("Task A");
+    w.launcher.preflightResult = {
+      ok: false,
+      reason: "claude is not signed in for the agents' sandbox",
+      command: "kodel agent login claude",
+    };
+    const blocked = await w.daemon.cycle();
+    expect(blocked.kind === "active" && blocked.queue?.stop?.kind).toBe("blocked");
+    expect(blocked.kind === "active" && blocked.blocked).toContain("not signed in");
+    // Nothing is to start any more: no cycle asks the environment, and its old refusal is not shown.
+    await writeConfig({ serve: ["serve:", "  start: []"] });
+    tick();
+    const after = await w.daemon.cycle();
+    expect(after.kind).toBe("active");
+    expect(after.kind === "active" && after.queue?.stop).toBeUndefined();
+    expect(after.kind === "active" && after.blocked).toBeUndefined();
   });
 
   test("t44_nbwq_stop_carries_the_command_as_its_own_field_and_redacts_the_launch_error", async () => {

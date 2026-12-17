@@ -72,6 +72,7 @@ import {
   sentBackMark,
   shortQuote,
 } from "./review-model";
+import { PullRequestChips, RunPanelViews, useRunViews } from "./run-views";
 import { RestartButton } from "./start";
 import {
   agentStateWord,
@@ -1757,6 +1758,7 @@ export function RunPanel(props: {
   const changes = useMemo(() => runChangesOf(detail), [detail]);
   const arts = useMemo(() => (run ? artifactsOf(run) : []), [run]);
   const time = useMemo(() => (run ? timeOf(run, now) : undefined), [run, now]);
+  const pv = useRunViews(runId, project, run === undefined ? undefined : live);
 
   if (!run || !time) {
     return (
@@ -1796,6 +1798,7 @@ export function RunPanel(props: {
         <h3>Steps</h3>
         <Rail items={rail} onGo={go} />
       </section>
+      <RunPanelViews views={pv.views} {...(pv.error === undefined ? {} : { error: pv.error })} />
       <section class="tf-sec">
         <h3>Changes</h3>
         <ChangedFiles at={{ project, runId }} changes={changes} id="tf-files" />
@@ -1956,6 +1959,8 @@ export function TaskFeedScreen(props: {
   const [commentsTick, setCommentsTick] = useState(0);
   const detail = useDetail(project, runId, `${stepsKey}|${reportsKey(view)}|${commentsTick}`);
   const known = useMemo(() => (run ? artifactsOf(run) : []), [run]);
+  // The run's pull requests, named in the head: the person sees their state without opening the panel.
+  const pv = useRunViews(runId, project, run === undefined ? undefined : live);
 
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [tech, setTech] = useTech();
@@ -2137,6 +2142,7 @@ export function TaskFeedScreen(props: {
         {title}
       </h1>
       {taskKey ? <span class="tf-key">{taskKey}</span> : null}
+      <PullRequestChips views={pv.views} />
       <span class="ws-sp" />
       {sub ? (
         <span class="ws-faint tf-small tf-sub" title={sub}>

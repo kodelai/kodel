@@ -72,6 +72,7 @@ import { RestartButton, useOpenSession } from "./start";
 import { MicButton, VOICE_NEW, VoicePanel } from "./voice";
 import { useWide } from "./wide";
 import {
+  hashOf,
   type ProjectFilter,
   runWindowHash,
   settingsHash,
@@ -633,13 +634,20 @@ function Board(props: {
   const template = COLUMNS.map(() => BOARD_COLUMN).join(" ");
   return (
     <div class="ws-boardwrap">
-      {board.head.problem === undefined || board.head.target?.scope !== "project" ? null : (
+      {board.head.problem === undefined ? null : board.head.target?.scope === "project" ? (
         <StopBanner
           problem={board.head.problem}
           project={board.head.target.project}
           notify={data.notify}
         />
-      )}
+      ) : board.head.problem_project !== undefined ? (
+        <StopBanner
+          problem={board.head.problem}
+          project={board.head.problem_project}
+          named
+          notify={data.notify}
+        />
+      ) : null}
       <div class="ws-lanes" id="ws-lanes" style={{ gridTemplateColumns: template }}>
         {lanes}
       </div>
@@ -787,6 +795,8 @@ function QueueSwitch(props: { head: QueueHead; notify: (text: string, ok: boolea
 function StopBanner(props: {
   problem: StopProblem;
   project: string;
+  /** On the board of every project: the banner names the project it is about. */
+  named?: boolean;
   notify: (text: string, ok: boolean) => void;
 }) {
   const api = useClient();
@@ -795,7 +805,20 @@ function StopBanner(props: {
   return (
     <div class="ws-stopban" id="ws-stop-banner" role="status">
       <span class="ws-stopban-t">
-        <b>{props.problem.short}.</b> {props.problem.long}
+        <b>
+          {props.named ? `${props.project}: ` : ""}
+          {props.problem.short}.
+        </b>{" "}
+        {props.problem.long}
+        {/[.!?]$/.test(props.problem.long) ? "" : "."}
+        {props.problem.readiness ? (
+          <>
+            {" "}
+            <a class="ws-stopban-a" id="ws-stop-readiness" href={hashOf({ kind: "readiness" })}>
+              Open Readiness
+            </a>
+          </>
+        ) : null}
       </span>
       {action?.kind === "resume" ? (
         <button

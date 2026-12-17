@@ -63,6 +63,17 @@ const bareHost = (entry: string): string =>
     .replace(/:\d+$/, "")
     .replace(/^\[|\]$/g, "");
 
+/**
+ * Where a plugin says it talks, as a person reads it before trusting or approving: the hosts of api 1 (`network`),
+ * or those of `permissions.network` in api 2, an option's host named by the option.
+ */
+export function networkHosts(manifest: PluginManifest): string[] {
+  if (manifest.api < 2) return [...manifest.network];
+  return (manifest.permissions?.network ?? []).map((rule) =>
+    "option" in rule ? `the host the option ${rule.option} names` : rule.host,
+  );
+}
+
 /** Every line of a plugin of api 2: its permissions, its secrets and sign-ins, and what is only shown. */
 export function permissionLines(
   manifest: PluginManifest,
