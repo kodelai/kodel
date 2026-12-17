@@ -302,7 +302,10 @@ Say which task a run is for ("work on KDL-7K3Q through the pipeline") and the ag
    a comment); when they were all closed without a merge the task goes back to a `todo` status, as for a canceled
    run, and the node holds it in the Queue so that Autostart does not do the turned-down work again on its own
    (`docs/serve.md`, "Holds"). After 30 days the node stops asking, and the run's journal says so with a `task_link` line. A pull request the run saw merged before it
-   completed closes the task at the end as usual.
+   completed closes the task at the end as usual. The process that ends the run (often the agent's own server, which
+   goes away with the agent) waits for that line before it exits, and says on its stderr when it could not write it.
+   A run that still has no line about its end 2 minutes after it completed lost it all the same: the node then
+   watches the pull requests the journal shows open when the run ended, the ones the line would have named.
 3. The status is chosen by **state**, not by name: the engine takes the tracker's status whose state is
    `progress` or `done` (and, where the tracker lists the moves allowed, one of those). The run is tied
    to the task however it ends: when you approve the last gate with `kodel gate`, the task is closed

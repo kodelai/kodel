@@ -5,6 +5,7 @@
  * `todo` when they were all closed without a merge. What came of it is a `task_note` of the run, so it is asked no more.
  */
 import type { JournalRecord, OpenPullRequest, RunState } from "@kodel-ai/pipeline-core";
+import { openPullRequestsOf } from "../host";
 
 /** What the code host says of a pull request now; `undefined` when it could not be asked. */
 export type PullRequestNow = "open" | "merged" | "closed" | undefined;
@@ -97,10 +98,29 @@ const prsOf = (value: unknown): OpenPullRequest[] =>
       )
     : [];
 
-/** The pull requests a completed run's task waits for: those of its last `task_link`, when that is `awaits_merge`. */
-export function awaitedPullRequests(journal: readonly JournalRecord[]): OpenPullRequest[] {
+/**
+ * How long after its end a run tied to a task may go without the note of that end before the watch takes its pull
+ * requests from the journal itself (F29): the note is written seconds after the end, unless the process was gone first.
+ */
+export const END_NOTE_GRACE_MS = 2 * MINUTE;
+
+/**
+ * The pull requests a completed run's task waits for: those of its last `task_link`, when that is `awaits_merge`.
+ * With `lostEnd`, a run tied to its task (a `task_link` before its end) whose end has no `task_link` after it lost
+ * that note (F29: the process that ended it left while the tracker was told): it waits for the pull requests the
+ * journal says were open when it ended, the ones the note would have named. They were journaled before the run's
+ * end, so they cannot be lost with the note.
+ */
+export function awaitedPullRequests(
+  journal: readonly JournalRecord[],
+  options: { lostEnd?: boolean } = {},
+): OpenPullRequest[] {
   const last = [...journal].reverse().find((r) => r.event === "task_link");
-  return last?.what === "awaits_merge" ? prsOf(last.prs) : [];
+  if (last?.what === "awaits_merge") return prsOf(last.prs);
+  if (options.lostEnd !== true || last === undefined) return [];
+  const end = journal.findLastIndex((r) => r.event === "run_finished" && r.status === "completed");
+  if (end < 0 || journal.slice(end + 1).some((r) => r.event === "task_link")) return [];
+  return openPullRequestsOf(journal.slice(0, end));
 }
 
 const lineOf = (key: string, runId: string, merged: boolean, out: SettledPullRequests): string => {
@@ -135,7 +155,9 @@ export async function settleMergedRuns(input: MergeWatchInput): Promise<string[]
       const ended = state.finishedAt ?? state.startedAt;
       const run = await input.open(runId);
       if (run === undefined) continue;
-      const awaited = awaitedPullRequests(await run.journal());
+      const awaited = awaitedPullRequests(await run.journal(), {
+        lostEnd: now - ended >= END_NOTE_GRACE_MS,
+      });
       if (awaited.length === 0) {
         if (now - ended >= QUIET_AFTER_MS) memory.quiet.add(runId);
         continue;

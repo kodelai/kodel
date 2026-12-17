@@ -552,6 +552,11 @@ export interface HostOptions {
    * engine work never runs there, and a decision's snapshots stay within their bound).
    */
   lockHooks?: { entered?(runId: string): void; left?(runId: string): void };
+  /**
+   * Where this host says what it could not do and nobody else will hear of (a line, no newline): the end of a run
+   * that could not be noted for its task, say. Absent: nowhere. The MCP server gives its stderr.
+   */
+  warn?: (line: string) => void;
   /** How long one snapshot taken under the lock may take; `SNAPSHOT_DEADLINE_MS` by default. */
   snapshotDeadlineMs?: number;
   /** How long all the snapshots of one decision may take together; `DISPATCH_DEADLINE_MS` by default. */
@@ -1709,6 +1714,11 @@ export class LocalRun {
   private readonly retryStarts = new Map<string, Extract<Effect, { type: "run_engine_step" }>>();
   /** The jobs that record the patch of the run after it ended (also in `pending`). */
   private readonly endJobs = new Set<Promise<void>>();
+  /**
+   * The tie of the run's end to its task (`tieEnd`): the tracker, then the `task_link` note the merge watch reads. A
+   * process that leaves (`settleEndJobs`) waits for it, or the note is lost after the tracker was told (F29).
+   */
+  private readonly tieJobs = new Set<Promise<void>>();
   /** The job that records the patch of the run gave up (the files changed, the state could not be read). */
   private endPatchGaveUp = false;
 
@@ -1738,7 +1748,7 @@ export class LocalRun {
         // slow call, and not awaited: nobody who ends a run waits for a whole-tree snapshot.
         afterApply: async (decision) => {
           this.startEndJob(decision);
-          await this.tieEnd(decision);
+          await this.tieEndTracked(decision);
         },
         beforeTick: () => this.engineTick(),
         followUpRefused: (refused) => {
@@ -2968,12 +2978,24 @@ export class LocalRun {
    * ordinary event on a finished run, so the state is sealed again with it. If the process dies
    * between the end of the run and the note, the task stays as it was. This never fails the run.
    */
+  private tieEndTracked(decision: Decision): Promise<void> {
+    const job = this.tieEnd(decision);
+    this.tieJobs.add(job);
+    void job.finally(() => this.tieJobs.delete(job));
+    return job;
+  }
+
   private async tieEnd(decision: Decision): Promise<void> {
     if (!decision.ok || decision.noop) return;
     const key = decision.state.taskKey;
     const status = decision.state.status;
     if (key === undefined || !isRunEnd(status)) return;
     if (!decision.journal.some((r) => r.event === "run_finished")) return;
+    // The tracker is not the run's business, so the run goes on; but a note that is lost is said, never hidden.
+    const lost = (error: unknown) =>
+      this.host.options.warn?.(
+        `the end of run ${this.runId} was not noted for task ${key}: ${this.changesErrorText(error)}`,
+      );
     try {
       const link = await this.host.taskLink();
       if (!link) return;
@@ -2982,15 +3004,16 @@ export class LocalRun {
           ? openPullRequestsOf(await this.host.store.readJournal(this.runId))
           : [];
       const out = await link.end(key, this.runId, status, open);
-      await this.apply({
+      const noted = await this.apply({
         type: "task_note",
         what: out.what,
         task: key,
         ...(out.note === undefined ? {} : { note: out.note }),
         ...(out.what === "awaits_merge" ? { prs: open } : {}),
       });
-    } catch {
-      // The tracker is not the run's business: what could not be noted is only lost from the journal.
+      if (!noted.ok) lost(noted.error);
+    } catch (error) {
+      lost(error);
     }
   }
 
@@ -3370,7 +3393,7 @@ export class LocalRun {
   private async afterWritten(decisions: Decision[]): Promise<void> {
     for (const decision of decisions) {
       this.startEndJob(decision);
-      await this.tieEnd(decision);
+      await this.tieEndTracked(decision);
     }
   }
 
@@ -4632,12 +4655,12 @@ export class LocalRun {
   }
 
   /**
-   * Wait for the jobs that record the patch of a run that has ended, but no longer than the deadline. Not
-   * for anything else in `pending`: a server that is leaving has stopped that work, and work a late call
+   * Wait for the jobs that record the end of a run (its patch, and the note of its task), but no longer than the
+   * deadline. Not for anything else in `pending`: a server that is leaving has stopped that work, and work a late call
    * started meanwhile must not be waited for (nor left running by the exit that follows).
    */
   async settleEndJobs(deadline: number): Promise<void> {
-    while (this.endJobs.size > 0) {
+    while (this.endJobs.size + this.tieJobs.size > 0) {
       const left = deadline - Date.now();
       if (left <= 0) return;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -4645,7 +4668,7 @@ export class LocalRun {
         timer = setTimeout(resolve, left);
       });
       try {
-        await Promise.race([...this.endJobs, wake]);
+        await Promise.race([...this.endJobs, ...this.tieJobs, wake]);
       } finally {
         clearTimeout(timer);
       }

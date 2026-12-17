@@ -1179,7 +1179,7 @@ export class LocalPipelineHost implements PipelineHost {
   }
 
   /**
-   * Wait for what this process still writes about its runs (the patch of a run that has just ended),
+   * Wait for what this process still writes about its runs (the patch of a run that has just ended, the note of its task),
    * but no longer than `ms`. Called when the server goes away, so the record is not cut off by the exit.
    */
   async settle(ms: number): Promise<void> {
