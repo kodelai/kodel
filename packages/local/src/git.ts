@@ -177,6 +177,8 @@ export interface Snapshotter {
   readonly root: string;
   isRepo(timeoutMs?: number): Promise<boolean>;
   snapshot(deadline?: Deadline): Promise<string>;
+  /** The files of a commit as a snapshot holds them (the project's folder, without what a snapshot leaves out). */
+  snapshotOfCommit?(commit: string): Promise<string>;
   changes(from: string, to: string): Promise<ChangeSet>;
   numstat(from: string, to: string): Promise<FileStat[]>;
   changesSince(baseline: string): Promise<ChangeSet>;
@@ -317,6 +319,44 @@ export class GitSnapshotter implements Snapshotter {
     } finally {
       // A folder that cannot be removed (a file still open on Windows) must not replace the tree that
       // was made: a snapshot is taken at every hand-in now.
+      await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(
+        () => undefined,
+      );
+    }
+  }
+
+  async snapshotOfCommit(commit: string): Promise<string> {
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit))
+      throw new Error(`not a commit id: ${commit}`);
+    const { stdout: prefixOut } = await git([...NO_HOOKS, "rev-parse", "--show-prefix"], this.root);
+    const prefix = prefixOut.trim();
+    const { stdout } = await git(
+      [...NO_HOOKS, "ls-tree", "-r", "-z", "--full-tree", "--end-of-options", `${commit}^{tree}`],
+      this.root,
+    );
+    const entries: string[] = [];
+    for (const line of stdout.split("\0")) {
+      const tab = line.indexOf("\t");
+      if (tab < 0) continue;
+      const [mode, type, sha] = line.slice(0, tab).split(" ");
+      const path = line.slice(tab + 1);
+      // As a snapshot: files and links of the project's folder, no submodule, nothing it leaves out.
+      if (type !== "blob" || !path.startsWith(prefix) || this.excluded(path.slice(prefix.length)))
+        continue;
+      entries.push(`${mode} ${sha}\t${path}\0`);
+    }
+    const scratch = await mkdtemp(join(tmpdir(), "kodel-index-"));
+    try {
+      const env = { GIT_INDEX_FILE: join(scratch, "index"), GIT_OPTIONAL_LOCKS: "0" };
+      await git(
+        [...NO_HOOKS, "update-index", "--add", "-z", "--index-info"],
+        this.root,
+        env,
+        entries.join(""),
+      );
+      const { stdout: tree } = await git([...NO_HOOKS, "write-tree"], this.root, env);
+      return tree.trim();
+    } finally {
       await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(
         () => undefined,
       );

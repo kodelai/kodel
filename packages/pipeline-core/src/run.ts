@@ -808,6 +808,16 @@ export type RunEvent =
       baseCommit?: string;
       /** The branch that commit was taken from, and that the work goes back into. */
       baseBranch?: string;
+      /**
+       * What the agent and the person should know of where the run works: that it goes on with the work of an earlier
+       * run of its task in the task's workspace, say. Only journaled.
+       */
+      workdirNote?: string;
+      /**
+       * The working copy already holds work of an earlier run of the task, from `baseCommit` on: the run's changes are
+       * counted from that commit, not from the files as they were at the start.
+       */
+      earlierWork?: boolean;
       /** The coding agent that drives the run, when the host knows it (`RunState.driverEngine`). */
       driverEngine?: string;
     }
@@ -3122,6 +3132,12 @@ class Machine {
       ...(origin === undefined || !this.caps.origin ? {} : { origin }),
       ...(event.baseCommit === undefined ? {} : { base_commit: event.baseCommit }),
       ...(event.baseBranch === undefined ? {} : { base_branch: event.baseBranch }),
+      ...(typeof event.workdirNote === "string" && event.workdirNote !== ""
+        ? { workdir_note: event.workdirNote.slice(0, 1_000) }
+        : {}),
+      ...(event.earlierWork === true && event.baseCommit !== undefined
+        ? { earlier_work: true }
+        : {}),
     });
     const needsRunBaseline = this.spec.nodes.some((n) =>
       n.checks.some((c) => this.registry.check(c.kind)?.baseline?.(c.params) === "run"),

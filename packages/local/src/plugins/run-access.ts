@@ -33,8 +33,9 @@ import {
   runPath,
   splitCommand,
 } from "@kodel-ai/pipeline-core/plugins";
-import { pushRunHead } from "../code-runner";
+import { pushRunHead, tokenRemote } from "../code-runner";
 import { withoutCredential } from "../project-remote";
+import { readUpstream } from "../upstream";
 import { BASE_ENV } from "./process";
 import { execInCopy } from "./run-exec";
 import { inspectRunPath, PathRefused } from "./run-fs";
@@ -616,16 +617,29 @@ async function push(
     .toString()
     .trim();
   if (!isObjectId(sha)) throw denied(binding.plugin, "push: the run's branch has no commit");
+  const credential = binding.credential ?? (async () => undefined);
   if (repo.base !== undefined && isObjectId(repo.base)) {
-    const paths = nulPaths(
-      await gitText(repo.dir, ["diff", "--name-only", "-z", "--no-renames", repo.base, sha]),
-    );
+    const since = async (from: string) =>
+      nulPaths(await gitText(repo.dir, ["diff", "--name-only", "-z", "--no-renames", from, sha]));
+    let paths = await since(repo.base);
+    if (paths.some(isWorkflowPath) && repo.baseBranch !== undefined && repo.remote !== undefined) {
+      // The base may have moved on, and the agent brought the branch up to date with it: what the base branch changed
+      // meanwhile (a workflow of its own) is not the run's. Its fork is read against the base as the remote has it.
+      const upstream = await readUpstream({
+        cwd: repo.dir,
+        base: repo.base,
+        baseBranch: repo.baseBranch,
+        head: sha,
+        url: repo.remote,
+        ...(tokenRemote(repo.remote) ? { token: await credential("github") } : {}),
+      });
+      if (upstream !== undefined && upstream.fork !== repo.base) paths = await since(upstream.fork);
+    }
     if (paths.some(isWorkflowPath)) grant(binding, { push: { workflows: true } });
   } else {
     // Without a base the commits of the push cannot be read for workflows: only a plugin allowed them pushes.
     grant(binding, { push: { workflows: true } });
   }
-  const credential = binding.credential ?? (async () => undefined);
   // The checks above take time: a step that closed or a call given up on meanwhile pushes nothing.
   if (signal?.aborted || !(await binding.live())) {
     throw new KodelError(
@@ -646,6 +660,8 @@ async function push(
       credential,
       head: sha,
       pushUrl: repo.pushUrl ?? repo.remote,
+      ...(repo.baseBranch === undefined ? {} : { baseBranch: repo.baseBranch }),
+      ...(repo.base === undefined ? {} : { base: repo.base }),
     });
   } catch (error) {
     throw new KodelError(

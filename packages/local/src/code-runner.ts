@@ -30,6 +30,7 @@ import type { RunCodeTools, RunHostAnswer, RunHostContext, RunHostOp } from "./h
 import { type OpenedCodeHost, openCodeHost } from "./plugins/code-host";
 import { projectRemote } from "./project-remote";
 import { readPlainFile } from "./sandbox/policy";
+import { readUpstream } from "./upstream";
 import { HARDENED_ENV, HARDENED_GIT } from "./workspace-clones";
 
 /** The variable the push's credential helper reads the token from; set only in the environment of that push. */
@@ -219,6 +220,10 @@ export async function pushRunHead(input: {
    * which the run's agent may rewrite.
    */
   pushUrl: string;
+  /** The branch the run's work goes into: what a refusal over a workflow file is told against. */
+  baseBranch?: string;
+  /** The commit the run's work began at, for the same. */
+  base?: string;
 }): Promise<string> {
   const head = input.head ?? (await readHead(input.cwd));
   if (head === undefined) throw new Error("the run's worktree has no commit to push");
@@ -235,11 +240,60 @@ export async function pushRunHead(input: {
       await pushWithToken({ cwd: input.cwd, branch: input.branch, head, pushUrl, token });
     }
   } catch (error) {
-    throw new Error(
-      `the push of ${input.branch} was refused: ${tail(scrub(describe(error), token))}`,
-    );
+    const text = scrub(describe(error), token);
+    if (WORKFLOW_SCOPE.test(text)) {
+      throw new Error(
+        await workflowRefusal({ ...input, head, ...(token === undefined ? {} : { token }) }),
+      );
+    }
+    throw new Error(`the push of ${input.branch} was refused: ${tail(text)}`);
   }
   return head;
+}
+
+/** GitHub's refusal of a push that creates or changes a workflow file, by a sign-in without the `workflow` scope. */
+const WORKFLOW_SCOPE = /without [`'"]?workflow[`'"]? scope/i;
+
+/**
+ * What to do about that refusal, said to the agent and the person instead of git's words. GitHub refuses it when the
+ * branch's workflow files differ from those of the repository's default branch (or of the branch's own last push),
+ * and the node's GitHub sign-in has no `workflow` scope on purpose. Most often the base branch changed a workflow after
+ * the run's branch left it: bringing the branch up to date with the base makes the files the same again.
+ */
+export async function workflowRefusal(input: {
+  cwd: string;
+  branch: string;
+  head: string;
+  pushUrl: string;
+  token?: string;
+  baseBranch?: string;
+  base?: string;
+}): Promise<string> {
+  const said = `GitHub refused the push of ${input.branch}: the node's GitHub sign-in may not create or change workflow files (.github/workflows; it has no "workflow" scope)`;
+  const baseBranch = input.baseBranch;
+  if (baseBranch === undefined) {
+    return `${said}. Bring the branch up to date with its base branch (git fetch, then git rebase onto it) so that its workflow files are the base's, and try again; a change of a workflow file itself is pushed by a person.`;
+  }
+  const upstream =
+    input.base === undefined
+      ? undefined
+      : await readUpstream({
+          cwd: input.cwd,
+          base: input.base,
+          baseBranch,
+          head: input.head,
+          url: input.pushUrl,
+          ...(input.token === undefined ? {} : { token: input.token }),
+          timeoutMs: 30_000,
+        }).catch(() => undefined);
+  const rebase = `bring the branch up to date with ${baseBranch} (git fetch origin ${baseBranch}, then git rebase origin/${baseBranch}) and try again`;
+  if (upstream !== undefined && upstream.workflowsOwn.length > 0) {
+    return `${said}, and the run's own commits change ${upstream.workflowsOwn.join(", ")}. Such a change is pushed by a person: leave the workflow files as ${baseBranch} has them, or ask the person to push the branch.`;
+  }
+  if (upstream !== undefined && upstream.workflowsBehind.length > 0) {
+    return `${said}. ${baseBranch} changed ${upstream.workflowsBehind.join(", ")} after the run's branch left it, so the branch's copy differs from it: ${rebase}.`;
+  }
+  return `${said}. The branch's workflow files differ from those of ${baseBranch} on GitHub: ${rebase}; a change of a workflow file itself is pushed by a person.`;
 }
 
 /** Whether a push url is one the node's GitHub sign-in is given to: https on github.com. */
@@ -336,12 +390,19 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
   }
 
   /** Push `HEAD` of the run's worktree to the run's branch on origin. */
-  async function push(ctx: RunHostContext, branch: string): Promise<string> {
+  async function push(ctx: RunHostContext, branch: string, baseBranch: string): Promise<string> {
     try {
       const pushUrl = await projectRemote(o.projectRoot, env, undefined, { push: true });
       if (pushUrl === undefined)
         throw new Error("the project has no remote named origin to push to");
-      return await pushRunHead({ cwd: ctx.cwd, branch, credential, pushUrl });
+      return await pushRunHead({
+        cwd: ctx.cwd,
+        branch,
+        credential,
+        pushUrl,
+        baseBranch,
+        ...(ctx.baseCommit === undefined ? {} : { base: ctx.baseCommit }),
+      });
     } catch (error) {
       throw new Refused(describe(error));
     }
@@ -367,7 +428,7 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
     const defaultBranch = await host.defaultBranch(repo, o);
     const base = typeof p.base === "string" && p.base !== "" ? p.base : defaultBranch;
     const branch = await branchOf(ctx, defaultBranch, base);
-    await push(ctx, branch);
+    await push(ctx, branch, base);
     let found = await host.findPr(repo, branch, o);
     const opened = found === undefined;
     if (!found) {
@@ -430,7 +491,7 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
       typeof effect.params.retry === "number" ? Math.max(0, Math.floor(effect.params.retry)) : 0;
     const defaultBranch = await host.defaultBranch(repo, o);
     const branch = await branchOf(ctx, defaultBranch);
-    return checksOf(retry, ctx, host, repo, await push(ctx, branch));
+    return checksOf(retry, ctx, host, repo, await push(ctx, branch, defaultBranch));
   }
 
   /** Waits for the checks of `head` and says how they went (a `ci` step); reruns the failed ones `retry` times. */

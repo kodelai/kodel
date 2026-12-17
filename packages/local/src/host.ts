@@ -170,6 +170,7 @@ import {
   readWorkdirFile,
   typeProblem,
 } from "./attachments";
+import { tokenRemote } from "./code-runner";
 import { type CommandOptions, type CommandResult, runCommand } from "./command";
 import { loadAgentHints, loadConfig, type WorktreeConfig } from "./config";
 import { configEngineResolver, launchHash, literalRules } from "./engines";
@@ -202,6 +203,7 @@ import {
   repoPrefix,
   type Snapshotter,
 } from "./git";
+import { githubToken } from "./github-credential";
 import {
   type AgentLogEntry,
   type AgentReport,
@@ -227,6 +229,7 @@ import {
 } from "./plugins/step-runner";
 import type { PluginSteps } from "./plugins/steps";
 import { ensureProjectIdentity, newUuid, readProjectIdentity } from "./project-identity";
+import { projectRemote } from "./project-remote";
 import {
   addRepositoryToWorkspace,
   clonesOf,
@@ -235,6 +238,7 @@ import {
 } from "./project-repositories";
 import { readAgentLimits } from "./project-settings";
 import { realPath } from "./real-path";
+import { RebasedSnapshotter } from "./rebased-snapshotter";
 import {
   builtinReviewerCommand,
   copyOfTree,
@@ -265,6 +269,7 @@ import { resolveBase, type StoragePlace, scrubHome } from "./storage-paths";
 import { artifactFileName, FileStore, META_VERSION, type RunMeta } from "./store";
 import { projectTaskMoves } from "./tasks/move-store";
 import { ToolCallsWriter } from "./tool-calls";
+import { upstreamFor } from "./upstream";
 import { UsageWriter } from "./usage";
 import { mirrorOf, REPO_NAME } from "./workspace-clones";
 import { workspaceHead, workspaceHeads } from "./workspace-heads";
@@ -1388,6 +1393,8 @@ export class LocalHost {
           ...(options.origin === undefined ? {} : { origin: options.origin }),
           ...(baseCommit === undefined ? {} : { baseCommit }),
           ...(baseBranch === undefined ? {} : { baseBranch }),
+          ...(workdir?.note === undefined ? {} : { workdirNote: workdir.note }),
+          ...(workdir?.earlierWork === true ? { earlierWork: true } : {}),
         });
         if (!result.ok) throw result.error;
         return { run, reused: false, terminal: false, ...(workdir ? { workdir } : {}) };
@@ -1748,7 +1755,43 @@ export class LocalRun {
     const stateBase = this.host.nodeStateBase();
     const record = workspaceOfFolder(stateBase, cwd);
     if (record?.isolation === "clone") return new MultiSnapshotter(stateBase, record);
-    return new GitSnapshotter(cwd);
+    return this.rebased(new GitSnapshotter(cwd), cwd);
+  }
+
+  /**
+   * The run's changes leave out what its base branch changed after the run began, once the agent brought the run's
+   * branch up to date with it (`rebased-snapshotter.ts`): read against the base as the remote has it, never against a
+   * ref of the run's repository.
+   */
+  private async rebased(inner: Snapshotter, cwd: string): Promise<Snapshotter> {
+    const state = await this.state();
+    const baseBranch = state.baseBranch;
+    const journal = await this.host.store.readJournal(this.runId).catch(() => []);
+    const base = journal.find((r) => r.event === "run_started")?.base_commit;
+    if (baseBranch === undefined || typeof base !== "string") return inner;
+    const env = this.host.options.environment ?? process.env;
+    const root = this.host.options.root;
+    const credential = this.host.options.pluginSteps?.credential;
+    const stateBase = this.host.nodeStateBase();
+    return new RebasedSnapshotter(inner, async () => {
+      const head = await readHead(cwd);
+      if (head === undefined || head === base) return undefined;
+      const url = await projectRemote(root, env);
+      if (url === undefined) return undefined;
+      const token = tokenRemote(url)
+        ? ((await credential?.("github")) ?? (await githubToken(stateBase).catch(() => undefined)))
+        : undefined;
+      const upstream = await upstreamFor({
+        cwd,
+        base,
+        baseBranch,
+        head,
+        url,
+        ...(token === undefined ? {} : { token }),
+        now: () => this.host.clock(),
+      });
+      return upstream === undefined ? undefined : { base, fork: upstream.fork };
+    });
   }
 
   async state(): Promise<RunState> {
@@ -2907,13 +2950,36 @@ export class LocalRun {
       const snapshotter = await this.snapshotter();
       if (!(await snapshotter.isRepo())) return;
       if ((await store.readSnapshots(this.runId)).run !== undefined) return; // a check took it
-      await store.writeSnapshot(this.runId, "run", await snapshotter.snapshot());
+      await this.writeRunBaseline(snapshotter, await snapshotter.snapshot());
     } catch (error) {
       // Kept in snapshots.json and shown at the gate, like the failure of any other snapshot.
       await store
         .writeSnapshot(this.runId, "run!", this.changesErrorText(error))
         .catch(() => undefined);
     }
+  }
+
+  /**
+   * Keep the baseline of the whole run. A run that goes on with the work of an earlier run of its task (in the task's
+   * workspace) counts its changes from the commit that work began at, so that work is not "nothing changed": its
+   * baseline is that commit's files, and the files as they were at the start are kept as `start`.
+   */
+  private async writeRunBaseline(snapshotter: Snapshotter, tree: string): Promise<void> {
+    const { store } = this.host;
+    const journal = await store.readJournal(this.runId).catch(() => []);
+    const started = journal.find((r) => r.event === "run_started");
+    const base = started?.base_commit;
+    if (
+      started?.earlier_work === true &&
+      typeof base === "string" &&
+      snapshotter.snapshotOfCommit
+    ) {
+      const work = await snapshotter.snapshotOfCommit(base);
+      await store.writeSnapshot(this.runId, "start", tree);
+      await store.writeSnapshot(this.runId, "run", work);
+      return;
+    }
+    await store.writeSnapshot(this.runId, "run", tree);
   }
 
   /**
@@ -3127,11 +3193,27 @@ export class LocalRun {
       // Kept in snapshots.json and shown at the gate: git's text is history, so it is redacted.
       failure = this.changesErrorText(error);
     }
-    for (const { key, gate } of keys) {
+    // The run's baseline first: a step's own baseline taken before the run changed anything is the run's (a run that
+    // goes on with earlier work counts it in its first step too).
+    const ordered = [...keys].sort((a, b) => Number(b.key === "run") - Number(a.key === "run"));
+    for (const { key, gate } of ordered) {
       // A gate in a directory without git keeps nothing: it says so (`no_repo`), not "unavailable".
       if (gate && repo === false) continue;
-      if (tree !== undefined) {
-        await store.writeSnapshot(this.runId, key, tree).catch(() => undefined);
+      if (tree !== undefined && key === "run" && !gate) {
+        try {
+          await this.writeRunBaseline(await this.snapshotter(), tree);
+        } catch (error) {
+          await store
+            .writeSnapshot(this.runId, "run!", this.changesErrorText(error))
+            .catch(() => undefined);
+        }
+      } else if (tree !== undefined) {
+        const kept =
+          !gate && (key.startsWith("visit:") || key.startsWith("attempt:"))
+            ? await store.readSnapshots(this.runId).catch(() => ({}) as Record<string, string>)
+            : undefined;
+        const asRun = kept?.start === tree && kept.run !== undefined ? kept.run : tree;
+        await store.writeSnapshot(this.runId, key, asRun).catch(() => undefined);
       } else if (failure !== undefined) {
         await store.writeSnapshot(this.runId, `${key}!`, failure).catch(() => undefined);
       }
