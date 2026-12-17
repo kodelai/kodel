@@ -425,6 +425,8 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
         })(),
       });
       if (status.summary) ctx.out(summaryText(status.summary));
+      if (status.permissions !== undefined)
+        ctx.out(`  may do\n${permissionText(status.permissions)}`);
       const missing = Object.entries(status.secrets ?? {})
         .filter(([, set]) => !set)
         .map(([n]) => n);

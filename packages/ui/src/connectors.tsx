@@ -23,6 +23,7 @@ import {
   emptyConnectorForm,
   entryOfForm,
   missingSecrets,
+  pluginMayDo,
   projectBadge,
   reachLine,
   type Tone,
@@ -377,6 +378,7 @@ function ToolReview(props: {
           })}
         </tbody>
       </table>
+      {probe.plugin !== undefined ? <PluginReach plugin={probe.plugin} /> : null}
       {probe.diff?.removed.length ? (
         <p class="ws-cn-note">
           Gone since the last approval: <code>{probe.diff.removed.join(", ")}</code>
@@ -406,6 +408,25 @@ function ToolReview(props: {
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Where a plugin's code talks and what else it may do: the person approves that with its tools. */
+function PluginReach(props: { plugin: NonNullable<ConnectorProbeView["plugin"]> }) {
+  const lines = pluginMayDo(props.plugin);
+  return (
+    <div class="ws-cn-may" id="ws-connector-may">
+      <b>What its code may do</b>
+      {lines.map((l) => (
+        <div key={l.key} class={`pp-line${l.risk === "high" ? " red" : ""}`} data-perm={l.key}>
+          <i />
+          <span class="pp-lt">
+            {l.text}
+            {l.need !== undefined ? <span class="ws-faint"> ({l.need})</span> : null}
+          </span>
+        </div>
+      ))}
     </div>
   );
 }

@@ -17,8 +17,9 @@ import type {
   WorkerView,
 } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
+import { startId, startsInHand } from "./start-model";
 import { type StartAsk, StartSheet } from "./tasks";
 import { Modal } from "./ui";
 
@@ -32,7 +33,8 @@ export function startText(taskKey: string, r: StartResultView): { text: string; 
 
 /**
  * A start of `taskKey` in `project`: `start()` asks the node, `sheet` is the confirmation to show while one is open,
- * `busy` while a call is out. `onDone` hears every answer that ended it.
+ * `busy` from the click until it is answered (on every Start of the task on the page). `onDone` hears every answer
+ * that ended it.
  */
 export function useStart(
   taskKey: string,
@@ -41,29 +43,67 @@ export function useStart(
   onDone?: (r: StartResultView) => void,
 ): { start: () => void; busy: boolean; sheet: ComponentChildren } {
   const api = useClient();
+  const id = startId(taskKey, project);
   const [ask, setAsk] = useState<StartAsk | undefined>();
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(() => startsInHand.has(id));
+  /** Whether the start in hand is this hook's: only its owner ends it, and a hook that goes ends its own. */
+  const mine = useRef(false);
+  /** Whether the node has not answered yet: a hook that goes then keeps the start, and the answer ends it. */
+  const asking = useRef(false);
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    const stop = startsInHand.listen(() => setBusy(startsInHand.has(id)));
+    setBusy(startsInHand.has(id));
+    return () => {
+      stop();
+      gone.current = true;
+      if (mine.current && !asking.current) {
+        mine.current = false;
+        startsInHand.end(id);
+      }
+    };
+  }, [id]);
+  const release = () => {
+    if (!mine.current) return;
+    mine.current = false;
+    startsInHand.end(id);
+  };
   const answered = (r: StartResultView) => {
     setAsk(undefined);
+    release();
     const said = startText(taskKey, r);
     notify(said.text, said.ok);
     onDone?.(r);
   };
   const start = () => {
-    if (busy) return;
-    setBusy(true);
+    // Taken in the shared gate, not read from this render: two clicks in one frame see the first.
+    if (!startsInHand.begin(id)) return;
+    mine.current = true;
+    asking.current = true;
     api
       .startTask(taskKey, {}, project)
-      .then((r) => (r.step === "confirm" ? setAsk(r) : answered(r.result)))
-      .catch((e: Error) => notify(e.message, false))
-      .finally(() => setBusy(false));
+      .then((r) => {
+        asking.current = false;
+        // A sheet nobody can see any more asks nothing: the start ends with the hook that would have shown it.
+        if (r.step === "confirm") gone.current ? release() : setAsk(r);
+        else answered(r.result);
+      })
+      .catch((e: Error) => {
+        asking.current = false;
+        release();
+        notify(e.message, false);
+      });
   };
   const sheet = ask ? (
     <StartSheet
       taskKey={taskKey}
       {...(project === undefined ? {} : { project })}
       ask={ask}
-      onClose={() => setAsk(undefined)}
+      onClose={() => {
+        setAsk(undefined);
+        release();
+      }}
       onAnswer={answered}
       notify={notify}
     />
@@ -89,13 +129,15 @@ export function StartButton(props: {
         class={props.class ?? "ws-btn"}
         data-start={props.taskKey}
         disabled={busy}
+        aria-busy={busy}
+        title={busy ? "The node checks the start; it answers in a few seconds" : undefined}
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
           start();
         }}
       >
-        {props.label ?? "Start"}
+        {busy ? "Starting…" : (props.label ?? "Start")}
       </button>
       {sheet}
     </>

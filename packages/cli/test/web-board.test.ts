@@ -384,6 +384,53 @@ describe("zdxq the queue says why it does not start", () => {
     });
   });
 
+  test("e2e_github_f3_every_project_s_board_says_why_one_project_cannot_start", () => {
+    const why =
+      "claude is not signed in for the agents' sandbox: run `kodel agent login claude` on the node's machine; nothing is started";
+    const all = queueHead(
+      [
+        {
+          id: "e2e-project",
+          autostart: {
+            on: false,
+            setting: true,
+            why,
+            stop: { kind: "blocked", line: why, command: "kodel agent login claude" },
+          },
+          sessions: [],
+        },
+      ],
+      true,
+    );
+    // The banner over the board: the whole reason, the command, and the Readiness page.
+    expect(all).toMatchObject({
+      line: "e2e-project: claude is not signed in",
+      problem_project: "e2e-project",
+      problem: {
+        long: why,
+        readiness: true,
+        action: { kind: "command", command: "kodel agent login claude" },
+      },
+    });
+    // A long reason the board cannot say in a few words is still given in full in the banner.
+    const long = queueHead(
+      [
+        {
+          id: "p",
+          autostart: { on: false, setting: true, why: `the tracker ${"x".repeat(60)} cannot` },
+          sessions: [],
+        },
+      ],
+      true,
+    );
+    expect(long.line).toBe("p: Cannot start tasks");
+    expect(long.problem?.long).toContain("the tracker");
+    // Once the cause is gone, no reason and no banner.
+    const on = queueHead([{ id: "p", autostart: { on: true, setting: true }, sessions: [] }], true);
+    expect(on.line).toBeUndefined();
+    expect(on.problem).toBeUndefined();
+  });
+
   test("e2e_ux_20_a_pause_is_not_named_by_who_made_it", () => {
     const pause = { by: "e2e playwright", at: Date.UTC(2026, 11, 7, 20, 37) };
     const clock = (at: number) => new Date(at).toISOString().slice(11, 16);
