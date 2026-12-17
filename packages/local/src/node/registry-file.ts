@@ -7,7 +7,13 @@
 import { readFileSync } from "node:fs";
 import { lstat, mkdir, open, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { type ConnectorGrant, KodelError } from "@kodel-ai/pipeline-core";
+import {
+  type ConnectorGrant,
+  DOCKER_SANDBOX_DEFAULTS,
+  KodelError,
+  type SandboxMode,
+  type SandboxSettings,
+} from "@kodel-ai/pipeline-core";
 import {
   type AutostartPause,
   defaultProjectId,
@@ -19,6 +25,7 @@ import {
   type Registry,
   type RegistryEntry,
   registryText,
+  sandboxOf,
 } from "@kodel-ai/pipeline-core/node";
 import { parse } from "yaml";
 import { CONFIG_FILE } from "../config";
@@ -405,6 +412,42 @@ export async function setProjectsFolder(
   return updateRegistry(base, (registry) => {
     const { projects_folder: _was, ...rest } = registry;
     return folder === undefined ? rest : { ...rest, projects_folder: folder };
+  });
+}
+
+/** What the person sets of the node's sandbox from the window (TASK-8K3T): a key left out stays as it is. */
+export interface SandboxSettingsInput {
+  mode?: SandboxMode;
+  /** The node's default image; `null` takes it away. */
+  docker_image?: string | null;
+  read_paths?: string[];
+  write_paths?: string[];
+  workspace_paths?: string[];
+}
+
+/**
+ * Writes the person's change of the node's sandbox into `executor.sandbox`; `available`, the limits and every other
+ * key stay as they are. The registry is read back as a whole, so a change it would not read is refused.
+ */
+export async function setSandboxSettings(base: string, input: SandboxSettingsInput): Promise<Registry> {
+  return updateRegistry(base, (registry) => {
+    const current = sandboxOf(registry);
+    const docker =
+      input.docker_image === undefined
+        ? current.docker
+        : input.docker_image === null
+          ? undefined
+          : { ...DOCKER_SANDBOX_DEFAULTS, ...current.docker, image: input.docker_image };
+    const { docker: _d, ...rest } = current;
+    const next: SandboxSettings = {
+      ...rest,
+      ...(input.mode === undefined ? {} : { mode: input.mode }),
+      ...(input.read_paths === undefined ? {} : { read_paths: [...input.read_paths] }),
+      ...(input.write_paths === undefined ? {} : { write_paths: [...input.write_paths] }),
+      ...(input.workspace_paths === undefined ? {} : { workspace_paths: [...input.workspace_paths] }),
+      ...(docker === undefined ? {} : { docker }),
+    };
+    return { ...registry, executor: { ...registry.executor, sandbox: next } };
   });
 }
 

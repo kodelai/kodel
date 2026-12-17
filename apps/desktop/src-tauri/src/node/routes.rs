@@ -68,6 +68,17 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/node/github/connect"),
     json("POST", "/v1/node/github/disconnect"),
     json("GET", "/v1/node/github/repos"),
+    // The node's sandbox, its sign-ins to image registries and the workspace setups (TASK-8K3T): a person's.
+    json("GET", "/v1/node/sandbox"),
+    json("POST", "/v1/node/sandbox"),
+    json("GET", "/v1/node/registries"),
+    json("POST", "/v1/node/registries"),
+    json("DELETE", "/v1/node/registries/{host}"),
+    json("GET", "/v1/projects/{id}/workspace-setups"),
+    json("POST", "/v1/projects/{id}/workspace-setups"),
+    json("POST", "/v1/projects/{id}/workspace-setups/{setup}"),
+    json("DELETE", "/v1/projects/{id}/workspace-setups/{setup}"),
+    json("GET", "/v1/projects/{id}/workspaces/{ws}/setup-log"),
     // The node's update of its own kodel, where its person started it with --self-update.
     json("GET", "/v1/node/update"),
     json("POST", "/v1/node/update"),
