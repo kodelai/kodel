@@ -515,9 +515,23 @@ export interface ServeQueueView {
   };
 }
 
+/** Why the project's rules start no task on their own, or nothing when a rule may. */
+function noRuleOf(serve: ServeConfig): string | undefined {
+  if (serve.no_rule !== undefined) return serve.no_rule;
+  return serve.start.length === 0
+    ? "serve.start is [] in .kodel/config.yaml: tasks are started by hand"
+    : undefined;
+}
+
+/** A card's mark when the project has no `serve.start` rule: a source's autostart alone starts nothing. */
+const NO_RULE_CARD = "no serve.start rule: start it by hand";
+
 export type ServeCycleResult =
-  /** `blocked`: why no start can be made in this environment (the last preflight), when one cannot. */
-  | { kind: "active"; blocked?: string; queue?: ServeQueueView }
+  /**
+   * `blocked`: why no start can be made in this environment (the last preflight), when one cannot. `no_rule`: why the
+   * project's rules start no task on their own (no `serve.start` rule, or `start: []`): then only a person starts one.
+   */
+  | { kind: "active"; blocked?: string; no_rule?: string; queue?: ServeQueueView }
   | { kind: "idle"; reason: string }
   | { kind: "restart"; reason: string }
   /** The record is no longer this daemon's: it stops, and a restart does not fix that. */
@@ -1850,10 +1864,12 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       },
     });
     const blocked = refusalNow()?.reason;
+    const noRule = noRuleOf(config.serve);
     return (
       refusedBy(refused) ?? {
         kind: "active",
         ...(blocked === undefined ? {} : { blocked }),
+        ...(noRule === undefined ? {} : { no_rule: noRule }),
         queue: queueView(plan, config.serve),
       }
     );
@@ -2043,12 +2059,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
             max_open: plan.counts.max_open,
           }
         : undefined;
-    const why =
-      plan.blocked ??
-      serve.no_rule ??
-      (serve.start.length === 0
-        ? "serve.start is [] in .kodel/config.yaml: tasks are started by hand"
-        : undefined);
+    const why = plan.blocked ?? noRuleOf(serve);
     const queue = lastQueue === undefined ? undefined : queueBoard(lastQueue, plan);
     // The command that fixes a start the environment refuses, only in the one shape the launcher may give it.
     const refusal = refusalNow();
@@ -2104,11 +2115,16 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       };
     });
     const queued = new Set(members.map((m) => m.key));
+    const rulesNone = q.context.start.length === 0 ? NO_RULE_CARD : undefined;
     const whyNotOf: Record<string, string> = {};
     for (const task of q.tasks) {
       if (queued.has(task.key) || openRunOf(q.runs, task.key) !== undefined) continue;
       const why = whyNot(task, q.record, q.context);
-      if (why !== undefined) whyNotOf[task.key] = whyNotWords(why);
+      // With no rule at all the card names the block to write, not only that none takes it (F2 of the GitHub e2e).
+      if (why !== undefined) {
+        whyNotOf[task.key] =
+          why.why === "no_rule" && rulesNone !== undefined ? rulesNone : whyNotWords(why);
+      }
     }
     return {
       members,

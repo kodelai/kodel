@@ -147,8 +147,12 @@ tools (`docs/mcp-roles.md`):
   without `flow`, then with it). It is the same engine and mechanism, in a new conversation told to go on with the run
   (`pipeline_next_step`), under the name of the record that ended; the run and its task are kept, and nothing is
   written to the journal. The engine's preflight is asked first, so a refusal (an engine too old, not signed in) comes
-  back in its words. A run that waits for a decision, an agent that is alive, one that ended at a wait (the decision
-  resumes it) and one a person stopped are refused. The card and the run's screen offer it beside **Cancel run**.
+  back in its words. A run that waits for a decision, an agent that is alive and one that ended at a wait (the decision
+  resumes it) are refused. An agent a person stopped (`kodel agent stop`, Stop agent) or a manager stopped for them
+  (`manager_stop_agent`) while its run works a step is started again too: the daemon leaves it stopped, and this
+  button is how the person brings it back. On a node the
+  restart goes through the node's executor like any start. The card and the run's window ("The agent stopped") offer it
+  beside **Cancel run**.
 
 None of these buttons needs a key of `decisions.agent`: those keys (`start_task`, `stop_agent`, `docs/decisions.md`) are for an
 agent, and a paired person is not one. The buttons work with the keys off, and the keys do not change them. They are

@@ -17,7 +17,15 @@ import { registerPipelineTools } from "@kodel-ai/pipeline-core/mcp";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { LocalPipelineHost, LocalTaskAdapter, openTaskService } from "../src";
+import {
+  LocalPipelineHost,
+  LocalTaskAdapter,
+  MERGE_WATCH_DAYS,
+  mergeWatchBackOff,
+  newMergeWatchMemory,
+  openTaskService,
+  settleMergedRuns,
+} from "../src";
 import { writeTaskSettings } from "./helpers/task-settings";
 
 let dir: string;
@@ -214,7 +222,7 @@ describe("a run tied to a task", () => {
     await agent.close();
   });
 
-  test("run_task_canceled_run_only_comments", async () => {
+  test("run_task_f10_a_canceled_run_gives_its_task_back_to_the_backlog", async () => {
     const t = await tasks();
     const key = await t.create();
     const c = await connect();
@@ -223,9 +231,10 @@ describe("a run tied to a task", () => {
     ).body.run_id as string;
     await (await c.host.open(runId))?.cancel();
 
+    // F10 of the GitHub e2e: the task is back in the Backlog, ready to start again, not "in progress".
     const task = await t.get(key);
-    expect(task.state).toBe("progress");
-    expect(task.comment).toContain("canceled");
+    expect(task.state).toBe("todo");
+    expect(task.comment).toContain("canceled: the task is open again");
     expect((await taskNotes(runId)).map((r) => r.what)).toEqual(["linked", "commented"]);
     await c.close();
   });
@@ -423,6 +432,234 @@ describe("a tracker that fails", () => {
     expect(notes.at(-1)).toMatchObject({ what: "failed" });
     expect(String(notes.at(-1)?.note)).toContain("the tracker is down");
     await c2.close();
+  });
+});
+
+describe("a run that leaves its pull request open (F13 of the GitHub e2e)", () => {
+  const PR = {
+    host: "github.com",
+    repo: "acme/app",
+    number: 7,
+    url: "https://github.com/acme/app/pull/7",
+  };
+
+  const PR2 = { ...PR, number: 8, url: "https://github.com/acme/app/pull/8" };
+
+  /** A run whose code-host tool opened draft pull requests, completed. */
+  async function completedWithPr(t: Awaited<ReturnType<typeof tasks>>, prs = [PR]) {
+    const key = await t.create();
+    const c = await connect();
+    const runId = (
+      await c.call("pipeline_start", { task: `work on ${key}`, pipeline: "demo", task_key: key })
+    ).body.run_id as string;
+    const run = await c.host.open(runId);
+    for (const pr of prs) {
+      await run?.notePluginToolCall({
+        node: "write",
+        attempt: 1,
+        plugin: "github",
+        tool: "pr_open",
+        ok: true,
+        durationMs: 5,
+        effects: { methods: [], wrote: false, pushed: true },
+        result: { pull_request: { ...pr, draft: true } },
+      });
+    }
+    await finish(c, runId);
+    return { key, runId, c };
+  }
+
+  /** The watch's input on a host, with the code host's answers given by `state`; counts what it asked. */
+  function watchOf(
+    c: Awaited<ReturnType<typeof connect>>,
+    state: (pr: { number: number }) => "open" | "merged" | "closed" | undefined,
+    now = Date.now,
+  ) {
+    const counts = { readers: 0, closed: 0, asked: 0 };
+    const input = {
+      runSummaries: () => c.host.runSummaries(),
+      open: async (id: string) => (await c.host.open(id)) ?? undefined,
+      reader: async () => {
+        counts.readers += 1;
+        return {
+          read: async (pr: { number: number }) => {
+            counts.asked += 1;
+            return state(pr);
+          },
+          close: async () => {
+            counts.closed += 1;
+          },
+        };
+      },
+      now,
+    };
+    return { input, counts };
+  }
+
+  test("f13_a_completed_run_with_an_open_pull_request_leaves_the_task_in_progress", async () => {
+    const t = await tasks();
+    const { key, runId, c } = await completedWithPr(t);
+    expect((await stateOf(runId)).status).toBe("completed");
+    const task = await t.get(key);
+    expect(task.state).toBe("progress");
+    expect(task.comment).toContain("the task closes when it merges");
+    expect((await taskNotes(runId)).at(-1)).toMatchObject({ what: "awaits_merge", prs: [PR] });
+    await c.close();
+  });
+
+  test("f13_the_merge_of_the_pull_request_closes_the_task", async () => {
+    const t = await tasks();
+    const { key, runId, c } = await completedWithPr(t);
+    // Still open, or the host cannot say: nothing changes, and the next look asks again.
+    expect(await settleMergedRuns(watchOf(c, () => "open").input)).toEqual([]);
+    expect(await settleMergedRuns(watchOf(c, () => undefined).input)).toEqual([]);
+    expect((await t.get(key)).state).toBe("progress");
+    const lines = await settleMergedRuns(watchOf(c, () => "merged").input);
+    expect(lines).toEqual([
+      `task ${key}: the pull request of run ${runId} merged; the task is closed`,
+    ]);
+    const task = await t.get(key);
+    expect(task.state).toBe("done");
+    expect(task.comment).toContain("pull request merged");
+    expect((await taskNotes(runId)).at(-1)).toMatchObject({ what: "closed" });
+    // Settled: never asked again.
+    const again = watchOf(c, () => "merged");
+    await settleMergedRuns(again.input);
+    expect(again.counts.asked).toBe(0);
+    expect(again.counts.readers).toBe(0);
+    expect((await stateOf(runId)).status).toBe("completed");
+    expect(await (await c.host.open(runId))?.sealStatus()).toBe("sealed");
+    await c.close();
+  });
+
+  test("f13_pull_requests_all_closed_without_a_merge_give_the_task_back_to_the_backlog", async () => {
+    const t = await tasks();
+    const { key, runId, c } = await completedWithPr(t);
+    const lines = await settleMergedRuns(watchOf(c, () => "closed").input);
+    expect(lines).toEqual([
+      `task ${key}: the pull requests of run ${runId} were closed without merging; the task is open again`,
+    ]);
+    const task = await t.get(key);
+    expect(task.state).toBe("todo");
+    expect(task.comment).toContain("closed without merging");
+    expect((await taskNotes(runId)).at(-1)).toMatchObject({ what: "commented", prs: [PR] });
+    await c.close();
+  });
+
+  test("f13_a_closed_pull_request_beside_an_open_one_keeps_the_run_watched", async () => {
+    const t = await tasks();
+    const { key, runId, c } = await completedWithPr(t, [PR, PR2]);
+    // #7 closed, #8 still open: the run is not settled; a reopened #7 would be read again too.
+    expect(
+      await settleMergedRuns(watchOf(c, (pr) => (pr.number === 7 ? "closed" : "open")).input),
+    ).toEqual([]);
+    expect((await t.get(key)).state).toBe("progress");
+    expect((await taskNotes(runId)).at(-1)).toMatchObject({ what: "awaits_merge" });
+    const lines = await settleMergedRuns(
+      watchOf(c, (pr) => (pr.number === 7 ? "closed" : "merged")).input,
+    );
+    expect(lines).toEqual([
+      `task ${key}: the pull request of run ${runId} merged; the task is closed`,
+    ]);
+    const task = await t.get(key);
+    expect(task.state).toBe("done");
+    expect(task.comment).toContain("closed without merging: https://github.com/acme/app/pull/7");
+    await c.close();
+  });
+
+  test("f13_a_merge_leaves_the_task_to_the_person_when_on_run_mode_is_ask", async () => {
+    const t = await tasks();
+    const { key, runId, c } = await completedWithPr(t);
+    await c.close();
+    await config("ask");
+    const asking = await connect();
+    const lines = await settleMergedRuns(watchOf(asking, () => "merged").input);
+    expect(lines).toEqual([
+      `task ${key}: the pull request of run ${runId} merged; the task is left to the person`,
+    ]);
+    const task = await t.get(key);
+    expect(task.state).toBe("progress");
+    expect(task.comment).toContain("pull request merged");
+    expect((await taskNotes(runId)).at(-1)).toMatchObject({ what: "hinted" });
+    await asking.close();
+  });
+
+  test("f13_one_look_opens_one_reader_and_older_runs_are_asked_less_often", async () => {
+    const t = await tasks();
+    const first = await completedWithPr(t);
+    await first.c.close();
+    const { c } = await completedWithPr(t, [PR2]);
+    const memory = newMergeWatchMemory();
+    let now = Date.now();
+    const look = watchOf(
+      c,
+      () => "open",
+      () => now,
+    );
+    await settleMergedRuns({ ...look.input, memory });
+    expect(look.counts).toEqual({ readers: 1, closed: 1, asked: 2 });
+    // Within the back-off nothing is read; after it, both runs are asked again.
+    now += 30_000;
+    await settleMergedRuns({ ...look.input, memory });
+    expect(look.counts.asked).toBe(2);
+    now += 31_000;
+    await settleMergedRuns({ ...look.input, memory });
+    expect(look.counts.asked).toBe(4);
+    expect(mergeWatchBackOff(0)).toBe(60_000);
+    expect(mergeWatchBackOff(2 * 3_600_000)).toBe(5 * 60_000);
+    expect(mergeWatchBackOff(2 * 86_400_000)).toBe(30 * 60_000);
+    await c.close();
+  });
+
+  test("f13_a_run_past_the_watch_says_in_its_journal_that_it_is_not_watched_any_more", async () => {
+    const t = await tasks();
+    const { key, runId, c } = await completedWithPr(t);
+    const later = Date.now() + (MERGE_WATCH_DAYS + 1) * 86_400_000;
+    const look = watchOf(
+      c,
+      () => "merged",
+      () => later,
+    );
+    const lines = await settleMergedRuns(look.input);
+    expect(lines).toEqual([
+      `task ${key}: stopped watching the pull requests of run ${runId} after ${MERGE_WATCH_DAYS} days; the task is left as it is`,
+    ]);
+    expect(look.counts.asked).toBe(0);
+    expect((await t.get(key)).state).toBe("progress");
+    const note = (await taskNotes(runId)).at(-1);
+    expect(note).toMatchObject({ what: "commented", prs: [PR] });
+    expect(String(note?.note)).toContain("stopped watching the pull requests");
+    // Not watched any more: the next look does not even ask.
+    const next = watchOf(
+      c,
+      () => "merged",
+      () => later,
+    );
+    expect(await settleMergedRuns(next.input)).toEqual([]);
+    expect(next.counts.readers).toBe(0);
+    await c.close();
+  });
+
+  test("f13_a_run_whose_pull_request_merged_in_the_run_closes_the_task_at_its_end", async () => {
+    const t = await tasks();
+    const key = await t.create();
+    const c = await connect();
+    const runId = (
+      await c.call("pipeline_start", { task: "work", pipeline: "demo", task_key: key })
+    ).body.run_id as string;
+    await (await c.host.open(runId))?.notePluginToolCall({
+      node: "write",
+      attempt: 1,
+      plugin: "github",
+      tool: "pr_status",
+      ok: true,
+      durationMs: 5,
+      effects: { methods: [], wrote: false, pushed: false },
+      result: { pull_request: { ...PR, state: "merged" } },
+    });
+    await finish(c, runId);
+    expect((await t.get(key)).state).toBe("done");
+    await c.close();
   });
 });
 
