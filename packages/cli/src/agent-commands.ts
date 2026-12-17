@@ -363,10 +363,10 @@ function runAgentProblem(entry: SessionListEntry, ref: string): string {
     : state === "exited";
   // A print worker never waits alive: a stop of one found it at work, like any other kill.
   if (mayHaveWaited && entry.status.stoppedVia === "manager" && stoppedByPerson(entry.status)) {
-    return `${head} that a manager stopped: kodel daemon leaves it to you; if it was at a wait and the run still goes, s in kodel tui resumes it after your decision. kodel agent start --resume does not continue it`;
+    return `${head} that a manager stopped: kodel daemon leaves it to you; if it was at a wait and the run still goes, s in kodel tui resumes it after your decision; if the run still works a step, Restart agent in the run's window starts it again there. kodel agent start --resume does not continue it`;
   }
   if (mayHaveWaited && staysAtWait && stoppedByPerson(entry.status)) {
-    return `${head} that you stopped: kodel daemon leaves it to you; if it was at a wait and the run still goes, s in kodel tui resumes it after your decision`;
+    return `${head} that you stopped: kodel daemon leaves it to you; if it was at a wait and the run still goes, s in kodel tui resumes it after your decision; if the run still works a step, Restart agent in the run's window starts it again there`;
   }
   return mayHaveWaited
     ? `${head}: if it ended at a wait and the run still goes, kodel daemon or s in kodel tui resumes it after your decision`

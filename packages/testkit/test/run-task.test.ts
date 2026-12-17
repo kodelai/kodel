@@ -33,11 +33,13 @@ describe("endAction", () => {
     expect(endAction("auto", "completed")).toBe("close");
     expect(endAction("ask", "completed")).toBe("hint");
     expect(endAction("disabled", "completed")).toBe("none");
-    for (const status of ["failed", "canceled"] as const) {
-      expect(endAction("auto", status)).toBe("comment");
-      expect(endAction("ask", status)).toBe("comment");
-      expect(endAction("disabled", status)).toBe("none");
-    }
+    expect(endAction("auto", "failed")).toBe("comment");
+    expect(endAction("ask", "failed")).toBe("comment");
+    expect(endAction("disabled", "failed")).toBe("none");
+    // F10: a canceled run gives its task back to the Backlog.
+    expect(endAction("auto", "canceled")).toBe("reopen");
+    expect(endAction("ask", "canceled")).toBe("reopen");
+    expect(endAction("disabled", "canceled")).toBe("none");
   });
 });
 
@@ -68,13 +70,22 @@ describe("the tie to a tracker with its own status names", () => {
     expect((await get()).status).toBe("Won't Do");
   });
 
-  test("run_task_a_failed_or_canceled_run_adds_a_comment_and_keeps_the_status", async () => {
+  test("run_task_a_failed_run_adds_a_comment_and_keeps_the_status", async () => {
+    const { link, key, get } = await setup();
+    await link.begin(key, RUN, false);
+    expect((await link.end(key, RUN, "failed")).what).toBe("commented");
+    const task = await get();
+    expect(task.state).toBe("progress");
+    expect(task.comment).toBe(`run ${RUN} failed`);
+  });
+
+  test("run_task_f10_a_canceled_run_moves_the_task_to_a_status_of_state_todo", async () => {
     const { link, key, get } = await setup();
     await link.begin(key, RUN, false);
     expect((await link.end(key, RUN, "canceled")).what).toBe("commented");
     const task = await get();
-    expect(task.state).toBe("progress");
-    expect(task.comment).toBe(`run ${RUN} canceled`);
+    expect(task.state).toBe("todo");
+    expect(task.comment).toBe(`run ${RUN} canceled: the task is open again`);
   });
 
   test("run_task_ask_mode_does_not_touch_the_tracker_at_the_end", async () => {

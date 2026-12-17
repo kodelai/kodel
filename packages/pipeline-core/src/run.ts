@@ -808,6 +808,16 @@ export type RunEvent =
       baseCommit?: string;
       /** The branch that commit was taken from, and that the work goes back into. */
       baseBranch?: string;
+      /**
+       * What the agent and the person should know of where the run works: that it goes on with the work of an earlier
+       * run of its task in the task's workspace, say. Only journaled.
+       */
+      workdirNote?: string;
+      /**
+       * The working copy already holds work of an earlier run of the task, from `baseCommit` on: the run's changes are
+       * counted from that commit, not from the files as they were at the start.
+       */
+      earlierWork?: boolean;
       /** The coding agent that drives the run, when the host knows it (`RunState.driverEngine`). */
       driverEngine?: string;
     }
@@ -1183,9 +1193,11 @@ export type RunEvent =
   /** What the tie between the run and its task did (or could not do); only goes to the journal. */
   | {
       type: "task_note";
-      what: "linked" | "restarted" | "closed" | "commented" | "hinted" | "failed";
+      what: "linked" | "restarted" | "closed" | "commented" | "hinted" | "awaits_merge" | "failed";
       task: string;
       note?: string;
+      /** `awaits_merge`: the pull requests the task waits for; `closed` after it: the ones that merged. */
+      prs?: { host: string; repo: string; number: number; url: string }[];
       /** The task had been done and the person allowed starting it again. */
       restarting?: true;
     }
@@ -1657,6 +1669,15 @@ class Machine {
     if (event.specHash === undefined) return false;
     const visit = this.s.active.find((v) => v.node === event.node);
     return event.specHash !== (visit?.spec ?? this.s.specHash);
+  }
+
+  /** The attempt a hand-in names passed already, with the ending it asks for (or it asks for none). */
+  private passedAlready(event: { node: string; attempt?: number; outcome?: string }): boolean {
+    const node = this.s.nodes[event.node];
+    if (node === undefined || node.status !== "passed") return false;
+    if (this.s.active.some((v) => v.node === event.node)) return false;
+    if (event.attempt !== undefined && event.attempt !== node.attempt) return false;
+    return event.outcome === undefined || event.outcome === (node.outcome ?? "passed");
   }
 
   /** The active visit an event is about, or a precise error, or `Repeat` for a duplicate. */
@@ -2605,6 +2626,7 @@ class Machine {
         task: event.task,
         ...(event.note === undefined ? {} : { note: event.note }),
         ...(event.restarting === true ? { restarting: true } : {}),
+        ...(event.prs === undefined ? {} : { prs: event.prs }),
       });
       return;
     }
@@ -2724,6 +2746,16 @@ class Machine {
         this.s.active.some(
           (v) => v.node === event.node && v.attempt === event.attempt && v.suspended === true,
         )
+      ) {
+        throw new Repeat();
+      }
+      // The engine closed the step on its own checks (a pull request current and green) while its agent was still in
+      // its turn, and that closed the run: the agent's own hand-in that follows is the same repeat as in a run that
+      // goes on, not an error, so long as it asks for the ending the step got. A run canceled or failed since says so.
+      if (
+        event.type === "agent_completed" &&
+        this.s.status === "completed" &&
+        this.passedAlready(event)
       ) {
         throw new Repeat();
       }
@@ -3122,6 +3154,12 @@ class Machine {
       ...(origin === undefined || !this.caps.origin ? {} : { origin }),
       ...(event.baseCommit === undefined ? {} : { base_commit: event.baseCommit }),
       ...(event.baseBranch === undefined ? {} : { base_branch: event.baseBranch }),
+      ...(typeof event.workdirNote === "string" && event.workdirNote !== ""
+        ? { workdir_note: event.workdirNote.slice(0, 1_000) }
+        : {}),
+      ...(event.earlierWork === true && event.baseCommit !== undefined
+        ? { earlier_work: true }
+        : {}),
     });
     const needsRunBaseline = this.spec.nodes.some((n) =>
       n.checks.some((c) => this.registry.check(c.kind)?.baseline?.(c.params) === "run"),

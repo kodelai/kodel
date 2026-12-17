@@ -14,6 +14,7 @@ export * from "./dynamic-tools";
 export { nodeNetwork, proxyFor } from "./fetch";
 export * from "./git-source";
 export * from "./host-script";
+export * from "./merge-watch";
 export * from "./oauth";
 export * from "./policies";
 export * from "./pool";

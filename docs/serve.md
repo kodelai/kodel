@@ -24,7 +24,9 @@ and a run at a gate resumes after your decision.
 Each task source has an `autostart` of its own besides (`docs/plugins.md`, "Policies"): `off`, `all`, or a condition on
 the task's labels and status, kept by the node and changed only by you. A task its source's `autostart` does not take
 is not started, whatever this block says, and stays in the backlog for you to start by hand. The local tracker starts
-every task by default, a plugin's tracker none. It adds to the approval rule below; it never replaces it.
+every task by default, a plugin's tracker none. It adds to the approval rule below; it never replaces it. A source's
+`autostart` alone starts nothing: a `serve.start` rule must take the task too. With `start: []` the node says once that
+no task starts on its own, and a card of the Backlog says `no serve.start rule: start it by hand`.
 
 The node prints one plain, redacted line per event, prefixed with the project's id, and is meant to be run by a
 service manager (`docs/daemon.md`). The serve work needs tasks (`docs/tasks.md`) and the same things a worker started from the

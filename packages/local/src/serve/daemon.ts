@@ -515,9 +515,23 @@ export interface ServeQueueView {
   };
 }
 
+/** Why the project's rules start no task on their own, or nothing when a rule may. */
+function noRuleOf(serve: ServeConfig): string | undefined {
+  if (serve.no_rule !== undefined) return serve.no_rule;
+  return serve.start.length === 0
+    ? "serve.start is [] in .kodel/config.yaml: tasks are started by hand"
+    : undefined;
+}
+
+/** A card's mark when the project has no `serve.start` rule: a source's autostart alone starts nothing. */
+const NO_RULE_CARD = "no serve.start rule: start it by hand";
+
 export type ServeCycleResult =
-  /** `blocked`: why no start can be made in this environment (the last preflight), when one cannot. */
-  | { kind: "active"; blocked?: string; queue?: ServeQueueView }
+  /**
+   * `blocked`: why no start can be made in this environment (the last preflight), when one cannot. `no_rule`: why the
+   * project's rules start no task on their own (no `serve.start` rule, or `start: []`): then only a person starts one.
+   */
+  | { kind: "active"; blocked?: string; no_rule?: string; queue?: ServeQueueView }
   | { kind: "idle"; reason: string }
   | { kind: "restart"; reason: string }
   /** The record is no longer this daemon's: it stops, and a restart does not fix that. */
@@ -730,6 +744,27 @@ async function trustStamp(
   return hash.digest("hex").slice(0, 16);
 }
 
+/**
+ * Lines that stay true for as long as the config does (a key that is no longer read), said once for each project's
+ * config and text in this process: the node builds a project's serve again on every change of its settings, and a
+ * new serve that said them again filled the log with one line.
+ */
+const saidInProcess = new Set<string>();
+function sayOncePerProcessWith(say: (line: string) => void, storeRoot: string, line: string): void {
+  const key = `${storeRoot}\0${line}`;
+  if (saidInProcess.has(key)) return;
+  saidInProcess.add(key);
+  say(line);
+}
+/** Forget what a project was told once: its config no longer has the keys, so their return is said again. */
+function unsayInProcess(storeRoot: string): void {
+  for (const key of saidInProcess) if (key.startsWith(`${storeRoot}\0`)) saidInProcess.delete(key);
+}
+/** For tests: what was said once in this process is said again. */
+export function resetSaidOncePerProcess(): void {
+  saidInProcess.clear();
+}
+
 export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
   const now = deps.now ?? Date.now;
   const load = deps.loadConfig ?? loadConfig;
@@ -740,6 +775,8 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     return deps.redact === undefined ? once : deps.redact(once);
   };
   const say = (line: string) => deps.log(clean(line));
+  const sayOncePerProcess = (storeRoot: string, line: string) =>
+    sayOncePerProcessWith(say, storeRoot, line);
   const caller: Caller = { name: CALLER, version: deps.version };
   const started = now();
   const slots =
@@ -795,6 +832,18 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         result: { ok: true; note?: string } | { ok: false; reason: string; command?: string };
       }
     | undefined;
+  /**
+   * The cycle whose plan asked the environment, by its number: a refusal of an earlier one is not this cycle's reason.
+   * A cycle that starts nothing (a pause, no rule, no task) does not ask, and a refusal it kept would stay on the board
+   * after its cause was gone.
+   */
+  let checkedIn: number | undefined;
+  let cycleNo = 0;
+  /** The environment's refusal, when this cycle asked for it. */
+  const refusalNow = () =>
+    preflight !== undefined && !preflight.result.ok && checkedIn === cycleNo
+      ? preflight.result
+      : undefined;
   /** Lines said once per change of a condition outside the plan (idle, a failed write, a start's environment). */
   const said = new Map<string, string>();
   const sayOnChange = (topic: string, line: string | undefined) => {
@@ -899,6 +948,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       if (result.ok && notes.length > 0) result = { ok: true, note: notes.join("; ") };
       preflight = { at, key, result };
     }
+    checkedIn = cycleNo;
     // What the launcher only remarks on (a config git does not track, a trust it cannot tell): said once.
     sayOnChange("preflight-note", preflight.result.ok ? preflight.result.note : undefined);
     return preflight.result.ok
@@ -1683,6 +1733,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     signal?: AbortSignal,
     options: { hold?: () => string | undefined } = {},
   ): Promise<ServeCycleResult> => {
+    cycleNo += 1;
     const at = now();
     if (lastCycleAt !== undefined && at - lastCycleAt > GAP_MS) quietFrom = at;
     lastCycleAt = at;
@@ -1710,7 +1761,8 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     const hold = options.hold?.() ?? launchHoldNow(at);
     sayOnChange("hold", hold === undefined ? undefined : `no task is started: ${hold}`);
     sayOnChange("no_rule", config.serve.no_rule);
-    sayOnChange("moved", config.moved === undefined ? undefined : movedWords(config.moved));
+    if (config.moved !== undefined) sayOncePerProcess(deps.storeRoot, movedWords(config.moved));
+    else unsayInProcess(deps.storeRoot);
     let input: Awaited<ReturnType<typeof gather>>;
     let placed: Awaited<ReturnType<typeof placedPlan>>;
     try {
@@ -1811,12 +1863,13 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         max_open: plan.counts.max_open,
       },
     });
-    const blocked =
-      preflight !== undefined && !preflight.result.ok ? preflight.result.reason : undefined;
+    const blocked = refusalNow()?.reason;
+    const noRule = noRuleOf(config.serve);
     return (
       refusedBy(refused) ?? {
         kind: "active",
         ...(blocked === undefined ? {} : { blocked }),
+        ...(noRule === undefined ? {} : { no_rule: noRule }),
         queue: queueView(plan, config.serve),
       }
     );
@@ -2006,15 +2059,10 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
             max_open: plan.counts.max_open,
           }
         : undefined;
-    const why =
-      plan.blocked ??
-      serve.no_rule ??
-      (serve.start.length === 0
-        ? "serve.start is [] in .kodel/config.yaml: tasks are started by hand"
-        : undefined);
+    const why = plan.blocked ?? noRuleOf(serve);
     const queue = lastQueue === undefined ? undefined : queueBoard(lastQueue, plan);
     // The command that fixes a start the environment refuses, only in the one shape the launcher may give it.
-    const refusal = preflight !== undefined && !preflight.result.ok ? preflight.result : undefined;
+    const refusal = refusalNow();
     const command =
       refusal?.command !== undefined && FIX_COMMAND.test(refusal.command)
         ? { command: refusal.command }
@@ -2067,11 +2115,16 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       };
     });
     const queued = new Set(members.map((m) => m.key));
+    const rulesNone = q.context.start.length === 0 ? NO_RULE_CARD : undefined;
     const whyNotOf: Record<string, string> = {};
     for (const task of q.tasks) {
       if (queued.has(task.key) || openRunOf(q.runs, task.key) !== undefined) continue;
       const why = whyNot(task, q.record, q.context);
-      if (why !== undefined) whyNotOf[task.key] = whyNotWords(why);
+      // With no rule at all the card names the block to write, not only that none takes it (F2 of the GitHub e2e).
+      if (why !== undefined) {
+        whyNotOf[task.key] =
+          why.why === "no_rule" && rulesNone !== undefined ? rulesNone : whyNotWords(why);
+      }
     }
     return {
       members,

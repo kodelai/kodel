@@ -72,6 +72,8 @@ import {
   sentBackMark,
   shortQuote,
 } from "./review-model";
+import { PullRequestChips, RunPanelViews, useRunViews } from "./run-views";
+import { RestartButton } from "./start";
 import {
   agentStateWord,
   agentStoppedWords,
@@ -1436,6 +1438,8 @@ function AgentPin(props: {
   agent: AgentView;
   canCancel: boolean;
   onCancel: () => void;
+  /** Where the node can start the agent again (`canRestartAgent`); absent: the button says it cannot. */
+  restart?: { runId: string; project: string; notify: (text: string, ok: boolean) => void };
   /** The cancel of the run, once pressed. */
   children?: ComponentChildren;
 }) {
@@ -1455,7 +1459,9 @@ function AgentPin(props: {
         {agent.engine ? ` · ${agent.engine}` : ""}
       </div>
       <div class="tf-pin-acts">
-        <span class="tf-note">Restarting an agent needs a newer node.</span>
+        {props.restart === undefined ? (
+          <span class="tf-note">Restarting an agent needs a newer node.</span>
+        ) : null}
         <button
           type="button"
           class="ws-btn danger"
@@ -1464,15 +1470,25 @@ function AgentPin(props: {
         >
           Cancel run
         </button>
-        <button
-          type="button"
-          class="ws-btn primary"
-          id="tf-agent-restart"
-          disabled
-          title="This node cannot restart a run's agent yet"
-        >
-          Restart agent
-        </button>
+        {props.restart === undefined ? (
+          <button
+            type="button"
+            class="ws-btn primary"
+            id="tf-agent-restart"
+            disabled
+            title="This node cannot restart a run's agent yet"
+          >
+            Restart agent
+          </button>
+        ) : (
+          // The agent starts again on this step, in a new conversation told to go on with the run (F8).
+          <RestartButton
+            runId={props.restart.runId}
+            project={props.restart.project}
+            notify={props.restart.notify}
+            class="ws-btn primary"
+          />
+        )}
       </div>
       {props.children}
     </div>
@@ -1742,6 +1758,7 @@ export function RunPanel(props: {
   const changes = useMemo(() => runChangesOf(detail), [detail]);
   const arts = useMemo(() => (run ? artifactsOf(run) : []), [run]);
   const time = useMemo(() => (run ? timeOf(run, now) : undefined), [run, now]);
+  const pv = useRunViews(runId, project, run === undefined ? undefined : live);
 
   if (!run || !time) {
     return (
@@ -1781,6 +1798,7 @@ export function RunPanel(props: {
         <h3>Steps</h3>
         <Rail items={rail} onGo={go} />
       </section>
+      <RunPanelViews views={pv.views} {...(pv.error === undefined ? {} : { error: pv.error })} />
       <section class="tf-sec">
         <h3>Changes</h3>
         <ChangedFiles at={{ project, runId }} changes={changes} id="tf-files" />
@@ -1941,6 +1959,8 @@ export function TaskFeedScreen(props: {
   const [commentsTick, setCommentsTick] = useState(0);
   const detail = useDetail(project, runId, `${stepsKey}|${reportsKey(view)}|${commentsTick}`);
   const known = useMemo(() => (run ? artifactsOf(run) : []), [run]);
+  // The run's pull requests, named in the head: the person sees their state without opening the panel.
+  const pv = useRunViews(runId, project, run === undefined ? undefined : live);
 
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [tech, setTech] = useTech();
@@ -2122,6 +2142,7 @@ export function TaskFeedScreen(props: {
         {title}
       </h1>
       {taskKey ? <span class="tf-key">{taskKey}</span> : null}
+      <PullRequestChips views={pv.views} />
       <span class="ws-sp" />
       {sub ? (
         <span class="ws-faint tf-small tf-sub" title={sub}>
@@ -2342,6 +2363,9 @@ export function TaskFeedScreen(props: {
               agent={agent}
               canCancel={cancelable && canceling === undefined}
               onCancel={() => setCanceling({ step: "reason", reason: "" })}
+              {...(data.me?.canRestartAgent === true
+                ? { restart: { runId, project, notify: data.notify } }
+                : {})}
             >
               {canceling ? (
                 <CancelFlow

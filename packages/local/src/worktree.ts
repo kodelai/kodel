@@ -45,6 +45,8 @@ export interface Workdir {
   baseBranch?: string;
   /** The node's record of the folder (TASK-WS), when the provider keeps records. */
   workspace?: string;
+  /** The folder already holds work of an earlier run of the task, from `base` on: it counts as the new run's. */
+  earlierWork?: boolean;
 }
 
 /** Where a provider keeps the node's records of the folders it makes (TASK-WS). */
@@ -234,17 +236,66 @@ export class GitWorktreeProvider implements WorkdirProvider {
       if (repo === undefined) continue;
       const taken = await joinWorkspace(this.records.stateBase, record.id, user, undefined, record);
       if (taken === undefined) continue;
-      const base = await readHead(record.path);
+      const branch = repo.branch.replace(/^refs\/heads\//, "");
+      const head = await readHead(record.path);
+      // The run goes on with the work of the task's earlier runs: its changes count from where the workspace began,
+      // so what they did is this run's too (a `diff` check, the files at a gate), and the run says so.
+      const began = await this.workBegan(record.path, repo.base_commit, head);
+      const base = began?.base ?? head;
+      const baseBranch = this.records.baseBranch;
       return {
         path: record.path,
         created: false,
-        branch: repo.branch.replace(/^refs\/heads\//, ""),
+        branch,
         workspace: record.id,
-        note: `the run works in the workspace of task ${task} (${record.id}), on its branch`,
+        note:
+          began === undefined
+            ? `the run works in the workspace of task ${task} (${record.id}), on its branch`
+            : `the run goes on with the work of an earlier run of task ${task}: it works in the task's workspace (${record.id}) on its branch ${branch}, which holds ${began.what} since ${began.base.slice(0, 12)}. That work is this run's too: the run's changes count from ${began.base.slice(0, 12)}. Read it before you change anything.`,
         ...(base === undefined ? {} : { base }),
+        ...(began === undefined || baseBranch === undefined ? {} : { baseBranch }),
+        ...(began === undefined ? {} : { earlierWork: true }),
       };
     }
     return undefined;
+  }
+
+  /**
+   * The work a task's workspace already holds: the commits on its branch since the commit it was made from, and the
+   * changes not committed. `undefined` when it holds none, or the commit it was made from is not under its head.
+   */
+  private async workBegan(
+    path: string,
+    base: string | undefined,
+    head: string | undefined,
+  ): Promise<{ base: string; what: string } | undefined> {
+    if (base === undefined || head === undefined || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(base))
+      return undefined;
+    const onIt = await git(["merge-base", "--is-ancestor", base, head], path).then(
+      () => true,
+      () => false,
+    );
+    if (!onIt) return undefined;
+    const commits =
+      base === head
+        ? 0
+        : Number(
+            (
+              await git(["rev-list", "--count", `${base}..${head}`], path).catch(() => ({
+                stdout: "0",
+              }))
+            ).stdout.trim(),
+          ) || 0;
+    const dirty = await git(["status", "--porcelain", "--untracked-files=normal"], path).then(
+      (r) => r.stdout.trim() !== "",
+      () => false,
+    );
+    if (commits === 0 && !dirty) return undefined;
+    const parts = [
+      ...(commits === 0 ? [] : [`${commits} commit${commits === 1 ? "" : "s"}`]),
+      ...(dirty ? ["changes not committed"] : []),
+    ];
+    return { base, what: parts.join(" and ") };
   }
 
   /** The workspace of clones of this project a folder lies in, as a folder to reuse. */

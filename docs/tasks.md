@@ -290,7 +290,18 @@ Say which task a run is for ("work on KDL-7K3Q through the pipeline") and the ag
    `progress` and adds a comment ("started by run ..."). The key is kept in the run's state
    (`taskKey`), and `kodel status <run>` and `kodel report <run>` show it.
 2. **When the run completes** the engine moves the task to the state `done` and comments with the run id.
-   A run that fails or is canceled leaves the status alone and only adds a comment.
+   A run that fails leaves the status alone and only adds a comment. A run that is canceled moves the task back to a
+   status of the state `todo` ("run ... canceled: the task is open again"), so the board shows it in the Backlog with
+   Start on its card, not "in progress" with nothing at work. A run whose code-host step
+   (`github.pr`, say) left its pull request open or in draft has not put its work in the base yet: the task stays in
+   `progress` with a comment that names the pull request ("the task closes when it merges"), and the journal a
+   `task_link` line `awaits_merge`. The node asks the code host about those pull requests, every minute in the first
+   hour after the run, every 5 minutes in its first day and every 30 minutes after that, for 30 days. It settles the
+   task only when none of them is open any more (a closed one that is reopened is watched again): when one merged
+   the task is closed, as `tasks.on_run.mode` would have closed it at the end of the run (`ask` leaves it to you with
+   a comment); when they were all closed without a merge the task goes back to a `todo` status, as for a canceled
+   run. After 30 days the node stops asking, and the run's journal says so with a `task_link` line. A pull request the run saw merged before it
+   completed closes the task at the end as usual.
 3. The status is chosen by **state**, not by name: the engine takes the tracker's status whose state is
    `progress` or `done` (and, where the tracker lists the moves allowed, one of those). The run is tied
    to the task however it ends: when you approve the last gate with `kodel gate`, the task is closed
@@ -300,8 +311,8 @@ Say which task a run is for ("work on KDL-7K3Q through the pipeline") and the ag
 
 | Mode | At the start | At the end |
 |---|---|---|
-| `auto` (default) | attaches the run, `progress` | `done`; a comment when the run fails or is canceled |
-| `ask` | the same | nothing: the agent is told to ask you whether to close the task and does it with `task_update` if you agree |
+| `auto` (default) | attaches the run, `progress` | `done` (when its pull request merges, if it left one open); `todo` when the run is canceled; a comment when it fails |
+| `ask` | the same | nothing when it completes: the agent is told to ask you whether to close the task and does it with `task_update` if you agree; `todo` when the run is canceled |
 | `disabled` | nothing; `pipeline_start` has no `task_key` | nothing |
 
 The engine moves a status only in a source whose `transition` is `agent` (see "Who may create and move"). In any

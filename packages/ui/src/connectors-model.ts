@@ -6,6 +6,7 @@ import type {
   ConnectorEntryView,
   ConnectorProbeView,
   NodeConnectorView,
+  PluginPermissionView,
   ProjectConnectorView,
 } from "@kodel-ai/node-client";
 
@@ -223,3 +224,26 @@ export const missingSecrets = (c: ProjectConnectorView): string[] =>
         .split(/,\s*/)
         .filter((n) => n !== "")
     : [];
+
+/**
+ * What a plugin connector's code may do, as the person approves it: the permission lines of plugin api 2, or for
+ * api 1 the hosts it says it talks to; a plugin that talks to no host says so.
+ */
+export function pluginMayDo(
+  plugin: NonNullable<ConnectorProbeView["plugin"]>,
+): PluginPermissionView[] {
+  const lines: PluginPermissionView[] =
+    plugin.permissions ??
+    plugin.talks_to.map((host) => ({
+      key: `network:${host}`,
+      kind: "network",
+      text: host === "**" ? "Talks to any public host" : `Talks to ${host}`,
+      risk: host === "**" ? "high" : "normal",
+    }));
+  return lines.some((l) => l.kind === "network")
+    ? lines
+    : [
+        { key: "network:none", kind: "network", text: "Talks to no host", risk: "normal" },
+        ...lines,
+      ];
+}

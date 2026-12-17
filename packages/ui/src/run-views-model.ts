@@ -130,3 +130,74 @@ export function sectionOf(view: RunPluginView): SectionView {
       "No pull request yet: the run's pull request step opens one, and it shows here with its CI.",
   };
 }
+
+/** How often the sections of a run that goes on are read again: CI moves meanwhile. */
+export const VIEWS_LIVE_MS = 15_000;
+/**
+ * How often they are read once the run is over, while a pull request of it is still open: a merge or a close on the
+ * code host shows without a reload. The node keeps the host's answers for half a minute, so a shorter wait would read
+ * the same answer again.
+ */
+export const VIEWS_AFTER_MS = 30_000;
+
+/** Whether a pull request can still change on the code host: a merged or closed one stays as it is. */
+export const prOpen = (pr: PullRequestCard): boolean => pr.state === "open" || pr.state === "draft";
+
+/**
+ * When the sections are read again, or never (`undefined`): while the run goes, and after it while one of its pull
+ * requests is open. A read that failed (`views` absent) is tried again at the slower pace.
+ */
+export function viewsRefreshMs(
+  views: RunPluginView[] | undefined,
+  live: boolean,
+): number | undefined {
+  if (live) return VIEWS_LIVE_MS;
+  if (views === undefined) return VIEWS_AFTER_MS;
+  return views.some((v) => v.data.pull_requests.some(prOpen)) ? VIEWS_AFTER_MS : undefined;
+}
+
+/** A pull request in the head of a run's feed: its number and the one word that matters most now. */
+export interface PullRequestChip {
+  key: string;
+  /** `#12`. */
+  label: string;
+  word: string;
+  tone: Tone;
+  /** The whole line on hover: `acme/app #12 · Open · CI passing`. */
+  title: string;
+  url?: string;
+}
+
+/** The chip of a pull request: merged or closed says so; an open one says its CI when that is red or running. */
+export function prChip(pr: PullRequestCard): PullRequestChip {
+  const row = pullRequestRow(pr);
+  const state = stateBadge(pr);
+  const ci = ciBadge(pr);
+  const lead =
+    prOpen(pr) && (pr.ci.state === "failing" || pr.ci.state === "pending")
+      ? { word: ci.tone === "bad" ? "CI failing" : "CI running", tone: ci.tone }
+      : state;
+  return {
+    key: row.key,
+    label: `#${pr.number}`,
+    word: lead.word,
+    tone: lead.tone,
+    title: [row.label, ...row.badges.map((b) => b.word)].join(" · "),
+    ...(row.url === undefined ? {} : { url: row.url }),
+  };
+}
+
+/** Every pull request of a run's sections, once each, for the head of its feed. */
+export function prChips(views: RunPluginView[] | undefined): PullRequestChip[] {
+  const seen = new Set<string>();
+  const out: PullRequestChip[] = [];
+  for (const v of views ?? []) {
+    for (const pr of v.data.pull_requests) {
+      const chip = prChip(pr);
+      if (seen.has(chip.key)) continue;
+      seen.add(chip.key);
+      out.push(chip);
+    }
+  }
+  return out;
+}

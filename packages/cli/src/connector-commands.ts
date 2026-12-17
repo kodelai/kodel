@@ -27,8 +27,9 @@ import {
   servedToolNameProblem,
   toolSourceKindOf,
 } from "@kodel-ai/pipeline-core";
-import { PLUGIN_VERSION_REF } from "@kodel-ai/pipeline-core/plugins";
+import { networkHosts, PLUGIN_VERSION_REF, permissionLines } from "@kodel-ai/pipeline-core/plugins";
 import type { Command } from "commander";
+import { permissionText } from "./plugin-commands";
 
 /** The person's commands of `kodel connector` (`human-only.ts`); `ls`, `tools` and `doctor` are the agent's. */
 export const CONNECTOR_HUMAN_COMMANDS = [
@@ -369,7 +370,10 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
         ctx.out(
           `  reads      ${m.env.length === 0 ? "no variable" : `${m.env.join(", ")} (secrets of the project or the node)`}\n`,
         );
-        ctx.out(`  talks to   ${m.network.length === 0 ? "no host" : m.network.join(", ")}\n`);
+        const hosts = networkHosts(m);
+        ctx.out(`  talks to   ${hosts.length === 0 ? "no host" : hosts.join(", ")}\n`);
+        // Api 2: what it may do besides, line by line, as `kodel plugin trust` shows it.
+        if (m.permissions !== undefined) ctx.out(`  may do\n${permissionText(permissionLines(m))}`);
       }
       if (before !== undefined && before.config !== config) {
         ctx.out("  changed since the last approval: how it is reached\n");

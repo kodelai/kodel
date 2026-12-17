@@ -1056,7 +1056,8 @@ describe("task_9pns the start through a real host", () => {
     const first = await opts.startTask?.(key, "one");
     const run = (await h.open(first?.runId ?? "")) as LocalRun;
     await run.cancel();
-    expect(await taskOf(key)).toMatchObject({ status: "progress" });
+    // A canceled run gives its task back to the Backlog (F10 of the GitHub e2e).
+    expect(await taskOf(key)).toMatchObject({ status: "todo" });
     const second = await opts.startTask?.(key, "one");
     expect(second?.ok).toBe(true);
     expect(second?.runId).not.toBe(first?.runId);

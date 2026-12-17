@@ -322,6 +322,8 @@ export interface QueueHead {
   projects?: { id: string; why: string; paused: boolean }[];
   /** A problem that stops the starts, for the banner over the board: what happened and what to do (TASK-NBWQ). */
   problem?: StopProblem;
+  /** On the board of every project: the one project whose problem the banner says. */
+  problem_project?: string;
 }
 
 /** Why the starts stop, in the board's words: one short line for the lane, the whole of it and what to do for its banner. */
@@ -333,6 +335,8 @@ export interface StopProblem {
    * piece of its sentence), or start past an engine's limit.
    */
   action?: { kind: "resume" } | { kind: "command"; command: string } | { kind: "pass_limit" };
+  /** The node's Readiness page says more: the environment refuses the start (an engine not signed in, not found). */
+  readiness?: boolean;
 }
 
 const two = (n: number): string => String(n).padStart(2, "0");
@@ -397,6 +401,7 @@ export function stopProblem(a: AutostartView, now: number = Date.now()): StopPro
           : "Cannot start tasks",
     long: why,
     ...(command === undefined ? {} : { action: { kind: "command", command } }),
+    ...(stop?.kind === "blocked" || signIn !== null ? { readiness: true } : {}),
   };
 }
 
@@ -447,9 +452,14 @@ export function queueHead(projects: readonly BoardProject[], all: boolean): Queu
     ];
     const lines = projects.map((p) => `${p.id}: ${p.why}`);
     const [one] = lines;
+    // One project that a problem stops: its banner over the board says why in full, as on that project's board.
+    const only = stopped.length === 1 && full.length === 0 ? stopped[0] : undefined;
+    const problem =
+      only !== undefined && only.a.paused === undefined ? stopProblem(only.a) : undefined;
     return {
       target: { scope: "node" },
       paused: false,
+      ...(problem === undefined || only === undefined ? {} : { problem, problem_project: only.id }),
       ...(one === undefined
         ? {}
         : {

@@ -7,7 +7,7 @@
 import { z } from "zod";
 import { stableJson } from "../canonical";
 import { KodelError } from "../errors";
-import { MAX_OFF_KEYS } from "./grants";
+import { MAX_OFF_KEYS, networkHosts } from "./grants";
 import type { PluginManifest } from "./manifest";
 import { manifestSurfaces } from "./manifest";
 import { POLICY_KEYS } from "./policies";
@@ -263,7 +263,7 @@ export function trustSummary(input: {
     surfaces: manifestSurfaces(m),
     reads: [...m.env],
     credentials: [...m.credentials],
-    talks_to: [...m.network],
+    talks_to: networkHosts(m),
     receives: [],
     options: input.options,
     source: input.source,
@@ -441,11 +441,18 @@ export function parsePluginRef(text: string): PluginRef {
   }
   const v = (raw as { v?: unknown } | null)?.v;
   if (typeof v === "number" && v > PLUGIN_REF_VERSION) {
-    throw new KodelError("UNSUPPORTED_FORMAT", `the ref record of a plugin of version ${v}: upgrade kodel`);
+    throw new KodelError(
+      "UNSUPPORTED_FORMAT",
+      `the ref record of a plugin of version ${v}: upgrade kodel`,
+    );
   }
   const parsed = pluginRefSchema.safeParse(raw);
   if (!parsed.success) {
-    throw new KodelError("UNSUPPORTED_FORMAT", "the ref record of a plugin cannot be read", parsed.error.issues);
+    throw new KodelError(
+      "UNSUPPORTED_FORMAT",
+      "the ref record of a plugin cannot be read",
+      parsed.error.issues,
+    );
   }
   return parsed.data;
 }

@@ -92,6 +92,7 @@ import {
   type NextStepRequest,
   type NodeHandler,
   nextStep,
+  type OpenPullRequest,
   type OutputRef,
   onlyForeignInVisit,
   type PendingChange,
@@ -156,6 +157,7 @@ import {
 import {
   type CallEffects,
   isAction,
+  journaledPullRequests,
   PLUGIN_STEP_CHECK,
   pluginOfKind,
   pluginText,
@@ -170,6 +172,7 @@ import {
   readWorkdirFile,
   typeProblem,
 } from "./attachments";
+import { tokenRemote } from "./code-runner";
 import { type CommandOptions, type CommandResult, runCommand } from "./command";
 import { loadAgentHints, loadConfig, type WorktreeConfig } from "./config";
 import { configEngineResolver, launchHash, literalRules } from "./engines";
@@ -202,6 +205,7 @@ import {
   repoPrefix,
   type Snapshotter,
 } from "./git";
+import { githubToken } from "./github-credential";
 import {
   type AgentLogEntry,
   type AgentReport,
@@ -227,6 +231,7 @@ import {
 } from "./plugins/step-runner";
 import type { PluginSteps } from "./plugins/steps";
 import { ensureProjectIdentity, newUuid, readProjectIdentity } from "./project-identity";
+import { projectRemote } from "./project-remote";
 import {
   addRepositoryToWorkspace,
   clonesOf,
@@ -235,6 +240,7 @@ import {
 } from "./project-repositories";
 import { readAgentLimits } from "./project-settings";
 import { realPath } from "./real-path";
+import { RebasedSnapshotter } from "./rebased-snapshotter";
 import {
   builtinReviewerCommand,
   copyOfTree,
@@ -265,6 +271,7 @@ import { resolveBase, type StoragePlace, scrubHome } from "./storage-paths";
 import { artifactFileName, FileStore, META_VERSION, type RunMeta } from "./store";
 import { projectTaskMoves } from "./tasks/move-store";
 import { ToolCallsWriter } from "./tool-calls";
+import { upstreamFor } from "./upstream";
 import { UsageWriter } from "./usage";
 import { mirrorOf, REPO_NAME } from "./workspace-clones";
 import { workspaceHead, workspaceHeads } from "./workspace-heads";
@@ -390,6 +397,21 @@ export function pullRequestsOf(
     }
   }
   return out;
+}
+
+/**
+ * The pull requests a run's journal last saw open or in draft, as its plugins' tools answered them (a code-host step
+ * such as `github.pr`): the work of the run is not in its base until they merge.
+ */
+export function openPullRequestsOf(journal: readonly JournalRecord[]): OpenPullRequest[] {
+  const plugins = new Set<string>();
+  for (const r of journal) {
+    if (r.event === "plugin_call" && typeof r.plugin === "string") plugins.add(r.plugin);
+  }
+  return [...plugins]
+    .flatMap((plugin) => journaledPullRequests(journal, plugin))
+    .filter((card) => card.state === "open" || card.state === "draft")
+    .map((card) => ({ host: card.host, repo: card.repo, number: card.number, url: card.url }));
 }
 
 /** What an agent may ask of the checks of its run's head (`pipeline_ci_logs`, `pipeline_ci_rerun`). */
@@ -1419,6 +1441,8 @@ export class LocalHost {
           ...(options.origin === undefined ? {} : { origin: options.origin }),
           ...(baseCommit === undefined ? {} : { baseCommit }),
           ...(baseBranch === undefined ? {} : { baseBranch }),
+          ...(workdir?.note === undefined ? {} : { workdirNote: workdir.note }),
+          ...(workdir?.earlierWork === true ? { earlierWork: true } : {}),
         });
         if (!result.ok) throw result.error;
         return { run, reused: false, terminal: false, ...(workdir ? { workdir } : {}) };
@@ -1779,7 +1803,43 @@ export class LocalRun {
     const stateBase = this.host.nodeStateBase();
     const record = workspaceOfFolder(stateBase, cwd);
     if (record?.isolation === "clone") return new MultiSnapshotter(stateBase, record);
-    return new GitSnapshotter(cwd);
+    return this.rebased(new GitSnapshotter(cwd), cwd);
+  }
+
+  /**
+   * The run's changes leave out what its base branch changed after the run began, once the agent brought the run's
+   * branch up to date with it (`rebased-snapshotter.ts`): read against the base as the remote has it, never against a
+   * ref of the run's repository.
+   */
+  private async rebased(inner: Snapshotter, cwd: string): Promise<Snapshotter> {
+    const state = await this.state();
+    const baseBranch = state.baseBranch;
+    const journal = await this.host.store.readJournal(this.runId).catch(() => []);
+    const base = journal.find((r) => r.event === "run_started")?.base_commit;
+    if (baseBranch === undefined || typeof base !== "string") return inner;
+    const env = this.host.options.environment ?? process.env;
+    const root = this.host.options.root;
+    const credential = this.host.options.pluginSteps?.credential;
+    const stateBase = this.host.nodeStateBase();
+    return new RebasedSnapshotter(inner, async () => {
+      const head = await readHead(cwd);
+      if (head === undefined || head === base) return undefined;
+      const url = await projectRemote(root, env);
+      if (url === undefined) return undefined;
+      const token = tokenRemote(url)
+        ? ((await credential?.("github")) ?? (await githubToken(stateBase).catch(() => undefined)))
+        : undefined;
+      const upstream = await upstreamFor({
+        cwd,
+        base,
+        baseBranch,
+        head,
+        url,
+        ...(token === undefined ? {} : { token }),
+        now: () => this.host.clock(),
+      });
+      return upstream === undefined ? undefined : { base, fork: upstream.fork, raw: upstream.raw };
+    });
   }
 
   async state(): Promise<RunState> {
@@ -2863,12 +2923,17 @@ export class LocalRun {
     try {
       const link = await this.host.taskLink();
       if (!link) return;
-      const out = await link.end(key, this.runId, status);
+      const open =
+        status === "completed"
+          ? openPullRequestsOf(await this.host.store.readJournal(this.runId))
+          : [];
+      const out = await link.end(key, this.runId, status, open);
       await this.apply({
         type: "task_note",
         what: out.what,
         task: key,
         ...(out.note === undefined ? {} : { note: out.note }),
+        ...(out.what === "awaits_merge" ? { prs: open } : {}),
       });
     } catch {
       // The tracker is not the run's business: what could not be noted is only lost from the journal.
@@ -2938,13 +3003,36 @@ export class LocalRun {
       const snapshotter = await this.snapshotter();
       if (!(await snapshotter.isRepo())) return;
       if ((await store.readSnapshots(this.runId)).run !== undefined) return; // a check took it
-      await store.writeSnapshot(this.runId, "run", await snapshotter.snapshot());
+      await this.writeRunBaseline(snapshotter, await snapshotter.snapshot());
     } catch (error) {
       // Kept in snapshots.json and shown at the gate, like the failure of any other snapshot.
       await store
         .writeSnapshot(this.runId, "run!", this.changesErrorText(error))
         .catch(() => undefined);
     }
+  }
+
+  /**
+   * Keep the baseline of the whole run. A run that goes on with the work of an earlier run of its task (in the task's
+   * workspace) counts its changes from the commit that work began at, so that work is not "nothing changed": its
+   * baseline is that commit's files, and the files as they were at the start are kept as `start`.
+   */
+  private async writeRunBaseline(snapshotter: Snapshotter, tree: string): Promise<void> {
+    const { store } = this.host;
+    const journal = await store.readJournal(this.runId).catch(() => []);
+    const started = journal.find((r) => r.event === "run_started");
+    const base = started?.base_commit;
+    if (
+      started?.earlier_work === true &&
+      typeof base === "string" &&
+      snapshotter.snapshotOfCommit
+    ) {
+      const work = await snapshotter.snapshotOfCommit(base);
+      await store.writeSnapshot(this.runId, "start", tree);
+      await store.writeSnapshot(this.runId, "run", work);
+      return;
+    }
+    await store.writeSnapshot(this.runId, "run", tree);
   }
 
   /**
@@ -3158,11 +3246,27 @@ export class LocalRun {
       // Kept in snapshots.json and shown at the gate: git's text is history, so it is redacted.
       failure = this.changesErrorText(error);
     }
-    for (const { key, gate } of keys) {
+    // The run's baseline first: a step's own baseline taken before the run changed anything is the run's (a run that
+    // goes on with earlier work counts it in its first step too).
+    const ordered = [...keys].sort((a, b) => Number(b.key === "run") - Number(a.key === "run"));
+    for (const { key, gate } of ordered) {
       // A gate in a directory without git keeps nothing: it says so (`no_repo`), not "unavailable".
       if (gate && repo === false) continue;
-      if (tree !== undefined) {
-        await store.writeSnapshot(this.runId, key, tree).catch(() => undefined);
+      if (tree !== undefined && key === "run" && !gate) {
+        try {
+          await this.writeRunBaseline(await this.snapshotter(), tree);
+        } catch (error) {
+          await store
+            .writeSnapshot(this.runId, "run!", this.changesErrorText(error))
+            .catch(() => undefined);
+        }
+      } else if (tree !== undefined) {
+        const kept =
+          !gate && (key.startsWith("visit:") || key.startsWith("attempt:"))
+            ? await store.readSnapshots(this.runId).catch(() => ({}) as Record<string, string>)
+            : undefined;
+        const asRun = kept?.start === tree && kept.run !== undefined ? kept.run : tree;
+        await store.writeSnapshot(this.runId, key, asRun).catch(() => undefined);
       } else if (failure !== undefined) {
         await store.writeSnapshot(this.runId, `${key}!`, failure).catch(() => undefined);
       }
@@ -5439,6 +5543,49 @@ export class LocalRun {
       ...(done.note === undefined ? {} : { note: done.note }),
     }).catch(() => undefined);
     return { decision, key, ...(done.note === undefined ? {} : { warning: done.note }) };
+  }
+
+  /**
+   * The pull requests this completed run left open (its last `task_note` is `awaits_merge`) are settled, as the node
+   * read them on the code host, none open any more: the task is closed when one merged, and back in the Backlog when
+   * they were all closed without a merge. What came of it is a `task_note`, so the node asks no more. `undefined`
+   * when the tracker did not answer: the next look asks again. Never an agent's.
+   */
+  async settlePullRequests(prs: {
+    merged: OpenPullRequest[];
+    closed: OpenPullRequest[];
+  }): Promise<{ what: "closed" | "reopened" | "commented" | "hinted"; note?: string } | undefined> {
+    await this.assertOurs();
+    const key = (await this.state()).taskKey;
+    const link = await this.host.taskLink();
+    if (key === undefined || link?.settled === undefined) return undefined;
+    const out = await link.settled(key, this.runId, prs);
+    if (out.what === "failed") return undefined;
+    await this.apply({
+      type: "task_note",
+      what: out.what === "reopened" ? "commented" : out.what,
+      task: key,
+      ...(out.note === undefined ? {} : { note: out.note }),
+      prs: [...prs.merged, ...prs.closed],
+    });
+    return { what: out.what, ...(out.note === undefined ? {} : { note: out.note }) };
+  }
+
+  /**
+   * The node no longer watches the pull requests this completed run left open (it ended too long ago): the journal
+   * says so, and the task is left as it is. Never an agent's.
+   */
+  async stopWatchingPullRequests(prs: OpenPullRequest[], why: string): Promise<void> {
+    await this.assertOurs();
+    const key = (await this.state()).taskKey;
+    if (key === undefined) return;
+    await this.apply({
+      type: "task_note",
+      what: "commented",
+      task: key,
+      note: `stopped watching the pull requests (${why}); the task is left as it is`,
+      prs,
+    });
   }
 
   /** Where the session of an open record stands, for a person's resume. */

@@ -26,6 +26,22 @@ else is ever pushed:
   run that works in the repository root (no branch of its own) has nothing to push, and the step fails;
 - no force: a push the remote refuses (a rewritten branch, a protection rule) fails the step with git's message.
 
+GitHub refuses a push whose workflow files (`.github/workflows/`) differ from those of the default branch to a sign-in
+without the `workflow` scope, and the node's GitHub sign-in does not ask for it: a run's branch is never a way to
+change the repository's CI. Most often the base branch changed a workflow after the run's branch left it. Instead of
+git's words the step and the plugin's tool then say which workflow files differ and what to do: bring the branch up to
+date with its base (`git fetch origin <base>`, then `git rebase origin/<base>`) and push again; a change of a workflow
+file the run made itself is pushed by a person.
+
+What the base branch changed after the run began is not the run's work once the branch was brought up to date with
+it: the run's list of changes, the files shown at a gate, the `diff` checks and a plugin's `push.workflows` leave it
+out. Where the branch leaves the base is read against the base branch as the remote has it, fetched by the node into a
+repository of its own, never against a ref of the run's repository (which the agent may move). What the base changed
+and which workflows the run's own commits change are read there too; that repository reads no replace ref, graft or
+commit-graph, and neither does any git call of the node in the run's repository, so none of them can make a commit
+stand for another. When the remote cannot be read, or the base branch already holds the run's head (the branch was
+merged, or another was stacked on it), everything since the run's first commit counts, as before.
+
 For an `https://github.com/...` push url the node gives git its live GitHub sign-in, read at that moment, through a
 credential helper scoped to `https://github.com` that reads the token from the environment of that one `git push`;
 the helpers of the machine are set aside for it, and hooks are off. The token is never in an argument, a file or a
