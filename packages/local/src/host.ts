@@ -69,6 +69,7 @@ import {
   type FindingReply,
   foldSessionName,
   type GateAttachments,
+  type GateTurnUsage,
   type HistoryConfig,
   hasEngineSteps,
   hasModelSteps,
@@ -93,8 +94,10 @@ import {
   type NodeHandler,
   nextStep,
   type OpenPullRequest,
+  type OutdatedMark,
   type OutputRef,
   onlyForeignInVisit,
+  outdatedMarkOf,
   outdatedResults,
   type PendingChange,
   type PipelineChange,
@@ -802,6 +805,27 @@ export type RunFreshness =
       outdated: ResultRef[];
       unknown: ResultRef[];
     };
+
+/**
+ * What a gate decision records of the results that were outdated (TASK-S8RK, step 2): the tree they were judged
+ * against, the marks of the outdated ones, and whether that could be told. `freshness` absent: there is no repository,
+ * so there is nothing to record.
+ */
+export interface GateFreshnessSeen {
+  tree?: string;
+  outdated: OutdatedMark[];
+  freshness?: "known" | "unknown";
+}
+
+/** The part of `LocalRun.freshness()` a decision records. */
+export function freshnessSeen(found: RunFreshness): GateFreshnessSeen {
+  if (found.state === "no_repo") return { outdated: [] };
+  return {
+    ...(found.tree === undefined ? {} : { tree: found.tree }),
+    outdated: found.outdated.map(outdatedMarkOf),
+    freshness: found.state === "unknown" ? "unknown" : "known",
+  };
+}
 
 /**
  * The tree a check or a command runs on, the one a gate is decided on, and the one freshness is judged against
@@ -3168,6 +3192,8 @@ export class LocalRun {
       );
       return { kind: "tree", tree };
     } catch (error) {
+      // A run changed outside kodel is the engine's refusal, not a tree that could not be taken: it is said as it is.
+      if (error instanceof KodelError && error.code === "STATE_MODIFIED_EXTERNALLY") throw error;
       return {
         kind: "unknown",
         reason: scrubHome(describeError(error), this.host.options.storage),
@@ -3185,7 +3211,7 @@ export class LocalRun {
       const handedIn = await this.handInTree(request.node, request.attempt).catch(() => undefined);
       if (handedIn !== undefined) return handedIn;
     }
-    const taken = await this.currentTree();
+    const taken = await this.currentTree().catch(() => ({ kind: "unknown" as const }));
     return taken.kind === "tree" ? taken.tree : taken.kind === "no_repo" ? undefined : null;
   }
 
@@ -3234,6 +3260,55 @@ export class LocalRun {
       outdated: found.outdated,
       unknown: found.unknown,
     };
+  }
+
+  /**
+   * The tree of the commit the run's worktree is at, as a snapshot would take it (TASK-S8RK, step 2): a gate whose
+   * files differ from it holds an edit that is not in the commit an approval names. `undefined`: no commit, or it
+   * could not be read.
+   */
+  async headTree(): Promise<string | undefined> {
+    try {
+      const head = await this.head();
+      if (head === undefined) return undefined;
+      const snapshotter = await this.snapshotter();
+      if (snapshotter.snapshotOfCommit === undefined) return undefined;
+      return checkTreeId(await snapshotter.snapshotOfCommit(head), "the commit's tree");
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The branches of the run at work now (an agent's or a command's work phase), but the one named. */
+  async branchesAtWork(but: string): Promise<{ node: string; attempt: number }[]> {
+    const state = await this.state();
+    return state.active
+      .filter((v) => v.node !== but && (v.phase === "agent" || v.phase === "engine"))
+      .map((v) => ({ node: v.node, attempt: v.attempt }));
+  }
+
+  /**
+   * Records the end of the agent's turn at a gate on a person's question (`gate_turn`, TASK-S8RK, step 2): the tree
+   * before it, the tree now, what it cost, and the branches that were at work when it began. Nothing is written when
+   * the gate no longer waits at that attempt.
+   */
+  async recordGateTurn(input: {
+    node: string;
+    attempt: number;
+    treeBefore: string | null;
+    usage?: GateTurnUsage;
+    busyBefore?: { node: string; attempt: number }[];
+  }): Promise<Decision> {
+    const after = await this.currentTree().catch(() => ({ kind: "unknown" as const }));
+    return this.apply({
+      type: "gate_turn",
+      node: input.node,
+      attempt: input.attempt,
+      treeBefore: input.treeBefore,
+      treeAfter: after.kind === "tree" ? after.tree : null,
+      ...(input.usage === undefined ? {} : { usage: input.usage }),
+      ...(input.busyBefore === undefined ? {} : { busyBefore: input.busyBefore }),
+    });
   }
 
   /**
@@ -5531,14 +5606,36 @@ export class LocalRun {
     comments?: "carry" | "drop",
     /** The commit the person was shown (40 hex digits); an approval keeps it for a `merge` that names the gate. */
     head?: string,
+    /**
+     * What the person was shown of the results that are outdated (TASK-S8RK, step 2), taken by the caller just before
+     * the write: its tree is the one the decision is made on. Absent, the tree is taken here; an agent's approval then
+     * looks at the results itself, and the engine refuses it past outdated ones (D-21).
+     */
+    fresh?: GateFreshnessSeen,
   ): Promise<Decision> {
     // The tree the decision is made on (TASK-S8RK), taken before the lock so the lock is never held for it. One that
     // cannot be taken leaves the decision without a tree; it does not refuse it.
-    const now = await this.currentTree();
+    let seenFresh = fresh;
+    if (seenFresh === undefined && byAgent !== undefined && decision === "approved") {
+      // Not taken: the engine refuses an agent's approval past results it cannot judge, and a run changed outside
+      // kodel is refused by the write itself.
+      seenFresh = await this.freshness()
+        .then(freshnessSeen)
+        .catch(() => ({ outdated: [], freshness: "unknown" as const }));
+    }
+    const now: { kind: string; tree?: string } =
+      seenFresh === undefined
+        ? await this.currentTree().catch(() => ({ kind: "unknown" }))
+        : seenFresh.tree === undefined
+          ? { kind: "unknown" }
+          : { kind: "tree", tree: seenFresh.tree };
     return this.loop.decideGate({
       node,
       decision,
-      ...(now.kind === "tree" ? { tree: now.tree } : {}),
+      ...(now.kind === "tree" && now.tree !== undefined ? { tree: now.tree } : {}),
+      ...(seenFresh === undefined || seenFresh.freshness === undefined
+        ? {}
+        : { outdated: seenFresh.outdated, freshness: seenFresh.freshness }),
       ...(reason === undefined ? {} : { reason }),
       ...(byAgent === undefined ? {} : { byAgent }),
       ...(source === undefined ? {} : { source }),

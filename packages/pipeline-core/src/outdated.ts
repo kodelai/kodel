@@ -172,3 +172,58 @@ export function outdatedResults(
   }
   return out;
 }
+
+/**
+ * A result an approval went past while it was outdated (`gate_decided.outdated`, TASK-S8RK step 2): the step, and the
+ * check by its id and parameters (D-20), or by its place when it has no id; neither for the work of a command step.
+ */
+export interface OutdatedMark {
+  node: string;
+  check_id?: string;
+  params_hash?: string;
+  index?: number;
+}
+
+/** The most marks one decision keeps: a pipeline has far fewer checks, so more is not a list a person was shown. */
+export const MAX_OUTDATED_MARKS = 200;
+const MARK_TEXT_MAX = 200;
+
+export function outdatedMarkOf(r: ResultRef): OutdatedMark {
+  return {
+    node: r.node,
+    ...(r.check_id === undefined ? {} : { check_id: r.check_id }),
+    ...(r.params_hash === undefined ? {} : { params_hash: r.params_hash }),
+    ...(r.check_id === undefined && r.index !== undefined ? { index: r.index } : {}),
+  };
+}
+
+/** One key per result, the same for a mark and for the result it was made of. */
+export function outdatedKey(r: OutdatedMark | ResultRef): string {
+  const which = r.check_id ?? (r.index === undefined ? "work" : `#${r.index}`);
+  return `${r.node}|${which}|${r.params_hash ?? ""}`;
+}
+
+const shortText = (v: unknown): v is string =>
+  typeof v === "string" && v.length > 0 && v.length <= MARK_TEXT_MAX;
+
+/** The marks as a record may hold them; `undefined` for a value that is not such a list. */
+export function cleanOutdatedMarks(value: unknown): OutdatedMark[] | undefined {
+  if (!Array.isArray(value) || value.length > MAX_OUTDATED_MARKS) return undefined;
+  const out: OutdatedMark[] = [];
+  for (const item of value) {
+    if (typeof item !== "object" || item === null) return undefined;
+    const { node, check_id, params_hash, index } = item as Record<string, unknown>;
+    if (!shortText(node)) return undefined;
+    if (check_id !== undefined && !shortText(check_id)) return undefined;
+    if (params_hash !== undefined && !shortText(params_hash)) return undefined;
+    if (index !== undefined && (typeof index !== "number" || !Number.isInteger(index) || index < 0))
+      return undefined;
+    out.push({
+      node,
+      ...(check_id === undefined ? {} : { check_id }),
+      ...(params_hash === undefined ? {} : { params_hash }),
+      ...(index === undefined ? {} : { index }),
+    });
+  }
+  return out;
+}

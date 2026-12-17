@@ -1829,6 +1829,29 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
               ...(ready.ask === undefined ? {} : { ask: ready.ask.bind(ready) }),
               withWorkerStartLock: (fn) => h.withWorkerStartLock(fn),
               root,
+              // The turn the message begins is recorded with the files before and after it (TASK-S8RK).
+              ...(adapter.subscribe === undefined
+                ? {}
+                : {
+                    turn: async (input) => {
+                      const run = await h.open(input.runId);
+                      const subscribe = adapter.subscribe?.bind(adapter);
+                      if (run === undefined || subscribe === undefined) return undefined;
+                      const { openGateTurn } = await import("./gate-turn");
+                      return openGateTurn(
+                        {
+                          subscribe: (id, from) => subscribe(id, { from }),
+                          latest: async (id) => (await ready.statuses([id])).get(id)?.id,
+                          onError: (error) =>
+                            process.stderr.write(
+                              `kodel: the agent's turn at a gate of run ${input.runId} was not recorded: ${error instanceof Error ? error.message : String(error)}\n`,
+                            ),
+                        },
+                        run,
+                        input,
+                      );
+                    },
+                  }),
             },
             { runId, question, via },
           );
@@ -4180,7 +4203,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     .option("--node <slug>", "the step, if more than one is waiting")
     .option(
       "--reason <text>",
-      "why (required when rejecting, unless comments were recorded at the step)",
+      "why (required when rejecting, unless comments were recorded at the step, and when approving with outdated checks)",
     )
     .option(
       "--with-comments",
@@ -4222,6 +4245,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             decision,
             ...(opts.node === undefined ? {} : { node: opts.node }),
             ...(opts.reason === undefined ? {} : { reason: opts.reason }),
+            // An approval past outdated results takes its reason from --reason (TASK-S8RK).
+            ...(opts.reason === undefined || decision !== "approve"
+              ? {}
+              : { outdatedReason: opts.reason }),
             ...(opts.ignorePendingChange === undefined
               ? {}
               : { ignorePendingChange: opts.ignorePendingChange }),

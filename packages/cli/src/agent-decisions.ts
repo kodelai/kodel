@@ -9,6 +9,7 @@ import {
   type AgentDecision,
   attachmentAnswer,
   failure,
+  KodelError,
   type PipelineService,
   type ToolResult,
 } from "@kodel-ai/pipeline-core";
@@ -135,6 +136,26 @@ export function createAgentDecider(
           "INVALID_ARGUMENTS",
           "the engine could not tell what changed since the step was reached; approving needs confirm_unverified: true, and only if the person said to approve anyway",
         );
+      }
+      // D-21: results that are outdated since the files changed, or whose freshness cannot be told, are approved past
+      // only by the person, with their reason; the engine refuses it too (`GATE_OUTDATED`). A look that fails is
+      // "cannot be told".
+      if (approved && run.freshness !== undefined) {
+        let found: Awaited<ReturnType<NonNullable<HumanRun["freshness"]>>> | undefined;
+        try {
+          found = await run.freshness();
+        } catch (error) {
+          // The engine's own refusal (a run changed outside kodel, say) is said as it is.
+          if (error instanceof KodelError) return failure(error.code, error.message);
+        }
+        if (found === undefined || found.state === "outdated" || found.state === "unknown") {
+          return failure(
+            "GATE_OUTDATED",
+            found === undefined || found.state === "unknown"
+              ? "whether the checks of this run still hold for the files as they are now cannot be told; only the person approves this gate (tell them so)"
+              : `checks of this run ran on files that changed since (${found.outdated.length} outdated); only the person approves past them, with a reason: tell them to re-run what is outdated or approve it themselves`,
+          );
+        }
       }
       // What is approved is what the person was told about: the attachments of the waiting answer
       // the agent passed on. A missing fingerprint, or one from before a version was written, is

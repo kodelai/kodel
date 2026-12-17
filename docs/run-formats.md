@@ -425,7 +425,13 @@ edit at a gate, say). What a check is bound to is a trait of its kind (`CheckHan
   tree: `tree` is the tree the phase ended with (`null`: not known), `wrote_files: true` that the checks left other
   files than the first of them ran on. A result is outdated when the tree now is not its phase's tree, so a check
   that writes files (a coverage report) does not outdate itself or its neighbours. Written before `node_finished`.
-- `gate_decided` has `tree`, the tree the decision was made on.
+- `gate_decided` has `tree`, the tree the decision was made on, and, where the run is in a repository, `freshness`
+  (`known` or `unknown`) and `outdated` (`[{node, check_id?, params_hash?, index?}]`, at most 200): the results that
+  were outdated as the person was shown them (step 2). An approval past them carries the person's reason in `reason`.
+- `gate_turn` (`node`, `attempt`, `tree_before`, `tree_after`, `usage?` of `input_tokens`, `output_tokens`, `usd`):
+  the agent's turn at a gate on the person's message ended. `null` trees: not taken.
+- `edited_while_running` (`gate`, `branches` of `{node, attempt}`, `tree_before`, `tree_after`): that turn changed the
+  tree while another branch of the fork was in its work phase (D-3).
 - The state of a visit has `trees` (`first?`, `last`) while its checks phase goes on.
 
 `outdatedResults` of `@kodel-ai/pipeline-core` reads these from the journal; `LocalRun.freshness()` takes the tree as it

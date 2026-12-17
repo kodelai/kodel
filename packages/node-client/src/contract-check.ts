@@ -254,11 +254,13 @@ export const gateFreshnessSchema = z.object({
       }),
     )
     .optional(),
+  uncommitted: z.literal(true).optional(),
+  branchesWrote: z.literal(true).optional(),
 });
-fits<Pick<GateDetail, "freshness" | "outdated">, typeof gateFreshnessSchema>(
-  gateFreshnessSchema,
-  true,
-);
+fits<
+  Pick<GateDetail, "freshness" | "outdated" | "uncommitted" | "branchesWrote">,
+  typeof gateFreshnessSchema
+>(gateFreshnessSchema, true);
 
 const ok = z.object({ ok: z.literal(true) });
 

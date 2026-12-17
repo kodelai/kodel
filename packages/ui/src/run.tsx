@@ -959,7 +959,9 @@ export function RunScreen(props: {
           setAsking({ step: "comments", count: result.comments ?? 0 });
           return;
         }
-        if (result.needsReason) setAsking({ step: "reason", reason: reason ?? "" });
+        // Approving past outdated checks takes a reason in the run's feed, where they are listed (TASK-S8RK).
+        if (result.code === "GATE_OUTDATED") setAsking(undefined);
+        else if (result.needsReason) setAsking({ step: "reason", reason: reason ?? "" });
         else setAsking(undefined);
         props.notify(result.message, false);
         return;

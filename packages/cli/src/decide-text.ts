@@ -99,8 +99,18 @@ export function gateOutdatedText(found: RunFreshness | undefined): string | unde
   }.`;
 }
 
+/** The outdated results as a person names them, every one. */
+export function outdatedNames(found: RunFreshness | undefined): string[] {
+  if (found === undefined || found.state === "no_repo") return [];
+  return found.outdated.map(resultName);
+}
+
+/** Said when an approval names a commit and the files hold an edit that is not in it (TASK-S8RK, step 2). */
+export const UNCOMMITTED_EDIT =
+  "Not in the approved commit: the files hold changes that are not committed.";
+
 /** A result as a person names it: the step, and the check's id or kind and place. */
-function resultName(r: ResultRef): string {
+export function resultName(r: ResultRef): string {
   const step = plain(r.node);
   if (r.index === undefined) return `${step} (command)`;
   return `${step}: ${plain(r.check_id ?? `${r.kind ?? "check"} #${r.index + 1}`)}`;

@@ -67,6 +67,24 @@ write refuses the decision; look again. The journal's `gate_decided` record says
 `comments: {count, choice: "carried", to: [<steps>]}` or `{count, choice: "dropped"}`. The comments are
 redacted on the way into the run's state, like every text that comes from outside.
 
+## An edit at a gate (TASK-S8RK)
+
+While a gate waits, the person may ask the run's agent (`worker: sdk`) from the feed to change a file or run a
+command; the agent does it, commits the edit when the run has made commits (it never pushes), decides nothing and
+says what it changed. The node records the turn (`gate_turn`, with the tree before and after it and what it cost)
+and, when another branch of a fork was at work meanwhile, `edited_while_running` (D-3: there is no lock on the
+files, only the record). The gate then lists the checks and command steps that ran on files that changed since:
+in the window, a pin above the gate (Dismiss hides it until the list grows).
+
+An approval past those results needs the person's reason (D-14): `kodel gate approve --reason`, the reason the
+terminal UI and the dialog ask for, or Approve anyway in the window. `gate_decided` keeps the list (`outdated`:
+the step, the check's id and parameters) and `freshness: known`; the reason is the decision's `reason`. When the
+engine cannot tell whether the results hold (git failed, a phase left no tree) the confirmation says so and no
+reason is needed (`freshness: unknown`); without a repository nothing is said. The list is looked at again before
+the write: a result outdated since the person looked refuses the approval ("look again"). When the gate approves
+a commit (a `merge` names it, or the run opened a pull request) and the files differ from that commit, the
+confirmation says on a line of its own that the edit is not in the approved commit.
+
 ## Cancelling a run
 
 A run that will not go on (started by mistake, a duplicate, one whose task was declined) is ended by a
@@ -148,7 +166,9 @@ has both). What the engine does check is the same as for the command: the run is
 and attempt, no other change of the pipeline holds the run, a rejection has a reason (or recorded
 comments), an approval of a gate with comments says what becomes of them (`comments`, "Comments at a
 gate" above), an approval when the engine could not tell what changed needs `confirm_unverified`, and a
-change is taken only if it is still the version named by `change_hash`. The waiting text offers
+change is taken only if it is still the version named by `change_hash`. An agent never approves a gate whose
+checks ran on files that changed since, or whose checks cannot be told to still hold ("An edit at a gate"
+below): that approval is refused with `GATE_OUTDATED`, by the tool and by the engine, and the person decides it. The waiting text offers
 `pipeline_accept_change` only for a change that has a hash and was not refused.
 
 The tools work with the dialog off too (then they never wait on a form). With it on, the dialog and the
