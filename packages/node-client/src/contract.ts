@@ -276,8 +276,21 @@ export interface Session {
    * runs to its end, `stopped` once it stands and waits for `kodel resume`.
    */
   stopAfterStep?: "marked" | "stopped";
+  /**
+   * A person intervenes in an agent step of the run (TASK-S8RK, `kodel run intervene`): the agent works on what they
+   * asked instead of the step's instruction, until they end it ("Resume step").
+   */
+  intervention?: InterventionView;
   steps: StepLine[];
   log: string[];
+}
+
+/** An intervention that is open on an agent step. `since` is in milliseconds since the epoch. */
+export interface InterventionView {
+  node: string;
+  attempt: number;
+  reason: string;
+  since: number;
 }
 
 /** What the engine itself found out, as opposed to what the agent says. */
@@ -918,6 +931,8 @@ export interface Me {
   canRestartAgent?: boolean;
   /** Stop a run after its current step (`kodel run stop`): off in the demo and where the server writes nothing. */
   canStopRun?: boolean;
+  /** Intervene in an agent step and end it (`kodel run intervene`, TASK-S8RK): off in the demo and where nothing is written. */
+  canIntervene?: boolean;
   /** Tie a run made without a task to one afterwards (`kodel run link`, TS5): off where nothing is written. */
   canLinkTask?: boolean;
   /** Accept the state of a run changed outside kodel, as `kodel ack` does: off where nothing is written. */
@@ -952,6 +967,10 @@ export type StartResultView =
 /** What a stop of a run after its step did (`kodel run stop`, the page's button). */
 export type RunStopView =
   | { status: "marked" | "stopped" | "already"; run_id: string; at: string[] }
+  | { status: "refused"; code: string; reason: string };
+/** What an intervention asked for did (`kodel run intervene`, the page's Intervene and Resume step). */
+export type RunInterveneView =
+  | { status: "started" | "ended" | "already"; run_id: string; node: string; attempt: number }
   | { status: "refused"; code: string; reason: string };
 /** What a link of a run or a session to a task did (TS5: `kodel run link`, the page's "Link to task"). */
 export type RunLinkView =

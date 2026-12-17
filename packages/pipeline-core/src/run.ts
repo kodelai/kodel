@@ -33,6 +33,7 @@ import { cannotHoldError, withRunId } from "./formats/messages";
 import { capabilitiesOf, encodeJournalRecord, encodeRunState } from "./formats/registry";
 import type { FormatCapabilities } from "./formats/types";
 import type { HistoryConfig } from "./history-config";
+import { interventionReason, interventionTarget, type OpenIntervention } from "./intervention";
 import { normalizeOrigin, type RunOrigin, STOP_INSTRUCTION_MAX } from "./origin";
 import {
   type AttachmentStamp,
@@ -448,6 +449,13 @@ export interface Visit {
    * carries a tree; the latest is the phase's tree (`checks_settled`) when the phase ends.
    */
   trees?: { first?: string | null; last: string | null };
+  /**
+   * A person intervenes in this agent step (TASK-S8RK, step 7): the agent is handed the intervention's instruction
+   * instead of the step's, and the step is not handed in, until the person ends it. Only in the `agent` phase.
+   */
+  intervention?: OpenIntervention;
+  /** How many interventions this visit had: the host that drives the run tells its turns apart by it. */
+  interventions?: number;
 }
 
 /** A question the step waits on. */
@@ -1218,6 +1226,13 @@ export type RunEvent =
    * that waits is left as it is. `resume` lifts the mark. Never an agent's tool.
    */
   | { type: "stop_after_step"; reason?: string; source?: DecidedVia }
+  /**
+   * A person intervenes in an agent step at work (TASK-S8RK, step 7): `reason` is what they ask the agent to do outside
+   * the step. `node` picks the step when several are active. Never an agent's tool.
+   */
+  | { type: "intervene"; node?: string; reason: string; source?: DecidedVia }
+  /** A person ends the intervention open on `node` (or the only one open): the agent goes back to its step. */
+  | { type: "intervention_end"; node?: string; source?: DecidedVia }
   /**
    * The host that starts engine sessions found a session visit with no open record (a person's command
    * entered it, or an earlier record was cleared): the record is written and the start issued now. Not
@@ -2863,6 +2878,8 @@ class Machine {
       return this.resume(event.node, event.engineSession === "cleared", event.source);
     }
     if (event.type === "stop_after_step") return this.markStop(event);
+    if (event.type === "intervene") return this.intervene(event);
+    if (event.type === "intervention_end") return this.endIntervention(event);
     if (event.type === "gate_turn") return this.gateTurn(event);
     if (event.type === "engine_session_started") return this.sessionStarted(event);
     if (event.type === "engine_start_abandoned") {
@@ -2941,6 +2958,12 @@ class Machine {
             );
           }
           throw error;
+        }
+        if (visit.intervention !== undefined) {
+          throw fail(
+            "INTERVENTION_OPEN",
+            `a person is intervening in step "${event.node}"; the step is handed in only after they end it. Call pipeline_next_step for what they ask`,
+          );
         }
         this.claimCrossed(event);
         const node = this.node(event.node);
@@ -4771,6 +4794,64 @@ class Machine {
       branches: [...branches.values()],
       tree_before: before,
       tree_after: after,
+    });
+  }
+
+  /** The visit an intervention is about (`interventionTarget`), or the engine's refusal. */
+  private interventionVisit(node: string | undefined, end: boolean): Visit {
+    if (node !== undefined) this.node(node);
+    const target = interventionTarget(this.s, node, end);
+    if (!target.ok) {
+      throw new KodelError(
+        target.code,
+        target.message,
+        target.valid === undefined ? undefined : [{ field: "node", valid: target.valid }],
+      );
+    }
+    const visit = this.s.active.find((v) => v.node === target.node);
+    if (visit === undefined) throw new Error(`no visit of ${target.node}`);
+    return visit;
+  }
+
+  /** A person intervenes in an agent step at work; see the `intervene` event. */
+  private intervene(event: Extract<RunEvent, { type: "intervene" }>) {
+    if (this.ended) throw fail("NODE_NOT_RUNNING", `the run is ${this.s.status}`);
+    const visit = this.interventionVisit(event.node, false);
+    const reason = interventionReason(event.reason);
+    if (visit.intervention !== undefined) {
+      if (visit.intervention.reason === reason) throw new Repeat();
+      throw fail(
+        "INVALID_ARGUMENTS",
+        `an intervention is already open on "${visit.node}"; end it first (--end)`,
+      );
+    }
+    visit.intervention = { reason, at: this.now };
+    visit.interventions = (visit.interventions ?? 0) + 1;
+    // Its time is the person's, not the engine's: whatever watches the visit sees it alive.
+    visit.heartbeatAt = this.now;
+    this.log("intervention_started", {
+      node: visit.node,
+      attempt: visit.attempt,
+      reason,
+      ...this.forkFields(visit.fork),
+      ...sourceMark(event.source, this.caps),
+    });
+  }
+
+  /** A person ends an intervention: the agent is handed its step again; see the `intervention_end` event. */
+  private endIntervention(event: Extract<RunEvent, { type: "intervention_end" }>) {
+    if (this.ended) throw fail("NODE_NOT_RUNNING", `the run is ${this.s.status}`);
+    const visit = this.interventionVisit(event.node, true);
+    const open = visit.intervention;
+    if (open === undefined) throw new Repeat();
+    delete visit.intervention;
+    visit.heartbeatAt = this.now;
+    this.log("intervention_ended", {
+      node: visit.node,
+      attempt: visit.attempt,
+      duration_ms: Math.max(0, this.now - open.at),
+      ...this.forkFields(visit.fork),
+      ...sourceMark(event.source, this.caps),
     });
   }
 

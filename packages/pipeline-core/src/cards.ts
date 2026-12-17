@@ -62,6 +62,7 @@ export const INBOX_KINDS = [
   "worker_not_moving",
   "unreadable",
   "settings_proposal",
+  "intervention",
 ] as const;
 
 /** The id of a plugin an agent proposed (`manager_propose_plugin`, TASK-YX58). */

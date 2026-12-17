@@ -12148,3 +12148,17 @@ a.tf-pr:hover {
   color: var(--ws-muted);
   cursor: pointer;
 }
+
+/* A person intervenes in an agent step (TASK-S8RK): its pin is the manager's violet, not the amber of a wait. */
+.tf-pin.tf-pin-intervene {
+  border-color: var(--ws-mgr);
+  background: var(--ws-mgr-soft);
+}
+.tf-pin-intervene .tf-st {
+  background: var(--ws-mgr);
+  color: var(--ws-bg);
+}
+.tf-pin-intervene .tf-pin-why {
+  color: var(--ws-ink);
+  white-space: pre-wrap;
+}

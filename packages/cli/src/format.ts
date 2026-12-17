@@ -483,6 +483,17 @@ export function formatReport(
       lines.push(`  ${when}  ${plain(gone.worker)}  ${plain(gone.reason)}${code}`);
     }
   }
+  if ((report.interventions ?? []).length > 0) {
+    lines.push("", "interventions of a person (their time is not in the work):");
+    for (const item of report.interventions ?? []) {
+      const tokens =
+        item.usage === undefined ? "" : `, ${item.usage.input + item.usage.output} tokens`;
+      const open = item.open === true ? " (open)" : "";
+      lines.push(
+        `  ${plain(item.node)}#${item.attempt}  ${formatDuration(item.seconds)}${open}${tokens}  "${plain(item.reason).slice(0, 200)}"`,
+      );
+    }
+  }
   if (changed.length > 0) {
     lines.push("", "attempts that ran on another definition than the one before:", ...changed);
   }

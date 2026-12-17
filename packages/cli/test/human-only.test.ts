@@ -35,6 +35,7 @@ const ARGS: Record<string, string[]> = {
   seal: ["seal", RUN],
   "run stop": ["run", "stop", RUN],
   "run cancel": ["run", "cancel", RUN, "--reason", "a duplicate"],
+  "run intervene": ["run", "intervene", RUN, "--reason", "fix the typo"],
   "run link": ["run", "link", RUN, "KDL-NONE"],
   "pipeline changes apply": ["pipeline", "changes", "apply", RUN],
   "pipeline changes discard": ["pipeline", "changes", "discard", RUN],

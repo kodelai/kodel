@@ -147,6 +147,7 @@ import {
 } from "./gate-decision";
 import { INSIDE_SESSION_REFUSAL } from "./human-only";
 import { type Choice, InitError, runInit } from "./init";
+import { interveneCheck, interveneRun } from "./intervene-run";
 import { firstProblem } from "./manual-start";
 import {
   dialogTimeoutFrom,
@@ -427,6 +428,8 @@ const DECISION_EVENTS: readonly string[] = [
   "run_resumed",
   "pipeline_accepted",
   "question_answered",
+  "intervention_started",
+  "intervention_ended",
 ];
 
 /** A decision record in the words `kodel wait` prints: `approved at "plan"`, `resumed`, `change accepted`. */
@@ -436,6 +439,9 @@ function decisionWords(record: JournalRecord): string {
     return `${record.decision === "approved" ? "approved" : "rejected"} at "${node}"`;
   }
   if (record.event === "question_answered") return `question answered at "${node}"`;
+  if (record.event === "intervention_started") return `the person intervenes in "${node}"`;
+  if (record.event === "intervention_ended")
+    return `the person ended the intervention in "${node}"`;
   return record.event === "run_resumed" ? "resumed" : "change accepted";
 }
 
@@ -538,7 +544,19 @@ async function watchRun(
     for (const other of also ?? []) {
       parts.push([other.reason, other.node_slug, attemptOf(other.node_slug)].join("|"));
     }
-    const key = parts.length === 0 ? undefined : `${parts.sort().join(";")};resumed|${resumed}`;
+    // An intervention begun or ended while something else waits for the person is news to whoever waits (TASK-S8RK).
+    // One open with nothing else waiting is not a wait: the watcher of an agent hears of it from the last decision.
+    const intervened = (await run.journal()).reduce(
+      (last, r) =>
+        r.event === "intervention_started" || r.event === "intervention_ended"
+          ? Math.max(last, r.seq)
+          : last,
+      0,
+    );
+    const key =
+      parts.length === 0
+        ? undefined
+        : `${parts.sort().join(";")};resumed|${resumed};intervened|${intervened}`;
     return { step, state, key };
   };
   /** The step a `waiting` answer is about, or the first other decision an answer names. */
@@ -1725,6 +1743,18 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         if (!run)
           return { status: "refused", code: "unknown_run", reason: "There is no such run." };
         return stopRunAfterStep(run, source === undefined ? {} : { source });
+      },
+      // An intervention in an agent step: the same engine calls as `kodel run intervene` (TASK-S8RK).
+      interveneRun: async (runId, ask, options) => {
+        const run = await h.open(runId).catch(() => undefined);
+        if (!run)
+          return { status: "refused", code: "unknown_run", reason: "There is no such run." };
+        if (options.check === true) return interveneCheck(run, await run.state(), ask);
+        return interveneRun(
+          run,
+          ask,
+          options.source === undefined ? {} : { source: options.source },
+        );
       },
     };
     // A run made without a task, tied to one afterwards: the same engine call as `kodel run link` (TS5).
@@ -4865,7 +4895,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
   // ── run cancel (NE3N) ───────────────────────────────────────────────────────
 
   const runGroup = withPlural(program.command("run")).description(
-    "A run as a whole (stop holds one after its current step, cancel ends one that will not go on, link ties one to a task)",
+    "A run as a whole (stop holds one after its current step, cancel ends one that will not go on, intervene sets a step's instruction aside, link ties one to a task)",
   );
 
   runGroup
@@ -4894,6 +4924,50 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         `Stop run ${plain(runId)}${named} after its current step? The agent finishes the step it is on and stops; a gate or a pause that waits stays. kodel resume ${plain(runId)} lets it go on.`,
       );
       await said(await stopRunAfterStep(run));
+    });
+
+  runGroup
+    .command("intervene <run>")
+    .description(
+      "Intervene in an agent step when its instruction forbids what you ask: the agent does it outside the step and goes back to the step when you end it (--end); a person's command",
+    )
+    .option("--node <slug>", "the step, when several are active")
+    .option("--reason <text>", "what the agent is to do outside the step")
+    .option("--end", "end the open intervention: the agent goes back to its step")
+    .action(async (runId: string, opts: { node?: string; reason?: string; end?: boolean }) => {
+      requireHuman();
+      if (opts.end === true && opts.reason !== undefined) {
+        throw new UserError("--end takes no --reason");
+      }
+      if (opts.end !== true && opts.reason === undefined) {
+        throw new UserError('say what the agent is to do outside the step: --reason "..."');
+      }
+      const run = await openRun(await host(), runId);
+      const ask =
+        opts.end === true
+          ? { end: true as const, ...(opts.node === undefined ? {} : { node: opts.node }) }
+          : { reason: opts.reason ?? "", ...(opts.node === undefined ? {} : { node: opts.node }) };
+      const said = (view: Awaited<ReturnType<typeof interveneRun>>): void => {
+        if (view.status === "refused") {
+          throw new UserError(`run ${plain(runId)}: ${plain(view.reason)} (${plain(view.code)})`);
+        }
+        const where = `"${plain(view.node)}" (attempt ${view.attempt})`;
+        env.out(
+          view.status === "already"
+            ? `${runId}: this intervention is already open on ${where}\n`
+            : view.status === "started"
+              ? `${runId}: intervening in ${where}; the agent works on what you asked. kodel run intervene ${plain(runId)} --end gives it the step back.\n`
+              : `${runId}: the intervention on ${where} ended; the agent goes back to its step.\n`,
+        );
+      };
+      const seen = await interveneCheck(run, await run.state(), ask);
+      if (seen.status === "refused" || seen.status === "already") return said(seen);
+      await mustConfirm(
+        seen.status === "started"
+          ? `Intervene in step "${plain(seen.node)}" of run ${plain(runId)}? Its instruction is set aside: the agent does what you asked, outside the step, until you end the intervention. The engine still checks the step when it is handed in.`
+          : `End the intervention on "${plain(seen.node)}" of run ${plain(runId)}? The agent goes back to the step's instruction; what it changed stays in the files.`,
+      );
+      said(await interveneRun(run, ask));
     });
 
   runGroup

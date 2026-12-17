@@ -439,6 +439,19 @@ is now and says `fresh`, `outdated` (with what), `unknown` or `no_repo`. Format 
 that takes no trees (no repository, a host without `EffectExecutor.tree`) writes none of these fields nor
 `checks_settled`, and the codec keeps what it does not know. No format feature is needed.
 
+## An intervention in an agent step (TASK-S8RK, step 7)
+
+- `intervention_started` (`node`, `attempt`, `reason`, fork fields, `decided_via?`): a person intervenes in an agent
+  step at work; `reason` is what they ask the agent to do outside the step (trimmed, at most 2,000 characters; one that
+  holds a credential is refused, nothing is written).
+- `intervention_ended` (`node`, `attempt`, `duration_ms`, fork fields, `decided_via?`): the person ended it.
+- The state of a visit has `intervention` (`reason`, `at`) while one is open, and `interventions`, how many it had.
+
+Both wake `kodel wait` and the watcher of an sdk agent (they are among its decisions). `usage_recorded` of the step
+between the two is what the agent used during the intervention: the host counts the agent's use just before each, and
+the report keeps that use and the time apart from the step's work (`RunReport.interventions`). Format 3 is amended in
+place (rule 5); no format feature is needed.
+
 ## When the formats change again
 
 Until the first release a format may change in place or get a new `v`; a reader of an older format is not kept, and

@@ -85,6 +85,24 @@ the write: a result outdated since the person looked refuses the approval ("look
 a commit (a `merge` names it, or the run opened a pull request) and the files differ from that commit, the
 confirmation says on a line of its own that the edit is not in the approved commit.
 
+## Intervene: when the step's instruction forbids what you ask (TASK-S8RK)
+
+An ordinary edit needs no button: at a gate the agent makes it on request ("An edit at a gate" above). When the
+instruction of an agent step at work forbids what the person asks (a step that only plans, say), the agent does not
+do it; it says "This is outside the current step. Press "Intervene" (or `kodel run intervene <run>`), and I will do
+it." It never starts an intervention itself: no tool of an agent does, and the command is a person's (D-2).
+
+`kodel run intervene <run> --reason <text>` (`--node <slug>` when several steps are active), or Intervene in the run's
+actions in the window, asks the person and then opens it: the agent is handed the intervention's instruction (what the
+person asked) instead of the step's, until the person ends it with `kodel run intervene <run> --end` or Resume step on
+the pin in the feed. Only the text changes: the deny lists of the engines stay, the agent decides nothing, never
+pushes, and `pipeline_complete_step` is refused with `INTERVENTION_OPEN` meanwhile. Only an agent step in its work
+phase takes one: not its checks, not a gate (where the edit is allowed anyway), not a question or a pause. A node that
+drives the run gives the agent one turn for the intervention and no step until it ends, and an agent idle during it is
+not "stopped": one open for an hour with no turn of the agent is an item of the inbox. After the end the agent gets its
+step back, and whatever it changed shows as outdated results at the next gate, as for any edit. The report keeps the
+intervention's time and tokens apart from the step's work.
+
 ## Cancelling a run
 
 A run that will not go on (started by mistake, a duplicate, one whose task was declined) is ended by a

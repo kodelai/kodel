@@ -24,6 +24,7 @@ export * from "./history-config";
 export * from "./history-view";
 export * from "./hook-normalizers";
 export * from "./hooks";
+export * from "./intervention";
 export * from "./manager-node";
 export * from "./manager-view";
 export * from "./mcp-rights";

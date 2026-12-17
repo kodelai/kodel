@@ -33,6 +33,7 @@ import {
   type NodeReadiness,
   type ProjectSettingsPatch,
   type ReadinessGroup,
+  type RunInterveneView,
   type RunLinkView,
   type RunStopView,
   type TaskDraftView,
@@ -258,6 +259,15 @@ export interface WebApi {
   };
   /** Stop a run after its current step (`kodel run stop`); absent where nothing can be written. */
   stopRun?(runId: string, source?: DecidedVia): Promise<RunStopView>;
+  /**
+   * Intervene in an agent step, or end the open intervention (`kodel run intervene`, TASK-S8RK): `check` only says
+   * what would be done, before the person confirms. Absent where nothing can be written.
+   */
+  interveneRun?(
+    runId: string,
+    ask: { node?: string; reason: string } | { node?: string; end: true },
+    options: { check?: true; source?: DecidedVia },
+  ): Promise<RunInterveneView>;
   /**
    * Ties a run started without a task to one afterwards (TS5, `kodel run link`); absent where nothing can be written
    * or tasks cannot be read.
@@ -668,6 +678,15 @@ const startBody = z.object({
   flow: z.number().int().min(1).optional(),
 });
 const stopBody = z.object({ flow: z.number().int().min(1).optional() });
+/** An intervention asked for (TASK-S8RK): what the agent is to do outside its step, or the end of the open one. */
+const interveneBody = z
+  .object({
+    flow: z.number().int().min(1).optional(),
+    node: z.string().min(1).max(200).optional(),
+    reason: z.string().max(4_000).optional(),
+    end: z.literal(true).optional(),
+  })
+  .strict();
 /** A link of a run or a session to a task (TS5): an existing key, or a task made from the draft the person edited. */
 const linkBody = z.union([
   z.object({ key: z.string().trim().min(1).max(300) }).strict(),
@@ -1233,6 +1252,13 @@ function projectRoutes(
     | { kind: "restart"; device: string; runId: string; at: number }
     | { kind: "run_stop"; device: string; runId: string; at: number }
     | {
+        kind: "run_intervene";
+        device: string;
+        runId: string;
+        at: number;
+        ask: { node?: string; reason: string } | { node?: string; end: true };
+      }
+    | {
         /** The settings of a session started by hand that the person was shown: only that very block is started. */
         kind: "worker";
         device: string;
@@ -1594,6 +1620,7 @@ function projectRoutes(
           canStopAgent: api.stopAgent !== undefined,
           canRestartAgent: api.restartAgent !== undefined,
           canStopRun: api.stopRun !== undefined,
+          canIntervene: api.interveneRun !== undefined,
           canLinkTask: api.linkTask !== undefined,
           canAck: api.handEdit !== undefined,
           canChat: api.agentSend !== undefined && api.agentInterrupt !== undefined,
@@ -1965,6 +1992,56 @@ function projectRoutes(
               ? { ...result, reason: redact(result.reason) }
               : { ...result, at: result.at.map(redact) },
         });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/intervene": {
+        const intervene = api.interveneRun;
+        if (!intervene) return fail(403, "read_only", "Runs cannot be intervened in here.");
+        const body = parse(interveneBody, request.body);
+        if (!body) return fail(400, "bad_request", "The request is not understood.");
+        const source = isLocal(device) ? ("local" as const) : undefined;
+        const answer = (result: RunInterveneView) =>
+          json(200, {
+            ok: true,
+            step: "done",
+            result:
+              result.status === "refused"
+                ? { ...result, reason: redact(result.reason) }
+                : { ...result, node: redact(result.node) },
+          });
+        if (body.flow === undefined) {
+          if (body.end === true && body.reason !== undefined) {
+            return fail(400, "bad_request", "An end takes no reason.");
+          }
+          const ask =
+            body.end === true
+              ? { end: true as const, ...(body.node === undefined ? {} : { node: body.node }) }
+              : {
+                  reason: body.reason ?? "",
+                  ...(body.node === undefined ? {} : { node: body.node }),
+                };
+          const seen = await intervene(runId, ask, { check: true });
+          if (seen.status === "refused" || seen.status === "already") return answer(seen);
+          const flow = nextFlow++;
+          remember(flow, { kind: "run_intervene", device: device.id, runId, at: clock(), ask });
+          return json(200, { ok: true, step: "confirm", flow });
+        }
+        const asked = actions.get(body.flow);
+        actions.delete(body.flow);
+        if (
+          asked?.kind !== "run_intervene" ||
+          asked.device !== device.id ||
+          asked.runId !== runId
+        ) {
+          return fail(409, "not_checked", "Nothing was asked for this intervention; look again.");
+        }
+        const result = await intervene(runId, asked.ask, source === undefined ? {} : { source });
+        const what = "end" in asked.ask ? "ended an intervention in" : "intervened in";
+        audit(
+          result.status === "refused"
+            ? `${whoOf(device)} tried to intervene in ${runId}: refused (${result.code})`
+            : `${whoOf(device)} ${what} ${runId} at ${result.node} (${result.status})`,
+        );
+        return answer(result);
       }
       case "GET /v1/projects/{id}/runs/{run}/task/draft": {
         if (!api.runTaskDraft)

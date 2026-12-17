@@ -11,6 +11,7 @@ import {
   ATTACHMENT_TEXT_EXTENSIONS,
   NOT_SCANNED,
 } from "../attachments";
+import { INTERVENE_HINT } from "../intervention";
 import { DEFAULT_WAIT_COMMAND, MAX_WAIT_S, spellWaitCommand } from "../next-step";
 import { RUN_ID_PATTERN } from "../run-id";
 import type { PipelineService, ToolResult } from "../service";
@@ -381,7 +382,7 @@ export function serverInstructions(options: InstructionOptions = {}): string {
     ...(options.attachments === true ? attachmentsRule(has, "9d") : []),
     ...managerRule(has, "9e"),
     ...(has("pipeline_ask") ? [ASK_RULE] : []),
-    ...(has("pipeline_complete_step") ? [ROUNDS_RULE] : []),
+    ...(has("pipeline_complete_step") ? [ROUNDS_RULE, INTERVENE_RULE] : []),
     ...(options.dialog === true ? [DIALOG_RULE] : []),
     ...agentDecisionsRule(decisions, decidesRule, "pipeline_next_step"),
     ...managerActionsRule(decisions, String(decidesRule + (decides ? 1 : 0)), has),
@@ -411,6 +412,9 @@ const ASK_RULE =
 /** The rounds of a check of kind `agent` (TASK-F8Y4). */
 const ROUNDS_RULE =
   "9g. A step that failed a check judged in rounds comes back with `rounds` and the reviewer's findings by id: fix each or reject it with a reason, and reply to every one in `replies` when you hand the step in. Pass `recheck: false` only when `rounds.can_stop` is true.";
+
+/** "Intervene" (TASK-S8RK): the agent names the person's button, and never starts an intervention itself. */
+const INTERVENE_RULE = `9h. ${INTERVENE_HINT} A \`node\` answer with \`intervention\` is that: its prompt is what the person asks instead of the step's instruction; do it, say what you changed and end your turn without pipeline_complete_step (it is refused with INTERVENTION_OPEN until the person ends the intervention).`;
 
 export const SERVER_INSTRUCTIONS = serverInstructions();
 

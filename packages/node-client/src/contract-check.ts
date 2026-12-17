@@ -20,6 +20,7 @@ import type {
   Me,
   NodeView,
   ProjectView,
+  RunInterveneView,
   Session,
   TasksLoad,
   WorkerView,
@@ -97,6 +98,7 @@ const meSchema = z.object({
   canStopAgent: z.boolean(),
   canRestartAgent: optionalFlag,
   canStopRun: optionalFlag,
+  canIntervene: optionalFlag,
   canLinkTask: optionalFlag,
   canAck: optionalFlag,
   canChat: z.boolean(),
@@ -261,6 +263,36 @@ fits<
   Pick<GateDetail, "freshness" | "outdated" | "uncommitted" | "branchesWrote">,
   typeof gateFreshnessSchema
 >(gateFreshnessSchema, true);
+
+/**
+ * An intervention in an agent step (TASK-S8RK): what a run's session says of the open one, and what `POST
+ * /v1/projects/{id}/runs/{run}/intervene` answers once done.
+ */
+export const sessionInterventionSchema = z.object({
+  intervention: z
+    .object({
+      node: z.string().min(1),
+      attempt: z.number(),
+      reason: z.string(),
+      since: z.number(),
+    })
+    .optional(),
+});
+fits<Pick<Session, "intervention">, typeof sessionInterventionSchema>(
+  sessionInterventionSchema,
+  true,
+);
+
+export const runInterveneSchema = z.discriminatedUnion("status", [
+  z.object({
+    status: z.enum(["started", "ended", "already"]),
+    run_id: z.string().min(1),
+    node: z.string().min(1),
+    attempt: z.number(),
+  }),
+  z.object({ status: z.literal("refused"), code: z.string(), reason: z.string() }),
+]);
+fits<RunInterveneView, typeof runInterveneSchema>(runInterveneSchema, true);
 
 const ok = z.object({ ok: z.literal(true) });
 

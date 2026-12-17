@@ -56,6 +56,8 @@ export type DriveIdle =
   | "stopped"
   | "taken"
   | "given"
+  /** A person intervenes in the step and the agent was given that turn: the step waits for the person to end it. */
+  | "intervening"
   /** The run is over and its agent still talks: its turn ends before its session does. */
   | "finishing";
 
@@ -105,11 +107,28 @@ export function planHostTurn(input: DriveInput): DriveAction {
   if ("stopped" in step) return { kind: "none", why: "stopped" };
   if ("waiting" in step) return { kind: "none", why: "waiting" };
   if ("running" in step) return { kind: "none", why: "running" };
-  const { slug, attempt, taken_by, answered_question } = step.node;
+  const { slug, attempt, taken_by, answered_question, intervention, interventions } = step.node;
   // A step a worker of a fork holds is that worker's: the host gives it to nobody.
   if (taken_by !== undefined) return { kind: "none", why: "taken" };
   // A step handed back after the person answered its question is a new turn of the same attempt (TASK-F8Y4).
-  const key = turnKey(runId, slug, attempt, answered_question);
+  // An intervention (TASK-S8RK) is a turn of its own, given once; after its end the step is a new turn again.
+  const base = turnKey(runId, slug, attempt, answered_question);
+  if (intervention !== undefined) {
+    const key = `${base}!i${interventions ?? 1}`;
+    if (input.given(key) > 0) return { kind: "none", why: "intervening" };
+    return {
+      kind: "turn",
+      key,
+      node: slug,
+      attempt,
+      text:
+        `Kodel run ${runId}: the person intervenes in step "${slug}" (attempt ${attempt}). Call pipeline_next_step ` +
+        `with run_id ${runId} and node_slug ${slug}: it says what they ask. Do it, say what you changed, and end ` +
+        "your turn without handing the step in: kodel gives you the step again when the person ends the intervention. " +
+        "Never call pipeline_start.",
+    };
+  }
+  const key = interventions === undefined ? base : `${base}!r${interventions}`;
   const count = input.given(key);
   if (count >= HOST_TURNS_PER_ATTEMPT) return { kind: "none", why: "given" };
   return {
@@ -122,7 +141,12 @@ export function planHostTurn(input: DriveInput): DriveAction {
         ? `Kodel run ${runId}: the person answered the question of step "${slug}" (attempt ${attempt}). ` +
           `Call pipeline_next_step with run_id ${runId} and node_slug ${slug}: the answer is in \`question\`. ` +
           "Go on with the step and hand it in with pipeline_complete_step. Never call pipeline_start."
-        : stepTurnText(runId, slug, attempt, count > 0),
+        : interventions !== undefined && count === 0
+          ? `Kodel run ${runId}: the person ended the intervention in step "${slug}" (attempt ${attempt}). Call ` +
+            `pipeline_next_step with run_id ${runId} and node_slug ${slug} to read the step again, do what is left of ` +
+            "it on the files as they are now, and hand it in with pipeline_complete_step. Then end your turn. " +
+            "Never call pipeline_start."
+          : stepTurnText(runId, slug, attempt, count > 0),
   };
 }
 

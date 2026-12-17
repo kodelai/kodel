@@ -197,6 +197,13 @@ export const monitorKey = {
     sessionId,
     sessionId === undefined ? noteSeq : undefined,
   ],
+  /** `seq`: the journal line `intervention_started` (TASK-S8RK). */
+  intervention: (runId: string, node: string, attempt: number, seq: number): KeyPart[] => [
+    runId,
+    node,
+    attempt,
+    seq,
+  ],
   worker_stalled: (runId: string, sessionId: string, quietSince: number): KeyPart[] => [
     runId,
     sessionId,
