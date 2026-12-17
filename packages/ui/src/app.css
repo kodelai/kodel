@@ -12048,3 +12048,34 @@ body:has(.ws.phone) {
 a.tf-pr:hover {
   background: var(--ws-hover);
 }
+/* The rules that say which pipeline takes a task (the settings of the pipelines, `serve-rules.tsx`). */
+.ws-rules {
+  margin-top: 28px;
+  gap: 4px;
+}
+.ws-rules-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.ws-rules-means {
+  flex-basis: 100%;
+  color: var(--ws-muted);
+}
+.ws-rules-list {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.ws-rule-sources {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+}
+.ws-rule .ws-src-acts .ws-btn {
+  min-width: 32px;
+}

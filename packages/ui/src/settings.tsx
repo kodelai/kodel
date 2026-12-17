@@ -5,7 +5,6 @@
  * they are kept, their sources and where a new one goes) and the limits of the project's agents at the host.
  */
 import type { PipelineStore, ProjectSettingsView, TaskStore } from "@kodel-ai/node-client";
-import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { ProjectConnectorsSection } from "./connectors";
 import { useClient } from "./context";
@@ -15,8 +14,9 @@ import { PLAIN_TEXT } from "./prompt";
 import { QueueSection } from "./queue-ui";
 import { RepositoriesSection } from "./repositories";
 import { SecretsSection } from "./secrets";
+import { ServeRulesSection } from "./serve-rules";
 import { SettingsForm } from "./settings-form";
-import { InfoTip, SectionHead, SettingsFrame } from "./settings-frame";
+import { Row, SectionHead, SettingsFrame } from "./settings-frame";
 import {
   CATALOG_SECTIONS,
   FORM_SECTIONS,
@@ -322,6 +322,9 @@ export function ProjectSettingsScreen(props: {
             ) : null}
           </form>
         )}
+        {section === "pipelines" && view !== undefined ? (
+          <ServeRulesSection project={project} view={view} onSaved={setView} />
+        ) : null}
         {section === "analyzer" || section === "queue" ? <QueueSection project={project} /> : null}
         {section === "sources" ? <PluginsSection project={project} /> : null}
         {section === "secrets" ? <SecretsSection project={project} /> : null}
@@ -466,18 +469,5 @@ function RemoveSection(props: { project: string; folder?: string }) {
         </p>
       ) : null}
     </section>
-  );
-}
-
-/** One setting: its name and a hint behind (i) on the left, its value on the right. */
-function Row(props: { name: string; tip: string; children: ComponentChildren }) {
-  return (
-    <div class="ws-srow">
-      <div class="ws-srow-name">
-        <span>{props.name}</span>
-        <InfoTip tip={props.tip} />
-      </div>
-      <div class="ws-srow-val">{props.children}</div>
-    </div>
   );
 }

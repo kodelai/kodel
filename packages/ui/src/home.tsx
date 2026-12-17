@@ -819,6 +819,18 @@ function StopBanner(props: {
             </a>
           </>
         ) : null}
+        {props.problem.rules ? (
+          <>
+            {" "}
+            <a
+              class="ws-stopban-a"
+              id="ws-stop-rules"
+              href={hashOf({ kind: "settings", project: props.project, section: "pipelines" })}
+            >
+              Set which pipeline takes a task
+            </a>
+          </>
+        ) : null}
       </span>
       {action?.kind === "resume" ? (
         <button

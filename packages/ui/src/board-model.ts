@@ -337,6 +337,8 @@ export interface StopProblem {
   action?: { kind: "resume" } | { kind: "command"; command: string } | { kind: "pass_limit" };
   /** The node's Readiness page says more: the environment refuses the start (an engine not signed in, not found). */
   readiness?: boolean;
+  /** The project's rules start nothing (no `serve.start` rule, or `[]`): the settings of its pipelines set them. */
+  rules?: boolean;
 }
 
 const two = (n: number): string => String(n).padStart(2, "0");
@@ -402,6 +404,7 @@ export function stopProblem(a: AutostartView, now: number = Date.now()): StopPro
     long: why,
     ...(command === undefined ? {} : { action: { kind: "command", command } }),
     ...(stop?.kind === "blocked" || signIn !== null ? { readiness: true } : {}),
+    ...(/\bserve\.start\b/.test(why) ? { rules: true } : {}),
   };
 }
 
