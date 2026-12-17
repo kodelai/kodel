@@ -131,6 +131,8 @@ export interface NodeAutostartView {
   }[];
   /** Why Autostart does not take a task of the Backlog, by key; a task it may take has none. */
   why_not?: Record<string, string>;
+  /** The kind of the hold of each held task of the Backlog, by key (`pr_closed`, `person`, ...). */
+  holds?: Record<string, string>;
   /** The place of each open task in the Backlog's order. */
   places?: Record<string, number>;
   /** The agents at work and the runs that wait for the person, against their limits, as the last cycle counted. */
@@ -269,6 +271,7 @@ interface Slot {
     full?: NodeAutostartView["full"];
     members?: NodeAutostartView["members"];
     why_not?: NodeAutostartView["why_not"];
+    holds?: NodeAutostartView["holds"];
     places?: NodeAutostartView["places"];
     autostart?: NodeAutostartView["autostart"];
     counts?: NodeAutostartView["counts"];
@@ -356,6 +359,7 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
       ...(hold !== undefined || slot.queue?.stop === undefined ? {} : { stop: slot.queue.stop }),
       ...(slot.queue?.members === undefined ? {} : { members: slot.queue.members }),
       ...(slot.queue?.why_not === undefined ? {} : { why_not: slot.queue.why_not }),
+      ...(slot.queue?.holds === undefined ? {} : { holds: slot.queue.holds }),
       ...(slot.queue?.places === undefined ? {} : { places: slot.queue.places }),
       ...(slot.queue?.autostart === undefined ? {} : { autostart: slot.queue.autostart }),
       ...(slot.queue?.counts === undefined ? {} : { counts: slot.queue.counts }),

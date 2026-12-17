@@ -4898,6 +4898,14 @@ body:has(.ws) {
 .tf-small {
   font-size: 12px;
 }
+/* A run that goes on for a task closed in its tracker (F21): said plainly, as a warning, never acted on. */
+.tf-closed {
+  margin: 0 0 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--ws-wait);
+  color: var(--ws-ink);
+}
 .tf-head .tf-sub {
   flex: 0 3 auto;
   min-width: 0;

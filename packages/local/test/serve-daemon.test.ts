@@ -30,6 +30,7 @@ import {
   applyQueueOp,
   DEFAULT_AUTOSTART_SETTINGS,
   emptyQueueRecord,
+  holdTurnedDown,
   type QueueRecord,
 } from "@kodel-ai/pipeline-core/queue";
 import type { ServeWorkerView } from "@kodel-ai/pipeline-core/serve";
@@ -3114,6 +3115,23 @@ describe("nbwq the daemon with a Queue (TASK-NBWQ)", () => {
     await w.daemon.cycle();
     expect((await w.task(b)).runs).toHaveLength(1);
     expect((await w.task(a)).runs).toHaveLength(0);
+  });
+
+  test("f25_the_queue_view_names_the_kind_of_each_hold_beside_its_words", async () => {
+    await project({
+      serve: ["serve:", "  max_workers: 2", "  max_runs: 2", "  start:", "    - pipeline: gated"],
+    });
+    const queue = memoryQueue({ size: 2, min: 1 });
+    const w = await world({ deps: { queue } });
+    const turned = await w.make("Task turned down");
+    const mine = await w.make("Task I hold");
+    queue.set(holdTurnedDown(queue.record(), turned, { run: "r_000000001_0001", at: t }));
+    queue.set(applyQueueOp(queue.record(), "hold", [mine], { by: "person", at: t }));
+    const result = await w.daemon.cycle();
+    const view = result.kind === "active" ? result.queue : undefined;
+    expect(view?.why_not?.[turned]).toBe("held: its pull request was closed unmerged");
+    expect(view?.holds).toEqual({ [turned]: "pr_closed", [mine]: "person" });
+    expect((await w.task(turned)).runs).toHaveLength(0);
   });
 
   test("t44_nbwq_daemon_unreadable_queue_starts_nothing", async () => {

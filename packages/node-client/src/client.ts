@@ -1077,9 +1077,13 @@ export function createNodeClient(options: NodeClientOptions) {
       }).then(() => undefined),
     /** The calls about a run name its project (`project`) when it is not the open one: a run belongs to one project. */
     checkCancel: (id: string, reason: string, project?: string) =>
-      call<{ flow: number; task: string | null }>("POST", `${run(id, project)}/cancel/check`, {
-        reason,
-      }),
+      call<{ flow: number; task: string | null; task_closed?: boolean }>(
+        "POST",
+        `${run(id, project)}/cancel/check`,
+        {
+          reason,
+        },
+      ),
     cancel: (id: string, flow: number, project?: string) =>
       call<{ answer: CancelAnswer }>("POST", `${run(id, project)}/cancel/decide`, { flow }).then(
         (r) => r.answer,

@@ -43,6 +43,8 @@ export type Card =
       stop?: string;
       /** Its last run was canceled: the task is open again, and this card stands for both. */
       canceled?: boolean;
+      /** The pull request of its last run was closed without a merge: the task is open again, and held (F25). */
+      prClosed?: boolean;
       /** In the Queue (TASK-NBWQ): pinned, and who put it in. */
       pinned?: boolean;
       by?: "person" | "manager" | "autostart" | "dispatcher";
@@ -172,6 +174,7 @@ export function boardOf(projects: readonly BoardProject[]): Record<Column, Card[
           column: "backlog",
           ...(stop === undefined ? {} : { stop }),
           ...(said?.startsWith("held") || said?.startsWith("run ") ? { held: said } : {}),
+          ...(p.autostart?.holds?.[task.key] === "pr_closed" ? { prClosed: true } : {}),
           ...canceled,
         });
       }
@@ -243,6 +246,9 @@ export function cardNote(c: Card): string {
  * The window cannot approve a task (the approval is a command of the person's terminal); it can start one by hand.
  */
 export function cardNoteHint(c: Card): string | undefined {
+  if (c.kind === "task" && c.prClosed === true) {
+    return "The pull request of its last run was closed without a merge, so the task is open again and Autostart leaves it: start it by hand, or let go of the hold (⏸) to give it back to Autostart.";
+  }
   if (c.kind !== "task" || !c.task.waitsForApproval) return undefined;
   return `The node starts this task on its own once you approve it: Approve… opens it beside the board to read and approve (or kodel task approve ${c.task.key} in a terminal). Start runs it now without the approval.`;
 }
@@ -254,6 +260,8 @@ export function cardNoteHint(c: Card): string | undefined {
 function taskNote(c: Extract<Card, { kind: "task" }>): string {
   if (c.task.waitsForApproval) return "waits for your approval";
   if ((c.task.blockedBy?.length ?? 0) > 0) return `blocked by ${c.task.blockedBy?.join(", ")}`;
+  // A turned-down pull request is said on the card: the task looks ready, and only a person starts it again (F25).
+  if (c.prClosed === true) return "PR closed unmerged";
   // A hold of any kind is the card's ⏸, with its reason on hover: no words for it.
   if (c.stop !== undefined && c.held === undefined) return c.stop;
   if (c.column === "queue") return "";
@@ -521,3 +529,34 @@ export function boardIsEmpty(input: {
 
 /** Where the board leaves the kind of source the person picked, for the settings to open its form with. */
 export const PENDING_SOURCE_KEY = "kodel.pendingSource";
+
+/**
+ * What the board's read of the tasks follows besides the runs: what the node says of each task of the projects shown
+ * (`why_not`, the kinds of its holds). A task the node moved with no run changing (a pull request closed and its task
+ * given back, F25 of the GitHub e2e) changes it, and the tasks are read again.
+ */
+export function tasksReadKey(
+  projects: readonly { id: string; autostart?: AutostartView }[],
+  shown: readonly string[],
+): string {
+  return projects
+    .filter((p) => shown.includes(p.id))
+    .map(
+      (p) =>
+        `${p.id}:${JSON.stringify(p.autostart?.why_not ?? {})}:${JSON.stringify(p.autostart?.holds ?? {})}`,
+    )
+    .join("\n");
+}
+
+/**
+ * The tasks of the board after one read of a project's: a read that failed keeps the rows shown (one bad answer does
+ * not empty the Backlog), and `undefined` (tasks off) stays only where nothing was read yet.
+ */
+export function tasksAfterRead<R>(
+  old: ReadonlyMap<string, R[] | undefined>,
+  project: string,
+  rows: R[] | undefined,
+): ReadonlyMap<string, R[] | undefined> {
+  if (rows === undefined && old.get(project) !== undefined) return old;
+  return new Map(old).set(project, rows);
+}
