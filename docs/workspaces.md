@@ -225,6 +225,12 @@ when the node made it for the task, it is `ready`, git still lists it, and no ru
 people's sessions may work beside a run. The run goes on with the workspace's branch, and its record gets the run as
 a user. When none is free, a new workspace is made.
 
+The work an earlier run of the task left there (a canceled run's commits, changes not committed) is the new run's too,
+and the run says so: the start's note to the agent and the run's journal (`workdir_note`, `earlier_work`) name the
+workspace, its branch and how many commits it holds. Its changes count from the commit the workspace was made from,
+not from the files as they were at the start: the run's list of changes and a `diff` check show that work, and a step
+that only checks it is not "nothing changed".
+
 What decides, from the strongest:
 1. **The start**: `workspace` of `pipeline_start`, `task` (the task's workspace when free) or `new` (one of its own).
    An agent passes it only when the person asks.
