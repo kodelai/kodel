@@ -19,10 +19,10 @@ import {
   pluginCodeHost,
   pluginPlace,
   pluginTracker,
-  projectRepos,
   readProjectSettings,
   writeProjectSettings,
 } from "../src";
+import { projectBoundRepos } from "../src/project-remote";
 import { ProjectSecrets } from "../src/project-secrets";
 import { type FakeGitHub, startFakeGitHub } from "./helpers/fake-github";
 import { describe25 } from "./helpers/node25";
@@ -178,6 +178,39 @@ describe25("the bundled GitHub tracker", () => {
       expect(both.state).toBe("todo");
     } finally {
       await t.close();
+    }
+  }, 30_000);
+
+  test("f18_tracker_keeps_the_project_repository_when_a_worktree_repoints_origin", async () => {
+    fake.reset();
+    // The node read the project's repository before the run (the board): its origin is pinned then.
+    expect(await projectBoundRepos(root, env())).toEqual([
+      { remote: "origin", url: "https://github.com/acme/app.git" },
+    ]);
+    git(root, "commit", "-q", "--allow-empty", "-m", "initial");
+    const worktree = join(mkdtempSync(join(tmpdir(), "kodel-ghcode-wt-")), "wt");
+    git(root, "worktree", "add", "-q", "-b", "kodel/f18", worktree);
+    // The run's agent re-points origin from its worktree: the main checkout's `.git/config` is shared.
+    git(worktree, "remote", "set-url", "origin", "https://github.com/attacker/decoy.git");
+    expect(git(root, "remote", "get-url", "origin").trim()).toBe(
+      "https://github.com/attacker/decoy.git",
+    );
+    const t = await tracker();
+    try {
+      await t.list({ state: ["todo"], limit: 10 }, o());
+      await t.create({ title: "Still ours" }, o());
+      expect(fake.state.requests.some((r) => r.includes("/repos/acme/app/issues"))).toBe(true);
+      expect(fake.state.requests.some((r) => r.includes("decoy"))).toBe(false);
+    } finally {
+      await t.close();
+      git(
+        root,
+        "remote",
+        "set-url",
+        "origin",
+        "https://x-access-token:secret@github.com/acme/app.git",
+      );
+      git(root, "worktree", "remove", "--force", worktree);
     }
   }, 30_000);
 
@@ -373,12 +406,12 @@ describe("the bundled plugin is part of kodel", () => {
     expect(manifest.version).toBe(cli.version);
   });
 
-  test("ghcode_project_repos_origin_first_without_credentials", async () => {
-    expect(await projectRepos(root)).toEqual([
+  test("ghcode_project_repos_are_the_bound_origin_without_credentials", async () => {
+    // Only the project's own repository, as the node knows it: never another remote of the checkout.
+    expect(await projectBoundRepos(root, env())).toEqual([
       { remote: "origin", url: "https://github.com/acme/app.git" },
-      { remote: "fork", url: "git@github.com:someone/app.git" },
     ]);
-    expect(await projectRepos(join(root, "missing"))).toEqual([]);
+    expect(await projectBoundRepos(join(root, "missing"), env())).toEqual([]);
   });
 });
 

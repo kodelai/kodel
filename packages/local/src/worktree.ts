@@ -15,6 +15,7 @@ import { isAbsolute, join, resolve, sep } from "node:path";
 import { KodelError, type WorkspaceRecord, type WorkspaceUser } from "@kodel-ai/pipeline-core";
 import { DEFAULT_WORKTREE, type WorktreeConfig } from "./config";
 import { git, readHead } from "./git";
+import { projectRemote } from "./project-remote";
 import type { ProjectClones } from "./project-repositories";
 import { realPath } from "./real-path";
 import { checkoutInSandbox, makeCloneWorkspace } from "./workspace-clones";
@@ -286,18 +287,19 @@ export class GitWorktreeProvider implements WorkdirProvider {
     if (wanted === undefined || !BASE_BRANCH.test(wanted) || wanted.includes(".."))
       return fromHead();
     const ref = `refs/remotes/origin/${wanted}`;
+    // From the remote the node knows (the catalog, else the origin it pinned), never `origin` as git's configuration
+    // says it now: an earlier run's agent may have re-pointed it from its worktree (F18), and the next run would start
+    // from that repository's code.
+    const from = await projectRemote(this.root, {
+      ...(this.records?.env ?? process.env),
+      KODEL_STATE_DIR: this.records?.stateBase,
+    }).catch(() => undefined);
     // git's own words are not passed on: they may hold an address with a credential.
     let unreachable = false;
     try {
+      if (from === undefined) throw new Error("no remote the node knows");
       await git(
-        [
-          "fetch",
-          "--quiet",
-          "--no-tags",
-          "--end-of-options",
-          "origin",
-          `+refs/heads/${wanted}:${ref}`,
-        ],
+        ["fetch", "--quiet", "--no-tags", "--end-of-options", from, `+refs/heads/${wanted}:${ref}`],
         this.root,
         {
           GIT_TERMINAL_PROMPT: "0",

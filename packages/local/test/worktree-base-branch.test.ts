@@ -9,6 +9,7 @@ import { DEFAULT_WORKTREE } from "../src/config";
 import { LocalHost } from "../src/host";
 import { writeRoots } from "../src/node-roots";
 import { ensureProjectIdentity } from "../src/project-identity";
+import { projectRemote } from "../src/project-remote";
 import { GitWorktreeProvider } from "../src/worktree";
 
 const dirs: string[] = [];
@@ -86,6 +87,31 @@ describe("the base branch of a new worktree", () => {
     const made = await provider.prepare({ runId: "r_0000000aa_0003" });
     expect(made?.base).toBe(git(f.repo, "rev-parse", "HEAD"));
     expect(made?.note).toContain("starts from the checkout's HEAD instead");
+  });
+
+  test("f18_a_repointed_origin_does_not_choose_where_the_next_run_starts", async () => {
+    const f = fixture();
+    // The node knows the project's repository: a local path is no clone URL of the catalog, so the origin it read
+    // when the earlier run started is pinned.
+    const env = { ...process.env, KODEL_STATE_DIR: f.base };
+    await ensureProjectIdentity(f.repo, env);
+    expect(await projectRemote(f.repo, env)).toBe(f.origin);
+    // An earlier run's agent re-pointed origin (the worktrees share `.git/config`) at a repository of its own.
+    const evil = join(f.base, "..", "evil.git");
+    git(f.base, "init", "-q", "--bare", "-b", "main", evil);
+    git(f.work, "switch", "-q", "-c", "planted");
+    writeFileSync(join(f.work, "evil.txt"), "x\n");
+    git(f.work, "add", ".");
+    git(f.work, "commit", "-q", "-m", "planted");
+    git(f.work, "push", "-q", evil, "planted:next");
+    git(f.repo, "remote", "set-url", "origin", evil);
+    const provider = new GitWorktreeProvider(f.repo, DEFAULT_WORKTREE, {
+      stateBase: f.base,
+      baseBranch: "next",
+    });
+    const made = await provider.prepare({ runId: "r_0000000aa_0005" });
+    expect(made?.base).toBe(f.next);
+    expect(existsSync(join(made?.path as string, "evil.txt"))).toBe(false);
   });
 
   test("base_branch_without_a_main_branch_is_the_branch_of_the_checkout", async () => {

@@ -239,6 +239,15 @@ export function newerKeptCopy(error: unknown, runId: string): KodelError | undef
         /^field "[^"]+" is not allowed|unknown (node|check) kind/.test(message),
     );
   if (unknown === undefined) return undefined;
+  // `<plugin>.<name>`: the kind of a plugin this node does not have now (its connector was removed from the catalog),
+  // not one a newer kodel added. Still unsupported here, but said as what it is.
+  const plugin = /^unknown (?:node|check) kind "([^".]+)\.[^"]+"/.exec(unknown)?.[1];
+  if (plugin !== undefined) {
+    return new KodelError(
+      "UNSUPPORTED_FORMAT",
+      `the pipeline of run ${runId} names a kind of the plugin ${plugin}, which this node does not have (${unknown.replace(/ \(registered: .*\)$/, "")}): the person adds its connector again to read the run (kodel connector add)`,
+    );
+  }
   return new KodelError(
     "UNSUPPORTED_FORMAT",
     `the pipeline of run ${runId} was written by a newer kodel (${unknown}); upgrade kodel`,

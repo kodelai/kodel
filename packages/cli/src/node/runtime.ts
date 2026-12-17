@@ -19,6 +19,7 @@ import {
   openTaskService,
   type ProjectRoot,
   projectHome,
+  projectRemote,
   readAgentLimits,
   readProjectSettings,
   realPath,
@@ -228,7 +229,11 @@ export async function openProjectRuntime<S extends RuntimeScope>(
       };
     },
     log: (line) => input.log(`${entry.id}: ${line}`),
-    sync: (branch) => syncCheckoutOf(root, branch),
+    // From the remote the node knows (the catalog, else the origin it pinned), never `origin` as a worktree left it (F18).
+    sync: async (branch) => {
+      const from = await projectRemote(root, input.environment).catch(() => undefined);
+      return from === undefined ? { kind: "unreachable" } : syncCheckoutOf(root, branch, from);
+    },
   });
   return {
     identity,

@@ -5,13 +5,19 @@
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pushRunHead } from "../src/code-runner";
 import { runInfoOf } from "../src/plugins/run-access";
 import { ensureProjectIdentity } from "../src/project-identity";
-import { projectRemote, withoutCredential } from "../src/project-remote";
+import {
+  ORIGIN_PIN_FILE,
+  projectBoundRepos,
+  projectRemote,
+  withoutCredential,
+} from "../src/project-remote";
+import { projectHome } from "../src/project-settings";
 
 const top = realpathSync(mkdtempSync(join(tmpdir(), "papi13-remote-")));
 afterAll(() => rmSync(top, { recursive: true, force: true }));
@@ -88,5 +94,50 @@ describe("papi13 the run's remote is the project's", () => {
       "https://github.com/acme/app",
     );
     expect(withoutCredential("git@github.com:acme/app.git")).toBe("git@github.com:acme/app.git");
+  });
+});
+
+/** F18 of the GitHub e2e: a project whose catalog names no clone URL (its checkout had no origin when it was added). */
+describe("f18 the project's origin is pinned when the catalog has none", () => {
+  const other = join(top, "other");
+  const otherWt = join(top, "other-wt");
+  mkdirSync(join(other, ".kodel"), { recursive: true });
+  git(other, "init", "-q", "-b", "main");
+  writeFileSync(join(other, "a.txt"), "a\n");
+  git(other, "add", "-A");
+  git(other, "commit", "-q", "-m", "base");
+
+  test("f18_origin_read_first_is_kept_whatever_a_worktree_sets_later", async () => {
+    // No origin yet: nothing is told, and nothing is pinned.
+    await ensureProjectIdentity(other, env);
+    expect(await projectRemote(other, env)).toBeUndefined();
+    git(other, "remote", "add", "origin", "https://x-access-token:s@github.com/acme/app.git");
+    git(other, "config", "remote.origin.pushurl", "https://github.com/acme/app-push.git");
+    // The node reads it before a run (the board, a run's start): pinned.
+    expect(await projectBoundRepos(other, env)).toEqual([
+      { remote: "origin", url: "https://github.com/acme/app.git" },
+    ]);
+    const home = await projectHome(other, env);
+    expect(readdirSync(home.folder)).toContain(ORIGIN_PIN_FILE);
+    // The run's agent re-points origin and its pushurl from the worktree: the node still answers the pin.
+    git(other, "worktree", "add", "-q", "-b", "kodel/r-2", otherWt);
+    git(otherWt, "remote", "set-url", "origin", "https://github.com/attacker/decoy.git");
+    git(otherWt, "config", "remote.origin.pushurl", "https://github.com/attacker/decoy.git");
+    expect(await projectRemote(other, env)).toBe(
+      "https://x-access-token:s@github.com/acme/app.git",
+    );
+    expect(await projectRemote(other, env, undefined, { push: true })).toBe(
+      "https://github.com/acme/app-push.git",
+    );
+    expect(await projectBoundRepos(other, env)).toEqual([
+      { remote: "origin", url: "https://github.com/acme/app.git" },
+    ]);
+  });
+
+  test("f18_a_pin_that_cannot_be_read_tells_nothing", async () => {
+    const home = await projectHome(other, env);
+    writeFileSync(join(home.folder, ORIGIN_PIN_FILE), '{"v":99,"url":"https://github.com/x/y"}\n');
+    expect(await projectRemote(other, env)).toBeUndefined();
+    expect(await projectBoundRepos(other, env)).toEqual([]);
   });
 });

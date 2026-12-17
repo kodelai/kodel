@@ -59,8 +59,8 @@ it is trusted again. A GitHub Enterprise source added before this rule is untrus
 Its policies (who creates tasks there, who moves them, which start on their own) are kept by the node: see
 "Policies" below.
 
-- **Tasks**: the issues of the project's own repository, the first GitHub remote of its checkout (`origin` first);
-  there is no `repo` option. Statuses Open, In progress (the label `in progress`), Closed and Not planned; the other
+- **Tasks**: the issues of the project's own repository, as the node knows it (`host.project.repos`, below); there is
+  no `repo` option. Statuses Open, In progress (the label `in progress`), Closed and Not planned; the other
   labels are the task's labels (`capabilities.labels`: a task is created and changed with them, the list filters by
   one, and the source's Autostart can wait for one); the runs of a task are comments marked `<!-- kodel:run … -->`.
   Such a mark counts only in a comment written by the node's own GitHub login: anyone can write the same text in a
@@ -129,8 +129,14 @@ names the hosts of the remotes it serves, and `host.code.provide(impl)` register
 (its title or body only; contract 2, and a code host without it still starts), `checks` (every check of a commit, each with `required` from the branch's protection and rulesets, and
 `required_known: false` when those cannot be read), `failedLogs` (the tail of each failed check's log, 64 KB at
 most), `rerunFailed`, `ready` and `merge` (of exactly `expect_head_sha`: a head that moved is refused, never merged).
-`host.project.repos` lists the git remotes of the project's checkout, so a plugin needs no option to name its
-repository. The engine reads every answer against the contract, so a plugin that answers something else fails
+`host.project.repos` names the project's own repository as the node knows it, so a plugin needs no option to name it:
+the clone URL of the project's catalog, else the `origin` of its main checkout as the node first read it, pinned then
+(`origin-pin.json` in the project's folder under the state base; a run's start reads it), without a credential. Never
+git's configuration as it is now, nor the checkout's other remotes: a run's worktree shares `.git/config` with the main
+checkout, so an agent that re-points `origin` there would otherwise point the tracker and the code host, which act with
+the person's sign-in, at another repository. The person changes it by giving the repository a clone URL in the
+project's settings (Settings → Repositories). The node's push, the fetch of a run's base branch and the sync of the
+checkout go to the same address. The engine reads every answer against the contract, so a plugin that answers something else fails
 closed with `CODE_ADAPTER_FAILED`. Push is not part of it: the node does it. What the engine does with a code host
 (the nodes `pr`, `ci` and `merge`, the push, the gate, the agent's CI tools) is in `docs/code-host.md`.
 
@@ -619,9 +625,13 @@ A plugin with `"api": 2` (`docs/plans/plugin_api_design.md` until the guide is w
 
 A plugin of api 2 may add kinds of steps and checks (`steps` and `checks` of its manifest, section 11 of the design).
 The node uses them in a project when the plugin is an approved connector of the catalog (`transport: plugin`, its id
-the manifest's own) granted to the project; its manifest is read when the project's host is made, so a pipeline that
-names a kind of a plugin that is not given to the project is refused (`unknown node kind`), and so is a run whose kept
-pipeline names one.
+the manifest's own) granted to the project; its manifest is read when the project's host is made. The kinds of a plugin of the catalog that is not given to the
+project now (not granted, not approved, or changed since its approval) are still known: a run kept with one of its
+steps reads as before (status, report, window), a new run of such a pipeline is refused with `PLUGIN_UNTRUSTED`, the
+plugin's calls refuse with the same code and the reason, and a step of a run that goes on waits for the person
+(`check_broken`, its reason saying what is missing); once the plugin is given again, `kodel resume` lets the run go on. A
+pipeline that names a kind no connector of the catalog serves is refused (`unknown node kind`); a run kept with one
+cannot be read until the plugin's connector is added again, and says so (never "written by a newer kodel").
 
 - **A step** `<plugin>.<step>` is an agent step: `settings:` (by the step's schema, defaults filled in), `prompt:` (the
   author's, used when the plugin gives none), `max_rounds:` (rounds of the plugin's checks on one visit before the

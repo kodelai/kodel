@@ -51,8 +51,16 @@ const revision = (root: string, ref: string) =>
     () => undefined,
   );
 
-/** Fetches `branch` of origin into the checkout and moves the checkout forward to it when that is safe. */
-export async function syncCheckout(root: string, branch: string): Promise<CheckoutSync> {
+/**
+ * Fetches `branch` of origin into the checkout and moves the checkout forward to it when that is safe. `from` is where
+ * it is fetched from: the project's remote as the node knows it (`projectRemote`), never `origin` as git's
+ * configuration says it now, which a run's agent may have re-pointed from its worktree (it shares `.git/config`).
+ */
+export async function syncCheckout(
+  root: string,
+  branch: string,
+  from = "origin",
+): Promise<CheckoutSync> {
   if (!BRANCH.test(branch) || branch.includes("..")) return { kind: "failed" };
   // A hook the repository carries would run as the person: none runs, for the fetch or the merge.
   const hooks = await mkdtemp(join(tmpdir(), "kodel-hooks-"));
@@ -72,7 +80,7 @@ export async function syncCheckout(root: string, branch: string): Promise<Checko
           "--quiet",
           "--no-tags",
           "--end-of-options",
-          "origin",
+          from,
           `+refs/heads/${branch}:${remote}`,
         ],
         root,

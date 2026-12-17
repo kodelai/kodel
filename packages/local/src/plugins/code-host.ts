@@ -38,11 +38,12 @@ import {
   parseManifest,
 } from "@kodel-ai/pipeline-core/plugins";
 import { githubToken } from "../github-credential";
+import { projectBoundRepos } from "../project-remote";
 import { ProjectSecrets } from "../project-secrets";
 import { projectHome, readProjectSettings } from "../project-settings";
 import { commandSandbox } from "../sandbox";
 import { runtimeAuthOf } from "./auth-service";
-import { GITHUB_API_ENV, projectRepos } from "./bundled";
+import { GITHUB_API_ENV } from "./bundled";
 import { defaultPluginHost } from "./host-script";
 import { hostEntryOf, PluginProcess, permissionsOf } from "./process";
 import { type PluginEntry, PluginStore, type PreparedPlugin, pluginEntriesOf } from "./store";
@@ -133,7 +134,11 @@ class PluginCodeHostAdapter implements OpenedCodeHost {
       if (this.p.bundled && api) env[GITHUB_API_ENV] = api;
       const extra = this.p.bundled ? hostEntryOf(api) : undefined;
       const v2 = this.p.manifest.api === 2;
-      const repos = this.o.projectRoot ? await projectRepos(this.o.projectRoot) : [];
+      // The repository the node knows (the catalog, else the pinned origin), never the checkout's remotes as they are now:
+      // a run's agent shares `.git/config` with the main checkout and may have re-pointed `origin` (F18).
+      const repos = this.o.projectRoot
+        ? await projectBoundRepos(this.o.projectRoot, this.o.env ?? process.env)
+        : [];
       const given = (value: string) => {
         if (!this.secretValues.includes(value)) this.secretValues = [...this.secretValues, value];
       };
