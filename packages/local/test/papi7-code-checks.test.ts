@@ -40,7 +40,7 @@ function fakeHost(
 ): OpenedCodeHost & { pushed: number } {
   let asked = 0;
   return {
-    contract: 1,
+    contract: 2,
     plugin: "fake",
     pushed: 0,
     resolveRepo: async () => ({ host: "github.com", owner: "acme", name: "app" }),
@@ -50,6 +50,9 @@ function fakeHost(
       throw new Error("a check never opens a pull request");
     },
     getPr: async () => pr,
+    updatePr: async () => {
+      throw new Error("a check never changes a pull request");
+    },
     checks: async () => ({
       checks: checks[Math.min(asked++, checks.length - 1)] ?? [],
       required_known: true,

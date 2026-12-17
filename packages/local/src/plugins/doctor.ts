@@ -8,6 +8,7 @@ import { selectionProblems, type TaskAdapter } from "@kodel-ai/pipeline-core";
 import { selectionOf } from "@kodel-ai/pipeline-core/node";
 import { readGitHubCredential } from "../github-credential";
 import { readProjectSettings } from "../project-settings";
+import { commandSandbox } from "../sandbox";
 import { type PluginPlace, type PluginStatus, pluginStatuses } from "./admin";
 import { defaultPluginHost } from "./host-script";
 import { findNode, MIN_NODE_V2 } from "./process";
@@ -155,6 +156,8 @@ async function verifyOf(
     hostScript: defaultPluginHost(env),
     projectRoot: place.root,
     env: env as NodeJS.ProcessEnv,
+    // A plugin of api 2 runs only in the node's sandbox, here as where its tasks are read (`tasks/index.ts`).
+    sandbox: () => commandSandbox({ stateBase: place.base, env })(),
   })) as {
     verify?: (o: { signal: AbortSignal }) => Promise<{ message: string }[]>;
     queryFields?: TaskAdapter["queryFields"];

@@ -85,6 +85,8 @@ export interface RunRepo {
   readonly branch: string;
   readonly base: string;
   readonly head?: string;
+  /** The url of its `origin` remote, without a credential: which repository of a code host it is. */
+  readonly remote?: string;
 }
 
 /** `opts` of `ctx.run.*`: the repository, when the run has several. */
@@ -108,6 +110,12 @@ export interface RunContext {
   readonly round: number;
   /** The key of the run's task, when it has one. */
   readonly task?: string;
+  /** The step of the call when it is of one of this plugin's kinds: its settings as the pipeline gives them. */
+  readonly step?: {
+    readonly slug: string;
+    readonly kind: string;
+    readonly settings: Readonly<Record<string, unknown>>;
+  };
   readonly repos: readonly RunRepo[];
   /** A file of the working copy (`read`). */
   read(path: string, opts?: RunCallOptions): Promise<string>;
@@ -357,6 +365,11 @@ export interface PluginHost<M = ManifestShape> {
     ): void;
   };
   tasks: { provide(tracker: TaskTracker<OptionsOf<M>, AuthName<M>>): void };
+  /**
+   * The code host contract (`code` in the manifest; `CodeHost` of `@kodel-ai/pipeline-core`, each method with the
+   * call's `ctx` last). Kodel's own plugins use it; it is not in the author's guide yet.
+   */
+  code: { provide(host: Record<string, unknown>): void };
   permissions: { check(req: PermissionQuery): Promise<PermissionAnswer> };
   /** Whether this Kodel has something newer: `host.supports("run.exec")`. */
   supports(feature: string): boolean;

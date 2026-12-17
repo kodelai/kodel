@@ -2412,3 +2412,13 @@ export type QueueChangeInput =
         budget_usd?: number;
       };
     };
+
+// ── views of plugins in a run's card (plugin api part 10, the `pull_request` block) ─────────────────────────────
+
+export type {
+  CiSummary,
+  PullRequestBlockData,
+  PullRequestCard,
+  PullRequestCardState,
+  RunPluginView,
+} from "@kodel-ai/pipeline-core/plugins";

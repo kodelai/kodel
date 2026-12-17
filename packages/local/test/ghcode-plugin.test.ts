@@ -25,6 +25,7 @@ import {
 } from "../src";
 import { ProjectSecrets } from "../src/project-secrets";
 import { type FakeGitHub, startFakeGitHub } from "./helpers/fake-github";
+import { describe25 } from "./helpers/node25";
 import { HOST_SCRIPT, writePlugin } from "./helpers/plugins";
 
 const PROJECT = "projects/gh";
@@ -70,6 +71,7 @@ async function tracker(): Promise<TaskAdapter & { close(): Promise<void> }> {
     projectRoot: root,
     env: env(),
     credential,
+    noPermission: true,
   })) as TaskAdapter & { close(): Promise<void> };
 }
 
@@ -84,6 +86,7 @@ async function codeHost(): Promise<OpenedCodeHost> {
     projectRoot: root,
     env: env(),
     credential,
+    noPermission: true,
   });
 }
 
@@ -96,7 +99,7 @@ async function failure(work: Promise<unknown>): Promise<KodelError> {
   throw new Error("did not fail");
 }
 
-describe("the bundled GitHub tracker", () => {
+describe25("the bundled GitHub tracker", () => {
   for (const c of taskAdapterContract(async () => {
     fake.reset();
     const adapter = await tracker();
@@ -199,7 +202,7 @@ describe("the bundled GitHub tracker", () => {
   }, 30_000);
 });
 
-describe("the bundled GitHub code host", () => {
+describe25("the bundled GitHub code host", () => {
   test("ghcode_pull_request_opened_found_and_made_ready", async () => {
     fake.reset();
     const h = await codeHost();
@@ -332,6 +335,7 @@ describe("the bundled GitHub code host", () => {
           hostScript: HOST_SCRIPT,
           env: env(),
           credential: async () => wrong,
+          noPermission: true,
         }).then((x) => x.defaultBranch(repo, o()).finally(() => x.close())),
       );
       expect(auth.code).toBe("CODE_AUTH_FAILED");
@@ -378,7 +382,7 @@ describe("the bundled plugin is part of kodel", () => {
   });
 });
 
-describe("openCodeHost", () => {
+describe25("openCodeHost", () => {
   test("ghcode_open_code_host_picks_the_plugin_of_the_remote_host", async () => {
     const e = env();
     const place = await pluginPlace(root, e);

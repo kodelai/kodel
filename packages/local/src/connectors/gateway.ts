@@ -79,6 +79,11 @@ export interface GatewayInput {
   now?: () => Date;
   /** The dynamic tool lists of the plugins (part 8) the source reads; the module's own by default. */
   dynamic?: DynamicToolsKeeper;
+  /**
+   * The project's own redaction (its rules besides kodel's), applied to every text of an answer before the agent
+   * reads it: a CI log a tool hands back may hold what the project keeps secret.
+   */
+  redact?: (text: string) => string;
 }
 
 const o = (signal?: AbortSignal) => ({ signal: signal ?? AbortSignal.timeout(600_000) });
@@ -249,6 +254,8 @@ export class ConnectorGateway {
             ...(run === undefined ? {} : { run }),
           }),
         );
+        const own = this.input.redact;
+        if (own !== undefined) result = mapTexts(result, own);
       } catch (error) {
         // A connector that went away (its process ended, its server is gone) is closed and opened again at the next
         // call; a tool that is not served is a refusal of that tool, and the channel stays.
@@ -341,4 +348,14 @@ export class ConnectorGateway {
     this.channels.clear();
     await Promise.allSettled(open.map(async (c) => (await c).close()));
   }
+}
+
+/** Every string of a value through `fn`, its shape kept. */
+function mapTexts<T>(value: T, fn: (text: string) => string): T {
+  if (typeof value === "string") return fn(value) as T;
+  if (Array.isArray(value)) return value.map((v) => mapTexts(v, fn)) as T;
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, mapTexts(v, fn)])) as T;
+  }
+  return value;
 }

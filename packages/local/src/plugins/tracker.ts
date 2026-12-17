@@ -249,6 +249,16 @@ class PluginTrackerAdapter implements TaskAdapter {
             manifest: this.p.manifest,
             options: this.p.options,
             given,
+            // A test's sign-in and fake GitHub (`credential`, `KODEL_GITHUB_API`): the bundled plugin's only.
+            ...(this.o.credential === undefined
+              ? {}
+              : {
+                  github: {
+                    token: () =>
+                      (this.o.credential as (n: string) => Promise<string | undefined>)("github"),
+                  },
+                }),
+            ...(this.p.bundled && api ? { githubApi: api } : {}),
           })
         : undefined;
       const proc = new PluginProcess({
@@ -265,6 +275,11 @@ class PluginTrackerAdapter implements TaskAdapter {
               ...(this.o.sandbox === undefined ? {} : { sandbox: this.o.sandbox() }),
               nodeEnv: { ...process.env, ...(this.o.env ?? {}) },
               ...(runtime === undefined ? {} : { auth: runtime.auth, features: ["auth"] }),
+              // Its setup handles its tools and defines its steps too: they are named so that it may, and served by
+              // the processes of its connector (`connectors/plugin.ts`, `steps.ts`).
+              tools: (this.p.manifest.tools ?? []).map((t) => t.name),
+              checks: (this.p.manifest.checks ?? []).map((c) => c.name),
+              steps: (this.p.manifest.steps ?? []).map((x) => x.name),
             }
           : {}),
         hostScript: this.o.hostScript,

@@ -1269,6 +1269,11 @@ export type RunEvent =
       action: boolean;
       /** A tool declared `read_only` acted all the same. */
       read_only_broken?: boolean;
+      /**
+       * What a tool answered, as data (the JSON of its text), at most `PLUGIN_RESULT_MAX` bytes: what a plugin's view
+       * of the run shows (`tools` of its data, plugin api part 10). Redacted on the way in like the rest of the journal.
+       */
+      result?: unknown;
     }
   /**
    * What a check of a plugin answered on a step (beyond the verdict the check event keeps): its facts and details,
@@ -1313,9 +1318,20 @@ export const PLUGIN_PROMPT_MAX = 16_000;
 const PLUGIN_TEXT_MAX = 4_000;
 /** The most characters of the checks (their params included) a `plugin_step_prepared` event keeps. */
 const PLUGIN_CHECKS_MAX = 64 * 1024;
+/** The most bytes of a tool's answer a `plugin_call` event keeps. */
+export const PLUGIN_RESULT_MAX = 64 * 1024;
 /** The most bytes of facts or details a `plugin_check` event keeps. */
 const PLUGIN_FACTS_MAX = 256 * 1024;
 const PLUGIN_NAME = /^[a-z][a-z0-9-]{1,30}$/;
+/** Whether a value is JSON of at most `max` bytes. */
+const fitsIn = (value: unknown, max: number): boolean => {
+  try {
+    const text = JSON.stringify(value);
+    return text !== undefined && new TextEncoder().encode(text).length <= max;
+  } catch {
+    return false;
+  }
+};
 const isPlainRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -3581,6 +3597,11 @@ class Machine {
       ...(event.pushed ? { pushed: true } : {}),
       action: event.action,
       ...(event.read_only_broken === true ? { read_only_broken: true } : {}),
+      ...(event.call === "tool" &&
+      event.result !== undefined &&
+      fitsIn(event.result, PLUGIN_RESULT_MAX)
+        ? { result: event.result }
+        : {}),
     });
   }
 

@@ -28,6 +28,7 @@ import { git, readHead } from "./git";
 import { githubToken } from "./github-credential";
 import type { RunCodeTools, RunHostAnswer, RunHostContext, RunHostOp } from "./host";
 import { type OpenedCodeHost, openCodeHost } from "./plugins/code-host";
+import { projectRemote } from "./project-remote";
 import { readPlainFile } from "./sandbox/policy";
 import { HARDENED_ENV, HARDENED_GIT } from "./workspace-clones";
 
@@ -213,17 +214,22 @@ export async function pushRunHead(input: {
   credential: (name: string) => Promise<string | undefined>;
   /** The commit to push, read by the caller where it checked it; `HEAD` of the worktree when absent. */
   head?: string;
+  /**
+   * Where it goes: the project's remote as the node knows it (`projectRemote`), never the worktree's own `origin`,
+   * which the run's agent may rewrite.
+   */
+  pushUrl: string;
 }): Promise<string> {
   const head = input.head ?? (await readHead(input.cwd));
   if (head === undefined) throw new Error("the run's worktree has no commit to push");
-  const pushUrl = (
-    await git(["remote", "get-url", "--push", "origin"], input.cwd).catch(() => ({ stdout: "" }))
-  ).stdout.trim();
+  const pushUrl = input.pushUrl;
+  if (pushUrl === "") throw new Error("the project has no remote to push the run's branch to");
   const token = tokenRemote(pushUrl) ? await input.credential("github") : undefined;
   try {
     if (token === undefined) {
       // The person's own git setup pushes it, as they would by hand.
-      const command = pushCommand({ branch: input.branch, pushUrl, source: head });
+      // To the address the node knows, never the worktree's `origin`, whatever its config names.
+      const command = pushCommand({ branch: input.branch, pushUrl, remote: pushUrl, source: head });
       await git(command.args, input.cwd, command.env, undefined, 300_000);
     } else {
       await pushWithToken({ cwd: input.cwd, branch: input.branch, head, pushUrl, token });
@@ -278,10 +284,9 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
   async function open(
     ctx: RunHostContext,
   ): Promise<{ host: OpenedCodeHost; repo: RepoRef; remoteUrl: string }> {
-    let remoteUrl: string;
-    try {
-      remoteUrl = (await git(["remote", "get-url", "origin"], ctx.cwd)).stdout.trim();
-    } catch {
+    // The project's remote as the node knows it, never the worktree's `origin`: the run's agent may rewrite that.
+    const remoteUrl = await projectRemote(o.projectRoot, env);
+    if (remoteUrl === undefined) {
       throw new Refused("the run's repository has no remote named origin to push to");
     }
     const host = await openHost(remoteUrl);
@@ -333,7 +338,10 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
   /** Push `HEAD` of the run's worktree to the run's branch on origin. */
   async function push(ctx: RunHostContext, branch: string): Promise<string> {
     try {
-      return await pushRunHead({ cwd: ctx.cwd, branch, credential });
+      const pushUrl = await projectRemote(o.projectRoot, env, undefined, { push: true });
+      if (pushUrl === undefined)
+        throw new Error("the project has no remote named origin to push to");
+      return await pushRunHead({ cwd: ctx.cwd, branch, credential, pushUrl });
     } catch (error) {
       throw new Refused(describe(error));
     }

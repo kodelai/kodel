@@ -61,6 +61,7 @@ import {
   PROJECT_ID_PATTERN,
   type StoredSelection,
 } from "@kodel-ai/pipeline-core/node";
+import type { RunPluginView } from "@kodel-ai/pipeline-core/plugins";
 import { AUTH_NAME } from "@kodel-ai/pipeline-core/plugins";
 import { QUEUE_OPS } from "@kodel-ai/pipeline-core/queue";
 import { resolveSetting } from "@kodel-ai/pipeline-core/settings";
@@ -190,6 +191,11 @@ export interface WebApi {
   detail(runId: string, pick?: DecisionRef): Promise<GateDetail | undefined>;
   /** One file's diff from the run's start, or from where it reached the gate `since`; `full`: the whole file. */
   diff(runId: string, path: string, options?: DiffOptions): Promise<DiffState>;
+  /**
+   * The views plugins add to the run's card (`ui.views`, plugin api part 10), each with its data; absent where no
+   * plugin is read (the demo).
+   */
+  runViews?(runId: string): Promise<RunPluginView[]>;
   addComment?(runId: string, node: string, attempt: number, comment: Comment): Promise<void>;
   deleteComment?(runId: string, node: string, attempt: number, index: number): Promise<void>;
   check?(runId: string, request: DecisionRequest): Promise<CheckResult>;
@@ -1717,6 +1723,11 @@ function projectRoutes(
           ok: true,
           diff: diffRows(path, await api.diff(runId, path, options), redact),
         });
+      }
+      case "GET /v1/projects/{id}/runs/{run}/views": {
+        // Read only, and redacted like the rest of the run: a title or a check's name came from outside.
+        const views = api.runViews === undefined ? [] : await api.runViews(runId);
+        return json(200, { ok: true, views: redactAll(views, redact) });
       }
       case "POST /v1/projects/{id}/runs/{run}/comments": {
         if (!api.addComment) return fail(403, "read_only", "Comments cannot be written here.");

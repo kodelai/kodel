@@ -47,6 +47,7 @@ import {
 } from "@kodel-ai/pipeline-core/plugins";
 import { killTree } from "../command";
 import type { PluginAuth } from "./auth";
+import { GITHUB_API_ENV } from "./bundled";
 import { type NodeFetchDeps, nodeFetch } from "./fetch";
 
 /** The oldest Node that runs a plugin: it strips the types of a `.ts` entry and has a stable `--permission`. */
@@ -67,7 +68,12 @@ export function permissionsOf(
   manifest: PluginManifest,
   extraHosts: readonly string[] = [],
 ): PluginPermissions {
-  if (manifest.api === 2) return manifest.permissions ?? {};
+  if (manifest.api === 2) {
+    // The entries the node adds itself (the fake GitHub of kodel's own tests, for the bundled plugin only).
+    if (extraHosts.length === 0) return manifest.permissions ?? {};
+    const own = manifest.permissions ?? {};
+    return { ...own, network: [...(own.network ?? []), ...extraHosts.map((host) => ({ host }))] };
+  }
   const p = apiOneNetwork(manifest.network, manifest.options);
   return { network: [...(p.network ?? []), ...extraHosts.map((host) => ({ host }))] };
 }
@@ -380,8 +386,10 @@ export class PluginProcess {
       const v = process.env[name];
       if (v !== undefined) env[name] = v;
     }
-    // A plugin of api 2 gets no variable of its own: its secrets are options (part 2), never the environment.
+    // A plugin of api 2 gets no variable of its own: its secrets are options (part 2), never the environment. The one
+    // exception is the fake GitHub of kodel's own tests, which only the bundled plugin is given (`code-host.ts`).
     if (!this.v2) Object.assign(env, o.env);
+    else if (o.env[GITHUB_API_ENV] !== undefined) env[GITHUB_API_ENV] = o.env[GITHUB_API_ENV];
     // The permission model compares real paths (a temporary folder on macOS is behind a symlink).
     const real = (path: string): string => {
       try {

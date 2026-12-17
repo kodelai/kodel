@@ -60,6 +60,8 @@ export interface RunRepoInfo {
   base?: string;
   /** `HEAD` of the working copy when the call was bound. */
   head?: string;
+  /** The url of its `origin` remote, without a credential: which repository of a code host it is. */
+  remote?: string;
 }
 
 /** What `ctx.run` holds besides its methods. */

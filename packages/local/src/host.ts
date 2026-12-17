@@ -3551,7 +3551,11 @@ export class LocalRun {
     return {
       cwd: ctx.cwd,
       ...(ctx.task === undefined ? {} : { task: ctx.task }),
-      repos: await runReposOf(ctx, this.host.options.root),
+      repos: await runReposOf(
+        ctx,
+        this.host.options.root,
+        this.host.options.environment ?? process.env,
+      ),
     };
   }
 
@@ -4053,9 +4057,11 @@ export class LocalRun {
     durationMs: number;
     effects: CallEffects;
     readOnly?: boolean;
+    /** What the tool answered, as data: kept for the plugin's view of the run. */
+    result?: unknown;
   }): Promise<void> {
     const action = isAction(input.effects);
-    await this.notePlugin({
+    const event = {
       type: "plugin_call",
       ...(input.node === undefined ? {} : { node: input.node }),
       ...(input.attempt === undefined ? {} : { attempt: input.attempt }),
@@ -4070,7 +4076,21 @@ export class LocalRun {
       pushed: input.effects.pushed,
       action,
       ...(input.readOnly === true && action ? { read_only_broken: true } : {}),
-    });
+      ...(input.result === undefined ? {} : { result: input.result }),
+    } as const;
+    try {
+      await this.notePlugin(event);
+    } catch (error) {
+      // An answer a stored record may not hold (a field named like a credential) is left out; the call is kept.
+      if (
+        input.result === undefined ||
+        !(error instanceof KodelError) ||
+        error.code !== "SECRET_IN_RECORD"
+      )
+        throw error;
+      const { result: _dropped, ...rest } = event;
+      await this.notePlugin(rest);
+    }
   }
 
   /** Journal what a plugin did on the run (`plugin_*`); a prepared step is written once per attempt. */

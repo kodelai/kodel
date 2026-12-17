@@ -1,17 +1,20 @@
 /**
- * The bundled GitHub plugin (`plugins/github/plugin.ts`) set up in-process against a scripted `fetch`: what it asks
- * GitHub for, how it pages, how it maps GitHub's errors, and the checks a merge relies on (required checks,
- * statuses, the approved head). The process host is covered by `ghcode-plugin.test.ts`; here every answer of
- * GitHub is exact, so the edge cases (a 404, a 31st status, the 1001st issue) can be written down.
+ * The bundled GitHub plugin (`plugins/github/plugin.ts`, plugin api 2) set up in-process against a scripted `fetch`:
+ * what it asks GitHub for, how it pages, how it maps GitHub's errors, and the checks a merge relies on (required
+ * checks, statuses, the approved head). The harness plays the node: it sets the sign-in's header on a request made
+ * with `auth: "github"` and gives every method the call's `ctx` (options, project, prefix). The process host is
+ * covered by `ghcode-plugin.test.ts`; here every answer of GitHub is exact, so the edge cases (a 404, a 31st status,
+ * the 1001st issue) can be written down.
  */
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import type { RepoRef } from "@kodel-ai/pipeline-core";
 import plugin from "../../../plugins/github/plugin";
-import type {
-  PluginCodeHost,
-  PluginHost,
-  PluginTracker,
-} from "../../pipeline-core/src/plugins/api";
+import type { PluginCodeHost, PluginTracker } from "../../pipeline-core/src/plugins/api";
+
+const realFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = realFetch;
+});
 
 const API = "https://api.test";
 const TOKEN = "gho_review_token_value";
@@ -54,11 +57,23 @@ function harness(
   let token: string | undefined = TOKEN;
   let tracker: PluginTracker | undefined;
   let code: PluginCodeHost | undefined;
-  const fakeFetch = async (input: string | URL | Request, init?: RequestInit) => {
+  const fakeFetch = async (
+    input: string | URL | Request,
+    init?: RequestInit & { auth?: string },
+  ) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries((init?.headers ?? {}) as Record<string, string>)) {
       headers[k.toLowerCase()] = v;
+    }
+    // The node: the sign-in's header on a request that names it, and a refusal before any request without one.
+    if (init?.auth === "github") {
+      if (token === undefined) {
+        throw Object.assign(new Error("the person has not signed in to GitHub"), {
+          code: "PLUGIN_SIGNED_OUT",
+        });
+      }
+      headers.authorization = `Bearer ${token}`;
     }
     const raw = init?.body;
     const req: Seen = {
@@ -81,37 +96,54 @@ function harness(
       headers: { "content-type": "application/json; charset=utf-8", ...a.headers },
     });
   };
-  const host: PluginHost = {
-    options: opts.options ?? { api_url: API },
-    prefix: opts.prefix ?? "GH",
-    env: () => undefined,
-    fetch: fakeFetch as unknown as typeof fetch,
-    credentials: { get: async () => token },
+  globalThis.fetch = fakeFetch as unknown as typeof fetch;
+  const host = {
     log: () => {},
     storageDir: "/nonexistent",
     tasks: {
-      provide: (t) => {
+      provide: (t: PluginTracker) => {
         tracker = t;
       },
     },
     code: {
-      provide: (c) => {
+      provide: (c: PluginCodeHost) => {
         code = c;
       },
     },
     tools: { handle: () => {} },
+    steps: { define: () => {} },
+  };
+  plugin.setup(host as never);
+  if (!tracker || !code) throw new Error("the plugin provided no tracker or code host");
+  // The call's ctx, as the node gives it: the last argument of every method.
+  const ctx = {
+    options: opts.options ?? { api_url: API },
+    prefix: `${opts.prefix ?? "GH"}-`,
     project: {
-      repos: (opts.repos ?? ["git@github.com:acme/app.git"]).map((url, i) => ({
-        remote: i === 0 ? "origin" : `r${i}`,
-        url,
-      })),
+      id: "p",
+      repos: [{ name: "app", remotes: opts.repos ?? ["git@github.com:acme/app.git"] }],
     },
   };
-  plugin.setup(host);
-  if (!tracker || !code) throw new Error("the plugin provided no tracker or code host");
+  const withCtx = <T extends object>(impl: T): T =>
+    new Proxy(impl, {
+      get(target, name) {
+        const fn = (target as Record<string | symbol, unknown>)[name];
+        if (typeof fn !== "function") return fn;
+        return (...args: unknown[]) => {
+          const last = args.at(-1);
+          const given =
+            typeof last === "object" && last !== null && "signal" in last
+              ? args.slice(0, -1)
+              : args;
+          const signal =
+            (last as { signal?: AbortSignal } | undefined)?.signal ?? new AbortController().signal;
+          return (fn as (...a: unknown[]) => unknown)(...given, { ...ctx, signal });
+        };
+      },
+    });
   return {
-    tracker,
-    code,
+    tracker: withCtx(tracker),
+    code: withCtx(code),
     seen,
     calls: () => seen.map((s) => `${s.method} ${s.path.split("?")[0]}`),
     setToken: (t) => {
@@ -234,13 +266,13 @@ describe("the GitHub plugin's requests", () => {
     // A 403 that is not a rate limit is a plain failure, not a retry.
     answer = { status: 403, body: { message: "Resource not accessible by integration" } };
     const denied = await failure(h.code.defaultBranch(REPO, o()));
-    expect(denied.code).toBeUndefined();
+    expect(denied.code).toBe("PLUGIN_FAILED");
 
     answer = { status: 404, body: { message: "Not Found" } };
     expect((await failure(h.code.defaultBranch(REPO, o()))).code).toBe("CODE_NOT_FOUND");
     answer = { status: 500, body: { message: "boom" } };
     const broken = await failure(h.tracker.list({ state: ["todo"], limit: 10 }, o()));
-    expect(broken.code).toBeUndefined();
+    expect(broken.code).toBe("PLUGIN_FAILED");
     expect(broken.message).toContain("GitHub answered 500 to GET /repos/acme/app/issues");
     // The query of the path is not repeated in the message.
     expect(broken.message).not.toContain("per_page");
@@ -251,14 +283,17 @@ describe("the GitHub plugin's requests", () => {
       throw new Error("ECONNREFUSED");
     });
     const e = await failure(h.code.defaultBranch(REPO, o()));
-    expect(e.code).toBeUndefined();
+    expect(e.code).toBe("PLUGIN_FAILED");
     expect(e.message).toContain("GitHub cannot be reached: ECONNREFUSED");
   });
 
-  test("review_github_an_api_url_that_is_not_https_is_refused", () => {
+  test("review_github_an_api_url_that_is_not_https_is_refused", async () => {
     // The node's sign-in goes in every request: never in the clear, whatever the settings say.
     for (const api_url of ["http://attacker.example/api/v3", "ftp://x", "attacker.example"]) {
-      expect(() => harness(() => undefined, { options: { api_url } })).toThrow(/https/);
+      const h = harness(() => undefined, { options: { api_url } });
+      const e = await failure(h.code.defaultBranch(REPO, o()));
+      expect(e.message).toMatch(/https/);
+      expect(h.seen).toEqual([]);
     }
   });
 

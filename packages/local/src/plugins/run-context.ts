@@ -25,6 +25,8 @@ export interface PluginToolCallRecord {
   effects: CallEffects;
   /** The manifest declares the tool `read_only`. */
   readOnly: boolean;
+  /** What the tool answered, as data (the JSON of its text part), when it answered one. */
+  result?: unknown;
 }
 
 /**
@@ -101,7 +103,11 @@ export function localPluginRuns(input: LocalPluginRunsInput): PluginRunResolver 
         ...(where.task === undefined ? {} : { task: where.task }),
       },
       repos: where.repos,
-      step: { slug: ref.step, push: stepAllowsPush(spec, ref.step) },
+      step: {
+        slug: ref.step,
+        push: stepAllowsPush(spec, ref.step),
+        ...stepOf(spec, ref.step),
+      },
       sandbox: () => sandboxOf(where.cwd),
       live: () => isOpen(ref),
       credential,
@@ -116,5 +122,21 @@ export function localPluginRuns(input: LocalPluginRunsInput): PluginRunResolver 
               input.onToolCall?.(ref, call) ?? Promise.resolve(),
           }),
     };
+  };
+}
+
+/** The kind and the settings of a step of the pinned pipeline, as its author wrote them. */
+function stepOf(
+  spec: PipelineSpec,
+  slug: string,
+): { kind?: string; settings?: Record<string, unknown> } {
+  const node = spec.nodes.find((n) => n.slug === slug);
+  if (node === undefined) return {};
+  const settings = node.params?.settings;
+  return {
+    kind: node.kind,
+    ...(settings !== null && typeof settings === "object" && !Array.isArray(settings)
+      ? { settings: settings as Record<string, unknown> }
+      : {}),
   };
 }

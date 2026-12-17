@@ -154,6 +154,8 @@ export const SCOPE = [
   { method: "GET", path: `${P}/runs`, auth: "device" },
   { method: "GET", path: R, auth: "device" },
   { method: "GET", path: `${R}/diff`, auth: "device" },
+  // The views plugins add to the run's card (plugin api part 10): the pull requests of the run. Reading only.
+  { method: "GET", path: `${R}/views`, auth: "device" },
   // The run's feed (`@kodel-ai/run-feed`): its rail and every agent session of it, and its stream. Reading only.
   { method: "GET", path: `${R}/feed`, auth: "device" },
   { method: "GET", path: `${R}/feed/events`, auth: "device" },

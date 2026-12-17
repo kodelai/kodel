@@ -106,6 +106,10 @@ export function redactRunEvent(event: RunEvent, rules: RedactRule[]): RunEvent {
   if (copy.type === "work_finished" && typeof copy.result === "object" && copy.result !== null) {
     copy.result = redactDeep(copy.result, rules);
   }
+  // What a plugin's tool answered (the pull request its view shows) came from outside too.
+  if (copy.type === "plugin_call" && copy.result !== undefined) {
+    copy.result = redactDeep(copy.result, rules);
+  }
   // The words the agent says the person gave it are the agent's input like any other text.
   const by = copy.byAgent;
   if (typeof by === "object" && by !== null && "instruction" in by) {

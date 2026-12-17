@@ -170,6 +170,11 @@ export interface PluginAuthOptions {
   };
   /** GitHub Enterprise hosts the node's GitHub sign-in is for, besides github.com. */
   githubHosts?: readonly string[];
+  /**
+   * The fake GitHub of kodel's own tests (`KODEL_GITHUB_API`, given only to the bundled plugin): the sign-in goes to
+   * this one origin too, over http on the loopback as it is served.
+   */
+  githubApi?: string;
   /** Called after every write of a secret or a token: the node redacts the new value at once. */
   changed?: () => Promise<void>;
 }
@@ -316,6 +321,21 @@ const notifyAuthChanged = async (): Promise<void> => {
 interface Flow {
   view: SignInFlowView;
   done: Promise<void>;
+}
+
+/**
+ * Whether a url is of the origin of `api`, the fake GitHub of kodel's own tests: on the loopback only, so a variable
+ * of the node's environment never sends the sign-in to another machine.
+ */
+export function sameOrigin(url: string, api: string | undefined): boolean {
+  if (api === undefined || api === "") return false;
+  try {
+    const fake = new URL(api);
+    if (!["127.0.0.1", "localhost", "[::1]"].includes(fake.hostname)) return false;
+    return new URL(url).origin === fake.origin;
+  } catch {
+    return false;
+  }
 }
 
 export function createPluginAuth(o: PluginAuthOptions): NodePluginAuth {
@@ -693,7 +713,7 @@ export function createPluginAuth(o: PluginAuthOptions): NodePluginAuth {
       const p = await pluginOf(plugin, project);
       const decl = declOf(p.manifest, name);
       if (decl.provider === "github") {
-        if (!isGitHubRequest(url, o.githubHosts)) {
+        if (!isGitHubRequest(url, o.githubHosts) && !sameOrigin(url, o.githubApi)) {
           throw new KodelError(
             "PLUGIN_PERMISSION_DENIED",
             `plugin "${plugin}": the node's GitHub sign-in goes to GitHub's hosts only, not to ${hostOf(url)}`,
@@ -1044,6 +1064,8 @@ export async function runtimeAuthOf(o: {
   manifest: PluginManifest;
   options: Record<string, unknown>;
   given?: (value: string) => void;
+  github?: PluginAuthOptions["github"];
+  githubApi?: string;
 }): Promise<RuntimeAuth> {
   const base = o.store.base;
   const project = (await nodeProjectOfFolder(join(base, ...o.project.split("/"))))?.id ?? o.project;
@@ -1055,6 +1077,8 @@ export async function runtimeAuthOf(o: {
     manifest: o.manifest,
     options: o.options,
     ...(o.given === undefined ? {} : { given: o.given }),
+    ...(o.github === undefined ? {} : { github: o.github }),
+    ...(o.githubApi === undefined ? {} : { githubApi: o.githubApi }),
   });
 }
 
@@ -1071,10 +1095,16 @@ export async function runtimeAuthFor(o: {
   manifest: PluginManifest;
   options: Record<string, unknown>;
   given?: (value: string) => void;
+  /** The node's GitHub sign-in, when it is not its own credential under `base` (a test's). */
+  github?: PluginAuthOptions["github"];
+  /** The fake GitHub of kodel's own tests (`PluginAuthOptions.githubApi`). */
+  githubApi?: string;
 }): Promise<RuntimeAuth> {
   const { base, project, source } = o;
   const auth = createPluginAuth({
     base,
+    ...(o.github === undefined ? {} : { github: o.github }),
+    ...(o.githubApi === undefined ? {} : { githubApi: o.githubApi }),
     manifestOf: async (plugin) => (plugin === o.id ? { manifest: o.manifest, source } : undefined),
   });
   const waits = await auth.waits(o.id, project);
