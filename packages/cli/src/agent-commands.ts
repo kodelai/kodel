@@ -366,7 +366,7 @@ function runAgentProblem(entry: SessionListEntry, ref: string): string {
     return `${head} that a manager stopped: kodel daemon leaves it to you; if it was at a wait and the run still goes, s in kodel tui resumes it after your decision. kodel agent start --resume does not continue it`;
   }
   if (mayHaveWaited && staysAtWait && stoppedByPerson(entry.status)) {
-    return `${head} that you stopped: kodel daemon leaves it to you; if it was at a wait and the run still goes, s in kodel tui resumes it after your decision`;
+    return `${head} that you stopped: kodel daemon leaves it to you; if it was at a wait and the run still goes, s in kodel tui resumes it after your decision; if the run still works a step, Restart agent in the run's window starts it again there`;
   }
   return mayHaveWaited
     ? `${head}: if it ended at a wait and the run still goes, kodel daemon or s in kodel tui resumes it after your decision`
