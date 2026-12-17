@@ -189,7 +189,7 @@ describe("s8rk_ TC-31: the intervention swaps the instruction", () => {
     expect(errorOf(h.send({ type: "intervene", reason: long }))?.code).toBe("INVALID_ARGUMENTS");
     const secret = h.send({
       type: "intervene",
-      reason: "use the token ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+      reason: `use the token ${["ghp_", "abcdefghijklmnopqrstuvwxyz0123456789"].join("")}`,
     });
     expect(errorOf(secret)?.code).toBe("SECRET_IN_RECORD");
     expect(h.state.active[0]?.intervention).toBeUndefined();
