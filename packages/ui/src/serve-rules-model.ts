@@ -10,7 +10,7 @@ import type { ServeStartRule } from "@kodel-ai/node-client";
  */
 export type RulesMode = "default" | "none" | "rules";
 
-/** One rule as the form holds it: the lists as the person types them, comma between values. */
+/** One rule as the form holds it. */
 export interface RuleDraft {
   /** Which card the rule is in this page, kept when rules move: a moved rule takes its open folds with it. */
   uid: number;
@@ -19,8 +19,10 @@ export interface RuleDraft {
   engine: string;
   /** The sources it takes; none: every source. */
   sources: string[];
-  statuses: string;
-  priorities: string;
+  /** Exact status names, each whole: a name is never split. Empty: todo. */
+  statuses: string[];
+  /** Any of these priorities. Empty: any priority. */
+  priorities: string[];
   parent: string;
   /** Also a task that waits for the person's approval. */
   anyApproval: boolean;
@@ -37,11 +39,14 @@ const nextUid = (): number => {
   return uids;
 };
 
-const list = (text: string): string[] =>
-  text
-    .split(",")
-    .map((value) => value.trim())
-    .filter((value) => value !== "");
+/**
+ * A list with one more value typed by the person: trimmed, not empty, not there yet. A comma is not part of a typed value
+ * (it ends one, `ListInput`), but a name read with one is kept whole.
+ */
+export function withValue(values: readonly string[], typed: string): string[] {
+  const value = typed.trim();
+  return value === "" || values.includes(value) ? [...values] : [...values, value];
+}
 
 export function ruleDraftOf(rule: ServeStartRule): RuleDraft {
   const m = rule.match ?? {};
@@ -50,8 +55,8 @@ export function ruleDraftOf(rule: ServeStartRule): RuleDraft {
     pipeline: rule.pipeline,
     engine: rule.engine ?? "",
     sources: [...(m.source ?? [])],
-    statuses: (m.status ?? []).join(", "),
-    priorities: (m.priority ?? []).join(", "),
+    statuses: [...(m.status ?? [])],
+    priorities: [...(m.priority ?? [])],
     parent: m.parent ?? "",
     anyApproval: m.approval === "any",
   };
@@ -65,13 +70,12 @@ export function rulesDraftOf(start: readonly ServeStartRule[] | undefined): Rule
 }
 
 export function ruleOf(d: RuleDraft): ServeStartRule {
-  const statuses = list(d.statuses);
-  const priorities = list(d.priorities);
+  const { statuses, priorities } = d;
   const parent = d.parent.trim();
   const match: NonNullable<ServeStartRule["match"]> = {
     ...(d.sources.length === 0 ? {} : { source: [...d.sources] }),
-    ...(statuses.length === 0 ? {} : { status: statuses }),
-    ...(priorities.length === 0 ? {} : { priority: priorities }),
+    ...(statuses.length === 0 ? {} : { status: [...statuses] }),
+    ...(priorities.length === 0 ? {} : { priority: [...priorities] }),
     ...(parent === "" ? {} : { parent }),
     ...(d.anyApproval ? { approval: "any" as const } : {}),
   };
@@ -99,8 +103,8 @@ export const newRule = (pipelines: readonly string[]): RuleDraft => ({
   pipeline: pipelines[0] ?? "",
   engine: "",
   sources: [],
-  statuses: "",
-  priorities: "",
+  statuses: [],
+  priorities: [],
   parent: "",
   anyApproval: false,
 });
@@ -145,8 +149,7 @@ export function modeWords(mode: RulesMode, pipelines: readonly string[]): string
 
 /** One line of what a rule takes, for its card's head. */
 export function ruleWords(d: RuleDraft): string {
-  const statuses = list(d.statuses);
-  const priorities = list(d.priorities);
+  const { statuses, priorities } = d;
   const parts = [
     statuses.length === 0 ? "todo tasks" : `${statuses.join(" or ")} tasks`,
     d.sources.length === 0 ? "" : `from ${d.sources.join(" or ")}`,
@@ -162,10 +165,18 @@ export interface RulesRefusal {
   rule?: number;
   /** The project's serve block is in its checkout: the window cannot change it. */
   inCheckout?: boolean;
+  /** The rules changed since this page read them: read them again before a save. */
+  changed?: boolean;
   text: string;
 }
 
 export function refusalOf(code: string | undefined, message: string): RulesRefusal {
+  if (code === "serve_changed") {
+    return {
+      changed: true,
+      text: "The rules changed elsewhere since this page read them (in another window or in the file). Reload them to see what they are now; your changes here are dropped then.",
+    };
+  }
   if (code === "config_in_checkout") {
     return {
       inCheckout: true,

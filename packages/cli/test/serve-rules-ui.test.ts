@@ -1,6 +1,7 @@
 /** The e2e of the GitHub plugin (F19): the window edits a project's `serve.start` rules (`packages/ui`). */
 import { describe, expect, test } from "bun:test";
 import type { AutostartView } from "@kodel-ai/node-client";
+import { NO_START_RULE, START_EMPTY, withDefaultRules } from "@kodel-ai/pipeline-core/serve";
 import { stopProblem } from "../../ui/src/board-model";
 import {
   modeWords,
@@ -12,6 +13,7 @@ import {
   ruleWords,
   sameRules,
   startOf,
+  withValue,
 } from "../../ui/src/serve-rules-model";
 
 describe("f19 the rules of serve.start in the window", () => {
@@ -50,7 +52,7 @@ describe("f19 the rules of serve.start in the window", () => {
   test("e2e_github_f19_rules_are_added_moved_and_checked_before_a_save", () => {
     const a = newRule(["dev", "triage"]);
     expect(a.pipeline).toBe("dev");
-    const b = { ...newRule(["triage"]), sources: ["github"], priorities: "urgent, high" };
+    const b = { ...newRule(["triage"]), sources: ["github"], priorities: ["urgent", "high"] };
     const list = moved([a, b], 1, -1);
     expect(list.map((r) => r.pipeline)).toEqual(["triage", "dev"]);
     expect(moved(list, 0, -1)).toEqual(list);
@@ -89,14 +91,33 @@ describe("f19 the rules of serve.start in the window", () => {
     });
   });
 
+  test("e2e_github_f19_a_name_with_a_comma_is_kept_whole", () => {
+    const read = rulesDraftOf([{ pipeline: "dev", match: { status: ["Done, archived"] } }]);
+    expect(startOf(read)).toEqual([{ pipeline: "dev", match: { status: ["Done, archived"] } }]);
+    expect(withValue(["todo"], "  ready ")).toEqual(["todo", "ready"]);
+    expect(withValue(["todo"], "todo")).toEqual(["todo"]);
+    expect(withValue(["todo"], " ")).toEqual(["todo"]);
+  });
+
   test("e2e_github_f19_the_board_s_banner_leads_to_the_rules", () => {
     const view = (why: string) =>
       ({ setting: true, enabled: true, why }) as unknown as AutostartView;
-    expect(stopProblem(view("no serve.start rule in .kodel/config.yaml"))?.rules).toBe(true);
+    // The node's own words: no rule, several pipelines and no rule, and `[]`.
+    const several = withDefaultRules({ start: [], no_rule: NO_START_RULE } as never, [
+      "a",
+      "b",
+    ]).no_rule;
+    for (const why of [NO_START_RULE, START_EMPTY, several ?? ""]) {
+      expect(stopProblem(view(why))?.rules).toBe(true);
+    }
+    // A rule's engine is a problem of the committed config, which this editor does not fix.
     expect(
-      stopProblem(view("serve.start is [] in .kodel/config.yaml: tasks are started by hand"))
-        ?.rules,
-    ).toBe(true);
+      stopProblem(
+        view(
+          "serve.start[0].engine is used only as committed: commit .kodel/config.yaml or put the rule back as it was",
+        ),
+      )?.rules,
+    ).toBeUndefined();
     expect(
       stopProblem(view("claude is not signed in for the agents' sandbox"))?.rules,
     ).toBeUndefined();

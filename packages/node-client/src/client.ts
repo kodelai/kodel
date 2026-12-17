@@ -508,11 +508,11 @@ export function createNodeClient(options: NodeClientOptions) {
         `/v1/projects/${encodeURIComponent(id)}/settings`,
       ).then(({ ok: _ok, ...view }) => view as ProjectSettingsView),
     /** The `serve.start` rules of a project (`docs/serve.md`), or none (`null`); a person's call. */
-    setServeStart: (id: string, start: readonly ServeStartRule[] | null) =>
+    setServeStart: (id: string, start: readonly ServeStartRule[] | null, base?: string) =>
       call<ProjectSettingsView & { ok: true }>(
         "POST",
         `/v1/projects/${encodeURIComponent(id)}/serve-start`,
-        { start },
+        base === undefined ? { start } : { start, base },
       ).then(({ ok: _ok, ...view }) => view as ProjectSettingsView),
     /**
      * The task sources of the project, a list (the rest of its settings changes through `changeSettings`). The node

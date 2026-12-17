@@ -16,6 +16,7 @@
  * A failed run and a run whose agent ended are errors (`cardError`): the card is drawn red.
  */
 import type { AutostartPause, AutostartView, Session, TaskRow } from "@kodel-ai/node-client";
+import { isNoStartRule } from "@kodel-ai/pipeline-core/serve";
 import { runStateText } from "./workspace-model";
 
 export type Column = "backlog" | "queue" | "running" | "waiting" | "done";
@@ -404,7 +405,7 @@ export function stopProblem(a: AutostartView, now: number = Date.now()): StopPro
     long: why,
     ...(command === undefined ? {} : { action: { kind: "command", command } }),
     ...(stop?.kind === "blocked" || signIn !== null ? { readiness: true } : {}),
-    ...(/\bserve\.start\b/.test(why) ? { rules: true } : {}),
+    ...(isNoStartRule(why) ? { rules: true } : {}),
   };
 }
 

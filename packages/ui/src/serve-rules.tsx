@@ -24,6 +24,7 @@ import {
   ruleWords,
   sameRules,
   startOf,
+  withValue,
 } from "./serve-rules-model";
 import { InfoTip, Row } from "./settings-frame";
 import { Switch } from "./ui";
@@ -55,13 +56,25 @@ export function ServeRulesSection(props: {
 }) {
   const api = useClient();
   const { view } = props;
-  const read = view.settings.serve;
+  /** The settings the draft was made from: a save names their rules (`base`), and the draft is compared with them. */
+  const [basis, setBasis] = useState(view);
+  const read = basis.settings.serve;
   const [draft, setDraft] = useState<RulesDraft>(() => rulesDraftOf(read?.start));
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [refusal, setRefusal] = useState<RulesRefusal | undefined>(undefined);
+  const restart = (next: ProjectSettingsView) => {
+    setBasis(next);
+    setDraft(rulesDraftOf(next.settings.serve?.start));
+  };
+  // The screen reads the settings again (another section saved): a draft with nothing unsaved follows them; one with
+  // changes stays, and if the rules themselves changed meanwhile the card says so instead of dropping the changes.
   useEffect(() => {
-    setDraft(rulesDraftOf(view.settings.serve?.start));
+    if (view === basis) return;
+    const clean = sameRules(rulesDraftOf(basis.settings.serve?.start), draft);
+    if (clean) restart(view);
+    else if (view.settings.serve?.hash === basis.settings.serve?.hash) setBasis(view);
+    else setRefusal(refusalOf("serve_changed", ""));
   }, [view]);
 
   const pipelines = pipelinesOf(view);
@@ -69,6 +82,21 @@ export function ServeRulesSection(props: {
   const changed = !sameRules(rulesDraftOf(read?.start), draft);
   const problem = rulesProblem(draft);
   const unreadable = read?.problem;
+  const inCheckout = view.settings.serve?.in_checkout;
+  const reload = async () => {
+    setBusy(true);
+    try {
+      const next = await api.projectSettings(props.project);
+      restart(next);
+      setRefusal(undefined);
+      setSaved(false);
+      props.onSaved(next);
+    } catch (e) {
+      setRefusal(refusalOf(undefined, e instanceof Error ? e.message : String(e)));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const change = (next: RulesDraft) => {
     setDraft(next);
@@ -88,7 +116,8 @@ export function ServeRulesSection(props: {
     setBusy(true);
     setRefusal(undefined);
     try {
-      const next = await api.setServeStart(props.project, startOf(draft));
+      const next = await api.setServeStart(props.project, startOf(draft), read?.hash);
+      restart(next);
       props.onSaved(next);
       setSaved(true);
     } catch (e) {
@@ -105,11 +134,14 @@ export function ServeRulesSection(props: {
 
   const disabledWhy = unreadable
     ? "The rules cannot be read"
-    : refusal?.inCheckout
-      ? "The rules are in the project's checkout"
-      : !changed
-        ? "Nothing changed"
-        : problem;
+    : inCheckout !== undefined || refusal?.inCheckout
+      ? "The rules are in the project's checkout: change them there"
+      : refusal?.changed
+        ? "The rules changed elsewhere: reload them first"
+        : !changed
+          ? "Nothing changed"
+          : problem;
+  const locked = inCheckout !== undefined || unreadable !== undefined;
 
   return (
     <form
@@ -147,65 +179,89 @@ export function ServeRulesSection(props: {
           The node cannot read this project's rules: {unreadable}
         </p>
       ) : null}
-      {refusal !== undefined && refusal.rule === undefined ? (
-        <p class="ws-bad" id="ws-rules-error">
-          {refusal.text}
+      {inCheckout !== undefined ? (
+        <p class="ws-rules-where" id="ws-rules-in-checkout">
+          This project's rules are in its checkout, in <code>{inCheckout}</code>. Change them in
+          that file and commit; the window shows them but does not write them.
         </p>
       ) : null}
-      <Row name="What the node starts" tip={MODES.map((m) => `${m.title}: ${m.text}`).join("\n")}>
-        <fieldset class="ws-seg" aria-label="What the node starts on its own">
-          {MODES.map((m) => (
-            <button
-              key={m.value}
-              type="button"
-              data-rules-mode={m.value}
-              aria-pressed={draft.mode === m.value}
-              title={m.text}
-              onClick={() => pick(m.value)}
-            >
-              {m.title}
-            </button>
-          ))}
-        </fieldset>
-        <span class="ws-set-note ws-rules-means" id="ws-rules-means">
-          {modeWords(draft.mode, pipelines)}
-        </span>
-      </Row>
-      {draft.mode === "rules" ? (
-        <ol class="ws-rules-list" id="ws-rules-list">
-          {draft.rules.map((rule, i) => (
-            <RuleCard
-              key={rule.uid}
-              rule={rule}
-              index={i}
-              count={draft.rules.length}
-              pipelines={pipelines}
-              sources={sources}
-              {...(refusal?.rule === i ? { error: refusal.text } : {})}
-              onChange={(part) => setRule(i, part)}
-              onMove={(by) => change({ ...draft, rules: moved(draft.rules, i, by) })}
-              onRemove={() => change({ ...draft, rules: draft.rules.filter((_, j) => j !== i) })}
-            />
-          ))}
-          {draft.rules.length === 0 ? (
-            <li class="ws-faint" id="ws-rules-empty">
-              No rule yet: add the first, or choose Nothing on its own.
-            </li>
+      {refusal !== undefined &&
+      refusal.rule === undefined &&
+      !(inCheckout && refusal.inCheckout) ? (
+        <p class="ws-bad" id="ws-rules-error">
+          {refusal.text}
+          {refusal.changed ? (
+            <>
+              {" "}
+              <button
+                type="button"
+                class="ws-btn"
+                id="ws-rules-reload"
+                disabled={busy}
+                onClick={() => void reload()}
+              >
+                Reload the rules
+              </button>
+            </>
           ) : null}
-          <li>
-            <button
-              type="button"
-              class="ws-btn"
-              id="ws-rules-add"
-              disabled={pipelines.length === 0}
-              title={pipelines.length === 0 ? "The project has no pipeline yet" : ""}
-              onClick={() => change({ ...draft, rules: [...draft.rules, newRule(pipelines)] })}
-            >
-              Add a rule
-            </button>
-          </li>
-        </ol>
+        </p>
       ) : null}
+      <fieldset class="ws-rules-body" disabled={locked}>
+        <Row name="What the node starts" tip={MODES.map((m) => `${m.title}: ${m.text}`).join("\n")}>
+          <fieldset class="ws-seg" aria-label="What the node starts on its own">
+            {MODES.map((m) => (
+              <button
+                key={m.value}
+                type="button"
+                data-rules-mode={m.value}
+                aria-pressed={draft.mode === m.value}
+                title={m.text}
+                onClick={() => pick(m.value)}
+              >
+                {m.title}
+              </button>
+            ))}
+          </fieldset>
+          <span class="ws-set-note ws-rules-means" id="ws-rules-means">
+            {modeWords(draft.mode, pipelines)}
+          </span>
+        </Row>
+        {draft.mode === "rules" ? (
+          <ol class="ws-rules-list" id="ws-rules-list">
+            {draft.rules.map((rule, i) => (
+              <RuleCard
+                key={rule.uid}
+                rule={rule}
+                index={i}
+                count={draft.rules.length}
+                pipelines={pipelines}
+                sources={sources}
+                {...(refusal?.rule === i ? { error: refusal.text } : {})}
+                onChange={(part) => setRule(i, part)}
+                onMove={(by) => change({ ...draft, rules: moved(draft.rules, i, by) })}
+                onRemove={() => change({ ...draft, rules: draft.rules.filter((_, j) => j !== i) })}
+              />
+            ))}
+            {draft.rules.length === 0 ? (
+              <li class="ws-faint" id="ws-rules-empty">
+                No rule yet: add the first, or choose Nothing on its own.
+              </li>
+            ) : null}
+            <li>
+              <button
+                type="button"
+                class="ws-btn"
+                id="ws-rules-add"
+                disabled={pipelines.length === 0}
+                title={pipelines.length === 0 ? "The project has no pipeline yet" : ""}
+                onClick={() => change({ ...draft, rules: [...draft.rules, newRule(pipelines)] })}
+              >
+                Add a rule
+              </button>
+            </li>
+          </ol>
+        ) : null}
+      </fieldset>
       {problem !== undefined && changed ? (
         <p class="ws-bad ws-set-note" id="ws-rules-problem">
           {problem}.
@@ -228,7 +284,10 @@ function RuleCard(props: {
 }) {
   const { rule, index } = props;
   const [more, setMore] = useState(
-    rule.statuses !== "" || rule.priorities !== "" || rule.parent !== "" || rule.engine !== "",
+    rule.statuses.length > 0 ||
+      rule.priorities.length > 0 ||
+      rule.parent !== "" ||
+      rule.engine !== "",
   );
   // A pipeline the rule names but the project does not read is kept as an option, so the card says it as it is.
   const pipelines =
@@ -355,32 +414,28 @@ function RuleCard(props: {
           <>
             <Field
               label="Statuses"
-              help="The exact status names of the tracker it takes, comma between them. Empty: todo."
+              help="The exact status names of the tracker it takes; Enter after each. Empty: todo."
             >
-              <input
-                class="ws-ap-input"
-                data-rule-statuses={index}
-                aria-label={`Statuses of rule ${index + 1}`}
+              <ListInput
+                kind="statuses"
+                index={index}
+                label={`Statuses of rule ${index + 1}`}
                 placeholder="todo"
-                value={rule.statuses}
-                {...PLAIN_TEXT}
-                onInput={(e) => props.onChange({ statuses: (e.target as HTMLInputElement).value })}
+                values={rule.statuses}
+                onChange={(statuses) => props.onChange({ statuses })}
               />
             </Field>
             <Field
               label="Priorities"
-              help="It takes a task of any of these priorities, comma between them. Empty: any priority."
+              help="It takes a task of any of these priorities; Enter after each. Empty: any priority."
             >
-              <input
-                class="ws-ap-input"
-                data-rule-priorities={index}
-                aria-label={`Priorities of rule ${index + 1}`}
-                placeholder="urgent, high"
-                value={rule.priorities}
-                {...PLAIN_TEXT}
-                onInput={(e) =>
-                  props.onChange({ priorities: (e.target as HTMLInputElement).value })
-                }
+              <ListInput
+                kind="priorities"
+                index={index}
+                label={`Priorities of rule ${index + 1}`}
+                placeholder="urgent"
+                values={rule.priorities}
+                onChange={(priorities) => props.onChange({ priorities })}
               />
             </Field>
             <Field
@@ -409,6 +464,73 @@ function RuleCard(props: {
         ) : null}
       </div>
     </li>
+  );
+}
+
+/**
+ * A list of names, each a chip with its ×, and a field that adds one: Enter, a comma or leaving the field ends a value,
+ * so a typed name never holds a comma, and a name read with one stays whole.
+ */
+function ListInput(props: {
+  kind: string;
+  index: number;
+  label: string;
+  placeholder: string;
+  values: string[];
+  onChange: (values: string[]) => void;
+}) {
+  const [text, setText] = useState("");
+  const add = () => {
+    const next = withValue(props.values, text);
+    setText("");
+    if (next.length !== props.values.length) props.onChange(next);
+  };
+  return (
+    <div class="ws-rule-list" data-rule-list={`${props.kind}-${props.index}`}>
+      {props.values.map((v) => (
+        <span key={v} class="ws-rule-chip">
+          {v}
+          <button
+            type="button"
+            aria-label={`Remove ${v}`}
+            data-rule-chip-remove={v}
+            onClick={() => props.onChange(props.values.filter((x) => x !== v))}
+          >
+            ×
+          </button>
+        </span>
+      ))}
+      <input
+        class="ws-ap-input"
+        {...{ [`data-rule-${props.kind}`]: props.index }}
+        aria-label={props.label}
+        placeholder={props.values.length === 0 ? props.placeholder : "Add another"}
+        value={text}
+        {...PLAIN_TEXT}
+        onInput={(e) => {
+          // A comma ends a value however it came (typed, pasted): what is before it is added, the rest stays typed.
+          const parts = (e.target as HTMLInputElement).value.split(",");
+          const rest = parts.pop() ?? "";
+          if (parts.length > 0) {
+            const next = parts.reduce<string[]>(
+              (all, part) => withValue(all, part),
+              [...props.values],
+            );
+            if (next.length !== props.values.length) props.onChange(next);
+          }
+          setText(rest);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === ",") {
+            e.preventDefault();
+            add();
+          } else if (e.key === "Backspace" && text === "" && props.values.length > 0) {
+            props.onChange(props.values.slice(0, -1));
+          }
+        }}
+        onBlur={add}
+      />
+    </div>
   );
 }
 
