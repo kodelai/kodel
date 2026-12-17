@@ -299,4 +299,25 @@ describe("e2e_f9 the run's changes after a rebase", () => {
     expect(up?.merged).toBe(false);
     expect(Object.keys(await rebased(inner).changesSince(start))).toEqual(["src/a.ts"]);
   });
+
+  test("e2e_f20_forged_local_base_refs_hide_nothing", async () => {
+    const inner = new GitSnapshotter(w.dir);
+    const start = await inner.snapshot();
+    put(w.dir, "src/a.ts", "export const a = 9;\n");
+    git(w.dir, "commit", "-q", "-am", "mine");
+    // Every ref of the run's repository that could stand for the base, pointed at the agent's own commit.
+    for (const ref of ["refs/remotes/origin/main", "refs/kodel/base/main", "refs/heads/main"]) {
+      git(w.dir, "update-ref", ref, "HEAD");
+    }
+    const up = await readUpstream({
+      cwd: w.dir,
+      base: w.base,
+      baseBranch: "main",
+      head: head(),
+      url: w.remote,
+    });
+    expect(up?.merged).toBe(false);
+    expect(up?.inBase.has("src/a.ts")).toBe(false);
+    expect(Object.keys(await rebased(inner).changesSince(start))).toEqual(["src/a.ts"]);
+  });
 });

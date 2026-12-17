@@ -174,8 +174,10 @@ export async function readUpstream(input: UpstreamInput): Promise<Upstream | und
         );
       }
     } catch {
+      unreachable.set(remoteKey(input), Date.now());
       return undefined;
     }
+    unreachable.delete(remoteKey(input));
     const read = async (args: string[]): Promise<string | undefined> =>
       git([...HARDENED_GIT, ...args], dir, env, undefined, timeoutMs).then(
         (r) => r.stdout,
@@ -296,6 +298,14 @@ export async function mayHaveMoved(input: {
   return false;
 }
 
+/**
+ * When the base branch last could not be fetched, per remote and branch: every head of every run asks the same remote,
+ * and while it is down none waits for it again before `RETRY_MS`.
+ */
+const unreachable = new Map<string, number>();
+const remoteKey = (input: { url: string; baseBranch: string }): string =>
+  `${input.url}\0${input.baseBranch}`;
+
 /** One answer per base and head: a head's fork does not change as the base branch grows. */
 const memo = new Map<string, { at: number; value: Upstream | undefined }>();
 /** Reads under way: the views of one gate ask at once, and wait for one fetch. */
@@ -323,6 +333,8 @@ export async function upstreamFor(
   }
   const running = pending.get(key);
   if (running !== undefined) return running;
+  const down = unreachable.get(remoteKey(input));
+  if (down !== undefined && Date.now() - down < RETRY_MS) return undefined;
   const read = (async () => {
     if (input.always !== true && !(await mayHaveMoved(input))) return undefined;
     const value = await readUpstream({ ...input, timeoutMs: input.timeoutMs ?? 15_000 });

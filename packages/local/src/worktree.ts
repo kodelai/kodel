@@ -100,6 +100,8 @@ export interface TaskReuse {
     base: string;
     baseBranch: string;
     head: string;
+    /** How long it may take: the start waits for it. */
+    timeoutMs: number;
   }): Promise<boolean | undefined>;
 }
 
@@ -111,6 +113,9 @@ class SetupFailed extends Error {
     super(message);
   }
 }
+
+/** How long the start of a task's run waits, in all, to learn whether its earlier work was merged. */
+const MERGED_CHECK_MS = 30_000;
 
 /** A branch name as the catalog keeps it (`project-repositories.ts`). */
 const BASE_BRANCH = /^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$/;
@@ -246,6 +251,9 @@ export class GitWorktreeProvider implements WorkdirProvider {
       .filter((r) => r.task === task && r.status === "ready" && r.repos.length >= 1)
       .sort((a, b) => b.last_activity_at.localeCompare(a.last_activity_at));
     let merged: string | undefined;
+    // One wait for the whole search: with the remote down, a task with many old workspaces does not wait for each.
+    const asksUntil = Date.now() + MERGED_CHECK_MS;
+    let ask = reuse.merged !== undefined;
     for (const record of found) {
       if (await reuse.busy(record)) continue;
       try {
@@ -263,14 +271,26 @@ export class GitWorktreeProvider implements WorkdirProvider {
       const baseBranch = this.records.baseBranch;
       // Unless that work is already in the base branch (its pull request was merged): going on with it would show it
       // as this run's again, a change of nothing to approve. The run starts from the base in a new workspace.
-      if (
+      const left = asksUntil - Date.now();
+      const isMerged =
+        ask &&
+        left > 0 &&
         began !== undefined &&
         !began.dirty &&
         head !== undefined &&
         baseBranch !== undefined &&
-        reuse.merged !== undefined &&
-        (await reuse.merged({ path: record.path, base: began.base, baseBranch, head })) === true
-      ) {
+        reuse.merged !== undefined
+          ? await reuse.merged({
+              path: record.path,
+              base: began.base,
+              baseBranch,
+              head,
+              timeoutMs: left,
+            })
+          : false;
+      // The remote could not tell: this workspace is reused as before, and no other is asked about.
+      if (isMerged === undefined) ask = false;
+      if (isMerged === true) {
         merged ??= `the earlier run of task ${task} left its work on branch ${branch} (workspace ${record.id}), and ${baseBranch} already holds it (merged): this run does not go on with it and starts from ${baseBranch} in a new workspace.`;
         continue;
       }

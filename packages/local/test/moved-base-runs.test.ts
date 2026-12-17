@@ -58,7 +58,7 @@ async function fixture(pipeline: string) {
     git(other, "commit", "-q", "-m", `upstream ${path}`);
     git(other, "push", "-q", "origin", "HEAD:main");
   };
-  return { host, upstream, other };
+  return { host, upstream, other, origin };
 }
 
 const WRITE = ["name: demo", "nodes:", "  - slug: write", "    kind: agent", "    prompt: go"].join(
@@ -190,6 +190,19 @@ describe("e2e_f20 a task whose earlier run's work was merged", () => {
       expect((await second.run.state()).nodes.implement?.lastFailure).toBeDefined();
     });
   }
+
+  test("e2e_f20_a_remote_that_cannot_be_read_reuses_the_workspace_as_before", async () => {
+    const f = await fixture(PIPELINE);
+    const earlier = await earlierRun(f, "merge");
+    rmSync(f.origin, { recursive: true, force: true });
+    const second = await f.host.start("one again", {
+      worktree: { mode: "auto" },
+      taskKey: "KDL-2",
+    });
+    expect(second.workdir?.path).toBe(earlier);
+    expect(second.workdir?.earlierWork).toBe(true);
+    expect(second.workdir?.earlierMerged).toBeUndefined();
+  });
 
   test("e2e_f20_merged_work_left_in_a_reused_workspace_is_not_counted", async () => {
     const f = await fixture(PIPELINE);

@@ -1560,6 +1560,7 @@ export class LocalHost {
     base: string;
     baseBranch: string;
     head: string;
+    timeoutMs: number;
   }): Promise<boolean | undefined> {
     const env = this.options.environment ?? process.env;
     const url = await projectRemote(this.options.root, env).catch(() => undefined);
@@ -1575,7 +1576,7 @@ export class LocalHost {
       head: work.head,
       url,
       ...(token === undefined ? {} : { token }),
-      timeoutMs: 30_000,
+      timeoutMs: work.timeoutMs,
     }).catch(() => undefined);
     return upstream?.merged;
   }
