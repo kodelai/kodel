@@ -1,9 +1,10 @@
 /**
  * The node's sandbox and its projects' workspace setups as the window manages them (TASK-8K3T, `docs/sandbox.md`,
- * `docs/workspaces.md`): the mode, the default image and the shared folders of `executor.sandbox`; the node's sign-ins
- * to image registries; the setups of a project; the log of a workspace's preparation. Every call is a person's (a
- * paired device, `auth: device`): no agent tool reaches any of them. `available` is never changed from here: only on
- * the node's machine.
+ * `docs/workspaces.md`): how the node's sandbox stands (its mode, the modes it allows, whether each works here, the
+ * engines' sign-ins); the node's sign-ins to image registries; the setups of a project; the log of a workspace's
+ * preparation. The mode, the default image and the shared folders change through the settings (`/v1/settings`), which
+ * ask the person to confirm what widens an agent's reach. Every call is a person's (a paired device, `auth: device`):
+ * no agent tool reaches any of them.
  */
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -24,7 +25,6 @@ import {
   removeRegistryCredential,
   removeWorkspaceSetup,
   SANDBOX_ENGINES,
-  setSandboxSettings,
   writeRegistryCredential,
   writeWorkspaceSetup,
 } from "@kodel-ai/local";
@@ -54,7 +54,6 @@ import type { AdminResult } from "./admin";
 
 export interface NodeSandbox {
   view(): Promise<AdminResult<{ sandbox: NodeSandboxView }>>;
-  set(patch: SandboxPatch): Promise<AdminResult<{ sandbox: NodeSandboxView }>>;
   registries(): Promise<AdminResult<{ registries: RegistryView[] }>>;
   /** Tries the sign-in with docker first; only one that works is kept. `by`: `local` or `device <id>`. */
   signIn(
@@ -77,14 +76,6 @@ export interface NodeSandbox {
     workspace: string,
     tail?: number,
   ): Promise<AdminResult<WorkspaceSetupLogView>>;
-}
-
-export interface SandboxPatch {
-  mode?: SandboxMode;
-  docker_image?: string | null;
-  read_paths?: string[];
-  write_paths?: string[];
-  workspace_paths?: string[];
 }
 
 export interface NodeSandboxOptions {
@@ -252,33 +243,6 @@ export function nodeSandbox(options: NodeSandboxOptions): NodeSandbox {
     async view() {
       try {
         return { ok: true, sandbox: viewOf(await registry()) };
-      } catch (e) {
-        return failure(e);
-      }
-    },
-
-    async set(patch) {
-      try {
-        const read = await registry();
-        if (patch.mode !== undefined) {
-          if (!(SANDBOX_MODES as readonly string[]).includes(patch.mode)) {
-            return refused(
-              400,
-              "bad_request",
-              `${JSON.stringify(patch.mode)} is not a sandbox mode`,
-            );
-          }
-          const allowed = availableModesOf(sandboxOf(read));
-          if (patch.mode !== sandboxOf(read).mode && !allowed.includes(patch.mode)) {
-            return refused(
-              422,
-              "sandbox_mode_unavailable",
-              `${patch.mode} is not among the modes this node allows (${allowed.join(", ")}): add it to executor.sandbox.available on the node's machine`,
-            );
-          }
-        }
-        const written = await setSandboxSettings(base, patch);
-        return { ok: true, sandbox: viewOf(written) };
       } catch (e) {
         return failure(e);
       }

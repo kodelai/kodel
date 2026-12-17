@@ -1105,7 +1105,7 @@ export interface SandboxBackendView {
   hint?: string;
 }
 
-/** The node's sandbox as the window shows it (`GET` and `POST /v1/node/sandbox`, TASK-8K3T). */
+/** The node's sandbox as the window shows it (`GET /v1/node/sandbox`, TASK-8K3T); it changes through the settings. */
 export interface NodeSandboxView {
   mode: SandboxModeName;
   /** The modes the window may choose (`executor.sandbox.available`): set only on the node's machine. */

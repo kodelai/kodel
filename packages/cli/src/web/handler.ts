@@ -887,16 +887,6 @@ const connectorPutBody = z
   .strict();
 const connectorProbeBody = z.object({ project: z.string().min(1).max(64).optional() }).strict();
 
-const sandboxPathList = z.array(z.string().min(1).max(4096)).max(64);
-const sandboxBody = z
-  .object({
-    mode: z.enum(["none", "disk", "docker"]).optional(),
-    docker_image: z.string().min(1).max(512).nullable().optional(),
-    read_paths: sandboxPathList.optional(),
-    write_paths: sandboxPathList.optional(),
-    workspace_paths: sandboxPathList.optional(),
-  })
-  .strict();
 const registrySignInBody = z
   .object({
     host: z.string().min(1).max(260),
@@ -3909,12 +3899,6 @@ export function createHandler(options: HandlerOptions): Handler {
     switch (key) {
       case "GET /v1/node/sandbox":
         return answer(await sandbox.view());
-      case "POST /v1/node/sandbox": {
-        const body = parseStrict(sandboxBody, request.body);
-        if (!body) return bad();
-        const what = Object.keys(body).join(", ") || "nothing";
-        return answer(await sandbox.set(body), `changed the node's sandbox (${what})`);
-      }
       case "GET /v1/node/registries":
         return answer(await sandbox.registries());
       case "POST /v1/node/registries": {

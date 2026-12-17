@@ -99,7 +99,6 @@ import type {
   RestartResultView,
   RunLinkView,
   RunStopView,
-  SandboxModeName,
   SelectConditionView,
   ServeStartRule,
   Session,
@@ -447,15 +446,6 @@ export function createNodeClient(options: NodeClientOptions) {
     /** The node's sandbox: its mode, the modes it allows, its default image, shared folders, backends, engines. */
     sandbox: () =>
       call<{ sandbox: NodeSandboxView }>("GET", "/v1/node/sandbox").then((r) => r.sandbox),
-    /** Change the node's sandbox; a key left out stays. `docker_image: null` takes the default image away. */
-    setSandbox: (patch: {
-      mode?: SandboxModeName;
-      docker_image?: string | null;
-      read_paths?: string[];
-      write_paths?: string[];
-      workspace_paths?: string[];
-    }) =>
-      call<{ sandbox: NodeSandboxView }>("POST", "/v1/node/sandbox", patch).then((r) => r.sandbox),
     /** The node's sign-ins to image registries, never a password. */
     registries: () =>
       call<{ registries: RegistryView[] }>("GET", "/v1/node/registries").then((r) => r.registries),

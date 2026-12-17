@@ -627,8 +627,7 @@ audited without a password (TASK-8K3T, `docs/sandbox.md`, `docs/workspaces.md`):
 
 | Call | What it does |
 |---|---|
-| `GET /v1/node/sandbox` | `{"sandbox":{"mode","available","overridden"?,"docker_image"?,"read_paths","write_paths","workspace_paths","backends","engines"}}`: whether each mode works here (and what to do when not), whether each engine is signed in for the sandbox |
-| `POST /v1/node/sandbox` | `{"mode"?,"docker_image"?,"read_paths"?,"write_paths"?,"workspace_paths"?}`: a key left out stays, `docker_image: null` takes the default image away; a mode outside `available` is `sandbox_mode_unavailable` 422. `available` is never changed here, only on the node's machine |
+| `GET /v1/node/sandbox` | `{"sandbox":{"mode","available","overridden"?,"docker_image"?,"read_paths","write_paths","workspace_paths","backends","engines"}}`: whether each mode works here (and what to do when not), whether each engine is signed in for the sandbox. The mode, the default image and the shared folders change through the settings (`node.sandbox.*`, `docs/settings.md`), which ask to confirm what widens an agent's reach; `available` only on the node's machine |
 | `GET /v1/node/registries` | the node's sign-ins to image registries, `{host, username, set_by, set_at}`, never a password |
 | `POST /v1/node/registries` | `{"host","username","password"}`: `docker login` tries it first with a client config of its own, thrown away after; only a sign-in that works is kept (`secrets/node/registries.json`), and its password joins the node's redaction. A refusal is `registry_sign_in_refused` 422 |
 | `DELETE /v1/node/registries/<host>` | removes it |

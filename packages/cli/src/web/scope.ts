@@ -76,9 +76,9 @@ export const SCOPE = [
   { method: "POST", path: "/v1/node/github/connect", auth: "device" },
   { method: "POST", path: "/v1/node/github/disconnect", auth: "device" },
   { method: "GET", path: "/v1/node/github/repos", auth: "device" },
-  // The node's sandbox, its sign-ins to image registries and the projects' workspace setups (TASK-8K3T): a person's.
+  // The node's sandbox as it stands (its mode and folders change through the settings, `/v1/settings`), its sign-ins
+  // to image registries and the projects' workspace setups (TASK-8K3T): a person's.
   { method: "GET", path: "/v1/node/sandbox", auth: "device" },
-  { method: "POST", path: "/v1/node/sandbox", auth: "device" },
   { method: "GET", path: "/v1/node/registries", auth: "device" },
   { method: "POST", path: "/v1/node/registries", auth: "device" },
   { method: "DELETE", path: "/v1/node/registries/{host}", auth: "device" },
@@ -371,7 +371,6 @@ export const CONNECTOR_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
 /** The routes of the node's sandbox and the workspace setups: answered by `web/sandbox.ts` (TASK-8K3T). */
 export const SANDBOX_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/node/sandbox",
-  "POST /v1/node/sandbox",
   "GET /v1/node/registries",
   "POST /v1/node/registries",
   "DELETE /v1/node/registries/{host}",

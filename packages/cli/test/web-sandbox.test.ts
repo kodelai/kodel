@@ -52,27 +52,6 @@ describe("TASK-8K3T the node's sandbox from the window", () => {
     expect(r.sandbox.engines.map((e) => e.engine)).toEqual(["claude", "codex", "opencode"]);
   });
 
-  test("t8k3t_mode_outside_available_422_and_available_never_written", async () => {
-    const w = world();
-    const r = await w.sandbox.set({ mode: "none" });
-    expect(r.ok ? 0 : r.status).toBe(422);
-    expect(r.ok ? "" : r.code).toBe("sandbox_mode_unavailable");
-    const ok = await w.sandbox.set({
-      mode: "docker",
-      docker_image: "node:22",
-      read_paths: ["~/tools"],
-    });
-    if (!ok.ok) throw new Error(ok.message);
-    expect(ok.sandbox.mode).toBe("docker");
-    expect(ok.sandbox.docker_image).toBe("node:22");
-    const text = readFileSync(join(w.base, "projects.yaml"), "utf8");
-    expect(text).toContain("available:");
-    expect(text).toContain("image: node:22");
-    // A change the registry would not read is refused as a whole.
-    const broken = await w.sandbox.set({ write_paths: ["relative/path"] });
-    expect(broken.ok).toBe(false);
-  });
-
   test("t8k3t_registry_sign_in_tried_first_and_password_never_returned", async () => {
     const w = world();
     const r = await w.sandbox.signIn("Registry.Acme.Dev", "ci", "pw-xyz-1", "device d1");
