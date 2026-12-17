@@ -153,12 +153,14 @@ export function connectorsOfRefusal(
     Exclude<ConnectorStatus, "available">,
     string,
   ][];
+  // Each part is `<id> <words>`: an id has no space, so the words follow its first space; a part that does not
+  // read so (a piece of a detail) is left out.
   const found = rest.split("; ").flatMap((part) => {
-    for (const [status, words] of statuses) {
-      const cut = part.indexOf(` ${words}`);
-      if (cut > 0) return [{ name: part.slice(0, cut), status }];
-    }
-    return [];
+    const space = part.indexOf(" ");
+    if (space <= 0) return [];
+    const after = part.slice(space + 1);
+    const hit = statuses.find(([, words]) => after.startsWith(words));
+    return hit === undefined ? [] : [{ name: part.slice(0, space), status: hit[0] }];
   });
   return found.length === 0 ? undefined : found;
 }

@@ -822,6 +822,21 @@ describe("e2e github f33 connectors the pipeline cannot have", () => {
     expect(await h.runSummaries()).toEqual([]);
   });
 
+  test("e2e_github_f33_the_check_leaves_a_choice_of_pipelines_to_the_person", async () => {
+    // Another pipeline may need no connector: the person chooses, and the start checks the one chosen.
+    const key = await seed();
+    const h = host();
+    const blocked = withConnectors(h, [github]);
+    const two = new Proxy(blocked, {
+      get(target, name) {
+        if (name === "list") return async () => ({ pipelines: [{ name: "one" }, { name: "two" }] });
+        return Reflect.get(target, name);
+      },
+    });
+    const checked = await checkManualStart(deps(two, new FakeLauncher()), { key, via: "web" });
+    expect(checked.ok).toBe(true);
+  });
+
   test("e2e_github_f33_a_start_the_engine_refuses_for_connectors_names_them", async () => {
     const key = await seed();
     const launcher = new FakeLauncher();

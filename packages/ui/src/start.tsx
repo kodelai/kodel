@@ -75,8 +75,14 @@ export function useStart(
     setAsk(undefined);
     release();
     // A connector to approve is said where it stays, with the way to the place that fixes it (F33), not in a toast.
-    if (r.status === "refused" && r.connectors !== undefined && r.connectors.length > 0) {
-      if (!gone.current) setNeeds(r.connectors);
+    // A sheet nobody can see any more says nothing: then it is a toast, as any other refusal.
+    if (
+      r.status === "refused" &&
+      r.connectors !== undefined &&
+      r.connectors.length > 0 &&
+      !gone.current
+    ) {
+      setNeeds(r.connectors);
     } else {
       const said = startText(taskKey, r);
       notify(said.text, said.ok);

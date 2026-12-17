@@ -384,7 +384,7 @@ export async function checkManualStart(
     return { ok: false, result: found.result as Extract<ManualStartResult, { status: "refused" }> };
   }
   // Asked before the person confirms, where the pipeline is known: a connector that needs the person is said now,
-  // not after a yes (F33). A pipeline the person still chooses is checked by the start itself.
+  // not after a yes (F33). Where the person may choose another pipeline, the start checks the one chosen.
   const blocking = await blockingFor(deps, found);
   if (blocking.length > 0) {
     return {
@@ -405,7 +405,7 @@ async function blockingFor(
   deps: ManualStartDeps,
   found: Extract<Assessed, { ok: true }>,
 ): Promise<ConnectorAccess[]> {
-  if (deps.host.blockingConnectors === undefined) return [];
+  if (deps.host.blockingConnectors === undefined || found.pipelines.length > 1) return [];
   let pipeline: string;
   try {
     pipeline = pipelineFor(found.task.view, undefined, found.pipelines, found.serve);

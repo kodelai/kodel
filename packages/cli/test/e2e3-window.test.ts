@@ -114,6 +114,14 @@ describe("f33 a connector the pipeline cannot have is said before a start", () =
     ]);
     expect(connectorsOfRefusal(`${refusal}; nothing is started`)).toHaveLength(2);
     expect(connectorsOfRefusal("claude is not signed in")).toBeUndefined();
+    // A detail with the words of another status, or a "; ", is not read as a connector of its own.
+    expect(
+      connectorsOfRefusal(
+        connectorsUnavailableError([
+          access("srv", "unavailable", "it needs a sign-in; then try again"),
+        ]).message,
+      ),
+    ).toEqual([{ name: "srv", status: "unavailable" }]);
   });
 
   test("e2e_github_f33_the_board_says_it_with_a_link_and_no_command", () => {

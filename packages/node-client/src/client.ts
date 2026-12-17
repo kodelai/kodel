@@ -253,7 +253,13 @@ export function createNodeClient(options: NodeClientOptions) {
   /** `waitMs`: how long a transport that has a limit of its own waits for the answer (`WAIT_HEADER`). */
   function call<T>(method: string, path: string, body?: unknown, waitMs?: number): Promise<T> {
     if (method === "GET") return send<T>(method, path, body, waitMs);
-    const key = JSON.stringify([method, path, body ?? null, waitMs ?? null]);
+    let key: string;
+    try {
+      key = JSON.stringify([method, path, body ?? null, waitMs ?? null]);
+    } catch (error) {
+      // Thrown as the call's rejection, as before: a caller's catch sees it.
+      return Promise.reject(error);
+    }
     const going = writing.get(key);
     if (going !== undefined) return going as Promise<T>;
     const sent = send<T>(method, path, body, waitMs).finally(() => writing.delete(key));
