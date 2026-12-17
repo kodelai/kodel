@@ -130,13 +130,22 @@ names the hosts of the remotes it serves, and `host.code.provide(impl)` register
 `required_known: false` when those cannot be read), `failedLogs` (the tail of each failed check's log, 64 KB at
 most), `rerunFailed`, `ready` and `merge` (of exactly `expect_head_sha`: a head that moved is refused, never merged).
 `host.project.repos` names the project's own repository as the node knows it, so a plugin needs no option to name it:
-the clone URL of the project's catalog, else the `origin` of its main checkout as the node first read it, pinned then
-(`origin-pin.json` in the project's folder under the state base; a run's start reads it), without a credential. Never
-git's configuration as it is now, nor the checkout's other remotes: a run's worktree shares `.git/config` with the main
-checkout, so an agent that re-points `origin` there would otherwise point the tracker and the code host, which act with
-the person's sign-in, at another repository. The person changes it by giving the repository a clone URL in the
-project's settings (Settings → Repositories). The node's push, the fetch of a run's base branch and the sync of the
-checkout go to the same address. The engine reads every answer against the contract, so a plugin that answers something else fails
+the clone URL of the project's catalog, else the `origin` of its main checkout as it was when the project's identity
+was made (by `project add`, or by the first kodel process of a project no node serves, before any run of it has a
+worktree), without a credential. That `origin` is pinned then, as its configuration writes it (no `url.*.insteadOf`
+applied), in `origin-pin.json` in the project's folder under the state base (a record of format `v: 1`; one that cannot
+be read or is newer is refused, never taken for "no remote"); nothing read later pins it, so an `origin` added or
+re-pointed after that is never taken, and a project whose identity was made before the pin existed, or whose checkout
+had no `origin` then, has none until the person gives its repository a clone URL in the project's settings (Settings →
+Repositories), which also changes it. Never git's configuration as it is now, nor the checkout's other remotes: a run's
+worktree shares `.git/config` with the main checkout, so an agent that re-points `origin` there would otherwise point
+the tracker and the code host, which act with the person's sign-in, at another repository. The node's push, the fetch
+of a run's base branch, the sync of the checkout and the node's readiness check go to the same address. A push goes
+from an empty repository of the node's that borrows the run's objects, so no rewrite of the run's repository applies to
+it; a fetch into the main checkout is not made when a `url.*.insteadOf` of the repository's own configuration (local,
+worktree, or a file it includes) rewrites the address (the person's global and system rules stay theirs), and the base
+of a new worktree is fetched into a ref of the node's own (`refs/kodel/base/<branch>`), which a failed fetch falls back
+on, never `refs/remotes/origin/*`. The engine reads every answer against the contract, so a plugin that answers something else fails
 closed with `CODE_ADAPTER_FAILED`. Push is not part of it: the node does it. What the engine does with a code host
 (the nodes `pr`, `ci` and `merge`, the push, the gate, the agent's CI tools) is in `docs/code-host.md`.
 

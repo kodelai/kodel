@@ -120,6 +120,34 @@ describe("papi13 the bundled GitHub plugin as a connector", () => {
     await revoked?.refresh?.();
     expect(revoked?.manifest("github")?.steps?.map((s) => s.name)).toEqual(["pr"]);
     expect(revoked?.withheld?.("github")).toBeUndefined();
+    // Changed in the catalog since the person approved it: withheld again, by the same host, until approved again.
+    await place.store.put("github", {
+      transport: {
+        kind: "plugin",
+        from: "builtin:github",
+        options: { web_host: "github.example.com" },
+      },
+    });
+    const changed = await revoked
+      ?.call(
+        "github",
+        "steps.prompt",
+        { name: "pr" },
+        { timeoutMs: 1_000, signal: AbortSignal.timeout(5_000) },
+      )
+      .then(
+        () => undefined,
+        (e: unknown) => e as { code?: string; message?: string },
+      );
+    expect(changed?.code).toBe("PLUGIN_UNTRUSTED");
+    expect(changed?.message).toContain("changed since the person approved it");
+    expect(revoked?.manifest("github")).toBeUndefined();
+    expect(revoked?.kinds?.map((m) => m.id)).toEqual(["github"]);
+    const fresh = await loadPluginSteps({ root, env: env() });
+    expect(fresh?.withheld?.("github")).toContain("changed since the person approved it");
+    await approve("github");
+    await revoked?.refresh?.();
+    expect(revoked?.manifest("github")?.steps?.map((s) => s.name)).toEqual(["pr"]);
   }, 60_000);
 });
 

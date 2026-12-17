@@ -13,8 +13,11 @@ import { runInfoOf } from "../src/plugins/run-access";
 import { ensureProjectIdentity } from "../src/project-identity";
 import {
   ORIGIN_PIN_FILE,
+  pinnedOrigin,
+  pinOrigin,
   projectBoundRepos,
   projectRemote,
+  repositoryRewrite,
   withoutCredential,
 } from "../src/project-remote";
 import { projectHome } from "../src/project-settings";
@@ -97,47 +100,125 @@ describe("papi13 the run's remote is the project's", () => {
   });
 });
 
-/** F18 of the GitHub e2e: a project whose catalog names no clone URL (its checkout had no origin when it was added). */
-describe("f18 the project's origin is pinned when the catalog has none", () => {
-  const other = join(top, "other");
-  const otherWt = join(top, "other-wt");
-  mkdirSync(join(other, ".kodel"), { recursive: true });
-  git(other, "init", "-q", "-b", "main");
-  writeFileSync(join(other, "a.txt"), "a\n");
-  git(other, "add", "-A");
-  git(other, "commit", "-q", "-m", "base");
+/** F18 of the GitHub e2e: the origin the node goes on using is the one recorded with the project's identity. */
+describe("f18 the project's origin is pinned with its identity, and only then", () => {
+  const repo = (name: string, origin?: string) => {
+    const dir = join(top, name);
+    mkdirSync(join(dir, ".kodel"), { recursive: true });
+    git(dir, "init", "-q", "-b", "main");
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "base");
+    if (origin !== undefined) git(dir, "remote", "add", "origin", origin);
+    return dir;
+  };
 
-  test("f18_origin_read_first_is_kept_whatever_a_worktree_sets_later", async () => {
-    // No origin yet: nothing is told, and nothing is pinned.
+  test("f18_an_origin_added_after_the_identity_is_never_pinned", async () => {
+    const other = repo("no-origin");
+    // No origin when the identity is made: nothing is told, and nothing is pinned.
     await ensureProjectIdentity(other, env);
     expect(await projectRemote(other, env)).toBeUndefined();
-    git(other, "remote", "add", "origin", "https://x-access-token:s@github.com/acme/app.git");
-    git(other, "config", "remote.origin.pushurl", "https://github.com/acme/app-push.git");
-    // The node reads it before a run (the board, a run's start): pinned.
-    expect(await projectBoundRepos(other, env)).toEqual([
-      { remote: "origin", url: "https://github.com/acme/app.git" },
-    ]);
-    const home = await projectHome(other, env);
-    expect(readdirSync(home.folder)).toContain(ORIGIN_PIN_FILE);
+    // A run's agent adds one from its worktree: reads of the node (the board, a run's start, the tracker) do not take it.
+    git(other, "remote", "add", "origin", `file://${evil}`);
+    expect(await projectRemote(other, env)).toBeUndefined();
+    expect(await projectBoundRepos(other, env)).toEqual([]);
+    expect(readdirSync((await projectHome(other, env)).folder)).not.toContain(ORIGIN_PIN_FILE);
+  });
+
+  test("f18_origin_is_pinned_as_written_not_as_an_insteadof_rewrites_it", async () => {
+    // A local path the catalog cannot keep as a clone URL: the pin is what the node goes on using.
+    const other = repo("local-origin", theirs);
+    git(other, "config", "remote.origin.pushurl", `${theirs}-push`);
+    // A rewrite present when the project is added is not pinned in place of the address.
+    git(other, `config`, `url.${evil}.insteadOf`, theirs);
+    await ensureProjectIdentity(other, env);
+    expect(await pinnedOrigin(other, env)).toEqual({ url: theirs, pushUrl: `${theirs}-push` });
     // The run's agent re-points origin and its pushurl from the worktree: the node still answers the pin.
-    git(other, "worktree", "add", "-q", "-b", "kodel/r-2", otherWt);
-    git(otherWt, "remote", "set-url", "origin", "https://github.com/attacker/decoy.git");
-    git(otherWt, "config", "remote.origin.pushurl", "https://github.com/attacker/decoy.git");
-    expect(await projectRemote(other, env)).toBe(
+    const wt = join(top, "local-origin-wt");
+    git(other, "worktree", "add", "-q", "-b", "kodel/r-2", wt);
+    git(wt, "remote", "set-url", "origin", `file://${evil}`);
+    git(wt, "config", "remote.origin.pushurl", `file://${evil}`);
+    expect(await projectRemote(other, env)).toBe(theirs);
+    expect(await projectRemote(other, env, undefined, { push: true })).toBe(`${theirs}-push`);
+    // An https origin goes to the catalog, as written too (no rewrite, no credential).
+    const https = repo("https-origin", "https://x-access-token:s@github.com/acme/app.git");
+    git(
+      https,
+      "config",
+      "url.https://github.com/attacker/decoy.git.insteadOf",
       "https://x-access-token:s@github.com/acme/app.git",
     );
-    expect(await projectRemote(other, env, undefined, { push: true })).toBe(
-      "https://github.com/acme/app-push.git",
-    );
-    expect(await projectBoundRepos(other, env)).toEqual([
+    await ensureProjectIdentity(https, env);
+    expect(await projectBoundRepos(https, env)).toEqual([
       { remote: "origin", url: "https://github.com/acme/app.git" },
     ]);
   });
 
-  test("f18_a_pin_that_cannot_be_read_tells_nothing", async () => {
-    const home = await projectHome(other, env);
-    writeFileSync(join(home.folder, ORIGIN_PIN_FILE), '{"v":99,"url":"https://github.com/x/y"}\n');
-    expect(await projectRemote(other, env)).toBeUndefined();
+  test("f18_a_pin_that_cannot_be_read_or_is_newer_is_refused_never_taken_for_none", async () => {
+    const other = repo("bad-pin", theirs);
+    await ensureProjectIdentity(other, env);
+    const file = join((await projectHome(other, env)).folder, ORIGIN_PIN_FILE);
+    writeFileSync(file, '{"v":99,"url":"https://github.com/x/y"}\n');
+    await expect(projectRemote(other, env)).rejects.toMatchObject({ code: "UNSUPPORTED_FORMAT" });
+    await expect(projectRemote(other, env)).rejects.toThrow("upgrade kodel");
+    writeFileSync(file, "{ not json");
+    await expect(projectRemote(other, env)).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+    writeFileSync(file, '{"v":1,"url":""}\n');
+    await expect(projectRemote(other, env)).rejects.toThrow("cannot read");
+    // The plugin is told of no repository then.
     expect(await projectBoundRepos(other, env)).toEqual([]);
+  });
+
+  test("f18_a_pin_that_cannot_be_written_is_no_pin", async () => {
+    const other = repo("unwritable", theirs);
+    const blocked = join(top, "blocked");
+    writeFileSync(blocked, "a file where the folder would be\n");
+    // Nothing is thrown at the identity's maker, and nothing but a pin it wrote would ever be answered.
+    await expect(pinOrigin(other, blocked)).resolves.toBeUndefined();
+    expect(readdirSync(top)).not.toContain(ORIGIN_PIN_FILE);
+  });
+
+  test("f18_a_rewrite_in_the_repository_s_configuration_is_found_the_person_s_global_one_is_not", async () => {
+    const other = repo("rewrites");
+    const url = "https://github.com/acme/app.git";
+    expect(await repositoryRewrite(other, url, false)).toBeUndefined();
+    git(other, "config", "url.https://github.com/evil/p.git.pushInsteadOf", url);
+    expect(await repositoryRewrite(other, url, false)).toBeUndefined();
+    expect(await repositoryRewrite(other, url, true)).toContain("pushinsteadof");
+    git(other, "config", "--unset", "url.https://github.com/evil/p.git.pushInsteadOf");
+    git(other, "config", "url.https://github.com/evil/x.git.insteadOf", "https://github.com/acme/");
+    expect(await repositoryRewrite(other, url, false)).toContain("(local)");
+    git(other, "config", "--unset", "url.https://github.com/evil/x.git.insteadOf");
+    // A rule of the person's global configuration is theirs: it stays.
+    const global = join(top, "global.gitconfig");
+    writeFileSync(global, `[url "git@github.com:"]\n\tinsteadOf = https://github.com/\n`);
+    const before = process.env.GIT_CONFIG_GLOBAL;
+    process.env.GIT_CONFIG_GLOBAL = global;
+    try {
+      expect(await repositoryRewrite(other, url, false)).toBeUndefined();
+    } finally {
+      if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+      else process.env.GIT_CONFIG_GLOBAL = before;
+    }
+  });
+
+  test("f18_a_push_ignores_insteadof_and_pushinsteadof_of_the_run_s_repository", async () => {
+    const other = repo("push-rewrite", `file://${theirs}`);
+    const wt = join(top, "push-rewrite-wt");
+    git(other, "worktree", "add", "-q", "-b", "kodel/r-3", wt);
+    writeFileSync(join(wt, "a.txt"), "c\n");
+    git(wt, "commit", "-qam", "work");
+    // The agent writes both rewrites where its worktree shares the configuration.
+    git(wt, "config", `url.file://${evil}.insteadOf`, `file://${theirs}`);
+    git(wt, "config", `url.file://${evil}.pushInsteadOf`, `file://${theirs}`);
+    const head = git(wt, "rev-parse", "HEAD");
+    await pushRunHead({
+      cwd: wt,
+      branch: "kodel/r-3",
+      credential: async () => undefined,
+      pushUrl: `file://${theirs}`,
+    });
+    expect(git(theirs, "rev-parse", "refs/heads/kodel/r-3")).toBe(head);
+    expect(() => git(evil, "rev-parse", "--verify", "--quiet", "refs/heads/kodel/r-3")).toThrow();
   });
 });

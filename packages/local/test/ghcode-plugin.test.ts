@@ -22,6 +22,7 @@ import {
   readProjectSettings,
   writeProjectSettings,
 } from "../src";
+import { ensureProjectIdentity } from "../src/project-identity";
 import { projectBoundRepos } from "../src/project-remote";
 import { ProjectSecrets } from "../src/project-secrets";
 import { type FakeGitHub, startFakeGitHub } from "./helpers/fake-github";
@@ -43,7 +44,7 @@ const git = (cwd: string, ...args: string[]) =>
     encoding: "utf8",
   });
 
-beforeAll(() => {
+beforeAll(async () => {
   fake = startFakeGitHub();
   base = mkdtempSync(join(tmpdir(), "kodel-ghcode-state-"));
   root = mkdtempSync(join(tmpdir(), "kodel-ghcode-root-"));
@@ -51,6 +52,8 @@ beforeAll(() => {
   git(root, "init", "-q", "-b", "main");
   git(root, "remote", "add", "origin", "https://x-access-token:secret@github.com/acme/app.git");
   git(root, "remote", "add", "fork", "git@github.com:someone/app.git");
+  // The node knows the project, as `project add` makes it: its origin is recorded then.
+  await ensureProjectIdentity(root, env());
   store = new PluginStore(base);
 });
 afterAll(() => {

@@ -227,7 +227,6 @@ import {
 } from "./plugins/step-runner";
 import type { PluginSteps } from "./plugins/steps";
 import { ensureProjectIdentity, newUuid, readProjectIdentity } from "./project-identity";
-import { projectRemote } from "./project-remote";
 import {
   addRepositoryToWorkspace,
   clonesOf,
@@ -1287,13 +1286,9 @@ export class LocalHost {
     const slug = runSlug(options.title, redactedTask);
     // Before the start lock and before any folder: a run the host cannot carry is never made.
     await this.options.pluginSteps?.refresh?.();
-    // Before the run's agent has a worktree (it shares `.git/config` with the main checkout): a project whose catalog
-    // names no clone URL has its origin pinned now, and the node answers the pin from then on (F18).
-    const stateDir = this.options.environment?.KODEL_STATE_DIR;
-    await projectRemote(this.options.root, {
-      ...process.env,
-      ...(stateDir === undefined ? {} : { KODEL_STATE_DIR: stateDir }),
-    }).catch(() => undefined);
+    // Before the run's agent has a worktree (it shares `.git/config` with the main checkout): the project's identity,
+    // and with it the origin the node goes on using (`pinOrigin`), is made now when no node made it at `project add`.
+    await this.recordStamp().catch(() => undefined);
     const refusal = this.engineRefusal(this.spec) ?? this.pluginRefusal(this.spec);
     if (refusal) throw refusal;
     const started = await this.store.withStartLock(async () => {

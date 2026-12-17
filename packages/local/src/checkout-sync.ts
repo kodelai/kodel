@@ -8,6 +8,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { git } from "./git";
+import { repositoryRewrite } from "./project-remote";
 
 /** A branch name as the catalog keeps it (`project-repositories.ts`). */
 const BRANCH = /^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$/;
@@ -73,6 +74,9 @@ export async function syncCheckout(
   };
   try {
     const remote = `refs/remotes/origin/${branch}`;
+    // A `url.*.insteadOf` of the repository's own configuration (an agent may write it) would send the fetch, and then
+    // the person's checkout, to another repository: such a fetch is not made.
+    if ((await repositoryRewrite(root, from, false)) !== undefined) return { kind: "failed" };
     try {
       await git(
         [

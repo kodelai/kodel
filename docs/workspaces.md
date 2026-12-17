@@ -48,8 +48,10 @@ changes, or with commits `origin` has not is left as it is, and the node's log s
 own may hold an address with a credential). Each move is said too. What the checkout holds then is current: its
 pipelines in `.kodel/pipelines`, the files a manager reads, the base of a session. Here and for the base of a new
 worktree (below) "`origin`" is the project's repository as the node knows it (the catalog's clone URL, else the origin
-it pinned, `docs/plugins.md`), never `origin` as git's configuration says it now: a run's agent shares `.git/config`
-with the main checkout.
+pinned with the project's identity, `docs/plugins.md`), never `origin` as git's configuration says it now: a run's agent
+shares `.git/config` with the main checkout. A `url.*.insteadOf` of the repository's own configuration that rewrites
+that address stops the sync (and the fetch of a worktree's base), and the base of a new worktree is kept in a ref of the
+node's own (`refs/kodel/base/<branch>`): when the fetch fails, a run starts from the base the node last fetched.
 
 It is on for a project whose checkout the node cloned (`POST /v1/projects/clone`, then the add of that folder) and off
 for a folder that was there: that one is the person's to pull. A run starts from its main branch as `origin` has it

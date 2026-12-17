@@ -150,20 +150,22 @@ export function pushCommand(input: {
 }
 
 /**
- * The push that carries the node's token reads nothing of the run's repository but its objects. Its config, the
- * worktree's `commondir` and `config.worktree`, even the `.git` pointer, are the agent's to write, and a proxy, a CA, a
- * TLS switch or a rewrite of the address there would hand the token over (a `-c` cannot outrank a setting scoped to a
- * longer address). So the commit is pushed from an empty bare repository of the node's that borrows the run's objects
- * (`objects/info/alternates`), with the person's own git setup and `pushCommand`'s hardening on top.
+ * A push reads nothing of the run's repository but its objects. Its config, the worktree's `commondir` and
+ * `config.worktree`, even the `.git` pointer, are the agent's to write: a proxy, a CA or a TLS switch there would hand
+ * the node's token over (a `-c` cannot outrank a setting scoped to a longer address), and a `url.*.insteadOf` or
+ * `pushInsteadOf` would send the run's commits, with or without a token, to another repository (F18). So the commit is
+ * pushed from an empty bare repository of the node's that borrows the run's objects (`objects/info/alternates`), with
+ * the person's own git setup (global and system) and `pushCommand`'s hardening on top.
  */
-export async function pushWithToken(input: {
+export async function pushFromNodeRepo(input: {
   /** The run's worktree: only where its objects are is read from it. */
   cwd: string;
   branch: string;
   /** The commit to push. */
   head: string;
   pushUrl: string;
-  token: string;
+  /** The node's sign-in, for a remote it is given to (`tokenRemote`); the person's own git setup pushes otherwise. */
+  token?: string;
   timeoutMs?: number;
 }): Promise<void> {
   const out = await git(
@@ -186,7 +188,7 @@ export async function pushWithToken(input: {
     const command = pushCommand({
       branch: input.branch,
       pushUrl: input.pushUrl,
-      token: input.token,
+      ...(input.token === undefined ? {} : { token: input.token }),
       remote: input.pushUrl,
       source: input.head,
     });
@@ -204,8 +206,8 @@ export async function pushWithToken(input: {
 
 /**
  * Push `HEAD` of a run's worktree to the run's branch on its remote `origin`, never with force (a code-host step, and a
- * plugin's `ctx.run.push`). For an https remote on github.com the node's sign-in pushes it, from an empty bare
- * repository (`pushWithToken`); any other remote is pushed with the person's own git setup. The caller has checked the
+ * plugin's `ctx.run.push`), from an empty bare repository of the node's (`pushFromNodeRepo`). For an https remote on
+ * github.com the node's sign-in pushes it; any other remote is pushed with the person's own git setup. The caller has checked the
  * branch. Returns the commit pushed; an error says why it was refused, without the token.
  */
 export async function pushRunHead(input: {
@@ -226,14 +228,15 @@ export async function pushRunHead(input: {
   if (pushUrl === "") throw new Error("the project has no remote to push the run's branch to");
   const token = tokenRemote(pushUrl) ? await input.credential("github") : undefined;
   try {
-    if (token === undefined) {
-      // The person's own git setup pushes it, as they would by hand.
-      // To the address the node knows, never the worktree's `origin`, whatever its config names.
-      const command = pushCommand({ branch: input.branch, pushUrl, remote: pushUrl, source: head });
-      await git(command.args, input.cwd, command.env, undefined, 300_000);
-    } else {
-      await pushWithToken({ cwd: input.cwd, branch: input.branch, head, pushUrl, token });
-    }
+    // To the address the node knows, never the worktree's `origin`, and from a repository of the node's, so nothing
+    // the run's repository configures (a rewrite of the address included) takes part.
+    await pushFromNodeRepo({
+      cwd: input.cwd,
+      branch: input.branch,
+      head,
+      pushUrl,
+      ...(token === undefined ? {} : { token }),
+    });
   } catch (error) {
     throw new Error(
       `the push of ${input.branch} was refused: ${tail(scrub(describe(error), token))}`,

@@ -3033,7 +3033,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                       },
                     }).list(),
                   );
-            const { createReadiness } = await import("./node/readiness");
+            const { boundRemote, createReadiness } = await import("./node/readiness");
             const { nodePlugins, refreshWithheldVariables } = await import("./web/plugins");
             const { nodeConnectors } = await import("./web/connectors");
             // The node withholds the variables of trusted plugins from every agent it starts (TASK-PC62).
@@ -3162,6 +3162,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 platform,
                 environment,
                 projects: () => readinessProjects(base),
+                remoteOf: (root) => boundRemote(root, { ...environment, KODEL_STATE_DIR: base }),
                 voice: async () => {
                   const r = await voice.settings();
                   const { voiceReadiness } = await import("./voice/node-voice");

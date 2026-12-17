@@ -23,6 +23,7 @@ import {
   tokenRemote,
 } from "../src";
 import { pullRequestsOf } from "../src/host";
+import { ensureProjectIdentity } from "../src/project-identity";
 import { ProjectSecrets } from "../src/project-secrets";
 import { HARDENED_GIT } from "../src/workspace-clones";
 import { type FakeGitHub, startFakeGitHub } from "./helpers/fake-github";
@@ -52,15 +53,15 @@ afterAll(() => {
 });
 
 /** A checkout on `branch` with one commit past `main`, its origin github.com/acme/app pushing to a bare repository. */
-function checkout(
+async function checkout(
   branch = "kodel/r1",
   url = "https://github.com/acme/app.git",
-): {
+): Promise<{
   root: string;
   bare: string;
   head: string;
   baseCommit: string;
-} {
+}> {
   n += 1;
   const bare = join(dir, `origin-${n}.git`);
   const root = join(dir, `work-${n}`);
@@ -78,6 +79,8 @@ function checkout(
   writeFileSync(join(root, "b.txt"), "b\n");
   git(root, "add", "b.txt");
   git(root, "commit", "-q", "-m", "Add b\n\nbody");
+  // The node knows the project, as `project add` makes it: its origin and push url are recorded then.
+  await ensureProjectIdentity(root, { ...process.env, KODEL_STATE_DIR: base });
   return { root, bare, head: git(root, "rev-parse", "HEAD"), baseCommit };
 }
 
@@ -145,7 +148,7 @@ const remoteHead = (bare: string, ref: string) => {
 describe25("ghcode: the code host runner", () => {
   test("ghcode_pr_node_pushes_run_branch_only_and_opens_a_draft", async () => {
     fake.reset();
-    const c = checkout();
+    const c = await checkout();
     const mainBefore = remoteHead(c.bare, "refs/heads/main");
     const answer = await runner(c.root, () => {
       for (const p of fake.state.pulls) p.mergeable = true;
@@ -161,7 +164,7 @@ describe25("ghcode: the code host runner", () => {
 
   test("ghcode_pr_node_updates_existing_pr_and_says_conflicts", async () => {
     fake.reset();
-    const c = checkout();
+    const c = await checkout();
     const r = runner(c.root);
     expect((await r.op(effect("pr", { title: "Mine" }), ctx(c))).outcome).toBe("passed");
     const pr = fake.state.pulls[0];
@@ -179,13 +182,13 @@ describe25("ghcode: the code host runner", () => {
 
   test("ghcode_pr_node_never_pushes_default_branch", async () => {
     fake.reset();
-    const c = checkout("main");
+    const c = await checkout("main");
     const before = remoteHead(c.bare, "refs/heads/main");
     const onMain = await runner(c.root).op(effect("pr"), ctx(c, "main"));
     expect(onMain.outcome).toBe("failed");
     expect(onMain.reason).toContain("never pushes there");
     // A base given by the pipeline is as forbidden as the default branch.
-    const d = checkout("release");
+    const d = await checkout("release");
     const onBase = await runner(d.root).op(effect("pr", { base: "release" }), ctx(d, "release"));
     expect(onBase.outcome).toBe("failed");
     // The worktree must be on the run's branch: a branch name the run does not have is not pushed.
@@ -200,7 +203,7 @@ describe25("ghcode: the code host runner", () => {
   }, 30_000);
 
   test("ghcode_runner_refuses_a_remote_no_code_host_serves", async () => {
-    const c = checkout("kodel/r1", "git@gitlab.example.com:acme/app.git");
+    const c = await checkout("kodel/r1", "git@gitlab.example.com:acme/app.git");
     const answer = await codeHostRunner({
       base,
       projectRoot: c.root,
@@ -212,7 +215,7 @@ describe25("ghcode: the code host runner", () => {
 
   test("ghcode_rejected_push_fails_with_gits_message", async () => {
     fake.reset();
-    const c = checkout();
+    const c = await checkout();
     const hook = join(c.bare, "hooks", "pre-receive");
     writeFileSync(hook, "#!/bin/sh\necho 'no pushes today' >&2\nexit 1\n", { mode: 0o755 });
     const answer = await runner(c.root).op(effect("pr"), ctx(c));
@@ -224,7 +227,7 @@ describe25("ghcode: the code host runner", () => {
 
   test("ghcode_ci_ignores_checks_of_older_head_and_reruns_within_retry", async () => {
     fake.reset();
-    const c = checkout();
+    const c = await checkout();
     const s = fake.state;
     s.protection.main = ["build"];
     // A red check of an older commit does not count.
@@ -266,7 +269,7 @@ describe25("ghcode: the code host runner", () => {
 
   test("ghcode_ci_labels_required_failed_required_passed_and_no_ci", async () => {
     fake.reset();
-    const c = checkout();
+    const c = await checkout();
     const s = fake.state;
     s.protection.main = ["build"];
     s.checkRuns[c.head] = [
@@ -297,7 +300,7 @@ describe25("ghcode: the code host runner", () => {
 
   test("ghcode_merge_refuses_when_head_moved_since_approval", async () => {
     fake.reset();
-    const c = checkout();
+    const c = await checkout();
     const r = runner(c.root);
     await r.op(effect("pr", { draft: true }), ctx(c));
     const pr = fake.state.pulls[0];
@@ -326,7 +329,7 @@ describe25("ghcode: the code host runner", () => {
 
   test("left_ci_red_checks_of_a_branch_that_requires_none_do_not_pass", async () => {
     fake.reset();
-    const c = checkout();
+    const c = await checkout();
     const s = fake.state;
     // No protection and no rulesets: the host says, truthfully, that nothing is required (a 404).
     s.checkRuns[c.head] = [
@@ -346,7 +349,7 @@ describe25("ghcode: the code host runner", () => {
 
   test("left_a_restarted_merge_answers_the_merge_its_interrupted_attempt_made", async () => {
     fake.reset();
-    const c = checkout();
+    const c = await checkout();
     const r = runner(c.root);
     await r.op(effect("pr", { draft: true }), ctx(c));
     const pr = fake.state.pulls[0];
@@ -391,7 +394,7 @@ describe25("ghcode: the code host runner", () => {
 
   test("left_a_restarted_pr_reuses_the_open_pull_request_of_the_branch", async () => {
     fake.reset();
-    const c = checkout();
+    const c = await checkout();
     const r = runner(c.root);
     expect((await r.op(effect("pr"), ctx(c))).outcome).toBe("passed");
     const again = await r.op({ ...effect("pr"), restart: true }, ctx(c));
@@ -402,7 +405,7 @@ describe25("ghcode: the code host runner", () => {
 
   test("ghcode_ci_tools_read_logs_and_rerun_of_a_head", async () => {
     fake.reset();
-    const c = checkout();
+    const c = await checkout();
     const s = fake.state;
     s.checkRuns[c.head] = [
       {

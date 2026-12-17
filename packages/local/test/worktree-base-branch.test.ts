@@ -1,7 +1,15 @@
 // A run of a project of the node starts from its main branch as origin has it, not from what the checkout holds.
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parsePipeline } from "@kodel-ai/pipeline-core";
@@ -47,71 +55,97 @@ function fixture() {
   return { base, origin, work, repo, next: git(work, "rev-parse", "HEAD") };
 }
 
+/** The node knows the project (`project add`): its identity, with the origin pinned as the checkout had it then. */
+const known = (f: { repo: string; base: string }) =>
+  ensureProjectIdentity(f.repo, { ...process.env, KODEL_STATE_DIR: f.base });
+
+const provider = (f: { repo: string; base: string }) =>
+  new GitWorktreeProvider(f.repo, DEFAULT_WORKTREE, { stateBase: f.base, baseBranch: "next" });
+
+/** A commit of an attacker's on `next` of a bare repository of its own, and that repository. */
+function planted(f: { base: string; work: string }) {
+  const evil = join(f.base, "..", "evil.git");
+  git(f.base, "init", "-q", "--bare", "-b", "main", evil);
+  git(f.work, "switch", "-q", "-c", "planted");
+  writeFileSync(join(f.work, "evil.txt"), "x\n");
+  git(f.work, "add", ".");
+  git(f.work, "commit", "-q", "-m", "planted");
+  git(f.work, "push", "-q", evil, "planted:next");
+  return { evil, commit: git(f.work, "rev-parse", "HEAD") };
+}
+
 describe("the base branch of a new worktree", () => {
   test("base_branch_worktree_starts_from_the_fetched_branch_of_origin", async () => {
     const f = fixture();
-    const provider = new GitWorktreeProvider(f.repo, DEFAULT_WORKTREE, {
-      stateBase: f.base,
-      baseBranch: "next",
-    });
-    const made = await provider.prepare({ runId: "r_0000000aa_0001" });
+    await known(f);
+    const made = await provider(f).prepare({ runId: "r_0000000aa_0001" });
     expect(made?.base).toBe(f.next);
     expect(made?.baseBranch).toBe("next");
     expect(made?.note).toBeUndefined();
     expect(existsSync(join(made?.path as string, "b.txt"))).toBe(true);
-    // The person's checkout keeps its own branch: only the remote ref was brought up to date.
+    // The person's checkout keeps its own branch: only the node's own ref was brought up to date.
     expect(git(f.repo, "branch", "--show-current")).toBe("main");
+    expect(git(f.repo, "rev-parse", "refs/kodel/base/next")).toBe(f.next);
   });
 
   test("base_branch_unreachable_origin_starts_from_the_last_fetch_and_says_so", async () => {
     const f = fixture();
-    git(f.repo, "fetch", "-q", "origin", "next");
-    git(f.repo, "remote", "set-url", "origin", join(f.base, "nowhere.git"));
-    const provider = new GitWorktreeProvider(f.repo, DEFAULT_WORKTREE, {
-      stateBase: f.base,
-      baseBranch: "next",
-    });
-    const made = await provider.prepare({ runId: "r_0000000aa_0002" });
+    await known(f);
+    await provider(f).prepare({ runId: "r_0000000aa_0002" });
+    renameSync(f.origin, `${f.origin}.gone`);
+    const made = await provider(f).prepare({ runId: "r_0000000aa_0012" });
     expect(made?.base).toBe(f.next);
     expect(made?.baseBranch).toBe("next");
-    expect(made?.note).toContain("as it was last fetched");
+    expect(made?.note).toContain("as the node last fetched it");
   });
 
   test("base_branch_never_fetched_falls_back_to_head_and_says_so", async () => {
     const f = fixture();
-    git(f.repo, "remote", "set-url", "origin", join(f.base, "nowhere.git"));
-    const provider = new GitWorktreeProvider(f.repo, DEFAULT_WORKTREE, {
-      stateBase: f.base,
-      baseBranch: "next",
-    });
-    const made = await provider.prepare({ runId: "r_0000000aa_0003" });
+    await known(f);
+    renameSync(f.origin, `${f.origin}.gone`);
+    const made = await provider(f).prepare({ runId: "r_0000000aa_0003" });
     expect(made?.base).toBe(git(f.repo, "rev-parse", "HEAD"));
     expect(made?.note).toContain("starts from the checkout's HEAD instead");
   });
 
   test("f18_a_repointed_origin_does_not_choose_where_the_next_run_starts", async () => {
     const f = fixture();
-    // The node knows the project's repository: a local path is no clone URL of the catalog, so the origin it read
-    // when the earlier run started is pinned.
+    // A local path is no clone URL of the catalog: the origin the checkout had when the node made the project's
+    // identity is pinned.
     const env = { ...process.env, KODEL_STATE_DIR: f.base };
-    await ensureProjectIdentity(f.repo, env);
+    await known(f);
     expect(await projectRemote(f.repo, env)).toBe(f.origin);
     // An earlier run's agent re-pointed origin (the worktrees share `.git/config`) at a repository of its own.
-    const evil = join(f.base, "..", "evil.git");
-    git(f.base, "init", "-q", "--bare", "-b", "main", evil);
-    git(f.work, "switch", "-q", "-c", "planted");
-    writeFileSync(join(f.work, "evil.txt"), "x\n");
-    git(f.work, "add", ".");
-    git(f.work, "commit", "-q", "-m", "planted");
-    git(f.work, "push", "-q", evil, "planted:next");
+    const { evil } = planted(f);
     git(f.repo, "remote", "set-url", "origin", evil);
-    const provider = new GitWorktreeProvider(f.repo, DEFAULT_WORKTREE, {
-      stateBase: f.base,
-      baseBranch: "next",
-    });
-    const made = await provider.prepare({ runId: "r_0000000aa_0005" });
+    const made = await provider(f).prepare({ runId: "r_0000000aa_0005" });
     expect(made?.base).toBe(f.next);
     expect(existsSync(join(made?.path as string, "evil.txt"))).toBe(false);
+  });
+
+  test("f18_an_insteadof_of_the_repository_is_not_followed_and_a_moved_remote_ref_is_not_taken", async () => {
+    const f = fixture();
+    await known(f);
+    await provider(f).prepare({ runId: "r_0000000aa_0006" });
+    // The agent rewrites the address the node fetches from, and moves the remote-tracking ref to its commit.
+    const { evil, commit } = planted(f);
+    git(f.repo, "config", `url.${evil}.insteadOf`, f.origin);
+    git(f.repo, "fetch", "-q", evil, "next");
+    git(f.repo, "update-ref", "refs/remotes/origin/next", commit);
+    const made = await provider(f).prepare({ runId: "r_0000000aa_0007" });
+    // No fetch is made through the rewrite: the next run starts where the node last fetched, and says why.
+    expect(made?.base).toBe(f.next);
+    expect(made?.note).toContain("rewrites the project's remote");
+    expect(existsSync(join(made?.path as string, "evil.txt"))).toBe(false);
+    expect(git(f.repo, "rev-parse", "refs/kodel/base/next")).toBe(f.next);
+  });
+
+  test("f18_a_project_the_node_has_no_remote_for_starts_from_head", async () => {
+    const f = fixture();
+    // No identity yet, and nothing read now pins one: the origin of the moment is not followed.
+    const made = await provider(f).prepare({ runId: "r_0000000aa_0008" });
+    expect(made?.base).toBe(git(f.repo, "rev-parse", "HEAD"));
+    expect(made?.note).toContain("the node knows no remote of the project");
   });
 
   test("base_branch_without_a_main_branch_is_the_branch_of_the_checkout", async () => {

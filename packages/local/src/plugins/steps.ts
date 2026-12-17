@@ -9,7 +9,12 @@
  * copy and nothing else, and passes the run in the call's `ctx`.
  */
 import { join } from "node:path";
-import { type CatalogEntry, KodelError, type ProcessSandbox } from "@kodel-ai/pipeline-core";
+import {
+  type CatalogEntry,
+  connectorConfigText,
+  KodelError,
+  type ProcessSandbox,
+} from "@kodel-ai/pipeline-core";
 import {
   type CallCtxWire,
   type CallEffects,
@@ -281,9 +286,34 @@ class LocalPluginSteps implements PluginSteps {
     this.manifests = this.plugins.map((p) => p.manifest);
   }
 
+  /** A plugin that is no longer given moves to the withheld ones, its kinds kept, with why it is not given now. */
+  private async withhold(p: Approved): Promise<undefined> {
+    const { place } = this.o;
+    const grants = (await readProjectSettings(place.home).catch(() => undefined))?.connectors ?? {};
+    const entry = (await place.store.readCatalog().catch(() => undefined))?.connectors[p.id];
+    const r = entry === undefined ? undefined : await resolvePlugin(place, p.id, entry, grants);
+    const reason =
+      r !== undefined && "withheld" in r
+        ? r.withheld.reason
+        : `the connector "${p.id}" changed since the person approved it (kodel connector approve ${p.id})`;
+    const at = this.plugins.indexOf(p);
+    if (at >= 0) this.plugins.splice(at, 1);
+    this.withheldNow = [
+      ...this.withheldNow.filter((w) => w.id !== p.id),
+      { id: p.id, manifest: p.manifest, reason },
+    ];
+    this.manifests = this.plugins.map((x) => x.manifest);
+    return undefined;
+  }
+
   /** Whether the connector is still approved as it was read and still granted to the project. */
   private async stillGiven(p: Approved): Promise<boolean> {
     if ((await this.o.place.store.readApproval(p.id))?.config !== p.approved) return false;
+    // How it is reached, as it was read: one changed since is no longer what the person approved.
+    const entry = (await this.o.place.store.readCatalog()).connectors?.[p.id];
+    if (entry === undefined || connectorConfigText(entry) !== connectorConfigText(p.entry)) {
+      return false;
+    }
     const grants = (await readProjectSettings(this.o.place.home))?.connectors ?? {};
     return grants[p.id] !== undefined;
   }
@@ -299,7 +329,12 @@ class LocalPluginSteps implements PluginSteps {
     c: PluginStepCall,
   ): Promise<unknown> {
     if (this.withheld(plugin) !== undefined) await this.refresh();
-    const p = this.plugins.find((x) => x.id === plugin);
+    const found = this.plugins.find((x) => x.id === plugin);
+    // Taken away since it was read (revoked, or changed since the approval): withheld from now on, with the reason.
+    const p =
+      found === undefined || (await this.stillGiven(found).catch(() => false))
+        ? found
+        : await this.withhold(found);
     if (p === undefined) {
       const why = this.withheld(plugin);
       throw new KodelError(
