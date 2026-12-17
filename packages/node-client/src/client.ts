@@ -107,6 +107,7 @@ import type {
   SettingsAnswer,
   SettingsApplied,
   SettingsChangeBody,
+  SetupTryView,
   SourceCountView,
   SourcePoliciesInput,
   SourcePolicyView,
@@ -504,6 +505,23 @@ export function createNodeClient(options: NodeClientOptions) {
         "DELETE",
         `/v1/projects/${encodeURIComponent(project)}/workspace-setups/${encodeURIComponent(slug)}`,
       ).then((r) => r.removed),
+    /** Try it: a real workspace made with the setup as given; follow it with `setupTry`, end it with `stopSetupTry`. */
+    trySetup: (project: string, setup: WorkspaceSetup) =>
+      call<{ try: SetupTryView }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(project)}/workspace-setups/try`,
+        { setup },
+      ).then((r) => r.try),
+    setupTry: (project: string, id: string) =>
+      call<{ try: SetupTryView }>(
+        "GET",
+        `/v1/projects/${encodeURIComponent(project)}/workspace-setups/try/${encodeURIComponent(id)}`,
+      ).then((r) => r.try),
+    stopSetupTry: (project: string, id: string) =>
+      call<{ try: SetupTryView }>(
+        "DELETE",
+        `/v1/projects/${encodeURIComponent(project)}/workspace-setups/try/${encodeURIComponent(id)}`,
+      ).then((r) => r.try),
     /** The output of a workspace's preparation, redacted: whole, or its last `tail` lines. */
     workspaceSetupLog: (project: string, workspace: string, tail?: number) =>
       call<WorkspaceSetupLogView>(
