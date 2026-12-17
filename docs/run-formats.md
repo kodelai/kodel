@@ -402,8 +402,10 @@ from the workspace's base commit, not from the files it found:
 - With `earlier_work`, the run's snapshots (`snapshots.json`) have `start`, the files as the run found them, and
   `run` is the files of the base commit: a `diff` check `since: run` and the run's list of changes count the earlier
   work as this run's. A step's first visit and attempt that begin with the files as found take `run` too.
+- `run_started` has `earlier_merged: true` when the task's workspace held an earlier run's work that the base branch
+  already holds (merged): the run started from the base in a new workspace, and `workdir_note` says so.
 
-Format 3 is amended in place (rule 5): a run without earlier work writes neither field nor `start`, and the codec keeps
+Format 3 is amended in place (rule 5): a run without earlier work writes none of these fields nor `start`, and the codec keeps
 what it does not know. No format feature is needed: an older reader ignores the fields and counts from the files found.
 
 ## When the formats change again

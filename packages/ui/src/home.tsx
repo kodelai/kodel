@@ -33,6 +33,8 @@ import {
   queueHead,
   type StopProblem,
   taskOfCard,
+  tasksAfterRead,
+  tasksReadKey,
 } from "./board-model";
 import { BoardStart } from "./board-start";
 import { useClient } from "./context";
@@ -94,6 +96,7 @@ export function useTasks(
   const [asked, setAsked] = useState(0);
   const read = useRef(false);
   const key = projects.join("\n");
+  const said = tasksReadKey(data.projects, projects);
   useEffect(() => {
     let live = true;
     const t = setTimeout(
@@ -104,7 +107,7 @@ export function useTasks(
             .then((load) => {
               if (!live) return;
               const rows = load.status === "ready" ? load.rows : undefined;
-              setTasks((old) => new Map(old).set(id, rows));
+              setTasks((old) => tasksAfterRead(old, id, rows));
             })
             .catch(() => undefined);
         }
@@ -117,7 +120,7 @@ export function useTasks(
       live = false;
       clearTimeout(t);
     };
-  }, [key, data.runs, asked]);
+  }, [key, data.runs, said, asked]);
   // A task changed here (an approval): read at once.
   useEffect(() => {
     const again = () => {
@@ -322,15 +325,20 @@ function CardView(props: {
         </a>
       </span>
     ) : card.kind === "task" &&
-      card.canceled === true &&
+      (card.canceled === true || card.prClosed === true) &&
       (card.column === "backlog" || card.column === "queue") ? (
-      // Its last run was canceled: starting it again is the likely next step, so it is in sight (F10 of the GitHub e2e).
+      // Its last run was canceled, or its pull request turned down: a person starts it again, so Start is in sight (F10
+      // and F25 of the GitHub e2e).
       <span class="ws-cacts start">
         <button
           type="button"
           class="ws-btn"
           data-start={card.task.key}
-          title="Its last run was canceled: start the task again now"
+          title={
+            card.prClosed === true
+              ? "The pull request of its last run was closed unmerged, so Autostart leaves it: start it again by hand, or let go of the hold (⏸)"
+              : "Its last run was canceled: start the task again now"
+          }
           onClick={(e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -816,6 +824,18 @@ function StopBanner(props: {
             {" "}
             <a class="ws-stopban-a" id="ws-stop-readiness" href={hashOf({ kind: "readiness" })}>
               Open Readiness
+            </a>
+          </>
+        ) : null}
+        {props.problem.rules ? (
+          <>
+            {" "}
+            <a
+              class="ws-stopban-a"
+              id="ws-stop-rules"
+              href={hashOf({ kind: "settings", project: props.project, section: "pipelines" })}
+            >
+              Set which pipeline takes a task
             </a>
           </>
         ) : null}

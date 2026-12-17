@@ -508,11 +508,11 @@ export function createNodeClient(options: NodeClientOptions) {
         `/v1/projects/${encodeURIComponent(id)}/settings`,
       ).then(({ ok: _ok, ...view }) => view as ProjectSettingsView),
     /** The `serve.start` rules of a project (`docs/serve.md`), or none (`null`); a person's call. */
-    setServeStart: (id: string, start: readonly ServeStartRule[] | null) =>
+    setServeStart: (id: string, start: readonly ServeStartRule[] | null, base?: string) =>
       call<ProjectSettingsView & { ok: true }>(
         "POST",
         `/v1/projects/${encodeURIComponent(id)}/serve-start`,
-        { start },
+        base === undefined ? { start } : { start, base },
       ).then(({ ok: _ok, ...view }) => view as ProjectSettingsView),
     /**
      * The task sources of the project, a list (the rest of its settings changes through `changeSettings`). The node
@@ -1077,9 +1077,13 @@ export function createNodeClient(options: NodeClientOptions) {
       }).then(() => undefined),
     /** The calls about a run name its project (`project`) when it is not the open one: a run belongs to one project. */
     checkCancel: (id: string, reason: string, project?: string) =>
-      call<{ flow: number; task: string | null }>("POST", `${run(id, project)}/cancel/check`, {
-        reason,
-      }),
+      call<{ flow: number; task: string | null; task_closed?: boolean }>(
+        "POST",
+        `${run(id, project)}/cancel/check`,
+        {
+          reason,
+        },
+      ),
     cancel: (id: string, flow: number, project?: string) =>
       call<{ answer: CancelAnswer }>("POST", `${run(id, project)}/cancel/decide`, { flow }).then(
         (r) => r.answer,

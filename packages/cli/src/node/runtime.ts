@@ -14,6 +14,7 @@ import {
   createServeDaemon,
   ensureProjectIdentity,
   fileQueuePort,
+  holdTurnedDownTask,
   type LocalPipelineHost,
   liveUsersAmong,
   MERGE_WATCH_MS,
@@ -225,6 +226,16 @@ export async function openProjectRuntime<S extends RuntimeScope>(
   // The tasks of completed runs whose pull requests are open: asked about at most once a minute (F13).
   let lastMergeWatch = 0;
   const mergeWatch = newMergeWatchMemory();
+  // The project's folder under this node's own state base, whatever the environment names (a node given its base by
+  // `--state` or a test): the Queue is never written outside it.
+  const queuePort = fileQueuePort(input.base, async () =>
+    relative(
+      input.base,
+      (await projectHome(root, { ...input.environment, KODEL_STATE_DIR: input.base })).folder,
+    )
+      .split("\\")
+      .join("/"),
+  );
   // Keeping the checkout up to date with origin (`sync` of the settings), for a project of one repository.
   const syncCheckout = createCheckoutSyncer({
     read: async () => {
@@ -258,16 +269,7 @@ export async function openProjectRuntime<S extends RuntimeScope>(
         ...(slots === undefined ? {} : { slots }),
         ...(input.dispatch === undefined ? {} : { dispatch: input.dispatch }),
         // The node keeps the project's Queue: only its members start, and Autostart refills it (TASK-NBWQ).
-        // The project's folder under this node's own state base, whatever the environment names (a node given its
-        // base by `--state` or a test): the Queue is never written outside it.
-        queue: fileQueuePort(input.base, async () =>
-          relative(
-            input.base,
-            (await projectHome(root, { ...input.environment, KODEL_STATE_DIR: input.base })).folder,
-          )
-            .split("\\")
-            .join("/"),
-        ),
+        queue: queuePort,
         record,
         log: input.log,
         version: input.version,
@@ -313,6 +315,8 @@ export async function openProjectRuntime<S extends RuntimeScope>(
             }),
           now: Date.now,
           memory: mergeWatch,
+          // Its pull request was turned down: Autostart does not do the work again on its own (F25).
+          hold: (key, runId) => holdTurnedDownTask(queuePort, key, runId),
         });
       } catch (error) {
         input.log(

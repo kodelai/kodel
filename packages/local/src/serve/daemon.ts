@@ -81,6 +81,7 @@ import {
   type ServeUnreadableRun,
   type ServeWorkerView,
   START_ATTEMPTS,
+  START_EMPTY,
   servePlaces,
   type WorkSource,
   whyNot,
@@ -490,6 +491,11 @@ export interface ServeQueueView {
   members?: ServeQueueMember[];
   /** With a Queue: why Autostart does not take a task of the Backlog, by key (none for a task it may take). */
   why_not?: Record<string, string>;
+  /**
+   * With a Queue: the kind of the hold of each held task of the Backlog (`pr_closed`, `person`, ...), so the window
+   * matches a kind, never the words of `why_not` (F25 of the GitHub e2e).
+   */
+  holds?: Record<string, string>;
   /** With a Queue: the place of each open task in the Backlog's order. */
   places?: Record<string, number>;
   /** The agents at work and the runs that wait for the person, against their limits, as the last cycle counted. */
@@ -518,9 +524,7 @@ export interface ServeQueueView {
 /** Why the project's rules start no task on their own, or nothing when a rule may. */
 function noRuleOf(serve: ServeConfig): string | undefined {
   if (serve.no_rule !== undefined) return serve.no_rule;
-  return serve.start.length === 0
-    ? "serve.start is [] in .kodel/config.yaml: tasks are started by hand"
-    : undefined;
+  return serve.start.length === 0 ? START_EMPTY : undefined;
 }
 
 /** A card's mark when the project has no `serve.start` rule: a source's autostart alone starts nothing. */
@@ -2101,7 +2105,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
   const queueBoard = (
     q: NonNullable<typeof lastQueue>,
     plan: ServePlan,
-  ): Required<Pick<ServeQueueView, "members" | "why_not" | "places" | "autostart">> => {
+  ): Required<Pick<ServeQueueView, "members" | "why_not" | "holds" | "places" | "autostart">> => {
     const held = new Map(plan.blocked_tasks.map((b) => [b.key, b.reason] as const));
     const waitsForPlace = new Set(plan.waiting.starts);
     const members = queueMembers(q.record, q.tasks, q.runs).map((m) => {
@@ -2117,10 +2121,12 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     const queued = new Set(members.map((m) => m.key));
     const rulesNone = q.context.start.length === 0 ? NO_RULE_CARD : undefined;
     const whyNotOf: Record<string, string> = {};
+    const holdsOf: Record<string, string> = {};
     for (const task of q.tasks) {
       if (queued.has(task.key) || openRunOf(q.runs, task.key) !== undefined) continue;
       const why = whyNot(task, q.record, q.context);
       // With no rule at all the card names the block to write, not only that none takes it (F2 of the GitHub e2e).
+      if (why?.why === "held") holdsOf[task.key] = why.kind;
       if (why !== undefined) {
         whyNotOf[task.key] =
           why.why === "no_rule" && rulesNone !== undefined ? rulesNone : whyNotWords(why);
@@ -2129,6 +2135,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     return {
       members,
       why_not: whyNotOf,
+      holds: holdsOf,
       places: Object.fromEntries(q.places),
       autostart: {
         enabled: q.settings.enabled,

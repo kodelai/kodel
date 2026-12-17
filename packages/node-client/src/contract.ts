@@ -291,8 +291,15 @@ export interface Finding {
 }
 
 export type ChangeSummary =
-  | { kind: "files"; files: [string, number][]; totalFiles: number; totalLines: number }
-  | { kind: "none" }
+  | {
+      kind: "files";
+      files: [string, number][];
+      totalFiles: number;
+      totalLines: number;
+      /** What the list leaves out or goes on from: an earlier run's work of the task, merged or not. */
+      note?: string;
+    }
+  | { kind: "none"; note?: string }
   | { kind: "unavailable"; reason: string }
   | { kind: "no_repo" };
 
@@ -1051,6 +1058,8 @@ export interface AutostartView {
   }[];
   /** Why Autostart does not take a task of the Backlog, by key; a task it may take has none. */
   why_not?: Record<string, string>;
+  /** The kind of the hold of each held task of the Backlog, by key (`pr_closed`, `person`, ...); absent before F25. */
+  holds?: Record<string, string>;
   /** The place of each open task in the Backlog's order. */
   places?: Record<string, number>;
   /** The agents at work and the runs that wait for the person, against their limits, as the last cycle counted. */
@@ -1182,7 +1191,14 @@ export interface ProjectSettings {
    * (a project with one pipeline starts its tasks with it); `[]`: it starts nothing on its own. `problem`: the config
    * cannot be read.
    */
-  serve?: { start?: ServeStartRule[]; problem?: string };
+  serve?: {
+    start?: ServeStartRule[];
+    problem?: string;
+    /** What a save names as the rules it read (`base`): rules changed since are not written over. */
+    hash?: string;
+    /** The rules are in the project's checkout, in this file (`~` for the home folder): the window does not write them. */
+    in_checkout?: string;
+  };
 }
 
 /** One rule of `serve.start`, as the person wrote it (`docs/serve.md`, "The `serve` block"). */
@@ -2347,7 +2363,7 @@ export interface QueueEntryView {
 /** A held task and why: by a person, by a manager, or after a run that left it open. */
 export interface QueueHoldView {
   key: string;
-  why: "person" | "manager" | "run_failed" | "run_cancelled" | "run_ended_open";
+  why: "person" | "manager" | "run_failed" | "run_cancelled" | "run_ended_open" | "pr_closed";
   run?: string;
   who?: string;
   at: number;

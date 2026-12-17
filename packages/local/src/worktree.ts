@@ -47,6 +47,8 @@ export interface Workdir {
   workspace?: string;
   /** The folder already holds work of an earlier run of the task, from `base` on: it counts as the new run's. */
   earlierWork?: boolean;
+  /** The task's workspace held an earlier run's work that the base branch already holds: this folder is a new one. */
+  earlierMerged?: boolean;
 }
 
 /** Where a provider keeps the node's records of the folders it makes (TASK-WS). */
@@ -89,6 +91,18 @@ export interface WorkdirProvider {
 export interface TaskReuse {
   /** Whether a run that has not ended works in it. */
   busy(record: WorkspaceRecord): Promise<boolean>;
+  /**
+   * Whether the base branch, as the remote has it, already holds the commits of `head` since `base` (merged, squashed
+   * or not); `undefined` when that cannot be told. Read by the host, which knows the remote and its sign-in.
+   */
+  merged?(work: {
+    path: string;
+    base: string;
+    baseBranch: string;
+    head: string;
+    /** How long it may take: the start waits for it. */
+    timeoutMs: number;
+  }): Promise<boolean | undefined>;
 }
 
 class SetupFailed extends Error {
@@ -99,6 +113,9 @@ class SetupFailed extends Error {
     super(message);
   }
 }
+
+/** How long the start of a task's run waits, in all, to learn whether its earlier work was merged. */
+const MERGED_CHECK_MS = 30_000;
 
 /** A branch name as the catalog keeps it (`project-repositories.ts`). */
 const BASE_BRANCH = /^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$/;
@@ -202,11 +219,19 @@ export class GitWorktreeProvider implements WorkdirProvider {
       const inReused = reused === undefined ? undefined : await this.joined(reused, user);
       if (inReused !== undefined) return inReused;
     }
+    let merged: string | undefined;
     if (input.task !== undefined && input.reuse !== undefined) {
-      const reused = await this.ofTask(input.task, input.reuse, user);
-      if (reused !== undefined) return reused;
+      const found = await this.ofTask(input.task, input.reuse, user);
+      if (found.workdir !== undefined) return found.workdir;
+      merged = found.merged;
     }
-    return this.create(input.runId, user, input.task, input.template);
+    const made = await this.create(input.runId, user, input.task, input.template);
+    if (merged === undefined) return made;
+    return {
+      ...made,
+      note: made.note === undefined ? merged : `${merged} ${made.note}`,
+      earlierMerged: true,
+    };
   }
 
   /**
@@ -219,12 +244,16 @@ export class GitWorktreeProvider implements WorkdirProvider {
     task: string,
     reuse: TaskReuse,
     user: WorkspaceUser,
-  ): Promise<Workdir | undefined> {
-    if (this.records === undefined) return undefined;
+  ): Promise<{ workdir?: Workdir; merged?: string }> {
+    if (this.records === undefined) return {};
     const project = await realPath(this.root);
     const found = listWorkspaceRecords(this.records.stateBase, project)
       .filter((r) => r.task === task && r.status === "ready" && r.repos.length >= 1)
       .sort((a, b) => b.last_activity_at.localeCompare(a.last_activity_at));
+    let merged: string | undefined;
+    // One wait for the whole search: with the remote down, a task with many old workspaces does not wait for each.
+    const asksUntil = Date.now() + MERGED_CHECK_MS;
+    let ask = reuse.merged !== undefined;
     for (const record of found) {
       if (await reuse.busy(record)) continue;
       try {
@@ -234,30 +263,57 @@ export class GitWorktreeProvider implements WorkdirProvider {
       }
       const repo = record.repos[0];
       if (repo === undefined) continue;
-      const taken = await joinWorkspace(this.records.stateBase, record.id, user, undefined, record);
-      if (taken === undefined) continue;
       const branch = repo.branch.replace(/^refs\/heads\//, "");
       const head = await readHead(record.path);
       // The run goes on with the work of the task's earlier runs: its changes count from where the workspace began,
       // so what they did is this run's too (a `diff` check, the files at a gate), and the run says so.
       const began = await this.workBegan(record.path, repo.base_commit, head);
-      const base = began?.base ?? head;
       const baseBranch = this.records.baseBranch;
+      // Unless that work is already in the base branch (its pull request was merged): going on with it would show it
+      // as this run's again, a change of nothing to approve. The run starts from the base in a new workspace.
+      const left = asksUntil - Date.now();
+      const isMerged =
+        ask &&
+        left > 0 &&
+        began !== undefined &&
+        !began.dirty &&
+        head !== undefined &&
+        baseBranch !== undefined &&
+        reuse.merged !== undefined
+          ? await reuse.merged({
+              path: record.path,
+              base: began.base,
+              baseBranch,
+              head,
+              timeoutMs: left,
+            })
+          : false;
+      // The remote could not tell: this workspace is reused as before, and no other is asked about.
+      if (isMerged === undefined) ask = false;
+      if (isMerged === true) {
+        merged ??= `the earlier run of task ${task} left its work on branch ${branch} (workspace ${record.id}), and ${baseBranch} already holds it (merged): this run does not go on with it and starts from ${baseBranch} in a new workspace.`;
+        continue;
+      }
+      const taken = await joinWorkspace(this.records.stateBase, record.id, user, undefined, record);
+      if (taken === undefined) continue;
+      const base = began?.base ?? head;
       return {
-        path: record.path,
-        created: false,
-        branch,
-        workspace: record.id,
-        note:
-          began === undefined
-            ? `the run works in the workspace of task ${task} (${record.id}), on its branch`
-            : `the run goes on with the work of an earlier run of task ${task}: it works in the task's workspace (${record.id}) on its branch ${branch}, which holds ${began.what} since ${began.base.slice(0, 12)}. That work is this run's too: the run's changes count from ${began.base.slice(0, 12)}. Read it before you change anything.`,
-        ...(base === undefined ? {} : { base }),
-        ...(began === undefined || baseBranch === undefined ? {} : { baseBranch }),
-        ...(began === undefined ? {} : { earlierWork: true }),
+        workdir: {
+          path: record.path,
+          created: false,
+          branch,
+          workspace: record.id,
+          note:
+            began === undefined
+              ? `the run works in the workspace of task ${task} (${record.id}), on its branch`
+              : `the run goes on with the work of an earlier run of task ${task}: it works in the task's workspace (${record.id}) on its branch ${branch}, which holds ${began.what} since ${began.base.slice(0, 12)}. That work is this run's too: the run's changes count from ${began.base.slice(0, 12)}, except what ${baseBranch ?? "the base branch"} already holds. Read it before you change anything.`,
+          ...(base === undefined ? {} : { base }),
+          ...(began === undefined || baseBranch === undefined ? {} : { baseBranch }),
+          ...(began === undefined ? {} : { earlierWork: true }),
+        },
       };
     }
-    return undefined;
+    return merged === undefined ? {} : { merged };
   }
 
   /**
@@ -268,7 +324,7 @@ export class GitWorktreeProvider implements WorkdirProvider {
     path: string,
     base: string | undefined,
     head: string | undefined,
-  ): Promise<{ base: string; what: string } | undefined> {
+  ): Promise<{ base: string; what: string; dirty: boolean } | undefined> {
     if (base === undefined || head === undefined || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(base))
       return undefined;
     const onIt = await git(["merge-base", "--is-ancestor", base, head], path).then(
@@ -295,7 +351,7 @@ export class GitWorktreeProvider implements WorkdirProvider {
       ...(commits === 0 ? [] : [`${commits} commit${commits === 1 ? "" : "s"}`]),
       ...(dirty ? ["changes not committed"] : []),
     ];
-    return { base, what: parts.join(" and ") };
+    return { base, what: parts.join(" and "), dirty };
   }
 
   /** The workspace of clones of this project a folder lies in, as a folder to reuse. */

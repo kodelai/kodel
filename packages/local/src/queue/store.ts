@@ -27,6 +27,7 @@ import {
   encodeAutostartSettings,
   encodeDispatcherSettings,
   encodeQueueRecord,
+  holdTurnedDown,
   type QueueRecord,
 } from "@kodel-ai/pipeline-core/queue";
 import { withDirLock } from "../dir-lock";
@@ -304,4 +305,17 @@ export async function appendDispatcherHistory(
   const file = join(dirname(dispatcherSettingsFile(base, project)), "history.jsonl");
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
   await appendFile(file, `${JSON.stringify(line)}\n`, { mode: 0o600 });
+}
+
+/**
+ * Holds a task whose run's pull requests were all closed without a merge (F25 of the GitHub e2e), in the project's
+ * Queue, under its lock; what a person or a manager said of the task stays (`holdTurnedDown`).
+ */
+export async function holdTurnedDownTask(
+  port: { update(change: (record: QueueRecord) => QueueRecord): Promise<QueueRecord> },
+  key: string,
+  run: string,
+  at: number = Date.now(),
+): Promise<void> {
+  await port.update((r) => holdTurnedDown(r, key, { run, at }));
 }

@@ -63,6 +63,16 @@ export interface Upstream {
   workflowsBehind: string[];
   /** The workflow files the run's own commits change (from `fork` to `head`). */
   workflowsOwn: string[];
+  /**
+   * What the base branch holds now against `base`, entry by entry per path from the repository's top (`base` to the
+   * tip): a change of the run's that the base already holds (its branch merged, squashed or not) is not the run's.
+   */
+  inBase: Map<string, string>;
+  /**
+   * Every commit of `head` since `base` is already in the base branch: `head` is in its history (a merge, or a branch
+   * stacked on it), or each file the commits change is in the tip as `head` has it (a squash).
+   */
+  merged: boolean;
 }
 
 const nul = (text: string): string[] => text.split("\0").filter((p) => p !== "");
@@ -93,8 +103,8 @@ export const RAW_DIFF = [
 /**
  * Read the base branch from the remote and say where `head` leaves it. `undefined` when it cannot be told: the
  * remote cannot be read, or `base` is not in the base branch's history any more (it was rewritten), or `head` does
- * not come from it. `undefined` too when the base branch already holds `head` (the run's branch was merged, or another
- * branch was stacked on it): the whole run would then look like the base's, and its work counts from `base`.
+ * not come from it. When the base branch already holds `head` (the run's branch was merged, or one stacked on it),
+ * `fork` is `head`: none of the commits is the run's own any more (`merged`).
  */
 export async function readUpstream(input: UpstreamInput): Promise<Upstream | undefined> {
   if (!BRANCH.test(input.baseBranch) || input.baseBranch.includes("..")) return undefined;
@@ -164,8 +174,10 @@ export async function readUpstream(input: UpstreamInput): Promise<Upstream | und
         );
       }
     } catch {
+      unreachable.set(remoteKey(input), Date.now());
       return undefined;
     }
+    unreachable.delete(remoteKey(input));
     const read = async (args: string[]): Promise<string | undefined> =>
       git([...HARDENED_GIT, ...args], dir, env, undefined, timeoutMs).then(
         (r) => r.stdout,
@@ -176,7 +188,7 @@ export async function readUpstream(input: UpstreamInput): Promise<Upstream | und
     )?.trim();
     if (tip === undefined || !OBJECT_ID.test(tip)) return undefined;
     const fork = (await read(["merge-base", tip, input.head]))?.trim();
-    if (fork === undefined || !OBJECT_ID.test(fork) || fork === input.head) return undefined;
+    if (fork === undefined || !OBJECT_ID.test(fork)) return undefined;
     const onBase = await git(
       [...HARDENED_GIT, "merge-base", "--is-ancestor", input.base, fork],
       dir,
@@ -211,12 +223,32 @@ export async function readUpstream(input: UpstreamInput): Promise<Upstream | und
       input.head,
       "--",
     ]);
-    if (rawOut === undefined || behindOut === undefined || ownOut === undefined) return undefined;
+    const inBaseOut =
+      tip === input.base
+        ? ""
+        : await read([...RAW_DIFF, "--end-of-options", input.base, tip, "--"]);
+    const headOut =
+      fork === input.head
+        ? ""
+        : await read([...RAW_DIFF, "--end-of-options", input.base, input.head, "--"]);
+    if (
+      rawOut === undefined ||
+      behindOut === undefined ||
+      ownOut === undefined ||
+      inBaseOut === undefined ||
+      headOut === undefined
+    )
+      return undefined;
     const raw = rawEntries(rawOut);
+    const inBase = rawEntries(inBaseOut);
+    const ofHead = rawEntries(headOut);
+    const merged =
+      fork === input.head ||
+      (ofHead.size > 0 && [...ofHead].every(([path, entry]) => inBase.get(path) === entry));
     const paths = [...raw.keys()];
     const workflowsBehind = nul(behindOut).filter(isWorkflowPath);
     const workflowsOwn = nul(ownOut).filter(isWorkflowPath);
-    return { tip, fork, paths, raw, workflowsBehind, workflowsOwn };
+    return { tip, fork, paths, raw, workflowsBehind, workflowsOwn, inBase, merged };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -266,6 +298,14 @@ export async function mayHaveMoved(input: {
   return false;
 }
 
+/**
+ * When the base branch last could not be fetched, per remote and branch: every head of every run asks the same remote,
+ * and while it is down none waits for it again before `RETRY_MS`.
+ */
+const unreachable = new Map<string, number>();
+const remoteKey = (input: { url: string; baseBranch: string }): string =>
+  `${input.url}\0${input.baseBranch}`;
+
 /** One answer per base and head: a head's fork does not change as the base branch grows. */
 const memo = new Map<string, { at: number; value: Upstream | undefined }>();
 /** Reads under way: the views of one gate ask at once, and wait for one fetch. */
@@ -279,7 +319,11 @@ const RETRY_MS = 60_000;
  * branch moved, remembered per base and head, and given a short time.
  */
 export async function upstreamFor(
-  input: UpstreamInput & { now?: () => number },
+  input: UpstreamInput & {
+    now?: () => number;
+    /** Ask the remote whatever the run's repository hints: a run that goes on with earlier work may be merged. */
+    always?: boolean;
+  },
 ): Promise<Upstream | undefined> {
   const now = input.now ?? Date.now;
   const key = `${input.url}\0${input.baseBranch}\0${input.base}\0${input.head}`;
@@ -289,8 +333,10 @@ export async function upstreamFor(
   }
   const running = pending.get(key);
   if (running !== undefined) return running;
+  const down = unreachable.get(remoteKey(input));
+  if (down !== undefined && Date.now() - down < RETRY_MS) return undefined;
   const read = (async () => {
-    if (!(await mayHaveMoved(input))) return undefined;
+    if (input.always !== true && !(await mayHaveMoved(input))) return undefined;
     const value = await readUpstream({ ...input, timeoutMs: input.timeoutMs ?? 15_000 });
     if (memo.size >= MEMO_MAX) {
       const oldest = memo.keys().next().value;

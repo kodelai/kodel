@@ -236,6 +236,14 @@ workspace, its branch and how many commits it holds. Its changes count from the 
 not from the files as they were at the start: the run's list of changes and a `diff` check show that work, and a step
 that only checks it is not "nothing changed".
 
+Unless the base branch already holds that work: the earlier run's pull request was merged, squashed or not (read
+against the base branch as the remote has it, `docs/code-host.md`). Going on with it would show it as the new run's
+again, a pull request of nothing to approve. When the workspace holds nothing else (no change not committed), the run
+does not reuse it: it starts from the base branch in a new workspace, and its note and journal say why
+(`earlier_merged`), at the start and with the run's changes at a gate. A workspace that also holds changes not
+committed is reused, and the files the base branch already holds as the run has them are left out of its changes; the
+note at the gate names them.
+
 What decides, from the strongest:
 1. **The start**: `workspace` of `pipeline_start`, `task` (the task's workspace when free) or `new` (one of its own).
    An agent passes it only when the person asks.

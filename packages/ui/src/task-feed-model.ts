@@ -466,6 +466,8 @@ export interface RunChanges {
   /** Files the node counted but did not list. */
   more: number;
   note?: string;
+  /** The node could not read the run's changes: an empty list then says nothing. */
+  unreadable?: boolean;
 }
 
 /**
@@ -481,13 +483,19 @@ export function runChangesOf(detail: GateDetail | undefined): RunChanges | undef
       return {
         files: c.files.map(([path, lines]) => ({ path, lines })),
         more: Math.max(0, c.totalFiles - c.files.length),
+        ...(c.note === undefined ? {} : { note: c.note }),
       };
     case "none":
-      return { files: [], more: 0 };
+      return { files: [], more: 0, ...(c.note === undefined ? {} : { note: c.note }) };
     case "no_repo":
-      return { files: [], more: 0, note: "This project is not a git repository." };
+      return {
+        files: [],
+        more: 0,
+        note: "This project is not a git repository.",
+        unreadable: true,
+      };
     default:
-      return { files: [], more: 0, note: `Changes can't be read: ${c.reason}` };
+      return { files: [], more: 0, note: `Changes can't be read: ${c.reason}`, unreadable: true };
   }
 }
 

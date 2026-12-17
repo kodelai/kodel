@@ -661,6 +661,19 @@ describe("papi6 push", () => {
     expect(e.message).toContain("workflows");
   });
 
+  test("e2e_f20_a_head_the_base_already_holds_pushes_without_push_workflows", async () => {
+    const remote = withOrigin();
+    git(repo.dir, "push", "-q", "origin", "main");
+    put(repo.dir, ".github/workflows/ci.yml", "on: pull_request\n");
+    git(repo.dir, "commit", "-q", "-am", "ci");
+    // The run's head is already on main (merged, or a branch stacked on it): its workflow is the base's now.
+    git(repo.dir, "push", "-q", "origin", "HEAD:main");
+    await callRun(binding({ step: { push: true } }), "host.run.push", {});
+    expect(git(remote, "rev-parse", "refs/heads/kodel/run-1")).toBe(
+      git(repo.dir, "rev-parse", "HEAD"),
+    );
+  });
+
   test("e2e_f7_a_base_ref_the_agent_moved_does_not_hide_its_workflow_change", async () => {
     baseMoves("docs/a.md", "upstream\n");
     // The agent's own commit, presented as the base's: origin/main moved to it locally, the branch on top of it.

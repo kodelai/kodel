@@ -1,7 +1,8 @@
 /**
  * The changes of a run whose branch was brought up to date with its base (`upstream.ts`): what the base branch changed
  * meanwhile is in the run's files, and is not the run's. A `diff` check, the files a person is shown at a gate and the
- * run's list of changes leave it out.
+ * run's list of changes leave it out. So is a change the base branch already holds as the run has it: the work of an
+ * earlier run of the task that was merged (squashed or not) is not this run's.
  *
  * A path is left out of the changes from tree `from` to tree `to` when `from` holds it as the run's base commit did and
  * `to` holds it as the base branch has it at the run's fork: the change is the base branch's, whole. A path both the
@@ -23,6 +24,9 @@ export interface MovedBase {
    * (`Upstream.raw`): read in the node's own repository, never in the run's.
    */
   raw: Map<string, string>;
+  /** The base branch's tip on the remote, and what it holds against `base` (`Upstream.inBase`). */
+  tip: string;
+  inBase: Map<string, string>;
 }
 
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -68,15 +72,18 @@ export class RebasedSnapshotter implements Snapshotter {
     checkTreeId(from, "the first snapshot");
     checkTreeId(to, "the second snapshot");
     const moved = await this.moved().catch(() => undefined);
-    if (moved === undefined || moved.base === moved.fork || moved.raw.size === 0) return new Set();
-    if (!OBJECT_ID.test(moved.base) || !OBJECT_ID.test(moved.fork)) return new Set();
-    const key = `${this.root}\0${moved.base}\0${moved.fork}\0${from}\0${to}`;
+    if (moved === undefined || (moved.raw.size === 0 && moved.inBase.size === 0)) return new Set();
+    if (![moved.base, moved.fork, moved.tip].every((id) => OBJECT_ID.test(id))) return new Set();
+    const key = `${this.root}\0${moved.base}\0${moved.fork}\0${moved.tip}\0${from}\0${to}`;
     const known = told.get(key);
     if (known !== undefined) return known;
     const [prefix, ours] = await Promise.all([repoPrefix(this.root), rawDiff(this.root, from, to)]);
     const under = prefix === "" ? "" : `${prefix}/`;
     const out = new Set<string>();
-    for (const [path, entry] of ours) if (moved.raw.get(`${under}${path}`) === entry) out.add(path);
+    for (const [path, entry] of ours) {
+      const top = `${under}${path}`;
+      if (moved.raw.get(top) === entry || moved.inBase.get(top) === entry) out.add(path);
+    }
     if (told.size >= TOLD_MAX) {
       const oldest = told.keys().next().value;
       if (oldest !== undefined) told.delete(oldest);
@@ -85,11 +92,15 @@ export class RebasedSnapshotter implements Snapshotter {
     return out;
   }
 
+  /** The paths the last list of changes left out as the base's: what a person is told was not counted. */
+  leftOut: string[] = [];
+
   async numstat(from: string, to: string): Promise<FileStat[]> {
     const [all, upstream] = await Promise.all([
       this.inner.numstat(from, to),
       this.upstreamOnly(from, to),
     ]);
+    this.leftOut = all.filter((f) => upstream.has(f.path)).map((f) => f.path);
     return upstream.size === 0 ? all : all.filter((f) => !upstream.has(f.path));
   }
 

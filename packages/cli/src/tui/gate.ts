@@ -32,7 +32,7 @@ import type {
 } from "./session";
 
 type Changes =
-  | { kind: "changes"; files: Record<string, number> }
+  | { kind: "changes"; files: Record<string, number>; note?: string }
   | { kind: "unavailable"; reason: string }
   | { kind: "no_repo" };
 
@@ -329,12 +329,14 @@ function summarize(found: Changes): ChangeSummary {
   if (found.kind === "no_repo") return found;
   if (found.kind === "unavailable") return found;
   const files = Object.entries(found.files).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  if (files.length === 0) return { kind: "none" };
+  const note = found.note === undefined ? {} : { note: found.note };
+  if (files.length === 0) return { kind: "none", ...note };
   return {
     kind: "files",
     files,
     totalFiles: files.length,
     totalLines: files.reduce((sum, [, lines]) => sum + lines, 0),
+    ...note,
   };
 }
 

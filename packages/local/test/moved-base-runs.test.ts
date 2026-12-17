@@ -58,7 +58,7 @@ async function fixture(pipeline: string) {
     git(other, "commit", "-q", "-m", `upstream ${path}`);
     git(other, "push", "-q", "origin", "HEAD:main");
   };
-  return { host, upstream };
+  return { host, upstream, other, origin };
 }
 
 const WRITE = ["name: demo", "nodes:", "  - slug: write", "    kind: agent", "    prompt: go"].join(
@@ -126,5 +126,98 @@ describe("e2e_f11 a run that goes on with the work of an earlier run of its task
     const after = await second.run.state();
     expect(after.nodes.implement?.lastFailure).toBeUndefined();
     expect(after.status).toBe("completed");
+  });
+});
+
+describe("e2e_f20 a task whose earlier run's work was merged", () => {
+  const PIPELINE = [
+    "name: demo",
+    "nodes:",
+    "  - slug: implement",
+    "    kind: agent",
+    "    prompt: go",
+    "    checks:",
+    "      - { kind: diff, since: run, paths: ['src/**'] }",
+  ].join("\n");
+
+  /** The first run of KDL-2 commits its work, pushes its branch and is canceled; `merge` lands it on main. */
+  async function earlierRun(f: Awaited<ReturnType<typeof fixture>>, merge: "merge" | "squash") {
+    const first = await f.host.start("one", { worktree: { mode: "auto" }, taskKey: "KDL-2" });
+    const dir = first.workdir?.path as string;
+    put(dir, "src/a.ts", "export const a = 2;\n");
+    put(dir, "CHANGELOG.md", "- a is 2\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "the first run's work");
+    const branch = git(dir, "symbolic-ref", "--short", "HEAD");
+    git(dir, "push", "-q", "origin", branch);
+    await first.run.cancel();
+    git(f.other, "fetch", "-q", "origin");
+    if (merge === "merge") {
+      git(f.other, "merge", "-q", "--no-ff", "-m", "merge", `origin/${branch}`);
+    } else {
+      git(f.other, "merge", "-q", "--squash", `origin/${branch}`);
+      git(f.other, "commit", "-q", "-m", "squashed");
+    }
+    git(f.other, "push", "-q", "origin", "HEAD:main");
+    return dir;
+  }
+
+  for (const merge of ["merge", "squash"] as const) {
+    test(`e2e_f20_after_a_${merge}_the_next_run_starts_from_the_base_and_says_so`, async () => {
+      const f = await fixture(PIPELINE);
+      const earlier = await earlierRun(f, merge);
+      const second = await f.host.start("one again", {
+        worktree: { mode: "auto" },
+        taskKey: "KDL-2",
+      });
+      // A new workspace from main as the remote has it, which holds the merged work.
+      expect(second.workdir?.path).not.toBe(earlier);
+      expect(second.workdir?.earlierMerged).toBe(true);
+      expect(second.workdir?.note).toContain("already holds it (merged)");
+      const dir = second.workdir?.path as string;
+      expect(git(dir, "show", "HEAD:src/a.ts")).toBe("export const a = 2;");
+      const journal = await f.host.store.readJournal(second.run.runId);
+      const started = journal.find((r) => r.event === "run_started");
+      expect(started?.earlier_merged).toBe(true);
+      expect(started?.earlier_work).toBeUndefined();
+      // Nothing of its own: the list is empty and says why, and the `diff` check finds nothing.
+      const report = await second.run.changesSinceStart();
+      expect(changedFiles(report)).toEqual([]);
+      expect(report.kind === "changes" ? report.note : "").toContain("already holds it (merged)");
+      await second.run.nextStep({});
+      await second.run.completeStep("implement", 1, "nothing to do");
+      await second.run.settle();
+      expect((await second.run.state()).nodes.implement?.lastFailure).toBeDefined();
+    });
+  }
+
+  test("e2e_f20_a_remote_that_cannot_be_read_reuses_the_workspace_as_before", async () => {
+    const f = await fixture(PIPELINE);
+    const earlier = await earlierRun(f, "merge");
+    rmSync(f.origin, { recursive: true, force: true });
+    const second = await f.host.start("one again", {
+      worktree: { mode: "auto" },
+      taskKey: "KDL-2",
+    });
+    expect(second.workdir?.path).toBe(earlier);
+    expect(second.workdir?.earlierWork).toBe(true);
+    expect(second.workdir?.earlierMerged).toBeUndefined();
+  });
+
+  test("e2e_f20_merged_work_left_in_a_reused_workspace_is_not_counted", async () => {
+    const f = await fixture(PIPELINE);
+    const earlier = await earlierRun(f, "squash");
+    // Something not committed keeps the workspace the task's: the run goes on in it.
+    put(earlier, "notes.txt", "draft\n");
+    const second = await f.host.start("one again", {
+      worktree: { mode: "auto" },
+      taskKey: "KDL-2",
+    });
+    expect(second.workdir?.path).toBe(earlier);
+    const report = await second.run.changesSinceStart();
+    expect(changedFiles(report)).toEqual(["notes.txt"]);
+    const note = report.kind === "changes" ? (report.note ?? "") : "";
+    expect(note).toContain("2 files the run's branch holds are already in main");
+    expect(note).toContain("CHANGELOG.md");
   });
 });

@@ -300,7 +300,8 @@ Say which task a run is for ("work on KDL-7K3Q through the pipeline") and the ag
    task only when none of them is open any more (a closed one that is reopened is watched again): when one merged
    the task is closed, as `tasks.on_run.mode` would have closed it at the end of the run (`ask` leaves it to you with
    a comment); when they were all closed without a merge the task goes back to a `todo` status, as for a canceled
-   run. After 30 days the node stops asking, and the run's journal says so with a `task_link` line. A pull request the run saw merged before it
+   run, and the node holds it in the Queue so that Autostart does not do the turned-down work again on its own
+   (`docs/serve.md`, "Holds"). After 30 days the node stops asking, and the run's journal says so with a `task_link` line. A pull request the run saw merged before it
    completed closes the task at the end as usual.
 3. The status is chosen by **state**, not by name: the engine takes the tracker's status whose state is
    `progress` or `done` (and, where the tracker lists the moves allowed, one of those). The run is tied
