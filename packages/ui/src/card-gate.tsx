@@ -178,7 +178,13 @@ export function useCardGate(input: {
     () =>
       detail === undefined
         ? undefined
-        : reviewFilesOf(windows, { slug, attempt: attempt ?? 0 }, run, runChangesOf(detail)?.files),
+        : reviewFilesOf(
+            windows,
+            { slug, attempt: attempt ?? 0 },
+            run,
+            runChangesOf(detail)?.files,
+            runChangesOf(detail),
+          ),
     [detail, windows, run, slug, attempt],
   );
   // The gate as the card shows it, at its attempt: the session's decision of a later attempt is not this one.

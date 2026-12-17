@@ -175,7 +175,9 @@ describe("e2e_f9 the run's changes after a rebase", () => {
         head: head(),
         url: w.remote,
       });
-      return up === undefined ? undefined : { base: w.base, fork: up.fork, raw: up.raw };
+      return up === undefined
+        ? undefined
+        : { base: w.base, fork: up.fork, raw: up.raw, tip: up.tip, inBase: up.inBase };
     });
 
   test("e2e_f9_the_bases_own_change_is_not_the_runs", async () => {
@@ -232,22 +234,90 @@ describe("e2e_f9 the run's changes after a rebase", () => {
     ]);
   });
 
-  test("e2e_f9_a_branch_the_base_already_holds_counts_whole", async () => {
+  test("e2e_f20_a_branch_the_base_already_holds_is_not_the_runs", async () => {
     const inner = new GitSnapshotter(w.dir);
     const start = await inner.snapshot();
     put(w.dir, "src/a.ts", "export const a = 2;\n");
     git(w.dir, "commit", "-q", "-am", "work");
     // The run's branch merged into main (or a branch stacked on it): the base holds the run's head.
     git(w.dir, "push", "-q", "origin", "HEAD:main");
-    expect(
-      await readUpstream({
-        cwd: w.dir,
-        base: w.base,
-        baseBranch: "main",
-        head: head(),
-        url: w.remote,
-      }),
-    ).toBeUndefined();
+    const up = await readUpstream({
+      cwd: w.dir,
+      base: w.base,
+      baseBranch: "main",
+      head: head(),
+      url: w.remote,
+    });
+    expect(up?.fork).toBe(head());
+    expect(up?.merged).toBe(true);
+    const snap = rebased(inner);
+    expect(await snap.changesSince(start)).toEqual({});
+    expect(snap.leftOut).toEqual(["src/a.ts"]);
+    // What the run writes after the merge is its own.
+    put(w.dir, "src/b.ts", "b\n");
+    expect(Object.keys(await snap.changesSince(start))).toEqual(["src/b.ts"]);
+  });
+
+  test("e2e_f20_a_squash_merged_branch_is_not_the_runs", async () => {
+    const inner = new GitSnapshotter(w.dir);
+    const start = await inner.snapshot();
+    put(w.dir, "src/a.ts", "export const a = 2;\n");
+    git(w.dir, "commit", "-q", "-am", "work");
+    put(w.dir, "test/a.test.ts", "test\n");
+    git(w.dir, "add", "-A");
+    git(w.dir, "commit", "-q", "-m", "tests");
+    // Squashed into one commit of main's own, then main moved on.
+    upstreamCommit("src/a.ts", "export const a = 2;\n");
+    upstreamCommit("test/a.test.ts", "test\n");
+    upstreamCommit("docs/later.md", "later\n");
+    const up = await readUpstream({
+      cwd: w.dir,
+      base: w.base,
+      baseBranch: "main",
+      head: head(),
+      url: w.remote,
+    });
+    expect(up?.fork).toBe(w.base);
+    expect(up?.merged).toBe(true);
+    expect(await rebased(inner).changesSince(start)).toEqual({});
+  });
+
+  test("e2e_f20_work_the_base_holds_otherwise_is_counted", async () => {
+    const inner = new GitSnapshotter(w.dir);
+    const start = await inner.snapshot();
+    put(w.dir, "src/a.ts", "export const a = 2;\n");
+    git(w.dir, "commit", "-q", "-am", "work");
+    // main changed the same file in another way: the run's change is not in it.
+    upstreamCommit("src/a.ts", "export const a = 5;\n");
+    const up = await readUpstream({
+      cwd: w.dir,
+      base: w.base,
+      baseBranch: "main",
+      head: head(),
+      url: w.remote,
+    });
+    expect(up?.merged).toBe(false);
+    expect(Object.keys(await rebased(inner).changesSince(start))).toEqual(["src/a.ts"]);
+  });
+
+  test("e2e_f20_forged_local_base_refs_hide_nothing", async () => {
+    const inner = new GitSnapshotter(w.dir);
+    const start = await inner.snapshot();
+    put(w.dir, "src/a.ts", "export const a = 9;\n");
+    git(w.dir, "commit", "-q", "-am", "mine");
+    // Every ref of the run's repository that could stand for the base, pointed at the agent's own commit.
+    for (const ref of ["refs/remotes/origin/main", "refs/kodel/base/main", "refs/heads/main"]) {
+      git(w.dir, "update-ref", ref, "HEAD");
+    }
+    const up = await readUpstream({
+      cwd: w.dir,
+      base: w.base,
+      baseBranch: "main",
+      head: head(),
+      url: w.remote,
+    });
+    expect(up?.merged).toBe(false);
+    expect(up?.inBase.has("src/a.ts")).toBe(false);
     expect(Object.keys(await rebased(inner).changesSince(start))).toEqual(["src/a.ts"]);
   });
 });
