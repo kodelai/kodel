@@ -333,13 +333,16 @@ describe("F2.5 a change of the pipeline names the roles that approve it", () => 
   test("f2_5_finished_step_may_change_owner_in_a_run", () => {
     let state: RunState | undefined;
     const step = (event: RunEvent) => {
-      const result = decide(before, state, event, 0, { fingerprint: (t) => `h(${t.length})` });
+      const result = decide(before, state, event, 0, {
+        fingerprint: (t) => `h(${t.length})`,
+        personRoles: "all",
+      });
       if (!result.ok) throw result.error;
       state = result.state;
     };
     step({ type: "start", runId: "r", task: "t", specHash: "h" });
     step({ type: "agent_completed", node: "plan", attempt: 1 });
-    step({ type: "human_decided", node: "plan-approval", decision: "approved" });
+    step({ type: "human_decided", node: "plan-approval", attempt: 1, decision: "approved" });
     const after = spec(
       STAGED.replace(
         "{ slug: plan-approval, stage: plan,",

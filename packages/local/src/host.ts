@@ -1293,6 +1293,9 @@ export class LocalHost {
     const steps = options.engine?.engineSteps;
     this.engine = {
       fingerprint: hashSource,
+      // A node serves one person, who holds every role of its pipelines (F2): a host with people of their own
+      // roles (a team server) puts them on each event instead.
+      personRoles: "all",
       ...options.engine,
       registry,
       // The host that starts a session waits for it; the visit names it, so another process joins

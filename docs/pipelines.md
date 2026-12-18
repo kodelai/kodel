@@ -95,6 +95,27 @@ testers. The pipeline names its owner (`owner`, a role or a list of roles of whi
 A role is an opaque name: the engine never interprets it, the host knows who holds it. On a node every role is the
 person, so nothing here asks a person on a node anything more than before. Kodel Server checks the project roles.
 
+**Where it is checked.** In one place, the decision of the run (`decide`, under the run's lock), so a command, the
+node's API, a dialog and an agent the project lets decide all go through the same check (`checkRoles`). The host puts
+the roles of whoever acted on the event (`Decider.roles`, or `AgentDecision.roles` for an agent that decides for its
+person), or says that its people hold every role (`EngineOptions.personRoles: "all"`, which the node sets). What each
+event needs (`requiredRoles`; every group required, any role of a group enough):
+
+| Event | Roles |
+|---|---|
+| a gate, a question, a skip or a mark to skip, a re-run of results at a gate | the owners of the step (a re-run: of the gate and of each step re-run) |
+| a resume, an intervention | the owners of the step it names, or of the only step that waits or works; else as a stop |
+| an override of a check | the owners of the step of the check, and of the gate it is overridden at when that is another step |
+| a stop after the step, a cancel | the owners of the stages the run is in now, or the pipeline's owner |
+| an acknowledgement of a change outside kodel, a task linked by a person | the pipeline's owner |
+
+A part with no owner named asks nothing. An event that needs a role and names none is refused, as is one whose person
+holds none of the roles: `ROLE_REQUIRED`, with `required_roles` in its details. Whether the pipeline's owner may act
+for any stage is the host's setting (`pipelineOwnerActs` on the event), never the pipeline's text. The journal keeps,
+on the record of the decision, the role the person acted in (`role`, and `roles` when the event needed several
+groups) and `as` (`owner`, or `pipeline_owner_override` when the host's setting let them act); where every role is the person
+(a node) nothing is written. The change of a run's pipeline is approved by its own groups (`changeRights`).
+
 ## Who decides
 
 The person: a save and an accept are calls of a paired device (`docs/web.md`, "The pipelines of a project"), and no
