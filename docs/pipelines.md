@@ -53,6 +53,10 @@ replaces (`before`). The versions are under the project's folder of the state ba
   it fails (over the runs of its present definition). Choosing a step opens its window on the right: its prompt or
   command, its checks, where each outcome leads, its limits and its history. A step's reports (`reports`,
   `docs/attachments.md`) are not shown yet; a form changes them in the text as a block list, the skeleton a `|` block.
+- **Stages** (F2): in a pipeline that declares them, each stage is a band behind its steps with its name at the right
+  edge, and the legend names each stage and the roles that own it; a step with an owner of its own says the role on
+  its block. The step's window says its stage and who decides it, and in a draft its form has a **Stage** select and an
+  **Owner** field (empty: the stage's owner). A step added after another is in that step's stage.
 - **YAML** and **History**: the text, and the versions the node keeps, each with what restoring it would change.
 - **Edit** starts a draft. The step's window becomes a form (the prompt, the context, the model, the checks' failing
   values, where each outcome leads, a step added after it or removed) and the YAML an editor; both change one text.

@@ -271,7 +271,7 @@ function applyOne(
     const last = itemEnd(text, item, r);
     const block =
       edit.op === "add_step"
-        ? newStep(text, r, slug, edit.kind)
+        ? newStep(text, r, slug, edit.kind, isMap(item) ? field(item, "stage") : undefined)
         : copiedStep(text, item, r[0], last, slug);
     const end = last;
     const spaced = text.slice(end).startsWith("\n") || text.slice(end).startsWith("\r\n");
@@ -346,11 +346,19 @@ function freeSlug(base: string, taken: Set<string | undefined>): string {
 }
 
 /** A new step's lines, at the indentation of the step at `r`. */
-function newStep(text: string, r: [number, number, number], slug: string, kind: string): string {
+/** A new step's lines; in a pipeline with stages it is in the stage of the step it comes after (F2). */
+function newStep(
+  text: string,
+  r: [number, number, number],
+  slug: string,
+  kind: string,
+  stage: string | undefined,
+): string {
   const dash = " ".repeat(Math.max(0, columnOf(text, r[0]) - 2));
-  return stepOf(slug, kind)
-    .map(([k, v], i) => `${dash}${i === 0 ? "- " : "  "}${k}: ${inline(v)}\n`)
-    .join("");
+  const pairs = stepOf(slug, kind);
+  const lines: [string, string][] =
+    stage === undefined ? pairs : [...pairs.slice(0, 1), ["stage", stage], ...pairs.slice(1)];
+  return lines.map(([k, v], i) => `${dash}${i === 0 ? "- " : "  "}${k}: ${inline(v)}\n`).join("");
 }
 
 /**
