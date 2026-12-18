@@ -221,6 +221,7 @@ import { MAX_PATCH_KB, PATCH_READ_MARGIN } from "./patch-text";
 import { pipelinePlace, withPipelineLock } from "./pipeline-store";
 import type { RunRepoBinding } from "./plugins/run-access";
 import { callRun, type RunBinding } from "./plugins/run-access";
+import { withBaseBranch } from "./plugins/run-context";
 import { runReposOf } from "./plugins/run-host";
 import {
   failureText,
@@ -4265,9 +4266,7 @@ export class LocalRun {
         attempt,
         ...(state.taskKey === undefined ? {} : { task: state.taskKey }),
       },
-      repos: repos.map((r) =>
-        state.baseBranch === undefined ? r : { ...r, baseBranch: state.baseBranch },
-      ),
+      repos: withBaseBranch(repos, state.baseBranch),
       permissions: steps.manifest(plugin)?.permissions,
       step: { push: false },
       sandbox: () => steps.runSandbox(cwd),
