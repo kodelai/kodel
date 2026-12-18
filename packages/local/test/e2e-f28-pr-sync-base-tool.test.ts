@@ -82,7 +82,7 @@ beforeAll(() => {
     port: 0,
     fetch(req) {
       const path = normalize(join(served, decodeURIComponent(new URL(req.url).pathname)));
-      if (!path.startsWith(served) || !existsSync(path) || !statSync(path).isFile()) {
+      if (!path.startsWith(`${served}/`) || !existsSync(path) || !statSync(path).isFile()) {
         return new Response("not found", { status: 404 });
       }
       return new Response(readFileSync(path));
