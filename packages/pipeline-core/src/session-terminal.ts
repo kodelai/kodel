@@ -165,7 +165,9 @@ export interface ModeTracker {
 }
 
 // Patterns are built from strings: the escape character in a regular expression literal reads as a mistake.
+// biome-ignore lint/suspicious/noControlCharactersInRegex: terminal escape sequences are control characters
 const CSI = /\u001b\[([?<>=]?)([0-9;:]*)([ -/]*)([@-~])/y;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: terminal escape sequences are control characters
 const CSI_PARTIAL = /^\u001b(?:\[[?<>=]?[0-9;:]*[ -/]*)?$/;
 /** A switch is short; anything longer that is still not whole is not one. */
 const MAX_CARRY = 64;
@@ -332,7 +334,9 @@ const ANY_QUERY = `\\u001b(?:\\[(?:${after(QUERY_LEADS[0])})|\\](?:${after(QUERY
 const QUERIES = new RegExp(ANY_QUERY, "g");
 const FIRST_QUERY = new RegExp(ANY_QUERY);
 /** An escape sequence that has begun and has no end yet (CSI, OSC, DCS or APC), at the end of the text. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: terminal escape sequences are control characters
 const OPEN_ESCAPE = /\u001b(?:\[[0-?]*[ -/]*|[\]P_][^\u0007\u001b]*\u001b?)?$/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: terminal escape sequences are control characters
 const EVERY_ESCAPE = /\u001b/g;
 /** Passes over a text before it is taken for hostile; output that nests no query needs two. */
 export const QUERY_STRIP_PASSES = 16;
@@ -423,6 +427,7 @@ const STRIP = [
   "\\u001b\\[[0-?]*[ -/]*[@-~]", // CSI
   "\\u001b[ -/]*[0-~]", // the short escapes
 ].map((source) => new RegExp(source, "g"));
+// biome-ignore lint/suspicious/noControlCharactersInRegex: terminal escape sequences are control characters
 const CONTROLS = /[\u0000-\u0008\u000b-\u001f\u007f]/g;
 
 /** Terminal output as plain text: no escape sequences, no control characters but the newline and the tab. */
