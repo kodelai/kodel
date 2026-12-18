@@ -4819,13 +4819,13 @@ export class LocalRun {
    * record the end of the run, which are everyone's.
    */
   settle(
-    parked: () => number = () => 0,
+    parked?: () => number,
     deadline = Number.POSITIVE_INFINITY,
     node?: string,
     scope: WaitScope = "chain",
   ): Promise<void> {
     return this.loop.settle({
-      parked,
+      ...(parked === undefined ? {} : { parked }),
       remaining: () => deadline - Date.now(),
       ...(node === undefined ? {} : { node }),
       scope,
