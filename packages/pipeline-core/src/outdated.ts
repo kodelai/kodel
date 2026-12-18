@@ -133,8 +133,16 @@ export function outdatedResults(
         if (typeof node !== "string" || typeof attempt !== "number") break;
         const tree = isTreeId(record.tree) ? record.tree : null;
         const visit = visitKey(node, attempt);
-        for (const entry of latest.values()) {
-          if (entry.visit !== visit || entry.settled) continue;
+        for (const [key, entry] of latest) {
+          if (entry.visit !== visit || entry.ref.bound !== "tree") continue;
+          if (entry.settled) {
+            // A check of an earlier phase of this visit whose tree could not be taken, left out when the checks ran
+            // again (a check in rounds the person accepted or the author stopped): the newer phase takes its place,
+            // so one failed snapshot does not keep the step unknown. A result of an earlier phase with a tree keeps
+            // it: judged against that tree, it fails closed.
+            if (entry.phase === null && entry.ref.index !== undefined) latest.delete(key);
+            continue;
+          }
           entry.settled = true;
           entry.phase = tree;
         }

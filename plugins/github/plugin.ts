@@ -1878,6 +1878,36 @@ class RunPullRequests {
     return head;
   }
 
+  /**
+   * The base branch as GitHub has it now, fetched by the node into the run's objects (`ctx.run.fetchBase`): the agent's
+   * sandbox has no sign-in, and a pull request that conflicts with its base gets no CI until the agent merges it.
+   */
+  async syncBase(ctx: CallContext): Promise<Json> {
+    const p = this.place(ctx);
+    const f = await p.run.fetchBase({ repo: p.repoName, signal: ctx.signal });
+    if (f.merged) {
+      return {
+        base: f.branch,
+        tip: f.tip,
+        behind: 0,
+        next: `Your branch already holds ${f.branch} as GitHub has it: there is nothing to merge.`,
+      };
+    }
+    const conflicts = f.conflicts ?? [];
+    return {
+      base: f.branch,
+      tip: f.tip,
+      behind: f.behind,
+      ...(f.conflicts === undefined ? {} : { conflicts }),
+      next:
+        `Merge it in your working copy: git merge --signoff --no-edit ${f.tip}` +
+        (conflicts.length > 0
+          ? `. It conflicts in ${conflicts.join(", ")}: resolve them so that both changes hold, run the checks, then git add and git commit -s --no-edit.`
+          : ".") +
+        ` Then push with ${ctx.tool("pr_push")}.`,
+    };
+  }
+
   async ciStatus(ctx: CallContext): Promise<Json> {
     const p = this.place(ctx);
     const { head } = await this.head(p, ctx);
@@ -1987,6 +2017,9 @@ function prPrompt(ctx: StepContext<PrSettings>): string {
     "1. Commit everything the run changed that belongs to the task (git commit -s). A file that does not belong (a stray file, local settings, a secret) is not committed: name it in your final message.",
     `2. Call ${t("pr_get")}. If there is no pull request, call ${t("pr_open")}${s.base ? ` with base "${s.base}"` : ""}${s.draft === false ? " and draft false" : ""}, a title and a description in ${s.language ?? "en"}: what changed and why, how it was tested, what is left out. If there is one, call ${t("pr_push")}, and ${t("pr_update")} when its description no longer says what the branch does.`,
   ];
+  lines.push(
+    `If the pull request does not merge into its base (${t("pr_get")} says mergeable: false), bring the base in first: call ${t("pr_sync_base")}, merge the commit it names, resolve the conflicts, commit and ${t("pr_push")}. You cannot fetch from GitHub yourself; that tool does it for you.`,
+  );
   if (s.wait_ci !== false) {
     lines.push(
       `3. The engine waits for CI on your commit after you complete the step. If it is red you get the step back with the failed checks: read them with ${t("ci_logs")}, fix the cause, commit, ${t("pr_push")}, and complete the step again. Use ${t("ci_rerun")} only for a failure your code does not cause.`,
@@ -2013,14 +2046,33 @@ function prChecks(ctx: StepContext<PrSettings>): CheckSpec[] {
   return checks;
 }
 
-/** What the agent is told after a check failed: the reasons, and which tool to read the failure with. */
+/** Whether a check failed on a pull request that does not merge into its base (its facts say `mergeable: false`). */
+const conflicted = (facts: unknown): boolean => {
+  if (typeof facts !== "object" || facts === null) return false;
+  const pr = (facts as { pr?: unknown }).pr;
+  return (
+    typeof pr === "object" && pr !== null && (pr as { mergeable?: unknown }).mergeable === false
+  );
+};
+
+/**
+ * What the agent is told after a check failed: the reasons, and what to do. A pull request that does not merge into
+ * its base comes first: the code host runs no CI on it, so there are no logs to read (e2e F27).
+ */
 function prOnFail(ctx: StepFailContext<PrSettings>): string {
-  const lines = ctx.failures.map((f) => `- ${f.kind}: ${f.reason}`);
+  const conflict = ctx.failures.some((f) => conflicted(f.facts));
+  const ordered = [
+    ...ctx.failures.filter((f) => conflicted(f.facts)),
+    ...ctx.failures.filter((f) => !conflicted(f.facts)),
+  ];
+  const lines = ordered.map((f) => `- ${f.kind}: ${f.reason}`);
   const ci = ctx.failures.some((f) => f.kind === "ci_green");
   lines.push(
-    ci
-      ? `Read the failed checks with ${ctx.tool("ci_logs")}, fix the cause, commit, push with ${ctx.tool("pr_push")} and complete the step again.`
-      : `Bring the pull request in line (${ctx.tool("pr_get")} says where it stands), push with ${ctx.tool("pr_push")} and complete the step again.`,
+    conflict
+      ? `The pull request conflicts with its base, and no CI runs on it until it merges: there are no CI logs to read. Call ${ctx.tool("pr_sync_base")} (it fetches the base for you), merge the commit it names, resolve the conflicts, commit, push with ${ctx.tool("pr_push")} and complete the step again.`
+      : ci
+        ? `Read the failed checks with ${ctx.tool("ci_logs")}, fix the cause, commit, push with ${ctx.tool("pr_push")} and complete the step again.`
+        : `Bring the pull request in line (${ctx.tool("pr_get")} says where it stands), push with ${ctx.tool("pr_push")} and complete the step again.`,
   );
   return lines.join("\n");
 }
@@ -2093,6 +2145,7 @@ export default {
     host.tools.handle("pr_open", (input, ctx) => prs.open(input as never, ctx));
     host.tools.handle("pr_update", (input, ctx) => prs.update(input as never, ctx));
     host.tools.handle("pr_push", (_input, ctx) => prs.pushHead(ctx));
+    host.tools.handle("pr_sync_base", (_input, ctx) => prs.syncBase(ctx));
     host.tools.handle("ci_status", (_input, ctx) => prs.ciStatus(ctx));
     host.tools.handle("ci_logs", (input, ctx) => prs.ciLogs(input as never, ctx));
     host.tools.handle("ci_rerun", (_input, ctx) => prs.ciRerun(ctx));

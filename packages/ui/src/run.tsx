@@ -4,6 +4,7 @@
  * says it did, the review (comments and the code it changed, each diff opening in place), and the
  * history of its steps, each step's log on a page of its own. The decision sits at the bottom.
  */
+
 import {
   ApiError,
   type AskRef,
@@ -24,6 +25,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { AskNoteSheet, AskPanel } from "./ask";
 import { agentExitedText, agentStoppedClock } from "./board-model";
 import { ChatPanel } from "./chat";
+import { CheckList } from "./check-card";
 import { useClient } from "./context";
 import { Icon } from "./icons";
 import { BlockView, blocksOf, Markdown } from "./md";
@@ -565,9 +567,16 @@ export function StepScreen(props: {
       {detail && props.index !== "journal" && !v ? <p class="empty">This step is gone.</p> : null}
       {detail && v && a ? (
         <>
-          {a.reason || a.decision || a.summary || a.checks.length > 0 || a.review ? (
+          {a.reason ||
+          a.decision ||
+          a.summary ||
+          a.checks.length > 0 ||
+          a.items?.length ||
+          a.review ? (
             <div class="pad step-sum">
-              {a.reason ? <Prose text={a.reason} class="t-bad" /> : null}
+              {a.reason && !a.items?.some((c) => c.status === "failed") ? (
+                <Prose text={a.reason} class="t-bad" />
+              ) : null}
               {a.decision ? (
                 <p>
                   Decided <b>{a.decision.decision}</b>
@@ -575,11 +584,18 @@ export function StepScreen(props: {
                 </p>
               ) : null}
               {a.summary ? <Markdown text={a.summary} /> : null}
-              {a.checks.map((c, i) => (
-                <div key={i} class={`check ${c.passed ? "t-ok" : "t-bad"}`}>
-                  {c.passed ? "✓" : "✗"} {c.label} <span class="muted">{duration(c.ms)}</span>
-                </div>
-              ))}
+              {a.items?.length ? (
+                <CheckList
+                  checks={a.items}
+                  source={{ project: props.project, runId: id, node: v.slug, attempt: a.n }}
+                />
+              ) : (
+                a.checks.map((c, i) => (
+                  <div key={i} class={`check ${c.passed ? "t-ok" : "t-bad"}`}>
+                    {c.passed ? "✓" : "✗"} {c.label} <span class="muted">{duration(c.ms)}</span>
+                  </div>
+                ))
+              )}
               {a.review?.findings.map((f, i) => (
                 <div key={i} class="d-comment">
                   <span class={`sev sev-${f.severity}`}>{f.severity}</span>

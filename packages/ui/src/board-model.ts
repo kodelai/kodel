@@ -16,7 +16,9 @@
  * A failed run and a run whose agent ended are errors (`cardError`): the card is drawn red.
  */
 import type { AutostartPause, AutostartView, Session, TaskRow } from "@kodel-ai/node-client";
+import { connectorsOfRefusal } from "@kodel-ai/pipeline-core";
 import { isNoStartRule } from "@kodel-ai/pipeline-core/serve";
+import { type ConnectorNeed, needsLong, needsShort } from "./connector-needs";
 import { runStateText, runTitleOf } from "./workspace-model";
 
 export type Column = "backlog" | "queue" | "running" | "waiting" | "done";
@@ -348,6 +350,8 @@ export interface StopProblem {
   readiness?: boolean;
   /** The project's rules start nothing (no `serve.start` rule, or `[]`): the settings of its pipelines set them. */
   rules?: boolean;
+  /** The pipelines need connectors they cannot have: Node → Connectors (or the project's) fixes it (F33). */
+  connectors?: ConnectorNeed[];
 }
 
 const two = (n: number): string => String(n).padStart(2, "0");
@@ -399,6 +403,10 @@ export function stopProblem(a: AutostartView, now: number = Date.now()): StopPro
   }
   const why = a.why;
   if (why === undefined) return undefined;
+  const needs = connectorsOfRefusal(why);
+  if (needs !== undefined) {
+    return { short: needsShort(needs), long: needsLong(needs), connectors: needs };
+  }
   const command = stop?.kind === "blocked" ? commandOf(stop.command) : undefined;
   const signIn = /(\w+) is not signed in for the agents' sandbox/.exec(why);
   // A reason short enough for the lane is said as it is; a long one gets a few words, and the whole of it in the banner.

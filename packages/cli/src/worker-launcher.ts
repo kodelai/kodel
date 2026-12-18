@@ -124,6 +124,8 @@ export interface WorkerStatus {
   hostDriven?: true;
   /** How hard the latest record's agent reasons, as its `agent` record says: every later session of the run takes it. */
   effort?: Effort;
+  /** The build of kodel that started the latest record's session, as its status record says (F35). */
+  build?: string;
 }
 
 export interface WorkerProgress {
