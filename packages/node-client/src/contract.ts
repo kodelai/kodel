@@ -2312,6 +2312,12 @@ export interface PipelineNodeStats {
   median_s: number;
   /** The most frequent reason of a failure, in the engine's words. */
   top_failure?: string;
+  /** Checks of the step a person overrode, over every run (TASK-S8RK). */
+  overridden?: number;
+  /** Times a person skipped the step, over every run: neither a failure nor a pass. */
+  skipped?: number;
+  /** At a gate: the agent's turns on the person's messages, and how many changed the files. */
+  gate_turns?: { turns: number; edits: number };
 }
 
 export interface PipelineStatsView {

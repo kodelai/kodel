@@ -222,6 +222,16 @@ const checkItemSchema = z.object({
     })
     .optional(),
   usage: z.object({ tokens: z.number().optional(), costUsd: z.number().optional() }).optional(),
+  findings: z
+    .array(
+      z.object({
+        id: z.string().optional(),
+        severity: z.string().optional(),
+        location: z.string().optional(),
+        description: z.string(),
+      }),
+    )
+    .optional(),
   ranOn: z.string().optional(),
   for: z.enum(["step", "gate_rerun"]).optional(),
 });

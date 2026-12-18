@@ -483,6 +483,41 @@ export function formatReport(
       lines.push(`  ${when}  ${plain(gone.worker)}  ${plain(gone.reason)}${code}`);
     }
   }
+  if ((report.overrides ?? []).length > 0) {
+    lines.push("", "checks a person overrode:");
+    for (const o of report.overrides ?? []) {
+      const where =
+        o.at === "gate"
+          ? `at the gate ${plain(o.gate ?? "")}`
+          : `at a ${plain(o.pause ?? "")} pause`;
+      const step = o.attempt === undefined ? plain(o.node) : `${plain(o.node)}#${o.attempt}`;
+      lines.push(
+        `  ${step}  ${plain(o.check_id)}  ${where.trim()}  "${plain(o.reason).slice(0, 200)}"`,
+      );
+    }
+  }
+  if ((report.skips ?? []).length > 0) {
+    lines.push("", "steps a person skipped (neither a failure nor a pass):");
+    for (const k of report.skips ?? []) {
+      const attempt = k.attempt === undefined ? "" : `#${k.attempt}`;
+      const when =
+        k.when === "marked" ? "marked in advance" : `at a ${plain(k.pause ?? k.when)} pause`;
+      lines.push(`  ${plain(k.node)}${attempt}  ${when}  "${plain(k.reason).slice(0, 200)}"`);
+    }
+  }
+  if ((report.gate_turns ?? []).length > 0) {
+    const turns = report.gate_turns ?? [];
+    const edits = turns.filter((t) => t.edited).length;
+    lines.push(
+      "",
+      `turns of the agent at a gate: ${turns.length}, ${edits} changed files`,
+      ...turns.map((t) => {
+        const attempt = t.attempt === undefined ? "" : `#${t.attempt}`;
+        const tokens = t.usage === undefined ? "" : `, ${t.usage.input + t.usage.output} tokens`;
+        return `  ${plain(t.node)}${attempt}  ${t.edited ? "changed files" : "no change"}${tokens}`;
+      }),
+    );
+  }
   if ((report.interventions ?? []).length > 0) {
     lines.push("", "interventions of a person (their time is not in the work):");
     for (const item of report.interventions ?? []) {

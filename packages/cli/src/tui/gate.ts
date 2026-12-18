@@ -14,7 +14,7 @@ import type {
 } from "@kodel-ai/pipeline-core";
 import { deciderWords } from "@kodel-ai/pipeline-core";
 import type { CheckItem } from "@kodel-ai/run-feed";
-import { outputRefOf, stepChecks } from "../check-items";
+import { lastReviewRounds, outputRefOf, reviewKey, stepChecks } from "../check-items";
 import { ATTACHMENT_KEY, parseAttachmentKey } from "./attachments";
 import { logLines } from "./load";
 import type {
@@ -65,6 +65,13 @@ export interface GateRun {
   gateAttachments?(node: string): Promise<GateAttachments>;
   /** What a command or a check of the run printed, by the `output.ref` of its record. */
   keptOutput?(ref: string): Promise<string | undefined>;
+  /** The rows a reviewer reported in one round of a check judged in rounds (`LocalRun.reviewRows`). */
+  reviewRows?(
+    node: string,
+    attempt: number,
+    index: number,
+    round: number,
+  ): Promise<Record<string, unknown>[] | undefined>;
   /** The commit the run's worktree is at: what an approval of a gate names. */
   head?(): Promise<string | undefined>;
   /** Whether the results of the run still stand on the files as they are now (`LocalRun.freshness`, TASK-S8RK). */
@@ -266,7 +273,8 @@ async function build(
       : false;
   const branchesWrote = waiting !== undefined && editedWhileRunning(journal, node, since);
   const outputs = await readOutputs(run, journal);
-  const items = stepChecks({ spec, journal, state, now, outputs });
+  const reviews = await readReviews(run, journal);
+  const items = stepChecks({ spec, journal, state, now, outputs, reviews });
   const visits = visitsOf(spec, journal, reports, node, gate ? attempt : undefined, now, items);
   const metrics = metricsOf(visits, state, now, tokens);
   return {
@@ -537,6 +545,23 @@ async function readOutputs(run: GateRun, journal: JournalRecord[]): Promise<Map<
     [...refs].map(async (ref) => {
       const text = await keptOutput(ref).catch(() => undefined);
       if (text !== undefined) out.set(ref, text);
+    }),
+  );
+  return out;
+}
+
+/** What reviewers reported in the last round of each check judged in rounds, by `reviewKey`. */
+async function readReviews(
+  run: GateRun,
+  journal: JournalRecord[],
+): Promise<Map<string, Record<string, unknown>[]>> {
+  const out = new Map<string, Record<string, unknown>[]>();
+  const reviewRows = run.reviewRows?.bind(run);
+  if (reviewRows === undefined) return out;
+  await Promise.all(
+    lastReviewRounds(journal).map(async (r) => {
+      const rows = await reviewRows(r.node, r.attempt, r.index, r.round).catch(() => undefined);
+      if (rows !== undefined) out.set(reviewKey(r.node, r.attempt, r.index, r.round), rows);
     }),
   );
   return out;

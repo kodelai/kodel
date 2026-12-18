@@ -66,6 +66,7 @@ function hasBody(c: CheckItem, source: CheckSource | undefined): boolean {
     c.exitCode !== undefined ||
     c.outputTail !== undefined ||
     (c.rounds?.history.length ?? 0) > 0 ||
+    (c.findings?.length ?? 0) > 0 ||
     c.usage !== undefined ||
     (c.output !== undefined && source !== undefined)
   );
@@ -174,6 +175,17 @@ function CheckBody(props: { check: CheckItem; source?: CheckSource | undefined }
             <span class="cur">Round {c.rounds.current} · running</span>
           ) : null}
         </div>
+      ) : null}
+      {c.findings && c.findings.length > 0 ? (
+        <ul class="ck-findings">
+          {c.findings.map((f, i) => (
+            <li key={f.id ?? i} data-finding={f.id}>
+              {f.severity ? <span class={`ck-sev ck-sev-${f.severity}`}>{f.severity}</span> : null}
+              {f.location ? <code class="ck-loc">{f.location}</code> : null}
+              <span class="ck-desc">{f.description}</span>
+            </li>
+          ))}
+        </ul>
       ) : null}
       {c.command && c.command !== c.what ? <code class="ck-cmd">{c.command}</code> : null}
       {facts.length ? (

@@ -43,7 +43,7 @@ import {
   type RunView,
   runStartCard,
 } from "@kodel-ai/run-feed";
-import { stepChecks } from "../check-items";
+import { lastReviewRounds, reviewKey, stepChecks } from "../check-items";
 import { attachmentKey } from "../tui/attachments";
 import { workerRunOf } from "../worker-launcher";
 import { startedOf } from "../worker-launcher-session";
@@ -60,6 +60,13 @@ export interface FeedRun {
   listAttachments?(input?: { name?: string }): Promise<AttachmentInfo[]>;
   /** What a command kept of its output, by the `output.ref` of its record. */
   keptOutput?(ref: string): Promise<string | undefined>;
+  /** The rows a reviewer reported in one round of a check judged in rounds. */
+  reviewRows?(
+    node: string,
+    attempt: number,
+    index: number,
+    round: number,
+  ): Promise<Record<string, unknown>[] | undefined>;
   /** The files each gate and each agent hand-in changed, from the trees the run kept. */
   changeWindows?(): Promise<RunChangeWindows>;
   /** What was recorded against one attempt of a step: at a gate, the person's comments. */
@@ -163,6 +170,8 @@ export interface RunFeedInput {
   attachments?: readonly AttachmentInfo[];
   /** Kept outputs of commands, by their `ref`. */
   outputs?: ReadonlyMap<string, string>;
+  /** What reviewers reported, by `reviewKey`. */
+  reviews?: ReadonlyMap<string, readonly Record<string, unknown>[]>;
   records: readonly { record: FeedRecord; events: readonly SessionEvent[] }[];
   /** What each gate and each hand-in changed; absent where the run kept no trees. */
   changes?: RunChangeWindows;
@@ -205,19 +214,78 @@ function markAgentStopped(
  * (a step that passed is marked for its entry along a rework edge), unless it is being worked; a step on the rail that
  * has no attempt of its own and was skipped before it started (a mark, a skip at a `stop` pause) reads `skipped`.
  */
-function markSkips(view: RunView, state: RunState): RunView {
+function markSkips(view: RunView, state: RunState, spec?: PipelineSpec): RunView {
   const marks = new Map((state.skipMarks ?? []).map((m) => [m.node, m.reason]));
-  if (marks.size === 0 && !Object.values(state.nodes).some((n) => n.status === "skipped")) {
+  const ahead = spec === undefined ? new Set<string>() : aheadOf(spec, state);
+  const fixed = spec === undefined ? new Set<string>() : unskippable(spec);
+  if (
+    marks.size === 0 &&
+    ahead.size === 0 &&
+    fixed.size === 0 &&
+    !Object.values(state.nodes).some((n) => n.status === "skipped")
+  ) {
     return view;
   }
-  const steps = view.steps.map((s) => {
+  // The last row of each step: the one a mark for its next entry stands on.
+  const lastRow = new Map<string, number>();
+  for (const [i, s] of view.steps.entries()) lastRow.set(s.slug, i);
+  const steps = view.steps.map((s, i) => {
     if (s.status === "running" || s.status === "waiting") return s;
     const reason = marks.get(s.slug);
     if (reason !== undefined) return { ...s, skipMark: { reason } };
-    if (s.status !== "pending") return s;
-    return state.nodes[s.slug]?.status === "skipped" ? { ...s, status: "skipped" as const } : s;
+    const no = fixed.has(s.slug) ? { noSkip: true } : {};
+    if (s.status !== "pending") {
+      return ahead.has(s.slug) && lastRow.get(s.slug) === i ? { ...s, ahead: true, ...no } : s;
+    }
+    return state.nodes[s.slug]?.status === "skipped"
+      ? { ...s, status: "skipped" as const }
+      : { ...s, ...no };
   });
   return { ...view, steps };
+}
+
+/**
+ * The steps no mark can skip, as far as the pipeline alone tells: a gate, a join, and a step with no plain edge to go
+ * on by. Other refusals (a kind that cannot be skipped, a fork) are the node's to say when asked.
+ */
+function unskippable(spec: PipelineSpec): Set<string> {
+  const out = new Set<string>();
+  for (const n of spec.nodes ?? []) {
+    const plain = spec.edges.some(
+      (e) => e.from === n.slug && (e.when === undefined || PLAIN.has(e.when)),
+    );
+    if (n.kind === "human" || n.join !== undefined || !plain) out.add(n.slug);
+  }
+  return out;
+}
+
+/** The success labels a plain route takes: a step's own and a gate's approval. */
+const PLAIN = new Set(["passed", "approved"]);
+
+/**
+ * The steps the run comes to next along its plain route from where it stands (the edges without a condition, or on a
+ * pass or an approval), the steps it stands at left out. A hint of which past steps a person may mark to be skipped:
+ * the node decides whether a mark is allowed.
+ */
+function aheadOf(spec: PipelineSpec, state: RunState): Set<string> {
+  const open = (state.active ?? []).map((v) => v.node);
+  if (open.length === 0 || ["completed", "failed", "canceled"].includes(state.status)) {
+    return new Set();
+  }
+  const seen = new Set<string>(open);
+  const out = new Set<string>();
+  const queue = [...open];
+  while (queue.length > 0) {
+    const from = queue.shift();
+    for (const e of spec.edges) {
+      if (e.from !== from || (e.when !== undefined && !PLAIN.has(e.when))) continue;
+      if (seen.has(e.to)) continue;
+      seen.add(e.to);
+      out.add(e.to);
+      queue.push(e.to);
+    }
+  }
+  return out;
 }
 
 type RecordRead = RunFeedInput["records"][number];
@@ -954,6 +1022,7 @@ export function buildRunFeed(input: RunFeedInput): RunFeedSnapshot {
     journal,
     state,
     ...(input.outputs === undefined ? {} : { outputs: input.outputs }),
+    ...(input.reviews === undefined ? {} : { reviews: input.reviews }),
     ...(input.now === undefined ? {} : { now: input.now }),
   });
   const nodes = attempts.map((a) =>
@@ -986,7 +1055,7 @@ export function buildRunFeed(input: RunFeedInput): RunFeedSnapshot {
     task: state.task,
   };
   const run = markAgentStopped(
-    markSkips(markUnscanned(detailToRunView(detail, ctx), input.attachments ?? []), state),
+    markSkips(markUnscanned(detailToRunView(detail, ctx), input.attachments ?? []), state, spec),
     input,
     records.at(-1),
   );
@@ -1038,7 +1107,7 @@ export async function loadRunFeed(
       ? kept
       : await readRun(run, state);
   if (cache) cache.read = read;
-  const { journal, spec, next, report, attachments, outputs, changes, sentBack } = read;
+  const { journal, spec, next, report, attachments, outputs, reviews, changes, sentBack } = read;
   return buildRunFeed({
     runId,
     project: deps.project,
@@ -1049,6 +1118,7 @@ export async function loadRunFeed(
     ...(report === undefined ? {} : { report }),
     attachments,
     outputs,
+    reviews,
     records,
     ...(changes === undefined ? {} : { changes }),
     ...(sentBack.size === 0 ? {} : { sentBack }),
@@ -1073,6 +1143,8 @@ interface RunRead {
   report: Pick<RunReport, "nodes"> | undefined;
   attachments: AttachmentInfo[];
   outputs: Map<string, string>;
+  /** What reviewers reported in the last round of each check judged in rounds. */
+  reviews: Map<string, Record<string, unknown>[]>;
   changes: RunChangeWindows | undefined;
   sentBack: Map<string, SentComment[]>;
 }
@@ -1126,8 +1198,16 @@ async function readRun(run: FeedRun, state: RunState): Promise<RunRead> {
     }
   }
   const sentBack = await readSentBack(run, journal);
+  const reviews = new Map<string, Record<string, unknown>[]>();
+  if (run.reviewRows) {
+    for (const r of lastReviewRounds(journal)) {
+      const rows = await run.reviewRows(r.node, r.attempt, r.index, r.round).catch(() => undefined);
+      if (rows !== undefined) reviews.set(reviewKey(r.node, r.attempt, r.index, r.round), rows);
+    }
+  }
   return {
     seq: state.seq,
+    reviews,
     status: state.status,
     sentBack,
     journal,

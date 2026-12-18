@@ -6856,6 +6856,32 @@ export class LocalRun {
   }
 
   /**
+   * The rows a reviewer reported in one round of a check judged in rounds (`agent`), as the run keeps them
+   * (redacted when written); undefined when that round kept no report.
+   */
+  async reviewRows(
+    node: string,
+    attempt: number,
+    index: number,
+    round: number,
+  ): Promise<Record<string, unknown>[] | undefined> {
+    const file = join(
+      this.host.store.runDir(this.runId),
+      "reports",
+      reviewReportName(node, attempt, index, round),
+    );
+    try {
+      const kept = JSON.parse(await readFile(file, "utf8")) as { report?: { rows?: unknown } };
+      const rows = kept.report?.rows;
+      return Array.isArray(rows)
+        ? rows.filter((r): r is Record<string, unknown> => typeof r === "object" && r !== null)
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
    * A text version as the diff from the version before it (the whole text for a first version, or when
    * the one before does not verify). `undefined` for an image, a version that is not there, and one
    * whose stored file does not verify. Read-only; the texts are stored redacted already.

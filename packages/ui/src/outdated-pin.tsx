@@ -9,6 +9,7 @@
  */
 import type { GateDetail, GateRerunItem, OutdatedResult } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
+import { useCheckTitle } from "./check-titles";
 import { OverrideFlow } from "./override-flow";
 
 /** The most checks the pin names; the rest are counted. */
@@ -107,6 +108,7 @@ function PickPin(props: {
   override?: OverrideProps;
 }) {
   const [overriding, setOverriding] = useState<string | undefined>();
+  const nameOf = useCheckTitle();
   const list = props.detail.outdated ?? [];
   const listKey = list.map(itemKey).join(",");
   const [picked, setPicked] = useState(() => defaultPicks(list));
@@ -158,11 +160,11 @@ function PickPin(props: {
                   type="checkbox"
                   checked={can && picked.has(key)}
                   disabled={!can || props.busy === true}
-                  aria-label={`Re-run ${outdatedName(r)}`}
+                  aria-label={`Re-run ${nameOf(r.check_id, outdatedName(r))}`}
                   onChange={() => toggle(key)}
                 />
-                <span class="tf-rr-name">
-                  {outdatedName(r)}
+                <span class="tf-rr-name" title={r.check_id}>
+                  {nameOf(r.check_id, outdatedName(r))}
                   <small>{meta}</small>
                 </span>
               </label>
@@ -254,6 +256,7 @@ const BADGE: Record<
 
 /** A re-run that goes on: each item and how it came out; the gate is decided once it ends. */
 function RerunningPin(props: { items: GateRerunItem[] }) {
+  const title = useCheckTitle();
   const done = props.items.filter((i) => i.status === "passed" || i.status === "failed").length;
   return (
     <div class="tf-pin" id="tf-pin-rerun">
@@ -271,8 +274,8 @@ function RerunningPin(props: { items: GateRerunItem[] }) {
             <li key={itemKey(i)} class="tf-rr-row" data-status={i.status}>
               <span class="tf-rr-pick">
                 <span class={`tf-st ${b.st}`}>{b.glyph}</span>
-                <span class="tf-rr-name">
-                  {outdatedName(i)}
+                <span class="tf-rr-name" title={i.check_id}>
+                  {title(i.check_id, outdatedName(i))}
                   <small>
                     {i.status === "failed" && i.reason !== undefined
                       ? i.reason

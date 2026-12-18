@@ -8,7 +8,8 @@
  * gate through the node, never on what a card was shown.
  */
 import { ApiError, type CommentsChoice, type DecisionRef } from "@kodel-ai/node-client";
-import { useState } from "preact/hooks";
+import { useContext, useState } from "preact/hooks";
+import { CheckTitles, withCheckTitles } from "./check-titles";
 import { useClient } from "./context";
 import { type GateDecision, GateDecisionPanel, gateIds } from "./gate-comments";
 import { readGateDraft, type SetGateDraft, useGateDraft, writeGateDraft } from "./gate-draft";
@@ -71,6 +72,11 @@ export interface GateDecideInput {
    * was shown. An Approve waits for it, so a `merge` is never approved without the commit it stands on.
    */
   shown: boolean;
+  /**
+   * How many checks the person sees outdated at the gate (TASK-S8RK): the Approve panel says that a reason is asked
+   * next, so the reminder does not come as a surprise after a dismissed pin.
+   */
+  outdated?: number;
 }
 
 /** Why Approve is off while the gate's detail is still being read. */
@@ -93,6 +99,8 @@ export interface GateDecideFlow {
   outdated: { names: string[]; comments: CommentsChoice | undefined } | undefined;
   /** Back from the outdated checks to the gate. */
   dropOutdated: () => void;
+  /** The outdated checks the page knows of: the Approve panel names their count. */
+  outdatedCount: number;
   /** Back from the questions to the panel. */
   back: () => void;
   /** The decision as the panel confirmed it; `outdatedReason` approves past the outdated checks. */
@@ -263,7 +271,9 @@ export function useGateDecide(input: GateDecideInput): GateDecideFlow {
     confirm,
     back: () => setConfirm(undefined),
     outdated,
-    dropOutdated: () => setOutdated(undefined),
+    // Cancel goes back to the gate, not to the Approve panel the person already confirmed.
+    dropOutdated: close,
+    outdatedCount: input.outdated ?? 0,
     decide,
     anyway,
     draft,
@@ -331,6 +341,7 @@ export function GateConfirm(props: {
       onOpen={props.onOpen}
       busy={flow.busy}
       unseen={flow.unseen}
+      outdated={opening === "approve" ? flow.outdatedCount : 0}
       onConfirm={(choice) => void flow.decide(opening, choice)}
       onCancel={flow.close}
       onRemove={(c) => void flow.remove(c)}
@@ -354,6 +365,7 @@ function OutdatedConfirm(props: {
   onRerunFirst?: () => void;
 }) {
   const { flow, outdated, id } = props;
+  const titles = useContext(CheckTitles);
   const [reason, setReason] = useState("");
   const shown = outdated.names.slice(0, SHOWN_OUTDATED);
   const more = outdated.names.length - shown.length;
@@ -363,7 +375,9 @@ function OutdatedConfirm(props: {
       <div class="tf-pin-label">Approve with outdated checks?</div>
       <ul class="tf-pin-why tf-pin-q">
         {shown.map((name) => (
-          <li key={name}>{name}</li>
+          <li key={name} title={name}>
+            {withCheckTitles(name, titles)}
+          </li>
         ))}
         {more > 0 ? <li>and {more} more</li> : null}
       </ul>

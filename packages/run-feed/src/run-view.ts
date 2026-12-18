@@ -70,6 +70,14 @@ export type CheckStatus =
   | "overridden"
   | "outdated";
 
+/** One row a reviewer reported: its id (`F<round>.<n>`), and the columns a person reads first. */
+export interface CheckFinding {
+  id?: string;
+  severity?: string;
+  location?: string;
+  description: string;
+}
+
 /** One round of a check judged in rounds (a review): how it ended and how many findings it had. */
 export interface CheckRound {
   round: number;
@@ -108,6 +116,11 @@ export interface CheckItem {
   rounds?: { current: number; max: number; history: CheckRound[] };
   /** What a reviewer used. */
   usage?: { tokens?: number; costUsd?: number };
+  /**
+   * What a reviewer reported in the last round of this attempt (TASK-S8RK): every row, the ones that did not fail the
+   * check included, so a person reads the remarks of a review that passed too.
+   */
+  findings?: CheckFinding[];
   /** The files it ran on (a tree), once the engine records it. */
   ranOn?: string;
   /** A check of the step's own attempt, or one a person ran again at a gate. */
@@ -163,6 +176,16 @@ export interface RunStep {
    * on by its edge. Only on a step that has not started, and only from a source that keeps such marks.
    */
   skipMark?: { reason: string };
+  /**
+   * The last attempt of a step that already ran and that the run's plain route comes to again from where it stands
+   * now (after a rework edge): a person may mark it to be skipped on that entry (TASK-S8RK).
+   */
+  ahead?: boolean;
+  /**
+   * The step cannot be skipped however the run goes: a gate, a join, or no plain edge to go on by. The rail does not
+   * offer it; the node refuses it anyway.
+   */
+  noSkip?: boolean;
   /** The step failed with no route for that, so the run did not fail: it stands here and waits for a person. */
   stopped?: boolean;
   /**

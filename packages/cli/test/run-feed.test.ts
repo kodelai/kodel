@@ -1018,6 +1018,45 @@ describe("run_feed the node's routes", () => {
 });
 
 describe("s8rk: a step marked to be skipped, on the rail", () => {
+  test("s8rk_e2e_rail_offers_a_past_step_the_route_comes_to_again", () => {
+    // The run is back in implement after test failed: test comes again, and the rail may mark its next entry.
+    const state = stateOf({
+      status: "running",
+      finishedAt: undefined,
+      active: [
+        {
+          node: "implement",
+          attempt: 3,
+          visitId: 9,
+          phase: "agent",
+          checkIndex: 0,
+          restarts: 0,
+          startedAt: T0 + 600_000,
+        } as RunState["active"][number],
+      ],
+    });
+    const spec: PipelineSpec = {
+      ...SPEC,
+      nodes: [...SPEC.nodes, node("final", "human", { prompt: "Ship it?" })],
+      edges: [...SPEC.edges, { from: "test", to: "final", when: "passed" }],
+    };
+    const { answer } = buildRunFeed(inputOf({ spec, state }));
+    const tests = answer.run.steps.filter((s) => s.slug === "test");
+    expect(tests.at(-1)?.ahead).toBe(true);
+    // Only the last row of a step stands for its next entry.
+    expect(tests.slice(0, -1).every((s) => s.ahead === undefined)).toBe(true);
+    // A gate ahead can never be skipped: the rail does not offer it.
+    expect(answer.run.steps.find((s) => s.slug === "final")).toMatchObject({
+      status: "pending",
+      noSkip: true,
+    });
+    // plan is behind the run's route from implement: nothing to mark.
+    expect(answer.run.steps.find((s) => s.slug === "plan")?.ahead).toBeUndefined();
+    const rail = railOf(answer.run, T0 + 600_000);
+    expect(rail.filter((r) => r.step.slug === "test").at(-1)).toMatchObject({ ahead: true });
+    expect(rail.find((r) => r.step.slug === "final")).toMatchObject({ todo: true, noSkip: true });
+  });
+
   test("s8rk_rail_reads_skip_marks", () => {
     const first = SPEC.nodes[0];
     if (first === undefined) throw new Error("no node");

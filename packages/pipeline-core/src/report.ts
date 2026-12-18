@@ -262,6 +262,11 @@ export interface RunReport {
    * skipped before it was entered. Absent when none was.
    */
   skips?: SkipReport[];
+  /**
+   * The turns of the agent at a gate on the person's message (TASK-S8RK): when, whether it changed the files, and
+   * what it used. Absent when there was none.
+   */
+  gate_turns?: GateTurnReport[];
   feedback: number;
   /** Calls of the agent the engine refused (journaled up to a limit). */
   refused: number;
@@ -354,6 +359,16 @@ export interface OverrideReport {
   gate?: string;
 }
 
+/** A turn of the agent at a gate on the person's message (`gate_turn`). */
+export interface GateTurnReport {
+  ts: number;
+  node: string;
+  attempt?: number;
+  /** The turn changed the files (its trees before and after differ). */
+  edited: boolean;
+  usage?: { input: number; output: number; usd?: number };
+}
+
 /** A step a person skipped (`node_skipped`). */
 export interface SkipReport {
   at: number;
@@ -394,6 +409,7 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
   let pauses = 0;
   const overrides: OverrideReport[] = [];
   const skips: SkipReport[] = [];
+  const gateTurns: GateTurnReport[] = [];
   let feedback = 0;
   let taskRestarted = false;
   const first = journal[0]?.ts ?? state.startedAt;
@@ -876,6 +892,33 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
       case "node_restarted":
         restarts += 1;
         break;
+      case "gate_turn":
+        if (name) {
+          const u =
+            typeof record.usage === "object" && record.usage !== null
+              ? (record.usage as Record<string, unknown>)
+              : undefined;
+          const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+          gateTurns.push({
+            ts: record.ts,
+            node: name,
+            ...(attempt === undefined ? {} : { attempt }),
+            edited:
+              typeof record.tree_before === "string" &&
+              typeof record.tree_after === "string" &&
+              record.tree_before !== record.tree_after,
+            ...(u === undefined
+              ? {}
+              : {
+                  usage: {
+                    input: n(u.input_tokens ?? u.input),
+                    output: n(u.output_tokens ?? u.output),
+                    ...(typeof u.usd === "number" ? { usd: u.usd } : {}),
+                  },
+                }),
+          });
+        }
+        break;
       case "check_overridden":
         if (name && typeof record.check_id === "string") {
           const reason = typeof record.reason === "string" ? record.reason : "";
@@ -995,6 +1038,7 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
     pauses,
     ...(overrides.length === 0 ? {} : { overrides }),
     ...(skips.length === 0 ? {} : { skips }),
+    ...(gateTurns.length === 0 ? {} : { gate_turns: gateTurns }),
     feedback,
     // the number counted by the engine can be higher than the list: only the first are journaled
     refused: Math.max(state.refusals ?? 0, refusals.length),
