@@ -10,13 +10,7 @@
  * a timeout, a client error, a form that does not fit, and anything that changed while the dialog
  * was open leave the run as it was, and the commands stay the way to decide.
  */
-import {
-  type ChangeReport,
-  freshnessSeen,
-  type GateFreshnessSeen,
-  type PendingFound,
-  type RunFreshness,
-} from "@kodel-ai/local";
+import type { ChangeReport, GateFreshnessSeen, PendingFound, RunFreshness } from "@kodel-ai/local";
 import type {
   AgentDecision,
   Decision,
@@ -42,7 +36,7 @@ import {
   gateCommentsText,
   gateOutdatedText,
 } from "./decide-text";
-import { grew, lookFreshness, needsOutdatedReason } from "./gate-decision";
+import { grew, lookFreshness, needsOutdatedReason, seenAsShown } from "./gate-decision";
 import { plain } from "./plain";
 
 /** One run as far as the decisions need it; `LocalRun` is one. */
@@ -663,7 +657,7 @@ async function gateQuestion(
           if (decision === "approve" && needsOutdatedReason(now) && reason === "") {
             return stale("whether the checks still hold could not be looked at again");
           }
-          fresh = freshnessSeen(now);
+          fresh = seenAsShown(outdated, now);
         }
       }
       const done = await run.decideHuman(

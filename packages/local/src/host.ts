@@ -275,7 +275,7 @@ import { fitServed, promptHashOf, type ServedNode, servedKeyOf } from "./served"
 import { suppliedIn, withheldIn } from "./session-env";
 import { RunStartCache } from "./session-finder";
 import { resolveBase, type StoragePlace, scrubHome } from "./storage-paths";
-import { artifactFileName, FileStore, META_VERSION, type RunMeta } from "./store";
+import { artifactFileName, chainJournal, FileStore, META_VERSION, type RunMeta } from "./store";
 import { projectTaskMoves } from "./tasks/move-store";
 import { ToolCallsWriter } from "./tool-calls";
 import { readUpstream, upstreamFor } from "./upstream";
@@ -2935,11 +2935,16 @@ export class LocalRun {
         throw error;
       }
       state = raw?.state;
+      // A person who accepts the run as it is (`trust`: `kodel ack`) accepts its journal as it is too.
+      if (raw && trust) {
+        await integrity.set(`${this.runId}.journal`, await store.journalChain(this.runId));
+      }
       if (raw && !trust) {
         const trusted = await integrity.trusts(this.runId, raw.hash);
         if (trusted === undefined) {
-          // First time this machine sees the run (a fresh clone, say): take it as it is.
+          // First time this machine sees the run (a fresh clone, say): take it as it is, its journal too.
           await integrity.set(this.runId, raw.hash);
+          await integrity.set(`${this.runId}.journal`, await store.journalChain(this.runId));
         } else if (!trusted) {
           const error = new KodelError(
             "STATE_MODIFIED_EXTERNALLY",
@@ -2980,7 +2985,15 @@ export class LocalRun {
       integrity.stage(this.runId, next),
     );
     await integrity.set(this.runId, hash);
-    await store.appendJournal(this.runId, encoded.journal);
+    // The journal's chain, staged before the lines go and set after, as the state's hash is: what an agent's approval
+    // judges the results by is held against it (D-21).
+    const chainName = `${this.runId}.journal`;
+    let chain: string | undefined;
+    await store.appendJournal(this.runId, encoded.journal, async (text) => {
+      chain = chainJournal(await this.journalChainBefore(), text);
+      await integrity.stage(chainName, chain);
+    });
+    if (chain !== undefined) await integrity.set(chainName, chain);
     if (["completed", "failed", "canceled"].includes(decision.state.status)) {
       this.host.options.agentLogTickers?.stop(this.runId);
       this.host.agentLog.forget(this.runId);
@@ -3235,11 +3248,21 @@ export class LocalRun {
    * Whether the results of the run still stand on the files as they are now (TASK-S8RK, D-13, D-14): `fresh`,
    * `outdated` (with what), `unknown` (the tree could not be taken, or a result's phase left none) or `no_repo`.
    */
-  async freshness(): Promise<RunFreshness> {
-    const [now, journal] = await Promise.all([
+  async freshness(options: { verified?: boolean } = {}): Promise<RunFreshness> {
+    const [now, read] = await Promise.all([
       this.currentTree(),
-      this.host.store.readJournal(this.runId),
+      options.verified ? this.verifiedJournal() : this.host.store.readJournal(this.runId),
     ]);
+    if (read === undefined) {
+      // `verified`: the journal is not the one kodel wrote (a line forged, say), so nothing in it is judged.
+      return {
+        state: "unknown",
+        reason: "the run's journal is not as kodel wrote it (changed outside kodel)",
+        outdated: [],
+        unknown: [],
+      };
+    }
+    const journal = read;
     let lost: { kind: "unknown"; reason: string } | undefined;
     if (now.kind === "no_repo") {
       // A run that once stood on a tree and now finds no repository has not left git: git fails (a `.git` moved
@@ -3284,6 +3307,30 @@ export class LocalRun {
     if (journal.some((r) => isTreeId(r.tree))) return true;
     const snapshots = await this.host.store.readSnapshots(this.runId).catch(() => ({}));
     return Object.keys(snapshots).length > 0;
+  }
+
+  /**
+   * The journal, read with its chain from the same bytes, when the chain is the trusted one (TASK-S8RK, D-21);
+   * `undefined` when it is not, or when this machine holds no chain for the run.
+   */
+  private async verifiedJournal(): Promise<JournalRecord[] | undefined> {
+    const { records, chain } = await this.host.store.readJournalChained(this.runId);
+    const trusted = await this.host.integrity.trusts(`${this.runId}.journal`, chain);
+    return trusted === true ? records : undefined;
+  }
+
+  /**
+   * The journal's chain before the lines a commit appends: the trusted one, or, when a crash left a staged one that the
+   * file holds, that; on a run this machine has no chain for yet, the file's own.
+   */
+  private async journalChainBefore(): Promise<string> {
+    const { store, integrity } = this.host;
+    const name = `${this.runId}.journal`;
+    const committed = await integrity.get(name);
+    if (committed === undefined) return store.journalChain(this.runId);
+    const staged = await integrity.pending(name);
+    if (staged === undefined || staged === committed) return committed;
+    return (await store.journalChain(this.runId)) === staged ? staged : committed;
   }
 
   /**
@@ -5671,7 +5718,8 @@ export class LocalRun {
       // Not taken: the engine refuses an agent's approval past results it cannot judge. A run changed outside kodel
       // is the engine's own refusal, said as it is.
       try {
-        seenFresh = freshnessSeen(await this.freshness());
+        // Judged from the journal as kodel wrote it: a line forged to make a result look fresh is not believed.
+        seenFresh = freshnessSeen(await this.freshness({ verified: true }));
       } catch (error) {
         if (error instanceof KodelError) return { ok: false, error };
         seenFresh = { outdated: [], freshness: "unknown" };

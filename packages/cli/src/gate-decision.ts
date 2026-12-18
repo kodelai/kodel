@@ -507,7 +507,18 @@ async function freshAgain(
       throw new DecisionRefused(OUTDATED_UNSEEN);
     }
   }
-  return freshnessSeen(now);
+  return seenAsShown(prepared.outdated, now);
+}
+
+/**
+ * What a decision records: the tree the person was shown (the look the question was asked on), not the one of the look
+ * just before the write, which may be up to the time of a confirmation later; how fresh the results are now. The
+ * look before the write only refuses what grew.
+ */
+export function seenAsShown(shown: RunFreshness, now: RunFreshness): GateFreshnessSeen {
+  const seen = freshnessSeen(now);
+  if (shown.state === "no_repo" || shown.tree === undefined) return seen;
+  return { ...seen, tree: shown.tree };
 }
 
 /** Whether `now` names an outdated result `shown` did not. */

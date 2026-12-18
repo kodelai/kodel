@@ -170,7 +170,10 @@ change is taken only if it is still the version named by `change_hash`. An agent
 checks ran on files that changed since, or whose checks cannot be told to still hold ("An edit at a gate"
 below), nor one while the agent is still at work on the person's message there (a `gate_turn_started` that no
 `gate_turn` closed): that approval is refused with `GATE_OUTDATED`, by the tool and by the host, and the person decides
-it. A folder that git stops seeing in a run that stood on a tree counts as "cannot be told", not as "no repository". The waiting text offers
+it. A folder that git stops seeing in a run that stood on a tree counts as "cannot be told", not as "no repository".
+The agent's approval judges the results from the journal as kodel wrote it: every write chains the journal's lines into
+a hash kept beside the state's trusted hash (`<run>.journal`), and a journal whose chain is not that one (a line
+changed, taken out or put in) is "cannot be told". `kodel ack` accepts the journal as it is, with the state. The waiting text offers
 `pipeline_accept_change` only for a change that has a hash and was not refused.
 
 The tools work with the dialog off too (then they never wait on a form). With it on, the dialog and the

@@ -269,6 +269,25 @@ describe("s8rk an approval past outdated results", () => {
   });
 });
 
+describe("s8rk the tree a decision records", () => {
+  test("s8rk_decision_records_the_tree_the_person_was_shown", async () => {
+    const shown = outdated(TESTS);
+    const atWrite: RunFreshness = {
+      state: "outdated",
+      tree: "3".repeat(40),
+      outdated: [TESTS],
+      unknown: [],
+    };
+    const { run, written } = gateRun([shown, atWrite]);
+    const prepared = await prepareGateDecision(run, {
+      decision: "approve",
+      outdatedReason: "rename only",
+    });
+    expect((await commitGateDecision(run, prepared, undefined)).ok).toBe(true);
+    expect(written[0]?.fresh?.tree).toBe(TREE);
+  });
+});
+
 describe("s8rk a look at the results that fails", () => {
   test("s8rk_failed_look_records_unknown_and_needs_a_reason", async () => {
     // The look throws: it is not taken for "nothing to say", it is "cannot be told", and approving needs a reason.

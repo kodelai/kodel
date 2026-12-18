@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -12,7 +12,7 @@ import {
   type PipelineSpec,
   parsePipeline,
 } from "@kodel-ai/pipeline-core";
-import { freshnessSeen, LocalHost, type LocalRun } from "../src";
+import { freshnessSeen, LocalHost, type LocalRun, MemoryIntegrity } from "../src";
 
 // git is slow to start on some systems, and these tests start it many times
 setDefaultTimeout(60_000);
@@ -303,5 +303,63 @@ describe("s8rk a decision past a long list of outdated results", () => {
     const [record] = await records(host, run, "gate_decided");
     expect(record?.outdated).toHaveLength(MAX_OUTDATED_MARKS);
     expect(record?.outdated_total).toBe(MAX_OUTDATED_MARKS + 5);
+  });
+});
+
+describe("s8rk a journal changed outside kodel", () => {
+  test("s8rk_forged_settled_tree_does_not_pass_d21", async () => {
+    const integrity = new MemoryIntegrity();
+    const host = new LocalHost(STEP_THEN_GATE, { root: dir, heartbeatMs: 0, integrity });
+    const { run } = await host.start("t", {
+      history: { ...defaultHistory(), changes: { enabled: true, exclude: [], max_kb: 512 } },
+    });
+    started.push(run);
+    await writeFile(join(dir, "work.txt"), "work\n");
+    expect((await run.completeStep("write", 1)).ok).toBe(true);
+    await run.waitForRest(20_000);
+    expect((await run.freshness({ verified: true })).state).toBe("fresh");
+    // The agent edits at the gate, then rewrites the trees its checks ran on to the tree as it is now.
+    await writeFile(join(dir, "work.txt"), "edited at the gate\n");
+    const found = await run.freshness();
+    if (found.state === "no_repo" || found.tree === undefined) throw new Error("no tree");
+    expect(found.state).toBe("outdated");
+    const file = join(host.store.runDir(run.runId), "journal.jsonl");
+    const text = await readFile(file, "utf8");
+    const old = [...new Set(text.match(/"tree":"[0-9a-f]{40}"/g) ?? [])];
+    expect(old.length).toBeGreaterThan(0);
+    let forged = text;
+    for (const t of old) forged = forged.replaceAll(t, `"tree":"${found.tree}"`);
+    await writeFile(file, forged);
+    // Read as it is, the journal says fresh; read as kodel wrote it, it is not believed.
+    expect((await run.freshness()).state).toBe("fresh");
+    const verified = await run.freshness({ verified: true });
+    expect(verified.state).toBe("unknown");
+    if (verified.state !== "no_repo") expect(verified.reason).toContain("not as kodel wrote it");
+    const approved = await run.decideHuman("approve", "approved", undefined, {
+      instruction: "approve it",
+    });
+    expect(approved.ok).toBe(false);
+    if (!approved.ok) expect(approved.error.code).toBe("GATE_OUTDATED");
+    expect(await records(host, run, "gate_decided")).toEqual([]);
+    // The person decides: their approval is not held by the chain.
+    const person = await run.decideHuman("approve", "approved", "checked by hand");
+    expect(person.ok).toBe(true);
+  });
+
+  test("s8rk_journal_chain_follows_every_commit", async () => {
+    const integrity = new MemoryIntegrity();
+    const host = new LocalHost(STEP_THEN_GATE, { root: dir, heartbeatMs: 0, integrity });
+    const { run } = await host.start("t");
+    started.push(run);
+    expect((await run.completeStep("write", 1)).ok).toBe(true);
+    await run.waitForRest(20_000);
+    const chain = await host.store.journalChain(run.runId);
+    expect(integrity.hashes.get(`${run.runId}.journal`)).toBe(chain);
+    // A line appended by hand is not in it.
+    const file = join(host.store.runDir(run.runId), "journal.jsonl");
+    await writeFile(file, `${await readFile(file, "utf8")}${JSON.stringify({ event: "x" })}\n`);
+    expect(
+      await integrity.trusts(`${run.runId}.journal`, await host.store.journalChain(run.runId)),
+    ).toBe(false);
   });
 });
