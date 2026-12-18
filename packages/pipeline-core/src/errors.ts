@@ -86,6 +86,9 @@ export const ERROR_CODES = [
   "SETTINGS_WRITE_FAILED",
   "SETTINGS_NOT_ON_NODE",
   "NOTHING_TO_CHANGE",
+  "WORKSPACE_SETUP_MISSING",
+  "SANDBOX_MODE_UNAVAILABLE",
+  "WORKSPACE_MODE_CHANGED",
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];

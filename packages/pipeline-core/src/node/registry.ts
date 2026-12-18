@@ -146,6 +146,16 @@ const dockerSandboxSchema = z
 const sandboxSchema = z
   .object({
     mode: z.enum(SANDBOX_MODES),
+    /**
+     * The modes the window may choose (TASK-8K3T); absent: all. Not checked against `mode` here: a mode taken off the
+     * list must not make the whole registry unreadable while sessions run in it (`modeAllowed` checks a start).
+     */
+    available: z
+      .array(z.enum(SANDBOX_MODES))
+      .min(1)
+      .max(SANDBOX_MODES.length)
+      .refine((modes) => new Set(modes).size === modes.length, "names a mode twice")
+      .optional(),
     read_paths: z.array(sandboxPathSchema).max(64).optional(),
     write_paths: z.array(sandboxPathSchema).max(64).optional(),
     docker: dockerSandboxSchema.optional(),
@@ -449,6 +459,7 @@ const executorOf = (raw: z.infer<typeof executorSchema>): ExecutorSettings => ({
     : {
         sandbox: {
           mode: raw.sandbox.mode,
+          ...(raw.sandbox.available === undefined ? {} : { available: [...raw.sandbox.available] }),
           read_paths: [...(raw.sandbox.read_paths ?? [])],
           write_paths: [...(raw.sandbox.write_paths ?? [])],
           ...(raw.sandbox.docker === undefined
@@ -480,6 +491,9 @@ const executorText = (executor: ExecutorSettings): Record<string, unknown> => ({
     : {
         sandbox: {
           mode: executor.sandbox.mode,
+          ...(executor.sandbox.available === undefined
+            ? {}
+            : { available: [...executor.sandbox.available] }),
           ...(executor.sandbox.read_paths.length === 0
             ? {}
             : { read_paths: [...executor.sandbox.read_paths] }),
