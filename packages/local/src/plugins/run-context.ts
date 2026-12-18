@@ -35,6 +35,8 @@ export interface PluginToolCallRecord {
  */
 export type PluginRunContext = Omit<RunBinding, "plugin" | "permissions" | "narrowed"> & {
   onToolCall?: (call: PluginToolCallRecord) => Promise<void>;
+  /** The engine that drives the run (`claude`, ...): the names its agent sees the plugin's tools by (`ctx.tool`). */
+  engine?: string;
 };
 
 /** The run of a call by the step it is made on; undefined when that step is not the run's, or not open now. */
@@ -44,8 +46,8 @@ export type PluginRunResolver = (ref: ConnectorCallRun) => Promise<PluginRunCont
 export interface PluginRunSource {
   readonly runId: string;
   pinnedPipeline(): Promise<{ spec: PipelineSpec }>;
-  /** The run's status, and the branch its work is based on (the journal's `base_branch`). */
-  state(): Promise<{ status: RunStatus; baseBranch?: string }>;
+  /** The run's status, the branch its work is based on (the journal's `base_branch`) and the engine that drives it. */
+  state(): Promise<{ status: RunStatus; baseBranch?: string; driverEngine?: string }>;
   pluginRun(): Promise<{ cwd: string; task?: string; repos: RunRepoBinding[] }>;
 }
 
@@ -83,7 +85,9 @@ export function localPluginRuns(input: LocalPluginRunsInput): PluginRunResolver 
   const credential =
     input.credential ??
     (async (name: string) => (name === "github" ? await githubToken(input.base) : undefined));
-  const openState = async (ref: ConnectorCallRun): Promise<{ baseBranch?: string } | undefined> => {
+  const openState = async (
+    ref: ConnectorCallRun,
+  ): Promise<{ baseBranch?: string; driverEngine?: string } | undefined> => {
     const [state, open] = await Promise.all([input.run.state(), input.open()]);
     return state.status === "running" &&
       open.some((s) => s.slug === ref.step && s.attempt === ref.attempt)
@@ -115,6 +119,7 @@ export function localPluginRuns(input: LocalPluginRunsInput): PluginRunResolver 
         ...stepOf(spec, ref.step),
       },
       sandbox: () => sandboxOf(where.cwd),
+      ...(state.driverEngine === undefined ? {} : { engine: state.driverEngine }),
       live: () => isOpen(ref),
       credential,
       env: input.env,
