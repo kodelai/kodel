@@ -33,9 +33,11 @@ import {
 import { useClient } from "./context";
 import { openPluginWindow, PLUGIN_CHANGED_EVENT } from "./plugin-screen";
 import {
+  CONNECTORS_CHANGED_EVENT,
   GITHUB_CONNECTOR,
   githubConnectorBody,
   githubConnectorOf,
+  githubNameTaken,
   isBuiltinGithub,
 } from "./plugin-screen-model";
 import { PLAIN_TEXT } from "./prompt";
@@ -52,6 +54,8 @@ function useBusy(load: () => Promise<unknown>) {
     try {
       await work();
       await load();
+      // GitHub's "Where it works" shows the grant and the approval of its connector.
+      window.dispatchEvent(new CustomEvent(CONNECTORS_CHANGED_EVENT));
     } catch (e) {
       setError(messageOf(e));
     } finally {
@@ -157,14 +161,18 @@ export function NodeConnectorsSection(props: { project?: string }) {
                 type="button"
                 class="ws-btn"
                 id="ws-connector-github-add"
-                disabled={busy}
-                onClick={() => void act(() => api.addBuiltinConnector(githubConnectorBody(list)))}
+                disabled={busy || githubNameTaken(list)}
+                onClick={() => void act(() => api.addBuiltinConnector(githubConnectorBody()))}
               >
                 Add
               </button>
             </div>
           </div>
-          <div class="ws-cn-reach">Pull requests: the github.pr step and its tools</div>
+          <div class="ws-cn-reach">
+            {githubNameTaken(list)
+              ? "Another connector is named github: remove or rename it to add this one"
+              : "Pull requests: the github.pr step and its tools"}
+          </div>
         </div>
       ) : null}
       {list === undefined ? (

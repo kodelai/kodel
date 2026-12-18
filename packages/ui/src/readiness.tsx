@@ -49,8 +49,8 @@ const SAID: Record<ReadinessState, string> = {
 export function ReadinessScreen(props: { section?: string; project?: string; projects: string[] }) {
   const platform = usePlatform();
   const section: NodeSection = nodeSection(props.section, platform.nodeSettings !== undefined);
-  // The project a connector's "Plugin" opens its panel in: the one at hand, else the first.
-  const plugins = props.project ?? props.projects[0];
+  // The project a connector's "Plugin" opens its panel in: only the one at hand, never one picked for the person.
+  const plugins = props.project;
   return (
     <SettingsFrame
       scope="node"

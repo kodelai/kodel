@@ -359,21 +359,41 @@ export const githubConnectorOf = (
 ): NodeConnectorView | undefined =>
   list.find((c) => c.id === GITHUB_CONNECTOR && isBuiltinGithub(c)) ?? list.find(isBuiltinGithub);
 
-/** The id to add it under: `github`, unless the person keeps another connector by that name. */
-export const githubConnectorId = (list: readonly NodeConnectorView[]): string =>
-  githubConnectorOf(list)?.id ??
-  (list.some((c) => c.id === GITHUB_CONNECTOR) ? "kodel-github" : GITHUB_CONNECTOR);
+/**
+ * Whether another connector of the person holds the name `github`. The bundled GitHub is added only under that name:
+ * a step of the kind `github.pr` is served by the connector named `github`, so under another name it would serve none.
+ */
+export const githubNameTaken = (list: readonly NodeConnectorView[]): boolean =>
+  githubConnectorOf(list) === undefined && list.some((c) => c.id === GITHUB_CONNECTOR);
 
 /** What the window sends to add it: what `kodel connector add github --plugin builtin:github` writes. */
-export const githubConnectorBody = (list: readonly NodeConnectorView[]): BuiltinConnectorBody => ({
-  id: githubConnectorId(list),
+export const githubConnectorBody = (): BuiltinConnectorBody => ({
+  id: GITHUB_CONNECTOR,
   plugin: BUILTIN_GITHUB,
   title: "GitHub",
 });
 
+/** The plugin a panel opened by this id shows: the plugin of that id, else, for `github`, the bundled GitHub. */
+export const panelPluginOf = <T extends { id: string; from?: string }>(
+  plugins: readonly T[],
+  id: string,
+): T | undefined =>
+  plugins.find((x) => x.id === id) ??
+  (id === GITHUB_CONNECTOR ? plugins.find((x) => x.from === BUILTIN_GITHUB) : undefined);
+
+/** What the Task sources read to open the form that adds a source of this kind (`PENDING_SOURCE_KEY`). */
+export const pendingSource = (project: string, kind: "github") => ({ project, kind });
+
+/**
+ * A change made in the Connectors screens (a grant, a revoke, an approval): GitHub's "Where it works" reads them
+ * again.
+ */
+export const CONNECTORS_CHANGED_EVENT = "kodel:connectors-changed";
+
 /** Where the GitHub connector stands for one project. */
 export type ToolsState =
   | { kind: "none" }
+  | { kind: "taken" }
   | { kind: "unapproved"; id: string; changed: boolean }
   | { kind: "not_granted"; id: string }
   | { kind: "granted"; id: string };
@@ -383,7 +403,7 @@ export function toolsState(
   project: readonly ProjectConnectorView[],
 ): ToolsState {
   const c = githubConnectorOf(node);
-  if (c === undefined) return { kind: "none" };
+  if (c === undefined) return githubNameTaken(node) ? { kind: "taken" } : { kind: "none" };
   if (c.approval?.fits !== true)
     return { kind: "unapproved", id: c.id, changed: c.approval !== undefined };
   const granted = project.find((p) => p.id === c.id)?.facts.grant !== undefined;
@@ -428,47 +448,36 @@ export function whereItWorks(source: string | undefined, tools: ToolsState): Whe
           tone: "ok",
           actions: [{ kind: "sources", label: "Task sources →" }],
         };
-  const what = "Pull requests: the github.pr step and its tools";
-  const toolsRow: WhereRow =
-    tools.kind === "none"
-      ? {
-          key: "tools",
-          title: "Tools and steps",
-          what,
-          state: "Off",
-          tone: "wait",
-          actions: [{ kind: "tools_on", label: "Turn on" }],
-        }
-      : tools.kind === "unapproved"
-        ? {
-            key: "tools",
-            title: "Tools and steps",
-            what,
-            state: tools.changed ? "Changed, not approved" : "Not approved",
-            tone: "wait",
-            actions: [{ kind: "tools_on", label: "Approve" }],
-          }
-        : tools.kind === "not_granted"
-          ? {
-              key: "tools",
-              title: "Tools and steps",
-              what,
-              state: "Off in this project",
-              tone: "wait",
-              actions: [{ kind: "tools_on", label: "Turn on" }],
-            }
-          : {
-              key: "tools",
-              title: "Tools and steps",
-              what,
-              state: "On",
-              tone: "ok",
-              actions: [
-                { kind: "connectors", label: "Connectors →" },
-                { kind: "tools_off", label: "Turn off" },
-              ],
-            };
-  return [tasks, toolsRow];
+  return [tasks, toolsRow(tools)];
+}
+
+/** The row of the tools and steps: the connector's state for the project and what the person can do from it. */
+function toolsRow(tools: ToolsState): WhereRow {
+  const row = (state: string, tone: Tone, actions: WhereAction[]): WhereRow => ({
+    key: "tools",
+    title: "Tools and steps",
+    what: "Pull requests: the github.pr step and its tools",
+    state,
+    tone,
+    actions,
+  });
+  switch (tools.kind) {
+    case "none":
+      return row("Off", "wait", [{ kind: "tools_on", label: "Turn on" }]);
+    case "taken":
+      return row("Name github is taken", "wait", [{ kind: "connectors", label: "Connectors →" }]);
+    case "unapproved":
+      return row(tools.changed ? "Changed, not approved" : "Not approved", "wait", [
+        { kind: "tools_on", label: "Approve" },
+      ]);
+    case "not_granted":
+      return row("Off in this project", "wait", [{ kind: "tools_on", label: "Turn on" }]);
+    case "granted":
+      return row("On", "ok", [
+        { kind: "connectors", label: "Connectors →" },
+        { kind: "tools_off", label: "Turn off" },
+      ]);
+  }
 }
 
 /** The calls of the node that turning the tools on and off makes. */
@@ -491,11 +500,12 @@ export interface ToolsClient {
 export async function prepareTools(
   api: ToolsClient,
   project: string,
-  node: readonly NodeConnectorView[],
   state: ToolsState,
 ): Promise<{ id: string; probe?: ConnectorProbeView }> {
   let id: string;
-  if (state.kind === "none") id = (await api.addBuiltinConnector(githubConnectorBody(node))).id;
+  if (state.kind === "taken")
+    throw new Error("Another connector is named github: remove or rename it in Node → Connectors");
+  if (state.kind === "none") id = (await api.addBuiltinConnector(githubConnectorBody())).id;
   else id = state.id;
   if (state.kind === "none" || state.kind === "unapproved")
     return { id, probe: await api.probeConnector(id, project) };

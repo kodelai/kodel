@@ -31,6 +31,7 @@ import { useClient } from "./context";
 import { Picker } from "./picker";
 import {
   allowedKeys,
+  CONNECTORS_CHANGED_EVENT,
   canLines,
   canSignIn,
   dayWords,
@@ -40,6 +41,8 @@ import {
   GITHUB_CONNECTOR,
   type MainAction,
   offKeys,
+  panelPluginOf,
+  pendingSource,
   permissionLines,
   permissionsEditable,
   plainOptions,
@@ -83,16 +86,19 @@ export function openPluginWindow(project: string, plugin: string) {
 
 /** A change made on the plugin's screen: the Task sources of its project read their sources again. */
 export const PLUGIN_CHANGED_EVENT = "kodel:plugin-changed";
-const changed = (project: string) =>
+/** `panel`: sent by the plugin's own panel, which has read the plugin again already. */
+const changed = (project: string, from?: "panel") =>
   window.dispatchEvent(
-    new CustomEvent<{ project: string }>(PLUGIN_CHANGED_EVENT, { detail: { project } }),
+    new CustomEvent<{ project: string; from?: "panel" }>(PLUGIN_CHANGED_EVENT, {
+      detail: { project, ...(from === undefined ? {} : { from }) },
+    }),
   );
 
 /** "Turn on" of the Tasks row: the Task sources of the project open the form that adds GitHub. */
 export const ADD_SOURCE_EVENT = "kodel:add-source";
 function addGithubSource(project: string) {
   try {
-    sessionStorage.setItem(PENDING_SOURCE_KEY, JSON.stringify({ project, kind: "github" }));
+    sessionStorage.setItem(PENDING_SOURCE_KEY, JSON.stringify(pendingSource(project, "github")));
   } catch {
     // The Task sources then open on their list, without the form.
   }
@@ -128,7 +134,7 @@ export function PluginPanel(props: { project: string; plugin: string }) {
       setAuthError(undefined);
       return Promise.resolve();
     }
-    return api.pluginAuth(project, plugin).then(
+    return api.pluginAuth(project, view.id).then(
       (a) => {
         setAuth(a);
         setAuthError(undefined);
@@ -144,15 +150,11 @@ export function PluginPanel(props: { project: string; plugin: string }) {
         api.pluginDoctor(project).catch(() => undefined),
       ]);
       // The connectors' "Plugin" opens the bundled GitHub by its connector's name, whatever its source is called.
-      const found =
-        view.plugins.find((x) => x.id === plugin) ??
-        (plugin === GITHUB_CONNECTOR
-          ? view.plugins.find((x) => x.from === BUILTIN_GITHUB)
-          : undefined);
+      const found = panelPluginOf(view.plugins, plugin);
       setGone(found === undefined);
       setP(found);
       setSource(found?.source);
-      setDoctor(report?.plugins.find((x) => x.id === plugin));
+      setDoctor(found === undefined ? undefined : report?.plugins.find((x) => x.id === found.id));
       setError(undefined);
       if (found !== undefined) await readAuth(found);
     } catch (e) {
@@ -170,7 +172,8 @@ export function PluginPanel(props: { project: string; plugin: string }) {
   // A source added or removed in Task sources changes what this panel says (GitHub's "Where it works").
   useEffect(() => {
     const onChanged = (e: Event) => {
-      if ((e as CustomEvent<{ project: string }>).detail?.project === project) void load();
+      const d = (e as CustomEvent<{ project: string; from?: "panel" }>).detail;
+      if (d?.project === project && d.from !== "panel") void load();
     };
     window.addEventListener(PLUGIN_CHANGED_EVENT, onChanged);
     return () => window.removeEventListener(PLUGIN_CHANGED_EVENT, onChanged);
@@ -188,7 +191,7 @@ export function PluginPanel(props: { project: string; plugin: string }) {
   useEffect(() => {
     if (wasWaiting.current && !waiting) {
       void load();
-      changed(project);
+      changed(project, "panel");
     }
     wasWaiting.current = waiting;
   }, [waiting]);
@@ -200,7 +203,7 @@ export function PluginPanel(props: { project: string; plugin: string }) {
     try {
       await work();
       await load();
-      changed(project);
+      changed(project, "panel");
       if (after !== undefined) setDone(after);
       return undefined;
     } catch (e) {
@@ -227,7 +230,11 @@ export function PluginPanel(props: { project: string; plugin: string }) {
             </div>
           </div>
         </header>
-        <WhereItWorks project={project} source={undefined} onChanged={() => changed(project)} />
+        <WhereItWorks
+          project={project}
+          source={undefined}
+          onChanged={() => changed(project, "panel")}
+        />
       </div>
     );
   if (gone)
@@ -380,7 +387,7 @@ export function PluginPanel(props: { project: string; plugin: string }) {
         <WhereItWorks
           project={project}
           source={source ?? p.source}
-          onChanged={() => changed(project)}
+          onChanged={() => changed(project, "panel")}
         />
       ) : (
         <Section title="Where it is used" id="pp-used">
@@ -1278,6 +1285,12 @@ function WhereItWorks(props: { project: string; source: string | undefined; onCh
     setReview(undefined);
     load().catch((e) => setError(messageOf(e)));
   }, [project]);
+  // A grant, a revoke or an approval made in the Connectors screens.
+  useEffect(() => {
+    const onChanged = () => void load().catch(() => undefined);
+    window.addEventListener(CONNECTORS_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(CONNECTORS_CHANGED_EVENT, onChanged);
+  }, [project]);
   const run = async (work: () => Promise<void>) => {
     setBusy(true);
     setError(undefined);
@@ -1299,9 +1312,9 @@ function WhereItWorks(props: { project: string; source: string | undefined; onCh
     else if (a.kind === "tools_off" && tools !== undefined && tools.kind === "granted") {
       const id = tools.id;
       void run(() => turnOffTools(api, project, id).then(() => undefined));
-    } else if (a.kind === "tools_on" && tools !== undefined && node !== undefined) {
+    } else if (a.kind === "tools_on" && tools !== undefined) {
       void run(async () => {
-        const ready = await prepareTools(api, project, node, tools);
+        const ready = await prepareTools(api, project, tools);
         // Approving waits for the person to read what its code may do; a granted-only step goes on at once.
         if (ready.probe !== undefined) setReview({ id: ready.id, probe: ready.probe });
         else await finishTools(api, project, ready.id, undefined);
@@ -1388,8 +1401,12 @@ function WhereItWorks(props: { project: string; source: string | undefined; onCh
               onClick={() => {
                 const shown = review;
                 void run(async () => {
-                  await finishTools(api, project, shown.id, shown.probe);
-                  setReview(undefined);
+                  try {
+                    await finishTools(api, project, shown.id, shown.probe);
+                  } finally {
+                    // Approved, or refused (changed since it was shown): either way what was shown is gone.
+                    setReview(undefined);
+                  }
                 });
               }}
             >

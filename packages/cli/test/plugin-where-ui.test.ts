@@ -12,6 +12,9 @@ import type {
 import {
   finishTools,
   githubConnectorBody,
+  githubNameTaken,
+  panelPluginOf,
+  pendingSource,
   prepareTools,
   type ToolsClient,
   toolsState,
@@ -112,11 +115,19 @@ describe("y5r7 where the bundled GitHub works", () => {
     expect(
       row("github", [github({ approval: approved() })], [grantOf("github", "all")])[1],
     ).toEqual(["tools", "On", "connectors:Connectors → tools_off:Turn off"]);
-    // A connector of the person named `github` that is not the bundled one is not taken for it, nor overwritten.
+    // A connector of the person named `github` that is not the bundled one is not taken for it, nor overwritten,
+    // and the bundled one is not added under another name: a step `github.pr` is served only by `github`.
     const theirs = github({ entry: { transport: { kind: "http", url: "https://mcp.example" } } });
-    expect(toolsState([theirs], [])).toEqual({ kind: "none" });
-    expect(githubConnectorBody([theirs])).toEqual({
-      id: "kodel-github",
+    expect(toolsState([theirs], [])).toEqual({ kind: "taken" });
+    expect(row("github", [theirs], [])[1]).toEqual([
+      "tools",
+      "Name github is taken",
+      "connectors:Connectors →",
+    ]);
+    expect(githubNameTaken([theirs])).toBe(true);
+    expect(githubNameTaken([github()])).toBe(false);
+    expect(githubConnectorBody()).toEqual({
+      id: "github",
       plugin: "builtin:github",
       title: "GitHub",
     });
@@ -126,7 +137,7 @@ describe("y5r7 where the bundled GitHub works", () => {
     const calls: string[] = [];
     const api = fakeNode(calls);
     // From nothing: added, then what approving shows is read; nothing is approved before the person confirms.
-    const ready = await prepareTools(api, "app", [], { kind: "none" });
+    const ready = await prepareTools(api, "app", { kind: "none" });
     expect(ready).toEqual({ id: "github", probe });
     expect(calls).toEqual(["add github builtin:github", "probe github app"]);
     await finishTools(api, "app", ready.id, ready.probe);
@@ -134,7 +145,7 @@ describe("y5r7 where the bundled GitHub works", () => {
 
     // Approved already: no probe, no approval, only the grant.
     const again: string[] = [];
-    const granted = await prepareTools(fakeNode(again), "app", [github({ approval: approved() })], {
+    const granted = await prepareTools(fakeNode(again), "app", {
       kind: "not_granted",
       id: "github",
     });
@@ -144,12 +155,19 @@ describe("y5r7 where the bundled GitHub works", () => {
 
     // Changed since its approval: it is shown again, not added again.
     const changed: string[] = [];
-    await prepareTools(fakeNode(changed), "app", [github({ approval: approved(false) })], {
+    await prepareTools(fakeNode(changed), "app", {
       kind: "unapproved",
       id: "github",
       changed: true,
     });
     expect(changed).toEqual(["probe github app"]);
+
+    // The name taken by another connector: nothing is added, the person is told why.
+    const taken: string[] = [];
+    await expect(prepareTools(fakeNode(taken), "app", { kind: "taken" })).rejects.toThrow(
+      "Another connector is named github",
+    );
+    expect(taken).toEqual([]);
   });
 
   test("y5r7_turn_off_tools_revokes_grant_only", async () => {
@@ -157,5 +175,28 @@ describe("y5r7 where the bundled GitHub works", () => {
     await turnOffTools(fakeNode(calls), "app", "github");
     // The connector and its approval stay for the other projects.
     expect(calls).toEqual(["revoke app github"]);
+  });
+});
+
+describe("y5r7 GitHub's panel opened from its connector", () => {
+  test("y5r7_panel_finds_bundled_github_by_source", () => {
+    const plugins = [
+      { id: "gh", from: "builtin:github" },
+      { id: "jira", from: "/plugins/jira" },
+    ];
+    // The connector's "Plugin" opens `github`: the project's bundled GitHub, whatever its source is called, so its
+    // sign-ins and its doctor are read by that id.
+    expect(panelPluginOf(plugins, "github")?.id).toBe("gh");
+    expect(panelPluginOf(plugins, "jira")?.id).toBe("jira");
+    // A plugin of the project named `github` is itself, bundled or not.
+    expect(panelPluginOf([{ id: "github", from: "/mine" }, ...plugins], "github")?.id).toBe(
+      "github",
+    );
+    expect(panelPluginOf([{ id: "jira", from: "/plugins/jira" }], "github")).toBeUndefined();
+  });
+
+  test("y5r7_tasks_turn_on_opens_the_add_form", () => {
+    // What the Task sources read from PENDING_SOURCE_KEY to open their add form (plugins.tsx).
+    expect(pendingSource("app", "github")).toEqual({ project: "app", kind: "github" });
   });
 });
