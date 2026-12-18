@@ -95,8 +95,9 @@ Its policies (who creates tasks there, who moves them, which start on their own)
   --prefix GH`, or the folder `builtin:github` in the window's add form.
 - **The pull request of a run** (tools and the step `github.pr`): the same plugin served as a connector of the node,
   `kodel connector add github --plugin builtin:github`, approved (`kodel connector approve github`) and granted to the
-  project (`kodel connector grant github`): the person's commands. Its id is kodel's own: only the folder kodel ships
-  may take it. Then a pipeline names the step:
+  project (`kodel connector grant github`): the person's commands, or one action in the window (*Where it works* on
+  GitHub's panel, `docs/connectors.md`). Its id is kodel's own: only the folder kodel ships may take it. Then a
+  pipeline names the step:
 
   ```yaml
   - slug: pr

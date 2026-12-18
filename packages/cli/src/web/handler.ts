@@ -117,7 +117,7 @@ import {
   REF_CODE_CHARS,
   REF_NOTE_CHARS,
 } from "./ask";
-import type { NodeConnectors } from "./connectors";
+import { connectorPutBody, entryOfPutBody, type NodeConnectors } from "./connectors";
 import type { Device, DeviceStore } from "./devices";
 import { ForwardRefusal, type WebForwards } from "./forwards-api";
 import type { NodeMcpAccess } from "./mcp-access";
@@ -1018,9 +1018,6 @@ const repositoryChangeBody = z
   .object({ lazy: z.boolean().optional(), add: z.enum(["ask", "agent"]).optional() })
   .strict();
 /** A catalog entry as the window sends it; the store checks it whole (`catalogEntrySchema`). */
-const connectorPutBody = z
-  .object({ id: z.string().min(1).max(64), entry: z.record(z.unknown()) })
-  .strict();
 const connectorProbeBody = z.object({ project: z.string().min(1).max(64).optional() }).strict();
 const connectorApproveBody = z
   .object({ config: hash64, tools_hash: hash64, project: z.string().min(1).max(64).optional() })
@@ -4434,7 +4431,7 @@ export function createHandler(options: HandlerOptions): Handler {
         const body = parseStrict(connectorPutBody, request.body);
         if (!body) return bad();
         return answer(
-          await connectors.put(body.id, body.entry as never),
+          await connectors.put(body.id, entryOfPutBody(body) as never),
           `put connector ${body.id} in the node's catalog; not approved`,
         );
       }

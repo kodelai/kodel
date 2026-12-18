@@ -20,6 +20,7 @@ import type {
   AskRef,
   AskThread,
   AutostartPause,
+  BuiltinConnectorBody,
   CancelAnswer,
   CardSlot,
   ChangesData,
@@ -811,6 +812,11 @@ export function createNodeClient(options: NodeClientOptions) {
     /** Add or change a connector of the catalog; it serves nothing until approved as it stands. */
     putConnector: (id: string, entry: ConnectorEntryView) =>
       call<{ connector: NodeConnectorView }>("POST", "/v1/node/connectors", { id, entry }).then(
+        (r) => r.connector,
+      ),
+    /** Put a plugin kodel ships in the catalog by its name (`builtin:github`); approving it is a step of its own. */
+    addBuiltinConnector: (body: BuiltinConnectorBody) =>
+      call<{ connector: NodeConnectorView }>("POST", "/v1/node/connectors", body).then(
         (r) => r.connector,
       ),
     removeConnector: (id: string) =>

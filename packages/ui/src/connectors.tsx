@@ -31,6 +31,15 @@ import {
   transportLines,
 } from "./connectors-model";
 import { useClient } from "./context";
+import { openPluginWindow, PLUGIN_CHANGED_EVENT } from "./plugin-screen";
+import {
+  CONNECTORS_CHANGED_EVENT,
+  GITHUB_CONNECTOR,
+  githubConnectorBody,
+  githubConnectorOf,
+  githubNameTaken,
+  isBuiltinGithub,
+} from "./plugin-screen-model";
 import { PLAIN_TEXT } from "./prompt";
 import { pluginsHash } from "./workspace-model";
 
@@ -45,6 +54,8 @@ function useBusy(load: () => Promise<unknown>) {
     try {
       await work();
       await load();
+      // GitHub's "Where it works" shows the grant and the approval of its connector.
+      window.dispatchEvent(new CustomEvent(CONNECTORS_CHANGED_EVENT));
     } catch (e) {
       setError(messageOf(e));
     } finally {
@@ -65,7 +76,7 @@ function Badge(props: { tone: Tone; text: string }) {
 
 // ── the node's catalog ──────────────────────────────────────────────────────
 
-export function NodeConnectorsSection() {
+export function NodeConnectorsSection(props: { project?: string }) {
   const api = useClient();
   const [list, setList] = useState<NodeConnectorView[] | undefined>(undefined);
   const [secrets, setSecrets] = useState<NodeSecretView[]>([]);
@@ -83,6 +94,12 @@ export function NodeConnectorsSection() {
       if (/not_found|404/.test(messageOf(e))) setMissing(true);
       else setError(messageOf(e));
     });
+  }, []);
+  // A change made on GitHub's panel (added, approved, granted) shows here at once.
+  useEffect(() => {
+    const onChanged = () => void load().catch(() => undefined);
+    window.addEventListener(PLUGIN_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(PLUGIN_CHANGED_EVENT, onChanged);
   }, []);
   if (missing) return null;
   return (
@@ -131,18 +148,49 @@ export function NodeConnectorsSection() {
           }}
         />
       ) : null}
+      {list !== undefined && githubConnectorOf(list) === undefined ? (
+        <div class="ws-cn-card ws-cn-offer" id="ws-connector-github-offer">
+          <div class="ws-cn-row">
+            <div class="ws-cn-name">
+              <b>GitHub</b>
+              <span class="ws-cn-id">comes with Kodel</span>
+              <span class="ws-cn-kind">Own tools</span>
+            </div>
+            <div class="ws-cn-acts">
+              <button
+                type="button"
+                class="ws-btn"
+                id="ws-connector-github-add"
+                disabled={busy || githubNameTaken(list)}
+                onClick={() => void act(() => api.addBuiltinConnector(githubConnectorBody()))}
+              >
+                Add
+              </button>
+            </div>
+          </div>
+          <div class="ws-cn-reach">
+            {githubNameTaken(list)
+              ? "Another connector is named github: remove or rename it to add this one"
+              : "Pull requests: the github.pr step and its tools"}
+          </div>
+        </div>
+      ) : null}
       {list === undefined ? (
         <p class="ws-faint">Reading the connectors…</p>
-      ) : list.length === 0 ? (
-        adding ? null : (
-          <p class="ws-cn-empty" id="ws-connectors-none">
-            No connector yet.
-          </p>
-        )
-      ) : (
+      ) : list.length === 0 ? null : (
+        // With none, the GitHub that comes with Kodel above stands for the empty list.
         <div class="ws-cn-list" id="ws-connectors">
           {list.map((c) => (
-            <ConnectorCard key={c.id} connector={c} busy={busy} act={act} onError={setError} />
+            <ConnectorCard
+              key={c.id}
+              connector={c}
+              busy={busy}
+              act={act}
+              onError={setError}
+              {...(props.project !== undefined && isBuiltinGithub(c)
+                ? { plugin: props.project }
+                : {})}
+            />
           ))}
         </div>
       )}
@@ -153,6 +201,8 @@ export function NodeConnectorsSection() {
 
 function ConnectorCard(props: {
   connector: NodeConnectorView;
+  /** The project whose panel of the bundled GitHub its "Plugin" opens. */
+  plugin?: string;
   busy: boolean;
   act(work: () => Promise<unknown>): Promise<void>;
   onError(message: string | undefined): void;
@@ -205,6 +255,7 @@ function ConnectorCard(props: {
               {probing ? "Reaching it…" : needsApproval ? "Review & approve" : "Review tools"}
             </button>
           ) : null}
+          {props.plugin !== undefined ? <PluginLink project={props.plugin} /> : null}
           <button
             type="button"
             class="ws-btn ws-cn-more"
@@ -667,8 +718,17 @@ export function ProjectConnectorsSection(props: { project: string }) {
   const api = useClient();
   const { project } = props;
   const [list, setList] = useState<ProjectConnectorView[] | undefined>(undefined);
+  // Which of them is the GitHub that comes with Kodel: the project's view does not say where a plugin's code is.
+  const [github, setGithub] = useState<string | undefined>(undefined);
   const [missing, setMissing] = useState(false);
-  const load = async () => setList(await api.projectConnectors(project));
+  const load = async () => {
+    const [of, node] = await Promise.all([
+      api.projectConnectors(project),
+      api.connectors().catch(() => undefined),
+    ]);
+    setList(of);
+    setGithub(node === undefined ? undefined : githubConnectorOf(node)?.id);
+  };
   const { busy, error, setError, act } = useBusy(load);
   useEffect(() => {
     setList(undefined);
@@ -676,6 +736,14 @@ export function ProjectConnectorsSection(props: { project: string }) {
       if (/not_found|404/.test(messageOf(e))) setMissing(true);
       else setError(messageOf(e));
     });
+  }, [project]);
+  useEffect(() => {
+    const onChanged = (e: Event) => {
+      if ((e as CustomEvent<{ project: string }>).detail?.project === project)
+        void load().catch(() => undefined);
+    };
+    window.addEventListener(PLUGIN_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(PLUGIN_CHANGED_EVENT, onChanged);
   }, [project]);
   if (missing) return null;
   return (
@@ -704,6 +772,7 @@ export function ProjectConnectorsSection(props: { project: string }) {
               busy={busy}
               onGrant={(tools) => act(() => api.grantConnector(project, c.id, tools))}
               onRevoke={() => act(() => api.revokeConnector(project, c.id))}
+              {...(c.id === github ? { plugin: project } : {})}
             />
           ))}
         </div>
@@ -716,6 +785,8 @@ type GrantMode = "off" | "all" | "some";
 
 function GrantCard(props: {
   connector: ProjectConnectorView;
+  /** The project whose panel of the bundled GitHub its "Plugin" opens. */
+  plugin?: string;
   busy: boolean;
   onGrant(tools: string[] | undefined): void;
   onRevoke(): void;
@@ -751,6 +822,7 @@ function GrantCard(props: {
           </span>
         </div>
         <Badge {...badge} />
+        {props.plugin !== undefined ? <PluginLink project={props.plugin} /> : null}
         <fieldset class="ws-seg ws-cn-acts" aria-label={`Tools of ${c.id} this project may call`}>
           {(["off", "all", "some"] as const).map((m) => (
             <button
@@ -803,5 +875,19 @@ function GrantCard(props: {
         </div>
       ) : null}
     </article>
+  );
+}
+
+/** The bundled GitHub's connector opens the plugin's panel, where its tasks and its tools are turned on. */
+function PluginLink(props: { project: string }) {
+  return (
+    <button
+      type="button"
+      class="ws-btn ws-cn-plugin"
+      title="GitHub's panel: where it works in this project"
+      onClick={() => openPluginWindow(props.project, GITHUB_CONNECTOR)}
+    >
+      Plugin
+    </button>
   );
 }

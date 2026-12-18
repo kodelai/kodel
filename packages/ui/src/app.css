@@ -11875,6 +11875,26 @@ body:has(.ws.phone) {
   color: inherit;
   text-decoration: underline;
 }
+.pp-where {
+  align-items: center;
+  padding: 5px 0;
+}
+.pp-where.is-ok i {
+  background: var(--ws-done);
+}
+.pp-where.is-wait i {
+  background: var(--ws-wait);
+}
+.pp-where-state {
+  color: var(--ws-muted);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.pp-where .r {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
 .pp-link {
   background: none;
   border: 0;

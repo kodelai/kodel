@@ -49,6 +49,8 @@ const SAID: Record<ReadinessState, string> = {
 export function ReadinessScreen(props: { section?: string; project?: string; projects: string[] }) {
   const platform = usePlatform();
   const section: NodeSection = nodeSection(props.section, platform.nodeSettings !== undefined);
+  // The project a connector's "Plugin" opens its panel in: only the one at hand, never one picked for the person.
+  const plugins = props.project;
   return (
     <SettingsFrame
       scope="node"
@@ -71,7 +73,12 @@ export function ReadinessScreen(props: { section?: string; project?: string; pro
         {section === "folder" ? <NodeSettingsSection part="folder" /> : null}
         {section === "devices" ? <PairDevice /> : null}
         {section === "mcp" ? <McpAccessSection /> : null}
-        {section === "connectors" ? <NodeSettingsSection part="connectors" /> : null}
+        {section === "connectors" ? (
+          <NodeSettingsSection
+            part="connectors"
+            {...(plugins === undefined ? {} : { project: plugins })}
+          />
+        ) : null}
         {section === "manager" ? <ManagerSettingsSection /> : null}
         {section === "voice" ? <VoiceSettingsSection /> : null}
         {section === "kodel" ? <NodeUpdateSection /> : null}

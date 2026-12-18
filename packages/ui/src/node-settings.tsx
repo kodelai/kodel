@@ -14,7 +14,11 @@ import { PLAIN_TEXT } from "./prompt";
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** One section of the node's own settings: the folder clones go into, the GitHub sign-in, or its connectors. */
-export function NodeSettingsSection(props: { part: "folder" | "github" | "connectors" }) {
+export function NodeSettingsSection(props: {
+  part: "folder" | "github" | "connectors";
+  /** Where a connector's "Plugin" opens the plugin's panel. */
+  project?: string;
+}) {
   const api = useClient();
   const [settings, setSettings] = useState<NodeSettingsView | undefined>(undefined);
   const [missing, setMissing] = useState(false);
@@ -29,7 +33,10 @@ export function NodeSettingsSection(props: { part: "folder" | "github" | "connec
       live = false;
     };
   }, [props.part]);
-  if (props.part === "connectors") return <NodeConnectorsSection />;
+  if (props.part === "connectors")
+    return (
+      <NodeConnectorsSection {...(props.project === undefined ? {} : { project: props.project })} />
+    );
   if (missing)
     return (
       <p class="ws-faint">This node does not have these settings: update kodel on its machine.</p>
