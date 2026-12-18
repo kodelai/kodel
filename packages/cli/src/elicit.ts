@@ -10,7 +10,7 @@
  * a timeout, a client error, a form that does not fit, and anything that changed while the dialog
  * was open leave the run as it was, and the commands stay the way to decide.
  */
-import type { ChangeReport, PendingFound } from "@kodel-ai/local";
+import type { ChangeReport, GateFreshnessSeen, PendingFound, RunFreshness } from "@kodel-ai/local";
 import type {
   AgentDecision,
   Decision,
@@ -28,12 +28,15 @@ import {
   McpError,
 } from "@modelcontextprotocol/sdk/types.js";
 import {
+  AGENT_BUSY,
   changesFingerprint,
   describePendingChange,
   gateAttachmentsText,
   gateChangesText,
   gateCommentsText,
+  gateOutdatedText,
 } from "./decide-text";
+import { grew, lookFreshness, needsOutdatedReason, seenAsShown } from "./gate-decision";
 import { plain } from "./plain";
 
 /** One run as far as the decisions need it; `LocalRun` is one. */
@@ -51,6 +54,10 @@ export interface HumanRun {
   gateAttachments?(node: string): Promise<GateAttachments>;
   /** The commit the run's worktree is at; none without a repository or a commit. */
   head?(): Promise<string | undefined>;
+  /** Whether the run's results still stand on the files as they are now (TASK-S8RK). */
+  freshness?(): Promise<RunFreshness>;
+  /** Whether the agent is still at work on the person's message at the gate (TASK-S8RK, step 2). */
+  gateTurnBusy?(node: string, attempt: number): Promise<boolean>;
   decideHuman(
     node: string,
     decision: "approved" | "rejected",
@@ -63,6 +70,8 @@ export interface HumanRun {
     comments?: "carry" | "drop",
     /** The commit the run was at when the dialog was shown; an approval keeps it for a `merge` that names the step. */
     head?: string,
+    /** What the person was shown of the outdated results, looked at again before the write (TASK-S8RK). */
+    fresh?: GateFreshnessSeen,
   ): Promise<Decision>;
   /** `node`: which paused branch, when more than one is paused. */
   resume(node?: string): Promise<Decision & { warning?: string }>;
@@ -491,6 +500,14 @@ async function gateQuestion(
   const attachments = await run.gateAttachments?.(node);
   const shownHead = await readRunHead(run);
   const unverified = found.kind === "unavailable";
+  // What the results stand on (TASK-S8RK, D-14): an approval past outdated ones asks for the person's reason.
+  // The agent's turn on the person's message is not over: said in the dialog (TASK-S8RK, step 2).
+  const busy =
+    run.gateTurnBusy === undefined
+      ? false
+      : await run.gateTurnBusy(node, visit.attempt).catch(() => true);
+  const outdated = await lookFreshness(run);
+  const pastOutdated = needsOutdatedReason(outdated);
   const properties: Schema["properties"] = {
     decision: {
       type: "string",
@@ -500,9 +517,11 @@ async function gateQuestion(
     },
     reason: {
       type: "string",
-      title: comments
-        ? "Reason (optional: the recorded comments go back too)"
-        : "Reason (needed to reject)",
+      title: pastOutdated
+        ? "Reason (needed to reject, and to approve with outdated checks; saved to history)"
+        : comments
+          ? "Reason (optional: the recorded comments go back too)"
+          : "Reason (needed to reject)",
       maxLength: 2000,
     },
     // An approval says what becomes of the comments: nothing chooses for the person.
@@ -536,7 +555,9 @@ async function gateQuestion(
         [
           `the step "${plain(node)}" waits for your decision.`,
           prompt ? `Asked of you (step text): ${plain(prompt)}` : undefined,
+          busy ? AGENT_BUSY : undefined,
           gateChangesText(found),
+          gateOutdatedText(outdated),
           gateAttachmentsText(attachments, runId),
           comments
             ? `${gateCommentsText(boundedComments(comments), "either")}\n(The agent recorded these in your name: its wording.)`
@@ -558,6 +579,9 @@ async function gateQuestion(
       }
       if (decision === "reject" && reason === "" && !comments) {
         return { retry: "a rejection needs a reason." };
+      }
+      if (decision === "approve" && pastOutdated && reason === "") {
+        return { retry: "approving with outdated checks needs a reason; it is saved to history." };
       }
       const choice = content["comments"];
       if (decision === "approve" && comments && choice !== "carry" && choice !== "drop") {
@@ -613,6 +637,29 @@ async function gateQuestion(
         }
         head = now.head;
       }
+      // A turn the agent began on a message while the dialog was open was not said in it.
+      if (
+        decision === "approve" &&
+        !busy &&
+        run.gateTurnBusy !== undefined &&
+        (await run.gateTurnBusy(node, visit.attempt).catch(() => true))
+      ) {
+        return stale("the agent began work on a message at this gate while the dialog was open");
+      }
+      // The results as they are now: an approval is of the outdated ones the person was shown, no more.
+      let fresh: GateFreshnessSeen | undefined;
+      if (outdated !== undefined) {
+        const now = await lookFreshness(run);
+        if (now !== undefined) {
+          if (decision === "approve" && grew(outdated, now)) {
+            return stale("more results became outdated while the dialog was open");
+          }
+          if (decision === "approve" && needsOutdatedReason(now) && reason === "") {
+            return stale("whether the checks still hold could not be looked at again");
+          }
+          fresh = seenAsShown(outdated, now);
+        }
+      }
       const done = await run.decideHuman(
         node,
         decision === "approve" ? "approved" : "rejected",
@@ -627,6 +674,7 @@ async function gateQuestion(
           ? choice
           : undefined,
         head,
+        fresh,
       );
       if (!done.ok) return refusedBy(done);
       return {

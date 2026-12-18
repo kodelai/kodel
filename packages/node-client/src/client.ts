@@ -1023,6 +1023,8 @@ export function createNodeClient(options: NodeClientOptions) {
       via?: string,
       /** The commit the person was shown at the gate (40 hex digits); an approval records it for a merge. */
       head?: string,
+      /** Why the person approves past results that are outdated (TASK-S8RK); asked for with `GATE_OUTDATED`. */
+      outdatedReason?: string,
     ) =>
       call<{ flow: number; result: CheckResult }>("POST", `${run(id, project)}/decisions/check`, {
         ref,
@@ -1031,6 +1033,7 @@ export function createNodeClient(options: NodeClientOptions) {
         ...(comments === undefined ? {} : { comments }),
         ...(via === undefined ? {} : { via }),
         ...(head === undefined ? {} : { head }),
+        ...(outdatedReason === undefined ? {} : { outdated_reason: outdatedReason }),
       }),
     /** What the analyzer of `project` keeps of its Backlog (TASK-JVAR). */
     analysis: (project: string) =>

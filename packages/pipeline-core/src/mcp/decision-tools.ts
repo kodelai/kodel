@@ -98,7 +98,9 @@ export function decisionTools(
         "every step the approval leads into, `drop` deletes them; without it the approval is refused with " +
         "GATE_COMMENTS_UNDECIDED (`details.count`), and you ask the person. If the " +
         "engine could not tell what changed since the step was reached, approving needs " +
-        `\`confirm_unverified: true\`, and only if the person said to approve anyway. If ${inbox ? "manager_gate_changes lists attachments of the run, tell the person about them first; its answer" : "the waiting answer"} ` +
+        "`confirm_unverified: true`, and only if the person said to approve anyway. A gate whose checks ran on files that " +
+        "changed since, or whose checks cannot be told to still hold, is never approved here: the approval is refused with " +
+        `GATE_OUTDATED, and the person decides it themselves. If ${inbox ? "manager_gate_changes lists attachments of the run, tell the person about them first; its answer" : "the waiting answer"} ` +
         "carries `attachments_fingerprint`, an approval must send it back as it is: when an attachment was " +
         "written since, the approval is refused with the attachments as they are now (`details`), and you tell the " +
         `person what is new before they decide again. ${answer}`,

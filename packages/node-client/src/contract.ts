@@ -173,7 +173,9 @@ export type CommentsChoice = "carry" | "drop";
 /**
  * What the checks said before anything is written: the questions to ask, or why not. `code`
  * `GATE_COMMENTS_UNDECIDED`: an approval of a gate with comments (`comments` of them) that did not
- * say what becomes of them; ask the person and check again with the choice.
+ * say what becomes of them; ask the person and check again with the choice. `GATE_OUTDATED` (with
+ * `needsReason`): an approval past results that are outdated since the files changed (`outdated` names
+ * them, TASK-S8RK); ask the person for a reason and check again with it.
  */
 export type CheckResult =
   | {
@@ -190,8 +192,10 @@ export type CheckResult =
       ok: false;
       message: string;
       needsReason?: true;
-      code?: "GATE_COMMENTS_UNDECIDED";
+      code?: "GATE_COMMENTS_UNDECIDED" | "GATE_OUTDATED";
       comments?: number;
+      /** For `GATE_OUTDATED`: the outdated results, as a person names them. */
+      outdated?: string[];
     };
 
 /** What came of a write: the notice for the person. */
@@ -498,6 +502,13 @@ export interface GateDetail {
   freshness?: Freshness;
   /** For a gate: the results that no longer stand on the files as they are now, oldest first. */
   outdated?: OutdatedResult[];
+  /**
+   * For a gate that approves a commit (a `merge` stands on it, or the run opened a pull request): the files hold
+   * changes that are not in that commit, an edit at the gate left uncommitted, say (TASK-S8RK, step 2).
+   */
+  uncommitted?: true;
+  /** For a gate: an edit at it changed the files while another branch of the fork was at work (`edited_while_running`). */
+  branchesWrote?: true;
 }
 
 export type Freshness = "fresh" | "outdated" | "unknown";

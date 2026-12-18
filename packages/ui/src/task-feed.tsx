@@ -53,6 +53,7 @@ import { showFilePlace, useGateDraft } from "./gate-draft";
 import { Icon } from "./icons";
 import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
+import { OutdatedChecksPin, outdatedKeyOf } from "./outdated-pin";
 import { PLAIN_TEXT } from "./prompt";
 import { PromptBox } from "./prompt-box";
 import { QuestionPin } from "./question-answer";
@@ -287,7 +288,10 @@ function useRunFeed(runId: string, project: string) {
   const viewOf = useMemo(() => createFeedViewCache(), [hub]);
   const { feed, turns, run, start, load } = hub.state;
   const view = useMemo(() => viewOf(feed, turns), [feed, turns, viewOf]);
-  return { load, run, start, view, reload: hub.reload };
+  // Whether the agent's turn goes on, and how many have ended: what a gate shows as outdated is read once one ends.
+  const turning = turns.some((t) => t.status === "running");
+  const turnsDone = turns.length - turns.filter((t) => t.status === "running").length;
+  return { load, run, start, view, reload: hub.reload, turning, turnsDone };
 }
 
 /** Whether the technical details show, on every screen of a run at once. */
@@ -2187,8 +2191,21 @@ export function TaskFeedScreen(props: {
   const api = useClient();
   const { project, runId, data } = props;
   const { me, now } = data;
-  const { load, run, start, view, reload, live, stepsKey, agent, session, gate, stopped } =
-    useRunState(project, runId, data);
+  const {
+    load,
+    run,
+    start,
+    view,
+    reload,
+    live,
+    stepsKey,
+    agent,
+    session,
+    gate,
+    stopped,
+    turning,
+    turnsDone,
+  } = useRunState(project, runId, data);
   // The run stopped and waits for the person to go on (a step that failed too often, a stop asked for): Resume.
   const pause = session?.decisions?.find((d) => d.kind === "pause");
   // A step asks the person a question (TASK-F8Y4): answered here, and the step goes on from the answer.
@@ -2196,7 +2213,14 @@ export function TaskFeedScreen(props: {
   // What the agent records at the gate while it waits is read again as soon as its call is done, and so is the list
   // after the person took a recorded comment out.
   const [commentsTick, setCommentsTick] = useState(0);
-  const detail = useDetail(project, runId, `${stepsKey}|${reportsKey(view)}|${commentsTick}`);
+  const detail = useDetail(
+    project,
+    runId,
+    `${stepsKey}|${reportsKey(view)}|${commentsTick}|${turnsDone}`,
+  );
+  // What became outdated at the gate (TASK-S8RK): shown once the agent's turn ended, until the person dismisses it.
+  const [dismissed, setDismissed] = useState<string | undefined>();
+  const outdatedKey = outdatedKeyOf(detail);
   const known = useMemo(() => (run ? artifactsOf(run) : []), [run]);
   // The run's pull requests, named in the head: the person sees their state without opening the panel.
   const pv = useRunViews(runId, project, run === undefined ? undefined : live);
@@ -2582,27 +2606,36 @@ export function TaskFeedScreen(props: {
               onResumed={reload}
             />
           ) : gate && ref && draftKey ? (
-            <GatePin
-              key={draftKey}
-              project={project}
-              runId={runId}
-              gate={gate}
-              decision={ref}
-              draftKey={draftKey}
-              comments={gateComments}
-              onOpen={(c) => openComment(project, runId, c, look?.files, look?.artifactsSince)}
-              canDecide={me.canDecide}
-              notify={data.notify}
-              onDecided={reload}
-              onCommentsChanged={() => setCommentsTick((t) => t + 1)}
-              head={look?.head}
-              shown={
-                gateStep !== undefined &&
-                detail?.kind === "gate" &&
-                detail.node === gateStep.slug &&
-                detail.attempt === gateStep.attempt
-              }
-            />
+            <>
+              {detail?.kind === "gate" &&
+              detail.node === gate.slug &&
+              outdatedKey !== undefined &&
+              outdatedKey !== dismissed &&
+              !turning ? (
+                <OutdatedChecksPin detail={detail} onDismiss={() => setDismissed(outdatedKey)} />
+              ) : null}
+              <GatePin
+                key={draftKey}
+                project={project}
+                runId={runId}
+                gate={gate}
+                decision={ref}
+                draftKey={draftKey}
+                comments={gateComments}
+                onOpen={(c) => openComment(project, runId, c, look?.files, look?.artifactsSince)}
+                canDecide={me.canDecide}
+                notify={data.notify}
+                onDecided={reload}
+                onCommentsChanged={() => setCommentsTick((t) => t + 1)}
+                head={look?.head}
+                shown={
+                  gateStep !== undefined &&
+                  detail?.kind === "gate" &&
+                  detail.node === gateStep.slug &&
+                  detail.attempt === gateStep.attempt
+                }
+              />
+            </>
           ) : stopped && agent ? (
             <AgentPin
               step={stopped}

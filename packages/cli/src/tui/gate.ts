@@ -66,6 +66,8 @@ export interface GateRun {
   head?(): Promise<string | undefined>;
   /** Whether the results of the run still stand on the files as they are now (`LocalRun.freshness`, TASK-S8RK). */
   freshness?(): Promise<RunFreshnessFound>;
+  /** The tree of the commit the run is at, as a snapshot takes it (`LocalRun.headTree`, TASK-S8RK). */
+  headTree?(): Promise<string | undefined>;
   listAttachments?(input?: { name?: string }): Promise<AttachmentInfo[]>;
   readAttachment?(input: {
     name: string;
@@ -87,7 +89,12 @@ export interface GateRun {
 /** What `GateRun.freshness` finds; the shape of `RunFreshness` of `@kodel-ai/local`. */
 export type RunFreshnessFound =
   | { state: "no_repo" }
-  | { state: "fresh" | "outdated" | "unknown"; outdated: ResultRef[]; unknown: ResultRef[] };
+  | {
+      state: "fresh" | "outdated" | "unknown";
+      tree?: string;
+      outdated: ResultRef[];
+      unknown: ResultRef[];
+    };
 
 /** What a gate says of the freshness of the run's results; nothing without a repository. */
 export function freshnessOf(
@@ -213,6 +220,11 @@ async function build(
       waiting ? run.freshness?.().catch(() => undefined) : undefined,
     ]);
   const code = codeOf(spec, journal);
+  const uncommitted =
+    waiting !== undefined && head !== undefined
+      ? await uncommittedAt(run, spec, state, node, fresh)
+      : false;
+  const branchesWrote = waiting !== undefined && editedWhileRunning(journal, node, since);
   const outputs = await readOutputs(run, journal);
   const items = stepChecks({ spec, journal, state, now, outputs });
   const visits = visitsOf(spec, journal, reports, node, gate ? attempt : undefined, now, items);
@@ -237,7 +249,46 @@ async function build(
     ...(head === undefined ? {} : { head }),
     ...(code === undefined ? {} : { code }),
     ...freshnessOf(fresh),
+    ...(uncommitted ? { uncommitted: true as const } : {}),
+    ...(branchesWrote ? { branchesWrote: true as const } : {}),
   };
+}
+
+/**
+ * Whether a gate that approves a commit (a `merge` names it, or a `pr` step of the run ran) waits while the files
+ * hold changes that are not in the commit the run is at (TASK-S8RK, step 2). Unknown says nothing.
+ */
+async function uncommittedAt(
+  run: GateRun,
+  spec: PipelineSpec,
+  state: RunState,
+  node: string,
+  fresh: RunFreshnessFound | undefined,
+): Promise<boolean> {
+  if (run.headTree === undefined || fresh === undefined || fresh.state === "no_repo") return false;
+  if (fresh.tree === undefined) return false;
+  const approvesCommit = spec.nodes.some(
+    (n) =>
+      (n.kind === "merge" && n.params.approval === node) ||
+      (n.kind === "pr" && (state.nodes[n.slug]?.attempt ?? 0) > 0),
+  );
+  if (!approvesCommit) return false;
+  const committed = await run.headTree().catch(() => undefined);
+  return committed !== undefined && committed !== fresh.tree;
+}
+
+/** Whether an edit at the gate changed the files while another branch was at work, since the gate was reached. */
+function editedWhileRunning(
+  journal: JournalRecord[],
+  node: string,
+  since: number | undefined,
+): boolean {
+  return journal.some(
+    (r) =>
+      r.event === "edited_while_running" &&
+      r.gate === node &&
+      (since === undefined || r.ts >= since),
+  );
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
