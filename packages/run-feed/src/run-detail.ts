@@ -700,7 +700,7 @@ export function stepKey(runId: string, slug: string, attempt: number | null): st
 
 /**
  * The cards of a run for the feed, one per attempt, so a failed first attempt and a passing second both show
- * where they happened. Steps not run (pending, skipped) have no card: they are on the rail.
+ * where they happened. Steps not run (pending, skipped before they began) have no card: they are on the rail.
  */
 export function runCards(detail: RunDetail, ctx: RunContext): RunCard[] {
   const specs = specBySlug(detail);
@@ -710,7 +710,9 @@ export function runCards(detail: RunDetail, ctx: RunContext): RunCard[] {
     for (const row of rows) {
       const step = rowToStep(slug, specs.get(slug), row, ctx.sessionId);
       step.attempts = rows.length;
-      if (step.status === "pending" || step.status === "skipped") continue;
+      // A step skipped before it began is on the rail only; an attempt that began and was skipped keeps its card.
+      if (step.status === "pending" || (step.status === "skipped" && step.startedAt === undefined))
+        continue;
       const kind = step.holder?.kind;
       const active = step.status === "running" || step.status === "waiting";
       let at: string | undefined;

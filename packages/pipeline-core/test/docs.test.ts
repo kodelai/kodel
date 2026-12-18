@@ -131,6 +131,7 @@ describe("the generated reference", () => {
       allowsChecks: false,
       requiresRoutes: true,
       automaticFailures: true,
+      skippable: true,
       labels: () => ({ success: ["passed"], failure: ["failed"] }),
       begin: () => ({ needs: "engine", command: "true", expect: { exit: 0 } }),
     });

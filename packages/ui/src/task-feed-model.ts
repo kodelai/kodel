@@ -77,7 +77,9 @@ export const isAgentStep = (step: RunStep): boolean => holderLabel(step) === "ag
 export function stepCards(run: RunView): StepCard[] {
   const cards: StepCard[] = [];
   for (const step of run.steps) {
-    if (step.status === "pending" || step.status === "skipped") continue;
+    // A step skipped before it began is on the rail only; an attempt that began and was skipped (TASK-S8RK) keeps its card.
+    if (step.status === "pending" || (step.status === "skipped" && step.startedAt === undefined))
+      continue;
     const human = step.holder?.kind === "human";
     const at =
       human && !isActive(step)

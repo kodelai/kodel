@@ -16,6 +16,7 @@ import {
   systemGuardView,
 } from "@kodel-ai/local";
 import { AGENT_HUMAN_COMMANDS } from "../src/agent-commands";
+import { WORKER_DENIED_COMMANDS } from "../src/claude-worker";
 import { runCli } from "../src/cli";
 import { CONNECTOR_HUMAN_COMMANDS } from "../src/connector-commands";
 import { HUMAN_ONLY_COMMANDS, INSIDE_SESSION_REFUSAL } from "../src/human-only";
@@ -34,6 +35,7 @@ const ARGS: Record<string, string[]> = {
   ack: ["ack", RUN],
   seal: ["seal", RUN],
   "run stop": ["run", "stop", RUN],
+  "run skip": ["run", "skip", RUN, "--node", "build", "--reason", "flaky"],
   "run cancel": ["run", "cancel", RUN, "--reason", "a duplicate"],
   "run intervene": ["run", "intervene", RUN, "--reason", "fix the typo"],
   "run link": ["run", "link", RUN, "KDL-NONE"],
@@ -311,5 +313,13 @@ describe("t47 a person's commands inside an agent session", () => {
       await cli({ inside: counted, interactive: false, engine: true }, args);
     }
     expect(asked).toBe(0);
+  });
+
+  test("s8rk_every_persons_command_is_in_the_workers_deny_list", () => {
+    // A background worker's deny list refuses each command of the registry by its verb, so a command
+    // added to one list and not the other is caught here.
+    for (const command of HUMAN_ONLY_COMMANDS) {
+      expect(WORKER_DENIED_COMMANDS, command).toContain(`${command}*`);
+    }
   });
 });

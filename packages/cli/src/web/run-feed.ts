@@ -291,6 +291,8 @@ interface AttemptFact {
   checks: CheckFact[];
   gateAt?: number;
   decision?: { at: number; decision: string; reason?: string; byAgent: boolean };
+  /** A person skipped the step at a pause after this attempt (TASK-S8RK). */
+  skipped?: { at: number; reason?: string };
   firstSeq: number;
 }
 
@@ -309,6 +311,8 @@ function attemptsOf(journal: readonly JournalRecord[]): AttemptFact[] {
   const current = new Map<string, number>();
   for (const r of journal) {
     if (typeof r.node !== "string") continue;
+    // A step skipped before it was entered has no attempt of its own: it is on the rail, not in the feed.
+    if (r.event === "node_skipped" && num(r.attempt) === undefined) continue;
     const n = num(r.attempt) ?? current.get(r.node);
     if (n === undefined) continue;
     const key = `${r.node}:${n}`;
@@ -355,6 +359,12 @@ function attemptsOf(journal: readonly JournalRecord[]): AttemptFact[] {
           decision: String(r.decision ?? ""),
           ...(text(r.reason) === undefined ? {} : { reason: text(r.reason) }),
           byAgent: r.decided_by === "agent",
+        };
+        break;
+      case "node_skipped":
+        a.skipped = {
+          at: r.ts,
+          ...(text(r.reason) === undefined ? {} : { reason: text(r.reason) }),
         };
         break;
       case "node_finished":
@@ -710,23 +720,28 @@ function rowOf(
   const finished = a.finishedAt !== undefined;
   const runOver = TERMINAL_RUN.has(input.state.status);
   const paused = input.state.pauses.some((p) => p.node === a.node) && !superseded;
-  const status: RunNode["status"] = finished
-    ? a.status === "passed"
-      ? "passed"
-      : "failed"
-    : runOver
-      ? "canceled"
-      : type === "human" && a.gateAt !== undefined
-        ? "waiting"
-        : paused
-          ? "escalated"
-          : "running";
+  // A step a person skipped at a pause reads "skipped" even when its last attempt failed first (a
+  // `consecutive` or `total` pause): the skip, not the failure, closed it.
+  const skipped = a.skipped !== undefined;
+  const status: RunNode["status"] = skipped
+    ? "skipped"
+    : finished
+      ? a.status === "passed"
+        ? "passed"
+        : "failed"
+      : runOver
+        ? "canceled"
+        : type === "human" && a.gateAt !== undefined
+          ? "waiting"
+          : paused
+            ? "escalated"
+            : "running";
   const outcome: RunNode["outcome"] =
     type === "human" && a.decision
       ? a.decision.decision === "approved"
         ? "approved"
         : "rejected"
-      : finished
+      : finished && !skipped
         ? a.status === "passed"
           ? "passed"
           : "failed"
@@ -762,7 +777,13 @@ function rowOf(
     };
   }
   // A gate the person sent back is closed by its decision, not by a retry: it reads "sent back", never "failed".
-  if (failed && superseded && type !== "human") output.retried = true;
+  if (failed && superseded && type !== "human" && !skipped) output.retried = true;
+  if (a.skipped !== undefined) {
+    output.summary =
+      a.skipped.reason === undefined
+        ? "Skipped by a person."
+        : `Skipped by a person: ${a.skipped.reason}`;
+  }
 
   const holder: RunNodeHolder | null =
     type === "human"

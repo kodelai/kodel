@@ -14,6 +14,7 @@ import type {
   GateDetail,
   HandEditLook,
   Me,
+  RunSkipCheckView,
   Session,
 } from "@kodel-ai/node-client";
 import {
@@ -54,7 +55,11 @@ import { Icon } from "./icons";
 import { InterveneFlow, InterventionPin } from "./intervene";
 import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
-import { OutdatedChecksPin, outdatedKeyOf } from "./outdated-pin";
+import { defaultRerun, OutdatedChecksPin, outdatedKeyOf, type RerunPick } from "./outdated-pin";
+
+/** How often a gate's detail is read again while checks run again there. */
+const RERUN_POLL_MS = 1500;
+
 import { PLAIN_TEXT } from "./prompt";
 import { PromptBox } from "./prompt-box";
 import { QuestionPin } from "./question-answer";
@@ -1170,6 +1175,10 @@ function GatePin(props: {
   head?: string | undefined;
   /** The gate's detail is read at the attempt that waits: Approve waits for it. */
   shown: boolean;
+  /** Checks run again at the gate (TASK-S8RK): the gate is decided once they are done. */
+  rerunning?: boolean;
+  /** Runs the outdated checks again instead of approving past them ("Re-run first"). */
+  onRerunFirst?: (() => void) | undefined;
 }) {
   const flow = useGateDecide({
     ...(props.head === undefined ? {} : { head: props.head }),
@@ -1209,8 +1218,15 @@ function GatePin(props: {
               type="button"
               class="ws-btn primary"
               id="tf-gate-approve"
-              disabled={busy || cannot !== undefined || !props.shown}
-              title={cannot ?? (props.shown ? "Approve the gate" : NOT_SHOWN_YET)}
+              disabled={busy || cannot !== undefined || !props.shown || props.rerunning === true}
+              title={
+                cannot ??
+                (props.rerunning === true
+                  ? "Wait for the re-run"
+                  : props.shown
+                    ? "Approve the gate"
+                    : NOT_SHOWN_YET)
+              }
               onClick={() => flow.open("approve")}
             >
               Approve
@@ -1218,7 +1234,12 @@ function GatePin(props: {
           </span>
         )}
       </div>
-      <GateConfirm flow={flow} comments={props.comments} onOpen={props.onOpen} />
+      <GateConfirm
+        flow={flow}
+        comments={props.comments}
+        onOpen={props.onOpen}
+        {...(props.onRerunFirst === undefined ? {} : { onRerunFirst: props.onRerunFirst })}
+      />
     </div>
   );
 }
@@ -1289,12 +1310,26 @@ function PausePin(props: {
   runId: string;
   pause: DecisionRef;
   canDecide: boolean;
+  /** The node can skip a step at a pause (`kodel run skip`, TASK-S8RK). */
+  canSkip: boolean;
   notify: (text: string, ok: boolean) => void;
   onResumed: () => void;
 }) {
   const api = useClient();
   const [asked, setAsked] = useState<{ flow: number; questions: string[] } | undefined>();
   const [busy, setBusy] = useState(false);
+  const [skip, setSkip] = useState<SkipState | undefined>();
+  const askSkip = async () => {
+    setBusy(true);
+    try {
+      const check = await api.skipCheck(props.runId, { pause: props.pause.node }, props.project);
+      setSkip(check.ok ? { check, reason: "" } : { refused: check.reason });
+    } catch (e) {
+      props.notify((e as Error).message, false);
+    } finally {
+      setBusy(false);
+    }
+  };
   const ask = async () => {
     setBusy(true);
     try {
@@ -1346,10 +1381,15 @@ function PausePin(props: {
           ))}
         </ul>
       ) : null}
+      {skip && "refused" in skip ? (
+        <div class="tf-pin-why tf-bad" id="tf-skip-refused">
+          Can't skip: {skip.refused}
+        </div>
+      ) : null}
       <div class="tf-pin-acts">
         {!props.canDecide ? (
           <span class="tf-note">This device may not resume the run.</span>
-        ) : asked ? (
+        ) : skip && "check" in skip ? null : asked ? (
           <>
             <button
               type="button"
@@ -1370,16 +1410,135 @@ function PausePin(props: {
             </button>
           </>
         ) : (
-          <button
-            type="button"
-            class="ws-btn primary"
-            id="tf-resume"
-            disabled={busy}
-            onClick={() => void ask()}
-          >
-            Resume
-          </button>
+          <>
+            {props.canSkip ? (
+              <button
+                type="button"
+                class="ws-btn"
+                id="tf-skip"
+                disabled={busy}
+                onClick={() => void askSkip()}
+              >
+                Skip step…
+              </button>
+            ) : null}
+            <button
+              type="button"
+              class="ws-btn primary"
+              id="tf-resume"
+              disabled={busy}
+              onClick={() => void ask()}
+            >
+              Resume
+            </button>
+          </>
         )}
+      </div>
+      {skip && "check" in skip ? (
+        <SkipStep
+          project={props.project}
+          runId={props.runId}
+          state={skip}
+          set={setSkip}
+          notify={props.notify}
+          onSkipped={props.onResumed}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+/** Skip step at a pause (TASK-S8RK): what the step is checked, then a reason. */
+type SkipState =
+  | { check: Extract<RunSkipCheckView, { ok: true }>; reason: string; error?: string }
+  | { refused: string };
+
+/**
+ * The confirmation of a skip: the step, the person's reason (kept with the run), where the run goes next and what
+ * later stands on the step, before anything is written.
+ */
+function SkipStep(props: {
+  project: string;
+  runId: string;
+  state: Extract<SkipState, { check: unknown }>;
+  set: (state: SkipState | undefined) => void;
+  notify: (text: string, ok: boolean) => void;
+  onSkipped: () => void;
+}) {
+  const api = useClient();
+  const [busy, setBusy] = useState(false);
+  const { check, reason, error } = props.state;
+  const skip = async () => {
+    setBusy(true);
+    try {
+      const result = await api.skip(props.runId, check.flow, reason.trim(), props.project);
+      if (result.status === "refused") {
+        props.set({ ...props.state, error: result.reason });
+        return;
+      }
+      props.notify(`Skipped ${check.node}`, true);
+      props.set(undefined);
+      props.onSkipped();
+    } catch (e) {
+      props.set({ ...props.state, error: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const readers = check.readers;
+  return (
+    <div class="tf-skip" id="tf-skip-confirm">
+      <div class="tf-pin-top">
+        <b>Skip {check.node}?</b>
+      </div>
+      <label class="tf-pin-label" for="tf-skip-reason">
+        Reason (saved to history)
+      </label>
+      <textarea
+        id="tf-skip-reason"
+        class="tf-pin-text"
+        rows={2}
+        value={reason}
+        placeholder="Checked by hand"
+        {...PLAIN_TEXT}
+        onInput={(e) => props.set({ check, reason: (e.target as HTMLTextAreaElement).value })}
+      />
+      <div class="tf-pin-why">
+        Next: {check.next}.{" "}
+        {check.attachments.length > 0
+          ? `${check.node} keeps ${check.attachments.join(", ")}; no new version will come. `
+          : ""}
+        {readers.length === 0 ? `No later step depends on ${check.node}.` : "Later steps read it:"}
+      </div>
+      {readers.length > 0 ? (
+        <ul class="tf-pin-why tf-pin-q tf-skip-warn" id="tf-skip-readers">
+          {readers.map((r) => (
+            <li key={r.node}>
+              {r.node} reads {r.reads.join(", ")}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {check.pause === "stop" ? (
+        <div class="tf-pin-why" id="tf-skip-stops">
+          The run stops again after {check.node}.
+        </div>
+      ) : null}
+      {error ? <div class="tf-pin-why tf-bad">{error}</div> : null}
+      <div class="tf-pin-acts">
+        <button type="button" class="ws-btn" disabled={busy} onClick={() => props.set(undefined)}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          class="ws-btn primary"
+          id="tf-skip-go"
+          disabled={busy || reason.trim() === ""}
+          title={reason.trim() === "" ? "Say why first" : undefined}
+          onClick={() => void skip()}
+        >
+          Skip step
+        </button>
       </div>
     </div>
   );
@@ -2266,6 +2425,32 @@ export function TaskFeedScreen(props: {
   // What became outdated at the gate (TASK-S8RK): shown once the agent's turn ended, until the person dismisses it.
   const [dismissed, setDismissed] = useState<string | undefined>();
   const outdatedKey = outdatedKeyOf(detail);
+  // A re-run at the gate (TASK-S8RK, step 3): started from the pin, followed there until it ends.
+  const [rerunBusy, setRerunBusy] = useState(false);
+  const rerunning = detail?.kind === "gate" && detail.rerun?.running === true;
+  useEffect(() => {
+    if (!rerunning) return;
+    const timer = setInterval(() => setCommentsTick((t) => t + 1), RERUN_POLL_MS);
+    return () => clearInterval(timer);
+  }, [rerunning]);
+  const startRerun = async (picks: RerunPick[]) => {
+    if (detail?.kind !== "gate" || picks.length === 0) return;
+    setRerunBusy(true);
+    try {
+      const checked = await api.rerunCheck(runId, { node: detail.node, items: picks }, project);
+      if (!checked.result.ok) {
+        data.notify(checked.result.message, false);
+        return;
+      }
+      const done = await api.rerun(runId, checked.flow, project);
+      if (!done.ok) data.notify(done.message, false);
+    } catch (error) {
+      data.notify(error instanceof Error ? error.message : String(error), false);
+    } finally {
+      setRerunBusy(false);
+      setCommentsTick((t) => t + 1);
+    }
+  };
   const known = useMemo(() => (run ? artifactsOf(run) : []), [run]);
   // The run's pull requests, named in the head: the person sees their state without opening the panel.
   const pv = useRunViews(runId, project, run === undefined ? undefined : live);
@@ -2660,6 +2845,7 @@ export function TaskFeedScreen(props: {
               runId={runId}
               pause={pause}
               canDecide={me.canDecide}
+              canSkip={me.canSkip === true}
               notify={data.notify}
               onResumed={reload}
             />
@@ -2667,10 +2853,14 @@ export function TaskFeedScreen(props: {
             <>
               {detail?.kind === "gate" &&
               detail.node === gate.slug &&
-              outdatedKey !== undefined &&
-              outdatedKey !== dismissed &&
-              !turning ? (
-                <OutdatedChecksPin detail={detail} onDismiss={() => setDismissed(outdatedKey)} />
+              (rerunning ||
+                (outdatedKey !== undefined && outdatedKey !== dismissed && !turning)) ? (
+                <OutdatedChecksPin
+                  detail={detail}
+                  onDismiss={() => setDismissed(outdatedKey)}
+                  busy={rerunBusy}
+                  {...(me.canDecide ? { onRerun: (p: RerunPick[]) => void startRerun(p) } : {})}
+                />
               ) : null}
               <GatePin
                 key={draftKey}
@@ -2686,6 +2876,12 @@ export function TaskFeedScreen(props: {
                 onDecided={reload}
                 onCommentsChanged={() => setCommentsTick((t) => t + 1)}
                 head={look?.head}
+                rerunning={rerunning || rerunBusy}
+                onRerunFirst={
+                  me.canDecide && defaultRerun(detail).length > 0
+                    ? () => void startRerun(defaultRerun(detail))
+                    : undefined
+                }
                 shown={
                   gateStep !== undefined &&
                   detail?.kind === "gate" &&

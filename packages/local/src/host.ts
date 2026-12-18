@@ -62,6 +62,7 @@ import {
   type EngineOptions,
   type EngineOutcome,
   type EngineResolver,
+  type EngineSessionRecord,
   type ExecutorRecord,
   effectsOf,
   endAction,
@@ -109,6 +110,7 @@ import {
   type ProjectIdentity,
   type ProposeOutcome,
   parsePipeline,
+  planSkip,
   policyAllows,
   proposalNameProblem,
   type Question,
@@ -118,6 +120,7 @@ import {
   type RedactRule,
   type RefusedFollowUp,
   type Registry,
+  type RerunProgress,
   type ResultRef,
   type ResultReport,
   type RunEvent,
@@ -135,17 +138,24 @@ import {
   renderDeep,
   renderTemplate,
   requestedModelOf,
+  rerunnableCheck,
+  rerunnableNode,
+  rerunProgress,
   resolveMode,
   runSlug,
   type ServedSurface,
   type SessionAdapter,
   SessionError,
   type SessionStatus,
+  type SkipDependents,
   type SnapshotKey,
   START_ERROR_OUTCOME,
   type StartWorkspace,
   type StepResult,
   type SubagentsDeclaration,
+  skipDependents,
+  skipReason,
+  skipTargets,
   standingOf,
   summarizeRun,
   type TakeOutcome,
@@ -816,6 +826,31 @@ export const SNAPSHOT_DEADLINE_MS = 10_000;
  * Whether the results of a run still stand on the files as they are now (`LocalRun.freshness`, TASK-S8RK). `unknown`
  * holds the results that cannot be judged; `reason` says why the tree itself could not be taken, when it could not.
  */
+/** What a skip of a step at a pause would do (`LocalRun.skipCheck`), shown before the person confirms. */
+export type SkipCheck =
+  | {
+      ok: true;
+      node: string;
+      /** The steps the run's pauses let a person skip now. */
+      targets: string[];
+      dependents: SkipDependents;
+      /** The reason of the pause the skip lifts. */
+      pause: string;
+      /** The label the step is routed by. */
+      label: string;
+      /** The step its edge leads to. */
+      next: string;
+      /** The attempt the skip closes; absent for a step not entered yet. */
+      attempt?: number;
+    }
+  | {
+      ok: false;
+      node: string;
+      targets: string[];
+      dependents: SkipDependents;
+      error: { code: string; message: string };
+    };
+
 export type RunFreshness =
   | { state: "no_repo" }
   | {
@@ -3292,9 +3327,10 @@ export class LocalRun {
    * `outdated` (with what), `unknown` (the tree could not be taken, or a result's phase left none) or `no_repo`.
    */
   async freshness(options: { verified?: boolean } = {}): Promise<RunFreshness> {
-    const [now, read] = await Promise.all([
+    const [now, read, mark] = await Promise.all([
       this.currentTree(),
       options.verified ? this.verifiedJournal() : this.host.store.readJournal(this.runId),
+      this.rerunnableMarker(),
     ]);
     if (read === undefined) {
       // `verified`: the journal is not the one kodel wrote (a line forged, say), so nothing in it is judged.
@@ -3316,21 +3352,24 @@ export class LocalRun {
     }
     const unseen = now.kind === "unknown" ? now : lost;
     if (unseen !== undefined) {
-      // The attachments are judged without a tree; the rest cannot be.
-      const found = outdatedResults(journal, "");
-      const outdated = found.outdated.filter((r) => r.bound === "attachment");
+      // The attachments are judged without a tree; the rest cannot be. A re-run that failed is listed as it is: it
+      // does not stand on any tree.
+      const found = this.markRerunnable(outdatedResults(journal, ""), mark);
+      const outdated = found.outdated.filter((r) => r.bound === "attachment" || r.failed === true);
       return {
         state: outdated.length > 0 ? "outdated" : "unknown",
         reason: unseen.reason,
         outdated,
         unknown: [
           ...found.unknown,
-          ...[...found.fresh, ...found.outdated].filter((r) => r.bound === "tree"),
+          ...[...found.fresh, ...found.outdated].filter(
+            (r) => r.bound === "tree" && r.failed !== true,
+          ),
         ],
       };
     }
     const tree = now.kind === "tree" ? now.tree : "";
-    const found = outdatedResults(journal, tree);
+    const found = this.markRerunnable(outdatedResults(journal, tree), mark);
     return {
       state:
         found.outdated.length > 0 ? "outdated" : found.unknown.length > 0 ? "unknown" : "fresh",
@@ -3338,6 +3377,51 @@ export class LocalRun {
       outdated: found.outdated,
       unknown: found.unknown,
     };
+  }
+
+  /** Which results may run again at a gate, by the traits of their kinds in the run's pipeline (D-15). */
+  private async rerunnableMarker(): Promise<(r: ResultRef) => boolean> {
+    try {
+      const spec = await this.currentSpec();
+      const registry = this.registry;
+      return (r) => {
+        const node = spec.nodes.find((n) => n.slug === r.node);
+        if (node === undefined) return false;
+        if (r.index === undefined) return rerunnableNode(registry, node.kind);
+        const check = node.checks[r.index];
+        return check !== undefined && rerunnableCheck(registry, check.kind);
+      };
+    } catch {
+      return () => false;
+    }
+  }
+
+  private markRerunnable(
+    found: ReturnType<typeof outdatedResults>,
+    rerunnable: (r: ResultRef) => boolean,
+  ): ReturnType<typeof outdatedResults> {
+    const mark = (r: ResultRef): ResultRef => (rerunnable(r) ? { ...r, rerunnable: true } : r);
+    return {
+      outdated: found.outdated.map(mark),
+      unknown: found.unknown.map(mark),
+      fresh: found.fresh.map(mark),
+    };
+  }
+
+  /**
+   * The latest re-run at the gate the run waits at (TASK-S8RK, step 3), or none: what it ran or runs, and how each
+   * item came out. `node` names the gate when more than one waits.
+   */
+  async rerunProgress(node?: string): Promise<RerunProgress | undefined> {
+    const [state, journal] = await Promise.all([
+      this.state(),
+      this.host.store.readJournal(this.runId),
+    ]);
+    const gate = state.active.find(
+      (v) => v.phase === "human" && (node === undefined || v.node === node),
+    );
+    if (gate === undefined) return undefined;
+    return rerunProgress(journal, gate.node, gate.attempt, gate.rerun?.next);
   }
 
   /**
@@ -5019,6 +5103,14 @@ export class LocalRun {
   stop(): number {
     return this.loop.stop();
   }
+  /**
+   * The person stopped a `kodel gate rerun` (TASK-S8RK, step 3): the work of this process is stopped and the re-run at
+   * `gate` ended, what it did not finish failed, so the gate is not held by work nobody runs.
+   */
+  async stopRerun(gate: string): Promise<boolean> {
+    this.loop.stop();
+    return this.loop.endInterruptedRerun(gate, true);
+  }
 
   /** Be told of each result of work the run refused (it had moved on); a test keeps them. */
   onRefusedFollowUp(listener: (refused: RefusedFollowUp) => void): void {
@@ -5912,14 +6004,35 @@ export class LocalRun {
     }
     // The pause is over an engine step whose outcome is unknown. The person's resume is the
     // confirmation, once the session is looked up: one that still runs is stopped first.
+    const looked = await this.sessionOver(record, "resume the run");
+    if (!looked.ok) return looked;
+    const decision = await this.apply({
+      type: "resume",
+      ...(node === undefined ? {} : { node }),
+      engineSession: "cleared",
+      ...(source === undefined ? {} : { source }),
+    });
+    return looked.warning !== undefined && decision.ok
+      ? { ...decision, warning: looked.warning }
+      : decision;
+  }
+
+  /**
+   * Whether the open engine session of a paused step is over, so a person's resume or skip may clear it: one that
+   * still runs refuses, and a kodel that cannot look sessions up refuses (fail closed). `doing` names the action
+   * for the message.
+   */
+  private async sessionOver(
+    record: EngineSessionRecord,
+    doing: string,
+  ): Promise<{ ok: true; warning?: string } | { ok: false; error: KodelError }> {
     const found = await this.lookUpSession(record);
     if (found.kind === "cannot") {
-      // Fail closed: a kodel that cannot look sessions up does not take a resume as the proof.
       return {
         ok: false,
         error: new KodelError(
           "INVALID_ARGUMENTS",
-          `the outcome of "${record.node}" is unknown and this kodel cannot look its session ${record.id ?? record.name} up (it does not run engine steps); resume the run with a kodel that does`,
+          `the outcome of "${record.node}" is unknown and this kodel cannot look its session ${record.id ?? record.name} up (it does not run engine steps); ${doing} with a kodel that does`,
         ),
       };
     }
@@ -5932,15 +6045,175 @@ export class LocalRun {
         ),
       };
     }
-    const decision = await this.apply({
-      type: "resume",
-      ...(node === undefined ? {} : { node }),
-      engineSession: "cleared",
+    return found.kind === "unreadable" ? { ok: true, warning: found.warning } : { ok: true };
+  }
+
+  /**
+   * What a person's skip of `node` at a pause would do (TASK-S8RK), before they confirm: whether the step may be
+   * skipped (`planSkip`), the attempt it closes, and what later in the pipeline stands on it (`skipDependents`).
+   * Reads only.
+   */
+  async skipCheck(node: string): Promise<SkipCheck> {
+    const state = await this.state();
+    const spec = await this.currentSpec(state);
+    const planned = planSkip(state, spec, this.registry, node);
+    const dependents = skipDependents(spec, this.registry, node);
+    const targets = skipTargets(state);
+    if (!planned.ok) {
+      return {
+        ok: false,
+        node,
+        targets,
+        dependents,
+        error: { code: planned.error.code, message: planned.error.message },
+      };
+    }
+    const { plan } = planned;
+    return {
+      ok: true,
+      node,
+      targets,
+      dependents,
+      pause: plan.pause.reason,
+      label: plan.label,
+      next: plan.next,
+      ...(plan.attempt === undefined ? {} : { attempt: plan.attempt }),
+    };
+  }
+
+  /**
+   * A person skips a step at a pause (TASK-S8RK): `kodel run skip` and the node's API for a person. No agent's tool
+   * comes here. The step closes as `skipped` and the run goes on by its edge without a condition. A step whose engine
+   * session may still run is looked up first, as `resume` does.
+   */
+  async skip(
+    node: string,
+    reason: string,
+    source?: DecidedVia,
+  ): Promise<Decision & { warning?: string }> {
+    await this.assertOurs();
+    // Checked before the event is redacted: a credential in the reason refuses the write, it is not quietly masked.
+    let kept: string;
+    try {
+      kept = skipReason(reason);
+    } catch (error) {
+      if (error instanceof KodelError) return { ok: false, error };
+      throw error;
+    }
+    const state = await this.state();
+    const record = state.engineSession;
+    const event: RunEvent = {
+      type: "skip",
+      node,
+      reason: kept,
       ...(source === undefined ? {} : { source }),
-    });
-    return found.kind === "unreadable" && decision.ok
-      ? { ...decision, warning: found.warning }
+    };
+    if (record === undefined || record.node !== node) return this.apply(event);
+    const looked = await this.sessionOver(record, "skip the step");
+    if (!looked.ok) return looked;
+    const decision = await this.apply({ ...event, engineSession: "cleared" });
+    return looked.warning !== undefined && decision.ok
+      ? { ...decision, warning: looked.warning }
       : decision;
+  }
+
+  /**
+   * Runs results of the run again at the gate that waits (TASK-S8RK, step 3): a person's `kodel gate rerun` and the
+   * node's API, never an agent's tool. Checks of steps (`check_id`) and the work of command steps (no `check_id`) run
+   * on the files as they are now, one after another, in this process; the gate is not decided until they are done.
+   * `node` names the gate when more than one waits.
+   */
+  async rerun(input: {
+    node?: string;
+    items: { node: string; check_id?: string; index?: number }[];
+    source?: DecidedVia;
+  }): Promise<Decision & { gate?: string }> {
+    await this.assertOurs();
+    const state = await this.state();
+    const gates = state.active.filter((v) => v.phase === "human");
+    const gate =
+      input.node === undefined
+        ? gates.length === 1
+          ? gates[0]
+          : undefined
+        : gates.find((v) => v.node === input.node);
+    if (gate === undefined) {
+      return {
+        ok: false,
+        error: new KodelError(
+          "NOT_AT_GATE",
+          input.node !== undefined
+            ? `the run does not wait at "${input.node}"`
+            : gates.length === 0
+              ? "the run does not wait at a gate"
+              : `more than one gate waits (${gates.map((g) => `"${g.node}"`).join(", ")}); name one with --node`,
+        ),
+      };
+    }
+    // A re-run that was interrupted (its process is gone or silent) would refuse this one for good: it is ended first.
+    await this.loop.endInterruptedRerun(gate.node);
+    const decision = await this.apply({
+      type: "rerun_requested",
+      node: gate.node,
+      items: input.items,
+      ...(input.source === undefined ? {} : { source: input.source }),
+    });
+    return { ...decision, gate: gate.node };
+  }
+
+  /**
+   * Whether `rerun` would be taken now, and what it would run, without writing anything: the engine's own decision on
+   * the run as it is (the node's API asks this before the person confirms).
+   */
+  async checkRerun(input: {
+    node?: string;
+    items: { node: string; check_id?: string; index?: number }[];
+  }): Promise<
+    | { ok: true; gate: string; items: { node: string; check_id?: string; index?: number }[] }
+    | { ok: false; error: KodelError }
+  > {
+    await this.assertOurs();
+    const state = await this.state();
+    const gates = state.active.filter((v) => v.phase === "human");
+    const gate =
+      input.node === undefined
+        ? gates.length === 1
+          ? gates[0]
+          : undefined
+        : gates.find((v) => v.node === input.node);
+    if (gate === undefined) {
+      return {
+        ok: false,
+        error: new KodelError(
+          "NOT_AT_GATE",
+          input.node !== undefined
+            ? `the run does not wait at "${input.node}"`
+            : gates.length === 0
+              ? "the run does not wait at a gate"
+              : "more than one gate waits; name one",
+        ),
+      };
+    }
+    // As `rerun` does: a re-run nobody runs any more is ended, so it does not stand in the way of this one.
+    const now = (await this.loop.endInterruptedRerun(gate.node)) ? await this.state() : state;
+    const spec = await this.currentSpec(now);
+    const decision = decide(
+      spec,
+      now,
+      { type: "rerun_requested", node: gate.node, items: input.items },
+      this.host.clock(),
+      await this.host.engineFor(),
+    );
+    if (!decision.ok) return { ok: false, error: decision.error };
+    const started = decision.journal.find((r) => r.event === "rerun_started");
+    const items = Array.isArray(started?.items)
+      ? (started.items as { node: string; check_id?: string; index?: number }[]).map((i) => ({
+          node: i.node,
+          ...(i.check_id === undefined ? {} : { check_id: i.check_id }),
+          ...(i.index === undefined ? {} : { index: i.index }),
+        }))
+      : [];
+    return { ok: true, gate: gate.node, items };
   }
 
   /**

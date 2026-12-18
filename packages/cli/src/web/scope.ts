@@ -178,6 +178,12 @@ export const SCOPE = [
   { method: "POST", path: `${R}/stop`, auth: "device" },
   // A person intervenes in an agent step, or ends it (TASK-S8RK): checked and confirmed, then written.
   { method: "POST", path: `${R}/intervene`, auth: "device" },
+  // Results run again at the gate that waits (TASK-S8RK, step 3): checked, then run; a person's action.
+  { method: "POST", path: `${R}/rerun/check`, auth: "device" },
+  { method: "POST", path: `${R}/rerun`, auth: "device" },
+  // A step skipped at a pause (TASK-S8RK): what it would do and what stands on it, then the skip with a reason.
+  { method: "POST", path: `${R}/skip/check`, auth: "device" },
+  { method: "POST", path: `${R}/skip`, auth: "device" },
   // A run made without a task tied to one afterwards (TS5), and the task drafted from its history.
   { method: "GET", path: `${R}/task/draft`, auth: "device" },
   { method: "POST", path: `${R}/task`, auth: "device" },

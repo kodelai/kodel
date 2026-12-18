@@ -138,6 +138,15 @@ the agent its step back. It is `POST /v1/projects/{id}/runs/{run}/intervene` (`{
 node?}`): the first request checks and answers `confirm` with a `flow`, the same device's second one with that `flow`
 writes; `Me.canIntervene` says whether this device may. Each is a line of the server's audit log.
 
+## Skipping a step at a pause
+
+A paused run's pin has **Skip step…** beside Resume, except with `--demo` (`Me.canSkip`). It asks the node what the skip
+would do (`POST /v1/projects/{id}/runs/{run}/skip/check` with the pause's node, or with the step): the step the pause
+names, where the run goes next and the later steps that read what the step keeps. The person writes a reason and
+confirms; `POST .../skip` with the check's flow and the reason skips the step, as `kodel run skip` does (`docs/decisions.md`,
+"Skipping a step at a pause"). A flow is the same device's and run's only. Each skip is a line of the server's audit log
+with the reason, redacted.
+
 ## Starting a task and stopping an agent
 
 Three buttons act on the machine the server runs on, through the same functions as `s` in `kodel tui` and the manager's

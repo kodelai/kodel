@@ -522,7 +522,37 @@ export interface GateDetail {
   uncommitted?: true;
   /** For a gate: an edit at it changed the files while another branch of the fork was at work (`edited_while_running`). */
   branchesWrote?: true;
+  /** For a gate: the latest re-run there (TASK-S8RK, step 3), while it runs and after; absent when none ran. */
+  rerun?: GateRerunView;
 }
+
+/** A re-run at a gate: what it runs, in order, and how each item came out. The gate is not decided while it runs. */
+export interface GateRerunView {
+  running: boolean;
+  items: GateRerunItem[];
+}
+
+export interface GateRerunItem {
+  node: string;
+  /** The check's place among the step's checks; absent for the work of a command step. */
+  index?: number;
+  kind?: string;
+  check_id?: string;
+  status: "queued" | "running" | "passed" | "failed";
+  durationMs?: number;
+  /** Why it failed. */
+  reason?: string;
+  /** Another branch of the fork wrote while it ran. */
+  othersWrote?: true;
+}
+
+/** What a re-run at a gate would run, before the person confirms it (`POST …/rerun/check`). */
+export type RerunCheckView =
+  | { ok: true; gate: string; items: { node: string; check_id?: string; index?: number }[] }
+  | { ok: false; code: string; message: string };
+
+/** What came of the confirmed re-run: it started (and runs on the node), or it was refused. */
+export type RerunView = { ok: true; gate: string } | { ok: false; code: string; message: string };
 
 export type Freshness = "fresh" | "outdated" | "unknown";
 
@@ -537,6 +567,12 @@ export interface OutdatedResult {
   check_id?: string;
   /** What it stood on and changed since: the files, or a version of an attachment. */
   bound: "tree" | "attachment";
+  /** It may run again at the gate (`Re-run`): a check of the files, or a command step. */
+  rerunnable?: true;
+  /** How long it took when it last ran, so the quick ones can be offered first. */
+  durationMs?: number;
+  /** It ran again at the gate and failed there: listed whatever the files, and an approval past it takes a reason. */
+  failed?: true;
 }
 
 /** A worker of a run that `kodel serve` saw gone, as its `worker_note` says (TASK-G8KM, T-44). */
@@ -950,6 +986,8 @@ export interface Me {
   canStopRun?: boolean;
   /** Intervene in an agent step and end it (`kodel run intervene`, TASK-S8RK): off in the demo and where nothing is written. */
   canIntervene?: boolean;
+  /** Skip a step at a pause (`kodel run skip`, TASK-S8RK): off in the demo and where the server writes nothing. */
+  canSkip?: boolean;
   /** Tie a run made without a task to one afterwards (`kodel run link`, TS5): off where nothing is written. */
   canLinkTask?: boolean;
   /** Accept the state of a run changed outside kodel, as `kodel ack` does: off where nothing is written. */
@@ -992,6 +1030,41 @@ export type StartResultView =
       connectors?: { name: string; status: string }[];
     };
 /** What a stop of a run after its step did (`kodel run stop`, the page's button). */
+/**
+ * What a skip of a step at a pause would do (TASK-S8RK, `POST R/skip/check`), shown before the person confirms: the
+ * pause it lifts, and what later in the pipeline stands on the step (its attachments and the steps that read them).
+ */
+export type RunSkipCheckView =
+  | {
+      ok: true;
+      node: string;
+      /** The reason of the pause the skip lifts. */
+      pause: string;
+      /** The attempt it closes; absent for a step not entered yet. */
+      attempt?: number;
+      /** The outcome the step is routed by. */
+      label: string;
+      /** The step the run goes on to. */
+      next: string;
+      attachments: string[];
+      readers: { node: string; reads: string[] }[];
+      /** The flow the skip itself names (`POST R/skip`). */
+      flow: number;
+    }
+  | {
+      ok: false;
+      node: string;
+      code: string;
+      reason: string;
+      /** The steps the run's pauses let a person skip now. */
+      targets: string[];
+    };
+
+/** What a skip did (`POST R/skip`). */
+export type RunSkipView =
+  | { status: "skipped"; run_id: string; node: string }
+  | { status: "refused"; code: string; reason: string };
+
 export type RunStopView =
   | { status: "marked" | "stopped" | "already"; run_id: string; at: string[] }
   | { status: "refused"; code: string; reason: string };
