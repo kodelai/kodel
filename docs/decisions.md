@@ -214,6 +214,22 @@ session and without a terminal, and `node_skipped` wakes `kodel wait` and a back
 next steps get is what is there: no template gives them the skipped step's result, and a check that needs what the step
 would have made fails as it would (fail closed). The journal keeps `node_skipped` (`docs/run-formats.md`, "Skipping a step").
 
+## Skipping a step in advance
+
+A step that has not started can be marked to be skipped when the run comes to it: `kodel run skip <run> --node <slug>
+--reason <text> --mark`, or **Skip…** on a future step of the window's step rail (TASK-S8RK). Like the skip at a pause, it
+shows where the run will go instead and what later stands on the step, and asks for a confirmation. The mark is once:
+at the next entry into the step it does not start, it closes as `skipped` (`node_skipped` with `when: "marked"`) and
+the run goes on by its edge without a condition; the mark is used up, so a later entry (a rework edge back to it) runs
+the step. With the run marked to stop after its step as well, the skip goes first and the run stops after it.
+
+The same steps are refused as at a pause, at the time of the mark: a gate, a step that opens a fork, a join, a kind that
+declares it cannot be skipped, a step without exactly one edge for its first success label; and a step being worked now
+(stop the run after it and skip it at the pause). `--clear` lifts the mark (`skip_cleared`, `why: "person"`). A mark on a
+step that an accepted change of the pipeline removes goes with it (`why: "node_removed"`); one on a step that a change
+made unskippable goes when the run comes to it, and the step runs (`why: "not_skippable"`). Marking and lifting are a
+person's commands, as the skip at a pause is.
+
 ## `decisions.dialog`
 
 A client that can show a form (MCP elicitation) is asked there when a call would answer `waiting`, and

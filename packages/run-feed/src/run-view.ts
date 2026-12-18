@@ -158,6 +158,11 @@ export interface RunStep {
   statusChange?: { from?: string; to?: string; noop?: boolean };
   /** The instruction of the step for the agent. */
   taskPrompt?: string;
+  /**
+   * A person marked the step to be skipped when the run comes to it (TASK-S8RK): it will not start, and the run goes
+   * on by its edge. Only on a step that has not started, and only from a source that keeps such marks.
+   */
+  skipMark?: { reason: string };
   /** The step failed with no route for that, so the run did not fail: it stands here and waits for a person. */
   stopped?: boolean;
   /**

@@ -148,6 +148,11 @@ confirms; `POST .../skip` with the check's flow and the reason skips the step, a
 "Skipping a step at a pause"). A flow is the same device's and run's only. Each skip is a line of the server's audit log
 with the reason, redacted.
 
+A future step of the step rail has **Skip…** (`Me.canMarkSkip`): `POST .../skip/check` with `{node, mark: true}` says
+where the run will go instead and what reads the step, and `POST .../skip` with that flow and the reason marks the step
+to be skipped when the run comes to it, as `kodel run skip --mark` does. A marked step reads **Will skip** on the rail,
+with **Undo**: `POST .../skip` with `{node, clear: true}` lifts the mark. Marks and lifts are lines of the audit log.
+
 ## Starting a task and stopping an agent
 
 Three buttons act on the machine the server runs on, through the same functions as `s` in `kodel tui` and the manager's

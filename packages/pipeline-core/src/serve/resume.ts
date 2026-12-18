@@ -129,6 +129,8 @@ function decisionRecord(record: JournalRecord): DecisionMark | undefined {
     case "check_overridden":
     case "node_skipped": {
       if (record.event === "check_overridden" && record.at !== "pause") return undefined;
+      // A step marked in advance was skipped as the run came to it: that wakes nobody, the run went on by itself.
+      if (record.event === "node_skipped" && record.when === "marked") return undefined;
       const reason = text(record.reason);
       return {
         ...base,

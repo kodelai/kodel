@@ -25,6 +25,7 @@ import type {
   RunOverrideCheckView,
   RunOverrideView,
   RunSkipCheckView,
+  RunSkipMarkCheckView,
   RunSkipView,
   Session,
   TasksLoad,
@@ -105,6 +106,7 @@ const meSchema = z.object({
   canStopRun: optionalFlag,
   canOverride: optionalFlag,
   canSkip: optionalFlag,
+  canMarkSkip: optionalFlag,
   canLinkTask: optionalFlag,
   canAck: optionalFlag,
   canChat: z.boolean(),
@@ -386,6 +388,18 @@ fits<RunSkipCheckView, typeof runSkipCheckSchema>(runSkipCheckSchema, true);
 /** What a skip did (`POST /v1/projects/{id}/runs/{run}/skip`). */
 export const runSkipSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("skipped"), run_id: z.string(), node: z.string() }),
+  z.object({
+    status: z.literal("marked"),
+    run_id: z.string(),
+    node: z.string(),
+    noop: z.literal(true).optional(),
+  }),
+  z.object({
+    status: z.literal("cleared"),
+    run_id: z.string(),
+    node: z.string(),
+    noop: z.literal(true).optional(),
+  }),
   z.object({ status: z.literal("refused"), code: z.string(), reason: z.string() }),
 ]);
 fits<RunSkipView, typeof runSkipSchema>(runSkipSchema, true);
@@ -423,6 +437,21 @@ export const runOverrideSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("refused"), code: z.string(), reason: z.string() }),
 ]);
 fits<RunOverrideView, typeof runOverrideSchema>(runOverrideSchema, true);
+
+/** What a mark to skip a step in advance would do (step 6, `POST R/skip/check` with `mark: true`): the rail reads it. */
+export const runSkipMarkCheckSchema = z.discriminatedUnion("ok", [
+  z.object({
+    ok: z.literal(true),
+    node: z.string().min(1),
+    label: z.string(),
+    next: z.string(),
+    attachments: z.array(z.string()),
+    readers: z.array(z.object({ node: z.string().min(1), reads: z.array(z.string()) })),
+    flow: z.number(),
+  }),
+  z.object({ ok: z.literal(false), node: z.string(), code: z.string(), reason: z.string() }),
+]);
+fits<RunSkipMarkCheckView, typeof runSkipMarkCheckSchema>(runSkipMarkCheckSchema, true);
 
 const ok = z.object({ ok: z.literal(true) });
 

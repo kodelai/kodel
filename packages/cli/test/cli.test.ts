@@ -477,7 +477,7 @@ describe("gate", () => {
 
   test("refuses a bad decision word, an unknown run, and a run that waits for nothing", async () => {
     const id = await runAtGate();
-    expect((await cli("gate", "maybe", id)).err).toContain('"approve" or "reject"');
+    expect((await cli("gate", "maybe", id)).err).toContain('"approve", "reject" or "rerun"');
     expect((await cli("gate", "approve", "nope")).code).toBe(1);
     await cli("gate", "approve", id);
     const again = await cli("gate", "approve", id);
@@ -1404,6 +1404,61 @@ describe("wait", () => {
     expect((await wait.result).out).toBe(LINE(run.runId, 'skipped "build"'));
     const state = await run.state();
     expect(state.nodes.build?.status).toBe("skipped");
+    expect(state.active).toEqual([expect.objectContaining({ node: "ship" })]);
+  }, 30_000);
+
+  test("s8rk_run_skip_mark_and_clear", async () => {
+    await writeFile(
+      join(dir, ".kodel", "pipelines", "marked.yaml"),
+      [
+        "name: marked",
+        "nodes:",
+        "  - { slug: write, kind: agent, prompt: write it }",
+        "  - { slug: review, kind: agent, prompt: review it }",
+        "  - { slug: ship, kind: agent, prompt: ship it }",
+        "edges:",
+        "  - { from: write, to: review }",
+        "  - { from: review, to: ship }",
+        "",
+      ].join("\n"),
+    );
+    const { run } = await hostOf().start({ pipeline: "marked", task: "t", restart: false });
+    const mark = ["run", "skip", run.runId, "--node", "review", "--mark"];
+    // A reason is asked for; --mark and --clear do not go together; the step being worked is refused.
+    expect((await cli(...mark)).err).toContain("--reason");
+    expect((await cli(...mark, "--clear")).err).toContain("do not go together");
+    const working = await cli(
+      "run",
+      "skip",
+      run.runId,
+      "--node",
+      "write",
+      "--mark",
+      "--reason",
+      "x",
+    );
+    expect(working.code).toBe(1);
+    expect(working.err).toContain("being worked now");
+    // A person's command: refused without a terminal.
+    expect((await cliAs({ interactive: false }, ...mark, "--reason", "x")).code).toBe(1);
+    expect((await run.state()).skipMarks).toBeUndefined();
+
+    const marked = await cli(...mark, "--reason", "one-line fix");
+    expect(marked.code).toBe(0);
+    expect(marked.out).toContain('"review" will be skipped');
+    expect((await run.state()).skipMarks).toMatchObject([
+      { node: "review", reason: "one-line fix" },
+    ]);
+    const cleared = await cli("run", "skip", run.runId, "--node", "review", "--clear");
+    expect(cleared.code).toBe(0);
+    expect(cleared.out).toContain('"review" will run');
+    expect((await run.state()).skipMarks).toBeUndefined();
+
+    expect((await cli(...mark, "--reason", "one-line fix")).code).toBe(0);
+    await run.completeStep("write", 1);
+    await run.waitForRest(5_000);
+    const state = await run.state();
+    expect(state.nodes.review?.status).toBe("skipped");
     expect(state.active).toEqual([expect.objectContaining({ node: "ship" })]);
   }, 30_000);
 

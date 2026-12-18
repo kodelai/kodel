@@ -175,7 +175,7 @@ import { checkOverride, overrideCheckOf, overrideLine } from "./override-run";
 import { plain, UNSAFE_CODES } from "./plain";
 import { registerPluginCommands } from "./plugin-commands";
 import { registerQueueCommands } from "./queue-command";
-import { checkSkip, dependentLines, skipStep } from "./skip-run";
+import { checkSkip, checkSkipMark, dependentLines, markSkipStep, skipStep } from "./skip-run";
 import { stopRefusal, stopRunAfterStep } from "./stop-run";
 import { formatTable } from "./table";
 import {
@@ -432,7 +432,7 @@ const DECISION_EVENTS: readonly string[] = [
   "run_resumed",
   "pipeline_accepted",
   "question_answered",
-  // TASK-S8RK: a check a person overrode at a pause; the run goes on. One at a gate leaves the gate waiting (`isDecision`).
+  // TASK-S8RK: a check a person overrode at a pause; the run goes on. One at a gate leaves the gate waiting (`isDecisionRecord`).
   "check_overridden",
   // The end of a re-run at a gate the person asked for (TASK-S8RK, step 3): the gate still waits, with new results.
   "rerun_finished",
@@ -440,9 +440,15 @@ const DECISION_EVENTS: readonly string[] = [
   "node_skipped",
 ];
 
-/** Whether a journal record is a decision `kodel wait` reports: an override at a gate decides nothing. */
-const isDecision = (r: JournalRecord): boolean =>
-  DECISION_EVENTS.includes(r.event) && !(r.event === "check_overridden" && r.at === "gate");
+/**
+ * Whether a record is a person's decision `kodel wait` reports. An override at a gate decides nothing, and a step skipped
+ * because it was marked in advance is not one: the run came to it on its own (the decision was the mark, or what let the
+ * run go on).
+ */
+const isDecisionRecord = (r: JournalRecord) =>
+  DECISION_EVENTS.includes(r.event) &&
+  !(r.event === "check_overridden" && r.at === "gate") &&
+  !(r.event === "node_skipped" && r.when === "marked");
 
 /** A decision record in the words `kodel wait` prints: `approved at "plan"`, `resumed`, `change accepted`. */
 function decisionWords(record: JournalRecord): string {
@@ -511,7 +517,7 @@ async function watchRun(
   /** The last decision and whether the run is over, read when the answer is ready. */
   const closing = async (): Promise<Pick<WaitResult, "runOver" | "stopped" | "lastDecision">> => {
     const journal = await run.journal();
-    const last = journal.filter(isDecision).at(-1);
+    const last = journal.filter(isDecisionRecord).at(-1);
     const state = await run.state();
     return {
       runOver: state.status !== "running" && state.status !== "paused",
@@ -539,10 +545,11 @@ async function watchRun(
   const look = async () => {
     const journal = await run.journal();
     const resumed = journal.reduce(
-      // An override at a pause or a skip lifts it as a resume does; the step may pause again (another check, a stop mark).
+      // An override at a pause or a skip lifts it as a resume does; the step may pause again (another check, a stop
+      // mark). A step skipped by its mark when the run came to it lifted no pause: it decides nothing.
       (last, r) =>
         r.event === "run_resumed" ||
-        r.event === "node_skipped" ||
+        (r.event === "node_skipped" && r.when !== "marked") ||
         (r.event === "check_overridden" && r.at === "pause")
           ? Math.max(last, r.seq)
           : last,
@@ -625,7 +632,7 @@ async function watchRun(
   for (let rounds = 0; !done && rounds <= Math.ceil(JOURNAL_GRACE_MS / pollMs); rounds++) {
     if (rounds > 0) await pause();
     done = (await run.journal()).find(
-      (r) => r.seq > seen && (isDecision(r) || r.event === "run_finished"),
+      (r) => r.seq > seen && (isDecisionRecord(r) || r.event === "run_finished"),
     );
   }
   const at = where(now);
@@ -1897,6 +1904,17 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           return { status: "refused", code: "unknown_run", reason: "There is no such run." };
         const { warning: _warning, ...view } = await skipStep(run, node, reason, source);
         return view;
+      },
+      // Mark a step to be skipped on its next entry, or lift the mark (step 6): as `kodel run skip --mark | --clear`.
+      skipMarkCheck: async (runId, node) => {
+        const run = await h.open(runId).catch(() => undefined);
+        return run === undefined ? undefined : checkSkipMark(run, node);
+      },
+      skipMark: async (runId, node, change, source) => {
+        const run = await h.open(runId).catch(() => undefined);
+        if (!run)
+          return { status: "refused", code: "unknown_run", reason: "There is no such run." };
+        return markSkipStep(run, node, change, source);
       },
     };
     // A run made without a task, tied to one afterwards: the same engine call as `kodel run link` (TS5).
@@ -5106,32 +5124,92 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
   runGroup
     .command("skip <run>")
     .description(
-      "Skip a step at a pause: it closes as skipped and the run goes on by its edge without a condition (a person's command)",
+      "Skip a step at a pause, or mark one to be skipped when the run comes to it (--mark; --clear lifts the mark): it closes as skipped and the run goes on by its edge without a condition (a person's command)",
     )
-    .requiredOption("--node <slug>", "the step to skip: the one the pause names")
-    .requiredOption("--reason <text>", "why the step is skipped (kept in the run's history)")
-    .action(async (runId: string, opts: { node: string; reason: string }) => {
-      requireHuman();
-      const run = await openRun(await host(), runId);
-      const check = await checkSkip(run, { node: opts.node });
-      if (!check.ok) {
-        throw new UserError(
-          `run ${plain(runId)}: ${plain(check.error.message)} (${plain(check.error.code)})`,
+    .requiredOption(
+      "--node <slug>",
+      "the step to skip: the one the pause names, or with --mark any step that has not started",
+    )
+    .option("--reason <text>", "why the step is skipped (kept in the run's history)")
+    .option("--mark", "skip the step when the run next comes to it, not now (once)")
+    .option("--clear", "lift a mark set with --mark")
+    .action(
+      async (
+        runId: string,
+        opts: { node: string; reason?: string; mark?: boolean; clear?: boolean },
+      ) => {
+        requireHuman();
+        if (opts.mark === true && opts.clear === true) {
+          throw new UserError("--mark and --clear do not go together");
+        }
+        if (opts.clear !== true && (opts.reason === undefined || opts.reason.trim() === "")) {
+          throw new UserError("say why the step is skipped (--reason <text>)");
+        }
+        const reason = opts.reason ?? "";
+        const run = await openRun(await host(), runId);
+        const seenRun = await run.state();
+        const namedRun = seenRun.slug === undefined ? "" : ` (${plain(seenRun.slug)})`;
+        if (opts.clear === true) {
+          if (!(seenRun.skipMarks ?? []).some((m) => m.node === opts.node)) {
+            env.out(`${runId}: "${plain(opts.node)}" is not marked to skip\n`);
+            return;
+          }
+          await mustConfirm(
+            `Lift the mark to skip "${plain(opts.node)}" in run ${plain(runId)}${namedRun}? The step will run when the run comes to it.`,
+          );
+          const cleared = await markSkipStep(run, opts.node, { clear: true });
+          if (cleared.status === "refused") {
+            throw new UserError(
+              `run ${plain(runId)}: ${plain(cleared.reason)} (${plain(cleared.code)})`,
+            );
+          }
+          env.out(`${runId}: "${plain(opts.node)}" will run\n`);
+          return;
+        }
+        if (opts.mark === true) {
+          const marking = await checkSkipMark(run, opts.node);
+          if (!marking.ok) {
+            throw new UserError(
+              `run ${plain(runId)}: ${plain(marking.error.message)} (${plain(marking.error.code)})`,
+            );
+          }
+          if (marking.already) {
+            env.out(`${runId}: "${plain(opts.node)}" is marked to skip already\n`);
+            return;
+          }
+          const lines = dependentLines(marking).map(plain);
+          await mustConfirm(
+            `Skip "${plain(opts.node)}" when run ${plain(runId)}${namedRun} comes to it? It will not start: it closes as skipped and the run goes to "${plain(marking.next)}"; once, and kept in the run's history.${lines.length === 0 ? "" : `\n${lines.join("\n")}`}`,
+          );
+          const marked = await markSkipStep(run, opts.node, { mark: reason });
+          if (marked.status === "refused") {
+            throw new UserError(
+              `run ${plain(runId)}: ${plain(marked.reason)} (${plain(marked.code)})`,
+            );
+          }
+          env.out(`${runId}: "${plain(opts.node)}" will be skipped when the run comes to it\n`);
+          return;
+        }
+        const check = await checkSkip(run, { node: opts.node });
+        if (!check.ok) {
+          throw new UserError(
+            `run ${plain(runId)}: ${plain(check.error.message)} (${plain(check.error.code)})`,
+          );
+        }
+        const lines = dependentLines(check).map(plain);
+        await mustConfirm(
+          `Skip "${plain(opts.node)}" in run ${plain(runId)}${namedRun}? It closes as skipped and the run goes on by its edge; this is kept in the run's history.${lines.length === 0 ? "" : `\n${lines.join("\n")}`}`,
         );
-      }
-      const seen = await run.state();
-      const named = seen.slug === undefined ? "" : ` (${plain(seen.slug)})`;
-      const lines = dependentLines(check).map(plain);
-      await mustConfirm(
-        `Skip "${plain(opts.node)}" in run ${plain(runId)}${named}? It closes as skipped and the run goes on by its edge; this is kept in the run's history.${lines.length === 0 ? "" : `\n${lines.join("\n")}`}`,
-      );
-      const result = await skipStep(run, opts.node, opts.reason);
-      if (result.status === "refused") {
-        throw new UserError(`run ${plain(runId)}: ${plain(result.reason)} (${plain(result.code)})`);
-      }
-      env.out(`${runId}: skipped "${plain(opts.node)}"; ${describeRun(await run.state())}\n`);
-      if (result.warning !== undefined) env.out(`warning: ${plain(result.warning)}\n`);
-    });
+        const result = await skipStep(run, opts.node, reason);
+        if (result.status === "refused") {
+          throw new UserError(
+            `run ${plain(runId)}: ${plain(result.reason)} (${plain(result.code)})`,
+          );
+        }
+        env.out(`${runId}: skipped "${plain(opts.node)}"; ${describeRun(await run.state())}\n`);
+        if (result.warning !== undefined) env.out(`warning: ${plain(result.warning)}\n`);
+      },
+    );
 
   runGroup
     .command("override <run>")

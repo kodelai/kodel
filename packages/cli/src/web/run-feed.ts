@@ -196,6 +196,26 @@ function markAgentStopped(
   return { ...view, steps };
 }
 
+/**
+ * A step a person marked to be skipped when the run comes to it reads its mark (TASK-S8RK), whatever it did before
+ * (a step that passed is marked for its entry along a rework edge), unless it is being worked; a step on the rail that
+ * has no attempt of its own and was skipped before it started (a mark, a skip at a `stop` pause) reads `skipped`.
+ */
+function markSkips(view: RunView, state: RunState): RunView {
+  const marks = new Map((state.skipMarks ?? []).map((m) => [m.node, m.reason]));
+  if (marks.size === 0 && !Object.values(state.nodes).some((n) => n.status === "skipped")) {
+    return view;
+  }
+  const steps = view.steps.map((s) => {
+    if (s.status === "running" || s.status === "waiting") return s;
+    const reason = marks.get(s.slug);
+    if (reason !== undefined) return { ...s, skipMark: { reason } };
+    if (s.status !== "pending") return s;
+    return state.nodes[s.slug]?.status === "skipped" ? { ...s, status: "skipped" as const } : s;
+  });
+  return { ...view, steps };
+}
+
 type RecordRead = RunFeedInput["records"][number];
 
 /** An event of the feed with the place of the record it came from: what a cursor counts. */
@@ -961,7 +981,7 @@ export function buildRunFeed(input: RunFeedInput): RunFeedSnapshot {
     task: state.task,
   };
   const run = markAgentStopped(
-    markUnscanned(detailToRunView(detail, ctx), input.attachments ?? []),
+    markSkips(markUnscanned(detailToRunView(detail, ctx), input.attachments ?? []), state),
     input,
     records.at(-1),
   );

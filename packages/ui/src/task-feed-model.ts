@@ -416,6 +416,8 @@ export interface RailItem {
   current: boolean;
   /** Not started yet: nothing to scroll to. */
   todo: boolean;
+  /** A person marked the step to be skipped when the run comes to it (TASK-S8RK): the reason. */
+  skipMark?: string;
 }
 
 export function railOf(run: RunView, now: number): RailItem[] {
@@ -452,6 +454,7 @@ export function railOf(run: RunView, now: number): RailItem[] {
       meta,
       current: live && step === cur && isActive(step),
       todo: step.status === "pending",
+      ...(step.skipMark === undefined ? {} : { skipMark: step.skipMark.reason }),
     };
   });
 }
