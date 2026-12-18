@@ -13,6 +13,7 @@ import type {
   TaskState,
 } from "@kodel-ai/pipeline-core";
 import type { DecisionMark, WaitMark } from "@kodel-ai/pipeline-core/serve";
+import type { CheckItem } from "@kodel-ai/run-feed";
 
 /**
  * Where a run or a session works (RWSP): `GET /v1/projects/{id}/workspaces/{ws}`, `{ws}` being `run:<id>`,
@@ -276,6 +277,14 @@ export interface Session {
   log: string[];
 }
 
+/** `GET /v1/projects/{id}/runs/{run}/checks/{node}/{attempt}/{index}/output`: all one check printed, as kept. */
+export interface CheckOutputView {
+  text: string;
+  /** The size of the stored tail, after redaction; `truncated` says the check printed more than the node kept. */
+  bytes: number;
+  truncated: boolean;
+}
+
 /** What the engine itself found out, as opposed to what the agent says. */
 export interface CheckLine {
   node: string;
@@ -316,6 +325,8 @@ export interface Attempt {
   /** What the agent said it did; it is the agent's word, not checked. */
   summary?: string;
   checks: CheckLine[];
+  /** The checks of this try as the step's card shows them (`CheckItem`): the ones ahead and the ones not run too. */
+  items?: CheckItem[];
   decision?: { decision: string; reason?: string };
   review?: { completeness: string; findings: Finding[] };
   /** The journal records of this try, formatted. */

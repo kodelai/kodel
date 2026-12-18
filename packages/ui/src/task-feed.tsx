@@ -43,6 +43,7 @@ import {
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { agentChanged, onAgentChanged } from "./agent-events";
+import { CheckList } from "./check-card";
 import { useClient } from "./context";
 import { useDraft } from "./draft";
 import { GateCodeBlock } from "./gate-code";
@@ -932,6 +933,10 @@ function CardView(props: {
       : cardMeta(step, now);
   const id = cardIdOf(runId, step);
   const running = step.status === "running" && !stopped;
+  const checkSource = { project: props.project, runId, node: step.slug, attempt: step.attempt };
+  const checks = step.checks ?? [];
+  // While the agent works, its checks are all ahead: the list shows once the engine is on them.
+  const checksStarted = checks.some((c) => c.status !== "next");
   const calls = log.filter((e) => e.kind === "tool_call").length;
   const session =
     step.holder?.kind === "other_session" || step.holder?.kind === "delegate"
@@ -993,6 +998,15 @@ function CardView(props: {
         {props.tech ? deep : null}
       </>
     );
+  } else if ((label === "command" || label === "kodel") && checks.length > 0) {
+    body = (
+      <>
+        {/* A command step's summary is what it printed: its check shows that. */}
+        <CheckList checks={checks} source={checkSource} bare={checks.length === 1} />
+        {arts}
+        {props.tech ? deep : null}
+      </>
+    );
   } else if (label === "command" || label === "kodel") {
     const c = step.check;
     const out = tail(c?.output ?? step.output);
@@ -1029,6 +1043,7 @@ function CardView(props: {
             <Typing />
           </div>
         )}
+        {checksStarted ? <CheckList checks={checks} source={checkSource} /> : null}
       </>
     );
   } else {
@@ -1040,7 +1055,9 @@ function CardView(props: {
             The agent stopped: <span class="tf-mono">{props.agent?.state ?? "gone"}</span>
           </div>
         ) : null}
-        {step.error?.message ? <div class="tf-sum tf-bad">{step.error.message}</div> : null}
+        {step.error?.message && !checks.some((c) => c.status === "failed") ? (
+          <div class="tf-sum tf-bad">{step.error.message}</div>
+        ) : null}
         <div class="tf-metrics">
           {m?.tokens !== undefined ? (
             <span>
@@ -1065,7 +1082,7 @@ function CardView(props: {
               lines
             </span>
           ) : null}
-          {m?.checks ? (
+          {m?.checks && checks.length === 0 ? (
             <span>
               checks{" "}
               <b>
@@ -1075,6 +1092,7 @@ function CardView(props: {
           ) : null}
         </div>
         {arts}
+        {checks.length > 0 ? <CheckList checks={checks} source={checkSource} /> : null}
         <FileChips at={at} paths={props.files ?? []} />
         {log.length > 0 ? <CardLog log={log} view={view} tech={props.tech} /> : null}
         {result ? (

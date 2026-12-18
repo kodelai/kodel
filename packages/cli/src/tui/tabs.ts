@@ -26,6 +26,7 @@ import {
   projectPlace,
   versionAt,
 } from "./attachments";
+import { checkItemLines } from "./check-lines";
 import { firstCode, prepare, viewDiff } from "./diffview";
 import { sessionLine } from "./label";
 import { capLines, headOf, parseBlocking, parseCommentsCsv } from "./reasons";
@@ -901,10 +902,14 @@ function attemptResult(a: Attempt, width: number, human: boolean): string[] {
   if (a.exit !== undefined) bits.push(`exit ${a.exit}`);
   out.push(`${mark} ${bits.join(" · ")}`);
   out.push(...reasonLines(a.reason, width));
-  for (const c of a.checks) {
-    out.push(
-      `  ${c.passed ? MARK.ok : MARK.bad} ${c.label}${c.ms === undefined ? "" : dim(` ${duration(c.ms)}`)}`,
-    );
+  if (a.items?.length) {
+    out.push("", dim("Checks:"), ...checkItemLines(a.items, width));
+  } else {
+    for (const c of a.checks) {
+      out.push(
+        `  ${c.passed ? MARK.ok : MARK.bad} ${c.label}${c.ms === undefined ? "" : dim(` ${duration(c.ms)}`)}`,
+      );
+    }
   }
   if (a.summary) {
     out.push("", dim("The agent says (not verified):"));

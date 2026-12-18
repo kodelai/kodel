@@ -12158,3 +12158,227 @@ a.tf-pr:hover {
   color: var(--ws-muted);
   cursor: pointer;
 }
+
+/* The card of a check (check-card.tsx): one component for a check of an agent's step, a command step and the step
+   page. The colors follow the workspace's where the card sits in it, the page's elsewhere. */
+.ck-list {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+  min-width: 0;
+}
+.ck-list-h {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.ck-list-h .tf-rh {
+  margin: 0;
+}
+.ck {
+  --ck-line: var(--ws-line, var(--line));
+  --ck-ok: var(--ws-done, var(--ok));
+  --ck-bad: var(--ws-fail, var(--bad));
+  --ck-run: var(--ws-run, var(--run));
+  --ck-wait: var(--ws-wait, var(--wait));
+  --ck-muted: var(--ws-muted, var(--muted));
+  --ck-faint: var(--ws-faint, var(--faint));
+  border: 1px solid var(--ck-line);
+  border-radius: 8px;
+  background: var(--ws-bg, var(--raised));
+  overflow: hidden;
+  min-width: 0;
+}
+.ck.ck-failed {
+  border-color: color-mix(in srgb, var(--ck-bad) 40%, var(--ck-line));
+}
+.ck.ck-running {
+  border-color: color-mix(in srgb, var(--ck-run) 40%, var(--ck-line));
+}
+.ck.ck-outdated,
+.ck.ck-overridden {
+  border-color: color-mix(in srgb, var(--ck-wait) 40%, var(--ck-line));
+}
+.ck-h {
+  display: grid;
+  grid-template-columns: 12px 16px minmax(0, 1fr) auto auto;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  padding: 7px 10px;
+  background: none;
+  border: 0;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
+}
+.ck-h:disabled {
+  cursor: default;
+  color: inherit;
+}
+.ck-chev {
+  color: var(--ck-faint);
+  font-size: 9px;
+  transition: transform 0.15s;
+}
+.ck.open .ck-chev {
+  transform: rotate(90deg);
+}
+.ck-ic {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+.ck-ic-passed {
+  background: var(--ck-ok);
+  color: var(--ws-bg, #fff);
+}
+.ck-ic-failed {
+  background: var(--ck-bad);
+  color: var(--ws-bg, #fff);
+}
+.ck-ic-overridden,
+.ck-ic-outdated {
+  background: color-mix(in srgb, var(--ck-wait) 20%, transparent);
+  color: var(--ck-wait);
+}
+.ck-ic-next,
+.ck-ic-not_run {
+  border: 1.5px dashed var(--ck-faint);
+}
+.ck-ic-running {
+  border: 2px solid color-mix(in srgb, var(--ck-run) 30%, transparent);
+  border-top-color: var(--ck-run);
+  animation: ck-spin 0.9s linear infinite;
+}
+@keyframes ck-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ck-ic-running {
+    animation: none;
+  }
+  .ck-chev {
+    transition: none;
+  }
+}
+.ck-nm {
+  min-width: 0;
+  font-size: 14px;
+}
+.ck-nm small {
+  display: block;
+  color: var(--ck-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.ck-tm {
+  font-size: 12px;
+  color: var(--ck-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.ck-badge {
+  font-size: 12px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  white-space: nowrap;
+  color: var(--ck-muted);
+  background: color-mix(in srgb, var(--ck-muted) 12%, transparent);
+}
+.ck-b-passed {
+  color: var(--ck-ok);
+  background: color-mix(in srgb, var(--ck-ok) 14%, transparent);
+}
+.ck-b-failed {
+  color: var(--ck-bad);
+  background: color-mix(in srgb, var(--ck-bad) 14%, transparent);
+}
+.ck-b-running {
+  color: var(--ck-run);
+  background: color-mix(in srgb, var(--ck-run) 14%, transparent);
+}
+.ck-b-overridden,
+.ck-b-outdated {
+  color: var(--ck-wait);
+  background: color-mix(in srgb, var(--ck-wait) 14%, transparent);
+}
+.ck-b {
+  border-top: 1px solid var(--ck-line);
+  padding: 8px 12px 10px 46px;
+  font-size: 13px;
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.ck-why {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ck-why.bad {
+  color: var(--ck-bad);
+}
+.ck-kv {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  color: var(--ck-muted);
+  font-size: 12px;
+}
+.ck-cmd {
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.ck-rounds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+}
+.ck-rounds span {
+  padding: 0 6px;
+  border-radius: 8px;
+  color: var(--ck-muted);
+  background: color-mix(in srgb, var(--ck-muted) 12%, transparent);
+}
+.ck-rounds span.bad {
+  color: var(--ck-bad);
+  background: color-mix(in srgb, var(--ck-bad) 12%, transparent);
+}
+.ck-rounds span.ok {
+  color: var(--ck-ok);
+  background: color-mix(in srgb, var(--ck-ok) 12%, transparent);
+}
+.ck-rounds span.cur {
+  color: var(--ck-run);
+  background: color-mix(in srgb, var(--ck-run) 12%, transparent);
+}
+.ck-out {
+  margin: 0;
+  padding: 8px 10px;
+  background: var(--ws-side, var(--band));
+  border: 1px solid var(--ck-line);
+  border-radius: 6px;
+  font: 11.5px / 1.45 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 180px;
+  overflow: auto;
+}
+.ck-out.full {
+  max-height: 480px;
+}
+.ck-acts {
+  display: flex;
+  gap: 8px;
+}
