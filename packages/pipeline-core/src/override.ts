@@ -136,7 +136,52 @@ export type OverridePlan =
       index: number;
       /** The attempt of the step the result is of. */
       attempt: number;
+      /** The attempt of the gate's visit. */
+      gate_attempt: number;
     };
+
+/**
+ * What the person saw when they asked to override (TASK-S8RK): where the run waited and the attempt whose result it
+ * was. An override is applied only while the run still waits there for that attempt; otherwise it is refused
+ * (`OVERRIDE_STALE`), so a confirmation never waives a failure the person was not shown.
+ */
+export interface OverridePin {
+  at: "pause" | "gate";
+  /** The attempt of the step whose result is overridden. */
+  attempt: number;
+  /** At a pause: its reason. */
+  pause?: string;
+  /** At a gate: the gate and the attempt of its visit. */
+  gate?: string;
+  gate_attempt?: number;
+}
+
+/** The pin of a plan: what a host shows the person, and gives back with the override. */
+export function overridePinOf(plan: OverridePlan): OverridePin {
+  return plan.at === "pause"
+    ? { at: "pause", attempt: plan.attempt, pause: plan.pause.reason }
+    : { at: "gate", attempt: plan.attempt, gate: plan.gate, gate_attempt: plan.gate_attempt };
+}
+
+/** Why `plan` is not the override the person saw (`pin`), or undefined when it is. */
+export function staleOverride(plan: OverridePlan, pin: OverridePin): KodelError | undefined {
+  const now = overridePinOf(plan);
+  const same =
+    now.at === pin.at &&
+    now.attempt === pin.attempt &&
+    now.pause === pin.pause &&
+    now.gate === pin.gate &&
+    (pin.gate_attempt === undefined || now.gate_attempt === pin.gate_attempt);
+  if (same) return undefined;
+  const where = (p: OverridePin) =>
+    p.at === "pause"
+      ? `a ${p.pause ?? ""} pause after attempt ${p.attempt}`
+      : `the gate "${p.gate ?? ""}" with the result of attempt ${p.attempt}`;
+  return new KodelError(
+    "OVERRIDE_STALE",
+    `the run moved on since you looked: you saw ${where(pin)}, it now waits at ${where(now)}; look again`,
+  );
+}
 
 const refuse = (message: string, valid?: string[]) =>
   new KodelError(
@@ -205,6 +250,7 @@ export function planOverride(
       check_id: checkId,
       index,
       attempt: run.attempt,
+      gate_attempt: gate.attempt,
     },
   };
 }

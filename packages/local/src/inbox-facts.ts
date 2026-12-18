@@ -263,7 +263,7 @@ export async function openRunFacts(
       ...(target === undefined
         ? {}
         : {
-            override_command: `kodel run override ${runId} --check ${target.check_id} --reason "<why>"`,
+            override_command: `kodel run override ${runId} --check '${target.check_id}' --reason "<why>"`,
           }),
       part: "runs" as const,
     };

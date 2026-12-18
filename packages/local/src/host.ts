@@ -99,9 +99,11 @@ import {
   type OpenPullRequest,
   type OutdatedMark,
   type OutputRef,
+  type OverridePin,
   onlyForeignInVisit,
   outdatedMarkOf,
   outdatedResults,
+  overridePinOf,
   overrideReason,
   overrideTargets,
   type PendingChange,
@@ -150,6 +152,7 @@ import {
   type StepResult,
   type SubagentsDeclaration,
   stableJson,
+  staleOverride,
   standingOf,
   summarizeRun,
   type TakeOutcome,
@@ -827,6 +830,8 @@ export type OverrideCheck =
       /** At a pause: its reason. At a gate: the gate. */
       pause?: string;
       gate?: string;
+      /** What the person is shown, given back with the override: a run that moved on since refuses it. */
+      pin: OverridePin;
       /** The checks the run's pauses let a person override now. */
       targets: string[];
     }
@@ -5857,28 +5862,18 @@ export class LocalRun {
     const state = await this.state();
     const spec = await this.currentSpec(state);
     const targets = overrideTargets(state, spec);
-    const refused = (code: string, message: string): OverrideCheck => ({
+    const refused = (error: KodelError): OverrideCheck => ({
       ok: false,
       check,
       targets,
-      error: { code, message },
+      error: { code: error.code, message: error.message },
     });
     const planned = planOverride(state, spec, check);
-    if (!planned.ok) return refused(planned.error.code, planned.error.message);
+    if (!planned.ok) return refused(planned.error);
     const { plan } = planned;
     if (plan.at === "gate") {
-      const found = await this.freshness();
-      const named = (r: ResultRef) => r.node === plan.node && r.check_id === check;
-      if (found.state !== "no_repo" && found.overridden?.some(named)) {
-        return refused("INVALID_ARGUMENTS", `"${check}" is overridden already`);
-      }
-      const waived = found.state !== "no_repo" && [...found.outdated, ...found.unknown].some(named);
-      if (!waived) {
-        return refused(
-          "INVALID_ARGUMENTS",
-          `the result of "${check}" still stands on the files as they are; there is nothing to override at the gate`,
-        );
-      }
+      const notWaived = await this.gateOverrideRefused(check, plan.node, plan.index);
+      if (notWaived !== undefined) return refused(notWaived);
     }
     return {
       ok: true,
@@ -5887,16 +5882,54 @@ export class LocalRun {
       attempt: plan.attempt,
       at: plan.at,
       ...(plan.at === "gate" ? { gate: plan.gate } : { pause: plan.pause.reason }),
+      pin: overridePinOf(plan),
       targets,
     };
+  }
+
+  /**
+   * Why a gate does not let a person override `check` of `node`: its result is overridden already, or it still stands
+   * on the files as they are (a fresh result is nothing to override). Undefined: it may be overridden.
+   */
+  private async gateOverrideRefused(
+    check: string,
+    node: string,
+    index: number,
+  ): Promise<KodelError | undefined> {
+    const found = await this.freshness();
+    const named = (r: ResultRef) => r.node === node && r.check_id === check;
+    if (found.state !== "no_repo" && found.overridden?.some(named)) {
+      return new KodelError("INVALID_ARGUMENTS", `"${check}" is overridden already`);
+    }
+    const waivable = found.state === "no_repo" ? [] : [...found.outdated, ...found.unknown];
+    if (waivable.some(named)) return undefined;
+    // A result recorded without its check's id (by an older engine) cannot be named by an override, which is kept by
+    // that id: it is said plainly rather than as a result that still stands.
+    if (waivable.some((r) => r.node === node && r.index === index && r.check_id === undefined)) {
+      return new KodelError(
+        "INVALID_ARGUMENTS",
+        `the result of "${check}" was recorded without its check's id and cannot be overridden; approve past it with a reason, or run the checks again`,
+      );
+    }
+    return new KodelError(
+      "INVALID_ARGUMENTS",
+      `the result of "${check}" still stands on the files as they are; there is nothing to override at the gate`,
+    );
   }
 
   /**
    * A person overrides a check (TASK-S8RK, step 4): `kodel run override` and the node's API for a person. No agent's
    * tool comes here, and the engine refuses an override that names an agent. At a pause the checks go on after the
    * overridden one when the files are as its phase left them, otherwise from the first; at a gate the route stays.
+   * `expect`: what the person was shown (`overrideCheck`'s `pin`); without it, what this call looks at first. Either
+   * way the override is of that attempt at that pause or gate, checked again under the run's lock (`OVERRIDE_STALE`).
    */
-  async override(check: string, reason: string, source?: DecidedVia): Promise<Decision> {
+  async override(
+    check: string,
+    reason: string,
+    source?: DecidedVia,
+    expect?: OverridePin,
+  ): Promise<Decision> {
     await this.assertOurs();
     // Checked before the event is redacted: a credential in the reason refuses the write, it is not quietly masked.
     let kept: string;
@@ -5913,26 +5946,43 @@ export class LocalRun {
         error: new KodelError(looked.error.code as ErrorCode, looked.error.message),
       };
     }
+    const pin = expect ?? looked.pin;
     const now = await this.currentTree().catch(() => ({ kind: "unknown" as const }));
     const tree = now.kind === "tree" ? now.tree : undefined;
     let resumeAfter = false;
-    if (looked.at === "pause" && tree !== undefined) {
+    if (pin.at === "pause" && tree !== undefined) {
       // The tree the failed check's phase ended on: the files have not changed since, so the checks before it stand.
       const journal = await this.host.store.readJournal(this.runId);
       const settled = journal.findLast(
-        (r) =>
-          r.event === "checks_settled" && r.node === looked.node && r.attempt === looked.attempt,
+        (r) => r.event === "checks_settled" && r.node === looked.node && r.attempt === pin.attempt,
       );
       resumeAfter = settled !== undefined && isTreeId(settled.tree) && settled.tree === tree;
     }
-    return this.apply({
-      type: "override_check",
-      check,
-      reason: kept,
-      ...(tree === undefined ? {} : { tree }),
-      ...(resumeAfter ? { resumeAfter: true } : {}),
-      ...(source === undefined ? {} : { source }),
-    });
+    return this.apply(
+      {
+        type: "override_check",
+        check,
+        reason: kept,
+        expect: pin,
+        ...(tree === undefined ? {} : { tree }),
+        ...(resumeAfter ? { resumeAfter: true } : {}),
+        ...(source === undefined ? {} : { source }),
+      },
+      {
+        // Under the run's lock: the run still waits where the person saw it, and at a gate the result is still one an
+        // approval would go past (an edit or another override since may have changed that).
+        guard: async () => {
+          const state = await this.state();
+          const planned = planOverride(state, await this.currentSpec(state), check);
+          if (!planned.ok) return planned.error;
+          const stale = staleOverride(planned.plan, pin);
+          if (stale !== undefined) return stale;
+          return planned.plan.at === "gate"
+            ? this.gateOverrideRefused(check, planned.plan.node, planned.plan.index)
+            : undefined;
+        },
+      },
+    );
   }
 
   /**

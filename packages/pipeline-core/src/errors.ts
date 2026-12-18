@@ -87,6 +87,7 @@ export const ERROR_CODES = [
   "SETTINGS_WRITE_FAILED",
   "SETTINGS_NOT_ON_NODE",
   "NOTHING_TO_CHANGE",
+  "OVERRIDE_STALE",
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];

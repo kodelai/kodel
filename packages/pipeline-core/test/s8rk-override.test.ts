@@ -394,6 +394,188 @@ describe("s8rk: an override at a gate", () => {
     // A check the pipeline does not have, or of a step that has not run, is refused.
     expect(h.refused(override("impl/command#9")).message).toContain("no check");
   });
+
+  test("s8rk_override_is_of_what_the_person_saw", () => {
+    const h = drive(line());
+    h.must(START);
+    const gate = h.state.active.find((v) => v.phase === "human");
+    if (gate === undefined) throw new Error("no gate");
+    const pin = { at: "gate" as const, attempt: 1, gate: "gate", gate_attempt: gate.attempt };
+    // A pin of another attempt, of another visit of the gate, or of a pause: the run moved on; nothing is recorded.
+    for (const stale of [
+      { ...pin, attempt: 2 },
+      { ...pin, gate_attempt: gate.attempt + 1 },
+      { at: "pause" as const, attempt: 1, pause: "consecutive" },
+    ]) {
+      expect(h.refused(override("impl/command#2", { expect: stale })).code).toBe("OVERRIDE_STALE");
+    }
+    expect(events(h.journal, "check_overridden")).toEqual([]);
+    h.must(override("impl/command#2", { expect: pin }));
+    expect(events(h.journal, "check_overridden")).toHaveLength(1);
+
+    // At a pause: a pin of an earlier attempt is refused.
+    const p = drive(line("    max_consecutive_failures: 3"));
+    p.box.failing.add("test");
+    p.must(START);
+    p.must({ type: "resume", node: "impl" });
+    const shown = p.state.nodes.impl?.attempt ?? 0;
+    expect(shown).toBeGreaterThan(3);
+    const old = { at: "pause" as const, attempt: 3, pause: "consecutive" };
+    expect(p.refused(override("impl/command#2", { expect: old })).message).toContain(
+      "moved on since you looked",
+    );
+    expect(p.state.pauses.length).toBe(1);
+    p.must(override("impl/command#2", { expect: { ...old, attempt: shown } }));
+    expect(p.state.pauses).toEqual([]);
+  });
+});
+
+describe("s8rk: an override in a branch of a fork", () => {
+  const FORKED = parsePipeline(
+    yaml([
+      "name: forked",
+      "nodes:",
+      "  - { slug: plan, kind: agent, prompt: plan }",
+      "  - slug: a",
+      "    kind: agent",
+      "    prompt: a",
+      "    max_consecutive_failures: 1",
+      "    checks: [{ kind: command, command: a-check }]",
+      "  - { slug: b, kind: agent, prompt: b }",
+      "  - { slug: merge, kind: agent, prompt: merge, join: all }",
+      "edges:",
+      "  - { from: plan, to: a }",
+      "  - { from: plan, to: b }",
+      "  - { from: a, to: merge }",
+      "  - { from: b, to: merge }",
+    ]),
+  );
+
+  test("s8rk_override_in_a_fork_branch", () => {
+    const h = drive(FORKED);
+    h.box.failing.add("a-check");
+    h.box.held.add("merge");
+    h.must(START);
+    const fork = h.state.nodes.a?.fork;
+    if (fork === undefined) throw new Error("a is not in a branch");
+    expect(h.state.pauses).toEqual([
+      expect.objectContaining({
+        reason: "consecutive",
+        node: "a",
+        blocked: expect.objectContaining({ from: "a", fork }),
+      }),
+    ]);
+    expect(overrideTargetOf(h.state.pauses[0] as Pause, h.state, h.spec)).toMatchObject({
+      node: "a",
+      check_id: "a/command#1",
+    });
+    expect(h.state.forks?.[fork.id]?.arrived.b).toBeDefined();
+    expect(h.state.forks?.[fork.id]?.arrived.a).toBeUndefined();
+
+    h.must(override("a/command#1", { resumeAfter: true }));
+    // The branch's step passed over its check, the branch arrived, and the join was entered.
+    expect(events(h.journal, "check_overridden")).toEqual([
+      expect.objectContaining({ node: "a", check_id: "a/command#1", fork: fork.id }),
+    ]);
+    expect(h.state.pauses).toEqual([]);
+    expect(h.state.nodes.a?.status).toBe("passed");
+    expect(h.state.active).toEqual([expect.objectContaining({ node: "merge" })]);
+  });
+
+  test("s8rk_override_in_a_branch_drops_its_arrival", () => {
+    // A branch that arrived by the failed attempt runs again: its arrival goes until it arrives anew, as with a
+    // recheck (an arrival a held route left behind, written into the state here).
+    const spec = parsePipeline(
+      yaml([
+        "name: forked",
+        "nodes:",
+        "  - { slug: plan, kind: agent, prompt: plan }",
+        "  - slug: a",
+        "    kind: agent",
+        "    prompt: a",
+        "    max_consecutive_failures: 1",
+        "    checks: [{ kind: command, command: a-check }, { kind: command, command: a-more }]",
+        "  - { slug: b, kind: agent, prompt: b }",
+        "  - { slug: merge, kind: agent, prompt: merge, join: all }",
+        "edges:",
+        "  - { from: plan, to: a }",
+        "  - { from: plan, to: b }",
+        "  - { from: a, to: merge }",
+        "  - { from: b, to: merge }",
+      ]),
+    );
+    const h = drive(spec);
+    h.box.failing.add("a-check");
+    h.box.held.add("b");
+    h.must(START);
+    const fork = h.state.nodes.a?.fork;
+    if (fork === undefined) throw new Error("a is not in a branch");
+    const state = structuredClone(h.state);
+    const forkState = state.forks?.[fork.id];
+    if (forkState === undefined) throw new Error("no fork state");
+    forkState.arrived[fork.branch] = { node: "a", label: "failed", seq: state.seq };
+    // Only the event itself is decided: the check after the overridden one is asked for, not answered.
+    const result = decide(spec, state, override("a/command#1"), 2_000, { fingerprint });
+    if (!result.ok) throw result.error;
+    expect(result.state.forks?.[fork.id]?.arrived[fork.branch]).toBeUndefined();
+    expect(result.state.active).toEqual(
+      expect.arrayContaining([expect.objectContaining({ node: "a", phase: "checks" })]),
+    );
+    expect(
+      result.effects.flatMap((e) => (e.type === "run_check" ? [String(e.params.command)] : [])),
+    ).toEqual(["a-more"]);
+  });
+});
+
+describe("s8rk: accepted checks of the older shape", () => {
+  test("s8rk_legacy_accepted_check_is_passed_over_at_a_hand_in", () => {
+    // A state written before `acceptedChecks` held objects keeps bare check ids: they are read as accepted checks of
+    // any definition, and the next hand-in passes that check over.
+    const spec = line();
+    const started = decide(spec, undefined, START, 1_000, { fingerprint });
+    if (!started.ok) throw started.error;
+    const state = structuredClone(started.state);
+    const impl = state.nodes.impl;
+    if (impl === undefined) throw new Error("impl has not started");
+    (impl as unknown as { acceptedChecks: string[] }).acceptedChecks = ["impl/command#2"];
+    let result = decide(spec, state, { type: "agent_completed", node: "impl", attempt: 1 }, 1_100, {
+      fingerprint,
+    });
+    const ran: string[] = [];
+    const journal: JournalRecord[] = [];
+    for (let i = 0; i < 5 && result.ok; i++) {
+      journal.push(...result.journal);
+      const check = result.effects.find((e) => e.type === "run_check");
+      if (check?.type !== "run_check") break;
+      ran.push(String(check.params.command));
+      result = decide(
+        spec,
+        result.state,
+        {
+          type: "check_finished",
+          node: "impl",
+          attempt: 1,
+          index: check.index,
+          passed: true,
+          reason: "",
+          tree: TREE_A,
+        },
+        1_200 + i,
+        { fingerprint },
+      );
+    }
+    if (!result.ok) throw result.error;
+    journal.push(...result.journal);
+    expect(ran).toEqual(["lint", "build"]);
+    expect(result.state.nodes.impl?.status).toBe("passed");
+    expect(
+      journal.some(
+        (r) =>
+          r.check_id === "impl/command#2" &&
+          (r.event === "check_passed_over" || r.event === "check_round"),
+      ),
+    ).toBe(true);
+  });
 });
 
 describe("s8rk: only a person overrides", () => {

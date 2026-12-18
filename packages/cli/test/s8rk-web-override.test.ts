@@ -10,6 +10,7 @@ import { join } from "node:path";
 import type { OverrideCheck } from "@kodel-ai/local";
 import type { RunOverrideView } from "@kodel-ai/node-client";
 import { runOverrideCheckSchema, runOverrideSchema } from "@kodel-ai/node-client/contract-check";
+import type { OverridePin } from "@kodel-ai/pipeline-core";
 import type { OverrideAsk } from "../src/override-run";
 import { DeviceStore } from "../src/web/devices";
 import {
@@ -57,12 +58,16 @@ const AT_PAUSE: OverrideCheck = {
   attempt: 4,
   at: "pause",
   pause: "consecutive",
+  pin: { at: "pause", attempt: 4, pause: "consecutive" },
   targets: ["review/agent#1"],
 };
 
 async function setup(writable = true) {
   const asked: OverrideAsk[] = [];
   const done: { runId: string; check: string; reason: string; source?: string }[] = [];
+  const pins: (OverridePin | undefined)[] = [];
+  /** The attempt the run is paused after now; another device may move it on between the check and the confirm. */
+  const now = { attempt: 4 };
   const api: WebApi = {
     source: "project",
     project: "p",
@@ -87,7 +92,16 @@ async function setup(writable = true) {
             check: string,
             reason: string,
             source?: string,
+            expect?: OverridePin,
           ): Promise<RunOverrideView> => {
+            pins.push(expect);
+            if (expect !== undefined && expect.attempt !== now.attempt) {
+              return {
+                status: "refused",
+                code: "OVERRIDE_STALE",
+                reason: "the run moved on since you looked; look again",
+              };
+            }
             if (reason.includes("ghp_")) {
               return {
                 status: "refused",
@@ -120,7 +134,7 @@ async function setup(writable = true) {
   const override = (cookie: string, runId: string, body: unknown) =>
     handler.handle(request("POST", at("p", `/runs/${runId}/override`), cookie, body));
   const me = (cookie: string) => handler.handle(request("GET", at("p", "/me"), cookie));
-  return { asked, done, audit, pair, check, override, me };
+  return { asked, done, pins, now, audit, pair, check, override, me };
 }
 
 describe("s8rk: an override from the window", () => {
@@ -166,6 +180,8 @@ describe("s8rk: an override from the window", () => {
     expect(t.done).toEqual([
       { runId: "r_1", check: "review/agent#1", reason: "tracked in KOD-60" },
     ]);
+    // The override is of what the person was shown: the flow gives the pin back.
+    expect(t.pins.at(-1)).toEqual({ at: "pause", attempt: 4, pause: "consecutive" });
     expect(
       t.audit.some((l) =>
         l.includes("overrode review/agent#1 in r_1 at the pause (reason: tracked in KOD-60)"),
@@ -193,5 +209,27 @@ describe("s8rk: an override from the window", () => {
     expect(bodyOf(await off.me(other)).canOverride).toBe(false);
     expect((await off.check(other, "r_1", { check: "x/command#1" })).status).toBe(403);
     expect((await off.override(other, "r_1", { flow: 1, reason: "x" })).status).toBe(403);
+  });
+
+  test("s8rk_web_override_refused_when_the_pause_moved_on", async () => {
+    const t = await setup();
+    const phone = await t.pair("phone");
+    const view = bodyOf(await t.check(phone, "r_1", { pause: "review" })).check as {
+      flow: number;
+      attempt: number;
+    };
+    expect(view.attempt).toBe(4);
+    // Another device resumes; the step pauses again after a later attempt before this one confirms.
+    t.now.attempt = 5;
+    const stale = await t.override(phone, "r_1", { flow: view.flow, reason: "flaky" });
+    expect(stale.status).toBe(200);
+    const result = bodyOf(stale).result;
+    expect(runOverrideSchema.safeParse(result).success).toBe(true);
+    expect(result).toMatchObject({ status: "refused", code: "OVERRIDE_STALE" });
+    expect(t.pins).toEqual([{ at: "pause", attempt: 4, pause: "consecutive" }]);
+    expect(t.done).toEqual([]);
+    expect(t.audit.some((l) => l.includes("refused (OVERRIDE_STALE)"))).toBe(true);
+    // The flow is spent: the person looks again.
+    expect((await t.override(phone, "r_1", { flow: view.flow, reason: "flaky" })).status).toBe(409);
   });
 });

@@ -165,6 +165,9 @@ and a credential in it refuses the write). What it does depends on where the run
   override is void (`override_void`) and the check runs again, and a result overridden at a gate is outdated again.
 - Before the limits run out a failed check sends the step back by its `on_fail` and pauses nothing; to override it
   sooner, stop the run after its step first (`kodel run stop`).
+- An override is of what the person confirmed: where the run waited (the pause and its reason, or the gate and its
+  visit) and the attempt whose result it was. A run that moved on meanwhile (another device resumed it and it paused
+  again, a gate sent the step back) refuses it with `OVERRIDE_STALE`, checked again under the run's lock; look again.
 
 Only a person overrides (AC-6): no agent's tool does it, `run override` refuses inside an agent's session, and the
 engine refuses an override that names an agent, whatever `decisions.agent` lets it decide. The journal keeps

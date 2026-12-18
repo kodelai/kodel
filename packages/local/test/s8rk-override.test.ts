@@ -128,4 +128,45 @@ describe("s8rk: an override on a real store", () => {
     expect(await run.overrideCheck("impl/command#3")).toMatchObject({ ok: false });
     host.stop();
   }, 60_000);
+
+  test("s8rk_override_is_of_the_attempt_the_person_saw", async () => {
+    const host = new LocalPipelineHost({ root, heartbeatMs: 0, integrityDir: join(tmp, "i") });
+    const started = await host.start({ pipeline: "line", task: "override it", restart: false });
+    const run = await host.open(started.run.runId);
+    if (run === undefined) throw new Error("the run cannot be opened");
+    await run.nextStep({ serve: {} });
+    let attempt = 0;
+    while (attempt < 4 && (await run.state()).status !== "paused") {
+      await run.completeStep("impl", ++attempt);
+      await run.waitForRest(10_000);
+    }
+    const seen = await run.overrideCheck("impl/command#2");
+    if (!seen.ok) throw new Error(seen.error.message);
+    expect(seen.pin).toEqual({ at: "pause", attempt: 2, pause: "consecutive" });
+
+    // Another device resumes while the person reads, and the step pauses again on a later attempt.
+    expect((await run.resume(undefined, "local")).ok).toBe(true);
+    await run.waitForRest(10_000);
+    while (attempt < 6 && (await run.state()).status !== "paused") {
+      await run.completeStep("impl", ++attempt);
+      await run.waitForRest(10_000);
+    }
+    const state = await run.state();
+    expect(state.pauses).toMatchObject([{ reason: "consecutive", node: "impl" }]);
+    expect(state.nodes.impl?.attempt).toBeGreaterThan(2);
+
+    // The confirmation is of attempt 2: it is refused, nothing is waived, the pause stays.
+    const stale = await run.override("impl/command#2", "flaky", "local", seen.pin);
+    expect(stale.ok).toBe(false);
+    if (!stale.ok) expect(stale.error.code).toBe("OVERRIDE_STALE");
+    expect((await run.state()).pauses.length).toBe(1);
+    expect((await run.journal()).some((r) => r.event === "check_overridden")).toBe(false);
+
+    // A fresh look pins the attempt now shown, and that override goes through.
+    const again = await run.overrideCheck("impl/command#2");
+    if (!again.ok) throw new Error(again.error.message);
+    expect(again.pin.attempt).toBe(state.nodes.impl?.attempt ?? -1);
+    expect((await run.override("impl/command#2", "flaky", "local", again.pin)).ok).toBe(true);
+    host.stop();
+  }, 60_000);
 });

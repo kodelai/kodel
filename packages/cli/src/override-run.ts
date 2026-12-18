@@ -8,6 +8,7 @@ import type { RunOverrideView } from "@kodel-ai/node-client";
 import {
   type DecidedVia,
   type Decision,
+  type OverridePin,
   overrideTargetOf,
   type PipelineSpec,
   type RunState,
@@ -17,7 +18,12 @@ export interface OverridableRun {
   state(): Promise<RunState>;
   currentSpec(state?: RunState): Promise<PipelineSpec>;
   overrideCheck(check: string): Promise<OverrideCheck>;
-  override(check: string, reason: string, source?: DecidedVia): Promise<Decision>;
+  override(
+    check: string,
+    reason: string,
+    source?: DecidedVia,
+    expect?: OverridePin,
+  ): Promise<Decision>;
   /** The root of another checkout that made the run, when it is not this one. */
   foreignRoot?(): Promise<string | undefined>;
 }
@@ -68,12 +74,16 @@ export async function checkOverride(run: OverridableRun, ask: OverrideAsk): Prom
   };
 }
 
-/** Overrides the check: the engine checks again under the run's lock, so a pause lifted meanwhile refuses. */
+/**
+ * Overrides the check: the engine checks again under the run's lock, so a pause lifted meanwhile refuses, and so does
+ * a run that moved on from what the person confirmed (`expect`, the `pin` of `checkOverride`: `OVERRIDE_STALE`).
+ */
 export async function overrideCheckOf(
   run: OverridableRun,
   check: string,
   reason: string,
   source?: DecidedVia,
+  expect?: OverridePin,
 ): Promise<RunOverrideView> {
   const owner = await run.foreignRoot?.().catch(() => undefined);
   if (owner !== undefined) {
@@ -83,7 +93,7 @@ export async function overrideCheckOf(
       reason: `This run belongs to the checkout at ${owner}; its checks are overridden from there.`,
     };
   }
-  const decision = await run.override(check, reason, source);
+  const decision = await run.override(check, reason, source, expect);
   if (!decision.ok) {
     return { status: "refused", code: decision.error.code, reason: decision.error.message };
   }

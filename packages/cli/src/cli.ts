@@ -1746,11 +1746,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         const run = await h.open(runId).catch(() => undefined);
         return run === undefined ? undefined : checkOverride(run, ask);
       },
-      override: async (runId, check, reason, source) => {
+      override: async (runId, check, reason, source, expect) => {
         const run = await h.open(runId).catch(() => undefined);
         if (!run)
           return { status: "refused", code: "unknown_run", reason: "There is no such run." };
-        return overrideCheckOf(run, check, reason, source);
+        return overrideCheckOf(run, check, reason, source, expect);
       },
     };
     // A run made without a task, tied to one afterwards: the same engine call as `kodel run link` (TS5).
@@ -4943,7 +4943,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       await mustConfirm(
         `Override ${plain(opts.check)} in run ${plain(runId)}${named} at the ${found.at}? ${plain(overrideLine(found))} This is kept in the run's history and shown at the final approval.`,
       );
-      const result = await overrideCheckOf(run, opts.check, opts.reason);
+      // Of what the person confirmed: a run that moved on while they read is refused, not overridden unseen.
+      const result = await overrideCheckOf(run, opts.check, opts.reason, undefined, found.pin);
       if (result.status === "refused") {
         throw new UserError(`run ${plain(runId)}: ${plain(result.reason)} (${plain(result.code)})`);
       }

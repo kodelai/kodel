@@ -52,6 +52,7 @@ import {
   KodelError,
   LOG_PAGE,
   MODEL_NAME,
+  type OverridePin,
   QUESTION_LIMITS,
   redactText,
 } from "@kodel-ai/pipeline-core";
@@ -265,12 +266,16 @@ export interface WebApi {
    * `override`, where nothing can be written.
    */
   overrideCheck?(runId: string, ask: OverrideAsk): Promise<OverrideCheck | undefined>;
-  /** Override a check with the person's reason. */
+  /**
+   * Override a check with the person's reason, of what they were shown (`expect`, the check's `pin`): a run that moved
+   * on since refuses it (`OVERRIDE_STALE`).
+   */
   override?(
     runId: string,
     check: string,
     reason: string,
     source?: DecidedVia,
+    expect?: OverridePin,
   ): Promise<RunOverrideView>;
   /**
    * Ties a run started without a task to one afterwards (TS5, `kodel run link`); absent where nothing can be written
@@ -1254,7 +1259,15 @@ function projectRoutes(
     | { kind: "stop"; device: string; runId: string; at: number }
     | { kind: "restart"; device: string; runId: string; at: number }
     | { kind: "run_stop"; device: string; runId: string; at: number }
-    | { kind: "run_override"; device: string; runId: string; check: string; at: number }
+    | {
+        kind: "run_override";
+        device: string;
+        runId: string;
+        check: string;
+        /** Where the run waited and for which attempt, as the person was shown it. */
+        pin: OverridePin;
+        at: number;
+      }
     | {
         /** The settings of a session started by hand that the person was shown: only that very block is started. */
         kind: "worker";
@@ -2019,6 +2032,7 @@ function projectRoutes(
           device: device.id,
           runId,
           check: found.check,
+          pin: found.pin,
           at: clock(),
         });
         return json(200, {
@@ -2054,6 +2068,7 @@ function projectRoutes(
           asked.check,
           reason,
           isLocal(device) ? "local" : undefined,
+          asked.pin,
         );
         if (result.status === "overridden" || result.code !== "SECRET_IN_RECORD") {
           actions.delete(body.flow);

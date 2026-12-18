@@ -135,7 +135,8 @@ A paused run's pin has **Override check…** beside Resume when a check of the s
 (`Me.canOverride`), and so does each outdated result in the gate's pin. It asks the node what the override would do
 (`POST /v1/projects/{id}/runs/{run}/override/check` with the pause's node, or with the check's id); the person writes a
 reason and confirms; `POST .../override` with the check's flow and the reason overrides it, as `kodel run override`
-does (`docs/decisions.md`, "Overriding a check"). A flow is the same device's and run's only. The final gate lists every
+does (`docs/decisions.md`, "Overriding a check"). A flow is the same device's and run's only, and of the pause or gate
+and attempt it was asked at: a run that moved on since refuses the override (`OVERRIDE_STALE`) and the flow is spent. The final gate lists every
 override of the run ("Overrides · N"). Each override is a line of the server's audit log with the reason, redacted.
 
 ## Starting a task and stopping an agent

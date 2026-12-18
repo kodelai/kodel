@@ -40,7 +40,14 @@ import {
   cleanOutdatedMarks,
   type OutdatedMark,
 } from "./outdated";
-import { type AcceptedCheck, acceptedChecksOf, overrideReason, planOverride } from "./override";
+import {
+  type AcceptedCheck,
+  acceptedChecksOf,
+  type OverridePin,
+  overrideReason,
+  planOverride,
+  staleOverride,
+} from "./override";
 import type { NodeSpec, PipelineSpec } from "./pipeline";
 import { type AcceptEffect, diffPipelines, standingOf } from "./pipeline-diff";
 import { assertEpoch, derivedRecordId, FIRST_EPOCH, type RecordStamp } from "./project";
@@ -1225,13 +1232,15 @@ export type RunEvent =
    * A person overrides a check (TASK-S8RK, `kodel run override`, the node's API): at a pause (`planOverride`) the
    * visit of the step whose check failed opens again in its checks phase and the check is passed over; at a gate the
    * override is recorded and the route is left as it is. `resumeAfter`: the host found the files as the failed
-   * check's phase left them, so the checks go on after it (otherwise from the first). `tree`: the files now. An
-   * agent never overrides: an event that names one is refused. Never an agent's tool.
+   * check's phase left them, so the checks go on after it (otherwise from the first). `tree`: the files now. `expect`:
+   * where the run waited and for which attempt when the person looked; a run that moved on since refuses the override
+   * (`OVERRIDE_STALE`). An agent never overrides: an event that names one is refused. Never an agent's tool.
    */
   | {
       type: "override_check";
       check: string;
       reason: string;
+      expect?: OverridePin;
       tree?: string | null;
       resumeAfter?: boolean;
       byAgent?: AgentDecision;
@@ -4840,6 +4849,8 @@ class Machine {
     const planned = planOverride(this.s, this.spec, event.check);
     if (!planned.ok) throw planned.error;
     const { plan } = planned;
+    const stale = event.expect === undefined ? undefined : staleOverride(plan, event.expect);
+    if (stale !== undefined) throw stale;
     const node = this.node(plan.node);
     const check = node.checks[plan.index];
     if (check === undefined)
@@ -4880,7 +4891,8 @@ class Machine {
       else run.lastFindings = rest;
     }
     // A stop the person set to override before the limits ran out is lifted with it, as `resume` lifts one: the
-    // step goes on, and so do the other steps held at the mark.
+    // step goes on, and so do the other steps held at the mark. The overridden pause was taken out of `pauses` above,
+    // so `stops` holds only the others: their held routes go on below, the overridden one's is dropped.
     const stops = pause.reason === "stop" ? this.s.pauses.filter((p) => p.reason === "stop") : [];
     if (pause.reason === "stop") {
       delete this.s.stopAfterStep;
