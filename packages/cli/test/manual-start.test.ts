@@ -388,6 +388,9 @@ describe("mstart limits, links and force", () => {
     writeFileSync(join(dir, ".kodel", "runs", made_.run.runId, "state.json"), "{ not json");
     const result = await startManual(deps(asManual(h), launcher), manager(key, { force: true }));
     expect(result).toMatchObject({ status: "refused", why: "has_run" });
+    // A run that cannot be read may be another task's: it is not named as this one's for the window to open (F34).
+    expect(result).not.toHaveProperty("run_id");
+    expect(result.status === "refused" ? result.reason : "").toContain("cannot be read");
     expect(launcher.starts).toEqual([]);
   }, 30_000);
 

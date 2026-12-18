@@ -27,6 +27,9 @@ export function onAgentChanged(runId: string, look: () => void): () => void {
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const heard = (e: Event) => {
     if ((e as CustomEvent<AgentChangedDetail>).detail?.runId !== runId) return;
+    // A change heard while the reads of the last one are still due starts them again: never more than three due.
+    for (const t of timers) clearTimeout(t);
+    timers.clear();
     for (const ms of AGENT_RELOOK_MS) {
       const t = setTimeout(() => {
         timers.delete(t);

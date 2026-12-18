@@ -300,14 +300,17 @@ async function assess(
       return { ok: false, result: refuse("done", `the task is ${task.view.status}`) };
     }
     const run = admitted.run;
+    // Only a run that is read and open is named as the task's: the window opens it (F34). One that cannot be read
+    // may be another task's, so it stays a refusal in words.
+    const known = run !== undefined && gathered.runs.some((r) => r.runId === run);
     return {
       ok: false,
       result: refuse(
         "has_run",
-        run === undefined
-          ? `${key} may have a run that cannot be read`
-          : `${key} is already started: run ${run}`,
-        run === undefined ? {} : { run_id: run },
+        known
+          ? `${key} is already started: run ${run}`
+          : `${key} may have a run that cannot be read${run === undefined ? "" : `: ${run}`}`,
+        known ? { run_id: run } : {},
       ),
     };
   }

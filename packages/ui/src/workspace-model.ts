@@ -522,14 +522,14 @@ export function withStreamedRuns(
   taskKey: string,
   sessions: readonly Session[] | undefined,
 ): string[] {
-  const extra = (sessions ?? []).filter((s) => s.taskKey === taskKey && !runs.includes(s.id));
-  // An open run is the latest one: a task has one open run at most.
-  const open = (s: Session) => s.status === "running" || s.status === "waiting";
-  return [
-    ...runs,
-    ...extra.filter((s) => !open(s)).map((s) => s.id),
-    ...extra.filter(open).map((s) => s.id),
-  ];
+  const mine = (sessions ?? []).filter((s) => s.taskKey === taskKey);
+  // An open run is the latest one, listed or not: a task has one open run at most, and a tracker may have missed
+  // an earlier run that finished (F34).
+  const open = new Set(
+    mine.filter((s) => s.status === "running" || s.status === "waiting").map((s) => s.id),
+  );
+  const unlisted = mine.filter((s) => !runs.includes(s.id) && !open.has(s.id)).map((s) => s.id);
+  return [...runs.filter((r) => !open.has(r)), ...unlisted, ...open];
 }
 
 /**

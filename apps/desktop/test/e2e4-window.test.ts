@@ -134,6 +134,13 @@ test("e2e_github_f34_the_streamed_runs_of_a_task_follow_its_own_open_last", () =
     "r_open",
   ]);
   expect(withStreamedRuns(["r_a"], "GH-11", undefined)).toEqual(["r_a"]);
+  // A finished run the tracker missed never comes after the open one it lists.
+  expect(
+    withStreamedRuns(["r_open"], "GH-11", [
+      session("r_open", "running", "GH-11"),
+      session("r_missed", "failed", "GH-11"),
+    ]),
+  ).toEqual(["r_missed", "r_open"]);
 });
 
 test("e2e_github_f36_a_restart_is_said_at_once_and_not_offered_twice", async () => {
