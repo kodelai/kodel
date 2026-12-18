@@ -1206,13 +1206,32 @@ export class LocalPipelineHost implements PipelineHost {
    * (`CONNECTOR_UNAVAILABLE`, naming each and what the person does), TASK-YX58. A run that goes on is not.
    */
   private async assertConnectors(spec: PipelineSpec, input: { task: string; restart: boolean }) {
-    // Only a named plugin or connector that is not optional can block: the implicit grant and `*` never do.
-    const lists = toolListsOfPipeline(spec, this.registry).filter(
+    if (this.blockingLists(spec).length === 0) return;
+    if (await this.runExists(spec.name, input)) return;
+    const blocking = await this.blockingOf(spec);
+    if (blocking.length > 0) throw connectorsUnavailableError(blocking);
+  }
+
+  /**
+   * The connectors a new run of `pipeline` needs and cannot have now, the same check as a start's (F33 of the GitHub
+   * e2e): asked before a start, so the window says so ahead of the run. A pipeline that does not load has none.
+   */
+  async blockingConnectors(pipeline: string): Promise<ConnectorAccess[]> {
+    const found = await this.find(pipeline);
+    return found === undefined ? [] : this.blockingOf(found.spec);
+  }
+
+  /** Only a named plugin or connector that is not optional can block: the implicit grant and `*` never do. */
+  private blockingLists(spec: PipelineSpec): ToolList[] {
+    return toolListsOfPipeline(spec, this.registry).filter(
       (list): list is ToolList =>
         list?.some((e) => typeof e === "string" || e.optional !== true) === true,
     );
-    if (lists.length === 0) return;
-    if (await this.runExists(spec.name, input)) return;
+  }
+
+  private async blockingOf(spec: PipelineSpec): Promise<ConnectorAccess[]> {
+    const lists = this.blockingLists(spec);
+    if (lists.length === 0) return [];
     const place = await connectorPlace(this.options.root, this.options.environment ?? process.env);
     const facts = (
       await place.source.list(place.scope, { signal: AbortSignal.timeout(30_000) })
@@ -1223,7 +1242,7 @@ export class LocalPipelineHost implements PipelineHost {
         if (!blocking.has(access.name)) blocking.set(access.name, access);
       }
     }
-    if (blocking.size > 0) throw connectorsUnavailableError([...blocking.values()]);
+    return [...blocking.values()];
   }
 
   private async runExists(name: string, input: { task: string; restart: boolean }) {

@@ -914,7 +914,15 @@ export type ActionAnswer<R> =
   | { step: "done"; result: R };
 export type StartResultView =
   | { status: "started"; run_id: string; agent: string; pipeline: string; forced?: string[] }
-  | { status: "refused"; why: string; reason: string; hint?: string; retry?: true };
+  | {
+      status: "refused";
+      why: string;
+      reason: string;
+      hint?: string;
+      retry?: true;
+      /** `connectors`: what the pipeline needs and cannot have; the person fixes it in Node → Connectors (F33). */
+      connectors?: { name: string; status: string }[];
+    };
 /** What a stop of a run after its step did (`kodel run stop`, the page's button). */
 export type RunStopView =
   | { status: "marked" | "stopped" | "already"; run_id: string; at: string[] }
