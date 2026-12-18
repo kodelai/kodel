@@ -75,6 +75,7 @@ import {
   defaultProjectId,
   PIPELINE_STORES,
   PROJECT_ID_PATTERN,
+  PROJECT_SETTINGS_RECORD_VERSION,
   type ProjectSettings,
   parseProjectSettings,
   projectsFolderOf,
@@ -1288,7 +1289,11 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
           const kinds = createTaskRegistry(taskStoreRoot(home, next));
           for (const source of next.tasks.sources) {
             // A plugin's source is checked by the plugin layer (its manifest, its options, its trust), not here.
-            if (source.kind.startsWith("plugin:") && source.from !== undefined) continue;
+            if (
+              source.kind.startsWith("plugin:") &&
+              (source.from !== undefined || next.version >= PROJECT_SETTINGS_RECORD_VERSION)
+            )
+              continue;
             try {
               await kinds.create(source.kind, {
                 options: source.options,

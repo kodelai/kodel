@@ -96,6 +96,7 @@ import { DEFAULT_WORKER_ENGINE } from "../engines";
 import { readRegistry } from "../node/registry-file";
 import { nodeProjectOf } from "../node-roots";
 import type { RunSummary } from "../pipeline-host";
+import { pluginStamp, projectKeyOf } from "../plugins/record-view";
 import { projectHome, readAgentLimits, settingsStamp } from "../project-settings";
 import { resolveBase } from "../storage-paths";
 import type { RunMeta } from "../store";
@@ -721,7 +722,7 @@ export async function projectStamp(root: string, base: string): Promise<string |
   const config = await configStamp(node?.folder ?? join(root, ".kodel"));
   if (config === undefined) return undefined;
   const env = { ...process.env, KODEL_STATE_DIR: base };
-  return `${config}:${await settingsStamp(root, env)}:${await trustStamp(root, base, env)}`;
+  return `${config}:${await settingsStamp(root, env)}:${await trustStamp(root, base, env)}:${await recordStamp(root, base, env)}`;
 }
 
 /**
@@ -756,6 +757,19 @@ async function trustStamp(
     hash.update("\0");
   }
   return hash.digest("hex").slice(0, 16);
+}
+
+/** What the plugins' records say the project runs (TASK-Y5R7, `pluginStamp`). */
+async function recordStamp(
+  root: string,
+  base: string,
+  env: Record<string, string | undefined>,
+): Promise<string> {
+  try {
+    return await pluginStamp(base, projectKeyOf(base, await projectHome(root, env)));
+  } catch {
+    return "unplaced";
+  }
 }
 
 /**
