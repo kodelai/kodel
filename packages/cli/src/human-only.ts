@@ -18,6 +18,7 @@ export const HUMAN_ONLY_COMMANDS: readonly string[] = [
   "ack",
   "seal",
   "run stop",
+  "run override",
   "run skip",
   "run cancel",
   "run intervene",

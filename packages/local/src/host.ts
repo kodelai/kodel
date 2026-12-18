@@ -38,11 +38,13 @@ import {
   type CheckVerdict,
   type CodeCheckVerdict,
   CURRENT_RECORD_VERSION,
+  type CurrentCheckHash,
   cannotHoldError,
   cannotHoldMessage,
   canonicalPipeline,
   capabilitiesOf,
   checkIdOf,
+  checkIndexOf,
   cleanExecutorText,
   clientOf,
   countLines,
@@ -63,6 +65,7 @@ import {
   type EngineOutcome,
   type EngineResolver,
   type EngineSessionRecord,
+  type ErrorCode,
   type ExecutorRecord,
   effectsOf,
   endAction,
@@ -99,9 +102,13 @@ import {
   type OpenPullRequest,
   type OutdatedMark,
   type OutputRef,
+  type OverridePin,
   onlyForeignInVisit,
   outdatedMarkOf,
   outdatedResults,
+  overridePinOf,
+  overrideReason,
+  overrideTargets,
   type PendingChange,
   type PipelineChange,
   type PipelineSpec,
@@ -110,7 +117,9 @@ import {
   type ProjectIdentity,
   type ProposeOutcome,
   parsePipeline,
+  planOverride,
   planSkip,
+  planSkipMark,
   policyAllows,
   proposalNameProblem,
   type Question,
@@ -156,6 +165,8 @@ import {
   skipDependents,
   skipReason,
   skipTargets,
+  stableJson,
+  staleOverride,
   standingOf,
   summarizeRun,
   type TakeOutcome,
@@ -851,6 +862,29 @@ export type SkipCheck =
       error: { code: string; message: string };
     };
 
+/** What a mark to skip a step in advance would do (`LocalRun.skipMarkCheck`), shown before the person confirms. */
+export type SkipMarkCheck =
+  | {
+      ok: true;
+      node: string;
+      /** The steps marked to be skipped now. */
+      marked: string[];
+      dependents: SkipDependents;
+      /** The label the step is routed by when it is skipped. */
+      label: string;
+      /** The step its edge leads to. */
+      next: string;
+      /** The step is marked already: a mark again changes nothing. */
+      already: boolean;
+    }
+  | {
+      ok: false;
+      node: string;
+      marked: string[];
+      dependents: SkipDependents;
+      error: { code: string; message: string };
+    };
+
 export type RunFreshness =
   | { state: "no_repo" }
   | {
@@ -861,7 +895,28 @@ export type RunFreshness =
       failed?: true;
       outdated: ResultRef[];
       unknown: ResultRef[];
+      /** Results a person overrode (TASK-S8RK, step 4): neither outdated nor unknown to an approval. */
+      overridden?: ResultRef[];
     };
+
+/** What an override of a check would do (`LocalRun.overrideCheck`, TASK-S8RK step 4), shown before the person confirms. */
+export type OverrideCheck =
+  | {
+      ok: true;
+      check: string;
+      node: string;
+      /** The attempt of the step whose result is overridden. */
+      attempt: number;
+      at: "pause" | "gate";
+      /** At a pause: its reason. At a gate: the gate. */
+      pause?: string;
+      gate?: string;
+      /** What the person is shown, given back with the override: a run that moved on since refuses it. */
+      pin: OverridePin;
+      /** The checks the run's pauses let a person override now. */
+      targets: string[];
+    }
+  | { ok: false; check: string; targets: string[]; error: { code: string; message: string } };
 
 /**
  * What a gate decision records of the results that were outdated (TASK-S8RK, step 2): the tree they were judged
@@ -3327,9 +3382,10 @@ export class LocalRun {
    * `outdated` (with what), `unknown` (the tree could not be taken, or a result's phase left none) or `no_repo`.
    */
   async freshness(options: { verified?: boolean } = {}): Promise<RunFreshness> {
-    const [now, read, mark] = await Promise.all([
+    const [now, read, hashes, mark] = await Promise.all([
       this.currentTree(),
       options.verified ? this.verifiedJournal() : this.host.store.readJournal(this.runId),
+      this.checkHashes().catch(() => undefined),
       this.rerunnableMarker(),
     ]);
     if (read === undefined) {
@@ -3354,7 +3410,7 @@ export class LocalRun {
     if (unseen !== undefined) {
       // The attachments are judged without a tree; the rest cannot be. A re-run that failed is listed as it is: it
       // does not stand on any tree.
-      const found = this.markRerunnable(outdatedResults(journal, ""), mark);
+      const found = this.markRerunnable(outdatedResults(journal, "", hashes), mark);
       const outdated = found.outdated.filter((r) => r.bound === "attachment" || r.failed === true);
       return {
         state: outdated.length > 0 ? "outdated" : "unknown",
@@ -3369,13 +3425,29 @@ export class LocalRun {
       };
     }
     const tree = now.kind === "tree" ? now.tree : "";
-    const found = this.markRerunnable(outdatedResults(journal, tree), mark);
+    const found = this.markRerunnable(outdatedResults(journal, tree, hashes), mark);
     return {
       state:
         found.outdated.length > 0 ? "outdated" : found.unknown.length > 0 ? "unknown" : "fresh",
       tree,
       outdated: found.outdated,
       unknown: found.unknown,
+      ...(found.overridden === undefined ? {} : { overridden: found.overridden }),
+    };
+  }
+
+  /**
+   * The `params_hash` each check has in the pipeline the run is on now (D-20), as the engine fingerprints it: a result
+   * of another definition is outdated, and an override of it void.
+   */
+  private async checkHashes(): Promise<CurrentCheckHash> {
+    const spec = await this.currentSpec();
+    const fingerprint = this.host.engine.fingerprint ?? hashSource;
+    return (node, checkId) => {
+      const found = spec.nodes.find((n) => n.slug === node);
+      const index = found === undefined ? undefined : checkIndexOf(found, checkId);
+      const check = index === undefined ? undefined : found?.checks[index];
+      return check === undefined ? undefined : fingerprint(stableJson(check.params));
     };
   }
 
@@ -3405,6 +3477,7 @@ export class LocalRun {
       outdated: found.outdated.map(mark),
       unknown: found.unknown.map(mark),
       fresh: found.fresh.map(mark),
+      ...(found.overridden === undefined ? {} : { overridden: found.overridden }),
     };
   }
 
@@ -6118,6 +6191,64 @@ export class LocalRun {
   }
 
   /**
+   * What a person's mark to skip `node` in advance would do (TASK-S8RK, `kodel run skip --mark`), before they
+   * confirm: whether the step may be marked (`planSkipMark`), where the run would go instead, and what later in the
+   * pipeline stands on it. Reads only.
+   */
+  async skipMarkCheck(node: string): Promise<SkipMarkCheck> {
+    const state = await this.state();
+    const spec = await this.currentSpec(state);
+    const dependents = skipDependents(spec, this.registry, node);
+    const marked = (state.skipMarks ?? []).map((m) => m.node);
+    const planned = planSkipMark(state, spec, this.registry, node);
+    if (!planned.ok) {
+      return {
+        ok: false,
+        node,
+        marked,
+        dependents,
+        error: { code: planned.error.code, message: planned.error.message },
+      };
+    }
+    return {
+      ok: true,
+      node,
+      marked,
+      dependents,
+      label: planned.plan.label,
+      next: planned.plan.next,
+      already: marked.includes(node),
+    };
+  }
+
+  /**
+   * A person marks a step to be skipped on its next entry (TASK-S8RK): `kodel run skip --mark` and the node's API. The
+   * step does not start when the run comes to it; the mark is used up. No agent's tool comes here.
+   */
+  async markSkip(node: string, reason: string, source?: DecidedVia): Promise<Decision> {
+    await this.assertOurs();
+    let kept: string;
+    try {
+      kept = skipReason(reason);
+    } catch (error) {
+      if (error instanceof KodelError) return { ok: false, error };
+      throw error;
+    }
+    return this.apply({
+      type: "skip_mark",
+      node,
+      reason: kept,
+      ...(source === undefined ? {} : { source }),
+    });
+  }
+
+  /** A person lifts a mark to skip a step (`kodel run skip --clear`); a step not marked is a no-op. */
+  async clearSkipMark(node: string, source?: DecidedVia): Promise<Decision> {
+    await this.assertOurs();
+    return this.apply({ type: "skip_clear", node, ...(source === undefined ? {} : { source }) });
+  }
+
+  /**
    * Runs results of the run again at the gate that waits (TASK-S8RK, step 3): a person's `kodel gate rerun` and the
    * node's API, never an agent's tool. Checks of steps (`check_id`) and the work of command steps (no `check_id`) run
    * on the files as they are now, one after another, in this process; the gate is not decided until they are done.
@@ -6288,6 +6419,138 @@ export class LocalRun {
         },
       })
       .catch(() => undefined);
+  }
+
+  /**
+   * What a person's override of `check` would do (TASK-S8RK, step 4), before they confirm: at a pause, the failed check
+   * it names (`planOverride`); at a gate, a check whose result an approval would go past as outdated or unknown (a
+   * fresh result is nothing to override). Reads only.
+   */
+  async overrideCheck(check: string): Promise<OverrideCheck> {
+    const state = await this.state();
+    const spec = await this.currentSpec(state);
+    const targets = overrideTargets(state, spec);
+    const refused = (error: KodelError): OverrideCheck => ({
+      ok: false,
+      check,
+      targets,
+      error: { code: error.code, message: error.message },
+    });
+    const planned = planOverride(state, spec, check);
+    if (!planned.ok) return refused(planned.error);
+    const { plan } = planned;
+    if (plan.at === "gate") {
+      const notWaived = await this.gateOverrideRefused(check, plan.node, plan.index);
+      if (notWaived !== undefined) return refused(notWaived);
+    }
+    return {
+      ok: true,
+      check,
+      node: plan.node,
+      attempt: plan.attempt,
+      at: plan.at,
+      ...(plan.at === "gate" ? { gate: plan.gate } : { pause: plan.pause.reason }),
+      pin: overridePinOf(plan),
+      targets,
+    };
+  }
+
+  /**
+   * Why a gate does not let a person override `check` of `node`: its result is overridden already, or it still stands
+   * on the files as they are (a fresh result is nothing to override). Undefined: it may be overridden.
+   */
+  private async gateOverrideRefused(
+    check: string,
+    node: string,
+    index: number,
+  ): Promise<KodelError | undefined> {
+    const found = await this.freshness();
+    const named = (r: ResultRef) => r.node === node && r.check_id === check;
+    if (found.state !== "no_repo" && found.overridden?.some(named)) {
+      return new KodelError("INVALID_ARGUMENTS", `"${check}" is overridden already`);
+    }
+    const waivable = found.state === "no_repo" ? [] : [...found.outdated, ...found.unknown];
+    if (waivable.some(named)) return undefined;
+    // A result recorded without its check's id (by an older engine) cannot be named by an override, which is kept by
+    // that id: it is said plainly rather than as a result that still stands.
+    if (waivable.some((r) => r.node === node && r.index === index && r.check_id === undefined)) {
+      return new KodelError(
+        "INVALID_ARGUMENTS",
+        `the result of "${check}" was recorded without its check's id and cannot be overridden; approve past it with a reason, or run the checks again`,
+      );
+    }
+    return new KodelError(
+      "INVALID_ARGUMENTS",
+      `the result of "${check}" still stands on the files as they are; there is nothing to override at the gate`,
+    );
+  }
+
+  /**
+   * A person overrides a check (TASK-S8RK, step 4): `kodel run override` and the node's API for a person. No agent's
+   * tool comes here, and the engine refuses an override that names an agent. At a pause the checks go on after the
+   * overridden one when the files are as its phase left them, otherwise from the first; at a gate the route stays.
+   * `expect`: what the person was shown (`overrideCheck`'s `pin`); without it, what this call looks at first. Either
+   * way the override is of that attempt at that pause or gate, checked again under the run's lock (`OVERRIDE_STALE`).
+   */
+  async override(
+    check: string,
+    reason: string,
+    source?: DecidedVia,
+    expect?: OverridePin,
+  ): Promise<Decision> {
+    await this.assertOurs();
+    // Checked before the event is redacted: a credential in the reason refuses the write, it is not quietly masked.
+    let kept: string;
+    try {
+      kept = overrideReason(reason);
+    } catch (error) {
+      if (error instanceof KodelError) return { ok: false, error };
+      throw error;
+    }
+    const looked = await this.overrideCheck(check);
+    if (!looked.ok) {
+      return {
+        ok: false,
+        error: new KodelError(looked.error.code as ErrorCode, looked.error.message),
+      };
+    }
+    const pin = expect ?? looked.pin;
+    const now = await this.currentTree().catch(() => ({ kind: "unknown" as const }));
+    const tree = now.kind === "tree" ? now.tree : undefined;
+    let resumeAfter = false;
+    if (pin.at === "pause" && tree !== undefined) {
+      // The tree the failed check's phase ended on: the files have not changed since, so the checks before it stand.
+      const journal = await this.host.store.readJournal(this.runId);
+      const settled = journal.findLast(
+        (r) => r.event === "checks_settled" && r.node === looked.node && r.attempt === pin.attempt,
+      );
+      resumeAfter = settled !== undefined && isTreeId(settled.tree) && settled.tree === tree;
+    }
+    return this.apply(
+      {
+        type: "override_check",
+        check,
+        reason: kept,
+        expect: pin,
+        ...(tree === undefined ? {} : { tree }),
+        ...(resumeAfter ? { resumeAfter: true } : {}),
+        ...(source === undefined ? {} : { source }),
+      },
+      {
+        // Under the run's lock: the run still waits where the person saw it, and at a gate the result is still one an
+        // approval would go past (an edit or another override since may have changed that).
+        guard: async () => {
+          const state = await this.state();
+          const planned = planOverride(state, await this.currentSpec(state), check);
+          if (!planned.ok) return planned.error;
+          const stale = staleOverride(planned.plan, pin);
+          if (stale !== undefined) return stale;
+          return planned.plan.at === "gate"
+            ? this.gateOverrideRefused(check, planned.plan.node, planned.plan.index)
+            : undefined;
+        },
+      },
+    );
   }
 
   /**

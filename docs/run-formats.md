@@ -485,6 +485,21 @@ between the two is what the agent used during the intervention: the host counts 
 the report keeps that use and the time apart from the step's work (`RunReport.interventions`). Format 3 is amended in
 place (rule 5); no format feature is needed.
 
+## Overriding a check (TASK-S8RK)
+
+- `check_overridden` (`node`, `attempt`, `index`, `kind`, `check_id`, `params_hash?`, `reason`, `tree?`, `at: "pause" |
+  "gate"`, `pause?`: the pause's reason, `gate?`: the gate that waited, `fork?`, `branch?`, `decided_via?`): a person
+  overrode a check. No `decided_by`: an override is never an agent's.
+- At a pause it is followed by `checks_rerun` (`node`, `attempt`, `from`: the index the checks go on from,
+  `overridden`: the check), and, for a `stop` pause, by `run_resumed` of the other `stop` pauses.
+- `check_passed_over` (`node`, `attempt`, `index`, `check_id`, `overridden: true`): an overridden check was not run in a
+  later hand-in of the visit. `override_void` (`node`, `attempt`, `check_id`, `params_hash`): its definition changed
+  since, so it runs.
+- The state's `NodeRun.acceptedChecks` holds `{check_id, params_hash?, overridden?}` (D-19: the name stays); a bare
+  `check_id` of an older state is read as one.
+- `outdatedResults` lists a result overridden on the definition the check still has under `overridden`, not under
+  `outdated` or `unknown`.
+
 ## Skipping a step (TASK-S8RK)
 
 - `node_skipped` (`node`, `attempt?`, `reason`, `when: "pause"`, `pause`: the reason of the pause it lifted, `label`: the
@@ -493,6 +508,13 @@ place (rule 5); no format feature is needed.
   skip is never an agent's. No `run_resumed` is written for the pause it lifts.
 - The state's `NodeRun.status` is `skipped` and its `outcome` the label it was routed by; the pause is gone and an
   open visit of the step is closed with no verdict.
+- `skip_marked` (`node`, `reason`, `label`, `next`, `decided_via?`): a person marked a step to be skipped on its next
+  entry; the state keeps it in `RunState.skipMarks` (`node`, `reason`, `at`, `via?`). `skip_cleared` (`node`, `why`:
+  `person`, `node_removed`, `not_skippable` or `skipped_at_pause`, `decided_via?`): the mark went without a skip of its
+  own (`skipped_at_pause`: the step was skipped at a pause before the run came to it, and that skip used the mark up).
+- `node_skipped` with `when: "marked"` (`node`, `reason`, `from`: the step whose route led into it, `label`, `fork?`,
+  `branch?`, `decided_via?`): the run came to a marked step; it did not start (no `attempt`, no `node_entered`) and the
+  mark is gone from `skipMarks`.
 
 Format 3 is amended in place (rule 5); the codec keeps what it does not know, and no format feature is needed.
 

@@ -100,8 +100,11 @@ import type {
   RestartResultView,
   RunInterveneView,
   RunLinkView,
+  RunOverrideCheckView,
+  RunOverrideView,
   RunPluginView,
   RunSkipCheckView,
+  RunSkipMarkCheckView,
   RunSkipView,
   RunStopView,
   SelectConditionView,
@@ -1143,6 +1146,20 @@ export function createNodeClient(options: NodeClientOptions) {
       project?: string,
     ) => call<ActionAnswer<RunInterveneView>>("POST", `${run(id, project)}/intervene`, body),
     /**
+     * What an override of a check would do, with the flow the override names (TASK-S8RK): of the check `check`, or of
+     * the failed check of the step the pause at `pause` names.
+     */
+    overrideCheck: (id: string, ask: { check: string } | { pause: string }, project?: string) =>
+      call<{ check: RunOverrideCheckView }>("POST", `${run(id, project)}/override/check`, ask).then(
+        (r) => r.check,
+      ),
+    /** Overrides the check a check named, with the person's reason. */
+    override: (id: string, flow: number, reason: string, project?: string) =>
+      call<{ result: RunOverrideView }>("POST", `${run(id, project)}/override`, {
+        flow,
+        reason,
+      }).then((r) => r.result),
+    /**
      * Checks a re-run at the run's gate (TASK-S8RK, step 3): what it would run, or why not. The answer's `flow` is
      * what `rerun` takes once the person confirmed.
      */
@@ -1172,6 +1189,17 @@ export function createNodeClient(options: NodeClientOptions) {
     /** Skips the step a check named, with the person's reason. */
     skip: (id: string, flow: number, reason: string, project?: string) =>
       call<{ result: RunSkipView }>("POST", `${run(id, project)}/skip`, { flow, reason }).then(
+        (r) => r.result,
+      ),
+    /** What a mark to skip `node` on its next entry would do, with the flow the mark names (`skip` takes it). */
+    skipMarkCheck: (id: string, node: string, project?: string) =>
+      call<{ check: RunSkipMarkCheckView }>("POST", `${run(id, project)}/skip/check`, {
+        node,
+        mark: true,
+      }).then((r) => r.check),
+    /** Lifts a mark to skip `node` on its next entry. */
+    clearSkipMark: (id: string, node: string, project?: string) =>
+      call<{ result: RunSkipView }>("POST", `${run(id, project)}/skip`, { node, clear: true }).then(
         (r) => r.result,
       ),
     /** A task drafted from the run's history, for the person to edit before "Create task from this". */

@@ -434,9 +434,10 @@ const TELL_AT_QUESTION =
 const TELL_WHEN_PAUSED =
   "Tell the person, in the language they use: that the run is paused and why (the prompt), what " +
   "you tried, and the command in `how_to_decide` that lets it go on. Do not retry the step and " +
-  "do not run that command. Then end your turn. If the step cannot be done, the person may skip it instead " +
-  "(`kodel run skip <run> --node <step> --reason <why>`, or Skip step in the window): that is theirs to decide " +
-  "and to run, never yours.";
+  "do not run that command. Then end your turn. If a check keeps failing for a reason the person may take on " +
+  "themselves, they may override it (`kodel run override <run> --check <check_id> --reason <why>`, or Override check " +
+  "in the window); if the step cannot be done, they may skip it (`kodel run skip <run> --node <step> --reason <why>`, " +
+  "or Skip step in the window): that is theirs to decide and to run, never yours.";
 
 /**
  * A worker (a call that carries a claim token) never talks to the person and never watches the run:

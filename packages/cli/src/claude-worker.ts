@@ -59,6 +59,7 @@ export const WORKER_DENIED_COMMANDS: readonly string[] = [
   "resume*",
   "migrate*",
   "run stop*",
+  "run override*",
   "run skip*",
   "run cancel*",
   "run intervene*",

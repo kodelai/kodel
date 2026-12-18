@@ -96,23 +96,8 @@ export function planSkip(
   if (node === undefined) {
     return { ok: false, error: refuse(`node "${slug}" is no longer in the pipeline`) };
   }
-  const handler = registry.node(node.kind);
-  if (handler === undefined || !handler.skippable) {
-    return {
-      ok: false,
-      error: refuse(
-        `a step of kind ${node.kind} cannot be skipped ("${slug}"): what follows stands on its outcome; resume the run or cancel it`,
-      ),
-    };
-  }
-  if (node.join !== undefined) {
-    return {
-      ok: false,
-      error: refuse(
-        `"${slug}" is where the branches of a fork meet and cannot be skipped; resume the run or cancel it`,
-      ),
-    };
-  }
+  const refusedKind = kindRefusal(registry, node, "resume the run or cancel it");
+  if (refusedKind !== undefined) return { ok: false, error: refusedKind };
   const blocked = pause.blocked;
   if (
     pause.reason === "total" &&
@@ -134,25 +119,9 @@ export function planSkip(
       ),
     };
   }
-  const success = labelsOf(registry, node)?.success[0] ?? "passed";
-  const routed = routeLabel(registry, node, success, (l) =>
-    spec.edges.some((e) => e.from === slug && e.when === l),
-  );
-  const matching = spec.edges.filter((e) => e.from === slug && e.when === routed);
-  const edges = spec.firstDuplicateEdgeWins ? matching.slice(0, 1) : matching;
-  if (edges.length >= 2) {
-    return {
-      ok: false,
-      error: refuse(`"${slug}" opens a fork on "${success}" and cannot be skipped`),
-    };
-  }
-  if (edges.length === 0) {
-    return {
-      ok: false,
-      error: refuse(`"${slug}" has no edge for "${success}" to go on by, so it cannot be skipped`),
-    };
-  }
-  const next = (edges[0] as { to: string }).to;
+  const edge = skipEdgeOf(spec, registry, node);
+  if (!edge.ok) return edge;
+  const { label: success, next } = edge;
   const open = state.active.find((v) => v.node === slug);
   const attempt =
     open !== undefined
@@ -172,6 +141,100 @@ export function planSkip(
       ...(attempt === undefined ? {} : { attempt }),
     },
   };
+}
+
+/** Why a step of this kind, or this join, may not be skipped at all; undefined when it may. */
+function kindRefusal(registry: Registry, node: NodeSpec, instead: string): KodelError | undefined {
+  const handler = registry.node(node.kind);
+  if (handler === undefined || !handler.skippable) {
+    return refuse(
+      `a step of kind ${node.kind} cannot be skipped ("${node.slug}"): what follows stands on its outcome; ${instead}`,
+    );
+  }
+  if (node.join !== undefined) {
+    return refuse(
+      `"${node.slug}" is where the branches of a fork meet and cannot be skipped; ${instead}`,
+    );
+  }
+  return undefined;
+}
+
+/**
+ * The label a skipped step is routed by (its first success label) and where its one edge for it leads; refused when
+ * the label opens a fork or has no edge.
+ */
+export function skipEdgeOf(
+  spec: PipelineSpec,
+  registry: Registry,
+  node: NodeSpec,
+): { ok: true; label: string; next: string } | { ok: false; error: KodelError } {
+  const slug = node.slug;
+  const success = labelsOf(registry, node)?.success[0] ?? "passed";
+  const routed = routeLabel(registry, node, success, (l) =>
+    spec.edges.some((e) => e.from === slug && e.when === l),
+  );
+  const matching = spec.edges.filter((e) => e.from === slug && e.when === routed);
+  const edges = spec.firstDuplicateEdgeWins ? matching.slice(0, 1) : matching;
+  if (edges.length >= 2) {
+    return {
+      ok: false,
+      error: refuse(`"${slug}" opens a fork on "${success}" and cannot be skipped`),
+    };
+  }
+  const edge = edges[0];
+  if (edge === undefined) {
+    return {
+      ok: false,
+      error: refuse(`"${slug}" has no edge for "${success}" to go on by, so it cannot be skipped`),
+    };
+  }
+  return { ok: true, label: success, next: edge.to };
+}
+
+/** What a mark to skip a step in advance does, once it is allowed: the label it is routed by and where it goes. */
+export interface SkipMarkPlan {
+  node: string;
+  label: string;
+  next: string;
+}
+
+/**
+ * Whether a person may mark `slug` to be skipped on its next entry (TASK-S8RK, `skip_marked`): a step of the pipeline
+ * that may be skipped at all (as `planSkip` judges the kind, the join and the edge) and that is not being worked now.
+ * A step already marked is the caller's to treat as a repeat.
+ */
+export function planSkipMark(
+  state: RunState,
+  spec: PipelineSpec,
+  registry: Registry,
+  slug: string,
+): { ok: true; plan: SkipMarkPlan } | { ok: false; error: KodelError } {
+  if (state.status !== "running" && state.status !== "paused") {
+    return { ok: false, error: new KodelError("NODE_NOT_RUNNING", `the run is ${state.status}`) };
+  }
+  const node = spec.nodes.find((n) => n.slug === slug);
+  if (node === undefined) {
+    return {
+      ok: false,
+      error: refuse(
+        `there is no step "${slug}" in the pipeline`,
+        spec.nodes.map((n) => n.slug),
+      ),
+    };
+  }
+  const refusedKind = kindRefusal(registry, node, "it runs when the run comes to it");
+  if (refusedKind !== undefined) return { ok: false, error: refusedKind };
+  const edge = skipEdgeOf(spec, registry, node);
+  if (!edge.ok) return edge;
+  if (state.active.some((v) => v.node === slug)) {
+    return {
+      ok: false,
+      error: refuse(
+        `"${slug}" is being worked now; a mark skips a step before it starts (stop the run after the step and skip it at the pause instead)`,
+      ),
+    };
+  }
+  return { ok: true, plan: { node: slug, label: edge.label, next: edge.next } };
 }
 
 /** The reason of a skip as it is kept: trimmed, not empty, not too long, and with no credential in it. */

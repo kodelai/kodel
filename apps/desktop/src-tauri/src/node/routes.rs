@@ -202,6 +202,8 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/{id}/runs/{run}/cancel/decide"),
     json("POST", "/v1/projects/{id}/runs/{run}/stop"),
     json("POST", "/v1/projects/{id}/runs/{run}/intervene"),
+    json("POST", "/v1/projects/{id}/runs/{run}/override/check"),
+    json("POST", "/v1/projects/{id}/runs/{run}/override"),
     json("POST", "/v1/projects/{id}/runs/{run}/rerun/check"),
     json("POST", "/v1/projects/{id}/runs/{run}/rerun"),
     json("POST", "/v1/projects/{id}/runs/{run}/skip/check"),

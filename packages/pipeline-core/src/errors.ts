@@ -89,6 +89,7 @@ export const ERROR_CODES = [
   "SETTINGS_NOT_ON_NODE",
   "NOTHING_TO_CHANGE",
   "INTERVENTION_OPEN",
+  "OVERRIDE_STALE",
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];

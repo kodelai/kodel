@@ -524,6 +524,24 @@ export interface GateDetail {
   branchesWrote?: true;
   /** For a gate: the latest re-run there (TASK-S8RK, step 3), while it runs and after; absent when none ran. */
   rerun?: GateRerunView;
+  /**
+   * The checks a person overrode in this run (TASK-S8RK, step 4), oldest first: what a final approval goes past. Absent
+   * when none was.
+   */
+  overrides?: GateOverride[];
+}
+
+/** A check a person overrode (`check_overridden`), as a gate lists it. */
+export interface GateOverride {
+  node: string;
+  attempt?: number;
+  check_id: string;
+  /** The check's kind (`command`, `agent`, ...). */
+  kind?: string;
+  reason: string;
+  at: "pause" | "gate";
+  /** When (milliseconds). */
+  ts: number;
 }
 
 /** A re-run at a gate: what it runs, in order, and how each item came out. The gate is not decided while it runs. */
@@ -986,8 +1004,12 @@ export interface Me {
   canStopRun?: boolean;
   /** Intervene in an agent step and end it (`kodel run intervene`, TASK-S8RK): off in the demo and where nothing is written. */
   canIntervene?: boolean;
+  /** Override a check at a pause or a gate (`kodel run override`, TASK-S8RK): off in the demo and where nothing is written. */
+  canOverride?: boolean;
   /** Skip a step at a pause (`kodel run skip`, TASK-S8RK): off in the demo and where the server writes nothing. */
   canSkip?: boolean;
+  /** Mark a step to be skipped on its next entry (`kodel run skip --mark`, TASK-S8RK step 6). */
+  canMarkSkip?: boolean;
   /** Tie a run made without a task to one afterwards (`kodel run link`, TS5): off where nothing is written. */
   canLinkTask?: boolean;
   /** Accept the state of a run changed outside kodel, as `kodel ack` does: off where nothing is written. */
@@ -1029,6 +1051,39 @@ export type StartResultView =
       /** `connectors`: what the pipeline needs and cannot have; the person fixes it in Node → Connectors (F33). */
       connectors?: { name: string; status: string }[];
     };
+/**
+ * What an override of a check would do (TASK-S8RK, `POST R/override/check`), shown before the person confirms: the check,
+ * the step whose result it waives, and where (at a pause it lets the step go on, at a gate it only waives the result).
+ */
+export type RunOverrideCheckView =
+  | {
+      ok: true;
+      /** The check, by its id (`<step>/<kind>#<n>`). */
+      check: string;
+      node: string;
+      attempt: number;
+      at: "pause" | "gate";
+      /** At a pause: its reason. */
+      pause?: string;
+      /** At a gate: the gate. */
+      gate?: string;
+      /** The flow the override itself names (`POST R/override`). */
+      flow: number;
+    }
+  | {
+      ok: false;
+      check: string;
+      code: string;
+      reason: string;
+      /** The checks the run's pauses let a person override now. */
+      targets: string[];
+    };
+
+/** What an override did (`POST R/override`). */
+export type RunOverrideView =
+  | { status: "overridden"; run_id: string; check: string; at: "pause" | "gate" }
+  | { status: "refused"; code: string; reason: string };
+
 /** What a stop of a run after its step did (`kodel run stop`, the page's button). */
 /**
  * What a skip of a step at a pause would do (TASK-S8RK, `POST R/skip/check`), shown before the person confirms: the
@@ -1063,7 +1118,28 @@ export type RunSkipCheckView =
 /** What a skip did (`POST R/skip`). */
 export type RunSkipView =
   | { status: "skipped"; run_id: string; node: string }
+  /** A step marked to be skipped on its next entry, or its mark lifted (step 6); `noop` when nothing changed. */
+  | { status: "marked" | "cleared"; run_id: string; node: string; noop?: true }
   | { status: "refused"; code: string; reason: string };
+
+/**
+ * What a mark to skip a step in advance would do (TASK-S8RK, `POST R/skip/check` with `mark: true`), shown before the
+ * person confirms: where the run goes instead, and what later in the pipeline stands on the step.
+ */
+export type RunSkipMarkCheckView =
+  | {
+      ok: true;
+      node: string;
+      /** The outcome the step is routed by. */
+      label: string;
+      /** The step the run goes on to instead. */
+      next: string;
+      attachments: string[];
+      readers: { node: string; reads: string[] }[];
+      /** The flow the mark itself names (`POST R/skip`). */
+      flow: number;
+    }
+  | { ok: false; node: string; code: string; reason: string };
 
 export type RunStopView =
   | { status: "marked" | "stopped" | "already"; run_id: string; at: string[] }

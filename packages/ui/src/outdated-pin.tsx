@@ -9,6 +9,7 @@
  */
 import type { GateDetail, GateRerunItem, OutdatedResult } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
+import { OverrideFlow } from "./override-flow";
 
 /** The most checks the pin names; the rest are counted. */
 const SHOWN = 8;
@@ -36,6 +37,14 @@ export function outdatedName(r: {
 }): string {
   if (r.index === undefined) return r.node;
   return r.check_id ?? `${r.kind ?? "check"} #${r.index + 1}`;
+}
+
+/** Where an override is asked and what is done after it. */
+interface OverrideProps {
+  project: string;
+  runId: string;
+  notify: (text: string, ok: boolean) => void;
+  onDone: () => void;
 }
 
 /** What the person asks the node to run again. */
@@ -80,6 +89,8 @@ export function OutdatedChecksPin(props: {
   /** Runs the picked checks again; absent where the person cannot decide at this gate. */
   onRerun?: (picks: RerunPick[]) => void;
   busy?: boolean;
+  /** The person may override a check (TASK-S8RK, step 4): each outdated check gets Override…. */
+  override?: OverrideProps;
 }) {
   const { detail } = props;
   const rerun = detail.rerun;
@@ -92,7 +103,10 @@ function PickPin(props: {
   onDismiss: () => void;
   onRerun?: (picks: RerunPick[]) => void;
   busy?: boolean;
+  /** The person may override a check (TASK-S8RK, step 4): each outdated check gets Override…. */
+  override?: OverrideProps;
 }) {
+  const [overriding, setOverriding] = useState<string | undefined>();
   const list = props.detail.outdated ?? [];
   const listKey = list.map(itemKey).join(",");
   const [picked, setPicked] = useState(() => defaultPicks(list));
@@ -155,6 +169,18 @@ function PickPin(props: {
               <span class={`pl-badge ${r.failed === true ? "bad" : "wait"}`}>
                 {r.failed === true ? "Failed" : "Outdated"}
               </span>
+              {props.override !== undefined &&
+              r.check_id !== undefined &&
+              overriding === undefined ? (
+                <button
+                  type="button"
+                  class="ws-btn tf-outdated-act"
+                  data-override={r.check_id}
+                  onClick={() => setOverriding(r.check_id)}
+                >
+                  Override…
+                </button>
+              ) : null}
             </li>
           );
         })}
@@ -175,29 +201,43 @@ function PickPin(props: {
           Other branches were at work during the re-run.
         </div>
       ) : null}
-      <div class="tf-pin-acts">
-        <button
-          type="button"
-          class="ws-btn"
-          id="tf-outdated-dismiss"
-          disabled={props.busy === true}
-          onClick={props.onDismiss}
-        >
-          Dismiss
-        </button>
-        {props.onRerun === undefined ? null : (
+      {overriding !== undefined && props.override !== undefined ? (
+        <OverrideFlow
+          project={props.override.project}
+          runId={props.override.runId}
+          ask={{ check: overriding }}
+          notify={props.override.notify}
+          onCancel={() => setOverriding(undefined)}
+          onDone={() => {
+            setOverriding(undefined);
+            props.override?.onDone();
+          }}
+        />
+      ) : (
+        <div class="tf-pin-acts">
           <button
             type="button"
-            class="ws-btn primary"
-            id="tf-outdated-rerun"
-            disabled={props.busy === true || chosen.length === 0}
-            title={chosen.length === 0 ? "Select checks to re-run" : undefined}
-            onClick={() => props.onRerun?.(chosen.map(pickOf))}
+            class="ws-btn"
+            id="tf-outdated-dismiss"
+            disabled={props.busy === true}
+            onClick={props.onDismiss}
           >
-            Re-run {chosen.length} {chosen.length === 1 ? "check" : "checks"}
+            Dismiss
           </button>
-        )}
-      </div>
+          {props.onRerun === undefined ? null : (
+            <button
+              type="button"
+              class="ws-btn primary"
+              id="tf-outdated-rerun"
+              disabled={props.busy === true || chosen.length === 0}
+              title={chosen.length === 0 ? "Select checks to re-run" : undefined}
+              onClick={() => props.onRerun?.(chosen.map(pickOf))}
+            >
+              Re-run {chosen.length} {chosen.length === 1 ? "check" : "checks"}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

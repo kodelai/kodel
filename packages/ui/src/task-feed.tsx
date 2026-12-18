@@ -12,9 +12,11 @@ import type {
   EventStream,
   GateCode,
   GateDetail,
+  GateOverride,
   HandEditLook,
   Me,
   RunSkipCheckView,
+  RunSkipMarkCheckView,
   Session,
 } from "@kodel-ai/node-client";
 import {
@@ -41,7 +43,7 @@ import {
   showAttempt,
   stepLabel,
 } from "@kodel-ai/run-feed";
-import type { ComponentChildren } from "preact";
+import { type ComponentChildren, Fragment } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { agentChanged, onAgentChanged } from "./agent-events";
 import { CheckList } from "./check-card";
@@ -56,6 +58,7 @@ import { InterveneFlow, InterventionPin } from "./intervene";
 import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
 import { defaultRerun, OutdatedChecksPin, outdatedKeyOf, type RerunPick } from "./outdated-pin";
+import { OverrideFlow, OverridesBlock } from "./override-flow";
 
 /** How often a gate's detail is read again while checks run again there. */
 const RERUN_POLL_MS = 1500;
@@ -682,6 +685,8 @@ export interface GateLook {
   head?: string;
   /** The pull request and checks of the run, from its `pr` and `ci` steps. */
   code?: GateCode;
+  /** The checks a person overrode in the run (TASK-S8RK): what an approval goes past. */
+  overrides?: GateOverride[];
 }
 
 /**
@@ -798,6 +803,7 @@ function GateReviewView(props: { project: string; runId: string; look: GateLook 
           <AgentWords text={note.text} />
         </div>
       ))}
+      <OverridesBlock overrides={look?.overrides} />
       {look?.code ? <GateCodeBlock code={look.code} head={look.head} /> : null}
       {look ? <PreviousComments project={props.project} runId={props.runId} look={look} /> : null}
       {look ? <GateComments project={props.project} runId={props.runId} look={look} /> : null}
@@ -1310,6 +1316,8 @@ function PausePin(props: {
   runId: string;
   pause: DecisionRef;
   canDecide: boolean;
+  /** The node can override a check (`kodel run override`, TASK-S8RK). */
+  canOverride: boolean;
   /** The node can skip a step at a pause (`kodel run skip`, TASK-S8RK). */
   canSkip: boolean;
   notify: (text: string, ok: boolean) => void;
@@ -1318,6 +1326,7 @@ function PausePin(props: {
   const api = useClient();
   const [asked, setAsked] = useState<{ flow: number; questions: string[] } | undefined>();
   const [busy, setBusy] = useState(false);
+  const [overriding, setOverriding] = useState(false);
   const [skip, setSkip] = useState<SkipState | undefined>();
   const askSkip = async () => {
     setBusy(true);
@@ -1389,7 +1398,7 @@ function PausePin(props: {
       <div class="tf-pin-acts">
         {!props.canDecide ? (
           <span class="tf-note">This device may not resume the run.</span>
-        ) : skip && "check" in skip ? null : asked ? (
+        ) : overriding || (skip && "check" in skip) ? null : asked ? (
           <>
             <button
               type="button"
@@ -1411,6 +1420,17 @@ function PausePin(props: {
           </>
         ) : (
           <>
+            {props.canOverride ? (
+              <button
+                type="button"
+                class="ws-btn"
+                id="tf-override"
+                disabled={busy}
+                onClick={() => setOverriding(true)}
+              >
+                Override check…
+              </button>
+            ) : null}
             {props.canSkip ? (
               <button
                 type="button"
@@ -1434,6 +1454,19 @@ function PausePin(props: {
           </>
         )}
       </div>
+      {overriding && props.canDecide ? (
+        <OverrideFlow
+          project={props.project}
+          runId={props.runId}
+          ask={{ pause: props.pause.node }}
+          notify={props.notify}
+          onCancel={() => setOverriding(false)}
+          onDone={() => {
+            setOverriding(false);
+            props.onResumed();
+          }}
+        />
+      ) : null}
       {skip && "check" in skip ? (
         <SkipStep
           project={props.project}
@@ -1728,28 +1761,242 @@ function AgentPin(props: {
 
 const PALETTE = ["var(--ws-mgr)", "var(--ws-run)", "var(--ws-accent)", "var(--ws-done)"];
 
-function Rail(props: { items: RailItem[]; onGo: (step: RunStep) => void }) {
+/** Where the rail may mark a future step to be skipped (TASK-S8RK): the node allows it and the run goes on. */
+export interface RailSkip {
+  project: string;
+  runId: string;
+  notify: (text: string, ok: boolean) => void;
+  onChanged: () => void;
+}
+
+export function Rail(props: { items: RailItem[]; onGo: (step: RunStep) => void; skip?: RailSkip }) {
+  const [open, setOpen] = useState<string | undefined>();
   return (
     <div class="tf-rail" id="tf-rail">
-      {props.items.map((r) => (
+      {props.items.map((r) => {
+        // A future step: Skip… marks it to be skipped when the run comes to it. A marked step, a past one included
+        // (its next entry along a rework edge is skipped), reads Will skip and opens its mark with Undo.
+        const markable = props.skip !== undefined && (r.todo || r.skipMark !== undefined);
+        const shown = open === r.key && props.skip !== undefined;
+        return (
+          <Fragment key={r.key}>
+            <button
+              type="button"
+              class={`tf-ri${r.current ? " cur" : ""}${r.todo ? " todo" : ""}${markable ? " markable" : ""}${shown ? " open" : ""}`}
+              data-go={r.key}
+              disabled={r.todo && !markable}
+              aria-expanded={markable ? shown : undefined}
+              title={markable && r.skipMark === undefined ? "Skip…" : undefined}
+              onClick={() => (markable ? setOpen(shown ? undefined : r.key) : props.onGo(r.step))}
+            >
+              <span class={`tf-st ${r.step.status === "rejected" ? "failed" : r.step.status}`}>
+                {statusMark(r.step)}
+              </span>
+              <span class="n">
+                {r.label}
+                {r.attempt !== undefined ? <small> · {r.attempt}</small> : null}
+              </span>
+              <span class="m">
+                {r.skipMark !== undefined ? (
+                  <span class="pl-badge tf-will-skip">Will skip</span>
+                ) : markable ? (
+                  <span class="tf-ri-skip">Skip…</span>
+                ) : (
+                  r.meta
+                )}
+              </span>
+            </button>
+            {shown && props.skip !== undefined ? (
+              <RailSkipMenu
+                item={r}
+                at={props.skip}
+                nameOf={(slug) => props.items.find((i) => i.step.slug === slug)?.label ?? slug}
+                onClose={() => setOpen(undefined)}
+                onGo={r.todo ? undefined : () => props.onGo(r.step)}
+              />
+            ) : null}
+          </Fragment>
+        );
+      })}
+    </div>
+  );
+}
+
+type RailSkipState =
+  | { status: "loading" }
+  | { status: "refused"; reason: string }
+  | {
+      status: "ready";
+      check: Extract<RunSkipMarkCheckView, { ok: true }>;
+      reason: string;
+      error?: string;
+    };
+
+/**
+ * Under a future step of the rail: mark it to be skipped when the run comes to it, with a reason (kept with the run),
+ * where the run goes instead and what later reads the step; or, for a marked step, its reason and Undo.
+ */
+function RailSkipMenu(props: {
+  item: RailItem;
+  at: RailSkip;
+  /** A step's name on the rail, by its slug. */
+  nameOf: (slug: string) => string;
+  onClose: () => void;
+  /** A marked step that has run: open its last attempt. */
+  onGo?: () => void;
+}) {
+  const api = useClient();
+  const { item, at } = props;
+  const slug = item.step.slug;
+  const [state, setState] = useState<RailSkipState>({ status: "loading" });
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (item.skipMark !== undefined) return;
+    let on = true;
+    api
+      .skipMarkCheck(at.runId, slug, at.project)
+      .then((check) => {
+        if (!on) return;
+        setState(
+          check.ok
+            ? { status: "ready", check, reason: "" }
+            : { status: "refused", reason: check.reason },
+        );
+      })
+      .catch((e: Error) => on && setState({ status: "refused", reason: e.message }));
+    return () => {
+      on = false;
+    };
+  }, [api, at.runId, at.project, slug, item.skipMark]);
+  const undo = async () => {
+    setBusy(true);
+    try {
+      const result = await api.clearSkipMark(at.runId, slug, at.project);
+      if (result.status === "refused") at.notify(result.reason, false);
+      else {
+        at.notify(`${item.label} will run`, true);
+        props.onClose();
+        at.onChanged();
+      }
+    } catch (e) {
+      at.notify((e as Error).message, false);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const mark = async (ready: Extract<RailSkipState, { status: "ready" }>) => {
+    setBusy(true);
+    try {
+      const result = await api.skip(at.runId, ready.check.flow, ready.reason.trim(), at.project);
+      if (result.status === "refused") {
+        setState({ ...ready, error: result.reason });
+        return;
+      }
+      at.notify(`${item.label} will be skipped`, true);
+      props.onClose();
+      at.onChanged();
+    } catch (e) {
+      setState({ ...ready, error: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (item.skipMark !== undefined) {
+    return (
+      <div class="tf-skip tf-rail-skip" id="tf-rail-skip">
+        <div class="tf-pin-top">
+          <b>Will skip {item.label}</b>
+        </div>
+        <div class="tf-pin-why">{item.skipMark}</div>
+        <div class="tf-pin-acts">
+          <button type="button" class="ws-btn" disabled={busy} onClick={props.onClose}>
+            Close
+          </button>
+          {props.onGo !== undefined ? (
+            <button type="button" class="ws-btn" disabled={busy} onClick={props.onGo}>
+              Open step
+            </button>
+          ) : null}
+          <button
+            type="button"
+            class="ws-btn primary"
+            id="tf-rail-skip-undo"
+            disabled={busy}
+            onClick={() => void undo()}
+          >
+            Undo
+          </button>
+        </div>
+      </div>
+    );
+  }
+  if (state.status === "loading") {
+    return (
+      <div class="tf-skip tf-rail-skip" id="tf-rail-skip">
+        <span class="ws-faint tf-small">Checking…</span>
+      </div>
+    );
+  }
+  if (state.status === "refused") {
+    return (
+      <div class="tf-skip tf-rail-skip" id="tf-rail-skip">
+        <div class="tf-pin-why tf-bad" id="tf-rail-skip-refused">
+          Can't skip: {state.reason}
+        </div>
+        <div class="tf-pin-acts">
+          <button type="button" class="ws-btn" onClick={props.onClose}>
+            Close
+          </button>
+        </div>
+      </div>
+    );
+  }
+  const { check, reason, error } = state;
+  return (
+    <div class="tf-skip tf-rail-skip" id="tf-rail-skip">
+      <div class="tf-pin-top">
+        <b>Skip {item.label}</b>
+      </div>
+      <label class="tf-pin-label" for="tf-rail-skip-reason">
+        Reason (saved to history)
+      </label>
+      <textarea
+        id="tf-rail-skip-reason"
+        class="tf-pin-text"
+        rows={2}
+        value={reason}
+        placeholder="One-line fix"
+        {...PLAIN_TEXT}
+        onInput={(e) => setState({ ...state, reason: (e.target as HTMLTextAreaElement).value })}
+      />
+      <div class="tf-pin-why">
+        Goes straight to {props.nameOf(check.next)}. Undo any time before it starts.
+      </div>
+      {check.readers.length > 0 ? (
+        <ul class="tf-pin-why tf-pin-q tf-skip-warn" id="tf-rail-skip-readers">
+          {check.readers.map((r) => (
+            <li key={r.node}>
+              {r.node} reads {r.reads.join(", ")}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {error ? <div class="tf-pin-why tf-bad">{error}</div> : null}
+      <div class="tf-pin-acts">
+        <button type="button" class="ws-btn" disabled={busy} onClick={props.onClose}>
+          Cancel
+        </button>
         <button
           type="button"
-          key={r.key}
-          class={`tf-ri${r.current ? " cur" : ""}${r.todo ? " todo" : ""}`}
-          data-go={r.key}
-          disabled={r.todo}
-          onClick={() => props.onGo(r.step)}
+          class="ws-btn primary"
+          id="tf-rail-skip-go"
+          disabled={busy || reason.trim() === ""}
+          title={reason.trim() === "" ? "Say why first" : undefined}
+          onClick={() => void mark(state)}
         >
-          <span class={`tf-st ${r.step.status === "rejected" ? "failed" : r.step.status}`}>
-            {statusMark(r.step)}
-          </span>
-          <span class="n">
-            {r.label}
-            {r.attempt !== undefined ? <small> · {r.attempt}</small> : null}
-          </span>
-          <span class="m">{r.meta}</span>
+          Skip step
         </button>
-      ))}
+      </div>
     </div>
   );
 }
@@ -2191,7 +2438,13 @@ export function RunPanel(props: {
       ) : null}
       <section class="tf-sec">
         <h3>Steps</h3>
-        <Rail items={rail} onGo={go} />
+        <Rail
+          items={rail}
+          onGo={go}
+          {...(here && me.canMarkSkip === true && live
+            ? { skip: { project, runId, notify: data.notify, onChanged: reload } }
+            : {})}
+        />
       </section>
       <RunPanelViews views={pv.views} {...(pv.error === undefined ? {} : { error: pv.error })} />
       <section class="tf-sec">
@@ -2511,6 +2764,7 @@ export function TaskFeedScreen(props: {
         ? { head: detail.head }
         : {}),
       ...(detail?.code === undefined ? {} : { code: detail.code }),
+      ...(detail?.overrides === undefined ? {} : { overrides: detail.overrides }),
     };
   }, [run, view, gateCard, detail, windows, changes, gateComments, known]);
   const attemptFiles = useMemo(
@@ -2845,6 +3099,7 @@ export function TaskFeedScreen(props: {
               runId={runId}
               pause={pause}
               canDecide={me.canDecide}
+              canOverride={me.canOverride === true}
               canSkip={me.canSkip === true}
               notify={data.notify}
               onResumed={reload}
@@ -2860,6 +3115,9 @@ export function TaskFeedScreen(props: {
                   onDismiss={() => setDismissed(outdatedKey)}
                   busy={rerunBusy}
                   {...(me.canDecide ? { onRerun: (p: RerunPick[]) => void startRerun(p) } : {})}
+                  {...(me.canDecide && me.canOverride === true
+                    ? { override: { project, runId, notify: data.notify, onDone: reload } }
+                    : {})}
                 />
               ) : null}
               <GatePin

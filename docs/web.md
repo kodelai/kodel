@@ -138,6 +138,16 @@ the agent its step back. It is `POST /v1/projects/{id}/runs/{run}/intervene` (`{
 node?}`): the first request checks and answers `confirm` with a `flow`, the same device's second one with that `flow`
 writes; `Me.canIntervene` says whether this device may. Each is a line of the server's audit log.
 
+## Overriding a check
+
+A paused run's pin has **Override check…** beside Resume when a check of the step failed, except with `--demo`
+(`Me.canOverride`), and so does each outdated result in the gate's pin. It asks the node what the override would do
+(`POST /v1/projects/{id}/runs/{run}/override/check` with the pause's node, or with the check's id); the person writes a
+reason and confirms; `POST .../override` with the check's flow and the reason overrides it, as `kodel run override`
+does (`docs/decisions.md`, "Overriding a check"). A flow is the same device's and run's only, and of the pause or gate
+and attempt it was asked at: a run that moved on since refuses the override (`OVERRIDE_STALE`) and the flow is spent. The final gate lists every
+override of the run ("Overrides · N"). Each override is a line of the server's audit log with the reason, redacted.
+
 ## Skipping a step at a pause
 
 A paused run's pin has **Skip step…** beside Resume, except with `--demo` (`Me.canSkip`). It asks the node what the skip
@@ -146,6 +156,11 @@ names, where the run goes next and the later steps that read what the step keeps
 confirms; `POST .../skip` with the check's flow and the reason skips the step, as `kodel run skip` does (`docs/decisions.md`,
 "Skipping a step at a pause"). A flow is the same device's and run's only. Each skip is a line of the server's audit log
 with the reason, redacted.
+
+A future step of the step rail has **Skip…** (`Me.canMarkSkip`): `POST .../skip/check` with `{node, mark: true}` says
+where the run will go instead and what reads the step, and `POST .../skip` with that flow and the reason marks the step
+to be skipped when the run comes to it, as `kodel run skip --mark` does. A marked step reads **Will skip** on the rail,
+with **Undo**: `POST .../skip` with `{node, clear: true}` lifts the mark. Marks and lifts are lines of the audit log.
 
 ## Starting a task and stopping an agent
 
@@ -507,7 +522,7 @@ any other host of this API (Kodel Server, once it serves it) is held to the same
 | `/v1/node`, `/v1/node/readiness`, `/v1/projects`, `/v1/inbox`, `/v1/events` (event stream) | GET | a device |
 | `/v1/node/autostart`, `/v1/projects/<project>/autostart` (pause or resume a queue) | POST | a device |
 | `/v1/projects/<project>/me`, `/runs`, `/runs/<id>`, `/runs/<id>/diff?path=[&since=<node>:<attempt>][&full=1]`, `/runs/<id>/feed`, `/runs/<id>/feed/events`, `/runs/<id>/checks/<node>/<attempt>/<index>/output`, `/runs/<id>/ask`, `/runs/<id>/agent`, `/runs/<id>/agent/events`, `/runs/<id>/task/draft`, `/tasks`, `/tasks/<key>` | GET | a device |
-| `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/answers/check`, `/answers`, `/cancel/check`, `/cancel/decide`, `/stop`, `/task`, `/ask`, `/agent/stop`, `/agent/restart`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
+| `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/answers/check`, `/answers`, `/cancel/check`, `/cancel/decide`, `/stop`, `/override/check`, `/override`, `/rerun/check`, `/rerun`, `/skip/check`, `/skip`, `/task`, `/ask`, `/agent/stop`, `/agent/restart`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
 | `/v1/projects/<project>/runs/<id>/comments` | POST, DELETE | a device |
 | `/v1/projects/<project>/workers`, `/workers/<wid>`, `/workers/<wid>/events`, `/workers/<wid>/task/draft`, `/engines` | GET | a device |
 | `/v1/projects/<project>/workspaces/<ws>` (where a run or a session works), `/tree`, `/view`, `/changes`, `/log`, `/commits/<sha>` | GET | a device |

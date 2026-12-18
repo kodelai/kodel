@@ -290,7 +290,27 @@ async function build(
     ...rerunOf(rerun),
     ...(uncommitted ? { uncommitted: true as const } : {}),
     ...(branchesWrote ? { branchesWrote: true as const } : {}),
+    ...overridesOf(journal),
   };
+}
+
+/** The checks a person overrode in the run (TASK-S8RK, step 4), oldest first: what a final approval goes past. */
+export function overridesOf(journal: readonly JournalRecord[]): Pick<GateDetail, "overrides"> {
+  const overrides: NonNullable<GateDetail["overrides"]> = [];
+  for (const r of journal) {
+    if (r.event !== "check_overridden") continue;
+    if (typeof r.node !== "string" || typeof r.check_id !== "string") continue;
+    overrides.push({
+      node: r.node,
+      ...(typeof r.attempt === "number" ? { attempt: r.attempt } : {}),
+      check_id: r.check_id,
+      ...(typeof r.kind === "string" ? { kind: r.kind } : {}),
+      reason: typeof r.reason === "string" ? r.reason : "",
+      at: r.at === "gate" ? "gate" : "pause",
+      ts: r.ts,
+    });
+  }
+  return overrides.length === 0 ? {} : { overrides };
 }
 
 /**

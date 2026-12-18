@@ -24,7 +24,7 @@
  */
 
 import { createHash } from "node:crypto";
-import type { SettingsService, SkipCheck } from "@kodel-ai/local";
+import type { OverrideCheck, SettingsService, SkipCheck, SkipMarkCheck } from "@kodel-ai/local";
 import {
   type AnswerCheck,
   type HandEditLook,
@@ -37,6 +37,7 @@ import {
   type RerunView,
   type RunInterveneView,
   type RunLinkView,
+  type RunOverrideView,
   type RunSkipView,
   type RunStopView,
   type TaskDraftView,
@@ -57,6 +58,7 @@ import {
   MAX_INTERVENTION_REASON,
   MAX_SKIP_REASON,
   MODEL_NAME,
+  type OverridePin,
   QUESTION_LIMITS,
   redactText,
 } from "@kodel-ai/pipeline-core";
@@ -84,6 +86,7 @@ import type { ManualStopResult } from "../manual-stop";
 import { type AnalyzerService, NoSuchProject } from "../node/analyzer";
 import { NoSuchQueueProject, QueueChanged, type QueueService } from "../node/queue-service";
 import type { SelfUpdate } from "../node/self-update";
+import type { OverrideAsk } from "../override-run";
 import { plain } from "../plain";
 import type { SkipAsk } from "../skip-run";
 import type { DecisionRequest } from "../tui/decide";
@@ -276,6 +279,22 @@ export interface WebApi {
     options: { check?: true; source?: DecidedVia },
   ): Promise<RunInterveneView>;
   /**
+   * What an override of a check would do (`kodel run override`, TASK-S8RK step 4); undefined for no such run. Absent with
+   * `override`, where nothing can be written.
+   */
+  overrideCheck?(runId: string, ask: OverrideAsk): Promise<OverrideCheck | undefined>;
+  /**
+   * Override a check with the person's reason, of what they were shown (`expect`, the check's `pin`): a run that moved
+   * on since refuses it (`OVERRIDE_STALE`).
+   */
+  override?(
+    runId: string,
+    check: string,
+    reason: string,
+    source?: DecidedVia,
+    expect?: OverridePin,
+  ): Promise<RunOverrideView>;
+  /**
    * A re-run at the run's gate (`kodel gate rerun`, TASK-S8RK step 3): what it would run, then the run of it, which
    * goes on in this process. Absent where nothing can be written.
    */
@@ -288,6 +307,15 @@ export interface WebApi {
   skipCheck?(runId: string, ask: SkipAsk): Promise<SkipCheck | undefined>;
   /** Skip a step at a pause with the person's reason. */
   skip?(runId: string, node: string, reason: string, source?: DecidedVia): Promise<RunSkipView>;
+  /** What a mark to skip a step on its next entry would do (`kodel run skip --mark`); undefined for no such run. */
+  skipMarkCheck?(runId: string, node: string): Promise<SkipMarkCheck | undefined>;
+  /** Marks a step to be skipped on its next entry with the person's reason, or lifts the mark (`clear`). */
+  skipMark?(
+    runId: string,
+    node: string,
+    change: { mark: string } | { clear: true },
+    source?: DecidedVia,
+  ): Promise<RunSkipView>;
   /**
    * Ties a run started without a task to one afterwards (TS5, `kodel run link`); absent where nothing can be written
    * or tasks cannot be read.
@@ -695,14 +723,32 @@ const ackBody = z.object({
 
 /** Longer than a cancel takes, so that the length is refused with `checkReason`'s own words. */
 const cancelCheckBody = z.object({ reason: z.string().max(20_000) });
+/** The check to override, or the pause whose failed check it is (the window knows the pause, not the check). */
+const overrideCheckBody = z
+  .object({
+    check: z.string().min(1).max(300).optional(),
+    pause: z.string().min(1).max(200).optional(),
+  })
+  .refine((b) => (b.check === undefined) !== (b.pause === undefined));
+const overrideBody = z.object({ flow: z.number().int(), reason: z.string().max(20_000) });
 /** The step to skip, or the pause whose step it is (the window knows the pause, not the step it names). */
 const skipCheckBody = z
   .object({
     node: z.string().min(1).max(200).optional(),
     pause: z.string().min(1).max(200).optional(),
+    /** A mark to skip `node` on its next entry (step 6), not a skip at a pause. */
+    mark: z.literal(true).optional(),
   })
-  .refine((b) => (b.node === undefined) !== (b.pause === undefined));
-const skipBody = z.object({ flow: z.number().int(), reason: z.string().max(20_000) });
+  .refine(
+    (b) =>
+      (b.node === undefined) !== (b.pause === undefined) &&
+      (b.mark !== true || b.node !== undefined),
+  );
+/** The skip (or the mark) a check named with the person's reason, or a mark lifted. */
+const skipBody = z.union([
+  z.object({ flow: z.number().int(), reason: z.string().max(20_000) }),
+  z.object({ node: z.string().min(1).max(200), clear: z.literal(true) }),
+]);
 
 /** How long the cancel check waits for the tracker to say whether the run's task is closed (F21). */
 export const CANCEL_TASK_READ_MS = 2_000;
@@ -1314,6 +1360,16 @@ function projectRoutes(
     | { kind: "run_stop"; device: string; runId: string; at: number }
     | { kind: "rerun"; device: string; runId: string; ask: RerunAsk & { node: string }; at: number }
     | { kind: "run_skip"; device: string; runId: string; node: string; at: number }
+    | { kind: "run_skip_mark"; device: string; runId: string; node: string; at: number }
+    | {
+        kind: "run_override";
+        device: string;
+        runId: string;
+        check: string;
+        /** Where the run waited and for which attempt, as the person was shown it. */
+        pin: OverridePin;
+        at: number;
+      }
     | {
         kind: "run_intervene";
         device: string;
@@ -1684,7 +1740,9 @@ function projectRoutes(
           canRestartAgent: api.restartAgent !== undefined,
           canStopRun: api.stopRun !== undefined,
           canIntervene: api.interveneRun !== undefined,
+          canOverride: api.override !== undefined && api.overrideCheck !== undefined,
           canSkip: api.skip !== undefined && api.skipCheck !== undefined,
+          canMarkSkip: api.skipMark !== undefined && api.skipMarkCheck !== undefined,
           canLinkTask: api.linkTask !== undefined,
           canAck: api.handEdit !== undefined,
           canChat: api.agentSend !== undefined && api.agentInterrupt !== undefined,
@@ -2163,11 +2221,136 @@ function projectRoutes(
           result: result.ok ? result : { ...result, message: redact(result.message) },
         });
       }
+      case "POST /v1/projects/{id}/runs/{run}/override/check": {
+        const { overrideCheck } = api;
+        if (!overrideCheck || !api.override)
+          return fail(403, "read_only", "Checks cannot be overridden here.");
+        const body = parse(overrideCheckBody, request.body);
+        if (!body) return fail(400, "bad_request", "The override is not understood.");
+        const found = await overrideCheck(
+          runId,
+          body.check !== undefined ? { check: body.check } : { pause: body.pause ?? "" },
+        );
+        if (found === undefined) return fail(404, "unknown_run", "There is no such run.");
+        if (!found.ok) {
+          return json(200, {
+            ok: true,
+            check: {
+              ok: false,
+              check: redact(found.check),
+              code: found.error.code,
+              reason: redact(found.error.message),
+              targets: found.targets.map(redact),
+            },
+          });
+        }
+        const flow = nextFlow++;
+        remember(flow, {
+          kind: "run_override",
+          device: device.id,
+          runId,
+          check: found.check,
+          pin: found.pin,
+          at: clock(),
+        });
+        return json(200, {
+          ok: true,
+          check: {
+            ok: true,
+            check: redact(found.check),
+            node: redact(found.node),
+            attempt: found.attempt,
+            at: found.at,
+            ...(found.pause === undefined ? {} : { pause: found.pause }),
+            ...(found.gate === undefined ? {} : { gate: redact(found.gate) }),
+            flow,
+          },
+        });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/override": {
+        const override = api.override;
+        if (!override) return fail(403, "read_only", "Checks cannot be overridden here.");
+        const body = parse(overrideBody, request.body);
+        if (!body) return fail(400, "bad_request", "The override is not understood.");
+        const asked = actions.get(body.flow);
+        if (asked?.kind !== "run_override" || asked.device !== device.id || asked.runId !== runId) {
+          actions.delete(body.flow);
+          return fail(409, "not_checked", "Nothing was checked for this override; look again.");
+        }
+        // A reason the engine refuses leaves the check standing, so the person can say it again.
+        const reason = cleanText(body.reason);
+        if (reason.trim() === "")
+          return fail(400, "bad_reason", "Say why the check is overridden.");
+        const result = await override(
+          runId,
+          asked.check,
+          reason,
+          isLocal(device) ? "local" : undefined,
+          asked.pin,
+        );
+        if (result.status === "overridden" || result.code !== "SECRET_IN_RECORD") {
+          actions.delete(body.flow);
+        }
+        audit(
+          result.status === "refused"
+            ? `${whoOf(device)} tried to override ${asked.check} in ${runId}: refused (${result.code})`
+            : `${whoOf(device)} overrode ${asked.check} in ${runId} at the ${result.at} (reason: ${cleanLine(redact(reason))})`,
+        );
+        return json(200, {
+          ok: true,
+          result:
+            result.status === "refused"
+              ? { ...result, reason: redact(result.reason) }
+              : { ...result, check: redact(result.check) },
+        });
+      }
       case "POST /v1/projects/{id}/runs/{run}/skip/check": {
         const { skipCheck } = api;
         if (!skipCheck || !api.skip) return fail(403, "read_only", "Steps cannot be skipped here.");
         const body = parse(skipCheckBody, request.body);
         if (!body) return fail(400, "bad_request", "The skip is not understood.");
+        if (body.mark === true) {
+          const { skipMarkCheck } = api;
+          if (!skipMarkCheck || !api.skipMark) {
+            return fail(403, "read_only", "Steps cannot be marked to skip here.");
+          }
+          const marking = await skipMarkCheck(runId, body.node ?? "");
+          if (marking === undefined) return fail(404, "unknown_run", "There is no such run.");
+          if (!marking.ok) {
+            return json(200, {
+              ok: true,
+              check: {
+                ok: false,
+                node: redact(marking.node),
+                code: marking.error.code,
+                reason: redact(marking.error.message),
+              },
+            });
+          }
+          const markFlow = nextFlow++;
+          remember(markFlow, {
+            kind: "run_skip_mark",
+            device: device.id,
+            runId,
+            node: marking.node,
+            at: clock(),
+          });
+          return json(200, {
+            ok: true,
+            check: {
+              ok: true,
+              node: redact(marking.node),
+              label: redact(marking.label),
+              next: redact(marking.next),
+              attachments: marking.dependents.attachments.map(redact),
+              readers: marking.dependents.readers.map((r) => ({
+                node: redact(r.node),
+                reads: r.reads.map(redact),
+              })),
+              flow: markFlow,
+            },
+          });
+        }
         const check = await skipCheck(
           runId,
           body.node !== undefined ? { node: body.node } : { pause: body.pause ?? "" },
@@ -2216,8 +2399,28 @@ function projectRoutes(
         if (!skip) return fail(403, "read_only", "Steps cannot be skipped here.");
         const body = parse(skipBody, request.body);
         if (!body) return fail(400, "bad_request", "The skip is not understood.");
+        const via = isLocal(device) ? "local" : undefined;
+        if ("clear" in body) {
+          const { skipMark } = api;
+          if (!skipMark) return fail(403, "read_only", "Steps cannot be marked to skip here.");
+          const cleared = await skipMark(runId, body.node, { clear: true }, via);
+          if (cleared.status === "cleared" && cleared.noop !== true) {
+            audit(`${whoOf(device)} lifted the mark to skip ${body.node} in ${runId}`);
+          }
+          return json(200, {
+            ok: true,
+            result:
+              cleared.status === "refused"
+                ? { ...cleared, reason: redact(cleared.reason) }
+                : { ...cleared, node: redact(cleared.node) },
+          });
+        }
         const asked = actions.get(body.flow);
-        if (asked?.kind !== "run_skip" || asked.device !== device.id || asked.runId !== runId) {
+        if (
+          (asked?.kind !== "run_skip" && asked?.kind !== "run_skip_mark") ||
+          asked.device !== device.id ||
+          asked.runId !== runId
+        ) {
           actions.delete(body.flow);
           return fail(409, "not_checked", "Nothing was checked for this skip; look again.");
         }
@@ -2229,8 +2432,28 @@ function projectRoutes(
         if (said.length > MAX_SKIP_REASON) {
           return fail(400, "bad_reason", `Say it in at most ${MAX_SKIP_REASON} characters.`);
         }
-        const result = await skip(runId, asked.node, reason, isLocal(device) ? "local" : undefined);
-        if (result.status === "skipped" || result.code !== "SECRET_IN_RECORD") {
+        if (asked.kind === "run_skip_mark") {
+          const { skipMark } = api;
+          if (!skipMark) return fail(403, "read_only", "Steps cannot be marked to skip here.");
+          const marked = await skipMark(runId, asked.node, { mark: reason }, via);
+          if (marked.status !== "refused" || marked.code !== "SECRET_IN_RECORD") {
+            actions.delete(body.flow);
+          }
+          audit(
+            marked.status === "refused"
+              ? `${whoOf(device)} tried to mark ${asked.node} to skip in ${runId}: refused (${marked.code})`
+              : `${whoOf(device)} marked ${asked.node} to skip in ${runId} (reason: ${cleanLine(redact(reason))})`,
+          );
+          return json(200, {
+            ok: true,
+            result:
+              marked.status === "refused"
+                ? { ...marked, reason: redact(marked.reason) }
+                : { ...marked, node: redact(marked.node) },
+          });
+        }
+        const result = await skip(runId, asked.node, reason, via);
+        if (result.status !== "refused" || result.code !== "SECRET_IN_RECORD") {
           actions.delete(body.flow);
         }
         audit(
