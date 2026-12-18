@@ -238,7 +238,7 @@ describe("s8rk the machine records trees", () => {
     const m = machine(SPEC);
     m.send({ type: "agent_completed", node: "write", attempt: 1 });
     for (const i of [0, 1, 2]) m.send(check(i));
-    m.send({ type: "human_decided", node: "gate", decision: "approved", tree: T3 });
+    m.send({ type: "human_decided", node: "gate", attempt: 1, decision: "approved", tree: T3 });
     expect(m.events("gate_decided")).toMatchObject([{ node: "gate", tree: T3 }]);
   });
 

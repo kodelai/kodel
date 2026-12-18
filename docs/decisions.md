@@ -28,6 +28,19 @@ or by accepting a proposal of a manager in its card (`docs/settings.md`): the ma
 it on, and the card says what each one lets an agent do. The config of a project of the node lives under the state
 base, which the agents' sandbox does not open, so a change there takes effect from the agent's next call.
 
+## The attempt, who decided, and how to decide
+
+A decision of a gate is of the attempt the person was shown: a gate that has moved on to another attempt refuses it
+(`ATTEMPT_MISMATCH`) and the person looks again; `kodel gate --attempt <n>` pins it from a terminal, and the command an
+agent gives the person names it. A step that is not a gate is never decided as one (`NOT_AT_GATE`). The journal keeps
+who decided: the way (`decided_via`: `cli`, `tui`, `web`, `dialog`, `local` or `server`) and, from a paired device,
+the device's id (`decider`); the history shows it beside the decision (`docs/run-formats.md`).
+
+What the agent tells the person comes from the host: `how_to_decide` (and `how_to_resume`) of an answer is
+`{cli?, url?, text}`. The node gives the command of `kodel` (`cli`, and `text` that names it); a host that decides
+elsewhere gives its own (a page in `url`, the words in `text`, `NextStepOptions.howToDecide`), and then no text of the
+answer names a command of `kodel`, `kodel wait` or a way to run one in the background unless the host offers it.
+
 ## Comments at a gate
 
 Every gate takes comments while it waits: rows of its `results` columns, recorded by the person from the

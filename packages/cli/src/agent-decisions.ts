@@ -211,7 +211,7 @@ export function createAgentDecider(
       let done: Awaited<ReturnType<typeof run.decideHuman>>;
       try {
         done = await run.decideHuman(
-          node,
+          { node, attempt: input.attempt },
           input.decision,
           reason === "" ? undefined : reason,
           by,

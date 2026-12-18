@@ -95,7 +95,7 @@ describe("s8rk a re-run at a gate, on the host", () => {
         { node: "impl", check_id: "impl/diff#1" },
         { node: "impl", check_id: "impl/command#1" },
       ],
-      source: "local",
+      source: { via: "local" },
     });
     expect(decided).toMatchObject({ ok: true, gate: "final-approval" });
     await run.waitForRest(30_000, "final-approval");
@@ -147,7 +147,10 @@ describe("s8rk a re-run at a gate, on the host", () => {
       ["build", true],
     ]);
     // The gate is decided as before.
-    expect((await run.decideHuman("final-approval", "rejected", "fix the build")).ok).toBe(true);
+    expect(
+      (await run.decideHuman({ node: "final-approval", attempt: 1 }, "rejected", "fix the build"))
+        .ok,
+    ).toBe(true);
   });
 
   test("s8rk_gate_waits_for_rerun_on_the_host", async () => {
@@ -170,12 +173,14 @@ describe("s8rk a re-run at a gate, on the host", () => {
     const { host, run } = await atGate(slow);
     await writeFile(join(dir, "slow.txt"), "slow now\n");
     expect((await run.rerun({ items: [{ node: "wait" }] })).ok).toBe(true);
-    const refused = await run.decideHuman("final-approval", "approved");
+    const refused = await run.decideHuman({ node: "final-approval", attempt: 1 }, "approved");
     expect(refused.ok).toBe(false);
     if (!refused.ok) expect(refused.error.code).toBe("GATE_RERUN_RUNNING");
     await run.waitForRest(30_000, "final-approval");
     expect((await records(host, run, "rerun_finished")).map((r) => r.passed)).toEqual([true]);
-    expect((await run.decideHuman("final-approval", "approved")).ok).toBe(true);
+    expect((await run.decideHuman({ node: "final-approval", attempt: 1 }, "approved")).ok).toBe(
+      true,
+    );
   });
 
   test("s8rk_interrupted_rerun_does_not_hold_the_gate", async () => {
@@ -213,7 +218,7 @@ describe("s8rk a re-run at a gate, on the host", () => {
     const again = await other.open(run.runId);
     started.push(again);
     // The person's approval ends the re-run nobody runs and says so, instead of a refusal for good.
-    const first = await again.decideHuman("final-approval", "approved");
+    const first = await again.decideHuman({ node: "final-approval", attempt: 1 }, "approved");
     expect(first.ok).toBe(false);
     if (!first.ok) {
       expect(first.error.code).toBe("GATE_RERUN_RUNNING");
@@ -230,7 +235,9 @@ describe("s8rk a re-run at a gate, on the host", () => {
     expect(seen.state !== "no_repo" && seen.outdated.map((r) => [r.node, r.failed])).toEqual([
       ["wait", true],
     ]);
-    expect((await again.decideHuman("final-approval", "approved")).ok).toBe(true);
+    expect((await again.decideHuman({ node: "final-approval", attempt: 1 }, "approved")).ok).toBe(
+      true,
+    );
   });
 
   test("s8rk_new_rerun_ends_an_interrupted_one", async () => {

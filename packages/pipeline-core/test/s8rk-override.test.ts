@@ -289,7 +289,7 @@ describe("s8rk: an override at a pause", () => {
     const h = drive(line());
     h.must(START);
     h.must({ type: "stop_after_step" });
-    h.must({ type: "human_decided", node: "gate", decision: "approved" });
+    h.must({ type: "human_decided", node: "gate", attempt: 1, decision: "approved" });
     expect(h.state.pauses.map((p) => p.reason)).toEqual(["stop"]);
     expect(h.refused(override("impl/command#2")).code).toBe("INVALID_ARGUMENTS");
     // `restarts`: no check failed.
@@ -298,7 +298,7 @@ describe("s8rk: an override at a pause", () => {
     // No pause and no gate at all.
     const ended = drive(line());
     ended.must(START);
-    ended.must({ type: "human_decided", node: "gate", decision: "approved" });
+    ended.must({ type: "human_decided", node: "gate", attempt: 1, decision: "approved" });
     expect(ended.refused(override("impl/command#1")).message).toContain("no pause or gate");
   });
 

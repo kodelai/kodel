@@ -269,7 +269,11 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
 
         // A rejection with a reason: one message, and the reason comes from pipeline_next_step.
         const rejectedAt = Date.now();
-        await run.decideHuman("approve", "rejected", "write hello world instead");
+        await run.decideHuman(
+          { node: "approve", attempt: 1 },
+          "rejected",
+          "write hello world instead",
+        );
         await until(
           "the rejection is told",
           () => (wakes(w.fake, run.runId).length === 1 ? true : undefined),
@@ -292,7 +296,7 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
         expect(answers.some((a) => a.includes("write hello world instead"))).toBe(true);
 
         // The approval: one more message, and never two for one decision.
-        await run.decideHuman("approve", "approved");
+        await run.decideHuman({ node: "approve", attempt: 2 }, "approved");
         await until(
           "the approval is told",
           () => (wakes(w.fake, run.runId).length === 2 ? true : undefined),
@@ -400,7 +404,7 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
       const w = world("worktree:\n  mode: off\n");
       try {
         const run = await atGate(w);
-        await run.decideHuman("approve", "approved");
+        await run.decideHuman({ node: "approve", attempt: 1 }, "approved");
         const name = `kw-${run.runId}`;
         const ended = await until("the session ends", async () => {
           const row = await latestOf(w.adapter, name);
@@ -438,7 +442,7 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
           expect(text, file).not.toContain("exists for the task");
           expect(text, file).not.toContain("--json");
         }
-        await run.decideHuman("approve", "approved");
+        await run.decideHuman({ node: "approve", attempt: 1 }, "approved");
         await until("the run is done", async () =>
           (await run.state()).status === "completed" ? true : undefined,
         );
@@ -506,7 +510,7 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
         expect(await daemon.cycle()).toMatchObject({ kind: "active" });
 
         // The person decides: the holder tells the agent, and the daemon continues nothing beside it.
-        await run.decideHuman("approve", "approved");
+        await run.decideHuman({ node: "approve", attempt: 1 }, "approved");
         expect(await daemon.cycle()).toMatchObject({ kind: "active" });
         await until(
           "the approval is told",
@@ -587,7 +591,7 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
         expect(kodel).not.toContain("--role");
 
         // The person approves: the holder tells the agent, which drives the run to its end.
-        await run.decideHuman("approve", "approved");
+        await run.decideHuman({ node: "approve", attempt: 1 }, "approved");
         await until("the run is done", async () =>
           (await run.state()).status === "completed" ? true : undefined,
         );
@@ -695,7 +699,7 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
         );
 
         // The person approves: the holder tells the agent, which drives the run to its end.
-        await run.decideHuman("approve", "approved");
+        await run.decideHuman({ node: "approve", attempt: 1 }, "approved");
         await until("the run is done", async () =>
           (await run.state()).status === "completed" ? true : undefined,
         );

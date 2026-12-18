@@ -203,7 +203,7 @@ describe("starting and finding runs", () => {
     const second = await h.start("same task");
     expect(second.reused).toBe(true);
     expect(second.run.runId).toBe(first.run.runId);
-    await first.run.decideHuman("ask", "approved");
+    await first.run.decideHuman({ node: "ask", attempt: 1 }, "approved");
     const third = await h.start("same task");
     expect(third).toMatchObject({ reused: false, terminal: true });
     expect(third.run.runId).toBe(first.run.runId);

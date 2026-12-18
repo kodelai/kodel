@@ -121,7 +121,7 @@ describe("s8rk_ TC-31: the intervention swaps the instruction", () => {
     if (!("node" in before)) throw new Error("the plan step is open");
     expect(before.node.prompt).toContain("Write the plan only");
 
-    h.must({ type: "intervene", reason: `  ${ASK}  `, source: "local" });
+    h.must({ type: "intervene", reason: `  ${ASK}  `, source: { via: "local" } });
     expect(h.state.active[0]).toMatchObject({
       node: "plan",
       phase: "agent",

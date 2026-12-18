@@ -184,7 +184,7 @@ describe("s8rk a re-run at a gate", () => {
         { node: "impl", check_id: "impl/command#1" },
         { node: "impl", index: 0 },
       ],
-      source: "local",
+      source: { via: "local" },
     });
     expect(m.events("rerun_started")).toEqual([
       expect.objectContaining({
@@ -236,7 +236,7 @@ describe("s8rk a re-run at a gate", () => {
     ]);
     expect(m.events("node_entered").filter((r) => r.node === "impl").length).toBe(1);
     // The gate is decided as before.
-    m.send({ type: "human_decided", node: "final-approval", decision: "approved" });
+    m.send({ type: "human_decided", node: "final-approval", attempt: 1, decision: "approved" });
     expect(m.state().active.map((v) => v.node)).toEqual(["done"]);
   });
 
@@ -277,10 +277,11 @@ describe("s8rk a re-run at a gate", () => {
     });
     // A decision while it runs is refused, an agent's too, and so is a second re-run.
     for (const event of [
-      { type: "human_decided", node: "final-approval", decision: "approved" },
+      { type: "human_decided", node: "final-approval", attempt: 1, decision: "approved" },
       {
         type: "human_decided",
         node: "final-approval",
+        attempt: 1,
         decision: "approved",
         byAgent: { instruction: "ok" },
       },
@@ -309,7 +310,7 @@ describe("s8rk a re-run at a gate", () => {
     expect(rerunEffects(m)).toEqual([expect.objectContaining({ node: "build", restart: true })]);
     m.send(finished(1));
     expect(m.events("rerun_finished").map((r) => r.node)).toEqual(["verify", "build"]);
-    m.send({ type: "human_decided", node: "final-approval", decision: "approved" });
+    m.send({ type: "human_decided", node: "final-approval", attempt: 1, decision: "approved" });
     expect(m.events("gate_decided").length).toBe(1);
   });
 

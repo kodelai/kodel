@@ -3,7 +3,7 @@
  * each node took, what failed and why. Pure, so a host (a CLI, a server) only has to print it.
  */
 import type { ModelMarksReport } from "./model-match";
-import type { JournalRecord, RunState } from "./run";
+import { deciderWords, type JournalRecord, type RunState } from "./run";
 import { runSlug } from "./slug";
 import type { TaskSize } from "./task-size";
 import { type ToolCallsReport, toolCallsReport } from "./tool-calls";
@@ -32,8 +32,8 @@ export interface AttemptReport {
   definition_changed?: ("work" | "checks" | "routing")[];
   /** What the agent used in this attempt, when the run recorded it (from `RunReport.usage`). */
   usage?: AttemptUsage;
-  /** At a gate: what the person decided, and the words they gave with it. */
-  decision?: { outcome: string; reason?: string };
+  /** At a gate: what was decided, the words given with it, and who decided (`deciderWords`). */
+  decision?: { outcome: string; reason?: string; by: string };
   /** The checks of this attempt a person overrode (TASK-S8RK), with their reasons. */
   overridden?: { check_id: string; reason: string }[];
   /** A person skipped the step at a pause after this attempt (TASK-S8RK), with their reason. */
@@ -614,13 +614,18 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
         break;
       case "gate_decided":
         if (name) {
-          const found = nodes.get(name)?.attempts.at(-1);
+          const attempts = nodes.get(name)?.attempts;
+          const found =
+            typeof record.attempt === "number"
+              ? attempts?.find((a) => a.attempt === record.attempt)
+              : attempts?.at(-1);
           if (found) {
             found.decision = {
               outcome: String(record.decision),
               ...(typeof record.reason === "string" && record.reason.trim() !== ""
                 ? { reason: record.reason }
                 : {}),
+              by: deciderWords(record),
             };
           }
         }

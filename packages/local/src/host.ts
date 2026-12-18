@@ -50,7 +50,7 @@ import {
   countLines,
   DEFAULT_AGENTS,
   DEFAULT_COMMAND_TIMEOUT_S,
-  type DecidedVia,
+  type Decider,
   type Decision,
   type DecisionToWrite,
   decide,
@@ -74,6 +74,7 @@ import {
   type FindingReply,
   foldSessionName,
   type GateAttachments,
+  type GateRef,
   type GateTurnUsage,
   gateTurnInFlight,
   type HistoryConfig,
@@ -3737,7 +3738,7 @@ export class LocalRun {
   }
 
   /** A human accepts the files as they are now; this is journaled as a manual edit. */
-  acknowledge(note?: string, source?: DecidedVia): Promise<Decision> {
+  acknowledge(note?: string, source?: Decider): Promise<Decision> {
     return this.apply(
       {
         type: "acknowledge",
@@ -5891,7 +5892,8 @@ export class LocalRun {
    * (`GATE_COMMENTS_UNDECIDED`), so no caller drops or carries them unasked.
    */
   async decideHuman(
-    node: string,
+    /** The gate and the attempt of it the decider was shown: another attempt refuses the decision. */
+    gate: GateRef,
     decision: "approved" | "rejected",
     reason?: string,
     byAgent?: AgentDecision,
@@ -5901,8 +5903,8 @@ export class LocalRun {
      * refuses the decision, so nothing is approved unseen between the caller's look and the write.
      */
     seen?: { attachments: string | undefined },
-    /** The person decided over the node's local socket; the journal says so (formats that can hold it). */
-    source?: DecidedVia,
+    /** Who decided (a person's decision): the way it came and the host's id of the person or device. */
+    source?: Decider,
     /** What an approval does with the comments recorded at the step; needed when there are some. */
     comments?: "carry" | "drop",
     /** The commit the person was shown (40 hex digits); an approval keeps it for a `merge` that names the gate. */
@@ -5916,6 +5918,7 @@ export class LocalRun {
   ): Promise<Decision> {
     // The tree the decision is made on (TASK-S8RK), taken before the lock so the lock is never held for it. One that
     // cannot be taken leaves the decision without a tree; it does not refuse it.
+    const { node, attempt } = gate;
     let seenFresh = fresh;
     if (byAgent !== undefined && decision === "approved") {
       // D-21: what the agent's turn on the person's message still changes would land after the approval, unseen.
@@ -5949,6 +5952,7 @@ export class LocalRun {
           : { kind: "tree", tree: seenFresh.tree };
     return this.loop.decideGate({
       node,
+      attempt,
       decision,
       ...(now.kind === "tree" && now.tree !== undefined ? { tree: now.tree } : {}),
       ...(seenFresh === undefined || seenFresh.freshness === undefined
@@ -6060,7 +6064,7 @@ export class LocalRun {
   }
 
   /** `node`: which paused branch to carry on, when more than one is paused. */
-  async resume(node?: string, source?: DecidedVia): Promise<Decision & { warning?: string }> {
+  async resume(node?: string, source?: Decider): Promise<Decision & { warning?: string }> {
     await this.assertOurs();
     const state = await this.state();
     const record = state.engineSession;
@@ -6162,7 +6166,7 @@ export class LocalRun {
   async skip(
     node: string,
     reason: string,
-    source?: DecidedVia,
+    source?: Decider,
   ): Promise<Decision & { warning?: string }> {
     await this.assertOurs();
     // Checked before the event is redacted: a credential in the reason refuses the write, it is not quietly masked.
@@ -6225,7 +6229,7 @@ export class LocalRun {
    * A person marks a step to be skipped on its next entry (TASK-S8RK): `kodel run skip --mark` and the node's API. The
    * step does not start when the run comes to it; the mark is used up. No agent's tool comes here.
    */
-  async markSkip(node: string, reason: string, source?: DecidedVia): Promise<Decision> {
+  async markSkip(node: string, reason: string, source?: Decider): Promise<Decision> {
     await this.assertOurs();
     let kept: string;
     try {
@@ -6243,7 +6247,7 @@ export class LocalRun {
   }
 
   /** A person lifts a mark to skip a step (`kodel run skip --clear`); a step not marked is a no-op. */
-  async clearSkipMark(node: string, source?: DecidedVia): Promise<Decision> {
+  async clearSkipMark(node: string, source?: Decider): Promise<Decision> {
     await this.assertOurs();
     return this.apply({ type: "skip_clear", node, ...(source === undefined ? {} : { source }) });
   }
@@ -6257,7 +6261,7 @@ export class LocalRun {
   async rerun(input: {
     node?: string;
     items: { node: string; check_id?: string; index?: number }[];
-    source?: DecidedVia;
+    source?: Decider;
   }): Promise<Decision & { gate?: string }> {
     await this.assertOurs();
     const state = await this.state();
@@ -6353,7 +6357,7 @@ export class LocalRun {
    * agent's tool comes here. The agent that completes a step from now on is told to stop, and the run
    * holds with a `stop` pause until `resume`. A run already marked answers as it is (`noop`).
    */
-  async stopAfterStep(options: { reason?: string; source?: DecidedVia } = {}): Promise<Decision> {
+  async stopAfterStep(options: { reason?: string; source?: Decider } = {}): Promise<Decision> {
     await this.assertOurs();
     return this.apply({
       type: "stop_after_step",
@@ -6367,11 +6371,7 @@ export class LocalRun {
    * person. No agent's tool comes here. The use of the agent so far is counted first, so what it uses while the
    * intervention is open is recorded apart (the report keeps it out of the step's work).
    */
-  async intervene(options: {
-    node?: string;
-    reason: string;
-    source?: DecidedVia;
-  }): Promise<Decision> {
+  async intervene(options: { node?: string; reason: string; source?: Decider }): Promise<Decision> {
     await this.assertOurs();
     await this.countUseOf(options.node);
     return this.apply({
@@ -6383,7 +6383,7 @@ export class LocalRun {
   }
 
   /** A person ends an intervention (`kodel run intervene --end`, Resume step in the window): the agent gets its step back. */
-  async endIntervention(options: { node?: string; source?: DecidedVia } = {}): Promise<Decision> {
+  async endIntervention(options: { node?: string; source?: Decider } = {}): Promise<Decision> {
     await this.assertOurs();
     await this.countUseOf(options.node, true);
     return this.apply({
@@ -6495,7 +6495,7 @@ export class LocalRun {
   async override(
     check: string,
     reason: string,
-    source?: DecidedVia,
+    source?: Decider,
     expect?: OverridePin,
   ): Promise<Decision> {
     await this.assertOurs();
@@ -6562,7 +6562,7 @@ export class LocalRun {
    */
   async linkTask(
     typed: string,
-    options: { by: "person" | "agent"; source?: DecidedVia },
+    options: { by: "person" | "agent"; source?: Decider },
   ): Promise<{ decision: Decision; key?: string; warning?: string }> {
     await this.assertOurs();
     const link = await this.host.taskLink();
@@ -6714,7 +6714,7 @@ export class LocalRun {
    * kept pipeline cannot be trusted is refused with that reason, not thrown at the caller.
    */
   async cancel(
-    options: { reason?: string; byAgent?: AgentDecision; source?: DecidedVia } = {},
+    options: { reason?: string; byAgent?: AgentDecision; source?: Decider } = {},
   ): Promise<Decision & { warning?: string }> {
     const finishedOtherwise = async (): Promise<KodelError | undefined> => {
       const state = await this.host.store.readState(this.runId).catch(() => undefined);
@@ -7139,7 +7139,7 @@ export class LocalRun {
     reply?: string;
     answers: { question: string; option?: string; other?: string }[];
     byAgent?: AgentDecision;
-    source?: DecidedVia;
+    source?: Decider;
   }): Promise<Decision> {
     await this.assertOurs();
     return this.apply({ type: "question_answered", ...input });

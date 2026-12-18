@@ -205,10 +205,16 @@ function trace(mode: Mode): unknown[] {
   };
   pass(1);
   send({ type: "agent_completed", node: "write", attempt: 1 });
-  send({ type: "human_decided", node: "approve", decision: "rejected", reason: "again" });
+  send({
+    type: "human_decided",
+    node: "approve",
+    attempt: 1,
+    decision: "rejected",
+    reason: "again",
+  });
   pass(2);
   send({ type: "agent_completed", node: "write", attempt: 2 });
-  send({ type: "human_decided", node: "approve", decision: "approved" });
+  send({ type: "human_decided", node: "approve", attempt: 2, decision: "approved" });
   return out;
 }
 

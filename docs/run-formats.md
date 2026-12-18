@@ -270,8 +270,8 @@ and from a terminal's. The word is `local`, in three places, all in format 2 and
 
 - `decided_via: "local"` on the journal record of a person's decision made over the socket: `gate_decided`,
   `run_finished` of a cancel, `run_resumed`. It carries no `decided_by`: that key is the agent's mark, and these
-  decisions are a person's. `decided_via` now says where a decision came from when it was not the person's own
-  terminal: `manager` (with `decided_by: agent`) or `local`.
+  decisions are a person's. Every way a person decides is named now, not only this one ("A gate decision: its
+  attempt, and who decided", below).
 - `run_started.origin.via: "local"` (and `started.via` of the session record) for a task started over the socket.
 - `stop.json`'s `via: "local"` for an agent stopped over it (`kodel agent ls` says "over the local socket").
 
@@ -517,6 +517,41 @@ place (rule 5); no format feature is needed.
   mark is gone from `skipMarks`.
 
 Format 3 is amended in place (rule 5); the codec keeps what it does not know, and no format feature is needed.
+
+## A gate decision: its attempt, and who decided
+
+What a host other than the node needs to keep a run's decisions (the Kodel Server spike), changed in place in format
+3 (no backward compatibility before the first release: a run whose journal has a `gate_decided` without `attempt`
+is read, but a decision event without one is refused):
+
+- **`human_decided.attempt`** (the event) and **`gate_decided.attempt`** (the record): the attempt of the gate the
+  decider was shown. A gate that waits at another attempt refuses the decision (`ATTEMPT_MISMATCH`), so an approval
+  read on an earlier round never lands on the current one. A decision for a step that is not a `human` step is
+  refused (`NOT_AT_GATE`); it was a silent repeat before. The same decision for an attempt already decided is a repeat
+  (a delivery made twice, nothing written); another decision for it is refused (`NODE_NOT_RUNNING`). Every caller
+  passes the attempt it showed: `kodel gate` the one it asked about (and `--attempt`, which the `how_to_decide` of an
+  answer names), the window the attempt of its card, the dialog the attempt it showed, `pipeline_decide_gate` its
+  `attempt` argument.
+- **Who decided**: a person's decision carries `decided_via`, the way it came, from a closed list (`DECIDED_VIA`):
+  `cli` (a command at a terminal), `tui`, `web` (a paired device: the page, the desktop app), `dialog` (a form the
+  agent's client showed), `local` (the node's socket, below) and `server` (a team server that hosts the run). Beside
+  it, where the host has one, `decider`: an opaque id of the person or the device (a paired device's id, a server's
+  user id), never a secret and never read by the engine. Both are set by the path that took the decision, never by a
+  tool's arguments; a source this build cannot read (another `via`, an id over 200 characters or with a control
+  character) is refused and nothing is written. An agent's decision keeps its own marks (`decided_by: agent`,
+  `decided_via: manager` through a manager). Every decision record of a person carries them: `gate_decided`,
+  `run_finished` of a cancel, `run_resumed`, `manual_edit`, `check_overridden`, `node_skipped`, `skip_marked`,
+  `skip_cleared`, `stop_marked`, `stop_cleared`, `rerun_started`, `intervention_started|ended`, `question_answered`,
+  `task_linked`. The history says who decided (`deciderWords`: `person via web (dev_1)`, `agent via manager`): the
+  report's `decision.by`, the attempt line of `kodel tui` and of the window, `decided_by` of a gate in the run's feed.
+
+What a host that keeps runs as values needs:
+
+- `decodeRunState(value, runId)` reads a parsed `state.json` (a JSON column) with the checks of `readRunState(text)`.
+- `JOURNAL_EVENTS` lists every `event` of a journal record. They are not the events of the machine: a
+  `human_decided` is journaled as `gate_decided`, a `cancel` as `run_finished`.
+- `RecordStamp.project` (`EngineOptions.stamp`) is an opaque id of the host's project: the node writes its project
+  id, a server may write the uuid of its project; the engine only writes it down and compares it.
 
 ## When the formats change again
 

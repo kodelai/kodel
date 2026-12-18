@@ -100,7 +100,7 @@ describe("noticing changes made behind kodel's back", () => {
     });
     for (const result of [
       await run.completeStep("work", 1),
-      await run.decideHuman("ask", "approved"),
+      await run.decideHuman({ node: "ask", attempt: 1 }, "approved"),
       await run.resume(),
       await run.cancel(),
       await run.tick(),
@@ -217,7 +217,7 @@ describe("sealing a finished run", () => {
   const finishRun = async (h: LocalHost) => {
     const { run } = await h.start("t");
     await run.completeStep("work", 1);
-    await run.decideHuman("ask", "approved");
+    await run.decideHuman({ node: "ask", attempt: 1 }, "approved");
     expect((await run.state()).status).toBe("completed");
     return run;
   };
@@ -250,7 +250,7 @@ describe("sealing a finished run", () => {
     const first = await finishRun(h);
     const { run: second } = await h.start("another task");
     await second.completeStep("work", 1);
-    await second.decideHuman("ask", "approved");
+    await second.decideHuman({ node: "ask", attempt: 1 }, "approved");
     await edit(h, first.runId, (s) => {
       s.nextVisitId = 5;
     });

@@ -15,9 +15,10 @@ import {
   type RunFreshness,
 } from "@kodel-ai/local";
 import {
-  type DecidedVia,
+  type Decider,
   type Decision,
   type GateAttachments,
+  type GateRef,
   KodelError,
   outdatedKey,
   type PipelineSpec,
@@ -109,14 +110,15 @@ export interface DecisionRun {
   /** The pipeline of a version the run has had (`LocalRun.specFor`): whether a `merge` stands on a gate. */
   specFor?(hash: string): Promise<PipelineSpec>;
   decideHuman(
-    node: string,
+    /** The gate and the attempt of it the person was shown. */
+    gate: GateRef,
     decision: "approved" | "rejected",
     reason?: string,
     byAgent?: undefined,
     /** The attachments the person was shown: compared under the run's lock (see `LocalRun.decideHuman`). */
     seen?: { attachments: string | undefined },
-    /** Over the node's local socket: the journal marks it (`decided_via`). */
-    source?: DecidedVia,
+    /** Who decided: the way it came (`decided_via`) and the host's id of the person or device. */
+    source?: Decider,
     /** What an approval does with the comments recorded at the step; needed when there are some. */
     comments?: CommentsChoice,
     /** The commit the person was shown; an approval keeps it for a `merge` that names the step. */
@@ -129,7 +131,7 @@ export interface DecisionRun {
   /** Whether the agent is still at work on the person's message at the gate (TASK-S8RK, step 2). */
   gateTurnBusy?(node: string, attempt: number): Promise<boolean>;
   /** `warning`: the session of an engine step whose outcome was unknown could not be judged. */
-  resume(node?: string, source?: DecidedVia): Promise<Decision & { warning?: string }>;
+  resume(node?: string, source?: Decider): Promise<Decision & { warning?: string }>;
 }
 
 /** The decisions at a gate or a pause go after the pipeline change that is waiting, not before it. */
@@ -436,7 +438,7 @@ export async function commitGateDecision(
   run: DecisionRun,
   prepared: PreparedGate,
   reason: string | undefined,
-  options: { recheck?: boolean; source?: DecidedVia } = {},
+  options: { recheck?: boolean; source?: Decider } = {},
 ): Promise<Decision> {
   if (options.recheck) await recheckGate(run, prepared, reason);
   // Always, for the command too: a version written after the person looked (a sibling branch of a
@@ -471,7 +473,7 @@ export async function commitGateDecision(
           .filter((part, i, all) => all.indexOf(part) === i)
           .join("\n\n");
   return run.decideHuman(
-    prepared.node,
+    { node: prepared.node, attempt: prepared.attempt },
     prepared.decision === "approve" ? "approved" : "rejected",
     said,
     undefined,
@@ -668,7 +670,7 @@ export function liftsStop(state: RunState, node: string | undefined): string[] |
 export async function commitResume(
   run: DecisionRun,
   prepared: PreparedResume,
-  options: { recheck?: boolean; source?: DecidedVia } = {},
+  options: { recheck?: boolean; source?: Decider } = {},
 ): Promise<Decision & { warning?: string }> {
   if (options.recheck) {
     const owner = await run.foreignRoot?.().catch(() => undefined);

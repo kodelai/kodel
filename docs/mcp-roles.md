@@ -33,6 +33,12 @@ for the person, whatever `decisions.agent` says. When a run tied to a task ends 
 task (`tasks.on_run.mode: ask`), the worker is told to tell the person the task is still open; the person closes
 it (`kodel task set`, or through a manager).
 
+A host serves only what it can do (`HostCapabilities` of the host, each on unless it says `false`): without
+`workers` there is no `pipeline_take_step` and the open steps of a fork are done one by one, without `results` no
+`pipeline_report_result`, without `proposals` neither `pipeline_propose_change` nor `pipeline_propose_plugin`, and
+without `plan` no `pipeline_plan`. The rules of the instructions follow the same set, so an agent is never told of a
+tool the host would refuse. The node offers all four.
+
 **`manager`** looks after the runs for the person and works none: the history tools (`history_runs`,
 `history_run_details`, `history_agent_log`, `history_stats`), every task tool, `pipeline_list`,
 `pipeline_resolve`, `pipeline_docs`, `pipeline_propose_change` (for the project only: a call with `run_id` is

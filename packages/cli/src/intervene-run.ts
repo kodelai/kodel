@@ -6,7 +6,7 @@
 
 import type { RunInterveneView } from "@kodel-ai/node-client";
 import {
-  type DecidedVia,
+  type Decider,
   type Decision,
   interventionReason,
   interventionTarget,
@@ -16,8 +16,8 @@ import {
 
 export interface IntervenableRun {
   state(): Promise<RunState>;
-  intervene(options: { node?: string; reason: string; source?: DecidedVia }): Promise<Decision>;
-  endIntervention(options: { node?: string; source?: DecidedVia }): Promise<Decision>;
+  intervene(options: { node?: string; reason: string; source?: Decider }): Promise<Decision>;
+  endIntervention(options: { node?: string; source?: Decider }): Promise<Decision>;
   /** The root of another checkout that made the run, when it is not this one. */
   foreignRoot?(): Promise<string | undefined>;
 }
@@ -78,7 +78,7 @@ export async function interveneCheck(
 export async function interveneRun(
   run: IntervenableRun,
   ask: InterveneAsk,
-  options: { source?: DecidedVia } = {},
+  options: { source?: Decider } = {},
 ): Promise<RunInterveneView> {
   const before = await run.state();
   const seen = await interveneCheck(run, before, ask);

@@ -285,7 +285,11 @@ describe("pipeline changes", () => {
       environment: {},
       confirm: async () => {
         const other = await hostOf().open(id);
-        const decided = await other?.decideHuman("approve", "rejected", "not yet");
+        const decided = await other?.decideHuman(
+          { node: "approve", attempt: 1 },
+          "rejected",
+          "not yet",
+        );
         expect(decided?.ok).toBe(true);
         return true;
       },
@@ -1537,7 +1541,7 @@ describe("wait", () => {
       await Bun.sleep(400);
       return append(runId, records);
     };
-    expect((await run?.decideHuman("approve", "approved"))?.ok).toBe(true);
+    expect((await run?.decideHuman({ node: "approve", attempt: 1 }, "approved"))?.ok).toBe(true);
     expect((await wait.result).out).toBe(LINE(id, 'approved at "approve"'));
   });
 
@@ -1665,7 +1669,7 @@ describe("wait", () => {
       await Bun.sleep(400);
       return append(runId, records);
     };
-    expect((await run?.decideHuman("approve", "approved"))?.ok).toBe(true);
+    expect((await run?.decideHuman({ node: "approve", attempt: 1 }, "approved"))?.ok).toBe(true);
     expect((await wait.result).out).toBe(LINE(id, 'approved at "approve"'));
   });
 

@@ -13,6 +13,7 @@ import {
   runSkipMarkCheckSchema,
   runSkipSchema,
 } from "@kodel-ai/node-client/contract-check";
+import type { Decider } from "@kodel-ai/pipeline-core";
 import type { SkipAsk } from "../src/skip-run";
 import { DeviceStore } from "../src/web/devices";
 import {
@@ -65,9 +66,9 @@ const PLAN: SkipCheck = {
 };
 
 async function setup(skippable = true) {
-  const marks: { runId: string; node: string; change: unknown; source?: string }[] = [];
+  const marks: { runId: string; node: string; change: unknown; source?: Decider }[] = [];
   const asked: SkipAsk[] = [];
-  const skipped: { runId: string; node: string; reason: string; source?: string }[] = [];
+  const skipped: { runId: string; node: string; reason: string; source?: Decider }[] = [];
   const api: WebApi = {
     source: "project",
     project: "p",
@@ -95,7 +96,7 @@ async function setup(skippable = true) {
             runId: string,
             node: string,
             reason: string,
-            source?: string,
+            source?: Decider,
           ): Promise<RunSkipView> => {
             if (reason.includes("ghp_")) {
               return {
@@ -139,7 +140,7 @@ async function setup(skippable = true) {
             runId: string,
             node: string,
             change: { mark: string } | { clear: true },
-            source?: string,
+            source?: Decider,
           ): Promise<RunSkipView> => {
             marks.push({ runId, node, change, ...(source === undefined ? {} : { source }) });
             return { status: "mark" in change ? "marked" : "cleared", run_id: runId, node };
@@ -212,7 +213,9 @@ describe("s8rk: a skip from the window", () => {
     const result = bodyOf(done).result;
     expect(runSkipSchema.safeParse(result).success).toBe(true);
     expect(result).toEqual({ status: "skipped", run_id: "r_1", node: "plan" });
-    expect(t.skipped).toEqual([{ runId: "r_1", node: "plan", reason: "checked by hand" }]);
+    expect(t.skipped).toMatchObject([
+      { runId: "r_1", node: "plan", reason: "checked by hand", source: { via: "web" } },
+    ]);
     expect(t.audit.some((l) => l.includes("skipped plan in r_1 (reason: checked by hand)"))).toBe(
       true,
     );
@@ -266,9 +269,9 @@ describe("s8rk: a skip in advance from the window", () => {
     const cleared = bodyOf(await t.skip(phone, "r_1", { node: "build", clear: true })).result;
     expect(runSkipSchema.safeParse(cleared).success).toBe(true);
     expect(cleared).toEqual({ status: "cleared", run_id: "r_1", node: "build" });
-    expect(t.marks).toEqual([
-      { runId: "r_1", node: "build", change: { mark: "one-line fix" } },
-      { runId: "r_1", node: "build", change: { clear: true } },
+    expect(t.marks).toMatchObject([
+      { runId: "r_1", node: "build", change: { mark: "one-line fix" }, source: { via: "web" } },
+      { runId: "r_1", node: "build", change: { clear: true }, source: { via: "web" } },
     ]);
     expect(
       t.audit.some((l) => l.includes("marked build to skip in r_1 (reason: one-line fix)")),

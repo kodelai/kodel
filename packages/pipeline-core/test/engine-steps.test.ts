@@ -141,7 +141,7 @@ describe("t42 a host without engine steps", () => {
       { type: "cancel" },
       { type: "acknowledge" },
       { type: "feedback", category: "x", message: "y" },
-      { type: "human_decided", node: "gate", decision: "approved" },
+      { type: "human_decided", node: "gate", attempt: 1, decision: "approved" },
       { type: "agent_completed", node: "plan", attempt: 1 },
       { type: "step_claimed", token: "t", ttlMs: 1000 },
       { type: "run_migrated" },

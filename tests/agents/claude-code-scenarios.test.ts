@@ -75,7 +75,11 @@ describe("Claude Code on a real kodel server: harder paths", () => {
       const run = await humanHost(sandbox).open(runId);
       expect((await run?.state())?.active[0]?.phase, explain(first)).toBe("human");
 
-      await run?.decideHuman("approve", "rejected", "Use the word goodbye instead of hello.");
+      await run?.decideHuman(
+        { node: "approve", attempt: 1 },
+        "rejected",
+        "Use the word goodbye instead of hello.",
+      );
 
       const second = await runAgentTurn({
         sandbox,

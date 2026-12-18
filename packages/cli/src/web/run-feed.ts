@@ -25,6 +25,7 @@ import type {
   SessionAdapter,
   SessionEvent,
 } from "@kodel-ai/pipeline-core";
+import { deciderWords } from "@kodel-ai/pipeline-core";
 import { agentStoppedAt, idleSinceOf, stepEnteredAt } from "@kodel-ai/pipeline-core/serve";
 import {
   type CheckItem,
@@ -310,7 +311,7 @@ interface AttemptFact {
   command?: { passed: boolean; exit?: number; ms?: number; outputRef?: string };
   checks: CheckFact[];
   gateAt?: number;
-  decision?: { at: number; decision: string; reason?: string; byAgent: boolean };
+  decision?: { at: number; decision: string; reason?: string; byAgent: boolean; by: string };
   /** A person skipped the step at a pause after this attempt (TASK-S8RK). */
   skipped?: { at: number; reason?: string };
   firstSeq: number;
@@ -379,6 +380,7 @@ function attemptsOf(journal: readonly JournalRecord[]): AttemptFact[] {
           decision: String(r.decision ?? ""),
           ...(text(r.reason) === undefined ? {} : { reason: text(r.reason) }),
           byAgent: r.decided_by === "agent",
+          by: deciderWords(r),
         };
         break;
       case "node_skipped":
@@ -810,7 +812,7 @@ function rowOf(
       ? {
           kind: "human",
           roles: [],
-          decided_by: a.decision ? (a.decision.byAgent ? "agent" : "person") : null,
+          decided_by: a.decision ? a.decision.by : null,
         }
       : type === "check"
         ? { kind: "platform" }

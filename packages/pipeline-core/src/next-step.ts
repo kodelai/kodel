@@ -158,12 +158,53 @@ export interface AnsweredQuestion {
   decided_by: "person" | "agent";
 }
 
+/**
+ * How a person decides what a run waits for, as the host offers it: a command to run (`cli`), a page to open (`url`),
+ * and `text`, what the agent tells the person. A host gives it (`NextStepOptions.howToDecide`); without one it is the
+ * command of `kodel` (`cliHowToDecide`).
+ */
+export interface HowToDecide {
+  cli?: string;
+  url?: string;
+  text: string;
+}
+
+/** What waits for a person, as a host is asked to say how it is decided (`NextStepOptions.howToDecide`). */
+export interface DecisionAsk {
+  runId: string;
+  /** `stopped`: the run holds at a stop mark and goes on when resumed. */
+  reason: "gate" | "paused" | "question" | "pipeline_changed" | "stopped";
+  node: string;
+  /** The attempt of a gate or a question: what the person decides is that attempt. */
+  attempt?: number;
+  /** More of the same kind wait at once, so the decision names its step. */
+  several: boolean;
+  /** For `pipeline_changed`: the command of the engine that accepts the change, when it has one. */
+  apply?: string;
+}
+
+/** How a person decides at a terminal with `kodel`: the commands of the CLI, as the node offers them. */
+export function cliHowToDecide(ask: DecisionAsk): HowToDecide {
+  const node = ask.several ? ` --node ${ask.node}` : "";
+  const cli =
+    ask.reason === "gate"
+      ? `kodel gate approve|reject ${ask.runId}${node}${ask.attempt === undefined ? "" : ` --attempt ${ask.attempt}`} --reason "..."`
+      : ask.reason === "question"
+        ? `kodel answer ${ask.runId}${node}`
+        : ask.reason === "pipeline_changed"
+          ? (ask.apply ?? `kodel pipeline changes apply ${ask.runId}`)
+          : ask.reason === "stopped"
+            ? `kodel resume ${ask.runId}`
+            : `kodel resume ${ask.runId}${node}`;
+  return { cli, text: `run \`${cli}\`` };
+}
+
 /** A decision of a person that waits besides what the answer is about. */
 export interface AlsoWaiting {
   reason: "gate" | "paused" | "question";
   node_slug: string;
   prompt: string;
-  how_to_decide: { cli: string };
+  how_to_decide: HowToDecide;
 }
 
 /** A step a worker holds, as a `running` answer lists it. */
@@ -224,7 +265,7 @@ export type NextStep =
         result_spec?: Record<string, unknown>;
         /** The comments recorded so far, as CSV; added by the host. */
         results?: string;
-        how_to_decide: { cli: string };
+        how_to_decide: HowToDecide;
         /** What the agent has to write to the person before it ends its turn. */
         tell_the_person: string;
         /** Files changed since the run started, with the lines changed; added by the host. */
@@ -290,7 +331,7 @@ export type NextStep =
         standing: boolean;
         /** Why the run was marked, when it was not a person's own stop (a move of the project). */
         reason?: string;
-        how_to_resume: { cli: string };
+        how_to_resume: HowToDecide;
         tell_the_person: string;
       };
     }
@@ -315,8 +356,8 @@ const TELL_STOPPED =
   "until a person resumes it, and your work on this run is over. Do not call pipeline_next_step " +
   "again, do not take or start another step, and do not start a command that waits for the run. " +
   "If you started workers for steps of this run, let them report first. Then tell the person, in " +
-  "the language they use and in one or two sentences, what you finished and that the command in " +
-  "`how_to_resume` lets the run go on (do not run it), and end your turn.";
+  "the language they use and in one or two sentences, what you finished and that the run goes on " +
+  "as `how_to_resume` says (do not run a command it names), and end your turn.";
 
 /** Added by the host to a gate's `tell_the_person` when the answer carries `changes_note`. */
 export const TELL_CHANGES_NOTE =
@@ -324,7 +365,7 @@ export const TELL_CHANGES_NOTE =
 
 /** How the person decides a gate, in the words of an answer to an agent whose person decides with a command. */
 const DECIDE_BY_COMMAND =
-  "(4) how to decide, with the command in `how_to_decide`. Do not decide for them and do not run that command.";
+  "(4) how to decide, as `how_to_decide` says (`text`). Do not decide for them and do not run a command it names.";
 
 /**
  * The same, for an agent whose person decides in the window (the agent of a `worker: sdk` session): the buttons of
@@ -428,8 +469,8 @@ const TELL_RESULTS =
 
 const TELL_AT_QUESTION =
   "The step waits for the person's answer to a question. Tell the person, in the language they use, " +
-  "what is asked (the message and the questions, with the options and the recommendation) and the " +
-  "command in `how_to_decide`; do not answer it yourself and do not run that command. Then end your turn.";
+  "what is asked (the message and the questions, with the options and the recommendation) and how " +
+  "to answer, as `how_to_decide` says; do not answer it yourself and do not run a command it names. Then end your turn.";
 
 const TELL_WHEN_PAUSED =
   "Tell the person, in the language they use: that the run is paused and why (the prompt), what " +
@@ -438,6 +479,14 @@ const TELL_WHEN_PAUSED =
   "themselves, they may override it (`kodel run override <run> --check <check_id> --reason <why>`, or Override check " +
   "in the window); if the step cannot be done, they may skip it (`kodel run skip <run> --node <step> --reason <why>`, " +
   "or Skip step in the window): that is theirs to decide and to run, never yours.";
+
+/** The same, for a host that says how to decide itself: the override and the skip are named, not their commands. */
+const TELL_WHEN_PAUSED_HOST =
+  "Tell the person, in the language they use: that the run is paused and why (the prompt), what " +
+  "you tried, and how to let it go on, as `how_to_decide` says. Do not retry the step and do not " +
+  "decide for them. Then end your turn. If a check keeps failing for a reason the person may take on " +
+  "themselves, they may override it; if the step cannot be done, they may skip it: that is theirs to " +
+  "decide, never yours.";
 
 /**
  * A worker (a call that carries a claim token) never talks to the person and never watches the run:
@@ -508,6 +557,12 @@ export interface NextStepOptions {
    * run or from an agent: the host that starts the agent builds it.
    */
   waitCommand?: string;
+  /**
+   * How a person decides what waits, as this host offers it (a command, a page, the words for the person); every
+   * `how_to_decide` and `how_to_resume` of an answer is what it returns. Without it, the commands of `kodel`
+   * (`cliHowToDecide`). With it, no text of an answer names a `kodel` command of its own.
+   */
+  howToDecide?: (ask: DecisionAsk) => HowToDecide;
   /** A change of the run's pipeline that waits for a person. */
   pending?: PendingChange;
   /** The agent has just said a step is done: a change that holds the run is met here, not before. */
@@ -551,10 +606,10 @@ const TELL_PIPELINE_CHANGED =
   "`pipeline_change` entry: a change to a step's checks is what the step is judged by, one to its " +
   "work is what it does, one to its routing is where it goes next and how many attempts it gets), " +
   "with changes to checks first because those matter most; whether anything is done again " +
-  "(`redo`; if it is empty, say that nothing is redone); and the command in `how_to_decide` that " +
-  "accepts it. Do not use the names of the fields (effect, redo, work, routing) in what you write. " +
-  "If they do not want the change, the pipeline file has to go back as it was. Do not run that " +
-  "command and do not undo the change yourself. Then end your turn.";
+  "(`redo`; if it is empty, say that nothing is redone); and how to accept it, as `how_to_decide` " +
+  "says. Do not use the names of the fields (effect, redo, work, routing) in what you write. " +
+  "If they do not want the change, the pipeline has to go back as it was. Do not run a command " +
+  "it names and do not undo the change yourself. Then end your turn.";
 
 const CHANGE_WORDS: Record<string, string> = {
   work: "what it does",
@@ -566,6 +621,8 @@ const CHANGE_WORDS: Record<string, string> = {
 
 function changedWaiting(
   wait: WaitWords | undefined,
+  how: (ask: DecisionAsk) => HowToDecide,
+  runId: string,
   change: PipelineChange,
   slug: string,
   behind: "gate" | "paused" | "step",
@@ -582,7 +639,13 @@ function changedWaiting(
       node_slug: slug,
       prompt: `The pipeline of this run was changed: ${steps || "no step differs"}.${redo}`,
       pipeline_change: change,
-      how_to_decide: { cli: change.apply },
+      how_to_decide: how({
+        runId,
+        reason: "pipeline_changed",
+        node: slug,
+        several: false,
+        apply: change.apply,
+      }),
       // Behind a step the run still reads as the agent's step to anyone who only looks, so a
       // command that only looks would return at once; there the agent just ends its turn.
       tell_the_person:
@@ -709,6 +772,8 @@ function nextStepBase(
       : step.waiting.also_waiting;
     return changedWaiting(
       wait,
+      options.howToDecide ?? cliHowToDecide,
+      state.runId,
       change,
       step.waiting.node_slug,
       asking ? "step" : (step.waiting.reason as "gate" | "paused"),
@@ -717,7 +782,15 @@ function nextStepBase(
   }
   if ("node" in step) {
     if (blocking && options.atCompletion) {
-      return changedWaiting(wait, change, step.node.slug, "step", step.node.also_waiting);
+      return changedWaiting(
+        wait,
+        options.howToDecide ?? cliHowToDecide,
+        state.runId,
+        change,
+        step.node.slug,
+        "step",
+        step.node.also_waiting,
+      );
     }
     return { node: { ...step.node, pipeline_change: change } };
   }
@@ -743,22 +816,27 @@ function baseStep(
   const render = (text: string) => renderTemplate(text, renderContextOf(state));
   const gates = state.active.filter((v) => v.phase === "human");
   const asking = state.active.filter((v) => v.phase === "question");
-  const answerCli = (slug: string) =>
-    asking.length > 1
-      ? `kodel answer ${state.runId} --node ${slug}`
-      : `kodel answer ${state.runId}`;
+  const decideHow = options.howToDecide ?? cliHowToDecide;
+  const ask = (
+    reason: "gate" | "question" | "paused",
+    slug: string,
+    several: boolean,
+    attempt?: number,
+  ): HowToDecide =>
+    decideHow({
+      runId: state.runId,
+      reason,
+      node: slug,
+      several,
+      ...(attempt === undefined ? {} : { attempt }),
+    });
+  const answerCli = (visit: Visit) => ask("question", visit.node, asking.length > 1, visit.attempt);
   const questionPrompt = (visit: Visit) =>
     visit.question?.from === "engine"
       ? `The rounds of a check of "${visit.node}" ran out; the person decides what now.`
       : `The agent of "${visit.node}" asks the person a question.`;
-  const gateCli = (slug: string) =>
-    gates.length > 1
-      ? `kodel gate approve|reject ${state.runId} --node ${slug} --reason "..."`
-      : `kodel gate approve|reject ${state.runId} --reason "..."`;
-  const resumeCli = (slug: string) =>
-    state.pauses.length > 1
-      ? `kodel resume ${state.runId} --node ${slug}`
-      : `kodel resume ${state.runId}`;
+  const gateCli = (visit: Visit) => ask("gate", visit.node, gates.length > 1, visit.attempt);
+  const resumeCli = (slug: string) => ask("paused", slug, state.pauses.length > 1);
   const pauseText = (slug: string, reason: keyof typeof PAUSE_TEXT) => {
     const failure = state.nodes[slug]?.lastFailure;
     const detail = failure ? ` Last failure: ${failure.reason}` : "";
@@ -778,7 +856,7 @@ function baseStep(
           reason: "gate" as const,
           node_slug: v.node,
           prompt: gatePrompt(v),
-          how_to_decide: { cli: gateCli(v.node) },
+          how_to_decide: gateCli(v),
         })),
       ...asking
         .filter((v) => v.node !== except)
@@ -786,7 +864,7 @@ function baseStep(
           reason: "question" as const,
           node_slug: v.node,
           prompt: questionPrompt(v),
-          how_to_decide: { cli: answerCli(v.node) },
+          how_to_decide: answerCli(v),
         })),
       ...state.pauses
         .filter((p) => p.node !== except)
@@ -794,7 +872,7 @@ function baseStep(
           reason: "paused" as const,
           node_slug: p.node,
           prompt: pauseText(p.node, p.reason),
-          how_to_decide: { cli: resumeCli(p.node) },
+          how_to_decide: resumeCli(p.node),
         })),
     ];
     return list.length === 0 ? undefined : list;
@@ -825,7 +903,12 @@ function baseStep(
           ...(at === undefined ? {} : { node_slug: at }),
           standing: runStands(state),
           ...(reason === undefined ? {} : { reason }),
-          how_to_resume: { cli: `kodel resume ${state.runId}` },
+          how_to_resume: decideHow({
+            runId: state.runId,
+            reason: "stopped",
+            node: at ?? "",
+            several: false,
+          }),
           tell_the_person: TELL_STOPPED,
         },
       };
@@ -844,8 +927,11 @@ function baseStep(
         reason: "paused",
         node_slug: pause.node,
         prompt: pauseText(pause.node, pause.reason),
-        how_to_decide: { cli: resumeCli(pause.node) },
-        tell_the_person: TELL_WHEN_PAUSED + alsoWaitingTell(also) + tellToWait(wait),
+        how_to_decide: resumeCli(pause.node),
+        tell_the_person:
+          (options.howToDecide === undefined ? TELL_WHEN_PAUSED : TELL_WHEN_PAUSED_HOST) +
+          alsoWaitingTell(also) +
+          tellToWait(wait),
         ...(also === undefined ? {} : { also_waiting: also }),
       },
     };
@@ -885,7 +971,7 @@ function baseStep(
         ...(visit.question === undefined
           ? {}
           : { question_id: visit.question.id, question_from: visit.question.from }),
-        how_to_decide: { cli: answerCli(visit.node) },
+        how_to_decide: answerCli(visit),
         tell_the_person: TELL_AT_QUESTION + alsoWaitingTell(also) + tellToWait(wait),
         ...(also === undefined ? {} : { also_waiting: also }),
       },
@@ -1018,7 +1104,7 @@ function baseStep(
         // and the comments both need it, so it is always there.
         attempt: humanVisit.attempt,
         ...(begin?.needs === "human" && begin.results ? { result_spec: begin.results } : {}),
-        how_to_decide: { cli: gateCli(spec_.slug) },
+        how_to_decide: gateCli(humanVisit),
         tell_the_person:
           (begin?.needs === "human" && begin.results
             ? `${TELL_AT_GATE} ${TELL_RESULTS}`
@@ -1212,19 +1298,20 @@ function alsoWaitingNote(
     command === undefined
       ? ""
       : ` Once you have told them and nothing else is left for you to do, start \`${command}\` in the background and end your turn: it prints one line when they have decided.`;
-  return `Besides this, the run waits for a person: ${describeAlso(also)}. Tell them when you report; do not run those commands.${wait}`;
+  return `Besides this, the run waits for a person: ${describeAlso(also)}. Tell them when you report; do not run a command they name.${wait}`;
 }
 
 /** The addition to a waiting answer's text: the other decisions are named too. */
 function alsoWaitingTell(also: AlsoWaiting[] | undefined): string {
   if (also === undefined) return "";
-  return ` The person also has to decide, besides this one: ${describeAlso(also)}. Name each of these to them too, with its command.`;
+  return ` The person also has to decide, besides this one: ${describeAlso(also)}. Name each of these to them too, with how it is decided.`;
 }
 
 const describeAlso = (also: AlsoWaiting[]) =>
   also
     .map(
-      (a) => `${a.reason === "gate" ? "gate" : "pause"} "${a.node_slug}" (${a.how_to_decide.cli})`,
+      (a) =>
+        `${a.reason === "gate" ? "gate" : "pause"} "${a.node_slug}" (${a.how_to_decide.cli ?? a.how_to_decide.text})`,
     )
     .join("; ");
 
