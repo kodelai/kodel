@@ -571,18 +571,16 @@ describe("y5r7 the migration of the plugin connectors", () => {
     expect(r.projects["projects/a"]?.parts.tools?.allow).toEqual(["a_b*"]);
   });
 
-  test("y5r7_migrate_unapproved_connector_moves_with_tools_off", () => {
+  test("y5r7_migrate_unapproved_connector_stays_in_the_catalog", () => {
     const m = node(
       [],
       [connector({ approved: { by: "none", reason: "changed since it was approved" } })],
       [{ project: "projects/a", connector: "jira" }],
     );
-    const r = m.plugins.get("jira")?.record as PluginRecord;
-    expect(r.trust).toBeUndefined();
-    expect(r.projects["projects/a"]?.parts.tools).toEqual({
-      on: false,
-      reason: "changed since it was approved",
-    });
+    // it runs nothing and carries nothing: the person approves it where it is
+    expect(m.plugins.get("jira")?.connector).toBeUndefined();
+    expect(m.catalogRemoved).toEqual([]);
+    expect(m.grantsRemoved).toEqual({});
   });
 
   const bundledSource = (project: string): SeenTaskSource => {

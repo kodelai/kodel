@@ -171,3 +171,47 @@ describe("kodel plugin", () => {
     );
   });
 });
+
+describe("y5r7 kodel plugin migrate", () => {
+  test("y5r7_migrate_refused_without_terminal_and_moves_at_one", async () => {
+    const refused = await cli(["plugin", "migrate"]);
+    expect(refused.code).not.toBe(0);
+    expect(refused.err).toContain("for a person at a terminal");
+    expect(
+      (await cli(["plugin", "add", plugin, "--prefix", "ACM"], { interactive: true })).code,
+    ).toBe(0);
+    const moved = await cli(["plugin", "migrate"], { interactive: true });
+    expect(moved.code, moved.err).toBe(0);
+    expect(moved.out).toContain("records:  acme");
+    expect(moved.out).toContain("(version 4)");
+    expect((await cli(["plugin", "migrate"], { interactive: true })).out).toContain(
+      "nothing to move",
+    );
+    // the person trusts it in the project: the record's trust, its source on here
+    expect((await cli(["plugin", "trust", "acme"], { interactive: true })).code).toBe(0);
+    expect((await cli(["plugin", "ls"])).out).toContain("acme  0.1.0  trusted");
+    const record = JSON.parse(
+      await readFile(join(state, "plugins", "installed", "acme.json"), "utf8"),
+    ) as { trust?: unknown };
+    expect(record.trust).toBeDefined();
+  });
+
+  test("y5r7_no_mcp_tool_writes_record", async () => {
+    // What writes a record: the node at its start and the person's commands; no server of tools reaches it.
+    const src = join(import.meta.dir, "..", "src");
+    const core = join(import.meta.dir, "..", "..", "pipeline-core", "src", "mcp");
+    const { readdirSync, readFileSync } = await import("node:fs");
+    const files = [
+      ...readdirSync(src)
+        .filter((f) => /^(mcp-|manager-)/.test(f))
+        .map((f) => join(src, f)),
+      ...readdirSync(core).map((f) => join(core, f)),
+    ];
+    expect(files.length).toBeGreaterThan(5);
+    for (const file of files) {
+      expect(readFileSync(file, "utf8"), file).not.toMatch(
+        /writeMigration|InstalledPlugins|forgetOldTrust|moveIntoRecords/,
+      );
+    }
+  });
+});

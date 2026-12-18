@@ -16,6 +16,7 @@ import {
 } from "@kodel-ai/pipeline-core";
 import {
   LOCAL_SOURCE,
+  PROJECT_SETTINGS_RECORD_VERSION,
   type ProjectSettings,
   type StoredSelection,
   type TaskSourcePolicy,
@@ -23,6 +24,7 @@ import {
 } from "@kodel-ai/pipeline-core/node";
 import {
   type EffectivePolicies,
+  effectiveOptions,
   effectivePolicies,
   formatFrom,
   grownLines,
@@ -30,13 +32,19 @@ import {
   newestTag,
   type ObjectSchema,
   type PermissionLine,
+  PLUGIN_RECORD_VERSION,
   type PluginFrom,
   type PluginManifest,
+  type PluginPart,
+  type PluginPartState,
+  type PluginRecord,
+  type PluginRecordProject,
   parseFrom,
   parseSemver,
   permissionLines,
   plainText,
   pluginKind,
+  pluginSourceKey,
   type TrustHashes,
   type TrustRecord,
   type TrustSummary,
@@ -46,12 +54,15 @@ import { ProjectSecrets } from "../project-secrets";
 import { projectHome, readProjectSettings, updateProjectSettings } from "../project-settings";
 import { resolveBase } from "../storage-paths";
 import { fetchGitSource, remoteCommit, remoteTags } from "./git-source";
+import { forgetOldTrust, InstalledPlugins } from "./installed-store";
+import { projectFolders, settingsOf } from "./node-migration";
 import {
   type PolicyChange,
   readSourcePolicies,
   removeSourcePolicies,
   setSourcePolicies,
 } from "./policies";
+import { recordConfigHash } from "./record-code";
 import { type PluginEntry, PluginStore } from "./store";
 import { inspectPlugin } from "./tree";
 
@@ -164,9 +175,32 @@ const entryOf = (source: TaskSourceSettings): PluginEntry => ({
 /** Who changes a policy, as the record names them: `terminal`, `local` or `device <id>`. */
 export type PolicyActor = "terminal" | "local" | `device ${string}`;
 
+/**
+ * The plugin sources of the project, each with the code and the options it runs with: a plugin with one record on the
+ * node (TASK-Y5R7) runs its record's source with the options in force here, whatever an old line still names; a line
+ * of another plugin runs what it names. A line that names no code and has no record is not a source.
+ */
 async function pluginSources(place: PluginPlace): Promise<TaskSourceSettings[]> {
   const settings = await readProjectSettings(place.home);
-  return settings.tasks.sources.filter((s) => s.kind.startsWith("plugin:") && s.from !== undefined);
+  const out: TaskSourceSettings[] = [];
+  for (const s of settings.tasks.sources) {
+    if (!s.kind.startsWith("plugin:") || s.kind === LOCAL_SOURCE) continue;
+    const record = await place.store.installedRecord(s.kind.slice("plugin:".length));
+    if (record !== undefined) {
+      out.push({
+        ...s,
+        from: record.source.from,
+        options: effectiveOptions(record, place.project),
+      } as TaskSourceSettings);
+    } else if (s.from !== undefined) out.push(s);
+  }
+  return out;
+}
+
+/** Whether a plugin's decisions go to its one record: it has one, or the project's settings keep no code. */
+async function recordMode(place: PluginPlace, id: string): Promise<boolean> {
+  if ((await place.store.installedRecord(id)) !== undefined) return true;
+  return (await readProjectSettings(place.home)).version >= PROJECT_SETTINGS_RECORD_VERSION;
 }
 
 async function sourceOf(place: PluginPlace, id: string): Promise<TaskSourceSettings> {
@@ -216,6 +250,8 @@ export async function pluginStatuses(place: PluginPlace): Promise<PluginStatus[]
     } catch {
       // said below, by the full inspection
     }
+    const installed = await place.store.installedRecord(id).catch(() => undefined);
+    const part = installed?.projects[place.project]?.parts.tasks;
     try {
       const c = await place.store.inspect(place.project, id, entryOf(source));
       status.summary = c.summary;
@@ -227,6 +263,14 @@ export async function pluginStatuses(place: PluginPlace): Promise<PluginStatus[]
             ? "untrusted"
             : "changed";
       if (c.record && c.changed.length > 0) status.changed = c.changed;
+      if (installed !== undefined && part?.on !== true) {
+        // The plugin's record holds, but its task source is not turned on here: the person's trust turns it on.
+        if (status.state === "trusted") status.state = "untrusted";
+        status.problem = {
+          code: "PLUGIN_UNTRUSTED",
+          message: `off in this project: ${part?.reason ?? "not turned on here"}`,
+        };
+      }
       status.secrets = await place.secrets.status(c.manifest.env);
       if (c.manifest.api === 2) {
         status.permissions = permissionLines(c.manifest, c.record?.off ?? []);
@@ -292,6 +336,13 @@ export async function addPluginSource(place: PluginPlace, input: AddPlugin): Pro
     id = (await inspectPlugin(place.store.sourceDir("", from))).manifest.id;
   }
   const kind = pluginKind(id);
+  if (await recordMode(place, id)) {
+    await addToRecord(place, input, { id, kind, from });
+    const status = (await pluginStatuses(place)).find((s) => s.id === id);
+    if (!status)
+      throw new KodelError("PLUGIN_NOT_FOUND", `plugin "${id}" was added but cannot be read back`);
+    return status;
+  }
   // Read, checked and written under the settings' lock: a change made meanwhile is not written over.
   await updateProjectSettings(place.home, (settings) =>
     addedSource(place, input, { id, kind, from }, settings),
@@ -372,6 +423,163 @@ async function addedSource(
 }
 
 /**
+ * Add a plugin's task source to a project through its one record: the record gets the source (made when the node has
+ * none; moved to another commit of the same source, untrusted then; refused for code from elsewhere, which would move
+ * every project of the plugin), the project its `tasks` part on with its options; the line of the settings names the
+ * plugin, never its code.
+ */
+async function addToRecord(
+  place: PluginPlace,
+  input: AddPlugin,
+  { id, kind, from }: { id: string; kind: string; from: PluginFrom },
+): Promise<void> {
+  const installed = new InstalledPlugins(place.base);
+  const text = formatFrom(from);
+  const kept = await installed.read(id);
+  // A plugin other projects still run from their own lines is moved into its record first (`kodel plugin migrate`,
+  // the node's start): a record made here would leave their trusted source behind.
+  if (kept === undefined) await refuseUnmoved(place.base, id);
+  if (kept !== undefined && kept.source.from !== text) {
+    if (pluginSourceKey(parseFrom(kept.source.from)) !== pluginSourceKey(from)) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        `plugin "${id}" is installed on this node from ${kept.source.from}; turn it on here as it is, or remove it from the node first (Plugins)`,
+        undefined,
+        { plugin: id },
+      );
+    }
+  }
+  const manifest = (await inspectPlugin(place.store.sourceDir(id, from), id)).manifest;
+  let parts: PluginPart[] = ["tasks"];
+  const settings = await readProjectSettings(place.home);
+  const previous = settings.tasks.sources.find((s) => s.kind === kind);
+  const given = input.options ?? kept?.projects[place.project]?.options ?? previous?.options;
+  const written = await installed.change(id, (r) => {
+    const base: PluginRecord = r ?? {
+      v: PLUGIN_RECORD_VERSION,
+      plugin: id,
+      source: { from: text },
+      projects: {},
+    };
+    // Another commit of the source is other code: trusted again by the person before it runs.
+    const moved = base.source.from !== text;
+    const { trust: _t, ...untrusted } = base;
+    const next: PluginRecord = moved
+      ? { ...untrusted, source: { from: text } }
+      : { ...base, source: { ...base.source } };
+    const node = next.options ?? {};
+    const own: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(given ?? {})) {
+      if (JSON.stringify(node[k]) !== JSON.stringify(v)) own[k] = v;
+    }
+    const here: PluginRecordProject = next.projects[place.project] ?? { parts: {} };
+    // Options of its own that send it to another host are the person's to see in the plugin's panel before it runs.
+    const config = recordConfigHash(from, { ...node, ...own }, manifest);
+    const elsewhere = config !== recordConfigHash(from, node, manifest);
+    const state: PluginPartState = elsewhere
+      ? {
+          on: false,
+          reason:
+            "its settings here send it to another host than the node's: turn it on in its panel, where they are shown (Plugins)",
+        }
+      : { on: true };
+    const hasCode = (manifest.code?.hosts.length ?? 0) > 0;
+    parts = hasCode ? ["tasks", "code"] : ["tasks"];
+    const { options: _o, config: _c, ...rest } = here;
+    return {
+      ...next,
+      projects: {
+        ...next.projects,
+        [place.project]: {
+          ...rest,
+          parts: { ...here.parts, tasks: state, ...(hasCode ? { code: { ...state } } : {}) },
+          ...(Object.keys(own).length === 0 ? {} : { options: own }),
+          config,
+        },
+      },
+    };
+  });
+  if (written !== undefined) await forgetOldTrust(place.base, written);
+  const recorded = await recordedPlugins(place.base);
+  await updateProjectSettings(place.home, async (current) => {
+    const added = await addedSource(place, { ...input, options: {} }, { id, kind, from }, current);
+    return toRecordVersion(added, recorded);
+  });
+  await installed.audit({
+    at: (input.now ?? new Date()).toISOString(),
+    plugin: id,
+    action: "enable",
+    by: input.by ?? "terminal",
+    project: place.project,
+    parts,
+    from: text,
+  });
+}
+
+/** The plugins that have a record on this node (readable or not: a newer kodel's is not written over). */
+export async function recordedPlugins(base: string): Promise<Set<string>> {
+  const scanned = await new InstalledPlugins(base).scan();
+  return new Set([
+    ...scanned.records.map((r) => r.plugin),
+    ...scanned.unreadable.map((u) => u.plugin),
+  ]);
+}
+
+/** Refused while a project of the node still names the plugin's code in its own line: it is not moved yet. */
+async function refuseUnmoved(base: string, id: string): Promise<void> {
+  for (const folder of await projectFolders(base)) {
+    const settings = await settingsOf(base, folder);
+    const line = settings?.tasks.sources.find((s) => s.kind === pluginKind(id));
+    if (line?.from !== undefined) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        `plugin "${id}" is not moved into its record yet (${folder} runs it from its own settings): run kodel plugin migrate first`,
+        undefined,
+        { plugin: id, command: "kodel plugin migrate" },
+      );
+    }
+  }
+}
+
+/**
+ * The settings with every plugin line naming its plugin only: the version whose code and options are the records'.
+ * With `recorded`, refused for a line that still names code of a plugin with no record: its source would be lost.
+ */
+export function toRecordVersion(
+  settings: ProjectSettings,
+  recorded?: ReadonlySet<string>,
+): ProjectSettings {
+  if (recorded !== undefined) {
+    for (const s of settings.tasks.sources) {
+      const id = s.kind.startsWith("plugin:") ? s.kind.slice("plugin:".length) : undefined;
+      if (id !== undefined && s.from !== undefined && !recorded.has(id)) {
+        throw new KodelError(
+          "INVALID_ARGUMENTS",
+          `plugin "${id}" of this project is not moved into its record yet: run kodel plugin migrate first`,
+          undefined,
+          { plugin: id, command: "kodel plugin migrate" },
+        );
+      }
+    }
+  }
+  return {
+    ...settings,
+    version: Math.max(settings.version, PROJECT_SETTINGS_RECORD_VERSION),
+    tasks: {
+      ...settings.tasks,
+      sources: settings.tasks.sources.map((s) => {
+        if (!s.kind.startsWith("plugin:") || s.kind === LOCAL_SOURCE) return s;
+        const { from: _f, options: _o, ...rest } = s;
+        return { ...rest, options: {} } as TaskSourceSettings;
+      }),
+    },
+  };
+}
+
+/** Why a part is off that the person turned off: never replaced by the bundled plugin (a code host). */
+export const TURNED_OFF = "turned off by the person";
+
+/**
  * The prefix of a plugin's keys when the person gave none: GH for the bundled GitHub plugin, else the letters and
  * digits of its id in capitals, cut to six, with a number added when another source of the project has it.
  */
@@ -395,6 +603,34 @@ export async function setPluginOptions(
   options: Record<string, unknown>,
 ): Promise<PluginStatus> {
   const kind = pluginKind(id);
+  const kept = await place.store.installedRecord(id);
+  if (kept !== undefined) {
+    // The plugin's one record keeps the options: the node's, and the project's values that differ from them.
+    const source = await sourceOf(place, id);
+    const node = kept.options ?? {};
+    await place.store.inspect(
+      place.project,
+      id,
+      entryOf({ ...source, options: { ...node, ...options } }),
+    );
+    const own: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(options)) {
+      if (JSON.stringify(node[k]) !== JSON.stringify(v)) own[k] = v;
+    }
+    await new InstalledPlugins(place.base).change(id, (r) => {
+      if (r === undefined) return undefined;
+      const here = r.projects[place.project] ?? { parts: {} };
+      const { options: _old, ...rest } = here;
+      return {
+        ...r,
+        projects: {
+          ...r.projects,
+          [place.project]: { ...rest, ...(Object.keys(own).length === 0 ? {} : { options: own }) },
+        },
+      };
+    });
+    return statusOf(place, id);
+  }
   await updateProjectSettings(place.home, async (settings) => {
     const source = settings.tasks.sources.find((s) => s.kind === kind);
     if (!source)
@@ -422,6 +658,7 @@ export async function removePluginSource(
   now: Date = new Date(),
 ): Promise<void> {
   const kind = pluginKind(id);
+  const viaRecord = (await place.store.installedRecord(id)) !== undefined;
   await updateProjectSettings(place.home, (settings) => {
     if (!settings.tasks.sources.some((s) => s.kind === kind)) {
       throw new KodelError("PLUGIN_NOT_FOUND", `no source of this project is the plugin "${id}"`);
@@ -434,6 +671,37 @@ export async function removePluginSource(
         : settings.tasks.default_create;
     return { ...settings, tasks: { ...settings.tasks, sources, default_create: defaultCreate } };
   });
+  if (viaRecord) {
+    // The plugin stays installed on the node; its task source is off in this project. Its tools, steps and code
+    // host are parts of their own: they stay as they are, each turned off by the person on its own.
+    const installed = new InstalledPlugins(place.base);
+    const written = await installed.change(id, (r) => {
+      if (r === undefined) return undefined;
+      const here = r.projects[place.project];
+      if (here?.parts.tasks === undefined) return r;
+      return {
+        ...r,
+        projects: {
+          ...r.projects,
+          [place.project]: {
+            ...here,
+            parts: { ...here.parts, tasks: { on: false, reason: TURNED_OFF } },
+          },
+        },
+      };
+    });
+    await removeSourcePolicies(place.base, place.project, kind);
+    if (written !== undefined) await forgetOldTrust(place.base, written);
+    await installed.audit({
+      at: now.toISOString(),
+      plugin: id,
+      action: "disable",
+      by,
+      project: place.project,
+      parts: ["tasks"],
+    });
+    return;
+  }
   const had = await place.store.removeTrust(place.project, id);
   await removeSourcePolicies(place.base, place.project, kind);
   if (had)
@@ -599,10 +867,13 @@ export async function setTaskSourcePolicies(
 
 async function keepsLabels(place: PluginPlace, source: TaskSourceSettings): Promise<boolean> {
   if (source.kind === LOCAL_SOURCE) return true;
-  if (!source.kind.startsWith("plugin:") || source.from === undefined) return false;
+  if (!source.kind.startsWith("plugin:")) return false;
   const id = source.kind.slice("plugin:".length);
+  const code =
+    source.from ?? (await place.store.installedRecord(id).catch(() => undefined))?.source.from;
+  if (code === undefined) return false;
   try {
-    const from = parseFrom(source.from);
+    const from = parseFrom(code);
     const manifest = (await inspectPlugin(place.store.sourceDir(id, from), id)).manifest;
     return manifest.tasks?.capabilities.labels === true;
   } catch {
@@ -835,8 +1106,11 @@ export async function applyPluginUpdate(
   }
   const source = await sourceOf(place, id);
   const kind = pluginKind(id);
-  const moveTo = (from: string) =>
-    updateProjectSettings(place.home, (settings) => ({
+  // With one record the trust of the new version moves its source too: no line of the settings names code.
+  const viaRecord = (await place.store.installedRecord(id)) !== undefined;
+  const moveTo = async (from: string) => {
+    if (viaRecord) return;
+    await updateProjectSettings(place.home, (settings) => ({
       ...settings,
       tasks: {
         ...settings.tasks,
@@ -845,9 +1119,10 @@ export async function applyPluginUpdate(
         ),
       },
     }));
+  };
   // An update the person made whose source did not move yet (the node stopped in between): the record is their
   // decision already; only the source follows it.
-  const kept = await place.store.readTrust(place.project, id);
+  const kept = viaRecord ? undefined : await place.store.readTrust(place.project, id);
   if (kept !== undefined && kept.from === offer.from && source.from !== offer.from) {
     await moveTo(offer.from);
     await place.store.writeRef(place.project, id, offer.ref);

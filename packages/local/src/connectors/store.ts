@@ -127,6 +127,16 @@ export class ConnectorStore {
     }
   }
 
+  /** Write the catalog while its lock is held (`withCatalogLock`). */
+  async writeCatalogHeld(catalog: ConnectorCatalog): Promise<void> {
+    await this.writeCatalog(catalog);
+  }
+
+  /** `f` under the lock of the catalog: the migration of the plugins takes it within the lock of their records. */
+  withCatalogLock<T>(f: (catalog: ConnectorCatalog) => Promise<T>): Promise<T> {
+    return this.changeCatalog(f);
+  }
+
   private async writeCatalog(catalog: ConnectorCatalog): Promise<void> {
     const checked = parseConnectorCatalog(JSON.parse(JSON.stringify(catalog)));
     const sorted = Object.fromEntries(

@@ -418,6 +418,33 @@ A plugin of api 2 (`"api": 2`) is trusted the same way, with these differences (
 Only a person trusts, updates and grants: `kodel plugin trust|update|grant|untrust|rm` refuse to run without a
 terminal and inside an agent's session, the routes are a paired device's, and no MCP tool does any of it.
 
+### Upgrading: one record per plugin
+
+A node keeps one record per plugin: `<state base>/plugins/installed/<id>.json` holds its source, the person's one trust
+of it, the permissions turned off, its options, and per project which parts are on (its task source, its tools, its
+steps, its code host). The trust files of the projects (`<state base>/trust/<project folder>/<id>.json`) and the
+approval of a plugin's connector (`<state base>/trust/connectors/<id>.json`) are what an older kodel kept.
+
+- **Who moves them.** `kodel daemon` at its start, `kodel plugin migrate`, and every person's command of `kodel plugin`
+  and `kodel connector` before it acts. `kodel mcp`, `kodel task` and an agent's session read the old files as if they
+  were moved and write nothing.
+- **What moves.** A part is on where it ran before: a trusted task source turns on its `tasks` part (and `code`, when its
+  manifest names a code host), an approved connector granted to a project its `tools` part (and `steps`, when the
+  connector's id is the plugin's). A project whose plugin came from other code than the record's keeps its part off,
+  with why. A connector whose approval does not hold stays in the catalog, where the person approves it. The node's
+  options of a record are its connector's (the manager keeps its `api_url`).
+- **What an older kodel sees.** The settings of each project the migration took a plugin out of go to version 4 (their
+  plugin lines name the plugin, never its code or options), and the catalog it took a connector out of goes to version
+  2: an older kodel answers "upgrade kodel" for them instead of running without the plugin. Nothing is kept to undo
+  it.
+- **The old trust files** stay until the person's first decision on the plugin in this kodel (trust, untrust, update,
+  a change of its permissions or options, removal): it removes them in every project, and the connector's approval,
+  so a process an older kodel started under them stops.
+- **Secrets** of the same code meet in the record's place: the bundled GitHub plugin's tools kept theirs under kodel's
+  folder, its task source under `builtin:github`, and a project's tools under its folder where its task source used
+  its id in the registry. A value both places held keeps the one set last, and the node's audit names the field (never
+  the value). Secrets set for another source of the plugin are not given to the record's.
+
 ## Secrets
 
 A project's secrets (TASK-PSBC) are one store and one screen for everything of the project that needs a token or a

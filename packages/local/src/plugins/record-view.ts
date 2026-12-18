@@ -53,8 +53,9 @@ export interface PluginPartsOptions {
 }
 
 /**
- * The parts of the plugins of a project's task sources, in the order of its task sources and then of `PLUGIN_PARTS`.
- * A part the record does not have is absent here too.
+ * The parts of the plugins of a project: those of its task sources, in their order, then those of the records on disk
+ * that give the project a part without a task source (its code host alone), by id; each in the order of
+ * `PLUGIN_PARTS`. A part the record does not have is absent here too.
  */
 export async function pluginPartsOf(
   base: string,
@@ -70,6 +71,15 @@ export async function pluginPartsOf(
     if (id !== undefined && !lines.has(id)) lines.set(id, line);
   }
   const installed = new InstalledPlugins(base);
+  // A record that gives this project a part with no line of its own (Code turned on alone, or Tasks turned off).
+  for (const record of await installed.list()) {
+    if (lines.has(record.plugin) || record.projects[project] === undefined) continue;
+    lines.set(record.plugin, {
+      kind: `plugin:${record.plugin}`,
+      name: record.plugin,
+      options: {},
+    } as unknown as TaskSourceSettings);
+  }
   const out: PluginPartView[] = [];
   for (const [plugin, line] of lines) {
     const kept = await installed.read(plugin);
@@ -88,14 +98,15 @@ export async function pluginPartsOf(
     const parts = record?.projects[project]?.parts;
     if (record === undefined || parts === undefined) continue;
     const mine = seen?.sources.find((s) => s.project === project);
-    const entry: PluginEntry =
-      line.from !== undefined
-        ? (line as unknown as PluginEntry)
-        : ({
-            ...line,
-            from: record.source.from,
-            options: effectiveOptions(record, project),
-          } as unknown as PluginEntry);
+    // Until the record is written, a line that names its code runs it as before; a record on disk rules.
+    const fromLine = kept === undefined && line.from !== undefined;
+    const entry: PluginEntry = fromLine
+      ? (line as unknown as PluginEntry)
+      : ({
+          ...line,
+          from: record.source.from,
+          options: effectiveOptions(record, project),
+        } as unknown as PluginEntry);
     const codeHosts = mine?.check.code_hosts ?? (await hostsNamed(store, plugin, entry.from));
     const problem = seen?.problems.get(`${project}\n${plugin}`);
     for (const part of PLUGIN_PARTS) {
@@ -108,7 +119,7 @@ export async function pluginPartsOf(
         state,
         record,
         entry,
-        fromLine: line.from !== undefined,
+        fromLine,
         codeHosts,
         ...(problem === undefined ? {} : { problem }),
       });
@@ -124,14 +135,19 @@ export async function pluginPartsOf(
  */
 export async function pluginStamp(base: string, project: string): Promise<string> {
   let records: PluginRecord[];
+  let unreadable: string[];
   try {
-    records = await new InstalledPlugins(base).list();
+    const scanned = await new InstalledPlugins(base).scan();
+    records = scanned.records;
+    unreadable = scanned.unreadable.map((u) => u.plugin);
   } catch {
     return "unreadable";
   }
   const mine = records.filter((r) => r.projects[project] !== undefined);
-  if (mine.length === 0) return "none";
+  if (mine.length === 0 && unreadable.length === 0) return "none";
   const hash = createHash("sha256");
+  // A record that became unreadable (a newer kodel wrote it) opens the project again: its plugin no longer runs.
+  for (const id of unreadable) hash.update(`unreadable:${id}\0`);
   for (const r of mine) {
     hash.update(
       stableJson({

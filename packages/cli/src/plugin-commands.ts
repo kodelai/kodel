@@ -37,6 +37,7 @@ import {
   trustedManifestOf,
   trustPluginSource,
   untrustPluginSource,
+  writeMigration,
 } from "@kodel-ai/local";
 import { autostartText, KodelError, type SourceAutostart } from "@kodel-ai/pipeline-core";
 import { type PermissionLine, parseFrom, type TrustSummary } from "@kodel-ai/pipeline-core/plugins";
@@ -57,6 +58,7 @@ export const PLUGIN_HUMAN_COMMANDS = [
   "plugin policy",
   "plugin options",
   "plugin accept",
+  "plugin migrate",
   "plugin dev new",
   "plugin dev restore",
 ] as const;
@@ -217,8 +219,30 @@ export function isLocalPluginSource(source: string): boolean {
   return source.startsWith("/") || source.startsWith("~/") || source.startsWith("builtin:");
 }
 
+/**
+ * The person's command of this kodel moves the plugins of an older one into their records before it acts
+ * (TASK-Y5R7), as the node does at its start: what it changes is then the record.
+ */
+export async function moveIntoRecords(
+  environment: Record<string, string | undefined>,
+  fail: (message: string) => never,
+): Promise<void> {
+  try {
+    await writeMigration(resolveBase(environment), { by: "terminal" });
+  } catch (error) {
+    fail(
+      `the plugins of this node could not be moved into their records: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
 export function registerPluginCommands(program: Command, ctx: PluginContext): void {
   const place = async () => pluginPlace(await ctx.root(), ctx.environment);
+  /** A person's command: refused for anyone else, then the plugins moved into their records first. */
+  const human = async (): Promise<void> => {
+    ctx.requireHuman();
+    await moveIntoRecords(ctx.environment, ctx.fail);
+  };
   const find = async (p: PluginPlace, id: string): Promise<PluginStatus> => {
     const s = (await pluginStatuses(p)).find((x) => x.id === id);
     if (!s) ctx.fail(`no task source of this project is the plugin "${id}" (kodel plugin ls)`);
@@ -250,6 +274,33 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
         return;
       }
       for (const s of statuses) ctx.out(statusLine(s));
+    });
+
+  plugin
+    .command("migrate")
+    .description(
+      "Move the plugins of this node into their one records now (the node does it at its start): an older kodel then answers upgrade kodel for the files it moved",
+    )
+    .action(async () => {
+      ctx.requireHuman();
+      await ctx.mustConfirm(
+        "Move the plugins of this node into their records? An older kodel answers 'upgrade kodel' for the files moved",
+      );
+      let moved: Awaited<ReturnType<typeof writeMigration>>;
+      try {
+        moved = await writeMigration(resolveBase(ctx.environment), { by: "terminal" });
+      } catch (error) {
+        ctx.fail(error instanceof Error ? error.message : String(error));
+      }
+      if (moved.records.length === 0 && moved.settings.length === 0) {
+        ctx.out("nothing to move: every plugin of this node has its record\n");
+        return;
+      }
+      if (moved.records.length > 0) ctx.out(`records:  ${moved.records.join(", ")}\n`);
+      if (moved.settings.length > 0)
+        ctx.out(`settings: ${moved.settings.join(", ")} (version 4)\n`);
+      if (moved.catalog) ctx.out("catalog:  version 2 (the plugins' connectors left it)\n");
+      for (const clash of moved.secrets) ctx.out(`secret kept as set last: ${clash}\n`);
     });
 
   plugin
@@ -317,7 +368,7 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
           opts.transition !== undefined ||
           opts.autostart !== undefined;
         // Only a change is the person's; the policies as they are are read by anyone.
-        if (changing) ctx.requireHuman();
+        if (changing) await human();
         const p = await place();
         if (!changing) {
           if (opts.match !== undefined || opts.status !== undefined)
@@ -399,7 +450,7 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
       "who may move their status: off, person or agent (off without it)",
     )
     .action(async (source: string, opts: Record<string, string | string[] | undefined>) => {
-      ctx.requireHuman();
+      await human();
       const fail = ctx.fail;
       const status = await addPluginSource(await place(), {
         ...(isLocalPluginSource(source)
@@ -450,7 +501,7 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
       "the branch, tag or commit (without it: the newest tag, or the branch's newest commit)",
     )
     .action(async (id: string, opts: { ref?: string }) => {
-      ctx.requireHuman();
+      await human();
       const p = await place();
       const s = await find(p, id);
       const from = parseFrom(s.from);
@@ -546,7 +597,7 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
     .option("--on <key>", "grant this permission again; repeat for more", collect)
     .action(async (id: string, opts: { off?: string[]; on?: string[] }) => {
       // What a plugin may do is the person's alone, even to read it here: an agent asks `kodel plugin ls --json`.
-      ctx.requireHuman();
+      await human();
       const p = await place();
       const s = await find(p, id);
       if (s.permissions === undefined)
@@ -590,7 +641,7 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
     .command("rm <id>")
     .description("Remove a plugin source with its trust (the project's secrets stay)")
     .action(async (id: string) => {
-      ctx.requireHuman();
+      await human();
       await ctx.mustConfirm(`Remove the task source of plugin "${id}" and its trust?`);
       await removePluginSource(await place(), id, "terminal", ctx.now?.() ?? new Date());
       ctx.out(`removed ${id}\n`);
@@ -609,7 +660,7 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
       collect,
     )
     .action(async (id: string, opts: { off?: string[] }) => {
-      ctx.requireHuman();
+      await human();
       const p = await place();
       const s = await find(p, id);
       if (s.state === "broken") ctx.fail(`plugin "${id}" cannot be used: ${s.problem?.message}`);
@@ -668,7 +719,7 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
       }
       const changes = opts.setSecret !== undefined || opts.rmSecret !== undefined;
       // Reading is anyone's; a change of a secret is the person's.
-      if (changes) ctx.requireHuman();
+      if (changes) await human();
       const p = await place();
       const project = await pluginProjectKey(p);
       const auth = createPluginAuth({
@@ -733,7 +784,7 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
     .command("untrust <id>")
     .description("Turn a plugin source off: removes its trust record")
     .action(async (id: string) => {
-      ctx.requireHuman();
+      await human();
       await ctx.mustConfirm(`Stop running plugin "${id}" for this project?`);
       const removed = await untrustPluginSource(
         await place(),
@@ -783,7 +834,7 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
     .option("--expires <date>", "when it stops working (YYYY-MM-DD), for the window's warning")
     .option("--node", "a secret of the node, for connectors of every project (docs/connectors.md)")
     .action(async (name: string, opts: { agents?: boolean; expires?: string; node?: boolean }) => {
-      ctx.requireHuman();
+      await human();
       if (opts.node && opts.agents) ctx.fail("a secret of the node is never given to agents");
       let value: string;
       if (ctx.readSecretLine) {
@@ -820,7 +871,7 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
     .description("Remove a secret of the project")
     .option("--node", "a secret of the node instead")
     .action(async (name: string, opts: { node?: boolean }) => {
-      ctx.requireHuman();
+      await human();
       const removed = await (await secretsOf(opts.node)).remove(name);
       ctx.out(removed ? `${name} is removed\n` : `${name} was not set\n`);
     });
