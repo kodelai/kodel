@@ -17,6 +17,8 @@ import {
   autostartAdmits,
   type Caller,
   ChoiceNeeded,
+  type ConnectorAccess,
+  connectorsUnavailableError,
   type JournalRecord,
   KodelError,
   type NextStep,
@@ -167,6 +169,8 @@ export interface ServeHostPort {
   withWorkerStartLock<T>(fn: () => Promise<T>): Promise<T>;
   /** The root of another checkout that made the run, when it is not this one. */
   foreignRootOf?(meta: RunMeta): string | undefined;
+  /** The connectors a new run of `pipeline` needs and cannot have now (F33); absent where none are kept. */
+  blockingConnectors?(pipeline: string): Promise<ConnectorAccess[]>;
 }
 
 /** What the daemon asks of the launcher of background workers; the CLI's `WorkerLauncher` is adapted to it. */
@@ -593,6 +597,7 @@ const messageOf = (error: unknown): string =>
 
 /** Errors of the environment: the start is not the task's fault, so it uses no attempt. */
 const ENVIRONMENT_CODES = [
+  "CONNECTOR_UNAVAILABLE",
   "UNKNOWN_PIPELINE",
   "CONFIG_INVALID",
   "GIT_REQUIRED",
@@ -888,6 +893,33 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     sayOnChange,
   });
 
+  let connectorsCheck: { at: number; key: string; reason: string | undefined } | undefined;
+  /** Why the pipelines cannot start for their connectors, in the engine's words; undefined when they can. */
+  const connectorsOf = async (pipelines: readonly string[]): Promise<string | undefined> => {
+    const ask = deps.host.blockingConnectors?.bind(deps.host);
+    if (ask === undefined) return undefined;
+    const key = JSON.stringify(pipelines);
+    const at = now();
+    if (
+      connectorsCheck !== undefined &&
+      connectorsCheck.key === key &&
+      at - connectorsCheck.at < PREFLIGHT_TTL_MS
+    ) {
+      return connectorsCheck.reason;
+    }
+    const blocking = new Map<string, ConnectorAccess>();
+    for (const pipeline of pipelines) {
+      // A check that cannot be made now is not a refusal: the start makes it again.
+      for (const a of await ask(pipeline).catch(() => [])) {
+        if (!blocking.has(a.name)) blocking.set(a.name, a);
+      }
+    }
+    const reason =
+      blocking.size === 0 ? undefined : connectorsUnavailableError([...blocking.values()]).message;
+    connectorsCheck = { at, key, reason };
+    return reason;
+  };
+
   /** Whether a start can happen at all, and why not. */
   const environment = async (
     config: ProjectConfig,
@@ -919,6 +951,10 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         reason: `the pipeline ${missing.pipeline} does not load; nothing is started`,
       };
     }
+    // A connector a rule's pipeline needs and cannot have (a plugin whose code changed since it was approved) holds
+    // every start back, and the board says so before a start fails (F33). Asked as often as the engines are.
+    const blocked = await connectorsOf([...new Set(start.map((rule) => rule.pipeline))]);
+    if (blocked !== undefined) return { ok: false, reason: `${blocked}; nothing is started` };
     // Every engine the rules start, each with its rules: one that cannot start holds every start back, as a
     // pipeline that does not load does.
     const engines = new Map<string, number[]>();

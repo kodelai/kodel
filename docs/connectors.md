@@ -364,7 +364,12 @@ sees neither the connector's address nor its credential.
 - **claude** gets each served name in its `--allowedTools` (the whole server, `mcp__kodel`, when a plugin of dynamic
   tools is granted: see "Tools that change"); codex and opencode take every tool of kodel's server.
 - **The start of a run** is refused (`CONNECTOR_UNAVAILABLE`, with each connector's status in `details`) when a
-  plugin or connector a step names (not `optional`) is not available; a run that goes on is not stopped.
+  plugin or connector a step names (not `optional`) is not available; a run that goes on is not stopped. The node asks
+  the same before: a start from the window or a manager is refused at its check (`why: connectors`, each connector and
+  its status in `connectors`), before the person confirms, and the window links to Node → Connectors (a grant: the
+  project's Connectors) instead of naming a command. `kodel daemon` asks it for the pipelines of the `serve.start`
+  rules with the engines' check, at most once a minute: while one is missing it starts nothing, uses no attempt of a
+  task, and the board says which connector needs what.
 - Not yet: an agent the person runs themselves (Claude Code with `.mcp.json`) gets no connector from kodel;
   `pipeline_next_step` naming a step's connectors (**later**).
 

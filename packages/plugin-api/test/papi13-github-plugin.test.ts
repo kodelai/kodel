@@ -358,6 +358,67 @@ describe("papi13 step github.pr", () => {
   });
 });
 
+describe("e2e F27 and F28 a pull request that conflicts with its base", () => {
+  const conflict = {
+    kind: "pr_current",
+    reason: "pull request #9 does not merge into main: it conflicts with it",
+    facts: { pr: { number: 9, mergeable: false } },
+  };
+
+  test("e2e_f27_on_fail_names_the_conflict_first_and_no_ci_logs", async () => {
+    const h = await open();
+    const s = await h.callStep("pr", {
+      settings: {},
+      failures: [{ kind: "ci_green", reason: "no check ran on aaaa" }, conflict],
+    });
+    const text = s.onFail ?? "";
+    expect(text.split("\n")[0]).toBe(`- pr_current: ${conflict.reason}`);
+    expect(text).toContain("github__pr_sync_base");
+    expect(text).toContain("no CI logs to read");
+    expect(text).not.toContain("github__ci_logs");
+  });
+
+  test("e2e_f28_the_agent_of_the_pr_step_is_given_pr_sync_base", () => {
+    const manifest = JSON.parse(MANIFEST) as { steps: { name: string; tools?: string[] }[] };
+    expect(manifest.steps.find((x) => x.name === "pr")?.tools).toContain("self.pr_sync_base");
+  });
+
+  test("e2e_f28_the_prompt_says_how_to_bring_the_base_in", async () => {
+    const h = await open();
+    const s = await h.callStep("pr", { settings: {} });
+    expect(s.prompt).toContain("github__pr_sync_base");
+    expect(s.prompt).toContain("You cannot fetch from GitHub yourself");
+  });
+
+  test("e2e_f28_pr_sync_base_answers_the_commit_to_merge_and_the_conflicts", async () => {
+    const tip = "c".repeat(40);
+    const h = await open({
+      run: runOf({
+        ops: {
+          fetchBase: async () => ({
+            branch: "main",
+            tip,
+            merged: false,
+            behind: 2,
+            conflicts: ["docs/a.md"],
+          }),
+        },
+      }),
+    });
+    const r = (await h.callTool("pr_sync_base")) as { tip: string; next: string };
+    expect(r).toMatchObject({ base: "main", tip, behind: 2, conflicts: ["docs/a.md"] });
+    expect(r.next).toContain(`git merge --signoff --no-edit ${tip}`);
+    expect(r.next).toContain("docs/a.md");
+    expect(r.next).toContain("github__pr_push");
+  });
+
+  test("e2e_f28_pr_sync_base_on_a_branch_that_holds_the_base_merges_nothing", async () => {
+    const h = await open();
+    const r = (await h.callTool("pr_sync_base")) as { next: string };
+    expect(r.next).toContain("nothing to merge");
+  });
+});
+
 describe("papi13 code host", () => {
   test("papi13_update_pr_and_title_in_the_contract", async () => {
     const h = await open();

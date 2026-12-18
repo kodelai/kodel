@@ -115,6 +115,8 @@ export interface PluginStatus {
   summary?: TrustSummary;
   /** The plugin api of its manifest: 2 needs Node 25+ (`kodel plugin doctor` says so). */
   api?: number;
+  /** It uses the node's GitHub sign-in (`credentials: github`, or a sign-in of `provider: github`). */
+  github_sign_in?: boolean;
   record?: TrustRecord;
   /** For each variable the manifest declares: whether the node's secret store holds it. */
   secrets?: Record<string, boolean>;
@@ -201,6 +203,12 @@ export async function pluginStatuses(place: PluginPlace): Promise<PluginStatus[]
       const from = parseFrom(source.from ?? "");
       const manifest = (await inspectPlugin(place.store.sourceDir(id, from), id)).manifest;
       status.api = manifest.api;
+      if (
+        manifest.credentials.includes("github") ||
+        (manifest.auth ?? []).some((a) => a.provider === "github")
+      ) {
+        status.github_sign_in = true;
+      }
       if (manifest.options) status.options_schema = manifest.options;
       status.labels = manifest.tasks?.capabilities.labels === true;
       status.query = manifest.tasks?.capabilities.query === true;

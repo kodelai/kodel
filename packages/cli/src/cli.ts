@@ -1455,6 +1455,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       servedTools: only,
       ...(input.waitHint === false ? { agentHints: { wait: false } } : {}),
       build: BUILD,
+      // stderr: stdout is the protocol. The agent's log keeps it, where a person looks for what went wrong.
+      warn: (line) => env.err(`kodel: ${plain(line)}\n`),
       // A read-only server writes nothing: no timer that copies the agent's log, and no engine
       // step is started from it. A server that serves no agent working a run (`kodel web --mcp`)
       // decides like a person at a terminal: it starts no engine step and copies no log.
@@ -3050,6 +3052,13 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             (await import("@kodel-ai/local")).onGitHubTokenRenewed(() =>
               refreshWithheldVariables(base, environment),
             );
+            // GitHub refusing the sign-in is logged once, when it is found: it is then kept, and nothing asks again (F26).
+            {
+              const { onGitHubSignInRefused, githubRefusedLine } = await import("@kodel-ai/local");
+              onGitHubSignInRefused((why) =>
+                io.out(`${new Date().toISOString()} ${plain(githubRefusedLine(why))}\n`),
+              );
+            }
             // And so is a plugin's secret or token written by a process of a plugin of api 2 (a renewal).
             (await import("@kodel-ai/local")).onPluginAuthChanged(() =>
               refreshWithheldVariables(base, environment),
