@@ -84,7 +84,7 @@ export type OpenedCodeHost = CodeHost & {
  * plugin cannot run or provides no code host; the process starts on the first call.
  */
 export async function pluginCodeHost(o: PluginCodeHostOptions): Promise<OpenedCodeHost> {
-  const prepared = await o.store.prepare(o.project, o.id, o.entry);
+  const prepared = await o.store.prepare(o.project, o.id, o.entry, "code");
   if (!prepared.manifest.code) {
     throw new KodelError("PLUGIN_INVALID", `plugin "${o.id}" provides no code host`, undefined, {
       plugin: o.id,
@@ -231,7 +231,7 @@ class PluginCodeHostAdapter implements OpenedCodeHost {
       stop: () => this.revoked(),
       reload: async () => {
         // The person changed the grant or trusted it again: the next process runs under the record as it is now.
-        this.p = await this.o.store.prepare(this.o.project, this.o.id, this.o.entry);
+        this.p = await this.o.store.prepare(this.o.project, this.o.id, this.o.entry, "code");
         if (this.p.record === undefined) throw new Error("it has no trust record now");
         return this.p.record;
       },

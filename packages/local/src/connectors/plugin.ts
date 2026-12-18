@@ -27,6 +27,7 @@ import {
   checkApi,
   type DynamicToolDecl,
   emptyEffects,
+  grantedManifest,
   manifestSurfaces,
   optionDefaultsOf,
   PLUGIN_RUNTIME_LIMITS,
@@ -159,6 +160,12 @@ export interface PluginConnectInput {
    * lives. Once it is a no, the process stops at once and no call starts it again.
    */
   stillApproved?: () => Promise<boolean>;
+  /**
+   * A connector served from a plugin's one record (TASK-Y5R7, task 6): its plugin's id when it is not the connector's
+   * name, the permissions the person turned off, and where its secrets and sign-ins are kept (the record's source and
+   * the project's key, as for every part of the plugin).
+   */
+  record?: { plugin: string; off: readonly string[]; source: string; project: string };
 }
 
 /** The processes of plugins of api 2 a node keeps (one per plugin and project). */
@@ -183,7 +190,7 @@ export async function connectToolsPlugin(input: PluginConnectInput): Promise<Mcp
   // check never runs.
   let inspected: InspectedPlugin;
   try {
-    inspected = await inspectToolsPlugin(input.id, t, input.base);
+    inspected = await inspectToolsPlugin(input.record?.plugin ?? input.id, t, input.base);
   } catch (error) {
     throw unavailable(error instanceof Error ? error.message : String(error));
   }
@@ -205,7 +212,11 @@ export async function connectToolsPlugin(input: PluginConnectInput): Promise<Mcp
   const store = new PluginStore(input.base);
   const { mkdir } = await import("node:fs/promises");
   await mkdir(store.storageDir(input.id), { recursive: true, mode: 0o700 });
-  const manifest = inspected.manifest;
+  // What runs is what the person granted: a permission turned off is one the plugin never asked for.
+  const manifest =
+    input.record === undefined
+      ? inspected.manifest
+      : grantedManifest(inspected.manifest, input.record.off);
   checkApi(manifest);
   const timeouts = new Map(
     (manifest.tools ?? []).map((tool) => [
@@ -322,8 +333,8 @@ async function connectApiTwo(
     runtimeAuthFor({
       base: input.base,
       id: manifest.id,
-      project,
-      source: pluginSourceKey(from),
+      project: input.record?.project ?? project,
+      source: input.record?.source ?? pluginSourceKey(from),
       manifest,
       options,
     });

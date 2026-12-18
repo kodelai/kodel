@@ -15,6 +15,7 @@ import {
   canonicalConfigV3,
   decodePluginRecord,
   encodePluginRecord,
+  migrateNode,
   migrateTaskSources,
   PLUGIN_RECORD_CAPABILITIES,
   PLUGIN_RECORD_VERSION,
@@ -23,6 +24,8 @@ import {
   parseFrom,
   parseManifest,
   parsePluginAudit,
+  type SeenConnector,
+  type SeenGrant,
   type SeenTaskSource,
 } from "../src/plugins";
 
@@ -396,6 +399,372 @@ describe("y5r7 the migration of task sources", () => {
           if (name === "code") expect(s.check.code_hosts.length).toBeGreaterThan(0);
         }
         for (const name of ["tools", "steps"]) expect(name in parts).toBe(false);
+      }
+    }
+  });
+});
+
+type Approved = Extract<SeenConnector["check"], { ok: true }>["approved"];
+
+const PERSON: Approved = {
+  by: "person",
+  at: "2026-12-05T00:00:00.000Z",
+  via: { kind: "device", device: "d1" },
+};
+
+const connector = (
+  o: {
+    id?: string;
+    plugin?: string;
+    from?: string;
+    tree?: string;
+    approved?: Approved;
+    options?: Record<string, unknown>;
+    allow?: string[];
+    kinds?: boolean;
+    broken?: string;
+  } = {},
+): SeenConnector => {
+  const from = o.from ?? "/plugins/jira";
+  return {
+    id: o.id ?? "jira",
+    ...(o.broken === undefined ? { plugin: o.plugin ?? "jira" } : {}),
+    from,
+    options: o.options ?? {},
+    title: "Jira",
+    timeout_s: 90,
+    ...(o.allow === undefined ? {} : { allow: o.allow }),
+    check:
+      o.broken !== undefined
+        ? { ok: false, reason: o.broken }
+        : {
+            ok: true,
+            from,
+            key: from.startsWith("builtin:") ? from : `folder:${from}`,
+            tree: o.tree ?? H("a"),
+            manifest: H("b"),
+            version: o.tree === H("e") ? "1.1.0" : "1.0.0",
+            kinds: o.kinds ?? true,
+            approved: o.approved ?? PERSON,
+          },
+  };
+};
+
+const node = (
+  sources: SeenTaskSource[],
+  connectors: SeenConnector[],
+  grants: SeenGrant[],
+  more: { catalog?: string[]; manager?: string[] } = {},
+) =>
+  migrateNode({
+    sources,
+    connectors,
+    grants,
+    catalog: more.catalog ?? [],
+    ...(more.manager === undefined ? {} : { manager: more.manager }),
+    now: "2026-12-18T00:00:00.000Z",
+    configHash: (_p, from, options) => H(String(JSON.stringify({ from, options }).length % 10)),
+  });
+
+describe("y5r7 the migration of the plugin connectors", () => {
+  test("y5r7_migrate_grant_gives_tools_and_steps_only_with_matching_id", () => {
+    const m = node(
+      [seen("projects/a")],
+      [connector({ allow: ["search_*", "get_*"] })],
+      [
+        { project: "projects/a", connector: "jira", allow: ["search_*"] },
+        { project: "projects/b", connector: "jira" },
+      ],
+    );
+    const r = m.plugins.get("jira")?.record as PluginRecord;
+    expect(r.projects["projects/a"]?.parts).toEqual({
+      tasks: { on: true },
+      tools: { on: true, allow: ["search_*"] },
+      steps: { on: true },
+    });
+    expect(r.projects["projects/b"]?.parts).toEqual({ tools: { on: true }, steps: { on: true } });
+    expect(r.connector).toEqual({
+      name: "jira",
+      title: "Jira",
+      timeout_s: 90,
+      allow: ["search_*", "get_*"],
+    });
+    expect(r.migrated?.from).toEqual(["tasks:projects/a", "connector:jira"]);
+    expect(m.catalogRemoved).toEqual(["jira"]);
+    expect(m.grantsRemoved).toEqual({ "projects/a": ["jira"], "projects/b": ["jira"] });
+    expect(m.sourcesMoved).toEqual({ "projects/a": ["jira"] });
+    // a manifest with no kinds of steps gives no `steps` part
+    const flat = node(
+      [],
+      [connector({ kinds: false })],
+      [{ project: "projects/b", connector: "jira" }],
+    );
+    expect(flat.plugins.get("jira")?.record.projects["projects/b"]?.parts).toEqual({
+      tools: { on: true },
+    });
+  });
+
+  test("y5r7_migrate_renamed_connector_keeps_tool_names_and_manager_grant", () => {
+    // a connector whose id is not its plugin's keeps its id as the name its tools and the manager's grant go by; its
+    // plugin's kinds of steps were never served under another id, so `steps` stays absent
+    const m = node(
+      [],
+      [connector({ id: "tracker", plugin: "jira" })],
+      [{ project: "projects/a", connector: "tracker" }],
+      { manager: ["tracker"] },
+    );
+    const r = m.plugins.get("jira")?.record as PluginRecord;
+    expect(r.connector?.name).toBe("tracker");
+    expect(r.projects["projects/a"]?.parts).toEqual({ tools: { on: true } });
+    expect(m.catalogRemoved).toEqual(["tracker"]);
+  });
+
+  test("y5r7_migrate_connector_options_become_node_options", () => {
+    // the manager on GHE stays on GHE: its connector's options are the record's own
+    const ghe = { api_url: "https://ghe.acme.com/api/v3" };
+    const m = node([], [connector({ options: ghe })], [], { manager: ["jira"] });
+    const r = m.plugins.get("jira")?.record as PluginRecord;
+    expect(r.options).toEqual(ghe);
+    expect(r.trust?.trusted_at).toBe(PERSON.by === "person" ? PERSON.at : "");
+    expect(r.trust?.via).toEqual({ kind: "device", device: "d1" });
+    expect(r.connector?.name).toBe("jira");
+    expect(r.projects).toEqual({});
+  });
+
+  test("y5r7_migrate_differing_connector_options_turn_tools_off", () => {
+    const m = node(
+      [
+        seen("projects/a", { options: { url: "https://a" } }),
+        seen("projects/b", { options: { url: "https://b" } }),
+      ],
+      [connector({ options: { url: "https://a" } })],
+      [
+        { project: "projects/a", connector: "jira" },
+        { project: "projects/b", connector: "jira" },
+      ],
+    );
+    const r = m.plugins.get("jira")?.record as PluginRecord;
+    expect(r.options).toEqual({ url: "https://a" });
+    expect(r.projects["projects/a"]?.parts.tools).toEqual({ on: true });
+    const off = {
+      on: false,
+      reason: "the connector's settings differ from the task source's here: url",
+    };
+    expect(r.projects["projects/b"]?.parts).toEqual({
+      tasks: { on: true },
+      tools: off,
+      steps: off,
+    });
+    // the task source keeps the value it had
+    expect(r.projects["projects/b"]?.options).toEqual({ url: "https://b" });
+  });
+
+  test("y5r7_migrate_allow_masks_both_applied_dynamic_tools", () => {
+    // the catalog's masks become the record's, the grant's the part's: both hold, no intersection is stored
+    const m = node(
+      [],
+      [connector({ allow: ["a_*"] })],
+      [{ project: "projects/a", connector: "jira", allow: ["a_b*"] }],
+    );
+    const r = m.plugins.get("jira")?.record as PluginRecord;
+    expect(r.connector?.allow).toEqual(["a_*"]);
+    expect(r.projects["projects/a"]?.parts.tools?.allow).toEqual(["a_b*"]);
+  });
+
+  test("y5r7_migrate_unapproved_connector_moves_with_tools_off", () => {
+    const m = node(
+      [],
+      [connector({ approved: { by: "none", reason: "changed since it was approved" } })],
+      [{ project: "projects/a", connector: "jira" }],
+    );
+    const r = m.plugins.get("jira")?.record as PluginRecord;
+    expect(r.trust).toBeUndefined();
+    expect(r.projects["projects/a"]?.parts.tools).toEqual({
+      on: false,
+      reason: "changed since it was approved",
+    });
+  });
+
+  const bundledSource = (project: string): SeenTaskSource => {
+    const s = seen(project, {
+      from: "builtin:github",
+      trusted: { by: "kodel" },
+      hosts: ["github.com"],
+    });
+    return {
+      ...s,
+      plugin: "github",
+      check: {
+        ...(s.check as Extract<SeenTaskSource["check"], { ok: true }>),
+        key: "builtin:github",
+      },
+    };
+  };
+
+  test("y5r7_migrate_builtin_connector_trusted_by_kodel", () => {
+    const m = node(
+      [bundledSource("projects/a")],
+      [
+        connector({
+          id: "github",
+          plugin: "github",
+          from: "builtin:github",
+          approved: { by: "kodel" },
+        }),
+      ],
+      [{ project: "projects/a", connector: "github" }],
+    );
+    const r = m.plugins.get("github")?.record as PluginRecord;
+    expect(r.source.from).toBe("builtin:github");
+    expect(r.trust).toBeUndefined();
+    expect(r.projects["projects/a"]?.parts).toEqual({
+      tasks: { on: true },
+      code: { on: true },
+      tools: { on: true },
+      steps: { on: true },
+    });
+  });
+
+  test("y5r7_migrate_two_sources_keeps_majority_turns_other_off", () => {
+    // the connector's code (three grants) wins over one project's other code; that project's task source stays off
+    const m = node(
+      [seen("projects/x", { from: "/old/jira", tree: H("e") })],
+      [connector()],
+      [
+        { project: "projects/a", connector: "jira" },
+        { project: "projects/b", connector: "jira" },
+        { project: "projects/c", connector: "jira" },
+      ],
+    );
+    const r = m.plugins.get("jira")?.record as PluginRecord;
+    expect(r.source.from).toBe("/plugins/jira");
+    expect(r.projects["projects/x"]?.parts.tasks).toEqual({
+      on: false,
+      reason: "the plugin came from /old/jira (1.1.0) here; turn it on to use /plugins/jira",
+    });
+    // an approved connector whose code lost stays in the catalog as it is: its grants and the manager keep it
+    const lost = node(
+      [seen("projects/a"), seen("projects/b"), seen("projects/c")],
+      [connector({ from: "/other/jira", tree: H("e"), kinds: false })],
+      [{ project: "projects/d", connector: "jira" }],
+      { manager: ["jira"] },
+    );
+    const lr = lost.plugins.get("jira")?.record as PluginRecord;
+    expect(lr.source.from).toBe("/plugins/jira");
+    expect(lr.connector).toEqual({ name: "jira-plugin" });
+    expect(lr.projects["projects/d"]).toBeUndefined();
+    expect(lost.catalogRemoved).toEqual([]);
+    expect(lost.grantsRemoved).toEqual({});
+  });
+
+  test("y5r7_migrate_second_connector_of_plugin_stays_in_catalog", () => {
+    const m = node(
+      [],
+      [connector({ id: "jira" }), connector({ id: "jira-two" })],
+      [
+        { project: "projects/a", connector: "jira" },
+        { project: "projects/b", connector: "jira-two" },
+      ],
+    );
+    const r = m.plugins.get("jira")?.record as PluginRecord;
+    expect(r.connector?.name).toBe("jira");
+    expect(r.projects["projects/b"]).toBeUndefined();
+    expect(m.catalogRemoved).toEqual(["jira"]);
+    expect(m.grantsRemoved).toEqual({ "projects/a": ["jira"] });
+    // a version of Develop and a plugin that cannot be read stay too
+    const dev = node(
+      [],
+      [
+        connector({ id: "jira", from: "plugin:jira@v3" }),
+        connector({ id: "broken", broken: "no manifest" }),
+      ],
+      [{ project: "projects/a", connector: "jira" }],
+    );
+    expect(dev.plugins.size).toBe(0);
+    expect(dev.catalogRemoved).toEqual([]);
+  });
+
+  test("y5r7_migrate_name_clash_gives_no_tools", () => {
+    // the connector `jira` serves plugin `acme-jira`, and a project has a task source of plugin `jira`
+    const m = node(
+      [{ ...seen("projects/a"), plugin: "jira" }],
+      [connector({ id: "jira", plugin: "acme-jira", from: "/plugins/acme" })],
+      [{ project: "projects/b", connector: "jira" }],
+      { catalog: ["jira-plugin"] },
+    );
+    expect(m.plugins.get("acme-jira")?.record.connector?.name).toBe("jira");
+    const jira = m.plugins.get("jira")?.record as PluginRecord;
+    // `jira-plugin` is an HTTP connector of the catalog: the next free name
+    expect(jira.connector).toEqual({ name: "jira-plugin2" });
+    expect(jira.projects["projects/a"]?.parts.tools).toBeUndefined();
+    const names = [...m.plugins.values()].map((p) => p.record.connector?.name ?? p.record.plugin);
+    expect(new Set(names).size).toBe(names.length);
+  });
+
+  test("y5r7_migrate_same_result_whatever_reader_first", () => {
+    const sources = [
+      seen("projects/a"),
+      seen("projects/b", { from: "/old/jira", tree: H("e") }),
+      seen("projects/c", { options: { url: "x" } }),
+    ];
+    const connectors = [connector(), connector({ id: "jira-two" })];
+    const grants: SeenGrant[] = [
+      { project: "projects/a", connector: "jira" },
+      { project: "projects/d", connector: "jira" },
+      { project: "projects/e", connector: "jira-two" },
+    ];
+    const one = node(sources, connectors, grants);
+    const two = node([...sources].reverse(), [...connectors].reverse(), [...grants].reverse());
+    expect(encodePluginRecord(two.plugins.get("jira")?.record as PluginRecord)).toBe(
+      encodePluginRecord(one.plugins.get("jira")?.record as PluginRecord),
+    );
+    expect([two.catalogRemoved, two.grantsRemoved, two.sourcesMoved]).toEqual([
+      one.catalogRemoved,
+      one.grantsRemoved,
+      one.sourcesMoved,
+    ]);
+  });
+
+  test("y5r7_migrate_never_widens_tools_and_steps", () => {
+    // A `tools` or `steps` part is on only where the project had a grant of an approved connector of the record's
+    // code; the record's code is code that was trusted before.
+    const froms = ["/plugins/jira", "/old/jira"];
+    let seed = 11;
+    const rand = (n: number) => {
+      seed = (seed * 1103515245 + 12345) % 2 ** 31;
+      return seed % n;
+    };
+    for (let round = 0; round < 200; round++) {
+      const sources: SeenTaskSource[] = [];
+      for (let i = 0; i < rand(4); i++) {
+        sources.push(
+          seen(`projects/p${i}`, {
+            from: froms[rand(2)] as string,
+            tree: rand(2) === 0 ? H("a") : H("e"),
+            ...(rand(3) === 0 ? { trusted: { by: "none", reason: "not trusted" } as Trusted } : {}),
+            ...(rand(2) === 0 ? { options: { url: "x" } } : {}),
+          }),
+        );
+      }
+      const c = connector({
+        from: froms[rand(2)] as string,
+        tree: rand(2) === 0 ? H("a") : H("e"),
+        ...(rand(3) === 0 ? { approved: { by: "none", reason: "not trusted" } as Approved } : {}),
+      });
+      const grants: SeenGrant[] = [];
+      for (let i = 0; i < 5; i++)
+        if (rand(2) === 0) grants.push({ project: `projects/p${i}`, connector: "jira" });
+      const m = node(sources, [c], grants);
+      const r = m.plugins.get("jira")?.record as PluginRecord;
+      const cc = c.check.ok ? c.check : undefined;
+      for (const [project, p] of Object.entries(r.projects)) {
+        for (const name of ["tools", "steps"] as const) {
+          if (p.parts[name]?.on !== true) continue;
+          expect(grants.some((g) => g.project === project)).toBe(true);
+          expect(cc?.approved.by).not.toBe("none");
+          expect(r.source.from).toBe(cc?.from as string);
+          expect(r.trust?.hashes.tree).toBe(cc?.tree as string);
+        }
       }
     }
   });

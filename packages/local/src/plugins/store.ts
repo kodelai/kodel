@@ -39,6 +39,8 @@ import {
   type PluginFrom,
   type PluginManifest,
   type PluginOffer,
+  type PluginPart,
+  type PluginRecord,
   type PluginVersionRecord,
   POLICY_KEYS,
   parseFrom,
@@ -58,6 +60,8 @@ import {
 } from "@kodel-ai/pipeline-core/plugins";
 import { bundledPluginsDir } from "./bundled";
 import { preparedVersion, versionDir } from "./dev";
+import { InstalledPlugins } from "./installed-store";
+import { recordCode, recordStamp } from "./record-code";
 import { copyTree, hashTree, type InspectedPlugin, inspectPlugin } from "./tree";
 
 const sha256 = (data: string): string => createHash("sha256").update(data).digest("hex");
@@ -183,6 +187,14 @@ export class PluginStore {
    * next start reads the trust again.
    */
   async stillTrusted(project: string, id: string, record: TrustRecord): Promise<boolean> {
+    const part = recordParts.get(record);
+    if (part !== undefined) {
+      // Started under a plugin's one record: the same record, with the same part on here, still holds.
+      const now = await new InstalledPlugins(this.base).read(id).catch(() => undefined);
+      return (
+        now !== undefined && record.hashes.config === sha256(recordStamp(now, { project, part }))
+      );
+    }
     let now: TrustRecord | undefined;
     try {
       now = await this.readTrust(project, id);
@@ -504,7 +516,15 @@ export class PluginStore {
    * hashed again before each start and written again from the source only when the source still has
    * the trusted hash.
    */
-  async prepare(project: string, id: string, entry: PluginEntry): Promise<PreparedPlugin> {
+  async prepare(
+    project: string,
+    id: string,
+    entry: PluginEntry,
+    /** The part of a plugin's one record the process serves here: its task source, or its code host. */
+    part: PluginPart = "tasks",
+  ): Promise<PreparedPlugin> {
+    const kept = await new InstalledPlugins(this.base).read(id);
+    if (kept !== undefined) return this.prepareRecord(project, id, kept, part);
     const c = await this.inspect(project, id, entry);
     if (c.bundled && c.changed.length > 0) {
       throw new KodelError(
@@ -566,7 +586,74 @@ export class PluginStore {
       record: c.record,
     };
   }
+
+  /**
+   * What may run for a part of a plugin's one record in a project: its code checked against the record, the part on
+   * here. The trust the process holds is made of the record, so taking it away, turning the part off or changing
+   * the record stops the process (`stillTrusted`).
+   */
+  private async prepareRecord(
+    project: string,
+    id: string,
+    record: PluginRecord,
+    part: PluginPart,
+  ): Promise<PreparedPlugin> {
+    const code = await recordCode(this.base, record, { project, part });
+    if (!code.ok) {
+      throw new KodelError("PLUGIN_UNTRUSTED", `plugin "${id}": ${code.reason}`, undefined, {
+        plugin: id,
+      });
+    }
+    const { inspected } = code;
+    const root = this.verifiedDir(inspected.tree.hash);
+    let copy: string | undefined;
+    try {
+      copy = (await hashTree(root, id)).hash;
+    } catch {
+      copy = undefined;
+    }
+    if (copy !== inspected.tree.hash) await copyTree(inspected.root, inspected.tree, root);
+    const storageDir = this.storageDir(id);
+    await mkdir(storageDir, { recursive: true, mode: 0o700 });
+    const held: TrustRecord = {
+      v: TRUST_RECORD_VERSION,
+      project,
+      plugin: id,
+      trusted_at: record.trust?.trusted_at ?? "kodel",
+      via: record.trust?.via ?? { kind: "local" },
+      hashes: {
+        tree: inspected.tree.hash,
+        manifest: sha256(inspected.manifestText),
+        config: sha256(recordStamp(record, { project, part })),
+      },
+      version: inspected.manifest.version,
+      from: record.source.from,
+      ...(code.off.length === 0 ? {} : { off: code.off }),
+    };
+    recordParts.set(held, part);
+    return {
+      id,
+      manifest: grantedManifest(inspected.manifest, code.off),
+      options: code.options,
+      root,
+      entry: join(root, ...inspected.manifest.entry.split("/")),
+      storageDir,
+      record: held,
+      ...(code.from.kind === "builtin" ? { bundled: true as const } : {}),
+    };
+  }
+
+  /** Whether a trust a process held is there to read again: its record, or the project's trust file. */
+  async trustThere(project: string, id: string, record: TrustRecord): Promise<boolean> {
+    if (recordParts.has(record)) {
+      return (await new InstalledPlugins(this.base).read(id).catch(() => undefined)) !== undefined;
+    }
+    return (await this.readTrust(project, id).catch(() => undefined)) !== undefined;
+  }
 }
+
+/** The part of a plugin's one record each trust made by `prepare` of a record was made for. */
+const recordParts = new WeakMap<TrustRecord, PluginPart>();
 
 /** The plugin entries of a settings object: its `tasks.sources` of kind `plugin:<id>`. */
 export function pluginEntriesOf(settings: unknown): { id: string; entry: PluginEntry }[] {
