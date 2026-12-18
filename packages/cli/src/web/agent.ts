@@ -15,6 +15,7 @@ import {
   type SessionEvent,
   sdkCapabilities,
 } from "@kodel-ai/pipeline-core";
+import { BUILD_TEXT } from "../build-info";
 import type { WorkerStatus } from "../worker-launcher";
 
 export type { AgentView } from "@kodel-ai/node-client";
@@ -87,7 +88,10 @@ const notRunning = (error: unknown): boolean =>
  * The session an agent call is about, as the stream and the actions need it: the record and what a person reads of its
  * state. A run's agent is its latest `kw-` record; a session started by hand is its `kx-` record.
  */
-export type AgentTarget = Pick<WorkerStatus, "id" | "name" | "state" | "label" | "engine">;
+export type AgentTarget = Pick<
+  WorkerStatus,
+  "id" | "name" | "state" | "label" | "engine" | "build"
+>;
 
 export interface WebAgent {
   agentSession(runId: string): Promise<AgentView | undefined>;
@@ -135,6 +139,12 @@ export function agentOver(
     state: s.state,
     // A session that names none shows no control: what is not declared is off.
     capabilities: capabilities ?? sdkCapabilities(),
+    // A live agent started by another kodel runs that one, kodel's tools included, until it is restarted (F35).
+    ...(s.build !== undefined &&
+    s.build !== BUILD_TEXT &&
+    (s.state === "running" || s.state === "starting")
+      ? { outdated: s.build }
+      : {}),
   });
 
   const clean = (event: SessionEvent): SessionEvent =>

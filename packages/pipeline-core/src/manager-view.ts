@@ -60,7 +60,8 @@ export const MANAGER_NOTE =
  * One thing that waits for a person. `kind` is one of: `gate`, `paused`, `pipeline_change`, `proposal`,
  * `task_approval`, `task_open` (a finished run whose task waits to be closed), `run_failed` (a failed
  * run whose task is still open), `repo_request` (a repository of the catalog the run's agent asked the person
- * to add to its workspace), `worker_gone`, `worker_stalled`, `worker_not_moving`, and `unreadable`
+ * to add to its workspace), `worker_gone`, `worker_stalled`, `worker_not_moving`, `worker_outdated` (a live agent
+ * started by another build of kodel), and `unreadable`
  * (a run this kodel cannot read: `problem` says which way). A host that gives its items ids
  * (TASK-VAKC) gives the same `id` to the event of the same wait.
  */

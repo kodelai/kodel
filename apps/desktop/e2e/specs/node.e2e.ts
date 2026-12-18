@@ -2,7 +2,7 @@
 // through the Rust shell (`node_fetch`, `node_stream_open`), as they do against a real node. The spec changes the
 // node's mode through its test handle on the same socket, and reloads the window where the shell's own check of the
 // node is what is shown.
-import { $, $$, browser, expect } from "@wdio/globals";
+import { $, browser, expect } from "@wdio/globals";
 import {
   FAKE_PROJECTS,
   type FakeMode,

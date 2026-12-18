@@ -149,6 +149,61 @@ describe("s8rk the machine records trees", () => {
     });
   });
 
+  test("s8rk_a_check_that_writes_files_before_a_skipped_review_stays_fresh", () => {
+    // A formatter, then a review in rounds that the author stops: the review is left out, so the formatter's own
+    // tree after is the tree the phase ends on, and its result is not outdated by its own write.
+    const spec = parsePipeline(
+      [
+        "name: p",
+        "nodes:",
+        "  - slug: write",
+        "    kind: agent",
+        "    prompt: write",
+        "    max_attempts: 5",
+        "    checks:",
+        "      - { kind: command, command: 'node -e 0' }",
+        "      - kind: agent",
+        "        prompt: Review the change.",
+        "        max_rounds: 4",
+        "        columns: { severity: { enum: [blocker, minor] }, description: text }",
+        "        fail_when: { severity: [blocker] }",
+        "  - { slug: gate, kind: human, prompt: ok? }",
+        "edges:",
+        "  - { from: write, to: gate }",
+        "  - { from: gate, to: write, when: rejected }",
+        "",
+      ].join("\n"),
+    );
+    const m = machine(spec);
+    m.send({ type: "agent_completed", node: "write", attempt: 1 });
+    // The review may be left out: the formatter takes the tree it leaves.
+    expect(m.effects().find((e) => e.type === "run_check")).toMatchObject({
+      index: 0,
+      tree: { after: true },
+    });
+    m.send(check(0, { tree: T1, treeAfter: T1 }));
+    m.send(check(1, { tree: T1, passed: false, reason: "1 blocking", findings: ["F-1"] }));
+    m.send({
+      type: "agent_completed",
+      node: "write",
+      attempt: 2,
+      recheck: false,
+      replies: [{ check: "write/agent#1", finding: "F-1", status: "fixed" }],
+    } as RunEvent);
+    m.send(check(0, { attempt: 2, tree: T2, treeAfter: T3 }));
+    expect(m.journal.some((r) => r.event === "check_round" && r.stopped_by_author === true)).toBe(
+      true,
+    );
+    expect(m.events("checks_settled").at(-1)).toMatchObject({
+      attempt: 2,
+      tree: T3,
+      wrote_files: true,
+    });
+    const found = outdatedResults(m.journal, T3);
+    expect(found.outdated).toEqual([]);
+    expect(found.fresh.map((r) => r.attempt)).toContain(2);
+  });
+
   test("s8rk_a_failed_check_settles_the_phase_with_what_it_left", () => {
     const m = machine(SPEC);
     m.send({ type: "agent_completed", node: "write", attempt: 1 });
@@ -320,6 +375,37 @@ describe("s8rk what is outdated", () => {
       expect.objectContaining({ attempt: 2, index: 0 }),
     ]);
     expect(names(found.outdated)).toEqual(["verify", "verify#0"]);
+  });
+
+  test("s8rk_a_null_phase_is_superseded_by_the_next_phase_of_the_step", () => {
+    // The first phase of `lint` could not take its tree; its checks run again and settle with one. The check that
+    // ran again replaces its result, and one left out the second time does not keep the step unknown.
+    const journal = [
+      ...JOURNAL(),
+      rec("node_entered", { node: "lint", attempt: 1 }),
+      rec("check_finished", { node: "lint", attempt: 1, index: 0, passed: true, tree: null }),
+      rec("check_finished", { node: "lint", attempt: 1, index: 1, passed: true, tree: null }),
+      rec("checks_settled", { node: "lint", attempt: 1, tree: null }),
+      rec("checks_rerun", { node: "lint", attempt: 1 }),
+      rec("check_finished", { node: "lint", attempt: 1, index: 0, passed: true, tree: T2 }),
+      rec("checks_settled", { node: "lint", attempt: 1, tree: T2 }),
+    ];
+    const found = outdatedResults(journal, T2);
+    expect(found.unknown).toEqual([]);
+    expect(found.fresh.filter((r) => r.node === "lint")).toEqual([
+      expect.objectContaining({ index: 0, ranOn: T2 }),
+    ]);
+    // A result of an earlier phase that had a tree is still judged against it.
+    const kept = [
+      ...JOURNAL(),
+      rec("node_entered", { node: "lint", attempt: 1 }),
+      rec("check_finished", { node: "lint", attempt: 1, index: 1, passed: true, tree: T1 }),
+      rec("checks_settled", { node: "lint", attempt: 1, tree: T1 }),
+      rec("checks_rerun", { node: "lint", attempt: 1 }),
+      rec("check_finished", { node: "lint", attempt: 1, index: 0, passed: true, tree: T2 }),
+      rec("checks_settled", { node: "lint", attempt: 1, tree: T2 }),
+    ];
+    expect(names(outdatedResults(kept, T2).outdated)).toEqual(["lint#1"]);
   });
 
   test("s8rk_attachment_and_tree_outdated_separately", () => {

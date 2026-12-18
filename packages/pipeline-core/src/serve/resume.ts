@@ -278,6 +278,8 @@ export interface ServeWorkerView {
    * counted neither as a death nor as a limit until it can.
    */
   limitUnread?: true;
+  /** The build of kodel that started the session, as its status record says (F35); absent where it names none. */
+  build?: string;
 }
 
 /** What a resume needs to know of a run. */
