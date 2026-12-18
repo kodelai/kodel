@@ -1,4 +1,5 @@
 /** Reads what the card of a run waiting at a human step shows, and writes the comments a person makes there. */
+
 import type {
   AttachmentInfo,
   GateAttachments,
@@ -11,6 +12,7 @@ import type {
   RunState,
   UsageReport,
 } from "@kodel-ai/pipeline-core";
+import { deciderWords } from "@kodel-ai/pipeline-core";
 import type { CheckItem } from "@kodel-ai/run-feed";
 import { outputRefOf, stepChecks } from "../check-items";
 import { ATTACHMENT_KEY, parseAttachmentKey } from "./attachments";
@@ -625,6 +627,7 @@ function visitsOf(
         a.decision = {
           decision: String(r.decision ?? ""),
           ...(typeof r.reason === "string" && r.reason !== "" ? { reason: r.reason } : {}),
+          by: deciderWords(r),
         };
         break;
       case "node_finished":

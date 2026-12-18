@@ -836,6 +836,12 @@ describe("5m9d the texts", () => {
         to: "pipeline_accept_change (accept the change of a run's pipeline that waits); pipeline_answer_question (answer the question a step asks the person, with the options they chose; never `accept` when the engine asks after a check's last round). Use one only after they have said, in their own words, to approve, reject, accept or answer;",
         file: "instructions-no-role-decisions-dialog.txt",
       },
+      {
+        // How to decide is the host's (`how_to_decide` may be a page, not a command).
+        from: "do what `tell_the_person` says, the command in `how_to_decide` still works.",
+        to: "do what `tell_the_person` says, `how_to_decide` still works.",
+        file: "instructions-no-role-decisions-dialog.txt",
+      },
     ];
     const ADDED = [
       /^9e\. To look after the runs for the person: manager_inbox lists /,

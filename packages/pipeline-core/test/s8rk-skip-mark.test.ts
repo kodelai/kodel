@@ -82,6 +82,7 @@ const clear = (node: string): RunEvent => ({ type: "skip_clear", node });
 const gate = (decision: "approved" | "rejected"): RunEvent => ({
   type: "human_decided",
   node: "gate",
+  attempt: 1,
   decision,
   ...(decision === "rejected" ? { reason: "again" } : {}),
 });

@@ -7,6 +7,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunStopView } from "@kodel-ai/node-client";
+import type { Decider } from "@kodel-ai/pipeline-core";
 import { DeviceStore } from "../src/web/devices";
 import {
   COOKIE,
@@ -47,7 +48,7 @@ function request(path: string, cookie: string, body: unknown): WebRequest {
 const bodyOf = (r: WebResponse) => JSON.parse(String(r.body)) as Record<string, unknown>;
 
 async function setup(stoppable = true) {
-  const stopped: { runId: string; source?: string }[] = [];
+  const stopped: { runId: string; source?: Decider }[] = [];
   const api: WebApi = {
     source: "project",
     project: "p",
@@ -56,7 +57,7 @@ async function setup(stoppable = true) {
     diff: async () => ({ kind: "missing" }),
     ...(stoppable
       ? {
-          stopRun: async (runId: string, source?: string): Promise<RunStopView> => {
+          stopRun: async (runId: string, source?: Decider): Promise<RunStopView> => {
             stopped.push({ runId, ...(source === undefined ? {} : { source }) });
             return { status: "stopped", run_id: runId, at: ["build"] };
           },
@@ -106,7 +107,7 @@ describe("ph1stop: stop after the step from the web UI", () => {
       step: "done",
       result: { status: "stopped", run_id: "r_1", at: ["build"] },
     });
-    expect(t.stopped).toEqual([{ runId: "r_1" }]);
+    expect(t.stopped).toMatchObject([{ runId: "r_1", source: { via: "web" } }]);
     expect(t.audit.some((line) => line.includes("stopped r_1 after its step"))).toBe(true);
     // A flow is used once.
     expect((await t.stop(phone, "r_1", { flow: bodyOf(again).flow })).status).toBe(409);

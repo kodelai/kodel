@@ -1109,7 +1109,7 @@ describe("task_9pns the start through a real host", () => {
     await run.completeStep("write", 1);
     await run.waitForRest(5_000);
     launcher.exited(runId, Date.now());
-    await (await host().open(runId))?.decideHuman("approve", "approved");
+    await (await host().open(runId))?.decideHuman({ node: "approve", attempt: 1 }, "approved");
     const before = {
       journal: readFileSync(join(dir, ".kodel", "runs", runId, "journal.jsonl")),
       state: readFileSync(join(dir, ".kodel", "runs", runId, "state.json")),
@@ -1158,7 +1158,7 @@ describe("task_9pns the start through a real host", () => {
     expect((await look())?.line).toBe("agent waiting for you");
     // A second host instance, as `kodel gate` and a client's dialog decide.
     const other = (await host().open(runId)) as LocalRun;
-    await other.decideHuman("approve", "approved");
+    await other.decideHuman({ node: "approve", attempt: 1 }, "approved");
     await other.waitForRest(5_000);
     const offered = await look();
     expect(offered?.line).toBe("agent exited at your decision · s resumes");
@@ -1176,7 +1176,7 @@ describe("task_9pns the start through a real host", () => {
     await run2.waitForRest(5_000);
     launcher.exited(run2.runId, Date.now());
     await ((await host().open(run2.runId)) as LocalRun).decideHuman(
-      "approve",
+      { node: "approve", attempt: 1 },
       "approved",
       undefined,
       { instruction: "approve it" },
@@ -1337,7 +1337,7 @@ describe("5m9d the launcher and the worker's own server", () => {
     const run = (await h.open(runId)) as LocalRun;
     await run.completeStep("write", 1);
     await run.waitForRest(5_000);
-    await run.decideHuman("approve", "approved");
+    await run.decideHuman({ node: "approve", attempt: 1 }, "approved");
     const seq = decisionOf(await run.journal()).decision?.seq ?? 0;
     failing.failResume = refusal;
     const resumed = await opts.resumeWorker?.(runId, seq, UUID);

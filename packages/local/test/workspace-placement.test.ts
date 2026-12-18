@@ -123,7 +123,7 @@ describe("TASK-WS an approval is of the commit the person saw", () => {
     git("add", ".");
     git("commit", "-q", "-m", "late");
     const refused = await run.decideHuman(
-      "approve",
+      { node: "approve", attempt: 1 },
       "approved",
       undefined,
       undefined,
@@ -138,7 +138,7 @@ describe("TASK-WS an approval is of the commit the person saw", () => {
     // Positive control: the commit it is at now is approved.
     const now = git("rev-parse", "HEAD");
     const done = await run.decideHuman(
-      "approve",
+      { node: "approve", attempt: 1 },
       "approved",
       undefined,
       undefined,
@@ -162,7 +162,7 @@ describe("TASK-WS an approval is of the commit the person saw", () => {
     // git cannot read the worktree any more: the commit the person saw is not known to be the one approved.
     writeFileSync(join(path, ".git"), `gitdir: ${join(path, "nowhere")}\n`);
     const refused = await run.decideHuman(
-      "approve",
+      { node: "approve", attempt: 1 },
       "approved",
       undefined,
       undefined,

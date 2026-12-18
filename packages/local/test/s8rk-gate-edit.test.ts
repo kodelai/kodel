@@ -108,7 +108,7 @@ describe("s8rk a gate decision past outdated results", () => {
     const found = await run.freshness();
     expect(found.state).toBe("outdated");
     const decided = await run.decideHuman(
-      "approve",
+      { node: "approve", attempt: 1 },
       "approved",
       "two-line rename, tested by hand",
       undefined,
@@ -134,12 +134,17 @@ describe("s8rk a gate decision past outdated results", () => {
   test("s8rk_agent_approval_past_outdated_is_refused_by_the_engine", async () => {
     const { host, run } = await editedAtGate();
     const by = { instruction: "approve it" };
-    const approved = await run.decideHuman("approve", "approved", undefined, by);
+    const approved = await run.decideHuman(
+      { node: "approve", attempt: 1 },
+      "approved",
+      undefined,
+      by,
+    );
     expect(approved.ok).toBe(false);
     if (!approved.ok) expect(approved.error.code).toBe("GATE_OUTDATED");
     expect(await records(host, run, "gate_decided")).toEqual([]);
     // Sending it back is the agent's to do when the person said so: it approves nothing.
-    const rejected = await run.decideHuman("approve", "rejected", "redo", by);
+    const rejected = await run.decideHuman({ node: "approve", attempt: 1 }, "rejected", "redo", by);
     expect(rejected.ok).toBe(true);
   });
 });
@@ -176,7 +181,7 @@ describe("s8rk the agent's turn at a gate", () => {
     expect(await records(host, run, "edited_while_running")).toEqual([]);
 
     // A turn that ends after the gate was decided is recorded all the same, marked late: its edit came after.
-    await run.decideHuman("approve", "rejected", "redo");
+    await run.decideHuman({ node: "approve", attempt: 1 }, "rejected", "redo");
     await run.recordGateTurn({ node: "approve", attempt: 1, treeBefore });
     const after = await records(host, run, "gate_turn");
     expect(after).toHaveLength(3);
@@ -196,7 +201,7 @@ describe("s8rk the agent's turn at a gate", () => {
     expect(await run.gateTurnBusy("approve", 1)).toBe(true);
     // D-21: an agent never approves while the turn on the person's message is not over.
     const by = { instruction: "approve it" };
-    const held = await run.decideHuman("approve", "approved", undefined, by);
+    const held = await run.decideHuman({ node: "approve", attempt: 1 }, "approved", undefined, by);
     expect(held.ok).toBe(false);
     if (!held.ok) {
       expect(held.error.code).toBe("GATE_OUTDATED");
@@ -205,7 +210,9 @@ describe("s8rk the agent's turn at a gate", () => {
     // The turn's end closes it.
     await run.recordGateTurn({ node: "approve", attempt: 1, treeBefore: null });
     expect(await run.gateTurnBusy("approve", 1)).toBe(false);
-    expect((await run.decideHuman("approve", "approved", undefined, by)).ok).toBe(true);
+    expect(
+      (await run.decideHuman({ node: "approve", attempt: 1 }, "approved", undefined, by)).ok,
+    ).toBe(true);
   });
 
   test("s8rk_gate_turn_start_stops_counting_after_the_limit", () => {
@@ -257,9 +264,14 @@ describe("s8rk a repository that git no longer sees", () => {
       const found = await run.freshness();
       expect(found.state).toBe("unknown");
       if (found.state !== "no_repo") expect(found.reason).toContain("no longer");
-      const approved = await run.decideHuman("approve", "approved", undefined, {
-        instruction: "approve it",
-      });
+      const approved = await run.decideHuman(
+        { node: "approve", attempt: 1 },
+        "approved",
+        undefined,
+        {
+          instruction: "approve it",
+        },
+      );
       expect(approved.ok).toBe(false);
       if (!approved.ok) expect(approved.error.code).toBe("GATE_OUTDATED");
       expect(await records(host, run, "gate_decided")).toEqual([]);
@@ -289,7 +301,7 @@ describe("s8rk a decision past a long list of outdated results", () => {
       check_id: `c${i}`,
     }));
     const decided = await run.decideHuman(
-      "approve",
+      { node: "approve", attempt: 1 },
       "approved",
       "a generated suite",
       undefined,
@@ -335,14 +347,18 @@ describe("s8rk a journal changed outside kodel", () => {
     const verified = await run.freshness({ verified: true });
     expect(verified.state).toBe("unknown");
     if (verified.state !== "no_repo") expect(verified.reason).toContain("not as kodel wrote it");
-    const approved = await run.decideHuman("approve", "approved", undefined, {
+    const approved = await run.decideHuman({ node: "approve", attempt: 1 }, "approved", undefined, {
       instruction: "approve it",
     });
     expect(approved.ok).toBe(false);
     if (!approved.ok) expect(approved.error.code).toBe("GATE_OUTDATED");
     expect(await records(host, run, "gate_decided")).toEqual([]);
     // The person decides: their approval is not held by the chain.
-    const person = await run.decideHuman("approve", "approved", "checked by hand");
+    const person = await run.decideHuman(
+      { node: "approve", attempt: 1 },
+      "approved",
+      "checked by hand",
+    );
     expect(person.ok).toBe(true);
   });
 

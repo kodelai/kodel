@@ -580,6 +580,7 @@ export function StepScreen(props: {
               {a.decision ? (
                 <p>
                   Decided <b>{a.decision.decision}</b>
+                  {a.decision.by ? ` by ${a.decision.by}` : ""}
                   {a.decision.reason ? `: ${a.decision.reason}` : ""}
                 </p>
               ) : null}

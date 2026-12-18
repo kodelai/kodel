@@ -254,7 +254,7 @@ async function world(
     },
     approve: async (runId, reason) => {
       const run = await host.open(runId);
-      const decided = await run?.decideHuman("review", "approved", reason);
+      const decided = await run?.decideHuman({ node: "review", attempt: 1 }, "approved", reason);
       expect(decided?.ok).toBe(true);
     },
   };

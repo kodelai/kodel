@@ -6,7 +6,7 @@
  * The write turns on `recheck` of the shared module: the question may have stood on the screen for
  * hours, so the run is looked at again just before anything is written.
  */
-import type { DecidedVia } from "@kodel-ai/pipeline-core";
+import type { Decider } from "@kodel-ai/pipeline-core";
 import { AGENT_BUSY, gateChangesText, gateOutdatedText, UNCOMMITTED_EDIT } from "../decide-text";
 import {
   type CommentsChoice,
@@ -35,8 +35,8 @@ export interface DecisionRequest {
   reason?: string;
   /** What an approval does with the comments recorded at the gate; asked for when it has some. */
   comments?: CommentsChoice;
-  /** Set by the node's local socket (`web/handler.ts`), never by a screen: the journal marks the decision. */
-  source?: DecidedVia;
+  /** Set by the node (`web/handler.ts`), never by a screen: who decided. Absent, the terminal UI did. */
+  source?: Decider;
   /** The commit the person was shown at the gate (40 hex digits); an approval records it. */
   head?: string;
   /** Why the person approves past results that are outdated (TASK-S8RK); asked for when there are some. */
@@ -44,6 +44,8 @@ export interface DecisionRequest {
   /** Set by the node for a page (`web/handler.ts`): an approval a `merge` stands on must name `head`. */
   headRequired?: boolean;
 }
+
+const BY_TUI: Decider = { via: "tui" };
 
 /** A run as the loop needs it: the checks and the writes, and the wait for the work they start. */
 export interface EngineRun extends DecisionRun {
@@ -186,14 +188,11 @@ export function createDecisionTools(
                   ? entry.prepared
                   : { ...entry.prepared, head: request.head },
                 request.reason,
-                {
-                  recheck: true,
-                  ...(request.source === undefined ? {} : { source: request.source }),
-                },
+                { recheck: true, source: request.source ?? BY_TUI },
               )
             : await commitResume(entry.run, entry.prepared, {
                 recheck: true,
-                ...(request.source === undefined ? {} : { source: request.source }),
+                source: request.source ?? BY_TUI,
               });
         if (!done.ok)
           return { ok: false, message: `${done.error.code}: ${plain(done.error.message)}` };

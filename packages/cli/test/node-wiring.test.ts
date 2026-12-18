@@ -178,7 +178,10 @@ async function decidedAfterExit(
     runId,
     worker(runId, { state: "exited", exitCode: 0, started, since: Date.now() }),
   );
-  const decided = await (await openRun(host, runId)).decideHuman("review", "approved");
+  const decided = await (await openRun(host, runId)).decideHuman(
+    { node: "review", attempt: 1 },
+    "approved",
+  );
   expect(decided.ok).toBe(true);
   return runId;
 }
@@ -348,7 +351,10 @@ describe("jegn the node through its real wiring", () => {
       runId,
       worker(runId, { state: "running", label: "running", started, terminal: true }),
     );
-    expect((await (await openRun(host, runId)).decideHuman("review", "approved")).ok).toBe(true);
+    expect(
+      (await (await openRun(host, runId)).decideHuman({ node: "review", attempt: 1 }, "approved"))
+        .ok,
+    ).toBe(true);
     await addProject(stateDir, { root, id: "one" });
     const projects = new Map<string, Wired>([["one", { root, launcher }]]);
     for (const round of ["first", "after the restart"]) {

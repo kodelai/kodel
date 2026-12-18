@@ -293,7 +293,7 @@ describe("s8rk: where a skip is refused", () => {
     // The last step: no edge to go on by.
     const last = drive(LINE);
     last.must(done("build"));
-    last.must({ type: "human_decided", node: "gate", decision: "approved" });
+    last.must({ type: "human_decided", node: "gate", attempt: 1, decision: "approved" });
     last.must(MARK);
     expect(last.refused(skip("ship")).message).toContain("no edge");
 

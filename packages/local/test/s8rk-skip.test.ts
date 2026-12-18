@@ -74,12 +74,12 @@ describe("s8rk: a skip on a real store", () => {
     });
 
     // A credential in the reason is refused with a clear error; nothing is written.
-    const secret = await run.skip("plan", `use ghp_${"a".repeat(36)}`, "local");
+    const secret = await run.skip("plan", `use ghp_${"a".repeat(36)}`, { via: "local" });
     expect(secret.ok).toBe(false);
     if (!secret.ok) expect(secret.error.code).toBe("SECRET_IN_RECORD");
     expect((await run.state()).nodes.plan?.status).not.toBe("skipped");
 
-    const skipped = await run.skip("plan", "the plan is in the task", "local");
+    const skipped = await run.skip("plan", "the plan is in the task", { via: "local" });
     expect(skipped.ok).toBe(true);
     const state = await run.state();
     expect(state.nodes.plan?.status).toBe("skipped");
@@ -98,11 +98,11 @@ describe("s8rk: a skip on a real store", () => {
     });
 
     // The next step is a step a person can skip as well; then the gate cannot be.
-    expect((await run.skip("build", "nothing to build", "local")).ok).toBe(true);
+    expect((await run.skip("build", "nothing to build", { via: "local" })).ok).toBe(true);
     const gate = await run.skipCheck("gate");
     expect(gate.ok).toBe(false);
     if (!gate.ok) expect(gate.error.message).toContain("kind human cannot be skipped");
-    const resumed = await run.resume(undefined, "local");
+    const resumed = await run.resume(undefined, { via: "local" });
     expect(resumed.ok).toBe(true);
     const next = await run.nextStep({ serve: {} });
     expect("waiting" in next && next.waiting.reason).toBe("gate");
@@ -132,11 +132,11 @@ describe("s8rk: a skip on a real store", () => {
       already: false,
       dependents: { attachments: [], readers: [] },
     });
-    const secret = await run.markSkip("build", `use ghp_${"a".repeat(36)}`, "local");
+    const secret = await run.markSkip("build", `use ghp_${"a".repeat(36)}`, { via: "local" });
     expect(secret.ok).toBe(false);
-    expect((await run.markSkip("build", "one-line fix", "local")).ok).toBe(true);
+    expect((await run.markSkip("build", "one-line fix", { via: "local" })).ok).toBe(true);
     expect((await run.state()).skipMarks).toMatchObject([
-      { node: "build", reason: "one-line fix", via: "local" },
+      { node: "build", reason: "one-line fix", via: { via: "local" } },
     ]);
     expect(
       (await run.skipMarkCheck("build")).ok && (await run.skipMarkCheck("build")),
@@ -145,9 +145,9 @@ describe("s8rk: a skip on a real store", () => {
       marked: ["build"],
     });
     // Lifted and set again: what the journal keeps.
-    expect((await run.clearSkipMark("build", "local")).ok).toBe(true);
+    expect((await run.clearSkipMark("build", { via: "local" })).ok).toBe(true);
     expect((await run.state()).skipMarks).toBeUndefined();
-    expect((await run.markSkip("build", "one-line fix", "local")).ok).toBe(true);
+    expect((await run.markSkip("build", "one-line fix", { via: "local" })).ok).toBe(true);
     host.stop();
     const journal = await run.journal();
     expect(journal.filter((r) => r.event.startsWith("skip_"))).toMatchObject([

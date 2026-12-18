@@ -74,13 +74,15 @@ describe("s8rk: an override on a real store", () => {
     expect(wrong).toMatchObject({ ok: false, targets: ["impl/command#2"] });
 
     // A credential in the reason is refused with a clear error; nothing is written.
-    const secret = await run.override("impl/command#2", `use ghp_${"a".repeat(36)}`, "local");
+    const secret = await run.override("impl/command#2", `use ghp_${"a".repeat(36)}`, {
+      via: "local",
+    });
     expect(secret.ok).toBe(false);
     if (!secret.ok) expect(secret.error.code).toBe("SECRET_IN_RECORD");
     expect((await run.state()).pauses.length).toBe(1);
 
     // The files are as the failed check left them: the checks go on after it, and the run reaches the gate.
-    const done = await run.override("impl/command#2", "flaky on this machine", "local");
+    const done = await run.override("impl/command#2", "flaky on this machine", { via: "local" });
     expect(done.ok).toBe(true);
     await run.waitForRest(10_000);
     const state = await run.state();
@@ -145,7 +147,7 @@ describe("s8rk: an override on a real store", () => {
     expect(seen.pin).toEqual({ at: "pause", attempt: 2, pause: "consecutive" });
 
     // Another device resumes while the person reads, and the step pauses again on a later attempt.
-    expect((await run.resume(undefined, "local")).ok).toBe(true);
+    expect((await run.resume(undefined, { via: "local" })).ok).toBe(true);
     await run.waitForRest(10_000);
     while (attempt < 6 && (await run.state()).status !== "paused") {
       await run.completeStep("impl", ++attempt);
@@ -156,7 +158,7 @@ describe("s8rk: an override on a real store", () => {
     expect(state.nodes.impl?.attempt).toBeGreaterThan(2);
 
     // The confirmation is of attempt 2: it is refused, nothing is waived, the pause stays.
-    const stale = await run.override("impl/command#2", "flaky", "local", seen.pin);
+    const stale = await run.override("impl/command#2", "flaky", { via: "local" }, seen.pin);
     expect(stale.ok).toBe(false);
     if (!stale.ok) expect(stale.error.code).toBe("OVERRIDE_STALE");
     expect((await run.state()).pauses.length).toBe(1);
@@ -166,7 +168,9 @@ describe("s8rk: an override on a real store", () => {
     const again = await run.overrideCheck("impl/command#2");
     if (!again.ok) throw new Error(again.error.message);
     expect(again.pin.attempt).toBe(state.nodes.impl?.attempt ?? -1);
-    expect((await run.override("impl/command#2", "flaky", "local", again.pin)).ok).toBe(true);
+    expect((await run.override("impl/command#2", "flaky", { via: "local" }, again.pin)).ok).toBe(
+      true,
+    );
     host.stop();
   }, 60_000);
 });

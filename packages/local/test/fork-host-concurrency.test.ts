@@ -1001,7 +1001,7 @@ describe("t40 the shared tree at a gate and at a hand-in", () => {
     await latch.started("b#1");
     await run.completeStep("a", 1);
     await run.waitForRest(5_000, "a");
-    await run.decideHuman("a-gate", "rejected", "again");
+    await run.decideHuman({ node: "a-gate", attempt: 1 }, "rejected", "again");
     await run.completeStep("a", 2);
     await run.waitForRest(5_000, "a");
     await writeFile(join(dir, "shared.txt"), "written while the gate waits\n");
@@ -1311,12 +1311,18 @@ describe("t40 the shared tree at a gate and at a hand-in", () => {
     say(await run.completeStep("a", 1, `did a ${SECRET}`, undefined, undefined, "not-the-token"));
     await run.waitForRest(10_000, "a");
     say(await run.nextStep());
-    say(await run.decideHuman("a-gate", "rejected", `no: ${SECRET} is in the diff`));
+    say(
+      await run.decideHuman(
+        { node: "a-gate", attempt: 1 },
+        "rejected",
+        `no: ${SECRET} is in the diff`,
+      ),
+    );
     const again = say(await run.nextStep());
     expect("node" in again && again.node.reentry_feedback).toContain("[REDACTED");
     say(await run.completeStep("a", 2, "took it out"));
     await run.waitForRest(10_000, "a");
-    say(await run.decideHuman("a-gate", "approved"));
+    say(await run.decideHuman({ node: "a-gate", attempt: 2 }, "approved"));
     const atJoin = say(await run.nextStep());
     expect("node" in atJoin && atJoin.node.slug).toBe("merge");
     expect("node" in atJoin && atJoin.node.reentry_feedback).toContain("[REDACTED");

@@ -5,6 +5,7 @@ import {
   ENGINE_OPTIONS,
   EXECUTOR_SOURCES,
   type ExecutorSource,
+  type HowToDecide,
   type JournalRecord,
   KodelError,
   type NextStep,
@@ -235,7 +236,7 @@ async function buildSession(
       reason: "paused",
       node_slug: next.stopped.node_slug,
       prompt: "The run stopped after its step, as it was asked to. Resume it to go on.",
-      how_to_decide: { cli: next.stopped.how_to_resume.cli },
+      how_to_decide: next.stopped.how_to_resume,
       tell_the_person: "",
     });
     return { ...stood, stopAfterStep: "stopped" };
@@ -288,7 +289,7 @@ async function buildSession(
           ? ("question" as const)
           : ("pause" as const),
     node: e.node_slug,
-    command: e.how_to_decide.cli,
+    command: commandOf(e.how_to_decide),
   }));
   // A question beside the work is answered from the page as well: its texts go with it.
   const questions = besides.some((b) => b.kind === "question")
@@ -368,16 +369,16 @@ function decisionsOf(state: RunState, w: Waiting): DecisionRef[] {
   });
   const first =
     w.reason === "gate"
-      ? ref("gate", w.node_slug, w.attempt, w.prompt, w.how_to_decide.cli)
+      ? ref("gate", w.node_slug, w.attempt, w.prompt, commandOf(w.how_to_decide))
       : w.reason === "question"
-        ? questionRef(w.node_slug, w.prompt, w.how_to_decide.cli)
-        : ref("pause", w.node_slug, undefined, w.prompt, w.how_to_decide.cli);
+        ? questionRef(w.node_slug, w.prompt, commandOf(w.how_to_decide))
+        : ref("pause", w.node_slug, undefined, w.prompt, commandOf(w.how_to_decide));
   const others = (w.also_waiting ?? []).map((e) =>
     e.reason === "gate"
-      ? ref("gate", e.node_slug, attemptOf(e.node_slug), e.prompt, e.how_to_decide.cli)
+      ? ref("gate", e.node_slug, attemptOf(e.node_slug), e.prompt, commandOf(e.how_to_decide))
       : e.reason === "question"
-        ? questionRef(e.node_slug, e.prompt, e.how_to_decide.cli)
-        : ref("pause", e.node_slug, undefined, e.prompt, e.how_to_decide.cli),
+        ? questionRef(e.node_slug, e.prompt, commandOf(e.how_to_decide))
+        : ref("pause", e.node_slug, undefined, e.prompt, commandOf(e.how_to_decide)),
   );
   return [first, ...others];
 }
@@ -428,8 +429,11 @@ export function openQuestionsOf(state: RunState, journal: JournalRecord[]): Open
   return out;
 }
 
+/** The command a person decides with, or the host's words when it offers none. */
+const commandOf = (how: HowToDecide): string => how.cli ?? how.text;
+
 function fromWaiting(base: Base, state: RunState, journal: JournalRecord[], w: Waiting): Session {
-  const command = w.how_to_decide.cli;
+  const command = commandOf(w.how_to_decide);
   const questions = openQuestionsOf(state, journal);
   const asked = questions.length === 0 ? {} : { questions };
   if (w.reason === "pipeline_changed") {

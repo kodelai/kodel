@@ -49,7 +49,7 @@ import {
   type CardNote,
   cardOfVia,
   checkCardNote,
-  type DecidedVia,
+  type Decider,
   effortSchema,
   type ForcedWarning,
   isRightName,
@@ -164,6 +164,10 @@ export const LOCAL_DEVICE: Device = Object.freeze({ id: "local", name: "local", 
 /** Compared by identity: the id of a paired device is made by the store and can never be this object. */
 export const isLocal = (device: Device): boolean => device === LOCAL_DEVICE;
 
+/** Who decided, as the journal keeps it: the local socket, or a paired device by its id (never its token). */
+export const deciderOf = (device: Device): Decider =>
+  isLocal(device) ? { via: "local" } : { via: "web", by: device.id };
+
 /** Who a line of the audit names: the local socket, or a device with its id (and name where the line has always had it). */
 const whoOf = (device: Device, named = false): string =>
   isLocal(device)
@@ -244,12 +248,12 @@ export interface WebApi {
     accept(
       runId: string,
       note: string | undefined,
-      source: DecidedVia | undefined,
+      source: Decider | undefined,
       seen: string,
     ): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
   };
   /** Cancels a run (NE3N) with the person's reason; absent where nothing can be written. */
-  cancel?(runId: string, reason: string, source?: DecidedVia): Promise<WebCancelOutcome>;
+  cancel?(runId: string, reason: string, source?: Decider): Promise<WebCancelOutcome>;
   /**
    * Start a task by request, as the terminal's `s` does. Absent in the demo, on Windows and when tasks
    * are off: that is all the page's button depends on (the keys of `decisions.agent` are for agents).
@@ -268,7 +272,7 @@ export interface WebApi {
     }): Promise<ManualStartResult>;
   };
   /** Stop a run after its current step (`kodel run stop`); absent where nothing can be written. */
-  stopRun?(runId: string, source?: DecidedVia): Promise<RunStopView>;
+  stopRun?(runId: string, source?: Decider): Promise<RunStopView>;
   /**
    * Intervene in an agent step, or end the open intervention (`kodel run intervene`, TASK-S8RK): `check` only says
    * what would be done, before the person confirms. Absent where nothing can be written.
@@ -276,7 +280,7 @@ export interface WebApi {
   interveneRun?(
     runId: string,
     ask: { node?: string; reason: string } | { node?: string; end: true },
-    options: { check?: true; source?: DecidedVia },
+    options: { check?: true; source?: Decider },
   ): Promise<RunInterveneView>;
   /**
    * What an override of a check would do (`kodel run override`, TASK-S8RK step 4); undefined for no such run. Absent with
@@ -291,7 +295,7 @@ export interface WebApi {
     runId: string,
     check: string,
     reason: string,
-    source?: DecidedVia,
+    source?: Decider,
     expect?: OverridePin,
   ): Promise<RunOverrideView>;
   /**
@@ -299,14 +303,14 @@ export interface WebApi {
    * goes on in this process. Absent where nothing can be written.
    */
   checkRerun?(runId: string, ask: RerunAsk): Promise<RerunCheckView>;
-  rerun?(runId: string, ask: RerunAsk & { node: string }, source?: DecidedVia): Promise<RerunView>;
+  rerun?(runId: string, ask: RerunAsk & { node: string }, source?: Decider): Promise<RerunView>;
   /**
    * What a skip of a step at a pause would do (`kodel run skip`, TASK-S8RK); undefined for no such run. Absent with
    * `skip`, where nothing can be written.
    */
   skipCheck?(runId: string, ask: SkipAsk): Promise<SkipCheck | undefined>;
   /** Skip a step at a pause with the person's reason. */
-  skip?(runId: string, node: string, reason: string, source?: DecidedVia): Promise<RunSkipView>;
+  skip?(runId: string, node: string, reason: string, source?: Decider): Promise<RunSkipView>;
   /** What a mark to skip a step on its next entry would do (`kodel run skip --mark`); undefined for no such run. */
   skipMarkCheck?(runId: string, node: string): Promise<SkipMarkCheck | undefined>;
   /** Marks a step to be skipped on its next entry with the person's reason, or lifts the mark (`clear`). */
@@ -314,13 +318,13 @@ export interface WebApi {
     runId: string,
     node: string,
     change: { mark: string } | { clear: true },
-    source?: DecidedVia,
+    source?: Decider,
   ): Promise<RunSkipView>;
   /**
    * Ties a run started without a task to one afterwards (TS5, `kodel run link`); absent where nothing can be written
    * or tasks cannot be read.
    */
-  linkTask?(runId: string, key: string, source?: DecidedVia): Promise<RunLinkView>;
+  linkTask?(runId: string, key: string, source?: Decider): Promise<RunLinkView>;
   /** A task drafted from a run's history (its goal, the files it changed, how it ended); absent with `linkTask`. */
   runTaskDraft?(runId: string): Promise<TaskDraftView | undefined>;
   /** Stop the agent of a run (the run stays open); absent in the demo and on Windows. */
@@ -1908,6 +1912,10 @@ function projectRoutes(
         if (!api.check) return fail(403, "read_only", "Decisions cannot be made here.");
         const body = parse(checkBody, request.body);
         if (!body) return fail(400, "bad_request", "The decision is not understood.");
+        // A gate is decided at the attempt the page showed, never at whatever it waits at now.
+        if (body.ref.kind === "gate" && body.ref.attempt === undefined) {
+          return fail(400, "bad_request", "The decision names no attempt of the gate; look again.");
+        }
         const flow = nextFlow++;
         const decision: DecisionRequest = {
           flow,
@@ -1921,7 +1929,7 @@ function projectRoutes(
             : { outdatedReason: body.outdated_reason }),
           // A page approves the commit it showed: a gate a merge stands on is not approved without it.
           headRequired: true,
-          ...(isLocal(device) ? { source: "local" as const } : {}),
+          source: deciderOf(device),
         };
         const result = await api.check(runId, decision);
         if (result.ok) {
@@ -2013,7 +2021,7 @@ function projectRoutes(
               ? {}
               : { other: cleanText(a.other) }),
           })),
-          ...(isLocal(device) ? { source: "local" as const } : {}),
+          source: deciderOf(device),
         };
         const result = await api.checkAnswer(runId, answer);
         if (result.ok) {
@@ -2100,7 +2108,7 @@ function projectRoutes(
         if (asked?.kind !== "run_stop" || asked.device !== device.id || asked.runId !== runId) {
           return fail(409, "not_checked", "Nothing was asked for this stop; look again.");
         }
-        const result = await stopRun(runId, isLocal(device) ? "local" : undefined);
+        const result = await stopRun(runId, deciderOf(device));
         audit(
           result.status === "refused"
             ? `${whoOf(device)} tried to stop ${runId} after its step: refused (${result.code})`
@@ -2120,7 +2128,7 @@ function projectRoutes(
         if (!intervene) return fail(403, "read_only", "Runs cannot be intervened in here.");
         const body = parse(interveneBody, request.body);
         if (!body) return fail(400, "bad_request", "The request is not understood.");
-        const source = isLocal(device) ? ("local" as const) : undefined;
+        const source = deciderOf(device);
         const answer = (result: RunInterveneView) =>
           json(200, {
             ok: true,
@@ -2156,7 +2164,7 @@ function projectRoutes(
         ) {
           return fail(409, "not_checked", "Nothing was asked for this intervention; look again.");
         }
-        const result = await intervene(runId, asked.ask, source === undefined ? {} : { source });
+        const result = await intervene(runId, asked.ask, { source });
         const what = "end" in asked.ask ? "ended an intervention in" : "intervened in";
         audit(
           result.status === "refused"
@@ -2209,7 +2217,7 @@ function projectRoutes(
         ) {
           return fail(409, "not_checked", "Nothing was checked for this re-run; look again.");
         }
-        const result = await rerun(runId, asked.ask, isLocal(device) ? "local" : undefined);
+        const result = await rerun(runId, asked.ask, deciderOf(device));
         const names = asked.ask.items.map((i) => i.check_id ?? i.node).join(", ");
         audit(
           result.ok
@@ -2281,13 +2289,7 @@ function projectRoutes(
         const reason = cleanText(body.reason);
         if (reason.trim() === "")
           return fail(400, "bad_reason", "Say why the check is overridden.");
-        const result = await override(
-          runId,
-          asked.check,
-          reason,
-          isLocal(device) ? "local" : undefined,
-          asked.pin,
-        );
+        const result = await override(runId, asked.check, reason, deciderOf(device), asked.pin);
         if (result.status === "overridden" || result.code !== "SECRET_IN_RECORD") {
           actions.delete(body.flow);
         }
@@ -2399,7 +2401,7 @@ function projectRoutes(
         if (!skip) return fail(403, "read_only", "Steps cannot be skipped here.");
         const body = parse(skipBody, request.body);
         if (!body) return fail(400, "bad_request", "The skip is not understood.");
-        const via = isLocal(device) ? "local" : undefined;
+        const via = deciderOf(device);
         if ("clear" in body) {
           const { skipMark } = api;
           if (!skipMark) return fail(403, "read_only", "Steps cannot be marked to skip here.");
@@ -2481,7 +2483,7 @@ function projectRoutes(
         const linkTask = api.linkTask;
         if (!linkTask) return fail(403, "read_only", "Runs cannot be linked to tasks here.");
         return await linked(request, device, `run ${runId}`, (key) =>
-          linkTask(runId, key, isLocal(device) ? "local" : undefined),
+          linkTask(runId, key, deciderOf(device)),
         );
       }
       case "GET /v1/projects/{id}/workers/{wid}/task/draft": {
@@ -2945,12 +2947,7 @@ function projectRoutes(
           return fail(409, "not_checked", "Nothing was shown for this acceptance; look again.");
         }
         const note = body.note === undefined || body.note === "" ? undefined : cleanText(body.note);
-        const outcome = await api.handEdit.accept(
-          runId,
-          note,
-          isLocal(device) ? "local" : undefined,
-          looked.seen,
-        );
+        const outcome = await api.handEdit.accept(runId, note, deciderOf(device), looked.seen);
         audit(
           `${whoOf(device, true)}: ack ${runId}${note === undefined ? "" : ` (note: ${cleanLine(redact(note))})`}: ${outcome.ok ? "written" : `refused (${cleanLine(redact(outcome.message))})`}`,
         );
@@ -3017,11 +3014,7 @@ function projectRoutes(
         ) {
           return fail(409, "not_checked", "Nothing was checked for this cancel; start again.");
         }
-        const outcome = await api.cancel(
-          runId,
-          checked.reason,
-          isLocal(device) ? "local" : undefined,
-        );
+        const outcome = await api.cancel(runId, checked.reason, deciderOf(device));
         audit(
           `${whoOf(device, true)}: cancel ${runId} (reason: ${cleanLine(redact(checked.reason))}): ${outcome.ok ? (outcome.noop ? "already canceled" : "written") : `refused (${cleanLine(redact(outcome.message))})`}`,
         );

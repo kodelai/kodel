@@ -374,7 +374,12 @@ describe("starting a run", () => {
     const first = asOk(await svc.start({ task: "t" }));
     const run = host.runs.get(first.run_id as string) as FakeRun;
     await run.completeStep("plan", 1);
-    await run.send({ type: "human_decided", node: "plan-approval", decision: "approved" });
+    await run.send({
+      type: "human_decided",
+      node: "plan-approval",
+      attempt: 1,
+      decision: "approved",
+    });
     await run.completeStep("impl", 1);
     await run.completeStep("review", 1).catch(() => undefined);
     await run.send({ type: "cancel" });
@@ -506,7 +511,12 @@ describe("driving a run", () => {
     const { run_id } = asOk(await svc.start({ task: "t" }));
     const run = host.runs.get(run_id as string) as FakeRun;
     await run.completeStep("plan", 1);
-    await run.send({ type: "human_decided", node: "plan-approval", decision: "approved" });
+    await run.send({
+      type: "human_decided",
+      node: "plan-approval",
+      attempt: 1,
+      decision: "approved",
+    });
     await run.completeStep("impl", 1);
     const base = {
       run_id: run_id as string,

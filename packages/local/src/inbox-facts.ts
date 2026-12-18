@@ -310,10 +310,20 @@ export async function openRunFacts(
   };
   const also = async (list: AlsoWaiting[] | undefined) => {
     for (const other of list ?? []) {
-      if (other.reason === "gate") gate(other.node_slug, other.prompt, other.how_to_decide.cli);
+      if (other.reason === "gate")
+        gate(other.node_slug, other.prompt, other.how_to_decide.cli ?? other.how_to_decide.text);
       else if (other.reason === "question")
-        question(other.node_slug, other.prompt, other.how_to_decide.cli);
-      else await paused(other.node_slug, other.prompt, other.how_to_decide.cli);
+        question(
+          other.node_slug,
+          other.prompt,
+          other.how_to_decide.cli ?? other.how_to_decide.text,
+        );
+      else
+        await paused(
+          other.node_slug,
+          other.prompt,
+          other.how_to_decide.cli ?? other.how_to_decide.text,
+        );
     }
   };
 
@@ -323,11 +333,23 @@ export async function openRunFacts(
     change = waiting.pipeline_change;
     if (waiting.reason !== "pipeline_changed") {
       if (waiting.reason === "gate") {
-        gate(waiting.node_slug, waiting.prompt, waiting.how_to_decide.cli);
+        gate(
+          waiting.node_slug,
+          waiting.prompt,
+          waiting.how_to_decide.cli ?? waiting.how_to_decide.text,
+        );
       } else if (waiting.reason === "question") {
-        question(waiting.node_slug, waiting.prompt, waiting.how_to_decide.cli);
+        question(
+          waiting.node_slug,
+          waiting.prompt,
+          waiting.how_to_decide.cli ?? waiting.how_to_decide.text,
+        );
       } else {
-        await paused(waiting.node_slug, waiting.prompt, waiting.how_to_decide.cli);
+        await paused(
+          waiting.node_slug,
+          waiting.prompt,
+          waiting.how_to_decide.cli ?? waiting.how_to_decide.text,
+        );
       }
     } else if (waiting.behind === "gate") {
       // Behind a change the gate still waits: both are the person's.
@@ -347,7 +369,7 @@ export async function openRunFacts(
     await paused(
       step.stopped.node_slug,
       "The run stopped after its step, as it was asked to.",
-      step.stopped.how_to_resume.cli,
+      step.stopped.how_to_resume.cli ?? step.stopped.how_to_resume.text,
     );
   }
   // Whatever else the run's answer is about (a gate of another branch, a pause): every intervention still open.

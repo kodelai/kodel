@@ -31,7 +31,7 @@ import { evaluateResult, evaluateReview, rowsToCsv, validateReport } from "./res
 import {
   type AgentDecision,
   claimedStepsOpen,
-  type DecidedVia,
+  type Decider,
   type Decision,
   decide,
   type Effect,
@@ -1155,10 +1155,12 @@ export class RunLoop {
    */
   async decideGate(input: {
     node: string;
+    /** The attempt of the gate the decider was shown; another one refuses the decision (`ATTEMPT_MISMATCH`). */
+    attempt: number;
     decision: "approved" | "rejected";
     reason?: string;
     byAgent?: AgentDecision;
-    source?: DecidedVia;
+    source?: Decider;
     comments?: "carry" | "drop";
     /** The commit the person was shown; an approval keeps it for a `merge` that names the gate. */
     head?: string;
@@ -1210,6 +1212,7 @@ export class RunLoop {
       {
         type: "human_decided",
         node,
+        attempt: input.attempt,
         decision: input.decision,
         ...(full === undefined ? {} : { reason: full }),
         ...(input.byAgent === undefined ? {} : { byAgent: input.byAgent }),

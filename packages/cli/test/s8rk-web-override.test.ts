@@ -10,7 +10,7 @@ import { join } from "node:path";
 import type { OverrideCheck } from "@kodel-ai/local";
 import type { RunOverrideView } from "@kodel-ai/node-client";
 import { runOverrideCheckSchema, runOverrideSchema } from "@kodel-ai/node-client/contract-check";
-import type { OverridePin } from "@kodel-ai/pipeline-core";
+import type { Decider, OverridePin } from "@kodel-ai/pipeline-core";
 import type { OverrideAsk } from "../src/override-run";
 import { DeviceStore } from "../src/web/devices";
 import {
@@ -64,7 +64,7 @@ const AT_PAUSE: OverrideCheck = {
 
 async function setup(writable = true) {
   const asked: OverrideAsk[] = [];
-  const done: { runId: string; check: string; reason: string; source?: string }[] = [];
+  const done: { runId: string; check: string; reason: string; source?: Decider }[] = [];
   const pins: (OverridePin | undefined)[] = [];
   /** The attempt the run is paused after now; another device may move it on between the check and the confirm. */
   const now = { attempt: 4 };
@@ -91,7 +91,7 @@ async function setup(writable = true) {
             runId: string,
             check: string,
             reason: string,
-            source?: string,
+            source?: Decider,
             expect?: OverridePin,
           ): Promise<RunOverrideView> => {
             pins.push(expect);
@@ -177,8 +177,13 @@ describe("s8rk: an override from the window", () => {
       check: "review/agent#1",
       at: "pause",
     });
-    expect(t.done).toEqual([
-      { runId: "r_1", check: "review/agent#1", reason: "tracked in KOD-60" },
+    expect(t.done).toMatchObject([
+      {
+        runId: "r_1",
+        check: "review/agent#1",
+        reason: "tracked in KOD-60",
+        source: { via: "web" },
+      },
     ]);
     // The override is of what the person was shown: the flow gives the pin back.
     expect(t.pins.at(-1)).toEqual({ at: "pause", attempt: 4, pause: "consecutive" });

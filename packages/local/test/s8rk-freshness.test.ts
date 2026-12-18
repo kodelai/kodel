@@ -138,7 +138,7 @@ describe("results record the tree they ran on", () => {
   test("s8rk_gate_decision_records_tree", async () => {
     const { host, run } = await begin(pipeline([CMD("node -e 0")]));
     await toGate(run);
-    const done = await run.decideHuman("approve", "approved");
+    const done = await run.decideHuman({ node: "approve", attempt: 1 }, "approved");
     expect(done.ok).toBe(true);
     const [decided] = await records(host, run, "gate_decided");
     expect(decided?.tree).toMatch(TREE);

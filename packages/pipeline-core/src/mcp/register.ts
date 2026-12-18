@@ -4,7 +4,7 @@
  */
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import type { PipelineService, ToolResult } from "../service";
+import type { HostCapabilities, PipelineService, ToolResult } from "../service";
 import type { ServerRole } from "../tool-roles";
 import { invokeTool, keepOnly, type ToolDescriptor, toolsFor } from "./tools";
 
@@ -30,6 +30,8 @@ export interface RegisterOptions {
   attachments?: boolean;
   /** The host's runs reach a code host: the agent's CI tools are registered too. */
   code?: boolean;
+  /** What the host offers (`HostCapabilities`): the tools of one it does not offer are not registered. */
+  capabilities?: HostCapabilities;
   afterTool?: AfterTool;
   /** Tools the host adds to the usual ones (the decisions the config lets the agent make). */
   extraTools?: ToolDescriptor[];
@@ -55,6 +57,7 @@ export function registerPipelineTools(
         ...(options.taskLink === undefined ? {} : { taskLink: options.taskLink }),
         ...(options.attachments === undefined ? {} : { attachments: options.attachments }),
         ...(options.code === undefined ? {} : { code: options.code }),
+        ...(options.capabilities === undefined ? {} : { capabilities: options.capabilities }),
         ...(options.role === undefined ? {} : { role: options.role }),
         ...(options.only === undefined ? {} : { served: options.only }),
       }),

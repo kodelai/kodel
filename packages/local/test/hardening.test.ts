@@ -192,7 +192,7 @@ describe("a finished run stays as it finished", () => {
     const run = await startRun(h);
     await run.completeStep("write", 1);
     await run.waitForRest(10_000);
-    await run.decideHuman("approve", "rejected", "again");
+    await run.decideHuman({ node: "approve", attempt: 1 }, "rejected", "again");
     await run.cancel();
     return { h, run };
   }
@@ -830,7 +830,7 @@ describe("finishing a step with another outcome, on the real adapters", () => {
       "nothing_to_change",
     );
 
-    expect((await run.decideHuman("confirm", "approved")).ok).toBe(true);
+    expect((await run.decideHuman({ node: "confirm", attempt: 1 }, "approved")).ok).toBe(true);
     expect((await run.state()).status).toBe("completed");
   });
 
@@ -1058,7 +1058,11 @@ describe("text from outside reaches the state redacted", () => {
     await run.completeStep("write", 1);
     await run.waitForRest(10_000);
     const secret = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
-    await run.decideHuman("approve", "rejected", `redo it, the key is ${secret}`);
+    await run.decideHuman(
+      { node: "approve", attempt: 1 },
+      "rejected",
+      `redo it, the key is ${secret}`,
+    );
     const state = await readFile(join(runDir(run.runId), "state.json"), "utf8");
     const journal = await readFile(join(runDir(run.runId), "journal.jsonl"), "utf8");
     expect(state).not.toContain(secret);

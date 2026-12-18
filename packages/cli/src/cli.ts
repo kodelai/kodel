@@ -69,6 +69,7 @@ import {
 import { MAX_PAYLOAD_BYTES, runHook } from "@kodel-ai/local/hooks";
 import {
   connectorRight,
+  type Decider,
   type Decision,
   deadBranchNote,
   HostQueue,
@@ -307,6 +308,9 @@ export { plain };
 export const WAIT_TIMEOUT_S = 28_800;
 
 /** What a server that decides and acts for nobody is given of `decisions.agent`. */
+/** A person's command at a terminal: how the journal says a decision came. */
+const BY_CLI: Decider = { via: "cli" };
+
 const NO_AGENT_DECISIONS = {
   gate: false,
   pipelineChange: false,
@@ -1122,7 +1126,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     await mustConfirm(
       `Run again at "${plain(at)}", on the files as they are now: ${items.map((i) => plain(rerunItemName(i))).join(", ")}?`,
     );
-    failIfRefused(await run.rerun({ node: at, items }));
+    failIfRefused(await run.rerun({ node: at, items, source: BY_CLI }));
     // Ctrl+C stops the re-run cleanly: its work here is stopped and what it did not finish is marked failed, so the
     // gate is not held by work nobody runs any more.
     let interrupt = () => {};
@@ -4449,6 +4453,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     )
     .option("--node <slug>", "the step, if more than one is waiting")
     .option(
+      "--attempt <n>",
+      "the attempt of the step you were shown: refused if the step waits at another one",
+    )
+    .option(
       "--check <id>",
       "rerun: a check of a step to run again, as <step>/<kind>#<n>; repeat for more",
       (value: string, previous: string[] = []) => [...previous, value],
@@ -4477,6 +4485,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         runId: string,
         opts: {
           node?: string;
+          attempt?: string;
           reason?: string;
           ignorePendingChange?: boolean;
           withComments?: boolean;
@@ -4486,6 +4495,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         },
       ) => {
         requireHuman();
+        const attempt = opts.attempt === undefined ? undefined : Number(opts.attempt);
+        if (attempt !== undefined && (!Number.isInteger(attempt) || attempt < 1)) {
+          throw new UserError(`--attempt is a number from 1, not "${plain(opts.attempt ?? "")}"`);
+        }
         if (decision === "rerun") {
           await gateRerun(runId, opts);
           return;
@@ -4512,6 +4525,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           prepareGateDecision(run, {
             decision,
             ...(opts.node === undefined ? {} : { node: opts.node }),
+            ...(attempt === undefined ? {} : { expectAttempt: attempt }),
             ...(opts.reason === undefined ? {} : { reason: opts.reason }),
             // An approval past outdated results takes its reason from --reason (TASK-S8RK).
             ...(opts.reason === undefined || decision !== "approve"
@@ -4550,7 +4564,9 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           }
         });
         for (const question of prepared.questions) await mustConfirm(question);
-        failIfRefused(await refusing(() => commitGateDecision(run, prepared, opts.reason)));
+        failIfRefused(
+          await refusing(() => commitGateDecision(run, prepared, opts.reason, { source: BY_CLI })),
+        );
         const node = prepared.node;
         // What the decision led into is in the decided node's branch (a rejection sends the branch
         // back, an approval goes on in it or into the join): a sibling branch is not waited for,
@@ -4700,6 +4716,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           question: visit.question.id,
           ...(reply === undefined ? {} : { reply }),
           answers,
+          source: BY_CLI,
         });
         failIfRefused(decision);
         env.out("Answer sent. The agent goes on from it.\n");
@@ -4729,7 +4746,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         }),
       );
       await mustConfirm(prepared.question);
-      const resumed = await commitResume(run, prepared);
+      const resumed = await commitResume(run, prepared, { source: BY_CLI });
       failIfRefused(resumed);
       // The session of an engine step whose outcome was unknown could not be judged: the person is told.
       if (resumed.warning !== undefined) env.err(`kodel: ${plain(resumed.warning)}\n`);
@@ -4784,7 +4801,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       const run = await openRun(await host(), runId);
       await warnIfForeign(run);
       await mustConfirm(`Accept the state of run ${runId} as it is now?`);
-      failIfRefused(await run.acknowledge(opts.note));
+      failIfRefused(await run.acknowledge(opts.note, BY_CLI));
       env.out(`${runId}: accepted\n`);
     });
 
@@ -5161,7 +5178,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       await mustConfirm(
         `Stop run ${plain(runId)}${named} after its current step? The agent finishes the step it is on and stops; a gate or a pause that waits stays. kodel resume ${plain(runId)} lets it go on.`,
       );
-      await said(await stopRunAfterStep(run));
+      await said(await stopRunAfterStep(run, { source: BY_CLI }));
     });
 
   runGroup
@@ -5205,7 +5222,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           ? `Intervene in step "${plain(seen.node)}" of run ${plain(runId)}? Its instruction is set aside: the agent does what you asked, outside the step, until you end the intervention. The engine still checks the step when it is handed in.`
           : `End the intervention on "${plain(seen.node)}" of run ${plain(runId)}? The agent goes back to the step's instruction; what it changed stays in the files.`,
       );
-      said(await interveneRun(run, ask));
+      said(await interveneRun(run, ask, { source: BY_CLI }));
     });
 
   runGroup
@@ -5244,7 +5261,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           await mustConfirm(
             `Lift the mark to skip "${plain(opts.node)}" in run ${plain(runId)}${namedRun}? The step will run when the run comes to it.`,
           );
-          const cleared = await markSkipStep(run, opts.node, { clear: true });
+          const cleared = await markSkipStep(run, opts.node, { clear: true }, BY_CLI);
           if (cleared.status === "refused") {
             throw new UserError(
               `run ${plain(runId)}: ${plain(cleared.reason)} (${plain(cleared.code)})`,
@@ -5268,7 +5285,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           await mustConfirm(
             `Skip "${plain(opts.node)}" when run ${plain(runId)}${namedRun} comes to it? It will not start: it closes as skipped and the run goes to "${plain(marking.next)}"; once, and kept in the run's history.${lines.length === 0 ? "" : `\n${lines.join("\n")}`}`,
           );
-          const marked = await markSkipStep(run, opts.node, { mark: reason });
+          const marked = await markSkipStep(run, opts.node, { mark: reason }, BY_CLI);
           if (marked.status === "refused") {
             throw new UserError(
               `run ${plain(runId)}: ${plain(marked.reason)} (${plain(marked.code)})`,
@@ -5287,7 +5304,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         await mustConfirm(
           `Skip "${plain(opts.node)}" in run ${plain(runId)}${namedRun}? It closes as skipped and the run goes on by its edge; this is kept in the run's history.${lines.length === 0 ? "" : `\n${lines.join("\n")}`}`,
         );
-        const result = await skipStep(run, opts.node, reason);
+        const result = await skipStep(run, opts.node, reason, BY_CLI);
         if (result.status === "refused") {
           throw new UserError(
             `run ${plain(runId)}: ${plain(result.reason)} (${plain(result.code)})`,
@@ -5320,7 +5337,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         `Override ${plain(opts.check)} in run ${plain(runId)}${named} at the ${found.at}? ${plain(overrideLine(found))} This is kept in the run's history and shown at the final approval.`,
       );
       // Of what the person confirmed: a run that moved on while they read is refused, not overridden unseen.
-      const result = await overrideCheckOf(run, opts.check, opts.reason, undefined, found.pin);
+      const result = await overrideCheckOf(run, opts.check, opts.reason, BY_CLI, found.pin);
       if (result.status === "refused") {
         throw new UserError(`run ${plain(runId)}: ${plain(result.reason)} (${plain(result.code)})`);
       }
@@ -5355,7 +5372,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       await mustConfirm(
         `Link run ${plain(runId)}${named} to task ${plain(typed)}? From now on its history and reports go by the task, and the task lists the run; a run belongs to one task, so this is not undone.`,
       );
-      const out = await run.linkTask(typed, { by: "person" });
+      const out = await run.linkTask(typed, { by: "person", source: BY_CLI });
       if (!out.decision.ok) {
         throw new UserError(`${out.decision.error.code}: ${plain(out.decision.error.message)}`);
       }
@@ -5388,7 +5405,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           ? "its task, branch and worktree stay as they are"
           : `task ${plain(seen.taskKey)} stays open, and the branch and worktree stay`;
       await mustConfirm(`Cancel run ${plain(runId)}${named}? It ends for good; ${keeps}.`);
-      const answer = await cancelRun(await cancelPorts(), { runId, reason: opts.reason });
+      const answer = await cancelRun(await cancelPorts(), {
+        runId,
+        reason: opts.reason,
+        source: BY_CLI,
+      });
       if (!answer.ok) {
         throw new UserError(`${answer.error.code}: ${plain(answer.error.message)}`);
       }

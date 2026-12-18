@@ -13,8 +13,10 @@
 import type { ChangeReport, GateFreshnessSeen, PendingFound, RunFreshness } from "@kodel-ai/local";
 import type {
   AgentDecision,
+  Decider,
   Decision,
   GateAttachments,
+  GateRef,
   PipelineService,
   PipelineSpec,
   RunState,
@@ -59,13 +61,14 @@ export interface HumanRun {
   /** Whether the agent is still at work on the person's message at the gate (TASK-S8RK, step 2). */
   gateTurnBusy?(node: string, attempt: number): Promise<boolean>;
   decideHuman(
-    node: string,
+    /** The gate and the attempt of it the dialog showed. */
+    gate: GateRef,
     decision: "approved" | "rejected",
     reason?: string,
     byAgent?: AgentDecision,
     /** The attachments the person was shown: compared under the run's lock with the write. */
     seen?: { attachments: string | undefined },
-    source?: undefined,
+    source?: Decider,
     /** What an approval does with the comments recorded at the step; needed when there are some. */
     comments?: "carry" | "drop",
     /** The commit the run was at when the dialog was shown; an approval keeps it for a `merge` that names the step. */
@@ -74,8 +77,8 @@ export interface HumanRun {
     fresh?: GateFreshnessSeen,
   ): Promise<Decision>;
   /** `node`: which paused branch, when more than one is paused. */
-  resume(node?: string): Promise<Decision & { warning?: string }>;
-  acknowledge(note?: string): Promise<Decision>;
+  resume(node?: string, source?: Decider): Promise<Decision & { warning?: string }>;
+  acknowledge(note?: string, source?: Decider): Promise<Decision>;
   acceptChange(input: {
     source: "file" | "proposal";
     text: string;
@@ -190,7 +193,7 @@ const refusedBy = (decision: Extract<Decision, { ok: false }>): Outcome =>
 
 /** What the agent is told when the person did not decide in the dialog. */
 const NOT_DECIDED =
-  "The person was asked in a dialog and did not decide there, so the run is as it was. Do what `tell_the_person` says; the command in `how_to_decide` is still the way to decide.";
+  "The person was asked in a dialog and did not decide there, so the run is as it was. Do what `tell_the_person` says; `how_to_decide` is still the way to decide.";
 
 /**
  * The person answered but applying it threw: the journal or the state may or may not have been
@@ -661,7 +664,7 @@ async function gateQuestion(
         }
       }
       const done = await run.decideHuman(
-        node,
+        { node, attempt: visit.attempt },
         decision === "approve" ? "approved" : "rejected",
         reason === "" ? undefined : reason,
         undefined,
@@ -669,7 +672,7 @@ async function gateQuestion(
         decision === "approve" && run.gateAttachments
           ? { attachments: attachments?.fingerprint }
           : undefined,
-        undefined,
+        DIALOG,
         decision === "approve" && comments && (choice === "carry" || choice === "drop")
           ? choice
           : undefined,
@@ -684,6 +687,9 @@ async function gateQuestion(
     },
   };
 }
+
+/** A person's answer in a form the agent's client showed (MCP elicitation). */
+const DIALOG: Decider = { via: "dialog" };
 
 /** Said with a gate decision kept although the files changed while the dialog was open. */
 const MOVED_WHILE_SHARED =
@@ -742,7 +748,7 @@ async function pausedQuestion(
       if (await blockingChange(run, again)) {
         return stale("a change of the pipeline is waiting for you; decide on it first");
       }
-      const done = await run.resume(pause.node);
+      const done = await run.resume(pause.node, DIALOG);
       if (!done.ok) return refusedBy(done);
       // The session of an engine step whose outcome was unknown could not be judged: said, not hidden.
       return {
@@ -848,7 +854,7 @@ async function ackQuestion(
     async apply(content) {
       if (content["confirm"] !== true) return none("declined", NOT_DECIDED);
       const note = text(content["note"]);
-      const done = await run.acknowledge(note === "" ? undefined : note);
+      const done = await run.acknowledge(note === "" ? undefined : note, DIALOG);
       return done.ok ? { done: "applied", said: "accepted the state of the run" } : refusedBy(done);
     },
   };

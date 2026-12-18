@@ -5,20 +5,15 @@
  */
 import type { SkipCheck, SkipMarkCheck } from "@kodel-ai/local";
 import type { RunSkipView } from "@kodel-ai/node-client";
-import {
-  type DecidedVia,
-  type Decision,
-  type RunState,
-  skipTargetOf,
-} from "@kodel-ai/pipeline-core";
+import { type Decider, type Decision, type RunState, skipTargetOf } from "@kodel-ai/pipeline-core";
 
 export interface SkippableRun {
   state(): Promise<RunState>;
   skipCheck(node: string): Promise<SkipCheck>;
-  skip(node: string, reason: string, source?: DecidedVia): Promise<Decision & { warning?: string }>;
+  skip(node: string, reason: string, source?: Decider): Promise<Decision & { warning?: string }>;
   skipMarkCheck(node: string): Promise<SkipMarkCheck>;
-  markSkip(node: string, reason: string, source?: DecidedVia): Promise<Decision>;
-  clearSkipMark(node: string, source?: DecidedVia): Promise<Decision>;
+  markSkip(node: string, reason: string, source?: Decider): Promise<Decision>;
+  clearSkipMark(node: string, source?: Decider): Promise<Decision>;
   /** The root of another checkout that made the run, when it is not this one. */
   foreignRoot?(): Promise<string | undefined>;
 }
@@ -57,7 +52,7 @@ export async function skipStep(
   run: SkippableRun,
   node: string,
   reason: string,
-  source?: DecidedVia,
+  source?: Decider,
 ): Promise<RunSkipView & { warning?: string }> {
   const owner = await run.foreignRoot?.().catch(() => undefined);
   if (owner !== undefined) {
@@ -104,7 +99,7 @@ export async function markSkipStep(
   run: SkippableRun,
   node: string,
   change: { mark: string } | { clear: true },
-  source?: DecidedVia,
+  source?: Decider,
 ): Promise<RunSkipView> {
   const owner = await run.foreignRoot?.().catch(() => undefined);
   if (owner !== undefined) {

@@ -6,7 +6,7 @@
 import type { OverrideCheck } from "@kodel-ai/local";
 import type { RunOverrideView } from "@kodel-ai/node-client";
 import {
-  type DecidedVia,
+  type Decider,
   type Decision,
   type OverridePin,
   overrideTargetOf,
@@ -21,7 +21,7 @@ export interface OverridableRun {
   override(
     check: string,
     reason: string,
-    source?: DecidedVia,
+    source?: Decider,
     expect?: OverridePin,
   ): Promise<Decision>;
   /** The root of another checkout that made the run, when it is not this one. */
@@ -82,7 +82,7 @@ export async function overrideCheckOf(
   run: OverridableRun,
   check: string,
   reason: string,
-  source?: DecidedVia,
+  source?: Decider,
   expect?: OverridePin,
 ): Promise<RunOverrideView> {
   const owner = await run.foreignRoot?.().catch(() => undefined);

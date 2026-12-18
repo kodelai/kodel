@@ -264,7 +264,7 @@ describe("a run tied to a task", () => {
     // The person decides in the CLI: another process, another host, no MCP.
     const cli = new LocalPipelineHost({ root: dir, heartbeatMs: 0 });
     const run = await cli.open(runId);
-    const decision = await run?.decideHuman("review", "approved");
+    const decision = await run?.decideHuman({ node: "review", attempt: 1 }, "approved");
     expect(decision?.ok).toBe(true);
 
     expect((await t.get(key)).state).toBe("done");

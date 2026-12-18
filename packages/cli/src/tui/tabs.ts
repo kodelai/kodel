@@ -786,8 +786,10 @@ function attachmentRows(
 function visitNote(v: Visit): string {
   const a = v.attempt;
   const parts: string[] = [];
-  if (a.ok === false) parts.push(a.reason ? headOf(a.reason) : (a.outcome ?? "failed"));
-  if (a.decision) parts.push(a.decision.decision);
+  if (a.ok === false && !(a.reason === undefined && a.outcome === a.decision?.decision))
+    parts.push(a.reason ? headOf(a.reason) : (a.outcome ?? "failed"));
+  if (a.decision)
+    parts.push(a.decision.by ? `${a.decision.decision} by ${a.decision.by}` : a.decision.decision);
   if (a.review) {
     const n = a.review.findings.length;
     parts.push(`${n} ${v.human ? "comment" : "finding"}${n === 1 ? "" : "s"}`);

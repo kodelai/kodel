@@ -344,7 +344,8 @@ export interface Attempt {
   checks: CheckLine[];
   /** The checks of this try as the step's card shows them (`CheckItem`): the ones ahead and the ones not run too. */
   items?: CheckItem[];
-  decision?: { decision: string; reason?: string };
+  /** At a gate: what was decided, the words given with it, and who decided (`agent`, `person via web`, …). */
+  decision?: { decision: string; reason?: string; by?: string };
   review?: { completeness: string; findings: Finding[] };
   /** The journal records of this try, formatted. */
   log: string[];

@@ -121,6 +121,82 @@ export const DEFAULT_MAX_RESTARTS = 3;
 /** How many times work may be taken over from a process known to be gone before the run pauses. */
 export const MAX_TAKEOVERS = 10;
 
+/**
+ * Every `event` a journal record of this engine can have, so a host that reads the journal by event (a query of a
+ * database, a feed) names them from here. They are not the names of the events of the machine (`RunEvent.type`): a
+ * `human_decided` is journaled as `gate_decided`, a `cancel` as `run_finished`.
+ */
+export const JOURNAL_EVENTS = [
+  "agent_completed",
+  "agent_log_failed",
+  "agent_log_saved",
+  "agent_session_named",
+  "agent_stopped",
+  "attachment_written",
+  "branch_settled",
+  "call_refused",
+  "changes_recorded",
+  "check_finished",
+  "check_overridden",
+  "check_passed_over",
+  "check_round",
+  "checks_rerun",
+  "checks_settled",
+  "command_finished",
+  "edited_while_running",
+  "engine_session_started",
+  "feedback_reported",
+  "fork_started",
+  "gate_decided",
+  "gate_turn",
+  "gate_turn_started",
+  "gate_waiting",
+  "intervention_ended",
+  "intervention_started",
+  "join_reached",
+  "manager_command",
+  "manual_edit",
+  "node_entered",
+  "node_finished",
+  "node_restarted",
+  "node_skipped",
+  "node_superseded",
+  "override_void",
+  "pipeline_accepted",
+  "pipeline_change_proposed",
+  "plugin_call",
+  "plugin_check",
+  "plugin_step_prepared",
+  "question_answered",
+  "question_opened",
+  "repo_added",
+  "repo_requested",
+  "report_accepted",
+  "rerun_finished",
+  "rerun_started",
+  "run_finished",
+  "run_migrated",
+  "run_paused",
+  "run_resumed",
+  "run_started",
+  "served_write_failed",
+  "skip_cleared",
+  "skip_marked",
+  "step_claim_conflict",
+  "step_claimed",
+  "step_served",
+  "stop_cleared",
+  "stop_marked",
+  "task_link",
+  "task_linked",
+  "tool_calls_failed",
+  "tool_calls_recorded",
+  "usage_failed",
+  "usage_recorded",
+  "worker_note",
+] as const;
+export type JournalEvent = (typeof JOURNAL_EVENTS)[number];
+
 export interface EngineOptions {
   registry?: Registry;
   /** How long engine work may go without a heartbeat before it counts as interrupted. */
@@ -724,8 +800,8 @@ export interface SkipMark {
   node: string;
   reason: string;
   at: number;
-  /** Where the person marked it from, when the format keeps it. */
-  via?: DecidedVia;
+  /** Who marked it, when the format keeps it. */
+  via?: Decider;
 }
 
 /** The longest reason a stop mark keeps. */
@@ -859,14 +935,64 @@ const decidedBy = (by: AgentDecision | undefined, role: boolean): Record<string,
       };
 
 /**
- * Where a person's decision came from when it was not a person's terminal or a paired device: the node's local
- * socket. The journal keeps it as `decided_via: "local"`; an agent's decision never carries it (its own mark is
- * `decided_by`), and a format that cannot hold it (format 1) writes nothing.
+ * The ways a person's decision reaches a run, as the host that took it says: `cli` a command at a terminal, `tui` the
+ * terminal UI, `web` a paired device (the page, the desktop app), `dialog` a form the agent's client showed (MCP
+ * elicitation), `local` the node's local socket, `server` a person signed in to a team server that hosts the run. The
+ * journal keeps it as `decided_via`. An agent's decision never carries one of these: its own mark is `decided_by:
+ * "agent"`, with `decided_via: "manager"` when it came through a manager's server.
  */
-export type DecidedVia = "local";
+export const DECIDED_VIA = ["cli", "tui", "web", "dialog", "local", "server"] as const;
+export type DecidedVia = (typeof DECIDED_VIA)[number];
 
-const sourceMark = (source: DecidedVia | undefined, caps: FormatCapabilities) =>
-  source !== undefined && caps.decisionSource ? { decided_via: source } : {};
+/** A gate as the decider was shown it: the step and the attempt of it that waited. */
+export interface GateRef {
+  node: string;
+  attempt: number;
+}
+
+/** The longest `by` a decision keeps. */
+export const MAX_DECIDER_ID = 200;
+
+/**
+ * Who decided, as the host knows them: the way (`via`) and, where the host has one, `by`, an opaque id of the person
+ * or the device (a paired device's id, a server's user id). Never a secret, never a name the engine reads: the engine
+ * only keeps it, as `decider` on the journal record. Set by the path that took the decision, never by a tool's
+ * arguments.
+ */
+export interface Decider {
+  via: DecidedVia;
+  by?: string;
+}
+
+/** Whether `value` is a source of this build: a known `via`, and a `by` that is a short single-line string. */
+export function isDecider(value: unknown): value is Decider {
+  if (typeof value !== "object" || value === null) return false;
+  const v = value as Record<string, unknown>;
+  if (!(DECIDED_VIA as readonly unknown[]).includes(v.via)) return false;
+  return (
+    v.by === undefined ||
+    (typeof v.by === "string" &&
+      v.by.length > 0 &&
+      v.by.length <= MAX_DECIDER_ID &&
+      ![...v.by].some((c) => c.charCodeAt(0) < 0x20))
+  );
+}
+
+/**
+ * Who made a decision, in a few words, from the marks of its journal record: `agent`, `agent via manager`, `person`,
+ * `person via web`, `person via server (<id>)`. What the history shows beside a decision.
+ */
+export function deciderWords(record: Readonly<Record<string, unknown>>): string {
+  const via = typeof record.decided_via === "string" ? ` via ${record.decided_via}` : "";
+  if (record.decided_by === "agent") return `agent${via}`;
+  const id = typeof record.decider === "string" ? ` (${record.decider})` : "";
+  return `person${via}${id}`;
+}
+
+const sourceMark = (source: Decider | undefined, caps: FormatCapabilities) =>
+  source !== undefined && caps.decisionSource
+    ? { decided_via: source.via, ...(source.by === undefined ? {} : { decider: source.by }) }
+    : {};
 
 /** A file in the run folder that holds what a command printed; `bytes` counts what is stored. */
 export interface OutputRef {
@@ -988,7 +1114,7 @@ export type RunEvent =
       reply?: string;
       answers: { question: string; option?: string; other?: string }[];
       byAgent?: AgentDecision;
-      source?: DecidedVia;
+      source?: Decider;
     }
   /** The engine work of a node (its own command) finished. The host judged the exit code. */
   | {
@@ -1113,11 +1239,16 @@ export type RunEvent =
   | {
       type: "human_decided";
       node: string;
+      /**
+       * The attempt of the gate the decider was shown. A gate that waits at another attempt refuses it
+       * (`ATTEMPT_MISMATCH`): an approval read on an earlier round never lands on the current one.
+       */
+      attempt: number;
       decision: "approved" | "rejected";
       reason?: string;
       byAgent?: AgentDecision;
-      /** The person decided over the node's local socket. */
-      source?: DecidedVia;
+      /** Who decided, as the host that took the decision says (a person's decision only). */
+      source?: Decider;
       /**
        * What an approval does with the comments recorded at the gate: `carry` hands them (`carried`,
        * as CSV, `commentCount` rows) to every step the approval leads into, `drop` leaves them behind.
@@ -1167,7 +1298,7 @@ export type RunEvent =
       type: "rerun_requested";
       node: string;
       items: { node: string; check_id?: string; index?: number }[];
-      source?: DecidedVia;
+      source?: Decider;
     }
   /**
    * One item of a re-run at a gate finished (`item`: its place in the re-run). Journaled as `rerun_finished`, never as
@@ -1303,7 +1434,7 @@ export type RunEvent =
   /** Tool calls could not be recorded, for this reason; journaled once per reason. */
   | { type: "tool_calls_failed"; reason: ToolCallsFailure; session?: string }
   /** A human accepted a change made to the run's files outside kodel. Journaled; changes nothing else. */
-  | { type: "acknowledge"; note?: string; source?: DecidedVia }
+  | { type: "acknowledge"; note?: string; source?: Decider }
   /**
    * Look for engine work that was interrupted. `deadOwners` are the owners (see `Visit.owner`) the
    * host knows to be gone, so their work restarts at once instead of after `staleMs`.
@@ -1327,21 +1458,21 @@ export type RunEvent =
    * `engineSession: "cleared"`: the host looked the paused step's open engine session up and found it
    * ended or gone (the person's resume is the confirmation); without it such a pause is not lifted.
    */
-  | { type: "resume"; node?: string; engineSession?: "cleared"; source?: DecidedVia }
+  | { type: "resume"; node?: string; engineSession?: "cleared"; source?: Decider }
   /**
    * Mark the run to stop after its current step: a person's command, the node's API, or the host
    * itself before a move. Every step that settles from now on pauses the run (`stop`) instead of
    * taking its route; an open agent step no claim holds is set aside at once. A gate or a pause
    * that waits is left as it is. `resume` lifts the mark. Never an agent's tool.
    */
-  | { type: "stop_after_step"; reason?: string; source?: DecidedVia }
+  | { type: "stop_after_step"; reason?: string; source?: Decider }
   /**
    * A person intervenes in an agent step at work (TASK-S8RK, step 7): `reason` is what they ask the agent to do outside
    * the step. `node` picks the step when several are active. Never an agent's tool.
    */
-  | { type: "intervene"; node?: string; reason: string; source?: DecidedVia }
+  | { type: "intervene"; node?: string; reason: string; source?: Decider }
   /** A person ends the intervention open on `node` (or the only one open): the agent goes back to its step. */
-  | { type: "intervention_end"; node?: string; source?: DecidedVia }
+  | { type: "intervention_end"; node?: string; source?: Decider }
   /**
    * A person overrides a check (TASK-S8RK, `kodel run override`, the node's API): at a pause (`planOverride`) the
    * visit of the step whose check failed opens again in its checks phase and the check is passed over; at a gate the
@@ -1358,22 +1489,22 @@ export type RunEvent =
       tree?: string | null;
       resumeAfter?: boolean;
       byAgent?: AgentDecision;
-      source?: DecidedVia;
+      source?: Decider;
     }
   /**
    * A person skips a step at a pause (TASK-S8RK, `kodel run skip`, the node's API): the step a pause names
    * (`skipTargetOf`) closes as `skipped` and the run goes on by its edge without a condition (`planSkip` says when it
    * may). Neither a failure nor a pass. `engineSession: "cleared"` as with `resume`. Never an agent's tool.
    */
-  | { type: "skip"; node: string; reason: string; engineSession?: "cleared"; source?: DecidedVia }
+  | { type: "skip"; node: string; reason: string; engineSession?: "cleared"; source?: Decider }
   /**
    * A person marks a step to be skipped on its next entry (TASK-S8RK, `kodel run skip --mark`): when the run comes to
    * it, it does not start, closes as `skipped` and the run goes on by its edge; the mark is used up. Refused for a step
    * that may not be skipped (`planSkipMark`). A step marked already is a repeat. Never an agent's tool.
    */
-  | { type: "skip_mark"; node: string; reason: string; source?: DecidedVia }
+  | { type: "skip_mark"; node: string; reason: string; source?: Decider }
   /** A person lifts a mark to skip a step (`kodel run skip --clear`); a step not marked is a repeat. */
-  | { type: "skip_clear"; node: string; source?: DecidedVia }
+  | { type: "skip_clear"; node: string; source?: Decider }
   /**
    * The host that starts engine sessions found a session visit with no open record (a person's command
    * entered it, or an earlier record was cleared): the record is written and the start issued now. Not
@@ -1418,7 +1549,7 @@ export type RunEvent =
    * canceled; `byAgent` marks a cancel the agent made on the person's instruction (a manager with
    * `decisions.agent.cancel_run`). A run that is over takes no cancel (`Repeat`): the host says why.
    */
-  | { type: "cancel"; reason?: string; byAgent?: AgentDecision; source?: DecidedVia }
+  | { type: "cancel"; reason?: string; byAgent?: AgentDecision; source?: Decider }
   /**
    * The patch of the whole run, or why there is none. Applied once the run has finished, like
    * `task_note`; only journaled.
@@ -1442,7 +1573,7 @@ export type RunEvent =
    * it; the earlier records are not rewritten. A run tied to another task is refused; the same key is a repeat.
    * Allowed in every status: a finished run is linked as well.
    */
-  | { type: "task_linked"; task: string; by: "person" | "agent"; source?: DecidedVia }
+  | { type: "task_linked"; task: string; by: "person" | "agent"; source?: Decider }
   /**
    * A background worker of the run is gone (TASK-G8KM, T-44): written by the daemon that started it, a
    * fact about the run's agent and nothing else, so only journaled. The engine checks the shape only;
@@ -1804,7 +1935,7 @@ class Machine {
 
   private render = (text: string) => renderTemplate(text, renderContextOf(this.s));
 
-  private log(event: string, data: Record<string, unknown> = {}) {
+  private log(event: JournalEvent, data: Record<string, unknown> = {}) {
     const taken = Object.keys(data).find((key) => ENVELOPE_KEYS.has(key));
     if (taken !== undefined) throw new Error(`the ${event} record names its own ${taken}`);
     this.s.seq += 1;
@@ -1964,6 +2095,34 @@ class Machine {
       );
     }
     return visit;
+  }
+
+  /**
+   * The visit a gate decision is for. Only a `human` step is decided (`NOT_AT_GATE` otherwise), and only at the attempt
+   * the decider was shown (`ATTEMPT_MISMATCH`). A decision the gate already took, for the same attempt, is a repeat
+   * (a delivery made twice); another decision for an attempt already decided is refused, never taken silently.
+   */
+  private gateVisit(event: Extract<RunEvent, { type: "human_decided" }>): Visit {
+    const node = this.node(event.node);
+    if (node.kind !== "human") {
+      throw fail("NOT_AT_GATE", `node "${event.node}" is not a gate (it is a ${node.kind} step)`);
+    }
+    if (!Number.isInteger(event.attempt) || event.attempt < 1) {
+      throw fail("INVALID_ARGUMENTS", "a gate decision names the attempt it was made at");
+    }
+    try {
+      return this.visitFor(event.node, event.attempt, ["human"]);
+    } catch (error) {
+      if (!(error instanceof Repeat)) throw error;
+      const outcome = this.run(event.node).outcome;
+      if (outcome !== event.decision) {
+        throw fail(
+          "NODE_NOT_RUNNING",
+          `attempt ${event.attempt} of "${event.node}" was already ${outcome ?? "closed"}; it cannot now be ${event.decision}`,
+        );
+      }
+      throw error;
+    }
   }
 
   /** The hashes of the definition an attempt runs on, so the history shows which one it was. */
@@ -2906,7 +3065,7 @@ class Machine {
     status: "completed" | "failed" | "canceled",
     reason?: string,
     byAgent?: AgentDecision,
-    source?: DecidedVia,
+    source?: Decider,
   ) {
     this.s.status = status;
     this.s.finishedAt = this.now;
@@ -2951,6 +3110,18 @@ class Machine {
   // events
 
   apply(event: RunEvent) {
+    // Who decided is the host's word, kept as it is: one this build cannot read is refused, never written.
+    if (
+      event.type !== "pipeline_accepted" &&
+      "source" in event &&
+      event.source !== undefined &&
+      !isDecider(event.source)
+    ) {
+      throw fail(
+        "INVALID_ARGUMENTS",
+        `who decided is not understood (a way of ${DECIDED_VIA.join(", ")}, and an id of at most ${MAX_DECIDER_ID} characters on one line)`,
+      );
+    }
     if (event.type === "start") return this.start(event);
     if (event.type === "acknowledge") {
       this.log("manual_edit", { note: event.note ?? null, ...sourceMark(event.source, this.caps) });
@@ -3382,7 +3553,7 @@ class Machine {
         return;
       }
       case "human_decided": {
-        const visit = this.visitFor(event.node, undefined, ["human"]);
+        const visit = this.gateVisit(event);
         // AC-5: what a re-run finds is part of what the gate is decided on.
         if (visit.rerun !== undefined) {
           throw fail(
@@ -3423,6 +3594,7 @@ class Machine {
         const to = carried === undefined ? [] : this.approvedTargets(event.node);
         this.log("gate_decided", {
           node: event.node,
+          attempt: visit.attempt,
           decision: event.decision,
           reason: event.reason ?? null,
           ...(approved && event.comments !== undefined
@@ -5379,7 +5551,7 @@ class Machine {
   private clearSkipMark(
     node: string,
     why: "person" | "node_removed" | "not_skippable" | "skipped_at_pause",
-    source?: DecidedVia,
+    source?: Decider,
   ) {
     if (why === "person" && this.ended)
       throw fail("NODE_NOT_RUNNING", `the run is ${this.s.status}`);
@@ -5704,7 +5876,7 @@ class Machine {
   }
 
   /** The run is marked to stop after its current step; see the `stop_after_step` event. */
-  private markStop(event: { reason?: string; source?: DecidedVia }) {
+  private markStop(event: { reason?: string; source?: Decider }) {
     if (this.ended) throw fail("NODE_NOT_RUNNING", `the run is ${this.s.status}`);
     if (!this.caps.stopAfterStep) {
       throw fail(
@@ -5735,7 +5907,7 @@ class Machine {
    * A person lifts a stop mark (`resume`): every `stop` pause goes at once, the steps set aside are
    * handed out again and the held routes are taken. The budget of no node changes: a stop is no failure.
    */
-  private liftStop(source: DecidedVia | undefined) {
+  private liftStop(source: Decider | undefined) {
     const stops = this.s.pauses.filter((p) => p.reason === "stop");
     delete this.s.stopAfterStep;
     this.s.pauses = this.s.pauses.filter((p) => p.reason !== "stop");
@@ -5759,7 +5931,7 @@ class Machine {
     }
   }
 
-  private resume(node: string | undefined, sessionCleared = false, source?: DecidedVia) {
+  private resume(node: string | undefined, sessionCleared = false, source?: Decider) {
     if (this.ended) throw fail("NODE_NOT_RUNNING", `the run is ${this.s.status}`);
     const { pauses } = this.s;
     if (
