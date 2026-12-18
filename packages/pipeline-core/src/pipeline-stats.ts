@@ -61,6 +61,11 @@ export interface NodeStats {
   };
   /** Attempts of the step that the scope left out: they ran on another definition. */
   elsewhere: number;
+  /**
+   * Times a person skipped the step (TASK-S8RK), over every run: neither a failure nor a pass, so in neither
+   * `failed` nor `outcomes`.
+   */
+  skipped: number;
   /** Over the attempts that recorded their usage. */
   usage: {
     attempts: number;
@@ -75,7 +80,7 @@ export interface NodeStats {
 }
 
 /** One definition of a step, with everything a step shows, counted over the attempts that ran on it. */
-export interface NodeVersion extends Omit<NodeStats, "node" | "elsewhere"> {
+export interface NodeVersion extends Omit<NodeStats, "node" | "elsewhere" | "skipped"> {
   /** 1 for the oldest definition seen. */
   index: number;
   /** The definition is the one the pipeline has now. */
@@ -159,7 +164,7 @@ function describeAttempts(
   gate: boolean,
   runs: number,
   attempts: AttemptReport[],
-): Omit<NodeStats, "elsewhere"> {
+): Omit<NodeStats, "elsewhere" | "skipped"> {
   const outcomes: Record<string, number> = {};
   const failures = new Map<string, { source: string; reason: string; n: number }>();
   const findings = { attempts: 0, rows: 0, bySeverity: {} as Record<string, number> };
@@ -251,9 +256,15 @@ export function summarizePipeline(runs: StatsRun[], options: StatsOptions): Pipe
   let withUsage = 0;
   let used = 0;
   let scoped = 0;
+  /** Per step: the times a person skipped it, over every run (a skip has no definition to scope by). */
+  const skips = new Map<string, number>();
 
   for (const run of ordered) {
     byStatus[run.report.status] = (byStatus[run.report.status] ?? 0) + 1;
+    for (const skip of run.report.skips ?? []) {
+      skips.set(skip.node, (skips.get(skip.node) ?? 0) + 1);
+      if (!met.includes(skip.node)) met.push(skip.node);
+    }
     let any = false;
     for (const node of run.report.nodes) {
       const attempts = node.attempts.filter(ended);
@@ -280,7 +291,7 @@ export function summarizePipeline(runs: StatsRun[], options: StatsOptions): Pipe
     const visits = byNode.get(name);
     if (!visits) {
       // A step the pipeline has is listed even when nothing has run on its present definition yet.
-      if (!options.order?.includes(name)) return [];
+      if (!options.order?.includes(name) && !skips.has(name)) return [];
       return [
         {
           node: name,
@@ -303,6 +314,7 @@ export function summarizePipeline(runs: StatsRun[], options: StatsOptions): Pipe
             cache_write: 0,
           },
           elsewhere: elsewhere.get(name) ?? 0,
+          skipped: skips.get(name) ?? 0,
         },
       ];
     }
@@ -316,6 +328,7 @@ export function summarizePipeline(runs: StatsRun[], options: StatsOptions): Pipe
           visits.flatMap((v) => v.attempts),
         ),
         elsewhere: elsewhere.get(name) ?? 0,
+        skipped: skips.get(name) ?? 0,
       },
     ];
   });

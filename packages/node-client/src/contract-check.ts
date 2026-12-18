@@ -20,6 +20,8 @@ import type {
   Me,
   NodeView,
   ProjectView,
+  RunSkipCheckView,
+  RunSkipView,
   Session,
   TasksLoad,
   WorkerView,
@@ -97,6 +99,7 @@ const meSchema = z.object({
   canStopAgent: z.boolean(),
   canRestartAgent: optionalFlag,
   canStopRun: optionalFlag,
+  canSkip: optionalFlag,
   canLinkTask: optionalFlag,
   canAck: optionalFlag,
   canChat: z.boolean(),
@@ -290,6 +293,36 @@ fits<
   Pick<GateDetail, "freshness" | "outdated" | "uncommitted" | "branchesWrote">,
   typeof gateFreshnessSchema
 >(gateFreshnessSchema, true);
+
+/** What a skip at a pause would do (TASK-S8RK, `POST /v1/projects/{id}/runs/{run}/skip/check`): the pause pin reads it. */
+export const runSkipCheckSchema = z.discriminatedUnion("ok", [
+  z.object({
+    ok: z.literal(true),
+    node: z.string().min(1),
+    pause: z.string(),
+    attempt: z.number().optional(),
+    label: z.string(),
+    next: z.string(),
+    attachments: z.array(z.string()),
+    readers: z.array(z.object({ node: z.string().min(1), reads: z.array(z.string()) })),
+    flow: z.number(),
+  }),
+  z.object({
+    ok: z.literal(false),
+    node: z.string(),
+    code: z.string(),
+    reason: z.string(),
+    targets: z.array(z.string()),
+  }),
+]);
+fits<RunSkipCheckView, typeof runSkipCheckSchema>(runSkipCheckSchema, true);
+
+/** What a skip did (`POST /v1/projects/{id}/runs/{run}/skip`). */
+export const runSkipSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("skipped"), run_id: z.string(), node: z.string() }),
+  z.object({ status: z.literal("refused"), code: z.string(), reason: z.string() }),
+]);
+fits<RunSkipView, typeof runSkipSchema>(runSkipSchema, true);
 
 const ok = z.object({ ok: z.literal(true) });
 

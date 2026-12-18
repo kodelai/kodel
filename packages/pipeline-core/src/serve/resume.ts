@@ -19,7 +19,7 @@ export interface RunDecision {
   ts: number;
   kind: "gate" | "pause" | "pipeline_change" | "question";
   node: string;
-  outcome: "approved" | "rejected" | "resumed" | "accepted" | "dropped" | "answered";
+  outcome: "approved" | "rejected" | "resumed" | "skipped" | "accepted" | "dropped" | "answered";
   reason?: string;
 }
 
@@ -115,6 +115,17 @@ function decisionRecord(record: JournalRecord): DecisionMark | undefined {
     }
     case "run_resumed":
       return { ...base, kind: "pause", node: text(record.node) ?? "?", outcome: "resumed" };
+    // A person skipped a step at a pause (TASK-S8RK): the run goes on, as after a resume.
+    case "node_skipped": {
+      const reason = text(record.reason);
+      return {
+        ...base,
+        kind: "pause",
+        node: text(record.node) ?? "?",
+        outcome: "skipped",
+        ...(reason === undefined ? {} : { reason }),
+      };
+    }
     case "question_answered": {
       const reason = text(record.reply);
       return {

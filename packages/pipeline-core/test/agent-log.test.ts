@@ -601,6 +601,7 @@ describe("t41 a consumer that has to know every event", () => {
     engine_start_abandoned: true,
     attachment_written: true,
     stop_after_step: true,
+    skip: true,
     gate_turn_started: true,
     gate_turn: true,
     task_linked: true,

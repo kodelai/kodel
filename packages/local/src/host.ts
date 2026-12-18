@@ -62,6 +62,7 @@ import {
   type EngineOptions,
   type EngineOutcome,
   type EngineResolver,
+  type EngineSessionRecord,
   type ExecutorRecord,
   effectsOf,
   endAction,
@@ -109,6 +110,7 @@ import {
   type ProjectIdentity,
   type ProposeOutcome,
   parsePipeline,
+  planSkip,
   policyAllows,
   proposalNameProblem,
   type Question,
@@ -141,11 +143,15 @@ import {
   type SessionAdapter,
   SessionError,
   type SessionStatus,
+  type SkipDependents,
   type SnapshotKey,
   START_ERROR_OUTCOME,
   type StartWorkspace,
   type StepResult,
   type SubagentsDeclaration,
+  skipDependents,
+  skipReason,
+  skipTargets,
   standingOf,
   summarizeRun,
   type TakeOutcome,
@@ -816,6 +822,31 @@ export const SNAPSHOT_DEADLINE_MS = 10_000;
  * Whether the results of a run still stand on the files as they are now (`LocalRun.freshness`, TASK-S8RK). `unknown`
  * holds the results that cannot be judged; `reason` says why the tree itself could not be taken, when it could not.
  */
+/** What a skip of a step at a pause would do (`LocalRun.skipCheck`), shown before the person confirms. */
+export type SkipCheck =
+  | {
+      ok: true;
+      node: string;
+      /** The steps the run's pauses let a person skip now. */
+      targets: string[];
+      dependents: SkipDependents;
+      /** The reason of the pause the skip lifts. */
+      pause: string;
+      /** The label the step is routed by. */
+      label: string;
+      /** The step its edge leads to. */
+      next: string;
+      /** The attempt the skip closes; absent for a step not entered yet. */
+      attempt?: number;
+    }
+  | {
+      ok: false;
+      node: string;
+      targets: string[];
+      dependents: SkipDependents;
+      error: { code: string; message: string };
+    };
+
 export type RunFreshness =
   | { state: "no_repo" }
   | {
@@ -5912,14 +5943,35 @@ export class LocalRun {
     }
     // The pause is over an engine step whose outcome is unknown. The person's resume is the
     // confirmation, once the session is looked up: one that still runs is stopped first.
+    const looked = await this.sessionOver(record, "resume the run");
+    if (!looked.ok) return looked;
+    const decision = await this.apply({
+      type: "resume",
+      ...(node === undefined ? {} : { node }),
+      engineSession: "cleared",
+      ...(source === undefined ? {} : { source }),
+    });
+    return looked.warning !== undefined && decision.ok
+      ? { ...decision, warning: looked.warning }
+      : decision;
+  }
+
+  /**
+   * Whether the open engine session of a paused step is over, so a person's resume or skip may clear it: one that
+   * still runs refuses, and a kodel that cannot look sessions up refuses (fail closed). `doing` names the action
+   * for the message.
+   */
+  private async sessionOver(
+    record: EngineSessionRecord,
+    doing: string,
+  ): Promise<{ ok: true; warning?: string } | { ok: false; error: KodelError }> {
     const found = await this.lookUpSession(record);
     if (found.kind === "cannot") {
-      // Fail closed: a kodel that cannot look sessions up does not take a resume as the proof.
       return {
         ok: false,
         error: new KodelError(
           "INVALID_ARGUMENTS",
-          `the outcome of "${record.node}" is unknown and this kodel cannot look its session ${record.id ?? record.name} up (it does not run engine steps); resume the run with a kodel that does`,
+          `the outcome of "${record.node}" is unknown and this kodel cannot look its session ${record.id ?? record.name} up (it does not run engine steps); ${doing} with a kodel that does`,
         ),
       };
     }
@@ -5932,14 +5984,75 @@ export class LocalRun {
         ),
       };
     }
-    const decision = await this.apply({
-      type: "resume",
-      ...(node === undefined ? {} : { node }),
-      engineSession: "cleared",
+    return found.kind === "unreadable" ? { ok: true, warning: found.warning } : { ok: true };
+  }
+
+  /**
+   * What a person's skip of `node` at a pause would do (TASK-S8RK), before they confirm: whether the step may be
+   * skipped (`planSkip`), the attempt it closes, and what later in the pipeline stands on it (`skipDependents`).
+   * Reads only.
+   */
+  async skipCheck(node: string): Promise<SkipCheck> {
+    const state = await this.state();
+    const spec = await this.currentSpec(state);
+    const planned = planSkip(state, spec, this.registry, node);
+    const dependents = skipDependents(spec, this.registry, node);
+    const targets = skipTargets(state);
+    if (!planned.ok) {
+      return {
+        ok: false,
+        node,
+        targets,
+        dependents,
+        error: { code: planned.error.code, message: planned.error.message },
+      };
+    }
+    const { plan } = planned;
+    return {
+      ok: true,
+      node,
+      targets,
+      dependents,
+      pause: plan.pause.reason,
+      label: plan.label,
+      next: plan.next,
+      ...(plan.attempt === undefined ? {} : { attempt: plan.attempt }),
+    };
+  }
+
+  /**
+   * A person skips a step at a pause (TASK-S8RK): `kodel run skip` and the node's API for a person. No agent's tool
+   * comes here. The step closes as `skipped` and the run goes on by its edge without a condition. A step whose engine
+   * session may still run is looked up first, as `resume` does.
+   */
+  async skip(
+    node: string,
+    reason: string,
+    source?: DecidedVia,
+  ): Promise<Decision & { warning?: string }> {
+    await this.assertOurs();
+    // Checked before the event is redacted: a credential in the reason refuses the write, it is not quietly masked.
+    let kept: string;
+    try {
+      kept = skipReason(reason);
+    } catch (error) {
+      if (error instanceof KodelError) return { ok: false, error };
+      throw error;
+    }
+    const state = await this.state();
+    const record = state.engineSession;
+    const event: RunEvent = {
+      type: "skip",
+      node,
+      reason: kept,
       ...(source === undefined ? {} : { source }),
-    });
-    return found.kind === "unreadable" && decision.ok
-      ? { ...decision, warning: found.warning }
+    };
+    if (record === undefined || record.node !== node) return this.apply(event);
+    const looked = await this.sessionOver(record, "skip the step");
+    if (!looked.ok) return looked;
+    const decision = await this.apply({ ...event, engineSession: "cleared" });
+    return looked.warning !== undefined && decision.ok
+      ? { ...decision, warning: looked.warning }
       : decision;
   }
 

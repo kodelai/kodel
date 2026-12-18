@@ -133,6 +133,7 @@ export function pluginStepHandler(plugin: string, step: PluginStepDecl): NodeHan
     allowsChecks: true,
     requiresRoutes: false,
     automaticFailures: true,
+    skippable: true,
     // `done`, the plugin's one outcome when it names none, is the usual end of a step: `passed` in a pipeline.
     labels: (node: NodeInfo) => ({
       success: ["passed", ...others],
