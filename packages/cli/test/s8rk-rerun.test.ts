@@ -108,7 +108,7 @@ function request(path: string, cookie: string, body: unknown): WebRequest {
 
 const bodyOf = (r: WebResponse) => JSON.parse(String(r.body)) as Record<string, unknown>;
 
-async function setup(refuse?: string) {
+async function setup(refuse?: string, clock: { now: number } = { now: Date.now() }) {
   const ran: { runId: string; ask: RerunAsk }[] = [];
   const api: WebApi = {
     source: "project",
@@ -133,6 +133,7 @@ async function setup(refuse?: string) {
     assets: { html: "", js: "", css: "" },
     secureCookie: false,
     audit: (line) => audit.push(line),
+    clock: () => clock.now,
   });
   const pair = async (name: string) => {
     const paired = await devices.redeemPairing((await devices.createPairing()).code, name);
@@ -164,6 +165,26 @@ describe("s8rk the node's API of a re-run", () => {
     expect(bodyOf(done)).toEqual({ ok: true, result: { ok: true, gate: "final-approval" } });
     expect(t.ran).toEqual([{ runId: "r_1", ask: { node: "final-approval", items } }]);
     expect(t.audit.some((l) => l.includes("ran again at final-approval of r_1"))).toBe(true);
+  });
+
+  test("s8rk_rerun_refuses_a_stale_flow", async () => {
+    const clock = { now: Date.now() };
+    const t = await setup(undefined, clock);
+    const phone = await t.pair("phone");
+    const items = [{ node: "verify" }];
+    // A flow already used is gone.
+    const used = bodyOf(await t.call(phone, "r_1", "/rerun/check", { items })).flow;
+    expect((await t.call(phone, "r_1", "/rerun", { flow: used })).status).toBe(200);
+    expect((await t.call(phone, "r_1", "/rerun", { flow: used })).status).toBe(409);
+    // One checked too long ago is not what the person looks at now.
+    const old = bodyOf(await t.call(phone, "r_1", "/rerun/check", { items })).flow;
+    clock.now += 31 * 60_000;
+    expect((await t.call(phone, "r_1", "/rerun", { flow: old })).status).toBe(409);
+    // Another device cannot use a fresh one either.
+    const fresh = bodyOf(await t.call(phone, "r_1", "/rerun/check", { items })).flow;
+    const laptop = await t.pair("laptop");
+    expect((await t.call(laptop, "r_1", "/rerun", { flow: fresh })).status).toBe(409);
+    expect(t.ran.length).toBe(1);
   });
 
   test("s8rk_a_refused_rerun_check_leaves_nothing_to_run", async () => {

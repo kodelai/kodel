@@ -160,7 +160,11 @@ export function outdatedResults(
         const passed = record.passed === true;
         const ref: ResultRef = {
           node,
-          attempt: known?.ref.attempt ?? (typeof attempt === "number" ? attempt : 0),
+          // The step's attempt the result stands for (not the gate's); older records name only the gate's.
+          attempt:
+            typeof record.step_attempt === "number"
+              ? record.step_attempt
+              : (known?.ref.attempt ?? (typeof attempt === "number" ? attempt : 0)),
           ...(index === undefined ? {} : { index }),
           ...(typeof record.kind === "string" ? { kind: record.kind } : {}),
           ...(checkId === undefined ? {} : { check_id: checkId }),
@@ -181,7 +185,8 @@ export function outdatedResults(
             stamp,
             ...(passed ? {} : { failed: true as const }),
           });
-        } else if ("tree" in record || "tree_after" in record || !passed) {
+        } else if (known !== undefined || "tree" in record || "tree_after" in record || !passed) {
+          // A result bound to the tree whose tree could not be taken stays, as one that cannot be judged.
           const phase = isTreeId(record.tree_after)
             ? record.tree_after
             : isTreeId(record.tree)

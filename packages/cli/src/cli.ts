@@ -1063,9 +1063,31 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       `Run again at "${plain(at)}", on the files as they are now: ${items.map((i) => plain(rerunItemName(i))).join(", ")}?`,
     );
     failIfRefused(await run.rerun({ node: at, items }));
-    const until = Date.now() + WORK_WAIT_MS;
-    await run.waitForRest(until - Date.now(), at);
-    await run.settle(() => 0, until);
+    // Ctrl+C stops the re-run cleanly: its work here is stopped and what it did not finish is marked failed, so the
+    // gate is not held by work nobody runs any more.
+    let interrupt = () => {};
+    const interrupted = new Promise<"stopped">((resolve) => {
+      interrupt = () => resolve("stopped");
+    });
+    process.once("SIGINT", interrupt);
+    process.once("SIGTERM", interrupt);
+    try {
+      const until = Date.now() + WORK_WAIT_MS;
+      const done = (async () => {
+        await run.waitForRest(until - Date.now(), at);
+        await run.settle(() => 0, until);
+        return "done" as const;
+      })();
+      if ((await Promise.race([done, interrupted])) === "stopped") {
+        await run.stopRerun(at);
+        throw new UserError(
+          `the re-run at "${plain(at)}" was stopped; what it did not finish is marked failed`,
+        );
+      }
+    } finally {
+      process.off("SIGINT", interrupt);
+      process.off("SIGTERM", interrupt);
+    }
     const progress = await run.rerunProgress(at);
     if (progress !== undefined) env.out(`${rerunLines(progress).join("\n")}\n`);
     env.out(`${run.runId}: ${describeRun(await run.state())}\n`);

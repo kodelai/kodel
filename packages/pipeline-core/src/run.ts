@@ -1140,6 +1140,9 @@ export type RunEvent =
       gate: string;
       attempt: number;
       item: number;
+      /** Which re-run of which visit of the gate the item belongs to: a result of another one is late, and dropped. */
+      round?: number;
+      visitId?: number;
       passed: boolean;
       reason?: string;
       exit?: number;
@@ -1275,6 +1278,11 @@ export type RunEvent =
        * over (and start in its own process) work of a sibling branch it will not wait for.
        */
       nodes?: string[];
+      /**
+       * Gates whose re-run is held by a process that is gone or silent: that re-run is ended, its unfinished items
+       * failed, instead of started again here (a person acts at the gate, in a process that will not run it).
+       */
+      endReruns?: string[];
     }
   /**
    * Carry a paused branch on; `node` picks the pause when more than one branch is paused.
@@ -3360,7 +3368,9 @@ class Machine {
             const gone = visit.owner !== undefined && dead.has(visit.owner);
             const stale =
               visit.heartbeatAt === undefined || this.now - visit.heartbeatAt >= this.staleMs;
-            if (gone || stale) this.restartRerun(visit, gone);
+            if (!gone && !stale) continue;
+            if (event.endReruns?.includes(visit.node)) this.endRerun(visit);
+            else this.restartRerun(visit, gone);
             continue;
           }
           const engineWork = visit.phase === "engine" || visit.phase === "checks";
@@ -5024,7 +5034,7 @@ class Machine {
     item: RerunItem,
     result: Omit<
       Extract<RunEvent, { type: "rerun_finished" }>,
-      "type" | "gate" | "attempt" | "item"
+      "type" | "gate" | "attempt" | "item" | "round" | "visitId"
     >,
   ) {
     const node = this.spec.nodes.find((n) => n.slug === item.node);
@@ -5046,6 +5056,8 @@ class Machine {
       gate: gate.node,
       attempt: gate.attempt,
       node: item.node,
+      // The step's attempt whose result ran again: what the result stands for in freshness.
+      step_attempt: item.attempt,
       ...(item.index === undefined ? {} : { index: item.index }),
       ...(kind === undefined ? {} : { kind }),
       ...(item.check_id === undefined ? {} : { check_id: item.check_id }),
@@ -5072,13 +5084,37 @@ class Machine {
     );
     const rerun = gate?.rerun;
     if (gate === undefined || rerun === undefined || rerun.next !== event.item) throw new Repeat();
+    // A straggler of an earlier re-run (or visit) of this gate must not stand as this one's result.
+    if (event.round !== undefined && event.round !== rerun.round) throw new Repeat();
+    if (event.visitId !== undefined && event.visitId !== gate.visitId) throw new Repeat();
     const item = rerun.items[event.item];
     if (item === undefined) throw new Repeat();
-    const { type: _t, gate: _g, attempt: _a, item: _i, ...result } = event;
+    const { type: _t, gate: _g, attempt: _a, item: _i, round: _r, visitId: _v, ...result } = event;
     this.logRerun(gate, item, result);
     rerun.next += 1;
     gate.restarts = 0;
     this.emitRerun(gate, false);
+  }
+
+  /**
+   * A re-run whose process is gone or silent, met by a person acting at the gate (`tick.endReruns`): it is not started
+   * again in that person's process, which will not run it, but ended, every item that did not finish failed, so the
+   * gate can be decided or run again.
+   */
+  private endRerun(gate: Visit) {
+    const rerun = gate.rerun;
+    if (rerun === undefined) return;
+    for (const item of rerun.items.slice(rerun.next)) {
+      this.logRerun(gate, item, {
+        passed: false,
+        reason: "the re-run was interrupted before it finished; run it again",
+      });
+    }
+    delete gate.rerun;
+    delete gate.owner;
+    delete gate.heartbeatAt;
+    delete gate.takeovers;
+    gate.restarts = 0;
   }
 
   /** The process running an item of a re-run went silent or is gone: the item is issued again, a few times. */

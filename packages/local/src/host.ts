@@ -4937,6 +4937,14 @@ export class LocalRun {
   stop(): number {
     return this.loop.stop();
   }
+  /**
+   * The person stopped a `kodel gate rerun` (TASK-S8RK, step 3): the work of this process is stopped and the re-run at
+   * `gate` ended, what it did not finish failed, so the gate is not held by work nobody runs.
+   */
+  async stopRerun(gate: string): Promise<boolean> {
+    this.loop.stop();
+    return this.loop.endInterruptedRerun(gate, true);
+  }
 
   /** Be told of each result of work the run refused (it had moved on); a test keeps them. */
   onRefusedFollowUp(listener: (refused: RefusedFollowUp) => void): void {
@@ -5877,6 +5885,8 @@ export class LocalRun {
         ),
       };
     }
+    // A re-run that was interrupted (its process is gone or silent) would refuse this one for good: it is ended first.
+    await this.loop.endInterruptedRerun(gate.node);
     const decision = await this.apply({
       type: "rerun_requested",
       node: gate.node,
@@ -5919,10 +5929,12 @@ export class LocalRun {
         ),
       };
     }
-    const spec = await this.currentSpec(state);
+    // As `rerun` does: a re-run nobody runs any more is ended, so it does not stand in the way of this one.
+    const now = (await this.loop.endInterruptedRerun(gate.node)) ? await this.state() : state;
+    const spec = await this.currentSpec(now);
     const decision = decide(
       spec,
-      state,
+      now,
       { type: "rerun_requested", node: gate.node, items: input.items },
       this.host.clock(),
       await this.host.engineFor(),

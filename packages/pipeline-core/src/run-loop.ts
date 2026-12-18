@@ -328,7 +328,13 @@ function partOf(part: string, rerun: RerunTag | undefined): string {
   return rerun === undefined ? part : `${part}-g${rerun.visitId}r${rerun.round}i${rerun.item}`;
 }
 
-const rerunAt = (tag: RerunTag) => ({ gate: tag.gate, attempt: tag.attempt, item: tag.item });
+const rerunAt = (tag: RerunTag) => ({
+  gate: tag.gate,
+  attempt: tag.attempt,
+  item: tag.item,
+  round: tag.round,
+  visitId: tag.visitId,
+});
 
 /**
  * What an item of a re-run at a gate came to (TASK-S8RK, step 3): the result the step's own work would have given,
@@ -941,6 +947,29 @@ export class RunLoop {
     });
   }
 
+  /**
+   * A re-run at `gate` whose process is gone (a `kodel gate rerun` stopped, a node restarted) or silent is ended, its
+   * unfinished items failed, so a person acting at the gate is not refused for good by work nobody runs. A re-run whose
+   * process is alive is left alone. Says whether one was ended. `stopped`: this process stopped its own work (`stop`)
+   * and counts as gone too (`kodel gate rerun` interrupted by the person).
+   */
+  async endInterruptedRerun(gate: string, stopped = false): Promise<boolean> {
+    const state = await this.o.store.read().catch(() => undefined);
+    const held = state?.active.find((v) => v.node === gate && v.phase === "human");
+    if (held?.rerun === undefined) return false;
+    const deadOwners = await this.deadOwners(state);
+    if (stopped) deadOwners.push(this.o.owners.self);
+    const decision = await this.apply({
+      type: "tick",
+      ...(deadOwners.length > 0 ? { deadOwners } : {}),
+      nodes: [gate],
+      endReruns: [gate],
+    });
+    if (!decision.ok) return false;
+    const after = decision.state.active.find((v) => v.node === gate && v.phase === "human");
+    return after !== undefined && after.rerun === undefined;
+  }
+
   // ── answers ─────────────────────────────────────────────────────────────
 
   /**
@@ -1137,6 +1166,17 @@ export class RunLoop {
     guard?: () => Promise<KodelError | undefined>;
   }): Promise<Decision> {
     const { node } = input;
+    // A re-run nobody runs any more is ended first; what it left unfinished failed, and an approval was decided on a
+    // view that did not show that, so it is refused with what to do. A send-back needs no such look.
+    if ((await this.endInterruptedRerun(node)) && input.decision === "approved") {
+      return {
+        ok: false,
+        error: new KodelError(
+          "GATE_RERUN_RUNNING",
+          `the re-run at "${node}" was interrupted (its process is gone or stopped answering); what it did not finish is marked failed: look at the results again, then decide`,
+        ),
+      };
+    }
     const recorded = await this.gateComments(node);
     const approved = input.decision === "approved";
     if (approved && recorded !== undefined && input.comments === undefined) {

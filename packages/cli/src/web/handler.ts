@@ -2033,7 +2033,12 @@ function projectRoutes(
         if (!body) return fail(400, "bad_request", "The request is not understood.");
         const asked = actions.get(body.flow);
         actions.delete(body.flow);
-        if (asked?.kind !== "rerun" || asked.device !== device.id || asked.runId !== runId) {
+        if (
+          asked?.kind !== "rerun" ||
+          asked.device !== device.id ||
+          asked.runId !== runId ||
+          clock() - asked.at > 30 * 60_000
+        ) {
           return fail(409, "not_checked", "Nothing was checked for this re-run; look again.");
         }
         const result = await rerun(runId, asked.ask, isLocal(device) ? "local" : undefined);

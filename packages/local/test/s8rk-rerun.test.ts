@@ -177,4 +177,93 @@ describe("s8rk a re-run at a gate, on the host", () => {
     expect((await records(host, run, "rerun_finished")).map((r) => r.passed)).toEqual([true]);
     expect((await run.decideHuman("final-approval", "approved")).ok).toBe(true);
   });
+
+  test("s8rk_interrupted_rerun_does_not_hold_the_gate", async () => {
+    const slow = parsePipeline(
+      yaml([
+        "name: s8rk-stuck",
+        "nodes:",
+        "  - slug: impl",
+        "    kind: agent",
+        "    prompt: write it",
+        "  - { slug: wait, kind: command, command: 'test ! -f slow.txt || sleep 30' }",
+        "  - { slug: final-approval, kind: human, prompt: ok? }",
+        "edges:",
+        "  - { from: impl, to: wait }",
+        "  - { from: wait, to: final-approval }",
+        "  - { from: wait, to: impl, when: failed }",
+        "  - { from: final-approval, to: impl, when: rejected }",
+      ]),
+    );
+    const { run } = await atGate(slow);
+    await writeFile(join(dir, "slow.txt"), "slow now\n");
+    expect((await run.rerun({ items: [{ node: "wait" }] })).ok).toBe(true);
+    // The process running the re-run dies (a `kodel gate rerun` stopped hard): its work stops, nothing is reported.
+    run.stop();
+    await run.settle();
+    // Another process, which sees the first one gone.
+    const owner = (await run.state()).active[0]?.owner;
+    expect(owner).toBeDefined();
+    const other = new LocalHost(slow, {
+      root: dir,
+      heartbeatMs: 0,
+      ownerId: "other-process",
+      isOwnerAlive: (o) => o !== owner,
+    });
+    const again = await other.open(run.runId);
+    started.push(again);
+    // The person's approval ends the re-run nobody runs and says so, instead of a refusal for good.
+    const first = await again.decideHuman("final-approval", "approved");
+    expect(first.ok).toBe(false);
+    if (!first.ok) {
+      expect(first.error.code).toBe("GATE_RERUN_RUNNING");
+      expect(first.error.message).toContain("was interrupted");
+    }
+    const state = await again.state();
+    expect(state.active[0]?.rerun).toBeUndefined();
+    const ended = (await other.store.readJournal(run.runId)).filter(
+      (r: JournalRecord) => r.event === "rerun_finished",
+    );
+    expect(ended.map((r) => [r.node, r.passed])).toEqual([["wait", false]]);
+    // The failed result is now shown to the person, who can decide past it.
+    const seen = await again.freshness();
+    expect(seen.state !== "no_repo" && seen.outdated.map((r) => [r.node, r.failed])).toEqual([
+      ["wait", true],
+    ]);
+    expect((await again.decideHuman("final-approval", "approved")).ok).toBe(true);
+  });
+
+  test("s8rk_new_rerun_ends_an_interrupted_one", async () => {
+    const slow = parsePipeline(
+      yaml([
+        "name: s8rk-stuck2",
+        "nodes:",
+        "  - slug: impl",
+        "    kind: agent",
+        "    prompt: write it",
+        "  - { slug: wait, kind: command, command: 'test ! -f slow.txt || sleep 30' }",
+        "  - { slug: final-approval, kind: human, prompt: ok? }",
+        "edges:",
+        "  - { from: impl, to: wait }",
+        "  - { from: wait, to: final-approval }",
+        "  - { from: wait, to: impl, when: failed }",
+        "  - { from: final-approval, to: impl, when: rejected }",
+      ]),
+    );
+    const { host, run } = await atGate(slow);
+    await writeFile(join(dir, "slow.txt"), "slow now\n");
+    expect((await run.rerun({ items: [{ node: "wait" }] })).ok).toBe(true);
+    // The person stops `kodel gate rerun`: this process's work stops and the re-run ends at once.
+    expect(await run.stopRerun("final-approval")).toBe(true);
+    await run.settle();
+    expect((await run.state()).active[0]?.rerun).toBeUndefined();
+    await rm(join(dir, "slow.txt"));
+    expect((await run.rerun({ items: [{ node: "wait" }] })).ok).toBe(true);
+    await run.waitForRest(30_000, "final-approval");
+    expect((await records(host, run, "rerun_finished")).map((r) => r.passed)).toEqual([
+      false,
+      true,
+    ]);
+    expect((await run.freshness()).state).toBe("fresh");
+  });
 });

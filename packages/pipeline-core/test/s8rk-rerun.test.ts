@@ -313,6 +313,64 @@ describe("s8rk a re-run at a gate", () => {
     expect(m.events("gate_decided").length).toBe(1);
   });
 
+  test("s8rk_interrupted_rerun_is_ended_when_the_person_acts", () => {
+    const m = atGate();
+    m.send({
+      type: "rerun_requested",
+      node: "final-approval",
+      items: [{ node: "verify" }, { node: "build" }],
+    });
+    m.send({ type: "heartbeat", node: "final-approval", attempt: 1, owner: "dead" });
+    // A live owner is left alone: nothing is ended.
+    m.send({ type: "tick", nodes: ["final-approval"], endReruns: ["final-approval"] });
+    expect(m.state().active[0]?.rerun).toBeDefined();
+    // Its owner is gone: the re-run ends, every unfinished item failed, and the gate is free again.
+    m.send({
+      type: "tick",
+      deadOwners: ["dead"],
+      nodes: ["final-approval"],
+      endReruns: ["final-approval"],
+    });
+    expect(m.state().active[0]?.rerun).toBeUndefined();
+    expect(m.events("rerun_finished").map((r) => [r.node, r.passed, r.reason])).toEqual([
+      ["verify", false, "the re-run was interrupted before it finished; run it again"],
+      ["build", false, "the re-run was interrupted before it finished; run it again"],
+    ]);
+    expect(rerunEffects(m)).toEqual([]);
+    // Both failed results are what the gate is now decided on; a new re-run is taken.
+    expect(outdatedResults(m.journal, T1).outdated.map((r) => [r.node, r.failed])).toEqual([
+      ["verify", true],
+      ["build", true],
+    ]);
+    m.send({ type: "rerun_requested", node: "final-approval", items: [{ node: "verify" }] });
+    expect(m.state().active[0]?.rerun?.round).toBe(2);
+  });
+
+  test("s8rk_late_result_of_another_round_is_dropped", () => {
+    const m = atGate();
+    m.send({ type: "rerun_requested", node: "final-approval", items: [{ node: "verify" }] });
+    m.send({ type: "heartbeat", node: "final-approval", attempt: 1, owner: "dead" });
+    m.send({
+      type: "tick",
+      deadOwners: ["dead"],
+      nodes: ["final-approval"],
+      endReruns: ["final-approval"],
+    });
+    m.send({ type: "rerun_requested", node: "final-approval", items: [{ node: "verify" }] });
+    // A straggler of round 1 is not round 2's result, nor one of another visit.
+    expect(m.tryOn(finished(0, { round: 1, visitId: m.state().active[0]?.visitId }))).toMatchObject(
+      { ok: true, noop: true },
+    );
+    expect(m.tryOn(finished(0, { round: 2, visitId: 999 }))).toMatchObject({
+      ok: true,
+      noop: true,
+    });
+    m.send(finished(0, { round: 2, visitId: m.state().active[0]?.visitId }));
+    expect(m.state().active[0]?.rerun).toBeUndefined();
+    const last = m.events("rerun_finished").at(-1);
+    expect([last?.passed, last?.step_attempt]).toEqual([true, 1]);
+  });
+
   test("s8rk_result_check_not_rerunnable", () => {
     const m = atGate();
     const refused = m.tryOn({
@@ -374,6 +432,21 @@ describe("s8rk what a re-run makes fresh", () => {
       ["verify", undefined],
       ["build", true],
     ]);
+  });
+
+  test("s8rk_rerun_result_keeps_the_step_attempt_and_an_unknown_tree", () => {
+    // A passing re-run of a result bound to the tree whose tree was not taken stays, as one that cannot be judged; the
+    // result stands for the step's attempt the record names, not the gate's.
+    const m = atGate();
+    m.send({ type: "rerun_requested", node: "final-approval", items: [{ node: "verify" }] });
+    m.send(finished(0, { tree: undefined, treeAfter: undefined }));
+    // A gate's attempt that differs from the step's: the record's own `step_attempt` is what counts.
+    const journal = m.journal.map((r) =>
+      r.event === "rerun_finished" ? { ...r, attempt: 7 } : r,
+    ) as JournalRecord[];
+    const found = outdatedResults(journal, T2);
+    expect(found.unknown.map((r) => [r.node, r.attempt, r.rerun])).toEqual([["verify", 1, true]]);
+    expect(found.fresh).toEqual([]);
   });
 
   test("s8rk_other_branches_wrote_during_the_rerun", () => {

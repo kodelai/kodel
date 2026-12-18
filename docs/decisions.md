@@ -92,7 +92,9 @@ waits for the result. Checks of the files (`command`, `diff`, `attachment`) and 
 they are now; a `result` check (the step's agent wrote it) does not, and is overridden or sent back. The gate is not
 decided while a re-run goes on (`GATE_RERUN_RUNNING`), by the person or by an agent. A passing re-run makes its result
 fresh; a failing one stays listed, and an approval past it takes a reason like an outdated one. `kodel wait` and the
-run's agent are woken when a re-run ends.
+run's agent are woken when a re-run ends. A re-run whose process is gone (Ctrl+C on `kodel gate rerun`, a node that
+restarted) does not hold the gate: the next decision or re-run ends it and marks what it did not finish failed; an
+approval made then is refused once, so the person sees those results first.
 
 ## Cancelling a run
 
