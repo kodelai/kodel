@@ -1655,8 +1655,9 @@ export function Rail(props: { items: RailItem[]; onGo: (step: RunStep) => void; 
   return (
     <div class="tf-rail" id="tf-rail">
       {props.items.map((r) => {
-        // A future step: Skip… marks it to be skipped when the run comes to it; a marked one reads Will skip.
-        const markable = props.skip !== undefined && r.todo;
+        // A future step: Skip… marks it to be skipped when the run comes to it. A marked step, a past one included
+        // (its next entry along a rework edge is skipped), reads Will skip and opens its mark with Undo.
+        const markable = props.skip !== undefined && (r.todo || r.skipMark !== undefined);
         const shown = open === r.key && props.skip !== undefined;
         return (
           <Fragment key={r.key}>
@@ -1692,6 +1693,7 @@ export function Rail(props: { items: RailItem[]; onGo: (step: RunStep) => void; 
                 at={props.skip}
                 nameOf={(slug) => props.items.find((i) => i.step.slug === slug)?.label ?? slug}
                 onClose={() => setOpen(undefined)}
+                onGo={r.todo ? undefined : () => props.onGo(r.step)}
               />
             ) : null}
           </Fragment>
@@ -1721,6 +1723,8 @@ function RailSkipMenu(props: {
   /** A step's name on the rail, by its slug. */
   nameOf: (slug: string) => string;
   onClose: () => void;
+  /** A marked step that has run: open its last attempt. */
+  onGo?: () => void;
 }) {
   const api = useClient();
   const { item, at } = props;
@@ -1789,6 +1793,11 @@ function RailSkipMenu(props: {
           <button type="button" class="ws-btn" disabled={busy} onClick={props.onClose}>
             Close
           </button>
+          {props.onGo !== undefined ? (
+            <button type="button" class="ws-btn" disabled={busy} onClick={props.onGo}>
+              Open step
+            </button>
+          ) : null}
           <button
             type="button"
             class="ws-btn primary"

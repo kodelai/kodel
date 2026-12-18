@@ -4747,6 +4747,8 @@ class Machine {
       ...(cleared === undefined ? {} : { session: cleared.id ?? cleared.name }),
       ...sourceMark(event.source, this.caps),
     });
+    // The skip at the pause did what a mark on this step was for: the mark goes, so a later entry runs the step.
+    this.clearSkipMark(plan.node, "skipped_at_pause");
     this.route(node, plan.label, false);
   }
 
@@ -4771,10 +4773,10 @@ class Machine {
     });
   }
 
-  /** A mark to skip `node` goes: a person lifted it, or the node left the pipeline. */
+  /** A mark to skip `node` goes: a person lifted it, the node left the pipeline, or it was skipped at a pause. */
   private clearSkipMark(
     node: string,
-    why: "person" | "node_removed" | "not_skippable",
+    why: "person" | "node_removed" | "not_skippable" | "skipped_at_pause",
     source?: DecidedVia,
   ) {
     if (why === "person" && this.ended)

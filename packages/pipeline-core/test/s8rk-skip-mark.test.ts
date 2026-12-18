@@ -261,6 +261,67 @@ describe("s8rk: a mark lifted", () => {
     expect(events(h.journal, "node_skipped")).toHaveLength(0);
   });
 
+  test("s8rk_skip_mark_used_by_skip_at_pause", () => {
+    // Skipped at a pause before the run came to it: that skip uses the mark up, so a later entry runs the step.
+    const h = drive(LINE);
+    h.must({ type: "stop_after_step", reason: "hold" });
+    h.must(done("build"));
+    h.must(mark("test"));
+    h.must({ type: "skip", node: "test", reason: "skip it now" });
+    expect(h.state.skipMarks).toBeUndefined();
+    expect(events(h.journal, "skip_cleared")).toEqual([
+      expect.objectContaining({ node: "test", why: "skipped_at_pause" }),
+    ]);
+    expect(events(h.journal, "node_skipped")).toEqual([
+      expect.objectContaining({ node: "test", when: "pause" }),
+    ]);
+    // The stop holds after the skipped step too; resumed, the run goes on to the gate, which sends it back.
+    h.must({ type: "resume" });
+    expect(h.state.active.map((v) => v.node)).toEqual(["gate"]);
+    h.must(gate("rejected"));
+    h.must(done("build", 2));
+    expect(entered(h.journal, "test")).toBe(1);
+    expect(events(h.journal, "node_skipped")).toHaveLength(1);
+  });
+
+  test("s8rk_skip_mark_goes_when_step_cannot_be_skipped", () => {
+    // An accepted change makes the marked step a gate: the mark goes when the run comes to it, and the step runs.
+    const h = drive(LINE);
+    h.must(mark("test"));
+    const GATED = parsePipeline(
+      yaml([
+        "name: line",
+        "nodes:",
+        "  - { slug: build, kind: agent, prompt: build it }",
+        "  - { slug: test, kind: human, prompt: tested? }",
+        "  - { slug: gate, kind: human, prompt: ok? }",
+        "  - { slug: ship, kind: agent, prompt: ship it }",
+        "edges:",
+        "  - { from: build, to: test }",
+        "  - { from: test, to: gate }",
+        "  - { from: test, to: build, when: rejected }",
+        "  - { from: gate, to: ship }",
+        "  - { from: gate, to: build, when: rejected }",
+      ]),
+    );
+    const accepted = decide(
+      GATED,
+      h.state,
+      { type: "pipeline_accepted", from: "h", to: "h2", source: "file", before: LINE },
+      2_000,
+    );
+    if (!accepted.ok) throw accepted.error;
+    expect(accepted.state.skipMarks?.map((m) => m.node)).toEqual(["test"]);
+    const entry = decide(GATED, accepted.state, done("build"), 3_000);
+    if (!entry.ok) throw entry.error;
+    expect(entry.state.skipMarks).toBeUndefined();
+    expect(entry.journal.filter((r) => r.event === "skip_cleared")).toEqual([
+      expect.objectContaining({ node: "test", why: "not_skippable" }),
+    ]);
+    expect(entry.journal.filter((r) => r.event === "node_skipped")).toHaveLength(0);
+    expect(entry.state.active.map((v) => v.node)).toEqual(["test"]);
+  });
+
   test("s8rk_skip_mark_goes_with_removed_node", () => {
     const h = drive(NOTES);
     h.must(mark("notes"));

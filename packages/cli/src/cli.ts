@@ -528,8 +528,11 @@ async function watchRun(
   const look = async () => {
     const resumed = (await run.journal()).reduce(
       // A skip lifts a pause as a resume does, and may leave the run paused at the same step again (a stop mark).
+      // A step skipped by its mark when the run came to it lifted no pause: it decides nothing.
       (last, r) =>
-        r.event === "run_resumed" || r.event === "node_skipped" ? Math.max(last, r.seq) : last,
+        r.event === "run_resumed" || (r.event === "node_skipped" && r.when !== "marked")
+          ? Math.max(last, r.seq)
+          : last,
       0,
     );
     const step = await run.inspect();

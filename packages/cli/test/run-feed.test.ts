@@ -1011,7 +1011,11 @@ describe("s8rk: a step marked to be skipped, on the rail", () => {
     const state = stateOf({
       status: "running",
       finishedAt: undefined,
-      skipMarks: [{ node: "docs", reason: "one-line fix", at: T0 }],
+      skipMarks: [
+        { node: "docs", reason: "one-line fix", at: T0 },
+        // A step that passed, marked for its next entry along a rework edge.
+        { node: "plan", reason: "plan stands", at: T0 },
+      ],
       nodes: {
         ...base.nodes,
         notes: {
@@ -1037,6 +1041,14 @@ describe("s8rk: a step marked to be skipped, on the rail", () => {
     expect(rail.find((r) => r.step.slug === "notes")).toMatchObject({
       todo: false,
       meta: "skipped",
+    });
+    expect(answer.run.steps.find((s) => s.slug === "plan")).toMatchObject({
+      status: "passed",
+      skipMark: { reason: "plan stands" },
+    });
+    expect(rail.find((r) => r.step.slug === "plan")).toMatchObject({
+      todo: false,
+      skipMark: "plan stands",
     });
   });
 });
