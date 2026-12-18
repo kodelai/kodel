@@ -475,6 +475,13 @@ that takes no trees (no repository, a host without `EffectExecutor.tree`) writes
   skip is never an agent's. No `run_resumed` is written for the pause it lifts.
 - The state's `NodeRun.status` is `skipped` and its `outcome` the label it was routed by; the pause is gone and an
   open visit of the step is closed with no verdict.
+- `skip_marked` (`node`, `reason`, `label`, `next`, `decided_via?`): a person marked a step to be skipped on its next
+  entry; the state keeps it in `RunState.skipMarks` (`node`, `reason`, `at`, `via?`). `skip_cleared` (`node`, `why`:
+  `person`, `node_removed`, `not_skippable` or `skipped_at_pause`, `decided_via?`): the mark went without a skip of its
+  own (`skipped_at_pause`: the step was skipped at a pause before the run came to it, and that skip used the mark up).
+- `node_skipped` with `when: "marked"` (`node`, `reason`, `from`: the step whose route led into it, `label`, `fork?`,
+  `branch?`, `decided_via?`): the run came to a marked step; it did not start (no `attempt`, no `node_entered`) and the
+  mark is gone from `skipMarks`.
 
 Format 3 is amended in place (rule 5); the codec keeps what it does not know, and no format feature is needed.
 

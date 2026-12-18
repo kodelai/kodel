@@ -6,9 +6,13 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { SkipCheck } from "@kodel-ai/local";
+import type { SkipCheck, SkipMarkCheck } from "@kodel-ai/local";
 import type { RunSkipView } from "@kodel-ai/node-client";
-import { runSkipCheckSchema, runSkipSchema } from "@kodel-ai/node-client/contract-check";
+import {
+  runSkipCheckSchema,
+  runSkipMarkCheckSchema,
+  runSkipSchema,
+} from "@kodel-ai/node-client/contract-check";
 import type { SkipAsk } from "../src/skip-run";
 import { DeviceStore } from "../src/web/devices";
 import {
@@ -61,6 +65,7 @@ const PLAN: SkipCheck = {
 };
 
 async function setup(skippable = true) {
+  const marks: { runId: string; node: string; change: unknown; source?: string }[] = [];
   const asked: SkipAsk[] = [];
   const skipped: { runId: string; node: string; reason: string; source?: string }[] = [];
   const api: WebApi = {
@@ -102,6 +107,43 @@ async function setup(skippable = true) {
             skipped.push({ runId, node, reason, ...(source === undefined ? {} : { source }) });
             return { status: "skipped", run_id: runId, node };
           },
+          skipMarkCheck: async (
+            runId: string,
+            node: string,
+          ): Promise<SkipMarkCheck | undefined> => {
+            if (runId !== "r_1") return undefined;
+            const dependents = { attachments: [], readers: [] };
+            if (node === "gate") {
+              return {
+                ok: false,
+                node,
+                marked: [],
+                dependents,
+                error: {
+                  code: "INVALID_ARGUMENTS",
+                  message: "a step of kind human cannot be skipped",
+                },
+              };
+            }
+            return {
+              ok: true,
+              node,
+              marked: [],
+              dependents,
+              label: "passed",
+              next: "gate",
+              already: false,
+            };
+          },
+          skipMark: async (
+            runId: string,
+            node: string,
+            change: { mark: string } | { clear: true },
+            source?: string,
+          ): Promise<RunSkipView> => {
+            marks.push({ runId, node, change, ...(source === undefined ? {} : { source }) });
+            return { status: "mark" in change ? "marked" : "cleared", run_id: runId, node };
+          },
         }
       : {}),
   };
@@ -124,7 +166,7 @@ async function setup(skippable = true) {
   const skip = (cookie: string, runId: string, body: unknown) =>
     handler.handle(request("POST", at("p", `/runs/${runId}/skip`), cookie, body));
   const me = (cookie: string) => handler.handle(request("GET", at("p", "/me"), cookie));
-  return { asked, skipped, audit, pair, check, skip, me };
+  return { asked, skipped, marks, audit, pair, check, skip, me };
 }
 
 describe("s8rk: a skip from the window", () => {
@@ -196,5 +238,46 @@ describe("s8rk: a skip from the window", () => {
     expect(bodyOf(await off.me(other)).canSkip).toBe(false);
     expect((await off.check(other, "r_1", { node: "plan" })).status).toBe(403);
     expect((await off.skip(other, "r_1", { flow: 1, reason: "x" })).status).toBe(403);
+  });
+});
+
+describe("s8rk: a skip in advance from the window", () => {
+  test("s8rk_web_skip_mark_and_clear", async () => {
+    const t = await setup();
+    const phone = await t.pair("phone");
+    expect(bodyOf(await t.me(phone)).canMarkSkip).toBe(true);
+    const checked = bodyOf(await t.check(phone, "r_1", { node: "build", mark: true })).check;
+    expect(runSkipMarkCheckSchema.safeParse(checked).success).toBe(true);
+    expect(checked).toMatchObject({ ok: true, node: "build", next: "gate" });
+    const { flow } = checked as { flow: number };
+    // A mark without a step is not understood.
+    expect((await t.check(phone, "r_1", { pause: "build", mark: true })).status).toBe(400);
+    const refused = bodyOf(await t.check(phone, "r_1", { node: "gate", mark: true })).check;
+    expect(runSkipMarkCheckSchema.safeParse(refused).success).toBe(true);
+    expect(refused).not.toHaveProperty("flow");
+
+    const marked = bodyOf(await t.skip(phone, "r_1", { flow, reason: "one-line fix" })).result;
+    expect(runSkipSchema.safeParse(marked).success).toBe(true);
+    expect(marked).toEqual({ status: "marked", run_id: "r_1", node: "build" });
+    // The flow was a mark's: nothing was skipped at a pause.
+    expect(t.skipped).toEqual([]);
+    expect((await t.skip(phone, "r_1", { flow, reason: "again" })).status).toBe(409);
+
+    const cleared = bodyOf(await t.skip(phone, "r_1", { node: "build", clear: true })).result;
+    expect(runSkipSchema.safeParse(cleared).success).toBe(true);
+    expect(cleared).toEqual({ status: "cleared", run_id: "r_1", node: "build" });
+    expect(t.marks).toEqual([
+      { runId: "r_1", node: "build", change: { mark: "one-line fix" } },
+      { runId: "r_1", node: "build", change: { clear: true } },
+    ]);
+    expect(
+      t.audit.some((l) => l.includes("marked build to skip in r_1 (reason: one-line fix)")),
+    ).toBe(true);
+    expect(t.audit.some((l) => l.includes("lifted the mark to skip build in r_1"))).toBe(true);
+
+    const off = await setup(false);
+    const other = await off.pair("phone");
+    expect(bodyOf(await off.me(other)).canMarkSkip).toBe(false);
+    expect((await off.check(other, "r_1", { node: "build", mark: true })).status).toBe(403);
   });
 });

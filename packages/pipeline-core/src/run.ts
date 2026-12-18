@@ -71,7 +71,7 @@ import {
   routeLabel,
 } from "./registry";
 import { renderContextOf, renderDeep, renderTemplate } from "./render";
-import { planSkip, skipReason } from "./skip";
+import { planSkip, planSkipMark, skipEdgeOf, skipReason } from "./skip";
 import { runSlug } from "./slug";
 import { TASK_LIMITS } from "./tasks";
 import {
@@ -595,6 +595,11 @@ export interface RunState {
    * step that settles pauses the run with a `stop` pause instead, until `resume` lifts the mark.
    */
   stopAfterStep?: StopMark;
+  /**
+   * Steps a person marked to skip on their next entry (TASK-S8RK, `skip_marked`): such a step does not start, it
+   * closes as `skipped` and the run goes on by its edge; the mark is used up. Absent when there is none.
+   */
+  skipMarks?: SkipMark[];
   /** Every time a fork fired, by instance id, in order; absent until the first fork. */
   forks?: Record<string, ForkState>;
   nextVisitId: number;
@@ -694,6 +699,15 @@ export interface StopMark {
   at: number;
   /** Why, in a few words (a move of the project, a change of executor); absent for a person's own stop. */
   reason?: string;
+}
+
+/** A step marked to be skipped on its next entry (`RunState.skipMarks`). */
+export interface SkipMark {
+  node: string;
+  reason: string;
+  at: number;
+  /** Where the person marked it from, when the format keeps it. */
+  via?: DecidedVia;
 }
 
 /** The longest reason a stop mark keeps. */
@@ -1309,6 +1323,14 @@ export type RunEvent =
    * may). Neither a failure nor a pass. `engineSession: "cleared"` as with `resume`. Never an agent's tool.
    */
   | { type: "skip"; node: string; reason: string; engineSession?: "cleared"; source?: DecidedVia }
+  /**
+   * A person marks a step to be skipped on its next entry (TASK-S8RK, `kodel run skip --mark`): when the run comes to
+   * it, it does not start, closes as `skipped` and the run goes on by its edge; the mark is used up. Refused for a step
+   * that may not be skipped (`planSkipMark`). A step marked already is a repeat. Never an agent's tool.
+   */
+  | { type: "skip_mark"; node: string; reason: string; source?: DecidedVia }
+  /** A person lifts a mark to skip a step (`kodel run skip --clear`); a step not marked is a repeat. */
+  | { type: "skip_clear"; node: string; source?: DecidedVia }
   /**
    * The host that starts engine sessions found a session visit with no open record (a person's command
    * entered it, or an earlier record was cleared): the record is written and the start issued now. Not
@@ -2476,6 +2498,8 @@ class Machine {
   private proceed(route: BlockedRoute) {
     const fromRun = this.run(route.from);
     const pauseFields = route.fork === undefined ? {} : { fork: route.fork };
+    // A step marked to be skipped goes first: it does not start, and a stop mark then stops after it.
+    if (this.skipMarked(route)) return;
     if (this.s.stopAfterStep !== undefined) {
       // Marked to stop after the step: the route is kept, whole (a held-back fork with its heads),
       // and taken by `resume`.
@@ -2967,6 +2991,8 @@ class Machine {
     }
     if (event.type === "stop_after_step") return this.markStop(event);
     if (event.type === "skip") return this.skip(event);
+    if (event.type === "skip_mark") return this.markSkip(event);
+    if (event.type === "skip_clear") return this.clearSkipMark(event.node, "person", event.source);
     if (event.type === "gate_turn_started") return this.gateTurnStarted(event);
     if (event.type === "gate_turn") return this.gateTurn(event);
     if (event.type === "rerun_requested") return this.rerunRequested(event);
@@ -4756,6 +4782,7 @@ class Machine {
         };
       } else if (changes.includes("removed")) {
         this.run(slug).removed = true;
+        this.clearSkipMark(slug, "node_removed");
       }
     }
     this.s.specHash = event.to;
@@ -5226,7 +5253,105 @@ class Machine {
       ...(cleared === undefined ? {} : { session: cleared.id ?? cleared.name }),
       ...sourceMark(event.source, this.caps),
     });
+    // The skip at the pause did what a mark on this step was for: the mark goes, so a later entry runs the step.
+    this.clearSkipMark(plan.node, "skipped_at_pause");
     this.route(node, plan.label, false);
+  }
+
+  /** A person marks a step to be skipped on its next entry; see the `skip_mark` event. */
+  private markSkip(event: Extract<RunEvent, { type: "skip_mark" }>) {
+    if (this.ended) throw fail("NODE_NOT_RUNNING", `the run is ${this.s.status}`);
+    if (this.s.skipMarks?.some((m) => m.node === event.node)) throw new Repeat();
+    const reason = skipReason(event.reason);
+    const planned = planSkipMark(this.s, this.spec, this.registry, event.node);
+    if (!planned.ok) throw planned.error;
+    const via = event.source !== undefined && this.caps.decisionSource ? event.source : undefined;
+    this.s.skipMarks = [
+      ...(this.s.skipMarks ?? []),
+      { node: event.node, reason, at: this.now, ...(via === undefined ? {} : { via }) },
+    ];
+    this.log("skip_marked", {
+      node: event.node,
+      reason,
+      label: planned.plan.label,
+      next: planned.plan.next,
+      ...sourceMark(event.source, this.caps),
+    });
+  }
+
+  /** A mark to skip `node` goes: a person lifted it, the node left the pipeline, or it was skipped at a pause. */
+  private clearSkipMark(
+    node: string,
+    why: "person" | "node_removed" | "not_skippable" | "skipped_at_pause",
+    source?: DecidedVia,
+  ) {
+    if (why === "person" && this.ended)
+      throw fail("NODE_NOT_RUNNING", `the run is ${this.s.status}`);
+    const marks = this.s.skipMarks ?? [];
+    if (!marks.some((m) => m.node === node)) {
+      if (why === "person") throw new Repeat();
+      return;
+    }
+    const left = marks.filter((m) => m.node !== node);
+    if (left.length === 0) delete this.s.skipMarks;
+    else this.s.skipMarks = left;
+    this.log("skip_cleared", { node, why, ...sourceMark(source, this.caps) });
+  }
+
+  /**
+   * The route leads into a step marked to be skipped: the step does not start, it closes as `skipped` and the run goes
+   * on by its edge (`node_skipped`, `when: "marked"`); the mark is used up, so a later entry runs the step. A step
+   * that can no longer be skipped (its pipeline changed) loses the mark and starts. False when nothing was skipped.
+   */
+  private skipMarked(route: BlockedRoute): boolean {
+    const mark = this.s.skipMarks?.find((m) => m.node === route.to);
+    if (mark === undefined) return false;
+    // A fork held back, a route into a join and a step that goes again on itself are not an entry a mark takes.
+    if (route.heads !== undefined || route.join !== undefined || route.to === route.from) {
+      return false;
+    }
+    // A step that failed too often in a row pauses the run before its route is taken, whatever comes next.
+    const from = this.nodes.get(route.from);
+    const fromRun = this.run(route.from);
+    if (
+      from !== undefined &&
+      fromRun.status === "failed" &&
+      this.handler(from).automaticFailures &&
+      fromRun.consecutiveFailures >= from.max_consecutive_failures
+    ) {
+      return false;
+    }
+    const node = this.nodes.get(route.to);
+    if (node === undefined) return false;
+    const edge = skipEdgeOf(this.spec, this.registry, node);
+    if (this.registry.node(node.kind)?.skippable !== true || node.join !== undefined || !edge.ok) {
+      this.clearSkipMark(route.to, "not_skippable");
+      return false;
+    }
+    const left = (this.s.skipMarks ?? []).filter((m) => m !== mark);
+    if (left.length === 0) delete this.s.skipMarks;
+    else this.s.skipMarks = left;
+    const run = this.run(route.to);
+    if (route.fork !== undefined) run.fork = route.fork;
+    else delete run.fork;
+    run.status = "skipped";
+    run.outcome = edge.label;
+    run.consecutiveFailures = 0;
+    delete run.lastFailure;
+    delete run.lastFailures;
+    delete run.declared;
+    delete run.claim;
+    this.log("node_skipped", {
+      node: route.to,
+      reason: mark.reason,
+      when: "marked",
+      from: route.from,
+      label: edge.label,
+      ...this.forkFields(route.fork),
+      ...sourceMark(mark.via, this.caps),
+    });
+    this.route(node, edge.label, false);
+    return true;
   }
 
   /** The person's message at a waiting gate went to the agent; see the `gate_turn_started` event. */

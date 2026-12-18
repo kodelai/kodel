@@ -1016,3 +1016,57 @@ describe("run_feed the node's routes", () => {
     }
   });
 });
+
+describe("s8rk: a step marked to be skipped, on the rail", () => {
+  test("s8rk_rail_reads_skip_marks", () => {
+    const first = SPEC.nodes[0];
+    if (first === undefined) throw new Error("no node");
+    const spec = {
+      ...SPEC,
+      nodes: [...SPEC.nodes, { ...first, slug: "docs" }, { ...first, slug: "notes" }],
+    };
+    const base = stateOf({ status: "running", finishedAt: undefined });
+    const state = stateOf({
+      status: "running",
+      finishedAt: undefined,
+      skipMarks: [
+        { node: "docs", reason: "one-line fix", at: T0 },
+        // A step that passed, marked for its next entry along a rework edge.
+        { node: "plan", reason: "plan stands", at: T0 },
+      ],
+      nodes: {
+        ...base.nodes,
+        notes: {
+          slug: "notes",
+          status: "skipped",
+          outcome: "passed",
+          attempt: 0,
+          consecutiveFailures: 0,
+          extraAttempts: 0,
+          visitId: 0,
+        },
+      },
+    });
+    const { answer } = buildRunFeed(inputOf({ spec, state }));
+    const docs = answer.run.steps.find((s) => s.slug === "docs");
+    expect(docs).toMatchObject({ status: "pending", skipMark: { reason: "one-line fix" } });
+    expect(answer.run.steps.find((s) => s.slug === "notes")?.status).toBe("skipped");
+    const rail = railOf(answer.run, T0);
+    expect(rail.find((r) => r.step.slug === "docs")).toMatchObject({
+      todo: true,
+      skipMark: "one-line fix",
+    });
+    expect(rail.find((r) => r.step.slug === "notes")).toMatchObject({
+      todo: false,
+      meta: "skipped",
+    });
+    expect(answer.run.steps.find((s) => s.slug === "plan")).toMatchObject({
+      status: "passed",
+      skipMark: { reason: "plan stands" },
+    });
+    expect(rail.find((r) => r.step.slug === "plan")).toMatchObject({
+      todo: false,
+      skipMark: "plan stands",
+    });
+  });
+});

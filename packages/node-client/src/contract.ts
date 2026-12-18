@@ -973,6 +973,8 @@ export interface Me {
   canStopRun?: boolean;
   /** Skip a step at a pause (`kodel run skip`, TASK-S8RK): off in the demo and where the server writes nothing. */
   canSkip?: boolean;
+  /** Mark a step to be skipped on its next entry (`kodel run skip --mark`, TASK-S8RK step 6). */
+  canMarkSkip?: boolean;
   /** Tie a run made without a task to one afterwards (`kodel run link`, TS5): off where nothing is written. */
   canLinkTask?: boolean;
   /** Accept the state of a run changed outside kodel, as `kodel ack` does: off where nothing is written. */
@@ -1048,7 +1050,28 @@ export type RunSkipCheckView =
 /** What a skip did (`POST R/skip`). */
 export type RunSkipView =
   | { status: "skipped"; run_id: string; node: string }
+  /** A step marked to be skipped on its next entry, or its mark lifted (step 6); `noop` when nothing changed. */
+  | { status: "marked" | "cleared"; run_id: string; node: string; noop?: true }
   | { status: "refused"; code: string; reason: string };
+
+/**
+ * What a mark to skip a step in advance would do (TASK-S8RK, `POST R/skip/check` with `mark: true`), shown before the
+ * person confirms: where the run goes instead, and what later in the pipeline stands on the step.
+ */
+export type RunSkipMarkCheckView =
+  | {
+      ok: true;
+      node: string;
+      /** The outcome the step is routed by. */
+      label: string;
+      /** The step the run goes on to instead. */
+      next: string;
+      attachments: string[];
+      readers: { node: string; reads: string[] }[];
+      /** The flow the mark itself names (`POST R/skip`). */
+      flow: number;
+    }
+  | { ok: false; node: string; code: string; reason: string };
 
 export type RunStopView =
   | { status: "marked" | "stopped" | "already"; run_id: string; at: string[] }

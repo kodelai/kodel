@@ -117,6 +117,8 @@ function decisionRecord(record: JournalRecord): DecisionMark | undefined {
       return { ...base, kind: "pause", node: text(record.node) ?? "?", outcome: "resumed" };
     // A person skipped a step at a pause (TASK-S8RK): the run goes on, as after a resume.
     case "node_skipped": {
+      // A step marked in advance was skipped as the run came to it: that wakes nobody, the run went on by itself.
+      if (record.when === "marked") return undefined;
       const reason = text(record.reason);
       return {
         ...base,

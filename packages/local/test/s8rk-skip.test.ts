@@ -108,4 +108,52 @@ describe("s8rk: a skip on a real store", () => {
     expect("waiting" in next && next.waiting.reason).toBe("gate");
     host.stop();
   });
+
+  test("s8rk_skip_marked_in_advance_on_a_real_store", async () => {
+    const host = new LocalPipelineHost({ root, heartbeatMs: 0, integrityDir: join(tmp, "i") });
+    const started = await host.start({ pipeline: "plan", task: "mark the build", restart: false });
+    const run = await host.open(started.run.runId);
+    if (run === undefined) throw new Error("the run cannot be opened");
+    await run.nextStep({ serve: {} });
+
+    // The step being worked cannot be marked; the gate cannot either.
+    const working = await run.skipMarkCheck("plan");
+    expect(working.ok).toBe(false);
+    if (!working.ok) expect(working.error.message).toContain("being worked now");
+    expect((await run.skipMarkCheck("gate")).ok).toBe(false);
+
+    const check = await run.skipMarkCheck("build");
+    expect(check).toEqual({
+      ok: true,
+      node: "build",
+      marked: [],
+      label: "passed",
+      next: "gate",
+      already: false,
+      dependents: { attachments: [], readers: [] },
+    });
+    const secret = await run.markSkip("build", `use ghp_${"a".repeat(36)}`, "local");
+    expect(secret.ok).toBe(false);
+    expect((await run.markSkip("build", "one-line fix", "local")).ok).toBe(true);
+    expect((await run.state()).skipMarks).toMatchObject([
+      { node: "build", reason: "one-line fix", via: "local" },
+    ]);
+    expect(
+      (await run.skipMarkCheck("build")).ok && (await run.skipMarkCheck("build")),
+    ).toMatchObject({
+      already: true,
+      marked: ["build"],
+    });
+    // Lifted and set again: what the journal keeps.
+    expect((await run.clearSkipMark("build", "local")).ok).toBe(true);
+    expect((await run.state()).skipMarks).toBeUndefined();
+    expect((await run.markSkip("build", "one-line fix", "local")).ok).toBe(true);
+    host.stop();
+    const journal = await run.journal();
+    expect(journal.filter((r) => r.event.startsWith("skip_"))).toMatchObject([
+      { event: "skip_marked", node: "build", next: "gate", decided_via: "local" },
+      { event: "skip_cleared", node: "build", why: "person", decided_via: "local" },
+      { event: "skip_marked", node: "build" },
+    ]);
+  });
 });
