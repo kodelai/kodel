@@ -1,0 +1,182 @@
+/**
+ * What became outdated (TASK-S8RK, step 1). Every result of a check bound to the working tree and of a command step
+ * carries the tree it ran on, and the checks phase it belongs to ends with the tree it left (`checks_settled`). A
+ * result is outdated when the tree now is not the tree of its phase (D-13): a check that writes files itself (a
+ * coverage report, test snapshots) does not outdate itself or its neighbours, since the phase's tree already holds
+ * what it wrote. Any change outdates every result bound to the tree (D-7). A result of a check bound to an attachment
+ * is outdated when a later version of that attachment was written; one bound to a commit, or to nothing, never is
+ * here. Pure: the caller takes the tree, the journal says the rest.
+ */
+import { attachmentRecordOf } from "./attachments";
+import { isTreeId } from "./changes";
+import type { JournalRecord } from "./run";
+
+/** The version of an attachment a check judged (`check_finished.attachment`). */
+export interface AttachmentStamp {
+  name: string;
+  version: number;
+  sha256: string;
+}
+
+const HEX64 = /^[0-9a-f]{64}$/;
+const NAME_MAX = 200;
+
+/** The stamp as the journal may hold it, or nothing for a value that is not one. */
+export function cleanAttachmentStamp(value: unknown): AttachmentStamp | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { name, version, sha256 } = value as Record<string, unknown>;
+  if (typeof name !== "string" || name.length === 0 || name.length > NAME_MAX) return undefined;
+  if (typeof version !== "number" || !Number.isInteger(version) || version < 1) return undefined;
+  if (typeof sha256 !== "string" || !HEX64.test(sha256)) return undefined;
+  return { name, version, sha256 };
+}
+
+/** One result whose freshness was looked at: a check of a step, or the work of a command step (no `index`). */
+export interface ResultRef {
+  node: string;
+  attempt: number;
+  /** The check's place among the node's checks; absent for the work of a command step. */
+  index?: number;
+  kind?: string;
+  check_id?: string;
+  params_hash?: string;
+  bound: "tree" | "attachment";
+  /** What it stands on: the tree of its phase, or `<name>@<version>` of the attachment it judged. */
+  ranOn?: string;
+}
+
+export interface OutdatedReport {
+  /** Results whose tree or attachment changed since; oldest first. */
+  outdated: ResultRef[];
+  /** Results of a phase whose tree the host could not take: whether they are outdated cannot be told. */
+  unknown: ResultRef[];
+  fresh: ResultRef[];
+}
+
+interface Entry {
+  ref: ResultRef;
+  /** The visit the result belongs to, for its `checks_settled`. */
+  visit: string;
+  /** For a result bound to the tree: the tree of its phase once the phase ended (`null`: not taken). */
+  phase?: string | null;
+  settled: boolean;
+  stamp?: AttachmentStamp;
+}
+
+const visitKey = (node: string, attempt: number) => `${node}#${attempt}`;
+
+/**
+ * The latest result of each check of each step, and of each command step, sorted by whether it is outdated against
+ * `currentTree`. A step entered again leaves its earlier results behind; a result whose phase has not ended yet is
+ * left out (it is not a result the run stands on yet).
+ */
+export function outdatedResults(
+  journal: readonly JournalRecord[],
+  currentTree: string,
+): OutdatedReport {
+  const latest = new Map<string, Entry>();
+  const attachments = new Map<string, { version: number; sha256: string }>();
+  for (const record of journal) {
+    const node = record.node;
+    const attempt = record.attempt;
+    switch (record.event) {
+      case "node_entered": {
+        if (typeof node !== "string") break;
+        for (const [key, entry] of latest) if (entry.ref.node === node) latest.delete(key);
+        break;
+      }
+      case "attachment_written": {
+        const version = attachmentRecordOf(record);
+        if (version === undefined) break;
+        const known = attachments.get(version.name);
+        if (known === undefined || version.version > known.version)
+          attachments.set(version.name, { version: version.version, sha256: version.sha256 });
+        break;
+      }
+      case "check_finished":
+      case "command_finished": {
+        if (typeof node !== "string" || typeof attempt !== "number") break;
+        const check = record.event === "check_finished";
+        const index = typeof record.index === "number" ? record.index : undefined;
+        if (check && index === undefined) break;
+        const checkId = typeof record.check_id === "string" ? record.check_id : undefined;
+        const key = check ? `${node}|${checkId ?? `#${index}`}` : `${node}|work`;
+        const stamp = check ? cleanAttachmentStamp(record.attachment) : undefined;
+        const base = {
+          node,
+          attempt,
+          ...(check ? { index } : {}),
+          ...(typeof record.kind === "string" ? { kind: record.kind } : {}),
+          ...(checkId === undefined ? {} : { check_id: checkId }),
+          ...(typeof record.params_hash === "string" ? { params_hash: record.params_hash } : {}),
+        };
+        // Set anew, so the list keeps the order the results came in.
+        latest.delete(key);
+        if (stamp !== undefined) {
+          latest.set(key, {
+            ref: { ...base, bound: "attachment", ranOn: `${stamp.name}@${stamp.version}` },
+            visit: visitKey(node, attempt),
+            settled: true,
+            stamp,
+          });
+        } else if ("tree" in record) {
+          latest.set(key, {
+            ref: { ...base, bound: "tree" },
+            visit: visitKey(node, attempt),
+            settled: false,
+          });
+        }
+        // Otherwise bound to a commit or to nothing: it only takes the place of an earlier result of the check.
+        break;
+      }
+      case "checks_settled": {
+        if (typeof node !== "string" || typeof attempt !== "number") break;
+        const tree = isTreeId(record.tree) ? record.tree : null;
+        const visit = visitKey(node, attempt);
+        for (const [key, entry] of latest) {
+          if (entry.visit !== visit || entry.ref.bound !== "tree") continue;
+          if (entry.settled) {
+            // A check of an earlier phase of this visit whose tree could not be taken, left out when the checks ran
+            // again (a check in rounds the person accepted or the author stopped): the newer phase takes its place,
+            // so one failed snapshot does not keep the step unknown. A result of an earlier phase with a tree keeps
+            // it: judged against that tree, it fails closed.
+            if (entry.phase === null && entry.ref.index !== undefined) latest.delete(key);
+            continue;
+          }
+          entry.settled = true;
+          entry.phase = tree;
+        }
+        break;
+      }
+      case "checks_rerun": {
+        // The checks of the visit run again from the first: what they gave before is not what the phase ends with.
+        if (typeof node !== "string" || typeof attempt !== "number") break;
+        const visit = visitKey(node, attempt);
+        for (const [key, entry] of latest) {
+          if (entry.visit === visit && entry.ref.bound === "tree" && !entry.settled)
+            latest.delete(key);
+        }
+        break;
+      }
+    }
+  }
+  const out: OutdatedReport = { outdated: [], unknown: [], fresh: [] };
+  for (const entry of latest.values()) {
+    if (!entry.settled) continue;
+    if (entry.stamp !== undefined) {
+      const now = attachments.get(entry.stamp.name);
+      const same =
+        now === undefined ||
+        (now.version === entry.stamp.version && now.sha256 === entry.stamp.sha256);
+      (same ? out.fresh : out.outdated).push(entry.ref);
+      continue;
+    }
+    if (typeof entry.phase !== "string") {
+      out.unknown.push(entry.ref);
+      continue;
+    }
+    const ref = { ...entry.ref, ranOn: entry.phase };
+    (entry.phase === currentTree ? out.fresh : out.outdated).push(ref);
+  }
+  return out;
+}

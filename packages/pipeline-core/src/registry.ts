@@ -195,10 +195,24 @@ export function requestedModelOf(registry: Registry, node: NodeInfo): string | u
 
 export type Baseline = "run" | "node" | "attempt";
 
+/**
+ * What a check's result stands on, so the engine can tell when it is outdated without knowing kinds by name
+ * (TASK-S8RK, D-15): the working tree it ran on, a version of an attachment, a commit (its freshness is the code
+ * host's business), or nothing that can change under it (a report the step made).
+ */
+export type BoundTo = "tree" | "attachment" | "commit" | "none";
+
+/** What a check of this kind is bound to; a kind the registry does not know is taken as bound to the tree. */
+export function boundToOf(registry: Registry, kind: string): BoundTo {
+  return registry.check(kind)?.boundTo ?? "tree";
+}
+
 export interface CheckHandler {
   kind: string;
   /** Kind-specific fields (`kind` and `on_fail` are added by the parser). */
   shape: z.ZodRawShape;
+  /** What a result of the check stands on: what, when it changes, makes the result outdated (`BoundTo`). */
+  boundTo: BoundTo;
   /** Cross-field validation; return one message per problem. */
   validate?(params: Record<string, unknown>): string[];
   /** The snapshot this check compares against, if it needs one. */
@@ -739,6 +753,7 @@ const humanNode: NodeHandler = {
 
 const diffCheck: CheckHandler = {
   kind: "diff",
+  boundTo: "tree",
   shape: {
     paths: z.array(nonEmpty).min(1).describe("Glob patterns of the files the check looks at."),
     mode: z
@@ -776,6 +791,7 @@ const diffCheck: CheckHandler = {
 
 const commandCheck: CheckHandler = {
   kind: "command",
+  boundTo: "tree",
   shape: {
     command: nonEmpty.describe("A shell command the engine runs; it must exit as expected."),
     timeout: positiveInt.optional().describe("Seconds the command may take."),
@@ -799,6 +815,7 @@ function resultInstruction(p: Record<string, unknown>): string {
 
 const resultCheck: CheckHandler = {
   kind: "result",
+  boundTo: "none",
   instruction: resultInstruction,
   exposeSpec: true,
   shape: {
@@ -850,6 +867,7 @@ const resultCheck: CheckHandler = {
  */
 export const agentCheck: CheckHandler = {
   kind: "agent",
+  boundTo: "tree",
   agentFed: true,
   feature: "agent_check",
   rounds: true,
@@ -917,6 +935,7 @@ export const agentCheck: CheckHandler = {
  */
 export const attachmentCheck: CheckHandler = {
   kind: "attachment",
+  boundTo: "attachment",
   agentFed: true,
   feature: "attachment",
   shape: {

@@ -7,7 +7,7 @@
  *
  * This module is not a security boundary: the entry points decide who may call it (`requireHuman`).
  */
-import type { ChangeReport, PendingFound } from "@kodel-ai/local";
+import type { ChangeReport, PendingFound, RunFreshness } from "@kodel-ai/local";
 import type {
   DecidedVia,
   Decision,
@@ -21,6 +21,7 @@ import {
   gateAttachmentsText,
   gateChangesText,
   gateCommentsText,
+  gateOutdatedText,
 } from "./decide-text";
 import { plain } from "./plain";
 
@@ -57,6 +58,8 @@ export interface DecisionRun {
   gateAttachments?(node: string): Promise<GateAttachments>;
   /** The commit the run's worktree is at; none without a repository or a commit. */
   head?(): Promise<string | undefined>;
+  /** Whether the results of the run still stand on the files as they are now (TASK-S8RK). */
+  freshness?(): Promise<RunFreshness>;
   /** The pipeline of a version the run has had (`LocalRun.specFor`): whether a `merge` stands on a gate. */
   specFor?(hash: string): Promise<PipelineSpec>;
   decideHuman(
@@ -135,6 +138,8 @@ export interface PreparedGate {
   foreign: string | undefined;
   /** The commit the person was shown, recorded with the decision. */
   head?: string;
+  /** What of the run's results is outdated, as the person was shown it (TASK-S8RK). */
+  outdated?: RunFreshness;
 }
 
 export async function prepareGateDecision(
@@ -196,10 +201,13 @@ export async function prepareGateDecision(
     input.decision === "reject" || (recorded && input.comments === "carry") ? recorded : undefined;
   const commentsChoice = input.decision === "approve" && recorded ? input.comments : undefined;
   const attachments = await run.gateAttachments?.(node);
+  // Shown, not held against the decision yet: what the person may do about it comes with the next steps of TASK-S8RK.
+  const outdated = await run.freshness?.().catch(() => undefined);
   const verb = input.decision === "approve" ? "Approve" : "Reject";
   const questions = [
     [
       gateChangesText(found),
+      gateOutdatedText(outdated),
       gateAttachmentsText(attachments, run.runId),
       comments
         ? gateCommentsText(comments, input.decision === "approve" ? "carry" : "reject")
@@ -233,6 +241,7 @@ export async function prepareGateDecision(
     attachments,
     foreign,
     ...(head === undefined ? {} : { head }),
+    ...(outdated === undefined ? {} : { outdated }),
   };
 }
 

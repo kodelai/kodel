@@ -119,6 +119,7 @@ describe("the generated reference", () => {
   test("tNN_a_kind_registered_later_shows_up_with_no_change_to_the_docs", () => {
     const plugin = new Registry().registerCheck({
       kind: "coverage",
+      boundTo: "tree",
       shape: { floor: z.number().describe("The lowest coverage that passes.") },
     });
     const checks = docTopics(plugin).find((t) => t.topic === "checks")?.text ?? "";
@@ -176,7 +177,11 @@ describe("the generated reference", () => {
   });
 
   test("tNN_a_type_the_docs_cannot_describe_stops_instead_of_vanishing", () => {
-    const odd = new Registry().registerCheck({ kind: "odd", shape: { x: z.date() } });
+    const odd = new Registry().registerCheck({
+      kind: "odd",
+      boundTo: "tree",
+      shape: { x: z.date() },
+    });
     expect(() => docTopics(odd)).toThrow("cannot describe");
   });
 

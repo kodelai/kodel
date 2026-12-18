@@ -408,6 +408,33 @@ from the workspace's base commit, not from the files it found:
 Format 3 is amended in place (rule 5): a run without earlier work writes none of these fields nor `start`, and the codec keeps
 what it does not know. No format feature is needed: an older reader ignores the fields and counts from the files found.
 
+## The tree a result stands on (TASK-S8RK)
+
+Every result knows the files it was got on, so the engine can say what became outdated after a change (a person's
+edit at a gate, say). What a check is bound to is a trait of its kind (`CheckHandler.boundTo`): the working tree
+(`command`, `diff`, `agent`, a plugin's checks), a version of an attachment (`attachment`), a commit (`pr_current`,
+`ci_green`: the code host judges those) or nothing that can change (`result`, the step's own report).
+
+- `check_finished` of a check bound to the tree has `tree`, the tree it ran on, and `tree_after`, the tree it left,
+  where the host took one (after the last such check of a step, and after a failed one). `command_finished` of a
+  command step has the same two. `null`: the host tried and could not take it (git failed, or it took longer than
+  the host's limit). Each is taken when the check or command runs, never reused from the hand-in: in a fork other
+  branches write to the same files, and an agent may go on editing after it handed in. Before a check in rounds the
+  tree it leaves is taken too, since that check may be left out (the person accepted it, the author stopped it).
+- `check_finished` of a check bound to an attachment has `attachment` (`name`, `version`, `sha256`): the version it
+  judged.
+- `checks_settled` (`node`, `attempt`, `tree`, `wrote_files?`) ends the checks phase of a step whose results carry a
+  tree: `tree` is the tree the phase ended with (`null`: not known), `wrote_files: true` that the checks left other
+  files than the first of them ran on. A result is outdated when the tree now is not its phase's tree, so a check
+  that writes files (a coverage report) does not outdate itself or its neighbours. Written before `node_finished`.
+- `gate_decided` has `tree`, the tree the decision was made on.
+- The state of a visit has `trees` (`first?`, `last`) while its checks phase goes on.
+
+`outdatedResults` of `@kodel-ai/pipeline-core` reads these from the journal; `LocalRun.freshness()` takes the tree as it
+is now and says `fresh`, `outdated` (with what), `unknown` or `no_repo`. Format 3 is amended in place (rule 5): a host
+that takes no trees (no repository, a host without `EffectExecutor.tree`) writes none of these fields nor
+`checks_settled`, and the codec keeps what it does not know. No format feature is needed.
+
 ## When the formats change again
 
 Until the first release a format may change in place or get a new `v`; a reader of an older format is not kept, and

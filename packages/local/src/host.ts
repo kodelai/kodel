@@ -96,6 +96,7 @@ import {
   type OpenPullRequest,
   type OutputRef,
   onlyForeignInVisit,
+  outdatedResults,
   type PendingChange,
   type PipelineChange,
   type PipelineSpec,
@@ -113,6 +114,7 @@ import {
   type RedactRule,
   type RefusedFollowUp,
   type Registry,
+  type ResultRef,
   type ResultReport,
   type RunEvent,
   type RunFacts,
@@ -574,6 +576,8 @@ export interface HostOptions {
   warn?: (line: string) => void;
   /** How long one snapshot taken under the lock may take; `SNAPSHOT_DEADLINE_MS` by default. */
   snapshotDeadlineMs?: number;
+  /** How long a tree taken outside the lock may take (checks, commands, gate decisions); `WORK_SNAPSHOT_DEADLINE_MS` by default. */
+  workSnapshotDeadlineMs?: number;
   /** How long all the snapshots of one decision may take together; `DISPATCH_DEADLINE_MS` by default. */
   dispatchDeadlineMs?: number;
   /** The bound of the git facts read when a run ends (`RUN_FACTS_DEADLINE_MS`); tests make it short. */
@@ -803,6 +807,27 @@ const DEADLINE_BACKOFF = 2;
  * abandoned (60 s). A snapshot that does not fit is recorded as missing, never waited for.
  */
 export const SNAPSHOT_DEADLINE_MS = 10_000;
+
+/**
+ * Whether the results of a run still stand on the files as they are now (`LocalRun.freshness`, TASK-S8RK). `unknown`
+ * holds the results that cannot be judged; `reason` says why the tree itself could not be taken, when it could not.
+ */
+export type RunFreshness =
+  | { state: "no_repo" }
+  | {
+      state: "fresh" | "outdated" | "unknown";
+      tree?: string;
+      reason?: string;
+      outdated: ResultRef[];
+      unknown: ResultRef[];
+    };
+
+/**
+ * The tree a check or a command runs on, the one a gate is decided on, and the one freshness is judged against
+ * (TASK-S8RK) are taken by the process that does the work, outside the run's lock, so they have a limit of their own:
+ * a large repository does not fit `SNAPSHOT_DEADLINE_MS`. One that does not fit is "could not be told", never waited for.
+ */
+export const WORK_SNAPSHOT_DEADLINE_MS = 60_000;
 export const DISPATCH_DEADLINE_MS = 20_000;
 /** How long the git facts of a run's end (HEAD, the commits) may take; they are read under the lock. */
 export const RUN_FACTS_DEADLINE_MS = 10_000;
@@ -811,15 +836,26 @@ export const RUN_FACTS_DEADLINE_MS = 10_000;
  * `work`, unless `ms` pass first: then what `late` makes is thrown. The work is not stopped (the git
  * calls under it carry deadlines of their own); the caller only stops waiting for it.
  */
-async function within<T>(work: Promise<T>, ms: number, late: () => Error): Promise<T> {
+async function within<T>(
+  work: Promise<T>,
+  ms: number,
+  late: () => Error,
+  signal?: AbortSignal,
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(late()), Math.max(ms, 0));
+    if (signal === undefined) return;
+    onAbort = () => reject(new Error("the work was stopped"));
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
   });
   try {
     return await Promise.race([work, timeout]);
   } finally {
     clearTimeout(timer);
+    if (onAbort !== undefined) signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -2968,6 +3004,7 @@ export class LocalRun {
   private executor(): EffectExecutor {
     return {
       snapshot: (keys) => this.snapshotKeys(keys),
+      tree: (_request, context) => this.treeForWork(context.signal),
       command: (effect, context) => this.runNodeCommand(effect, context.signal),
       check: (effect, context) => this.checkFacts(effect, context.signal),
       host: (effect, context) => this.runHostWork(effect, context.signal),
@@ -3169,6 +3206,77 @@ export class LocalRun {
         reason: scrubHome(describeError(error), this.host.options.storage),
       };
     }
+  }
+
+  /**
+   * The working tree as it is now, taken outside the run's lock with its own limit (TASK-S8RK). `no_repo`: the run's
+   * folder is not in a repository, so there is nothing to tell; `unknown`: git failed or did not fit the limit.
+   */
+  async currentTree(
+    ms: number = this.host.options.workSnapshotDeadlineMs ?? WORK_SNAPSHOT_DEADLINE_MS,
+    signal?: AbortSignal,
+  ): Promise<
+    { kind: "tree"; tree: string } | { kind: "no_repo" } | { kind: "unknown"; reason: string }
+  > {
+    try {
+      const snapshotter = await this.snapshotter();
+      const late = () => new Error(`taking the files took longer than ${Math.round(ms / 1000)} s`);
+      if (!(await within(snapshotter.isRepo(ms), ms, late, signal))) return { kind: "no_repo" };
+      const tree = checkTreeId(
+        await within(snapshotter.snapshot(deadlineIn(ms)), ms, late, signal),
+        "the snapshot",
+      );
+      return { kind: "tree", tree };
+    } catch (error) {
+      return {
+        kind: "unknown",
+        reason: scrubHome(describeError(error), this.host.options.storage),
+      };
+    }
+  }
+
+  /**
+   * The tree a check bound to it, or a command, runs on or leaves (`EffectExecutor.tree`), taken when it is asked
+   * for. The tree of the hand-in is not reused for the first check: in a fork other branches write to the same files,
+   * and an agent may go on editing after it handed in, so it may not be the tree the check runs on.
+   */
+  private async treeForWork(signal?: AbortSignal): Promise<string | null | undefined> {
+    const taken = await this.currentTree(undefined, signal);
+    return taken.kind === "tree" ? taken.tree : taken.kind === "no_repo" ? undefined : null;
+  }
+
+  /**
+   * Whether the results of the run still stand on the files as they are now (TASK-S8RK, D-13, D-14): `fresh`,
+   * `outdated` (with what), `unknown` (the tree could not be taken, or a result's phase left none) or `no_repo`.
+   */
+  async freshness(): Promise<RunFreshness> {
+    const [now, journal] = await Promise.all([
+      this.currentTree(),
+      this.host.store.readJournal(this.runId),
+    ]);
+    if (now.kind === "no_repo") return { state: "no_repo" };
+    if (now.kind === "unknown") {
+      // The attachments are judged without a tree; the rest cannot be.
+      const found = outdatedResults(journal, "");
+      const outdated = found.outdated.filter((r) => r.bound === "attachment");
+      return {
+        state: outdated.length > 0 ? "outdated" : "unknown",
+        reason: now.reason,
+        outdated,
+        unknown: [
+          ...found.unknown,
+          ...[...found.fresh, ...found.outdated].filter((r) => r.bound === "tree"),
+        ],
+      };
+    }
+    const found = outdatedResults(journal, now.tree);
+    return {
+      state:
+        found.outdated.length > 0 ? "outdated" : found.unknown.length > 0 ? "unknown" : "fresh",
+      tree: now.tree,
+      outdated: found.outdated,
+      unknown: found.unknown,
+    };
   }
 
   /**
@@ -4711,13 +4819,13 @@ export class LocalRun {
    * record the end of the run, which are everyone's.
    */
   settle(
-    parked: () => number = () => 0,
+    parked?: () => number,
     deadline = Number.POSITIVE_INFINITY,
     node?: string,
     scope: WaitScope = "chain",
   ): Promise<void> {
     return this.loop.settle({
-      parked,
+      ...(parked === undefined ? {} : { parked }),
       remaining: () => deadline - Date.now(),
       ...(node === undefined ? {} : { node }),
       scope,
@@ -5465,9 +5573,13 @@ export class LocalRun {
     /** The commit the person was shown (40 hex digits); an approval keeps it for a `merge` that names the gate. */
     head?: string,
   ): Promise<Decision> {
+    // The tree the decision is made on (TASK-S8RK), taken before the lock so the lock is never held for it. One that
+    // cannot be taken leaves the decision without a tree; it does not refuse it.
+    const now = await this.currentTree();
     return this.loop.decideGate({
       node,
       decision,
+      ...(now.kind === "tree" ? { tree: now.tree } : {}),
       ...(reason === undefined ? {} : { reason }),
       ...(byAgent === undefined ? {} : { byAgent }),
       ...(source === undefined ? {} : { source }),
@@ -6367,7 +6479,7 @@ function builtinCheckRunners(): Record<string, CheckRunner> {
       const file = await context.store.readAttachmentFile(context.runId, version);
       const text =
         file.state === "ok" && version.type === "text" ? decodeText(file.bytes) : undefined;
-      return evaluateAttachment(
+      const verdict = evaluateAttachment(
         {
           version,
           state: file.state,
@@ -6375,6 +6487,11 @@ function builtinCheckRunners(): Record<string, CheckRunner> {
         },
         effect.params,
       );
+      // The version judged, so a later version tells the result is outdated (TASK-S8RK).
+      return {
+        ...verdict,
+        attachment: { name: version.name, version: version.version, sha256: version.sha256 },
+      };
     },
   };
 }

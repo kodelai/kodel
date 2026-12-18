@@ -168,6 +168,8 @@ export function pluginStepHandler(plugin: string, step: PluginStepDecl): NodeHan
 export function pluginCheckHandler(plugin: string, check: PluginCheckDecl): CheckHandler {
   return {
     kind: stepKindOf(plugin, check.name),
+    // A plugin's check reads the project's files.
+    boundTo: "tree",
     shape: {
       params: z
         .record(z.unknown())
@@ -194,6 +196,7 @@ export function pluginCheckHandler(plugin: string, check: PluginCheckDecl): Chec
 /** The check the engine adds to a plugin's step; only a step's kind adds it. */
 export const pluginStepCheck: CheckHandler = {
   kind: PLUGIN_STEP_CHECK,
+  boundTo: "tree",
   implicitOnly: true,
   rounds: true,
   authorCanStop: false,
