@@ -26,11 +26,13 @@ import {
   type ForkRef,
   type ForkState,
   liveClaim,
+  namesOwnership,
   type RunState,
   type RunStatus,
   runStands,
   type Visit,
 } from "./run";
+import { ownersOf, stageOf } from "./stages";
 
 /** Longest a single `pipeline_next_step` may wait, so a call never hangs for minutes. */
 export const MAX_WAIT_S = 45;
@@ -254,6 +256,12 @@ export type NextStep =
         review_notes?: { check_id: string; finding?: string; note: string }[];
         /** With `pipeline_changed`: what the run was waiting for besides. */
         behind?: "gate" | "paused" | "step";
+        /**
+         * F2: where the pipeline names stages or owners, the stage of the waiting step and the roles that decide it
+         * (any one of them); the agent tells the person who decides.
+         */
+        stage?: string;
+        roles?: string[];
         pipeline_change?: PipelineChange;
         node_slug: string;
         prompt: string;
@@ -655,6 +663,23 @@ function changedWaiting(
   };
 }
 
+/**
+ * A step that waits for a person, where the pipeline names who owns it, says its stage and who decides it, and the
+ * agent tells the person so: on a team server another person may hold the role.
+ */
+function withOwners(step: NextStep, spec: PipelineSpec): NextStep {
+  if (!("waiting" in step) || !namesOwnership(spec)) return step;
+  const { waiting } = step;
+  if (waiting.reason === "pipeline_changed") return step;
+  const roles = ownersOf(spec, waiting.node_slug);
+  if (roles.length === 0) return step;
+  const stage = stageOf(spec, waiting.node_slug);
+  const who = ` It is decided by ${roles.length === 1 ? "the role" : "one of the roles"} ${roles.map((r) => `"${r}"`).join(", ")} (stage "${stage}"); say so.`;
+  return {
+    waiting: { ...waiting, stage, roles, tell_the_person: waiting.tell_the_person + who },
+  };
+}
+
 /** What the agent is told next; a change of the pipeline that waits for a person comes first. */
 export function nextStep(
   spec: PipelineSpec,
@@ -663,7 +688,7 @@ export function nextStep(
   registry: Registry = defaultRegistry(),
   options: NextStepOptions = {},
 ): NextStep {
-  const step = nextStepBase(spec, state, now, registry, options);
+  const step = withOwners(nextStepBase(spec, state, now, registry, options), spec);
   if (options.worker === true) return forWorker(step, spec, state, now, options);
   const may = options.agentDecisions;
   if (!may || !("waiting" in step)) return step;

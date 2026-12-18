@@ -29,10 +29,12 @@ import {
   changeRights,
   diffNodes,
   editPipelineText,
+  handoffsOf,
   KodelError,
   labelsOf,
   type PipelineSpec,
   parsePipeline,
+  stagesOf,
   validatePipeline,
 } from "@kodel-ai/pipeline-core";
 import { createStatsLoader } from "../tui/stats-load";
@@ -106,9 +108,18 @@ export function specView(
         on_fail: node.on_fail,
         ...(node.join === undefined ? {} : { join: node.join }),
         emits: { success: [...new Set(labels.success)], failure: [...new Set(labels.failure)] },
+        ...(node.stage === undefined ? {} : { stage: node.stage }),
+        ...(node.owner === undefined ? {} : { owner: node.owner }),
       };
     }),
     edges: spec.edges.map((e) => ({ from: e.from, to: e.to, when: e.when })),
+    ...(spec.owner === undefined ? {} : { owner: spec.owner }),
+    ...(spec.stages === undefined
+      ? {}
+      : {
+          stages: stagesOf(spec),
+          handoffs: handoffsOf(spec).map((e) => ({ from: e.from, to: e.to, when: e.when })),
+        }),
   };
 }
 

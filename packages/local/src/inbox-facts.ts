@@ -17,11 +17,14 @@ import {
   type MonitorHash,
   monitorKey,
   type NextStep,
+  namesOwnership,
   overrideTargetOf,
+  ownersOf,
   type PipelineChange,
   type RunState,
   runIdTime,
   skipTargetOf,
+  stageOf,
   TASK_LIMITS,
   type Task,
 } from "@kodel-ai/pipeline-core";
@@ -409,6 +412,21 @@ export async function openRunFacts(
     else facts.push(fact);
   }
   facts.push(...repoRequestFacts(runId, base, journal, host, deps));
+  // F2: where the pipeline names who owns a step, an item about it says its stage and the roles that decide it.
+  // A host that cannot say (a test's, a run whose pipeline is gone) adds nothing: the items stay as they are.
+  const spec = await Promise.resolve()
+    .then(() => run.currentSpec(state))
+    .catch(() => undefined);
+  if (spec !== undefined && namesOwnership(spec)) {
+    for (const fact of [...facts, ...edited, ...unlogged.map((u) => u.fact)]) {
+      const slug = fact.node_slug;
+      if (typeof slug !== "string") continue;
+      const roles = ownersOf(spec, slug);
+      if (roles.length === 0) continue;
+      fact.stage = stageOf(spec, slug);
+      fact.roles = roles;
+    }
+  }
   return { facts, edited, unlogged, agent: agentOf(state, journal) };
 }
 

@@ -127,6 +127,14 @@ when the change names another owner of the whole pipeline (`Decider.admin`), and
 API lists the groups that approve it (`approval` of a proposal). On a node the person holds every role, so one Accept
 approves every group and nothing else changes: a save of the window is never turned into a proposal there.
 
+**Where a person and an agent read who decides.** Where the pipeline names who owns a step, the agent's `waiting`
+answer at its gate, question or pause has `stage` and `roles` and tells the person which role decides it; an item of
+the inbox about it (`manager_inbox`, `kodel monitor`, the node's API) has the same two fields, and its event id does
+not change (the stage is a property of the wait, not its key). The node's API gives a pipeline's `owner`, `stages` and
+`handoffs` (the edges between stages) and each step's `stage` and `owner`; the feed of a run gives each step its
+`stage` and the run its `stages`, and a gate the roles of its owners. Whether the viewer may decide is the host's to
+say (`canDecide`): on a node it always may.
+
 ## Who decides
 
 The person: a save and an accept are calls of a paired device (`docs/web.md`, "The pipelines of a project"), and no
