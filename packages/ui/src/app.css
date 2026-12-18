@@ -5499,8 +5499,18 @@ body:has(.ws) {
   overflow-y: auto;
 }
 .tf-q-message {
+  min-width: 0;
   font-size: 13px;
   overflow-wrap: anywhere;
+}
+/* A long line of code scrolls inside its block: the card keeps its column's width, and Send stays in sight (F30). */
+.tf-question > * {
+  min-width: 0;
+}
+.tf-q-message pre {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-wrap: normal;
 }
 .tf-q-list {
   display: grid;

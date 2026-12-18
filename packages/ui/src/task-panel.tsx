@@ -15,9 +15,16 @@ import { PLAIN_TEXT } from "./prompt";
 import { PublishButton } from "./publish";
 import { ReadAgain } from "./read-again";
 import { nameOf } from "./run";
-import { StartButton } from "./start";
+import { alreadyRun, StartButton } from "./start";
 import { clockOf } from "./task-feed-model";
-import { dotOf, runStateText, systemCommentOf, taskHash, taskRunsOf } from "./workspace-model";
+import {
+  dotOf,
+  runStateText,
+  systemCommentOf,
+  taskHash,
+  taskRunsOf,
+  withStreamedRuns,
+} from "./workspace-model";
 
 function LinkList(props: {
   title: string;
@@ -81,7 +88,10 @@ export function TaskPanel(props: {
   if (slot.status === "loading") return <p class="ws-faint">Loading…</p>;
   if (slot.status === "failed") return <p class="ws-bad">{slot.message}</p>;
   const card = slot.card;
-  const { latest, earlier, ended } = taskRunsOf(card.runs, props.sessions);
+  const { latest, earlier, ended } = taskRunsOf(
+    withStreamedRuns(card.runs, card.key, props.sessions),
+    props.sessions,
+  );
   const latestSession = props.sessions?.find((s) => s.id === latest);
   const open = (run: string) => props.onOpenRun?.(run);
   const save = async () => {
@@ -130,7 +140,9 @@ export function TaskPanel(props: {
             class="ws-btn primary"
             onDone={(r) => {
               setAsked((n) => n + 1);
-              if (r.status === "started") open(r.run_id);
+              // A run that autostart began a moment before is opened as if this Start had made it (F34).
+              const run = r.status === "started" ? r.run_id : alreadyRun(r);
+              if (run !== undefined) open(run);
             }}
           />
         ) : null}

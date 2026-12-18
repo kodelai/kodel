@@ -925,7 +925,17 @@ export type ActionAnswer<R> =
   | { step: "done"; result: R };
 export type StartResultView =
   | { status: "started"; run_id: string; agent: string; pipeline: string; forced?: string[] }
-  | { status: "refused"; why: string; reason: string; hint?: string; retry?: true };
+  | {
+      status: "refused";
+      why: string;
+      reason: string;
+      hint?: string;
+      retry?: true;
+      /** `has_run`: the task's open run; `agent_failed`: the run that was made. */
+      run_id?: string;
+      /** `connectors`: what the pipeline needs and cannot have; the person fixes it in Node → Connectors (F33). */
+      connectors?: { name: string; status: string }[];
+    };
 /** What a stop of a run after its step did (`kodel run stop`, the page's button). */
 export type RunStopView =
   | { status: "marked" | "stopped" | "already"; run_id: string; at: string[] }
@@ -1133,6 +1143,13 @@ export interface GitHubView {
   /** The account the node is signed in as. */
   login?: string;
   connected_at?: number;
+  /**
+   * Why the sign-in no longer works, while it is still kept: `expired`, its token ran out and GitHub did not renew it;
+   * `refused`, GitHub answered 401 to it. The person connects GitHub again.
+   */
+  problem?: "expired" | "refused";
+  /** When the token runs out, when nothing will renew it. */
+  expires_at?: number;
   /** A sign-in under way, or how the last one ended. */
   flow?: GitHubFlowView;
 }

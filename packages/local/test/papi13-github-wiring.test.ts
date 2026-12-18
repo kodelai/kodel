@@ -87,6 +87,7 @@ describe("papi13 the bundled GitHub plugin as a connector", () => {
       "pr_open",
       "pr_update",
       "pr_push",
+      "pr_sync_base",
       "ci_status",
       "ci_logs",
       "ci_rerun",
@@ -180,6 +181,7 @@ describe25("papi13 its processes on Node 25", () => {
           ci_logs: "github__ci_logs",
           ci_rerun: "github__ci_rerun",
           ci_status: "github__ci_status",
+          pr_sync_base: "github__pr_sync_base",
         },
       },
     )) as { value: string };

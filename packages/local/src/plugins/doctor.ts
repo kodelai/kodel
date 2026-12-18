@@ -6,7 +6,7 @@
  */
 import { selectionProblems, type TaskAdapter } from "@kodel-ai/pipeline-core";
 import { selectionOf } from "@kodel-ai/pipeline-core/node";
-import { readGitHubCredential } from "../github-credential";
+import { githubSignInState, readGitHubCredential } from "../github-credential";
 import { readProjectSettings } from "../project-settings";
 import { commandSandbox } from "../sandbox";
 import { type PluginPlace, type PluginStatus, pluginStatuses } from "./admin";
@@ -21,7 +21,7 @@ export type PluginProblemKind =
   | "untrusted"
   /** A variable its manifest reads is not set. */
   | "secrets"
-  /** It uses the node's GitHub sign-in and the node is not signed in. */
+  /** It uses the node's GitHub sign-in and the node is not signed in, or GitHub no longer accepts it. */
   | "sign_in"
   /** Its tracker says what is wrong (`verify`), or could not be asked. */
   | "verify"
@@ -67,7 +67,9 @@ export async function pluginDoctor(
   const statuses = (await pluginStatuses(place)).filter(
     (s) => options.id === undefined || s.id === options.id,
   );
-  const signedIn = (await readGitHubCredential(place.base).catch(() => undefined)) !== undefined;
+  const kept = await readGitHubCredential(place.base).catch(() => undefined);
+  const signedIn = kept !== undefined;
+  const signInState = kept === undefined ? undefined : githubSignInState(kept, Date.now());
   const plugins: PluginDoctorEntry[] = [];
   for (const s of statuses) {
     const problems: PluginProblem[] = [];
@@ -93,10 +95,20 @@ export async function pluginDoctor(
         command: `kodel secret set ${missing[0]}`,
       });
     }
-    if ((s.summary?.credentials ?? []).includes("github") && !signedIn) {
+    const usesGitHub =
+      s.github_sign_in === true || (s.summary?.credentials ?? []).includes("github");
+    if (usesGitHub && !signedIn) {
       problems.push({
         kind: "sign_in",
         message: "it uses the node's GitHub sign-in, and the node is not signed in to GitHub",
+      });
+    } else if (usesGitHub && signInState !== "ok") {
+      problems.push({
+        kind: "sign_in",
+        message:
+          signInState === "expired"
+            ? "it uses the node's GitHub sign-in, which expired: connect GitHub again"
+            : "it uses the node's GitHub sign-in, which GitHub no longer accepts: connect GitHub again",
       });
     }
     let noNode = false;

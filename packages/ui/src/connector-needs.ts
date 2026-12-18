@@ -1,0 +1,57 @@
+/**
+ * A pipeline that needs connectors it cannot have, in the window's words (F33 of the GitHub e2e): what each needs and
+ * where in the window the person fixes it, never a command. Pure.
+ */
+import { hashOf } from "./workspace-model";
+
+export interface ConnectorNeed {
+  name: string;
+  status: string;
+}
+
+const WORDS: Record<string, string> = {
+  untrusted: "needs approval",
+  needs_secret: "needs a secret",
+  needs_auth: "needs a sign-in",
+  not_granted: "is not granted to this project",
+  not_configured: "is not on this node",
+  unavailable: "does not answer",
+  no_tools_match: "serves no tool the pipeline needs",
+};
+
+export const needWords = (n: ConnectorNeed): string =>
+  `${n.name} ${WORDS[n.status] ?? "is not available"}`;
+
+/** One line for a lane or a title: the one connector, or how many. */
+export function needsShort(needs: readonly ConnectorNeed[]): string {
+  const one = needs[0];
+  if (needs.length === 1 && one !== undefined) return needWords(one);
+  return `${needs.length} connectors need you`;
+}
+
+/** What it means and what to do, without a command. */
+export function needsLong(needs: readonly ConnectorNeed[]): string {
+  const changed = needs.some((n) => n.status === "untrusted")
+    ? " A plugin whose code changed needs approval again."
+    : "";
+  // One is named in the short line already.
+  const which = needs.length === 1 ? " until it is fixed" : `: ${needs.map(needWords).join("; ")}`;
+  return `No task starts${which}.${changed}`;
+}
+
+/**
+ * Where it is fixed: a grant in the project's Connectors, everything else in the node's (Review & approve, a secret,
+ * a sign-in).
+ */
+export function needsLink(
+  needs: readonly ConnectorNeed[],
+  project: string | undefined,
+): { href: string; label: string } {
+  if (project !== undefined && needs.length > 0 && needs.every((n) => n.status === "not_granted")) {
+    return {
+      href: hashOf({ kind: "settings", project, section: "connectors" }),
+      label: "Grant connectors",
+    };
+  }
+  return { href: hashOf({ kind: "readiness", section: "connectors" }), label: "Review connectors" };
+}
