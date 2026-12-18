@@ -166,6 +166,26 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 const SAFE_SESSION_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const RESERVED_NAME = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
 
+/** The chain of an empty journal. */
+export const JOURNAL_CHAIN_START = "0".repeat(64);
+
+/**
+ * The journal's chain carried over `text`: each complete line (one that ends in a newline) is hashed with the chain so
+ * far, so a line changed, taken out or put in anywhere gives another chain. A torn last line is not counted, as
+ * `readJournal` does not read it.
+ */
+export function chainJournal(start: string, text: string): string {
+  let chain = start;
+  let from = 0;
+  for (;;) {
+    const end = text.indexOf("\n", from);
+    if (end < 0) return chain;
+    const line = text.slice(from, end);
+    if (line.trim() !== "") chain = sha256(`${chain}\n${line}`);
+    from = end + 1;
+  }
+}
+
 /** How many bytes at the end of the stored stream are hashed to tell that it is still the one the journal vouches for. */
 export const AGENT_LOG_TAIL_BYTES = 64;
 
@@ -1113,9 +1133,26 @@ export class FileStore {
 
   // journal
 
+  /**
+   * The chain of the journal as it is on disk (`chainJournal` over every complete line): what the trusted
+   * `<run>.journal` hash is held against (TASK-S8RK).
+   */
+  async journalChain(runId: string): Promise<string> {
+    let text: string;
+    try {
+      text = await readFile(join(this.runDir(runId), "journal.jsonl"), "utf8");
+    } catch (error) {
+      if (isMissing(error)) return JOURNAL_CHAIN_START;
+      throw error;
+    }
+    return chainJournal(JOURNAL_CHAIN_START, text);
+  }
+
+  /** `before` is given the text about to be appended, before the file changes (to stage its chain). */
   async appendJournal(
     runId: string,
     records: ReadonlyArray<Record<string, unknown>>,
+    before?: (text: string) => Promise<void>,
   ): Promise<void> {
     if (records.length === 0) return;
     const lines = records
@@ -1141,6 +1178,7 @@ export class FileStore {
         return `${JSON.stringify(redacted)}\n`;
       })
       .join("");
+    await before?.(lines);
     try {
       const handle = await open(join(this.runDir(runId), "journal.jsonl"), "a");
       try {
@@ -1163,6 +1201,30 @@ export class FileStore {
       if (isMissing(error)) return [];
       throw error;
     }
+    return this.parseJournal(runId, text);
+  }
+
+  /**
+   * The records and the chain of the same bytes (TASK-S8RK): what is judged from them is what the chain, held against
+   * the trusted one, vouches for.
+   */
+  async readJournalChained(runId: string): Promise<{ records: JournalRecord[]; chain: string }> {
+    let text: string;
+    try {
+      text = await readFile(join(this.runDir(runId), "journal.jsonl"), "utf8");
+    } catch (error) {
+      if (isMissing(error)) return { records: [], chain: JOURNAL_CHAIN_START };
+      throw error;
+    }
+    // Only complete lines: a last line with no newline is not in the chain, so it is not read either.
+    const complete = text.slice(0, text.lastIndexOf("\n") + 1);
+    return {
+      records: this.parseJournal(runId, complete),
+      chain: chainJournal(JOURNAL_CHAIN_START, complete),
+    };
+  }
+
+  private parseJournal(runId: string, text: string): JournalRecord[] {
     const lines = text.split("\n").filter((line) => line.trim());
     const records: JournalRecord[] = [];
     for (const [i, line] of lines.entries()) {

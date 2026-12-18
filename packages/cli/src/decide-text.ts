@@ -109,6 +109,17 @@ export function outdatedNames(found: RunFreshness | undefined): string[] {
 export const UNCOMMITTED_EDIT =
   "Not in the approved commit: the files hold changes that are not committed.";
 
+/**
+ * Said when the agent is still at work on the person's message at the gate (TASK-S8RK, step 2): what it changes after
+ * the approval lands unreviewed.
+ */
+export const AGENT_BUSY =
+  "The agent is still working on your message: what it changes after this approval is not reviewed.";
+
+/** Refused when the agent began work on a message at the gate after the person looked. */
+export const AGENT_BUSY_SINCE =
+  "the agent began work on a message at this gate while you were reading; look again";
+
 /** A result as a person names it: the step, and the check's id or kind and place. */
 export function resultName(r: ResultRef): string {
   const step = plain(r.node);

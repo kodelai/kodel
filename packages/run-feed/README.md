@@ -9,7 +9,7 @@ Server's React web can both use it. The one side effect is the timer of `createF
 
 | File | What |
 | --- | --- |
-| `run-view.ts` | The model: `RunView`, `RunStep`, `StepHolder`, `StepMetrics`, `StepArtifact`, `StepCheck`, `PendingGate`, and its helpers (`currentStep`, `execKey`, `findExec`, `showAttempt`, `stepLabel`, `statusKeyOf`, `stepTone`, `pendingGate`, `isRunLive`). |
+| `run-view.ts` | The model: `RunView`, `RunStep`, `StepHolder`, `StepMetrics`, `StepArtifact`, `StepCheck`, `CheckItem` (one check of an attempt, as its card shows it: `RunStep.checks`), `PendingGate`, and its helpers (`currentStep`, `execKey`, `findExec`, `showAttempt`, `stepLabel`, `statusKeyOf`, `stepTone`, `pendingGate`, `isRunLive`). |
 | `run-detail.ts` | The input `RunDetail` (a run's steps as the source stores them, snake case) and the adapter: `detailToRunView`, `runCards`, `runStartCard`, `mergeRunCards`, `pairStepSubagents`, and the readers of one node (`nodeStatus`, `toMetrics`, `summaryOf`, `outputOf`, `errorOf`, `checkOf`, `checkFailureCode`, `statusChangeOf`, `parseTs`). |
 | `feed-entry.ts` | One line of the feed (`FeedEntry`) and what hangs off it: `FeedEntryBody`, `FeedPermission`, `Approval`, `Offer`. |
 | `feed.ts` | `FeedEvent`, `FeedTurn`, the reducer (`feedReducer`, `EMPTY_FEED`) and the view (`buildFeedView` → `FeedView`, `SubagentView`), `createFeedViewCache`, `liveEntries`, `previewFromInput`. |
@@ -61,6 +61,9 @@ since it reached the gate before (`since`; the run's start for the first), each 
 `changes.attempts` has one per agent hand-in, from the hand-in before it, where the run keeps the patches of its
 hand-ins (`history.changes`). A window that cannot be told has no `files` and says why in `unavailable`: never shown as
 "nothing changed". A file's diff from a gate is `GET .../runs/{run}/diff?path=<path>&since=<node>:<attempt>`.
+
+All one check of a step printed (`CheckItem.output`) is `GET .../runs/{run}/checks/{node}/{attempt}/{index}/output`,
+`{index}` being `CheckItem.index`, or `command` for a command step's own command.
 
 **`GET /v1/projects/{project}/runs/{run}/feed/events[?from=<cursor>]`** is a `text/event-stream` of
 `RunFeedStreamEvent` frames (the SSE event name is `event`, its data is the JSON of `data`):

@@ -56,7 +56,7 @@ export interface StepRunnerDeps {
     kind: string,
     params: Record<string, unknown>,
     signal: AbortSignal,
-  ): Promise<{ passed: boolean; reason: string } | { broken: string }>;
+  ): Promise<{ passed: boolean; reason: string; facts?: unknown } | { broken: string }>;
   /**
    * A `command` check a plugin's step gives: the plugin's own command, run as `ctx.run.exec` runs it (its `exec`
    * permission, the run's sandbox, a copy of the working copy), never as an author's check command. `effects` is marked
@@ -567,7 +567,12 @@ export async function runStepChecks(
         : await deps.builtin(check.kind, check.params, c.signal);
     if ("broken" in r) return { broken: r.broken };
     if (r.passed) continue;
-    failures.push({ kind: check.kind, reason: r.reason });
+    // The facts of a check of the code host (the pull request, whether it merges) are the onFail hook's too.
+    failures.push({
+      kind: check.kind,
+      reason: r.reason,
+      ...("facts" in r && r.facts !== undefined ? { facts: r.facts } : {}),
+    });
     break;
   }
   if (failures.length === 0) return { passed: true };

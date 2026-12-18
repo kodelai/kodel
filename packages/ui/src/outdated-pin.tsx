@@ -74,7 +74,7 @@ function took(ms: number | undefined): string {
   return `${Math.round(ms / 60_000)} min`;
 }
 
-export function OutdatedPin(props: {
+export function OutdatedChecksPin(props: {
   detail: GateDetail;
   onDismiss: () => void;
   /** Runs the picked checks again; absent where the person cannot decide at this gate. */
@@ -118,7 +118,7 @@ function PickPin(props: {
       ? `${n} ${n === 1 ? "check" : "checks"} failed on re-run`
       : `${n} ${n === 1 ? "check" : "checks"} outdated`;
   return (
-    <div class="tf-pin" id="tf-pin-outdated">
+    <div class="tf-pin" id="tf-pin-outdated-checks">
       <div class="tf-pin-top">
         <span class={`tf-st ${failed > 0 ? "failed" : "waiting"}`}>!</span>
         <b>{title}</b>

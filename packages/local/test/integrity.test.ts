@@ -159,9 +159,10 @@ describe("where the hash lives", () => {
     const repoKeys = await readdir(stateDir);
     expect(repoKeys).toHaveLength(1);
     const files = await readdir(join(stateDir, repoKeys[0] as string));
-    expect(files).toEqual([`${run.runId}.sha256`]);
+    // The state's hash, and the chain of its journal (TASK-S8RK, D-21).
+    expect(files.sort()).toEqual([`${run.runId}.journal.sha256`, `${run.runId}.sha256`]);
     const stored = (
-      await readFile(join(stateDir, repoKeys[0] as string, files[0] as string), "utf8")
+      await readFile(join(stateDir, repoKeys[0] as string, `${run.runId}.sha256`), "utf8")
     ).trim();
     expect(stored).toBe(sha256(await readFile(statePath(h, run.runId))));
     expect(stateDir.startsWith(dir)).toBe(false);

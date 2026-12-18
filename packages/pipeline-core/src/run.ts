@@ -1111,6 +1111,11 @@ export type RunEvent =
    * its work phase is also `edited_while_running` (D-3): the edit and that branch's work share the one tree.
    * `busyBefore`: the branches the host saw at work when the turn began.
    */
+  /**
+   * The person's message at a waiting gate went to the agent (TASK-S8RK, step 2): its turn is followed until the
+   * `gate_turn` of the same gate and attempt.
+   */
+  | { type: "gate_turn_started"; node: string; attempt: number }
   | {
       type: "gate_turn";
       node: string;
@@ -2210,10 +2215,7 @@ class Machine {
     effect.spec = this.issuedUnder(visit);
     // The tree a command runs on is taken before it; the tree it leaves only when no check of the node takes one
     // next, or it fails (then the phase ends with it).
-    const first = node.checks[0];
-    effect.tree = {
-      after: first === undefined || boundToOf(this.registry, first.kind) !== "tree",
-    };
+    effect.tree = { after: !this.takesTree(node, 0) };
     if (node.timeout !== undefined) effect.timeout = node.timeout;
     return effect;
   }
@@ -2302,10 +2304,21 @@ class Machine {
     if (round !== undefined) effect.round = round;
     if (boundToOf(this.registry, check.kind) === "tree") {
       // The tree it leaves is taken too when the next check takes none: it may be the tree the phase ends on.
-      const next = node.checks[visit.checkIndex + 1];
-      effect.tree = { after: next === undefined || boundToOf(this.registry, next.kind) !== "tree" };
+      effect.tree = { after: !this.takesTree(node, visit.checkIndex + 1) };
     }
     this.effects.push(effect);
+  }
+
+  /**
+   * Whether the check at `index` surely runs and takes the tree before it. A check with rounds may be left out
+   * (the person accepted it, or the author stopped the rounds), so the one before it does not count on it: else a
+   * check that wrote files would end the phase on the tree it ran on, and look outdated by its own write.
+   */
+  private takesTree(node: NodeSpec, index: number): boolean {
+    const check = node.checks[index];
+    if (check === undefined) return false;
+    if (boundToOf(this.registry, check.kind) !== "tree") return false;
+    return roundsOf(this.registry, check) === undefined;
   }
 
   /** Keep the trees a result carries on its visit: the first one of the phase, and the latest known. */
@@ -2946,6 +2959,7 @@ class Machine {
       return this.resume(event.node, event.engineSession === "cleared", event.source);
     }
     if (event.type === "stop_after_step") return this.markStop(event);
+    if (event.type === "gate_turn_started") return this.gateTurnStarted(event);
     if (event.type === "gate_turn") return this.gateTurn(event);
     if (event.type === "rerun_requested") return this.rerunRequested(event);
     if (event.type === "rerun_finished") return this.rerunFinished(event);
@@ -3279,7 +3293,7 @@ class Machine {
         if (
           approved &&
           event.byAgent !== undefined &&
-          ((outdated?.length ?? 0) > 0 || event.freshness === "unknown")
+          ((outdated?.total ?? 0) > 0 || event.freshness === "unknown")
         ) {
           throw fail(
             "GATE_OUTDATED",
@@ -3308,7 +3322,14 @@ class Machine {
           ...(event.byAgent === undefined ? sourceMark(event.source, this.caps) : {}),
           ...(event.head === undefined ? {} : { head: event.head }),
           ...(isTreeId(event.tree) ? { tree: event.tree } : {}),
-          ...(outdated === undefined || outdated.length === 0 ? {} : { outdated }),
+          ...(outdated === undefined || outdated.total === 0
+            ? {}
+            : {
+                outdated: outdated.marks,
+                ...(outdated.total > outdated.marks.length
+                  ? { outdated_total: outdated.total }
+                  : {}),
+              }),
           ...(event.freshness === undefined ? {} : { freshness: event.freshness }),
         });
         // The latest decision is the one a merge stands on: an approval that named no commit, and a
@@ -5150,13 +5171,29 @@ class Machine {
     this.emitRerun(gate, true);
   }
 
-  /** The agent's turn at a gate ended; see the `gate_turn` event. Written only while that gate still waits. */
-  private gateTurn(event: Extract<RunEvent, { type: "gate_turn" }>) {
+  /** The person's message at a waiting gate went to the agent; see the `gate_turn_started` event. */
+  private gateTurnStarted(event: Extract<RunEvent, { type: "gate_turn_started" }>) {
     if (this.s.status !== "running") throw new Repeat();
     const gate = this.s.active.find(
       (v) => v.node === event.node && v.attempt === event.attempt && v.phase === "human",
     );
     if (gate === undefined) throw new Repeat();
+    this.log("gate_turn_started", { node: event.node, attempt: event.attempt });
+  }
+
+  /**
+   * The agent's turn at a gate ended; see the `gate_turn` event. A turn that ends after its gate was decided is
+   * recorded all the same, marked `late`: what it changed came after the decision, and the history says so.
+   */
+  private gateTurn(event: Extract<RunEvent, { type: "gate_turn" }>) {
+    if (this.s.nodes[event.node] === undefined || !Number.isInteger(event.attempt))
+      throw new Repeat();
+    const gate =
+      this.s.status === "running"
+        ? this.s.active.find(
+            (v) => v.node === event.node && v.attempt === event.attempt && v.phase === "human",
+          )
+        : undefined;
     const before = isTreeId(event.treeBefore) ? event.treeBefore : null;
     const after = isTreeId(event.treeAfter) ? event.treeAfter : null;
     const usage = cleanGateTurnUsage(event.usage);
@@ -5166,8 +5203,9 @@ class Machine {
       tree_before: before,
       tree_after: after,
       ...(usage === undefined ? {} : { usage }),
+      ...(gate === undefined ? { late: true } : {}),
     });
-    if (before === null || after === null || before === after) return;
+    if (gate === undefined || before === null || after === null || before === after) return;
     const branches = new Map<string, { node: string; attempt: number }>();
     const atWork = [
       ...(event.busyBefore ?? []),

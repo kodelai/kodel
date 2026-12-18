@@ -64,12 +64,14 @@ import {
   type EngineResolver,
   type ExecutorRecord,
   effectsOf,
+  endAction,
   engineOutcome,
   evaluateAttachment,
   type FindingReply,
   foldSessionName,
   type GateAttachments,
   type GateTurnUsage,
+  gateTurnInFlight,
   type HistoryConfig,
   hasEngineSteps,
   hasModelSteps,
@@ -107,6 +109,7 @@ import {
   type ProjectIdentity,
   type ProposeOutcome,
   parsePipeline,
+  policyAllows,
   proposalNameProblem,
   type Question,
   type QuestionAnswer,
@@ -153,7 +156,6 @@ import {
   type TaskSourcePolicy,
   TELL_ATTACHMENTS,
   TELL_CHANGES_NOTE,
-  type TreeRequest,
   unheldCheckFeature,
   unknownReason,
   validateReport,
@@ -229,6 +231,7 @@ import { MAX_PATCH_KB, PATCH_READ_MARGIN } from "./patch-text";
 import { pipelinePlace, withPipelineLock } from "./pipeline-store";
 import type { RunRepoBinding } from "./plugins/run-access";
 import { callRun, type RunBinding } from "./plugins/run-access";
+import { withBaseBranch } from "./plugins/run-context";
 import { runReposOf } from "./plugins/run-host";
 import {
   failureText,
@@ -278,7 +281,7 @@ import { fitServed, promptHashOf, type ServedNode, servedKeyOf } from "./served"
 import { suppliedIn, withheldIn } from "./session-env";
 import { RunStartCache } from "./session-finder";
 import { resolveBase, type StoragePlace, scrubHome } from "./storage-paths";
-import { artifactFileName, FileStore, META_VERSION, type RunMeta } from "./store";
+import { artifactFileName, chainJournal, FileStore, META_VERSION, type RunMeta } from "./store";
 import { projectTaskMoves } from "./tasks/move-store";
 import { ToolCallsWriter } from "./tool-calls";
 import { readUpstream, upstreamFor } from "./upstream";
@@ -424,6 +427,18 @@ export function openPullRequestsOf(journal: readonly JournalRecord[]): OpenPullR
     .map((card) => ({ host: card.host, repo: card.repo, number: card.number, url: card.url }));
 }
 
+/** The run was tied to a task before it ended: a `task_link` note precedes its end. */
+export function endTied(journal: readonly JournalRecord[]): boolean {
+  const end = journal.findLastIndex((r) => r.event === "run_finished");
+  return end > 0 && journal.slice(0, end).some((r) => r.event === "task_link");
+}
+
+/** The end of the run was noted for its task (by the run, or by the node's merge watch): a `task_link` follows it. */
+export function endNoted(journal: readonly JournalRecord[]): boolean {
+  const end = journal.findLastIndex((r) => r.event === "run_finished");
+  return end >= 0 && journal.slice(end + 1).some((r) => r.event === "task_link");
+}
+
 /** What an agent may ask of the checks of its run's head (`pipeline_ci_logs`, `pipeline_ci_rerun`). */
 export interface RunCodeTools {
   failedLogs(
@@ -562,6 +577,11 @@ export interface HostOptions {
    * engine work never runs there, and a decision's snapshots stay within their bound).
    */
   lockHooks?: { entered?(runId: string): void; left?(runId: string): void };
+  /**
+   * Where this host says what it could not do and nobody else will hear of (a line, no newline): the end of a run
+   * that could not be noted for its task, say. Absent: nowhere. The MCP server gives its stderr.
+   */
+  warn?: (line: string) => void;
   /** How long one snapshot taken under the lock may take; `SNAPSHOT_DEADLINE_MS` by default. */
   snapshotDeadlineMs?: number;
   /** How long a tree taken outside the lock may take (checks, commands, gate decisions); `WORK_SNAPSHOT_DEADLINE_MS` by default. */
@@ -806,6 +826,8 @@ export type RunFreshness =
       state: "fresh" | "outdated" | "unknown";
       tree?: string;
       reason?: string;
+      /** The look itself failed (`lookFreshness`): nothing is known, and an approval needs the person's reason. */
+      failed?: true;
       outdated: ResultRef[];
       unknown: ResultRef[];
     };
@@ -845,15 +867,26 @@ export const RUN_FACTS_DEADLINE_MS = 10_000;
  * `work`, unless `ms` pass first: then what `late` makes is thrown. The work is not stopped (the git
  * calls under it carry deadlines of their own); the caller only stops waiting for it.
  */
-async function within<T>(work: Promise<T>, ms: number, late: () => Error): Promise<T> {
+async function within<T>(
+  work: Promise<T>,
+  ms: number,
+  late: () => Error,
+  signal?: AbortSignal,
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(late()), Math.max(ms, 0));
+    if (signal === undefined) return;
+    onAbort = () => reject(new Error("the work was stopped"));
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
   });
   try {
     return await Promise.race([work, timeout]);
   } finally {
     clearTimeout(timer);
+    if (onAbort !== undefined) signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -1763,6 +1796,11 @@ export class LocalRun {
   private readonly retryStarts = new Map<string, Extract<Effect, { type: "run_engine_step" }>>();
   /** The jobs that record the patch of the run after it ended (also in `pending`). */
   private readonly endJobs = new Set<Promise<void>>();
+  /**
+   * The tie of the run's end to its task (`tieEnd`): the tracker, then the `task_link` note the merge watch reads. A
+   * process that leaves (`settleEndJobs`) waits for it, or the note is lost after the tracker was told (F29).
+   */
+  private readonly tieJobs = new Set<Promise<void>>();
   /** The job that records the patch of the run gave up (the files changed, the state could not be read). */
   private endPatchGaveUp = false;
 
@@ -1792,7 +1830,7 @@ export class LocalRun {
         // slow call, and not awaited: nobody who ends a run waits for a whole-tree snapshot.
         afterApply: async (decision) => {
           this.startEndJob(decision);
-          await this.tieEnd(decision);
+          await this.tieEndTracked(decision);
         },
         beforeTick: () => this.engineTick(),
         followUpRefused: (refused) => {
@@ -2936,11 +2974,16 @@ export class LocalRun {
         throw error;
       }
       state = raw?.state;
+      // A person who accepts the run as it is (`trust`: `kodel ack`) accepts its journal as it is too.
+      if (raw && trust) {
+        await integrity.set(`${this.runId}.journal`, await store.journalChain(this.runId));
+      }
       if (raw && !trust) {
         const trusted = await integrity.trusts(this.runId, raw.hash);
         if (trusted === undefined) {
-          // First time this machine sees the run (a fresh clone, say): take it as it is.
+          // First time this machine sees the run (a fresh clone, say): take it as it is, its journal too.
           await integrity.set(this.runId, raw.hash);
+          await integrity.set(`${this.runId}.journal`, await store.journalChain(this.runId));
         } else if (!trusted) {
           const error = new KodelError(
             "STATE_MODIFIED_EXTERNALLY",
@@ -2981,7 +3024,15 @@ export class LocalRun {
       integrity.stage(this.runId, next),
     );
     await integrity.set(this.runId, hash);
-    await store.appendJournal(this.runId, encoded.journal);
+    // The journal's chain, staged before the lines go and set after, as the state's hash is: what an agent's approval
+    // judges the results by is held against it (D-21).
+    const chainName = `${this.runId}.journal`;
+    let chain: string | undefined;
+    await store.appendJournal(this.runId, encoded.journal, async (text) => {
+      chain = chainJournal(await this.journalChainBefore(), text);
+      await integrity.stage(chainName, chain);
+    });
+    if (chain !== undefined) await integrity.set(chainName, chain);
     if (["completed", "failed", "canceled"].includes(decision.state.status)) {
       this.host.options.agentLogTickers?.stop(this.runId);
       this.host.agentLog.forget(this.runId);
@@ -2997,7 +3048,7 @@ export class LocalRun {
   private executor(): EffectExecutor {
     return {
       snapshot: (keys) => this.snapshotKeys(keys),
-      tree: (request) => this.treeForWork(request),
+      tree: (_request, context) => this.treeForWork(context.signal),
       command: (effect, context) => this.runNodeCommand(effect, context.signal),
       check: (effect, context) => this.checkFacts(effect, context.signal),
       host: (effect, context) => this.runHostWork(effect, context.signal),
@@ -3020,32 +3071,56 @@ export class LocalRun {
 
   /**
    * The run has just ended: tell its task, and note in the journal what came of it. The note is an
-   * ordinary event on a finished run, so the state is sealed again with it. If the process dies
-   * between the end of the run and the note, the task stays as it was. This never fails the run.
+   * ordinary event on a finished run, so the state is sealed again with it. A process that leaves waits for
+   * it (`tieJobs`); one that dies first loses the note, and the node's merge watch takes the pull requests
+   * from the journal instead (F29). This never fails the run.
    */
+  private tieEndTracked(decision: Decision): Promise<void> {
+    const job = this.tieEnd(decision);
+    this.tieJobs.add(job);
+    void job.finally(() => this.tieJobs.delete(job));
+    return job;
+  }
+
   private async tieEnd(decision: Decision): Promise<void> {
     if (!decision.ok || decision.noop) return;
     const key = decision.state.taskKey;
     const status = decision.state.status;
     if (key === undefined || !isRunEnd(status)) return;
     if (!decision.journal.some((r) => r.event === "run_finished")) return;
+    // The tracker is not the run's business, so the run goes on; but a note that is lost is said, never hidden.
+    const lost = (error: unknown) => {
+      try {
+        this.host.options.warn?.(
+          `the end of run ${this.runId} was not noted for task ${key}: ${this.changesErrorText(error)}`,
+        );
+      } catch {
+        // A log that cannot be written is no reason to fail the end of the run.
+      }
+    };
     try {
       const link = await this.host.taskLink();
-      if (!link) return;
-      const open =
-        status === "completed"
-          ? openPullRequestsOf(await this.host.store.readJournal(this.runId))
-          : [];
+      const journal = await this.host.store.readJournal(this.runId);
+      if (!link) {
+        // A run tied to its task whose tracker cannot be opened now: the end is lost, and said so.
+        if (endTied(journal)) lost("the task tracker could not be opened");
+        return;
+      }
+      if (endNoted(journal)) return;
+      const open = status === "completed" ? openPullRequestsOf(journal) : [];
       const out = await link.end(key, this.runId, status, open);
-      await this.apply({
+      // The merge watch settled the run while the tracker was being told (a note that came late): not noted twice.
+      if (endNoted(await this.host.store.readJournal(this.runId))) return;
+      const noted = await this.apply({
         type: "task_note",
         what: out.what,
         task: key,
         ...(out.note === undefined ? {} : { note: out.note }),
         ...(out.what === "awaits_merge" ? { prs: open } : {}),
       });
-    } catch {
-      // The tracker is not the run's business: what could not be noted is only lost from the journal.
+      if (!noted.ok) lost(noted.error);
+    } catch (error) {
+      lost(error);
     }
   }
 
@@ -3183,15 +3258,16 @@ export class LocalRun {
    */
   async currentTree(
     ms: number = this.host.options.workSnapshotDeadlineMs ?? WORK_SNAPSHOT_DEADLINE_MS,
+    signal?: AbortSignal,
   ): Promise<
     { kind: "tree"; tree: string } | { kind: "no_repo" } | { kind: "unknown"; reason: string }
   > {
     try {
       const snapshotter = await this.snapshotter();
-      if (!(await snapshotter.isRepo(ms))) return { kind: "no_repo" };
       const late = () => new Error(`taking the files took longer than ${Math.round(ms / 1000)} s`);
+      if (!(await within(snapshotter.isRepo(ms), ms, late, signal))) return { kind: "no_repo" };
       const tree = checkTreeId(
-        await within(snapshotter.snapshot(deadlineIn(ms)), ms, late),
+        await within(snapshotter.snapshot(deadlineIn(ms)), ms, late, signal),
         "the snapshot",
       );
       return { kind: "tree", tree };
@@ -3206,53 +3282,52 @@ export class LocalRun {
   }
 
   /**
-   * The tree a check bound to it, or a command, runs on or leaves (`EffectExecutor.tree`). The first such check
-   * after a hand-in runs on the tree the hand-in recorded, when it recorded one (D-6); otherwise (`history.changes`
-   * off, hand-ins that ran out of time) the tree is taken here.
+   * The tree a check bound to it, or a command, runs on or leaves (`EffectExecutor.tree`), taken when it is asked
+   * for. The tree of the hand-in is not reused for the first check: in a fork other branches write to the same files,
+   * and an agent may go on editing after it handed in, so it may not be the tree the check runs on.
    */
-  private async treeForWork(request: TreeRequest): Promise<string | null | undefined> {
-    if (request.when === "before" && request.index !== undefined && request.rerun !== true) {
-      const handedIn = await this.handInTree(request.node, request.attempt).catch(() => undefined);
-      if (handedIn !== undefined) return handedIn;
-    }
-    const taken = await this.currentTree().catch(() => ({ kind: "unknown" as const }));
+  private async treeForWork(signal?: AbortSignal): Promise<string | null | undefined> {
+    const taken = await this.currentTree(undefined, signal);
     return taken.kind === "tree" ? taken.tree : taken.kind === "no_repo" ? undefined : null;
-  }
-
-  /** The tree of the step's hand-in, while no check bound to the tree has run on it since. */
-  private async handInTree(node: string, attempt: number): Promise<string | undefined> {
-    const journal = await this.host.store.readJournal(this.runId);
-    for (let i = journal.length - 1; i >= 0; i--) {
-      const r = journal[i];
-      if (r === undefined || r.node !== node || r.attempt !== attempt) continue;
-      if (r.event === "agent_completed") return isTreeId(r.tree) ? r.tree : undefined;
-      if (r.event === "checks_rerun" || (r.event === "check_finished" && "tree" in r))
-        return undefined;
-    }
-    return undefined;
   }
 
   /**
    * Whether the results of the run still stand on the files as they are now (TASK-S8RK, D-13, D-14): `fresh`,
    * `outdated` (with what), `unknown` (the tree could not be taken, or a result's phase left none) or `no_repo`.
    */
-  async freshness(): Promise<RunFreshness> {
-    const [now, journal, mark] = await Promise.all([
+  async freshness(options: { verified?: boolean } = {}): Promise<RunFreshness> {
+    const [now, read, mark] = await Promise.all([
       this.currentTree(),
-      this.host.store.readJournal(this.runId),
+      options.verified ? this.verifiedJournal() : this.host.store.readJournal(this.runId),
       this.rerunnableMarker(),
     ]);
-    if (now.kind === "no_repo") return { state: "no_repo" };
-    const found = this.markRerunnable(
-      outdatedResults(journal, now.kind === "tree" ? now.tree : ""),
-      mark,
-    );
-    if (now.kind === "unknown") {
-      // The attachments are judged without a tree; the rest cannot be. A re-run that failed is listed as it is: it does not stand on any tree.
+    if (read === undefined) {
+      // `verified`: the journal is not the one kodel wrote (a line forged, say), so nothing in it is judged.
+      return {
+        state: "unknown",
+        reason: "the run's journal is not as kodel wrote it (changed outside kodel)",
+        outdated: [],
+        unknown: [],
+      };
+    }
+    const journal = read;
+    let lost: { kind: "unknown"; reason: string } | undefined;
+    if (now.kind === "no_repo") {
+      // A run that once stood on a tree and now finds no repository has not left git: git fails (a `.git` moved
+      // away, say). Taken for "no repository" it would hide every outdated result and let an agent approve past
+      // them (D-21), so it is "cannot be told" instead.
+      if (!(await this.stoodOnTree(journal))) return { state: "no_repo" };
+      lost = { kind: "unknown", reason: "the folder is no longer seen as a git repository" };
+    }
+    const unseen = now.kind === "unknown" ? now : lost;
+    if (unseen !== undefined) {
+      // The attachments are judged without a tree; the rest cannot be. A re-run that failed is listed as it is: it
+      // does not stand on any tree.
+      const found = this.markRerunnable(outdatedResults(journal, ""), mark);
       const outdated = found.outdated.filter((r) => r.bound === "attachment" || r.failed === true);
       return {
         state: outdated.length > 0 ? "outdated" : "unknown",
-        reason: now.reason,
+        reason: unseen.reason,
         outdated,
         unknown: [
           ...found.unknown,
@@ -3262,10 +3337,12 @@ export class LocalRun {
         ],
       };
     }
+    const tree = now.kind === "tree" ? now.tree : "";
+    const found = this.markRerunnable(outdatedResults(journal, tree), mark);
     return {
       state:
         found.outdated.length > 0 ? "outdated" : found.unknown.length > 0 ? "unknown" : "fresh",
-      tree: now.tree,
+      tree,
       outdated: found.outdated,
       unknown: found.unknown,
     };
@@ -3317,6 +3394,52 @@ export class LocalRun {
   }
 
   /**
+   * Whether the run ever stood on a tree: the files were taken when it began, or a result or a hand-in recorded one.
+   */
+  private async stoodOnTree(journal: readonly JournalRecord[]): Promise<boolean> {
+    const found = outdatedResults(journal, "");
+    if ([...found.fresh, ...found.outdated, ...found.unknown].some((r) => r.bound === "tree"))
+      return true;
+    if (journal.some((r) => isTreeId(r.tree))) return true;
+    const snapshots = await this.host.store.readSnapshots(this.runId).catch(() => ({}));
+    return Object.keys(snapshots).length > 0;
+  }
+
+  /**
+   * The journal, read with its chain from the same bytes, when the chain is the trusted one (TASK-S8RK, D-21);
+   * `undefined` when it is not. A run this machine holds no chain for (it sees the run for the first time: a node that
+   * opens a run another kodel started, a fresh clone) is taken as it is, as its state is on first sight, unless its
+   * state is already known to have been changed outside kodel.
+   */
+  private async verifiedJournal(): Promise<JournalRecord[] | undefined> {
+    const { store, integrity } = this.host;
+    const name = `${this.runId}.journal`;
+    const { records, chain } = await store.readJournalChained(this.runId);
+    const trusted = await integrity.trusts(name, chain);
+    if (trusted !== undefined) return trusted ? records : undefined;
+    const raw = await store.readStateRaw(this.runId);
+    if (raw === undefined || (await integrity.trusts(this.runId, raw.hash)) === false) {
+      return undefined;
+    }
+    await integrity.set(name, chain);
+    return records;
+  }
+
+  /**
+   * The journal's chain before the lines a commit appends: the trusted one, or, when a crash left a staged one that the
+   * file holds, that; on a run this machine has no chain for yet, the file's own.
+   */
+  private async journalChainBefore(): Promise<string> {
+    const { store, integrity } = this.host;
+    const name = `${this.runId}.journal`;
+    const committed = await integrity.get(name);
+    if (committed === undefined) return store.journalChain(this.runId);
+    const staged = await integrity.pending(name);
+    if (staged === undefined || staged === committed) return committed;
+    return (await store.journalChain(this.runId)) === staged ? staged : committed;
+  }
+
+  /**
    * The tree of the commit the run's worktree is at, as a snapshot would take it (TASK-S8RK, step 2): a gate whose
    * files differ from it holds an edit that is not in the commit an approval names. `undefined`: no commit, or it
    * could not be read.
@@ -3342,9 +3465,23 @@ export class LocalRun {
   }
 
   /**
+   * Records that the person's message at a waiting gate goes to the agent (`gate_turn_started`, TASK-S8RK, step 2):
+   * until the turn's `gate_turn`, a decision at the gate knows the agent is still at work on it.
+   */
+  async startGateTurn(node: string, attempt: number): Promise<Decision> {
+    return this.apply({ type: "gate_turn_started", node, attempt });
+  }
+
+  /** Whether the agent is still at work on the person's message at the gate (`gateTurnInFlight`). */
+  async gateTurnBusy(node: string, attempt: number): Promise<boolean> {
+    const journal = await this.host.store.readJournal(this.runId);
+    return gateTurnInFlight(journal, node, attempt, this.host.clock());
+  }
+
+  /**
    * Records the end of the agent's turn at a gate on a person's question (`gate_turn`, TASK-S8RK, step 2): the tree
-   * before it, the tree now, what it cost, and the branches that were at work when it began. Nothing is written when
-   * the gate no longer waits at that attempt.
+   * before it, the tree now, what it cost, and the branches that were at work when it began. A turn that ends after
+   * the gate was decided is recorded `late`.
    */
   async recordGateTurn(input: {
     node: string;
@@ -3613,7 +3750,7 @@ export class LocalRun {
   private async afterWritten(decisions: Decision[]): Promise<void> {
     for (const decision of decisions) {
       this.startEndJob(decision);
-      await this.tieEnd(decision);
+      await this.tieEndTracked(decision);
     }
   }
 
@@ -4381,7 +4518,7 @@ export class LocalRun {
     kind: "pr_current" | "ci_green",
     params: Record<string, unknown>,
     signal: AbortSignal,
-  ): Promise<{ passed: boolean; reason: string } | { broken: string }> {
+  ): Promise<{ passed: boolean; reason: string; facts?: unknown } | { broken: string }> {
     const code = this.host.options.codeTools?.checkCode;
     // Not the agent's to fix: the run waits for the person.
     if (code === undefined) return { broken: `this node has no code host for a check ${kind}` };
@@ -4460,9 +4597,7 @@ export class LocalRun {
         attempt,
         ...(state.taskKey === undefined ? {} : { task: state.taskKey }),
       },
-      repos: repos.map((r) =>
-        state.baseBranch === undefined ? r : { ...r, baseBranch: state.baseBranch },
-      ),
+      repos: withBaseBranch(repos, state.baseBranch),
       permissions: steps.manifest(plugin)?.permissions,
       step: { push: false },
       sandbox: () => steps.runSandbox(cwd),
@@ -4875,12 +5010,12 @@ export class LocalRun {
   }
 
   /**
-   * Wait for the jobs that record the patch of a run that has ended, but no longer than the deadline. Not
-   * for anything else in `pending`: a server that is leaving has stopped that work, and work a late call
+   * Wait for the jobs that record the end of a run (its patch, and the note of its task), but no longer than the
+   * deadline. Not for anything else in `pending`: a server that is leaving has stopped that work, and work a late call
    * started meanwhile must not be waited for (nor left running by the exit that follows).
    */
   async settleEndJobs(deadline: number): Promise<void> {
-    while (this.endJobs.size > 0) {
+    while (this.endJobs.size + this.tieJobs.size > 0) {
       const left = deadline - Date.now();
       if (left <= 0) return;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -4888,7 +5023,7 @@ export class LocalRun {
         timer = setTimeout(resolve, left);
       });
       try {
-        await Promise.race([...this.endJobs, wake]);
+        await Promise.race([...this.endJobs, ...this.tieJobs, wake]);
       } finally {
         clearTimeout(timer);
       }
@@ -4907,13 +5042,13 @@ export class LocalRun {
    * record the end of the run, which are everyone's.
    */
   settle(
-    parked: () => number = () => 0,
+    parked?: () => number,
     deadline = Number.POSITIVE_INFINITY,
     node?: string,
     scope: WaitScope = "chain",
   ): Promise<void> {
     return this.loop.settle({
-      parked,
+      ...(parked === undefined ? {} : { parked }),
       remaining: () => deadline - Date.now(),
       ...(node === undefined ? {} : { node }),
       scope,
@@ -5678,12 +5813,29 @@ export class LocalRun {
     // The tree the decision is made on (TASK-S8RK), taken before the lock so the lock is never held for it. One that
     // cannot be taken leaves the decision without a tree; it does not refuse it.
     let seenFresh = fresh;
+    if (byAgent !== undefined && decision === "approved") {
+      // D-21: what the agent's turn on the person's message still changes would land after the approval, unseen.
+      const visit = (await this.state()).active.find((v) => v.node === node && v.phase === "human");
+      if (visit !== undefined && (await this.gateTurnBusy(node, visit.attempt).catch(() => true))) {
+        return {
+          ok: false,
+          error: new KodelError(
+            "GATE_OUTDATED",
+            `the agent is still at work on the person's message at "${node}": only the person approves before its turn ends`,
+          ),
+        };
+      }
+    }
     if (seenFresh === undefined && byAgent !== undefined && decision === "approved") {
-      // Not taken: the engine refuses an agent's approval past results it cannot judge, and a run changed outside
-      // kodel is refused by the write itself.
-      seenFresh = await this.freshness()
-        .then(freshnessSeen)
-        .catch(() => ({ outdated: [], freshness: "unknown" as const }));
+      // Not taken: the engine refuses an agent's approval past results it cannot judge. A run changed outside kodel
+      // is the engine's own refusal, said as it is.
+      try {
+        // Judged from the journal as kodel wrote it: a line forged to make a result look fresh is not believed.
+        seenFresh = freshnessSeen(await this.freshness({ verified: true }));
+      } catch (error) {
+        if (error instanceof KodelError) return { ok: false, error };
+        seenFresh = { outdated: [], freshness: "unknown" };
+      }
     }
     const now: { kind: string; tree?: string } =
       seenFresh === undefined
@@ -6010,6 +6162,20 @@ export class LocalRun {
    * they were all closed without a merge. What came of it is a `task_note`, so the node asks no more. `undefined`
    * when the tracker did not answer: the next look asks again. Never an agent's.
    */
+  /**
+   * Whether this run's task would have waited for its open pull requests, had the note of its end been written: the
+   * project closes tasks at the end of a run (`tasks.on_run.mode: auto`) and the engine moves the task's status. The
+   * merge watch asks this before it takes them from the journal of a run whose note was lost (F29). Never an agent's.
+   */
+  async lostEndAwaitsMerge(): Promise<boolean> {
+    await this.assertOurs();
+    const key = (await this.state()).taskKey;
+    const link = await this.host.taskLink();
+    if (key === undefined || link === undefined) return false;
+    if (endAction(link.mode, "completed") !== "close") return false;
+    return policyAllows((await link.transitionOf?.(key)) ?? "agent", "agent");
+  }
+
   async settlePullRequests(prs: {
     merged: OpenPullRequest[];
     closed: OpenPullRequest[];

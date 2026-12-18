@@ -55,6 +55,65 @@ export interface StepCheck {
   where?: string;
 }
 
+/**
+ * Where a check of a step stands. `next`: not reached yet; `not_run`: the attempt ended before it (a check before it
+ * failed, the step timed out, the run stopped); `overridden`: a person accepted it as it is. `outdated` (its result
+ * was taken on files that changed since) and `gate_rerun` checks are declared for the person's actions to come and
+ * not set yet.
+ */
+export type CheckStatus =
+  | "next"
+  | "running"
+  | "passed"
+  | "failed"
+  | "not_run"
+  | "overridden"
+  | "outdated";
+
+/** One round of a check judged in rounds (a review): how it ended and how many findings it had. */
+export interface CheckRound {
+  round: number;
+  passed: boolean;
+  findings: number;
+}
+
+/**
+ * One check of one attempt of a step, as a person reads it on its card: the checks the pipeline lists for the step
+ * (the ones its kind adds first), and for a command step its own command as the first. A check run again in the same
+ * attempt shows its last result.
+ */
+export interface CheckItem {
+  /** The check's id in the run (`<step>/<kind>#<n>`); `<step>/command` for the command of a command step. */
+  id: string;
+  /** Its place among the step's checks; -1 for the command of a command step. */
+  index: number;
+  /** The check's kind (`diff`, `command`, `agent`, ...); `step` for the command of a command step. */
+  kind: string;
+  /** What it is, in a word or two. */
+  label: string;
+  /** What exactly it looks at: the command, the files, the reviewer. */
+  what?: string;
+  status: CheckStatus;
+  startedAt?: string;
+  durationMs?: number;
+  /** Why it failed, or why it did not run, in the engine's words. */
+  reason?: string;
+  command?: string;
+  exitCode?: number;
+  /** The last part of what it printed. */
+  outputTail?: string;
+  /** The node keeps all it printed: the card offers the full log. */
+  output?: { bytes: number; truncated: boolean };
+  /** For a check judged in rounds: the round it is at, the most it gets, and how the rounds so far ended. */
+  rounds?: { current: number; max: number; history: CheckRound[] };
+  /** What a reviewer used. */
+  usage?: { tokens?: number; costUsd?: number };
+  /** The files it ran on (a tree), once the engine records it. */
+  ranOn?: string;
+  /** A check of the step's own attempt, or one a person ran again at a gate. */
+  for?: "step" | "gate_rerun";
+}
+
 /** One attempt of one step. */
 export interface RunStep {
   slug: string;
@@ -93,6 +152,8 @@ export interface RunStep {
   params?: Array<{ key: string; value: string }>;
   error?: { code?: string; message?: string; limitMs?: number; exit?: number };
   check?: StepCheck;
+  /** The checks of this attempt, in their order; for a command step, its command first. */
+  checks?: CheckItem[];
   /** A `control` node that changed the task's status (names, not ids). */
   statusChange?: { from?: string; to?: string; noop?: boolean };
   /** The instruction of the step for the agent. */

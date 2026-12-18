@@ -27,6 +27,7 @@ import type {
 } from "@kodel-ai/pipeline-core";
 import { agentStoppedAt, idleSinceOf, stepEnteredAt } from "@kodel-ai/pipeline-core/serve";
 import {
+  type CheckItem,
   detailToRunView,
   type FeedChangeWindow,
   type FeedEvent,
@@ -41,6 +42,7 @@ import {
   type RunView,
   runStartCard,
 } from "@kodel-ai/run-feed";
+import { stepChecks } from "../check-items";
 import { attachmentKey } from "../tui/attachments";
 import { workerRunOf } from "../worker-launcher";
 import { startedOf } from "../worker-launcher-session";
@@ -698,6 +700,7 @@ function rowOf(
   kind: string,
   superseded: boolean,
   facts: HolderFacts,
+  items?: ReadonlyMap<string, CheckItem[]>,
 ): RunNode {
   const type = nodeType(kind);
   const node = input.spec.nodes.find((n) => n.slug === a.node);
@@ -769,6 +772,7 @@ function rowOf(
         ? { kind: "platform" }
         : agentHolder(a, facts);
 
+  const checkList = items?.get(`${a.node}:${a.attempt}`);
   const reported = input.report?.nodes
     .find((n) => n.node === a.node)
     ?.attempts.find((x) => x.attempt === a.attempt);
@@ -812,6 +816,7 @@ function rowOf(
     holder,
     metrics,
     ...(params.length ? { params } : {}),
+    ...(checkList?.length ? { checks: checkList } : {}),
   };
 }
 
@@ -898,8 +903,15 @@ export function buildRunFeed(input: RunFeedInput): RunFeedSnapshot {
   for (const a of attempts) {
     latestAttempt.set(a.node, Math.max(latestAttempt.get(a.node) ?? 0, a.attempt));
   }
+  const items = stepChecks({
+    spec,
+    journal,
+    state,
+    ...(input.outputs === undefined ? {} : { outputs: input.outputs }),
+    ...(input.now === undefined ? {} : { now: input.now }),
+  });
   const nodes = attempts.map((a) =>
-    rowOf(a, input, kindOf(a.node), (latestAttempt.get(a.node) ?? 0) > a.attempt, facts),
+    rowOf(a, input, kindOf(a.node), (latestAttempt.get(a.node) ?? 0) > a.attempt, facts, items),
   );
   const started = journal.find((r) => r.event === "run_started");
   const origin =
@@ -1059,7 +1071,7 @@ async function readRun(run: FeedRun, state: RunState): Promise<RunRead> {
   const outputs = new Map<string, string>();
   if (run.keptOutput) {
     const refs = journal
-      .filter((r) => r.event === "command_finished")
+      .filter((r) => r.event === "command_finished" || r.event === "check_finished")
       .map((r) => refOf(r.output))
       .filter((ref): ref is string => ref !== undefined);
     for (const ref of new Set(refs)) {
