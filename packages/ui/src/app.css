@@ -5402,6 +5402,69 @@ body:has(.ws) {
   padding-left: 18px;
   font-size: 12.5px;
 }
+/* The checks a gate can run again (TASK-S8RK): a box to tick, the name, where it is from, and its state. */
+.tf-rr {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+  max-height: 34vh;
+  overflow-y: auto;
+}
+.tf-rr-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 3px 0;
+  font-size: 13px;
+}
+.tf-rr-pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+.tf-rr-pick input {
+  flex: none;
+  width: auto;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--ws-accent);
+}
+.tf-rr-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tf-rr-name small {
+  display: block;
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.tf-rr-time {
+  flex: none;
+  font-size: 12px;
+  color: var(--ws-muted);
+  font-variant-numeric: tabular-nums;
+}
+.tf-rr-row .pl-badge {
+  flex: none;
+}
+.tf-rr-more {
+  font-size: 12.5px;
+  color: var(--ws-muted);
+}
+.pl-badge.ok {
+  color: var(--ws-done);
+  border-color: color-mix(in srgb, var(--ws-done) 45%, transparent);
+}
+.pl-badge.run {
+  color: var(--ws-run);
+  border-color: color-mix(in srgb, var(--ws-run) 45%, transparent);
+}
 .tf-gclist {
   display: grid;
   gap: 4px;
@@ -5479,6 +5542,18 @@ body:has(.ws) {
   margin-right: auto;
   font-size: 12px;
   color: var(--ws-muted);
+}
+/* Skip step at a pause (TASK-S8RK): the confirmation under the pin's buttons. */
+.tf-skip {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ws-line-2);
+  min-width: 0;
+}
+.tf-skip-warn {
+  color: var(--ws-ink);
 }
 .tf-pin-text,
 .tf-cancel textarea {

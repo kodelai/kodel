@@ -12,12 +12,13 @@ import {
   lstatSync,
   mkdirSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import {
   type ProcessSandbox,
   SANDBOX_CAPABILITIES,
@@ -41,7 +42,7 @@ import {
   sandboxEnvOverrides,
   validatePersonPaths,
 } from "./policy";
-import { programFolders } from "./programs";
+import { configuredProgramPaths, programFolders } from "./programs";
 import { buildSeatbeltProfile } from "./seatbelt";
 
 export interface DiskSandboxOptions {
@@ -55,6 +56,11 @@ export interface DiskSandboxOptions {
   pathEnv?: string;
   /** The path of `bwrap` when it is not on `PATH`. */
   bwrap?: string;
+  /**
+   * kodel's own Node, shown to every process like a program of `PATH`: an engine starts kodel's MCP server and its wait
+   * command on it. `process.execPath` by default.
+   */
+  selfNode?: string;
 }
 
 /**
@@ -116,11 +122,19 @@ export class DiskSandbox implements ProcessSandbox {
   constructor(private readonly opts: DiskSandboxOptions) {
     this.stateBase = canonicalPath(assertSafePath(opts.stateBase, "sandbox state base"));
     this.homeDir = canonicalPath(assertSafePath(opts.homeDir ?? homedir(), "sandbox home"));
-    this.programs = programFolders({
-      pathEnv: opts.pathEnv ?? process.env.PATH,
-      home: this.homeDir,
-      platform: opts.backend.platform,
-    });
+    this.programs = [
+      ...new Set([
+        ...programFolders({
+          pathEnv: opts.pathEnv ?? process.env.PATH,
+          home: this.homeDir,
+          platform: opts.backend.platform,
+        }),
+        ...configuredProgramPaths([opts.selfNode ?? process.execPath], {
+          home: this.homeDir,
+          platform: opts.backend.platform,
+        }),
+      ]),
+    ];
     // The person's folders are checked at the start of the node, not at the first agent.
     validatePersonPaths(
       { readPaths: opts.readPaths ?? [], writePaths: opts.writePaths ?? [] },
@@ -128,7 +142,7 @@ export class DiskSandbox implements ProcessSandbox {
     );
   }
 
-  private policyInput(area: string, engine?: string) {
+  private policyInput(area: string, engine?: string, programs: readonly string[] = []) {
     const platform = this.opts.backend.platform;
     const git = gitAccessFor(this.stateBase, area);
     const grant = gitGrantFor(git, platform);
@@ -142,17 +156,26 @@ export class DiskSandbox implements ProcessSandbox {
       gitWrite: grant.write,
       readPaths: this.opts.readPaths ?? [],
       writePaths: this.opts.writePaths ?? [],
-      programPaths: this.programs,
+      programPaths: [...new Set([...this.programs, ...programs])],
       readOnly: [...mainCheckoutReadOnly(area, git), ...grant.readOnly],
       engine: engineAccessFor(engine, { stateBase: this.stateBase }),
     };
   }
 
-  private entryFor(area: string, engine?: string): AreaEntry {
-    const input = this.policyInput(area, engine);
+  private entryFor(area: string, engine?: string, programs?: readonly string[]): AreaEntry {
+    const opened =
+      programs === undefined
+        ? []
+        : configuredProgramPaths(programs, {
+            home: this.homeDir,
+            platform: this.opts.backend.platform,
+          });
+    const input = this.policyInput(area, engine, opened);
     // What git opens and keeps closed is part of the key: a workspace of clones that gains a repository, or a
-    // branch folder that gains another run's branch, gets a new policy.
-    const key = [area, engine ?? "", ...input.gitWrite, "", ...input.readOnly].join("\0");
+    // branch folder that gains another run's branch, gets a new policy; so are the programs a start opens.
+    const key = [area, engine ?? "", ...input.gitWrite, "", ...input.readOnly, "", ...opened].join(
+      "\0",
+    );
     const hit = this.areas.get(key);
     if (hit) return hit;
     const policy = buildDiskPolicy(input);
@@ -167,12 +190,12 @@ export class DiskSandbox implements ProcessSandbox {
   }
 
   /** The policy of an area (tests, diagnostics). */
-  policyFor(area: string, engine?: string): DiskPolicy {
-    return this.entryFor(area, engine).policy;
+  policyFor(area: string, engine?: string, programs?: readonly string[]): DiskPolicy {
+    return this.entryFor(area, engine, programs).policy;
   }
 
   wrap(spec: SandboxSpawn): SandboxedSpawn {
-    const entry = this.entryFor(spec.area, spec.engine);
+    const entry = this.entryFor(spec.area, spec.engine, spec.programs);
     const policy = entry.policy;
     // The process must start inside its area or its private home: else its own folder would be closed to it, and a
     // refusal here is clearer than a strange error under the sandbox.
@@ -189,6 +212,7 @@ export class DiskSandbox implements ProcessSandbox {
         : {}),
     };
     const env = { ...spec.env, ...overrides };
+    const argv = this.shownArgv(spec);
     if (this.opts.backend.kind === "seatbelt") {
       entry.profile ??= this.buildProfile(policy);
       return {
@@ -198,7 +222,7 @@ export class DiskSandbox implements ProcessSandbox {
           entry.profile,
           "/usr/bin/env",
           ...Object.entries(overrides).map(([k, v]) => `${k}=${v}`),
-          ...spec.argv,
+          ...argv,
         ],
         cwd,
         env,
@@ -207,12 +231,39 @@ export class DiskSandbox implements ProcessSandbox {
     return {
       argv: buildBwrapArgv(
         policy,
-        { argv: spec.argv, cwd },
+        { argv, cwd },
         this.opts.bwrap ? { bwrap: this.opts.bwrap } : {},
       ),
       cwd,
       env,
     };
+  }
+
+  /**
+   * The argv with argv[0] started from where the sandbox shows it, when it is a configured program (by its path, or by
+   * a bare name that `programs` resolves) the sandbox would hide: the file a link leads to, not the link in its hidden
+   * folder (`~/.local/bin/node` -> `~/.local/node-v26/bin/node`). Only when the file there has the same name: a
+   * multi-call shim (Volta, mise) picks its tool by the name it is started under, and is left as it is.
+   */
+  private shownArgv(spec: SandboxSpawn): string[] {
+    const first = spec.argv[0];
+    if (first === undefined) return spec.argv;
+    const program = spec.programs?.find(
+      (p) => p === first || (!first.includes("/") && basename(p) === first),
+    );
+    if (program === undefined) return spec.argv;
+    const shown = configuredProgramPaths([program], {
+      home: this.homeDir,
+      platform: this.opts.backend.platform,
+    });
+    if (shown.length === 0) return spec.argv;
+    try {
+      const real = realpathSync(program);
+      if (basename(real) !== basename(program)) return spec.argv;
+      return [real, ...spec.argv.slice(1)];
+    } catch {
+      return spec.argv;
+    }
   }
 
   endpoint(): { listen: string; connect: string } {

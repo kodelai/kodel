@@ -85,6 +85,17 @@ the write: a result outdated since the person looked refuses the approval ("look
 a commit (a `merge` names it, or the run opened a pull request) and the files differ from that commit, the
 confirmation says on a line of its own that the edit is not in the approved commit.
 
+What became outdated can run again at the gate instead, without sending the run back: in the window, the pin's boxes
+(the quick ones are ticked) and Re-run, or Re-run first in the confirmation of an approval; at a terminal, `kodel gate
+rerun <run> [--node <gate>] (--check <step>/<kind>#<n> | --step <command step>) ...`, which asks for a confirmation and
+waits for the result. Checks of the files (`command`, `diff`, `attachment`) and command steps run again on the files as
+they are now; a `result` check (the step's agent wrote it) does not, and is overridden or sent back. The gate is not
+decided while a re-run goes on (`GATE_RERUN_RUNNING`), by the person or by an agent. A passing re-run makes its result
+fresh; a failing one stays listed, and an approval past it takes a reason like an outdated one. `kodel wait` and the
+run's agent are woken when a re-run ends. A re-run whose process is gone (Ctrl+C on `kodel gate rerun`, a node that
+restarted) does not hold the gate: the next decision or re-run ends it and marks what it did not finish failed; an
+approval made then is refused once, so the person sees those results first.
+
 ## Cancelling a run
 
 A run that will not go on (started by mistake, a duplicate, one whose task was declined) is ended by a
@@ -173,6 +184,35 @@ Only a person overrides (AC-6): no agent's tool does it, `run override` refuses 
 engine refuses an override that names an agent, whatever `decisions.agent` lets it decide. The journal keeps
 `check_overridden` (`docs/run-formats.md`); `kodel wait` and a background agent wake on one at a pause, and the
 report, the stats of the pipeline and the final gate ("Overrides · N") list every override.
+
+## Skipping a step at a pause
+
+A step the run cannot get past ("this one cannot be fixed, go on") is skipped by a person with `kodel run skip <run>
+--node <slug> --reason <text>`, or **Skip step…** in the pause's pin in the window (TASK-S8RK). Each shows first what
+the skip does: where the run goes next and what later stands on the step (the attachments it keeps with the run and
+the later steps that name them), and asks for a confirmation. The step closes as `skipped` and the run goes on by its
+edge without a condition (the edge of its first success label).
+
+Which step a pause lets the person skip:
+
+| Pause | The step skipped |
+|---|---|
+| `consecutive` | the step that failed too often in a row |
+| `total` | the step whose route was held back (`blocked.from`), not the step out of attempts |
+| `stop` | the next step, or the open step set aside at the mark; the mark stays, so the run stops again after it |
+| `restarts`, `check_broken` | the step that paused |
+
+Refused: a gate, a step that opens a fork, a join, a step of a kind that declares it cannot be skipped (`pr`, `ci`,
+`merge`: the trait `skippable` of the node's kind, never a match on names), and a step without exactly one edge for
+its first success label. In a fork, a skipped step settles its branch for the join. A skip is neither a failure nor a
+pass: it starts no failure count and is counted apart in `kodel report` (`skips`) and in the stats of the pipeline
+(`skipped`). The reason is trimmed, at most 2000 characters, and a credential in it refuses the skip (`SECRET_IN_RECORD`)
+instead of being masked.
+
+Like `resume`, the skip is a person's command (Principle 6): no agent's tool skips, `run skip` refuses inside an agent's
+session and without a terminal, and `node_skipped` wakes `kodel wait` and a background agent as a resume does. What the
+next steps get is what is there: no template gives them the skipped step's result, and a check that needs what the step
+would have made fails as it would (fail closed). The journal keeps `node_skipped` (`docs/run-formats.md`, "Skipping a step").
 
 ## `decisions.dialog`
 

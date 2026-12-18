@@ -179,6 +179,12 @@ export const SCOPE = [
   // A check overridden at a pause or a gate (TASK-S8RK, step 4): what it would do, then the override with a reason.
   { method: "POST", path: `${R}/override/check`, auth: "device" },
   { method: "POST", path: `${R}/override`, auth: "device" },
+  // Results run again at the gate that waits (TASK-S8RK, step 3): checked, then run; a person's action.
+  { method: "POST", path: `${R}/rerun/check`, auth: "device" },
+  { method: "POST", path: `${R}/rerun`, auth: "device" },
+  // A step skipped at a pause (TASK-S8RK): what it would do and what stands on it, then the skip with a reason.
+  { method: "POST", path: `${R}/skip/check`, auth: "device" },
+  { method: "POST", path: `${R}/skip`, auth: "device" },
   // A run made without a task tied to one afterwards (TS5), and the task drafted from its history.
   { method: "GET", path: `${R}/task/draft`, auth: "device" },
   { method: "POST", path: `${R}/task`, auth: "device" },

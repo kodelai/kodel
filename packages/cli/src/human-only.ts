@@ -19,6 +19,7 @@ export const HUMAN_ONLY_COMMANDS: readonly string[] = [
   "seal",
   "run stop",
   "run override",
+  "run skip",
   "run cancel",
   "run link",
   "pipeline changes apply",

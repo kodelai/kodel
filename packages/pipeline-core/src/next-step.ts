@@ -428,7 +428,8 @@ const TELL_WHEN_PAUSED =
   "you tried, and the command in `how_to_decide` that lets it go on. Do not retry the step and " +
   "do not run that command. Then end your turn. If a check keeps failing for a reason the person may take on " +
   "themselves, they may override it (`kodel run override <run> --check <check_id> --reason <why>`, or Override check " +
-  "in the window): that is theirs to decide and to run, never yours.";
+  "in the window); if the step cannot be done, they may skip it (`kodel run skip <run> --node <step> --reason <why>`, " +
+  "or Skip step in the window): that is theirs to decide and to run, never yours.";
 
 /**
  * A worker (a call that carries a claim token) never talks to the person and never watches the run:

@@ -17,6 +17,7 @@ import {
   type PipelineChange,
   type RunState,
   runIdTime,
+  skipTargetOf,
   TASK_LIMITS,
   type Task,
 } from "@kodel-ai/pipeline-core";
@@ -247,24 +248,36 @@ export async function openRunFacts(
     const reason = pause?.reason;
     const line = pauseLine(journal, node, reason);
     // TASK-S8RK, step 4: the failed check this pause lets the person override; the command asks for the reason.
-    const target =
+    const overrideTarget =
       pause === undefined
         ? undefined
         : await run
             .currentSpec(state)
             .then((spec) => overrideTargetOf(pause, state, spec))
             .catch(() => undefined);
+    // TASK-S8RK: the step this pause lets the person skip, when it may be skipped; the command asks for the reason.
+    const skipTarget = pause === undefined ? undefined : skipTargetOf(pause);
+    const skippable =
+      skipTarget === undefined
+        ? false
+        : await run.skipCheck(skipTarget).then(
+            (c) => c.ok,
+            () => false,
+          );
     const item = {
       kind: "paused",
       ...base,
       node_slug: node,
       ...(prompt === undefined ? {} : { prompt }),
       command,
-      ...(target === undefined
+      ...(overrideTarget === undefined
         ? {}
         : {
-            override_command: `kodel run override ${runId} --check '${target.check_id}' --reason "<why>"`,
+            override_command: `kodel run override ${runId} --check '${overrideTarget.check_id}' --reason "<why>"`,
           }),
+      ...(skippable && skipTarget !== undefined
+        ? { skip_command: `kodel run skip ${runId} --node ${skipTarget} --reason "<why>"` }
+        : {}),
       part: "runs" as const,
     };
     if (line !== undefined) {

@@ -123,8 +123,9 @@ export const AGENT_BUSY_SINCE =
 /** A result as a person names it: the step, and the check's id or kind and place. */
 export function resultName(r: ResultRef): string {
   const step = plain(r.node);
-  if (r.index === undefined) return `${step} (command)`;
-  return `${step}: ${plain(r.check_id ?? `${r.kind ?? "check"} #${r.index + 1}`)}`;
+  const failed = r.failed === true ? " (failed on re-run)" : "";
+  if (r.index === undefined) return `${step} (command)${failed}`;
+  return `${step}: ${plain(r.check_id ?? `${r.kind ?? "check"} #${r.index + 1}`)}${failed}`;
 }
 
 /** A size for a person: bytes, then KB and MB with one decimal. */

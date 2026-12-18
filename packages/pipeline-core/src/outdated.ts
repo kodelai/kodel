@@ -43,6 +43,19 @@ export interface ResultRef {
   bound: "tree" | "attachment";
   /** What it stands on: the tree of its phase, or `<name>@<version>` of the attachment it judged. */
   ranOn?: string;
+  /** How long it took when it last ran, so a screen can tell the quick ones. */
+  durationMs?: number;
+  /** It last ran in a re-run at a gate (`rerun_finished`, TASK-S8RK step 3). */
+  rerun?: true;
+  /**
+   * That re-run failed: the run no longer stands on a passing result, so it is listed with the outdated ones and an
+   * approval past it takes a reason, whatever the tree.
+   */
+  failed?: true;
+  /** Another branch of a fork wrote while that re-run ran (`rerun_finished.others_wrote`). */
+  othersWrote?: true;
+  /** It may run again at a gate (`CheckHandler.rerunnable`, `NodeHandler.rerunnable`); set by the host that knows. */
+  rerunnable?: true;
 }
 
 export interface OutdatedReport {
@@ -74,9 +87,15 @@ interface Entry {
   stamp?: AttachmentStamp;
   /** A person overrode this very result (`check_overridden` of its definition). */
   overridden?: boolean;
+  failed?: true;
 }
 
 const visitKey = (node: string, attempt: number) => `${node}#${attempt}`;
+
+const durationOf = (record: JournalRecord): { durationMs?: number } =>
+  typeof record.duration_ms === "number" && Number.isFinite(record.duration_ms)
+    ? { durationMs: record.duration_ms }
+    : {};
 
 /**
  * The latest result of each check of each step, and of each command step, sorted by whether it is outdated against
@@ -123,6 +142,7 @@ export function outdatedResults(
           ...(typeof record.kind === "string" ? { kind: record.kind } : {}),
           ...(checkId === undefined ? {} : { check_id: checkId }),
           ...(typeof record.params_hash === "string" ? { params_hash: record.params_hash } : {}),
+          ...durationOf(record),
         };
         // Set anew, so the list keeps the order the results came in.
         latest.delete(key);
@@ -141,6 +161,59 @@ export function outdatedResults(
           });
         }
         // Otherwise bound to a commit or to nothing: it only takes the place of an earlier result of the check.
+        break;
+      }
+      case "rerun_finished": {
+        // A result run again at a gate stands on its own: the tree it left (or ran on), or the version it judged.
+        if (typeof node !== "string") break;
+        const index = typeof record.index === "number" ? record.index : undefined;
+        const checkId = typeof record.check_id === "string" ? record.check_id : undefined;
+        const key = index === undefined ? `${node}|work` : `${node}|${checkId ?? `#${index}`}`;
+        const known = latest.get(key);
+        const stamp = cleanAttachmentStamp(record.attachment);
+        const passed = record.passed === true;
+        const ref: ResultRef = {
+          node,
+          // The step's attempt the result stands for (not the gate's); older records name only the gate's.
+          attempt:
+            typeof record.step_attempt === "number"
+              ? record.step_attempt
+              : (known?.ref.attempt ?? (typeof attempt === "number" ? attempt : 0)),
+          ...(index === undefined ? {} : { index }),
+          ...(typeof record.kind === "string" ? { kind: record.kind } : {}),
+          ...(checkId === undefined ? {} : { check_id: checkId }),
+          ...(typeof record.params_hash === "string" ? { params_hash: record.params_hash } : {}),
+          bound: stamp !== undefined ? "attachment" : "tree",
+          ...durationOf(record),
+          rerun: true,
+          ...(passed ? {} : { failed: true as const }),
+          ...(record.others_wrote === true ? { othersWrote: true as const } : {}),
+        };
+        latest.delete(key);
+        if (stamp !== undefined) {
+          ref.ranOn = `${stamp.name}@${stamp.version}`;
+          latest.set(key, {
+            ref,
+            visit: "",
+            settled: true,
+            stamp,
+            ...(passed ? {} : { failed: true as const }),
+          });
+        } else if (known !== undefined || "tree" in record || "tree_after" in record || !passed) {
+          // A result bound to the tree whose tree could not be taken stays, as one that cannot be judged.
+          const phase = isTreeId(record.tree_after)
+            ? record.tree_after
+            : isTreeId(record.tree)
+              ? record.tree
+              : null;
+          latest.set(key, {
+            ref,
+            visit: "",
+            settled: true,
+            phase,
+            ...(passed ? {} : { failed: true as const }),
+          });
+        }
         break;
       }
       case "checks_settled": {
@@ -204,6 +277,13 @@ export function outdatedResults(
     }
     if (entry.overridden === true) {
       overridden.push(entry.ref);
+      continue;
+    }
+    // A re-run at the gate that failed (step 3): outdated until it passes or a person overrides it.
+    if (entry.failed === true) {
+      out.outdated.push(
+        typeof entry.phase === "string" ? { ...entry.ref, ranOn: entry.phase } : entry.ref,
+      );
       continue;
     }
     if (entry.stamp !== undefined) {
@@ -310,4 +390,78 @@ export function gateTurnInFlight(
     else if (record.event === "gate_turn") started = undefined;
   }
   return started !== undefined && now - started < GATE_TURN_LIMIT_MS;
+}
+
+/** One item of a re-run at a gate as a screen shows it (TASK-S8RK, step 3). */
+export interface RerunProgressItem {
+  node: string;
+  index?: number;
+  kind?: string;
+  check_id?: string;
+  status: "queued" | "running" | "passed" | "failed";
+  durationMs?: number;
+  /** Why it failed, as the engine said it. */
+  reason?: string;
+  exit?: number;
+  /** Another branch of a fork wrote while it ran. */
+  othersWrote?: true;
+}
+
+export interface RerunProgress {
+  gate: string;
+  attempt: number;
+  /** It still runs: the gate is not decided until it ends. */
+  running: boolean;
+  items: RerunProgressItem[];
+}
+
+/**
+ * The latest re-run at a gate's attempt, as the journal and the gate's visit say it: what it ran or runs, and how each
+ * item came out. `next`: the first unfinished item while it runs (`Visit.rerun.next`), absent once it ended.
+ */
+export function rerunProgress(
+  journal: readonly JournalRecord[],
+  gate: string,
+  attempt: number,
+  next?: number,
+): RerunProgress | undefined {
+  let start = -1;
+  for (let i = journal.length - 1; i >= 0; i--) {
+    const r = journal[i];
+    if (r?.event === "rerun_started" && r.gate === gate && r.attempt === attempt) {
+      start = i;
+      break;
+    }
+  }
+  const started = journal[start];
+  if (started === undefined || !Array.isArray(started.items)) return undefined;
+  const items: RerunProgressItem[] = [];
+  for (const raw of started.items.slice(0, 200)) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const { node, index, check_id } = raw as Record<string, unknown>;
+    if (typeof node !== "string") continue;
+    items.push({
+      node,
+      ...(typeof index === "number" ? { index } : {}),
+      ...(typeof check_id === "string" ? { check_id } : {}),
+      status: "queued",
+    });
+  }
+  let done = 0;
+  for (const r of journal.slice(start + 1)) {
+    if (r.event === "rerun_started" && r.gate === gate && r.attempt === attempt) break;
+    if (r.event !== "rerun_finished" || r.gate !== gate || r.attempt !== attempt) continue;
+    const item = items[done++];
+    if (item === undefined) break;
+    item.status = r.passed === true ? "passed" : "failed";
+    if (typeof r.kind === "string") item.kind = r.kind;
+    if (typeof r.duration_ms === "number") item.durationMs = r.duration_ms;
+    if (r.passed !== true && typeof r.reason === "string") item.reason = r.reason;
+    if (typeof r.exit === "number") item.exit = r.exit;
+    if (r.others_wrote === true) item.othersWrote = true;
+  }
+  const running = next !== undefined;
+  const current = running ? items[next] : undefined;
+  if (current !== undefined && current.status === "queued") current.status = "running";
+  return { gate, attempt, running, items };
 }

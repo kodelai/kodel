@@ -536,6 +536,24 @@ describe("run_feed the answer of one run", () => {
     expect(agentStateWord("running", true)).toBe("running");
   });
 
+  test("s8rk_a_step_skipped_after_a_failed_attempt_reads_skipped_with_the_reason", () => {
+    // A `consecutive` pause after test:1 failed; the person skipped test with a reason.
+    const failedAt = JOURNAL_ROWS.findIndex(
+      ([, event, f]) => event === "node_finished" && f.node === "test" && f.attempt === 1,
+    );
+    const rows: [number, string, Record<string, unknown>][] = [
+      ...JOURNAL_ROWS.slice(0, failedAt + 1),
+      [420_000, "node_skipped", { node: "test", attempt: 1, reason: "flaky on CI", when: "pause" }],
+      [421_000, "run_finished", { status: "completed" }],
+    ];
+    const { answer } = buildRunFeed(
+      inputOf({ journal: journalOf(rows), state: stateOf({ seq: rows.length }) }),
+    );
+    const test1 = answer.run.steps.find((s) => s.slug === "test" && s.attempt === 1);
+    expect(test1?.status).toBe("skipped");
+    expect(test1?.summary).toBe("Skipped by a person: flaky on CI");
+  });
+
   test("run_feed_steps_turns_build_one_block_per_attempt", () => {
     const { answer } = buildRunFeed(inputOf());
     const state = feedActionsOfAnswer(answer).reduce(feedReducer, EMPTY_FEED);

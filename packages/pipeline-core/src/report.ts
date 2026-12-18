@@ -36,6 +36,8 @@ export interface AttemptReport {
   decision?: { outcome: string; reason?: string };
   /** The checks of this attempt a person overrode (TASK-S8RK), with their reasons. */
   overridden?: { check_id: string; reason: string }[];
+  /** A person skipped the step at a pause after this attempt (TASK-S8RK), with their reason. */
+  skipped?: { reason: string };
   /**
    * The findings of the attempt's reports, counted by severity. Added by a host that can read the
    * reports; the journal only knows how many rows there were.
@@ -255,6 +257,11 @@ export interface RunReport {
   pauses: number;
   /** The checks a person overrode (TASK-S8RK), in order. Absent when none was. */
   overrides?: OverrideReport[];
+  /**
+   * The steps a person skipped (TASK-S8RK), in order: neither a failure nor a pass. `attempt` is absent for a step
+   * skipped before it was entered. Absent when none was.
+   */
+  skips?: SkipReport[];
   feedback: number;
   /** Calls of the agent the engine refused (journaled up to a limit). */
   refused: number;
@@ -330,6 +337,17 @@ export interface OverrideReport {
   gate?: string;
 }
 
+/** A step a person skipped (`node_skipped`). */
+export interface SkipReport {
+  at: number;
+  node: string;
+  attempt?: number;
+  reason: string;
+  /** `pause`: at a pause, with the pause's reason. */
+  when: string;
+  pause?: string;
+}
+
 /** A worker of the run that is gone, as its `worker_note` says. */
 export interface WorkerGoneReport {
   at: number;
@@ -358,6 +376,7 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
   let restarts = 0;
   let pauses = 0;
   const overrides: OverrideReport[] = [];
+  const skips: SkipReport[] = [];
   let feedback = 0;
   let taskRestarted = false;
   const first = journal[0]?.ts ?? state.startedAt;
@@ -508,6 +527,29 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
         if (Array.isArray(record.failed) && record.failed.length > 0) failedBranches = true;
         break;
       }
+      case "node_skipped":
+        if (name) {
+          const reason = typeof record.reason === "string" ? record.reason : "";
+          skips.push({
+            at: record.ts,
+            node: name,
+            ...(attempt === undefined ? {} : { attempt }),
+            reason,
+            when: typeof record.when === "string" ? record.when : "pause",
+            ...(typeof record.pause === "string" ? { pause: record.pause } : {}),
+          });
+          const found = attempt === undefined ? undefined : attemptOf(name, attempt);
+          if (found && attempt !== undefined) {
+            found.skipped = { reason };
+            // An attempt still open (a step set aside, or one that restarted too often) ends here, with no verdict.
+            const span = spanOf(name, attempt);
+            if (span && span.to === undefined) {
+              span.to = record.ts;
+              found.seconds = attemptSeconds(name, attempt, record.ts);
+            }
+          }
+        }
+        break;
       case "node_superseded":
         // closed without a verdict because the pipeline changed under it
         if (name && attempt !== undefined) {
@@ -880,6 +922,7 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
     restarts,
     pauses,
     ...(overrides.length === 0 ? {} : { overrides }),
+    ...(skips.length === 0 ? {} : { skips }),
     feedback,
     // the number counted by the engine can be higher than the list: only the first are journaled
     refused: Math.max(state.refusals ?? 0, refusals.length),

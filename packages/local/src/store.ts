@@ -1316,7 +1316,8 @@ export class FileStore {
     part: string,
     text: string,
   ): Promise<{ ref: string; bytes: number }> {
-    if (!/^(command|check\d+)$/.test(part)) {
+    // A re-run at a gate keeps its own (`-g<visit>r<round>i<item>`, TASK-S8RK): the step's output stays as it was.
+    if (!/^(command|check\d+)(-g\d+r\d+i\d+)?$/.test(part)) {
       throw new KodelError("INVALID_ARGUMENTS", `"${part}" is not an artifact part`);
     }
     const ref = `artifacts/${artifactFileName(node)}-${attempt}-${part}.txt`;
