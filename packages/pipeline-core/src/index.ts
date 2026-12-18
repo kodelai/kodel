@@ -66,6 +66,7 @@ export * from "./sessions/events";
 export * from "./sessions/records";
 export * from "./skip";
 export * from "./slug";
+export * from "./stages";
 export * from "./step-tools";
 export * from "./task-autostart";
 export * from "./task-draft";

@@ -110,8 +110,10 @@ describe("the generated reference", () => {
       }
     }
     const generic = [...Object.keys(topSchema.shape), ...Object.keys(commonNodeShape)];
+    // Stages and owners have a topic of their own (F2), to keep the spec small.
+    const spec = `${text("pipeline-spec")}\n${text("stages")}`;
     for (const field of [...generic, ...Object.keys(edgeSchema.shape), "checks"]) {
-      expect(text("pipeline-spec"), field).toContain(`\`${field}\``);
+      expect(spec, field).toContain(`\`${field}\``);
     }
     expect(text("checks")).toContain("`on_fail`");
   });

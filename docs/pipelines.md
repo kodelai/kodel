@@ -70,6 +70,31 @@ replaces (`before`). The versions are under the project's folder of the state ba
   of the project's, or empty; it is a draft until saved.
 - The header of a run's feed names its pipeline as a link to it.
 
+## Stages and owners
+
+A team splits a pipeline between roles (F2): the plan belongs to analysts, the development to developers, QA to
+testers. The pipeline names its owner (`owner`, a role or a list of roles of which any one will do) and its stages
+(`stages`, each with an `id`, a `name` and an `owner`); every node then names its `stage`, and a node may name its own
+`owner` (a review gate a lead decides inside the developers' stage). The format and its rules are in `pipeline_docs`
+(topic `stages`) and in `examples/pipelines/feature.yaml`.
+
+- **Who owns a step**: its own `owner`, else its stage's, else the pipeline's (`ownersOf`). With no `stages` the whole
+  pipeline is one stage, `main`. With no owner anywhere nobody is named, and the host's policy decides.
+- **What the owner of a step does**: decides its gate, answers its questions, deals with its problems, and approves a
+  change of it.
+- **A change of the pipeline names the roles that approve it** (`changeRights`, worked out on the version before, so
+  nobody grants himself a part by naming his role in the text he changes): the stage of each step that changes, is
+  added or removed; the owner of a step with its own `owner` for a change of it, of an edge into or out of it, and of
+  a change that opens a way around it (a gate, or a step with its own owner, that stood in front of a step no longer
+  does); and the pipeline's owner for the structure (the stages, who owns what, a step moved to another stage, an
+  edge between stages, the pipeline's own fields). A change of the pipeline's own owner, and a new pipeline, need the
+  host's right to administer the project besides.
+- A change of a step's stage or owner redoes no work and is no change of its definition (a result keeps it), but it
+  is a change of the pipeline: a run takes it wherever it stands, a finished step included.
+
+A role is an opaque name: the engine never interprets it, the host knows who holds it. On a node every role is the
+person, so nothing here asks a person on a node anything more than before. Kodel Server checks the project roles.
+
 ## Who decides
 
 The person: a save and an accept are calls of a paired device (`docs/web.md`, "The pipelines of a project"), and no
