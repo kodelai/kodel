@@ -167,7 +167,8 @@ export const monitorKey = {
     hash,
     seq,
   ],
-  proposal: (name: string, proposedAt: number): KeyPart[] => [name, proposedAt],
+  /** A pipeline proposed outside a run (F2): its id is new each time, as a settings proposal's. */
+  proposal: (id: string): KeyPart[] => [id],
   /** A proposal of settings a manager made (TASK-9W9E): its id is new each time. */
   settings_proposal: (id: string): KeyPart[] => [id],
   /** `stateHash`: of the raw state file; absent when there is no file. */

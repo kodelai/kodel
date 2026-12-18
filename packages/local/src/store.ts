@@ -147,6 +147,12 @@ export interface HeldLock {
 /** A pipeline the agent proposed outside a run; kept until a person accepts it or drops it. */
 export interface PipelineProposalRecord {
   v: 1;
+  /**
+   * A new uuid each time a proposal is made (F2): what the inbox and the node's API name it by, and what the
+   * approvals of its groups are bound to, with `base_hash` and the hash of `yaml`. A pipeline has one proposal that
+   * waits: a new one for the same name replaces it, under a new id.
+   */
+  id: string;
   name: string;
   kind: "new" | "change";
   yaml: string;
@@ -834,6 +840,8 @@ export class FileStore {
     if (record?.v !== 1 || record.name !== name) return undefined;
     // Anything else in the folder is not a record this kodel wrote, whatever put it there.
     const whole =
+      typeof record.id === "string" &&
+      record.id !== "" &&
       typeof record.yaml === "string" &&
       typeof record.summary === "string" &&
       typeof record.proposed_at === "number" &&

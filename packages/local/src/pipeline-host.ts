@@ -5,6 +5,7 @@
  * flight.
  */
 
+import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import {
@@ -592,8 +593,10 @@ export class LocalPipelineHost implements PipelineHost {
         `${waiting.length} proposals already wait for a person; they have to accept or drop some first`,
       );
     }
+    const id = randomUUID();
     await this.store.writePipelineProposal({
       v: 1,
+      id,
       name: spec.name,
       kind: existing ? "change" : "new",
       yaml: input.yaml,
@@ -605,6 +608,7 @@ export class LocalPipelineHost implements PipelineHost {
       ok: true,
       status: "proposed",
       proposal: {
+        id,
         name: spec.name,
         kind: existing ? "change" : "new",
         ...(existing ? { changes: diffNodes(existing.spec, spec) } : {}),

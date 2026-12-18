@@ -4,6 +4,7 @@ import {
   type Decider,
   decide,
   type EngineOptions,
+  type GroupApproval,
   isDecider,
   KodelError,
   namesOwnership,
@@ -306,5 +307,99 @@ describe("F2: who may act on a run", () => {
     expect(V3_CAPABILITIES.pipelineFeatures).toContain("stages");
     expect(namesOwnership(STAGED)).toBe(true);
     expect(namesOwnership(UNOWNED)).toBe(false);
+  });
+  test("f2_3_run_change_needs_every_group_it_touches", () => {
+    const after = parsePipeline(
+      doc(
+        "name: feature",
+        "owner: lead",
+        "stages:",
+        "  - { id: plan, owner: analyst }",
+        "  - { id: dev, owner: developer }",
+        "nodes:",
+        "  - { slug: plan, stage: plan, kind: agent, prompt: plan it well }",
+        "  - { slug: plan-approval, stage: plan, kind: human, prompt: ok? }",
+        "  - { slug: impl, stage: dev, kind: agent, prompt: write it well }",
+        "  - { slug: code-review, stage: dev, owner: lead, kind: human, prompt: reviewed? }",
+        "edges:",
+        "  - { from: plan, to: plan-approval }",
+        "  - { from: plan-approval, to: impl, when: approved }",
+        "  - { from: plan-approval, to: plan, when: rejected }",
+        "  - { from: impl, to: code-review }",
+        "  - { from: code-review, to: impl, when: rejected }",
+      ),
+    );
+    const run = runOf(STAGED);
+    const accept = (decider: Decider, approvals: GroupApproval[] = []): RunEvent => ({
+      type: "pipeline_accepted",
+      from: "h",
+      to: "h2",
+      source: "file",
+      before: STAGED,
+      decider,
+      approvals,
+    });
+    const tryAccept = (event: RunEvent) => decide(after, run.state, event, 0, {});
+    const refused = tryAccept(accept(at("server", ["analyst"])));
+    expect(refused.ok ? undefined : refused.error.code).toBe("ROLE_REQUIRED");
+    const developer: GroupApproval = {
+      group: "stage:dev",
+      role: "developer",
+      via: "server",
+      by: "user-2",
+      at: 1,
+      base_hash: "h",
+      change_hash: "h2",
+    };
+    const stale = tryAccept(
+      accept(at("server", ["analyst"]), [{ ...developer, change_hash: "h1" }]),
+    );
+    expect(stale.ok).toBe(false);
+    const done = tryAccept(accept(at("server", ["analyst"]), [developer]));
+    if (!done.ok) throw done.error;
+    const record = done.journal.find((r) => r.event === "pipeline_accepted");
+    expect(record?.role).toBe("analyst");
+    expect(record?.decided_via).toBe("server");
+    expect(record?.approvals).toEqual([
+      { group: "stage:dev", role: "developer", via: "server", by: "user-2", at: 1 },
+    ]);
+  });
+
+  test("f2_3_owner_change_of_the_pipeline_needs_the_hosts_right", () => {
+    const after = parsePipeline(
+      doc(
+        "name: feature",
+        "owner: manager",
+        "stages:",
+        "  - { id: plan, owner: analyst }",
+        "  - { id: dev, owner: developer }",
+        "nodes:",
+        "  - { slug: plan, stage: plan, kind: agent, prompt: plan it }",
+        "  - { slug: plan-approval, stage: plan, kind: human, prompt: ok? }",
+        "  - { slug: impl, stage: dev, kind: agent, prompt: write it }",
+        "  - { slug: code-review, stage: dev, owner: lead, kind: human, prompt: reviewed? }",
+        "edges:",
+        "  - { from: plan, to: plan-approval }",
+        "  - { from: plan-approval, to: impl, when: approved }",
+        "  - { from: plan-approval, to: plan, when: rejected }",
+        "  - { from: impl, to: code-review }",
+        "  - { from: code-review, to: impl, when: rejected }",
+      ),
+    );
+    const run = runOf(STAGED);
+    const event = (decider: Decider): RunEvent => ({
+      type: "pipeline_accepted",
+      from: "h",
+      to: "h2",
+      source: "file",
+      before: STAGED,
+      decider,
+    });
+    const lead = decide(after, run.state, event(at("server", ["lead"])), 0, {});
+    expect(lead.ok ? undefined : lead.error.details).toEqual({ required_roles: [], admin: true });
+    const admin = decide(after, run.state, event(at("server", ["lead"], { admin: true })), 0, {});
+    expect(admin.ok).toBe(true);
+    const node = decide(after, run.state, event(at("cli")), 0, { personRoles: "all" });
+    expect(node.ok).toBe(true);
   });
 });

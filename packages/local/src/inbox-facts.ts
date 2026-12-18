@@ -620,7 +620,8 @@ export async function proposalFacts(
     const view = await deps.host.pipelineProposal(record.name).catch(() => undefined);
     facts.push({
       kind: "proposal",
-      id: factId("proposal", monitorKey.proposal(record.name, record.proposed_at), deps),
+      id: factId("proposal", monitorKey.proposal(record.id), deps),
+      proposal_id: record.id,
       name: record.name,
       proposal: record.kind,
       summary: record.summary,

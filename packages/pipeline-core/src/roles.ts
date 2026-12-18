@@ -5,11 +5,13 @@
  * (`EngineOptions.personRoles`, a node of one person), and the check runs in `decide`, under the run's lock, so
  * every path (a command, the node's API, a dialog, an agent the project lets decide) goes through it. Pure.
  */
+import { pendingGroups } from "./approvals";
 import { KodelError } from "./errors";
 import { planOverride } from "./override";
 import type { PipelineSpec } from "./pipeline";
+import type { Registry } from "./registry";
 import type { RunEvent, RunState } from "./run";
-import { ownersOf, type RoleGroup, stageOf, stageOwners } from "./stages";
+import { changeRights, ownersOf, type RoleGroup, stageOf, stageOwners } from "./stages";
 
 /** The roles of whoever acted: `all` (a node, where every role is the one person) or the ones the host found. */
 export type ActorRoles = "all" | readonly string[];
@@ -62,14 +64,18 @@ function stepOrRun(spec: PipelineSpec, state: RunState, slug: string | undefined
 /**
  * The role groups a person's event needs, every group required and any role of a group enough; `undefined` for an
  * event that is not a person's (the engine's own, a worker's). A group with no roles has no owner named: it asks
- * nothing. The change of a run's pipeline (`pipeline_accepted`) is approved by groups of its own (`changeRights`).
+ * nothing. The change of a run's pipeline (`pipeline_accepted`, decided on the new version) needs the groups of
+ * `changeRights` that no approval it carries covers yet.
  */
 export function requiredRoles(
   spec: PipelineSpec,
   state: RunState,
   event: RunEvent,
+  registry?: Registry,
 ): RoleGroup[] | undefined {
   switch (event.type) {
+    case "pipeline_accepted":
+      return pendingOf(spec, event, registry).groups;
     case "human_decided":
     case "question_answered":
     case "skip":
@@ -106,19 +112,30 @@ export function requiredRoles(
   }
 }
 
-/** The roles of whoever acted, as the host put them on the event. */
-function actorOf(event: RunEvent): ActorRoles | undefined {
-  const e = event as { source?: { roles?: ActorRoles }; byAgent?: { roles?: ActorRoles } };
-  return e.byAgent !== undefined ? e.byAgent.roles : e.source?.roles;
+/** What is still to approve of a change of a run's pipeline, after the approvals the event carries. */
+function pendingOf(
+  spec: PipelineSpec,
+  event: Extract<RunEvent, { type: "pipeline_accepted" }>,
+  registry?: Registry,
+) {
+  return pendingGroups(changeRights(event.before, spec, registry), event.approvals ?? [], {
+    base_hash: event.from,
+    change_hash: event.to,
+  });
 }
 
-/** Whether the host lets the pipeline's owner act for any stage and step (its policy, never the pipeline's text). */
-function pipelineOwnerActs(event: RunEvent): boolean {
-  const e = event as {
-    source?: { pipelineOwnerActs?: boolean };
-    byAgent?: { pipelineOwnerActs?: boolean };
-  };
-  return (e.byAgent ?? e.source)?.pipelineOwnerActs === true;
+interface ActorMarks {
+  roles?: ActorRoles;
+  pipelineOwnerActs?: boolean;
+  admin?: boolean;
+}
+
+/** The marks of whoever acted, as the host put them on the event. */
+function marksOf(event: RunEvent): ActorMarks | undefined {
+  const e = event as { source?: unknown; byAgent?: ActorMarks; decider?: ActorMarks };
+  if (e.byAgent !== undefined) return e.byAgent;
+  if (event.type === "pipeline_accepted") return e.decider;
+  return typeof e.source === "object" && e.source !== null ? (e.source as ActorMarks) : undefined;
 }
 
 const list = (roles: readonly string[]) => roles.map((r) => `"${r}"`).join(", ");
@@ -140,10 +157,30 @@ export function checkRoles(
   state: RunState,
   event: RunEvent,
   fallback?: "all",
+  registry?: Registry,
 ): { ok: true; grant?: RoleGrant } | { ok: false; error: KodelError } {
-  const groups = (requiredRoles(spec, state, event) ?? []).filter((g) => g.roles.length > 0);
+  const actor = marksOf(event)?.roles ?? fallback;
+  // A change that names another owner of the whole pipeline needs the host's right besides its groups.
+  if (
+    event.type === "pipeline_accepted" &&
+    pendingOf(spec, event, registry).admin &&
+    actor !== "all" &&
+    marksOf(event)?.admin !== true
+  ) {
+    return {
+      ok: false,
+      error: new KodelError(
+        "ROLE_REQUIRED",
+        "this change names another owner of the pipeline; it needs the right to administer the project",
+        undefined,
+        { required_roles: [], admin: true },
+      ),
+    };
+  }
+  const groups = (requiredRoles(spec, state, event, registry) ?? []).filter(
+    (g) => g.roles.length > 0,
+  );
   if (groups.length === 0) return { ok: true };
-  const actor = actorOf(event) ?? fallback;
   if (actor === "all") return { ok: true };
   if (actor === undefined) {
     const first = groups[0] as RoleGroup;
@@ -158,7 +195,10 @@ export function checkRoles(
     };
   }
   const held = new Set(actor);
-  const admin = pipelineOwnerActs(event) ? (spec.owner ?? []).find((r) => held.has(r)) : undefined;
+  const admin =
+    marksOf(event)?.pipelineOwnerActs === true
+      ? (spec.owner ?? []).find((r) => held.has(r))
+      : undefined;
   const matched: string[] = [];
   let asOwner = true;
   for (const group of groups) {

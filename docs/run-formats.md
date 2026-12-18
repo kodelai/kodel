@@ -549,6 +549,9 @@ is read, but a decision event without one is refused):
   `decided_by: agent`) also has `role`, `roles` (when the event needed several groups) and `as` (`owner` or
   `pipeline_owner_override`). The list of the person's roles is never kept, in the journal or in the state. A node, where the
   person holds every role, writes none of them.
+- **The approvals of a change of a run's pipeline** (F2): `pipeline_accepted` has `decided_via` (and `decider`) of
+  the person who accepted, and `approvals` (`group`, `role?`, `via?`, `by?`, `at`) when other people approved groups
+  of it before.
 
 What a host that keeps runs as values needs:
 

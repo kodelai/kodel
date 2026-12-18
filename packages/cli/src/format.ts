@@ -7,6 +7,7 @@ import type {
   ToolCallsAttempt,
   UsageLine,
 } from "@kodel-ai/pipeline-core";
+import { changeRights, namesOwnership } from "@kodel-ai/pipeline-core";
 
 const SHOWN_CHARS = 600;
 
@@ -112,6 +113,20 @@ export function formatProposal(
     const diff = formatChange(view.current, view.spec, view.changes, undefined, plain);
     lines.push("What differs, per step:", ...diff.split("\n").map((l) => `  ${l}`), "");
   }
+  if (view.spec) {
+    const rights = changeRights(view.current, view.spec);
+    const named = rights.groups.filter((g) => g.roles.length > 0);
+    // Only a pipeline that names owners speaks of approvals: a plain one is the person's alone.
+    const owned = namesOwnership(view.spec) || (view.current && namesOwnership(view.current));
+    if (owned && (named.length > 0 || rights.admin)) {
+      const parts = named.map((g) => `${groupWords(g.key)} (${g.roles.map(plain).join(" or ")})`);
+      if (rights.admin) parts.push("the right to administer the project");
+      lines.push(
+        `Approved by: ${parts.join(", ")}. On this node you hold every role; accepting approves them all.`,
+        "",
+      );
+    }
+  }
   lines.push(
     view.current
       ? "Commands this pipeline runs on your machine ([new]: not in the pipeline as it is now):"
@@ -127,6 +142,13 @@ export function formatProposal(
     ...view.record.yaml.split("\n").map((l) => `  | ${plain(l)}`),
   );
   return lines.join("\n");
+}
+
+/** A group of roles that approves a change, in words: `stage "dev"`, `step "review"`, `the pipeline`. */
+function groupWords(key: string): string {
+  if (key.startsWith("stage:")) return `stage "${key.slice(6)}"`;
+  if (key.startsWith("node:")) return `step "${key.slice(5)}"`;
+  return "the pipeline";
 }
 
 /** `45 s`, `2m 05s`, `1h 03m`: short enough for a table. */

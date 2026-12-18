@@ -39,7 +39,12 @@ class ProposingHost {
   outcome: PipelineProposalOutcome = {
     ok: true,
     status: "proposed",
-    proposal: { name: "demo", kind: "new", apply: "kodel pipeline proposals apply demo" },
+    proposal: {
+      id: "p-1",
+      name: "demo",
+      kind: "new",
+      apply: "kodel pipeline proposals apply demo",
+    },
   };
   async list() {
     return { pipelines: [], problems: [] };

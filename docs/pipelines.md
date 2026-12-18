@@ -114,7 +114,18 @@ holds none of the roles: `ROLE_REQUIRED`, with `required_roles` in its details. 
 for any stage is the host's setting (`pipelineOwnerActs` on the event), never the pipeline's text. The journal keeps,
 on the record of the decision, the role the person acted in (`role`, and `roles` when the event needed several
 groups) and `as` (`owner`, or `pipeline_owner_override` when the host's setting let them act); where every role is the person
-(a node) nothing is written. The change of a run's pipeline is approved by its own groups (`changeRights`).
+(a node) nothing is written.
+
+**Approving a change by groups.** A change of a pipeline, in a run or outside one, is approved group by group: each
+approval is of one group (`GroupApproval`: the group, the role, who, when), and it holds only for the text it approved
+(`base_hash`, the pipeline it was made against, and `change_hash`, the text proposed): another version of the proposal,
+or a pipeline that changed under it, starts the count again (`pendingGroups`, `approvalsOf`, `fullyApproved`). The
+change of a run's pipeline (`pipeline_accepted`) carries the approvals other people gave (`approvals`) and the person
+who accepts (`decider`); the check asks the groups no approval covers yet, plus the right to administer the project
+when the change names another owner of the whole pipeline (`Decider.admin`), and the journal keeps the approvals on the
+`pipeline_accepted` record. A proposal outside a run has an id, new each time (the inbox names it by it), and the node's
+API lists the groups that approve it (`approval` of a proposal). On a node the person holds every role, so one Accept
+approves every group and nothing else changes: a save of the window is never turned into a proposal there.
 
 ## Who decides
 
