@@ -129,6 +129,7 @@ import type { RunFeedStream } from "./run-feed";
 import {
   ADMIN_ROUTES,
   ANALYSIS_ROUTES,
+  CATALOG_ROUTES,
   CONNECTOR_ROUTES,
   isMcpRoute,
   MCP_ACCESS_ROUTES,
@@ -3964,6 +3965,38 @@ export function createHandler(options: HandlerOptions): Handler {
    * Listing a stdio connector's tools starts its program; the approval records the device and only what was shown.
    * A secret's value is never echoed and never in the audit.
    */
+  /** The plugin catalog (TASK-Y5R7): the node's copy, read only; a picture only by a hash the copy names. */
+  const catalogRoute = async (
+    key: RouteKey,
+    request: WebRequest,
+    params: Record<string, string>,
+  ): Promise<WebResponse> => {
+    const api = source.catalog?.();
+    if (!api) return fail(404, "not_found", "This node has no plugin catalog.");
+    const plugin = params.plugin ?? "";
+    if (params.plugin !== undefined && !PLUGIN_ID_PATTERN.test(plugin)) {
+      return fail(404, "not_found", "No such plugin in the plugin catalog.");
+    }
+    const answer = <T extends object>(r: AdminResult<T>) => {
+      if (!r.ok) return fail(r.status, r.code, redactText(r.message));
+      const { ok: _ok, ...view } = r;
+      return json(200, { ok: true, ...view });
+    };
+    switch (key) {
+      case "GET /v1/node/catalog":
+        return answer(await api.list());
+      case "GET /v1/node/catalog/{plugin}":
+        return answer(await api.plugin(plugin));
+      case "GET /v1/node/catalog/{plugin}/text":
+        return answer(
+          await api.text(plugin, request.query.get("file"), request.query.get("version")),
+        );
+      case "GET /v1/node/catalog-assets/{sha256}":
+        return answer(await api.image(params.sha256 ?? ""));
+    }
+    return fail(404, "not_found", "No such route.");
+  };
+
   /**
    * The plugins developed on the node (TASK-YX58): what `kodel plugin dev|diff|accept|versions` do, and the
    * conversations with the agent that develops one. The person's: an acceptance names the device.
@@ -4706,6 +4739,7 @@ export function createHandler(options: HandlerOptions): Handler {
       if (MCP_ACCESS_ROUTES.has(key)) return await mcpAccessRoute(key, request, device, params);
       if (SETTINGS_ROUTES.has(key)) return await settingsRoute(key, request, device, params);
       if (PLUGIN_DEV_ROUTES.has(key)) return await pluginDevRoute(key, request, device, params);
+      if (CATALOG_ROUTES.has(key)) return await catalogRoute(key, request, params);
       if (!project) return fail(404, "unknown_project", "No project is served under this id.");
       own = project.redact;
       if (ANALYSIS_ROUTES.has(key)) {

@@ -12,6 +12,7 @@ import type {
   SessionState,
   TaskState,
 } from "@kodel-ai/pipeline-core";
+import type { CatalogCan, CatalogPlugin } from "@kodel-ai/pipeline-core/registry";
 import type { DecisionMark, WaitMark } from "@kodel-ai/pipeline-core/serve";
 import type { CheckItem } from "@kodel-ai/run-feed";
 
@@ -1889,6 +1890,53 @@ export interface ConnectorProbeView {
   diff?: { added: string[]; removed: string[]; changed: string[]; same: string[] };
   /** A plugin's: where it talks, and with plugin api 2 what else it may do. */
   plugin?: { talks_to: string[]; permissions?: PluginPermissionView[] };
+}
+
+/**
+ * How the node's copy of the plugin catalog stands (TASK-Y5R7): `fresh`, `stale` (the last download failed; the copy is
+ * from `copy_at`), `none` (no copy) or `needs_upgrade` (the catalog is in a format this kodel does not read).
+ */
+export type CatalogStateView = "fresh" | "stale" | "none" | "needs_upgrade";
+
+/** A plugin of the catalog as its card shows it (`GET /v1/node/catalog`): the latest version's facts. */
+export interface CatalogCardView {
+  id: string;
+  title: string;
+  description: string;
+  author?: string;
+  /** Ours (By Kodel); the others are Community. */
+  official: boolean;
+  repository: string;
+  homepage?: string;
+  license: string;
+  categories: string[];
+  keywords: string[];
+  /** The icon's name in the catalog (`a/<sha256>.png`): `GET /v1/node/catalog-assets/{sha256}` gives its bytes. */
+  icon: string;
+  latest: string;
+  /** The oldest kodel the latest version works on. */
+  requires_kodel?: string;
+  can: CatalogCan;
+  published_at: string;
+}
+
+/** The node's copy of the catalog (`GET /v1/node/catalog`): the whole list; the window filters it. */
+export interface CatalogListView {
+  state: CatalogStateView;
+  copy_at?: string;
+  /** Why the last download failed. */
+  error?: string;
+  /** The version of the node's kodel, to compare with `requires_kodel`. */
+  kodel: string;
+  plugins: CatalogCardView[];
+}
+
+/** One plugin of the catalog with every version (`GET /v1/node/catalog/{plugin}`). */
+export interface CatalogPluginView {
+  state: CatalogStateView;
+  copy_at?: string;
+  kodel: string;
+  plugin: CatalogPlugin;
 }
 
 /** A plugin developed on the node (`GET /v1/node/plugins/dev`): its last accepted version and what changed since. */

@@ -130,6 +130,11 @@ export const SCOPE = [
   // biome-ignore format: one route a line, as the desktop's route table reads them (routes.rs)
   { method: "POST", path: "/v1/node/plugins/dev/{plugin}/sessions/{session}/interrupt", auth: "device" },
   { method: "POST", path: "/v1/node/plugins/dev/{plugin}/sessions/{session}/stop", auth: "device" },
+  // The plugin catalog (TASK-Y5R7): the node's copy, read by the window; its pictures as JSON, by their sha256 only.
+  { method: "GET", path: "/v1/node/catalog", auth: "device" },
+  { method: "GET", path: "/v1/node/catalog/{plugin}", auth: "device" },
+  { method: "GET", path: "/v1/node/catalog/{plugin}/text", auth: "device" },
+  { method: "GET", path: "/v1/node/catalog-assets/{sha256}", auth: "device" },
   { method: "GET", path: "/v1/node/secrets", auth: "device" },
   { method: "POST", path: "/v1/node/secrets", auth: "device" },
   { method: "DELETE", path: "/v1/node/secrets/{name}", auth: "device" },
@@ -395,6 +400,13 @@ export const ANALYSIS_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   `POST ${P}/analysis`,
   `POST ${P}/analysis/stop`,
   `GET ${P}/analysis/{key}`,
+]);
+/** The routes of the plugin catalog (TASK-Y5R7): answered from the node's copy (`web/catalog.ts`). */
+export const CATALOG_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  "GET /v1/node/catalog",
+  "GET /v1/node/catalog/{plugin}",
+  "GET /v1/node/catalog/{plugin}/text",
+  "GET /v1/node/catalog-assets/{sha256}",
 ]);
 /** The routes of a project's Queue: answered by the node's Queue service (`node/queue-service.ts`, TASK-NBWQ). */
 export const QUEUE_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
