@@ -50,6 +50,7 @@ export * from "./registry";
 export * from "./render";
 export * from "./report";
 export * from "./result";
+export * from "./roles";
 export * from "./run";
 export * from "./run-id";
 export * from "./run-loop";

@@ -544,6 +544,11 @@ is read, but a decision event without one is refused):
   `skip_cleared`, `stop_marked`, `stop_cleared`, `rerun_started`, `intervention_started|ended`, `question_answered`,
   `task_linked`. The history says who decided (`deciderWords`: `person via web (dev_1)`, `agent via manager`): the
   report's `decision.by`, the attempt line of `kodel tui` and of the window, `decided_by` of a gate in the run's feed.
+- **The role a person acted in** (F2, `docs/pipelines.md`, "Stages and owners"): where the pipeline names owners and
+  the host checked the person's roles, the record of the decision (every record above that carries `decided_via`, or
+  `decided_by: agent`) also has `role`, `roles` (when the event needed several groups) and `as` (`owner` or
+  `pipeline_owner_override`). The list of the person's roles is never kept, in the journal or in the state. A node, where the
+  person holds every role, writes none of them.
 
 What a host that keeps runs as values needs:
 

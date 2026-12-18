@@ -694,6 +694,7 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       "NOTHING_TO_CHANGE",
       "INTERVENTION_OPEN",
       "OVERRIDE_STALE",
+      "ROLE_REQUIRED",
     ]);
   });
 });

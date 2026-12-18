@@ -50,18 +50,19 @@
 #     change of its steps; the pipeline's owner approves the structure (stages, owners, hand-offs). A
 #     node may name its own `owner` (a gate a lead decides inside the developers' stage). With stages,
 #     every node names its `stage`; without them the whole pipeline is one stage. On a node of one
-#     person every role is that person. A role is an opaque name the host knows.
+#     person every role is that person. A role is an opaque name the host knows. This example names
+#     stages and leaves the owners out, so any person may act on it; a team adds `owner: lead` at the
+#     top and `owner: analyst` (or a list) on a stage, as `pipeline_docs` (topic `stages`) shows.
 
 version: 1
 name: feature
 description: Plan, implement, verify and document a feature, with two human gates.
-owner: lead
 
 stages:
-  - { id: plan, name: Plan, owner: analyst }
-  - { id: dev, name: Development, owner: developer }
-  - { id: qa, name: QA, owner: qa }
-  - { id: docs, name: Documentation, owner: writer }
+  - { id: plan, name: Plan }
+  - { id: dev, name: Development }
+  - { id: qa, name: QA }
+  - { id: docs, name: Documentation }
 
 defaults:
   timeout: 900                  # seconds, per node attempt; the limit

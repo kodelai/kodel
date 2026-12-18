@@ -90,6 +90,7 @@ export const ERROR_CODES = [
   "NOTHING_TO_CHANGE",
   "INTERVENTION_OPEN",
   "OVERRIDE_STALE",
+  "ROLE_REQUIRED",
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];

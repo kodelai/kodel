@@ -80,6 +80,7 @@ import {
   routeLabel,
 } from "./registry";
 import { renderContextOf, renderDeep, renderTemplate } from "./render";
+import { type ActorRoles, checkRoles, type RoleGrant } from "./roles";
 import { planSkip, planSkipMark, skipEdgeOf, skipReason } from "./skip";
 import { runSlug } from "./slug";
 import { TASK_LIMITS } from "./tasks";
@@ -227,6 +228,24 @@ export interface EngineOptions {
    * run and their place in it.
    */
   stamp?: RecordStamp;
+  /**
+   * The roles a person holds when the event names none (F2): `all` for a host whose people hold every role (a node,
+   * where every role is the one person). Absent: an event that needs a role and names none is refused.
+   */
+  personRoles?: "all";
+}
+
+/**
+ * Put the role a person acted in on the records of their decision: the ones marked as a decision (`decided_via`, or
+ * `decided_by: "agent"` for an agent that decided for them). A format that marks no decision writes no role.
+ */
+function markGrant(journal: JournalRecord[], grant: RoleGrant) {
+  for (const record of journal as unknown as Record<string, unknown>[]) {
+    if (record.decided_via === undefined && record.decided_by !== "agent") continue;
+    record.role = grant.role;
+    if (grant.roles !== undefined) record.roles = grant.roles;
+    record.as = grant.as;
+  }
 }
 
 /** Whether a pipeline has a step that runs as a session (an agent node with `engine:`). */
@@ -252,6 +271,15 @@ export function cleanWorkerModels(models: readonly unknown[]): string[] {
  */
 export function hasModelSteps(spec: PipelineSpec, registry: Registry = defaultRegistry()): boolean {
   return spec.nodes.some((node) => requestedModelOf(registry, node) !== undefined);
+}
+
+/** Whether a pipeline names stages or owners (F2), which only a format with the `stages` feature holds. */
+export function namesOwnership(spec: PipelineSpec): boolean {
+  return (
+    spec.stages !== undefined ||
+    spec.owner !== undefined ||
+    spec.nodes.some((n) => n.stage !== undefined || n.owner !== undefined)
+  );
 }
 
 /**
@@ -922,6 +950,10 @@ export interface AgentDecision {
    * worker still has to be resumed. Kept only where the format holds the role of a server.
    */
   viaManager?: boolean;
+  /** The roles of the person the agent decides for (whose session or token it is), as `Decider.roles`. */
+  roles?: ActorRoles;
+  /** As `Decider.pipelineOwnerActs`. */
+  pipelineOwnerActs?: boolean;
 }
 
 /** The journal fields that mark a decision as the agent's; a person's decision has none. */
@@ -962,6 +994,15 @@ export const MAX_DECIDER_ID = 200;
 export interface Decider {
   via: DecidedVia;
   by?: string;
+  /**
+   * The roles the person holds in the project, as the host found them (F2): `all` on a node, where every role is the
+   * one person. The engine checks them against the owners of what the event touches (`checkRoles`) and journals the
+   * role that matched; it never keeps the list. Absent: the host's `EngineOptions.personRoles`, or a refusal
+   * (`ROLE_REQUIRED`) where an owner is named.
+   */
+  roles?: ActorRoles;
+  /** The host lets the pipeline's owner act for any stage and step (a setting of the host, never the pipeline's). */
+  pipelineOwnerActs?: boolean;
 }
 
 /** Whether `value` is a source of this build: a known `via`, and a `by` that is a short single-line string. */
@@ -969,6 +1010,10 @@ export function isDecider(value: unknown): value is Decider {
   if (typeof value !== "object" || value === null) return false;
   const v = value as Record<string, unknown>;
   if (!(DECIDED_VIA as readonly unknown[]).includes(v.via)) return false;
+  if (v.roles !== undefined && v.roles !== "all") {
+    if (!Array.isArray(v.roles) || !v.roles.every((r) => typeof r === "string")) return false;
+  }
+  if (v.pipelineOwnerActs !== undefined && typeof v.pipelineOwnerActs !== "boolean") return false;
   return (
     v.by === undefined ||
     (typeof v.by === "string" &&
@@ -5011,6 +5056,9 @@ class Machine {
     if (hasModelSteps(this.spec, this.registry) && !this.caps.pipelineFeatures.includes("model")) {
       throw cannotHoldError(this.s.v, "a pipeline with a step that asks for a model", this.s.runId);
     }
+    if (namesOwnership(this.spec) && !this.caps.pipelineFeatures.includes("stages")) {
+      throw cannotHoldError(this.s.v, "a pipeline with stages or owners", this.s.runId);
+    }
     const lacking = unheldCheckFeature(this.spec, this.registry, this.caps);
     if (lacking !== undefined) throw cannotHoldError(this.s.v, lacking, this.s.runId);
     // An unknown outcome waits for a person's resume, which looks the session up first; a change
@@ -5533,7 +5581,13 @@ class Machine {
     const reason = skipReason(event.reason);
     const planned = planSkipMark(this.s, this.spec, this.registry, event.node);
     if (!planned.ok) throw planned.error;
-    const via = event.source !== undefined && this.caps.decisionSource ? event.source : undefined;
+    const via =
+      event.source !== undefined && this.caps.decisionSource
+        ? {
+            via: event.source.via,
+            ...(event.source.by === undefined ? {} : { by: event.source.by }),
+          }
+        : undefined;
     this.s.skipMarks = [
       ...(this.s.skipMarks ?? []),
       { node: event.node, reason, at: this.now, ...(via === undefined ? {} : { via }) },
@@ -6107,9 +6161,17 @@ export function decide(
     if (event.history !== undefined) draft.history = event.history;
     if (event.engine !== undefined) draft.engineVersion = event.engine.version;
   }
+  // Who may act (F2): checked on the run as it is, under the run's lock, before anything is decided.
+  let grant: RoleGrant | undefined;
+  if (state) {
+    const checked = checkRoles(spec, state, event, options.personRoles);
+    if (!checked.ok) return { ok: false, error: checked.error };
+    grant = checked.grant;
+  }
   const machine = new Machine(spec, draft, now, options, facts);
   try {
     machine.apply(event);
+    if (grant !== undefined) markGrant(machine.journal, grant);
     machine.settle();
     if (options.workOwner !== undefined) claimIssuedWork(draft, machine.effects, options.workOwner);
   } catch (error) {

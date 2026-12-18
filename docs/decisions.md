@@ -36,6 +36,10 @@ agent gives the person names it. A step that is not a gate is never decided as o
 who decided: the way (`decided_via`: `cli`, `tui`, `web`, `dialog`, `local` or `server`) and, from a paired device,
 the device's id (`decider`); the history shows it beside the decision (`docs/run-formats.md`).
 
+Where a pipeline names owners of its stages and steps (`docs/pipelines.md`, "Stages and owners"), a decision is also
+refused to a person who holds none of the owning roles (`ROLE_REQUIRED`). On a node the person holds every role, so
+this never refuses there; an agent that decides for a person (`decisions.agent`) is checked with that person's roles.
+
 What the agent tells the person comes from the host: `how_to_decide` (and `how_to_resume`) of an answer is
 `{cli?, url?, text}`. The node gives the command of `kodel` (`cli`, and `text` that names it); a host that decides
 elsewhere gives its own (a page in `url`, the words in `text`, `NextStepOptions.howToDecide`), and then no text of the
