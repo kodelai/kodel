@@ -5,7 +5,15 @@
  * `~/.local/share/claude/versions`), so the engine and the toolchains still start. Only program folders are opened:
  * `~/.local` as a whole holds the sign-in of other programs.
  */
-import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  existsSync,
+  lstatSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, sep } from "node:path";
 import { isSameOrInside, LINUX_SYSTEM_READ_PATHS } from "./policy";
 
@@ -74,4 +82,59 @@ export function programFolders(input: {
   }
   // Never the home folder itself or a folder holding it.
   return [...out].filter((dir) => !isSameOrInside(dir, home));
+}
+
+/**
+ * Where a program a start names is: an absolute path as it is, a bare name looked up in `pathEnv` (the first executable
+ * file there), else undefined.
+ */
+export function resolveProgram(program: string, pathEnv: string | undefined): string | undefined {
+  if (isAbsolute(program)) return program;
+  if (program === "" || program.includes("/") || program.includes(sep)) return undefined;
+  for (const dir of (pathEnv ?? "").split(delimiter)) {
+    if (dir === "" || !isAbsolute(dir)) continue;
+    const candidate = join(dir, program);
+    try {
+      accessSync(candidate, constants.X_OK);
+      if (statSync(candidate).isFile()) return candidate;
+    } catch {
+      // not here
+    }
+  }
+  return undefined;
+}
+
+/** `<prefix>/bin/node` beside `<prefix>/include/node`: the install folder of a Node (a tarball, nvm, asdf, Volta). */
+function nodePrefixOf(real: string): string | undefined {
+  const bin = dirname(real);
+  if (basename(bin) !== "bin" || !/^node(\.exe)?$/.test(basename(real))) return undefined;
+  const prefix = dirname(bin);
+  return existsSync(join(prefix, "include", "node")) ? prefix : undefined;
+}
+
+/**
+ * What to open for the programs the person configured (`SandboxSpawn.programs`) that the sandbox would hide: the real
+ * file of each, or the whole install folder of a Node, whose `lib` it may load from. A shim or a launcher script (asdf,
+ * Volta) opens only itself, and what it starts stays hidden: the start then fails and says so. A folder that is or
+ * holds the home folder is never opened, only the file.
+ */
+export function configuredProgramPaths(
+  programs: readonly string[],
+  input: { home: string; platform: "darwin" | "linux" },
+): string[] {
+  const home = realOrUndefined(input.home) ?? input.home;
+  const out = new Set<string>();
+  for (const program of programs) {
+    if (!isAbsolute(program)) continue;
+    const real = realOrUndefined(program);
+    if (real === undefined || !hiddenOn(input.platform, home, real)) continue;
+    try {
+      if (!statSync(real).isFile()) continue;
+    } catch {
+      continue;
+    }
+    const prefix = nodePrefixOf(real);
+    out.add(prefix !== undefined && !isSameOrInside(prefix, home) ? prefix : real);
+  }
+  return [...out];
 }

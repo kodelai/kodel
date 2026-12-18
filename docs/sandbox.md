@@ -74,6 +74,7 @@ bubblewrap or without user namespaces, Docker that does not answer, an image tha
 | `.git/hooks`, `.git/config`, `.git/commondir` and `.git/config.worktree` of a main checkout that is the area, and the same of the git folders of its submodules (`.git/modules/…`) | yes | no (on Linux a missing `commondir` or `config.worktree` stays open, below) |
 | A workspace of clones (`docs/workspaces.md`): its own folder | yes | no; each clone of its record is written, but for the `config`, `hooks`, `info`, `objects/info`, `commondir` and `config.worktree` of the clone's `.git` |
 | The folders of the programs on `PATH` that lie in the home folder, and what their links point to (`~/.local/bin/claude` → `~/.local/share/claude/versions/…`) | yes | no |
+| A program the person configured outside those folders, started by its real path: the Node of the plugins (`KODEL_NODE`, or `node` of `PATH`), a connector's command, and kodel's own Node. A Node is opened with its install folder (`<prefix>` of `<prefix>/bin/node` beside `<prefix>/include/node`), anything else as the one file; a shim or a launcher script (asdf, Volta) does not bring what it starts, and the start says so | yes | no |
 | `read_paths`, `write_paths` | yes | `write_paths` |
 | The engine's own sign-in folder in the state base (below), for its engine only | yes | yes |
 | **The person's home folder** | no | no |
