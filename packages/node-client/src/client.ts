@@ -23,6 +23,8 @@ import type {
   BuiltinConnectorBody,
   CancelAnswer,
   CardSlot,
+  CatalogListView,
+  CatalogPluginView,
   ChangesData,
   CheckOutputView,
   CheckResult,
@@ -859,6 +861,27 @@ export function createNodeClient(options: NodeClientOptions) {
         "DELETE",
         `/v1/node/connectors/${encodeURIComponent(id)}/manager`,
       ).then((r) => r.connector),
+    /** The node's copy of the plugin catalog (TASK-Y5R7): every plugin, the window filters. */
+    catalog: () => call<CatalogListView>("GET", "/v1/node/catalog"),
+    /** One plugin of the catalog with all its versions. */
+    catalogPlugin: (id: string) =>
+      call<CatalogPluginView>("GET", `/v1/node/catalog/${encodeURIComponent(id)}`),
+    /** The README of a plugin, or the CHANGELOG of one of its versions, as markdown. */
+    catalogText: (id: string, file: "readme" | "changelog", version?: string) => {
+      const params = new URLSearchParams({ file });
+      if (version !== undefined) params.set("version", version);
+      return call<{ markdown: string }>(
+        "GET",
+        `/v1/node/catalog/${encodeURIComponent(id)}/text?${params.toString()}`,
+      ).then((r) => r.markdown);
+    },
+    /** A picture of the catalog (`a/<sha256>.png`) as a `data:` address the window can show. */
+    catalogImage: (name: string) => {
+      const hash = /^a\/([0-9a-f]{64})\.png$/.exec(name)?.[1] ?? "";
+      return call<{ png_base64: string }>("GET", `/v1/node/catalog-assets/${hash}`).then(
+        (r) => `data:image/png;base64,${r.png_base64}`,
+      );
+    },
     /** The plugins agents proposed to develop, the oldest first. */
     pluginProposals: () =>
       call<{ proposals: PluginProposalView[] }>("GET", "/v1/node/plugins/proposals").then(

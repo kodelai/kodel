@@ -3282,6 +3282,12 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 }),
               });
             }
+            // The node's copy of the plugin catalog (TASK-Y5R7): downloaded now and every 6 hours.
+            const { CatalogStore, NodeCatalog } = await import("@kodel-ai/local");
+            const { nodeCatalogApi } = await import("./web/catalog");
+            const nodeCatalog = new NodeCatalog(new CatalogStore({ base, environment }));
+            nodeCatalog.start();
+            const catalogApi = nodeCatalogApi({ catalog: nodeCatalog, kodel: BUILD.version });
             const { agentsAtWorkOf, createNodeAdmin } = await import("./node/project-admin");
             /** The agents of a project at work, as `kodel agent ls` lists them: a delete of its files waits for none. */
             const agentsAtWork = async (root: string) =>
@@ -3552,6 +3558,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 voice: () => voice,
                 talks: () => talks,
                 pluginDev: () => pluginDev,
+                catalog: () => catalogApi,
                 // The add and the remove are refused until the node is made (`adminOnceReady`).
                 settle: (id, want) =>
                   node()?.settle(id, want) ??
