@@ -1455,6 +1455,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       servedTools: only,
       ...(input.waitHint === false ? { agentHints: { wait: false } } : {}),
       build: BUILD,
+      // stderr: stdout is the protocol. The agent's log keeps it, where a person looks for what went wrong.
+      warn: (line) => env.err(`kodel: ${plain(line)}\n`),
       // A read-only server writes nothing: no timer that copies the agent's log, and no engine
       // step is started from it. A server that serves no agent working a run (`kodel web --mcp`)
       // decides like a person at a terminal: it starts no engine step and copies no log.

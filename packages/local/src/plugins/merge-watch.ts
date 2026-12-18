@@ -5,6 +5,7 @@
  * `todo` when they were all closed without a merge. What came of it is a `task_note` of the run, so it is asked no more.
  */
 import type { JournalRecord, OpenPullRequest, RunState } from "@kodel-ai/pipeline-core";
+import { endNoted, endTied, openPullRequestsOf } from "../host";
 
 /** What the code host says of a pull request now; `undefined` when it could not be asked. */
 export type PullRequestNow = "open" | "merged" | "closed" | undefined;
@@ -23,6 +24,12 @@ export interface MergeWatchRun {
     merged: OpenPullRequest[];
     closed: OpenPullRequest[];
   }): Promise<SettledPullRequests | undefined>;
+  /**
+   * Whether the task would have waited for the merge had the note of the run's end been written (`on_run.mode: auto`,
+   * a status the engine moves): asked before the pull requests are taken from the journal of a run that lost it.
+   * Absent: never taken.
+   */
+  lostEndAwaitsMerge?(): Promise<boolean>;
   /** The run is not watched any more (it ended `MERGE_WATCH_DAYS` ago): its journal says so. */
   stopWatchingPullRequests(prs: OpenPullRequest[], why: string): Promise<void>;
 }
@@ -97,10 +104,27 @@ const prsOf = (value: unknown): OpenPullRequest[] =>
       )
     : [];
 
+/**
+ * How long after its end a run tied to a task may go without the note of that end before the watch takes its pull
+ * requests from the journal itself (F29): the note is written seconds after the end, unless the process was gone first.
+ */
+export const END_NOTE_GRACE_MS = 2 * MINUTE;
+
 /** The pull requests a completed run's task waits for: those of its last `task_link`, when that is `awaits_merge`. */
 export function awaitedPullRequests(journal: readonly JournalRecord[]): OpenPullRequest[] {
   const last = [...journal].reverse().find((r) => r.event === "task_link");
   return last?.what === "awaits_merge" ? prsOf(last.prs) : [];
+}
+
+/**
+ * A run tied to its task (a `task_link` before its end) whose end has no `task_link` after it lost that note (F29: the
+ * process that ended it left while the tracker was told): the pull requests the journal says were open when it ended,
+ * the ones the note would have named. They were journaled before the run's end, so they are not lost with the note.
+ */
+export function lostEndPullRequests(journal: readonly JournalRecord[]): OpenPullRequest[] {
+  if (!endTied(journal) || endNoted(journal)) return [];
+  const end = journal.findLastIndex((r) => r.event === "run_finished");
+  return journal[end]?.status === "completed" ? openPullRequestsOf(journal.slice(0, end)) : [];
 }
 
 const lineOf = (key: string, runId: string, merged: boolean, out: SettledPullRequests): string => {
@@ -135,7 +159,14 @@ export async function settleMergedRuns(input: MergeWatchInput): Promise<string[]
       const ended = state.finishedAt ?? state.startedAt;
       const run = await input.open(runId);
       if (run === undefined) continue;
-      const awaited = awaitedPullRequests(await run.journal());
+      const journal = await run.journal();
+      let awaited = awaitedPullRequests(journal);
+      if (awaited.length === 0 && now - ended >= END_NOTE_GRACE_MS) {
+        const lost = lostEndPullRequests(journal);
+        if (lost.length > 0 && (await run.lostEndAwaitsMerge?.().catch(() => false)) === true) {
+          awaited = lost;
+        }
+      }
       if (awaited.length === 0) {
         if (now - ended >= QUIET_AFTER_MS) memory.quiet.add(runId);
         continue;
