@@ -44,7 +44,8 @@ export type PluginRunResolver = (ref: ConnectorCallRun) => Promise<PluginRunCont
 export interface PluginRunSource {
   readonly runId: string;
   pinnedPipeline(): Promise<{ spec: PipelineSpec }>;
-  state(): Promise<{ status: RunStatus }>;
+  /** The run's status, and the branch its work is based on (the journal's `base_branch`). */
+  state(): Promise<{ status: RunStatus; baseBranch?: string }>;
   pluginRun(): Promise<{ cwd: string; task?: string; repos: RunRepoBinding[] }>;
 }
 
@@ -82,16 +83,19 @@ export function localPluginRuns(input: LocalPluginRunsInput): PluginRunResolver 
   const credential =
     input.credential ??
     (async (name: string) => (name === "github" ? await githubToken(input.base) : undefined));
-  const isOpen = async (ref: ConnectorCallRun): Promise<boolean> => {
+  const openState = async (ref: ConnectorCallRun): Promise<{ baseBranch?: string } | undefined> => {
     const [state, open] = await Promise.all([input.run.state(), input.open()]);
-    return (
-      state.status === "running" &&
+    return state.status === "running" &&
       open.some((s) => s.slug === ref.step && s.attempt === ref.attempt)
-    );
+      ? state
+      : undefined;
   };
+  const isOpen = async (ref: ConnectorCallRun): Promise<boolean> =>
+    (await openState(ref)) !== undefined;
   return async (ref) => {
     if (ref.id !== input.run.runId) return undefined;
-    if (!(await isOpen(ref))) return undefined;
+    const state = await openState(ref);
+    if (state === undefined) return undefined;
     const [{ spec }, where] = await Promise.all([
       input.run.pinnedPipeline(),
       input.run.pluginRun(),
@@ -102,7 +106,9 @@ export function localPluginRuns(input: LocalPluginRunsInput): PluginRunResolver 
         attempt: ref.attempt,
         ...(where.task === undefined ? {} : { task: where.task }),
       },
-      repos: where.repos,
+      // The base branch comes from the run's state, as for a plugin's hook or check: `fetchBase` and the refusal to
+      // push to the base read it from the binding (e2e F28).
+      repos: withBaseBranch(where.repos, state.baseBranch),
       step: {
         slug: ref.step,
         push: stepAllowsPush(spec, ref.step),
@@ -123,6 +129,16 @@ export function localPluginRuns(input: LocalPluginRunsInput): PluginRunResolver 
           }),
     };
   };
+}
+
+/** The run's working copies, each with the branch the run's work is based on, when the run's state names one. */
+export function withBaseBranch(
+  repos: RunRepoBinding[],
+  baseBranch: string | undefined,
+): RunRepoBinding[] {
+  return baseBranch === undefined || baseBranch === ""
+    ? repos
+    : repos.map((r) => ({ ...r, baseBranch }));
 }
 
 /** The kind and the settings of a step of the pinned pipeline, as its author wrote them. */
