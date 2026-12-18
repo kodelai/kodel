@@ -3354,12 +3354,22 @@ export class LocalRun {
 
   /**
    * The journal, read with its chain from the same bytes, when the chain is the trusted one (TASK-S8RK, D-21);
-   * `undefined` when it is not, or when this machine holds no chain for the run.
+   * `undefined` when it is not. A run this machine holds no chain for (it sees the run for the first time: a node that
+   * opens a run another kodel started, a fresh clone) is taken as it is, as its state is on first sight, unless its
+   * state is already known to have been changed outside kodel.
    */
   private async verifiedJournal(): Promise<JournalRecord[] | undefined> {
-    const { records, chain } = await this.host.store.readJournalChained(this.runId);
-    const trusted = await this.host.integrity.trusts(`${this.runId}.journal`, chain);
-    return trusted === true ? records : undefined;
+    const { store, integrity } = this.host;
+    const name = `${this.runId}.journal`;
+    const { records, chain } = await store.readJournalChained(this.runId);
+    const trusted = await integrity.trusts(name, chain);
+    if (trusted !== undefined) return trusted ? records : undefined;
+    const raw = await store.readStateRaw(this.runId);
+    if (raw === undefined || (await integrity.trusts(this.runId, raw.hash)) === false) {
+      return undefined;
+    }
+    await integrity.set(name, chain);
+    return records;
   }
 
   /**

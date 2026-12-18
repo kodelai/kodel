@@ -271,6 +271,8 @@ describe("a failed save is not a failed node", () => {
   class FlakyIntegrity extends MemoryIntegrity {
     stages = 0;
     override async stage(name: string, hash: string) {
+      // Only the state's own hash is counted (the run id): a commit also stages the journal's chain (`<run>.journal`).
+      if (name.includes(".")) return super.stage(name, hash);
       this.stages += 1;
       // the first write is the start; the next two (the command's result) hit a full disk
       if (this.stages === 2 || this.stages === 3) throw new Error("disk full");

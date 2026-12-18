@@ -288,6 +288,8 @@ async function refusing<T>(work: () => Promise<T>): Promise<T> {
     return await work();
   } catch (error) {
     if (error instanceof DecisionRefused) throw new UserError(error.message);
+    // The engine's refusal (a run changed outside kodel, say) is said with its code, as a decision's own is.
+    if (error instanceof KodelError) throw new UserError(`${error.code}: ${plain(error.message)}`);
     throw error;
   }
 }

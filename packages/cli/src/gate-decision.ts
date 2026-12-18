@@ -18,6 +18,7 @@ import {
   type DecidedVia,
   type Decision,
   type GateAttachments,
+  KodelError,
   outdatedKey,
   type PipelineSpec,
   type RunState,
@@ -76,6 +77,8 @@ export async function lookFreshness(run: {
   try {
     return await run.freshness();
   } catch (error) {
+    // A run changed outside kodel is refused as it is, never asked past with a reason.
+    if (error instanceof KodelError && error.code === "STATE_MODIFIED_EXTERNALLY") throw error;
     return {
       state: "unknown",
       reason: `the results could not be looked at: ${error instanceof Error ? error.message : String(error)}`,
