@@ -109,14 +109,7 @@ export function judgePrCurrent(
   if (pr === undefined) {
     return fail(`the branch ${f.branch} has no open pull request`);
   }
-  facts.pr = {
-    number: pr.number,
-    url: pr.url,
-    head_sha: pr.head_sha,
-    base: pr.base_ref,
-    draft: pr.draft,
-    mergeable: pr.mergeable,
-  };
+  facts.pr = prFacts(pr);
   if (pr.state !== "open") return fail(`pull request #${pr.number} is ${pr.state}, not open`);
   if (pr.head_ref !== f.branch) {
     return fail(`pull request #${pr.number} is of the branch ${pr.head_ref}, not ${f.branch}`);
@@ -129,12 +122,44 @@ export function judgePrCurrent(
       `pull request #${pr.number} points at ${short(pr.head_sha)}, the run's HEAD is ${short(f.head)}: push the run's HEAD`,
     );
   }
-  if (pr.mergeable === false) {
-    return fail(
-      `pull request #${pr.number} does not merge into ${pr.base_ref}: merge ${pr.base_ref} into the run's branch and resolve the conflicts`,
-    );
-  }
+  if (pr.mergeable === false) return { ...conflictVerdict(pr), facts };
   return { passed: true, reason: "", facts };
+}
+
+/** The pull request as a verdict's facts keep it. */
+const prFacts = (pr: PullRequest): NonNullable<CodeCheckFacts["pr"]> => ({
+  number: pr.number,
+  url: pr.url,
+  head_sha: pr.head_sha,
+  base: pr.base_ref,
+  draft: pr.draft,
+  mergeable: pr.mergeable,
+});
+
+/** Whether a check failed because the pull request does not merge into its base (`facts.pr.mergeable === false`). */
+export const isConflictFailure = (facts: unknown): boolean =>
+  typeof facts === "object" &&
+  facts !== null &&
+  typeof (facts as { pr?: unknown }).pr === "object" &&
+  (facts as { pr: { mergeable?: unknown } | null }).pr?.mergeable === false;
+
+const conflictVerdict = (pr: PullRequest): CodeCheckVerdict => ({
+  passed: false,
+  reason:
+    `pull request #${pr.number} does not merge into ${pr.base_ref}: it conflicts with it, and the code host runs no CI on it until it merges. ` +
+    `Bring ${pr.base_ref} into the run's branch, resolve the conflicts, commit and push`,
+  facts: { head: pr.head_sha, pr: prFacts(pr) },
+});
+
+/**
+ * The verdict of a check on a pull request that does not merge into its base, or `undefined` when it merges (or the
+ * code host has not said yet). Named first: a conflicted pull request gets no CI, so "no check ran" would send the
+ * agent to logs that cannot exist (e2e F27).
+ */
+export function judgeConflict(pr: PullRequest | undefined): CodeCheckVerdict | undefined {
+  return pr !== undefined && pr.state === "open" && pr.mergeable === false
+    ? conflictVerdict(pr)
+    : undefined;
 }
 
 /** Where the checks of a head stand: still going (wait and ask again), or a verdict. */

@@ -4186,7 +4186,7 @@ export class LocalRun {
     kind: "pr_current" | "ci_green",
     params: Record<string, unknown>,
     signal: AbortSignal,
-  ): Promise<{ passed: boolean; reason: string } | { broken: string }> {
+  ): Promise<{ passed: boolean; reason: string; facts?: unknown } | { broken: string }> {
     const code = this.host.options.codeTools?.checkCode;
     // Not the agent's to fix: the run waits for the person.
     if (code === undefined) return { broken: `this node has no code host for a check ${kind}` };

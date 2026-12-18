@@ -139,6 +139,25 @@ export interface RunContext {
   push(opts?: RunCallOptions): Promise<{ pushed: string }>;
   /** `HEAD` and whether the copy is clean. */
   head(opts?: RunCallOptions): Promise<{ head: string; clean: boolean }>;
+  /**
+   * Fetch the base branch of the run's work as the remote has it now, with the node's sign-in, into the working copy's
+   * objects (`push`): the agent merges `tip` itself. Nothing of the working copy changes. `conflicts` are the files a
+   * merge of `tip` into `HEAD` would leave conflicted, when the node could tell.
+   */
+  fetchBase(opts?: RunCallOptions): Promise<FetchedBase>;
+}
+
+/** What `ctx.run.fetchBase` answers. */
+export interface FetchedBase {
+  /** The base branch, as the remote names it. */
+  branch: string;
+  /** Its tip on the remote, now in the working copy's objects. */
+  tip: string;
+  /** `HEAD` already holds `tip`: there is nothing to merge. */
+  merged: boolean;
+  /** Commits of the base branch `HEAD` does not hold. */
+  behind: number;
+  conflicts?: string[];
 }
 
 /** What a handler of a tool, a check, a hook of a step or a method of a tracker gets. */

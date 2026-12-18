@@ -87,6 +87,7 @@ describe("papi13 the bundled GitHub plugin as a connector", () => {
       "pr_open",
       "pr_update",
       "pr_push",
+      "pr_sync_base",
       "ci_status",
       "ci_logs",
       "ci_rerun",
