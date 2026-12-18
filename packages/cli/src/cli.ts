@@ -171,6 +171,7 @@ import {
 } from "./monitor-command";
 import { NODE_DRAIN_MS, NODE_EXIT_REFUSED } from "./node/daemon";
 import type { InProcessExecutor } from "./node/executor";
+import { checkOverride, overrideCheckOf, overrideLine } from "./override-run";
 import { plain, UNSAFE_CODES } from "./plain";
 import { registerPluginCommands } from "./plugin-commands";
 import { registerQueueCommands } from "./queue-command";
@@ -431,6 +432,8 @@ const DECISION_EVENTS: readonly string[] = [
   "run_resumed",
   "pipeline_accepted",
   "question_answered",
+  // TASK-S8RK: a check a person overrode at a pause; the run goes on. One at a gate leaves the gate waiting (`isDecisionRecord`).
+  "check_overridden",
   // The end of a re-run at a gate the person asked for (TASK-S8RK, step 3): the gate still waits, with new results.
   "rerun_finished",
   // TASK-S8RK: a step a person skipped at a pause; the run goes on.
@@ -438,11 +441,14 @@ const DECISION_EVENTS: readonly string[] = [
 ];
 
 /**
- * Whether a record is a person's decision `kodel wait` reports: a step skipped because it was marked in advance is not
- * one, the run came to it on its own (the decision was the mark, or what let the run go on).
+ * Whether a record is a person's decision `kodel wait` reports. An override at a gate decides nothing, and a step skipped
+ * because it was marked in advance is not one: the run came to it on its own (the decision was the mark, or what let the
+ * run go on).
  */
 const isDecisionRecord = (r: JournalRecord) =>
-  DECISION_EVENTS.includes(r.event) && !(r.event === "node_skipped" && r.when === "marked");
+  DECISION_EVENTS.includes(r.event) &&
+  !(r.event === "check_overridden" && r.at === "gate") &&
+  !(r.event === "node_skipped" && r.when === "marked");
 
 /** A decision record in the words `kodel wait` prints: `approved at "plan"`, `resumed`, `change accepted`. */
 function decisionWords(record: JournalRecord): string {
@@ -451,6 +457,9 @@ function decisionWords(record: JournalRecord): string {
     return `${record.decision === "approved" ? "approved" : "rejected"} at "${node}"`;
   }
   if (record.event === "question_answered") return `question answered at "${node}"`;
+  if (record.event === "check_overridden") {
+    return `check ${plain(String(record.check_id ?? ""))} overridden at the ${record.at === "gate" ? "gate" : "pause"}`;
+  }
   if (record.event === "rerun_finished")
     return `checks ran again at "${plain(String(record.gate ?? ""))}"`;
   if (record.event === "node_skipped") return `skipped "${node}"`;
@@ -536,10 +545,12 @@ async function watchRun(
   const look = async () => {
     const journal = await run.journal();
     const resumed = journal.reduce(
-      // A skip lifts a pause as a resume does, and may leave the run paused at the same step again (a stop mark).
-      // A step skipped by its mark when the run came to it lifted no pause: it decides nothing.
+      // An override at a pause or a skip lifts it as a resume does; the step may pause again (another check, a stop
+      // mark). A step skipped by its mark when the run came to it lifted no pause: it decides nothing.
       (last, r) =>
-        r.event === "run_resumed" || (r.event === "node_skipped" && r.when !== "marked")
+        r.event === "run_resumed" ||
+        (r.event === "node_skipped" && r.when !== "marked") ||
+        (r.event === "check_overridden" && r.at === "pause")
           ? Math.max(last, r.seq)
           : last,
       0,
@@ -1848,6 +1859,17 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         if (!run)
           return { status: "refused", code: "unknown_run", reason: "There is no such run." };
         return stopRunAfterStep(run, source === undefined ? {} : { source });
+      },
+      // Override a check at a pause or a gate (TASK-S8RK): the same engine call as `kodel run override`.
+      overrideCheck: async (runId, ask) => {
+        const run = await h.open(runId).catch(() => undefined);
+        return run === undefined ? undefined : checkOverride(run, ask);
+      },
+      override: async (runId, check, reason, source, expect) => {
+        const run = await h.open(runId).catch(() => undefined);
+        if (!run)
+          return { status: "refused", code: "unknown_run", reason: "There is no such run." };
+        return overrideCheckOf(run, check, reason, source, expect);
       },
       // A re-run at a gate: the same engine call as `kodel gate rerun` (TASK-S8RK, step 3). It goes on in this process.
       checkRerun: async (runId, ask) => {
@@ -5068,7 +5090,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
   // ── run cancel (NE3N) ───────────────────────────────────────────────────────
 
   const runGroup = withPlural(program.command("run")).description(
-    "A run as a whole (stop holds one after its current step, skip passes a step at a pause, cancel ends one that will not go on, link ties one to a task)",
+    "A run as a whole (stop holds one after its current step, override waives a check, skip passes a step at a pause, cancel ends one that will not go on, link ties one to a task)",
   );
 
   runGroup
@@ -5188,6 +5210,35 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         if (result.warning !== undefined) env.out(`warning: ${plain(result.warning)}\n`);
       },
     );
+
+  runGroup
+    .command("override <run>")
+    .description(
+      "Override a check (a person's command): at a pause the step goes on as if it passed and the run goes by its other checks; at a gate an approval no longer counts its result as outdated",
+    )
+    .requiredOption("--check <check_id>", "the check, by its id (<step>/<kind>#<n>)")
+    .requiredOption("--reason <text>", "why the check is overridden (kept in the run's history)")
+    .action(async (runId: string, opts: { check: string; reason: string }) => {
+      requireHuman();
+      const run = await openRun(await host(), runId);
+      const found = await checkOverride(run, { check: opts.check });
+      if (!found.ok) {
+        throw new UserError(
+          `run ${plain(runId)}: ${plain(found.error.message)} (${plain(found.error.code)})`,
+        );
+      }
+      const seen = await run.state();
+      const named = seen.slug === undefined ? "" : ` (${plain(seen.slug)})`;
+      await mustConfirm(
+        `Override ${plain(opts.check)} in run ${plain(runId)}${named} at the ${found.at}? ${plain(overrideLine(found))} This is kept in the run's history and shown at the final approval.`,
+      );
+      // Of what the person confirmed: a run that moved on while they read is refused, not overridden unseen.
+      const result = await overrideCheckOf(run, opts.check, opts.reason, undefined, found.pin);
+      if (result.status === "refused") {
+        throw new UserError(`run ${plain(runId)}: ${plain(result.reason)} (${plain(result.code)})`);
+      }
+      env.out(`${runId}: overrode ${plain(opts.check)}; ${describeRun(await run.state())}\n`);
+    });
 
   runGroup
     .command("link <run> <key>")

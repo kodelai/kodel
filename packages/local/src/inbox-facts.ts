@@ -13,6 +13,7 @@ import {
   type MonitorHash,
   monitorKey,
   type NextStep,
+  overrideTargetOf,
   type PipelineChange,
   type RunState,
   runIdTime,
@@ -246,12 +247,20 @@ export async function openRunFacts(
     const pause = state.pauses.find((p) => p.node === node);
     const reason = pause?.reason;
     const line = pauseLine(journal, node, reason);
+    // TASK-S8RK, step 4: the failed check this pause lets the person override; the command asks for the reason.
+    const overrideTarget =
+      pause === undefined
+        ? undefined
+        : await run
+            .currentSpec(state)
+            .then((spec) => overrideTargetOf(pause, state, spec))
+            .catch(() => undefined);
     // TASK-S8RK: the step this pause lets the person skip, when it may be skipped; the command asks for the reason.
-    const target = pause === undefined ? undefined : skipTargetOf(pause);
+    const skipTarget = pause === undefined ? undefined : skipTargetOf(pause);
     const skippable =
-      target === undefined
+      skipTarget === undefined
         ? false
-        : await run.skipCheck(target).then(
+        : await run.skipCheck(skipTarget).then(
             (c) => c.ok,
             () => false,
           );
@@ -261,8 +270,13 @@ export async function openRunFacts(
       node_slug: node,
       ...(prompt === undefined ? {} : { prompt }),
       command,
-      ...(skippable && target !== undefined
-        ? { skip_command: `kodel run skip ${runId} --node ${target} --reason "<why>"` }
+      ...(overrideTarget === undefined
+        ? {}
+        : {
+            override_command: `kodel run override ${runId} --check '${overrideTarget.check_id}' --reason "<why>"`,
+          }),
+      ...(skippable && skipTarget !== undefined
+        ? { skip_command: `kodel run skip ${runId} --node ${skipTarget} --reason "<why>"` }
         : {}),
       part: "runs" as const,
     };

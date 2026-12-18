@@ -692,6 +692,7 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       "SETTINGS_WRITE_FAILED",
       "SETTINGS_NOT_ON_NODE",
       "NOTHING_TO_CHANGE",
+      "OVERRIDE_STALE",
     ]);
   });
 });

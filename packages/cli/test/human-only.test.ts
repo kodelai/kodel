@@ -35,6 +35,7 @@ const ARGS: Record<string, string[]> = {
   ack: ["ack", RUN],
   seal: ["seal", RUN],
   "run stop": ["run", "stop", RUN],
+  "run override": ["run", "override", RUN, "--check", "impl/command#1", "--reason", "flaky"],
   "run skip": ["run", "skip", RUN, "--node", "build", "--reason", "flaky"],
   "run cancel": ["run", "cancel", RUN, "--reason", "a duplicate"],
   "run link": ["run", "link", RUN, "KDL-NONE"],

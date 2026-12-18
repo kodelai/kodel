@@ -35,6 +35,7 @@ export * from "./next-step";
 export * from "./origin";
 export * from "./origin-pin";
 export * from "./outdated";
+export * from "./override";
 export * from "./pipeline";
 export * from "./pipeline-diff";
 export * from "./pipeline-edit";

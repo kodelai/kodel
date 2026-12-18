@@ -40,6 +40,14 @@ import {
   cleanOutdatedMarks,
   type OutdatedMark,
 } from "./outdated";
+import {
+  type AcceptedCheck,
+  acceptedChecksOf,
+  type OverridePin,
+  overrideReason,
+  planOverride,
+  staleOverride,
+} from "./override";
 import type { NodeSpec, PipelineSpec } from "./pipeline";
 import { type AcceptEffect, diffPipelines, standingOf } from "./pipeline-diff";
 import { assertEpoch, derivedRecordId, FIRST_EPOCH, type RecordStamp } from "./project";
@@ -336,10 +344,12 @@ export interface NodeRun {
   /** Rounds granted on top of `max_rounds` by the person's answer to the engine's question, by `check_id`. */
   extraRounds?: Record<string, number>;
   /**
-   * The checks the person accepted as they are when their rounds ran out (`accept`), by `check_id`: a later
-   * hand-in of the same visit does not run them again.
+   * The checks a person took on themselves for the rest of the visit (D-19): accepted as they are when their rounds
+   * ran out (`accept`), or overridden at a pause (TASK-S8RK, `overridden`). A later hand-in of the same visit does not
+   * run them again, unless the check's definition (`params_hash`) changed since (D-20). Read with `acceptedChecksOf`,
+   * which also takes a bare `check_id` of an older state.
    */
-  acceptedChecks?: string[];
+  acceptedChecks?: AcceptedCheck[];
   /** The ids of the findings of the last failed round, by `check_id`: what the author must reply to. */
   lastFindings?: Record<string, string[]>;
 }
@@ -1318,6 +1328,24 @@ export type RunEvent =
    */
   | { type: "stop_after_step"; reason?: string; source?: DecidedVia }
   /**
+   * A person overrides a check (TASK-S8RK, `kodel run override`, the node's API): at a pause (`planOverride`) the
+   * visit of the step whose check failed opens again in its checks phase and the check is passed over; at a gate the
+   * override is recorded and the route is left as it is. `resumeAfter`: the host found the files as the failed
+   * check's phase left them, so the checks go on after it (otherwise from the first). `tree`: the files now. `expect`:
+   * where the run waited and for which attempt when the person looked; a run that moved on since refuses the override
+   * (`OVERRIDE_STALE`). An agent never overrides: an event that names one is refused. Never an agent's tool.
+   */
+  | {
+      type: "override_check";
+      check: string;
+      reason: string;
+      expect?: OverridePin;
+      tree?: string | null;
+      resumeAfter?: boolean;
+      byAgent?: AgentDecision;
+      source?: DecidedVia;
+    }
+  /**
    * A person skips a step at a pause (TASK-S8RK, `kodel run skip`, the node's API): the step a pause names
    * (`skipTargetOf`) closes as `skipped` and the run goes on by its edge without a condition (`planSkip` says when it
    * may). Neither a failure nor a pass. `engineSession: "cleared"` as with `resume`. Never an agent's tool.
@@ -2267,29 +2295,56 @@ class Machine {
       return;
     }
     const rounds = roundsOf(this.registry, check);
-    let round: number | undefined;
-    if (rounds !== undefined) {
-      const checkId =
-        checkIdOf(node, visit.checkIndex) ?? `${node.slug}/${check.kind}#${visit.checkIndex + 1}`;
-      const done = this.run(node.slug).checkRounds?.[checkId] ?? 0;
-      // The person accepted this check when its rounds ran out: it is not run again in this visit.
-      if (this.run(node.slug).acceptedChecks?.includes(checkId)) {
-        this.log("check_round", {
-          node: node.slug,
-          attempt: visit.attempt,
-          check_id: checkId,
-          round: done,
-          accepted_by_person: true,
-        });
+    const checkId =
+      checkIdOf(node, visit.checkIndex) ?? `${node.slug}/${check.kind}#${visit.checkIndex + 1}`;
+    // A person took this check on themselves in this visit (accepted when its rounds ran out, or overridden): it is
+    // not run again, unless its definition changed since (D-20); then the override is void and the check runs.
+    const run = this.run(node.slug);
+    const accepted = acceptedChecksOf(run).find((a) => a.check_id === checkId);
+    if (accepted !== undefined) {
+      const hash = this.fingerprint?.(stableJson(check.params));
+      if (
+        accepted.params_hash === undefined ||
+        hash === undefined ||
+        accepted.params_hash === hash
+      ) {
+        if (accepted.overridden === true) {
+          this.log("check_passed_over", {
+            node: node.slug,
+            attempt: visit.attempt,
+            index: visit.checkIndex,
+            check_id: checkId,
+            overridden: true,
+          });
+        } else {
+          this.log("check_round", {
+            node: node.slug,
+            attempt: visit.attempt,
+            check_id: checkId,
+            round: run.checkRounds?.[checkId] ?? 0,
+            accepted_by_person: true,
+          });
+        }
         visit.checkIndex += 1;
         this.emitCheck(visit, false);
         return;
       }
+      run.acceptedChecks = acceptedChecksOf(run).filter((a) => a.check_id !== checkId);
+      if (run.acceptedChecks.length === 0) delete run.acceptedChecks;
+      this.log("override_void", {
+        node: node.slug,
+        attempt: visit.attempt,
+        check_id: checkId,
+        params_hash: accepted.params_hash,
+      });
+    }
+    let round: number | undefined;
+    if (rounds !== undefined) {
+      const done = run.checkRounds?.[checkId] ?? 0;
       // The author stopped the rounds for this hand-in, and `agent_completed` already refused it before
       // `min_rounds` or without a reply to every finding: the check is left out, and the journal says so.
       if (visit.recheck === false && done >= rounds.min && rounds.authorCanStop && done > 0) {
         // Its findings were answered with the stop: they are not asked for again at a later stop.
-        const run = this.run(node.slug);
         if (run.lastFindings !== undefined) {
           const { [checkId]: _answered, ...rest } = run.lastFindings;
           if (Object.keys(rest).length === 0) delete run.lastFindings;
@@ -2990,6 +3045,7 @@ class Machine {
       return this.resume(event.node, event.engineSession === "cleared", event.source);
     }
     if (event.type === "stop_after_step") return this.markStop(event);
+    if (event.type === "override_check") return this.override(event);
     if (event.type === "skip") return this.skip(event);
     if (event.type === "skip_mark") return this.markSkip(event);
     if (event.type === "skip_clear") return this.clearSkipMark(event.node, "person", event.source);
@@ -4607,8 +4663,13 @@ class Machine {
     const run = this.run(visit.node);
     if (choice === ENGINE_OPTIONS.accept) {
       // Accepted for the rest of the visit: its findings need no reply, and it does not run again.
-      if (!run.acceptedChecks?.includes(checkId)) {
-        run.acceptedChecks = [...(run.acceptedChecks ?? []), checkId];
+      const accepted = acceptedChecksOf(run);
+      if (!accepted.some((a) => a.check_id === checkId)) {
+        const hash = this.fingerprint?.(stableJson(check.params));
+        run.acceptedChecks = [
+          ...accepted,
+          { check_id: checkId, ...(hash === undefined ? {} : { params_hash: hash }) },
+        ];
       }
       if (run.lastFindings !== undefined) {
         const { [checkId]: _accepted, ...rest } = run.lastFindings;
@@ -5407,6 +5468,128 @@ class Machine {
       tree_before: before,
       tree_after: after,
     });
+  }
+
+  /** A person overrides a check; see the `override_check` event. */
+  private override(event: Extract<RunEvent, { type: "override_check" }>) {
+    if (this.ended) throw fail("NODE_NOT_RUNNING", `the run is ${this.s.status}`);
+    // AC-6: only a person waives a check; an agent may propose it, never do it, whatever the project lets it decide.
+    if (event.byAgent !== undefined) {
+      throw fail(
+        "INVALID_ARGUMENTS",
+        "only a person overrides a check; tell the person, who runs kodel run override",
+      );
+    }
+    const reason = overrideReason(event.reason);
+    const planned = planOverride(this.s, this.spec, event.check);
+    if (!planned.ok) throw planned.error;
+    const { plan } = planned;
+    const stale = event.expect === undefined ? undefined : staleOverride(plan, event.expect);
+    if (stale !== undefined) throw stale;
+    const node = this.node(plan.node);
+    const check = node.checks[plan.index];
+    if (check === undefined)
+      throw fail("INVALID_ARGUMENTS", `the pipeline has no check "${event.check}"`);
+    const paramsHash = this.fingerprint?.(stableJson(check.params));
+    this.log("check_overridden", {
+      node: plan.node,
+      attempt: plan.attempt,
+      index: plan.index,
+      kind: check.kind,
+      check_id: plan.check_id,
+      ...(paramsHash === undefined ? {} : { params_hash: paramsHash }),
+      reason,
+      ...(isTreeId(event.tree) ? { tree: event.tree } : {}),
+      at: plan.at,
+      ...(plan.at === "gate" ? { gate: plan.gate } : { pause: plan.pause.reason }),
+      ...this.forkFields(this.run(plan.node).fork),
+      ...sourceMark(event.source, this.caps),
+    });
+    // At a gate the result is only waived: the route is the gate's, and an approval reads the override (outdated.ts).
+    if (plan.at === "gate") return;
+
+    const { pause } = plan;
+    this.s.pauses = this.s.pauses.filter((p) => p !== pause);
+    const run = this.run(plan.node);
+    const accepted = acceptedChecksOf(run).filter((a) => a.check_id !== plan.check_id);
+    run.acceptedChecks = [
+      ...accepted,
+      {
+        check_id: plan.check_id,
+        ...(paramsHash === undefined ? {} : { params_hash: paramsHash }),
+        overridden: true,
+      },
+    ];
+    if (run.lastFindings !== undefined) {
+      const { [plan.check_id]: _waived, ...rest } = run.lastFindings;
+      if (Object.keys(rest).length === 0) delete run.lastFindings;
+      else run.lastFindings = rest;
+    }
+    // A stop the person set to override before the limits ran out is lifted with it, as `resume` lifts one: the
+    // step goes on, and so do the other steps held at the mark. The overridden pause was taken out of `pauses` above,
+    // so `stops` holds only the others: their held routes go on below, the overridden one's is dropped.
+    const stops = pause.reason === "stop" ? this.s.pauses.filter((p) => p.reason === "stop") : [];
+    if (pause.reason === "stop") {
+      delete this.s.stopAfterStep;
+      this.s.pauses = this.s.pauses.filter((p) => p.reason !== "stop");
+      for (const visit of this.s.active) delete visit.stopped;
+    }
+
+    if (plan.suspended) {
+      // `check_broken`: the visit is open at the check that could not judge; it goes on after it.
+      const visit = this.s.active.find((v) => v.node === plan.node && v.suspended === true);
+      if (visit !== undefined) {
+        visit.suspended = false;
+        visit.restarts = 0;
+        visit.heartbeatAt = this.now;
+        delete visit.owner;
+        visit.checkIndex = plan.index + 1;
+        this.emitCheck(visit, false);
+      }
+    } else {
+      // The attempt failed this check and the run was held back: the held route is dropped and the attempt is opened
+      // again to be checked, as `checks_rerun` does after a change (D-18). It is the same attempt, so it ends with the
+      // outcome the agent declared for it.
+      run.status = "running";
+      run.consecutiveFailures = Math.max(0, run.consecutiveFailures - 1);
+      if (run.fork !== undefined) {
+        const fork = this.s.forks?.[run.fork.id];
+        if (fork?.arrived[run.fork.branch]?.node === plan.node)
+          delete fork.arrived[run.fork.branch];
+      }
+      const from = event.resumeAfter === true ? plan.index + 1 : 0;
+      const reopened: Visit = {
+        node: plan.node,
+        attempt: run.attempt,
+        visitId: run.visitId,
+        phase: "checks",
+        ...(run.fork === undefined ? {} : { fork: run.fork }),
+        ...(run.declared === undefined ? {} : { declared: run.declared }),
+        checkIndex: from,
+        restarts: 0,
+        heartbeatAt: this.now,
+        startedAt: this.now,
+        ...(this.caps.visitSpec ? { spec: this.s.specHash } : {}),
+      };
+      this.s.active.push(reopened);
+      this.log("checks_rerun", {
+        node: plan.node,
+        attempt: run.attempt,
+        from,
+        overridden: plan.check_id,
+      });
+      this.emitCheck(reopened, false);
+    }
+    for (const stop of stops) {
+      if (this.ended) return;
+      this.log("run_resumed", {
+        reason: stop.reason,
+        node: stop.node,
+        ...this.forkFields(stop.fork),
+        ...sourceMark(event.source, this.caps),
+      });
+      if (stop.blocked) this.proceed(stop.blocked);
+    }
   }
 
   /** The run is marked to stop after its current step; see the `stop_after_step` event. */

@@ -467,6 +467,21 @@ is now and says `fresh`, `outdated` (with what), `unknown` or `no_repo`. Format 
 that takes no trees (no repository, a host without `EffectExecutor.tree`) writes none of these fields nor
 `checks_settled`, and the codec keeps what it does not know. No format feature is needed.
 
+## Overriding a check (TASK-S8RK)
+
+- `check_overridden` (`node`, `attempt`, `index`, `kind`, `check_id`, `params_hash?`, `reason`, `tree?`, `at: "pause" |
+  "gate"`, `pause?`: the pause's reason, `gate?`: the gate that waited, `fork?`, `branch?`, `decided_via?`): a person
+  overrode a check. No `decided_by`: an override is never an agent's.
+- At a pause it is followed by `checks_rerun` (`node`, `attempt`, `from`: the index the checks go on from,
+  `overridden`: the check), and, for a `stop` pause, by `run_resumed` of the other `stop` pauses.
+- `check_passed_over` (`node`, `attempt`, `index`, `check_id`, `overridden: true`): an overridden check was not run in a
+  later hand-in of the visit. `override_void` (`node`, `attempt`, `check_id`, `params_hash`): its definition changed
+  since, so it runs.
+- The state's `NodeRun.acceptedChecks` holds `{check_id, params_hash?, overridden?}` (D-19: the name stays); a bare
+  `check_id` of an older state is read as one.
+- `outdatedResults` lists a result overridden on the definition the check still has under `overridden`, not under
+  `outdated` or `unknown`.
+
 ## Skipping a step (TASK-S8RK)
 
 - `node_skipped` (`node`, `attempt?`, `reason`, `when: "pause"`, `pause`: the reason of the pause it lifted, `label`: the

@@ -22,6 +22,8 @@ import type {
   ProjectView,
   RerunCheckView,
   RerunView,
+  RunOverrideCheckView,
+  RunOverrideView,
   RunSkipCheckView,
   RunSkipMarkCheckView,
   RunSkipView,
@@ -102,6 +104,7 @@ const meSchema = z.object({
   canStopAgent: z.boolean(),
   canRestartAgent: optionalFlag,
   canStopRun: optionalFlag,
+  canOverride: optionalFlag,
   canSkip: optionalFlag,
   canMarkSkip: optionalFlag,
   canLinkTask: optionalFlag,
@@ -313,9 +316,25 @@ export const gateFreshnessSchema = z.object({
       ),
     })
     .optional(),
+  overrides: z
+    .array(
+      z.object({
+        node: z.string().min(1),
+        attempt: z.number().optional(),
+        check_id: z.string().min(1),
+        kind: z.string().optional(),
+        reason: z.string(),
+        at: z.enum(["pause", "gate"]),
+        ts: z.number(),
+      }),
+    )
+    .optional(),
 });
 fits<
-  Pick<GateDetail, "freshness" | "outdated" | "uncommitted" | "branchesWrote" | "rerun">,
+  Pick<
+    GateDetail,
+    "freshness" | "outdated" | "uncommitted" | "branchesWrote" | "rerun" | "overrides"
+  >,
   typeof gateFreshnessSchema
 >(gateFreshnessSchema, true);
 
@@ -384,6 +403,40 @@ export const runSkipSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("refused"), code: z.string(), reason: z.string() }),
 ]);
 fits<RunSkipView, typeof runSkipSchema>(runSkipSchema, true);
+
+/** What an override of a check would do (TASK-S8RK, `POST /v1/projects/{id}/runs/{run}/override/check`). */
+export const runOverrideCheckSchema = z.discriminatedUnion("ok", [
+  z.object({
+    ok: z.literal(true),
+    check: z.string().min(1),
+    node: z.string().min(1),
+    attempt: z.number(),
+    at: z.enum(["pause", "gate"]),
+    pause: z.string().optional(),
+    gate: z.string().optional(),
+    flow: z.number(),
+  }),
+  z.object({
+    ok: z.literal(false),
+    check: z.string(),
+    code: z.string(),
+    reason: z.string(),
+    targets: z.array(z.string()),
+  }),
+]);
+fits<RunOverrideCheckView, typeof runOverrideCheckSchema>(runOverrideCheckSchema, true);
+
+/** What an override did (`POST /v1/projects/{id}/runs/{run}/override`). */
+export const runOverrideSchema = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("overridden"),
+    run_id: z.string(),
+    check: z.string(),
+    at: z.enum(["pause", "gate"]),
+  }),
+  z.object({ status: z.literal("refused"), code: z.string(), reason: z.string() }),
+]);
+fits<RunOverrideView, typeof runOverrideSchema>(runOverrideSchema, true);
 
 /** What a mark to skip a step in advance would do (step 6, `POST R/skip/check` with `mark: true`): the rail reads it. */
 export const runSkipMarkCheckSchema = z.discriminatedUnion("ok", [

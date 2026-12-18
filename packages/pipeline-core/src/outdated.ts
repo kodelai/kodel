@@ -59,12 +59,23 @@ export interface ResultRef {
 }
 
 export interface OutdatedReport {
-  /** Results whose tree or attachment changed since; oldest first. */
+  /** Results whose tree or attachment changed since, or whose check's definition did (D-20); oldest first. */
   outdated: ResultRef[];
   /** Results of a phase whose tree the host could not take: whether they are outdated cannot be told. */
   unknown: ResultRef[];
   fresh: ResultRef[];
+  /**
+   * Results a person overrode (TASK-S8RK, step 4, `check_overridden`) on the definition the check still has: an
+   * approval does not go past them as outdated. Absent when there are none.
+   */
+  overridden?: ResultRef[];
 }
+
+/**
+ * The `params_hash` a check has in the pipeline the run is on now, by step and `check_id`; undefined when the host
+ * cannot tell (no such check, no fingerprint). A result of another definition is outdated, and an override of it void.
+ */
+export type CurrentCheckHash = (node: string, checkId: string) => string | undefined;
 
 interface Entry {
   ref: ResultRef;
@@ -74,6 +85,8 @@ interface Entry {
   phase?: string | null;
   settled: boolean;
   stamp?: AttachmentStamp;
+  /** A person overrode this very result (`check_overridden` of its definition). */
+  overridden?: boolean;
   failed?: true;
 }
 
@@ -92,6 +105,7 @@ const durationOf = (record: JournalRecord): { durationMs?: number } =>
 export function outdatedResults(
   journal: readonly JournalRecord[],
   currentTree: string,
+  currentHash?: CurrentCheckHash,
 ): OutdatedReport {
   const latest = new Map<string, Entry>();
   const attachments = new Map<string, { version: number; sha256: string }>();
@@ -221,6 +235,20 @@ export function outdatedResults(
         }
         break;
       }
+      case "check_overridden": {
+        // The result the person waived is the latest of the check; a later result of it is not waived (D-20).
+        if (typeof node !== "string" || typeof record.check_id !== "string") break;
+        const entry = latest.get(`${node}|${record.check_id}`);
+        if (entry === undefined) break;
+        const hash = typeof record.params_hash === "string" ? record.params_hash : undefined;
+        if (
+          hash === undefined ||
+          entry.ref.params_hash === undefined ||
+          hash === entry.ref.params_hash
+        )
+          entry.overridden = true;
+        break;
+      }
       case "checks_rerun": {
         // The checks of the visit run again from the first: what they gave before is not what the phase ends with.
         if (typeof node !== "string" || typeof attempt !== "number") break;
@@ -234,8 +262,24 @@ export function outdatedResults(
     }
   }
   const out: OutdatedReport = { outdated: [], unknown: [], fresh: [] };
+  const overridden: ResultRef[] = [];
   for (const entry of latest.values()) {
     if (!entry.settled) continue;
+    const { check_id, params_hash } = entry.ref;
+    const now =
+      currentHash === undefined || check_id === undefined
+        ? undefined
+        : currentHash(entry.ref.node, check_id);
+    // D-20: the check is no longer what gave this result; its override, if any, is void.
+    if (now !== undefined && params_hash !== undefined && now !== params_hash) {
+      out.outdated.push(entry.ref);
+      continue;
+    }
+    if (entry.overridden === true) {
+      overridden.push(entry.ref);
+      continue;
+    }
+    // A re-run at the gate that failed (step 3): outdated until it passes or a person overrides it.
     if (entry.failed === true) {
       out.outdated.push(
         typeof entry.phase === "string" ? { ...entry.ref, ranOn: entry.phase } : entry.ref,
@@ -257,6 +301,7 @@ export function outdatedResults(
     const ref = { ...entry.ref, ranOn: entry.phase };
     (entry.phase === currentTree ? out.fresh : out.outdated).push(ref);
   }
+  if (overridden.length > 0) out.overridden = overridden;
   return out;
 }
 

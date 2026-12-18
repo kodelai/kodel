@@ -99,6 +99,8 @@ import type {
   RerunView,
   RestartResultView,
   RunLinkView,
+  RunOverrideCheckView,
+  RunOverrideView,
   RunPluginView,
   RunSkipCheckView,
   RunSkipMarkCheckView,
@@ -1133,6 +1135,20 @@ export function createNodeClient(options: NodeClientOptions) {
         `${run(id, project)}/stop`,
         flow === undefined ? {} : { flow },
       ),
+    /**
+     * What an override of a check would do, with the flow the override names (TASK-S8RK): of the check `check`, or of
+     * the failed check of the step the pause at `pause` names.
+     */
+    overrideCheck: (id: string, ask: { check: string } | { pause: string }, project?: string) =>
+      call<{ check: RunOverrideCheckView }>("POST", `${run(id, project)}/override/check`, ask).then(
+        (r) => r.check,
+      ),
+    /** Overrides the check a check named, with the person's reason. */
+    override: (id: string, flow: number, reason: string, project?: string) =>
+      call<{ result: RunOverrideView }>("POST", `${run(id, project)}/override`, {
+        flow,
+        reason,
+      }).then((r) => r.result),
     /**
      * Checks a re-run at the run's gate (TASK-S8RK, step 3): what it would run, or why not. The answer's `flow` is
      * what `rerun` takes once the person confirmed.

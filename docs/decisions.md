@@ -148,6 +148,43 @@ reason, for a later move of a project or a change of executor. The journal keeps
 `set_aside` and the reason), the `run_paused` and `run_resumed` lines of reason `stop`, and `stop_cleared` for a mark
 taken off before anything stood (`docs/run-formats.md`, "Stop after the step").
 
+## Overriding a check (TASK-S8RK)
+
+A check that keeps failing for a reason the person takes on themselves (a flaky test, a finding tracked elsewhere, a
+reviewer that is down) is overridden by a person: `kodel run override <run> --check <check_id> --reason <why>`, or
+Override check… in the pin of a paused run and Override… beside an outdated result at a gate in the window. The whole
+check is waived, never a single finding (D-8); the check is named by its id (`<step>/<kind>#<n>`) and its definition
+by its `params_hash` (D-20). It asks for a confirmation; the reason is kept with the run (at most 2,000 characters,
+and a credential in it refuses the write). What it does depends on where the run waits:
+
+| Pause | The check it overrides |
+|---|---|
+| `consecutive` | the failed check of the step that paused |
+| `total` | the failed check of the step whose route was held back (`blocked.from`), not of the step out of attempts |
+| `stop` | the failed check of the step that stopped, if it failed by a check; the stop mark is lifted with it |
+| `restarts` | none: no check failed (resume, or skip the step) |
+| `check_broken` | the check that could not judge |
+
+- **At a pause** the held route is dropped and the attempt that failed is opened again in its checks phase, as after
+  an accepted change (D-18): one failure in a row is taken back, a branch's arrival at its join is undone. The checks
+  go on after the overridden one when the files are as its phase left them, otherwise from the first; the overridden
+  check is passed over for the rest of the visit (`NodeRun.acceptedChecks`, any kind). The run then goes by the
+  outcome of the phase: another check that fails fails the step as usual.
+- **At a gate** the override is recorded and nothing moves: an approval no longer counts that result as outdated.
+  Only a result that is outdated or cannot be judged can be overridden there.
+- An override is of one definition of the check: once an accepted change of the pipeline changes the check, the
+  override is void (`override_void`) and the check runs again, and a result overridden at a gate is outdated again.
+- Before the limits run out a failed check sends the step back by its `on_fail` and pauses nothing; to override it
+  sooner, stop the run after its step first (`kodel run stop`).
+- An override is of what the person confirmed: where the run waited (the pause and its reason, or the gate and its
+  visit) and the attempt whose result it was. A run that moved on meanwhile (another device resumed it and it paused
+  again, a gate sent the step back) refuses it with `OVERRIDE_STALE`, checked again under the run's lock; look again.
+
+Only a person overrides (AC-6): no agent's tool does it, `run override` refuses inside an agent's session, and the
+engine refuses an override that names an agent, whatever `decisions.agent` lets it decide. The journal keeps
+`check_overridden` (`docs/run-formats.md`); `kodel wait` and a background agent wake on one at a pause, and the
+report, the stats of the pipeline and the final gate ("Overrides · N") list every override.
+
 ## Skipping a step at a pause
 
 A step the run cannot get past ("this one cannot be fixed, go on") is skipped by a person with `kodel run skip <run>
