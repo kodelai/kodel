@@ -7,21 +7,33 @@
  *
  * This module is not a security boundary: the entry points decide who may call it (`requireHuman`).
  */
-import type { ChangeReport, PendingFound, RunFreshness } from "@kodel-ai/local";
-import type {
-  DecidedVia,
-  Decision,
-  GateAttachments,
-  PipelineSpec,
-  RunState,
+import {
+  type ChangeReport,
+  freshnessSeen,
+  type GateFreshnessSeen,
+  type PendingFound,
+  type RunFreshness,
+} from "@kodel-ai/local";
+import {
+  type DecidedVia,
+  type Decision,
+  type GateAttachments,
+  KodelError,
+  outdatedKey,
+  type PipelineSpec,
+  type RunState,
 } from "@kodel-ai/pipeline-core";
 import {
+  AGENT_BUSY,
+  AGENT_BUSY_SINCE,
   ATTACHMENTS_MOVED,
   changesFingerprint,
   gateAttachmentsText,
   gateChangesText,
   gateCommentsText,
   gateOutdatedText,
+  outdatedNames,
+  UNCOMMITTED_EDIT,
 } from "./decide-text";
 import { plain } from "./plain";
 
@@ -31,15 +43,49 @@ export const WORK_WAIT_MS = 30 * 60_000;
 /**
  * A refusal in words for the person. `needs_reason`: the UI answers it by asking for one.
  * `comments_undecided`: an approval of a step with comments that does not say what becomes of them;
- * the UI asks the person (`comments` is what they are asked about).
+ * the UI asks the person (`comments` is what they are asked about). `outdated_needs_reason`: an approval past
+ * results that are outdated needs the person's reason (TASK-S8RK, step 2); `outdated` names them.
  */
 export class DecisionRefused extends Error {
   constructor(
     message: string,
-    readonly code?: "needs_reason" | "comments_undecided",
+    readonly code?: "needs_reason" | "comments_undecided" | "outdated_needs_reason",
     readonly comments?: { csv: string; count: number },
+    readonly outdated?: string[],
   ) {
     super(message);
+  }
+}
+
+/**
+ * Whether an approval needs the person's reason (D-14): results known to be outdated, or a look at them that failed
+ * (fail closed: what could not be looked at is not taken for fresh). "Could not be told" alone needs none.
+ */
+export function needsOutdatedReason(found: RunFreshness | undefined): boolean {
+  if (found === undefined || found.state === "no_repo") return false;
+  return found.outdated.length > 0 || found.failed === true;
+}
+
+/**
+ * `run.freshness()`, with a look that throws taken as "cannot be told" and marked `failed` (never as nothing to say):
+ * the decision records `freshness: unknown`, and an approval asks for a reason. `undefined`: a host that cannot tell.
+ */
+export async function lookFreshness(run: {
+  freshness?(): Promise<RunFreshness>;
+}): Promise<RunFreshness | undefined> {
+  if (run.freshness === undefined) return undefined;
+  try {
+    return await run.freshness();
+  } catch (error) {
+    // A run changed outside kodel is refused as it is, never asked past with a reason.
+    if (error instanceof KodelError && error.code === "STATE_MODIFIED_EXTERNALLY") throw error;
+    return {
+      state: "unknown",
+      reason: `the results could not be looked at: ${error instanceof Error ? error.message : String(error)}`,
+      outdated: [],
+      unknown: [],
+      failed: true,
+    };
   }
 }
 
@@ -75,7 +121,13 @@ export interface DecisionRun {
     comments?: CommentsChoice,
     /** The commit the person was shown; an approval keeps it for a `merge` that names the step. */
     head?: string,
+    /** What the person was shown of the outdated results, taken again just before the write (TASK-S8RK). */
+    fresh?: GateFreshnessSeen,
   ): Promise<Decision>;
+  /** The tree of the commit the run is at, as a snapshot takes it (TASK-S8RK): an edit not in it is uncommitted. */
+  headTree?(): Promise<string | undefined>;
+  /** Whether the agent is still at work on the person's message at the gate (TASK-S8RK, step 2). */
+  gateTurnBusy?(node: string, attempt: number): Promise<boolean>;
   /** `warning`: the session of an engine step whose outcome was unknown could not be judged. */
   resume(node?: string, source?: DecidedVia): Promise<Decision & { warning?: string }>;
 }
@@ -113,6 +165,8 @@ export interface GateInput {
   comments?: CommentsChoice;
   /** The commit the person was shown (the head of the pull request), recorded with the decision. */
   head?: string;
+  /** Why the person approves past results that are outdated (TASK-S8RK, step 2); needed when there are some. */
+  outdatedReason?: string;
   /**
    * A page decides (`web/handler.ts`): an approval of a gate a `merge` stands on must name the commit the page
    * showed, never take the one the run is at now. The command and the terminal approve the commit the run is at.
@@ -140,6 +194,12 @@ export interface PreparedGate {
   head?: string;
   /** What of the run's results is outdated, as the person was shown it (TASK-S8RK). */
   outdated?: RunFreshness;
+  /** An approval of a commit while the files hold an edit that is not in it (TASK-S8RK, step 2). */
+  uncommitted?: true;
+  /** The person's reason for approving past outdated results; recorded with the decision's reason. */
+  outdatedReason?: string;
+  /** The agent was still at work on the person's message when the approval was asked (TASK-S8RK, step 2). */
+  busy?: true;
 }
 
 export async function prepareGateDecision(
@@ -201,13 +261,37 @@ export async function prepareGateDecision(
     input.decision === "reject" || (recorded && input.comments === "carry") ? recorded : undefined;
   const commentsChoice = input.decision === "approve" && recorded ? input.comments : undefined;
   const attachments = await run.gateAttachments?.(node);
-  // Shown, not held against the decision yet: what the person may do about it comes with the next steps of TASK-S8RK.
-  const outdated = await run.freshness?.().catch(() => undefined);
-  const verb = input.decision === "approve" ? "Approve" : "Reject";
+  // What the results stand on (TASK-S8RK, D-14): an approval past results known to be outdated needs the person's
+  // reason, which goes to the history with the list; "could not be told" is said and needs none; no repository, nothing.
+  const outdated = await lookFreshness(run);
+  const approving = input.decision === "approve";
+  const pastReason = approving ? (input.outdatedReason ?? "").trim() : "";
+  if (approving && needsOutdatedReason(outdated) && pastReason === "") {
+    throw new DecisionRefused(
+      `${gateOutdatedText(outdated) ?? ""} Approving ${outdated?.state !== "no_repo" && outdated?.failed ? "without them" : "past them"} needs a reason, kept in the run's history: --reason "..."`,
+      "outdated_needs_reason",
+      undefined,
+      outdatedNames(outdated),
+    );
+  }
+  // An approval is of the commit the person saw: a page names it; the command and the terminal approve the commit
+  // the run is at now. A commit that moved since the page was drawn is refused, so the person looks again.
+  const head = approving ? await headToApprove(run, input.head) : input.head;
+  const uncommitted =
+    approving && head !== undefined && (await editNotInCommit(run, state, node, outdated));
+  // The agent's turn on the person's message is not over: what it still changes would land after the approval,
+  // unreviewed. Said, and asked once more; a look that fails says it too.
+  const busy = approving && (await agentBusy(run, node, visit.attempt));
+  const verb = approving ? "Approve" : "Reject";
   const questions = [
     [
+      busy ? AGENT_BUSY : undefined,
       gateChangesText(found),
       gateOutdatedText(outdated),
+      uncommitted ? UNCOMMITTED_EDIT : undefined,
+      approving && needsOutdatedReason(outdated)
+        ? "They are recorded with your reason."
+        : undefined,
       gateAttachmentsText(attachments, run.runId),
       comments
         ? gateCommentsText(comments, input.decision === "approve" ? "carry" : "reject")
@@ -225,10 +309,8 @@ export async function prepareGateDecision(
       "Approve although what changed since the run stopped here could not be checked?",
     );
   }
+  if (busy) questions.push("Approve while the agent is still working on your message?");
   const foreign = await run.foreignRoot?.().catch(() => undefined);
-  // An approval is of the commit the person saw: a page names it; the command and the terminal approve the commit
-  // the run is at now. A commit that moved since the page was drawn is refused, so the person looks again.
-  const head = input.decision === "approve" ? await headToApprove(run, input.head) : input.head;
   return {
     runId: run.runId,
     decision: input.decision,
@@ -242,7 +324,51 @@ export async function prepareGateDecision(
     foreign,
     ...(head === undefined ? {} : { head }),
     ...(outdated === undefined ? {} : { outdated }),
+    ...(uncommitted ? { uncommitted: true as const } : {}),
+    ...(pastReason === "" ? {} : { outdatedReason: pastReason }),
+    ...(busy ? { busy: true as const } : {}),
   };
+}
+
+/** Whether the agent is still at work on the person's message at the gate; a look that fails says yes. */
+async function agentBusy(run: DecisionRun, node: string, attempt: number): Promise<boolean> {
+  if (run.gateTurnBusy === undefined) return false;
+  return run.gateTurnBusy(node, attempt).catch(() => true);
+}
+
+/**
+ * Whether the gate approves a commit while the files hold an edit that is not in it (TASK-S8RK, step 2): a `merge`
+ * stands on the gate, or the run opened a pull request, and the files differ from the commit's tree. Said, never
+ * refused: the person may mean it. Unknown (no tree, the commit's tree unreadable) says nothing.
+ */
+async function editNotInCommit(
+  run: DecisionRun,
+  state: RunState,
+  node: string,
+  outdated: RunFreshness | undefined,
+): Promise<boolean> {
+  if (run.headTree === undefined || outdated === undefined || outdated.state === "no_repo")
+    return false;
+  if (outdated.tree === undefined) return false;
+  if (!(await approvesCommit(run, state, node))) return false;
+  const committed = await run.headTree().catch(() => undefined);
+  return committed !== undefined && committed !== outdated.tree;
+}
+
+/** A `merge` names the gate, or a `pr` step of the run ran: the approval is of a commit. */
+async function approvesCommit(run: DecisionRun, state: RunState, node: string): Promise<boolean> {
+  if (run.specFor === undefined) return false;
+  let spec: PipelineSpec;
+  try {
+    spec = await run.specFor(state.specHash);
+  } catch {
+    return false;
+  }
+  return spec.nodes.some(
+    (n) =>
+      (n.kind === "merge" && n.params.approval === node) ||
+      (n.kind === "pr" && (state.nodes[n.slug]?.attempt ?? 0) > 0),
+  );
 }
 
 /** Whether a `merge` of the run's pipeline names the gate as its approval; closed (yes) when that cannot be read. */
@@ -323,18 +449,86 @@ export async function commitGateDecision(
       throw new DecisionRefused(ATTACHMENTS_MOVED);
     }
   }
+  // What the results stand on is looked at again (AC-4): an approval past outdated results is of the ones the
+  // person was shown, so one that became outdated since is refused, and the person looks again.
+  const fresh = await freshAgain(run, prepared);
+  // A turn the agent began on a message after the person looked is something they were not asked about.
+  if (
+    prepared.decision === "approve" &&
+    prepared.busy !== true &&
+    (await agentBusy(run, prepared.node, prepared.attempt))
+  ) {
+    throw new DecisionRefused(AGENT_BUSY_SINCE);
+  }
   // The same comparison is made again under the run's lock, with the write: a version that lands
   // between the look above and the decision is refused there, not approved unseen.
+  // The reason for going past outdated results comes first; a note with the approval follows it.
+  const said =
+    prepared.outdatedReason === undefined
+      ? reason
+      : [prepared.outdatedReason, reason]
+          .filter((part) => part !== undefined && part.trim() !== "")
+          .filter((part, i, all) => all.indexOf(part) === i)
+          .join("\n\n");
   return run.decideHuman(
     prepared.node,
     prepared.decision === "approve" ? "approved" : "rejected",
-    reason,
+    said,
     undefined,
     approving ? { attachments: prepared.attachments?.fingerprint } : undefined,
     options.source,
     prepared.commentsChoice,
     prepared.head,
+    fresh,
   );
+}
+
+/** Refused when the results could no longer be looked at, and the person gave no reason to approve without them. */
+export const OUTDATED_UNSEEN =
+  "whether the checks still hold could not be looked at again before the write; look again";
+
+/** Refused with "look again" when a result became outdated since the person was shown the list. */
+export const OUTDATED_GREW =
+  "more results became outdated while you were reading (the files changed); look again";
+
+/**
+ * The results looked at again before the write: `undefined` on a host that cannot tell, or when the person was shown
+ * nothing about them. An approval is refused when a result is outdated now that was not in the list the person was
+ * shown.
+ */
+async function freshAgain(
+  run: DecisionRun,
+  prepared: PreparedGate,
+): Promise<GateFreshnessSeen | undefined> {
+  if (prepared.outdated === undefined) return undefined;
+  const now = await lookFreshness(run);
+  if (now === undefined) return undefined;
+  if (prepared.decision === "approve") {
+    if (grew(prepared.outdated, now)) throw new DecisionRefused(OUTDATED_GREW);
+    // A look that fails now, after one that did not, is a fact the person was not asked a reason for.
+    if (needsOutdatedReason(now) && prepared.outdatedReason === undefined) {
+      throw new DecisionRefused(OUTDATED_UNSEEN);
+    }
+  }
+  return seenAsShown(prepared.outdated, now);
+}
+
+/**
+ * What a decision records: the tree the person was shown (the look the question was asked on), not the one of the look
+ * just before the write, which may be up to the time of a confirmation later; how fresh the results are now. The
+ * look before the write only refuses what grew.
+ */
+export function seenAsShown(shown: RunFreshness, now: RunFreshness): GateFreshnessSeen {
+  const seen = freshnessSeen(now);
+  if (shown.state === "no_repo" || shown.tree === undefined) return seen;
+  return { ...seen, tree: shown.tree };
+}
+
+/** Whether `now` names an outdated result `shown` did not. */
+export function grew(shown: RunFreshness, now: RunFreshness): boolean {
+  if (now.state === "no_repo") return false;
+  const seen = new Set(shown.state === "no_repo" ? [] : shown.outdated.map(outdatedKey));
+  return now.outdated.some((r) => !seen.has(outdatedKey(r)));
 }
 
 async function recheckGate(

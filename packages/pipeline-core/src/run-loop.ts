@@ -23,6 +23,7 @@ import { type CheckVerdict, evaluateCommand, evaluateDiff } from "./checks";
 import { GATE_COMMENTS_HEADING } from "./engine-launch";
 import { KodelError } from "./errors";
 import type { ExecutorRecord } from "./executor";
+import type { OutdatedMark } from "./outdated";
 import type { PipelineSpec } from "./pipeline";
 import { type RedactRule, redactDeep, redactText } from "./redact";
 import { defaultRegistry, type Registry } from "./registry";
@@ -1071,6 +1072,9 @@ export class RunLoop {
     head?: string;
     /** The working tree the decision is made on (TASK-S8RK). */
     tree?: string;
+    /** The results that were outdated as the person was shown them, and whether that could be told (TASK-S8RK). */
+    outdated?: OutdatedMark[];
+    freshness?: "known" | "unknown";
     guard?: () => Promise<KodelError | undefined>;
   }): Promise<Decision> {
     const { node } = input;
@@ -1109,6 +1113,8 @@ export class RunLoop {
         ...(input.source === undefined ? {} : { source: input.source }),
         ...(input.head === undefined ? {} : { head: input.head }),
         ...(input.tree === undefined ? {} : { tree: input.tree }),
+        ...(input.outdated === undefined ? {} : { outdated: input.outdated }),
+        ...(input.freshness === undefined ? {} : { freshness: input.freshness }),
         ...(choice === undefined || recorded === undefined
           ? {}
           : {

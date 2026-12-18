@@ -71,6 +71,8 @@ import {
   type FindingReply,
   foldSessionName,
   type GateAttachments,
+  type GateTurnUsage,
+  gateTurnInFlight,
   type HistoryConfig,
   hasEngineSteps,
   hasModelSteps,
@@ -95,8 +97,10 @@ import {
   type NodeHandler,
   nextStep,
   type OpenPullRequest,
+  type OutdatedMark,
   type OutputRef,
   onlyForeignInVisit,
+  outdatedMarkOf,
   outdatedResults,
   type PendingChange,
   type PipelineChange,
@@ -279,7 +283,7 @@ import { fitServed, promptHashOf, type ServedNode, servedKeyOf } from "./served"
 import { suppliedIn, withheldIn } from "./session-env";
 import { RunStartCache } from "./session-finder";
 import { resolveBase, type StoragePlace, scrubHome } from "./storage-paths";
-import { artifactFileName, FileStore, META_VERSION, type RunMeta } from "./store";
+import { artifactFileName, chainJournal, FileStore, META_VERSION, type RunMeta } from "./store";
 import { projectTaskMoves } from "./tasks/move-store";
 import { ToolCallsWriter } from "./tool-calls";
 import { readUpstream, upstreamFor } from "./upstream";
@@ -849,9 +853,32 @@ export type RunFreshness =
       state: "fresh" | "outdated" | "unknown";
       tree?: string;
       reason?: string;
+      /** The look itself failed (`lookFreshness`): nothing is known, and an approval needs the person's reason. */
+      failed?: true;
       outdated: ResultRef[];
       unknown: ResultRef[];
     };
+
+/**
+ * What a gate decision records of the results that were outdated (TASK-S8RK, step 2): the tree they were judged
+ * against, the marks of the outdated ones, and whether that could be told. `freshness` absent: there is no repository,
+ * so there is nothing to record.
+ */
+export interface GateFreshnessSeen {
+  tree?: string;
+  outdated: OutdatedMark[];
+  freshness?: "known" | "unknown";
+}
+
+/** The part of `LocalRun.freshness()` a decision records. */
+export function freshnessSeen(found: RunFreshness): GateFreshnessSeen {
+  if (found.state === "no_repo") return { outdated: [] };
+  return {
+    ...(found.tree === undefined ? {} : { tree: found.tree }),
+    outdated: found.outdated.map(outdatedMarkOf),
+    freshness: found.state === "unknown" ? "unknown" : "known",
+  };
+}
 
 /**
  * The tree a check or a command runs on, the one a gate is decided on, and the one freshness is judged against
@@ -2974,11 +3001,16 @@ export class LocalRun {
         throw error;
       }
       state = raw?.state;
+      // A person who accepts the run as it is (`trust`: `kodel ack`) accepts its journal as it is too.
+      if (raw && trust) {
+        await integrity.set(`${this.runId}.journal`, await store.journalChain(this.runId));
+      }
       if (raw && !trust) {
         const trusted = await integrity.trusts(this.runId, raw.hash);
         if (trusted === undefined) {
-          // First time this machine sees the run (a fresh clone, say): take it as it is.
+          // First time this machine sees the run (a fresh clone, say): take it as it is, its journal too.
           await integrity.set(this.runId, raw.hash);
+          await integrity.set(`${this.runId}.journal`, await store.journalChain(this.runId));
         } else if (!trusted) {
           const error = new KodelError(
             "STATE_MODIFIED_EXTERNALLY",
@@ -3019,7 +3051,15 @@ export class LocalRun {
       integrity.stage(this.runId, next),
     );
     await integrity.set(this.runId, hash);
-    await store.appendJournal(this.runId, encoded.journal);
+    // The journal's chain, staged before the lines go and set after, as the state's hash is: what an agent's approval
+    // judges the results by is held against it (D-21).
+    const chainName = `${this.runId}.journal`;
+    let chain: string | undefined;
+    await store.appendJournal(this.runId, encoded.journal, async (text) => {
+      chain = chainJournal(await this.journalChainBefore(), text);
+      await integrity.stage(chainName, chain);
+    });
+    if (chain !== undefined) await integrity.set(chainName, chain);
     if (["completed", "failed", "canceled"].includes(decision.state.status)) {
       this.host.options.agentLogTickers?.stop(this.runId);
       this.host.agentLog.forget(this.runId);
@@ -3259,6 +3299,8 @@ export class LocalRun {
       );
       return { kind: "tree", tree };
     } catch (error) {
+      // A run changed outside kodel is the engine's refusal, not a tree that could not be taken: it is said as it is.
+      if (error instanceof KodelError && error.code === "STATE_MODIFIED_EXTERNALLY") throw error;
       return {
         kind: "unknown",
         reason: scrubHome(describeError(error), this.host.options.storage),
@@ -3280,19 +3322,37 @@ export class LocalRun {
    * Whether the results of the run still stand on the files as they are now (TASK-S8RK, D-13, D-14): `fresh`,
    * `outdated` (with what), `unknown` (the tree could not be taken, or a result's phase left none) or `no_repo`.
    */
-  async freshness(): Promise<RunFreshness> {
-    const [now, journal] = await Promise.all([
+  async freshness(options: { verified?: boolean } = {}): Promise<RunFreshness> {
+    const [now, read] = await Promise.all([
       this.currentTree(),
-      this.host.store.readJournal(this.runId),
+      options.verified ? this.verifiedJournal() : this.host.store.readJournal(this.runId),
     ]);
-    if (now.kind === "no_repo") return { state: "no_repo" };
-    if (now.kind === "unknown") {
+    if (read === undefined) {
+      // `verified`: the journal is not the one kodel wrote (a line forged, say), so nothing in it is judged.
+      return {
+        state: "unknown",
+        reason: "the run's journal is not as kodel wrote it (changed outside kodel)",
+        outdated: [],
+        unknown: [],
+      };
+    }
+    const journal = read;
+    let lost: { kind: "unknown"; reason: string } | undefined;
+    if (now.kind === "no_repo") {
+      // A run that once stood on a tree and now finds no repository has not left git: git fails (a `.git` moved
+      // away, say). Taken for "no repository" it would hide every outdated result and let an agent approve past
+      // them (D-21), so it is "cannot be told" instead.
+      if (!(await this.stoodOnTree(journal))) return { state: "no_repo" };
+      lost = { kind: "unknown", reason: "the folder is no longer seen as a git repository" };
+    }
+    const unseen = now.kind === "unknown" ? now : lost;
+    if (unseen !== undefined) {
       // The attachments are judged without a tree; the rest cannot be.
       const found = outdatedResults(journal, "");
       const outdated = found.outdated.filter((r) => r.bound === "attachment");
       return {
         state: outdated.length > 0 ? "outdated" : "unknown",
-        reason: now.reason,
+        reason: unseen.reason,
         outdated,
         unknown: [
           ...found.unknown,
@@ -3300,14 +3360,124 @@ export class LocalRun {
         ],
       };
     }
-    const found = outdatedResults(journal, now.tree);
+    const tree = now.kind === "tree" ? now.tree : "";
+    const found = outdatedResults(journal, tree);
     return {
       state:
         found.outdated.length > 0 ? "outdated" : found.unknown.length > 0 ? "unknown" : "fresh",
-      tree: now.tree,
+      tree,
       outdated: found.outdated,
       unknown: found.unknown,
     };
+  }
+
+  /**
+   * Whether the run ever stood on a tree: the files were taken when it began, or a result or a hand-in recorded one.
+   */
+  private async stoodOnTree(journal: readonly JournalRecord[]): Promise<boolean> {
+    const found = outdatedResults(journal, "");
+    if ([...found.fresh, ...found.outdated, ...found.unknown].some((r) => r.bound === "tree"))
+      return true;
+    if (journal.some((r) => isTreeId(r.tree))) return true;
+    const snapshots = await this.host.store.readSnapshots(this.runId).catch(() => ({}));
+    return Object.keys(snapshots).length > 0;
+  }
+
+  /**
+   * The journal, read with its chain from the same bytes, when the chain is the trusted one (TASK-S8RK, D-21);
+   * `undefined` when it is not. A run this machine holds no chain for (it sees the run for the first time: a node that
+   * opens a run another kodel started, a fresh clone) is taken as it is, as its state is on first sight, unless its
+   * state is already known to have been changed outside kodel.
+   */
+  private async verifiedJournal(): Promise<JournalRecord[] | undefined> {
+    const { store, integrity } = this.host;
+    const name = `${this.runId}.journal`;
+    const { records, chain } = await store.readJournalChained(this.runId);
+    const trusted = await integrity.trusts(name, chain);
+    if (trusted !== undefined) return trusted ? records : undefined;
+    const raw = await store.readStateRaw(this.runId);
+    if (raw === undefined || (await integrity.trusts(this.runId, raw.hash)) === false) {
+      return undefined;
+    }
+    await integrity.set(name, chain);
+    return records;
+  }
+
+  /**
+   * The journal's chain before the lines a commit appends: the trusted one, or, when a crash left a staged one that the
+   * file holds, that; on a run this machine has no chain for yet, the file's own.
+   */
+  private async journalChainBefore(): Promise<string> {
+    const { store, integrity } = this.host;
+    const name = `${this.runId}.journal`;
+    const committed = await integrity.get(name);
+    if (committed === undefined) return store.journalChain(this.runId);
+    const staged = await integrity.pending(name);
+    if (staged === undefined || staged === committed) return committed;
+    return (await store.journalChain(this.runId)) === staged ? staged : committed;
+  }
+
+  /**
+   * The tree of the commit the run's worktree is at, as a snapshot would take it (TASK-S8RK, step 2): a gate whose
+   * files differ from it holds an edit that is not in the commit an approval names. `undefined`: no commit, or it
+   * could not be read.
+   */
+  async headTree(): Promise<string | undefined> {
+    try {
+      const head = await this.head();
+      if (head === undefined) return undefined;
+      const snapshotter = await this.snapshotter();
+      if (snapshotter.snapshotOfCommit === undefined) return undefined;
+      return checkTreeId(await snapshotter.snapshotOfCommit(head), "the commit's tree");
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The branches of the run at work now (an agent's or a command's work phase), but the one named. */
+  async branchesAtWork(but: string): Promise<{ node: string; attempt: number }[]> {
+    const state = await this.state();
+    return state.active
+      .filter((v) => v.node !== but && (v.phase === "agent" || v.phase === "engine"))
+      .map((v) => ({ node: v.node, attempt: v.attempt }));
+  }
+
+  /**
+   * Records that the person's message at a waiting gate goes to the agent (`gate_turn_started`, TASK-S8RK, step 2):
+   * until the turn's `gate_turn`, a decision at the gate knows the agent is still at work on it.
+   */
+  async startGateTurn(node: string, attempt: number): Promise<Decision> {
+    return this.apply({ type: "gate_turn_started", node, attempt });
+  }
+
+  /** Whether the agent is still at work on the person's message at the gate (`gateTurnInFlight`). */
+  async gateTurnBusy(node: string, attempt: number): Promise<boolean> {
+    const journal = await this.host.store.readJournal(this.runId);
+    return gateTurnInFlight(journal, node, attempt, this.host.clock());
+  }
+
+  /**
+   * Records the end of the agent's turn at a gate on a person's question (`gate_turn`, TASK-S8RK, step 2): the tree
+   * before it, the tree now, what it cost, and the branches that were at work when it began. A turn that ends after
+   * the gate was decided is recorded `late`.
+   */
+  async recordGateTurn(input: {
+    node: string;
+    attempt: number;
+    treeBefore: string | null;
+    usage?: GateTurnUsage;
+    busyBefore?: { node: string; attempt: number }[];
+  }): Promise<Decision> {
+    const after = await this.currentTree().catch(() => ({ kind: "unknown" as const }));
+    return this.apply({
+      type: "gate_turn",
+      node: input.node,
+      attempt: input.attempt,
+      treeBefore: input.treeBefore,
+      treeAfter: after.kind === "tree" ? after.tree : null,
+      ...(input.usage === undefined ? {} : { usage: input.usage }),
+      ...(input.busyBefore === undefined ? {} : { busyBefore: input.busyBefore }),
+    });
   }
 
   /**
@@ -5603,14 +5773,53 @@ export class LocalRun {
     comments?: "carry" | "drop",
     /** The commit the person was shown (40 hex digits); an approval keeps it for a `merge` that names the gate. */
     head?: string,
+    /**
+     * What the person was shown of the results that are outdated (TASK-S8RK, step 2), taken by the caller just before
+     * the write: its tree is the one the decision is made on. Absent, the tree is taken here; an agent's approval then
+     * looks at the results itself, and the engine refuses it past outdated ones (D-21).
+     */
+    fresh?: GateFreshnessSeen,
   ): Promise<Decision> {
     // The tree the decision is made on (TASK-S8RK), taken before the lock so the lock is never held for it. One that
     // cannot be taken leaves the decision without a tree; it does not refuse it.
-    const now = await this.currentTree();
+    let seenFresh = fresh;
+    if (byAgent !== undefined && decision === "approved") {
+      // D-21: what the agent's turn on the person's message still changes would land after the approval, unseen.
+      const visit = (await this.state()).active.find((v) => v.node === node && v.phase === "human");
+      if (visit !== undefined && (await this.gateTurnBusy(node, visit.attempt).catch(() => true))) {
+        return {
+          ok: false,
+          error: new KodelError(
+            "GATE_OUTDATED",
+            `the agent is still at work on the person's message at "${node}": only the person approves before its turn ends`,
+          ),
+        };
+      }
+    }
+    if (seenFresh === undefined && byAgent !== undefined && decision === "approved") {
+      // Not taken: the engine refuses an agent's approval past results it cannot judge. A run changed outside kodel
+      // is the engine's own refusal, said as it is.
+      try {
+        // Judged from the journal as kodel wrote it: a line forged to make a result look fresh is not believed.
+        seenFresh = freshnessSeen(await this.freshness({ verified: true }));
+      } catch (error) {
+        if (error instanceof KodelError) return { ok: false, error };
+        seenFresh = { outdated: [], freshness: "unknown" };
+      }
+    }
+    const now: { kind: string; tree?: string } =
+      seenFresh === undefined
+        ? await this.currentTree().catch(() => ({ kind: "unknown" }))
+        : seenFresh.tree === undefined
+          ? { kind: "unknown" }
+          : { kind: "tree", tree: seenFresh.tree };
     return this.loop.decideGate({
       node,
       decision,
-      ...(now.kind === "tree" ? { tree: now.tree } : {}),
+      ...(now.kind === "tree" && now.tree !== undefined ? { tree: now.tree } : {}),
+      ...(seenFresh === undefined || seenFresh.freshness === undefined
+        ? {}
+        : { outdated: seenFresh.outdated, freshness: seenFresh.freshness }),
       ...(reason === undefined ? {} : { reason }),
       ...(byAgent === undefined ? {} : { byAgent }),
       ...(source === undefined ? {} : { source }),

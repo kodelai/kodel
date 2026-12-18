@@ -34,7 +34,12 @@ import { capabilitiesOf, encodeJournalRecord, encodeRunState } from "./formats/r
 import type { FormatCapabilities } from "./formats/types";
 import type { HistoryConfig } from "./history-config";
 import { normalizeOrigin, type RunOrigin, STOP_INSTRUCTION_MAX } from "./origin";
-import { type AttachmentStamp, cleanAttachmentStamp } from "./outdated";
+import {
+  type AttachmentStamp,
+  cleanAttachmentStamp,
+  cleanOutdatedMarks,
+  type OutdatedMark,
+} from "./outdated";
 import type { NodeSpec, PipelineSpec } from "./pipeline";
 import { type AcceptEffect, diffPipelines, standingOf } from "./pipeline-diff";
 import { assertEpoch, derivedRecordId, FIRST_EPOCH, type RecordStamp } from "./project";
@@ -633,6 +638,28 @@ export interface RunState {
 }
 
 /** Who marked a run to stop after its step, and when. */
+/** What an agent's turn at a gate cost, as its engine said it (`gate_turn.usage`). */
+export interface GateTurnUsage {
+  input_tokens?: number;
+  output_tokens?: number;
+  usd?: number;
+}
+
+function cleanGateTurnUsage(value: GateTurnUsage | undefined): GateTurnUsage | undefined {
+  if (value === undefined || typeof value !== "object" || value === null) return undefined;
+  const count = (v: unknown) =>
+    typeof v === "number" && Number.isFinite(v) && v >= 0 && v < 1e12 ? v : undefined;
+  const input = count(value.input_tokens);
+  const output = count(value.output_tokens);
+  const usd = count(value.usd);
+  const out: GateTurnUsage = {
+    ...(input === undefined ? {} : { input_tokens: Math.round(input) }),
+    ...(output === undefined ? {} : { output_tokens: Math.round(output) }),
+    ...(usd === undefined ? {} : { usd }),
+  };
+  return Object.keys(out).length === 0 ? undefined : out;
+}
+
 export interface StopMark {
   at: number;
   /** Why, in a few words (a move of the project, a change of executor); absent for a person's own stop. */
@@ -1031,6 +1058,33 @@ export type RunEvent =
       head?: string;
       /** The working tree when the decision was made, as the host took it (TASK-S8RK). */
       tree?: string;
+      /**
+       * The results of the run that were outdated when the person decided, as they were shown them (TASK-S8RK, step
+       * 2); an approval past them carries the person's `reason`. `freshness: "unknown"`: whether the results still
+       * hold could not be told. Both absent where no repository says anything.
+       */
+      outdated?: OutdatedMark[];
+      freshness?: "known" | "unknown";
+    }
+  /**
+   * The agent's turn at a gate, on a person's question, ended (TASK-S8RK, step 2): the tree before and after it
+   * (`null`: not taken), and what the turn cost. A turn that changed the tree while another branch of a fork was in
+   * its work phase is also `edited_while_running` (D-3): the edit and that branch's work share the one tree.
+   * `busyBefore`: the branches the host saw at work when the turn began.
+   */
+  /**
+   * The person's message at a waiting gate went to the agent (TASK-S8RK, step 2): its turn is followed until the
+   * `gate_turn` of the same gate and attempt.
+   */
+  | { type: "gate_turn_started"; node: string; attempt: number }
+  | {
+      type: "gate_turn";
+      node: string;
+      attempt: number;
+      treeBefore: string | null;
+      treeAfter: string | null;
+      usage?: GateTurnUsage;
+      busyBefore?: { node: string; attempt: number }[];
     }
   | { type: "heartbeat"; node: string; attempt: number; owner?: string }
   /** The agent noticed a problem in a step description. Journaled; it never changes the run. */
@@ -2830,6 +2884,8 @@ class Machine {
     }
     if (event.type === "stop_after_step") return this.markStop(event);
     if (event.type === "skip") return this.skip(event);
+    if (event.type === "gate_turn_started") return this.gateTurnStarted(event);
+    if (event.type === "gate_turn") return this.gateTurn(event);
     if (event.type === "engine_session_started") return this.sessionStarted(event);
     if (event.type === "engine_start_abandoned") {
       const record = this.recordOf(event.node, event.attempt);
@@ -3141,6 +3197,25 @@ class Machine {
             "the head of a gate decision is a commit: 40 lowercase hexadecimal digits (64 for a workspace of several repositories)",
           );
         }
+        const outdated =
+          event.outdated === undefined ? undefined : cleanOutdatedMarks(event.outdated);
+        if (event.outdated !== undefined && outdated === undefined) {
+          throw fail(
+            "INVALID_ARGUMENTS",
+            "the outdated results of a gate decision are not a list of results",
+          );
+        }
+        // D-21: an agent the project lets decide never approves past results that are outdated or cannot be judged.
+        if (
+          approved &&
+          event.byAgent !== undefined &&
+          ((outdated?.total ?? 0) > 0 || event.freshness === "unknown")
+        ) {
+          throw fail(
+            "GATE_OUTDATED",
+            "results of this run are outdated or could not be judged since the files changed; only the person approves past them",
+          );
+        }
         const carried =
           approved && event.comments === "carry" && event.carried !== undefined
             ? event.carried
@@ -3163,6 +3238,15 @@ class Machine {
           ...(event.byAgent === undefined ? sourceMark(event.source, this.caps) : {}),
           ...(event.head === undefined ? {} : { head: event.head }),
           ...(isTreeId(event.tree) ? { tree: event.tree } : {}),
+          ...(outdated === undefined || outdated.total === 0
+            ? {}
+            : {
+                outdated: outdated.marks,
+                ...(outdated.total > outdated.marks.length
+                  ? { outdated_total: outdated.total }
+                  : {}),
+              }),
+          ...(event.freshness === undefined ? {} : { freshness: event.freshness }),
         });
         // The latest decision is the one a merge stands on: an approval that named no commit, and a
         // rejection, leave it none.
@@ -4729,6 +4813,61 @@ class Machine {
       ...sourceMark(event.source, this.caps),
     });
     this.route(node, plan.label, false);
+  }
+
+  /** The person's message at a waiting gate went to the agent; see the `gate_turn_started` event. */
+  private gateTurnStarted(event: Extract<RunEvent, { type: "gate_turn_started" }>) {
+    if (this.s.status !== "running") throw new Repeat();
+    const gate = this.s.active.find(
+      (v) => v.node === event.node && v.attempt === event.attempt && v.phase === "human",
+    );
+    if (gate === undefined) throw new Repeat();
+    this.log("gate_turn_started", { node: event.node, attempt: event.attempt });
+  }
+
+  /**
+   * The agent's turn at a gate ended; see the `gate_turn` event. A turn that ends after its gate was decided is
+   * recorded all the same, marked `late`: what it changed came after the decision, and the history says so.
+   */
+  private gateTurn(event: Extract<RunEvent, { type: "gate_turn" }>) {
+    if (this.s.nodes[event.node] === undefined || !Number.isInteger(event.attempt))
+      throw new Repeat();
+    const gate =
+      this.s.status === "running"
+        ? this.s.active.find(
+            (v) => v.node === event.node && v.attempt === event.attempt && v.phase === "human",
+          )
+        : undefined;
+    const before = isTreeId(event.treeBefore) ? event.treeBefore : null;
+    const after = isTreeId(event.treeAfter) ? event.treeAfter : null;
+    const usage = cleanGateTurnUsage(event.usage);
+    this.log("gate_turn", {
+      node: event.node,
+      attempt: event.attempt,
+      tree_before: before,
+      tree_after: after,
+      ...(usage === undefined ? {} : { usage }),
+      ...(gate === undefined ? { late: true } : {}),
+    });
+    if (gate === undefined || before === null || after === null || before === after) return;
+    const branches = new Map<string, { node: string; attempt: number }>();
+    const atWork = [
+      ...(event.busyBefore ?? []),
+      ...this.s.active.filter((v) => v.phase === "agent" || v.phase === "engine"),
+    ];
+    for (const v of atWork.slice(0, 64)) {
+      if (v.node === event.node || typeof v.node !== "string" || !Number.isInteger(v.attempt))
+        continue;
+      if (this.s.nodes[v.node] === undefined) continue;
+      branches.set(`${v.node}#${v.attempt}`, { node: v.node, attempt: v.attempt });
+    }
+    if (branches.size === 0) return;
+    this.log("edited_while_running", {
+      gate: event.node,
+      branches: [...branches.values()],
+      tree_before: before,
+      tree_after: after,
+    });
   }
 
   /** The run is marked to stop after its current step; see the `stop_after_step` event. */

@@ -645,6 +645,7 @@ const checkBody = z.object({
   comments: z.enum(["carry", "drop"]).optional(),
   via: viaSchema,
   head: headSchema,
+  outdated_reason: z.string().trim().max(2_000).optional(),
 });
 
 const decideBody = z.object({ flow: z.number().int().min(1), via: viaSchema, head: headSchema });
@@ -1797,6 +1798,9 @@ function projectRoutes(
           ...(body.reason === undefined || body.reason === "" ? {} : { reason: body.reason }),
           ...(body.comments === undefined ? {} : { comments: body.comments }),
           ...(body.head === undefined ? {} : { head: body.head }),
+          ...(body.outdated_reason === undefined || body.outdated_reason === ""
+            ? {}
+            : { outdatedReason: body.outdated_reason }),
           // A page approves the commit it showed: a gate a merge stands on is not approved without it.
           headRequired: true,
           ...(isLocal(device) ? { source: "local" as const } : {}),

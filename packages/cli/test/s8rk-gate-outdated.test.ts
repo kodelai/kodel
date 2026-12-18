@@ -37,7 +37,10 @@ const run = (found: RunFreshness | undefined): DecisionRun => ({
 
 describe("s8rk the gate says what is outdated", () => {
   test("s8rk_gate_confirmation_names_outdated_results", async () => {
-    const prepared = await prepareGateDecision(run(OUTDATED), { decision: "approve" });
+    const prepared = await prepareGateDecision(run(OUTDATED), {
+      decision: "approve",
+      outdatedReason: "tested by hand",
+    });
     expect(prepared.outdated).toEqual(OUTDATED);
     expect(prepared.questions[0]).toContain(
       "Outdated since they ran (the files or an attachment changed): impl: tests, impl: diff #2, verify (command), plan: attachment #1.",

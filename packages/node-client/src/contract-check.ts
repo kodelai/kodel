@@ -286,11 +286,13 @@ export const gateFreshnessSchema = z.object({
       }),
     )
     .optional(),
+  uncommitted: z.literal(true).optional(),
+  branchesWrote: z.literal(true).optional(),
 });
-fits<Pick<GateDetail, "freshness" | "outdated">, typeof gateFreshnessSchema>(
-  gateFreshnessSchema,
-  true,
-);
+fits<
+  Pick<GateDetail, "freshness" | "outdated" | "uncommitted" | "branchesWrote">,
+  typeof gateFreshnessSchema
+>(gateFreshnessSchema, true);
 
 /** What a skip at a pause would do (TASK-S8RK, `POST /v1/projects/{id}/runs/{run}/skip/check`): the pause pin reads it. */
 export const runSkipCheckSchema = z.discriminatedUnion("ok", [
