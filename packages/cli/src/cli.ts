@@ -145,6 +145,7 @@ import {
   prepareResume,
   WORK_WAIT_MS,
 } from "./gate-decision";
+import { RerunRefused, rerunGate, rerunItemName, rerunItems, rerunLines } from "./gate-rerun";
 import { INSIDE_SESSION_REFUSAL } from "./human-only";
 import { type Choice, InitError, runInit } from "./init";
 import { firstProblem } from "./manual-start";
@@ -430,6 +431,8 @@ const DECISION_EVENTS: readonly string[] = [
   "run_resumed",
   "pipeline_accepted",
   "question_answered",
+  // The end of a re-run at a gate the person asked for (TASK-S8RK, step 3): the gate still waits, with new results.
+  "rerun_finished",
   // TASK-S8RK: a step a person skipped at a pause; the run goes on.
   "node_skipped",
 ];
@@ -441,6 +444,8 @@ function decisionWords(record: JournalRecord): string {
     return `${record.decision === "approved" ? "approved" : "rejected"} at "${node}"`;
   }
   if (record.event === "question_answered") return `question answered at "${node}"`;
+  if (record.event === "rerun_finished")
+    return `checks ran again at "${plain(String(record.gate ?? ""))}"`;
   if (record.event === "node_skipped") return `skipped "${node}"`;
   return record.event === "run_resumed" ? "resumed" : "change accepted";
 }
@@ -520,8 +525,10 @@ async function watchRun(
    * attempt of its own: a branch resumed and paused again at the same step between two looks
    * is told apart by the last `run_resumed` of the journal.
    */
+  let rerunEnded = 0;
   const look = async () => {
-    const resumed = (await run.journal()).reduce(
+    const journal = await run.journal();
+    const resumed = journal.reduce(
       // A skip lifts a pause as a resume does, and may leave the run paused at the same step again (a stop mark).
       (last, r) =>
         r.event === "run_resumed" || r.event === "node_skipped" ? Math.max(last, r.seq) : last,
@@ -529,6 +536,13 @@ async function watchRun(
     );
     const step = await run.inspect();
     const state = await run.state();
+    // A re-run at a gate counts once it has ended (TASK-S8RK, step 3): its start, and each item, wake nobody.
+    if (!state.active.some((v) => v.rerun !== undefined)) {
+      rerunEnded = journal.reduce(
+        (last, r) => (r.event === "rerun_finished" ? Math.max(last, r.seq) : last),
+        rerunEnded,
+      );
+    }
     const attemptOf = (node: string) => state.active.find((v) => v.node === node)?.attempt;
     const parts: string[] = [];
     if ("waiting" in step) {
@@ -546,7 +560,10 @@ async function watchRun(
     for (const other of also ?? []) {
       parts.push([other.reason, other.node_slug, attemptOf(other.node_slug)].join("|"));
     }
-    const key = parts.length === 0 ? undefined : `${parts.sort().join(";")};resumed|${resumed}`;
+    const key =
+      parts.length === 0
+        ? undefined
+        : `${parts.sort().join(";")};resumed|${resumed};rerun|${rerunEnded}`;
     return { step, state, key };
   };
   /** The step a `waiting` answer is about, or the first other decision an answer names. */
@@ -612,6 +629,13 @@ async function watchRun(
 /** The run's slug: the one it was started with, or the name its task text would have given an older run. */
 function slugOf(meta: { slug?: string; task: string }, state: RunState | undefined): string {
   return meta.slug ?? state?.slug ?? runSlug(undefined, meta.task);
+}
+
+/** An error as the node's answer carries it: kodel's own as it is, anything else as a refusal with its words. */
+function asKodelError(error: unknown): KodelError {
+  return error instanceof KodelError
+    ? error
+    : new KodelError("INVALID_ARGUMENTS", error instanceof Error ? error.message : String(error));
 }
 
 function failIfRefused(decision: Decision): void {
@@ -997,6 +1021,84 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     await run.settle(() => 0, until);
     const state = await run.state();
     env.out(`${run.runId}: ${describeRun(state)}\n`);
+  }
+
+  /**
+   * `kodel gate rerun`: runs checks of steps and command steps again at the gate that waits, on the files as they are
+   * now, and says how each came out (TASK-S8RK, step 3). The route of the run does not change.
+   */
+  async function gateRerun(
+    runId: string,
+    opts: { node?: string; check?: string[]; step?: string[] },
+  ): Promise<void> {
+    const run = await openRun(await host(), runId);
+    await warnIfForeign(run);
+    const refused = (fn: () => void) => {
+      try {
+        fn();
+      } catch (error) {
+        throw error instanceof RerunRefused ? new UserError(error.message) : error;
+      }
+    };
+    let items: ReturnType<typeof rerunItems> = [];
+    let at = "";
+    const state = await run.state();
+    refused(() => {
+      items = rerunItems({
+        ...(opts.check === undefined ? {} : { checks: opts.check }),
+        ...(opts.step === undefined ? {} : { steps: opts.step }),
+      });
+      at = rerunGate(state, opts.node);
+    });
+    if (items.length === 0) {
+      // Nothing named: what is outdated is offered as the flags that name it.
+      const found = await run.freshness().catch(() => undefined);
+      const offered =
+        found === undefined || found.state === "no_repo"
+          ? []
+          : found.outdated
+              .filter((r) => r.rerunnable === true)
+              .map((r) =>
+                r.index === undefined ? `--step ${r.node}` : `--check ${r.check_id ?? ""}`,
+              );
+      throw new UserError(
+        offered.length === 0
+          ? "name what to run again: --check <step>/<kind>#<n> or --step <command step>"
+          : `name what to run again; outdated now: ${offered.map(plain).join(" ")}`,
+      );
+    }
+    await mustConfirm(
+      `Run again at "${plain(at)}", on the files as they are now: ${items.map((i) => plain(rerunItemName(i))).join(", ")}?`,
+    );
+    failIfRefused(await run.rerun({ node: at, items }));
+    // Ctrl+C stops the re-run cleanly: its work here is stopped and what it did not finish is marked failed, so the
+    // gate is not held by work nobody runs any more.
+    let interrupt = () => {};
+    const interrupted = new Promise<"stopped">((resolve) => {
+      interrupt = () => resolve("stopped");
+    });
+    process.once("SIGINT", interrupt);
+    process.once("SIGTERM", interrupt);
+    try {
+      const until = Date.now() + WORK_WAIT_MS;
+      const done = (async () => {
+        await run.waitForRest(until - Date.now(), at);
+        await run.settle(() => 0, until);
+        return "done" as const;
+      })();
+      if ((await Promise.race([done, interrupted])) === "stopped") {
+        await run.stopRerun(at);
+        throw new UserError(
+          `the re-run at "${plain(at)}" was stopped; what it did not finish is marked failed`,
+        );
+      }
+    } finally {
+      process.off("SIGINT", interrupt);
+      process.off("SIGTERM", interrupt);
+    }
+    const progress = await run.rerunProgress(at);
+    if (progress !== undefined) env.out(`${rerunLines(progress).join("\n")}\n`);
+    env.out(`${run.runId}: ${describeRun(await run.state())}\n`);
   }
 
   /** How to carry on a run that is still paused: with `--node` when more than one step is paused. */
@@ -1735,6 +1837,28 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         if (!run)
           return { status: "refused", code: "unknown_run", reason: "There is no such run." };
         return stopRunAfterStep(run, source === undefined ? {} : { source });
+      },
+      // A re-run at a gate: the same engine call as `kodel gate rerun` (TASK-S8RK, step 3). It goes on in this process.
+      checkRerun: async (runId, ask) => {
+        const run = await h.open(runId).catch(() => undefined);
+        if (!run) return { ok: false, code: "UNKNOWN_RUN", message: "There is no such run." };
+        const found = await run.checkRerun(ask).catch((error: unknown) => ({
+          ok: false as const,
+          error: asKodelError(error),
+        }));
+        return found.ok
+          ? found
+          : { ok: false, code: found.error.code, message: found.error.message };
+      },
+      rerun: async (runId, ask, source) => {
+        const run = await h.open(runId).catch(() => undefined);
+        if (!run) return { ok: false, code: "UNKNOWN_RUN", message: "There is no such run." };
+        const done = await run
+          .rerun({ ...ask, ...(source === undefined ? {} : { source }) })
+          .catch((error: unknown) => ({ ok: false as const, error: asKodelError(error) }));
+        return done.ok
+          ? { ok: true, gate: ask.node }
+          : { ok: false, code: done.error.code, message: done.error.message };
       },
       // Skip a step at a pause (TASK-S8RK): the same engine call as `kodel run skip`.
       skipCheck: async (runId, ask) => {
@@ -4233,8 +4357,20 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
 
   program
     .command("gate <decision> <run>")
-    .description("Approve or reject the human step a run is waiting at")
+    .description(
+      "Approve or reject the human step a run is waiting at, or run results again there (rerun)",
+    )
     .option("--node <slug>", "the step, if more than one is waiting")
+    .option(
+      "--check <id>",
+      "rerun: a check of a step to run again, as <step>/<kind>#<n>; repeat for more",
+      (value: string, previous: string[] = []) => [...previous, value],
+    )
+    .option(
+      "--step <slug>",
+      "rerun: a command step to run again; repeat for more",
+      (value: string, previous: string[] = []) => [...previous, value],
+    )
     .option(
       "--reason <text>",
       "why (required when rejecting, unless comments were recorded at the step, and when approving with outdated checks)",
@@ -4258,11 +4394,22 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           ignorePendingChange?: boolean;
           withComments?: boolean;
           dropComments?: boolean;
+          check?: string[];
+          step?: string[];
         },
       ) => {
         requireHuman();
+        if (decision === "rerun") {
+          await gateRerun(runId, opts);
+          return;
+        }
         if (decision !== "approve" && decision !== "reject") {
-          throw new UserError(`the decision is "approve" or "reject", not "${decision}"`);
+          throw new UserError(
+            `the decision is "approve", "reject" or "rerun", not "${plain(decision)}"`,
+          );
+        }
+        if (opts.check !== undefined || opts.step !== undefined) {
+          throw new UserError("--check and --step are for `kodel gate rerun`");
         }
         if (opts.withComments && opts.dropComments) {
           throw new UserError("--with-comments and --drop-comments do not go together");

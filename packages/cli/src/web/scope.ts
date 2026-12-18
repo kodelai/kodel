@@ -176,6 +176,9 @@ export const SCOPE = [
   { method: "POST", path: `${R}/cancel/check`, auth: "device" },
   { method: "POST", path: `${R}/cancel/decide`, auth: "device" },
   { method: "POST", path: `${R}/stop`, auth: "device" },
+  // Results run again at the gate that waits (TASK-S8RK, step 3): checked, then run; a person's action.
+  { method: "POST", path: `${R}/rerun/check`, auth: "device" },
+  { method: "POST", path: `${R}/rerun`, auth: "device" },
   // A step skipped at a pause (TASK-S8RK): what it would do and what stands on it, then the skip with a reason.
   { method: "POST", path: `${R}/skip/check`, auth: "device" },
   { method: "POST", path: `${R}/skip`, auth: "device" },
