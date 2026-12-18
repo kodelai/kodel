@@ -15,6 +15,8 @@ import {
   type PluginSessionView,
 } from "@kodel-ai/node-client";
 import { useContext, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { PENDING_SOURCE_KEY } from "./board-model";
+import { BrowseTab } from "./catalog";
 import { ClientContext, useClient } from "./context";
 import { Conversation, type ConversationOps } from "./conversation";
 import { useDraft } from "./draft";
@@ -37,7 +39,14 @@ import {
   suggestPluginId,
 } from "./plugin-dev-model";
 import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
-import { hashOf, pluginHash, pluginsHash } from "./workspace-model";
+import {
+  hashOf,
+  PLUGINS_TABS,
+  type PluginsTab,
+  pluginHash,
+  pluginsHash,
+  settingsHash,
+} from "./workspace-model";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const OLD_NODE = "This node does not develop plugins: it runs an older kodel.";
@@ -81,7 +90,98 @@ export function usePluginProposalCount(key: string): number {
 
 // ── the list ────────────────────────────────────────────────────────────────
 
-export function PluginsScreen(props: { proposal?: string } = {}) {
+/**
+ * The Plugins window: Browse (the plugin catalog, TASK-Y5R7) and Develop (the plugins developed on the node). Installed
+ * comes with the catalog's installs.
+ */
+export function PluginsScreen(
+  props: { proposal?: string; tab?: PluginsTab; project?: string; selected?: string } = {},
+) {
+  const tab: PluginsTab = props.proposal !== undefined ? "develop" : (props.tab ?? "browse");
+  const [create, setCreate] = useState(false);
+  return (
+    <div class="ws-view pl-place pl-plugins" id="ws-plugins">
+      <header class="ws-head" data-tauri-drag-region>
+        <h1>Plugins</h1>
+        <fieldset class="ws-seg pl-tabs" aria-label="Plugins">
+          {PLUGINS_TABS.map(([k, t]) => (
+            <button
+              key={k}
+              type="button"
+              aria-pressed={tab === k}
+              data-tab={k}
+              onClick={() => {
+                setCreate(false);
+                location.hash = pluginsHash(k);
+              }}
+            >
+              {t}
+            </button>
+          ))}
+        </fieldset>
+        <span class="ws-sp" />
+        {tab === "browse" ? (
+          <>
+            <button
+              type="button"
+              class="ws-btn pl-hbtn"
+              id="ct-add-git"
+              disabled={props.project === undefined}
+              title={
+                props.project === undefined
+                  ? "Open a project first: a plugin by git URL is added to a project's Task sources"
+                  : undefined
+              }
+              onClick={() => {
+                if (props.project === undefined) return;
+                try {
+                  sessionStorage.setItem(
+                    PENDING_SOURCE_KEY,
+                    JSON.stringify({ project: props.project, kind: "git" }),
+                  );
+                } catch {
+                  // The Task sources then open on their list.
+                }
+                location.hash = settingsHash(props.project, "sources");
+              }}
+            >
+              Add by git URL
+            </button>
+            <button
+              type="button"
+              class="ws-btn pl-hbtn"
+              id="ct-create"
+              onClick={() => {
+                setCreate(true);
+                location.hash = pluginsHash("develop");
+              }}
+            >
+              + Create plugin
+            </button>
+          </>
+        ) : null}
+      </header>
+      {tab === "browse" ? (
+        <div class="pl-scroll">
+          <div class="pl-col ct-col">
+            <BrowseTab
+              {...(props.project === undefined ? {} : { project: props.project })}
+              {...(props.selected === undefined ? {} : { selected: props.selected })}
+            />
+          </div>
+        </div>
+      ) : (
+        <DevelopTab
+          {...(props.proposal === undefined ? {} : { proposal: props.proposal })}
+          create={create}
+        />
+      )}
+    </div>
+  );
+}
+
+/** The plugins developed on the node with an agent (TASK-YX58), and the proposals of agents. */
+function DevelopTab(props: { proposal?: string; create?: boolean }) {
   const api = useClient();
   const [list, setList] = useState<DevPluginView[] | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
@@ -107,70 +207,64 @@ export function PluginsScreen(props: { proposal?: string } = {}) {
     api.devPlugins().then(
       (plugins) => {
         setList(plugins);
-        if (plugins.length === 0) setMaking(true);
+        if (plugins.length === 0 || props.create) setMaking(true);
       },
       (e) => setError(problemOf(e)),
     );
   }, []);
   return (
-    <div class="ws-view pl-place" id="ws-plugins">
-      <header class="ws-head" data-tauri-drag-region>
-        <h1>Plugins</h1>
-        <span class="ws-faint">on this node</span>
-        <span class="ws-sp" />
+    <div class="pl-scroll">
+      <div class="pl-col pd-col">
         {making || list === undefined ? null : (
-          <button
-            type="button"
-            class="ws-btn primary pl-hbtn"
-            id="pd-new-open"
-            onClick={() => setMaking(true)}
-          >
-            + New plugin
-          </button>
+          <div class="pd-new-row">
+            <button
+              type="button"
+              class="ws-btn primary pl-hbtn"
+              id="pd-new-open"
+              onClick={() => setMaking(true)}
+            >
+              + New plugin
+            </button>
+          </div>
         )}
-      </header>
-      <div class="pl-scroll">
-        <div class="pl-col pd-col">
-          <p class="ws-cn-lead">
-            Tools for your agents, a task tracker, a code host: an agent writes the plugin with you
-            in a folder of this node. A version runs only after you accept it, and only where you
-            use it.
-          </p>
-          {error !== undefined ? <p class="ws-bad ws-cn-error">{error}</p> : null}
-          {proposals.length > 0 && !making ? (
-            <Proposals
-              proposals={proposals}
-              onStart={(p) => {
-                setFrom(p);
-                setMaking(true);
-              }}
-              onDismissed={() => void readProposals()}
-            />
-          ) : null}
-          {making && list !== undefined ? (
-            <NewPlugin
-              key={from?.id ?? "new"}
-              taken={list.map((p) => p.id)}
-              {...(from === undefined ? {} : { from })}
-              {...(list.length > 0 || from !== undefined
-                ? {
-                    onCancel: () => {
-                      setMaking(false);
-                      setFrom(undefined);
-                    },
-                  }
-                : {})}
-            />
-          ) : null}
-          {list === undefined && error === undefined ? <p class="ws-faint">Reading…</p> : null}
-          {list !== undefined && list.length > 0 ? (
-            <div class="pd-list" id="pd-list">
-              {list.map((p) => (
-                <PluginRow key={p.id} plugin={p} />
-              ))}
-            </div>
-          ) : null}
-        </div>
+        <p class="ws-cn-lead">
+          Tools for your agents, a task tracker, a code host: an agent writes the plugin with you in
+          a folder of this node. A version runs only after you accept it, and only where you use it.
+        </p>
+        {error !== undefined ? <p class="ws-bad ws-cn-error">{error}</p> : null}
+        {proposals.length > 0 && !making ? (
+          <Proposals
+            proposals={proposals}
+            onStart={(p) => {
+              setFrom(p);
+              setMaking(true);
+            }}
+            onDismissed={() => void readProposals()}
+          />
+        ) : null}
+        {making && list !== undefined ? (
+          <NewPlugin
+            key={from?.id ?? "new"}
+            taken={list.map((p) => p.id)}
+            {...(from === undefined ? {} : { from })}
+            {...(list.length > 0 || from !== undefined
+              ? {
+                  onCancel: () => {
+                    setMaking(false);
+                    setFrom(undefined);
+                  },
+                }
+              : {})}
+          />
+        ) : null}
+        {list === undefined && error === undefined ? <p class="ws-faint">Reading…</p> : null}
+        {list !== undefined && list.length > 0 ? (
+          <div class="pd-list" id="pd-list">
+            {list.map((p) => (
+              <PluginRow key={p.id} plugin={p} />
+            ))}
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -436,7 +530,7 @@ export function PluginScreen(props: { id: string; session?: string; data: NodeDa
       </div>
       <aside class="pd-side" id="pd-side">
         <div class="pd-side-head">
-          <a class="ws-faint pd-back" href={pluginsHash()}>
+          <a class="ws-faint pd-back" href={pluginsHash("develop")}>
             ← Plugins
           </a>
           <h2 class="pd-name">{id}</h2>
@@ -459,7 +553,7 @@ function PluginMissing(props: { id: string; error: string }) {
   return (
     <div class="pl-col">
       <p class="ws-bad">{props.error}</p>
-      <a class="ws-btn" href={pluginsHash()}>
+      <a class="ws-btn" href={pluginsHash("develop")}>
         All plugins
       </a>
     </div>

@@ -26,8 +26,11 @@ export type WsRoute =
   | { kind: "pipeline"; project: string; name: string }
   | { kind: "pipeline-new"; project?: string }
   | { kind: "proposal"; project: string; name: string }
-  /** The plugins developed on the node; one of them, at one of its conversations or at the latest. */
-  | { kind: "plugins"; proposal?: string }
+  /**
+   * Plugins: the catalog (Browse) or the plugins developed on the node (Develop), New plugin filled from an agent's
+   * proposal; one plugin developed on the node, at one of its conversations or at the latest.
+   */
+  | { kind: "plugins"; tab?: PluginsTab; proposal?: string }
   | { kind: "plugin"; id: string; session?: string };
 
 /** Where an address leads: a place in the centre, or a task or a run's panel to open on the right. */
@@ -44,8 +47,16 @@ export const pipelineHash = (project: string, name: string): string =>
 export const proposalHash = (project: string, name: string): string =>
   `#/proposal/${encodeURIComponent(project)}/${encodeURIComponent(name)}`;
 
-/** The address of the plugins developed on the node. */
-export const pluginsHash = (): string => "#/plugins";
+/** The tabs of Plugins, with their titles. Installed comes with installing from the catalog (TASK-Y5R7). */
+export type PluginsTab = "browse" | "develop";
+export const PLUGINS_TABS: readonly (readonly [PluginsTab, string])[] = [
+  ["browse", "Browse"],
+  ["develop", "Develop"],
+];
+
+/** The address of Plugins, at one of its tabs (Browse without one). */
+export const pluginsHash = (tab?: PluginsTab): string =>
+  tab === undefined ? "#/plugins" : `#/plugins/${tab}`;
 
 /** The address of the Plugins window with New plugin filled from an agent's proposal. */
 export const pluginProposalHash = (proposal: string): string =>
@@ -134,6 +145,8 @@ export function targetOf(hash: string): WsTarget {
   }
   if (hash === "#/pipelines") return { route: { kind: "pipelines" } };
   if (hash === "#/plugins") return { route: { kind: "plugins" } };
+  const tab = /^#\/plugins\/(browse|develop)$/.exec(hash)?.[1];
+  if (tab === "browse" || tab === "develop") return { route: { kind: "plugins", tab } };
   const fromProposal = /^#\/plugins\/proposal\/([^/]+)$/.exec(hash);
   if (fromProposal?.[1]) {
     const proposal = decode(fromProposal[1]);
@@ -224,7 +237,9 @@ export function hashOf(route: WsRoute): string {
         ? "#/pipeline-new"
         : `#/pipeline-new/${encodeURIComponent(route.project)}`;
     case "plugins":
-      return route.proposal === undefined ? pluginsHash() : pluginProposalHash(route.proposal);
+      return route.proposal === undefined
+        ? pluginsHash(route.tab)
+        : pluginProposalHash(route.proposal);
     case "plugin":
       return pluginHash(route.id, route.session);
   }
@@ -424,7 +439,18 @@ export function runStateText(s: Session): string {
  * whose id is `run:<id>` or `session:<wid>`. With its project: two projects may each have a task of the same key.
  */
 export interface WinRef {
-  kind: "task" | "run" | "file" | "step" | "workspace" | "files" | "history" | "wfile" | "plugin";
+  kind:
+    | "task"
+    | "run"
+    | "file"
+    | "step"
+    | "workspace"
+    | "files"
+    | "history"
+    | "wfile"
+    | "plugin"
+    /** A plugin of the catalog (TASK-Y5R7), by its id: the node's, no project. */
+    | "catalog-plugin";
   id: string;
   project?: string;
 }
