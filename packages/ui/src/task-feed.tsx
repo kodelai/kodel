@@ -42,6 +42,7 @@ import {
 } from "@kodel-ai/run-feed";
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { agentChanged, onAgentChanged } from "./agent-events";
 import { useClient } from "./context";
 import { useDraft } from "./draft";
 import { GateCodeBlock } from "./gate-code";
@@ -357,9 +358,12 @@ function useAgent(
         .catch(() => on && setAgent(undefined));
     void look();
     const t = live ? setInterval(() => void look(), AGENT_POLL_MS) : undefined;
+    // A stop or a restart pressed on this page is shown as soon as the node answered it, not at the next poll (F36).
+    const unhear = onAgentChanged(runId, () => void look());
     return () => {
       on = false;
       if (t) clearInterval(t);
+      unhear();
     };
   }, [project, runId, key, live, here]);
   return agent;
@@ -1708,11 +1712,13 @@ function StopAgent(props: { project: string; runId: string; allowed: boolean; no
     act(async () => {
       const r = await api.stopAgent(props.runId, undefined, props.project);
       if (r.step === "confirm") setFlow(r.flow);
-      else
+      else {
+        if (r.result.status === "stopped") agentChanged(props.runId);
         props.notify(
           r.result.status === "stopped" ? "Agent stopped" : r.result.reason,
           r.result.status === "stopped",
         );
+      }
     });
   const confirm = () =>
     act(async () => {
@@ -1721,6 +1727,7 @@ function StopAgent(props: { project: string; runId: string; allowed: boolean; no
       setFlow(undefined);
       if (r.step === "done") {
         const { result } = r;
+        if (result.status === "stopped") agentChanged(props.runId);
         props.notify(
           result.status === "stopped" ? `${result.agent} stopped. ${result.note}` : result.reason,
           result.status === "stopped",
