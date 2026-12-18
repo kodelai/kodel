@@ -24,7 +24,7 @@
  */
 
 import { createHash } from "node:crypto";
-import type { SettingsService } from "@kodel-ai/local";
+import type { SettingsService, SkipCheck } from "@kodel-ai/local";
 import {
   type AnswerCheck,
   type HandEditLook,
@@ -36,6 +36,7 @@ import {
   type RerunCheckView,
   type RerunView,
   type RunLinkView,
+  type RunSkipView,
   type RunStopView,
   type TaskDraftView,
   type WebDiff,
@@ -52,6 +53,7 @@ import {
   isRightName,
   KodelError,
   LOG_PAGE,
+  MAX_SKIP_REASON,
   MODEL_NAME,
   QUESTION_LIMITS,
   redactText,
@@ -81,6 +83,7 @@ import { type AnalyzerService, NoSuchProject } from "../node/analyzer";
 import { NoSuchQueueProject, QueueChanged, type QueueService } from "../node/queue-service";
 import type { SelfUpdate } from "../node/self-update";
 import { plain } from "../plain";
+import type { SkipAsk } from "../skip-run";
 import type { DecisionRequest } from "../tui/decide";
 import { highlight, languageOf, parseDiff, placeOf } from "../tui/diffview";
 import type {
@@ -267,6 +270,13 @@ export interface WebApi {
    */
   checkRerun?(runId: string, ask: RerunAsk): Promise<RerunCheckView>;
   rerun?(runId: string, ask: RerunAsk & { node: string }, source?: DecidedVia): Promise<RerunView>;
+  /**
+   * What a skip of a step at a pause would do (`kodel run skip`, TASK-S8RK); undefined for no such run. Absent with
+   * `skip`, where nothing can be written.
+   */
+  skipCheck?(runId: string, ask: SkipAsk): Promise<SkipCheck | undefined>;
+  /** Skip a step at a pause with the person's reason. */
+  skip?(runId: string, node: string, reason: string, source?: DecidedVia): Promise<RunSkipView>;
   /**
    * Ties a run started without a task to one afterwards (TS5, `kodel run link`); absent where nothing can be written
    * or tasks cannot be read.
@@ -674,6 +684,14 @@ const ackBody = z.object({
 
 /** Longer than a cancel takes, so that the length is refused with `checkReason`'s own words. */
 const cancelCheckBody = z.object({ reason: z.string().max(20_000) });
+/** The step to skip, or the pause whose step it is (the window knows the pause, not the step it names). */
+const skipCheckBody = z
+  .object({
+    node: z.string().min(1).max(200).optional(),
+    pause: z.string().min(1).max(200).optional(),
+  })
+  .refine((b) => (b.node === undefined) !== (b.pause === undefined));
+const skipBody = z.object({ flow: z.number().int(), reason: z.string().max(20_000) });
 
 /** How long the cancel check waits for the tracker to say whether the run's task is closed (F21). */
 export const CANCEL_TASK_READ_MS = 2_000;
@@ -1274,6 +1292,7 @@ function projectRoutes(
     | { kind: "restart"; device: string; runId: string; at: number }
     | { kind: "run_stop"; device: string; runId: string; at: number }
     | { kind: "rerun"; device: string; runId: string; ask: RerunAsk & { node: string }; at: number }
+    | { kind: "run_skip"; device: string; runId: string; node: string; at: number }
     | {
         /** The settings of a session started by hand that the person was shown: only that very block is started. */
         kind: "worker";
@@ -1636,6 +1655,7 @@ function projectRoutes(
           canStopAgent: api.stopAgent !== undefined,
           canRestartAgent: api.restartAgent !== undefined,
           canStopRun: api.stopRun !== undefined,
+          canSkip: api.skip !== undefined && api.skipCheck !== undefined,
           canLinkTask: api.linkTask !== undefined,
           canAck: api.handEdit !== undefined,
           canChat: api.agentSend !== undefined && api.agentInterrupt !== undefined,
@@ -2062,6 +2082,89 @@ function projectRoutes(
         return json(200, {
           ok: true,
           result: result.ok ? result : { ...result, message: redact(result.message) },
+        });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/skip/check": {
+        const { skipCheck } = api;
+        if (!skipCheck || !api.skip) return fail(403, "read_only", "Steps cannot be skipped here.");
+        const body = parse(skipCheckBody, request.body);
+        if (!body) return fail(400, "bad_request", "The skip is not understood.");
+        const check = await skipCheck(
+          runId,
+          body.node !== undefined ? { node: body.node } : { pause: body.pause ?? "" },
+        );
+        if (check === undefined) return fail(404, "unknown_run", "There is no such run.");
+        if (!check.ok) {
+          return json(200, {
+            ok: true,
+            check: {
+              ok: false,
+              node: redact(check.node),
+              code: check.error.code,
+              reason: redact(check.error.message),
+              targets: check.targets.map(redact),
+            },
+          });
+        }
+        const flow = nextFlow++;
+        remember(flow, {
+          kind: "run_skip",
+          device: device.id,
+          runId,
+          node: check.node,
+          at: clock(),
+        });
+        return json(200, {
+          ok: true,
+          check: {
+            ok: true,
+            node: redact(check.node),
+            pause: check.pause,
+            ...(check.attempt === undefined ? {} : { attempt: check.attempt }),
+            label: redact(check.label),
+            next: redact(check.next),
+            attachments: check.dependents.attachments.map(redact),
+            readers: check.dependents.readers.map((r) => ({
+              node: redact(r.node),
+              reads: r.reads.map(redact),
+            })),
+            flow,
+          },
+        });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/skip": {
+        const skip = api.skip;
+        if (!skip) return fail(403, "read_only", "Steps cannot be skipped here.");
+        const body = parse(skipBody, request.body);
+        if (!body) return fail(400, "bad_request", "The skip is not understood.");
+        const asked = actions.get(body.flow);
+        if (asked?.kind !== "run_skip" || asked.device !== device.id || asked.runId !== runId) {
+          actions.delete(body.flow);
+          return fail(409, "not_checked", "Nothing was checked for this skip; look again.");
+        }
+        // A reason that is refused (empty, too long, a credential in it) leaves the check standing, so the
+        // person can say it again: the first two are refused here, a credential by the engine.
+        const reason = cleanText(body.reason);
+        const said = reason.trim();
+        if (said === "") return fail(400, "bad_reason", "Say why the step is skipped.");
+        if (said.length > MAX_SKIP_REASON) {
+          return fail(400, "bad_reason", `Say it in at most ${MAX_SKIP_REASON} characters.`);
+        }
+        const result = await skip(runId, asked.node, reason, isLocal(device) ? "local" : undefined);
+        if (result.status === "skipped" || result.code !== "SECRET_IN_RECORD") {
+          actions.delete(body.flow);
+        }
+        audit(
+          result.status === "refused"
+            ? `${whoOf(device)} tried to skip ${asked.node} in ${runId}: refused (${result.code})`
+            : `${whoOf(device)} skipped ${asked.node} in ${runId} (reason: ${cleanLine(redact(reason))})`,
+        );
+        return json(200, {
+          ok: true,
+          result:
+            result.status === "refused"
+              ? { ...result, reason: redact(result.reason) }
+              : { ...result, node: redact(result.node) },
         });
       }
       case "GET /v1/projects/{id}/runs/{run}/task/draft": {

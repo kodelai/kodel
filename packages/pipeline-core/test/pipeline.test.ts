@@ -600,6 +600,7 @@ describe("extensibility", () => {
         allowsChecks: true,
         requiresRoutes: false,
         automaticFailures: true,
+        skippable: true,
         labels: () => ({ success: ["passed"], failure: ["failed"] }),
         begin: () => ({ needs: "agent", prompt: "do nothing" }),
       })

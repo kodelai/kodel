@@ -467,6 +467,17 @@ is now and says `fresh`, `outdated` (with what), `unknown` or `no_repo`. Format 
 that takes no trees (no repository, a host without `EffectExecutor.tree`) writes none of these fields nor
 `checks_settled`, and the codec keeps what it does not know. No format feature is needed.
 
+## Skipping a step (TASK-S8RK)
+
+- `node_skipped` (`node`, `attempt?`, `reason`, `when: "pause"`, `pause`: the reason of the pause it lifted, `label`: the
+  outcome the step was routed by, `fork?`, `branch?`, `session?`, `decided_via?`): a person skipped the step at a pause.
+  `attempt` is absent for a step skipped before it was entered (the next step of a `stop` pause). No `decided_by`: a
+  skip is never an agent's. No `run_resumed` is written for the pause it lifts.
+- The state's `NodeRun.status` is `skipped` and its `outcome` the label it was routed by; the pause is gone and an
+  open visit of the step is closed with no verdict.
+
+Format 3 is amended in place (rule 5); the codec keeps what it does not know, and no format feature is needed.
+
 ## When the formats change again
 
 Until the first release a format may change in place or get a new `v`; a reader of an older format is not kept, and

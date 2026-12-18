@@ -16,6 +16,7 @@ import {
   type PipelineChange,
   type RunState,
   runIdTime,
+  skipTargetOf,
   TASK_LIMITS,
   type Task,
 } from "@kodel-ai/pipeline-core";
@@ -242,14 +243,27 @@ export async function openRunFacts(
   };
   const file = { read: false, info: undefined as { mtimeMs: number } | undefined };
   const paused = async (node: string, prompt: string | undefined, command: string) => {
-    const reason = state.pauses.find((p) => p.node === node)?.reason;
+    const pause = state.pauses.find((p) => p.node === node);
+    const reason = pause?.reason;
     const line = pauseLine(journal, node, reason);
+    // TASK-S8RK: the step this pause lets the person skip, when it may be skipped; the command asks for the reason.
+    const target = pause === undefined ? undefined : skipTargetOf(pause);
+    const skippable =
+      target === undefined
+        ? false
+        : await run.skipCheck(target).then(
+            (c) => c.ok,
+            () => false,
+          );
     const item = {
       kind: "paused",
       ...base,
       node_slug: node,
       ...(prompt === undefined ? {} : { prompt }),
       command,
+      ...(skippable && target !== undefined
+        ? { skip_command: `kodel run skip ${runId} --node ${target} --reason "<why>"` }
+        : {}),
       part: "runs" as const,
     };
     if (line !== undefined) {

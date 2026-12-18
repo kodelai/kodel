@@ -593,7 +593,8 @@ export default {
 A plugin with `"api": 2` (`docs/plans/plugin_api_design.md` until the guide is written) runs differently:
 
 - **Node 25 or later**, always: an older one refuses to start it and says which Node to install (or to name in
-  `KODEL_NODE`). Its `--permission` has no `--allow-net`, `--allow-child-process`, `--allow-worker`, `--allow-addons`
+  `KODEL_NODE`, the node binary itself: the sandbox shows it even in `~/.local` or of nvm, but not what a shim of
+  asdf, Volta or mise starts). Its `--permission` has no `--allow-net`, `--allow-child-process`, `--allow-worker`, `--allow-addons`
   or `--allow-wasi`: the process has no network, programs, workers or native code, and only the base variables of the
   environment (`PATH`, `HOME`, `LANG`, …; its secrets are options, never variables).
 - **In the node's sandbox**, always (the one of `command` steps, `docs/sandbox.md`), in an area of its own under the

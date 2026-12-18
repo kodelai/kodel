@@ -971,6 +971,8 @@ export interface Me {
   canRestartAgent?: boolean;
   /** Stop a run after its current step (`kodel run stop`): off in the demo and where the server writes nothing. */
   canStopRun?: boolean;
+  /** Skip a step at a pause (`kodel run skip`, TASK-S8RK): off in the demo and where the server writes nothing. */
+  canSkip?: boolean;
   /** Tie a run made without a task to one afterwards (`kodel run link`, TS5): off where nothing is written. */
   canLinkTask?: boolean;
   /** Accept the state of a run changed outside kodel, as `kodel ack` does: off where nothing is written. */
@@ -1013,6 +1015,41 @@ export type StartResultView =
       connectors?: { name: string; status: string }[];
     };
 /** What a stop of a run after its step did (`kodel run stop`, the page's button). */
+/**
+ * What a skip of a step at a pause would do (TASK-S8RK, `POST R/skip/check`), shown before the person confirms: the
+ * pause it lifts, and what later in the pipeline stands on the step (its attachments and the steps that read them).
+ */
+export type RunSkipCheckView =
+  | {
+      ok: true;
+      node: string;
+      /** The reason of the pause the skip lifts. */
+      pause: string;
+      /** The attempt it closes; absent for a step not entered yet. */
+      attempt?: number;
+      /** The outcome the step is routed by. */
+      label: string;
+      /** The step the run goes on to. */
+      next: string;
+      attachments: string[];
+      readers: { node: string; reads: string[] }[];
+      /** The flow the skip itself names (`POST R/skip`). */
+      flow: number;
+    }
+  | {
+      ok: false;
+      node: string;
+      code: string;
+      reason: string;
+      /** The steps the run's pauses let a person skip now. */
+      targets: string[];
+    };
+
+/** What a skip did (`POST R/skip`). */
+export type RunSkipView =
+  | { status: "skipped"; run_id: string; node: string }
+  | { status: "refused"; code: string; reason: string };
+
 export type RunStopView =
   | { status: "marked" | "stopped" | "already"; run_id: string; at: string[] }
   | { status: "refused"; code: string; reason: string };

@@ -71,6 +71,7 @@ import {
   routeLabel,
 } from "./registry";
 import { renderContextOf, renderDeep, renderTemplate } from "./render";
+import { planSkip, skipReason } from "./skip";
 import { runSlug } from "./slug";
 import { TASK_LIMITS } from "./tasks";
 import {
@@ -1302,6 +1303,12 @@ export type RunEvent =
    * that waits is left as it is. `resume` lifts the mark. Never an agent's tool.
    */
   | { type: "stop_after_step"; reason?: string; source?: DecidedVia }
+  /**
+   * A person skips a step at a pause (TASK-S8RK, `kodel run skip`, the node's API): the step a pause names
+   * (`skipTargetOf`) closes as `skipped` and the run goes on by its edge without a condition (`planSkip` says when it
+   * may). Neither a failure nor a pass. `engineSession: "cleared"` as with `resume`. Never an agent's tool.
+   */
+  | { type: "skip"; node: string; reason: string; engineSession?: "cleared"; source?: DecidedVia }
   /**
    * The host that starts engine sessions found a session visit with no open record (a person's command
    * entered it, or an earlier record was cleared): the record is written and the start issued now. Not
@@ -2959,6 +2966,7 @@ class Machine {
       return this.resume(event.node, event.engineSession === "cleared", event.source);
     }
     if (event.type === "stop_after_step") return this.markStop(event);
+    if (event.type === "skip") return this.skip(event);
     if (event.type === "gate_turn_started") return this.gateTurnStarted(event);
     if (event.type === "gate_turn") return this.gateTurn(event);
     if (event.type === "rerun_requested") return this.rerunRequested(event);
@@ -5169,6 +5177,56 @@ class Machine {
         : "the process running the re-run stopped answering",
     });
     this.emitRerun(gate, true);
+  }
+
+  /** A person skips a step at a pause; see the `skip` event. */
+  private skip(event: Extract<RunEvent, { type: "skip" }>) {
+    if (this.ended) throw fail("NODE_NOT_RUNNING", `the run is ${this.s.status}`);
+    const reason = skipReason(event.reason);
+    const planned = planSkip(this.s, this.spec, this.registry, event.node);
+    if (!planned.ok) throw planned.error;
+    const { plan } = planned;
+    const { pause } = plan;
+    // As with `resume`: a step whose engine session may still run is skipped only by a host that looked it up.
+    const record = this.s.engineSession;
+    const cleared = record !== undefined && record.node === plan.node ? record : undefined;
+    if (cleared !== undefined) {
+      if (event.engineSession !== "cleared") {
+        throw new KodelError(
+          "INVALID_ARGUMENTS",
+          `the session ${cleared.id ?? cleared.name} of "${plan.node}" may still run; skip from a kodel that runs engine steps, which looks it up first (if it still runs, stop it first: kodel agent stop ${cleared.id ?? cleared.name})`,
+        );
+      }
+      delete this.s.engineSession;
+    }
+    this.s.pauses = this.s.pauses.filter((p) => p !== pause);
+    const node = this.node(plan.node);
+    const run = this.run(plan.node);
+    const open = this.s.active.find((v) => v.node === plan.node);
+    if (open !== undefined) this.s.active = this.s.active.filter((v) => v !== open);
+    // A step a `stop` pause skips before it was entered stands where its route would have put it.
+    if (open === undefined && pause.reason === "stop" && pause.blocked !== undefined) {
+      if (pause.blocked.fork !== undefined) run.fork = pause.blocked.fork;
+      else if (pause.blocked.from !== plan.node) delete run.fork;
+    }
+    run.status = "skipped";
+    run.outcome = plan.label;
+    run.consecutiveFailures = 0;
+    delete run.lastFailure;
+    delete run.declared;
+    delete run.claim;
+    this.log("node_skipped", {
+      node: plan.node,
+      ...(plan.attempt === undefined ? {} : { attempt: plan.attempt }),
+      reason,
+      when: "pause",
+      pause: pause.reason,
+      label: plan.label,
+      ...this.forkFields(run.fork),
+      ...(cleared === undefined ? {} : { session: cleared.id ?? cleared.name }),
+      ...sourceMark(event.source, this.caps),
+    });
+    this.route(node, plan.label, false);
   }
 
   /** The person's message at a waiting gate went to the agent; see the `gate_turn_started` event. */

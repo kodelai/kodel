@@ -736,8 +736,12 @@ export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult>
       ...(sandbox === undefined || v2
         ? {}
         : {
-            wrap: (spawn: { argv: string[]; cwd: string; env: Record<string, string> }) =>
-              sandbox.wrap({ ...spawn, area }),
+            wrap: (spawn: {
+              argv: string[];
+              cwd: string;
+              env: Record<string, string>;
+              programs: readonly string[];
+            }) => sandbox.wrap({ ...spawn, area }),
           }),
     });
     try {

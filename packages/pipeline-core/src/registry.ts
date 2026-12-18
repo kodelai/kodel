@@ -111,6 +111,12 @@ export interface NodeHandler {
   requiresRoutes: boolean;
   /** Whether a failure counts toward `max_consecutive_failures` (a human rejection does not). */
   automaticFailures: boolean;
+  /**
+   * Whether a person may skip a node of this kind at a pause (TASK-S8RK): close it as `skipped` and go on by its edge.
+   * False for a node whose outcome later steps stand on and nobody else can give (a gate, a pull request, CI, a
+   * merge); the engine reads this trait and never matches on kind names.
+   */
+  skippable: boolean;
   labels(node: NodeInfo): Labels;
   /** How the node starts: who does the work and with what instructions. */
   begin(params: Record<string, unknown>, render: (text: string) => string): Begin;
@@ -511,6 +517,7 @@ const agentNode: NodeHandler = {
   allowsChecks: true,
   requiresRoutes: false,
   automaticFailures: true,
+  skippable: true,
   labels: (node) => ({
     success: ["passed", ...agentOutcomes(node.params)],
     failure: node.checks.map((c) => c.on_fail),
@@ -585,6 +592,7 @@ const commandNode: NodeHandler = {
   allowsChecks: true,
   requiresRoutes: true,
   automaticFailures: true,
+  skippable: true,
   labels: (node) => ({
     success: ["passed"],
     failure: [node.on_fail, ...node.checks.map((c) => c.on_fail)],
@@ -626,6 +634,7 @@ const prNode: NodeHandler = {
   allowsChecks: true,
   requiresRoutes: true,
   automaticFailures: true,
+  skippable: false,
   labels: hostLabels(["passed"], ["conflicts", HOST_FAILED]),
   begin: (params, render) => ({
     needs: "host",
@@ -656,6 +665,7 @@ const ciNode: NodeHandler = {
   allowsChecks: true,
   requiresRoutes: true,
   automaticFailures: true,
+  skippable: false,
   labels: hostLabels(["all_passed", "required_passed", "no_ci"], ["required_failed", HOST_FAILED]),
   begin: (params) => ({
     needs: "host",
@@ -691,6 +701,7 @@ const mergeNode: NodeHandler = {
   allowsChecks: true,
   requiresRoutes: true,
   automaticFailures: true,
+  skippable: false,
   labels: hostLabels(["passed"], ["changed_after_approval", "conflicts", HOST_FAILED]),
   begin: (params) => ({
     needs: "host",
@@ -760,6 +771,7 @@ const humanNode: NodeHandler = {
   allowsChecks: false,
   requiresRoutes: true,
   automaticFailures: false,
+  skippable: false,
   labels: () => ({ success: ["approved"], failure: ["rejected"] }),
   begin: (params, render) => ({
     needs: "human",

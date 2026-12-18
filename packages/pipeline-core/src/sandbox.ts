@@ -47,6 +47,12 @@ export interface SandboxSpawn {
   area: string;
   /** The engine this process is (its own sign-in folder is opened); absent for a command or a check. */
   engine?: string;
+  /**
+   * Programs the person configured that this start runs (the Node of a plugin, `KODEL_NODE`, a connector's command):
+   * absolute paths, which the sandbox shows read-only where it would hide them (a Node with its install folder). Only a
+   * program kodel or the person chose, never a path an agent or a plugin names.
+   */
+  programs?: readonly string[];
 }
 
 /** What to start in place of the spec. */
