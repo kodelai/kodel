@@ -35,12 +35,12 @@ import {
 } from "@kodel-ai/pipeline-core/plugins";
 import { pushRunHead, tokenRemote } from "../code-runner";
 import { withoutCredential } from "../project-remote";
-import { readUpstream } from "../upstream";
+import { fetchBaseInto, readUpstream } from "../upstream";
 import { BASE_ENV } from "./process";
 import { execInCopy } from "./run-exec";
 import { inspectRunPath, PathRefused } from "./run-fs";
 import { gitIn, gitText, isObjectId, nulPaths } from "./run-git";
-import { boxedIo, directIo, type RunIo } from "./run-io";
+import { boxedIo, directIo, type RunIo, runInBox } from "./run-io";
 
 /** One working copy of the run. */
 export interface RunRepoBinding {
@@ -680,6 +680,89 @@ async function push(
 }
 
 /**
+ * Bring the base branch of the run's work into the working copy's objects (`ctx.run.fetchBase`, e2e F28): the agent's
+ * sandbox has no sign-in, so a pull request that conflicts with its base could never be brought up to date. The node
+ * fetches it with its own sign-in into a repository of its own and copies the objects over (`fetchBaseInto`); the
+ * agent merges the tip it is told. The `push` permission: the plugin reaches the code host with the node's sign-in, as
+ * a push does. Nothing of the working copy changes, so no step needs `push: true`.
+ */
+async function fetchBase(
+  binding: RunBinding,
+  p: RunParams["host.run.fetchBase"],
+  signal?: AbortSignal,
+): Promise<{
+  branch: string;
+  tip: string;
+  merged: boolean;
+  behind: number;
+  conflicts?: string[];
+}> {
+  const repo = repoOf(binding, p.repo);
+  grant(binding, { push: true });
+  if (repo.clone) {
+    throw new KodelError(
+      "PLUGIN_FAILED",
+      `plugin "${binding.plugin}": fetchBase in a workspace of several repositories is not supported yet`,
+    );
+  }
+  const branch = repo.baseBranch;
+  if (branch === undefined || branch === "") {
+    throw denied(binding.plugin, "fetchBase: the node knows no base branch of the run's work");
+  }
+  if (repo.remote === undefined) {
+    throw denied(binding.plugin, "fetchBase: the node knows no remote of this repository");
+  }
+  const head = (await gitIn(repo.dir, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])).stdout
+    .toString()
+    .trim();
+  if (!isObjectId(head)) throw denied(binding.plugin, "fetchBase: the run's branch has no commit");
+  const credential = binding.credential ?? (async () => undefined);
+  try {
+    const fetched = await fetchBaseInto({
+      cwd: repo.dir,
+      head,
+      baseBranch: branch,
+      url: repo.remote,
+      ...(tokenRemote(repo.remote) ? { token: await credential("github") } : {}),
+    });
+    const { pack, ...answer } = fetched;
+    if (pack !== undefined && pack.length > 0) {
+      // A call given up on, or a step that closed meanwhile, puts nothing into the run's objects.
+      if (signal?.aborted || !(await binding.live())) {
+        throw new KodelError(
+          "PLUGIN_NO_RUN",
+          `fetchBase: the step of run ${binding.run.id} ended before the base was brought in`,
+          undefined,
+          { plugin: binding.plugin, run: binding.run.id },
+        );
+      }
+      // Taken in by git inside the run's sandbox, the agent's own: its repository (a link it planted in place of
+      // `objects/pack`, a `commondir` pointing elsewhere) reaches only what the agent may write anyway.
+      const r = await runInBox(
+        binding.sandbox(),
+        repo.dir,
+        ["git", "index-pack", "--stdin", "--fix-thin"],
+        {
+          input: pack,
+          env: binding.env ?? process.env,
+          maxBytes: 64 * 1024,
+        },
+      );
+      if (r.code !== 0) throw new Error(`${branch} could not be put into the run's repository`);
+    }
+    return { branch, ...answer };
+  } catch (error) {
+    if (error instanceof KodelError) throw error;
+    throw new KodelError(
+      "PLUGIN_FAILED",
+      `plugin "${binding.plugin}": ${(error as Error).message}`,
+      undefined,
+      { plugin: binding.plugin },
+    );
+  }
+}
+
+/**
  * Answer one `host.run.*` call of a plugin for the run it is bound to. The answer is what the method returns to the
  * plugin; a refusal is a `KodelError` the runtime sends back as the call's error (its code in `data.code`).
  */
@@ -725,5 +808,7 @@ export async function callRun(
       return exec(binding, parsed.params as RunParams["host.run.exec"], signal);
     case "host.run.push":
       return push(binding, parsed.params as RunParams["host.run.push"], signal);
+    case "host.run.fetchBase":
+      return fetchBase(binding, parsed.params as RunParams["host.run.fetchBase"], signal);
   }
 }

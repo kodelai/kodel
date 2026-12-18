@@ -23,6 +23,7 @@ import { type CheckVerdict, evaluateCommand, evaluateDiff } from "./checks";
 import { GATE_COMMENTS_HEADING } from "./engine-launch";
 import { KodelError } from "./errors";
 import type { ExecutorRecord } from "./executor";
+import type { OutdatedMark } from "./outdated";
 import type { PipelineSpec } from "./pipeline";
 import { type RedactRule, redactDeep, redactText } from "./redact";
 import { defaultRegistry, type Registry } from "./registry";
@@ -53,6 +54,8 @@ const KEPT_TEXT_MAX = 2_000;
 const ARTIFACT_REF = /^artifacts\/[A-Za-z0-9._-]+\.txt$/;
 /** How often a wait for work another process owns looks at the run again, at most. */
 const WAIT_POLL_MS = 300;
+/** How often `settle` looks again at the jobs a test parked on purpose. */
+const PARKED_POLL_MS = 20;
 /** Every this many looks, the wait also ticks, so work that went silent is started again meanwhile. */
 const WAIT_TICK_EVERY = 4;
 
@@ -792,7 +795,9 @@ export class RunLoop {
       }
       const left = remaining();
       if (left <= 0) return;
-      await this.race(jobs, left);
+      // A job may park itself after the wait began (a command that hangs on purpose starts only after the tree
+      // before it is taken): look at `parked` again now and then, or the wait would last until that job ends.
+      await this.race(jobs, options.parked === undefined ? left : Math.min(left, PARKED_POLL_MS));
     }
   }
 
@@ -1067,6 +1072,9 @@ export class RunLoop {
     head?: string;
     /** The working tree the decision is made on (TASK-S8RK). */
     tree?: string;
+    /** The results that were outdated as the person was shown them, and whether that could be told (TASK-S8RK). */
+    outdated?: OutdatedMark[];
+    freshness?: "known" | "unknown";
     guard?: () => Promise<KodelError | undefined>;
   }): Promise<Decision> {
     const { node } = input;
@@ -1105,6 +1113,8 @@ export class RunLoop {
         ...(input.source === undefined ? {} : { source: input.source }),
         ...(input.head === undefined ? {} : { head: input.head }),
         ...(input.tree === undefined ? {} : { tree: input.tree }),
+        ...(input.outdated === undefined ? {} : { outdated: input.outdated }),
+        ...(input.freshness === undefined ? {} : { freshness: input.freshness }),
         ...(choice === undefined || recorded === undefined
           ? {}
           : {

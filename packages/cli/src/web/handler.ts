@@ -51,6 +51,7 @@ import {
   isRightName,
   KodelError,
   LOG_PAGE,
+  MAX_SKIP_REASON,
   MODEL_NAME,
   QUESTION_LIMITS,
   redactText,
@@ -69,6 +70,7 @@ import { resolveSetting } from "@kodel-ai/pipeline-core/settings";
 import type { RunFeedAnswer } from "@kodel-ai/run-feed";
 import { z } from "zod";
 import { type CancelAnswer, checkReason } from "../cancel-run";
+import { type CheckOutput, checkIndexOf } from "../check-items";
 import type { GateQuestionResult } from "../gate-question";
 import { ManagerError, type ManagerService } from "../manager-service";
 import type { WebWorkspaces } from "../manager-workspaces";
@@ -309,6 +311,16 @@ export interface WebApi {
    * (served by `server.ts`). Absent where the server reads no run (the demo).
    */
   runFeed?(runId: string): Promise<RunFeedAnswer | undefined>;
+  /**
+   * All one check of a run printed (`GET R/checks/{node}/{attempt}/{index}/output`), as the node kept it: the card of
+   * a check shows a tail and offers this. Undefined when that check kept nothing. Absent where no run is read.
+   */
+  checkOutput?(
+    runId: string,
+    node: string,
+    attempt: number,
+    index: number | "command",
+  ): Promise<CheckOutput | undefined>;
   runFeedEvents?(runId: string, from: string | undefined): Promise<RunFeedStream | undefined>;
   /**
    * The sessions a person starts by hand, with no run (the Worker mode): their list, start, stream and stop. Absent in
@@ -642,6 +654,7 @@ const checkBody = z.object({
   comments: z.enum(["carry", "drop"]).optional(),
   via: viaSchema,
   head: headSchema,
+  outdated_reason: z.string().trim().max(2_000).optional(),
 });
 
 const decideBody = z.object({ flow: z.number().int().min(1), via: viaSchema, head: headSchema });
@@ -1806,6 +1819,9 @@ function projectRoutes(
           ...(body.reason === undefined || body.reason === "" ? {} : { reason: body.reason }),
           ...(body.comments === undefined ? {} : { comments: body.comments }),
           ...(body.head === undefined ? {} : { head: body.head }),
+          ...(body.outdated_reason === undefined || body.outdated_reason === ""
+            ? {}
+            : { outdatedReason: body.outdated_reason }),
           // A page approves the commit it showed: a gate a merge stands on is not approved without it.
           headRequired: true,
           ...(isLocal(device) ? { source: "local" as const } : {}),
@@ -2122,9 +2138,14 @@ function projectRoutes(
           actions.delete(body.flow);
           return fail(409, "not_checked", "Nothing was checked for this skip; look again.");
         }
-        // A reason the engine refuses leaves the check standing, so the person can say it again.
+        // A reason that is refused (empty, too long, a credential in it) leaves the check standing, so the
+        // person can say it again: the first two are refused here, a credential by the engine.
         const reason = cleanText(body.reason);
-        if (reason.trim() === "") return fail(400, "bad_reason", "Say why the step is skipped.");
+        const said = reason.trim();
+        if (said === "") return fail(400, "bad_reason", "Say why the step is skipped.");
+        if (said.length > MAX_SKIP_REASON) {
+          return fail(400, "bad_reason", `Say it in at most ${MAX_SKIP_REASON} characters.`);
+        }
         if (asked.kind === "run_skip_mark") {
           const { skipMark } = api;
           if (!skipMark) return fail(403, "read_only", "Steps cannot be marked to skip here.");
@@ -2197,6 +2218,19 @@ function projectRoutes(
               }
             : { status: "refused", code: done.code, reason: done.reason };
         });
+      }
+      case "GET /v1/projects/{id}/runs/{run}/checks/{node}/{attempt}/{index}/output": {
+        const attempt = Number(params.attempt);
+        const index = checkIndexOf(params.index ?? "");
+        if (!Number.isSafeInteger(attempt) || attempt < 1 || index === undefined) {
+          return fail(400, "bad_request", "Which check?");
+        }
+        const output = api.checkOutput
+          ? await api.checkOutput(runId, params.node ?? "", attempt, index)
+          : undefined;
+        return output
+          ? json(200, { ok: true, output: { ...output, text: redact(output.text) } })
+          : fail(404, "not_found", "This check kept no output.");
       }
       case "GET /v1/projects/{id}/runs/{run}/feed": {
         const feed = api.runFeed ? await api.runFeed(runId) : undefined;

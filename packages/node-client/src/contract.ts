@@ -13,6 +13,7 @@ import type {
   TaskState,
 } from "@kodel-ai/pipeline-core";
 import type { DecisionMark, WaitMark } from "@kodel-ai/pipeline-core/serve";
+import type { CheckItem } from "@kodel-ai/run-feed";
 
 /**
  * Where a run or a session works (RWSP): `GET /v1/projects/{id}/workspaces/{ws}`, `{ws}` being `run:<id>`,
@@ -172,7 +173,9 @@ export type CommentsChoice = "carry" | "drop";
 /**
  * What the checks said before anything is written: the questions to ask, or why not. `code`
  * `GATE_COMMENTS_UNDECIDED`: an approval of a gate with comments (`comments` of them) that did not
- * say what becomes of them; ask the person and check again with the choice.
+ * say what becomes of them; ask the person and check again with the choice. `GATE_OUTDATED` (with
+ * `needsReason`): an approval past results that are outdated since the files changed (`outdated` names
+ * them, TASK-S8RK); ask the person for a reason and check again with it.
  */
 export type CheckResult =
   | {
@@ -189,8 +192,10 @@ export type CheckResult =
       ok: false;
       message: string;
       needsReason?: true;
-      code?: "GATE_COMMENTS_UNDECIDED";
+      code?: "GATE_COMMENTS_UNDECIDED" | "GATE_OUTDATED";
       comments?: number;
+      /** For `GATE_OUTDATED`: the outdated results, as a person names them. */
+      outdated?: string[];
     };
 
 /** What came of a write: the notice for the person. */
@@ -276,6 +281,14 @@ export interface Session {
   log: string[];
 }
 
+/** `GET /v1/projects/{id}/runs/{run}/checks/{node}/{attempt}/{index}/output`: all one check printed, as kept. */
+export interface CheckOutputView {
+  text: string;
+  /** The size of the stored tail, after redaction; `truncated` says the check printed more than the node kept. */
+  bytes: number;
+  truncated: boolean;
+}
+
 /** What the engine itself found out, as opposed to what the agent says. */
 export interface CheckLine {
   node: string;
@@ -316,6 +329,8 @@ export interface Attempt {
   /** What the agent said it did; it is the agent's word, not checked. */
   summary?: string;
   checks: CheckLine[];
+  /** The checks of this try as the step's card shows them (`CheckItem`): the ones ahead and the ones not run too. */
+  items?: CheckItem[];
   decision?: { decision: string; reason?: string };
   review?: { completeness: string; findings: Finding[] };
   /** The journal records of this try, formatted. */
@@ -487,6 +502,13 @@ export interface GateDetail {
   freshness?: Freshness;
   /** For a gate: the results that no longer stand on the files as they are now, oldest first. */
   outdated?: OutdatedResult[];
+  /**
+   * For a gate that approves a commit (a `merge` stands on it, or the run opened a pull request): the files hold
+   * changes that are not in that commit, an edit at the gate left uncommitted, say (TASK-S8RK, step 2).
+   */
+  uncommitted?: true;
+  /** For a gate: an edit at it changed the files while another branch of the fork was at work (`edited_while_running`). */
+  branchesWrote?: true;
 }
 
 export type Freshness = "fresh" | "outdated" | "unknown";
@@ -649,6 +671,12 @@ export interface AgentView {
   /** `running` while its holder lives; any other state shows the feed it kept. */
   state: SessionState | "unknown";
   capabilities: SdkCapabilities;
+  /**
+   * The build of kodel (`<version>+<commit>`) a live agent runs, when it is not the node's, older or newer (F35): it keeps running the
+   * program it was started with until it is stopped and started again. Absent for one on the node's build, one that
+   * no longer runs, and one whose record names no build.
+   */
+  outdated?: string;
 }
 
 // A session a person started by hand, with no run (the web UI's Worker mode).
@@ -941,7 +969,17 @@ export type ActionAnswer<R> =
   | { step: "done"; result: R };
 export type StartResultView =
   | { status: "started"; run_id: string; agent: string; pipeline: string; forced?: string[] }
-  | { status: "refused"; why: string; reason: string; hint?: string; retry?: true };
+  | {
+      status: "refused";
+      why: string;
+      reason: string;
+      hint?: string;
+      retry?: true;
+      /** `has_run`: the task's open run; `agent_failed`: the run that was made. */
+      run_id?: string;
+      /** `connectors`: what the pipeline needs and cannot have; the person fixes it in Node → Connectors (F33). */
+      connectors?: { name: string; status: string }[];
+    };
 /** What a stop of a run after its step did (`kodel run stop`, the page's button). */
 /**
  * What a skip of a step at a pause would do (TASK-S8RK, `POST R/skip/check`), shown before the person confirms: the
@@ -1205,6 +1243,13 @@ export interface GitHubView {
   /** The account the node is signed in as. */
   login?: string;
   connected_at?: number;
+  /**
+   * Why the sign-in no longer works, while it is still kept: `expired`, its token ran out and GitHub did not renew it;
+   * `refused`, GitHub answered 401 to it. The person connects GitHub again.
+   */
+  problem?: "expired" | "refused";
+  /** When the token runs out, when nothing will renew it. */
+  expires_at?: number;
   /** A sign-in under way, or how the last one ended. */
   flow?: GitHubFlowView;
 }
@@ -1905,6 +1950,8 @@ export interface InboxView {
   command?: string;
   /** Why an agent is not moving (`worker_not_moving`): `agent_stopped` (its turn ended at its step) waits for the person. */
   why?: string;
+  /** The build of kodel a live agent runs (`worker_outdated`), when it is not the node's. */
+  build?: string;
 }
 
 /**

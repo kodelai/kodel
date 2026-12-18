@@ -147,7 +147,9 @@ describe("results record the tree they ran on", () => {
     expect(decided?.tree).toBe(settled.at(-1)?.tree);
   });
 
-  test("s8rk_first_check_takes_the_tree_of_the_hand_in", async () => {
+  test("s8rk_first_check_takes_its_own_tree", async () => {
+    // The first check takes the tree itself rather than reuse the hand-in's (a fork, an agent still editing): with
+    // no change between them they are the same, and the phase says it wrote nothing.
     const { host, run } = await begin(pipeline([CMD("node -e 0"), CMD("node -e 0")]));
     await writeFile(join(dir, "work.txt"), "work\n");
     await toGate(run);
@@ -155,6 +157,8 @@ describe("results record the tree they ran on", () => {
     const [first] = await records(host, run, "check_finished");
     expect(handIn?.tree).toMatch(TREE);
     expect(first?.tree).toBe(handIn?.tree);
+    const [settled] = await records(host, run, "checks_settled");
+    expect(settled?.wrote_files).toBeUndefined();
   });
 
   test("s8rk_check_tree_without_hand_in_tree", async () => {

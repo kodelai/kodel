@@ -670,6 +670,7 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       "PLUGIN_TIMEOUT",
       "PLUGIN_CANCELLED",
       "GATE_COMMENTS_UNDECIDED",
+      "GATE_OUTDATED",
       "NOT_AT_GATE",
       "CONNECTOR_UNAVAILABLE",
       "CONNECTOR_NOT_IN_STEP",

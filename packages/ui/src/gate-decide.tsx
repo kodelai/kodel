@@ -12,6 +12,7 @@ import { useState } from "preact/hooks";
 import { useClient } from "./context";
 import { type GateDecision, GateDecisionPanel, gateIds } from "./gate-comments";
 import { readGateDraft, type SetGateDraft, useGateDraft, writeGateDraft } from "./gate-draft";
+import { PLAIN_TEXT } from "./prompt";
 import {
   addComment,
   dropComment,
@@ -85,10 +86,21 @@ export interface GateDecideFlow {
   unseen: number;
   /** What the node warns of about a confirmed decision, asked before it is written: none, most of the time. */
   confirm: { decision: GateDecision; flow: number; questions: string[] } | undefined;
+  /**
+   * An Approve past checks that ran on files changed since (TASK-S8RK): the node named them, and the approval waits
+   * for the person's reason, which goes to the run's history with them.
+   */
+  outdated: { names: string[]; comments: CommentsChoice | undefined } | undefined;
+  /** Back from the outdated checks to the gate. */
+  dropOutdated: () => void;
   /** Back from the questions to the panel. */
   back: () => void;
-  /** The decision as the panel confirmed it. */
-  decide: (decision: GateDecision, comments?: CommentsChoice) => Promise<void>;
+  /** The decision as the panel confirmed it; `outdatedReason` approves past the outdated checks. */
+  decide: (
+    decision: GateDecision,
+    comments?: CommentsChoice,
+    outdatedReason?: string,
+  ) => Promise<void>;
   /** The decision again, past the node's questions. */
   anyway: () => void;
   draft: ReviewDraft;
@@ -108,12 +120,14 @@ export function useGateDecide(input: GateDecideInput): GateDecideFlow {
   const [unseen, setUnseen] = useState(0);
   const [confirm, setConfirm] = useState<GateDecideFlow["confirm"]>();
   const [choice, setChoice] = useState<CommentsChoice | undefined>();
+  const [outdated, setOutdated] = useState<GateDecideFlow["outdated"]>();
   // The attempt the person looks at: a decision that names none is not guessed (an older attempt's comments).
   const attempt = input.decision.attempt;
   const close = () => {
     setOpening(undefined);
     setUnseen(0);
     setConfirm(undefined);
+    setOutdated(undefined);
   };
   const finish = async (decision: GateDecision, flow: number, comments?: CommentsChoice) => {
     const head = decision === "approve" ? input.head : undefined;
@@ -139,7 +153,11 @@ export function useGateDecide(input: GateDecideInput): GateDecideFlow {
    * The confirmed decision. A Send back records the drafts first; an Approve records them only when they go to the
    * agent (`carry`), and deletes them with the recorded ones (`drop`).
    */
-  const decide = async (decision: GateDecision, comments?: CommentsChoice) => {
+  const decide = async (
+    decision: GateDecision,
+    comments?: CommentsChoice,
+    outdatedReason?: string,
+  ) => {
     if (attempt === undefined) {
       notify("The gate's attempt is not known yet: try again once it shows", false);
       return;
@@ -175,8 +193,14 @@ export function useGateDecide(input: GateDecideInput): GateDecideFlow {
         project,
         input.via,
         decision === "approve" ? input.head : undefined,
+        decision === "approve" ? outdatedReason : undefined,
       );
       if (!result.ok) {
+        if (result.code === "GATE_OUTDATED") {
+          // The checks that ran on files changed since: the person approves past them with a reason, or goes back.
+          setOutdated({ names: result.outdated ?? [], comments });
+          return;
+        }
         if (result.code === "GATE_COMMENTS_UNDECIDED") {
           // The node knows of comments this page had not read: the person says what becomes of them.
           setUnseen(Math.max(1, (result.comments ?? 0) - input.comments.length));
@@ -186,6 +210,7 @@ export function useGateDecide(input: GateDecideInput): GateDecideFlow {
         return;
       }
       setChoice(comments);
+      setOutdated(undefined);
       // The panel was the person's confirmation: the node asks again only of what the panel did not show.
       const warnings = result.warnings ?? result.questions;
       if (warnings.length > 0) setConfirm({ decision, flow, questions: warnings });
@@ -237,6 +262,8 @@ export function useGateDecide(input: GateDecideInput): GateDecideFlow {
     unseen,
     confirm,
     back: () => setConfirm(undefined),
+    outdated,
+    dropOutdated: () => setOutdated(undefined),
     decide,
     anyway,
     draft,
@@ -255,8 +282,11 @@ export function GateConfirm(props: {
   idSuffix?: string;
 }) {
   const { flow } = props;
-  const { confirm, opening } = flow;
+  const { confirm, opening, outdated } = flow;
   const id = gateIds(props.idSuffix);
+  if (outdated && !confirm) {
+    return <OutdatedConfirm flow={flow} outdated={outdated} id={id} />;
+  }
   if (confirm) {
     return (
       <>
@@ -298,5 +328,72 @@ export function GateConfirm(props: {
       onAdd={flow.add}
       {...(props.idSuffix === undefined ? {} : { idSuffix: props.idSuffix })}
     />
+  );
+}
+
+/** Shown when the outdated checks are many: the first ones, then a count. */
+const SHOWN_OUTDATED = 8;
+
+/**
+ * Approve with outdated checks (TASK-S8RK): which checks ran on files that changed since, and the person's reason,
+ * saved to the run's history with them. Re-run first comes with the re-run of checks at a gate (step 3 of the plan).
+ */
+function OutdatedConfirm(props: {
+  flow: GateDecideFlow;
+  outdated: NonNullable<GateDecideFlow["outdated"]>;
+  id: (name: string) => string;
+}) {
+  const { flow, outdated, id } = props;
+  const [reason, setReason] = useState("");
+  const shown = outdated.names.slice(0, SHOWN_OUTDATED);
+  const more = outdated.names.length - shown.length;
+  const said = reason.trim();
+  return (
+    <div class="tf-pin-confirm" id={id("tf-gate-outdated")}>
+      <div class="tf-pin-label">Approve with outdated checks?</div>
+      <ul class="tf-pin-why tf-pin-q">
+        {shown.map((name) => (
+          <li key={name}>{name}</li>
+        ))}
+        {more > 0 ? <li>and {more} more</li> : null}
+      </ul>
+      <label class="tf-pin-label" for={id("tf-gate-outdated-reason")}>
+        Reason (saved to history)
+      </label>
+      <textarea
+        class="tf-pin-text"
+        id={id("tf-gate-outdated-reason")}
+        rows={2}
+        value={reason}
+        aria-label="Reason"
+        {...PLAIN_TEXT}
+        onInput={(e) => setReason((e.target as HTMLTextAreaElement).value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") flow.dropOutdated();
+        }}
+      />
+      <div class="tf-pin-acts">
+        <span class="tf-pin-sure">Outdated checks are recorded with your reason.</span>
+        <button
+          type="button"
+          class="ws-btn"
+          id={id("tf-gate-outdated-cancel")}
+          disabled={flow.busy}
+          onClick={flow.dropOutdated}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          class="ws-btn primary"
+          id={id("tf-gate-outdated-approve")}
+          disabled={flow.busy || said === ""}
+          title={said === "" ? "Say why" : undefined}
+          onClick={() => void flow.decide("approve", outdated.comments, said)}
+        >
+          Approve anyway
+        </button>
+      </div>
+    </div>
   );
 }

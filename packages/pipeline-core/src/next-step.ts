@@ -357,7 +357,8 @@ const TELL_AT_GATE =
   "(3) what they need to do or look at: `instructions`, if there are any (put them in your own " +
   "words, concretely, and do not leave out a step), and anything else they should check; " +
   DECIDE_BY_COMMAND +
-  " Then end your turn.";
+  " The person may write to you while the gate waits and ask for an edit or a command: you get their message then. " +
+  "Then end your turn.";
 
 /** The command an answer names when the host gives none: the program as the other texts name it. */
 export const DEFAULT_WAIT_COMMAND = "kodel wait {run}";

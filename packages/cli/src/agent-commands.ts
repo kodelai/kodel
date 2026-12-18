@@ -42,6 +42,7 @@ import {
   runAttachClient,
   terminalSizeOf,
 } from "./attach-client";
+import { BUILD_TEXT } from "./build-info";
 import type { Exec } from "./claude-worker";
 import { plain } from "./plain";
 import { type PtyProbe, probePty } from "./pty-loader";
@@ -479,6 +480,8 @@ export function pipesAdapter(options: {
     ...(options.environment === undefined ? {} : { baseEnv: options.environment }),
     holder: { exec: launcher.exec, args: [...launcher.args, "session-holder", "holder"] },
     intermediate: { exec: launcher.exec, args: [...launcher.args, "session-holder"] },
+    // Kept in the status record of every session it starts: a node on another build tells the agent runs an older one (F35).
+    build: BUILD_TEXT,
     ...(options.rules === undefined ? {} : { rules: options.rules }),
     ...(options.bootTimeoutMs === undefined ? {} : { bootTimeoutMs: options.bootTimeoutMs }),
     // The starter's side of "can a terminal session run here"; the holder checks again when it loads the module.

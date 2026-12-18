@@ -133,8 +133,16 @@ export function outdatedResults(
         if (typeof node !== "string" || typeof attempt !== "number") break;
         const tree = isTreeId(record.tree) ? record.tree : null;
         const visit = visitKey(node, attempt);
-        for (const entry of latest.values()) {
-          if (entry.visit !== visit || entry.settled) continue;
+        for (const [key, entry] of latest) {
+          if (entry.visit !== visit || entry.ref.bound !== "tree") continue;
+          if (entry.settled) {
+            // A check of an earlier phase of this visit whose tree could not be taken, left out when the checks ran
+            // again (a check in rounds the person accepted or the author stopped): the newer phase takes its place,
+            // so one failed snapshot does not keep the step unknown. A result of an earlier phase with a tree keeps
+            // it: judged against that tree, it fails closed.
+            if (entry.phase === null && entry.ref.index !== undefined) latest.delete(key);
+            continue;
+          }
           entry.settled = true;
           entry.phase = tree;
         }
@@ -171,4 +179,91 @@ export function outdatedResults(
     (entry.phase === currentTree ? out.fresh : out.outdated).push(ref);
   }
   return out;
+}
+
+/**
+ * A result an approval went past while it was outdated (`gate_decided.outdated`, TASK-S8RK step 2): the step, and the
+ * check by its id and parameters (D-20), or by its place when it has no id; neither for the work of a command step.
+ */
+export interface OutdatedMark {
+  node: string;
+  check_id?: string;
+  params_hash?: string;
+  index?: number;
+}
+
+/**
+ * The most marks one decision keeps: a pipeline has far fewer checks. A longer list is cut to these, and the record
+ * says how many there were (`outdated_total`), so a decision is never refused for its length.
+ */
+export const MAX_OUTDATED_MARKS = 200;
+const MARK_TEXT_MAX = 200;
+
+export function outdatedMarkOf(r: ResultRef): OutdatedMark {
+  return {
+    node: r.node,
+    ...(r.check_id === undefined ? {} : { check_id: r.check_id }),
+    ...(r.params_hash === undefined ? {} : { params_hash: r.params_hash }),
+    ...(r.check_id === undefined && r.index !== undefined ? { index: r.index } : {}),
+  };
+}
+
+/** One key per result, the same for a mark and for the result it was made of. */
+export function outdatedKey(r: OutdatedMark | ResultRef): string {
+  const which = r.check_id ?? (r.index === undefined ? "work" : `#${r.index}`);
+  return `${r.node}|${which}|${r.params_hash ?? ""}`;
+}
+
+const shortText = (v: unknown): v is string =>
+  typeof v === "string" && v.length > 0 && v.length <= MARK_TEXT_MAX;
+
+/**
+ * The marks as a record may hold them, the first `MAX_OUTDATED_MARKS` of them, with how many were given (`total`);
+ * `undefined` for a value that is not such a list.
+ */
+export function cleanOutdatedMarks(
+  value: unknown,
+): { marks: OutdatedMark[]; total: number } | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: OutdatedMark[] = [];
+  for (const item of value.slice(0, MAX_OUTDATED_MARKS)) {
+    if (typeof item !== "object" || item === null) return undefined;
+    const { node, check_id, params_hash, index } = item as Record<string, unknown>;
+    if (!shortText(node)) return undefined;
+    if (check_id !== undefined && !shortText(check_id)) return undefined;
+    if (params_hash !== undefined && !shortText(params_hash)) return undefined;
+    if (index !== undefined && (typeof index !== "number" || !Number.isInteger(index) || index < 0))
+      return undefined;
+    out.push({
+      node,
+      ...(check_id === undefined ? {} : { check_id }),
+      ...(params_hash === undefined ? {} : { params_hash }),
+      ...(index === undefined ? {} : { index }),
+    });
+  }
+  return { marks: out, total: value.length };
+}
+
+/** A turn at a gate longer than this is let go: the agent no longer counts as at work on the person's message. */
+export const GATE_TURN_LIMIT_MS = 2 * 60 * 60_000;
+
+/**
+ * Whether the agent is still at work on the person's message at a gate (TASK-S8RK, step 2): a `gate_turn_started` of
+ * that gate and attempt that no `gate_turn` has closed, begun less than `GATE_TURN_LIMIT_MS` before `now`. An approval
+ * made meanwhile would let what the turn still changes land after it, unseen.
+ */
+export function gateTurnInFlight(
+  journal: readonly JournalRecord[],
+  node: string,
+  attempt: number,
+  now: number,
+): boolean {
+  let started: number | undefined;
+  for (const record of journal) {
+    if (record.node !== node || record.attempt !== attempt) continue;
+    if (record.event === "gate_turn_started")
+      started = typeof record.ts === "number" ? record.ts : now;
+    else if (record.event === "gate_turn") started = undefined;
+  }
+  return started !== undefined && now - started < GATE_TURN_LIMIT_MS;
 }

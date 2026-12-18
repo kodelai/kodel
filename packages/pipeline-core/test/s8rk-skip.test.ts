@@ -8,6 +8,7 @@ import {
   decide,
   defaultRegistry,
   type Effect,
+  type EngineOptions,
   type JournalRecord,
   type PipelineSpec,
   parsePipeline,
@@ -68,27 +69,45 @@ const skip = (node: string, reason = "flaky, I take it"): RunEvent => ({
   reason,
 });
 
-/** Commands fail while `failing` holds; agents and gates never answer by themselves. */
-function drive(spec: PipelineSpec) {
+/**
+ * Commands fail while `failing` holds and never answer while `silent` holds; a check judged by an agent cannot
+ * judge (`broken`); agents and gates never answer by themselves. `now` is the clock of the next event.
+ */
+function drive(spec: PipelineSpec, options: EngineOptions = {}) {
   let state: RunState | undefined;
   const journal: JournalRecord[] = [];
-  const box = { failing: false };
-  const answer = (effect: Effect): RunEvent | undefined =>
-    effect.type === "run_command"
-      ? {
-          type: "work_finished",
-          node: effect.node,
-          attempt: effect.attempt,
-          passed: !box.failing,
-          reason: box.failing ? "red" : "",
-        }
-      : undefined;
+  const box = { failing: false, silent: false, now: 1_000 };
+  const answer = (effect: Effect): RunEvent | undefined => {
+    if (effect.type === "run_command") {
+      return box.silent
+        ? undefined
+        : {
+            type: "work_finished",
+            node: effect.node,
+            attempt: effect.attempt,
+            passed: !box.failing,
+            reason: box.failing ? "red" : "",
+          };
+    }
+    if (effect.type === "run_check") {
+      return {
+        type: "check_finished",
+        node: effect.node,
+        attempt: effect.attempt,
+        index: effect.index,
+        passed: false,
+        broken: true,
+        reason: "no reviewer",
+      };
+    }
+    return undefined;
+  };
   const send = (first: RunEvent) => {
     const queue = [first];
     let firstResult: ReturnType<typeof decide> | undefined;
     while (queue.length > 0) {
       const event = queue.shift() as RunEvent;
-      const result = decide(spec, state, event, 1_000);
+      const result = decide(spec, state, event, box.now, options);
       firstResult ??= result;
       if (!result.ok) {
         if (event === first) return result;
@@ -362,5 +381,117 @@ describe("s8rk: what stands on a skipped step", () => {
     });
     // A step with no attachment of its own names nothing.
     expect(skipDependents(spec, registry, "build")).toEqual({ attachments: [], readers: [] });
+  });
+});
+
+describe("s8rk: the other pauses", () => {
+  test("s8rk_skip_at_restarts_pause_closes_the_suspended_step", () => {
+    // The command's process went silent and was not restarted (`maxRestarts: 0`): a `restarts` pause.
+    const h = drive(LINE, { staleMs: 100, maxRestarts: 0 });
+    h.box.silent = true;
+    h.must(done("build"));
+    h.box.now += 1_000;
+    h.must({ type: "tick" });
+    expect(h.state.pauses).toEqual([expect.objectContaining({ reason: "restarts", node: "test" })]);
+    h.must(skip("test"));
+    expect(h.state.nodes.test?.status).toBe("skipped");
+    expect(h.state.pauses).toEqual([]);
+    // The suspended work is closed, not issued again.
+    expect(h.state.active).toEqual([expect.objectContaining({ node: "gate", phase: "human" })]);
+    expect(skipped(h.journal)[0]).toMatchObject({ node: "test", attempt: 1, pause: "restarts" });
+  });
+
+  test("s8rk_skip_at_check_broken_pause_closes_the_step", () => {
+    // The reviewer of the step could not judge: a `check_broken` pause, with no round counted.
+    const spec = parsePipeline(
+      yaml([
+        "name: broken",
+        "nodes:",
+        "  - slug: impl",
+        "    kind: agent",
+        "    prompt: do it",
+        "    checks:",
+        "      - kind: agent",
+        "        prompt: review it",
+        "        columns: { severity: { enum: [blocker, minor] }, description: text }",
+        "        fail_when: { severity: [blocker] }",
+        "  - { slug: gate, kind: human, prompt: ok? }",
+        "edges:",
+        "  - { from: impl, to: gate }",
+        "  - { from: gate, to: impl, when: rejected }",
+      ]),
+    );
+    const h = drive(spec);
+    h.must(done("impl"));
+    expect(h.state.pauses).toEqual([
+      expect.objectContaining({ reason: "check_broken", node: "impl" }),
+    ]);
+    h.must(skip("impl"));
+    expect(h.state.nodes.impl?.status).toBe("skipped");
+    expect(h.state.active).toEqual([expect.objectContaining({ node: "gate", phase: "human" })]);
+    expect(skipped(h.journal)[0]).toMatchObject({
+      node: "impl",
+      attempt: 1,
+      pause: "check_broken",
+    });
+  });
+
+  test("s8rk_skip_at_consecutive_pause_drops_the_held_back_fork", () => {
+    // `test` failed once (its limit) and its failure route forks: the fork is held back by the pause. A skip
+    // routes `test` by its success edge instead, and the fork never fires.
+    const spec = parsePipeline(
+      yaml([
+        "name: heads",
+        "nodes:",
+        "  - { slug: build, kind: agent, prompt: build }",
+        "  - { slug: test, kind: command, command: make test, max_consecutive_failures: 1 }",
+        "  - { slug: fixa, kind: agent, prompt: a }",
+        "  - { slug: fixb, kind: agent, prompt: b }",
+        "  - { slug: meet, kind: agent, prompt: meet, join: all }",
+        "  - { slug: gate, kind: human, prompt: ok? }",
+        "edges:",
+        "  - { from: build, to: test }",
+        "  - { from: test, to: gate }",
+        "  - { from: test, to: fixa, when: failed }",
+        "  - { from: test, to: fixb, when: failed }",
+        "  - { from: fixa, to: meet }",
+        "  - { from: fixb, to: meet }",
+        "  - { from: meet, to: test }",
+        "  - { from: gate, to: build, when: rejected }",
+      ]),
+    );
+    const h = drive(spec);
+    h.box.failing = true;
+    h.must(done("build"));
+    expect(h.state.pauses).toEqual([
+      expect.objectContaining({
+        reason: "consecutive",
+        node: "test",
+        blocked: expect.objectContaining({ heads: ["fixa", "fixb"] }),
+      }),
+    ]);
+    h.must(skip("test"));
+    expect(h.state.pauses).toEqual([]);
+    expect(Object.keys(h.state.forks ?? {})).toEqual([]);
+    expect(h.state.active).toEqual([expect.objectContaining({ node: "gate" })]);
+    expect(h.state.nodes.fixa?.attempt ?? 0).toBe(0);
+  });
+
+  test("s8rk_skip_of_a_step_with_an_open_engine_session_needs_the_host_to_clear_it", () => {
+    const h = drive(LINE);
+    h.box.failing = true;
+    h.must(done("build"));
+    h.must(done("build", 2));
+    // As if `test` ran as an engine step whose outcome is unknown: its session record is still open.
+    h.state.engineSession = { node: "test", attempt: 2, visitId: 3, name: "ke-r_skip-3-2" };
+    const refused = h.refused(skip("test"));
+    expect(refused.code).toBe("INVALID_ARGUMENTS");
+    expect(refused.message).toContain("may still run");
+    expect(h.state.nodes.test?.status).not.toBe("skipped");
+    // The host looked it up and found it over: the record goes, and the journal names the session.
+    h.must({ ...skip("test"), engineSession: "cleared" } as RunEvent);
+    expect(h.state.engineSession).toBeUndefined();
+    expect(h.state.nodes.test?.status).toBe("skipped");
+    expect(skipped(h.journal)[0]).toMatchObject({ node: "test", session: "ke-r_skip-3-2" });
   });
 });

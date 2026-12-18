@@ -130,7 +130,9 @@ export async function markSkipStep(
 }
 
 /** The lines that say what stands on the step, for a confirmation: empty when nothing does. */
-export function dependentLines(check: Pick<SkipCheck, "dependents">): string[] {
+export function dependentLines(
+  check: Pick<SkipCheck, "dependents"> & { node?: string; pause?: string },
+): string[] {
   const { attachments, readers } = check.dependents;
   const lines: string[] = [];
   if (attachments.length > 0) {
@@ -139,5 +141,8 @@ export function dependentLines(check: Pick<SkipCheck, "dependents">): string[] {
   for (const reader of readers) {
     lines.push(`"${reader.node}" reads ${reader.reads.join(", ")}.`);
   }
+  // A `stop` pause keeps the run's mark: it stops again after the skipped step.
+  if (check.pause === "stop" && check.node !== undefined)
+    lines.push(`The run stops again after "${check.node}".`);
   return lines;
 }

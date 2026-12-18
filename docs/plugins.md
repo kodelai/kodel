@@ -106,13 +106,25 @@ Its policies (who creates tasks there, who moves them, which start on their own)
   ```
 
   The agent of the step gets `github__pr_get`, `github__pr_open`, `github__pr_update`, `github__pr_push`,
-  `github__ci_status`, `github__ci_logs` and `github__ci_rerun` (explicit tools: given to this step, not to every step).
+  `github__pr_sync_base`, `github__ci_status`, `github__ci_logs` and `github__ci_rerun` (explicit tools: given to this
+  step, not to every step).
   They work on the run's branch of its first working copy only: no merge, no close, no change of base, labels or
   reviewers. `pr_open` and `pr_push` push a clean working copy only; `ci_rerun` runs the failed checks of one commit
   twice at most. The step is closed by the engine's own checks, `pr_current` (the pull request is open into the base
   and points at the run's `HEAD`) and, with `wait_ci`, `ci_green` (CI is green on that commit, with `max_fix_rounds`
   rounds to fix it), never by the agent's word. Settings: `base`, `draft`, `wait_ci`, `max_fix_rounds`, `ci_require`
   (`required` or `all`), `no_ci` (`pass` or `fail`), `language` (of the pull request's text).
+
+  A pull request that conflicts with its base gets no `pull_request` CI on GitHub, and GitHub says whether it merges
+  only some time after a push. Both checks wait for that answer (60 s at most) and, when it does not merge, fail with
+  the conflict, not with "no check ran"; the step's `onFail` puts it first and tells the agent there are no CI logs to
+  read. The agent's sandbox has no GitHub sign-in, so it cannot fetch the base itself: `pr_sync_base` asks the node
+  (`ctx.run.fetchBase`, the `push` permission), which fetches the base branch from the remote it knows, with its own
+  sign-in, in a repository of its own that borrows the run's objects (never through the run's git config, which the
+  agent can write), and copies only the fetched pack into the run's objects. No ref, file or setting of the working
+  copy changes. The tool answers the base's tip, how far behind the branch is and the files a merge will conflict in
+  (`git merge-tree`); the agent merges that commit (`git merge --signoff --no-edit <tip>`), resolves the conflicts,
+  commits and pushes with `pr_push`.
 - **In the run's card**: the plugin's view `pr` (`ui.views`, `placement: run.section`, `block: pull_request`) shows the
   pull requests its tools opened in the run, each with its state (draft, open, merged, closed), its review and its CI
   (passing, running, failing with the failing checks), and links to GitHub. The node reads them from the run's journal
@@ -581,7 +593,8 @@ export default {
 A plugin with `"api": 2` (`docs/plans/plugin_api_design.md` until the guide is written) runs differently:
 
 - **Node 25 or later**, always: an older one refuses to start it and says which Node to install (or to name in
-  `KODEL_NODE`). Its `--permission` has no `--allow-net`, `--allow-child-process`, `--allow-worker`, `--allow-addons`
+  `KODEL_NODE`, the node binary itself: the sandbox shows it even in `~/.local` or of nvm, but not what a shim of
+  asdf, Volta or mise starts). Its `--permission` has no `--allow-net`, `--allow-child-process`, `--allow-worker`, `--allow-addons`
   or `--allow-wasi`: the process has no network, programs, workers or native code, and only the base variables of the
   environment (`PATH`, `HOME`, `LANG`, …; its secrets are options, never variables).
 - **In the node's sandbox**, always (the one of `command` steps, `docs/sandbox.md`), in an area of its own under the

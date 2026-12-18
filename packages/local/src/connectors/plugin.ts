@@ -47,6 +47,7 @@ import { type CallRun, PluginCallError, PluginProcess, permissionsOf } from "../
 import { runInfoOf } from "../plugins/run-access";
 import type { PluginRunContext, PluginRunResolver } from "../plugins/run-context";
 import { RUN_HOST_FEATURES, RunBindings, runHostMethods, runWireOf } from "../plugins/run-host";
+import { toolNamesOf } from "../plugins/step-runner";
 import { PluginStore } from "../plugins/store";
 import { copyTree, hashTree, type InspectedPlugin, inspectPlugin } from "../plugins/tree";
 import { realPath } from "../real-path";
@@ -408,7 +409,7 @@ async function connectApiTwo(
     try {
       const context = await input.runs(ref);
       if (context === undefined) return undefined;
-      const { onToolCall, ...rest } = context;
+      const { onToolCall, engine, ...rest } = context;
       const binding = { ...rest, plugin: input.id, permissions };
       release = bindings.hold(project, binding);
       const wire = runWireOf(await runInfoOf(binding));
@@ -419,6 +420,8 @@ async function connectApiTwo(
           step?.slug !== undefined && step.kind?.startsWith(`${input.id}.`) === true
             ? { ...wire, step: { slug: step.slug, kind: step.kind, settings: step.settings ?? {} } }
             : wire,
+        // `ctx.tool`: the names the run's agent sees the plugin's tools by, as a step's hooks and checks are told (e2e F28).
+        tools: toolNamesOf(manifest, engine),
       };
       return {
         run: { id: ref.id, attempt: ref.attempt, step: ref.step },
@@ -460,7 +463,10 @@ async function connectApiTwo(
       try {
         bound = await bindRun(o.run);
         const runOf = {
-          ...(bound === undefined ? {} : { run: bound.run, ctx: bound.ctx }),
+          // A call with no run is told the names too, as the server serves them (no engine's prefix is known).
+          ...(bound === undefined
+            ? { ctx: { tools: toolNamesOf(manifest, undefined) } }
+            : { run: bound.run, ctx: bound.ctx }),
           effects,
         };
         const start = await startOf();
@@ -730,8 +736,12 @@ export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult>
       ...(sandbox === undefined || v2
         ? {}
         : {
-            wrap: (spawn: { argv: string[]; cwd: string; env: Record<string, string> }) =>
-              sandbox.wrap({ ...spawn, area }),
+            wrap: (spawn: {
+              argv: string[];
+              cwd: string;
+              env: Record<string, string>;
+              programs: readonly string[];
+            }) => sandbox.wrap({ ...spawn, area }),
           }),
     });
     try {

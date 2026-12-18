@@ -22,6 +22,7 @@ import {
 import { chatControls, chatReduce, EMPTY_CHAT } from "@kodel-ai/ui/chat-model";
 import { shortDir, socketSkipReason } from "../../local/test/helpers/socket-env";
 import type { FakeEngineScript } from "../../testkit/src/fake-engine-adapter";
+import { BUILD_TEXT } from "../src/build-info";
 import { CLAUDE_CAPABILITIES } from "../src/claude-sdk";
 import { CODEX_CAPABILITIES } from "../src/codex-worker";
 import { OPENCODE_CAPABILITIES } from "../src/opencode-worker";
@@ -273,6 +274,20 @@ function messagesOf(text: string): { event: string; id?: string; data: unknown }
     })
     .filter((m): m is { event: string; id?: string; data: unknown } => m !== undefined);
 }
+
+describe("f35 an agent on another build of kodel", () => {
+  test("f35_the_window_is_told_a_live_agent_runs_an_older_kodel", async () => {
+    const OLD = "0.1.0-beta.1+0ab12cd34ef5";
+    const viewOf = (over: Partial<WorkerStatus>) =>
+      webAgent(fakeLink({ status: status(over) }).link).agentSession(RUN);
+    expect((await viewOf({ build: OLD }))?.outdated).toBe(OLD);
+    expect((await viewOf({ build: OLD, state: "starting" }))?.outdated).toBe(OLD);
+    // The node's own build, no build named, or an agent that no longer runs: nothing to restart.
+    expect((await viewOf({ build: BUILD_TEXT }))?.outdated).toBeUndefined();
+    expect((await viewOf({}))?.outdated).toBeUndefined();
+    expect((await viewOf({ build: OLD, state: "exited" }))?.outdated).toBeUndefined();
+  });
+});
 
 describe("fhxb the web chat with an agent of worker: sdk", () => {
   test("fhxb_web_chat_streams_interrupts_and_sends", async () => {
