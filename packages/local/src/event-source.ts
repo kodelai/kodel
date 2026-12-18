@@ -196,8 +196,11 @@ export interface EventSourceDeps {
    * consumer is told so once (`not_watching config`).
    */
   stalledOff?: string;
-  /** The build of kodel this reader runs: a live agent started by another one is `worker_outdated` (F35). */
-  build?: string;
+  /**
+   * The build of kodel that serves the project, asked at each look: a live agent started by another one is
+   * `worker_outdated` (F35). Nothing, or `undefined`, compares nothing.
+   */
+  build?: () => Promise<string | undefined>;
   now?: () => number;
   /** The pause before a confirming read. */
   sleep?: (ms: number) => Promise<void>;
@@ -478,6 +481,7 @@ export function createEventSource(deps: EventSourceDeps): EventSource {
         });
       }
       const daemon = await deps.daemon?.(at).catch(() => undefined);
+      const build = await deps.build?.().catch(() => undefined);
       const found = agentFacts(views, {
         sha256: hash.sha256,
         now: at,
@@ -485,7 +489,7 @@ export function createEventSource(deps: EventSourceDeps): EventSource {
         ...(daemon === undefined ? {} : { daemon }),
         quietFrom,
         processesVisible: deps.agents.processesVisible(),
-        ...(deps.build === undefined ? {} : { build: deps.build }),
+        ...(build === undefined ? {} : { build }),
       });
       const off = found.off?.detail ?? blind;
       return {

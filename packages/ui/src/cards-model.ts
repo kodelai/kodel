@@ -388,7 +388,7 @@ const KINDS: Record<string, { label: string; mark: string; tone: string }> = {
   worker_gone: { label: "Agent gone", mark: "✕", tone: "failed" },
   worker_stalled: { label: "Agent stalled", mark: "⋯", tone: "" },
   worker_not_moving: { label: "Agent not moving", mark: "⋯", tone: "" },
-  worker_outdated: { label: "Agent on an older kodel", mark: "↻", tone: "" },
+  worker_outdated: { label: "Agent on another kodel", mark: "↻", tone: "" },
   unreadable: { label: "Can't be read", mark: "?", tone: "failed" },
 };
 

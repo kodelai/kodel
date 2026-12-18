@@ -627,7 +627,7 @@ export interface AgentView {
   state: SessionState | "unknown";
   capabilities: SdkCapabilities;
   /**
-   * The build of kodel (`<version>+<commit>`) a live agent runs, when it is not the node's (F35): it keeps running the
+   * The build of kodel (`<version>+<commit>`) a live agent runs, when it is not the node's, older or newer (F35): it keeps running the
    * program it was started with until it is stopped and started again. Absent for one on the node's build, one that
    * no longer runs, and one whose record names no build.
    */

@@ -65,8 +65,9 @@ export interface AgentFactsOptions extends MonitorHash {
   /** Whether this reader sees the processes of other sessions; a sandbox hides them. */
   processesVisible: boolean;
   /**
-   * The build of kodel this reader runs (`<version>+<commit>`). With it, a live agent whose session was started by
-   * another build is `worker_outdated` (F35); without it, none is.
+   * The build of kodel that serves the project (`<version>+<commit>`): the node's, never that of a reader on its own
+   * build. With it, a live agent whose session was started by another build is `worker_outdated` (F35); without it,
+   * none is.
    */
   build?: string;
 }

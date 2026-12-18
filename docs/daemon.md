@@ -665,9 +665,12 @@ The agents that go on keep running the kodel they were started with, its tools i
 replaced by the one on disk (F35). Each session keeps the build that started it in its status record
 (`<version>+<commit>`; a node run from source is `<version>+dev.<commit>`), and a node on another build says so of
 every live agent of a run: once in its log (`agent kw-… of run … runs kodel …`), in the run's window ("The agent
-runs an older kodel"), and as a `worker_outdated` entry of the inbox and of `kodel monitor` (`docs/mcp-roles.md`).
-Nothing restarts it for the person: a restart is a new conversation of the agent, so the person chooses the moment
-(Stop agent, then Restart agent in the run's window). An agent started before its build was kept is not named.
+runs another kodel"), and as a `worker_outdated` entry of the inbox and of `kodel monitor` (`docs/mcp-roles.md`).
+Every reader compares with the build of the live node, not its own (a manager's server or `kodel monitor` may run
+another build); with no live node nothing is compared. Nothing restarts it for the person: a restart is a new
+conversation of the agent, so the person chooses the moment (Stop agent, then Restart agent in the run's window). An
+agent started before its build was kept is not named. A node run from source names the commit its checkout had when
+it started: edits that are not committed, and a checkout moved under a node that runs on, are not told apart.
 
 A node on a server can also update itself when the person asks from a window. It is off unless its person starts it
 with `--self-update <channel>` (`alpha`, `beta` or `stable`, npm's dist-tags `alpha`, `beta` and `latest`):

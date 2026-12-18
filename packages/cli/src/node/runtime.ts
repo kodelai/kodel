@@ -172,6 +172,7 @@ export async function openProjectRuntime<S extends RuntimeScope>(
               place,
               environment: input.environment,
               launcher: input.launcher,
+              nodeBuild: BUILD_TEXT,
             }),
         }),
   });
