@@ -312,6 +312,24 @@ describe("papi7 checks of a plugin on a step", () => {
     expect("reason" in r && r.reason).toContain("pr_current: push the run's HEAD");
   });
 
+  test("e2e_f27_the_facts_of_a_builtin_check_reach_on_fail", async () => {
+    const facts = { pr: { number: 9, mergeable: false } };
+    const h = harness(
+      (method) => {
+        if (method === "steps.prompt") return { none: true };
+        if (method === "steps.checks") return { value: [{ kind: "pr_current" }] };
+        if (method === "steps.onFail") return { value: "Bring the base in." };
+        return { none: true };
+      },
+      async () => ({ passed: false, reason: "does not merge into main", facts }),
+    );
+    const r = await runStepChecks(h.deps, { ...at, visitAttempts: [1], signal });
+    expect(r).toMatchObject({ passed: false });
+    expect(h.calls.find((c) => c.method === "steps.onFail")?.params.failures).toEqual([
+      { kind: "pr_current", reason: "does not merge into main", facts },
+    ]);
+  });
+
   test("papi7_a_command_of_a_step_runs_as_the_plugins_exec_never_as_an_author_check", async () => {
     const h = harness(
       (method) => {

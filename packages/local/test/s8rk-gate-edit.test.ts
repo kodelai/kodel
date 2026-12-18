@@ -1,15 +1,18 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   defaultHistory,
+  GATE_TURN_LIMIT_MS,
+  gateTurnInFlight,
   type JournalRecord,
+  MAX_OUTDATED_MARKS,
   type PipelineSpec,
   parsePipeline,
 } from "@kodel-ai/pipeline-core";
-import { freshnessSeen, LocalHost, type LocalRun } from "../src";
+import { freshnessSeen, LocalHost, type LocalRun, MemoryIntegrity } from "../src";
 
 // git is slow to start on some systems, and these tests start it many times
 setDefaultTimeout(60_000);
@@ -172,10 +175,46 @@ describe("s8rk the agent's turn at a gate", () => {
     expect(turns[1]?.tree_after).not.toBe(treeBefore);
     expect(await records(host, run, "edited_while_running")).toEqual([]);
 
-    // A gate that no longer waits at that attempt records nothing.
+    // A turn that ends after the gate was decided is recorded all the same, marked late: its edit came after.
     await run.decideHuman("approve", "rejected", "redo");
     await run.recordGateTurn({ node: "approve", attempt: 1, treeBefore });
-    expect(await records(host, run, "gate_turn")).toHaveLength(2);
+    const after = await records(host, run, "gate_turn");
+    expect(after).toHaveLength(3);
+    expect(after[2]).toMatchObject({ node: "approve", attempt: 1, late: true });
+    expect(after[1]).not.toHaveProperty("late");
+  });
+
+  test("s8rk_agent_at_work_on_the_message_holds_an_approval", async () => {
+    const { host, run } = await begin(STEP_THEN_GATE);
+    expect((await run.completeStep("write", 1)).ok).toBe(true);
+    await run.waitForRest(20_000);
+    expect(await run.gateTurnBusy("approve", 1)).toBe(false);
+    expect((await run.startGateTurn("approve", 1)).ok).toBe(true);
+    expect(await records(host, run, "gate_turn_started")).toMatchObject([
+      { node: "approve", attempt: 1 },
+    ]);
+    expect(await run.gateTurnBusy("approve", 1)).toBe(true);
+    // D-21: an agent never approves while the turn on the person's message is not over.
+    const by = { instruction: "approve it" };
+    const held = await run.decideHuman("approve", "approved", undefined, by);
+    expect(held.ok).toBe(false);
+    if (!held.ok) {
+      expect(held.error.code).toBe("GATE_OUTDATED");
+      expect(held.error.message).toContain("still at work");
+    }
+    // The turn's end closes it.
+    await run.recordGateTurn({ node: "approve", attempt: 1, treeBefore: null });
+    expect(await run.gateTurnBusy("approve", 1)).toBe(false);
+    expect((await run.decideHuman("approve", "approved", undefined, by)).ok).toBe(true);
+  });
+
+  test("s8rk_gate_turn_start_stops_counting_after_the_limit", () => {
+    const journal = [
+      { event: "gate_turn_started", node: "approve", attempt: 1, ts: 1_000 },
+    ] as unknown as JournalRecord[];
+    expect(gateTurnInFlight(journal, "approve", 1, 1_000 + GATE_TURN_LIMIT_MS - 1)).toBe(true);
+    expect(gateTurnInFlight(journal, "approve", 1, 1_000 + GATE_TURN_LIMIT_MS)).toBe(false);
+    expect(gateTurnInFlight(journal, "approve", 2, 1_000)).toBe(false);
   });
 
   test("s8rk_edit_at_gate_while_branch_writes", async () => {
@@ -202,5 +241,125 @@ describe("s8rk the agent's turn at a gate", () => {
     });
     expect(edited?.tree_after).toMatch(TREE);
     expect(edited?.tree_after).not.toBe(treeBefore);
+  });
+});
+
+describe("s8rk a repository that git no longer sees", () => {
+  test("s8rk_broken_git_is_unknown_not_no_repo_for_d21", async () => {
+    const { host, run } = await begin(STEP_THEN_GATE);
+    await writeFile(join(dir, "work.txt"), "work\n");
+    expect((await run.completeStep("write", 1)).ok).toBe(true);
+    await run.waitForRest(20_000);
+    expect((await run.freshness()).state).toBe("fresh");
+    // What an agent with a shell could do: move `.git` away, approve, put it back.
+    await rename(join(dir, ".git"), join(dir, ".git-away"));
+    try {
+      const found = await run.freshness();
+      expect(found.state).toBe("unknown");
+      if (found.state !== "no_repo") expect(found.reason).toContain("no longer");
+      const approved = await run.decideHuman("approve", "approved", undefined, {
+        instruction: "approve it",
+      });
+      expect(approved.ok).toBe(false);
+      if (!approved.ok) expect(approved.error.code).toBe("GATE_OUTDATED");
+      expect(await records(host, run, "gate_decided")).toEqual([]);
+    } finally {
+      await rename(join(dir, ".git-away"), join(dir, ".git"));
+    }
+  });
+
+  test("s8rk_a_run_that_never_had_git_stays_no_repo", async () => {
+    await rm(join(dir, ".git"), { recursive: true, force: true });
+    const host = new LocalHost(STEP_THEN_GATE, { root: dir, heartbeatMs: 0 });
+    const { run } = await host.start("t", {
+      history: { ...defaultHistory(), changes: { enabled: false, exclude: [], max_kb: 512 } },
+    });
+    started.push(run);
+    expect((await run.completeStep("write", 1)).ok).toBe(true);
+    await run.waitForRest(20_000);
+    expect((await run.freshness()).state).toBe("no_repo");
+  });
+});
+
+describe("s8rk a decision past a long list of outdated results", () => {
+  test("s8rk_outdated_marks_past_the_limit_are_cut_and_counted", async () => {
+    const { host, run } = await editedAtGate();
+    const many = Array.from({ length: MAX_OUTDATED_MARKS + 5 }, (_, i) => ({
+      node: "write",
+      check_id: `c${i}`,
+    }));
+    const decided = await run.decideHuman(
+      "approve",
+      "approved",
+      "a generated suite",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { outdated: many, freshness: "known" },
+    );
+    expect(decided.ok).toBe(true);
+    const [record] = await records(host, run, "gate_decided");
+    expect(record?.outdated).toHaveLength(MAX_OUTDATED_MARKS);
+    expect(record?.outdated_total).toBe(MAX_OUTDATED_MARKS + 5);
+  });
+});
+
+describe("s8rk a journal changed outside kodel", () => {
+  test("s8rk_forged_settled_tree_does_not_pass_d21", async () => {
+    const integrity = new MemoryIntegrity();
+    const host = new LocalHost(STEP_THEN_GATE, { root: dir, heartbeatMs: 0, integrity });
+    const { run } = await host.start("t", {
+      history: { ...defaultHistory(), changes: { enabled: true, exclude: [], max_kb: 512 } },
+    });
+    started.push(run);
+    await writeFile(join(dir, "work.txt"), "work\n");
+    expect((await run.completeStep("write", 1)).ok).toBe(true);
+    await run.waitForRest(20_000);
+    expect((await run.freshness({ verified: true })).state).toBe("fresh");
+    // The agent edits at the gate, then rewrites the trees its checks ran on to the tree as it is now.
+    await writeFile(join(dir, "work.txt"), "edited at the gate\n");
+    const found = await run.freshness();
+    if (found.state === "no_repo" || found.tree === undefined) throw new Error("no tree");
+    expect(found.state).toBe("outdated");
+    const file = join(host.store.runDir(run.runId), "journal.jsonl");
+    const text = await readFile(file, "utf8");
+    const old = [...new Set(text.match(/"tree":"[0-9a-f]{40}"/g) ?? [])];
+    expect(old.length).toBeGreaterThan(0);
+    let forged = text;
+    for (const t of old) forged = forged.replaceAll(t, `"tree":"${found.tree}"`);
+    await writeFile(file, forged);
+    // Read as it is, the journal says fresh; read as kodel wrote it, it is not believed.
+    expect((await run.freshness()).state).toBe("fresh");
+    const verified = await run.freshness({ verified: true });
+    expect(verified.state).toBe("unknown");
+    if (verified.state !== "no_repo") expect(verified.reason).toContain("not as kodel wrote it");
+    const approved = await run.decideHuman("approve", "approved", undefined, {
+      instruction: "approve it",
+    });
+    expect(approved.ok).toBe(false);
+    if (!approved.ok) expect(approved.error.code).toBe("GATE_OUTDATED");
+    expect(await records(host, run, "gate_decided")).toEqual([]);
+    // The person decides: their approval is not held by the chain.
+    const person = await run.decideHuman("approve", "approved", "checked by hand");
+    expect(person.ok).toBe(true);
+  });
+
+  test("s8rk_journal_chain_follows_every_commit", async () => {
+    const integrity = new MemoryIntegrity();
+    const host = new LocalHost(STEP_THEN_GATE, { root: dir, heartbeatMs: 0, integrity });
+    const { run } = await host.start("t");
+    started.push(run);
+    expect((await run.completeStep("write", 1)).ok).toBe(true);
+    await run.waitForRest(20_000);
+    const chain = await host.store.journalChain(run.runId);
+    expect(integrity.hashes.get(`${run.runId}.journal`)).toBe(chain);
+    // A line appended by hand is not in it.
+    const file = join(host.store.runDir(run.runId), "journal.jsonl");
+    await writeFile(file, `${await readFile(file, "utf8")}${JSON.stringify({ event: "x" })}\n`);
+    expect(
+      await integrity.trusts(`${run.runId}.journal`, await host.store.journalChain(run.runId)),
+    ).toBe(false);
   });
 });

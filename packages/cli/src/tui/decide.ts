@@ -7,7 +7,7 @@
  * hours, so the run is looked at again just before anything is written.
  */
 import type { DecidedVia } from "@kodel-ai/pipeline-core";
-import { gateChangesText, gateOutdatedText, UNCOMMITTED_EDIT } from "../decide-text";
+import { AGENT_BUSY, gateChangesText, gateOutdatedText, UNCOMMITTED_EDIT } from "../decide-text";
 import {
   type CommentsChoice,
   commitGateDecision,
@@ -15,7 +15,7 @@ import {
   DecisionRefused,
   type DecisionRun,
   foreignText,
-  knownOutdated,
+  needsOutdatedReason,
   type PreparedGate,
   type PreparedResume,
   prepareGateDecision,
@@ -135,8 +135,9 @@ export function createDecisionTools(
           : undefined,
         // An approval past outdated results was confirmed with its reason in the window already; what could not be
         // told is said here, and so is an edit that the approved commit does not hold.
-        knownOutdated(prepared.outdated) ? undefined : gateOutdatedText(prepared.outdated),
+        needsOutdatedReason(prepared.outdated) ? undefined : gateOutdatedText(prepared.outdated),
         prepared.uncommitted ? UNCOMMITTED_EDIT : undefined,
+        prepared.busy ? AGENT_BUSY : undefined,
       ].filter((w): w is string => w !== undefined);
       return { ok: true, questions: [`${lead}${first}`, ...rest], warnings };
     } catch (error) {

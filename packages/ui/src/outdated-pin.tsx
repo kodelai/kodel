@@ -25,7 +25,7 @@ export function outdatedName(r: OutdatedResult): string {
   return r.check_id ?? `${r.kind ?? "check"} #${r.index + 1}`;
 }
 
-export function OutdatedPin(props: { detail: GateDetail; onDismiss: () => void }) {
+export function OutdatedChecksPin(props: { detail: GateDetail; onDismiss: () => void }) {
   const list = props.detail.outdated ?? [];
   const n = list.length;
   const shown = list.slice(0, SHOWN);
@@ -34,7 +34,7 @@ export function OutdatedPin(props: { detail: GateDetail; onDismiss: () => void }
   const what =
     files && attachments ? "Files and attachments" : attachments ? "An attachment" : "Files";
   return (
-    <div class="tf-pin" id="tf-pin-outdated">
+    <div class="tf-pin" id="tf-pin-outdated-checks">
       <div class="tf-pin-top">
         <span class="tf-st waiting">!</span>
         <b>

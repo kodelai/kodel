@@ -16,6 +16,8 @@ import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  CONNECTORS_UNAVAILABLE,
+  type ConnectorAccess,
   type JournalRecord,
   KodelError,
   type RedactRule,
@@ -330,6 +332,47 @@ describe("kodel serve on the local host (T-44)", () => {
     expect(starts(w.launcher)).toHaveLength(1);
     expect(w.lines.some((l) => l.startsWith("started:"))).toBe(true);
     expect(w.lines.some((l) => l.startsWith("resumed:"))).toBe(true);
+  });
+
+  test("f35_a_live_agent_of_another_build_is_said_once_and_left_running", async () => {
+    await project();
+    // The records of a kodel started before the node's: the agent goes on with its program.
+    class OlderBuild extends ScriptedLauncher {
+      override async statuses(runIds: readonly string[]): Promise<Map<string, ServeWorkerView>> {
+        const out = await super.statuses(runIds);
+        return new Map(
+          [...out].map(([runId, worker]) => [runId, { ...worker, build: "0.1.0+0ab12cd34ef5" }]),
+        );
+      }
+    }
+    const host = newHost();
+    const launcher = new OlderBuild({ host, now: () => t });
+    const w = await world({ host, launcher, deps: { build: "0.1.1+9f8e7d6c5b4a" } });
+    const key = await w.make("Task A");
+    w.launcher.next.push("silent");
+    await w.daemon.cycle();
+    const runId = await w.runOf(key);
+    tick();
+    await w.daemon.cycle();
+    tick();
+    await w.daemon.cycle();
+    const said = w.lines.filter((l) => l.includes("runs kodel"));
+    expect(said).toEqual([
+      `agent kw-${runId} of run ${runId} runs kodel 0.1.0+0ab12cd34ef5, not this node's 0.1.1+9f8e7d6c5b4a: it goes on with the program it was started with until a person stops it and restarts it (Stop agent, then Restart agent in the run's window)`,
+    ]);
+    // Nothing is stopped or started again for the person.
+    expect(
+      w.launcher.calls.map((c) => c.kind).filter((k) => k !== "preflight" && k !== "statuses"),
+    ).toEqual(["start"]);
+    // A node of the same build, or one that names none, says nothing.
+    resetSaidOncePerProcess();
+    const same = w.newDaemon({ build: "0.1.0+0ab12cd34ef5" });
+    tick();
+    await same.cycle();
+    const none = w.newDaemon({ build: undefined });
+    tick();
+    await none.cycle();
+    expect(w.lines.filter((l) => l.includes("runs kodel"))).toHaveLength(1);
   });
 
   test("t44_mstart_daemon_start_writes_no_origin", async () => {
@@ -1403,6 +1446,52 @@ describe("kodel serve on the local host (T-44)", () => {
       await w.daemon.cycle();
       expect(w.launcher.calls.filter((c) => c.kind === "preflight")).toHaveLength(2);
       w.launcher.preflightResult = { ok: true };
+      tick(60_000);
+      await w.daemon.cycle();
+      expect(starts(w.launcher)).toHaveLength(1);
+    });
+
+    test("e2e_github_f33_a_connector_the_pipeline_cannot_have_stops_the_starts_first", async () => {
+      // The e2e of the GitHub plugin (F33): after an update changed the plugin's code its approval no longer fit, and
+      // the start failed only after the person's yes. The cycle asks first, as often as it asks the engines.
+      await project();
+      const host = newHost();
+      let blocking: ConnectorAccess[] = [
+        {
+          name: "github",
+          status: "untrusted",
+          required: true,
+          tools: [],
+          detail: "the person approves it: kodel connector approve github",
+        },
+      ];
+      let asked = 0;
+      const port: ServeHostPort = {
+        open: (id) => host.open(id),
+        runSummaries: () => host.runSummaries(),
+        list: () => host.list(),
+        taskLink: () => host.taskLink(),
+        start: (input) => host.start(input),
+        withWorkerStartLock: (fn) => host.withWorkerStartLock(fn),
+        blockingConnectors: async () => {
+          asked += 1;
+          return blocking;
+        },
+      };
+      const w = await world({ host, deps: { host: port } });
+      const key = await w.make("Task A");
+      const first = await w.daemon.cycle();
+      noAttempt(w);
+      await noComment(w, key);
+      const view = first.kind === "active" ? first.queue : undefined;
+      expect(view?.why).toContain(CONNECTORS_UNAVAILABLE);
+      expect(view?.why).toContain("github is not trusted");
+      tick();
+      await w.daemon.cycle();
+      // Asked at most once a minute, said once.
+      expect(asked).toBe(1);
+      expect(w.lines.filter((l) => l.includes(CONNECTORS_UNAVAILABLE))).toHaveLength(1);
+      blocking = [];
       tick(60_000);
       await w.daemon.cycle();
       expect(starts(w.launcher)).toHaveLength(1);

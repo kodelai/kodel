@@ -157,6 +157,13 @@ export function createAgentDecider(
           );
         }
       }
+      // D-21 too: what the agent's turn on the person's message still changes would land after the approval.
+      if (approved && (await run.gateTurnBusy?.(node, visit.attempt).catch(() => true))) {
+        return failure(
+          "GATE_OUTDATED",
+          "the agent is still at work on the person's message at this gate; only the person approves before its turn ends (tell them so)",
+        );
+      }
       // What is approved is what the person was told about: the attachments of the waiting answer
       // the agent passed on. A missing fingerprint, or one from before a version was written, is
       // refused with the answer as it is now, so the agent tells the person what is new.

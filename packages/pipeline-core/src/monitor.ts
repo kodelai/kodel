@@ -215,6 +215,12 @@ export const monitorKey = {
     why,
     mark,
   ],
+  /** `build`: the one the session was started by; a later start of the agent is a new session, so a new wait (F35). */
+  worker_outdated: (runId: string, sessionId: string, build: string): KeyPart[] => [
+    runId,
+    sessionId,
+    build,
+  ],
   run_started: (runId: string): KeyPart[] => [runId],
   run_completed: (runId: string): KeyPart[] => [runId],
   run_failed: (runId: string): KeyPart[] => [runId],
@@ -799,6 +805,12 @@ function detailOf(fact: MonitorFact, redact: (text: string) => string): string |
       return `quiet ${count(fact.quiet_s)}s`;
     case "worker_not_moving":
       return `${word(fact.why, redact) ?? "unknown"} ${count(fact.seconds)}s`;
+    case "worker_outdated": {
+      // `<version>+<commit>`: each half a bare word, the `+` kept.
+      const halves =
+        typeof fact.build === "string" ? fact.build.split("+").map((h) => word(h, redact)) : [];
+      return `build ${halves.length > 0 && halves.every((h) => h !== undefined) ? halves.join("+") : "unknown"}`;
+    }
     default:
       return undefined;
   }

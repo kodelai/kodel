@@ -37,6 +37,7 @@ import {
   tasksReadKey,
 } from "./board-model";
 import { BoardStart } from "./board-start";
+import { needsLink } from "./connector-needs";
 import { useClient } from "./context";
 import { useDraft } from "./draft";
 import { Icon } from "./icons";
@@ -827,6 +828,18 @@ function StopBanner(props: {
             </a>
           </>
         ) : null}
+        {props.problem.connectors === undefined ? null : (
+          <>
+            {" "}
+            <a
+              class="ws-stopban-a"
+              id="ws-stop-connectors"
+              href={needsLink(props.problem.connectors, props.project).href}
+            >
+              {needsLink(props.problem.connectors, props.project).label}
+            </a>
+          </>
+        )}
         {props.problem.rules ? (
           <>
             {" "}

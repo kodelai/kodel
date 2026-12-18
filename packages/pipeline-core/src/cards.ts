@@ -60,6 +60,7 @@ export const INBOX_KINDS = [
   "worker_gone",
   "worker_stalled",
   "worker_not_moving",
+  "worker_outdated",
   "unreadable",
   "settings_proposal",
   "intervention",

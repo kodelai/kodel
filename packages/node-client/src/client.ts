@@ -23,6 +23,7 @@ import type {
   CancelAnswer,
   CardSlot,
   ChangesData,
+  CheckOutputView,
   CheckResult,
   CloneResult,
   Comment,
@@ -244,8 +245,31 @@ export function createNodeClient(options: NodeClientOptions) {
   const authHeaders = (): Record<string, string> =>
     auth.kind === "bearer" ? { authorization: `Bearer ${auth.token}` } : {};
 
+  /**
+   * The writes on their way, by what they send. Two clicks in one frame both pass a button's `disabled`, which comes
+   * with the next render: the second identical write gets the first one's answer instead of reaching the node again
+   * (F31 of the GitHub e2e: a start, a stop, a task made twice).
+   */
+  const writing = new Map<string, Promise<unknown>>();
+
   /** `waitMs`: how long a transport that has a limit of its own waits for the answer (`WAIT_HEADER`). */
-  async function call<T>(
+  function call<T>(method: string, path: string, body?: unknown, waitMs?: number): Promise<T> {
+    if (method === "GET") return send<T>(method, path, body, waitMs);
+    let key: string;
+    try {
+      key = JSON.stringify([method, path, body ?? null, waitMs ?? null]);
+    } catch (error) {
+      // Thrown as the call's rejection, as before: a caller's catch sees it.
+      return Promise.reject(error);
+    }
+    const going = writing.get(key);
+    if (going !== undefined) return going as Promise<T>;
+    const sent = send<T>(method, path, body, waitMs).finally(() => writing.delete(key));
+    writing.set(key, sent);
+    return sent;
+  }
+
+  async function send<T>(
     method: string,
     path: string,
     body?: unknown,
@@ -1204,6 +1228,21 @@ export function createNodeClient(options: NodeClientOptions) {
      */
     runFeed: (id: string, project?: string) =>
       call<RunFeedAnswer>("GET", `${run(id, project)}/feed`),
+    /**
+     * All one check of a step printed (`CheckItem.output`): `index` is the check's place (`CheckItem.index`), or
+     * `command` for a command step's own command.
+     */
+    checkOutput: (
+      id: string,
+      node: string,
+      attempt: number,
+      index: number | "command",
+      project?: string,
+    ) =>
+      call<{ output: CheckOutputView }>(
+        "GET",
+        `${run(id, project)}/checks/${encodeURIComponent(node)}/${attempt}/${index}/output`,
+      ).then((r) => r.output),
     /**
      * The run's feed as it goes on from `from` (the answer's `cursor`): the frames of `RunFeedStreamEvent`, by their
      * event name (`run`, `events`, `turns`, `delta`, `reset`, `end`), each with its JSON as the data.

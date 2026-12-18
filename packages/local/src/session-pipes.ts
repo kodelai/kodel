@@ -14,6 +14,7 @@ import { join } from "node:path";
 import {
   type Attachable,
   type AttachStream,
+  BUILD_TEXT_PATTERN,
   type ByeMessage,
   type CardNote,
   type CardShow,
@@ -148,6 +149,7 @@ export interface PipesAdapterOptions {
   graceMs?: number;
   bootTimeoutMs?: number;
   pollMs?: number;
+  /** The build of kodel that starts the sessions, kept in each one's status record (F35). */
   build?: string;
   baseEnv?: Record<string, string | undefined>;
   /** Project redaction rules; one with a function cannot reach the holder and ends the session `rules_unknown`. */
@@ -665,6 +667,9 @@ export class PipesSessionAdapter implements SessionAdapter {
     const recorded = readStatus(dir);
     if (typeof recorded !== "string" && recorded.lastOutputAt !== undefined) {
       status.lastOutputAt = recorded.lastOutputAt;
+    }
+    if (typeof recorded !== "string" && BUILD_TEXT_PATTERN.test(recorded.build ?? "")) {
+      status.build = recorded.build;
     }
     if (group !== undefined && isTerminalState(status.state)) {
       status.group = group;
