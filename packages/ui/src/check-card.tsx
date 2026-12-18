@@ -1,3 +1,4 @@
+/** @jsxImportSource preact */
 /**
  * The card of a check (TASK-S8RK, step 0): one component for every place a check is shown, the checks of an agent's
  * step, a command step, and the step page. A row says the state, what is checked and how long it took; open, it
