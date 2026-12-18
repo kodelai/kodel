@@ -167,6 +167,8 @@ export interface RunStep {
   check?: StepCheck;
   /** The checks of this attempt, in their order; for a command step, its command first. */
   checks?: CheckItem[];
+  /** F2: the stage of the step, where the pipeline declares stages. */
+  stage?: string;
   /** A `control` node that changed the task's status (names, not ids). */
   statusChange?: { from?: string; to?: string; noop?: boolean };
   /** The instruction of the step for the agent. */
@@ -223,6 +225,8 @@ export interface RunView {
    * last, in the order of the spec. So a step that ran twice, with a gate sending it back between, shows twice.
    */
   steps: RunStep[];
+  /** F2: the stages of the pipeline, in their order, where it declares them; a step names its own (`stage`). */
+  stages?: { id: string; name?: string; owner: string[] }[];
 }
 
 /** A gate that waits for a person's decision. */

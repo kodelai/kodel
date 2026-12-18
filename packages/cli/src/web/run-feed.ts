@@ -25,7 +25,7 @@ import type {
   SessionAdapter,
   SessionEvent,
 } from "@kodel-ai/pipeline-core";
-import { deciderWords } from "@kodel-ai/pipeline-core";
+import { deciderWords, ownersOf, stageOf, stagesOf } from "@kodel-ai/pipeline-core";
 import { agentStoppedAt, idleSinceOf, stepEnteredAt } from "@kodel-ai/pipeline-core/serve";
 import {
   type CheckItem,
@@ -770,7 +770,8 @@ function specSnapshot(
         slug: n.slug,
         ...(n.name === undefined ? {} : { name: n.name }),
         type,
-        ...(type === "human" ? { human: { roles: [], prompt } } : {}),
+        ...(type === "human" ? { human: { roles: ownersOf(spec, n.slug), prompt } } : {}),
+        ...(spec.stages === undefined ? {} : { stage: stageOf(spec, n.slug) }),
         ...(n.timeout === undefined ? {} : { timeout: { seconds: n.timeout } }),
       };
     }),
@@ -780,6 +781,7 @@ function specSnapshot(
       to: e.to,
       when: e.when,
     })),
+    ...(spec.stages === undefined ? {} : { stages: stagesOf(spec) }),
   };
 }
 
@@ -879,7 +881,7 @@ function rowOf(
     type === "human"
       ? {
           kind: "human",
-          roles: [],
+          roles: ownersOf(input.spec, a.node),
           decided_by: a.decision ? a.decision.by : null,
         }
       : type === "check"

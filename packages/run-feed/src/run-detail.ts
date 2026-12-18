@@ -96,6 +96,8 @@ export interface RunSpecNode {
   title?: string;
   type?: RunNodeType;
   human?: { roles?: string[]; prompt?: string };
+  /** F2: the stage of the step, where the pipeline declares stages. */
+  stage?: string;
   [k: string]: unknown;
 }
 
@@ -110,6 +112,8 @@ export interface RunSpecEdge {
 export interface RunSpecSnapshot {
   nodes?: RunSpecNode[];
   edges?: RunSpecEdge[];
+  /** F2: the stages of the pipeline, in their order, each with the roles that own it. */
+  stages?: { id: string; name?: string; owner?: string[] }[];
   [k: string]: unknown;
 }
 
@@ -616,6 +620,10 @@ export function detailToRunView(detail: RunDetail, ctx: RunContext): RunView {
   if (inputs) {
     for (const x of [...started, ...notStarted]) x.step.inputs = inputs.get(x.step.slug) ?? [];
   }
+  for (const x of [...started, ...notStarted]) {
+    const stage = specs.get(x.step.slug)?.stage;
+    if (typeof stage === "string") x.step.stage = stage;
+  }
   started.sort((a, b) => a.at - b.at || a.rank - b.rank || a.step.attempt - b.step.attempt);
   notStarted.sort((a, b) => a.rank - b.rank || a.step.attempt - b.step.attempt);
   const view: RunView = {
@@ -627,6 +635,14 @@ export function detailToRunView(detail: RunDetail, ctx: RunContext): RunView {
   };
   if (ctx.taskKey) view.taskKey = ctx.taskKey;
   if (ctx.projectKey) view.projectKey = ctx.projectKey;
+  const stages = detail.spec_snapshot?.stages;
+  if (stages !== undefined && stages.length > 0) {
+    view.stages = stages.map((s) => ({
+      id: s.id,
+      ...(s.name === undefined ? {} : { name: s.name }),
+      owner: s.owner ?? [],
+    }));
+  }
   if (detail.started_at) view.startedAt = detail.started_at;
   if (detail.ended_at && view.status !== "running") view.endedAt = detail.ended_at;
   return view;

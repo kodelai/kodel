@@ -2294,6 +2294,9 @@ export interface PipelineNodeSpec {
   join?: "all";
   /** The labels it ends with on success and on a failure. */
   emits: { success: string[]; failure: string[] };
+  /** F2: its stage, when the pipeline declares stages, and its own owner, when it names one. */
+  stage?: string;
+  owner?: string[];
 }
 
 export interface PipelineEdgeSpec {
@@ -2310,6 +2313,13 @@ export interface PipelineSpecView {
   entry: string;
   nodes: PipelineNodeSpec[];
   edges: PipelineEdgeSpec[];
+  /**
+   * F2, where the pipeline names them: its owner, its stages (each with the owner it is given, its own or the
+   * pipeline's), and the edges between stages (the hand-offs and the ways back) the diagram draws apart.
+   */
+  owner?: string[];
+  stages?: { id: string; name?: string; owner: string[] }[];
+  handoffs?: PipelineEdgeSpec[];
 }
 
 /** How one step fared over the runs of the pipeline's present definition. */
