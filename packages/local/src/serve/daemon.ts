@@ -412,6 +412,11 @@ export interface ServeDaemonDeps {
   log: (line: string) => void;
   /** This build's version, for the caller of a start. */
   version: string;
+  /**
+   * This build as one text (`<version>+<commit>`): a live agent of a run that another build started is said once in
+   * the log (F35). Without it nothing is said.
+   */
+  build?: string;
   /** The project's redaction rules, for log lines and comments. */
   rules?: RedactRule[];
   /**
@@ -787,6 +792,30 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
   const sayOncePerProcess = (storeRoot: string, line: string) =>
     sayOncePerProcessWith(say, storeRoot, line);
   const caller: Caller = { name: CALLER, version: deps.version };
+  /**
+   * A live agent that another build started keeps running that build, kodel's tools included (F35): said once per
+   * session by this daemon, never acted on. The person restarts it when it suits the run.
+   */
+  const saidOutdated = new Set<string>();
+  const sayOutdated = (runs: readonly ServeRunView[]) => {
+    if (deps.build === undefined) return;
+    for (const run of runs) {
+      const worker = run.worker;
+      if (
+        worker === undefined ||
+        worker.build === undefined ||
+        worker.build === deps.build ||
+        (worker.state !== "running" && worker.state !== "starting")
+      ) {
+        continue;
+      }
+      if (saidOutdated.has(worker.id)) continue;
+      saidOutdated.add(worker.id);
+      say(
+        `agent ${worker.name} of run ${run.runId} runs kodel ${worker.build}, not this node's ${deps.build}: it goes on with the program it was started with until a person stops it and restarts it (Stop agent, then Restart agent in the run's window)`,
+      );
+    }
+  };
   const started = now();
   const slots =
     deps.slots ??
@@ -1824,6 +1853,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       );
     }
     sayOnChange("records", undefined);
+    sayOutdated(input.runs);
     const { plan, rules: placedRules, grant } = placed;
     memory = plan.memory;
     runPlaces = placedRules.max_workers;

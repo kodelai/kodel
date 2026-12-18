@@ -1224,6 +1224,40 @@ function IdlePin(props: { step: RunStep; reason: string | undefined }) {
 }
 
 /**
+ * A live agent that another kodel than the node's started (F35): it goes on with that program, kodel's tools included, until it is
+ * stopped and started again. The person picks the moment: Stop agent here, then Restart agent on the pin that follows.
+ */
+function OutdatedPin(props: {
+  project: string;
+  runId: string;
+  build: string;
+  canStop: boolean;
+  notify: Notify;
+}) {
+  return (
+    <div class="tf-pin" id="tf-pin-outdated">
+      <div class="tf-pin-top">
+        <span class="tf-st waiting">↻</span>
+        <b>The agent runs another kodel</b>
+        <span class="ws-faint tf-mono">{props.build}</span>
+      </div>
+      <div class="tf-pin-why">
+        It goes on with the kodel it was started with, not this node's. To use this node's, stop it
+        and press Restart agent: it starts again in a new conversation, at the step the run is at.
+      </div>
+      <div class="tf-pin-acts">
+        <StopAgent
+          project={props.project}
+          runId={props.runId}
+          allowed={props.canStop}
+          notify={props.notify}
+        />
+      </div>
+    </div>
+  );
+}
+
+/**
  * A run that stopped and waits for the person to go on: why, as the engine says it, and Resume, the same decision as
  * `kodel resume` (asked first, then confirmed).
  */
@@ -2019,6 +2053,18 @@ export function RunPanel(props: {
               </span>
             </>
           ) : null}
+          {live && agent?.outdated !== undefined ? (
+            <>
+              <span>Kodel</span>
+              <span
+                id="tf-agent-outdated"
+                title="The agent goes on with the kodel it was started with"
+              >
+                <span class="tf-mono">{agent.outdated}</span>, not this node's. Stop and restart the
+                agent to use this node's.
+              </span>
+            </>
+          ) : null}
           {run.startedAt ? (
             <>
               <span>Started</span>
@@ -2563,9 +2609,18 @@ export function TaskFeedScreen(props: {
               ) : null}
             </AgentPin>
           ) : idle ? (
+            // What waits for the person comes first; the panel still says which kodel the agent runs.
             <IdlePin
               step={idle}
               reason={run ? stopReasonOf(cardLog(run, view, idle), view.bodies) : undefined}
+            />
+          ) : agentLive && agent?.outdated !== undefined ? (
+            <OutdatedPin
+              project={project}
+              runId={runId}
+              build={agent.outdated}
+              canStop={me.canStopAgent === true}
+              notify={data.notify}
             />
           ) : null}
           <PromptBox

@@ -334,6 +334,47 @@ describe("kodel serve on the local host (T-44)", () => {
     expect(w.lines.some((l) => l.startsWith("resumed:"))).toBe(true);
   });
 
+  test("f35_a_live_agent_of_another_build_is_said_once_and_left_running", async () => {
+    await project();
+    // The records of a kodel started before the node's: the agent goes on with its program.
+    class OlderBuild extends ScriptedLauncher {
+      override async statuses(runIds: readonly string[]): Promise<Map<string, ServeWorkerView>> {
+        const out = await super.statuses(runIds);
+        return new Map(
+          [...out].map(([runId, worker]) => [runId, { ...worker, build: "0.1.0+0ab12cd34ef5" }]),
+        );
+      }
+    }
+    const host = newHost();
+    const launcher = new OlderBuild({ host, now: () => t });
+    const w = await world({ host, launcher, deps: { build: "0.1.1+9f8e7d6c5b4a" } });
+    const key = await w.make("Task A");
+    w.launcher.next.push("silent");
+    await w.daemon.cycle();
+    const runId = await w.runOf(key);
+    tick();
+    await w.daemon.cycle();
+    tick();
+    await w.daemon.cycle();
+    const said = w.lines.filter((l) => l.includes("runs kodel"));
+    expect(said).toEqual([
+      `agent kw-${runId} of run ${runId} runs kodel 0.1.0+0ab12cd34ef5, not this node's 0.1.1+9f8e7d6c5b4a: it goes on with the program it was started with until a person stops it and restarts it (Stop agent, then Restart agent in the run's window)`,
+    ]);
+    // Nothing is stopped or started again for the person.
+    expect(
+      w.launcher.calls.map((c) => c.kind).filter((k) => k !== "preflight" && k !== "statuses"),
+    ).toEqual(["start"]);
+    // A node of the same build, or one that names none, says nothing.
+    resetSaidOncePerProcess();
+    const same = w.newDaemon({ build: "0.1.0+0ab12cd34ef5" });
+    tick();
+    await same.cycle();
+    const none = w.newDaemon({ build: undefined });
+    tick();
+    await none.cycle();
+    expect(w.lines.filter((l) => l.includes("runs kodel"))).toHaveLength(1);
+  });
+
   test("t44_mstart_daemon_start_writes_no_origin", async () => {
     // The daemon's starts are "not one of the paths that name an origin": no field in the journal, and no
     // `startedBy` for the session record.

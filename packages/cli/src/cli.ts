@@ -114,7 +114,7 @@ import {
   pipesAdapter,
   registerAgentCommands,
 } from "./agent-commands";
-import { BUILD } from "./build-info";
+import { BUILD, BUILD_TEXT } from "./build-info";
 import {
   type CancelInput,
   type CancelPorts,
@@ -2903,7 +2903,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           void appendAudit(`${new Date().toISOString()} ${plain(line)}`);
         };
         const started = Date.now();
-        const build = `${BUILD.version}+${BUILD.commit}`;
+        const build = BUILD_TEXT;
         let url = "";
         // The host and its executor in this process: the queue shares the executor's places out to the projects,
         // and every start and stop of an agent of a project goes through the executor.
