@@ -10,20 +10,30 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  type CatalogEntry,
   type CheckRun,
   KodelError,
+  type PipelineSpec,
   type ProcessSandbox,
   type PullRequest,
+  type RunStatus,
   SANDBOX_CAPABILITIES,
 } from "@kodel-ai/pipeline-core";
 import type { PluginPermissions } from "@kodel-ai/pipeline-core/plugins";
 import {
   codeHostRunner,
+  connectToolsPlugin,
   ensureProjectIdentity,
+  inspectToolsPlugin,
   type OpenedCodeHost,
+  type PluginProcessPool,
+  pluginConfigHash,
   type RunHostContext,
 } from "../src";
+import type { PluginProcess, PluginProcessOptions } from "../src/plugins/process";
 import { callRun, type RunBinding } from "../src/plugins/run-access";
+import { localPluginRuns } from "../src/plugins/run-context";
+import { RunBindings } from "../src/plugins/run-host";
 import { fetchBaseInto } from "../src/upstream";
 
 const dirs: string[] = [];
@@ -424,5 +434,151 @@ describe("e2e F28 the node brings the base into a run's branch", () => {
     expect(() => git(repo.dir, "cat-file", "-t", tip)).toThrow();
     // Nothing of the token is left in the run's repository.
     expect(git(repo.dir, "config", "--list", "--local")).not.toContain("ghs_not_a_real_token");
+  });
+});
+
+// The binding of an agent's tool call is made by the server's resolver (`localPluginRuns`), not by the run's own
+// plugin steps: the base branch must come through it too (F28 live, run r_0mxsp0eri_t93t).
+describe("e2e F28 an agent's tool call on the step reaches the base", () => {
+  beforeEach(() => {
+    repo = makeRepo();
+    boxed = [];
+  });
+
+  /** A plugin's connection (a stand-in for github, whose id is kodel's) on a run whose state is `state`, with the tool `sync` calling `method`. */
+  async function connection(
+    state: { status: RunStatus; baseBranch?: string },
+    method: string,
+    branch = "kodel/run-1",
+  ) {
+    const folder = mkdtempSync(join(tmpdir(), "kodel-f28-plugin-"));
+    dirs.push(folder);
+    writeFileSync(
+      join(folder, "kodel-plugin.json"),
+      JSON.stringify({
+        id: "hub",
+        version: "0.1.0",
+        api: 2,
+        entry: "plugin.mjs",
+        permissions: { read: ["**"], push: { workflows: false } },
+        tools: [{ name: "sync", description: "Sync.", input: { type: "object", properties: {} } }],
+      }),
+    );
+    writeFileSync(join(folder, "plugin.mjs"), "export default {};\n");
+    const stateBase = mkdtempSync(join(tmpdir(), "kodel-f28-state-"));
+    dirs.push(stateBase);
+    const entry: CatalogEntry = { transport: { kind: "plugin", from: folder, options: {} } };
+    if (entry.transport.kind !== "plugin") throw new Error("not a plugin");
+    const inspected = await inspectToolsPlugin("hub", entry.transport, stateBase);
+    const answers: unknown[] = [];
+    // The process is never started (api 2 needs Node 25): a stand-in answers the tool by calling the node's method as
+    // the plugin's process would, with the call's binding.
+    const pool = {
+      use: async <T>(
+        _key: unknown,
+        make: () => PluginProcess,
+        work: (proc: PluginProcess) => Promise<T>,
+      ): Promise<T> => {
+        const options = (make() as unknown as { o: PluginProcessOptions }).o;
+        const host = options.hostMethods?.[method];
+        const proc = {
+          call: async (_m: string, _p: unknown, opts: Parameters<PluginProcess["call"]>[2]) => {
+            if (opts.run !== undefined && host !== undefined) {
+              answers.push(
+                await host(
+                  {},
+                  {
+                    id: "c_1",
+                    plugin: "hub",
+                    project: "p",
+                    run: opts.run,
+                    signal: new AbortController().signal,
+                  },
+                ).catch((e: KodelError) => e),
+              );
+            }
+            return { content: [{ type: "text", text: "done" }] };
+          },
+        } as unknown as PluginProcess;
+        return work(proc);
+      },
+    } as unknown as PluginProcessPool;
+    const spec = { nodes: [{ slug: "pr", push: true }] } as unknown as PipelineSpec;
+    const runs = localPluginRuns({
+      run: {
+        runId: "r-1",
+        pinnedPipeline: async () => ({ spec }),
+        state: async () => state,
+        pluginRun: async () => ({
+          cwd: repo.dir,
+          repos: [{ name: "app", dir: repo.dir, branch, base: repo.base, remote: repo.remote }],
+        }),
+      },
+      open: async () => [{ slug: "pr", attempt: 1 }],
+      base: stateBase,
+      env: {},
+      sandbox: () => box,
+    });
+    const plugin = await connectToolsPlugin({
+      id: "hub",
+      entry,
+      base: stateBase,
+      approved: pluginConfigHash(entry, inspected),
+      secrets: async () => ({}),
+      project: "p",
+      sandbox: () => box,
+      pool,
+      runBindings: new RunBindings(),
+      runs,
+    });
+    await plugin.callTool(
+      "sync",
+      {},
+      {
+        signal: AbortSignal.timeout(30_000),
+        timeoutMs: 30_000,
+        run: { id: "r-1", attempt: 1, step: "pr" },
+      },
+    );
+    await plugin.close();
+    return answers;
+  }
+
+  test("e2e_f28_an_agents_tool_call_fetches_the_base_branch_of_the_runs_state", async () => {
+    const tip = baseMoves("docs/a.md", "one\nupstream two\nthree\n");
+    const answers = await connection(
+      { status: "running", baseBranch: "main" },
+      "host.run.fetchBase",
+    );
+    expect(answers).toEqual([
+      { branch: "main", tip, merged: false, behind: 1, conflicts: ["docs/a.md"] },
+    ]);
+    expect(git(repo.dir, "cat-file", "-t", tip)).toBe("commit");
+  });
+
+  test("e2e_f28_a_run_whose_state_names_no_base_branch_is_still_refused", async () => {
+    baseMoves("docs/a.md", "one\nupstream two\nthree\n");
+    const [answer] = await connection({ status: "running" }, "host.run.fetchBase");
+    expect(answer).toBeInstanceOf(KodelError);
+    expect((answer as KodelError).code).toBe("PLUGIN_PERMISSION_DENIED");
+    expect((answer as KodelError).message).toContain("knows no base branch");
+    expect(boxed).toEqual([]);
+  });
+
+  test("e2e_f28_an_agents_push_to_the_base_branch_of_the_runs_state_is_refused", async () => {
+    // A run whose branch is its base, on a remote with no HEAD: only the run's base branch makes the push forbidden.
+    git(repo.dir, "remote", "set-head", "origin", "--delete");
+    git(repo.dir, "checkout", "-q", "main");
+    const before = git(repo.remote, "rev-parse", "main");
+    git(repo.dir, "commit", "-q", "--allow-empty", "-m", "on the base");
+    const [answer] = await connection(
+      { status: "running", baseBranch: "main" },
+      "host.run.push",
+      "main",
+    );
+    expect(answer).toBeInstanceOf(KodelError);
+    expect((answer as KodelError).code).toBe("PLUGIN_PERMISSION_DENIED");
+    expect((answer as KodelError).message).toContain("the base of the run's work");
+    expect(git(repo.remote, "rev-parse", "main")).toBe(before);
   });
 });
