@@ -16,6 +16,7 @@ const INBOX_WORDS: Record<string, string> = {
   worker_gone: "its agent is gone",
   worker_stalled: "its agent has stalled",
   worker_not_moving: "its agent is not moving",
+  worker_outdated: "its agent runs an older kodel",
   unreadable: "cannot be read",
 };
 

@@ -196,6 +196,8 @@ export interface EventSourceDeps {
    * consumer is told so once (`not_watching config`).
    */
   stalledOff?: string;
+  /** The build of kodel this reader runs: a live agent started by another one is `worker_outdated` (F35). */
+  build?: string;
   now?: () => number;
   /** The pause before a confirming read. */
   sleep?: (ms: number) => Promise<void>;
@@ -483,6 +485,7 @@ export function createEventSource(deps: EventSourceDeps): EventSource {
         ...(daemon === undefined ? {} : { daemon }),
         quietFrom,
         processesVisible: deps.agents.processesVisible(),
+        ...(deps.build === undefined ? {} : { build: deps.build }),
       });
       const off = found.off?.detail ?? blind;
       return {

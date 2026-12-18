@@ -626,6 +626,12 @@ export interface AgentView {
   /** `running` while its holder lives; any other state shows the feed it kept. */
   state: SessionState | "unknown";
   capabilities: SdkCapabilities;
+  /**
+   * The build of kodel (`<version>+<commit>`) a live agent runs, when it is not the node's (F35): it keeps running the
+   * program it was started with until it is stopped and started again. Absent for one on the node's build, one that
+   * no longer runs, and one whose record names no build.
+   */
+  outdated?: string;
 }
 
 // A session a person started by hand, with no run (the web UI's Worker mode).
@@ -1837,6 +1843,8 @@ export interface InboxView {
   command?: string;
   /** Why an agent is not moving (`worker_not_moving`): `agent_stopped` (its turn ended at its step) waits for the person. */
   why?: string;
+  /** The build of kodel a live agent runs (`worker_outdated`), when it is not the node's. */
+  build?: string;
 }
 
 /**

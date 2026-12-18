@@ -52,6 +52,7 @@ import {
 } from "@kodel-ai/pipeline-core";
 import type { ServeWorkerView } from "@kodel-ai/pipeline-core/serve";
 import { pipesAdapter } from "./agent-commands";
+import { BUILD_TEXT } from "./build-info";
 import { serveWorkerOf } from "./worker-factory";
 import { workerRunOf } from "./worker-launcher";
 import { workerStatusOf } from "./worker-launcher-session";
@@ -466,6 +467,7 @@ export async function openMonitorSource(input: {
     daemon: serveDaemonOf(servePlace({ base, root })),
     stalledAfterS: stalled.afterS,
     ...(stalled.off === undefined ? {} : { stalledOff: stalled.off }),
+    build: BUILD_TEXT,
     ...(input.now === undefined ? {} : { now: input.now }),
     watch: {
       runsRoot: input.place.runsRoot,

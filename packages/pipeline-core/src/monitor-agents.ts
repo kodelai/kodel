@@ -1,5 +1,5 @@
 /**
- * The facts about the background agents of the runs (TASK-VAKC): gone, stalled, not moving. The rules
+ * The facts about the background agents of the runs (TASK-VAKC): gone, stalled, not moving, on another build. The rules
  * are the daemon's (`serve/plan.ts`), asked by a reader that acts on nothing: the event source and the
  * inbox say the same of a project no daemon looks at.
  */
@@ -64,6 +64,11 @@ export interface AgentFactsOptions extends MonitorHash {
   quietFrom?: number;
   /** Whether this reader sees the processes of other sessions; a sandbox hides them. */
   processesVisible: boolean;
+  /**
+   * The build of kodel this reader runs (`<version>+<commit>`). With it, a live agent whose session was started by
+   * another build is `worker_outdated` (F35); without it, none is.
+   */
+  build?: string;
 }
 
 export interface AgentFacts {
@@ -75,6 +80,8 @@ export interface AgentFacts {
 
 const GONE_NOTE =
   "the run is open and has no agent: any agent of the project continues it, or kodel daemon resumes it after a decision";
+const OUTDATED_NOTE =
+  "the agent runs the kodel it was started with, not this one: stop it and press Restart agent in the run's window to go on with this one";
 const GONE_REASONS = ["lost", "killed", "exited", "not_started"];
 
 const isOpen = (run: ServeRunView) => run.status === "running" || run.status === "paused";
@@ -170,6 +177,32 @@ export function agentFacts(views: readonly AgentRunView[], options: AgentFactsOp
     }
 
     if (worker === undefined || worker.state === "unknown") continue;
+
+    // A live agent started by another kodel keeps running the program it was started with, whatever was installed
+    // since: the person restarts it at a moment of their choosing, nothing does it for them.
+    if (
+      options.build !== undefined &&
+      worker.build !== undefined &&
+      worker.build !== options.build &&
+      (worker.state === "running" || worker.state === "starting")
+    ) {
+      add({
+        kind: "worker_outdated",
+        id: factId(
+          "worker_outdated",
+          monitorKey.worker_outdated(run.runId, worker.id, worker.build),
+          options,
+        ),
+        ...head,
+        worker: worker.name,
+        build: worker.build,
+        current: options.build,
+        command: `kodel agent stop ${worker.id}`,
+        note: OUTDATED_NOTE,
+        at: iso(worker.started),
+        part: "agents",
+      });
+    }
 
     const stalled = stalledWorker(run, {
       now,

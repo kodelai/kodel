@@ -89,6 +89,7 @@ export function inboxText(entry: InboxView): string {
     worker_gone: "Agent gone",
     worker_stalled: "Agent stalled",
     worker_not_moving: "Agent not moving",
+    worker_outdated: "Agent on an older kodel",
     unreadable: "Can't be read",
     node_serving: "Agents start here",
   };

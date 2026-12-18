@@ -43,6 +43,7 @@ import type { HostQueue, InboxItem, SessionListEntry } from "@kodel-ai/pipeline-
 import { DEFAULT_RUN_AGENTS, type RegistryEntry } from "@kodel-ai/pipeline-core/node";
 import type { ServeMemory } from "@kodel-ai/pipeline-core/serve";
 import { servePlaces } from "@kodel-ai/pipeline-core/serve";
+import { BUILD_TEXT } from "../build-info";
 import { liveHandSessions } from "../host-limits";
 import { handSessionOccupants } from "../manager-workspaces";
 import { openMonitorSource } from "../monitor-command";
@@ -273,6 +274,7 @@ export async function openProjectRuntime<S extends RuntimeScope>(
         record,
         log: input.log,
         version: input.version,
+        build: BUILD_TEXT,
         ...(memory === undefined ? {} : { memory }),
       });
     },
