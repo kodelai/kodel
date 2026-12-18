@@ -6814,6 +6814,51 @@ button.tf-art:hover {
   position: relative;
   margin: 8px 24px 30px;
 }
+.pl-stage {
+  position: absolute;
+  left: 0;
+  right: -22px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ws-sunk) 70%, transparent);
+}
+.pl-stage.alt {
+  background: color-mix(in srgb, var(--ws-line-2) 35%, transparent);
+}
+.pl-stage-name {
+  position: absolute;
+  right: 3px;
+  top: 6px;
+  bottom: 4px;
+  width: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  writing-mode: vertical-rl;
+  text-align: left;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ws-muted);
+  white-space: nowrap;
+}
+.pl-stagerow {
+  display: flex;
+  gap: 16px;
+  padding: 4px 0 8px;
+  font-size: 13px;
+  color: var(--ws-muted);
+}
+.pl-stagerow b {
+  color: var(--ws-ink);
+  font-weight: 600;
+}
+.pl-lgstages {
+  gap: 12px;
+  padding-right: 16px;
+  border-right: 1px solid var(--ws-line-2);
+}
+.pl-lgstage b {
+  color: var(--ws-ink);
+  font-weight: 600;
+}
 .pl-svg {
   position: absolute;
   inset: 0;
@@ -7133,6 +7178,11 @@ button.tf-art:hover {
   font-size: 12px;
   padding: 1px 8px;
   font-family: var(--mono);
+}
+.pl-select.wide {
+  width: 100%;
+  padding: 5px 9px;
+  font-size: 13px;
 }
 .pl-select.changed {
   border-color: color-mix(in srgb, var(--ws-run) 60%, transparent);
