@@ -4,15 +4,21 @@
  * (with `edited_while_running` when another branch of a fork was at work and the tree changed). What the turn changed
  * is what the gate then shows as outdated; the record is the run's history of it, and what the report counts.
  *
- * The watch lives in the node's process: a node that stops while the turn runs records nothing, and the gate still
- * shows what is outdated, since that is read from the files, not from this record.
+ * Before the message goes it records `gate_turn_started`: until the turn's `gate_turn`, a decision at the gate knows
+ * the agent is still at work on it (a person is asked once more, an agent is refused). Every way the watch ends closes
+ * it with a `gate_turn`, a message that did not go included. The watch lives in the node's process: a node that stops
+ * while the turn runs records no end, and the start then stops counting after `GATE_TURN_LIMIT_MS`; the gate still
+ * shows what is outdated, since that is read from the files, not from these records.
  */
-import type {
-  Decision,
-  GateTurnUsage,
-  SdkSubscription,
-  SessionEvent,
+import {
+  type Decision,
+  GATE_TURN_LIMIT_MS,
+  type GateTurnUsage,
+  type SdkSubscription,
+  type SessionEvent,
 } from "@kodel-ai/pipeline-core";
+
+export { GATE_TURN_LIMIT_MS };
 
 /** The part of a run the watch needs; `LocalRun` fits it. */
 export interface GateTurnRun {
@@ -20,6 +26,7 @@ export interface GateTurnRun {
     { kind: "tree"; tree: string } | { kind: "no_repo" } | { kind: "unknown" }
   >;
   branchesAtWork(but: string): Promise<{ node: string; attempt: number }[]>;
+  startGateTurn(node: string, attempt: number): Promise<Decision>;
   recordGateTurn(input: {
     node: string;
     attempt: number;
@@ -44,9 +51,6 @@ export interface GateTurnDeps {
   onError?(error: unknown): void;
 }
 
-/** A turn at a gate longer than this is let go unrecorded: the gate shows what is outdated all the same. */
-export const GATE_TURN_LIMIT_MS = 2 * 60 * 60_000;
-
 export interface GateTurnWatch {
   /** The message went: follow the session until the turn ends. Never awaited by the caller. */
   go(): void;
@@ -56,8 +60,8 @@ export interface GateTurnWatch {
 
 /**
  * Opens the watch before the message goes: the tree and the branches at work now, and, for a live session
- * (`sessionId`), a subscription made before the message, so its turn cannot end unseen. Without a repository there is
- * nothing to tell, and nothing is watched (`undefined`).
+ * (`sessionId`), a subscription made before the message, so its turn cannot end unseen. `undefined`: the start could
+ * not be recorded, so nothing is watched.
  */
 export async function openGateTurn(
   deps: GateTurnDeps,
@@ -65,9 +69,13 @@ export async function openGateTurn(
   input: { runId: string; node: string; attempt: number; sessionId?: string },
 ): Promise<GateTurnWatch | undefined> {
   const before = await run.currentTree().catch(() => ({ kind: "unknown" as const }));
-  if (before.kind === "no_repo") return undefined;
   const treeBefore = before.kind === "tree" ? before.tree : null;
   const busyBefore = await run.branchesAtWork(input.node).catch(() => []);
+  const started = await run.startGateTurn(input.node, input.attempt).catch((error: unknown) => {
+    deps.onError?.(error);
+    return undefined;
+  });
+  if (started === undefined || !started.ok) return undefined;
   let early: SdkSubscription | undefined;
   if (input.sessionId !== undefined) {
     early = await deps.subscribe(input.sessionId, 0).catch(() => undefined);
@@ -85,10 +93,12 @@ export async function openGateTurn(
     });
   };
   const fail = (error: unknown) => deps.onError?.(error);
+  // Whatever ends the watch, the start is closed: a gate never stays "the agent is at work" by a watch that let go.
+  const close = () => record(undefined).catch(fail);
   return {
     cancel() {
-      done = true;
       early?.close();
+      void close();
     },
     go() {
       void (async () => {
@@ -97,12 +107,15 @@ export async function openGateTurn(
         let after = early?.welcome.seq ?? 0;
         if (sub === undefined) {
           const id = await deps.latest(input.runId);
-          if (id === undefined) return;
+          if (id === undefined) return close();
           sub = await deps.subscribe(id, 0);
           after = 0;
         }
         await follow(deps, sub, after, early !== undefined, record);
-      })().catch(fail);
+      })().catch((error: unknown) => {
+        fail(error);
+        return close();
+      });
     },
   };
 }
@@ -122,18 +135,15 @@ function follow(
   return new Promise<void>((resolve, reject) => {
     let turn: number | undefined;
     let over = false;
-    const end = (usage: GateTurnUsage | undefined, write: boolean) => {
+    const end = (usage: GateTurnUsage | undefined) => {
       if (over) return;
       over = true;
       timers.clearTimeout(timer);
       sub.close();
-      if (!write) return resolve();
       record(usage).then(resolve, reject);
     };
-    const timer = timers.setTimeout(
-      () => end(undefined, false),
-      deps.limitMs ?? GATE_TURN_LIMIT_MS,
-    );
+    // A turn longer than the limit is let go: the start is closed with what the files hold then.
+    const timer = timers.setTimeout(() => end(undefined), deps.limitMs ?? GATE_TURN_LIMIT_MS);
     sub.onEvent((event: SessionEvent) => {
       if (event.seq <= after) return;
       if (event.type === "turn.started" && turn === undefined) {
@@ -141,11 +151,12 @@ function follow(
         return;
       }
       if (event.type === "turn.completed" && turn !== undefined && event.turn === turn) {
-        end(usageOf(event), true);
+        end(usageOf(event));
       }
     });
-    // The session ended before the turn did (stopped, crashed): what it changed is recorded all the same.
-    sub.onEnd(() => end(undefined, turn !== undefined));
+    // The session ended before the turn did (stopped, crashed), or before it began: what it changed is recorded
+    // all the same, and the start is closed.
+    sub.onEnd(() => end(undefined));
   });
 }
 

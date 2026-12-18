@@ -13,13 +13,14 @@ import type {
   SessionEvent,
 } from "@kodel-ai/pipeline-core";
 import { createAgentDecider } from "../src/agent-decisions";
-import { UNCOMMITTED_EDIT } from "../src/decide-text";
+import { AGENT_BUSY, AGENT_BUSY_SINCE, UNCOMMITTED_EDIT } from "../src/decide-text";
 import { newDialogState } from "../src/elicit";
 import {
   commitGateDecision,
   DecisionRefused,
   type DecisionRun,
   OUTDATED_GREW,
+  OUTDATED_UNSEEN,
   prepareGateDecision,
 } from "../src/gate-decision";
 import { gateQuestionText } from "../src/gate-question";
@@ -268,6 +269,61 @@ describe("s8rk an approval past outdated results", () => {
   });
 });
 
+describe("s8rk a look at the results that fails", () => {
+  test("s8rk_failed_look_records_unknown_and_needs_a_reason", async () => {
+    // The look throws: it is not taken for "nothing to say", it is "cannot be told", and approving needs a reason.
+    const { run, written } = gateRun([undefined]);
+    const refused = await prepareGateDecision(run, { decision: "approve" }).catch((e) => e);
+    expect(refused).toBeInstanceOf(DecisionRefused);
+    expect(refused.code).toBe("outdated_needs_reason");
+    expect(refused.message).toContain("could not be looked at");
+    const prepared = await prepareGateDecision(run, {
+      decision: "approve",
+      outdatedReason: "git is broken here, checked by hand",
+    });
+    expect((await commitGateDecision(run, prepared, undefined)).ok).toBe(true);
+    expect(written[0]?.fresh).toEqual({ outdated: [], freshness: "unknown" });
+    expect(written[0]?.reason).toBe("git is broken here, checked by hand");
+  });
+
+  test("s8rk_look_that_fails_only_at_the_write_is_refused", async () => {
+    const fresh: RunFreshness = { state: "fresh", tree: TREE, outdated: [], unknown: [] };
+    const { run, written } = gateRun([fresh, undefined]);
+    const prepared = await prepareGateDecision(run, { decision: "approve" });
+    await expect(commitGateDecision(run, prepared, undefined)).rejects.toThrow(OUTDATED_UNSEEN);
+    expect(written).toEqual([]);
+  });
+});
+
+describe("s8rk an approval while the agent works on the person's message", () => {
+  test("s8rk_approval_while_agent_turn_runs_is_asked_again", async () => {
+    const fresh: RunFreshness = { state: "fresh", tree: TREE, outdated: [], unknown: [] };
+    const { run, written } = gateRun([fresh], { gateTurnBusy: async () => true });
+    const prepared = await prepareGateDecision(run, { decision: "approve" });
+    expect(prepared.busy).toBe(true);
+    expect(prepared.questions[0]).toContain(AGENT_BUSY);
+    expect(prepared.questions).toContain(
+      "Approve while the agent is still working on your message?",
+    );
+    expect((await commitGateDecision(run, prepared, undefined)).ok).toBe(true);
+    expect(written).toHaveLength(1);
+    // A rejection is not held: it sends the step back, which the turn's edit does not get past.
+    const rejecting = await prepareGateDecision(run, { decision: "reject", reason: "redo" });
+    expect(rejecting.busy).toBeUndefined();
+  });
+
+  test("s8rk_agent_turn_begun_after_the_look_refuses_the_write", async () => {
+    const fresh: RunFreshness = { state: "fresh", tree: TREE, outdated: [], unknown: [] };
+    let busy = false;
+    const { run, written } = gateRun([fresh], { gateTurnBusy: async () => busy });
+    const prepared = await prepareGateDecision(run, { decision: "approve" });
+    expect(prepared.busy).toBeUndefined();
+    busy = true;
+    await expect(commitGateDecision(run, prepared, undefined)).rejects.toThrow(AGENT_BUSY_SINCE);
+    expect(written).toEqual([]);
+  });
+});
+
 describe("s8rk an agent never approves past outdated results", () => {
   test("s8rk_agent_cannot_approve_outdated_gate", async () => {
     for (const found of [
@@ -343,15 +399,20 @@ describe("s8rk the node follows the agent's turn at a gate", () => {
   }
   const watched = () => {
     const recorded: Record<string, unknown>[] = [];
+    const started: string[] = [];
     const run = {
       currentTree: async () => ({ kind: "tree" as const, tree: TREE }),
       branchesAtWork: async () => [{ node: "build", attempt: 1 }],
+      startGateTurn: async (node: string, attempt: number) => {
+        started.push(`${node}#${attempt}`);
+        return { ok: true } as unknown as Decision;
+      },
       recordGateTurn: async (input: Record<string, unknown>) => {
         recorded.push(input);
         return { ok: true } as unknown as Decision;
       },
     };
-    return { run, recorded };
+    return { run, recorded, started };
   };
   const settle = () => new Promise((r) => setTimeout(r, 10));
 
@@ -419,14 +480,52 @@ describe("s8rk the node follows the agent's turn at a gate", () => {
     );
     unsent?.cancel();
     await settle();
-    expect(other.recorded).toEqual([]);
+    // A message that did not go closes the start it recorded: the gate is not left "at work".
+    expect(other.started).toEqual(["look#1"]);
+    expect(other.recorded).toEqual([
+      { node: "look", attempt: 1, treeBefore: TREE, busyBefore: [{ node: "build", attempt: 1 }] },
+    ]);
 
-    // Without a repository there is nothing to tell: nothing is watched.
+    // Without a repository the turn is watched all the same, with no trees.
+    const bare = watched();
     const none = await openGateTurn(
       { subscribe: async () => live.sub, latest: async () => undefined },
-      { ...other.run, currentTree: async () => ({ kind: "no_repo" as const }) },
+      { ...bare.run, currentTree: async () => ({ kind: "no_repo" as const }) },
       { runId: "r_1", node: "look", attempt: 1 },
     );
-    expect(none).toBeUndefined();
+    none?.go();
+    await settle();
+    expect(bare.started).toEqual(["look#1"]);
+    expect(bare.recorded[0]).toMatchObject({ treeBefore: null });
+
+    // A start that could not be recorded watches nothing.
+    const refused = await openGateTurn(
+      { subscribe: async () => live.sub, latest: async () => undefined },
+      { ...bare.run, startGateTurn: async () => ({ ok: false }) as unknown as Decision },
+      { runId: "r_1", node: "look", attempt: 1 },
+    );
+    expect(refused).toBeUndefined();
+  });
+
+  test("s8rk_gate_turn_let_go_at_the_limit_closes_the_start", async () => {
+    const live = session();
+    const { run, recorded } = watched();
+    let fire: (() => void) | undefined;
+    const watch = await openGateTurn(
+      {
+        subscribe: async () => live.sub,
+        latest: async () => undefined,
+        timers: { setTimeout: (fn) => (fire = fn), clearTimeout: () => {} },
+      },
+      run,
+      { runId: "r_1", node: "look", attempt: 1, sessionId: "kw-r_1" },
+    );
+    watch?.go();
+    await settle();
+    live.emit({ seq: 6, type: "turn.started", turn: 2, origin: "person" });
+    fire?.();
+    await settle();
+    expect(recorded).toHaveLength(1);
+    expect(live.closed()).toBe(true);
   });
 });

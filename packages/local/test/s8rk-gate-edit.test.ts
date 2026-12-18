@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   defaultHistory,
+  GATE_TURN_LIMIT_MS,
+  gateTurnInFlight,
   type JournalRecord,
+  MAX_OUTDATED_MARKS,
   type PipelineSpec,
   parsePipeline,
 } from "@kodel-ai/pipeline-core";
@@ -172,10 +175,46 @@ describe("s8rk the agent's turn at a gate", () => {
     expect(turns[1]?.tree_after).not.toBe(treeBefore);
     expect(await records(host, run, "edited_while_running")).toEqual([]);
 
-    // A gate that no longer waits at that attempt records nothing.
+    // A turn that ends after the gate was decided is recorded all the same, marked late: its edit came after.
     await run.decideHuman("approve", "rejected", "redo");
     await run.recordGateTurn({ node: "approve", attempt: 1, treeBefore });
-    expect(await records(host, run, "gate_turn")).toHaveLength(2);
+    const after = await records(host, run, "gate_turn");
+    expect(after).toHaveLength(3);
+    expect(after[2]).toMatchObject({ node: "approve", attempt: 1, late: true });
+    expect(after[1]).not.toHaveProperty("late");
+  });
+
+  test("s8rk_agent_at_work_on_the_message_holds_an_approval", async () => {
+    const { host, run } = await begin(STEP_THEN_GATE);
+    expect((await run.completeStep("write", 1)).ok).toBe(true);
+    await run.waitForRest(20_000);
+    expect(await run.gateTurnBusy("approve", 1)).toBe(false);
+    expect((await run.startGateTurn("approve", 1)).ok).toBe(true);
+    expect(await records(host, run, "gate_turn_started")).toMatchObject([
+      { node: "approve", attempt: 1 },
+    ]);
+    expect(await run.gateTurnBusy("approve", 1)).toBe(true);
+    // D-21: an agent never approves while the turn on the person's message is not over.
+    const by = { instruction: "approve it" };
+    const held = await run.decideHuman("approve", "approved", undefined, by);
+    expect(held.ok).toBe(false);
+    if (!held.ok) {
+      expect(held.error.code).toBe("GATE_OUTDATED");
+      expect(held.error.message).toContain("still at work");
+    }
+    // The turn's end closes it.
+    await run.recordGateTurn({ node: "approve", attempt: 1, treeBefore: null });
+    expect(await run.gateTurnBusy("approve", 1)).toBe(false);
+    expect((await run.decideHuman("approve", "approved", undefined, by)).ok).toBe(true);
+  });
+
+  test("s8rk_gate_turn_start_stops_counting_after_the_limit", () => {
+    const journal = [
+      { event: "gate_turn_started", node: "approve", attempt: 1, ts: 1_000 },
+    ] as unknown as JournalRecord[];
+    expect(gateTurnInFlight(journal, "approve", 1, 1_000 + GATE_TURN_LIMIT_MS - 1)).toBe(true);
+    expect(gateTurnInFlight(journal, "approve", 1, 1_000 + GATE_TURN_LIMIT_MS)).toBe(false);
+    expect(gateTurnInFlight(journal, "approve", 2, 1_000)).toBe(false);
   });
 
   test("s8rk_edit_at_gate_while_branch_writes", async () => {
@@ -202,5 +241,67 @@ describe("s8rk the agent's turn at a gate", () => {
     });
     expect(edited?.tree_after).toMatch(TREE);
     expect(edited?.tree_after).not.toBe(treeBefore);
+  });
+});
+
+describe("s8rk a repository that git no longer sees", () => {
+  test("s8rk_broken_git_is_unknown_not_no_repo_for_d21", async () => {
+    const { host, run } = await begin(STEP_THEN_GATE);
+    await writeFile(join(dir, "work.txt"), "work\n");
+    expect((await run.completeStep("write", 1)).ok).toBe(true);
+    await run.waitForRest(20_000);
+    expect((await run.freshness()).state).toBe("fresh");
+    // What an agent with a shell could do: move `.git` away, approve, put it back.
+    await rename(join(dir, ".git"), join(dir, ".git-away"));
+    try {
+      const found = await run.freshness();
+      expect(found.state).toBe("unknown");
+      if (found.state !== "no_repo") expect(found.reason).toContain("no longer");
+      const approved = await run.decideHuman("approve", "approved", undefined, {
+        instruction: "approve it",
+      });
+      expect(approved.ok).toBe(false);
+      if (!approved.ok) expect(approved.error.code).toBe("GATE_OUTDATED");
+      expect(await records(host, run, "gate_decided")).toEqual([]);
+    } finally {
+      await rename(join(dir, ".git-away"), join(dir, ".git"));
+    }
+  });
+
+  test("s8rk_a_run_that_never_had_git_stays_no_repo", async () => {
+    await rm(join(dir, ".git"), { recursive: true, force: true });
+    const host = new LocalHost(STEP_THEN_GATE, { root: dir, heartbeatMs: 0 });
+    const { run } = await host.start("t", {
+      history: { ...defaultHistory(), changes: { enabled: false, exclude: [], max_kb: 512 } },
+    });
+    started.push(run);
+    expect((await run.completeStep("write", 1)).ok).toBe(true);
+    await run.waitForRest(20_000);
+    expect((await run.freshness()).state).toBe("no_repo");
+  });
+});
+
+describe("s8rk a decision past a long list of outdated results", () => {
+  test("s8rk_outdated_marks_past_the_limit_are_cut_and_counted", async () => {
+    const { host, run } = await editedAtGate();
+    const many = Array.from({ length: MAX_OUTDATED_MARKS + 5 }, (_, i) => ({
+      node: "write",
+      check_id: `c${i}`,
+    }));
+    const decided = await run.decideHuman(
+      "approve",
+      "approved",
+      "a generated suite",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { outdated: many, freshness: "known" },
+    );
+    expect(decided.ok).toBe(true);
+    const [record] = await records(host, run, "gate_decided");
+    expect(record?.outdated).toHaveLength(MAX_OUTDATED_MARKS);
+    expect(record?.outdated_total).toBe(MAX_OUTDATED_MARKS + 5);
   });
 });

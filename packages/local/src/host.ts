@@ -70,6 +70,7 @@ import {
   foldSessionName,
   type GateAttachments,
   type GateTurnUsage,
+  gateTurnInFlight,
   type HistoryConfig,
   hasEngineSteps,
   hasModelSteps,
@@ -802,6 +803,8 @@ export type RunFreshness =
       state: "fresh" | "outdated" | "unknown";
       tree?: string;
       reason?: string;
+      /** The look itself failed (`lookFreshness`): nothing is known, and an approval needs the person's reason. */
+      failed?: true;
       outdated: ResultRef[];
       unknown: ResultRef[];
     };
@@ -3237,14 +3240,22 @@ export class LocalRun {
       this.currentTree(),
       this.host.store.readJournal(this.runId),
     ]);
-    if (now.kind === "no_repo") return { state: "no_repo" };
-    if (now.kind === "unknown") {
+    let lost: { kind: "unknown"; reason: string } | undefined;
+    if (now.kind === "no_repo") {
+      // A run that once stood on a tree and now finds no repository has not left git: git fails (a `.git` moved
+      // away, say). Taken for "no repository" it would hide every outdated result and let an agent approve past
+      // them (D-21), so it is "cannot be told" instead.
+      if (!(await this.stoodOnTree(journal))) return { state: "no_repo" };
+      lost = { kind: "unknown", reason: "the folder is no longer seen as a git repository" };
+    }
+    const unseen = now.kind === "unknown" ? now : lost;
+    if (unseen !== undefined) {
       // The attachments are judged without a tree; the rest cannot be.
       const found = outdatedResults(journal, "");
       const outdated = found.outdated.filter((r) => r.bound === "attachment");
       return {
         state: outdated.length > 0 ? "outdated" : "unknown",
-        reason: now.reason,
+        reason: unseen.reason,
         outdated,
         unknown: [
           ...found.unknown,
@@ -3252,14 +3263,27 @@ export class LocalRun {
         ],
       };
     }
-    const found = outdatedResults(journal, now.tree);
+    const tree = now.kind === "tree" ? now.tree : "";
+    const found = outdatedResults(journal, tree);
     return {
       state:
         found.outdated.length > 0 ? "outdated" : found.unknown.length > 0 ? "unknown" : "fresh",
-      tree: now.tree,
+      tree,
       outdated: found.outdated,
       unknown: found.unknown,
     };
+  }
+
+  /**
+   * Whether the run ever stood on a tree: the files were taken when it began, or a result or a hand-in recorded one.
+   */
+  private async stoodOnTree(journal: readonly JournalRecord[]): Promise<boolean> {
+    const found = outdatedResults(journal, "");
+    if ([...found.fresh, ...found.outdated, ...found.unknown].some((r) => r.bound === "tree"))
+      return true;
+    if (journal.some((r) => isTreeId(r.tree))) return true;
+    const snapshots = await this.host.store.readSnapshots(this.runId).catch(() => ({}));
+    return Object.keys(snapshots).length > 0;
   }
 
   /**
@@ -3288,9 +3312,23 @@ export class LocalRun {
   }
 
   /**
+   * Records that the person's message at a waiting gate goes to the agent (`gate_turn_started`, TASK-S8RK, step 2):
+   * until the turn's `gate_turn`, a decision at the gate knows the agent is still at work on it.
+   */
+  async startGateTurn(node: string, attempt: number): Promise<Decision> {
+    return this.apply({ type: "gate_turn_started", node, attempt });
+  }
+
+  /** Whether the agent is still at work on the person's message at the gate (`gateTurnInFlight`). */
+  async gateTurnBusy(node: string, attempt: number): Promise<boolean> {
+    const journal = await this.host.store.readJournal(this.runId);
+    return gateTurnInFlight(journal, node, attempt, this.host.clock());
+  }
+
+  /**
    * Records the end of the agent's turn at a gate on a person's question (`gate_turn`, TASK-S8RK, step 2): the tree
-   * before it, the tree now, what it cost, and the branches that were at work when it began. Nothing is written when
-   * the gate no longer waits at that attempt.
+   * before it, the tree now, what it cost, and the branches that were at work when it began. A turn that ends after
+   * the gate was decided is recorded `late`.
    */
   async recordGateTurn(input: {
     node: string;
@@ -5616,12 +5654,28 @@ export class LocalRun {
     // The tree the decision is made on (TASK-S8RK), taken before the lock so the lock is never held for it. One that
     // cannot be taken leaves the decision without a tree; it does not refuse it.
     let seenFresh = fresh;
+    if (byAgent !== undefined && decision === "approved") {
+      // D-21: what the agent's turn on the person's message still changes would land after the approval, unseen.
+      const visit = (await this.state()).active.find((v) => v.node === node && v.phase === "human");
+      if (visit !== undefined && (await this.gateTurnBusy(node, visit.attempt).catch(() => true))) {
+        return {
+          ok: false,
+          error: new KodelError(
+            "GATE_OUTDATED",
+            `the agent is still at work on the person's message at "${node}": only the person approves before its turn ends`,
+          ),
+        };
+      }
+    }
     if (seenFresh === undefined && byAgent !== undefined && decision === "approved") {
-      // Not taken: the engine refuses an agent's approval past results it cannot judge, and a run changed outside
-      // kodel is refused by the write itself.
-      seenFresh = await this.freshness()
-        .then(freshnessSeen)
-        .catch(() => ({ outdated: [], freshness: "unknown" as const }));
+      // Not taken: the engine refuses an agent's approval past results it cannot judge. A run changed outside kodel
+      // is the engine's own refusal, said as it is.
+      try {
+        seenFresh = freshnessSeen(await this.freshness());
+      } catch (error) {
+        if (error instanceof KodelError) return { ok: false, error };
+        seenFresh = { outdated: [], freshness: "unknown" };
+      }
     }
     const now: { kind: string; tree?: string } =
       seenFresh === undefined

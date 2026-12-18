@@ -426,10 +426,16 @@ edit at a gate, say). What a check is bound to is a trait of its kind (`CheckHan
   files than the first of them ran on. A result is outdated when the tree now is not its phase's tree, so a check
   that writes files (a coverage report) does not outdate itself or its neighbours. Written before `node_finished`.
 - `gate_decided` has `tree`, the tree the decision was made on, and, where the run is in a repository, `freshness`
-  (`known` or `unknown`) and `outdated` (`[{node, check_id?, params_hash?, index?}]`, at most 200): the results that
-  were outdated as the person was shown them (step 2). An approval past them carries the person's reason in `reason`.
-- `gate_turn` (`node`, `attempt`, `tree_before`, `tree_after`, `usage?` of `input_tokens`, `output_tokens`, `usd`):
-  the agent's turn at a gate on the person's message ended. `null` trees: not taken.
+  (`known` or `unknown`) and `outdated` (`[{node, check_id?, params_hash?, index?}]`, the first 200, with
+  `outdated_total` when there were more): the results that were outdated as the person was shown them (step 2). An
+  approval past them carries the person's reason in `reason`.
+- `gate_turn_started` (`node`, `attempt`): the person's message at a waiting gate went to the agent, and its turn began
+  to be followed. Until the `gate_turn` of that gate and attempt (or `GATE_TURN_LIMIT_MS`, 2 hours) the agent is still
+  at work on it: a person's approval asks once more, an agent's is refused.
+- `gate_turn` (`node`, `attempt`, `tree_before`, `tree_after`, `usage?` of `input_tokens`, `output_tokens`, `usd`,
+  `late?`): the agent's turn at a gate on the person's message ended. `null` trees: not taken. `late: true`: the gate
+  no longer waited at that attempt when it ended (it was decided meanwhile), so what it changed came after the
+  decision.
 - `edited_while_running` (`gate`, `branches` of `{node, attempt}`, `tree_before`, `tree_after`): that turn changed the
   tree while another branch of the fork was in its work phase (D-3).
 - The state of a visit has `trees` (`first?`, `last`) while its checks phase goes on.
