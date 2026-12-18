@@ -1803,6 +1803,17 @@ export interface ConnectorEntryView {
   tools?: { allow: string[] };
 }
 
+/**
+ * A plugin kodel ships, put in the catalog by its name (`POST /v1/node/connectors`), as `kodel connector add <id>
+ * --plugin builtin:<name>`: its tools and steps, for the projects it is granted to (F38).
+ */
+export interface BuiltinConnectorBody {
+  id: string;
+  /** `builtin:<name>`. */
+  plugin: string;
+  title?: string;
+}
+
 /** What a token of an MCP client may do: everything (and what a new kodel adds), or these groups. */
 export type McpTokenRights = "all" | string[];
 

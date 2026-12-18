@@ -7,6 +7,9 @@
  * settings form leaves secret fields out, and `plainOptions` drops them from what is saved.
  */
 import type {
+  BuiltinConnectorBody,
+  ConnectorProbeView,
+  NodeConnectorView,
   PluginAuthView,
   PluginDoctorEntryView,
   PluginOptionsSchema,
@@ -15,6 +18,7 @@ import type {
   PluginSignInView,
   PluginUpdateView,
   PluginView,
+  ProjectConnectorView,
 } from "@kodel-ai/node-client";
 import { BUILTIN_GITHUB, optionLabel } from "./plugins-model";
 
@@ -335,3 +339,181 @@ export function verificationLink(s: PluginSignInView): string | undefined {
 /** Where it is used: the project and its task source, in words. */
 export const usedWords = (project: string, source: string): string =>
   `Task source ${source} of ${project}`;
+
+// ── where it works (F38) ─────────────────────────────────────────────────────────
+
+/**
+ * The bundled GitHub works in two places on today's storage: a task source of the project (its issues) and a
+ * connector of the node granted to the project (the PR tools and the `github.pr` step). The panel shows both and
+ * turns each on from the window.
+ */
+export const GITHUB_CONNECTOR = "github";
+
+/** Whether a connector of the catalog is the GitHub that comes with kodel. */
+export const isBuiltinGithub = (c: { entry: NodeConnectorView["entry"] }): boolean =>
+  c.entry.transport.kind === "plugin" && c.entry.transport.from === BUILTIN_GITHUB;
+
+/** The catalog's bundled GitHub: the one named `github` first, else any. */
+export const githubConnectorOf = (
+  list: readonly NodeConnectorView[],
+): NodeConnectorView | undefined =>
+  list.find((c) => c.id === GITHUB_CONNECTOR && isBuiltinGithub(c)) ?? list.find(isBuiltinGithub);
+
+/** The id to add it under: `github`, unless the person keeps another connector by that name. */
+export const githubConnectorId = (list: readonly NodeConnectorView[]): string =>
+  githubConnectorOf(list)?.id ??
+  (list.some((c) => c.id === GITHUB_CONNECTOR) ? "kodel-github" : GITHUB_CONNECTOR);
+
+/** What the window sends to add it: what `kodel connector add github --plugin builtin:github` writes. */
+export const githubConnectorBody = (list: readonly NodeConnectorView[]): BuiltinConnectorBody => ({
+  id: githubConnectorId(list),
+  plugin: BUILTIN_GITHUB,
+  title: "GitHub",
+});
+
+/** Where the GitHub connector stands for one project. */
+export type ToolsState =
+  | { kind: "none" }
+  | { kind: "unapproved"; id: string; changed: boolean }
+  | { kind: "not_granted"; id: string }
+  | { kind: "granted"; id: string };
+
+export function toolsState(
+  node: readonly NodeConnectorView[],
+  project: readonly ProjectConnectorView[],
+): ToolsState {
+  const c = githubConnectorOf(node);
+  if (c === undefined) return { kind: "none" };
+  if (c.approval?.fits !== true)
+    return { kind: "unapproved", id: c.id, changed: c.approval !== undefined };
+  const granted = project.find((p) => p.id === c.id)?.facts.grant !== undefined;
+  return granted ? { kind: "granted", id: c.id } : { kind: "not_granted", id: c.id };
+}
+
+export type WhereAction =
+  | { kind: "sources"; label: string }
+  | { kind: "add_source"; label: string }
+  | { kind: "connectors"; label: string }
+  | { kind: "tools_on"; label: string }
+  | { kind: "tools_off"; label: string };
+
+export interface WhereRow {
+  key: "tasks" | "tools";
+  title: string;
+  /** What it brings, in a few words. */
+  what: string;
+  /** Its state in a word or two. */
+  state: string;
+  tone: Tone;
+  actions: WhereAction[];
+}
+
+/** The rows of "Where it works": the project's task source, then the tools and steps. */
+export function whereItWorks(source: string | undefined, tools: ToolsState): WhereRow[] {
+  const tasks: WhereRow =
+    source === undefined
+      ? {
+          key: "tasks",
+          title: "Tasks",
+          what: "Issues as tasks",
+          state: "Off",
+          tone: "wait",
+          actions: [{ kind: "add_source", label: "Turn on" }],
+        }
+      : {
+          key: "tasks",
+          title: "Tasks",
+          what: `Issues as tasks, source ${source}`,
+          state: "On",
+          tone: "ok",
+          actions: [{ kind: "sources", label: "Task sources →" }],
+        };
+  const what = "Pull requests: the github.pr step and its tools";
+  const toolsRow: WhereRow =
+    tools.kind === "none"
+      ? {
+          key: "tools",
+          title: "Tools and steps",
+          what,
+          state: "Off",
+          tone: "wait",
+          actions: [{ kind: "tools_on", label: "Turn on" }],
+        }
+      : tools.kind === "unapproved"
+        ? {
+            key: "tools",
+            title: "Tools and steps",
+            what,
+            state: tools.changed ? "Changed, not approved" : "Not approved",
+            tone: "wait",
+            actions: [{ kind: "tools_on", label: "Approve" }],
+          }
+        : tools.kind === "not_granted"
+          ? {
+              key: "tools",
+              title: "Tools and steps",
+              what,
+              state: "Off in this project",
+              tone: "wait",
+              actions: [{ kind: "tools_on", label: "Turn on" }],
+            }
+          : {
+              key: "tools",
+              title: "Tools and steps",
+              what,
+              state: "On",
+              tone: "ok",
+              actions: [
+                { kind: "connectors", label: "Connectors →" },
+                { kind: "tools_off", label: "Turn off" },
+              ],
+            };
+  return [tasks, toolsRow];
+}
+
+/** The calls of the node that turning the tools on and off makes. */
+export interface ToolsClient {
+  addBuiltinConnector(body: BuiltinConnectorBody): Promise<NodeConnectorView>;
+  probeConnector(id: string, project?: string): Promise<ConnectorProbeView>;
+  approveConnector(
+    id: string,
+    shown: { config: string; tools_hash: string },
+    project?: string,
+  ): Promise<NodeConnectorView>;
+  grantConnector(project: string, connector: string, tools?: string[]): Promise<unknown>;
+  revokeConnector(project: string, connector: string): Promise<unknown>;
+}
+
+/**
+ * The first half of "Turn on": the connector in the catalog (added when missing) and, when it waits for an approval,
+ * what approving it lets its code do, for the person to read before the second half.
+ */
+export async function prepareTools(
+  api: ToolsClient,
+  project: string,
+  node: readonly NodeConnectorView[],
+  state: ToolsState,
+): Promise<{ id: string; probe?: ConnectorProbeView }> {
+  let id: string;
+  if (state.kind === "none") id = (await api.addBuiltinConnector(githubConnectorBody(node))).id;
+  else id = state.id;
+  if (state.kind === "none" || state.kind === "unapproved")
+    return { id, probe: await api.probeConnector(id, project) };
+  return { id };
+}
+
+/** The second half, on the person's confirmation: approve exactly what was shown, then grant it to the project. */
+export async function finishTools(
+  api: ToolsClient,
+  project: string,
+  id: string,
+  probe: ConnectorProbeView | undefined,
+): Promise<void> {
+  if (probe !== undefined)
+    await api.approveConnector(id, { config: probe.config, tools_hash: probe.tools_hash }, project);
+  await api.grantConnector(project, id);
+}
+
+/** "Turn off" takes only the project's grant: the connector and its approval stay for other projects. */
+export const turnOffTools = (api: ToolsClient, project: string, id: string): Promise<unknown> =>
+  api.revokeConnector(project, id);

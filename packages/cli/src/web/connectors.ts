@@ -42,7 +42,33 @@ import {
   permissionLines,
   type TrustVia,
 } from "@kodel-ai/pipeline-core/plugins";
+import { z } from "zod";
 import type { AdminResult } from "./admin";
+
+/**
+ * What `POST /v1/node/connectors` takes: an entry as written, or a plugin kodel ships by its name (`{id: "github",
+ * plugin: "builtin:github"}`), as `kodel connector add <id> --plugin builtin:<name>` (F38). Only a bundled plugin is
+ * named this way: its code comes with kodel, so nothing on the node's disk is pointed at from afar.
+ */
+export const connectorPutBody = z.union([
+  z.object({ id: z.string().min(1).max(64), entry: z.record(z.unknown()) }).strict(),
+  z
+    .object({
+      id: z.string().min(1).max(64),
+      plugin: z.string().regex(/^builtin:[a-z0-9-]{1,64}$/),
+      title: z.string().min(1).max(200).optional(),
+    })
+    .strict(),
+]);
+
+/** The entry a put names: the one written, or that of `kodel connector add <id> --plugin builtin:<name>`. */
+export const entryOfPutBody = (body: z.infer<typeof connectorPutBody>): Record<string, unknown> =>
+  "entry" in body
+    ? body.entry
+    : {
+        ...(body.title === undefined ? {} : { title: body.title }),
+        transport: { kind: "plugin", from: body.plugin },
+      };
 
 /** A connector of the node's catalog as the window shows it: its entry (secrets by name only) and its approval. */
 export interface NodeConnectorView {

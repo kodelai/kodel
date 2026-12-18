@@ -965,3 +965,44 @@ describe("review cli-web: a pipeline's name in the address stays in the pipeline
     }
   });
 });
+
+describe("y5r7 the bundled GitHub from the window (F38)", () => {
+  test("y5r7_connector_add_builtin_from_window", async () => {
+    const devices = new DeviceStore(join(dir, "web"));
+    const calls: string[] = [];
+    const handler = createHandler({
+      source: sourceOf([{ id: "a", api: await demoApi(Date.now()) }]),
+      devices,
+      assets: ASSETS,
+      secureCookie: false,
+      audit: () => undefined,
+      connectors: recorder<NodeConnectors>(calls, "connectors"),
+    });
+    const { credential } = await pairedDevice(devices);
+    const post = (body: unknown) =>
+      handler.handle(request("POST", "/v1/node/connectors", { body, cookie: credential }));
+    // What `kodel connector add github --plugin builtin:github` writes, from the window.
+    expect((await post({ id: "github", plugin: "builtin:github", title: "GitHub" })).status).toBe(
+      200,
+    );
+    expect(calls).toEqual([
+      'connectors.put("github", {"title":"GitHub","transport":{"kind":"plugin","from":"builtin:github"}})',
+    ]);
+    // Only a plugin kodel ships is named this way: a folder or a repository of the node's disk is not.
+    for (const plugin of [
+      "/tmp/x",
+      "~/p",
+      "git:https://example.com/p",
+      "builtin:../x",
+      "plugin:p@v1",
+    ]) {
+      expect([plugin, (await post({ id: "x", plugin })).status]).toEqual([plugin, 400]);
+    }
+    expect((await post({ id: "x", plugin: "builtin:github", entry: {} })).status).toBe(400);
+    // The entry as written still goes as it did.
+    expect(
+      (await post({ id: "e", entry: { transport: { kind: "http", url: "https://e" } } })).status,
+    ).toBe(200);
+    expect(calls).toHaveLength(2);
+  });
+});

@@ -287,9 +287,15 @@ In the window (the desktop app, the web UI):
 - **The node's settings → Connectors**: the catalog. Add an HTTP server or a local program (secrets written as
   `${secret:NAME}`), set the node's secrets, **Review the tools** (a local program is started only after a yes: its
   tools are listed as the server gives them now, marked `new` or `changed` against the last approval, with any
-  that an engine could not be given) and **Approve** them; **Withdraw approval**, **Remove**.
+  that an engine could not be given) and **Approve** them; **Withdraw approval**, **Remove**. While the catalog has no
+  GitHub that comes with Kodel, a row offers to **Add** it (`kodel connector add github --plugin builtin:github`).
 - **A project's settings → Connectors**: each connector of the catalog with its state for the project; **Grant** it
   (every approved tool, or masks), change the masks, **Revoke**.
+- **GitHub's panel** (**Plugin** on its connector, here or in a project's Connectors, or on its task source): *Where
+  it works* in the project. **Tasks** turns its issues on as a task source (the add form of Task sources). **Tools and
+  steps** turns on the pull request tools and the step `github.pr` in one action of the person: the connector is added
+  if missing, what its code may do is shown, and on **Approve and turn on** it is approved as shown and granted to the
+  project. **Turn off** takes only the project's grant.
 
 The window's calls are the node's API (`docs/web.md`); like the person's commands they are open to every paired
 device and audited, and an approval names the device:
@@ -298,6 +304,7 @@ device and audited, and an approval names the device:
 | --- | --- |
 | `GET /v1/node/connectors` | the catalog: each entry, the secrets it reads and whether the node has them, its approval |
 | `POST /v1/node/connectors` `{id, entry}` | add or change an entry (it serves nothing until approved as it stands) |
+| `POST /v1/node/connectors` `{id, plugin, title?}` | add a plugin kodel ships by its name (`builtin:github`), as `kodel connector add <id> --plugin builtin:<name>`; nothing else is named this way |
 | `DELETE /v1/node/connectors/{connector}` | remove it, with its approval |
 | `POST /v1/node/connectors/{connector}/probe` `{project?}` | reach it and list its tools now, with the hashes the approval sends back |
 | `POST /v1/node/connectors/{connector}/approve` `{config, tools_hash, project?}` | the node lists the tools again and records them only if they are what was shown (`409 connector_changed` otherwise) |
