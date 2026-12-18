@@ -98,8 +98,12 @@ person asked) instead of the step's, until the person ends it with `kodel run in
 the pin in the feed. Only the text changes: the deny lists of the engines stay, the agent decides nothing, never
 pushes, and `pipeline_complete_step` is refused with `INTERVENTION_OPEN` meanwhile. Only an agent step in its work
 phase takes one: not its checks, not a gate (where the edit is allowed anyway), not a question or a pause. A node that
-drives the run gives the agent one turn for the intervention and no step until it ends, and an agent idle during it is
-not "stopped": one open for an hour with no turn of the agent is an item of the inbox. After the end the agent gets its
+drives the run gives the agent one turn for the intervention and no step until it ends, and one turn after the end
+(inside the attempt's own budget of turns); a print worker that ended its turn during it is resumed after the end, and
+an agent that watches its run itself is told to start its wait command. The agent cannot ask a question meanwhile
+(`INTERVENTION_OPEN`: the person is already there). An agent idle during it, in any branch of a fork, is not
+"stopped": one open for an hour with no turn of the agent is an item of the inbox. A restart of the step by an
+accepted change of the pipeline, or the end of the run, closes it in the journal. After the end the agent gets its
 step back, and whatever it changed shows as outdated results at the next gate, as for any edit. The report keeps the
 intervention's time and tokens apart from the step's work.
 

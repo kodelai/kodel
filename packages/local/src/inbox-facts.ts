@@ -311,7 +311,6 @@ export async function openRunFacts(
   } else if ("node" in step) {
     change = step.node.pipeline_change;
     await also(step.node.also_waiting);
-    facts.push(...interventionFacts(runId, base, journal, deps));
   } else if ("running" in step) {
     change = step.running.pipeline_change;
     await also(step.running.also_waiting);
@@ -323,6 +322,8 @@ export async function openRunFacts(
       step.stopped.how_to_resume.cli,
     );
   }
+  // Whatever else the run's answer is about (a gate of another branch, a pause): every intervention still open.
+  facts.push(...interventionFacts(runId, base, journal, state, deps));
   if (change !== undefined) {
     // The proposal that waits is the last one the journal has; a change made in the file has no line.
     const line =
@@ -409,11 +410,19 @@ export function interventionFacts(
   runId: string,
   base: Record<string, unknown>,
   journal: readonly JournalRecord[],
+  state: Pick<RunState, "active">,
   deps: MonitorHash & { now?: () => number },
 ): MonitorFact[] {
   const now = (deps.now ?? Date.now)();
+  // The state says what is open: a journal line alone could name one whose visit is gone.
+  const held = state.active.filter((v) => v.intervention !== undefined);
+  const several = held.length > 1;
   return interventionsOf(journal)
-    .filter((open) => open.ended === undefined)
+    .filter(
+      (view) =>
+        view.ended === undefined &&
+        held.some((v) => v.node === view.node && v.attempt === view.attempt),
+    )
     .flatMap((open) => {
       const quiet = interventionQuietSince(journal, open);
       if (now - quiet < INTERVENTION_QUIET_MS) return [];
@@ -429,7 +438,9 @@ export function interventionFacts(
           node_slug: open.node,
           attempt: open.attempt,
           prompt: `A person intervenes in this step: ${open.reason}`,
-          command: interventionEndCommand(runId),
+          command: several
+            ? `${interventionEndCommand(runId)} --node ${open.node}`
+            : interventionEndCommand(runId),
           at: iso(quiet + INTERVENTION_QUIET_MS),
           part: "runs" as const,
         },

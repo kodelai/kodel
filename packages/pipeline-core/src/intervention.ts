@@ -54,15 +54,32 @@ export const interventionEndCommand = (runId: string): string =>
  * The instruction the agent is handed in place of the step's while the intervention is open. The person's words are
  * data in a block of their own; what the agent may not do (hand the step in, decide, push) is said plainly.
  */
-export function interventionPrompt(runId: string, node: string, reason: string): string {
+export function interventionPrompt(
+  runId: string,
+  node: string,
+  reason: string,
+  how: { waitCommand?: string; worker?: boolean } = {},
+): string {
+  // How the agent hears of the end depends on who drives it: a fork worker reports back, an agent that watches its
+  // run itself starts the wait command, and kodel wakes the others (a message to an sdk session, a resume of a print
+  // worker, the next turn of a host-driven one).
+  const after =
+    how.worker === true
+      ? "then report back to the agent that started you that the step is being intervened in, as it is; the step " +
+        "goes on once the person ends the intervention."
+      : how.waitCommand !== undefined
+        ? `then start \`${how.waitCommand}\` in the background and end your turn; when it reports, call ` +
+          "pipeline_next_step: it hands you the step again with its own instruction."
+        : "kodel hands you the step again with its own instruction when the person ends the intervention.";
   return [
     `A person is intervening in step "${node}": for now its instruction does not apply. Do what they ask below, ` +
       "even where the step's instruction would not let you (change files, run commands). Keep to what they ask.",
     `What the person asks:\n<<<\n${reason}\n>>>`,
     "Do not call pipeline_complete_step: it is refused while the intervention is open. Decide nothing, and never " +
-      "push. When you are done, say in a sentence or two what you changed and end your turn. The person ends the " +
-      `intervention (Resume step in the window, or \`${interventionEndCommand(runId)}\`); then kodel hands you the ` +
-      "step again with its own instruction, and what you changed is in its files.",
+      "push. When you are done, say in a sentence or two what you changed, and " +
+      after +
+      ` The person ends the intervention with Resume step in the window, or \`${interventionEndCommand(runId)}\`; ` +
+      "what you changed stays in the step's files.",
   ].join("\n\n");
 }
 

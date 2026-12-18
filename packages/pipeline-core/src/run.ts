@@ -2010,6 +2010,7 @@ class Machine {
     const node = this.node(visit.node);
     const run = this.run(visit.node);
     this.s.active = this.s.active.filter((v) => v !== visit);
+    this.dropIntervention(visit, "closed");
     run.outcome = node.on_fail;
     run.status = "failed";
     run.consecutiveFailures += 1;
@@ -2283,6 +2284,7 @@ class Machine {
     const node = this.node(visit.node);
     const run = this.run(visit.node);
     this.s.active = this.s.active.filter((v) => v !== visit);
+    this.dropIntervention(visit, "closed");
     run.outcome = label;
     delete visit.heartbeatAt;
     // The comments of a gate were for the attempt that has just ended.
@@ -2731,6 +2733,7 @@ class Machine {
         .filter((visit) => visit.phase === "agent")
         .map((visit) => `${visit.node}:${visit.attempt}`);
     }
+    for (const visit of this.s.active) this.dropIntervention(visit, status);
     this.s.active = [];
     this.s.pauses = [];
     // A worker's hold means nothing once the run is over; a cancel drops it so that no worker reads
@@ -4169,6 +4172,7 @@ class Machine {
     const node = this.node(visit.node);
     const run = this.run(visit.node);
     this.s.active = this.s.active.filter((v) => v !== visit);
+    this.dropIntervention(visit, "closed");
     run.outcome = ROUND_FAILED;
     run.status = "failed";
     run.lastFailure = failure;
@@ -4385,6 +4389,13 @@ class Machine {
       );
     }
     const visit = this.visitFor(slug, event.attempt, ["agent"]);
+    // A question would make the step wait for an answer while the person holds it: they are already there.
+    if (visit.intervention !== undefined) {
+      throw fail(
+        "INTERVENTION_OPEN",
+        `a person is intervening in step "${slug}"; ask them in your reply instead, and call pipeline_next_step for what they ask`,
+      );
+    }
     if (visit.stopped === true) {
       throw fail(
         "NODE_NOT_RUNNING",
@@ -4680,6 +4691,7 @@ class Machine {
       // The attempt is closed without a verdict: it is not routed, it does not count as a failure,
       // and it does not use up an attempt of the node.
       this.s.active = this.s.active.filter((v) => v !== visit);
+      this.dropIntervention(visit, "superseded");
       this.log("node_superseded", { node: visit.node, attempt: visit.attempt });
       this.unpause(visit.node);
       this.run(visit.node).extraAttempts += 1;
@@ -4852,6 +4864,24 @@ class Machine {
       duration_ms: Math.max(0, this.now - open.at),
       ...this.forkFields(visit.fork),
       ...sourceMark(event.source, this.caps),
+    });
+  }
+
+  /**
+   * A visit with an intervention open goes another way than the person's end (a restart by an accepted change of the
+   * pipeline, the end of the run, an attempt closed by the engine): the journal closes the intervention with why, so
+   * that nothing reads it as open (the inbox, the report) and no worker is resumed after it.
+   */
+  private dropIntervention(visit: Visit, why: string) {
+    const open = visit.intervention;
+    if (open === undefined) return;
+    delete visit.intervention;
+    this.log("intervention_ended", {
+      node: visit.node,
+      attempt: visit.attempt,
+      duration_ms: Math.max(0, this.now - open.at),
+      why,
+      ...this.forkFields(visit.fork),
     });
   }
 

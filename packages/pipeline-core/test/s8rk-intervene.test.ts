@@ -21,7 +21,7 @@ import {
   summarizeRun,
 } from "../src";
 import { serverInstructions } from "../src/mcp";
-import { planHostTurn } from "../src/serve";
+import { decisionOf, HOST_TURNS_PER_ATTEMPT, planHostTurn, resumeVerdict } from "../src/serve";
 
 const yaml = (lines: string[]) => `${lines.join("\n")}\n`;
 
@@ -274,6 +274,15 @@ describe("s8rk_ TC-32: the intervention holds the drive", () => {
     if (back.kind !== "turn") return;
     expect(back.text).toContain("ended the intervention");
     expect(back.key).not.toBe(turn.key);
+    // The end gives back one turn; after it the attempt's own budget goes on where it was, never renewed.
+    let more = 0;
+    while (take().kind === "turn") more += 1;
+    expect(more).toBe(HOST_TURNS_PER_ATTEMPT - 1);
+    h.must({ type: "intervene", reason: "and the other typo" });
+    expect(take().kind).toBe("turn");
+    h.must({ type: "intervention_end" });
+    expect(take().kind).toBe("turn");
+    expect(take()).toEqual({ kind: "none", why: "given" });
   });
 
   test("s8rk_an_open_intervention_quiet_for_an_hour", () => {
@@ -320,5 +329,156 @@ describe("s8rk_ TC-33: the report counts the interventions", () => {
     h.must({ type: "tick" });
     const report = summarizeRun(h.state, h.journal);
     expect(report.interventions?.[0]).toMatchObject({ node: "plan", open: true });
+  });
+});
+
+describe("s8rk_ review: the intervention as the other drivers and the engine see it", () => {
+  test("s8rk_intervention_prompt_says_how_each_driver_hears_of_the_end", () => {
+    const h = harness(LINE);
+    h.must({ type: "intervene", reason: ASK });
+    const prompt = (options: Parameters<typeof nextStep>[4]) => {
+      const step = nextStep(LINE, h.state, 2_000, undefined, options);
+      if (!("node" in step)) throw new Error("the step stays open");
+      return step.node.prompt;
+    };
+    // A person's own agent watches its run with `kodel wait`, as at a gate.
+    expect(prompt({})).toContain("start `kodel wait r_s8rk_iv` in the background");
+    // A worker in a terminal is given its own wait command.
+    expect(prompt({ waitCommand: "kw {run} --timeout 60" })).toContain(
+      "start `kw r_s8rk_iv --timeout 60`",
+    );
+    // A background agent with no wait offer (print, sdk) is woken by kodel.
+    const quiet = prompt({ waitHint: false });
+    expect(quiet).not.toContain("kodel wait");
+    expect(quiet).toContain("kodel hands you the step again");
+  });
+
+  test("s8rk_print_worker_resumed_after_intervention_end", () => {
+    const h = harness(LINE);
+    h.at(2_000);
+    h.must({ type: "intervene", reason: ASK });
+    // The print worker did what was asked and ended its turn: its process exited during the intervention.
+    const worker = {
+      id: "kw-r_s8rk_iv",
+      name: "kw-r_s8rk_iv",
+      state: "exited" as const,
+      label: "exited",
+      started: 1_000,
+      since: 3_000,
+      sessionId: "s-1",
+      resumed: [],
+      resumes: 0,
+    };
+    const view = (waitsForPerson: boolean) => ({
+      runId: "r_s8rk_iv",
+      status: h.state.status,
+      waitsForPerson,
+      marks: decisionOf(h.journal),
+    });
+    expect(decisionOf(h.journal).lastWait).toMatchObject({ kind: "intervention", node: "plan" });
+    expect(resumeVerdict(view(true), worker, { refuseMoved: true })).toEqual({
+      kind: "no",
+      why: "waiting_person",
+    });
+    h.at(4_000);
+    h.must({ type: "intervention_end" });
+    const verdict = resumeVerdict(view(false), worker, { refuseMoved: true });
+    expect(verdict).toMatchObject({
+      kind: "resume",
+      decision: { kind: "intervention", node: "plan", outcome: "ended" },
+    });
+  });
+
+  test("s8rk_intervention_closed_when_its_visit_is_restarted_by_a_change", () => {
+    const h = harness(LINE);
+    h.must({ type: "intervene", reason: ASK });
+    const changed = parsePipeline(
+      yaml([
+        "name: line",
+        "nodes:",
+        "  - { slug: plan, kind: agent, prompt: Write the plan and the design. }",
+        "  - { slug: test, kind: command, command: make test }",
+        "  - { slug: gate, kind: human, prompt: ok? }",
+        "edges:",
+        "  - { from: plan, to: test }",
+        "  - { from: test, to: gate }",
+        "  - { from: test, to: plan, when: failed }",
+        "  - { from: gate, to: plan, when: rejected }",
+      ]),
+    );
+    const result = decide(
+      changed,
+      h.state,
+      { type: "pipeline_accepted", from: h.state.specHash, to: "h2", source: "file", before: LINE },
+      2_000,
+    );
+    if (!result.ok) throw result.error;
+    expect(result.state.active[0]).toMatchObject({ node: "plan", attempt: 2 });
+    expect(result.state.active[0]?.intervention).toBeUndefined();
+    const ended = result.journal.find((r) => r.event === "intervention_ended");
+    expect(ended).toMatchObject({ node: "plan", attempt: 1, why: "superseded" });
+    const all = [...h.journal, ...result.journal];
+    expect(interventionsOf(all)[0]?.ended).toBe(2_000);
+    // Closed by the engine, not ended by the person: no worker is resumed after it.
+    expect(decisionOf(all).decision?.kind).not.toBe("intervention");
+    expect(summarizeRun(result.state, all).interventions?.[0]?.open).toBeUndefined();
+  });
+
+  test("s8rk_intervention_closed_when_the_run_is_canceled", () => {
+    const h = harness(LINE);
+    h.must({ type: "intervene", reason: ASK });
+    h.at(3_000);
+    h.must({ type: "cancel" });
+    const ended = h.journal.find((r) => r.event === "intervention_ended");
+    expect(ended).toMatchObject({ node: "plan", attempt: 1, why: "canceled", duration_ms: 2_000 });
+    expect(h.journal.findIndex((r) => r === ended)).toBeLessThan(
+      h.journal.findIndex((r) => r.event === "run_finished"),
+    );
+    expect(interventionsOf(h.journal)[0]?.ended).toBe(3_000);
+  });
+
+  test("s8rk_no_question_while_intervening", () => {
+    const h = harness(LINE);
+    h.must({ type: "intervene", reason: ASK });
+    const asked = h.send({
+      type: "question_asked",
+      node: "plan",
+      attempt: 1,
+      message: "One thing to settle.",
+      questions: [
+        {
+          id: "q1",
+          question: "Which README?",
+          options: [
+            { id: "root", label: "The root one" },
+            { id: "docs", label: "The one in docs" },
+          ],
+          recommendation: "root",
+        },
+      ],
+    } as unknown as RunEvent);
+    expect(errorOf(asked)?.code).toBe("INTERVENTION_OPEN");
+    expect(h.state.active[0]?.phase).toBe("agent");
+    expect(h.journal.some((r) => r.event === "question_opened")).toBe(false);
+  });
+
+  test("s8rk_intervention_end_by_node_in_a_fork", () => {
+    const h = harness(FORK);
+    h.must({ type: "agent_completed", node: "start", attempt: 1 });
+    h.must({ type: "intervene", node: "a", reason: ASK });
+    h.must({ type: "intervene", node: "b", reason: "and the other one" });
+    expect(errorOf(h.send({ type: "intervention_end" }))?.code).toBe("AMBIGUOUS_STEP");
+    expect(errorOf(h.send({ type: "intervention_end", node: "merge" }))?.code).toBe(
+      "NODE_NOT_RUNNING",
+    );
+    h.must({ type: "intervention_end", node: "b" });
+    expect(h.state.active.find((v) => v.node === "a")?.intervention).toEqual({
+      reason: ASK,
+      at: 1_000,
+    });
+    expect(h.state.active.find((v) => v.node === "b")?.intervention).toBeUndefined();
+    // One left: the end needs no node again.
+    h.must({ type: "intervention_end" });
+    expect(h.state.active.every((v) => v.intervention === undefined)).toBe(true);
   });
 });

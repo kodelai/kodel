@@ -432,6 +432,11 @@ const DECISION_EVENTS: readonly string[] = [
   "intervention_ended",
 ];
 
+/** Whether a journal record is a person's decision: an intervention the engine closed with its visit is not. */
+const isDecision = (record: JournalRecord): boolean =>
+  DECISION_EVENTS.includes(record.event) &&
+  !(record.event === "intervention_ended" && record.why !== undefined);
+
 /** A decision record in the words `kodel wait` prints: `approved at "plan"`, `resumed`, `change accepted`. */
 function decisionWords(record: JournalRecord): string {
   const node = plain(String(record.node ?? ""));
@@ -489,6 +494,11 @@ async function watchRun(
     pollMs: number;
     pause: () => Promise<void>;
     onWatching?: () => void;
+    /**
+     * An open intervention is a wait too (TASK-S8RK): an agent that watches its run itself waits for its end. The
+     * holder of an sdk agent (`--json`) is not told so: it hears of the start and the end from the last decision.
+     */
+    interventionWaits?: boolean;
   },
 ): Promise<WaitResult> {
   const { limitS, pollMs, pause } = opts;
@@ -496,7 +506,7 @@ async function watchRun(
   /** The last decision and whether the run is over, read when the answer is ready. */
   const closing = async (): Promise<Pick<WaitResult, "runOver" | "stopped" | "lastDecision">> => {
     const journal = await run.journal();
-    const last = journal.filter((r) => DECISION_EVENTS.includes(r.event)).at(-1);
+    const last = journal.filter(isDecision).at(-1);
     const state = await run.state();
     return {
       runOver: state.status !== "running" && state.status !== "paused",
@@ -544,6 +554,13 @@ async function watchRun(
     for (const other of also ?? []) {
       parts.push([other.reason, other.node_slug, attemptOf(other.node_slug)].join("|"));
     }
+    if (opts.interventionWaits === true) {
+      for (const v of state.active) {
+        if (v.intervention !== undefined) {
+          parts.push(["intervention", v.node, v.attempt, v.intervention.at].join("|"));
+        }
+      }
+    }
     // An intervention begun or ended while something else waits for the person is news to whoever waits (TASK-S8RK).
     // One open with nothing else waiting is not a wait: the watcher of an agent hears of it from the last decision.
     const intervened = (await run.journal()).reduce(
@@ -571,7 +588,9 @@ async function watchRun(
                 ? now.step.running.also_waiting
                 : undefined;
           const first = also?.[0];
-          return first ? { node: first.node_slug, reason: first.reason } : undefined;
+          if (first) return { node: first.node_slug, reason: first.reason };
+          const open = now.state.active.find((v) => v.intervention !== undefined);
+          return open ? { node: open.node, reason: "intervention" } : undefined;
         })();
   const first = await look();
   if (first.key === undefined) {
@@ -600,11 +619,12 @@ async function watchRun(
   // What the person did is in the journal, and the journal is written just after the state, so
   // the record may come a moment after the change was seen. The first thing they did after we
   // began is the answer.
-  const decisive = [...DECISION_EVENTS, "run_finished"];
   let done: JournalRecord | undefined;
   for (let rounds = 0; !done && rounds <= Math.ceil(JOURNAL_GRACE_MS / pollMs); rounds++) {
     if (rounds > 0) await pause();
-    done = (await run.journal()).find((r) => r.seq > seen && decisive.includes(r.event));
+    done = (await run.journal()).find(
+      (r) => r.seq > seen && (isDecision(r) || r.event === "run_finished"),
+    );
   }
   const at = where(now);
   const where_ = at
@@ -4146,6 +4166,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         pause:
           env.betweenLooks ?? (() => new Promise<void>((resolve) => setTimeout(resolve, pollMs))),
         ...(env.onWatching === undefined ? {} : { onWatching: env.onWatching }),
+        interventionWaits: opts.json !== true,
       });
       env.out(
         opts.json === true

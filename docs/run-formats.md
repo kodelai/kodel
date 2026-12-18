@@ -444,10 +444,15 @@ that takes no trees (no repository, a host without `EffectExecutor.tree`) writes
 - `intervention_started` (`node`, `attempt`, `reason`, fork fields, `decided_via?`): a person intervenes in an agent
   step at work; `reason` is what they ask the agent to do outside the step (trimmed, at most 2,000 characters; one that
   holds a credential is refused, nothing is written).
-- `intervention_ended` (`node`, `attempt`, `duration_ms`, fork fields, `decided_via?`): the person ended it.
+- `intervention_ended` (`node`, `attempt`, `duration_ms`, fork fields, `decided_via?`, `why?`): the person ended it.
+  With `why` the engine closed it because its visit went another way: `superseded` (an accepted change of the pipeline
+  restarted the step), `canceled`, `failed` or `completed` (the run ended), `closed` (the engine ended the attempt);
+  such a record is no decision of a person.
 - The state of a visit has `intervention` (`reason`, `at`) while one is open, and `interventions`, how many it had.
 
-Both wake `kodel wait` and the watcher of an sdk agent (they are among its decisions). `usage_recorded` of the step
+Both wake the watcher of an sdk agent (they are among its decisions); `kodel wait` without `--json` waits while an
+intervention is open and reports its end. For the resume of a background worker an intervention is a wait
+(`decisionOf` in `serve/resume.ts`): a print worker that ended its turn during it is resumed after the person's end. `usage_recorded` of the step
 between the two is what the agent used during the intervention: the host counts the agent's use just before each, and
 the report keeps that use and the time apart from the step's work (`RunReport.interventions`). Format 3 is amended in
 place (rule 5); no format feature is needed.

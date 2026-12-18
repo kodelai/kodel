@@ -257,7 +257,7 @@ async function buildSession(
   const stoppedAt =
     dead === undefined &&
     "node" in next &&
-    next.node.intervention === undefined &&
+    !state.active.some((v) => v.intervention !== undefined) &&
     worker !== undefined &&
     worker.state === "running" &&
     idle !== undefined

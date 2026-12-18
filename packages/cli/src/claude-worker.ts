@@ -668,6 +668,7 @@ const KIND_WORDS: Record<WorkerDecision["kind"], string> = {
   pause: "pause",
   pipeline_change: "pipeline change",
   question: "question",
+  intervention: "intervention in",
 };
 
 /** The reason of a decision as the question and the prompt show it: redacted, plain, cut. */

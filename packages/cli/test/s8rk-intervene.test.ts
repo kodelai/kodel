@@ -5,12 +5,14 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LocalPipelineHost, type LocalRun } from "@kodel-ai/local";
+import { interventionFacts, LocalPipelineHost, type LocalRun, openRunFacts } from "@kodel-ai/local";
 import type { RunInterveneView } from "@kodel-ai/node-client";
 import { runInterveneSchema } from "@kodel-ai/node-client/contract-check";
+import { INTERVENTION_QUIET_MS, type JournalRecord, type RunState } from "@kodel-ai/pipeline-core";
 import { runCli } from "../src/cli";
 import { demoApi } from "../src/web/command";
 import { DeviceStore } from "../src/web/devices";
@@ -143,6 +145,116 @@ describe("s8rk_ kodel run intervene", () => {
   });
 });
 
+const FORK = [
+  "name: fork",
+  "nodes:",
+  "  - { slug: start, kind: agent, prompt: start }",
+  "  - { slug: a, kind: agent, prompt: a }",
+  "  - { slug: bw, kind: agent, prompt: bw }",
+  "  - { slug: b, kind: human, prompt: fine? }",
+  "  - { slug: merge, kind: agent, prompt: merge, join: all }",
+  "edges:",
+  "  - { from: start, to: a }",
+  "  - { from: start, to: bw }",
+  "  - { from: bw, to: b }",
+  "  - { from: a, to: merge }",
+  "  - { from: b, to: merge }",
+  "  - { from: b, to: bw, when: rejected }",
+  "",
+].join("\n");
+
+describe("s8rk_ review: kodel wait and the inbox", () => {
+  test("s8rk_kodel_wait_stays_until_the_intervention_ends", async () => {
+    const run = await started();
+    await run.intervene({ reason: ASK });
+    let out = "";
+    let looks = 0;
+    const code = await runCli(["wait", run.runId], {
+      cwd: dir,
+      out: (t) => {
+        out += t;
+      },
+      err: () => {},
+      interactive: false,
+      environment: {},
+      pollMs: 10,
+      select: async () => [],
+      confirm: async () => true,
+      // The person ends it while the agent's `kodel wait` watches.
+      betweenLooks: async () => {
+        looks += 1;
+        if (looks === 2) await run.endIntervention();
+      },
+    });
+    expect(code).toBe(0);
+    expect(looks).toBeGreaterThanOrEqual(2);
+    expect(out).toContain('the person ended the intervention in "plan". Call pipeline_next_step.');
+  });
+
+  test("s8rk_inbox_names_an_intervention_while_another_branch_waits_at_a_gate", async () => {
+    await writeFile(join(dir, ".kodel", "pipelines", "fork.yaml"), FORK);
+    const host = new LocalPipelineHost({ root: dir, heartbeatMs: 0 });
+    const run = (await host.start({ pipeline: "fork", task: "t", restart: false })).run as LocalRun;
+    expect((await run.completeStep("start", 1)).ok).toBe(true);
+    expect((await run.completeStep("bw", 1)).ok).toBe(true);
+    await run.intervene({ node: "a", reason: ASK });
+    const step = await run.inspect();
+    // The gate of "b" waits beside the intervention in "a".
+    const also = "node" in step ? step.node.also_waiting : "waiting" in step ? [step.waiting] : [];
+    expect(also?.some((w) => w.node_slug === "b")).toBe(true);
+    const summary = (await host.runSummaries()).find((s) => s.meta.runId === run.runId);
+    if (summary?.state === undefined) throw new Error("the run is listed");
+    const exam = await openRunFacts(summary, summary.state, {
+      host,
+      sha256: (text) => createHash("sha256").update(text).digest("hex"),
+      seenAt: () => 0,
+      now: () => Date.now() + INTERVENTION_QUIET_MS + 60_000,
+    });
+    const kinds = exam.facts.map((f) => f.kind);
+    expect(kinds).toContain("gate");
+    expect(exam.facts.find((f) => f.kind === "intervention")).toMatchObject({
+      node_slug: "a",
+      command: `kodel run intervene ${run.runId} --end`,
+    });
+  });
+});
+
+test("s8rk_inbox_facts_follow_the_state_and_name_the_node_in_a_fork", () => {
+  const started = (seq: number, node: string): JournalRecord =>
+    ({
+      v: 3,
+      seq,
+      ts: 1_000,
+      event: "intervention_started",
+      node,
+      attempt: 1,
+      reason: ASK,
+    }) as never;
+  const journal = [started(1, "a"), started(2, "b")];
+  const open = (...nodes: string[]) =>
+    ({
+      active: ["a", "b"].map((node) => ({
+        node,
+        attempt: 1,
+        phase: "agent",
+        ...(nodes.includes(node) ? { intervention: { reason: ASK, at: 1_000 } } : {}),
+      })),
+    }) as unknown as RunState;
+  const deps = {
+    sha256: (text: string) => createHash("sha256").update(text).digest("hex"),
+    now: () => 1_000 + INTERVENTION_QUIET_MS,
+  };
+  const facts = (state: RunState) =>
+    interventionFacts("r_1", {}, journal, state, deps).map((f) => [f.node_slug, f.command]);
+  expect(facts(open("a", "b"))).toEqual([
+    ["a", "kodel run intervene r_1 --end --node a"],
+    ["b", "kodel run intervene r_1 --end --node b"],
+  ]);
+  // The journal still has "a" open, the state does not (its visit went): only "b" is named.
+  expect(facts(open("b"))).toEqual([["b", "kodel run intervene r_1 --end"]]);
+  expect(facts(open())).toEqual([]);
+});
+
 describe("s8rk_ POST /runs/{run}/intervene", () => {
   const HOST = "127.0.0.1:4317";
   const RUN = "r_0mwwhh8jl_8hsz";
@@ -222,5 +334,8 @@ describe("s8rk_ POST /runs/{run}/intervene", () => {
     expect((await call("POST", `/runs/${RUN}/intervene`, { end: true, reason: ASK })).status).toBe(
       400,
     );
+    // The route keeps the engine's limit on the reason.
+    const long = "x".repeat(2_001);
+    expect((await call("POST", `/runs/${RUN}/intervene`, { reason: long })).status).toBe(400);
   });
 });

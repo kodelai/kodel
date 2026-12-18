@@ -128,7 +128,22 @@ export function planHostTurn(input: DriveInput): DriveAction {
         "Never call pipeline_start.",
     };
   }
-  const key = interventions === undefined ? base : `${base}!r${interventions}`;
+  // The end of an intervention gives back one turn of its own, once: a person's act, never the agent's. Any turn after
+  // it counts against the attempt's own budget, so interventions never renew `HOST_TURNS_PER_ATTEMPT`.
+  if (interventions !== undefined && input.given(`${base}!r${interventions}`) === 0) {
+    return {
+      kind: "turn",
+      key: `${base}!r${interventions}`,
+      node: slug,
+      attempt,
+      text:
+        `Kodel run ${runId}: the person ended the intervention in step "${slug}" (attempt ${attempt}). Call ` +
+        `pipeline_next_step with run_id ${runId} and node_slug ${slug} to read the step again, do what is left of ` +
+        "it on the files as they are now, and hand it in with pipeline_complete_step. Then end your turn. " +
+        "Never call pipeline_start.",
+    };
+  }
+  const key = base;
   const count = input.given(key);
   if (count >= HOST_TURNS_PER_ATTEMPT) return { kind: "none", why: "given" };
   return {
@@ -141,12 +156,7 @@ export function planHostTurn(input: DriveInput): DriveAction {
         ? `Kodel run ${runId}: the person answered the question of step "${slug}" (attempt ${attempt}). ` +
           `Call pipeline_next_step with run_id ${runId} and node_slug ${slug}: the answer is in \`question\`. ` +
           "Go on with the step and hand it in with pipeline_complete_step. Never call pipeline_start."
-        : interventions !== undefined && count === 0
-          ? `Kodel run ${runId}: the person ended the intervention in step "${slug}" (attempt ${attempt}). Call ` +
-            `pipeline_next_step with run_id ${runId} and node_slug ${slug} to read the step again, do what is left of ` +
-            "it on the files as they are now, and hand it in with pipeline_complete_step. Then end your turn. " +
-            "Never call pipeline_start."
-          : stepTurnText(runId, slug, attempt, count > 0),
+        : stepTurnText(runId, slug, attempt, count > 0),
   };
 }
 

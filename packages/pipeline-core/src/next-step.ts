@@ -857,6 +857,14 @@ function baseStep(
     mode: InstructionMode = options.worker === true ? "worker" : "single",
   ): AgentStep => {
     const out = agentStep(spec, state, registry, render, visit, mode);
+    if (out.intervention !== undefined) {
+      // How the agent hears of the end of the intervention is the host's, as at a wait.
+      const wait = waitWordsOf(state.runId, options);
+      out.prompt = interventionPrompt(state.runId, out.slug, out.intervention.reason, {
+        ...(wait === undefined ? {} : { waitCommand: wait.command }),
+        ...(mode === "worker" ? { worker: true } : {}),
+      });
+    }
     if (options.workdir !== undefined) out.workdir = options.workdir;
     const claim = liveClaim(state.nodes[visit.node], now);
     if (claim !== undefined) out.taken_by = claim.by;

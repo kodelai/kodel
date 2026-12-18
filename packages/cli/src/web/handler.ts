@@ -51,6 +51,7 @@ import {
   isRightName,
   KodelError,
   LOG_PAGE,
+  MAX_INTERVENTION_REASON,
   MODEL_NAME,
   QUESTION_LIMITS,
   redactText,
@@ -683,7 +684,7 @@ const interveneBody = z
   .object({
     flow: z.number().int().min(1).optional(),
     node: z.string().min(1).max(200).optional(),
-    reason: z.string().max(4_000).optional(),
+    reason: z.string().max(MAX_INTERVENTION_REASON).optional(),
     end: z.literal(true).optional(),
   })
   .strict();
