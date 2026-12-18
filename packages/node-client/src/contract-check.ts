@@ -208,6 +208,8 @@ const checkItemSchema = z.object({
       history: z.array(z.object({ round: z.number(), passed: z.boolean(), findings: z.number() })),
     })
     .optional(),
+  usage: z.object({ tokens: z.number().optional(), costUsd: z.number().optional() }).optional(),
+  ranOn: z.string().optional(),
   for: z.enum(["step", "gate_rerun"]).optional(),
 });
 fits<CheckItem, typeof checkItemSchema>(checkItemSchema, true);

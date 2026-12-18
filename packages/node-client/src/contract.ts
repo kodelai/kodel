@@ -280,7 +280,7 @@ export interface Session {
 /** `GET /v1/projects/{id}/runs/{run}/checks/{node}/{attempt}/{index}/output`: all one check printed, as kept. */
 export interface CheckOutputView {
   text: string;
-  /** What the check printed in all; more than `text` when the node kept only a part (`truncated`). */
+  /** The size of the stored tail, after redaction; `truncated` says the check printed more than the node kept. */
   bytes: number;
   truncated: boolean;
 }

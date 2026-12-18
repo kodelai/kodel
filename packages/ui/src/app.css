@@ -12269,9 +12269,7 @@ a.tf-pr:hover {
   display: block;
   color: var(--ck-muted);
   font-size: 12px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .ck-tm {
   font-size: 12px;

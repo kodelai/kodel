@@ -368,14 +368,28 @@ function wordsOf(
     : { report: { text: last.attempt.summary, ts: 0, from: "journal", step: last.slug } };
 }
 
-/** What the commands and checks of the run printed, by their `output.ref`: the tails their cards show. */
+/**
+ * What the commands and checks of the latest try of each step printed, by their `output.ref`: the tails their
+ * cards show. An earlier try shows no tail; its full log is read on request.
+ */
 async function readOutputs(run: GateRun, journal: JournalRecord[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   const keptOutput = run.keptOutput?.bind(run);
   if (keptOutput === undefined) return out;
+  const latest = new Map<string, number>();
+  for (const r of journal) {
+    if (typeof r.node === "string" && typeof r.attempt === "number") {
+      latest.set(r.node, Math.max(latest.get(r.node) ?? 0, r.attempt));
+    }
+  }
   const refs = new Set(
     journal
-      .filter((r) => r.event === "command_finished" || r.event === "check_finished")
+      .filter(
+        (r) =>
+          (r.event === "command_finished" || r.event === "check_finished") &&
+          typeof r.node === "string" &&
+          r.attempt === latest.get(r.node),
+      )
       .map((r) => outputRefOf(r)?.ref)
       .filter((ref): ref is string => ref !== undefined),
   );

@@ -60,7 +60,8 @@ const openByItself = (c: CheckItem): boolean => c.status === "failed" || c.statu
 /** Whether a check has more to show than its row. */
 function hasBody(c: CheckItem, source: CheckSource | undefined): boolean {
   return (
-    c.reason !== undefined ||
+    // A check that did not run says why on its row.
+    (c.reason !== undefined && c.status !== "not_run") ||
     c.command !== undefined ||
     c.exitCode !== undefined ||
     c.outputTail !== undefined ||
@@ -112,7 +113,14 @@ export function CheckCard(props: { check: CheckItem; source?: CheckSource | unde
         </span>
         <span class={`ck-badge ck-b-${c.status}`}>{CHECK_WORD[c.status]}</span>
       </button>
-      {open && body ? <CheckBody check={c} source={props.source} /> : null}
+      {open && body ? (
+        <CheckBody
+          // A check run again in the same attempt starts with its new tail, not the old full log.
+          key={`${c.status}:${c.durationMs ?? ""}`}
+          check={c}
+          source={props.source}
+        />
+      ) : null}
     </div>
   );
 }
