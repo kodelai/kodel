@@ -18,6 +18,7 @@ import type {
 } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { agentChanged } from "./agent-events";
 import { type ConnectorNeed, needsLink, needsLong, needsShort } from "./connector-needs";
 import { useClient } from "./context";
 import { startId, startsInHand } from "./start-model";
@@ -26,9 +27,17 @@ import { Modal } from "./ui";
 
 type Notify = (text: string, ok: boolean) => void;
 
+/** The open run of a start refused because the task has one already; undefined for any other answer. */
+export function alreadyRun(r: StartResultView): string | undefined {
+  return r.status === "refused" && r.why === "has_run" ? r.run_id : undefined;
+}
+
 /** What a start answered, in a few words. */
 export function startText(taskKey: string, r: StartResultView): { text: string; ok: boolean } {
   if (r.status === "started") return { text: `Started ${taskKey}: run ${r.run_id}`, ok: true };
+  // The run the person asked for is there (autostart was first, F34): nothing went wrong.
+  const run = alreadyRun(r);
+  if (run !== undefined) return { text: `${taskKey} is already running: run ${run}`, ok: true };
   return { text: r.hint === undefined ? r.reason : `${r.reason}. ${r.hint}`, ok: false };
 }
 
@@ -310,6 +319,9 @@ export function SessionButton(props: {
   );
 }
 
+/** How long a Restart agent stays off after the node restarted the agent, if the page still shows the old one. */
+export const RESTART_HELD_MS = 20_000;
+
 /** What a restart of a run's agent answered, in a few words. */
 export function restartText(r: RestartResultView): { text: string; ok: boolean } {
   return r.status === "restarted"
@@ -330,8 +342,16 @@ export function useRestart(
   const api = useClient();
   const [flow, setFlow] = useState<number | undefined>();
   const [busy, setBusy] = useState(false);
+  // A restart the node made is not offered again while the page has not seen the new agent yet (F36): the button stays
+  // off until the view that drew it goes, or `RESTART_HELD_MS` passes with the old agent still shown.
+  const [held, setHeld] = useState(false);
+  useEffect(() => {
+    if (!held) return;
+    const t = setTimeout(() => setHeld(false), RESTART_HELD_MS);
+    return () => clearTimeout(t);
+  }, [held]);
   const call = (asked?: number) => {
-    if (busy) return;
+    if (busy || held) return;
     setBusy(true);
     api
       .restartAgent(runId, asked, project)
@@ -341,6 +361,10 @@ export function useRestart(
           return;
         }
         setFlow(undefined);
+        if (r.result.status === "restarted") {
+          setHeld(true);
+          agentChanged(runId);
+        }
         const said = restartText(r.result);
         notify(said.text, said.ok);
       })
@@ -372,7 +396,7 @@ export function useRestart(
         </p>
       </Modal>
     );
-  return { restart: () => call(), busy, sheet };
+  return { restart: () => call(), busy: busy || held, sheet };
 }
 
 /** The Restart agent button of a run whose agent ended outside a wait (a card of the board, the run's screen). */
@@ -396,7 +420,7 @@ export function RestartButton(props: {
           restart();
         }}
       >
-        Restart agent
+        {busy ? "Restarting…" : "Restart agent"}
       </button>
       {sheet}
     </>

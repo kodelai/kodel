@@ -920,6 +920,8 @@ export type StartResultView =
       reason: string;
       hint?: string;
       retry?: true;
+      /** `has_run`: the task's open run; `agent_failed`: the run that was made. */
+      run_id?: string;
       /** `connectors`: what the pipeline needs and cannot have; the person fixes it in Node → Connectors (F33). */
       connectors?: { name: string; status: string }[];
     };
