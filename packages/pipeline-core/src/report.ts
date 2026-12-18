@@ -293,6 +293,8 @@ export interface RunReport {
   models?: ModelMarksReport;
   /** Background workers of the run that a daemon saw gone (`worker_note`), in order; absent when none. */
   workers_gone?: WorkerGoneReport[];
+  /** The interventions of a person in its agent steps, in order; absent when none. */
+  interventions?: InterventionReport[];
   /**
    * The roles of the servers behind the run (5M9D), from its records: the one that started it, and
    * those that served or completed its steps. Absent for a run whose records carry no role.
@@ -322,6 +324,21 @@ function serverRoles(journal: readonly JournalRecord[]): RunReport["server_roles
     ...(startedBy === undefined ? {} : { started_by: startedBy }),
     steps: [...steps].sort(),
   };
+}
+
+/**
+ * A person's intervention in an agent step (TASK-S8RK, step 7). Its time is not the step's work: it is left out of
+ * `work_s` and of the attempt's seconds. `usage` sums what the agent's use recorded for the step while it was open
+ * (absent when nothing was recorded then).
+ */
+export interface InterventionReport {
+  node: string;
+  attempt: number;
+  reason: string;
+  seconds: number;
+  /** Still open at the last record of the journal. */
+  open?: true;
+  usage?: { input: number; output: number; cache_read: number; cache_write: number; usd: number };
 }
 
 /** A check a person overrode (`check_overridden`): at a pause, or at a gate. */
@@ -432,6 +449,7 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
   const pipelineChanges: PipelineChangeReport[] = [];
   const agentDecisions: AgentDecisionReport[] = [];
   const workersGone: WorkerGoneReport[] = [];
+  const interventions: (InterventionReport & { from: number; to?: number; reopen?: Span })[] = [];
   const attemptOf = (name: string, attempt: number) =>
     nodes.get(name)?.attempts.find((a) => a.attempt === attempt);
   /** Every attempt as an interval, with the branch it ran in; `to` is filled when it ends. */
@@ -687,6 +705,55 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
         }
         break;
       }
+      case "intervention_started": {
+        // The step's time stops while a person intervenes: it is theirs, not the step's work.
+        const span = name && attempt !== undefined ? spanOf(name, attempt) : undefined;
+        if (span !== undefined && span.to === undefined) span.to = record.ts;
+        if (name && attempt !== undefined) {
+          interventions.push({
+            node: name,
+            attempt,
+            reason: typeof record.reason === "string" ? record.reason : "",
+            seconds: 0,
+            from: record.ts,
+            ...(span !== undefined && span.to === record.ts ? { reopen: span } : {}),
+          });
+        }
+        break;
+      }
+      case "intervention_ended": {
+        const open = interventions.findLast(
+          (i) => i.node === name && i.attempt === attempt && i.to === undefined,
+        );
+        if (open !== undefined) {
+          open.to = record.ts;
+          if (open.reopen !== undefined) {
+            const { to: _held, ...rest } = open.reopen;
+            spans.push({ ...rest, from: record.ts });
+          }
+        }
+        break;
+      }
+      case "usage_recorded": {
+        const open = interventions.findLast(
+          (i) => i.node === name && i.attempt === attempt && i.to === undefined,
+        );
+        const models = (record.delta as { models?: Record<string, Record<string, unknown>> })
+          ?.models;
+        if (open !== undefined && typeof models === "object" && models !== null) {
+          const sum = open.usage ?? { input: 0, output: 0, cache_read: 0, cache_write: 0, usd: 0 };
+          for (const used of Object.values(models)) {
+            const n = (key: string) => (typeof used[key] === "number" ? (used[key] as number) : 0);
+            sum.input += n("input");
+            sum.output += n("output");
+            sum.cache_read += n("cache_read");
+            sum.cache_write += n("cache_write");
+            sum.usd = Math.round((sum.usd + (n("reported_usd") || n("computed_usd"))) * 1e6) / 1e6;
+          }
+          open.usage = sum;
+        }
+        break;
+      }
       case "question_answered": {
         const open = openQuestions.get(String(record.question));
         if (open !== undefined) {
@@ -937,6 +1004,15 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
     usage,
     tool_calls: toolCallsReport(state, journal),
     ...(workersGone.length === 0 ? {} : { workers_gone: workersGone }),
+    ...(interventions.length === 0
+      ? {}
+      : {
+          interventions: interventions.map(({ from, to, reopen: _span, ...rest }) => ({
+            ...rest,
+            seconds: seconds(from, to ?? last),
+            ...(to === undefined ? { open: true as const } : {}),
+          })),
+        }),
     ...(roles === undefined ? {} : { server_roles: roles }),
   };
 }

@@ -38,6 +38,7 @@ const ARGS: Record<string, string[]> = {
   "run override": ["run", "override", RUN, "--check", "impl/command#1", "--reason", "flaky"],
   "run skip": ["run", "skip", RUN, "--node", "build", "--reason", "flaky"],
   "run cancel": ["run", "cancel", RUN, "--reason", "a duplicate"],
+  "run intervene": ["run", "intervene", RUN, "--reason", "fix the typo"],
   "run link": ["run", "link", RUN, "KDL-NONE"],
   "pipeline changes apply": ["pipeline", "changes", "apply", RUN],
   "pipeline changes discard": ["pipeline", "changes", "discard", RUN],

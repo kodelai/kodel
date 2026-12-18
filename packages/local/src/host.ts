@@ -6363,6 +6363,65 @@ export class LocalRun {
   }
 
   /**
+   * A person intervenes in an agent step at work (TASK-S8RK, step 7): `kodel run intervene`, and the node's API for a
+   * person. No agent's tool comes here. The use of the agent so far is counted first, so what it uses while the
+   * intervention is open is recorded apart (the report keeps it out of the step's work).
+   */
+  async intervene(options: {
+    node?: string;
+    reason: string;
+    source?: DecidedVia;
+  }): Promise<Decision> {
+    await this.assertOurs();
+    await this.countUseOf(options.node);
+    return this.apply({
+      type: "intervene",
+      reason: options.reason,
+      ...(options.node === undefined ? {} : { node: options.node }),
+      ...(options.source === undefined ? {} : { source: options.source }),
+    });
+  }
+
+  /** A person ends an intervention (`kodel run intervene --end`, Resume step in the window): the agent gets its step back. */
+  async endIntervention(options: { node?: string; source?: DecidedVia } = {}): Promise<Decision> {
+    await this.assertOurs();
+    await this.countUseOf(options.node, true);
+    return this.apply({
+      type: "intervention_end",
+      ...(options.node === undefined ? {} : { node: options.node }),
+      ...(options.source === undefined ? {} : { source: options.source }),
+    });
+  }
+
+  /**
+   * Counts the agent's use for the agent step an intervention is about, as at a hand-in: a mark between what the step
+   * used and what the intervention used. Display data only: a count that cannot be made changes nothing.
+   */
+  private async countUseOf(node: string | undefined, open = false): Promise<void> {
+    const state = await this.state().catch(() => undefined);
+    const visits = (state?.active ?? []).filter(
+      (v) =>
+        v.phase === "agent" &&
+        (node === undefined || v.node === node) &&
+        (!open || v.intervention !== undefined),
+    );
+    const visit = visits.length === 1 ? visits[0] : undefined;
+    if (visit === undefined) return;
+    const step = { node: visit.node, attempt: visit.attempt };
+    const run = this.agentLogRun();
+    await this.host.agentLog
+      .capture(run, {
+        why: "step",
+        waitMs: this.host.agentLogStepWaitMs,
+        step,
+        also: async (lock) => {
+          await this.host.usage.capture(run, step, lock).catch(() => undefined);
+        },
+      })
+      .catch(() => undefined);
+  }
+
+  /**
    * What a person's override of `check` would do (TASK-S8RK, step 4), before they confirm: at a pause, the failed check
    * it names (`planOverride`); at a gate, a check whose result an approval would go past as outdated or unknown (a
    * fresh result is nothing to override). Reads only.

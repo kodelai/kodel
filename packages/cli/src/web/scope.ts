@@ -176,6 +176,8 @@ export const SCOPE = [
   { method: "POST", path: `${R}/cancel/check`, auth: "device" },
   { method: "POST", path: `${R}/cancel/decide`, auth: "device" },
   { method: "POST", path: `${R}/stop`, auth: "device" },
+  // A person intervenes in an agent step, or ends it (TASK-S8RK): checked and confirmed, then written.
+  { method: "POST", path: `${R}/intervene`, auth: "device" },
   // A check overridden at a pause or a gate (TASK-S8RK, step 4): what it would do, then the override with a reason.
   { method: "POST", path: `${R}/override/check`, auth: "device" },
   { method: "POST", path: `${R}/override`, auth: "device" },

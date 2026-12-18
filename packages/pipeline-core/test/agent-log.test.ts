@@ -607,6 +607,8 @@ describe("t41 a consumer that has to know every event", () => {
     skip_clear: true,
     gate_turn_started: true,
     gate_turn: true,
+    intervene: true,
+    intervention_end: true,
     rerun_requested: true,
     rerun_finished: true,
     task_linked: true,

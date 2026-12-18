@@ -200,6 +200,7 @@ async function buildSession(
     ...(decided.decision === undefined ? {} : { decision: decided.decision, moved: decided.moved }),
     ...(gone === undefined ? {} : { workerGone: gone }),
     ...(state.stopAfterStep === undefined ? {} : { stopAfterStep: "marked" as const }),
+    ...interventionOf(state),
   };
   const ended =
     state.status === "completed" || state.status === "failed" || state.status === "canceled";
@@ -256,6 +257,7 @@ async function buildSession(
   const stoppedAt =
     dead === undefined &&
     "node" in next &&
+    !state.active.some((v) => v.intervention !== undefined) &&
     worker !== undefined &&
     worker.state === "running" &&
     idle !== undefined
@@ -650,4 +652,18 @@ export function logLines(journal: JournalRecord[], now: number, last = 14): stri
         : "";
     return `${day}${clock} ${r.event.padEnd(18)} ${detail}`.trimEnd();
   });
+}
+
+/** The intervention open in the run, for the window (TASK-S8RK); the first, when a fork had several. */
+function interventionOf(state: RunState): Pick<Session, "intervention"> {
+  const visit = state.active.find((v) => v.intervention !== undefined);
+  if (visit?.intervention === undefined) return {};
+  return {
+    intervention: {
+      node: visit.node,
+      attempt: visit.attempt,
+      reason: visit.intervention.reason,
+      since: visit.intervention.at,
+    },
+  };
 }

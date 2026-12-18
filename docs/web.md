@@ -129,6 +129,15 @@ and the run holds until it is resumed. The page then says "Stops after its curre
 its end, and "Stopped after its step" once the run stands; a stopped run waits like a paused one, and its Resume
 lets it go on. Each stop is a line of the server's audit log.
 
+## Intervening in a step
+
+When an agent step is at work, the run's actions have **Intervene** (except with `--demo`): say what the agent is to do
+outside the step, confirm, and the agent works on that instead of the step's instruction (`docs/decisions.md`,
+"Intervene"). The feed then pins **Intervening** with what you asked and for how long; **Resume step**, confirmed, gives
+the agent its step back. It is `POST /v1/projects/{id}/runs/{run}/intervene` (`{reason, node?}` or `{end: true,
+node?}`): the first request checks and answers `confirm` with a `flow`, the same device's second one with that `flow`
+writes; `Me.canIntervene` says whether this device may. Each is a line of the server's audit log.
+
 ## Overriding a check
 
 A paused run's pin has **Override check…** beside Resume when a check of the step failed, except with `--demo`

@@ -123,6 +123,11 @@ export interface PipelineStats {
   nodes: NodeStats[];
   /** The steps whose definition changed, with what the attempts on each version show. */
   versions: NodeVersions[];
+  /**
+   * A person's interventions in agent steps (TASK-S8RK): how many, in how many runs, per step, and their seconds;
+   * absent when no run had one.
+   */
+  interventions?: { total: number; runs: number; byNode: Record<string, number>; seconds: number };
 }
 
 const EMPTY: Spread = { n: 0, mean: 0, median: 0, p90: 0, max: 0 };
@@ -349,6 +354,15 @@ export function summarizePipeline(runs: StatsRun[], options: StatsOptions): Pipe
   const finished = ordered.filter((r) =>
     ["completed", "failed", "canceled"].includes(r.report.status),
   );
+  const intervened = ordered.filter((r) => (r.report.interventions?.length ?? 0) > 0);
+  const byNodeIv: Record<string, number> = {};
+  let ivSeconds = 0;
+  for (const run of intervened) {
+    for (const item of run.report.interventions ?? []) {
+      byNodeIv[item.node] = (byNodeIv[item.node] ?? 0) + 1;
+      ivSeconds += item.seconds;
+    }
+  }
   return {
     scope: options.scope,
     runs: { total: ordered.length, used, byStatus },
@@ -360,6 +374,16 @@ export function summarizePipeline(runs: StatsRun[], options: StatsOptions): Pipe
     },
     nodes,
     versions: versionsOf(ordered, order, options),
+    ...(intervened.length === 0
+      ? {}
+      : {
+          interventions: {
+            total: Object.values(byNodeIv).reduce((a, b) => a + b, 0),
+            runs: intervened.length,
+            byNode: byNodeIv,
+            seconds: Math.round(ivSeconds * 10) / 10,
+          },
+        }),
   };
 }
 

@@ -17,7 +17,7 @@ export interface RunDecision {
   /** The journal line of the decision; the resume record is named after it. */
   seq: number;
   ts: number;
-  kind: "gate" | "pause" | "pipeline_change" | "question";
+  kind: "gate" | "pause" | "pipeline_change" | "question" | "intervention";
   node: string;
   outcome:
     | "approved"
@@ -27,7 +27,8 @@ export interface RunDecision {
     | "skipped"
     | "accepted"
     | "dropped"
-    | "answered";
+    | "answered"
+    | "ended";
   reason?: string;
 }
 
@@ -81,6 +82,9 @@ const WAIT_EVENTS: Record<string, RunDecision["kind"]> = {
   run_paused: "pause",
   pipeline_change_proposed: "pipeline_change",
   question_opened: "question",
+  // A person who intervenes in a step holds it as at a gate (TASK-S8RK): a print worker ends its turn there, and the
+  // end of the intervention is the decision it is resumed after.
+  intervention_started: "intervention",
 };
 
 const MOVED_EVENTS = ["step_served", "step_claimed", "agent_completed"];
@@ -152,6 +156,10 @@ function decisionRecord(record: JournalRecord): DecisionMark | undefined {
     }
     case "pipeline_accepted":
       return { ...base, kind: "pipeline_change", node: changedNodes(record), outcome: "accepted" };
+    case "intervention_ended":
+      // One the engine closed because its visit went (a restart, a cancel) is no decision to resume after.
+      if (record.why !== undefined) return undefined;
+      return { ...base, kind: "intervention", node: text(record.node) ?? "?", outcome: "ended" };
     case "pipeline_change_proposed": {
       if (record.withdrawn !== true) return undefined;
       const reason = text(record.summary);

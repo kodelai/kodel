@@ -7,6 +7,10 @@ import {
   type AgentGoneNote,
   type AlsoWaiting,
   factId,
+  INTERVENTION_QUIET_MS,
+  interventionEndCommand,
+  interventionQuietSince,
+  interventionsOf,
   type JournalRecord,
   KodelError,
   type MonitorFact,
@@ -44,6 +48,8 @@ export interface FactsDeps extends MonitorHash {
   taskTitle?: (key: string) => Promise<string | undefined>;
   /** When this reader first saw the fact, for a fact whose time is not on the disk (milliseconds). */
   seenAt: (id: string) => number;
+  /** The clock an open intervention's quiet is measured by; `Date.now` without it. */
+  now?: () => number;
 }
 
 /** A run that ended, as much of it as the facts of its task need. */
@@ -344,6 +350,8 @@ export async function openRunFacts(
       step.stopped.how_to_resume.cli,
     );
   }
+  // Whatever else the run's answer is about (a gate of another branch, a pause): every intervention still open.
+  facts.push(...interventionFacts(runId, base, journal, state, deps));
   if (change !== undefined) {
     // The proposal that waits is the last one the journal has; a change made in the file has no line.
     const line =
@@ -420,6 +428,52 @@ export function repoRequestFacts(
     });
   }
   return facts;
+}
+
+/**
+ * An intervention a person opened on an agent step (TASK-S8RK) and that has seen no turn of the agent for
+ * `INTERVENTION_QUIET_MS`: it holds the step until they end it, so it is theirs to look at.
+ */
+export function interventionFacts(
+  runId: string,
+  base: Record<string, unknown>,
+  journal: readonly JournalRecord[],
+  state: Pick<RunState, "active">,
+  deps: MonitorHash & { now?: () => number },
+): MonitorFact[] {
+  const now = (deps.now ?? Date.now)();
+  // The state says what is open: a journal line alone could name one whose visit is gone.
+  const held = state.active.filter((v) => v.intervention !== undefined);
+  const several = held.length > 1;
+  return interventionsOf(journal)
+    .filter(
+      (view) =>
+        view.ended === undefined &&
+        held.some((v) => v.node === view.node && v.attempt === view.attempt),
+    )
+    .flatMap((open) => {
+      const quiet = interventionQuietSince(journal, open);
+      if (now - quiet < INTERVENTION_QUIET_MS) return [];
+      return [
+        {
+          kind: "intervention",
+          id: factId(
+            "intervention",
+            monitorKey.intervention(runId, open.node, open.attempt, open.seq),
+            deps,
+          ),
+          ...base,
+          node_slug: open.node,
+          attempt: open.attempt,
+          prompt: `A person intervenes in this step: ${open.reason}`,
+          command: several
+            ? `${interventionEndCommand(runId)} --node ${open.node}`
+            : interventionEndCommand(runId),
+          at: iso(quiet + INTERVENTION_QUIET_MS),
+          part: "runs" as const,
+        },
+      ];
+    });
 }
 
 /** A run that completed for a task the engine does not close (`tasks.on_run.mode: ask`, or a source whose `transition` is not `agent`) and that is still open. */

@@ -54,6 +54,7 @@ import { CommentList } from "./gate-comments";
 import { CANNOT_DECIDE, GateConfirm, NOT_SHOWN_YET, useGateDecide } from "./gate-decide";
 import { showFilePlace, useGateDraft } from "./gate-draft";
 import { Icon } from "./icons";
+import { InterveneFlow, InterventionPin } from "./intervene";
 import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
 import { defaultRerun, OutdatedChecksPin, outdatedKeyOf, type RerunPick } from "./outdated-pin";
@@ -2370,6 +2371,7 @@ export function RunPanel(props: {
   );
   const [tech] = useTech();
   const [canceling, setCanceling] = useState<Canceling | undefined>();
+  const [intervening, setIntervening] = useState(false);
   const rail = useMemo(() => (run ? railOf(run, now) : []), [run, now]);
   const detail = useDetail(project, runId, stepsKey);
   const changes = useMemo(() => runChangesOf(detail), [detail]);
@@ -2401,6 +2403,17 @@ export function RunPanel(props: {
   const notHere = here ? undefined : `Open the project ${project} to act on this run`;
   const holdable = here && me.canStopRun === true && session?.stopAfterStep === undefined && live;
   const cancelable = here && me.canCancel && live;
+  // An agent's step at work: the one a person may intervene in when its instruction forbids what they ask (TASK-S8RK).
+  const atWork = run.steps.filter(
+    (s) => s.status === "running" && s.holder !== null && s.holder.kind !== "human",
+  );
+  const workStep = atWork.length === 1 ? atWork[0] : undefined;
+  const intervenable =
+    here &&
+    me.canIntervene === true &&
+    live &&
+    session?.intervention === undefined &&
+    workStep !== undefined;
   // The agent is at work (or starting): it can be stopped, and Restart agent brings it back (F24).
   const stoppable =
     here &&
@@ -2534,6 +2547,24 @@ export function RunPanel(props: {
                   marked={session?.stopAfterStep !== undefined}
                   notify={data.notify}
                 />
+                {me.canIntervene === true ? (
+                  <button
+                    type="button"
+                    class="ws-btn"
+                    id="tf-intervene-open"
+                    disabled={!intervenable || intervening}
+                    title={
+                      session?.intervention !== undefined
+                        ? "An intervention is open: resume the step first"
+                        : workStep === undefined
+                          ? "Only an agent's step at work can be intervened in"
+                          : "Let the agent do what its step forbids, then go back to it"
+                    }
+                    onClick={() => setIntervening(true)}
+                  >
+                    Intervene
+                  </button>
+                ) : null}
                 {agent !== undefined && me.canStopAgent ? (
                   <StopAgent
                     project={project}
@@ -2567,6 +2598,20 @@ export function RunPanel(props: {
               set={setCanceling}
               notify={data.notify}
               onDone={() => {
+                if (!api.canStream) reload();
+              }}
+            />
+          ) : null}
+          {intervening && intervenable && workStep !== undefined ? (
+            <InterveneFlow
+              project={project}
+              runId={runId}
+              node={workStep.slug}
+              stepName={workStep.name || workStep.slug}
+              notify={data.notify}
+              onClose={() => setIntervening(false)}
+              onDone={() => {
+                setIntervening(false);
                 if (!api.canStream) reload();
               }}
             />
@@ -3034,6 +3079,19 @@ export function TaskFeedScreen(props: {
               canDecide={me.canDecide}
               notify={data.notify}
               onAnswered={reload}
+            />
+          ) : session?.intervention !== undefined ? (
+            <InterventionPin
+              project={project}
+              runId={runId}
+              intervention={session.intervention}
+              stepName={
+                run?.steps.find((s) => s.slug === session.intervention?.node)?.name ||
+                session.intervention.node
+              }
+              canResume={me.canIntervene === true}
+              notify={data.notify}
+              onResumed={reload}
             />
           ) : pause ? (
             <PausePin

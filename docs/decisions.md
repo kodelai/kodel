@@ -85,6 +85,28 @@ the write: a result outdated since the person looked refuses the approval ("look
 a commit (a `merge` names it, or the run opened a pull request) and the files differ from that commit, the
 confirmation says on a line of its own that the edit is not in the approved commit.
 
+## Intervene: when the step's instruction forbids what you ask (TASK-S8RK)
+
+An ordinary edit needs no button: at a gate the agent makes it on request ("An edit at a gate" above). When the
+instruction of an agent step at work forbids what the person asks (a step that only plans, say), the agent does not
+do it; it says "This is outside the current step. Press "Intervene" (or `kodel run intervene <run>`), and I will do
+it." It never starts an intervention itself: no tool of an agent does, and the command is a person's (D-2).
+
+`kodel run intervene <run> --reason <text>` (`--node <slug>` when several steps are active), or Intervene in the run's
+actions in the window, asks the person and then opens it: the agent is handed the intervention's instruction (what the
+person asked) instead of the step's, until the person ends it with `kodel run intervene <run> --end` or Resume step on
+the pin in the feed. Only the text changes: the deny lists of the engines stay, the agent decides nothing, never
+pushes, and `pipeline_complete_step` is refused with `INTERVENTION_OPEN` meanwhile. Only an agent step in its work
+phase takes one: not its checks, not a gate (where the edit is allowed anyway), not a question or a pause. A node that
+drives the run gives the agent one turn for the intervention and no step until it ends, and one turn after the end
+(inside the attempt's own budget of turns); a print worker that ended its turn during it is resumed after the end, and
+an agent that watches its run itself is told to start its wait command. The agent cannot ask a question meanwhile
+(`INTERVENTION_OPEN`: the person is already there). An agent idle during it, in any branch of a fork, is not
+"stopped": one open for an hour with no turn of the agent is an item of the inbox. A restart of the step by an
+accepted change of the pipeline, or the end of the run, closes it in the journal. After the end the agent gets its
+step back, and whatever it changed shows as outdated results at the next gate, as for any edit. The report keeps the
+intervention's time and tokens apart from the step's work.
+
 What became outdated can run again at the gate instead, without sending the run back: in the window, the pin's boxes
 (the quick ones are ticked) and Re-run, or Re-run first in the confirmation of an approval; at a terminal, `kodel gate
 rerun <run> [--node <gate>] (--check <step>/<kind>#<n> | --step <command step>) ...`, which asks for a confirmation and

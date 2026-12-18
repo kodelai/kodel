@@ -33,6 +33,7 @@ import { cannotHoldError, withRunId } from "./formats/messages";
 import { capabilitiesOf, encodeJournalRecord, encodeRunState } from "./formats/registry";
 import type { FormatCapabilities } from "./formats/types";
 import type { HistoryConfig } from "./history-config";
+import { interventionReason, interventionTarget, type OpenIntervention } from "./intervention";
 import { normalizeOrigin, type RunOrigin, STOP_INSTRUCTION_MAX } from "./origin";
 import {
   type AttachmentStamp,
@@ -461,6 +462,13 @@ export interface Visit {
    * carries a tree; the latest is the phase's tree (`checks_settled`) when the phase ends.
    */
   trees?: { first?: string | null; last: string | null };
+  /**
+   * A person intervenes in this agent step (TASK-S8RK, step 7): the agent is handed the intervention's instruction
+   * instead of the step's, and the step is not handed in, until the person ends it. Only in the `agent` phase.
+   */
+  intervention?: OpenIntervention;
+  /** How many interventions this visit had: the host that drives the run tells its turns apart by it. */
+  interventions?: number;
   /**
    * A re-run at a gate the person asked for (TASK-S8RK, step 3): only on a gate's visit, while it runs. The gate is not
    * decided until it ends; a restart of the process issues `items[next]` again.
@@ -1328,6 +1336,13 @@ export type RunEvent =
    */
   | { type: "stop_after_step"; reason?: string; source?: DecidedVia }
   /**
+   * A person intervenes in an agent step at work (TASK-S8RK, step 7): `reason` is what they ask the agent to do outside
+   * the step. `node` picks the step when several are active. Never an agent's tool.
+   */
+  | { type: "intervene"; node?: string; reason: string; source?: DecidedVia }
+  /** A person ends the intervention open on `node` (or the only one open): the agent goes back to its step. */
+  | { type: "intervention_end"; node?: string; source?: DecidedVia }
+  /**
    * A person overrides a check (TASK-S8RK, `kodel run override`, the node's API): at a pause (`planOverride`) the
    * visit of the step whose check failed opens again in its checks phase and the check is passed over; at a gate the
    * override is recorded and the route is left as it is. `resumeAfter`: the host found the files as the failed
@@ -2140,6 +2155,7 @@ class Machine {
     const node = this.node(visit.node);
     const run = this.run(visit.node);
     this.s.active = this.s.active.filter((v) => v !== visit);
+    this.dropIntervention(visit, "closed");
     run.outcome = node.on_fail;
     run.status = "failed";
     run.consecutiveFailures += 1;
@@ -2448,6 +2464,7 @@ class Machine {
     const node = this.node(visit.node);
     const run = this.run(visit.node);
     this.s.active = this.s.active.filter((v) => v !== visit);
+    this.dropIntervention(visit, "closed");
     run.outcome = label;
     delete visit.heartbeatAt;
     // The comments of a gate were for the attempt that has just ended.
@@ -2898,6 +2915,7 @@ class Machine {
         .filter((visit) => visit.phase === "agent")
         .map((visit) => `${visit.node}:${visit.attempt}`);
     }
+    for (const visit of this.s.active) this.dropIntervention(visit, status);
     this.s.active = [];
     this.s.pauses = [];
     // A worker's hold means nothing once the run is over; a cancel drops it so that no worker reads
@@ -3045,6 +3063,8 @@ class Machine {
       return this.resume(event.node, event.engineSession === "cleared", event.source);
     }
     if (event.type === "stop_after_step") return this.markStop(event);
+    if (event.type === "intervene") return this.intervene(event);
+    if (event.type === "intervention_end") return this.endIntervention(event);
     if (event.type === "override_check") return this.override(event);
     if (event.type === "skip") return this.skip(event);
     if (event.type === "skip_mark") return this.markSkip(event);
@@ -3130,6 +3150,12 @@ class Machine {
             );
           }
           throw error;
+        }
+        if (visit.intervention !== undefined) {
+          throw fail(
+            "INTERVENTION_OPEN",
+            `a person is intervening in step "${event.node}"; the step is handed in only after they end it. Call pipeline_next_step for what they ask`,
+          );
         }
         this.claimCrossed(event);
         const node = this.node(event.node);
@@ -4360,6 +4386,7 @@ class Machine {
     const node = this.node(visit.node);
     const run = this.run(visit.node);
     this.s.active = this.s.active.filter((v) => v !== visit);
+    this.dropIntervention(visit, "closed");
     run.outcome = ROUND_FAILED;
     run.status = "failed";
     run.lastFailure = failure;
@@ -4576,6 +4603,13 @@ class Machine {
       );
     }
     const visit = this.visitFor(slug, event.attempt, ["agent"]);
+    // A question would make the step wait for an answer while the person holds it: they are already there.
+    if (visit.intervention !== undefined) {
+      throw fail(
+        "INTERVENTION_OPEN",
+        `a person is intervening in step "${slug}"; ask them in your reply instead, and call pipeline_next_step for what they ask`,
+      );
+    }
     if (visit.stopped === true) {
       throw fail(
         "NODE_NOT_RUNNING",
@@ -4877,6 +4911,7 @@ class Machine {
       // The attempt is closed without a verdict: it is not routed, it does not count as a failure,
       // and it does not use up an attempt of the node.
       this.s.active = this.s.active.filter((v) => v !== visit);
+      this.dropIntervention(visit, "superseded");
       this.log("node_superseded", { node: visit.node, attempt: visit.attempt });
       this.unpause(visit.node);
       this.run(visit.node).extraAttempts += 1;
@@ -5467,6 +5502,82 @@ class Machine {
       branches: [...branches.values()],
       tree_before: before,
       tree_after: after,
+    });
+  }
+
+  /** The visit an intervention is about (`interventionTarget`), or the engine's refusal. */
+  private interventionVisit(node: string | undefined, end: boolean): Visit {
+    if (node !== undefined) this.node(node);
+    const target = interventionTarget(this.s, node, end);
+    if (!target.ok) {
+      throw new KodelError(
+        target.code,
+        target.message,
+        target.valid === undefined ? undefined : [{ field: "node", valid: target.valid }],
+      );
+    }
+    const visit = this.s.active.find((v) => v.node === target.node);
+    if (visit === undefined) throw new Error(`no visit of ${target.node}`);
+    return visit;
+  }
+
+  /** A person intervenes in an agent step at work; see the `intervene` event. */
+  private intervene(event: Extract<RunEvent, { type: "intervene" }>) {
+    if (this.ended) throw fail("NODE_NOT_RUNNING", `the run is ${this.s.status}`);
+    const visit = this.interventionVisit(event.node, false);
+    const reason = interventionReason(event.reason);
+    if (visit.intervention !== undefined) {
+      if (visit.intervention.reason === reason) throw new Repeat();
+      throw fail(
+        "INVALID_ARGUMENTS",
+        `an intervention is already open on "${visit.node}"; end it first (--end)`,
+      );
+    }
+    visit.intervention = { reason, at: this.now };
+    visit.interventions = (visit.interventions ?? 0) + 1;
+    // Its time is the person's, not the engine's: whatever watches the visit sees it alive.
+    visit.heartbeatAt = this.now;
+    this.log("intervention_started", {
+      node: visit.node,
+      attempt: visit.attempt,
+      reason,
+      ...this.forkFields(visit.fork),
+      ...sourceMark(event.source, this.caps),
+    });
+  }
+
+  /** A person ends an intervention: the agent is handed its step again; see the `intervention_end` event. */
+  private endIntervention(event: Extract<RunEvent, { type: "intervention_end" }>) {
+    if (this.ended) throw fail("NODE_NOT_RUNNING", `the run is ${this.s.status}`);
+    const visit = this.interventionVisit(event.node, true);
+    const open = visit.intervention;
+    if (open === undefined) throw new Repeat();
+    delete visit.intervention;
+    visit.heartbeatAt = this.now;
+    this.log("intervention_ended", {
+      node: visit.node,
+      attempt: visit.attempt,
+      duration_ms: Math.max(0, this.now - open.at),
+      ...this.forkFields(visit.fork),
+      ...sourceMark(event.source, this.caps),
+    });
+  }
+
+  /**
+   * A visit with an intervention open goes another way than the person's end (a restart by an accepted change of the
+   * pipeline, the end of the run, an attempt closed by the engine): the journal closes the intervention with why, so
+   * that nothing reads it as open (the inbox, the report) and no worker is resumed after it.
+   */
+  private dropIntervention(visit: Visit, why: string) {
+    const open = visit.intervention;
+    if (open === undefined) return;
+    delete visit.intervention;
+    this.log("intervention_ended", {
+      node: visit.node,
+      attempt: visit.attempt,
+      duration_ms: Math.max(0, this.now - open.at),
+      why,
+      ...this.forkFields(visit.fork),
     });
   }
 

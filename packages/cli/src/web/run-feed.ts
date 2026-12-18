@@ -181,6 +181,9 @@ function markAgentStopped(
   latest: RecordRead | undefined,
 ): RunView {
   if (input.next === undefined || !("node" in input.next) || latest === undefined) return view;
+  // An agent idle while a person intervenes (in any branch of a fork) waits for that person (TASK-S8RK): it has not
+  // stopped.
+  if (input.state.active.some((v) => v.intervention !== undefined)) return view;
   const at = agentStoppedAt({
     live: latest.record.live,
     idleSince: idleSinceOf(latest.events),

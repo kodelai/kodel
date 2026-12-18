@@ -21,6 +21,7 @@ export const HUMAN_ONLY_COMMANDS: readonly string[] = [
   "run override",
   "run skip",
   "run cancel",
+  "run intervene",
   "run link",
   "pipeline changes apply",
   "pipeline changes discard",

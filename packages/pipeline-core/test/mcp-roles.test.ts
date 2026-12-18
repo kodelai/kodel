@@ -842,6 +842,8 @@ describe("5m9d the texts", () => {
       // TASK-F8Y4: questions to the person and the rounds of a check of kind agent.
       /^9f\. When you cannot go on well without the person /,
       /^9g\. A step that failed a check judged in rounds /,
+      // TASK-S8RK: the agent names the person's Intervene, and never starts one.
+      /^9h\. When the instruction of the step you work forbids /,
     ];
     // TASK-FGVA: where runs can be tied to tasks, the rule of task_link_run is added after the task rules.
     const ADDED_WITH_TASKS = [/^9\. A run you work that was started without a task can be tied /];

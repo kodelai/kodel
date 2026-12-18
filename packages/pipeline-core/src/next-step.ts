@@ -7,6 +7,7 @@
 import { checkIdOf } from "./canonical";
 import { gateCommentsBlock } from "./engine-launch";
 import { KodelError } from "./errors";
+import { interventionPrompt } from "./intervention";
 import type { PipelineSpec } from "./pipeline";
 import type { AcceptEffect, NodeDiff } from "./pipeline-diff";
 import type { Question, QuestionAnswer } from "./questions";
@@ -137,6 +138,13 @@ export interface AgentStep {
   workdir?: string;
   /** A worker holds this step (a mark of the hold, not of who the worker is); leave it to them. */
   taken_by?: string;
+  /**
+   * A person is intervening in this step (TASK-S8RK): `prompt` is the intervention's instruction, not the step's, and
+   * `reason` is what they ask. The step is not handed in until they end it.
+   */
+  intervention?: { reason: string };
+  /** How many interventions this attempt had (open or ended): a host that drives the run tells its turns apart by it. */
+  interventions?: number;
 }
 
 /** A question of the step and the person's answer, as the agent is handed them. */
@@ -852,6 +860,14 @@ function baseStep(
     mode: InstructionMode = options.worker === true ? "worker" : "single",
   ): AgentStep => {
     const out = agentStep(spec, state, registry, render, visit, mode);
+    if (out.intervention !== undefined) {
+      // How the agent hears of the end of the intervention is the host's, as at a wait.
+      const wait = waitWordsOf(state.runId, options);
+      out.prompt = interventionPrompt(state.runId, out.slug, out.intervention.reason, {
+        ...(wait === undefined ? {} : { waitCommand: wait.command }),
+        ...(mode === "worker" ? { worker: true } : {}),
+      });
+    }
     if (options.workdir !== undefined) out.workdir = options.workdir;
     const claim = liveClaim(state.nodes[visit.node], now);
     if (claim !== undefined) out.taken_by = claim.by;
@@ -1133,6 +1149,20 @@ function agentStep(
   if (how) out.execution = { instruction: how };
   const others = labelsOf(registry, spec_)?.success.slice(1) ?? [];
   if (others.length > 0) out.outcomes = others;
+  if (visit.interventions !== undefined) out.interventions = visit.interventions;
+  const open = visit.intervention;
+  if (open !== undefined) {
+    // Only the text changes: the step is the same, and so is everything the engine holds it to.
+    return {
+      slug: out.slug,
+      ...(out.name === undefined ? {} : { name: out.name }),
+      kind: out.kind,
+      attempt: out.attempt,
+      prompt: interventionPrompt(state.runId, out.slug, open.reason),
+      intervention: { reason: open.reason },
+      interventions: visit.interventions ?? 1,
+    };
+  }
   return out;
 }
 

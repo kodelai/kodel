@@ -98,6 +98,7 @@ import type {
   RerunCheckView,
   RerunView,
   RestartResultView,
+  RunInterveneView,
   RunLinkView,
   RunOverrideCheckView,
   RunOverrideView,
@@ -1135,6 +1136,15 @@ export function createNodeClient(options: NodeClientOptions) {
         `${run(id, project)}/stop`,
         flow === undefined ? {} : { flow },
       ),
+    /**
+     * Intervenes in an agent step (`reason`, what the agent is to do outside the step) or ends the open intervention
+     * (`end`): first a check and a question (`confirm`), then with its `flow`. A person's action (TASK-S8RK).
+     */
+    interveneRun: (
+      id: string,
+      body: { node?: string; reason?: string; end?: true; flow?: number },
+      project?: string,
+    ) => call<ActionAnswer<RunInterveneView>>("POST", `${run(id, project)}/intervene`, body),
     /**
      * What an override of a check would do, with the flow the override names (TASK-S8RK): of the check `check`, or of
      * the failed check of the step the pause at `pause` names.

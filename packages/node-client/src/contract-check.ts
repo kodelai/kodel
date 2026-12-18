@@ -22,6 +22,7 @@ import type {
   ProjectView,
   RerunCheckView,
   RerunView,
+  RunInterveneView,
   RunOverrideCheckView,
   RunOverrideView,
   RunSkipCheckView,
@@ -104,6 +105,7 @@ const meSchema = z.object({
   canStopAgent: z.boolean(),
   canRestartAgent: optionalFlag,
   canStopRun: optionalFlag,
+  canIntervene: optionalFlag,
   canOverride: optionalFlag,
   canSkip: optionalFlag,
   canMarkSkip: optionalFlag,
@@ -337,6 +339,36 @@ fits<
   >,
   typeof gateFreshnessSchema
 >(gateFreshnessSchema, true);
+
+/**
+ * An intervention in an agent step (TASK-S8RK): what a run's session says of the open one, and what `POST
+ * /v1/projects/{id}/runs/{run}/intervene` answers once done.
+ */
+export const sessionInterventionSchema = z.object({
+  intervention: z
+    .object({
+      node: z.string().min(1),
+      attempt: z.number(),
+      reason: z.string(),
+      since: z.number(),
+    })
+    .optional(),
+});
+fits<Pick<Session, "intervention">, typeof sessionInterventionSchema>(
+  sessionInterventionSchema,
+  true,
+);
+
+export const runInterveneSchema = z.discriminatedUnion("status", [
+  z.object({
+    status: z.enum(["started", "ended", "already"]),
+    run_id: z.string().min(1),
+    node: z.string().min(1),
+    attempt: z.number(),
+  }),
+  z.object({ status: z.literal("refused"), code: z.string(), reason: z.string() }),
+]);
+fits<RunInterveneView, typeof runInterveneSchema>(runInterveneSchema, true);
 
 /** What a re-run at a gate would run (`POST /v1/projects/{id}/runs/{run}/rerun/check`, TASK-S8RK step 3). */
 export const rerunCheckSchema = z.union([
