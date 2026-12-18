@@ -24,10 +24,10 @@ test("every target the app is built for maps to a Node and npm platform", () => 
   expect(() => platformOf("x86_64-unknown-linux-musl")).toThrow(/carries no kodel/);
 });
 
-test("kodel-bundle.json pins Node 22.19 or later with a sha256 for each platform", () => {
+test("kodel-bundle.json pins Node 26 or later (kodel's target) with a sha256 for each platform", () => {
   const pin = readNodePin(readFileSync(join(here, "kodel-bundle.json"), "utf8"));
-  const [major = 0, minor = 0] = pin.version.split(".").map(Number);
-  expect(major > 22 || (major === 22 && minor >= 19)).toBe(true);
+  const [major = 0] = pin.version.split(".").map(Number);
+  expect(major).toBeGreaterThanOrEqual(26);
   for (const platform of ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"]) {
     expect(pin.sha256[platform]).toMatch(/^[0-9a-f]{64}$/);
   }

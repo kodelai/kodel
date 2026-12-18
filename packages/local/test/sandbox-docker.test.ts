@@ -5,7 +5,7 @@
  * stops it inside the container.
  *
  * The real part is skipped where Docker does not answer or the image is not on the machine (`KODEL_DOCKER_TEST_IMAGE`,
- * `node:22-bookworm-slim` by default); `KODEL_REQUIRE_DOCKER=1` makes that a failure.
+ * `node:26-bookworm-slim` by default); `KODEL_REQUIRE_DOCKER=1` makes that a failure.
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
@@ -30,7 +30,7 @@ import {
   envFileContent,
 } from "../src/sandbox";
 
-const IMAGE = process.env.KODEL_DOCKER_TEST_IMAGE ?? "node:22-bookworm-slim";
+const IMAGE = process.env.KODEL_DOCKER_TEST_IMAGE ?? "node:26-bookworm-slim";
 const settings = { image: IMAGE, ...DOCKER_SANDBOX_DEFAULTS };
 
 describe("TASK-M4CA docker sandbox: the argv", () => {

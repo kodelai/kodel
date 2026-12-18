@@ -1,6 +1,16 @@
 import { createInterface } from "node:readline/promises";
 import type { Choice } from "./init";
 
+// Kodel runs on Node 26 LTS or later (plugins of api 2 run on the same Node, `docs/plugins.md`). npm only warns about
+// `engines`, so an older Node is refused here, before anything else; 78 tells a systemd unit a restart will not help.
+const NODE_MAJOR = Number(process.versions.node.split(".")[0]);
+if (process.versions.bun === undefined && NODE_MAJOR < 26) {
+  process.stderr.write(
+    `kodel needs Node 26 LTS or later; this is Node ${process.versions.node} (${process.execPath}): install Node 26 LTS\n`,
+  );
+  process.exit(78);
+}
+
 // A kodel an agent runs (its MCP server, a hook) redacts the secrets the agent's project gave it (TASK-PSBC): the
 // node names them in KODEL_SECRET_NAMES, and the values are in this process's own environment.
 if (process.env.KODEL_SECRET_NAMES) {

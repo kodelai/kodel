@@ -4,7 +4,7 @@
  * killing the process group. A plugin cannot write on Kodel's own stdout (it has none of it), cannot
  * crash the caller (a dead process only fails its calls) and cannot outlive its deadline.
  *
- * A plugin of api 2 (part 3 of the plugin api) runs on Node 25+ under `--permission` without `--allow-net` (no network,
+ * A plugin of api 2 (part 3 of the plugin api) runs on Node 26 LTS under `--permission` without `--allow-net` (no network,
  * no programs, no workers, no addons), always in the node's sandbox, with only `BASE_ENV`. Its network goes through
  * the node (`host.fetch`, `plugins/fetch.ts`). Every call carries an id the node issued and bound to the plugin, the
  * project and the run; a host method names it, and the node answers only for a call that is still going.
@@ -54,10 +54,14 @@ import { type NodeFetchDeps, nodeFetch } from "./fetch";
 export const MIN_NODE = [22, 18] as const;
 
 /**
- * The oldest Node that runs a plugin of api 2: the first whose `--permission` closes the network (without
- * `--allow-net`), so the node's `fetch` is the plugin's only way out (decision 2 of the plugin api).
+ * The oldest Node that runs a plugin of api 2: Node 26 LTS. Its `--permission` closes the network (without
+ * `--allow-net`; 25 was the first, and is past its end of life), so the node's `fetch` is the plugin's only way out
+ * (decision 2 of the plugin api). The person chose (2026-12-17) one LTS line for every plugin, the bundled ones too.
  */
-export const MIN_NODE_V2 = [25, 0] as const;
+export const MIN_NODE_V2 = [26, 0] as const;
+
+/** The Node a person is told to install for plugins of api 2. */
+export const NODE_V2_NAME = `Node ${MIN_NODE_V2[0]} LTS`;
 
 /**
  * What a plugin may reach: the `permissions` of api 2; for api 1, its top-level `network` and the hosts of its url
@@ -113,14 +117,15 @@ export interface NodeInfo {
 const nodeCache = new Map<string, NodeInfo>();
 
 /**
- * The Node that runs plugins: `KODEL_NODE`, else `node` on `PATH`; refused when missing or older than `min` (a plugin of
- * api 2 needs `MIN_NODE_V2`, and the refusal says which Node to install).
+ * The Node that runs plugins: `KODEL_NODE`, else the Node that runs kodel (its own target is Node 26 LTS, as plugins of
+ * api 2 need), else, under Bun (the tests), `node` on `PATH`; refused when missing or older than `min` (a plugin of api
+ * 2 needs `MIN_NODE_V2`, and the refusal says which Node to install).
  */
 export function findNode(
   env: NodeJS.ProcessEnv = process.env,
   min: readonly [number, number] = MIN_NODE,
 ): NodeInfo {
-  const path = env.KODEL_NODE || "node";
+  const path = env.KODEL_NODE || (process.versions.bun === undefined ? process.execPath : "node");
   const cached = nodeCache.get(path);
   if (cached) {
     checkNodeVersion(cached, min);
@@ -137,7 +142,9 @@ export function findNode(
   } catch {
     throw new KodelError(
       "PLUGIN_FAILED",
-      `no Node to run plugins: "${path}" cannot be started (set KODEL_NODE to a node of ${MIN_NODE.join(".")} or later)`,
+      min[0] >= MIN_NODE_V2[0]
+        ? `no Node to run plugins of api 2: "${path}" cannot be started (install ${NODE_V2_NAME} and put it on PATH or in KODEL_NODE)`
+        : `no Node to run plugins: "${path}" cannot be started (set KODEL_NODE to a node of ${MIN_NODE.join(".")} or later)`,
       undefined,
       { plugin: null },
     );
@@ -158,7 +165,7 @@ function checkNodeVersion(node: NodeInfo, min: readonly [number, number]): void 
   throw new KodelError(
     "PLUGIN_FAILED",
     v2
-      ? `plugins of api 2 need Node ${min[0]} or later, whose --permission closes their network; "${node.path}" is ${node.version}: install Node ${min[0]}+ and put it on PATH or in KODEL_NODE`
+      ? `plugins of api 2 need ${NODE_V2_NAME} or later, whose --permission closes their network; "${node.path}" is ${node.version}: install ${NODE_V2_NAME} and put it on PATH or in KODEL_NODE`
       : `plugins need Node ${min.join(".")} or later; "${node.path}" is ${node.version}`,
     undefined,
     { plugin: null, node: node.version, need: min.join(".") },

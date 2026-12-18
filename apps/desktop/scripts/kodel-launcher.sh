@@ -11,4 +11,9 @@ while [ -L "$self" ]; do
   esac
 done
 dir=$(cd "$(dirname "$self")" && pwd -P) || exit 1
+# Plugins run on the Node that runs kodel, this one (docs/plugins.md). Its folder goes last on PATH: the node's sandbox
+# opens the program folders of PATH (an AppImage's mount is not a system folder), and a node of the person's own still
+# comes first.
+PATH=${PATH:+$PATH:}$dir
+export PATH
 exec "$dir/node" "$dir/../lib/kodel.js" "$@"

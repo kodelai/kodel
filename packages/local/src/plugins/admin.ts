@@ -113,7 +113,7 @@ export interface PluginStatus {
   changed?: ("code" | "manifest" | "config")[];
   problem?: { code: string; message: string };
   summary?: TrustSummary;
-  /** The plugin api of its manifest: 2 needs Node 25+ (`kodel plugin doctor` says so). */
+  /** The plugin api of its manifest: 2 needs Node 26 LTS (`kodel plugin doctor` says so). */
   api?: number;
   /** It uses the node's GitHub sign-in (`credentials: github`, or a sign-in of `provider: github`). */
   github_sign_in?: boolean;

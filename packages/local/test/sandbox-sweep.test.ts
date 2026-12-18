@@ -66,7 +66,7 @@ describe("TASK-M4CA sweep of the sandbox's leftovers", () => {
     ).toBe(0);
   });
 
-  const IMAGE = process.env.KODEL_DOCKER_TEST_IMAGE ?? "node:22-bookworm-slim";
+  const IMAGE = process.env.KODEL_DOCKER_TEST_IMAGE ?? "node:26-bookworm-slim";
   const settings = { image: IMAGE, ...DOCKER_SANDBOX_DEFAULTS };
   const ready = detectDockerBackend(settings).ok;
   test.skipIf(!ready)(

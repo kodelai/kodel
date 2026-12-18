@@ -2,7 +2,7 @@
  * The bundled GitHub plugin's tools and step as the node serves them (plugin api 2, part 13): a connector of the
  * node's catalog from `builtin:github`, served only while the person's approval of it holds and the project is granted
  * it (part 4); its id, which kodel keeps for itself, is taken only by the folder kodel ships. The processes run on Node
- * 25 in the node's sandbox, as on a node.
+ * 26 in the node's sandbox, as on a node.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -18,7 +18,7 @@ import {
   revokeConnector,
 } from "../src";
 import { loadPluginSteps } from "../src/plugins/steps";
-import { describe25 } from "./helpers/node25";
+import { describe26 } from "./helpers/node26";
 
 let state: string;
 let root: string;
@@ -160,7 +160,7 @@ async function given(): Promise<void> {
   await grantConnector(place, "github", {});
 }
 
-describe25("papi13 its processes on Node 25", () => {
+describe26("papi13 its processes on Node 26", () => {
   test("papi13_the_steps_process_answers_the_hooks_of_github_pr", async () => {
     await given();
     const steps = await loadPluginSteps({ root, env: env() });

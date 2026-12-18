@@ -87,6 +87,13 @@ export interface FactRow {
   text?: string;
 }
 
+/** The Node the installer wants on a server (`INSTALL_SCRIPT`): kodel and its plugins run on Node 26 LTS or later. */
+export const NODE_MIN = 26;
+
+function nodeMajor(version: string): number {
+  return Number(/^v?(\d+)\./.exec(version)?.[1] ?? 0);
+}
+
 /** What the server has, as a checklist. Sudo is listed only while linger is off: it is asked for linger only. */
 export function factRows(facts: SshFacts): FactRow[] {
   const system = `${facts.os || "Unknown system"} ${facts.arch}`.trim();
@@ -98,9 +105,15 @@ export function factRows(facts: SshFacts): FactRow[] {
       ? {
           state: "todo",
           name: "Node.js",
-          text: "not on the server: put in ~/.kodel-node, for kodel only",
+          text: "not on the server: Node 26 LTS put in ~/.kodel-node, for kodel only",
         }
-      : { state: "ok", name: `Node.js ${facts.node}` },
+      : nodeMajor(facts.node) < NODE_MIN
+        ? {
+            state: "todo",
+            name: `Node.js ${facts.node}`,
+            text: `kodel needs Node ${NODE_MIN} LTS: put in ~/.kodel-node, for kodel only`,
+          }
+        : { state: "ok", name: `Node.js ${facts.node}` },
     facts.git === ""
       ? { state: "warn", name: "git", text: "not there: the node needs it to work on projects" }
       : { state: "ok", name: facts.git.replace(/^git version /, "git ") },

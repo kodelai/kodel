@@ -6,7 +6,7 @@
 #
 #   docker build -t kodel/agent:1 images/agent
 #   # then in <state base>/projects.yaml:  executor: { sandbox: { mode: docker, docker: { image: kodel/agent:1 } } }
-FROM node:22-bookworm-slim
+FROM node:26-bookworm-slim
 
 ARG CLAUDE_CODE_VERSION=2.1.337
 ARG CODEX_VERSION=0.165.0
