@@ -513,6 +513,26 @@ export function windowOf(target: WsTarget): WinRef | undefined {
 }
 
 /**
+ * The runs of a task as its source lists them, and after them the runs of the node's stream tied to it that the
+ * source does not list yet: a task's tracker (GitHub) learns of a run later than the node, and until then the card
+ * offered Start for a task autostart had already begun (F34).
+ */
+export function withStreamedRuns(
+  runs: readonly string[],
+  taskKey: string,
+  sessions: readonly Session[] | undefined,
+): string[] {
+  const mine = (sessions ?? []).filter((s) => s.taskKey === taskKey);
+  // An open run is the latest one, listed or not: a task has one open run at most, and a tracker may have missed
+  // an earlier run that finished (F34).
+  const open = new Set(
+    mine.filter((s) => s.status === "running" || s.status === "waiting").map((s) => s.id),
+  );
+  const unlisted = mine.filter((s) => !runs.includes(s.id) && !open.has(s.id)).map((s) => s.id);
+  return [...runs.filter((r) => !open.has(r)), ...unlisted, ...open];
+}
+
+/**
  * The runs of a task as its window shows them: the latest, which its Open leads to, and the earlier ones, folded into
  * one line that says how they ended. A task keeps its runs oldest first.
  */

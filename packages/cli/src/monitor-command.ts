@@ -22,8 +22,10 @@ import {
   listSettingsProposals,
   loadConfig,
   monitorDeps,
+  nodePlace,
   nodeProjectOf,
   openTaskService,
+  readNodeRecord,
   resolveBase,
   type StoragePlace,
   serveDaemonOf,
@@ -415,6 +417,12 @@ export async function openMonitorSource(input: {
   environment: Record<string, string | undefined>;
   launcher: { exec: string; args: string[] };
   now?: () => number;
+  /**
+   * The build of the node that serves the project, when the reader is that node (F35). Without it, the build the
+   * live node's record names: an agent is never compared with the build of a reader that started it (a manager's
+   * server or `kodel monitor`, on whatever build), and with no live node it is not compared at all.
+   */
+  nodeBuild?: string;
 }): Promise<EventSource> {
   const { root, dataDir, environment } = input;
   const base = resolveBase(environment);
@@ -466,6 +474,13 @@ export async function openMonitorSource(input: {
     daemon: serveDaemonOf(servePlace({ base, root })),
     stalledAfterS: stalled.afterS,
     ...(stalled.off === undefined ? {} : { stalledOff: stalled.off }),
+    build:
+      input.nodeBuild !== undefined
+        ? async () => input.nodeBuild
+        : async () => {
+            const read = await readNodeRecord(nodePlace({ base })).catch(() => undefined);
+            return read?.kind === "record" && read.alive ? read.record.build : undefined;
+          },
     ...(input.now === undefined ? {} : { now: input.now }),
     watch: {
       runsRoot: input.place.runsRoot,

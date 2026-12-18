@@ -43,6 +43,8 @@ import {
 } from "@kodel-ai/run-feed";
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { agentChanged, onAgentChanged } from "./agent-events";
+import { CheckList } from "./check-card";
 import { useClient } from "./context";
 import { useDraft } from "./draft";
 import { GateCodeBlock } from "./gate-code";
@@ -52,7 +54,7 @@ import { showFilePlace, useGateDraft } from "./gate-draft";
 import { Icon } from "./icons";
 import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
-import { OutdatedPin, outdatedKeyOf } from "./outdated-pin";
+import { OutdatedChecksPin, outdatedKeyOf } from "./outdated-pin";
 import { OverrideFlow, OverridesBlock } from "./override-flow";
 import { PLAIN_TEXT } from "./prompt";
 import { PromptBox } from "./prompt-box";
@@ -363,9 +365,12 @@ function useAgent(
         .catch(() => on && setAgent(undefined));
     void look();
     const t = live ? setInterval(() => void look(), AGENT_POLL_MS) : undefined;
+    // A stop or a restart pressed on this page is shown as soon as the node answered it, not at the next poll (F36).
+    const unhear = onAgentChanged(runId, () => void look());
     return () => {
       on = false;
       if (t) clearInterval(t);
+      unhear();
     };
   }, [project, runId, key, live, here]);
   return agent;
@@ -937,6 +942,10 @@ function CardView(props: {
       : cardMeta(step, now);
   const id = cardIdOf(runId, step);
   const running = step.status === "running" && !stopped;
+  const checkSource = { project: props.project, runId, node: step.slug, attempt: step.attempt };
+  const checks = step.checks ?? [];
+  // While the agent works, its checks are all ahead: the list shows once the engine is on them.
+  const checksStarted = checks.some((c) => c.status !== "next");
   const calls = log.filter((e) => e.kind === "tool_call").length;
   const session =
     step.holder?.kind === "other_session" || step.holder?.kind === "delegate"
@@ -998,6 +1007,15 @@ function CardView(props: {
         {props.tech ? deep : null}
       </>
     );
+  } else if ((label === "command" || label === "kodel") && checks.length > 0) {
+    body = (
+      <>
+        {/* A command step's summary is what it printed: its check shows that. */}
+        <CheckList checks={checks} source={checkSource} bare={checks.length === 1} />
+        {arts}
+        {props.tech ? deep : null}
+      </>
+    );
   } else if (label === "command" || label === "kodel") {
     const c = step.check;
     const out = tail(c?.output ?? step.output);
@@ -1034,6 +1052,7 @@ function CardView(props: {
             <Typing />
           </div>
         )}
+        {checksStarted ? <CheckList checks={checks} source={checkSource} /> : null}
       </>
     );
   } else {
@@ -1045,7 +1064,9 @@ function CardView(props: {
             The agent stopped: <span class="tf-mono">{props.agent?.state ?? "gone"}</span>
           </div>
         ) : null}
-        {step.error?.message ? <div class="tf-sum tf-bad">{step.error.message}</div> : null}
+        {step.error?.message && !checks.some((c) => c.status === "failed") ? (
+          <div class="tf-sum tf-bad">{step.error.message}</div>
+        ) : null}
         <div class="tf-metrics">
           {m?.tokens !== undefined ? (
             <span>
@@ -1070,7 +1091,7 @@ function CardView(props: {
               lines
             </span>
           ) : null}
-          {m?.checks ? (
+          {m?.checks && checks.length === 0 ? (
             <span>
               checks{" "}
               <b>
@@ -1080,6 +1101,7 @@ function CardView(props: {
           ) : null}
         </div>
         {arts}
+        {checks.length > 0 ? <CheckList checks={checks} source={checkSource} /> : null}
         <FileChips at={at} paths={props.files ?? []} />
         {log.length > 0 ? <CardLog log={log} view={view} tech={props.tech} /> : null}
         {result ? (
@@ -1224,6 +1246,40 @@ function IdlePin(props: { step: RunStep; reason: string | undefined }) {
           Its last error: <code>{reason}</code>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * A live agent that another kodel than the node's started (F35): it goes on with that program, kodel's tools included, until it is
+ * stopped and started again. The person picks the moment: Stop agent here, then Restart agent on the pin that follows.
+ */
+function OutdatedPin(props: {
+  project: string;
+  runId: string;
+  build: string;
+  canStop: boolean;
+  notify: Notify;
+}) {
+  return (
+    <div class="tf-pin" id="tf-pin-outdated">
+      <div class="tf-pin-top">
+        <span class="tf-st waiting">↻</span>
+        <b>The agent runs another kodel</b>
+        <span class="ws-faint tf-mono">{props.build}</span>
+      </div>
+      <div class="tf-pin-why">
+        It goes on with the kodel it was started with, not this node's. To use this node's, stop it
+        and press Restart agent: it starts again in a new conversation, at the step the run is at.
+      </div>
+      <div class="tf-pin-acts">
+        <StopAgent
+          project={props.project}
+          runId={props.runId}
+          allowed={props.canStop}
+          notify={props.notify}
+        />
+      </div>
     </div>
   );
 }
@@ -1746,11 +1802,13 @@ function StopAgent(props: { project: string; runId: string; allowed: boolean; no
     act(async () => {
       const r = await api.stopAgent(props.runId, undefined, props.project);
       if (r.step === "confirm") setFlow(r.flow);
-      else
+      else {
+        if (r.result.status === "stopped") agentChanged(props.runId);
         props.notify(
           r.result.status === "stopped" ? "Agent stopped" : r.result.reason,
           r.result.status === "stopped",
         );
+      }
     });
   const confirm = () =>
     act(async () => {
@@ -1759,6 +1817,7 @@ function StopAgent(props: { project: string; runId: string; allowed: boolean; no
       setFlow(undefined);
       if (r.step === "done") {
         const { result } = r;
+        if (result.status === "stopped") agentChanged(props.runId);
         props.notify(
           result.status === "stopped" ? `${result.agent} stopped. ${result.note}` : result.reason,
           result.status === "stopped",
@@ -2047,6 +2106,18 @@ export function RunPanel(props: {
               <span>Agent</span>
               <span id="tf-agent-state">
                 {[agent.engine, agentStateWord(agent.state, live)].filter(Boolean).join(" · ")}
+              </span>
+            </>
+          ) : null}
+          {live && agent?.outdated !== undefined ? (
+            <>
+              <span>Kodel</span>
+              <span
+                id="tf-agent-outdated"
+                title="The agent goes on with the kodel it was started with"
+              >
+                <span class="tf-mono">{agent.outdated}</span>, not this node's. Stop and restart the
+                agent to use this node's.
               </span>
             </>
           ) : null}
@@ -2577,7 +2648,7 @@ export function TaskFeedScreen(props: {
               outdatedKey !== undefined &&
               outdatedKey !== dismissed &&
               !turning ? (
-                <OutdatedPin
+                <OutdatedChecksPin
                   detail={detail}
                   onDismiss={() => setDismissed(outdatedKey)}
                   {...(me.canDecide && me.canOverride === true
@@ -2631,9 +2702,18 @@ export function TaskFeedScreen(props: {
               ) : null}
             </AgentPin>
           ) : idle ? (
+            // What waits for the person comes first; the panel still says which kodel the agent runs.
             <IdlePin
               step={idle}
               reason={run ? stopReasonOf(cardLog(run, view, idle), view.bodies) : undefined}
+            />
+          ) : agentLive && agent?.outdated !== undefined ? (
+            <OutdatedPin
+              project={project}
+              runId={runId}
+              build={agent.outdated}
+              canStop={me.canStopAgent === true}
+              notify={data.notify}
             />
           ) : null}
           <PromptBox

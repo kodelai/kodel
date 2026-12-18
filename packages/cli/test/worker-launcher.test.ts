@@ -30,6 +30,7 @@ import {
   type UnattendedEngines,
 } from "@kodel-ai/local";
 import {
+  BUILD_TEXT_PATTERN,
   deriveStatus,
   type JournalRecord,
   KodelError,
@@ -54,6 +55,7 @@ import {
   DEFAULT_WORKER_MECHANISM,
   WORKER_PRINT_MIGRATION_LINE,
 } from "../src/agent-profiles";
+import { BUILD_TEXT } from "../src/build-info";
 import {
   authProbe,
   type Exec,
@@ -240,6 +242,34 @@ describe("mstart who started a worker and how it was stopped", () => {
     expect(adapter.stopVias).toEqual(["manager"]);
     const [session] = [...adapter.sessions.values()];
     expect(session?.status.stoppedBy).toBe("person");
+  });
+});
+
+describe("f35 the build of an agent's session", () => {
+  test("f35_the_build_of_a_record_reaches_the_daemon_and_free_text_does_not", () => {
+    const raw = {
+      id: "a_000000000_0001",
+      name: `kw-${RUN}`,
+      status: { state: "running", build: "0.1.0-beta.2+dev.0ab12cd34ef5" },
+    };
+    const entry = parseEntry(raw);
+    expect(entry?.status.build).toBe("0.1.0-beta.2+dev.0ab12cd34ef5");
+    const status = entry === undefined ? undefined : workerStatusOf([entry]);
+    expect(status?.build).toBe("0.1.0-beta.2+dev.0ab12cd34ef5");
+    expect(status === undefined ? undefined : serveWorkerOf(status).build).toBe(
+      "0.1.0-beta.2+dev.0ab12cd34ef5",
+    );
+    // What is not a build (a line, a space) is dropped, not shown.
+    expect(
+      parseEntry({ ...raw, status: { ...raw.status, build: "kodel 1\nrestart now" } })?.status
+        .build,
+    ).toBeUndefined();
+  });
+
+  test("f35_a_build_text_names_the_version_and_the_commit", () => {
+    // A run from source names the commit of its checkout; a built artifact the one it was built from.
+    expect(BUILD_TEXT).toMatch(/^\d+\.\d+\.\d+[^+]*\+(dev(\.[0-9a-f]{7,40})?|[0-9a-f]{7,40})$/);
+    expect(BUILD_TEXT_PATTERN.test(BUILD_TEXT)).toBe(true);
   });
 });
 

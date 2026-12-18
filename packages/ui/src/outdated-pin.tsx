@@ -27,7 +27,7 @@ export function outdatedName(r: OutdatedResult): string {
   return r.check_id ?? `${r.kind ?? "check"} #${r.index + 1}`;
 }
 
-export function OutdatedPin(props: {
+export function OutdatedChecksPin(props: {
   detail: GateDetail;
   onDismiss: () => void;
   /** The person may override a check (TASK-S8RK, step 4): each outdated check gets Override…. */
@@ -47,7 +47,7 @@ export function OutdatedPin(props: {
   const what =
     files && attachments ? "Files and attachments" : attachments ? "An attachment" : "Files";
   return (
-    <div class="tf-pin" id="tf-pin-outdated">
+    <div class="tf-pin" id="tf-pin-outdated-checks">
       <div class="tf-pin-top">
         <span class="tf-st waiting">!</span>
         <b>
