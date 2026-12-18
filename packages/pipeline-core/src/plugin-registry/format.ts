@@ -9,6 +9,7 @@
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { KodelError } from "../errors";
+import { PLUGIN_ID } from "../plugins/manifest-shared";
 import { PLUGIN_CATEGORIES } from "../plugins/manifest-v2";
 import { sha256Hex } from "./sha256";
 
@@ -32,8 +33,6 @@ export const CATALOG_LIMITS = {
   markdownBytes: 256 * 1024,
 } as const;
 
-/** A plugin id, as a manifest writes it. */
-const PLUGIN_ID = /^[a-z][a-z0-9-]{0,63}$/;
 const HEX = /^[0-9a-f]+$/;
 /** A file beside the index: named by the sha256 of its bytes, so it never changes. */
 export const CATALOG_ASSET = /^a\/([0-9a-f]{64})\.(png|md)$/;
