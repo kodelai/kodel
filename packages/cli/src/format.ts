@@ -62,6 +62,11 @@ export function formatChange(
       other.push(`  - ${show({ kind: was.kind, params: was.params, timeout: was.timeout })}`);
       other.push(`  + ${show({ kind: now.kind, params: now.params, timeout: now.timeout })}`);
     }
+    if (changes.includes("owner")) {
+      other.push(`step "${name}": its stage or owner`);
+      other.push(`  - ${show({ stage: was.stage ?? null, owner: was.owner ?? null })}`);
+      other.push(`  + ${show({ stage: now.stage ?? null, owner: now.owner ?? null })}`);
+    }
     if (changes.includes("routing")) {
       other.push(`step "${name}": what happens next and how many attempts it gets`);
       other.push(

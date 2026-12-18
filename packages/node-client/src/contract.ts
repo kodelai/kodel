@@ -2428,7 +2428,7 @@ export interface PipelineIssue {
 /** What differs per step between two versions of a pipeline. */
 export interface PipelineNodeChange {
   slug: string;
-  changes: ("added" | "removed" | "work" | "checks" | "routing")[];
+  changes: ("added" | "removed" | "work" | "checks" | "routing" | "owner")[];
 }
 
 /**
