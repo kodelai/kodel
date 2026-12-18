@@ -334,7 +334,7 @@ describe("kodel serve on the local host (T-44)", () => {
     expect(w.lines.some((l) => l.startsWith("resumed:"))).toBe(true);
   });
 
-  test("f35_a_live_agent_of_another_build_is_said_once_and_left_running", async () => {
+  test("t44_f35_a_live_agent_of_another_build_is_said_once_and_left_running", async () => {
     await project();
     // The records of a kodel started before the node's: the agent goes on with its program.
     class OlderBuild extends ScriptedLauncher {
@@ -1451,7 +1451,7 @@ describe("kodel serve on the local host (T-44)", () => {
       expect(starts(w.launcher)).toHaveLength(1);
     });
 
-    test("e2e_github_f33_a_connector_the_pipeline_cannot_have_stops_the_starts_first", async () => {
+    test("t44_e2e_github_f33_a_connector_the_pipeline_cannot_have_stops_the_starts_first", async () => {
       // The e2e of the GitHub plugin (F33): after an update changed the plugin's code its approval no longer fit, and
       // the start failed only after the person's yes. The cycle asks first, as often as it asks the engines.
       await project();
@@ -3206,7 +3206,7 @@ describe("nbwq the daemon with a Queue (TASK-NBWQ)", () => {
     expect((await w.task(a)).runs).toHaveLength(0);
   });
 
-  test("f25_the_queue_view_names_the_kind_of_each_hold_beside_its_words", async () => {
+  test("t44_f25_the_queue_view_names_the_kind_of_each_hold_beside_its_words", async () => {
     await project({
       serve: ["serve:", "  max_workers: 2", "  max_runs: 2", "  start:", "    - pipeline: gated"],
     });

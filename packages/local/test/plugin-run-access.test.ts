@@ -552,7 +552,7 @@ describe("papi6 exec", () => {
 describe("papi6 push", () => {
   const withOrigin = () => {
     const remote = join(repo.dir, "..", "origin.git");
-    git(repo.dir, "init", "-q", "--bare", remote);
+    git(repo.dir, "init", "-q", "--bare", "-b", "main", remote);
     git(repo.dir, "remote", "add", "origin", remote);
     return remote;
   };

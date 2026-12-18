@@ -94,7 +94,7 @@ describe("pipes adapter, real processes", () => {
     expect(tail.text).toContain("oops");
   });
 
-  test("f35_a_session_keeps_the_build_that_started_it_and_a_reader_gives_it", async () => {
+  test("tA_f35_a_session_keeps_the_build_that_started_it_and_a_reader_gives_it", async () => {
     const waitFor = async (check: () => Promise<boolean>): Promise<void> => {
       const end = Date.now() + 8_000;
       while (!(await check())) {

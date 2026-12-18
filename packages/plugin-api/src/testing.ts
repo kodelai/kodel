@@ -366,6 +366,16 @@ export async function createTestHost(
   }
   const checked = validateOptions(manifest.options, o.options ?? {});
   if (!checked.ok) throw invalid("the options do not fit the manifest", checked.issues);
+  // A node keeps a required secret and waits for the person; a test host has no one to wait for, so it is given here.
+  const missing = (manifest.options?.required ?? []).filter(
+    (name) => checked.options[name] === undefined,
+  );
+  if (missing.length > 0) {
+    throw invalid(
+      "the options do not fit the manifest",
+      missing.map((name) => `options.${name} is required`),
+    );
+  }
   const options = Object.freeze({ ...checked.options });
   const id = manifest.id;
   const project = Object.freeze({
