@@ -280,12 +280,21 @@ export function GateConfirm(props: {
   onOpen: (c: GateComment) => void;
   /** Ends every id, where several confirmations can be open on one page (the cards of a conversation). */
   idSuffix?: string;
+  /** Runs the outdated checks again instead of approving past them (TASK-S8RK, step 3). */
+  onRerunFirst?: () => void;
 }) {
   const { flow } = props;
   const { confirm, opening, outdated } = flow;
   const id = gateIds(props.idSuffix);
   if (outdated && !confirm) {
-    return <OutdatedConfirm flow={flow} outdated={outdated} id={id} />;
+    return (
+      <OutdatedConfirm
+        flow={flow}
+        outdated={outdated}
+        id={id}
+        {...(props.onRerunFirst === undefined ? {} : { onRerunFirst: props.onRerunFirst })}
+      />
+    );
   }
   if (confirm) {
     return (
@@ -336,12 +345,13 @@ const SHOWN_OUTDATED = 8;
 
 /**
  * Approve with outdated checks (TASK-S8RK): which checks ran on files that changed since, and the person's reason,
- * saved to the run's history with them. Re-run first comes with the re-run of checks at a gate (step 3 of the plan).
+ * saved to the run's history with them; or Re-run first, which runs the quick ones again at the gate (step 3).
  */
 function OutdatedConfirm(props: {
   flow: GateDecideFlow;
   outdated: NonNullable<GateDecideFlow["outdated"]>;
   id: (name: string) => string;
+  onRerunFirst?: () => void;
 }) {
   const { flow, outdated, id } = props;
   const [reason, setReason] = useState("");
@@ -372,8 +382,8 @@ function OutdatedConfirm(props: {
           if (e.key === "Escape") flow.dropOutdated();
         }}
       />
+      <div class="tf-pin-sure">Outdated checks are recorded with your reason.</div>
       <div class="tf-pin-acts">
-        <span class="tf-pin-sure">Outdated checks are recorded with your reason.</span>
         <button
           type="button"
           class="ws-btn"
@@ -383,6 +393,20 @@ function OutdatedConfirm(props: {
         >
           Cancel
         </button>
+        {props.onRerunFirst === undefined ? null : (
+          <button
+            type="button"
+            class="ws-btn"
+            id={id("tf-gate-outdated-rerun")}
+            disabled={flow.busy}
+            onClick={() => {
+              flow.dropOutdated();
+              props.onRerunFirst?.();
+            }}
+          >
+            Re-run first
+          </button>
+        )}
         <button
           type="button"
           class="ws-btn primary"

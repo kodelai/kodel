@@ -441,6 +441,26 @@ edit at a gate, say). What a check is bound to is a trait of its kind (`CheckHan
 - `edited_while_running` (`gate`, `branches` of `{node, attempt}`, `tree_before`, `tree_after`): that turn changed the
   tree while another branch of the fork was in its work phase (D-3).
 - The state of a visit has `trees` (`first?`, `last`) while its checks phase goes on.
+- `rerun_started` (`gate`, `attempt`, `items` of `{node, index?, check_id?, params_hash?}`, `decided_via?`): a person
+  asked the gate that waits to run results again (step 3): checks of steps (`index`, `check_id`) and the work of
+  command steps (neither). Only what a kind declares `rerunnable` runs again (`CheckHandler.rerunnable`,
+  `NodeHandler.rerunnable`): `command`, `diff`, `attachment` and command steps, never a `result` check or a review in
+  rounds.
+- `rerun_finished` (`gate`, `attempt`, `node`, `step_attempt`, `index?`, `kind?`, `check_id?`, `params_hash?`, `passed`, `exit?`,
+  `duration_ms?`, `command?`, `output?`, `output_error?`, `reason?`, `tree?`, `tree_after?`, `attachment?`,
+  `others_wrote?`): one item of it ended. It is never a `check_finished`: the checks of the step's attempt stay what
+  they were, and the route of the run does not change. A passing one is fresh against its `tree_after` (or `tree`);
+  a failing one is listed with the outdated results whatever the tree. `others_wrote: true`: another branch of a
+  fork was in its work phase and the tree changed while it ran. What a failure printed is kept apart from the step's
+  own output (`artifacts/<step>-<attempt>-<part>-g<visit>r<round>i<item>.txt`). `step_attempt` is the step's attempt
+  the result stands for (`attempt` is the gate's). A result of a re-run bound to the tree whose tree could not be
+  taken is listed as one that cannot be judged. The engine takes an item's result only for the re-run (`round`) and
+  the visit of the gate it was issued for: a late one of an earlier re-run changes nothing.
+- The state of a gate's visit has `rerun` (`items`, `next`, `round`) while a re-run goes on, and `reruns`, how many it
+  started. A gate decision is refused while `rerun` is set (`GATE_RERUN_RUNNING`); a process that stops in the middle
+  is seen by the next tick (the gate's heartbeat), which issues `items[next]` again. A person acting at the gate (a
+  decision, another re-run) ends instead a re-run whose process is gone or silent (`tick.endReruns`): every item it
+  did not finish gets a failed `rerun_finished`, and an approval made then is refused once, to be decided on that.
 
 `outdatedResults` of `@kodel-ai/pipeline-core` reads these from the journal; `LocalRun.freshness()` takes the tree as it
 is now and says `fresh`, `outdated` (with what), `unknown` or `no_repo`. Format 3 is amended in place (rule 5): a host

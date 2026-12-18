@@ -106,6 +106,8 @@ export interface TreeRequest {
   attempt: number;
   index?: number;
   when: "before" | "after";
+  /** For an item of a re-run at a gate: the tree is the one now, never the step's hand-in (TASK-S8RK, step 3). */
+  rerun?: true;
 }
 
 /** What a check found, for the core to judge; a check kind the core does not know judges itself. */

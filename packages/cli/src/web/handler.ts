@@ -33,6 +33,8 @@ import {
   type NodeReadiness,
   type ProjectSettingsPatch,
   type ReadinessGroup,
+  type RerunCheckView,
+  type RerunView,
   type RunLinkView,
   type RunSkipView,
   type RunStopView,
@@ -262,6 +264,12 @@ export interface WebApi {
   };
   /** Stop a run after its current step (`kodel run stop`); absent where nothing can be written. */
   stopRun?(runId: string, source?: DecidedVia): Promise<RunStopView>;
+  /**
+   * A re-run at the run's gate (`kodel gate rerun`, TASK-S8RK step 3): what it would run, then the run of it, which
+   * goes on in this process. Absent where nothing can be written.
+   */
+  checkRerun?(runId: string, ask: RerunAsk): Promise<RerunCheckView>;
+  rerun?(runId: string, ask: RerunAsk & { node: string }, source?: DecidedVia): Promise<RerunView>;
   /**
    * What a skip of a step at a pause would do (`kodel run skip`, TASK-S8RK); undefined for no such run. Absent with
    * `skip`, where nothing can be written.
@@ -716,6 +724,28 @@ const startBody = z.object({
   flow: z.number().int().min(1).optional(),
 });
 const stopBody = z.object({ flow: z.number().int().min(1).optional() });
+/** What a person asks to run again at a gate (TASK-S8RK, step 3): checks by id, command steps by slug. */
+const rerunCheckBody = z.object({
+  node: z.string().trim().min(1).max(200).optional(),
+  items: z
+    .array(
+      z
+        .object({
+          node: z.string().trim().min(1).max(200),
+          check_id: z.string().trim().min(1).max(300).optional(),
+        })
+        .strict(),
+    )
+    .min(1)
+    .max(64),
+});
+const rerunBody = z.object({ flow: z.number().int().min(1) });
+
+/** What a person asks to run again at a gate. */
+export interface RerunAsk {
+  node?: string;
+  items: { node: string; check_id?: string }[];
+}
 /** A link of a run or a session to a task (TS5): an existing key, or a task made from the draft the person edited. */
 const linkBody = z.union([
   z.object({ key: z.string().trim().min(1).max(300) }).strict(),
@@ -1280,6 +1310,7 @@ function projectRoutes(
     | { kind: "stop"; device: string; runId: string; at: number }
     | { kind: "restart"; device: string; runId: string; at: number }
     | { kind: "run_stop"; device: string; runId: string; at: number }
+    | { kind: "rerun"; device: string; runId: string; ask: RerunAsk & { node: string }; at: number }
     | { kind: "run_skip"; device: string; runId: string; node: string; at: number }
     | { kind: "run_skip_mark"; device: string; runId: string; node: string; at: number }
     | {
@@ -2016,6 +2047,62 @@ function projectRoutes(
             result.status === "refused"
               ? { ...result, reason: redact(result.reason) }
               : { ...result, at: result.at.map(redact) },
+        });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/rerun/check": {
+        const check = api.checkRerun;
+        if (!check || !api.rerun) return fail(403, "read_only", "Checks cannot be run again here.");
+        const body = parse(rerunCheckBody, request.body);
+        if (!body) return fail(400, "bad_request", "The request is not understood.");
+        const ask: RerunAsk = {
+          ...(body.node === undefined ? {} : { node: body.node }),
+          items: body.items.map((i) => ({
+            node: i.node,
+            ...(i.check_id === undefined ? {} : { check_id: i.check_id }),
+          })),
+        };
+        const result = await check(runId, ask);
+        const flow = nextFlow++;
+        if (result.ok) {
+          remember(flow, {
+            kind: "rerun",
+            device: device.id,
+            runId,
+            ask: { ...ask, node: result.gate },
+            at: clock(),
+          });
+        }
+        return json(200, {
+          ok: true,
+          flow,
+          result: result.ok ? result : { ...result, message: redact(result.message) },
+        });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/rerun": {
+        const rerun = api.rerun;
+        if (!rerun) return fail(403, "read_only", "Checks cannot be run again here.");
+        const body = parse(rerunBody, request.body);
+        if (!body) return fail(400, "bad_request", "The request is not understood.");
+        const asked = actions.get(body.flow);
+        actions.delete(body.flow);
+        if (
+          asked?.kind !== "rerun" ||
+          asked.device !== device.id ||
+          asked.runId !== runId ||
+          clock() - asked.at > 30 * 60_000
+        ) {
+          return fail(409, "not_checked", "Nothing was checked for this re-run; look again.");
+        }
+        const result = await rerun(runId, asked.ask, isLocal(device) ? "local" : undefined);
+        const names = asked.ask.items.map((i) => i.check_id ?? i.node).join(", ");
+        audit(
+          result.ok
+            ? `${whoOf(device)}: ran again at ${asked.ask.node} of ${runId}: ${cleanLine(redact(names))}`
+            : `${whoOf(device)}: tried to run again at ${asked.ask.node} of ${runId}: refused (${cleanLine(redact(result.message))})`,
+        );
+        return json(200, {
+          ok: true,
+          result: result.ok ? result : { ...result, message: redact(result.message) },
         });
       }
       case "POST /v1/projects/{id}/runs/{run}/skip/check": {

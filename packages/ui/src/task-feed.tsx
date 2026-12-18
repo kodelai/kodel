@@ -55,7 +55,11 @@ import { showFilePlace, useGateDraft } from "./gate-draft";
 import { Icon } from "./icons";
 import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
-import { OutdatedChecksPin, outdatedKeyOf } from "./outdated-pin";
+import { defaultRerun, OutdatedChecksPin, outdatedKeyOf, type RerunPick } from "./outdated-pin";
+
+/** How often a gate's detail is read again while checks run again there. */
+const RERUN_POLL_MS = 1500;
+
 import { PLAIN_TEXT } from "./prompt";
 import { PromptBox } from "./prompt-box";
 import { QuestionPin } from "./question-answer";
@@ -1171,6 +1175,10 @@ function GatePin(props: {
   head?: string | undefined;
   /** The gate's detail is read at the attempt that waits: Approve waits for it. */
   shown: boolean;
+  /** Checks run again at the gate (TASK-S8RK): the gate is decided once they are done. */
+  rerunning?: boolean;
+  /** Runs the outdated checks again instead of approving past them ("Re-run first"). */
+  onRerunFirst?: (() => void) | undefined;
 }) {
   const flow = useGateDecide({
     ...(props.head === undefined ? {} : { head: props.head }),
@@ -1210,8 +1218,15 @@ function GatePin(props: {
               type="button"
               class="ws-btn primary"
               id="tf-gate-approve"
-              disabled={busy || cannot !== undefined || !props.shown}
-              title={cannot ?? (props.shown ? "Approve the gate" : NOT_SHOWN_YET)}
+              disabled={busy || cannot !== undefined || !props.shown || props.rerunning === true}
+              title={
+                cannot ??
+                (props.rerunning === true
+                  ? "Wait for the re-run"
+                  : props.shown
+                    ? "Approve the gate"
+                    : NOT_SHOWN_YET)
+              }
               onClick={() => flow.open("approve")}
             >
               Approve
@@ -1219,7 +1234,12 @@ function GatePin(props: {
           </span>
         )}
       </div>
-      <GateConfirm flow={flow} comments={props.comments} onOpen={props.onOpen} />
+      <GateConfirm
+        flow={flow}
+        comments={props.comments}
+        onOpen={props.onOpen}
+        {...(props.onRerunFirst === undefined ? {} : { onRerunFirst: props.onRerunFirst })}
+      />
     </div>
   );
 }
@@ -2581,6 +2601,32 @@ export function TaskFeedScreen(props: {
   // What became outdated at the gate (TASK-S8RK): shown once the agent's turn ended, until the person dismisses it.
   const [dismissed, setDismissed] = useState<string | undefined>();
   const outdatedKey = outdatedKeyOf(detail);
+  // A re-run at the gate (TASK-S8RK, step 3): started from the pin, followed there until it ends.
+  const [rerunBusy, setRerunBusy] = useState(false);
+  const rerunning = detail?.kind === "gate" && detail.rerun?.running === true;
+  useEffect(() => {
+    if (!rerunning) return;
+    const timer = setInterval(() => setCommentsTick((t) => t + 1), RERUN_POLL_MS);
+    return () => clearInterval(timer);
+  }, [rerunning]);
+  const startRerun = async (picks: RerunPick[]) => {
+    if (detail?.kind !== "gate" || picks.length === 0) return;
+    setRerunBusy(true);
+    try {
+      const checked = await api.rerunCheck(runId, { node: detail.node, items: picks }, project);
+      if (!checked.result.ok) {
+        data.notify(checked.result.message, false);
+        return;
+      }
+      const done = await api.rerun(runId, checked.flow, project);
+      if (!done.ok) data.notify(done.message, false);
+    } catch (error) {
+      data.notify(error instanceof Error ? error.message : String(error), false);
+    } finally {
+      setRerunBusy(false);
+      setCommentsTick((t) => t + 1);
+    }
+  };
   const known = useMemo(() => (run ? artifactsOf(run) : []), [run]);
   // The run's pull requests, named in the head: the person sees their state without opening the panel.
   const pv = useRunViews(runId, project, run === undefined ? undefined : live);
@@ -2970,10 +3016,14 @@ export function TaskFeedScreen(props: {
             <>
               {detail?.kind === "gate" &&
               detail.node === gate.slug &&
-              outdatedKey !== undefined &&
-              outdatedKey !== dismissed &&
-              !turning ? (
-                <OutdatedChecksPin detail={detail} onDismiss={() => setDismissed(outdatedKey)} />
+              (rerunning ||
+                (outdatedKey !== undefined && outdatedKey !== dismissed && !turning)) ? (
+                <OutdatedChecksPin
+                  detail={detail}
+                  onDismiss={() => setDismissed(outdatedKey)}
+                  busy={rerunBusy}
+                  {...(me.canDecide ? { onRerun: (p: RerunPick[]) => void startRerun(p) } : {})}
+                />
               ) : null}
               <GatePin
                 key={draftKey}
@@ -2989,6 +3039,12 @@ export function TaskFeedScreen(props: {
                 onDecided={reload}
                 onCommentsChanged={() => setCommentsTick((t) => t + 1)}
                 head={look?.head}
+                rerunning={rerunning || rerunBusy}
+                onRerunFirst={
+                  me.canDecide && defaultRerun(detail).length > 0
+                    ? () => void startRerun(defaultRerun(detail))
+                    : undefined
+                }
                 shown={
                   gateStep !== undefined &&
                   detail?.kind === "gate" &&
