@@ -59,6 +59,7 @@ export const WORKER_DENIED_COMMANDS: readonly string[] = [
   "resume*",
   "migrate*",
   "run stop*",
+  "run override*",
   "run cancel*",
   "run link*",
   // Not a person's command: a `-p` worker's turn ends at a wait, so it has nothing to watch.
