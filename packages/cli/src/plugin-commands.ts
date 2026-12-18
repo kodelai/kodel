@@ -42,6 +42,7 @@ import { autostartText, KodelError, type SourceAutostart } from "@kodel-ai/pipel
 import { type PermissionLine, parseFrom, type TrustSummary } from "@kodel-ai/pipeline-core/plugins";
 import type { Command } from "commander";
 import { registerAuthorCommands, registerDevRun } from "./plugin-author-commands";
+import { registerCatalogCommands } from "./plugin-catalog-commands";
 
 /** The person's commands of `kodel plugin` (`human-only.ts`); `ls` and `doctor` are the agent's. */
 export const PLUGIN_HUMAN_COMMANDS = [
@@ -370,6 +371,7 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
     );
 
   registerAuthorCommands(plugin, ctx, optionsOf);
+  registerCatalogCommands(plugin, ctx);
 
   plugin
     .command("add <source>")
