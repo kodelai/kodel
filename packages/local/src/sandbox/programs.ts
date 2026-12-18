@@ -104,19 +104,23 @@ export function resolveProgram(program: string, pathEnv: string | undefined): st
   return undefined;
 }
 
-/** `<prefix>/bin/node` beside `<prefix>/include/node`: the install folder of a Node (a tarball, nvm, asdf, Volta). */
-function nodePrefixOf(real: string): string | undefined {
+/**
+ * The global packages of a Node (`<prefix>/lib/node_modules`: npm, npx), as `programFolders` opens them for a Node of
+ * `PATH`. Never the whole prefix: a Node installed with `--prefix ~/.local` has `~/.local` as its prefix, whose `share`
+ * holds the sign-ins of other programs, and any prefix may keep an npm token in `etc/npmrc`.
+ */
+function nodeModulesOf(real: string): string | undefined {
   const bin = dirname(real);
   if (basename(bin) !== "bin" || !/^node(\.exe)?$/.test(basename(real))) return undefined;
-  const prefix = dirname(bin);
-  return existsSync(join(prefix, "include", "node")) ? prefix : undefined;
+  const modules = join(dirname(bin), "lib", "node_modules");
+  return existsSync(modules) ? modules : undefined;
 }
 
 /**
  * What to open for the programs the person configured (`SandboxSpawn.programs`) that the sandbox would hide: the real
- * file of each, or the whole install folder of a Node, whose `lib` it may load from. A shim or a launcher script (asdf,
- * Volta) opens only itself, and what it starts stays hidden: the start then fails and says so. A folder that is or
- * holds the home folder is never opened, only the file.
+ * file of each, and for a Node its global packages. A shim or a launcher script (asdf, Volta, mise) opens only itself,
+ * and what it starts stays hidden: the start then fails and says so. A folder that is or holds the home folder is never
+ * opened.
  */
 export function configuredProgramPaths(
   programs: readonly string[],
@@ -133,8 +137,9 @@ export function configuredProgramPaths(
     } catch {
       continue;
     }
-    const prefix = nodePrefixOf(real);
-    out.add(prefix !== undefined && !isSameOrInside(prefix, home) ? prefix : real);
+    out.add(real);
+    const modules = nodeModulesOf(real);
+    if (modules !== undefined && !isSameOrInside(modules, home)) out.add(modules);
   }
   return [...out];
 }

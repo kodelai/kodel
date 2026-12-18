@@ -45,7 +45,10 @@ const fixture = () => {
 const nodeInstall = (prefix: string, binary?: string): string => {
   mkdirSync(join(prefix, "bin"), { recursive: true });
   mkdirSync(join(prefix, "include", "node"), { recursive: true });
-  mkdirSync(join(prefix, "lib"), { recursive: true });
+  mkdirSync(join(prefix, "lib", "node_modules"), { recursive: true });
+  // What a prefix such as ~/.local also holds, and must never be opened with the Node.
+  mkdirSync(join(prefix, "share", "keyrings"), { recursive: true });
+  mkdirSync(join(prefix, "etc"), { recursive: true });
   const node = join(prefix, "bin", "node");
   if (binary === undefined) writeFileSync(node, "#!/bin/sh\n");
   else copyFileSync(binary, node);
@@ -66,7 +69,20 @@ describe("F37 programs the person configured, in the policy", () => {
       home: f.home,
       platform: "linux",
     });
-    expect(opened).toEqual([join(f.home, ".local", "node-v26.15.0-linux-x64"), tool]);
+    expect(opened).toEqual([
+      node,
+      join(f.home, ".local", "node-v26.15.0-linux-x64", "lib", "node_modules"),
+      tool,
+    ]);
+  });
+
+  test("f37_a_node_installed_with_prefix_dot_local_never_opens_dot_local", () => {
+    const f = fixture();
+    const node = nodeInstall(join(f.home, ".local"));
+    expect(configuredProgramPaths([node], { home: f.home, platform: "linux" })).toEqual([
+      node,
+      join(f.home, ".local", "lib", "node_modules"),
+    ]);
   });
 
   test("f37_a_link_opens_where_it_leads_and_a_shim_never_its_folder", () => {
@@ -80,12 +96,16 @@ describe("F37 programs the person configured, in the policy", () => {
     mkdirSync(join(f.home, ".asdf", "shims"), { recursive: true });
     writeFileSync(shim, '#!/bin/sh\nexec asdf exec node "$@"\n');
     expect(configuredProgramPaths([link, shim], { home: f.home, platform: "linux" })).toEqual([
-      join(f.home, ".nvm", "versions", "node", "v26.15.0"),
+      node,
+      join(f.home, ".nvm", "versions", "node", "v26.15.0", "lib", "node_modules"),
       shim,
     ]);
-    // A Node right in the home (`~/bin/node`, `~/include/node`) never opens the home: the file alone.
+    // A Node right in the home (`~/bin/node`) never opens the home.
     const own = nodeInstall(f.home);
-    expect(configuredProgramPaths([own], { home: f.home, platform: "linux" })).toEqual([own]);
+    expect(configuredProgramPaths([own], { home: f.home, platform: "linux" })).toEqual([
+      own,
+      join(f.home, "lib", "node_modules"),
+    ]);
   });
 
   test("f37_a_program_the_sandbox_shows_anyway_opens_nothing", () => {
@@ -126,15 +146,50 @@ describe("F37 programs the person configured, in the policy", () => {
     expect(without.join(" ")).not.toContain(prefix);
     expect(without.slice(without.indexOf("--"))).toContain(link);
     const withIt = sandbox.wrap({ ...spec, programs: [link] }).argv;
-    const at = withIt.indexOf(prefix);
-    expect(withIt[at - 1]).toBe("--ro-bind-try");
-    expect(withIt[at + 1]).toBe(prefix);
+    for (const opened of [node, join(prefix, "lib", "node_modules")]) {
+      const at = withIt.indexOf(opened);
+      expect(withIt[at - 1]).toBe("--ro-bind-try");
+      expect(withIt[at + 1]).toBe(opened);
+    }
+    expect(withIt).not.toContain(prefix);
+    expect(withIt).not.toContain(join(prefix, "share"));
     // The link's folder stays hidden: the process is started by the real path.
     expect(withIt.slice(withIt.indexOf("--"))).toContain(node);
     expect(withIt.slice(withIt.indexOf("--"))).not.toContain(link);
     // A program not named in `programs` is never opened, whatever argv[0] says.
     const named = sandbox.wrap({ ...spec, programs: ["/usr/bin/env"] }).argv;
     expect(named.join(" ")).not.toContain(prefix);
+    // A bare name that `programs` resolves is started where the sandbox shows it.
+    const bare = sandbox.wrap({ ...spec, argv: ["node", "-e", "1"], programs: [link] }).argv;
+    expect(bare.slice(bare.indexOf("--"))).toContain(node);
+  });
+
+  test("f37_a_multi_call_shim_keeps_the_name_it_is_started_under", () => {
+    const f = fixture();
+    // Volta and mise: `node` is a link to one binary that picks its tool by argv[0].
+    const shimBin = join(f.home, ".volta", "bin");
+    mkdirSync(shimBin, { recursive: true });
+    const shim = join(shimBin, "volta-shim");
+    writeFileSync(shim, "#!/bin/sh\n");
+    chmodSync(shim, 0o755);
+    const link = join(shimBin, "node");
+    symlinkSync(shim, link);
+    const sandbox = new DiskSandbox({
+      stateBase: f.state,
+      homeDir: f.home,
+      backend: fakeBwrap,
+      pathEnv: "/usr/bin:/bin",
+      selfNode: "/usr/bin/env",
+    });
+    const argv = sandbox.wrap({
+      argv: [link, "-e", "1"],
+      cwd: f.area,
+      env: {},
+      area: f.area,
+      programs: [link],
+    }).argv;
+    expect(argv.slice(argv.indexOf("--"))).toContain(link);
+    expect(argv.slice(argv.indexOf("--"))).not.toContain(shim);
   });
 });
 
@@ -198,6 +253,8 @@ describe("F37 a plugin process the sandbox cannot start", () => {
       // What `/usr/bin/env` does in bwrap when it cannot find the program: exit 127.
       wrap: (spawn) => {
         expect(spawn.programs).toEqual([missing]);
+        // The argv keeps the Node as it was named: the docker sandbox finds its own in the image.
+        expect(spawn.argv[0]).toBe(missing);
         return { argv: ["/bin/sh", "-c", "exit 127"], cwd: spawn.cwd, env: spawn.env };
       },
     });
@@ -207,7 +264,7 @@ describe("F37 a plugin process the sandbox cannot start", () => {
     } catch (error) {
       message = (error as Error).message;
     }
-    expect(message).toContain(`could not run "${missing}"`);
+    expect(message).toContain(`to run "${missing}"`);
     expect(message).toContain("exited with code 127");
     expect(message).toContain("KODEL_NODE");
   });

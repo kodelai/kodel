@@ -18,7 +18,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import {
   type ProcessSandbox,
   SANDBOX_CAPABILITIES,
@@ -240,19 +240,27 @@ export class DiskSandbox implements ProcessSandbox {
   }
 
   /**
-   * The argv with a configured program the sandbox would hide started by its real path: the sandbox shows the file a
-   * link leads to, not the link in its hidden folder (`~/.local/bin/x` -> `~/.local/share/x/bin/x`).
+   * The argv with argv[0] started from where the sandbox shows it, when it is a configured program (by its path, or by
+   * a bare name that `programs` resolves) the sandbox would hide: the file a link leads to, not the link in its hidden
+   * folder (`~/.local/bin/node` -> `~/.local/node-v26/bin/node`). Only when the file there has the same name: a
+   * multi-call shim (Volta, mise) picks its tool by the name it is started under, and is left as it is.
    */
   private shownArgv(spec: SandboxSpawn): string[] {
     const first = spec.argv[0];
-    if (first === undefined || spec.programs?.includes(first) !== true) return spec.argv;
-    const shown = configuredProgramPaths([first], {
+    if (first === undefined) return spec.argv;
+    const program = spec.programs?.find(
+      (p) => p === first || (!first.includes("/") && basename(p) === first),
+    );
+    if (program === undefined) return spec.argv;
+    const shown = configuredProgramPaths([program], {
       home: this.homeDir,
       platform: this.opts.backend.platform,
     });
     if (shown.length === 0) return spec.argv;
     try {
-      return [realpathSync(first), ...spec.argv.slice(1)];
+      const real = realpathSync(program);
+      if (basename(real) !== basename(program)) return spec.argv;
+      return [real, ...spec.argv.slice(1)];
     } catch {
       return spec.argv;
     }

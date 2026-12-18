@@ -166,12 +166,12 @@ export async function connectMcp(input: ConnectInput): Promise<McpConnection> {
           throw new Error(`the node's sandbox cannot start it: ${reason(error)}`);
         }
         // The command is the person's (an approved connector): shown to the sandbox where a folder off PATH would hide it.
-        const program = resolveProgram(spawn.argv[0] ?? "", base.PATH);
-        spawn = sandbox.wrap(
-          program === undefined
-            ? { ...spawn, area: cwd }
-            : { ...spawn, argv: [program, ...spawn.argv.slice(1)], area: cwd, programs: [program] },
-        );
+        const program = resolveProgram(spawn.argv[0] ?? "", env.PATH ?? base.PATH);
+        spawn = sandbox.wrap({
+          ...spawn,
+          area: cwd,
+          ...(program === undefined ? {} : { programs: [program] }),
+        });
         release = () => sandbox.release(cwd);
       }
       const [command = "", ...args] = spawn.argv;
