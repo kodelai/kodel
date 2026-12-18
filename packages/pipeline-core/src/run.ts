@@ -14,6 +14,8 @@
  * branches have settled. Pauses are per branch (`pauses[]`); the run is `paused` only when nothing
  * can move.
  */
+
+import type { GroupApproval } from "./approvals";
 import { type AttachmentClaim, type AttachmentType, attachmentRecordOf } from "./attachments";
 import type { ReviewUsage } from "./backend";
 import { canonicalNode, checkIdOf, type NodeForms, stableJson } from "./canonical";
@@ -1003,6 +1005,11 @@ export interface Decider {
   roles?: ActorRoles;
   /** The host lets the pipeline's owner act for any stage and step (a setting of the host, never the pipeline's). */
   pipelineOwnerActs?: boolean;
+  /**
+   * The person has the host's right to administer the project (on a server `project:update`): what a change of the
+   * pipeline's own owner needs besides its groups (`ChangeRights.admin`). `roles: "all"` has it too.
+   */
+  admin?: boolean;
 }
 
 /** Whether `value` is a source of this build: a known `via`, and a `by` that is a short single-line string. */
@@ -1014,6 +1021,7 @@ export function isDecider(value: unknown): value is Decider {
     if (!Array.isArray(v.roles) || !v.roles.every((r) => typeof r === "string")) return false;
   }
   if (v.pipelineOwnerActs !== undefined && typeof v.pipelineOwnerActs !== "boolean") return false;
+  if (v.admin !== undefined && typeof v.admin !== "boolean") return false;
   return (
     v.by === undefined ||
     (typeof v.by === "string" &&
@@ -1233,6 +1241,13 @@ export type RunEvent =
       before: PipelineSpec;
       reason?: string;
       byAgent?: AgentDecision;
+      /** The person who accepted it, as the host says (F2: their roles approve the groups still open). */
+      decider?: Decider;
+      /**
+       * The approvals of groups other people gave before (F2, `changeRights`), of this very change (`from` and `to`
+       * as their `base_hash` and `change_hash`); the person who accepts approves the rest.
+       */
+      approvals?: GroupApproval[];
       /**
        * Where the run stood when the change was shown (`standingOf`): the change is refused when the
        * run has moved on since, so what is accepted is what was looked at.
@@ -5109,6 +5124,18 @@ class Machine {
       effects: diff.effects,
       ...(event.reason === undefined ? {} : { reason: event.reason }),
       ...decidedBy(event.byAgent, this.caps.executorRole),
+      ...(event.byAgent === undefined ? sourceMark(event.decider, this.caps) : {}),
+      ...(event.approvals === undefined || event.approvals.length === 0
+        ? {}
+        : {
+            approvals: event.approvals.map((a) => ({
+              group: a.group,
+              ...(a.role === undefined ? {} : { role: a.role }),
+              ...(a.via === undefined ? {} : { via: a.via }),
+              ...(a.by === undefined ? {} : { by: a.by }),
+              at: a.at,
+            })),
+          }),
     });
 
     // Each effect names its own node, and no node is standing in two places at once (a branch is
@@ -6164,7 +6191,7 @@ export function decide(
   // Who may act (F2): checked on the run as it is, under the run's lock, before anything is decided.
   let grant: RoleGrant | undefined;
   if (state) {
-    const checked = checkRoles(spec, state, event, options.personRoles);
+    const checked = checkRoles(spec, state, event, options.personRoles, registry);
     if (!checked.ok) return { ok: false, error: checked.error };
     grant = checked.grant;
   }

@@ -85,6 +85,8 @@ export type ProposeOutcome =
 
 /** What a person is told about a pipeline the agent proposed outside a run. */
 export interface PipelineProposalInfo {
+  /** The proposal's id (F2): new each time; the inbox names it by this. */
+  id: string;
   name: string;
   /** `new`: no such pipeline. `change`: the pipeline of that name exists and this differs from it. */
   kind: "new" | "change";

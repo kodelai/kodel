@@ -2359,6 +2359,8 @@ export interface PipelineSummaryView {
 
 /** A pipeline proposed by an agent outside a run, waiting for the person. */
 export interface PipelineProposalSummary {
+  /** New each time a proposal is made (F2): what the inbox names it by. */
+  id: string;
   name: string;
   kind: "new" | "change";
   summary: string;
@@ -2375,7 +2377,7 @@ export interface PipelineProposalSummary {
  */
 export interface PipelineProposalsEvent {
   project: string;
-  proposals: { name: string; kind: "new" | "change"; hash: string; at: number }[];
+  proposals: { id: string; name: string; kind: "new" | "change"; hash: string; at: number }[];
 }
 
 export interface PipelinePlaceView {
@@ -2457,11 +2459,23 @@ export type PipelineSaveAnswer =
   | { ok: true; name: string; file: string; kind: "new" | "change"; hash: string }
   | { ok: false; code: "invalid" | "conflict" | "exists" | "refused"; message: string };
 
+/**
+ * The roles that must approve a change of a pipeline (F2, `changeRights`): every group, any role of a group; `admin`:
+ * the right to administer the project besides. On a node the person holds every role, and one Accept approves all.
+ */
+export interface PipelineApprovalView {
+  groups: { key: string; roles: string[] }[];
+  admin: boolean;
+}
+
 export interface PipelineProposalView {
+  id: string;
   name: string;
   kind: "new" | "change";
   summary: string;
   at: number;
+  /** Who must approve it; absent when the stored text is not a pipeline this node reads. */
+  approval?: PipelineApprovalView;
   yaml: string;
   /** The text it changes, for a change. */
   base_yaml?: string;

@@ -1178,6 +1178,7 @@ describe("pipeline proposals", () => {
       join(dir, ".kodel", "proposals", "fresh.json"),
       JSON.stringify({
         v: 1,
+        id: "p-1",
         name: "fresh",
         kind: "new",
         yaml: "name: [",

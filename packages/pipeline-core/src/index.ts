@@ -3,6 +3,7 @@
  * No file system, process, network or clock access: those come in through adapters.
  */
 export * from "./agent-history";
+export * from "./approvals";
 export * from "./archive";
 export * from "./attachments";
 export * from "./backend";
