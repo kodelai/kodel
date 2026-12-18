@@ -1122,6 +1122,13 @@ export interface GitHubView {
   /** The account the node is signed in as. */
   login?: string;
   connected_at?: number;
+  /**
+   * Why the sign-in no longer works, while it is still kept: `expired`, its token ran out and GitHub did not renew it;
+   * `refused`, GitHub answered 401 to it. The person connects GitHub again.
+   */
+  problem?: "expired" | "refused";
+  /** When the token runs out, when nothing will renew it. */
+  expires_at?: number;
   /** A sign-in under way, or how the last one ended. */
   flow?: GitHubFlowView;
 }
