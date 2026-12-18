@@ -6,6 +6,7 @@
  */
 import type { GateOverride, RunOverrideCheckView } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
+import { useCheckTitle } from "./check-titles";
 import { useClient } from "./context";
 
 type Checked = Extract<RunOverrideCheckView, { ok: true }>;
@@ -20,6 +21,7 @@ export function OverrideFlow(props: {
   onCancel: () => void;
 }) {
   const api = useClient();
+  const title = useCheckTitle();
   const [checked, setChecked] = useState<Checked | undefined>();
   const [refused, setRefused] = useState<string | undefined>();
   const [reason, setReason] = useState("");
@@ -52,7 +54,7 @@ export function OverrideFlow(props: {
         setError(result.reason);
         return;
       }
-      props.notify(`Overrode ${checked.check}`, true);
+      props.notify(`Overrode ${title(checked.check, checked.check)}`, true);
       props.onDone();
     } catch (e) {
       setError((e as Error).message);
@@ -89,7 +91,7 @@ export function OverrideFlow(props: {
     <div class="tf-override" id="tf-override-confirm">
       <div class="tf-pin-top">
         <b>
-          Override <code>{checked.check}</code>?
+          Override <code title={checked.check}>{title(checked.check, checked.check)}</code>?
         </b>
       </div>
       <label class="tf-pin-label" for="tf-override-reason">
@@ -138,6 +140,7 @@ export function OverrideFlow(props: {
 /** The checks a person overrode in the run, as a final gate lists them ("Overrides · N"). */
 export function OverridesBlock(props: { overrides: GateOverride[] | undefined }) {
   const list = props.overrides ?? [];
+  const title = useCheckTitle();
   if (list.length === 0) return null;
   return (
     <div class="tf-overrides" id="tf-gate-overrides" data-count={list.length}>
@@ -147,7 +150,8 @@ export function OverridesBlock(props: { overrides: GateOverride[] | undefined })
       <ul>
         {list.map((o) => (
           <li key={`${o.check_id}|${o.ts}`}>
-            <span class="tf-badge waived">Overridden</span> <b>{o.check_id}</b>
+            <span class="tf-badge waived">Overridden</span>{" "}
+            <b title={o.check_id}>{title(o.check_id, o.check_id)}</b>
             {o.attempt === undefined ? "" : `, attempt ${o.attempt}`} — “{o.reason}”
             <span class="ws-faint">
               {" "}

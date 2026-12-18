@@ -12522,6 +12522,37 @@ a.tf-pr:hover {
   color: var(--ck-run);
   background: color-mix(in srgb, var(--ck-run) 12%, transparent);
 }
+.ck-findings {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+.ck-findings li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  overflow-wrap: anywhere;
+}
+.ck-sev {
+  font-size: 11px;
+  padding: 0 6px;
+  border-radius: 8px;
+  color: var(--ck-muted);
+  background: color-mix(in srgb, var(--ck-muted) 12%, transparent);
+}
+.ck-sev-blocker,
+.ck-sev-critical,
+.ck-sev-major {
+  color: var(--ck-bad);
+  background: color-mix(in srgb, var(--ck-bad) 12%, transparent);
+}
+.ck-loc {
+  font: 11.5px var(--mono);
+  color: var(--ck-muted);
+}
 .ck-out {
   margin: 0;
   padding: 8px 10px;

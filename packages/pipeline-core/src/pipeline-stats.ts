@@ -71,6 +71,11 @@ export interface NodeStats {
    * `failed` nor `outcomes`.
    */
   skipped: number;
+  /**
+   * At a gate: the agent's turns on the person's messages there (TASK-S8RK), over every run, and how many of them
+   * changed the files. Absent when there was none.
+   */
+  gateTurns?: { turns: number; edits: number };
   /** Over the attempts that recorded their usage. */
   usage: {
     attempts: number;
@@ -86,7 +91,7 @@ export interface NodeStats {
 
 /** One definition of a step, with everything a step shows, counted over the attempts that ran on it. */
 export interface NodeVersion
-  extends Omit<NodeStats, "node" | "elsewhere" | "overridden" | "skipped"> {
+  extends Omit<NodeStats, "node" | "elsewhere" | "overridden" | "skipped" | "gateTurns"> {
   /** 1 for the oldest definition seen. */
   index: number;
   /** The definition is the one the pipeline has now. */
@@ -271,8 +276,18 @@ export function summarizePipeline(runs: StatsRun[], options: StatsOptions): Pipe
   const overrides = new Map<string, number>();
   /** Per step: the times a person skipped it, over every run (a skip has no definition to scope by). */
   const skips = new Map<string, number>();
+  /** Per gate: the agent's turns there and the ones that changed files, over every run. */
+  const turns = new Map<string, { turns: number; edits: number }>();
+  const turnsOf = (name: string) => {
+    const t = turns.get(name);
+    return t === undefined ? {} : { gateTurns: t };
+  };
 
   for (const run of ordered) {
+    for (const t of run.report.gate_turns ?? []) {
+      const was = turns.get(t.node) ?? { turns: 0, edits: 0 };
+      turns.set(t.node, { turns: was.turns + 1, edits: was.edits + (t.edited ? 1 : 0) });
+    }
     byStatus[run.report.status] = (byStatus[run.report.status] ?? 0) + 1;
     for (const o of run.report.overrides ?? []) {
       overrides.set(o.node, (overrides.get(o.node) ?? 0) + 1);
@@ -332,6 +347,7 @@ export function summarizePipeline(runs: StatsRun[], options: StatsOptions): Pipe
           elsewhere: elsewhere.get(name) ?? 0,
           overridden: overrides.get(name) ?? 0,
           skipped: skips.get(name) ?? 0,
+          ...turnsOf(name),
         },
       ];
     }
@@ -347,6 +363,7 @@ export function summarizePipeline(runs: StatsRun[], options: StatsOptions): Pipe
         elsewhere: elsewhere.get(name) ?? 0,
         overridden: overrides.get(name) ?? 0,
         skipped: skips.get(name) ?? 0,
+        ...turnsOf(name),
       },
     ];
   });

@@ -455,9 +455,10 @@ function bar(share: number, cells = 12): string {
 }
 
 /** What a step, or one version of it, shows in detail. */
-type Numbers = Omit<NodeStats, "node" | "elsewhere" | "overridden" | "skipped"> & {
+type Numbers = Omit<NodeStats, "node" | "elsewhere" | "overridden" | "skipped" | "gateTurns"> & {
   overridden?: number;
   skipped?: number;
+  gateTurns?: { turns: number; edits: number };
 };
 
 /** The numbers of a step or of a version: time, how its attempts ended and why, findings, people, cost. */
@@ -485,6 +486,10 @@ function metricLines(n: Numbers, width: number): string[] {
     out.push(`checks overridden by a person ${n.overridden}×`);
   // A skip is a person's, neither a failure nor a pass: counted apart from the attempts.
   if (n.skipped !== undefined && n.skipped > 0) out.push(`skipped by a person ${n.skipped}×`);
+  if (n.gateTurns !== undefined && n.gateTurns.turns > 0)
+    out.push(
+      `turns of the agent at the gate ${n.gateTurns.turns}×, ${n.gateTurns.edits} changed files`,
+    );
   // At a gate the reasons are the person's words, which the decisions below show.
   if (n.failures.length > 0 && !n.decisions) {
     out.push("", dim("WHY THEY FAILED"));

@@ -2020,6 +2020,30 @@ function StepBody(props: {
               Most often: <span class="ws-faint">{stats.top_failure}</span>
             </p>
           ) : null}
+          {stats.skipped || stats.overridden || stats.gate_turns ? (
+            <div class="tf-kv" id="pl-step-people">
+              {stats.skipped ? (
+                <>
+                  <span>Skipped</span>
+                  <span>{stats.skipped}× by a person</span>
+                </>
+              ) : null}
+              {stats.overridden ? (
+                <>
+                  <span>Overrides</span>
+                  <span>{stats.overridden}× by a person</span>
+                </>
+              ) : null}
+              {stats.gate_turns ? (
+                <>
+                  <span>Agent turns</span>
+                  <span>
+                    {stats.gate_turns.turns}, {stats.gate_turns.edits} changed files
+                  </span>
+                </>
+              ) : null}
+            </div>
+          ) : null}
         </section>
       ) : null}
       {editing ? (

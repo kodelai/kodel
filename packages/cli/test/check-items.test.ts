@@ -16,7 +16,13 @@ import type {
   Visit,
 } from "@kodel-ai/pipeline-core";
 import type { CheckItem } from "@kodel-ai/run-feed";
-import { checkIndexOf, readCheckOutput, stepChecks } from "../src/check-items";
+import {
+  checkIndexOf,
+  lastReviewRounds,
+  readCheckOutput,
+  reviewKey,
+  stepChecks,
+} from "../src/check-items";
 import { stripAnsi } from "../src/tui/ansi";
 import { checkItemLines } from "../src/tui/check-lines";
 import { demoApi } from "../src/web/command";
@@ -398,6 +404,90 @@ async function paired(api: WebApi) {
       ip: "127.0.0.1",
     });
 }
+
+describe("s8rk e2e fixes of the check card", () => {
+  test("s8rk_e2e_overridden_check_reads_overridden_not_failed", () => {
+    // impl#1's tests failed; at the pause a person overrode them, and the attempt was checked again without them.
+    const rows: typeof ROWS = [
+      ...ROWS.slice(0, 5),
+      [
+        102_000,
+        "check_overridden",
+        {
+          node: "impl",
+          attempt: 1,
+          index: 1,
+          kind: "command",
+          check_id: "impl/command#1",
+          reason: "flaky on CI",
+          at: "pause",
+          pause: "consecutive",
+        },
+      ],
+      [
+        102_100,
+        "check_passed_over",
+        { node: "impl", attempt: 1, index: 1, check_id: "impl/command#1", overridden: true },
+      ],
+      [
+        103_000,
+        "check_finished",
+        {
+          node: "impl",
+          attempt: 1,
+          index: 2,
+          kind: "agent",
+          check_id: "impl/agent#1",
+          passed: true,
+        },
+      ],
+      [103_000, "node_finished", { node: "impl", attempt: 1, outcome: "passed", status: "passed" }],
+    ];
+    const items = stepChecks({
+      spec: SPEC,
+      journal: journalOf(rows),
+      state: stateOf({ status: "completed", active: [] }),
+    });
+    const tests = items.get("impl:1")?.[1];
+    expect(tests?.status).toBe("overridden");
+    expect(tests?.reason).toBe("Overridden: flaky on CI");
+    // What it printed when it failed stays on the card.
+    expect(tests?.command).toBe("bun test");
+    expect(pick(items.get("impl:1")).map((c) => c.status)).toEqual([
+      "passed",
+      "overridden",
+      "passed",
+    ]);
+  });
+
+  test("s8rk_e2e_review_card_carries_the_last_round_findings", () => {
+    const journal = journalOf(ROWS);
+    const rounds = lastReviewRounds(journal);
+    expect(rounds).toEqual([{ node: "impl", attempt: 2, index: 2, round: 1 }]);
+    const reviews = new Map([
+      [
+        reviewKey("impl", 2, 2, 1),
+        [
+          {
+            id: "F1.1",
+            severity: "major",
+            location: "status.ts:88",
+            description: "prints the header",
+          },
+          { id: "F1.2", severity: "info", description: "naming" },
+          { id: "F1.3", severity: "minor" },
+        ],
+      ],
+    ]);
+    const items = stepChecks({ spec: SPEC, journal, state: stateOf(), reviews });
+    expect(items.get("impl:2")?.[2]?.findings).toEqual([
+      { id: "F1.1", severity: "major", location: "status.ts:88", description: "prints the header" },
+      { id: "F1.2", severity: "info", description: "naming" },
+    ]);
+    // An attempt whose review did not run carries none.
+    expect(items.get("impl:1")?.[2]?.findings).toBeUndefined();
+  });
+});
 
 describe("s8rk the node's route of a check's output", () => {
   test("s8rk_check_output_route", async () => {

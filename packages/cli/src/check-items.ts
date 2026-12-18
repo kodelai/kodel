@@ -13,7 +13,7 @@ import {
   type PipelineSpec,
   type RunState,
 } from "@kodel-ai/pipeline-core";
-import type { CheckItem, CheckRound } from "@kodel-ai/run-feed";
+import type { CheckFinding, CheckItem, CheckRound } from "@kodel-ai/run-feed";
 
 export interface CheckItemsInput {
   spec: PipelineSpec;
@@ -21,7 +21,62 @@ export interface CheckItemsInput {
   state: Pick<RunState, "status" | "active" | "nodes">;
   /** What commands and checks printed, by the `output.ref` of their records. */
   outputs?: ReadonlyMap<string, string>;
+  /** What reviewers reported, by `reviewKey` of the attempt's check and the round. */
+  reviews?: ReadonlyMap<string, readonly Record<string, unknown>[]>;
   now?: number;
+}
+
+/** The key of one round's report of a check judged in rounds, in `CheckItemsInput.reviews`. */
+export const reviewKey = (node: string, attempt: number, index: number, round: number) =>
+  `${node}:${attempt}:${index}:${round}`;
+
+/**
+ * The rounds whose reports a card shows: the last round of each attempt's check judged in rounds, by the journal's
+ * `check_round` records and the index its `check_finished` gives the check.
+ */
+export function lastReviewRounds(
+  journal: readonly JournalRecord[],
+): { node: string; attempt: number; index: number; round: number }[] {
+  const index = new Map<string, number>();
+  const last = new Map<string, number>();
+  for (const r of journal) {
+    if (typeof r.node !== "string" || typeof r.attempt !== "number") continue;
+    const id = typeof r.check_id === "string" ? r.check_id : undefined;
+    if (id === undefined) continue;
+    const key = `${r.node}:${r.attempt}:${id}`;
+    if (r.event === "check_finished" && typeof r.index === "number") index.set(key, r.index);
+    if (r.event === "check_round" && typeof r.round === "number") last.set(key, r.round);
+  }
+  const out: { node: string; attempt: number; index: number; round: number }[] = [];
+  for (const [key, round] of last) {
+    const at = index.get(key);
+    if (at === undefined) continue;
+    const [node, attempt] = key.split(":");
+    if (node !== undefined && attempt !== undefined) {
+      out.push({ node, attempt: Number(attempt), index: at, round });
+    }
+  }
+  return out;
+}
+
+/** The most rows of a round a card carries. */
+const FINDINGS = 50;
+
+/** A reviewer's row as a card shows it; none without a description. */
+function findingOf(row: Record<string, unknown>): CheckFinding[] {
+  const description = text(row.description);
+  if (description === undefined) return [];
+  const id = text(row.id);
+  const severity = text(row.severity);
+  const location = text(row.location);
+  return [
+    {
+      ...(id === undefined ? {} : { id }),
+      ...(severity === undefined ? {} : { severity }),
+      ...(location === undefined ? {} : { location }),
+      description,
+    },
+  ];
 }
 
 /** The most of what a check printed that its card carries: its tail. The rest is behind the full log. */
@@ -95,6 +150,8 @@ interface Attempt {
   checks: Map<number, JournalRecord>;
   /** `check_round` marks that settle a check without running it, by check id. */
   marks: Map<string, "accepted" | "stopped">;
+  /** Checks a person overrode (TASK-S8RK) for this attempt, by index: the reason they gave, or none. */
+  overridden: Map<number, string | undefined>;
   finished?: JournalRecord;
   lastSeq: number;
 }
@@ -139,6 +196,7 @@ export function stepChecks(input: CheckItemsInput): Map<string, CheckItem[]> {
         lastAt: r.ts,
         checks: new Map(),
         marks: new Map(),
+        overridden: new Map(),
         lastSeq: r.seq,
       };
       attempts.set(key, a);
@@ -163,6 +221,24 @@ export function stepChecks(input: CheckItemsInput): Map<string, CheckItem[]> {
         if (id === undefined) break;
         if (r.accepted_by_person === true) a.marks.set(id, "accepted");
         else if (r.stopped_by_author === true) a.marks.set(id, "stopped");
+        a.lastAt = r.ts;
+        break;
+      }
+      case "check_overridden": {
+        const index = num(r.index);
+        if (index !== undefined) a.overridden.set(index, text(r.reason));
+        break;
+      }
+      case "check_passed_over": {
+        // An attempt after the override goes past the check: it keeps the reason given then, if this card knows it.
+        const index = num(r.index);
+        if (index !== undefined && !a.overridden.has(index)) {
+          let reason: string | undefined;
+          for (const other of attempts.values()) {
+            if (other.node === a.node) reason = other.overridden.get(index) ?? reason;
+          }
+          a.overridden.set(index, reason);
+        }
         a.lastAt = r.ts;
         break;
       }
@@ -210,31 +286,31 @@ export function stepChecks(input: CheckItemsInput): Map<string, CheckItem[]> {
         for: "step",
       };
       const mark = a.marks.get(id);
+      const overridden = a.overridden.has(index);
       if (fact !== undefined) {
         fill(item, fact, input.outputs);
         item.status = fact.passed === true ? "passed" : "failed";
-      } else if (mark === "accepted") {
+      }
+      if (overridden && fact?.passed !== true) {
+        // A person accepted the check as it is: neither a pass nor a failure of the attempt.
+        const why = a.overridden.get(index);
         item.status = "overridden";
-        item.reason = "Accepted by a person when its rounds ran out";
-      } else if (mark === "stopped") {
-        item.status = "not_run";
-        item.reason = "Rounds stopped by the author";
-      } else if (running === index) {
-        item.status = "running";
-        item.startedAt = new Date(a.lastAt).toISOString();
-        item.durationMs = Math.max(0, now - a.lastAt);
-      } else if (!open) {
-        item.status = "not_run";
-        item.reason = failedBefore
-          ? "A previous check failed"
-          : a.finished === undefined
-            ? "The run ended before it"
-            : "The step ended before it";
+        item.reason = why === undefined ? "Overridden by a person" : `Overridden: ${why}`;
+      } else if (fact === undefined) {
+        settleUnrun(item, mark, running === index, open, failedBefore, a, now);
       }
       const limited = spec ? roundsLimit(kind, spec.params ?? {}, a.node, id, input) : undefined;
       const history = rounds
         .filter((x) => x.id === id && x.seq >= a.visitSeq && x.seq <= a.lastSeq)
         .map((x) => x.round);
+      const lastRound = history.at(-1)?.round;
+      const rows =
+        lastRound === undefined
+          ? undefined
+          : input.reviews?.get(reviewKey(a.node, a.attempt, index, lastRound));
+      if (rows !== undefined && rows.length > 0) {
+        item.findings = rows.flatMap(findingOf).slice(0, FINDINGS);
+      }
       if (limited !== undefined || history.length > 0) {
         const done = history.at(-1)?.round ?? 0;
         item.rounds = {
@@ -250,6 +326,36 @@ export function stepChecks(input: CheckItemsInput): Map<string, CheckItem[]> {
     if (items.length) out.set(key, items);
   }
   return out;
+}
+
+/** Where a check with no result of its own in an attempt stands: settled by a mark, running, ahead or not run. */
+function settleUnrun(
+  item: CheckItem,
+  mark: "accepted" | "stopped" | undefined,
+  running: boolean,
+  open: boolean,
+  failedBefore: boolean,
+  a: Attempt,
+  now: number,
+): void {
+  if (mark === "accepted") {
+    item.status = "overridden";
+    item.reason = "Accepted by a person when its rounds ran out";
+  } else if (mark === "stopped") {
+    item.status = "not_run";
+    item.reason = "Rounds stopped by the author";
+  } else if (running) {
+    item.status = "running";
+    item.startedAt = new Date(a.lastAt).toISOString();
+    item.durationMs = Math.max(0, now - a.lastAt);
+  } else if (!open) {
+    item.status = "not_run";
+    item.reason = failedBefore
+      ? "A previous check failed"
+      : a.finished === undefined
+        ? "The run ended before it"
+        : "The step ended before it";
+  }
 }
 
 /** The most rounds a check judged in rounds gets now, extra ones granted by a person included. */

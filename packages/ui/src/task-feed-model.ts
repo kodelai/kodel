@@ -416,6 +416,10 @@ export interface RailItem {
   current: boolean;
   /** Not started yet: nothing to scroll to. */
   todo: boolean;
+  /** Ran before and comes again on the run's route: it may be marked to be skipped on that entry. */
+  ahead?: boolean;
+  /** No mark can skip it (a gate, a join, no plain edge): the rail offers none. */
+  noSkip?: boolean;
   /** A person marked the step to be skipped when the run comes to it (TASK-S8RK): the reason. */
   skipMark?: string;
 }
@@ -454,6 +458,8 @@ export function railOf(run: RunView, now: number): RailItem[] {
       meta,
       current: live && step === cur && isActive(step),
       todo: step.status === "pending",
+      ...(step.ahead === true && live ? { ahead: true } : {}),
+      ...(step.noSkip === true ? { noSkip: true } : {}),
       ...(step.skipMark === undefined ? {} : { skipMark: step.skipMark.reason }),
     };
   });

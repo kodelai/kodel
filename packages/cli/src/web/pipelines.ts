@@ -183,6 +183,9 @@ export function webPipelines(host: LocalPipelineHost): WebPipelines {
           failed: n.failed,
           median_s: Math.round(n.seconds.median),
           ...(n.failures[0] === undefined ? {} : { top_failure: n.failures[0].reason }),
+          ...(n.overridden > 0 ? { overridden: n.overridden } : {}),
+          ...(n.skipped > 0 ? { skipped: n.skipped } : {}),
+          ...(n.gateTurns === undefined ? {} : { gate_turns: n.gateTurns }),
         })),
       };
     } catch {
