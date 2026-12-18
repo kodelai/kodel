@@ -146,7 +146,6 @@ import {
   type TaskSourcePolicy,
   TELL_ATTACHMENTS,
   TELL_CHANGES_NOTE,
-  type TreeRequest,
   unheldCheckFeature,
   unknownReason,
   validateReport,
@@ -817,15 +816,26 @@ export const RUN_FACTS_DEADLINE_MS = 10_000;
  * `work`, unless `ms` pass first: then what `late` makes is thrown. The work is not stopped (the git
  * calls under it carry deadlines of their own); the caller only stops waiting for it.
  */
-async function within<T>(work: Promise<T>, ms: number, late: () => Error): Promise<T> {
+async function within<T>(
+  work: Promise<T>,
+  ms: number,
+  late: () => Error,
+  signal?: AbortSignal,
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(late()), Math.max(ms, 0));
+    if (signal === undefined) return;
+    onAbort = () => reject(new Error("the work was stopped"));
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
   });
   try {
     return await Promise.race([work, timeout]);
   } finally {
     clearTimeout(timer);
+    if (onAbort !== undefined) signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -2969,7 +2979,7 @@ export class LocalRun {
   private executor(): EffectExecutor {
     return {
       snapshot: (keys) => this.snapshotKeys(keys),
-      tree: (request) => this.treeForWork(request),
+      tree: (_request, context) => this.treeForWork(context.signal),
       command: (effect, context) => this.runNodeCommand(effect, context.signal),
       check: (effect, context) => this.checkFacts(effect, context.signal),
       host: (effect, context) => this.runHostWork(effect, context.signal),
@@ -3155,15 +3165,16 @@ export class LocalRun {
    */
   async currentTree(
     ms: number = this.host.options.workSnapshotDeadlineMs ?? WORK_SNAPSHOT_DEADLINE_MS,
+    signal?: AbortSignal,
   ): Promise<
     { kind: "tree"; tree: string } | { kind: "no_repo" } | { kind: "unknown"; reason: string }
   > {
     try {
       const snapshotter = await this.snapshotter();
-      if (!(await snapshotter.isRepo(ms))) return { kind: "no_repo" };
       const late = () => new Error(`taking the files took longer than ${Math.round(ms / 1000)} s`);
+      if (!(await within(snapshotter.isRepo(ms), ms, late, signal))) return { kind: "no_repo" };
       const tree = checkTreeId(
-        await within(snapshotter.snapshot(deadlineIn(ms)), ms, late),
+        await within(snapshotter.snapshot(deadlineIn(ms)), ms, late, signal),
         "the snapshot",
       );
       return { kind: "tree", tree };
@@ -3176,30 +3187,13 @@ export class LocalRun {
   }
 
   /**
-   * The tree a check bound to it, or a command, runs on or leaves (`EffectExecutor.tree`). The first such check
-   * after a hand-in runs on the tree the hand-in recorded, when it recorded one (D-6); otherwise (`history.changes`
-   * off, hand-ins that ran out of time) the tree is taken here.
+   * The tree a check bound to it, or a command, runs on or leaves (`EffectExecutor.tree`), taken when it is asked
+   * for. The tree of the hand-in is not reused for the first check: in a fork other branches write to the same files,
+   * and an agent may go on editing after it handed in, so it may not be the tree the check runs on.
    */
-  private async treeForWork(request: TreeRequest): Promise<string | null | undefined> {
-    if (request.when === "before" && request.index !== undefined) {
-      const handedIn = await this.handInTree(request.node, request.attempt).catch(() => undefined);
-      if (handedIn !== undefined) return handedIn;
-    }
-    const taken = await this.currentTree();
+  private async treeForWork(signal?: AbortSignal): Promise<string | null | undefined> {
+    const taken = await this.currentTree(undefined, signal);
     return taken.kind === "tree" ? taken.tree : taken.kind === "no_repo" ? undefined : null;
-  }
-
-  /** The tree of the step's hand-in, while no check bound to the tree has run on it since. */
-  private async handInTree(node: string, attempt: number): Promise<string | undefined> {
-    const journal = await this.host.store.readJournal(this.runId);
-    for (let i = journal.length - 1; i >= 0; i--) {
-      const r = journal[i];
-      if (r === undefined || r.node !== node || r.attempt !== attempt) continue;
-      if (r.event === "agent_completed") return isTreeId(r.tree) ? r.tree : undefined;
-      if (r.event === "checks_rerun" || (r.event === "check_finished" && "tree" in r))
-        return undefined;
-    }
-    return undefined;
   }
 
   /**

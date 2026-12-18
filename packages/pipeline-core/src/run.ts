@@ -2078,10 +2078,7 @@ class Machine {
     effect.spec = this.issuedUnder(visit);
     // The tree a command runs on is taken before it; the tree it leaves only when no check of the node takes one
     // next, or it fails (then the phase ends with it).
-    const first = node.checks[0];
-    effect.tree = {
-      after: first === undefined || boundToOf(this.registry, first.kind) !== "tree",
-    };
+    effect.tree = { after: !this.takesTree(node, 0) };
     if (node.timeout !== undefined) effect.timeout = node.timeout;
     return effect;
   }
@@ -2170,10 +2167,21 @@ class Machine {
     if (round !== undefined) effect.round = round;
     if (boundToOf(this.registry, check.kind) === "tree") {
       // The tree it leaves is taken too when the next check takes none: it may be the tree the phase ends on.
-      const next = node.checks[visit.checkIndex + 1];
-      effect.tree = { after: next === undefined || boundToOf(this.registry, next.kind) !== "tree" };
+      effect.tree = { after: !this.takesTree(node, visit.checkIndex + 1) };
     }
     this.effects.push(effect);
+  }
+
+  /**
+   * Whether the check at `index` surely runs and takes the tree before it. A check with rounds may be left out
+   * (the person accepted it, or the author stopped the rounds), so the one before it does not count on it: else a
+   * check that wrote files would end the phase on the tree it ran on, and look outdated by its own write.
+   */
+  private takesTree(node: NodeSpec, index: number): boolean {
+    const check = node.checks[index];
+    if (check === undefined) return false;
+    if (boundToOf(this.registry, check.kind) !== "tree") return false;
+    return roundsOf(this.registry, check) === undefined;
   }
 
   /** Keep the trees a result carries on its visit: the first one of the phase, and the latest known. */

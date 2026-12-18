@@ -418,7 +418,9 @@ edit at a gate, say). What a check is bound to is a trait of its kind (`CheckHan
 - `check_finished` of a check bound to the tree has `tree`, the tree it ran on, and `tree_after`, the tree it left,
   where the host took one (after the last such check of a step, and after a failed one). `command_finished` of a
   command step has the same two. `null`: the host tried and could not take it (git failed, or it took longer than
-  the host's limit). The first such check after a hand-in runs on the hand-in's `tree`, when it has one.
+  the host's limit). Each is taken when the check or command runs, never reused from the hand-in: in a fork other
+  branches write to the same files, and an agent may go on editing after it handed in. Before a check in rounds the
+  tree it leaves is taken too, since that check may be left out (the person accepted it, the author stopped it).
 - `check_finished` of a check bound to an attachment has `attachment` (`name`, `version`, `sha256`): the version it
   judged.
 - `checks_settled` (`node`, `attempt`, `tree`, `wrote_files?`) ends the checks phase of a step whose results carry a
