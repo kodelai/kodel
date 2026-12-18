@@ -155,9 +155,12 @@ describe("s8rk: a skip from the window", () => {
     expect((await t.skip(phone, "r_2", { flow, reason: "x" })).status).toBe(409);
     expect(t.skipped).toEqual([]);
 
-    // Fresh check: an empty reason asks for one; a credential is refused and the check stands.
+    // Fresh check: an empty or too long reason asks again; a credential is refused and the check stands.
     const again = bodyOf(await t.check(phone, "r_1", { node: "plan" })).check as { flow: number };
     expect((await t.skip(phone, "r_1", { flow: again.flow, reason: "  " })).status).toBe(400);
+    const long = await t.skip(phone, "r_1", { flow: again.flow, reason: "x".repeat(2_001) });
+    expect(long.status).toBe(400);
+    expect(bodyOf(long)).toMatchObject({ code: "bad_reason" });
     const secret = bodyOf(
       await t.skip(phone, "r_1", { flow: again.flow, reason: `use ghp_${"a".repeat(36)}` }),
     );

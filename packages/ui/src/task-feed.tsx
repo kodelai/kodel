@@ -1424,9 +1424,10 @@ function SkipStep(props: {
       />
       <div class="tf-pin-why">
         Next: {check.next}.{" "}
-        {readers.length === 0
-          ? `No later step depends on ${check.node}.`
-          : `${check.node} keeps ${check.attachments.join(", ")}; no new version will come.`}
+        {check.attachments.length > 0
+          ? `${check.node} keeps ${check.attachments.join(", ")}; no new version will come. `
+          : ""}
+        {readers.length === 0 ? `No later step depends on ${check.node}.` : "Later steps read it:"}
       </div>
       {readers.length > 0 ? (
         <ul class="tf-pin-why tf-pin-q tf-skip-warn" id="tf-skip-readers">
@@ -1436,6 +1437,11 @@ function SkipStep(props: {
             </li>
           ))}
         </ul>
+      ) : null}
+      {check.pause === "stop" ? (
+        <div class="tf-pin-why" id="tf-skip-stops">
+          The run stops again after {check.node}.
+        </div>
       ) : null}
       {error ? <div class="tf-pin-why tf-bad">{error}</div> : null}
       <div class="tf-pin-acts">

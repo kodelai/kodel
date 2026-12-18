@@ -51,6 +51,7 @@ import {
   isRightName,
   KodelError,
   LOG_PAGE,
+  MAX_SKIP_REASON,
   MODEL_NAME,
   QUESTION_LIMITS,
   redactText,
@@ -2039,9 +2040,14 @@ function projectRoutes(
           actions.delete(body.flow);
           return fail(409, "not_checked", "Nothing was checked for this skip; look again.");
         }
-        // A reason the engine refuses leaves the check standing, so the person can say it again.
+        // A reason that is refused (empty, too long, a credential in it) leaves the check standing, so the
+        // person can say it again: the first two are refused here, a credential by the engine.
         const reason = cleanText(body.reason);
-        if (reason.trim() === "") return fail(400, "bad_reason", "Say why the step is skipped.");
+        const said = reason.trim();
+        if (said === "") return fail(400, "bad_reason", "Say why the step is skipped.");
+        if (said.length > MAX_SKIP_REASON) {
+          return fail(400, "bad_reason", `Say it in at most ${MAX_SKIP_REASON} characters.`);
+        }
         const result = await skip(runId, asked.node, reason, isLocal(device) ? "local" : undefined);
         if (result.status === "skipped" || result.code !== "SECRET_IN_RECORD") {
           actions.delete(body.flow);
