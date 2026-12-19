@@ -66,9 +66,7 @@ export function openInstalledWindow(plugin: string, focus?: InstalledAction["kin
   if (focus !== undefined) {
     // The panel draws after the event: the section is looked for a moment later.
     setTimeout(() => {
-      document
-        .getElementById(FOCUS_IDS[focus])
-        ?.scrollIntoView({ block: "start", behavior: "smooth" });
+      document.getElementById(FOCUS_IDS[focus])?.scrollIntoView({ block: "start" });
     }, 250);
   }
 }
@@ -426,9 +424,7 @@ export function InstalledPluginPanel(props: { id: string }) {
   // The question of Remove opens below the details: it is brought into sight.
   useEffect(() => {
     if (ask !== undefined)
-      document
-        .getElementById(`ip-ask-${ask}`)
-        ?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      document.getElementById(`ip-ask-${ask}`)?.scrollIntoView({ block: "nearest" });
   }, [ask]);
   if (removed)
     return (
@@ -767,8 +763,17 @@ function UpdateBlock(props: {
       <h3>
         Update {u.from ?? ""} → {u.to}
       </h3>
+      {u.comes.map((l) => (
+        <div key={l.key} class="ip-new" data-key={l.key}>
+          <span class="ip-new-t">
+            <b>New:</b> {l.text}
+          </span>
+        </div>
+      ))}
       {u.added.length === 0 ? (
-        <p class="ip-sub">It asks for nothing more than the version in use.</p>
+        u.comes.length === 0 ? (
+          <p class="ip-sub">It asks for nothing more than the version in use.</p>
+        ) : null
       ) : (
         u.added.map((l) => (
           <div key={l.key} class={`ip-new${l.risk === "high" ? " red" : ""}`} data-key={l.key}>

@@ -67,6 +67,7 @@ import {
 import { isCatalogRef } from "@kodel-ai/pipeline-core/registry";
 import type { Command } from "commander";
 import { BUILD } from "./build-info";
+import { plain } from "./plain";
 import { registerAuthorCommands, registerDevRun } from "./plugin-author-commands";
 import { registerCatalogCommands } from "./plugin-catalog-commands";
 
@@ -282,8 +283,8 @@ export function installedText(v: InstalledView): string {
   if (v.offer !== undefined) {
     lines.push(
       v.offer.problem === undefined
-        ? `  update: ${v.offer.version} (kodel plugin update ${v.plugin})`
-        : `  update: ${v.offer.version} cannot be read: ${v.offer.problem}`,
+        ? `  update: ${plain(v.offer.version)} (kodel plugin update ${v.plugin})`
+        : `  update: ${plain(v.offer.version)} cannot be read: ${plain(v.offer.problem)}`,
     );
   }
   for (const p of v.projects) {
@@ -415,7 +416,10 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
     ctx.out(`${id} ${v.version ?? "?"} → ${offer.version} (from the plugin catalog)\n`);
     if (offer.summary !== undefined) ctx.out(summaryText(offer.summary));
     const before = new Set((v.permissions ?? []).map((l) => l.key));
-    const added = (offer.permissions ?? []).filter((l) => !before.has(l.key));
+    const fresh = (offer.permissions ?? []).filter((l) => !before.has(l.key));
+    // Asked for one by one only where it can be withheld: the node starts exactly those off.
+    const added = v.permissions === undefined ? [] : fresh.filter((l) => l.off === true);
+    for (const l of fresh.filter((x) => !added.includes(x))) ctx.out(`  new: ${plain(l.text)}\n`);
     await ctx.mustConfirm(`Update ${id} to ${offer.version}?`);
     const allow: string[] = [];
     if (added.length > 0) {

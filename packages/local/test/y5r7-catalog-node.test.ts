@@ -154,6 +154,8 @@ describe("y5r7 catalog on the node", () => {
     expect(calls).toBe(1);
     release();
     expect((await first)?.state).toBe("fresh");
+    // The copy that came while the pass ran is looked at once it ended, not hours later.
+    expect(calls).toBe(2);
   });
 
   test("y5r7_catalog_asset_only_by_known_hash", async () => {

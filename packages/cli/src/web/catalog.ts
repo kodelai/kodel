@@ -10,6 +10,7 @@ import type {
   CatalogListView,
   CatalogPluginView,
 } from "@kodel-ai/node-client";
+import { compareSemver } from "@kodel-ai/pipeline-core/plugins";
 import type { CatalogPlugin } from "@kodel-ai/pipeline-core/registry";
 import type { AdminResult } from "./admin";
 
@@ -77,7 +78,12 @@ export function nodeCatalogApi(deps: {
         from: r.source.from,
         catalog,
         ...(r.trust === undefined ? {} : { version: r.trust.version }),
-        ...(offer === undefined ? {} : { update: offer.version }),
+        // An offer says Update only above the version trusted now: one left behind by an update says nothing.
+        ...(offer !== undefined &&
+        r.trust !== undefined &&
+        (compareSemver(offer.version, r.trust.version) ?? 0) > 0
+          ? { update: offer.version }
+          : {}),
       });
     }
     return out;

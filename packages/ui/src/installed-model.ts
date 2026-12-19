@@ -109,7 +109,10 @@ export function rowLine(v: InstalledPluginView): string {
 export interface UpdateModel {
   from?: string;
   to: string;
+  /** The permissions it adds that the person may withhold: each has its own Allow. */
   added: PluginPermissionView[];
+  /** What it adds that comes with it, with nothing to allow (its tools, its kinds of steps). */
+  comes: PluginPermissionView[];
   problem?: string;
 }
 
@@ -117,10 +120,13 @@ export function updateModel(v: InstalledPluginView): UpdateModel | undefined {
   const o = v.offer;
   if (o === undefined) return undefined;
   const before = new Set((v.permissions ?? []).map((l) => l.key));
+  const fresh = (o.permissions ?? []).filter((l) => !before.has(l.key));
+  // The node starts an added permission off exactly when the person can withhold it.
   return {
     ...(v.version === undefined ? {} : { from: v.version }),
     to: o.version,
-    added: (o.permissions ?? []).filter((l) => !before.has(l.key)),
+    added: v.permissions === undefined ? [] : fresh.filter((l) => l.off === true),
+    comes: v.permissions === undefined ? [] : fresh.filter((l) => l.off !== true),
     ...(o.problem === undefined ? {} : { problem: o.problem }),
   };
 }

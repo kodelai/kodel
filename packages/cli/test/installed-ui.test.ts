@@ -131,7 +131,9 @@ describe("y5r7 the Installed tab", () => {
         text: "Runs make sync",
         risk: "high" as const,
         need: "the sync step",
+        off: true,
       },
+      { key: "tool:sync", kind: "tools" as const, text: "A tool: sync", risk: "normal" as const },
     ],
   };
   const withPerms = (over: Partial<InstalledPluginView> = {}) =>
@@ -188,6 +190,8 @@ describe("y5r7 the Installed tab", () => {
     const u = updateModel(withPerms({ offer }));
     expect(u?.from).toBe("1.2.0");
     expect(u?.added.map((l) => l.key)).toEqual(["exec:make sync"]);
+    // A tool comes with the update: nothing to allow, and no box that would do nothing.
+    expect(u?.comes.map((l) => l.key)).toEqual(["tool:sync"]);
     if (u === undefined) throw new Error("no update");
     expect(updateButton(u, 0)).toBe("Update to 1.3.0 without it");
     expect(updateButton(u, 1)).toBe("Update to 1.3.0 and allow it");

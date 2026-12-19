@@ -274,6 +274,8 @@ export class CatalogStore {
 export class NodeCatalog {
   private timer: ReturnType<typeof setInterval> | undefined;
   private pass: Promise<void> | undefined;
+  /** The copy downloaded while a pass ran: the pass runs once more for it. */
+  private again: CatalogView | undefined;
   constructor(
     readonly store: CatalogStore,
     private readonly afterRefresh?: (view: CatalogView) => Promise<void>,
@@ -298,24 +300,36 @@ export class NodeCatalog {
     return this.store.read();
   }
 
-  /** Download the copy, then run the pass after it when the download worked; never throws. */
+  /**
+   * Download the copy, then run the pass after it when the download worked; never throws. A copy that arrives while
+   * a pass runs is looked at once that pass ends, not 6 hours later.
+   */
   async refresh(): Promise<CatalogView | undefined> {
     const view = await this.store.refresh().catch(() => undefined);
     if (
-      view !== undefined &&
-      view.state === "fresh" &&
-      view.index !== undefined &&
-      this.afterRefresh !== undefined &&
-      this.pass === undefined
+      view === undefined ||
+      view.state !== "fresh" ||
+      view.index === undefined ||
+      this.afterRefresh === undefined
     ) {
-      const hook = this.afterRefresh;
-      this.pass = hook(view)
-        .catch(() => undefined)
-        .finally(() => {
-          this.pass = undefined;
-        });
-      await this.pass;
+      return view;
     }
+    if (this.pass !== undefined) {
+      this.again = view;
+      return view;
+    }
+    const hook = this.afterRefresh;
+    this.pass = (async () => {
+      let next: CatalogView | undefined = view;
+      while (next !== undefined) {
+        this.again = undefined;
+        await hook(next).catch(() => undefined);
+        next = this.again;
+      }
+    })().finally(() => {
+      this.pass = undefined;
+    });
+    await this.pass;
     return view;
   }
 }

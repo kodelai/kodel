@@ -902,30 +902,54 @@ export async function checkInstalledUpdate(
   }
   // Found before, at the same commit: its code is on disk already, checked when it was kept.
   const kept = await installed.readOffer(id).catch(() => undefined);
-  if (kept !== undefined && kept.ref === CATALOG_REF && kept.commit === target.commit) {
+  if (
+    kept !== undefined &&
+    kept.ref === CATALOG_REF &&
+    kept.commit === target.commit &&
+    kept.version === target.version
+  ) {
     return kept.version;
   }
   const store = new PluginStore(base);
   const commit = await (input.fetch ?? fetchGitSource)(store, id, from.url, target.commit);
   const next: PluginFrom = { ...from, commit };
-  const inspected = await inspectPlugin(store.sourceDir(id, next), id);
+  // Code that is not the catalog's is never kept: it would be fetched again on every pass anyway.
+  const refuse = async (error: KodelError): Promise<never> => {
+    if (commit !== from.commit)
+      await rm(store.gitDir(id, commit), { recursive: true, force: true });
+    throw error;
+  };
+  const inspected = await inspectPlugin(store.sourceDir(id, next), id).catch((e: unknown) =>
+    refuse(
+      e instanceof KodelError
+        ? e
+        : new KodelError("PLUGIN_INVALID", String(e), undefined, { plugin: id }),
+    ),
+  );
   if (commit !== target.commit || inspected.tree.hash !== target.tree) {
-    throw notTheCatalogs(id, target.version);
+    return refuse(notTheCatalogs(id, target.version));
   }
   const m = inspected.manifest;
-  if (m.api !== 2 || m.id !== id) throw notTheCatalogs(id, target.version);
+  if (m.api !== 2 || m.id !== id) return refuse(notTheCatalogs(id, target.version));
   const lines = permissionLines(m);
-  if (shownKey(lines) !== shownKey(target.permissions)) throw asksForMore(id, lines);
-  await installed.writeOffer({
-    v: 1,
-    plugin: id,
-    from: formatFrom(next),
-    version: m.version,
-    commit,
-    ref: CATALOG_REF,
-    found_at: (input.now ?? new Date()).toISOString(),
+  if (shownKey(lines) !== shownKey(target.permissions)) return refuse(asksForMore(id, lines));
+  // Written under the records' lock, against the record as it is now: an update or a removal while the code was
+  // fetched wins, and no offer is left for a plugin that moved on or is gone.
+  const written = await installed.withLock(async () => {
+    const latest = await installed.read(id);
+    if (latest === undefined || latest.source.from !== record.source.from) return false;
+    await installed.writeOffer({
+      v: 1,
+      plugin: id,
+      from: formatFrom(next),
+      version: m.version,
+      commit,
+      ref: CATALOG_REF,
+      found_at: (input.now ?? new Date()).toISOString(),
+    });
+    return true;
   });
-  return m.version;
+  return written ? m.version : undefined;
 }
 
 /** What a pass over the plugins of the catalog found for one of them. */
@@ -986,6 +1010,16 @@ function checkCatalogOffer(
     );
   }
   const entry = catalogEntryOf(record, catalog.index);
+  // The source it moves to is the entry's too: an offer naming another repository is no update of the catalog.
+  const to = (() => {
+    try {
+      return parseFrom(offer.from);
+    } catch {
+      return undefined;
+    }
+  })();
+  if (to?.kind !== "git" || !catalogSourceMatches(to, entry))
+    throw notTheCatalogs(id, offer.version);
   const v = entry.versions.find((x) => x.version === offer.version && x.commit === offer.commit);
   if (v === undefined) {
     throw new KodelError(
@@ -1068,13 +1102,25 @@ export async function updateInstalled(
   const cut = updateCuts(before?.inspected.manifest, m, record.off ?? []);
   const allow = new Set(input.allow ?? []);
   if (allow.size > 0) {
+    // What the update adds is known only against the code in use: without it, nothing is allowed by name.
+    if (before === undefined) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        `the code of plugin "${id}" in use cannot be read: update it without allowing anything, then turn permissions on`,
+        undefined,
+        { plugin: id },
+      );
+    }
     const old = new Set(
       before?.inspected.manifest.api === 2
         ? permissionLines(before.inspected.manifest).map((l) => l.key)
         : [],
     );
     const added = new Set(
-      (m.api === 2 ? permissionLines(m) : []).map((l) => l.key).filter((k) => !old.has(k)),
+      (m.api === 2 ? permissionLines(m) : [])
+        .map((l) => l.key)
+        // A permission the person cut stays theirs to turn on again, never by an update's Allow.
+        .filter((k) => !old.has(k) && !(record.off ?? []).includes(k)),
     );
     const stray = [...allow].filter((k) => !added.has(k));
     if (stray.length > 0) {
@@ -1100,7 +1146,11 @@ export async function updateInstalled(
     };
   });
   if (written === undefined) throw await notInstalled(id);
-  await installed.removeOffer(id);
+  // Only the offer that was put in place goes: a newer one the background found meanwhile stays.
+  await installed.withLock(async () => {
+    const still = await installed.readOffer(id).catch(() => undefined);
+    if (still === undefined || still.commit === offer.commit) await installed.removeOffer(id);
+  });
   await forgetOldTrust(base, written);
   await installed.audit({
     at: now.toISOString(),

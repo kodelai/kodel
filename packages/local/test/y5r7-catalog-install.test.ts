@@ -760,6 +760,14 @@ describe("y5r7 updates of the plugins of the catalog", () => {
       ),
     );
     expect(none.message).toMatch(/No copy of the plugin catalog/);
+    // The background never keeps code that is not the catalog's.
+    await new InstalledPlugins(state).removeOffer("jira");
+    const bad = await failure(
+      checkInstalledUpdate(state, "jira", { index: changed, kodel: "0.9.0" }),
+    );
+    expect(bad.message).toMatch(/not what the catalog lists/);
+    expect(existsSync(new PluginStore(state).gitDir("jira", v.commit))).toBe(false);
+    expect(await new InstalledPlugins(state).readOffer("jira")).toBeUndefined();
   });
 
   test("y5r7_update_refuses_permissions_past_the_catalog", async () => {
@@ -841,5 +849,34 @@ describe("y5r7 updates of the plugins of the catalog", () => {
     const e = await failure(update(index));
     expect(e.message).toMatch(/never updates back/);
     expect((await new InstalledPlugins(state).read("jira"))?.trust?.version).toBe("1.2.0");
+  });
+
+  test("y5r7_update_allow_needs_the_code_in_use", async () => {
+    const { commits, index } = await jiraAt([
+      ["v1.2.0", (d) => jira(d, "1.2.0")],
+      [
+        "v1.3.0",
+        (d) =>
+          jira(d, "1.3.0", { permissions: { network: [{ option: "url" }], exec: ["make sync"] } }),
+      ],
+    ]);
+    await checkInstalledUpdate(state, "jira", { index, kodel: "0.9.0", now: NOW });
+    const offered = await oneInstalled(state, "jira");
+    const key = (offered.offer?.permissions ?? []).find((l) => l.kind === "exec")?.key as string;
+    // Followed by a branch, not the catalog: the update is checked against the code in use alone.
+    const installed = new InstalledPlugins(state);
+    const offer = await installed.readOffer("jira");
+    if (offer === undefined) throw new Error("no offer");
+    await installed.writeOffer({ ...offer, ref: "main" });
+    await installed.change("jira", (r) =>
+      r === undefined ? r : { ...r, source: { ...r.source, ref: "main" } },
+    );
+    // The code in use is gone: what the update adds cannot be told, so nothing is allowed by name.
+    await rm(new PluginStore(state).gitDir("jira", commits[0]?.[1] as string), {
+      recursive: true,
+      force: true,
+    });
+    const e = await failure(update(index, { allow: [key] }));
+    expect(e.message).toMatch(/cannot be read/);
   });
 });
