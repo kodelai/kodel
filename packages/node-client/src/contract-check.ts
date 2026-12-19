@@ -1,8 +1,9 @@
 /**
  * The contract of `/v1` as a check any host can be run against: this kodel's node today, Kodel Server once it serves the
  * same API. It reads the answers of the main scenario (the node, its projects, the inbox, the managers, a project's
- * rights, tasks, runs and sessions, a run's feed) and holds each to a schema of what the screens read from it, besides
- * the version of the API on every answer, the refusal of another version and the node's event stream.
+ * rights, tasks, runs and sessions, its Queue, its pipelines and the proposals that wait, a run's detail and feed) and
+ * holds each to a schema of what the screens read from it, besides the version of the API on every answer, the refusal
+ * of another version, the node's event stream and its MCP endpoint.
  *
  * A schema names the fields a client relies on, with their types and the values of their enums; a host may send more
  * (an addition is no break), and the schemas do not describe what no screen reads. Each schema is held to the type
@@ -19,7 +20,11 @@ import type {
   ManagerView,
   Me,
   NodeView,
+  PipelineListView,
+  PipelineProposalView,
+  PipelineView,
   ProjectView,
+  QueueView,
   RerunCheckView,
   RerunView,
   RunInterveneView,
@@ -51,6 +56,18 @@ const nodeSchema = z.object({
 fits<NodeView, typeof nodeSchema>(nodeSchema, true);
 
 const pauseSchema = z.object({ by: z.string(), at: z.number() });
+const countsSchema = z.object({
+  workers: z.number(),
+  max_workers: z.number(),
+  waiting: z.number(),
+  max_open: z.number(),
+});
+const queueMemberSchema = z.object({
+  key: z.string().min(1),
+  by: z.enum(["person", "manager", "autostart", "dispatcher"]),
+  pinned: z.boolean(),
+  why: z.string().optional(),
+});
 
 const projectSchema = z.object({
   id: z.string().min(1),
@@ -74,7 +91,26 @@ const projectSchema = z.object({
       node_paused: pauseSchema.optional(),
       paused: pauseSchema.optional(),
       why: z.string().optional(),
+      stop: z
+        .object({
+          kind: z.enum(["limit", "launch", "dead", "blocked"]),
+          until: z.number().optional(),
+          agent: z.string().optional(),
+          line: z.string(),
+          command: z.string().optional(),
+        })
+        .optional(),
       queue: z.array(z.string()).optional(),
+      full: countsSchema.optional(),
+      // The Queue and Autostart of TASK-NBWQ, as the board reads them from the project.
+      members: z.array(queueMemberSchema).optional(),
+      why_not: z.record(z.string()).optional(),
+      holds: z.record(z.string()).optional(),
+      places: z.record(z.number()).optional(),
+      counts: countsSchema.optional(),
+      autostart: z
+        .object({ enabled: z.boolean(), size: z.number(), min: z.number(), hold_new: z.boolean() })
+        .optional(),
     })
     .optional(),
   serving_since: z.number().optional(),
@@ -128,6 +164,10 @@ const inboxSchema = z.object({
   attempt: z.number().int().optional(),
   command: z.string().optional(),
   why: z.string().optional(),
+  // F2: the stage and the roles that decide, and a proposal's id.
+  stage: z.string().optional(),
+  roles: z.array(z.string()).optional(),
+  proposal_id: z.string().min(1).optional(),
 });
 fits<InboxView, typeof inboxSchema>(inboxSchema, true);
 
@@ -156,6 +196,51 @@ const tasksSchema = z.discriminatedUnion("status", [
 ]);
 fits<TasksLoad, typeof tasksSchema>(tasksSchema, true);
 
+/** One decision that waits in a run (`DecisionRef`): a gate, a pause or a question (TASK-F8Y4). */
+const decisionRefSchema = z.object({
+  kind: z.enum(["gate", "pause", "question"]),
+  node: z.string().min(1),
+  attempt: z.number().int().optional(),
+  prompt: z.string(),
+  command: z.string(),
+  question: z.string().optional(),
+});
+
+/** A question a step asks the person (`OpenQuestion`, TASK-F8Y4): the agent's or the engine's. */
+const openQuestionSchema = z.object({
+  id: z.string().min(1),
+  node: z.string().min(1),
+  attempt: z.number(),
+  from: z.enum(["agent", "engine"]),
+  check: z.string().optional(),
+  message: z.string().optional(),
+  questions: z.array(
+    z.object({
+      id: z.string().min(1),
+      question: z.string(),
+      context: z.string().optional(),
+      options: z.array(
+        z.object({
+          id: z.string().min(1),
+          label: z.string(),
+          leadsTo: z.string().optional(),
+          personOnly: z.literal(true).optional(),
+        }),
+      ),
+      recommendation: z.string(),
+    }),
+  ),
+});
+
+const decisionKind = z.enum(["gate", "pause", "pipeline_change", "question", "intervention"]);
+
+const interventionSchema = z.object({
+  node: z.string().min(1),
+  attempt: z.number(),
+  reason: z.string(),
+  since: z.number(),
+});
+
 /** A run's card on the board: what every card reads; the rest of `Session` is read only for some runs. */
 const runCardSchema = z.object({
   id: z.string().min(1),
@@ -168,6 +253,48 @@ const runCardSchema = z.object({
   since: z.number(),
   taskKey: z.string().optional(),
   taskTitle: z.string().optional(),
+  // What waits in the run (gates, pauses and the questions of TASK-F8Y4) and what is asked of the person.
+  decisions: z.array(decisionRefSchema).optional(),
+  questions: z.array(openQuestionSchema).optional(),
+  besides: z
+    .array(
+      z.object({
+        kind: z.enum(["gate", "pause", "question"]),
+        node: z.string().min(1),
+        command: z.string(),
+      }),
+    )
+    .optional(),
+  // The last wait and the decision after it (F1: who decided, through a manager or not).
+  lastWait: z
+    .object({ seq: z.number(), ts: z.number(), kind: decisionKind, node: z.string() })
+    .optional(),
+  decision: z
+    .object({
+      seq: z.number(),
+      ts: z.number(),
+      kind: decisionKind,
+      node: z.string(),
+      outcome: z.enum([
+        "approved",
+        "rejected",
+        "resumed",
+        "overridden",
+        "skipped",
+        "accepted",
+        "dropped",
+        "answered",
+        "ended",
+      ]),
+      reason: z.string().optional(),
+      byAgent: z.boolean(),
+      viaManager: z.boolean().optional(),
+    })
+    .optional(),
+  moved: z.boolean().optional(),
+  // TASK-S8RK: a stop after the current step, and an intervention in an agent step.
+  stopAfterStep: z.enum(["marked", "stopped"]).optional(),
+  intervention: interventionSchema.optional(),
 });
 fits<Session, typeof runCardSchema>(runCardSchema, true);
 
@@ -237,6 +364,13 @@ const checkItemSchema = z.object({
 });
 fits<CheckItem, typeof checkItemSchema>(checkItemSchema, true);
 
+/** A stage of a pipeline (F2), with the roles that own it. */
+const stageSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().optional(),
+  owner: z.array(z.string()),
+});
+
 const runFeedSchema = z.object({
   ok: z.literal(true),
   run: z.object({
@@ -259,9 +393,37 @@ const runFeedSchema = z.object({
           "skipped",
         ]),
         attempt: z.number(),
+        attempts: z.number().optional(),
+        // Who holds the step: at a gate, the roles that own it and who decided it (F1, F2).
+        holder: z
+          .discriminatedUnion("kind", [
+            z.object({ kind: z.literal("this_session") }),
+            z.object({
+              kind: z.literal("other_session"),
+              sessionId: z.string(),
+              runner: z.string(),
+            }),
+            z.object({ kind: z.literal("platform") }),
+            z.object({
+              kind: z.literal("human"),
+              roles: z.array(z.string()),
+              decidedBy: z.string().optional(),
+            }),
+            z.object({ kind: z.literal("delegate"), sessionId: z.string(), engine: z.string() }),
+          ])
+          .nullable(),
         checks: z.array(checkItemSchema).optional(),
+        stage: z.string().optional(),
+        // TASK-S8RK: a mark to skip, a step the route comes to again, one never skipped, a stop, a retry.
+        skipMark: z.object({ reason: z.string() }).optional(),
+        ahead: z.boolean().optional(),
+        noSkip: z.boolean().optional(),
+        stopped: z.boolean().optional(),
+        retried: z.boolean().optional(),
       }),
     ),
+    // F2: the stages of the pipeline, each with the roles that own it.
+    stages: z.array(stageSchema).optional(),
   }),
   start: z.object({}).nullable(),
   events: z.array(
@@ -355,14 +517,7 @@ fits<
  * /v1/projects/{id}/runs/{run}/intervene` answers once done.
  */
 export const sessionInterventionSchema = z.object({
-  intervention: z
-    .object({
-      node: z.string().min(1),
-      attempt: z.number(),
-      reason: z.string(),
-      since: z.number(),
-    })
-    .optional(),
+  intervention: interventionSchema.optional(),
 });
 fits<Pick<Session, "intervention">, typeof sessionInterventionSchema>(
   sessionInterventionSchema,
@@ -495,6 +650,237 @@ export const runSkipMarkCheckSchema = z.discriminatedUnion("ok", [
 ]);
 fits<RunSkipMarkCheckView, typeof runSkipMarkCheckSchema>(runSkipMarkCheckSchema, true);
 
+/**
+ * A run's detail (`GET /v1/projects/{id}/runs/{run}`, `GateDetail`): where it waits or is, the steps it visited with
+ * each try's decision and who made it (F1: `agent`, `person via web`, ...), and the freshness of its results at a gate
+ * (TASK-S8RK).
+ */
+export const runDetailSchema = gateFreshnessSchema.extend({
+  kind: z.enum(["gate", "running"]),
+  node: z.string().min(1),
+  attempt: z.number(),
+  position: z.string(),
+  prompt: z.string(),
+  visits: z.array(
+    z.object({
+      slug: z.string().min(1),
+      kind: z.string(),
+      human: z.boolean(),
+      state: z.enum(["done", "running", "waiting", "pending", "failed"]),
+      rework: z.boolean(),
+      attempt: z.object({
+        n: z.number(),
+        outcome: z.string().optional(),
+        ok: z.boolean().optional(),
+        reason: z.string().optional(),
+        checks: z.array(z.object({ node: z.string(), label: z.string(), passed: z.boolean() })),
+        items: z.array(checkItemSchema).optional(),
+        decision: z
+          .object({
+            decision: z.string(),
+            reason: z.string().optional(),
+            by: z.string().optional(),
+          })
+          .optional(),
+      }),
+    }),
+  ),
+  checks: z.array(z.object({ node: z.string(), label: z.string(), passed: z.boolean() })),
+  changedAfterChecks: z.array(z.string()),
+  journal: z.array(z.string()),
+});
+fits<GateDetail, typeof runDetailSchema>(runDetailSchema, true);
+
+/** A project's Queue (`GET /v1/projects/{id}/queue`, TASK-NBWQ): its record, Autostart, the Dispatcher, the order. */
+export const queueSchema = z.object({
+  record: z.object({
+    v: z.number(),
+    entries: z.array(
+      z.object({
+        key: z.string().min(1),
+        by: z.enum(["person", "manager", "autostart", "dispatcher"]),
+        who: z.string().optional(),
+        at: z.number(),
+        place: z.number(),
+      }),
+    ),
+    pins: z.array(z.string()),
+    hold: z.array(
+      z.object({
+        key: z.string().min(1),
+        why: z.enum([
+          "person",
+          "manager",
+          "run_failed",
+          "run_cancelled",
+          "run_ended_open",
+          "pr_closed",
+        ]),
+        run: z.string().optional(),
+        who: z.string().optional(),
+        at: z.number(),
+      }),
+    ),
+    released: z.array(z.string()),
+    hold_new: z.boolean(),
+  }),
+  autostart: z.object({
+    enabled: z.boolean(),
+    size: z.number(),
+    min: z.number(),
+    readable: z.boolean(),
+  }),
+  dispatcher: z.object({
+    enabled: z.boolean(),
+    n: z.number(),
+    reconsider: z.boolean(),
+    analyze: z.boolean(),
+    engine: z.enum(["claude", "codex", "opencode"]),
+    model: z.string().optional(),
+    effort: z.string().optional(),
+    prompt: z.string().optional(),
+    budget_usd: z.number(),
+    changed_by: z.string().optional(),
+    readable: z.boolean(),
+  }),
+  state: z.object({
+    last_error: z.string().optional(),
+    failures: z.number(),
+    stopped: z.boolean(),
+    next_try: z.number().optional(),
+  }),
+  calls: z.object({ day: z.number(), cost_usd: z.number() }),
+  default_prompt: z.string(),
+  members: z.array(queueMemberSchema),
+  why_not: z.record(z.string()),
+  places: z.record(z.number()),
+  version: z.string().min(1),
+});
+fits<QueueView, typeof queueSchema>(queueSchema, true);
+
+const pipelineEdgeSchema = z.object({ from: z.string(), to: z.string(), when: z.string() });
+
+/** How the engine reads a pipeline (`PipelineSpecView`), with the stages and owners of F2. */
+const pipelineSpecSchema = z.object({
+  name: z.string().min(1),
+  version: z.string(),
+  entry: z.string(),
+  nodes: z.array(
+    z.object({
+      slug: z.string().min(1),
+      name: z.string().optional(),
+      kind: z.string(),
+      max_attempts: z.number(),
+      on_fail: z.string(),
+      emits: z.object({ success: z.array(z.string()), failure: z.array(z.string()) }),
+      stage: z.string().optional(),
+      owner: z.array(z.string()).optional(),
+    }),
+  ),
+  edges: z.array(pipelineEdgeSchema),
+  owner: z.array(z.string()).optional(),
+  stages: z.array(stageSchema).optional(),
+  handoffs: z.array(pipelineEdgeSchema).optional(),
+});
+
+/** The pipelines of a project (`GET /v1/projects/{id}/pipelines`) and the proposals that wait, each with its id (F2). */
+export const pipelineListSchema = z.object({
+  place: z.object({
+    store: z.enum(["home", "project"]),
+    chosen: z.boolean(),
+    folder: z.string(),
+  }),
+  pipelines: z.array(
+    z.object({
+      name: z.string().min(1),
+      file: z.string(),
+      steps: z.number(),
+      gates: z.number(),
+      going: z.number(),
+      runs: z.number(),
+      proposal: z.boolean(),
+    }),
+  ),
+  problems: z.array(z.object({ file: z.string(), message: z.string() })),
+  proposals: z.array(
+    z.object({
+      id: z.string().min(1),
+      name: z.string().min(1),
+      kind: z.enum(["new", "change"]),
+      summary: z.string(),
+      at: z.number().optional(),
+      hash: z.string().optional(),
+    }),
+  ),
+});
+fits<PipelineListView, typeof pipelineListSchema>(pipelineListSchema, true);
+
+/** One pipeline (`GET /v1/projects/{id}/pipelines/{name}`): its text, how the engine reads it, its versions. */
+export const pipelineSchema = z.object({
+  name: z.string().min(1),
+  file: z.string(),
+  hash: z.string().min(1),
+  yaml: z.string(),
+  spec: pipelineSpecSchema,
+  versions: z.array(
+    z.object({
+      n: z.number(),
+      at: z.number(),
+      by: z.enum(["person", "agent", "before"]),
+      summary: z.string().optional(),
+    }),
+  ),
+  going: z.number(),
+  proposal: z.boolean(),
+});
+fits<PipelineView, typeof pipelineSchema>(pipelineSchema, true);
+
+/**
+ * A pipeline proposed outside a run (`GET /v1/projects/{id}/proposals/{name}`): its id and who must approve it, group
+ * by group (F2).
+ */
+export const pipelineProposalSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  kind: z.enum(["new", "change"]),
+  summary: z.string(),
+  at: z.number(),
+  approval: z
+    .object({
+      groups: z.array(z.object({ key: z.string().min(1), roles: z.array(z.string()) })),
+      admin: z.boolean(),
+    })
+    .optional(),
+  yaml: z.string(),
+  hash: z.string().min(1),
+  commands: z.array(z.object({ where: z.string(), command: z.string(), is_new: z.boolean() })),
+  refused: z.string().optional(),
+});
+fits<PipelineProposalView, typeof pipelineProposalSchema>(pipelineProposalSchema, true);
+
+/**
+ * The answer of the node's MCP endpoint to `initialize` (`POST /v1/node/mcp`): a JSON-RPC result of the MCP protocol,
+ * not a type of `contract.ts`.
+ */
+export const mcpInitializeSchema = z.object({
+  jsonrpc: z.literal("2.0"),
+  id: z.literal(1),
+  result: z.object({
+    protocolVersion: z.string().min(1),
+    capabilities: z.object({ tools: z.object({}).passthrough().optional() }).passthrough(),
+    serverInfo: z.object({ name: z.string().min(1), version: z.string() }),
+  }),
+});
+
+/** The refusal of the MCP endpoint to a call with no token: a JSON-RPC error. */
+const mcpRefusalSchema = z.object({
+  jsonrpc: z.literal("2.0"),
+  error: z.object({ code: z.number(), message: z.string() }),
+});
+
+/** The protocol version the check offers in `initialize`. */
+const MCP_PROTOCOL_VERSION = "2025-06-18";
+
 const ok = z.object({ ok: z.literal(true) });
 
 /** Where to check: the host's address and the way in, with the names of things there to read. */
@@ -510,8 +896,14 @@ export interface ContractTarget {
   fetch?: Fetch;
   /** A project of the host, whose rights, tasks, runs and sessions are read. */
   project: string;
-  /** A run of that project, whose feed is read; without it the feed is not checked. */
+  /** A run of that project, whose detail and feed are read; without it they are not checked. */
   run?: string;
+  /**
+   * A token of the node's MCP access (`kodel web token add`), sent to `/v1/node/mcp` only: with it the check opens an
+   * MCP session there (`initialize`) and closes it at once, calling no tool. Without it the endpoint is held only to
+   * its refusal of a call with no token.
+   */
+  mcpToken?: string;
   /** How long one call may take before it counts as no answer. Default 10 s. */
   timeoutMs?: number;
 }
@@ -532,8 +924,14 @@ export const CONTRACT_CALLS = [
   "GET /v1/projects/{id}/tasks",
   "GET /v1/projects/{id}/runs",
   "GET /v1/projects/{id}/workers",
+  "GET /v1/projects/{id}/queue",
+  "GET /v1/projects/{id}/pipelines",
+  "GET /v1/projects/{id}/pipelines/{name}",
+  "GET /v1/projects/{id}/proposals/{name}",
+  "GET /v1/projects/{id}/runs/{run}",
   "GET /v1/projects/{id}/runs/{run}/feed",
   "GET /v1/events",
+  "POST /v1/node/mcp",
   "GET /v2/projects",
 ] as const;
 
@@ -546,9 +944,26 @@ function issuesOf(error: z.ZodError): string[] {
   );
 }
 
+/** The one JSON-RPC message of an MCP answer: the body as JSON, or the first `data:` of an event stream. */
+function mcpMessageOf(type: string, text: string | undefined): unknown {
+  if (text === undefined) return undefined;
+  const data = type.startsWith("text/event-stream")
+    ? text
+        .split(/\r?\n/)
+        .find((line) => line.startsWith("data:"))
+        ?.slice(5)
+    : text;
+  try {
+    return data === undefined ? undefined : JSON.parse(data);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Runs every check against the host and lists what does not hold; an empty list is a host that speaks this contract.
- * It only reads: nothing is created, started or decided.
+ * It only reads: nothing is created, started or decided. Its one write is the MCP session it opens with a token, which
+ * it closes at once.
  */
 export async function checkContract(target: ContractTarget): Promise<ContractProblem[]> {
   const base = target.baseUrl.replace(/\/+$/, "");
@@ -563,7 +978,18 @@ export async function checkContract(target: ContractTarget): Promise<ContractPro
    * One call, its answer's body read as JSON unless `stream` (then only the headers): the time limit holds until the
    * body is in, so a node that sends its headers and then nothing counts as no answer in time.
    */
-  const request = async (call: string, path: string, stream = false) => {
+  const request = async (
+    call: string,
+    path: string,
+    opts: {
+      stream?: boolean;
+      method?: string;
+      body?: unknown;
+      /** In place of the device's credential (the MCP endpoint takes a token of its own, or none). */
+      headers?: Record<string, string>;
+    } = {},
+  ) => {
+    const stream = opts.stream === true;
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), timeoutMs);
     const aborted = new Promise<never>((_, reject) => {
@@ -573,8 +999,12 @@ export async function checkContract(target: ContractTarget): Promise<ContractPro
     try {
       const res = await Promise.race([
         doFetch(`${base}${path}`, {
-          method: "GET",
-          headers: { ...headers, ...(stream ? { accept: "text/event-stream" } : {}) },
+          method: opts.method ?? "GET",
+          headers: {
+            ...(opts.headers ?? headers),
+            ...(stream ? { accept: "text/event-stream" } : {}),
+          },
+          ...(opts.body === undefined ? {} : { body: JSON.stringify(opts.body) }),
           signal: abort.signal,
         }),
         aborted,
@@ -586,7 +1016,7 @@ export async function checkContract(target: ContractTarget): Promise<ContractPro
           problem: `${NODE_API_HEADER} is ${version === null ? "missing" : JSON.stringify(version)}, not ${NODE_API_VERSION}`,
         });
       }
-      if (stream) return { res, abort, body: undefined, json: false };
+      if (stream) return { res, abort, body: undefined, json: false, text: undefined };
       const text = await Promise.race([res.text(), aborted]).catch((e: unknown) => {
         if (abort.signal.aborted) {
           res.body?.cancel().catch(() => undefined);
@@ -601,7 +1031,7 @@ export async function checkContract(target: ContractTarget): Promise<ContractPro
       } catch {
         json = false;
       }
-      return { res, abort, body, json };
+      return { res, abort, body, json, text };
     } catch (e) {
       problems.push({
         call,
@@ -615,8 +1045,16 @@ export async function checkContract(target: ContractTarget): Promise<ContractPro
     }
   };
 
-  /** A JSON answer of `call`, held to `ok: true` and then to `schema` under `field` (the whole answer without one). */
-  const read = async (call: string, path: string, schema: z.ZodTypeAny, field?: string) => {
+  /**
+   * A JSON answer of `call`, held to `ok: true` and then to `schema` under `field` (the whole answer without one); the
+   * value read, when it holds.
+   */
+  const read = async <S extends z.ZodTypeAny>(
+    call: string,
+    path: string,
+    schema: S,
+    field?: string,
+  ): Promise<z.output<S> | undefined> => {
     const got = await request(call, path);
     if (got === undefined) return;
     if (!got.json) {
@@ -636,6 +1074,72 @@ export async function checkContract(target: ContractTarget): Promise<ContractPro
     if (!parsed.success) {
       for (const issue of issuesOf(parsed.error)) {
         problems.push({ call, problem: field === undefined ? issue : `${field}.${issue}` });
+      }
+      return undefined;
+    }
+    return parsed.data;
+  };
+
+  /**
+   * The node's MCP endpoint answers as one, and nothing is called there: with a token, `initialize` and the session it
+   * opens closed at once (`DELETE`); without one, a refusal of the MCP protocol (401, a JSON-RPC error and a Bearer
+   * challenge), or 404 while the node's MCP access is off. The device's credential is never sent there.
+   */
+  const checkMcp = async (token: string | undefined) => {
+    const call = "POST /v1/node/mcp";
+    const got = await request(call, "/v1/node/mcp", {
+      method: "POST",
+      headers: {
+        ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: MCP_PROTOCOL_VERSION,
+          capabilities: {},
+          clientInfo: { name: "kodel-contract-check", version: "1" },
+        },
+      },
+    });
+    if (got === undefined) return;
+    const { res } = got;
+    if (token === undefined) {
+      if (res.status === 404) return;
+      const challenge = res.headers.get("www-authenticate") ?? "";
+      if (res.status !== 401 || !/^Bearer\b/i.test(challenge)) {
+        problems.push({
+          call,
+          problem: `answered ${res.status} with ${challenge ? JSON.stringify(challenge) : "no challenge"} to a call with no token, not 401 Bearer`,
+        });
+        return;
+      }
+      if (!got.json || !mcpRefusalSchema.safeParse(got.body).success) {
+        problems.push({ call, problem: "the refusal is not a JSON-RPC error" });
+      }
+      return;
+    }
+    const session = res.headers.get("mcp-session-id");
+    try {
+      if (res.status !== 200) {
+        problems.push({ call, problem: `answered ${res.status} to initialize` });
+        return;
+      }
+      const message = mcpMessageOf(res.headers.get("content-type") ?? "", got.text);
+      const parsed = mcpInitializeSchema.safeParse(message);
+      if (!parsed.success) {
+        for (const issue of issuesOf(parsed.error)) problems.push({ call, problem: issue });
+      }
+      if (session === null) problems.push({ call, problem: "no mcp-session-id on the answer" });
+    } finally {
+      if (session !== null) {
+        await request("DELETE /v1/node/mcp", "/v1/node/mcp", {
+          method: "DELETE",
+          headers: { authorization: `Bearer ${token}`, "mcp-session-id": session },
+        });
       }
     }
   };
@@ -657,7 +1161,44 @@ export async function checkContract(target: ContractTarget): Promise<ContractPro
     z.array(workerSchema),
     "workers",
   );
+  await read("GET /v1/projects/{id}/queue", `${project}/queue`, queueSchema, "queue");
+  const list = await read(
+    "GET /v1/projects/{id}/pipelines",
+    `${project}/pipelines`,
+    pipelineListSchema,
+  );
+  // One pipeline and one proposal, the first of each the list names: there may be none of either.
+  const pipeline = list?.pipelines[0];
+  if (pipeline !== undefined) {
+    await read(
+      "GET /v1/projects/{id}/pipelines/{name}",
+      `${project}/pipelines/${pathOf([pipeline.name])}`,
+      pipelineSchema,
+      "pipeline",
+    );
+  }
+  const proposal = list?.proposals[0];
+  if (proposal !== undefined) {
+    const shown = await read(
+      "GET /v1/projects/{id}/proposals/{name}",
+      `${project}/proposals/${pathOf([proposal.name])}`,
+      pipelineProposalSchema,
+      "proposal",
+    );
+    if (shown !== undefined && shown.id !== proposal.id) {
+      problems.push({
+        call: "GET /v1/projects/{id}/proposals/{name}",
+        problem: `proposal.id is ${JSON.stringify(shown.id)}, the list says ${JSON.stringify(proposal.id)}`,
+      });
+    }
+  }
   if (target.run !== undefined) {
+    await read(
+      "GET /v1/projects/{id}/runs/{run}",
+      `${project}/runs/${pathOf([target.run])}`,
+      runDetailSchema,
+      "detail",
+    );
     await read(
       "GET /v1/projects/{id}/runs/{run}/feed",
       `${project}/runs/${pathOf([target.run])}/feed`,
@@ -666,7 +1207,7 @@ export async function checkContract(target: ContractTarget): Promise<ContractPro
   }
 
   // The node's stream opens as a stream; it is let go at once.
-  const events = await request("GET /v1/events", "/v1/events", true);
+  const events = await request("GET /v1/events", "/v1/events", { stream: true });
   if (events !== undefined) {
     const type = events.res.headers.get("content-type") ?? "";
     if (events.res.status !== 200 || !type.startsWith("text/event-stream")) {
@@ -678,6 +1219,8 @@ export async function checkContract(target: ContractTarget): Promise<ContractPro
     events.abort.abort();
     await events.res.body?.cancel().catch(() => undefined);
   }
+
+  await checkMcp(target.mcpToken);
 
   // Another version of the API is refused by name.
   const other = await request("GET /v2/projects", "/v2/projects");

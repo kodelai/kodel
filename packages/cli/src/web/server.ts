@@ -614,6 +614,8 @@ export function startWebServer(options: WebServerOptions): WebServer {
 
   /** A call of the node's MCP endpoint: not found while MCP access is off; the endpoint checks the token. */
   const mcpCall = async (req: IncomingMessage, res: ServerResponse) => {
+    // The endpoint is of `/v1` like every other path: its answers name the version too (`writeHead` keeps it).
+    for (const [name, value] of Object.entries(API_VERSION)) res.setHeader(name, value);
     if (endpoint === undefined || !(await options.mcp?.enabled().catch(() => false))) {
       refuse(res, 404, "not_found", "No such thing.");
       return;
