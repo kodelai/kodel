@@ -31,26 +31,32 @@ export function changed(plugin: string) {
   window.dispatchEvent(new CustomEvent(INSTALLED_CHANGED_EVENT, { detail: { plugin } }));
 }
 
-/** The plugin a settings screen opens at: set by the card's Settings and Project settings, read once. */
-const PLUGIN_FOCUS_KEY = "kodel:plugin-focus";
+/** Sent when the card asks a settings screen to open at a plugin: one already showing takes it at once. */
+export const PLUGIN_FOCUS_EVENT = "kodel:plugin-focus";
 
-export function focusPlugin(plugin: string) {
-  try {
-    sessionStorage.setItem(PLUGIN_FOCUS_KEY, plugin);
-  } catch {
-    // The settings then open at their top.
-  }
+/** A plugin to open a settings screen at, and the project the person came from. */
+export interface PluginFocus {
+  plugin: string;
+  project?: string;
 }
 
-/** The plugin a settings screen was opened at, once: the next screen opens at its top. */
-export function takeFocus(): string | undefined {
-  try {
-    const plugin = sessionStorage.getItem(PLUGIN_FOCUS_KEY) ?? undefined;
-    sessionStorage.removeItem(PLUGIN_FOCUS_KEY);
-    return plugin;
-  } catch {
-    return undefined;
-  }
+/** How long a screen that opens after the click still takes the focus: the hash change that opens it is quick. */
+const FOCUS_MS = 3000;
+let pending: { focus: PluginFocus; until: number } | undefined;
+
+/** Asks the settings screen the card opens next to open at this plugin. Kept in the page: nothing is stored. */
+export function focusPlugin(plugin: string, project?: string) {
+  pending = {
+    focus: { plugin, ...(project === undefined ? {} : { project }) },
+    until: Date.now() + FOCUS_MS,
+  };
+  setTimeout(() => window.dispatchEvent(new CustomEvent(PLUGIN_FOCUS_EVENT)), 0);
+}
+
+/** The plugin a settings screen opens at, if the card asked for one a moment ago. */
+export function takeFocus(): PluginFocus | undefined {
+  if (pending === undefined || pending.until < Date.now()) return undefined;
+  return pending.focus;
 }
 
 /**

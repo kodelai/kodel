@@ -15,10 +15,12 @@ import {
   INSTALLED_CHANGED_EVENT,
   InstalledTrust,
   PartsRow,
+  PLUGIN_FOCUS_EVENT,
+  type PluginFocus,
   takeFocus,
 } from "./installed";
-import { installedBadge, installedSource, projectRows } from "./installed-model";
-import { openPluginWindow, PluginNodeSettings } from "./plugin-screen";
+import { installedBadge, installedSource, projectRowOf, projectRows } from "./installed-model";
+import { openPluginWindow, PluginAuth, PluginNodeSettings } from "./plugin-screen";
 import { nodeSettingsHash, pluginsHash } from "./workspace-model";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -54,11 +56,25 @@ function useRecords() {
 const carrierOf = (v: InstalledPluginView): string | undefined =>
   projectRows(v).find((r) => r.id !== undefined && r.cells.some((c) => c.state === "on"))?.id;
 
-/** The plugin the screen was opened at, read once, and the element to scroll to. */
-function useFocus() {
-  const [focus] = useState(takeFocus);
+/**
+ * The plugin the screen was opened at, and the element to scroll to: read when it opens, and again when the card asks
+ * for it while the screen already shows (another project picked, Settings clicked twice).
+ */
+function useFocus(onFocus?: (f: PluginFocus) => void) {
+  const [focus, setFocus] = useState<PluginFocus | undefined>(takeFocus);
   const at = useRef<HTMLElement | null>(null);
   const [scrolled, setScrolled] = useState(false);
+  useEffect(() => {
+    const onAsked = () => {
+      const next = takeFocus();
+      if (next === undefined) return;
+      setFocus(next);
+      setScrolled(false);
+      onFocus?.(next);
+    };
+    window.addEventListener(PLUGIN_FOCUS_EVENT, onAsked);
+    return () => window.removeEventListener(PLUGIN_FOCUS_EVENT, onAsked);
+  }, []);
   useEffect(() => {
     if (scrolled || at.current === null) return;
     at.current.scrollIntoView({ block: "start" });
@@ -71,10 +87,11 @@ function useFocus() {
 export function NodePluginsSection() {
   const api = useClient();
   const { list, error, put, load } = useRecords();
-  const { focus, at } = useFocus();
-  const [open, setOpen] = useState<ReadonlySet<string>>(
-    () => new Set(focus === undefined ? [] : [focus]),
-  );
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
+  const { focus, at } = useFocus((f) => setOpen((o) => new Set([...o, f.plugin])));
+  useEffect(() => {
+    if (focus !== undefined) setOpen((o) => new Set([...o, focus.plugin]));
+  }, []);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | undefined>(undefined);
   const toggle = (id: string) => {
@@ -128,17 +145,24 @@ export function NodePluginsSection() {
       ) : null}
       {(list ?? []).map((v) => {
         const badge = installedBadge(v);
-        const carrier = carrierOf(v);
+        // Read through the project the person came from when it is on there; else the first where it is.
+        const from =
+          focus?.plugin === v.plugin && focus.project !== undefined
+            ? projectRows(v).find(
+                (r) => r.id === focus.project && r.cells.some((c) => c.state === "on"),
+              )?.id
+            : undefined;
+        const carrier = from ?? carrierOf(v);
         const card = carrier ?? projectRows(v).find((r) => r.id !== undefined)?.id;
         const builtin = v.from.startsWith("builtin:");
         const isOpen = open.has(v.plugin);
         return (
           <article
-            class={`ws-cn-card${v.plugin === focus ? " is-here" : ""}`}
+            class={`ws-cn-card${v.plugin === focus?.plugin ? " is-here" : ""}`}
             key={v.plugin}
             data-node-plugin={v.plugin}
             ref={(el) => {
-              if (v.plugin === focus) at.current = el;
+              if (v.plugin === focus?.plugin) at.current = el;
             }}
           >
             <div class="ws-cn-row">
@@ -242,15 +266,15 @@ export function ProjectPluginsSection(props: { project: string }) {
       <div class="ip-rows" id="pp-projects-rows">
         {(list ?? []).map((v) => (
           <div
-            key={v.plugin}
+            key={`${project}:${v.plugin}`}
             ref={(el) => {
-              if (v.plugin === focus) at.current = el;
+              if (v.plugin === focus?.plugin) at.current = el;
             }}
           >
             <PartsRow
               view={v}
               project={project}
-              focus={v.plugin === focus}
+              focus={v.plugin === focus?.plugin}
               onView={put}
               title={
                 <button
@@ -262,11 +286,18 @@ export function ProjectPluginsSection(props: { project: string }) {
                 </button>
               }
               trustLink={
-                <a href={nodeSettingsHash("plugins")} onClick={() => focusPlugin(v.plugin)}>
+                <a
+                  href={nodeSettingsHash("plugins")}
+                  onClick={() => focusPlugin(v.plugin, project)}
+                >
                   Trust it in the node's settings
                 </a>
               }
             />
+            {(v.state === "trusted" || v.state === "bundled") &&
+            projectRowOf(v, project)?.cells.some((c) => c.state === "on") ? (
+              <PluginAuth project={project} plugin={v.plugin} scope="project" />
+            ) : null}
           </div>
         ))}
       </div>
