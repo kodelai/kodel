@@ -47,7 +47,7 @@ beforeEach(() => {
   git(dir, "add", "-A");
   git(dir, "commit", "-q", "-m", "base");
   const base = git(dir, "rev-parse", "HEAD");
-  git(dir, "init", "-q", "--bare", remote);
+  git(dir, "init", "-q", "--bare", "-b", "main", remote);
   git(dir, "remote", "add", "origin", remote);
   git(dir, "push", "-q", "origin", "main");
   git(dir, "clone", "-q", remote, other);

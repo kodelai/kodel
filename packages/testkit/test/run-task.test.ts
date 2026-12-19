@@ -47,7 +47,7 @@ describe("the tie to a tracker with its own status names", () => {
   test("run_task_state_chosen_by_state_not_by_status_name", async () => {
     const { link, key, get } = await setup();
     const prepared = await link.prepare(key, false);
-    expect(prepared).toEqual({ key, restarting: false });
+    expect(prepared).toEqual({ key, restarting: false, title: "a task" });
     expect(await link.begin(key, RUN, false)).toEqual({});
     let task = await get();
     expect(task.status).toBe("In Progress");
@@ -107,7 +107,7 @@ describe("the tie to a tracker with its own status names", () => {
     expect((refused as KodelError).details).toMatchObject({ task: key, runs: [RUN] });
 
     const again = await link.prepare(key, true);
-    expect(again).toEqual({ key, restarting: true });
+    expect(again).toEqual({ key, restarting: true, title: "a task" });
     await link.begin(key, "r_0mvmwfdu9_abcd", true);
     const task = await get();
     expect(task.state).toBe("progress");

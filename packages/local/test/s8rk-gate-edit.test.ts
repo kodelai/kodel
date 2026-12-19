@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from
 import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   defaultHistory,
   GATE_TURN_LIMIT_MS,
@@ -24,8 +24,11 @@ let dir: string;
 const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
 const TREE = /^[0-9a-f]{40}$/;
 
+// Some tests take the repository away: git must then find none, not one another test made in the shared temporary folder.
+const ceiling = process.env.GIT_CEILING_DIRECTORIES;
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "kodel-s8rk-edit-"));
+  process.env.GIT_CEILING_DIRECTORIES = dirname(dir);
   git("init", "-q");
   git("config", "core.autocrlf", "false");
   git("config", "user.email", "test@example.com");
@@ -38,6 +41,8 @@ const started: LocalRun[] = [];
 afterEach(async () => {
   await Promise.all(started.splice(0).map((run) => run.settle().catch(() => undefined)));
   await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  if (ceiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
+  else process.env.GIT_CEILING_DIRECTORIES = ceiling;
 });
 
 const yaml = (lines: string[]) => `${lines.join("\n")}\n`;

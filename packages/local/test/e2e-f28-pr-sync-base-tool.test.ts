@@ -65,7 +65,7 @@ beforeAll(() => {
   git(dir, "add", "-A");
   git(dir, "commit", "-q", "-m", "base");
   base = git(dir, "rev-parse", "HEAD");
-  git(dir, "init", "-q", "--bare", bare);
+  git(dir, "init", "-q", "--bare", "-b", "main", bare);
   git(dir, "push", "-q", bare, "main");
   git(dir, "checkout", "-q", "-b", "kodel/run-1");
   put(dir, "docs/a.md", "one\nthe run's two\nthree\n");
