@@ -187,7 +187,7 @@ export function NodeConnectorsSection(props: { project?: string }) {
               busy={busy}
               act={act}
               onError={setError}
-              {...(props.project !== undefined && isBuiltinGithub(c)
+              {...(props.project !== undefined && (isBuiltinGithub(c) || c.plugin !== undefined)
                 ? { plugin: props.project }
                 : {})}
             />
@@ -240,12 +240,23 @@ function ConnectorCard(props: {
           <b>{c.entry.title ?? c.id}</b>
           {c.entry.title ? <span class="ws-cn-id">{c.id}</span> : null}
           <span class="ws-cn-kind">
-            {c.entry.transport.kind === "plugin" ? "Own tools" : stdio ? "Local" : "HTTP"}
+            {c.plugin !== undefined
+              ? "Plugin"
+              : c.entry.transport.kind === "plugin"
+                ? "Own tools"
+                : stdio
+                  ? "Local"
+                  : "HTTP"}
           </span>
         </div>
-        <Badge {...badge} />
+        {c.plugin === undefined ? <Badge {...badge} /> : null}
         <div class="ws-cn-acts">
-          {probe === undefined ? (
+          {c.plugin !== undefined ? (
+            <PluginLink
+              plugin={c.plugin}
+              {...(props.plugin === undefined ? {} : { project: props.plugin })}
+            />
+          ) : probe === undefined ? (
             <button
               type="button"
               class={needsApproval ? "ws-btn primary" : "ws-btn"}
@@ -255,7 +266,9 @@ function ConnectorCard(props: {
               {probing ? "Reaching it…" : needsApproval ? "Review & approve" : "Review tools"}
             </button>
           ) : null}
-          {props.plugin !== undefined ? <PluginLink project={props.plugin} /> : null}
+          {props.plugin !== undefined && c.plugin === undefined ? (
+            <PluginLink plugin={GITHUB_CONNECTOR} project={props.plugin} />
+          ) : null}
           <button
             type="button"
             class="ws-btn ws-cn-more"
@@ -336,7 +349,7 @@ function ConnectorCard(props: {
               </div>
             ) : null}
           </dl>
-          <div class="ws-cn-quiet">
+          <div class="ws-cn-quiet" hidden={c.plugin !== undefined}>
             {c.approval !== undefined ? (
               <button
                 type="button"
@@ -720,6 +733,8 @@ export function ProjectConnectorsSection(props: { project: string }) {
   const [list, setList] = useState<ProjectConnectorView[] | undefined>(undefined);
   // Which of them is the GitHub that comes with Kodel: the project's view does not say where a plugin's code is.
   const [github, setGithub] = useState<string | undefined>(undefined);
+  // The connectors that are the tools of a plugin's one record, by name: its plugin (TASK-Y5R7).
+  const [records, setRecords] = useState<Record<string, string>>({});
   const [missing, setMissing] = useState(false);
   const load = async () => {
     const [of, node] = await Promise.all([
@@ -728,6 +743,11 @@ export function ProjectConnectorsSection(props: { project: string }) {
     ]);
     setList(of);
     setGithub(node === undefined ? undefined : githubConnectorOf(node)?.id);
+    setRecords(
+      Object.fromEntries(
+        (node ?? []).flatMap((c) => (c.plugin === undefined ? [] : [[c.id, c.plugin]])),
+      ),
+    );
   };
   const { busy, error, setError, act } = useBusy(load);
   useEffect(() => {
@@ -772,7 +792,12 @@ export function ProjectConnectorsSection(props: { project: string }) {
               busy={busy}
               onGrant={(tools) => act(() => api.grantConnector(project, c.id, tools))}
               onRevoke={() => act(() => api.revokeConnector(project, c.id))}
-              {...(c.id === github ? { plugin: project } : {})}
+              project={project}
+              {...(records[c.id] !== undefined
+                ? { record: records[c.id] }
+                : c.id === github
+                  ? { plugin: project }
+                  : {})}
             />
           ))}
         </div>
@@ -785,8 +810,11 @@ type GrantMode = "off" | "all" | "some";
 
 function GrantCard(props: {
   connector: ProjectConnectorView;
+  project: string;
   /** The project whose panel of the bundled GitHub its "Plugin" opens. */
   plugin?: string;
+  /** The plugin whose one record these tools are (TASK-Y5R7): its panel trusts it. */
+  record?: string;
   busy: boolean;
   onGrant(tools: string[] | undefined): void;
   onRevoke(): void;
@@ -797,7 +825,7 @@ function GrantCard(props: {
   const [masks, setMasks] = useState(Array.isArray(grant) ? grant.join(" ") : "");
   const [editing, setEditing] = useState(false);
   const list = masks.split(/[\s,]+/).filter((m) => m !== "");
-  const badge = projectBadge(c);
+  const badge = projectBadge(c, props.record);
   const secrets = missingSecrets(c);
   const shown: GrantMode = editing ? "some" : mode;
   const choose = (next: GrantMode) => {
@@ -818,11 +846,21 @@ function GrantCard(props: {
           <b>{c.title ?? c.id}</b>
           {c.title ? <span class="ws-cn-id">{c.id}</span> : null}
           <span class="ws-cn-kind">
-            {c.transport === "plugin" ? "Own tools" : c.transport === "stdio" ? "Local" : "HTTP"}
+            {props.record !== undefined
+              ? "Plugin"
+              : c.transport === "plugin"
+                ? "Own tools"
+                : c.transport === "stdio"
+                  ? "Local"
+                  : "HTTP"}
           </span>
         </div>
         <Badge {...badge} />
-        {props.plugin !== undefined ? <PluginLink project={props.plugin} /> : null}
+        {props.record !== undefined ? (
+          <PluginLink plugin={props.record} project={props.project} />
+        ) : props.plugin !== undefined ? (
+          <PluginLink plugin={GITHUB_CONNECTOR} project={props.plugin} />
+        ) : null}
         <fieldset class="ws-seg ws-cn-acts" aria-label={`Tools of ${c.id} this project may call`}>
           {(["off", "all", "some"] as const).map((m) => (
             <button
@@ -837,8 +875,12 @@ function GrantCard(props: {
           ))}
         </fieldset>
       </div>
-      {c.facts.state === "untrusted" ? (
-        <div class="ws-cn-quiet-line">Approve it in the node's settings to use it here.</div>
+      {c.facts.state === "untrusted" && (props.record === undefined || grant !== undefined) ? (
+        <div class="ws-cn-quiet-line">
+          {props.record === undefined
+            ? "Approve it in the node's settings to use it here."
+            : "Trust the plugin in its panel to use it here."}
+        </div>
       ) : null}
       {secrets.length > 0 ? (
         <div class="ws-cn-warn">
@@ -871,21 +913,32 @@ function GrantCard(props: {
       ) : null}
       {c.facts.tools.length > 0 ? (
         <div class="ws-cn-reach" title={c.facts.tools.join(", ")}>
-          {c.facts.tools.length} approved: {c.facts.tools.join(", ")}
+          {c.facts.tools.length} {props.record === undefined ? "approved" : "tools"}:{" "}
+          {c.facts.tools.join(", ")}
         </div>
       ) : null}
     </article>
   );
 }
 
-/** The bundled GitHub's connector opens the plugin's panel, where its tasks and its tools are turned on. */
-function PluginLink(props: { project: string }) {
+/**
+ * A plugin's connector opens the plugin's panel, where its parts are turned on (the bundled GitHub's, and the tools of
+ * every plugin's one record); without a project, the Plugins window, where it is installed.
+ */
+function PluginLink(props: { plugin: string; project?: string }) {
+  if (props.project === undefined)
+    return (
+      <a class="ws-btn ws-cn-plugin" href={pluginsHash()} title="Where it is installed">
+        Plugin
+      </a>
+    );
+  const project = props.project;
   return (
     <button
       type="button"
       class="ws-btn ws-cn-plugin"
-      title="GitHub's panel: where it works in this project"
-      onClick={() => openPluginWindow(props.project, GITHUB_CONNECTOR)}
+      title="The plugin's panel: where it works"
+      onClick={() => openPluginWindow(project, props.plugin)}
     >
       Plugin
     </button>

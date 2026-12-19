@@ -418,6 +418,42 @@ A plugin of api 2 (`"api": 2`) is trusted the same way, with these differences (
 Only a person trusts, updates and grants: `kodel plugin trust|update|grant|untrust|rm` refuse to run without a
 terminal and inside an agent's session, the routes are a paired device's, and no MCP tool does any of it.
 
+### One plugin, one record
+
+A plugin is installed once on the node and trusted once there. Its parts are then turned on project by project:
+**Tasks** (a task source), **Tools** (tools for the project's agents), **Steps** (its kinds of steps and checks) and
+**Code** (pushes and pull requests through it). Only the parts its manifest has can be turned on. A part is on, off
+with a reason (the migration or the person turned it off), or absent (the plugin was never there). The difference
+matters to the code host: a Code part that is off refuses with its reason, while an absent one leaves `github.com`
+to the bundled GitHub plugin.
+
+- **In the window.** Plugins → Installed lists the records. A plugin's panel has a **Projects** section: one row per
+  project of the node, a box per part, the reason of a part that is off, and Turn on. A part turns on only as its
+  settings were shown: where a project's settings link a host other than the node's, the panel shows them first. A
+  plugin that is not trusted turns nothing on. Connectors lists a record's tools as the plugin's row ("Plugin"):
+  there is nothing to approve there. A project's Grant and Revoke of that row turn its Tools part on and off.
+- **At the terminal.** `kodel plugin install <git url|folder|builtin:name> [--ref]`, `kodel plugin trust <id>` (with
+  no task source of the plugin in the project, it is the node's trust), `kodel plugin enable <id> [--parts
+  tasks,tools,steps,code] [--project <dir>]`, `kodel plugin disable <id> [--parts …]`, `kodel plugin untrust <id>`,
+  and `kodel plugin installed` to list them. All of them but the list are the person's commands: they refuse to run
+  without a terminal. `kodel connector approve` of a record's connector refuses and names `kodel plugin trust`. A
+  project outside the node's registry is turned on only from the terminal, in its folder.
+- **The routes** are a paired device's. Every change first moves the plugins of an older kodel into their records:
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| GET | `/v1/node/plugins/installed` | the records, each with its parts in every project |
+| POST | `/v1/node/plugins/installed` | install from `git {url, ref, path}` or a `folder` (`builtin:<name>`); not trusted |
+| GET | `/v1/node/plugins/installed/<plugin>` | one record: its state, what a trust shows, its projects, a newer version found |
+| DELETE | `/v1/node/plugins/installed/<plugin>` | remove it from the node; a project's task source line then says it is not installed |
+| POST | `/v1/node/plugins/installed/<plugin>/trust` | trust it as shown (`shown`: the hashes the view gave), with `off` |
+| POST | `/v1/node/plugins/installed/<plugin>/untrust` | take the trust away: nothing of it runs anywhere |
+| POST | `/v1/node/plugins/installed/<plugin>/permissions` | the permissions turned off |
+| POST | `/v1/node/plugins/installed/<plugin>/options` | the node's options; a change of a host makes it "changed" until trusted again |
+| POST | `/v1/node/plugins/installed/<plugin>/update` | update to the version the node found, trusting it as shown |
+| POST | `/v1/node/plugins/installed/<plugin>/projects/<project>` | turn `parts` on, as `shown_config` (the row's `config`) |
+| DELETE | `/v1/node/plugins/installed/<plugin>/projects/<project>` | turn parts off (`?parts=tools,steps`; all of them without it) |
+
 ### Upgrading: one record per plugin
 
 A node keeps one record per plugin: `<state base>/plugins/installed/<id>.json` holds its source, the person's one trust

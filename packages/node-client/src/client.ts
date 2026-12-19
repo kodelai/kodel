@@ -47,6 +47,7 @@ import type {
   GitHubView,
   HandEditLook,
   InboxView,
+  InstalledPluginView,
   LogPage,
   MachineReadinessView,
   ManagerEngine,
@@ -73,6 +74,7 @@ import type {
   PipelineView,
   PluginAuthView,
   PluginDoctorView,
+  PluginPartName,
   PluginProposalView,
   PluginSecretFieldView,
   PluginSessionView,
@@ -250,6 +252,7 @@ export function createNodeClient(options: NodeClientOptions) {
   const task = (key: string, project?: string) => `${tasksApi(project)}/${encodeURIComponent(key)}`;
   const managerApi = (id: string) => `/v1/managers/${encodeURIComponent(id)}`;
   const devPluginApi = (id: string) => `/v1/node/plugins/dev/${encodeURIComponent(id)}`;
+  const installedApi = (id: string) => `/v1/node/plugins/installed/${encodeURIComponent(id)}`;
   const pluginSessionApi = (id: string, session: string) =>
     `${devPluginApi(id)}/sessions/${encodeURIComponent(session)}`;
   const authHeaders = (): Record<string, string> =>
@@ -882,6 +885,53 @@ export function createNodeClient(options: NodeClientOptions) {
         (r) => `data:image/png;base64,${r.png_base64}`,
       );
     },
+    /** The plugins installed on the node, one record each, with their parts in every project (TASK-Y5R7). */
+    installedPlugins: () =>
+      call<{ plugins: InstalledPluginView[] }>("GET", "/v1/node/plugins/installed").then(
+        (r) => r.plugins,
+      ),
+    installedPlugin: (id: string) =>
+      call<{ plugin: InstalledPluginView }>("GET", installedApi(id)).then((r) => r.plugin),
+    /** Install from git or a folder of the node; it runs nowhere until trusted and turned on. */
+    installPlugin: (body: {
+      git?: { url: string; ref?: string; path?: string };
+      folder?: string;
+    }) =>
+      call<{ plugin: InstalledPluginView }>("POST", "/v1/node/plugins/installed", body).then(
+        (r) => r.plugin,
+      ),
+    /** Trust the code as shown (`shown` of the view); the node refuses when it changed since. */
+    trustInstalled: (
+      id: string,
+      shown: { tree: string; manifest: string; config: string },
+      off?: string[],
+    ) =>
+      call<{ plugin: InstalledPluginView }>("POST", `${installedApi(id)}/trust`, {
+        shown,
+        ...(off === undefined ? {} : { off }),
+      }).then((r) => r.plugin),
+    untrustInstalled: (id: string) =>
+      call<{ plugin: InstalledPluginView }>("POST", `${installedApi(id)}/untrust`, {}).then(
+        (r) => r.plugin,
+      ),
+    /** Turn parts on in a project as its settings were shown (`config` of its row). */
+    enableInstalled: (
+      id: string,
+      project: string,
+      body: { parts: PluginPartName[]; shown_config: string; allow?: string[] },
+    ) =>
+      call<{ plugin: InstalledPluginView }>(
+        "POST",
+        `${installedApi(id)}/projects/${encodeURIComponent(project)}`,
+        body,
+      ).then((r) => r.plugin),
+    disableInstalled: (id: string, project: string, parts?: PluginPartName[]) =>
+      call<{ plugin: InstalledPluginView }>(
+        "DELETE",
+        `${installedApi(id)}/projects/${encodeURIComponent(project)}${parts === undefined ? "" : `?parts=${parts.join(",")}`}`,
+      ).then((r) => r.plugin),
+    removeInstalled: (id: string) =>
+      call<{ removed: true }>("DELETE", installedApi(id)).then((r) => r.removed),
     /** The plugins agents proposed to develop, the oldest first. */
     pluginProposals: () =>
       call<{ proposals: PluginProposalView[] }>("GET", "/v1/node/plugins/proposals").then(

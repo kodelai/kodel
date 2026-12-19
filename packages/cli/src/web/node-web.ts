@@ -171,6 +171,8 @@ export interface NodeWebOptions {
   plugins?: NodePlugins;
   /** The node's MCP connectors (TASK-YX58). Absent for `--demo`: those routes are then not found. */
   connectors?: NodeConnectors;
+  /** The plugins installed on the node (TASK-Y5R7). Absent for `--demo`: those routes are then not found. */
+  installed?: import("./installed").NodeInstalled;
   /** The node's voice providers (`docs/voice.md`). Absent for `--demo`: those routes are then not found. */
   voice?: import("../voice/node-voice").NodeVoice;
   talks?: import("../voice/talks").VoiceTalks;
@@ -325,6 +327,7 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     ...(options.admin === undefined ? {} : { admin: options.admin }),
     ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
     ...(options.connectors === undefined ? {} : { connectors: options.connectors }),
+    ...(options.installed === undefined ? {} : { installed: options.installed }),
     ...(options.voice === undefined ? {} : { voice: options.voice }),
     ...(options.settings === undefined ? {} : { settings: options.settings }),
     ...(options.talks === undefined ? {} : { talks: options.talks }),

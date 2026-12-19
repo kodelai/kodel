@@ -16,13 +16,22 @@ import {
   createPluginAuth,
   devPaths,
   devPluginIds,
+  disableInstalled,
+  enableInstalled,
   hashTree,
+  hasSourceLine,
+  type InstalledView,
+  installedRecordOf,
+  installPlugin,
+  listInstalled,
   listVersions,
   NodeSecrets,
+  oneInstalled,
   type PluginPlace,
   type PluginStatus,
   pluginDoctor,
   pluginPlace,
+  pluginPool,
   pluginProjectKey,
   pluginStatuses,
   readProjectSettings,
@@ -35,12 +44,20 @@ import {
   snapshotDevPlugin,
   sourcePolicyViews,
   trustedManifestOf,
+  trustInstalled,
   trustPluginSource,
+  untrustInstalled,
   untrustPluginSource,
   writeMigration,
 } from "@kodel-ai/local";
 import { autostartText, KodelError, type SourceAutostart } from "@kodel-ai/pipeline-core";
-import { type PermissionLine, parseFrom, type TrustSummary } from "@kodel-ai/pipeline-core/plugins";
+import {
+  type PermissionLine,
+  PLUGIN_PARTS,
+  type PluginPart,
+  parseFrom,
+  type TrustSummary,
+} from "@kodel-ai/pipeline-core/plugins";
 import type { Command } from "commander";
 import { registerAuthorCommands, registerDevRun } from "./plugin-author-commands";
 import { registerCatalogCommands } from "./plugin-catalog-commands";
@@ -59,6 +76,9 @@ export const PLUGIN_HUMAN_COMMANDS = [
   "plugin options",
   "plugin accept",
   "plugin migrate",
+  "plugin install",
+  "plugin enable",
+  "plugin disable",
   "plugin dev new",
   "plugin dev restore",
 ] as const;
@@ -226,28 +246,119 @@ export function isLocalPluginSource(source: string): boolean {
 export async function moveIntoRecords(
   environment: Record<string, string | undefined>,
   fail: (message: string) => never,
+  /**
+   * A command that takes access away (untrust, disable, remove, revoke) goes on when the move fails, with `warn`
+   * saying so: what the person takes away is never held back by a file of another plugin.
+   */
+  reducing?: { warn: (message: string) => void },
 ): Promise<void> {
   try {
     await writeMigration(resolveBase(environment), { by: "terminal" });
   } catch (error) {
-    fail(
-      `the plugins of this node could not be moved into their records: ${error instanceof Error ? error.message : String(error)}`,
-    );
+    const why = `the plugins of this node could not be moved into their records: ${error instanceof Error ? error.message : String(error)}`;
+    if (reducing === undefined) fail(why);
+    reducing.warn(`warning: ${why}; this change is made all the same\n`);
   }
+}
+
+/** A plugin installed on the node as a person reads it: its source and state, then its parts in each project. */
+export function installedText(v: InstalledView): string {
+  const state = v.state === "changed" ? `changed (${(v.changed ?? []).join(", ")})` : v.state;
+  const lines = [
+    `${v.plugin}  ${v.version ?? "?"}  ${state}${v.problem === undefined ? "" : `: ${v.problem}`}`,
+    `  from ${v.from}${v.ref === undefined ? "" : ` (${v.ref})`}`,
+  ];
+  for (const p of v.projects) {
+    const on = Object.entries(p.parts)
+      .map(([part, x]) =>
+        x === undefined ? "" : x.on ? part : `${part} off (${x.reason ?? "off"})`,
+      )
+      .filter((x) => x !== "");
+    if (on.length > 0) lines.push(`  ${p.id ?? p.project}: ${on.join(", ")}`);
+  }
+  return `${lines.join("\n")}\n`;
 }
 
 export function registerPluginCommands(program: Command, ctx: PluginContext): void {
   const place = async () => pluginPlace(await ctx.root(), ctx.environment);
   /** A person's command: refused for anyone else, then the plugins moved into their records first. */
-  const human = async (): Promise<void> => {
+  const human = async (reducing = false): Promise<void> => {
     ctx.requireHuman();
-    await moveIntoRecords(ctx.environment, ctx.fail);
+    await moveIntoRecords(
+      ctx.environment,
+      ctx.fail,
+      reducing ? { warn: (m) => ctx.out(m) } : undefined,
+    );
   };
   const find = async (p: PluginPlace, id: string): Promise<PluginStatus> => {
     const s = (await pluginStatuses(p)).find((x) => x.id === id);
     if (!s) ctx.fail(`no task source of this project is the plugin "${id}" (kodel plugin ls)`);
     return s;
   };
+
+  const guard = async <T>(work: () => Promise<T>): Promise<T> => {
+    try {
+      return await work();
+    } catch (e) {
+      if (e instanceof KodelError) ctx.fail(e.message);
+      throw e;
+    }
+  };
+  /** A plugin installed on the node that this project has no task source of: its trust is the node's. */
+  const trustsTheNode = async (p: PluginPlace, id: string): Promise<boolean> =>
+    (await installedRecordOf(p.base, id)) !== undefined && !(await hasSourceLine(p, id));
+  const trustNode = async (id: string, off: string[] | undefined) => {
+    const base = resolveBase(ctx.environment);
+    const v = await guard(() => oneInstalled(base, id));
+    if (v.summary === undefined || v.shown === undefined) {
+      ctx.fail(`plugin "${id}" cannot be read: ${v.problem ?? "no manifest"}`);
+    }
+    if (v.state === "trusted" && off === undefined) {
+      ctx.out(`${id} is trusted as it is\n`);
+      return;
+    }
+    ctx.out(summaryText(v.summary));
+    if (v.permissions !== undefined) {
+      const cut = new Set(off ?? v.off);
+      ctx.out(
+        `  may do\n${permissionText(v.permissions.map((l) => ({ ...l, off: cut.has(l.key) })))}`,
+      );
+    }
+    if (v.state === "changed")
+      ctx.out(`  changed since the last trust: ${(v.changed ?? []).join(", ")}\n`);
+    await ctx.mustConfirm(
+      "Trust this plugin on this node (its parts run where a person turns them on)?",
+    );
+    const shown = v.shown;
+    await guard(() =>
+      trustInstalled(base, id, {
+        shown,
+        ...(off === undefined ? {} : { off }),
+        via: { kind: "terminal" },
+        by: "terminal",
+        now: ctx.now?.() ?? new Date(),
+      }),
+    );
+    await pluginPool.close(id, undefined, { revoked: true }).catch(() => undefined);
+    ctx.out("trusted on this node. Turn its parts on in a project: kodel plugin enable\n");
+  };
+  const parts = (text: string | undefined): PluginPart[] | undefined => {
+    if (text === undefined) return undefined;
+    const named = text
+      .split(",")
+      .map((x) => x.trim())
+      .filter((x) => x !== "");
+    for (const x of named) {
+      if (!(PLUGIN_PARTS as readonly string[]).includes(x)) {
+        ctx.fail(`a part is tasks, tools, steps or code, not "${x}"`);
+      }
+    }
+    return named as PluginPart[];
+  };
+  const placeAt = async (folder: string | undefined): Promise<PluginPlace> =>
+    folder === undefined
+      ? place()
+      : pluginPlace(resolve(ctx.cwd ?? process.cwd(), folder), ctx.environment);
 
   const plugin = program
     .command("plugin")
@@ -301,6 +412,122 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
         ctx.out(`settings: ${moved.settings.join(", ")} (version 4)\n`);
       if (moved.catalog) ctx.out("catalog:  version 2 (the plugins' connectors left it)\n");
       for (const clash of moved.secrets) ctx.out(`secret kept as set last: ${clash}\n`);
+    });
+
+  plugin
+    .command("installed")
+    .description(
+      "The plugins installed on this node, one record each, and their parts in every project",
+    )
+    .option("--json", "the records as JSON")
+    .action(async (opts: { json?: boolean }) => {
+      // The records as JSON hold the options and permissions: the person's to read, like `kodel plugin grant`.
+      if (opts.json) ctx.requireHuman();
+      const views = await guard(() => listInstalled(resolveBase(ctx.environment)));
+      if (opts.json) {
+        ctx.out(`${JSON.stringify(views, null, 2)}\n`);
+        return;
+      }
+      if (views.length === 0) {
+        ctx.out(
+          "no plugin is installed on this node (a person installs one: kodel plugin install)\n",
+        );
+        return;
+      }
+      for (const v of views) ctx.out(installedText(v));
+    });
+
+  plugin
+    .command("install <source>")
+    .description(
+      "Install a plugin on this node from a git url, a folder or builtin:<name>; it runs nowhere until trusted and turned on",
+    )
+    .option("--ref <ref>", "the branch or tag of a git source", "HEAD")
+    .option("--path <dir>", "the plugin's folder inside the repository")
+    .action(async (source: string, opts: { ref: string; path?: string }) => {
+      await human();
+      const local =
+        isLocalPluginSource(source) || source.startsWith("./") || source.startsWith("../");
+      const v = await guard(() =>
+        installPlugin(resolveBase(ctx.environment), {
+          ...(local
+            ? {
+                folder: source.startsWith("builtin:")
+                  ? source
+                  : resolve(ctx.cwd ?? process.cwd(), source),
+              }
+            : {
+                git: {
+                  url: source,
+                  ref: opts.ref,
+                  ...(opts.path === undefined ? {} : { subdir: opts.path }),
+                },
+              }),
+          by: "terminal",
+          now: ctx.now?.() ?? new Date(),
+        }),
+      );
+      ctx.out(installedText(v));
+      ctx.out(
+        `installed, not trusted. Next: kodel plugin trust ${v.plugin}, then kodel plugin enable ${v.plugin}\n`,
+      );
+    });
+
+  plugin
+    .command("enable <id>")
+    .description("Turn parts of an installed plugin on in this project (or the one at --project)")
+    .option(
+      "--parts <parts>",
+      "tasks, tools, steps, code, separated by commas (all it has by default)",
+    )
+    .option("--project <dir>", "the project's folder", undefined)
+    .option("--tools <mask>", "the tools this project gets (masks); repeat for more", collect)
+    .action(async (id: string, opts: { parts?: string; project?: string; tools?: string[] }) => {
+      await human();
+      const p = await placeAt(opts.project);
+      const v = await guard(() => oneInstalled(p.base, id, [p.project]));
+      const named = parts(opts.parts) ?? v.parts;
+      const here = v.projects.find((x) => x.project === p.project);
+      const config = here?.config ?? "";
+      if (v.summary !== undefined) ctx.out(summaryText(v.summary));
+      if (here?.own_network === true) {
+        ctx.out(`  this project has settings of its own: ${JSON.stringify(here.options ?? {})}\n`);
+      }
+      await ctx.mustConfirm(`Turn ${named.join(", ")} of plugin "${id}" on in this project?`);
+      await guard(() =>
+        enableInstalled(p.base, id, p, {
+          parts: named,
+          ...(opts.tools === undefined ? {} : { allow: opts.tools }),
+          shown_config: config,
+          by: "terminal",
+          now: ctx.now?.() ?? new Date(),
+        }),
+      );
+      await pluginPool.close(id, undefined, { revoked: true }).catch(() => undefined);
+      ctx.out(`turned on: ${named.join(", ")}\n`);
+    });
+
+  plugin
+    .command("disable <id>")
+    .description("Turn parts of an installed plugin off in this project (all of them by default)")
+    .option("--parts <parts>", "tasks, tools, steps, code, separated by commas")
+    .option("--project <dir>", "the project's folder", undefined)
+    .action(async (id: string, opts: { parts?: string; project?: string }) => {
+      await human(true);
+      const p = await placeAt(opts.project);
+      const named = parts(opts.parts);
+      await ctx.mustConfirm(
+        `Turn ${named?.join(", ") ?? "every part"} of plugin "${id}" off in this project?`,
+      );
+      await guard(() =>
+        disableInstalled(p.base, id, p, {
+          ...(named === undefined ? {} : { parts: named }),
+          by: "terminal",
+          now: ctx.now?.() ?? new Date(),
+        }),
+      );
+      await pluginPool.close(id, undefined, { revoked: true }).catch(() => undefined);
+      ctx.out(`turned off: ${named?.join(", ") ?? "every part"}\n`);
     });
 
   plugin
@@ -641,7 +868,7 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
     .command("rm <id>")
     .description("Remove a plugin source with its trust (the project's secrets stay)")
     .action(async (id: string) => {
-      await human();
+      await human(true);
       await ctx.mustConfirm(`Remove the task source of plugin "${id}" and its trust?`);
       await removePluginSource(await place(), id, "terminal", ctx.now?.() ?? new Date());
       ctx.out(`removed ${id}\n`);
@@ -662,6 +889,10 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
     .action(async (id: string, opts: { off?: string[] }) => {
       await human();
       const p = await place();
+      if (await trustsTheNode(p, id)) {
+        await trustNode(id, opts.off);
+        return;
+      }
       const s = await find(p, id);
       if (s.state === "broken") ctx.fail(`plugin "${id}" cannot be used: ${s.problem?.message}`);
       if (s.state === "trusted") {
@@ -784,7 +1015,17 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
     .command("untrust <id>")
     .description("Turn a plugin source off: removes its trust record")
     .action(async (id: string) => {
-      await human();
+      await human(true);
+      const p0 = await place();
+      if (await trustsTheNode(p0, id)) {
+        await ctx.mustConfirm(`Stop running plugin "${id}" on this node, in every project?`);
+        await guard(() =>
+          untrustInstalled(p0.base, id, { by: "terminal", now: ctx.now?.() ?? new Date() }),
+        );
+        await pluginPool.close(id, undefined, { revoked: true }).catch(() => undefined);
+        ctx.out(`${id} is no longer trusted on this node\n`);
+        return;
+      }
       await ctx.mustConfirm(`Stop running plugin "${id}" for this project?`);
       const removed = await untrustPluginSource(
         await place(),
@@ -871,7 +1112,7 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
     .description("Remove a secret of the project")
     .option("--node", "a secret of the node instead")
     .action(async (name: string, opts: { node?: boolean }) => {
-      await human();
+      await human(true);
       const removed = await (await secretsOf(opts.node)).remove(name);
       ctx.out(removed ? `${name} is removed\n` : `${name} was not set\n`);
     });

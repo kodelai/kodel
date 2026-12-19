@@ -11883,6 +11883,64 @@ body:has(.ws.phone) {
   font-size: 12.5px;
   font-weight: 400;
 }
+/* A plugin's parts project by project (installed.tsx, TASK-Y5R7): one row each, a box per part. */
+.ip-rows {
+  display: grid;
+  gap: 2px;
+}
+.ip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+  padding: 5px 6px;
+  border-radius: 6px;
+}
+.ip-row.is-here {
+  background: color-mix(in srgb, var(--ws-accent) 7%, transparent);
+}
+.ip-name {
+  flex: 1 1 90px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ip-parts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.ip-part {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  font-size: 12.5px;
+}
+.ip-part.is-off {
+  color: var(--ws-wait);
+}
+.ip-word {
+  min-width: 64px;
+  color: var(--ws-muted);
+  font-size: 12.5px;
+  text-align: right;
+}
+.ip-why {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  color: var(--ws-muted);
+  font-size: 12px;
+}
+.pd-installed {
+  display: grid;
+  gap: 8px;
+}
+.pd-installed .pd-h {
+  margin: 0;
+}
 .pp-warn {
   color: var(--ws-wait);
 }

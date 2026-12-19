@@ -1525,6 +1525,72 @@ export interface PluginView {
   update?: PluginUpdateView;
 }
 
+/** A part of a plugin a project turns on by itself (TASK-Y5R7). */
+export type PluginPartName = "tasks" | "tools" | "steps" | "code";
+
+/** A part of a plugin in a project: on, or off with the reason. Absent: the plugin was never there. */
+export interface InstalledPartView {
+  on: boolean;
+  reason?: string;
+  /** The tools this project gets (masks). */
+  allow?: string[];
+}
+
+/** A plugin installed on the node in one project of the node (`GET /v1/node/plugins/installed/{plugin}`). */
+export interface InstalledProjectView {
+  /** The project's folder under the node's state (`projects/<id>`, `checkouts/<key>`). */
+  project: string;
+  /** Its id in the node's registry; absent for a project outside it, which only the terminal turns on. */
+  id?: string;
+  name?: string;
+  parts: Partial<Record<PluginPartName, InstalledPartView>>;
+  options?: Record<string, unknown>;
+  /** The hash of the network settings in force here: sent back to turn a part on as it was shown. */
+  config: string;
+  /** Its settings here pin hosts other than the node's: shown before a part is turned on. */
+  own_network: boolean;
+}
+
+/** A plugin installed on the node, its one record (`GET /v1/node/plugins/installed`, TASK-Y5R7). */
+export interface InstalledPluginView {
+  plugin: string;
+  title?: string;
+  version?: string;
+  from: string;
+  ref?: string;
+  state: "trusted" | "untrusted" | "changed" | "bundled" | "broken";
+  changed?: ("code" | "manifest" | "config")[];
+  problem?: string;
+  /** The parts its manifest has. */
+  parts: PluginPartName[];
+  summary?: PluginSummaryView;
+  /** What a trust pins now: sent back with it. */
+  shown?: { tree: string; manifest: string; config: string };
+  permissions?: PluginPermissionView[];
+  off: string[];
+  options: Record<string, unknown>;
+  options_schema?: PluginOptionsSchema;
+  connector?: { name: string; title?: string; allow?: string[] };
+  trusted_at?: string;
+  projects: InstalledProjectView[];
+  /**
+   * A newer version the node found: what an update pins (`shown`, sent back with it), what the person reads before,
+   * and its permissions; one it adds starts off (`off`).
+   */
+  offer?: {
+    version: string;
+    from: string;
+    ref: string;
+    shown?: { tree: string; manifest: string; config: string };
+    summary?: PluginSummaryView;
+    permissions?: PluginPermissionView[];
+    off?: string[];
+    problem?: string;
+  };
+  /** It was made from what an older kodel kept. */
+  migrated?: boolean;
+}
+
 /** One permission of a plugin as the person reads it (docs/plans/plugin_api_design.md, section 13). */
 export interface PluginPermissionView {
   /** Stable while the manifest names the same permission: what a person's change sends back. */
@@ -1870,6 +1936,8 @@ export interface NodeConnectorView {
   config: string;
   /** The grant to the node's manager sessions: masks, or `all`; absent when it has none. */
   manager?: string[] | "all";
+  /** The tools of a plugin's one record (TASK-Y5R7): trusted and turned on in its panel, never approved here. */
+  plugin?: string;
 }
 
 /** One tool of a connector as its server lists it. */

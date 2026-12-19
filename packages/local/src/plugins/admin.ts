@@ -651,6 +651,50 @@ export async function setPluginOptions(
 }
 
 /** Remove the plugin's source and its trust record; the project's secrets stay, they may serve others. */
+/**
+ * The line of a plugin's task source in a project whose code is its one record's (TASK-Y5R7): added when the project
+ * has none, with a prefix of its own and its policies off; the settings move to the record version either way.
+ */
+export async function addSourceLine(
+  place: PluginPlace,
+  id: string,
+  from: PluginFrom,
+  input: { by: string; now: Date },
+): Promise<void> {
+  const kind = pluginKind(id);
+  await updateProjectSettings(place.home, async (current) => {
+    if (current.tasks.sources.some((s) => s.kind === kind)) return toRecordVersion(current);
+    const added = await addedSource(
+      place,
+      { options: {}, by: input.by as PolicyActor, now: input.now },
+      { id, kind, from },
+      current,
+    );
+    return toRecordVersion(added);
+  });
+}
+
+/** Take a plugin's task source out of a project's settings, with its policies; nothing when it has none. */
+export async function removeSourceLine(
+  place: PluginPlace,
+  id: string,
+  _by: string,
+  _now: Date,
+): Promise<void> {
+  const kind = pluginKind(id);
+  let had = false;
+  await updateProjectSettings(place.home, (settings) => {
+    const removed = settings.tasks.sources.find((s) => s.kind === kind);
+    if (removed === undefined) return settings;
+    had = true;
+    const sources = settings.tasks.sources.filter((s) => s.kind !== kind);
+    const defaultCreate =
+      settings.tasks.default_create === removed.name ? "local" : settings.tasks.default_create;
+    return { ...settings, tasks: { ...settings.tasks, sources, default_create: defaultCreate } };
+  });
+  if (had) await removeSourcePolicies(place.base, place.project, kind);
+}
+
 export async function removePluginSource(
   place: PluginPlace,
   id: string,

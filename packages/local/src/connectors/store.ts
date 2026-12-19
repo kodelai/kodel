@@ -213,7 +213,12 @@ export class ConnectorStore {
     now: Date,
   ): Promise<ConnectorApproval> {
     const held = await recordNamed(this.base, id);
-    if (held !== undefined) throw recordNameRefusal(id, held, "trusted with the plugin");
+    if (held !== undefined)
+      throw recordNameRefusal(
+        id,
+        held,
+        `trusted with the plugin, kodel plugin trust ${held.plugin}`,
+      );
     const entry = (await this.readCatalog()).connectors[id];
     if (entry === undefined) {
       throw new KodelError(
@@ -291,7 +296,12 @@ export class ConnectorStore {
   /** Withdraw the approval: the connector stays in the catalog and serves nothing. */
   async unapprove(id: string): Promise<boolean> {
     const record = await recordNamed(this.base, id);
-    if (record !== undefined) throw recordNameRefusal(id, record, "trusted with the plugin");
+    if (record !== undefined)
+      throw recordNameRefusal(
+        id,
+        record,
+        `trusted with the plugin, kodel plugin untrust ${record.plugin}`,
+      );
     try {
       await rm(this.approvalFile(id));
       return true;

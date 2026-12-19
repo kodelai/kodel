@@ -200,7 +200,10 @@ async function pluginSourceEntry(
   base: string,
   id: string,
 ): Promise<PluginEntry> {
-  if (source.from !== undefined && (await new PluginStore(base).installedRecord(id)) === undefined) {
+  if (
+    source.from !== undefined &&
+    (await new PluginStore(base).installedRecord(id)) === undefined
+  ) {
     return { ...source, from: source.from };
   }
   const view = (await pluginPartsOf(base, home)).find((v) => v.plugin === id && v.part === "tasks");
