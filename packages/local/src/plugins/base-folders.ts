@@ -5,8 +5,9 @@
  * moved and locked once; the folder itself wins over a link to it. A link that leads out of the base, or nowhere, is
  * left out: nothing outside the base is written through it.
  */
-import { lstat, readdir, realpath } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { isAbsolute, join, relative } from "node:path";
+import { realPath } from "../real-path";
 
 const inside = (root: string, path: string): boolean => {
   const rel = relative(root, path);
@@ -23,7 +24,7 @@ export async function baseFolders(
   kinds: readonly string[],
   keep: (folder: string) => boolean = () => true,
 ): Promise<string[]> {
-  const root = await realpath(base).catch(() => base);
+  const root = await realPath(base).catch(() => base);
   const found: { folder: string; real: string; link: boolean }[] = [];
   for (const kind of kinds) {
     let names: string[];
@@ -37,7 +38,7 @@ export async function baseFolders(
       if (!keep(folder)) continue;
       const path = join(base, ...parent, kind, name);
       const info = await lstat(path).catch(() => undefined);
-      const real = await realpath(path).catch(() => undefined);
+      const real = await realPath(path).catch(() => undefined);
       if (info === undefined || real === undefined || !inside(root, real)) continue;
       found.push({ folder, real, link: info.isSymbolicLink() });
     }
