@@ -4,7 +4,7 @@
  */
 import { expect, test } from "bun:test";
 import { isMap, LineCounter, parseDocument } from "yaml";
-import { z } from "zod";
+import { z } from "zod/v3";
 
 const NodeSchema = z.object({ slug: z.string(), retry: z.number().optional() }).strict();
 

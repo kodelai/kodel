@@ -4,7 +4,7 @@
  * is the host's (`AgentDecider`), and a host that passes none serves no such tool. There is no tool
  * for `ack`, `resume` or `seal`: those stay with a person whatever the config says.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { RUN_ID_PATTERN } from "../run-id";
 import type { PipelineService, ToolResult } from "../service";
 import type { AgentDecisionFlags, ToolDescriptor } from "./tools";

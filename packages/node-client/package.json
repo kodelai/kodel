@@ -1,15 +1,37 @@
 {
   "name": "@kodel-ai/node-client",
-  "version": "0.0.0",
+  "version": "0.1.0",
+  "description": "The client of a Kodel node's /v1 API and the contract of its answers",
   "license": "Apache-2.0",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kodelai/kodel.git",
+    "directory": "packages/node-client"
+  },
+  "engines": {
+    "node": ">=22.19"
+  },
   "exports": {
     ".": "./src/index.ts",
     "./contract-check": "./src/contract-check.ts"
   },
+  "scripts": {
+    "pack:npm": "node ../../scripts/build-packages.mjs node-client"
+  },
   "dependencies": {
     "@kodel-ai/pipeline-core": "workspace:*",
-    "@kodel-ai/run-feed": "workspace:*",
-    "zod": "^3.24.0"
+    "@kodel-ai/run-feed": "workspace:*"
+  },
+  "peerDependencies": {
+    "zod": "^3.25.0 || ^4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "zod": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "zod": "^3.25.0"
   }
 }

@@ -3,7 +3,7 @@
  * SDK version belong to the host; this only says which tools exist and what each one does.
  */
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { z } from "zod";
+import { z } from "zod/v3";
 import type { HostCapabilities, PipelineService, ToolResult } from "../service";
 import type { ServerRole } from "../tool-roles";
 import { invokeTool, keepOnly, type ToolDescriptor, toolsFor } from "./tools";

@@ -7,7 +7,7 @@
  * The forms are text, not hashes: hashing needs `node:crypto`, which the core does not import. The
  * host hashes them (see `EngineOptions.fingerprint`).
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { KodelError } from "./errors";
 import { type NodeSpec, type PipelineSpec, parsePipeline } from "./pipeline";
 import { type CheckHandler, defaultRegistry, type NodeHandler, type Registry } from "./registry";

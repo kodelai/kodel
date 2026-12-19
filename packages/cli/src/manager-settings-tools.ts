@@ -9,7 +9,7 @@ import { failure, type ToolResult } from "@kodel-ai/pipeline-core";
 import { MAX_PROPOSAL_LINES } from "@kodel-ai/pipeline-core/settings";
 // The prose of the topics is text imported by the build: only the server reads it, not every user of the catalog.
 import { settingsTopic, settingsTopicIndex } from "@kodel-ai/pipeline-core/settings/topics";
-import { z } from "zod";
+import { z } from "zod/v3";
 
 export const SETTINGS_DOCS_TOOL = "settings_docs";
 export const SETTINGS_GET_TOOL = "settings_get";

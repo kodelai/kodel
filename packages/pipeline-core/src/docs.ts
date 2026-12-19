@@ -3,7 +3,7 @@
  * and is embedded in the build; the reference of the fields is read from the same schemas the parser
  * uses, so the two cannot drift apart. Pure data: nothing here reads a file at run time.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import checks from "../agent-docs/checks.md" with { type: "text" };
 import codeHost from "../agent-docs/code-host.md" with { type: "text" };
 import examples from "../agent-docs/examples.md" with { type: "text" };

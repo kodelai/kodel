@@ -13,7 +13,7 @@
  * Left out on purpose, with why: the pause of a queue (an action with who and when), `storage` and `project_id` (they
  * move the history), `engines`, `serve.start`, `mcp` and `commands` (structured blocks edited in the file).
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import {
   AGENT_LIMIT_MAX,
   DEFAULT_AGENT_LIMITS,

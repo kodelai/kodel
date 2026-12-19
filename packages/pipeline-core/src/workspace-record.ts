@@ -6,7 +6,7 @@
  *
  * Pure: the shape, its codec and the rules of an id. Where records are kept is an adapter's (`@kodel-ai/local`).
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { KodelError } from "./errors";
 import { SESSION_WID_PATTERN } from "./manager-view";
 import { REPOSITORY_NAME, UUID_PATTERN } from "./project";

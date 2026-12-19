@@ -6,7 +6,7 @@
  *
  * Pure: the shape and its codec. Where it is kept and when it is written is an adapter's (`@kodel-ai/local`).
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { KodelError } from "./errors";
 
 export const ORIGIN_PIN_VERSION = 1;
