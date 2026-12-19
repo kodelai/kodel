@@ -2120,6 +2120,11 @@ export interface InboxView {
   why?: string;
   /** The build of kodel a live agent runs (`worker_outdated`), when it is not the node's. */
   build?: string;
+  /** F2: where the pipeline names who owns the step, its stage and the roles that decide it. */
+  stage?: string;
+  roles?: string[];
+  /** Of a pipeline proposed outside a run (`proposal`): its id, new with each proposal (F2). */
+  proposal_id?: string;
 }
 
 /**

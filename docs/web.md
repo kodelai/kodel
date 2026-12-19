@@ -509,9 +509,17 @@ device's cookie is a person; a token (`Authorization: Bearer kodel_...`) opens t
 
 The version is one constant, `NODE_API_VERSION` of `@kodel-ai/node-client`. What the clients read from the answers of
 the main scenario is a check of its own, `checkContract` of `@kodel-ai/node-client/contract-check`: the node, its
-projects, the inbox, the managers, a project's rights (`me`), tasks, runs and sessions, a run's feed, the event stream
-and the refusal of another version, each answer held to a zod schema that the typecheck keeps in step with the types of
-`contract.ts`. It only reads, takes an address, a device's credential, a project and a run, and lists what does not
+projects with their Queue and Autostart, the inbox (with the stage and roles of a step and a proposal's id), the
+managers, a project's rights (`me`), tasks, runs and sessions (what waits in a run, its questions, the last decision and
+whether an agent made it through a manager, a stop after a step, an intervention), the project's Queue, its pipelines
+(each step's stage and owner, the stages and hand-offs) and a proposal that waits (its id and the roles that approve
+it, group by group), a run's detail (who decided each gate, the freshness of its results) and feed (each step's holder,
+stage and skip marks, the run's stages), the event stream, the MCP endpoint and the refusal of another version. Each
+answer is held to a zod schema that the typecheck keeps in step with the types of `contract.ts`. The MCP endpoint
+must name the API's version too: without a token it must refuse as MCP does (`401` with a Bearer challenge and a
+JSON-RPC error) or be off (`404`); with a token of the node's MCP access the check sends `initialize`, reads the
+server's answer and closes the session it opened, and calls no tool. Besides that session it only reads; it takes an
+address, a device's credential, a project, a run and an MCP token (the last two optional), and lists what does not
 hold. The end-to-end test of a remote node (`packages/cli/test/remote-node-e2e.test.ts`) runs it against a real node;
 any other host of this API (Kodel Server, once it serves it) is held to the same check.
 
