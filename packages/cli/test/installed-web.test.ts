@@ -1,6 +1,6 @@
 /** TASK-Y5R7, task 6: the node's side of `/v1/node/plugins/installed…` (`web/installed.ts`), on a real state base. */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AdminResult } from "../src/web/admin";
@@ -106,5 +106,25 @@ describe("y5r7 the installed plugins routes of the node", () => {
       .map((l) => JSON.parse(l) as { action: string; by: string });
     expect(audit.map((l) => l.action)).toEqual(["install", "trust", "enable", "disable", "remove"]);
     expect(new Set(audit.map((l) => l.by))).toEqual(new Set(["device d1"]));
+  });
+
+  test("y5r7_window_actions_go_on_with_a_linked_project_folder", async () => {
+    // As on a node that kept an older id of a project as a link to its folder: the plugin line of an older kodel is
+    // moved once, and the window's actions, which move first, are not refused for a lock they took themselves.
+    const folder = join(base, "projects", "shop");
+    await mkdir(folder, { recursive: true });
+    await writeFile(
+      join(folder, "settings.yaml"),
+      "version: 3\ntasks:\n  sources:\n    - kind: local\n    - kind: plugin:github\n      prefix: GH\n      from: builtin:github\n",
+    );
+    await symlink("shop", join(base, "projects", "shop-old"));
+    const p = port();
+    const installed = ok(await p.install({ folder: tools }, device)).plugin;
+    const shown = installed.shown;
+    if (shown === undefined) throw new Error("not read");
+    expect(ok(await p.trust("mytools", { shown }, device)).plugin.state).toBe("trusted");
+    const github = ok(await p.one("github")).plugin;
+    expect(github.projects.map((x) => x.project)).toEqual(["projects/shop"]);
+    expect(await readFile(join(folder, "settings.yaml"), "utf8")).toStartWith("version: 4\n");
   });
 });

@@ -600,6 +600,11 @@ describe("the place is never built by hand", () => {
       },
       // The node's proposals of settings (TASK-9W9E): addresses of its API and its own folder under the state base.
       { file: "packages/node-client/src/client.ts", contains: "/v1/settings/proposals/" },
+      // The contract check reads a proposal of a pipeline at its address in the API (F2), not a folder.
+      {
+        file: "packages/node-client/src/contract-check.ts",
+        contains: "${project}/proposals/${pathOf([proposal.name])}",
+      },
       {
         file: "packages/local/src/settings/records-file.ts",
         contains: 'join(folder(base), "proposals")',

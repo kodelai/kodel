@@ -36,6 +36,7 @@ import {
 } from "@kodel-ai/pipeline-core/plugins";
 import { parse } from "yaml";
 import { withDirLock } from "../dir-lock";
+import { baseFolders } from "./base-folders";
 
 export class InstalledPlugins {
   constructor(readonly base: string) {}
@@ -228,19 +229,14 @@ function decodeText(id: string, text: string): PluginRecord {
   return read.record;
 }
 
-/** The folders of the projects' trust under the base: `trust/projects/<id>`, `trust/checkouts/<key>`. */
+/**
+ * The folders of the projects' trust under the base: `trust/projects/<id>`, `trust/checkouts/<key>`, once each by
+ * their real path; files are removed in them, so a link out of the base is not followed.
+ */
 async function trustFolders(base: string): Promise<string[]> {
-  const out: string[] = [];
-  for (const kind of ["projects", "checkouts"]) {
-    let names: string[];
-    try {
-      names = await readdir(join(base, "trust", kind));
-    } catch {
-      continue;
-    }
-    for (const name of names.sort()) out.push(join(base, "trust", kind, name));
-  }
-  return out;
+  return (await baseFolders(base, ["trust"], ["projects", "checkouts"])).map((folder) =>
+    join(base, "trust", ...folder.split("/")),
+  );
 }
 
 /**
