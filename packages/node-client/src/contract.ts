@@ -1986,6 +1986,33 @@ export interface CatalogCardView {
   requires_kodel?: string;
   can: CatalogCan;
   published_at: string;
+  /** What the node has of it, when it has a record of this id. */
+  installed?: CatalogInstalledView;
+}
+
+/**
+ * What the node has of a plugin of the catalog: its one record. `catalog` when the record is this catalog entry's
+ * (marked `catalog:kodel`, the same repository and folder); otherwise it came from elsewhere and Install replaces it.
+ */
+export interface CatalogInstalledView {
+  from: string;
+  catalog: boolean;
+  version?: string;
+}
+
+/** What Install sends (`POST /v1/node/catalog/{plugin}/install`): what the person saw and ticked. */
+export interface CatalogInstallBody {
+  version: string;
+  /** `shownKey` of the permission lines shown. */
+  shown: string;
+  /** "I understand…" ticked (a Community plugin with permissions in red). */
+  confirmed: boolean;
+  /** The options of `scope: node`. */
+  options: Record<string, unknown>;
+  /** The projects ticked, each with its options of `scope: project`. */
+  projects: { project: string; options?: Record<string, unknown> }[];
+  /** Replace ticked: a plugin of the same id from another source gives way. */
+  replace: boolean;
 }
 
 /** The node's copy of the catalog (`GET /v1/node/catalog`): the whole list; the window filters it. */
@@ -2005,6 +2032,7 @@ export interface CatalogPluginView {
   copy_at?: string;
   kodel: string;
   plugin: CatalogPlugin;
+  installed?: CatalogInstalledView;
 }
 
 /** A plugin developed on the node (`GET /v1/node/plugins/dev`): its last accepted version and what changed since. */

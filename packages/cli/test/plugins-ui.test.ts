@@ -6,16 +6,24 @@ import type {
   PluginView,
   ProjectSettings,
 } from "@kodel-ai/node-client";
+import type { CatalogPlugin, CatalogVersion } from "@kodel-ai/pipeline-core/registry";
+import { shownKey } from "@kodel-ai/pipeline-core/registry";
 import {
+  appearsIn,
   authorOf,
   BUILTIN_GITHUB_CARD,
   browseList,
   canLines,
   cardAction,
   catalogBanner,
+  installBlocker,
+  installBodyOf,
   needsKodel,
+  needsRiskTick,
   offlineReason,
+  type PlaqueState,
   permissionRows,
+  plaqueOptions,
   versionDate,
 } from "../../ui/src/catalog-model";
 import {
@@ -305,5 +313,103 @@ describe("y5r7 browse", () => {
     expect(targetOf("#/plugins/develop")).toEqual({ route: { kind: "plugins", tab: "develop" } });
     expect(hashOf({ kind: "plugins", tab: "develop" })).toBe("#/plugins/develop");
     expect(pluginsHash()).toBe("#/plugins");
+  });
+});
+
+describe("y5r7 the plaque of Install", () => {
+  const version = (over: Partial<CatalogVersion> = {}): CatalogVersion => ({
+    version: "1.2.0",
+    commit: "a".repeat(40),
+    tree: "b".repeat(64),
+    published_at: "2026-12-09",
+    permissions: [
+      { key: "network:{url}", kind: "network", text: "Talks to the Jira address", risk: "normal" },
+    ],
+    secrets: ["token"],
+    options: [
+      { name: "url", title: "Jira address", required: true, network: true, scope: "node" },
+      { name: "space", scope: "project" },
+    ],
+    can: { tasks: true, tools: ["search"] },
+    ...over,
+  });
+  const plugin = (over: Partial<CatalogPlugin> = {}): CatalogPlugin => ({
+    id: "jira",
+    title: "Jira",
+    description: "Jira issues as tasks.",
+    official: true,
+    repository: "https://github.com/kodelai/kodel-jira",
+    license: "Apache-2.0",
+    categories: [],
+    keywords: [],
+    icon: `a/${"1".repeat(64)}.png`,
+    screenshots: [],
+    latest: "1.2.0",
+    versions: [version()],
+    ...over,
+  });
+  const empty: PlaqueState = { projects: [], node: {}, project: {}, replace: false, risk: false };
+
+  test("y5r7_install_blocked_until_project_and_required_option", () => {
+    const p = plugin();
+    const v = version();
+    const ctx = { hasProjects: true };
+    expect(installBlocker(p, v, ctx, empty)).toBe("Pick a project");
+    const picked = { ...empty, projects: ["etude"] };
+    expect(installBlocker(p, v, ctx, picked)).toBe("Fill in Jira address");
+    expect(installBlocker(p, v, ctx, { ...picked, node: { url: "  " } })).toBe(
+      "Fill in Jira address",
+    );
+    expect(installBlocker(p, v, ctx, { ...picked, node: { url: "https://acme" } })).toBeUndefined();
+    // A node with no project yet installs on the node alone.
+    expect(installBlocker(p, v, { hasProjects: false }, { ...empty, node: { url: "x" } })).toBe(
+      undefined,
+    );
+  });
+
+  test("y5r7_install_replace_has_its_own_tick", () => {
+    const ready = { ...empty, projects: ["etude"], node: { url: "https://acme" } };
+    const ctx = { hasProjects: true, installed: { from: "git:https://x#c", catalog: false } };
+    expect(installBlocker(plugin(), version(), ctx, ready)).toBe("Tick Replace first");
+    expect(installBlocker(plugin(), version(), ctx, { ...ready, replace: true })).toBeUndefined();
+  });
+
+  test("y5r7_risk_tick_only_for_community_in_red", () => {
+    const red = version({
+      permissions: [{ key: "exec:make", kind: "exec", text: "Runs make", risk: "high" }],
+      options: [],
+    });
+    const ready = { ...empty, projects: ["etude"] };
+    const ctx = { hasProjects: true };
+    expect(needsRiskTick(plugin(), red)).toBe(false);
+    expect(installBlocker(plugin(), red, ctx, ready)).toBeUndefined();
+    const community = plugin({ official: false, author: "Jane" });
+    expect(needsRiskTick(community, red)).toBe(true);
+    expect(installBlocker(community, red, ctx, ready)).toBe("Tick the box above first");
+    expect(installBlocker(community, red, ctx, { ...ready, risk: true })).toBeUndefined();
+    expect(needsRiskTick(community, version())).toBe(false);
+    // Marked ours but hosted elsewhere: the node asks for the tick, so the window does too.
+    expect(needsRiskTick(plugin({ repository: "https://github.com/acme/jira" }), red)).toBe(true);
+  });
+
+  test("y5r7_install_body_sends_what_was_shown", () => {
+    const v = version();
+    const body = installBodyOf(plugin(), v, {
+      projects: ["etude", "billing"],
+      node: { url: " https://acme.atlassian.net ", space: "ignored at the node" },
+      project: { etude: { space: "ENG" }, billing: { space: "" } },
+      replace: true,
+      risk: true,
+    });
+    expect(body).toEqual({
+      version: "1.2.0",
+      shown: shownKey(v.permissions),
+      confirmed: false,
+      options: { url: "https://acme.atlassian.net" },
+      projects: [{ project: "etude", options: { space: "ENG" } }, { project: "billing" }],
+      replace: true,
+    });
+    expect(plaqueOptions(v).project.map((o) => o.name)).toEqual(["space"]);
+    expect(appearsIn(v.can)).toEqual(["Task sources", "Connectors"]);
   });
 });

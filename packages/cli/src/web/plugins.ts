@@ -33,6 +33,7 @@ import {
   projectStamp,
   readGitHubCredential,
   readRegistry,
+  refuseCatalogRefetch,
   removePluginSource,
   type SecretView,
   type SourcePolicyView,
@@ -281,6 +282,8 @@ export interface NodePluginsOptions {
   /** The checkout of a project of the registry, or undefined for an id it does not have. */
   rootOf(project: string): Promise<string | undefined>;
   now?: () => Date;
+  /** This node's kodel: an update from the plugin catalog skips a version that needs a newer one. */
+  kodel?: string;
 }
 
 /**
@@ -545,7 +548,7 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
         if (s.api === 2 && s.state === "trusted" && parseFromSafe(s.from)?.kind === "git") {
           return {
             ok: true,
-            plugin: await checkPluginUpdate(p, id, ref, o.now?.() ?? new Date()),
+            plugin: await checkPluginUpdate(p, id, ref, o.now?.() ?? new Date(), o.kodel),
           };
         }
         const from = parseFromSafe(s.from);
@@ -555,6 +558,7 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
             `plugin "${id}" comes from a folder; it has no commit to move to`,
           );
         }
+        await refuseCatalogRefetch(p, id);
         const prefix = s.summary?.source.prefix;
         if (typeof prefix !== "string")
           throw new KodelError("CONFIG_INVALID", `the source of "${id}" has no prefix`);

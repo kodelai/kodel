@@ -3287,7 +3287,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             const { nodeCatalogApi } = await import("./web/catalog");
             const nodeCatalog = new NodeCatalog(new CatalogStore({ base, environment }));
             nodeCatalog.start();
-            const catalogApi = nodeCatalogApi({ catalog: nodeCatalog, kodel: BUILD.version });
+            const catalogApi = nodeCatalogApi({
+              catalog: nodeCatalog,
+              kodel: BUILD.version,
+              base,
+            });
             const { agentsAtWorkOf, createNodeAdmin } = await import("./node/project-admin");
             /** The agents of a project at work, as `kodel agent ls` lists them: a delete of its files waits for none. */
             const agentsAtWork = async (root: string) =>
@@ -3454,6 +3458,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                   (await readRegistry(base).catch(() => undefined))?.projects.find(
                     (p) => p.id === id,
                   )?.path,
+                kodel: BUILD.version,
               }),
               voice,
               talks,
@@ -3469,6 +3474,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
               installed: nodeInstalled({
                 base,
                 env: environment,
+                kodel: BUILD.version,
+                catalog: async () => (await nodeCatalog.store.read()).index,
                 rootOf: async (id) =>
                   (await readRegistry(base).catch(() => undefined))?.projects.find(
                     (p) => p.id === id,

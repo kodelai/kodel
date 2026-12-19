@@ -23,6 +23,7 @@ import {
   type TaskSourceSettings,
 } from "@kodel-ai/pipeline-core/node";
 import {
+  compareSemver,
   type EffectivePolicies,
   effectiveOptions,
   effectivePolicies,
@@ -50,8 +51,15 @@ import {
   type TrustSummary,
   type TrustVia,
 } from "@kodel-ai/pipeline-core/plugins";
+import {
+  CATALOG_REF,
+  catalogSourceMatches,
+  isCatalogRef,
+  newestCatalogVersion,
+} from "@kodel-ai/pipeline-core/registry";
 import { ProjectSecrets } from "../project-secrets";
 import { projectHome, readProjectSettings, updateProjectSettings } from "../project-settings";
+import { CatalogStore } from "../registry/catalog";
 import { resolveBase } from "../storage-paths";
 import { fetchGitSource, remoteCommit, remoteTags } from "./git-source";
 import { forgetOldTrust, InstalledPlugins } from "./installed-store";
@@ -317,6 +325,12 @@ export async function addPluginSource(place: PluginPlace, input: AddPlugin): Pro
   }
   let from: PluginFrom;
   let id: string;
+  if (input.git && isCatalogRef(input.git.ref)) {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `${input.git.ref} is the mark of a plugin from the catalog, not a git ref: install it from Browse`,
+    );
+  }
   if (input.git) {
     // The id is the manifest's: fetch under a provisional name, read it, then move it to its own place.
     const commit = await fetchGitSource(place.store, INCOMING, input.git.url, input.git.ref);
@@ -1023,6 +1037,8 @@ export async function checkPluginUpdate(
   id: string,
   ref?: string,
   now: Date = new Date(),
+  /** This node's kodel: a version of the catalog that needs a newer one is not offered. */
+  kodel?: string,
 ): Promise<PluginStatus> {
   const source = await sourceOf(place, id);
   const from = parseFrom(source.from ?? "");
@@ -1041,8 +1057,24 @@ export async function checkPluginUpdate(
       { plugin: id },
     );
   }
+  // A plugin of the catalog follows the catalog's versions, never a git ref (decision 3 of the catalog's plan).
+  const kept = await place.store.readRef(place.project, id);
+  if (isCatalogRef(kept)) {
+    if (ref !== undefined) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        `plugin "${id}" comes from the plugin catalog: it follows the catalog's versions, not a git ref`,
+        undefined,
+        { plugin: id },
+      );
+    }
+    return checkCatalogUpdate(place, id, from, c.manifest.version, now, kodel);
+  }
+  if (ref !== undefined && isCatalogRef(ref)) {
+    throw new KodelError("INVALID_ARGUMENTS", `${ref} is not a git ref`, undefined, { plugin: id });
+  }
   // The ref it follows: the one named now, else the one it was added or updated with, else the default branch.
-  const tracked = ref ?? (await place.store.readRef(place.project, id)) ?? "HEAD";
+  const tracked = ref ?? kept ?? "HEAD";
   let target: string | undefined = tracked;
   let retagged: string | undefined;
   if (parseSemver(tracked) !== undefined) {
@@ -1102,6 +1134,91 @@ export async function checkPluginUpdate(
     version: manifest.version,
     commit,
     ref: target,
+    found_at: now.toISOString(),
+  });
+  return statusOf(place, id);
+}
+
+/**
+ * Refused for a plugin of the catalog: its code is moved only to a version the catalog lists (`checkPluginUpdate`),
+ * never fetched again at a branch or `HEAD`. Untrusted, it keeps its code at the catalog's commit; trusting it again is
+ * the person's step in Plugins.
+ */
+export async function refuseCatalogRefetch(place: PluginPlace, id: string): Promise<void> {
+  if (isCatalogRef(await place.store.readRef(place.project, id).catch(() => undefined))) {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `plugin "${id}" comes from the plugin catalog: trust it again in Plugins; its updates come from the catalog`,
+      undefined,
+      { plugin: id },
+    );
+  }
+}
+
+/**
+ * The update of a plugin from the catalog: the newest version of the node's copy this kodel runs, fetched at the
+ * catalog's commit and kept as an offer only when its tree is the one the catalog lists. A source that is not the
+ * catalog entry's is not a plugin of the catalog: nothing is offered.
+ */
+async function checkCatalogUpdate(
+  place: PluginPlace,
+  id: string,
+  from: Extract<PluginFrom, { kind: "git" }>,
+  current: string,
+  now: Date,
+  kodel: string | undefined,
+): Promise<PluginStatus> {
+  const copy = await new CatalogStore({ base: place.store.base }).read();
+  if (copy.index === undefined) {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      "No copy of the plugin catalog on this node",
+      undefined,
+      {
+        plugin: id,
+      },
+    );
+  }
+  const entry = copy.index.plugins.find((p) => p.id === id);
+  if (entry === undefined || !catalogSourceMatches(from, entry)) {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `plugin "${id}" is not the one the plugin catalog lists: it has no update from the catalog`,
+      undefined,
+      { plugin: id },
+    );
+  }
+  const target = newestCatalogVersion(entry, {
+    ...(kodel === undefined ? {} : { kodel }),
+    current,
+  });
+  // Never back: a version the catalog no longer lists above the one in use is no update.
+  if (
+    target === undefined ||
+    target.commit === from.commit ||
+    (compareSemver(target.version, current) ?? 0) <= 0
+  ) {
+    await place.store.removeOffer(place.project, id);
+    return statusOf(place, id);
+  }
+  const commit = await fetchGitSource(place.store, id, from.url, target.commit);
+  const next: PluginFrom = { ...from, commit };
+  const inspected = await inspectPlugin(place.store.sourceDir(id, next), id);
+  if (commit !== target.commit || inspected.tree.hash !== target.tree) {
+    throw new KodelError(
+      "PLUGIN_UNTRUSTED",
+      `The code of ${id} ${target.version} is not what the catalog lists`,
+      undefined,
+      { plugin: id },
+    );
+  }
+  await place.store.writeOffer(place.project, {
+    v: 1,
+    plugin: id,
+    from: formatFrom(next),
+    version: inspected.manifest.version,
+    commit,
+    ref: CATALOG_REF,
     found_at: now.toISOString(),
   });
   return statusOf(place, id);

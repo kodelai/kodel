@@ -904,7 +904,7 @@ function PanelBody(props: {
     ) : at.kind === "plugin" ? (
       <PluginPanel key={`${project}:${at.id}`} project={project} plugin={at.id} />
     ) : at.kind === "catalog-plugin" ? (
-      <CatalogPluginPanel key={at.id} id={at.id} />
+      <CatalogPluginPanel key={at.id} id={at.id} {...(project === "" ? {} : { project })} />
     ) : step ? (
       <StepWindow project={project} pipeline={step.pipeline} slug={step.slug} />
     ) : at.kind === "run" ? (

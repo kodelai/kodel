@@ -9,6 +9,8 @@
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { KodelError } from "../errors";
+import { compareSemver } from "../plugins/grants";
+import { compareKodelVersions } from "../plugins/manifest";
 import { PLUGIN_ID } from "../plugins/manifest-shared";
 import { PLUGIN_CATEGORIES } from "../plugins/manifest-v2";
 import { sha256Hex } from "./sha256";
@@ -233,6 +235,55 @@ export function catalogAssets(index: CatalogIndex): string[] {
 export function shownKey(lines: readonly { key: string }[]): string {
   const keys = [...new Set(lines.map((l) => l.key))].sort();
   return sha256Hex(keys.join("\n"));
+}
+
+/**
+ * The mark of a plugin installed from the catalog (decision 3 of the plan): the `ref` of its record. A colon is not
+ * allowed in a git ref, so it is never taken for a branch or a tag.
+ */
+export const CATALOG_REF = "catalog:kodel";
+
+/** Whether a ref is a mark of a catalog rather than a branch, a tag or a commit. */
+export const isCatalogRef = (ref: string | undefined): boolean =>
+  ref !== undefined && ref.startsWith("catalog:");
+
+/**
+ * Whether a git source is the catalog entry's: the same repository and the same folder in it. A record marked as from
+ * the catalog whose source is not the entry's is not from the catalog (decision 3): nothing of the catalog applies.
+ */
+export function catalogSourceMatches(
+  source: { url: string; subdir?: string },
+  plugin: Pick<CatalogPlugin, "repository" | "path">,
+): boolean {
+  const norm = (u: string) =>
+    u
+      .replace(/\.git$/, "")
+      .replace(/\/+$/, "")
+      .toLowerCase();
+  return (
+    norm(source.url) === norm(plugin.repository) && (source.subdir ?? "") === (plugin.path ?? "")
+  );
+}
+
+/**
+ * The newest version of a catalog plugin this kodel can run (`requires_kodel` met; a pre-release only while one is in
+ * use), or undefined when none is. Without `kodel` every version fits.
+ */
+export function newestCatalogVersion(
+  plugin: Pick<CatalogPlugin, "versions">,
+  options: { kodel?: string; current?: string } = {},
+): CatalogVersion | undefined {
+  const pre = /-/.test((options.current ?? "").split("+")[0] ?? "");
+  let best: CatalogVersion | undefined;
+  for (const v of plugin.versions) {
+    if (!pre && /-/.test(v.version.split("+")[0] ?? "")) continue;
+    if (options.kodel !== undefined && v.requires_kodel !== undefined) {
+      const c = compareKodelVersions(v.requires_kodel, options.kodel);
+      if (c === undefined || c > 0) continue;
+    }
+    if (best === undefined || (compareSemver(v.version, best.version) ?? 0) > 0) best = v;
+  }
+  return best;
 }
 
 /** The plugin is ours: its repository is under the kodelai owner on GitHub. */

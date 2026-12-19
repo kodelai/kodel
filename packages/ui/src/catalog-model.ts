@@ -2,9 +2,23 @@
  * The Browse tab of Plugins (TASK-Y5R7, task 3): what a card of the plugin catalog says and does, the filter of the
  * window, and the line that says how old the node's copy is. Pure, so a test reads it without a browser.
  */
-import type { CatalogCardView, CatalogListView, CatalogStateView } from "@kodel-ai/node-client";
+import type {
+  CatalogCardView,
+  CatalogInstallBody,
+  CatalogInstalledView,
+  CatalogListView,
+  CatalogStateView,
+} from "@kodel-ai/node-client";
 import { compareKodelVersions } from "@kodel-ai/pipeline-core/plugins";
-import type { CatalogCan, CatalogPermission } from "@kodel-ai/pipeline-core/registry";
+import {
+  type CatalogCan,
+  type CatalogOption,
+  type CatalogPermission,
+  type CatalogPlugin,
+  type CatalogVersion,
+  isOfficialRepository,
+  shownKey,
+} from "@kodel-ai/pipeline-core/registry";
 
 export type CatalogGroup = "all" | "kodel" | "community";
 
@@ -91,10 +105,7 @@ export function needsKodel(card: BrowseCard, kodel: string): string | undefined 
   return c !== undefined && c > 0 ? card.requires_kodel : undefined;
 }
 
-/**
- * The one action of a card. Installing from the catalog comes with the next task of the catalog (one record of a
- * plugin on the node): until then Install opens the plugin's panel, where the reason is said.
- */
+/** The one action of a card. Install opens the plugin's panel, where the plaque of the install is. */
 export type CardAction =
   | { kind: "install"; text: "Install"; disabled?: string }
   | { kind: "installed"; text: "Installed" }
@@ -109,7 +120,7 @@ export function cardAction(
     state: CatalogStateView;
     copyAt?: string;
     now: number;
-    /** What is installed of it: GitHub's task source in the open project, for now. */
+    /** What is installed of it: GitHub's task source in the open project, a record of the catalog's plugin. */
     installed?: { update?: boolean };
     /** The open project, for GitHub's Add to project. */
     project?: string;
@@ -231,3 +242,114 @@ export function versionDate(iso: string): string {
 
 /** The letter shown where the icon is not loaded yet. */
 export const iconLetter = (title: string): string => (title.trim()[0] ?? "?").toUpperCase();
+
+/** What the node has of the plugin, as its card and panel say it: Installed only for the catalog's own record. */
+export const installedFromCatalog = (installed: CatalogInstalledView | undefined): boolean =>
+  installed?.catalog === true;
+
+/** Where the plugin will appear once installed, by its parts: no choice is asked (decision 10 of the plan). */
+export function appearsIn(can: CatalogCan): string[] {
+  const out: string[] = [];
+  if (can.tasks) out.push("Task sources");
+  if ((can.tools?.length ?? 0) > 0) out.push("Connectors");
+  if ((can.steps?.length ?? 0) > 0 || (can.checks?.length ?? 0) > 0) out.push("Pipelines");
+  if (can.code) out.push("Pull requests");
+  return out;
+}
+
+/**
+ * A Community plugin with a permission in red: the plaque asks for "I understand…". By Kodel never does; the node
+ * counts a plugin as ours only when its repository is under kodelai too, and so does the window.
+ */
+export const needsRiskTick = (plugin: CatalogPlugin, version: CatalogVersion): boolean =>
+  !(plugin.official && isOfficialRepository(plugin.repository)) &&
+  version.permissions.some((l) => l.risk === "high");
+
+/** The options the plaque asks for: those of the node once, those of `scope: project` under each project ticked. */
+export function plaqueOptions(version: CatalogVersion): {
+  node: CatalogOption[];
+  project: CatalogOption[];
+} {
+  const all = version.options ?? [];
+  return {
+    node: all.filter((o) => (o.scope ?? "node") === "node"),
+    project: all.filter((o) => o.scope === "project"),
+  };
+}
+
+/** What the person typed and ticked on the plaque. */
+export interface PlaqueState {
+  /** The projects ticked, by id. */
+  projects: string[];
+  /** The values of the node's options, as typed. */
+  node: Record<string, string>;
+  /** The values of `scope: project`, by project id. */
+  project: Record<string, Record<string, string>>;
+  replace: boolean;
+  risk: boolean;
+}
+
+/** A field's label: its title, else its name in words. */
+export const optionLabel = (o: CatalogOption): string =>
+  o.title ?? o.name.replace(/[_-]+/g, " ").replace(/^./, (c) => c.toUpperCase());
+
+/**
+ * Why Install cannot be pressed yet, in the person's words, or undefined when it can. The first thing missing is said:
+ * a project, a required value, Replace, the risk tick.
+ */
+export function installBlocker(
+  plugin: CatalogPlugin,
+  version: CatalogVersion,
+  ctx: { installed?: CatalogInstalledView; hasProjects: boolean },
+  state: PlaqueState,
+): string | undefined {
+  if (ctx.hasProjects && state.projects.length === 0) return "Pick a project";
+  const fields = plaqueOptions(version);
+  for (const o of fields.node) {
+    if (o.required && (state.node[o.name] ?? "").trim() === "") return `Fill in ${optionLabel(o)}`;
+  }
+  for (const p of state.projects) {
+    for (const o of fields.project) {
+      if (o.required && (state.project[p]?.[o.name] ?? "").trim() === "")
+        return `Fill in ${optionLabel(o)} for ${p}`;
+    }
+  }
+  if (ctx.installed !== undefined && !ctx.installed.catalog && !state.replace)
+    return "Tick Replace first";
+  if (needsRiskTick(plugin, version) && !state.risk) return "Tick the box above first";
+  return undefined;
+}
+
+const filled = (values: Record<string, string> | undefined): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(values ?? {})
+      .map(([k, v]) => [k, v.trim()] as const)
+      .filter(([, v]) => v !== ""),
+  );
+
+/**
+ * What Install sends: the version shown, the key of the permission lines shown (the node compares it with the code),
+ * the values typed (empty ones left out) and the ticks.
+ */
+export function installBodyOf(
+  plugin: CatalogPlugin,
+  version: CatalogVersion,
+  state: PlaqueState,
+): CatalogInstallBody {
+  const fields = plaqueOptions(version);
+  const projectNames = new Set(fields.project.map((o) => o.name));
+  const nodeNames = new Set(fields.node.map((o) => o.name));
+  const only = (values: Record<string, string>, names: Set<string>) =>
+    Object.fromEntries(Object.entries(values).filter(([k]) => names.has(k)));
+  return {
+    version: version.version,
+    shown: shownKey(version.permissions),
+    confirmed: needsRiskTick(plugin, version) && state.risk,
+    options: only(filled(state.node), nodeNames),
+    projects: state.projects.map((project) => {
+      const options = only(filled(state.project[project]), projectNames);
+      return Object.keys(options).length === 0 ? { project } : { project, options };
+    }),
+    replace: state.replace,
+  };
+}
