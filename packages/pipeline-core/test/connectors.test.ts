@@ -5,33 +5,30 @@ import {
   type ConnectorFacts,
   checkConnectorCall,
   connectorPlan,
-  connectorsOfStep,
   connectorsUnavailableError,
-  connectorToolName,
   cutConnectorText,
   describeAccess,
-  engineToolNameProblem,
-  evaluateConnectorAccess,
+  evaluateToolAccess,
   KodelError,
   matchesMask,
   openAgentSteps,
   parseConnectorCall,
-  parseConnectorToolName,
   parsePipeline,
+  parseServedToolName,
   redactArgsByKey,
-  sessionConnectors,
-  stepConnectors,
-  validatePipeline,
+  servedToolName,
+  servedToolNameProblem,
+  toolListsOfPipeline,
 } from "../src";
 
 const doc = (...lines: string[]) => `${lines.join("\n")}\n`;
 
 const PIPELINE = doc(
   "name: demo",
-  "mcp:",
-  "  servers:",
-  '    - { name: github, tools: ["get_*", "list_*"] }',
-  "    - { name: sentry, optional: true }",
+  "tools:",
+  '  - "mcp.github.get_*"',
+  '  - "mcp.github.list_*"',
+  "  - { use: mcp.sentry.*, optional: true }",
   "nodes:",
   "  - slug: plan",
   "    kind: agent",
@@ -39,17 +36,11 @@ const PIPELINE = doc(
   "  - slug: impl",
   "    kind: agent",
   "    prompt: do it",
-  "    mcp:",
-  "      servers:",
-  "        - { name: playwright }",
-  '        - { name: github, tools: ["get_*", "create_pull_request"] }',
-  "      remove: [sentry]",
+  '    tools: ["!*", "mcp.github.get_*", "mcp.github.create_pull_request"]',
   "  - slug: review",
   "    kind: agent",
   "    prompt: review",
-  "    mcp:",
-  "      inherit: false",
-  '      servers: [{ name: github, tools: ["create_pull_request_review"] }]',
+  '    tools: ["!*", "mcp.github.create_pull_request_review"]',
   "  - slug: build",
   "    kind: command",
   "    command: make",
@@ -59,107 +50,6 @@ const PIPELINE = doc(
   "  - { from: review, to: build }",
   "  - { from: build, to: impl, when: failed }",
 );
-
-function messages(text: string): string[] {
-  const result = validatePipeline(text);
-  return result.ok ? [] : result.issues.map((i) => i.message);
-}
-
-describe("yx58 the mcp blocks of a pipeline", () => {
-  test("yx58_step_inherits_replaces_by_name_adds_and_removes", () => {
-    const spec = parsePipeline(PIPELINE);
-    expect(connectorsOfStep(spec, "plan")).toEqual([
-      { name: "github", tools: ["get_*", "list_*"] },
-      { name: "sentry", optional: true },
-    ]);
-    // github replaced whole (its masks widened), sentry removed, playwright added after the pipeline's entries.
-    expect(connectorsOfStep(spec, "impl")).toEqual([
-      { name: "github", tools: ["get_*", "create_pull_request"] },
-      { name: "playwright" },
-    ]);
-    expect(connectorsOfStep(spec, "review")).toEqual([
-      { name: "github", tools: ["create_pull_request_review"] },
-    ]);
-  });
-
-  test("yx58_a_step_no_agent_works_gets_no_connectors", () => {
-    const spec = parsePipeline(PIPELINE);
-    expect(connectorsOfStep(spec, "build")).toEqual([]);
-    expect(() => connectorsOfStep(spec, "nope")).toThrow(KodelError);
-  });
-
-  test("yx58_a_pipeline_without_mcp_asks_for_nothing", () => {
-    const spec = parsePipeline(
-      doc("name: d", "nodes:", "  - slug: a", "    kind: agent", "    prompt: x"),
-    );
-    expect(spec.mcp).toBeUndefined();
-    expect(connectorsOfStep(spec, "a")).toEqual([]);
-  });
-
-  test("yx58_mcp_on_a_command_or_human_step_is_refused", () => {
-    const text = doc(
-      "name: d",
-      "nodes:",
-      "  - slug: a",
-      "    kind: command",
-      "    command: make",
-      "    mcp: { servers: [{ name: github }] }",
-    );
-    expect(messages(text).join("\n")).toContain(
-      "only a step an agent works through the tools takes mcp",
-    );
-  });
-
-  test("yx58_bad_blocks_are_refused_with_the_reason", () => {
-    const text = doc(
-      "name: d",
-      "mcp:",
-      "  servers:",
-      "    - { name: github }",
-      "    - { name: github }",
-      "nodes:",
-      "  - slug: a",
-      "    kind: agent",
-      "    prompt: x",
-      "    mcp:",
-      "      servers: [{ name: playwright }]",
-      "      remove: [playwright, sentry]",
-      "  - slug: b",
-      "    kind: agent",
-      "    prompt: y",
-      "    mcp: { inherit: false, remove: [github] }",
-    );
-    const all = messages(text).join("\n");
-    expect(all).toContain('connector "github" is listed twice');
-    expect(all).toContain('connector "playwright" is both added and removed');
-    expect(all).toContain('connector "sentry" is removed, but the pipeline does not list it');
-    expect(all).toContain("the step inherits nothing");
-  });
-
-  test("yx58_names_and_masks_are_strict", () => {
-    const bad = (block: string) =>
-      messages(
-        doc(
-          "name: d",
-          `mcp: ${block}`,
-          "nodes:",
-          "  - slug: a",
-          "    kind: agent",
-          "    prompt: x",
-        ),
-      );
-    expect(bad("{ servers: [{ name: kodel }] }").join()).toContain("kodel's own server");
-    expect(bad("{ servers: [{ name: GitHub }] }").length).toBeGreaterThan(0);
-    expect(bad('{ servers: [{ name: github, tools: ["a b"] }] }').length).toBeGreaterThan(0);
-    expect(bad("{ servers: [{ name: github, url: x }] }").length).toBeGreaterThan(0);
-    expect(bad("{ servers: [{ name: github, tools: [] }] }").length).toBeGreaterThan(0);
-  });
-
-  test("yx58_stepConnectors_without_blocks", () => {
-    expect(stepConnectors(undefined, undefined)).toEqual([]);
-    expect(stepConnectors(undefined, { servers: [{ name: "a1" }] })).toEqual([{ name: "a1" }]);
-  });
-});
 
 describe("yx58 masks", () => {
   test("yx58_mask_star_is_any_run_and_nothing_else_is_special", () => {
@@ -175,11 +65,13 @@ describe("yx58 masks", () => {
     expect(matchesMask("Get_*", "get_x")).toBe(false);
   });
 
-  test("yx58_engine_name_limit_is_checked_not_cut", () => {
-    expect(engineToolNameProblem("github", "get_issue")).toBeUndefined();
-    expect(engineToolNameProblem("github", "x".repeat(45))).toContain("at most 64");
-    expect(engineToolNameProblem("github", "x".repeat(44))).toBeUndefined();
-    expect(engineToolNameProblem("github", "get.issue")).toContain("characters");
+  test("papi5_served_name_limit_is_checked_not_cut_and_has_no_engine_prefix", () => {
+    // mcp_github__ is 12 characters: 40 more make 52, the limit; the engine's own prefix is not counted.
+    expect(servedToolNameProblem("mcp", "github", "get_issue")).toBeUndefined();
+    expect(servedToolNameProblem("mcp", "github", "x".repeat(41))).toContain("at most 52");
+    expect(servedToolNameProblem("mcp", "github", "x".repeat(40))).toBeUndefined();
+    expect(servedToolNameProblem("plugin", "github", "x".repeat(44))).toBeUndefined();
+    expect(servedToolNameProblem("mcp", "github", "get.issue")).toContain("characters");
   });
 });
 
@@ -203,14 +95,15 @@ describe("yx58 access", () => {
   ];
 
   test("yx58_access_is_request_within_grant_within_approved", () => {
-    const access = evaluateConnectorAccess(
-      [{ name: "github", tools: ["get_*", "delete_repo", "create_*"] }],
+    const access = evaluateToolAccess(
+      ["mcp.github.get_*", "mcp.github.delete_repo", "mcp.github.create_*"],
       facts,
     );
     // delete_repo was approved in the catalog but not granted: the pipeline cannot widen past the grant.
     expect(access).toEqual([
       {
         name: "github",
+        kind: "mcp",
         required: true,
         status: "available",
         tools: ["get_issue", "create_pull_request"],
@@ -219,13 +112,13 @@ describe("yx58 access", () => {
   });
 
   test("yx58_statuses_of_what_is_missing", () => {
-    const access = evaluateConnectorAccess(
+    const access = evaluateToolAccess(
       [
-        { name: "sentry", optional: true },
-        { name: "linear" },
-        { name: "nowhere" },
-        { name: "empty" },
-        { name: "github", tools: ["nothing_*"] },
+        { use: "mcp.sentry.*", optional: true },
+        "mcp.linear.*",
+        "mcp.nowhere.*",
+        "mcp.empty.*",
+        "mcp.github.nothing_*",
       ],
       facts,
     );
@@ -268,21 +161,25 @@ describe("yx58 access", () => {
     );
   });
 
-  test("yx58_session_set_is_the_union_of_the_steps", () => {
+  test("papi5_session_set_is_the_union_of_the_steps", () => {
     const spec = parsePipeline(PIPELINE);
-    const union = sessionConnectors(spec.nodes.map((n) => connectorsOfStep(spec, n.slug)));
-    expect(union).toEqual([
+    const all: ConnectorFacts[] = [
       {
-        name: "github",
-        tools: ["get_*", "list_*", "create_pull_request", "create_pull_request_review"],
+        id: "github",
+        state: "ready",
+        tools: ["get_issue", "list_issues", "create_pull_request", "create_pull_request_review"],
+        grant: "all",
       },
-      { name: "sentry", optional: true },
-      { name: "playwright" },
+      { id: "sentry", state: "ready", tools: ["find_errors"], grant: "all" },
+    ];
+    const union = allowanceOf(toolListsOfPipeline(spec), all);
+    expect(union.get("github")).toEqual([
+      "get_issue",
+      "list_issues",
+      "create_pull_request",
+      "create_pull_request_review",
     ]);
-    // One step that takes every tool makes the session take every tool; optional only if optional everywhere.
-    expect(
-      sessionConnectors([[{ name: "a1", tools: ["x"], optional: true }], [{ name: "a1" }]]),
-    ).toEqual([{ name: "a1" }]);
+    expect(union.get("sentry")).toEqual(["find_errors"]);
   });
 });
 
@@ -336,14 +233,21 @@ describe("yx58 the record of a call", () => {
 });
 
 describe("yx58 serving through kodel's server", () => {
-  test("yx58_names_split_back_at_the_first_separator", () => {
-    expect(connectorToolName("github", "get__weird")).toBe("github__get__weird");
-    expect(parseConnectorToolName("github__get__weird")).toEqual({
-      connector: "github",
+  test("papi5_served_names_split_back_by_kind", () => {
+    expect(servedToolName("mcp", "github", "get__weird")).toBe("mcp_github__get__weird");
+    expect(servedToolName("plugin", "weather", "forecast")).toBe("weather__forecast");
+    expect(parseServedToolName("mcp_github__get__weird")).toEqual({
+      kind: "mcp",
+      source: "github",
       tool: "get__weird",
     });
-    expect(parseConnectorToolName("pipeline_next_step")).toBeUndefined();
-    expect(parseConnectorToolName("Bad__x")).toBeUndefined();
+    expect(parseServedToolName("weather__forecast")).toEqual({
+      kind: "plugin",
+      source: "weather",
+      tool: "forecast",
+    });
+    expect(parseServedToolName("pipeline_next_step")).toBeUndefined();
+    expect(parseServedToolName("Bad__x")).toBeUndefined();
   });
 
   test("yx58_open_steps_are_the_agent_steps_being_worked", () => {
@@ -367,13 +271,8 @@ describe("yx58 serving through kodel's server", () => {
         grant: "all" as const,
       },
     ];
-    const allowed = allowanceOf(
-      [[{ name: "github", tools: ["get_*"] }], [{ name: "github", tools: ["create_*"] }], []],
-      facts,
-    );
+    const allowed = allowanceOf([["mcp.github.get_*"], ["mcp.github.create_*"], []], facts);
     expect(allowed.get("github")).toEqual(["get_issue", "create_pull_request"]);
-    expect(allowanceOf([[{ name: "github", tools: ["get_*"] }]], facts).get("github")).toEqual([
-      "get_issue",
-    ]);
+    expect(allowanceOf([["mcp.github.get_*"]], facts).get("github")).toEqual(["get_issue"]);
   });
 });

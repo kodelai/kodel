@@ -131,7 +131,7 @@ describe("ph1ids a project has a global id and its repositories", () => {
     // a missing file is the defaults, with no identity yet
     expect(parseProjectSettings(undefined).project).toBeUndefined();
     expect(refusal(() => parseProjectSettings({ version: 1 })).message).toContain(
-      "reads version 3 only",
+      "reads versions 3 and 4 only",
     );
   });
 

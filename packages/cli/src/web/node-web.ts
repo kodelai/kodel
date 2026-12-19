@@ -5,9 +5,10 @@
  * serves what `NodeWebSource` hands it, under `/v1` (`scope.ts`).
  */
 import { mkdir } from "node:fs/promises";
+import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import type { ProcessProbe } from "@kodel-ai/local";
-import { bindNodeSocket } from "@kodel-ai/local";
+import { bindNodeSocket, listSettingsProposals, nodeNetwork } from "@kodel-ai/local";
 import type {
   AutostartView,
   NodeReadiness,
@@ -90,6 +91,8 @@ export interface NodeWebSource {
   talks?(): import("../voice/talks").VoiceTalks | undefined;
   /** The plugins developed on the node and their sessions (TASK-YX58); absent where the node has none. */
   pluginDev?(): import("./plugin-dev").NodePluginDev | undefined;
+  /** The node's copy of the plugin catalog (TASK-Y5R7); absent where the node keeps none (`--demo`, a fixed source). */
+  catalog?(): import("./catalog").NodeCatalogApi | undefined;
   /**
    * Has the node look at its registry now and waits, a bounded time, until the project is open or cannot be opened
    * (`open`), or is no longer served (`gone`): what an add and a remove answer after. Absent in a fixed source.
@@ -168,9 +171,13 @@ export interface NodeWebOptions {
   plugins?: NodePlugins;
   /** The node's MCP connectors (TASK-YX58). Absent for `--demo`: those routes are then not found. */
   connectors?: NodeConnectors;
+  /** The plugins installed on the node (TASK-Y5R7). Absent for `--demo`: those routes are then not found. */
+  installed?: import("./installed").NodeInstalled;
   /** The node's voice providers (`docs/voice.md`). Absent for `--demo`: those routes are then not found. */
   voice?: import("../voice/node-voice").NodeVoice;
   talks?: import("../voice/talks").VoiceTalks;
+  /** The settings of the node and its projects (TASK-9W9E). Absent for `--demo`: those routes are then not found. */
+  settings?: import("@kodel-ai/local").SettingsService;
   /** Whether the node can work on its own (`GET /v1/node/readiness`). Absent for `--demo`: the route is then not found. */
   readiness?: { check(): Promise<NodeReadiness> };
   /** Pauses the queue of the node or of a project (`POST /v1/node/autostart`, `/v1/projects/{id}/autostart`). Absent for `--demo`. */
@@ -209,7 +216,10 @@ export function adminOnceReady(admin: NodeAdmin, ready: () => boolean): NodeAdmi
     planDelete: (id) => (ready() ? admin.planDelete(id) : Promise.resolve(NOT_YET)),
     deleteFiles: (plan) => (ready() ? admin.deleteFiles(plan) : Promise.resolve(NOT_YET)),
     settings: (id) => (ready() ? admin.settings(id) : Promise.resolve(NOT_YET)),
-    setSettings: (id, patch) => (ready() ? admin.setSettings(id, patch) : Promise.resolve(NOT_YET)),
+    setTaskSources: (id, body) =>
+      ready() ? admin.setTaskSources(id, body) : Promise.resolve(NOT_YET),
+    setServeStart: (id, body) =>
+      ready() ? admin.setServeStart(id, body) : Promise.resolve(NOT_YET),
     has: (id) => (ready() ? admin.has(id) : Promise.resolve(NOT_YET)),
   };
 }
@@ -317,7 +327,9 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     ...(options.admin === undefined ? {} : { admin: options.admin }),
     ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
     ...(options.connectors === undefined ? {} : { connectors: options.connectors }),
+    ...(options.installed === undefined ? {} : { installed: options.installed }),
     ...(options.voice === undefined ? {} : { voice: options.voice }),
+    ...(options.settings === undefined ? {} : { settings: options.settings }),
     ...(options.talks === undefined ? {} : { talks: options.talks }),
     ...(options.readiness === undefined ? {} : { readiness: options.readiness }),
     ...(options.autostart === undefined ? {} : { autostart: options.autostart }),
@@ -349,6 +361,17 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
   const web = startWebServer({
     handler,
     source,
+    ...(options.settings === undefined
+      ? {}
+      : {
+          settings: {
+            // Only the records, read at each tick: a full view would ask Docker and read every store.
+            waiting: async () =>
+              (await listSettingsProposals(options.base))
+                .filter((p) => p.decision === undefined)
+                .map((p) => p.id),
+          },
+        }),
     forwards: createForwardProxy({
       stateBase: options.base,
       secureCookie: publicUrl?.protocol === "https:",
@@ -399,6 +422,11 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     const a = web.server.address();
     return typeof a === "object" && a !== null ? a.port : options.port;
   })();
+  // The node's own port is closed to every plugin's fetch, on its loopback and on its own addresses.
+  nodeNetwork.ports.add(port);
+  for (const list of Object.values(networkInterfaces())) {
+    for (const a of list ?? []) nodeNetwork.addresses.add(a.address);
+  }
   const addresses = publicUrl ? [publicUrl.origin] : addressesOf(options.host, port);
   const main = addresses[0] ?? `http://127.0.0.1:${port}`;
   mainAddress = main;

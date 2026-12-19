@@ -13,6 +13,9 @@ export type ProjectSection =
   | "sources"
   | "pipelines"
   | "agents"
+  | "runs"
+  | "rights"
+  | "history"
   | "analyzer"
   | "queue"
   | "repositories"
@@ -26,6 +29,9 @@ export const PROJECT_SECTIONS: MenuItem<ProjectSection>[] = [
   { id: "sources", label: "Task sources" },
   { id: "pipelines", label: "Pipelines" },
   { id: "agents", label: "Agents" },
+  { id: "runs", label: "Runs" },
+  { id: "rights", label: "Agent rights" },
+  { id: "history", label: "History" },
   { id: "queue", label: "Queue and dispatcher" },
   { id: "repositories", label: "Repositories" },
   { id: "workspaces", label: "Workspaces" },
@@ -36,6 +42,9 @@ export const PROJECT_SECTIONS: MenuItem<ProjectSection>[] = [
 
 export type NodeSection =
   | "readiness"
+  | "proposals"
+  | "sandbox"
+  | "agents"
   | "github"
   | "folder"
   | "devices"
@@ -48,6 +57,9 @@ export type NodeSection =
 
 export const NODE_SECTIONS: MenuItem<NodeSection>[] = [
   { id: "readiness", label: "Readiness" },
+  { id: "proposals", label: "Proposals" },
+  { id: "sandbox", label: "Sandbox" },
+  { id: "agents", label: "Agents" },
   { id: "github", label: "GitHub" },
   { id: "folder", label: "Projects folder" },
   { id: "devices", label: "Devices" },
@@ -59,8 +71,20 @@ export const NODE_SECTIONS: MenuItem<NodeSection>[] = [
   { id: "app", label: "App" },
 ];
 
+/**
+ * The sections drawn whole from the catalog of the settings (TASK-9W9E, `settings-form.tsx`), with the one line that
+ * says what each is for.
+ */
+export const CATALOG_SECTIONS: Readonly<Record<string, string>> = {
+  runs: "Where the runs of this project work and how they go.",
+  rights: "What an agent may decide for you when you tell it to, and what it is offered.",
+  history: "What the history of each run keeps.",
+  sandbox: "What the agents of this node may touch on this machine.",
+  agents: "How many agents this node runs and where their workspaces are.",
+};
+
 /** The sections of the project's settings that are one form, saved together. */
-export const FORM_SECTIONS: ReadonlySet<ProjectSection> = new Set(["tasks", "pipelines", "agents"]);
+export const FORM_SECTIONS: ReadonlySet<ProjectSection> = new Set(["tasks", "pipelines"]);
 
 /** The section an address names, else the first one. */
 export function projectSection(section: string | undefined): ProjectSection {

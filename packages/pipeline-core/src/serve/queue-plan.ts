@@ -101,8 +101,10 @@ export function whyNotWords(why: WhyNot): string {
           ? "held by you"
           : why.kind === "manager"
             ? "held by the manager"
-            : // The run's id is the node's: a person reads what happened, and opens the task for the run.
-              `held: last run ${why.kind === "run_failed" ? "failed" : why.kind === "run_cancelled" ? "cancelled" : "ended with the task open"}`;
+            : why.kind === "pr_closed"
+              ? "held: its pull request was closed unmerged"
+              : // The run's id is the node's: a person reads what happened, and opens the task for the run.
+                `held: last run ${why.kind === "run_failed" ? "failed" : why.kind === "run_cancelled" ? "cancelled" : "ended with the task open"}`;
     case "in_progress_elsewhere":
       return "in progress outside kodel";
     case "blocked":

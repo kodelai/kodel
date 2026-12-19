@@ -79,8 +79,8 @@ again at every look, and the sandbox at every start.
 An optional block holds what the person set for the manager conversations of the node (below): the connectors granted
 to them (`docs/connectors.md`), the person's `instructions` every conversation is told (at most 8 KiB), `idle_stop_s`
 (how long an idle conversation keeps its process, 60 s to a week) and `wake` (`false` turns the wake-up off). Settings →
-Manager in the window writes the last three (`GET`/`POST /v1/node/manager`, a paired device's only, audited with the length of
-the instructions only). The engine, the model and the effort are not in it: they are chosen per conversation
+Manager in the window writes the last three as settings of the node (`node.manager.*`, `POST /v1/settings`,
+`docs/settings.md`; a paired device's only, audited by the settings' names, never the words of the instructions). The engine, the model and the effort are not in it: they are chosen per conversation
 in the window, which keeps the last choice on the device. `kodel project add|rm|serve` keep the block word for word (a wrong one too:
 it is yours):
 
@@ -122,7 +122,7 @@ POST /v1/managers/{id}/options     {model?, effort?}   from the next turn on; ke
 POST /v1/managers/{id}/interrupt   ends the turn that runs
 POST /v1/managers/{id}/stop        ends the conversation's session
 GET  /v1/node/manager              the person's settings of the conversations: {instructions, idle_stop_s, wake, ...}
-POST /v1/node/manager              {instructions?, idle_stop_s?: number | null, wake?}   a key left out stays
+(changed through POST /v1/settings: node.manager.instructions, node.manager.idle_stop_s, node.manager.wake)
 GET  /v1/events                    also `event: managers` when the list changed
 ```
 
@@ -132,7 +132,8 @@ They are a paired device's only (a person's); an MCP token opens none of them. E
 - **Rights.** In a project the manager may do what the manager server of that project may, by the keys of
   `decisions.agent` **as committed** (a key on only in the working copy gives nothing, a project whose config is not in git
   gives nothing): `manager_start_task` and `manager_stop_agent` need their key, `manager_exec` needs `exec`, and `force`
-  the word of the person in the conversation. What no agent can do (`ack`, trust, `seal`, `task approve`, applying a pipeline proposal) is not
+  the word of the person in the conversation. What no agent can do (`ack`, trust, `seal`, `task approve`, applying a pipeline proposal, applying a proposal of
+  settings) is not
   there. One check reads the rights, at every call.
 - **Sessions started by hand.** The manager sees and drives the sessions of the Worker mode (`kx-<wid>`, `docs/web.md`)
   of every project: `manager_sessions` lists them (the ones this conversation opened say `yours: true`) and
@@ -374,9 +375,20 @@ What the node does with it:
   with expiring user tokens, as GitHub makes every new one from 2027), the node keeps the refresh token beside it and
   the client id it signed in with, and renews the pair itself, with no client secret (the device flow needs none),
   within 10 minutes of the end, the first time the token is wanted. Every process of the node renews under one lock
-  beside the file, and the node redacts the new token at once. When GitHub refuses the renewal (the refresh token
-  expired or was revoked), the token kept is used as it is and the call says GitHub refused it: connect GitHub again.
-  A sign-in kept before the node did this has no refresh token: connect GitHub again once.
+  beside the file, and the node redacts the new token at once. GitHub's documents say a token of the device flow is
+  renewed with no client secret, but GitHub has refused such a renewal with `incorrect_client_credentials` (F26), so
+  an app used with kodel should not expire its tokens: in the app's settings on GitHub leave **Expire user
+  authorization tokens** off (Optional features of a GitHub App: opt out of user-to-server token expiration). A token
+  that does not expire comes with no refresh token, and the node then never asks for a renewal; the node does not ask
+  for `offline_access`, which would make GitHub expire it all the same.
+- When GitHub refuses a renewal (an error answer that is not a server error or a rate limit: the refresh token expired, was revoked, or the app wants its
+  secret), or answers 401 to a call made with the token, the node keeps that with the sign-in, writes one line to its
+  log (GitHub's error code, never a token) and stops asking. A refused renewal leaves the token working until it runs
+  out; Node → GitHub says until when. Node → GitHub then says **Sign-in expired** or **GitHub refused the sign-in**
+  with a **Reconnect** button (the device flow again), and a task source that uses the sign-in says it needs
+  attention. The window's view of the sign-in asks GitHub at most every 5 minutes whether the token is still accepted,
+  so a token revoked on GitHub shows there too. A sign-in kept before the node did this has no refresh token: connect
+  GitHub again once.
 - The clone form lists the account's repositories (`GET /v1/node/github/repos`, through the node) and clones the one
   you pick over https with the token. The project then gets a `GITHUB_TOKEN` secret that is a **link** to the node's
   sign-in, given to its agents, so they can push and a plugin that reads the variable has it. A link, not a copy: it
@@ -648,6 +660,17 @@ project says `no agents run on Windows`.
 A node watches its own program file: a new kodel on disk (an `npm install -g`, a copy) stops it with 75 once the
 calls in hand are done, its agents go on, and its service manager starts the new kodel, which picks the runs it
 drives up where they were. A node started by the desktop app is updated with the app (`docs/desktop.md`).
+
+The agents that go on keep running the kodel they were started with, its tools included: a program in memory is not
+replaced by the one on disk (F35). Each session keeps the build that started it in its status record
+(`<version>+<commit>`; a node run from source is `<version>+dev.<commit>`), and a node on another build says so of
+every live agent of a run: once in its log (`agent kw-… of run … runs kodel …`), in the run's window ("The agent
+runs another kodel"), and as a `worker_outdated` entry of the inbox and of `kodel monitor` (`docs/mcp-roles.md`).
+Every reader compares with the build of the live node, not its own (a manager's server or `kodel monitor` may run
+another build); with no live node nothing is compared. Nothing restarts it for the person: a restart is a new
+conversation of the agent, so the person chooses the moment (Stop agent, then Restart agent in the run's window). An
+agent started before its build was kept is not named. A node run from source names the commit its checkout had when
+it started: edits that are not committed, and a checkout moved under a node that runs on, are not told apart.
 
 A node on a server can also update itself when the person asks from a window. It is off unless its person starts it
 with `--self-update <channel>` (`alpha`, `beta` or `stable`, npm's dist-tags `alpha`, `beta` and `latest`):

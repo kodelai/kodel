@@ -8,6 +8,7 @@
  */
 import { baseEntry, type FeedEntry } from "./feed-entry";
 import type {
+  CheckItem,
   RunStatus,
   RunStep,
   RunStepStatus,
@@ -83,6 +84,8 @@ export interface RunNode {
   delegate?: { session_id: string; engine: string; status: string } | null;
   params?: Array<{ key: string; value: string }>;
   metrics?: RunNodeMetrics | null;
+  /** The checks of the attempt as the source tells them; absent: only a command step's own command is known. */
+  checks?: CheckItem[] | null;
 }
 
 /** A node as the spec declares it. Free beyond the known keys. */
@@ -93,6 +96,8 @@ export interface RunSpecNode {
   title?: string;
   type?: RunNodeType;
   human?: { roles?: string[]; prompt?: string };
+  /** F2: the stage of the step, where the pipeline declares stages. */
+  stage?: string;
   [k: string]: unknown;
 }
 
@@ -107,6 +112,8 @@ export interface RunSpecEdge {
 export interface RunSpecSnapshot {
   nodes?: RunSpecNode[];
   edges?: RunSpecEdge[];
+  /** F2: the stages of the pipeline, in their order, each with the roles that own it. */
+  stages?: { id: string; name?: string; owner?: string[] }[];
   [k: string]: unknown;
 }
 
@@ -362,6 +369,33 @@ export function checkOf(row: RunNode): StepCheck | undefined {
   return check;
 }
 
+/** The command of a command step as the one check of its card, from a source that gives no list. */
+function commandItem(slug: string, row: RunNode, check: StepCheck): CheckItem {
+  const status: CheckItem["status"] =
+    row.status === "passed"
+      ? "passed"
+      : row.status === "failed"
+        ? "failed"
+        : row.status === "running"
+          ? "running"
+          : row.status === "pending"
+            ? "next"
+            : "not_run";
+  return {
+    id: `${slug}/command`,
+    index: -1,
+    kind: "step",
+    label: "Command",
+    what: check.command,
+    status,
+    command: check.command,
+    ...(row.started_at ? { startedAt: row.started_at } : {}),
+    ...(check.durationMs === undefined ? {} : { durationMs: check.durationMs }),
+    ...(check.exitCode === undefined ? {} : { exitCode: check.exitCode }),
+    ...(check.output === undefined ? {} : { outputTail: check.output }),
+  };
+}
+
 /** The exit code of a check as a reason code, by the shell's conventions (127, 126, 124, 130). */
 export function checkFailureCode(exit: number | undefined): string {
   switch (exit) {
@@ -444,6 +478,8 @@ function rowToStep(
   // A failed check gives only a code: its output is shown with the command, not repeated in the error.
   const check = checkOf(row);
   if (check) step.check = check;
+  const checks = row.checks?.length ? row.checks : check ? [commandItem(slug, row, check)] : [];
+  if (checks.length) step.checks = checks;
   const error: RunStep["error"] | undefined =
     check && row.status === "failed" && check.exitCode !== undefined
       ? { code: checkFailureCode(check.exitCode), exit: check.exitCode }
@@ -584,6 +620,10 @@ export function detailToRunView(detail: RunDetail, ctx: RunContext): RunView {
   if (inputs) {
     for (const x of [...started, ...notStarted]) x.step.inputs = inputs.get(x.step.slug) ?? [];
   }
+  for (const x of [...started, ...notStarted]) {
+    const stage = specs.get(x.step.slug)?.stage;
+    if (typeof stage === "string") x.step.stage = stage;
+  }
   started.sort((a, b) => a.at - b.at || a.rank - b.rank || a.step.attempt - b.step.attempt);
   notStarted.sort((a, b) => a.rank - b.rank || a.step.attempt - b.step.attempt);
   const view: RunView = {
@@ -595,6 +635,14 @@ export function detailToRunView(detail: RunDetail, ctx: RunContext): RunView {
   };
   if (ctx.taskKey) view.taskKey = ctx.taskKey;
   if (ctx.projectKey) view.projectKey = ctx.projectKey;
+  const stages = detail.spec_snapshot?.stages;
+  if (stages !== undefined && stages.length > 0) {
+    view.stages = stages.map((s) => ({
+      id: s.id,
+      ...(s.name === undefined ? {} : { name: s.name }),
+      owner: s.owner ?? [],
+    }));
+  }
   if (detail.started_at) view.startedAt = detail.started_at;
   if (detail.ended_at && view.status !== "running") view.endedAt = detail.ended_at;
   return view;
@@ -668,7 +716,7 @@ export function stepKey(runId: string, slug: string, attempt: number | null): st
 
 /**
  * The cards of a run for the feed, one per attempt, so a failed first attempt and a passing second both show
- * where they happened. Steps not run (pending, skipped) have no card: they are on the rail.
+ * where they happened. Steps not run (pending, skipped before they began) have no card: they are on the rail.
  */
 export function runCards(detail: RunDetail, ctx: RunContext): RunCard[] {
   const specs = specBySlug(detail);
@@ -678,7 +726,9 @@ export function runCards(detail: RunDetail, ctx: RunContext): RunCard[] {
     for (const row of rows) {
       const step = rowToStep(slug, specs.get(slug), row, ctx.sessionId);
       step.attempts = rows.length;
-      if (step.status === "pending" || step.status === "skipped") continue;
+      // A step skipped before it began is on the rail only; an attempt that began and was skipped keeps its card.
+      if (step.status === "pending" || (step.status === "skipped" && step.startedAt === undefined))
+        continue;
       const kind = step.holder?.kind;
       const active = step.status === "running" || step.status === "waiting";
       let at: string | undefined;

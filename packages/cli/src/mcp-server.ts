@@ -247,6 +247,7 @@ export function createServer(
         taskLink,
         attachments,
         code,
+        ...(host.capabilities === undefined ? {} : { capabilities: host.capabilities }),
         ...(role === undefined ? {} : { role }),
         ...(only === undefined ? {} : { served: only }),
       }),

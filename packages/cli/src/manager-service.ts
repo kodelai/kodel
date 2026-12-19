@@ -10,6 +10,7 @@
 import type { StartOptions } from "@kodel-ai/local";
 import {
   type CardNote,
+  cardNamesProposal,
   cardNamesRun,
   cardNotesText,
   EFFORTS,
@@ -1115,7 +1116,11 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
       const shows = (events: SessionEvent[]) =>
         events.some(
           (event) =>
-            event.type === "ui.show" && event.id === note.card && cardNamesRun(event, note.run),
+            event.type === "ui.show" &&
+            event.id === note.card &&
+            (note.kind === "settings"
+              ? cardNamesProposal(event, note.proposal)
+              : cardNamesRun(event, note.run)),
         );
       let chain: SessionListEntry[] | undefined;
       const home = cardHomes.get(note.card);

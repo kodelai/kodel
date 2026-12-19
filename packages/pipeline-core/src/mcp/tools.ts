@@ -11,9 +11,15 @@ import {
   ATTACHMENT_TEXT_EXTENSIONS,
   NOT_SCANNED,
 } from "../attachments";
+import { INTERVENE_HINT } from "../intervention";
 import { DEFAULT_WAIT_COMMAND, MAX_WAIT_S, spellWaitCommand } from "../next-step";
 import { RUN_ID_PATTERN } from "../run-id";
-import type { PipelineService, ToolResult } from "../service";
+import {
+  type HostCapabilities,
+  type PipelineService,
+  type ToolResult,
+  withheldTools,
+} from "../service";
 import { MANAGER_TOOL_NAMES, type ServerRole } from "../tool-roles";
 import { START_WORKSPACES } from "../workspace-template";
 
@@ -71,7 +77,7 @@ function waitNames(options: {
 }
 
 const DIALOG_RULE =
-  "10. Some clients show the person a dialog when a call would answer `waiting` for them (or when the state of a run was changed outside kodel): the call then stays open until they answer, and it returns the state after their decision with a `dialog` entry saying what they did. If `dialog.answer` is anything but `decided`, they did not decide there: do what `tell_the_person` says, the command in `how_to_decide` still works. You cannot answer the dialog, and nothing you send is read as an answer.";
+  "10. Some clients show the person a dialog when a call would answer `waiting` for them (or when the state of a run was changed outside kodel): the call then stays open until they answer, and it returns the state after their decision with a `dialog` entry saying what they did. If `dialog.answer` is anything but `decided`, they did not decide there: do what `tell_the_person` says, `how_to_decide` still works. You cannot answer the dialog, and nothing you send is read as an answer.";
 
 /** What the project's config lets the agent decide when the person tells it to. */
 export interface AgentDecisionFlags {
@@ -375,13 +381,13 @@ export function serverInstructions(options: InstructionOptions = {}): string {
     propose
       ? "9. If an answer tells you that the pipeline of the run was changed and a person has to accept it (a `waiting` answer about the change, or a note about it on a `node` answer), do what `tell_the_person` says. If the change was made by editing the pipeline file and not through pipeline_propose_change, put the file back as it was and propose it instead."
       : "9. If an answer tells you that the pipeline of the run was changed and a person has to accept it (a `waiting` answer about the change, or a note about it on a `node` answer), do what `tell_the_person` says.",
-    stepsRule(names?.name),
+    has("pipeline_take_step") ? stepsRule(names?.name) : STEPS_ONE_BY_ONE_RULE,
     FORMAT_RULE,
     ...historyRule(has, "9c"),
     ...(options.attachments === true ? attachmentsRule(has, "9d") : []),
     ...managerRule(has, "9e"),
     ...(has("pipeline_ask") ? [ASK_RULE] : []),
-    ...(has("pipeline_complete_step") ? [ROUNDS_RULE] : []),
+    ...(has("pipeline_complete_step") ? [ROUNDS_RULE, INTERVENE_RULE] : []),
     ...(options.dialog === true ? [DIALOG_RULE] : []),
     ...agentDecisionsRule(decisions, decidesRule, "pipeline_next_step"),
     ...managerActionsRule(decisions, String(decidesRule + (decides ? 1 : 0)), has),
@@ -397,6 +403,10 @@ const stepsRule = (waitName: string | undefined) =>
   (waitName === undefined ? "" : ` and never starts \`${waitName}\``) +
   ". In `sequential` mode you do them one by one, unless its instruction says the project lets you work them in parallel: then, if you can start subagents, call pipeline_next_step again with subagents: {can: true} to have the open steps worked in parallel; if you cannot, carry on one step at a time. A `running` answer with `open_steps` means every open step is in a worker's hands: wait for them (wait_s) or for their reports. `also_waiting` on an answer names decisions a person has to make meanwhile: tell them. pipeline_next_step never takes a step.";
 
+/** The same, on a host that offers no workers (`HostCapabilities.workers`): the open steps are done one by one. */
+const STEPS_ONE_BY_ONE_RULE =
+  "9a. A `node` answer may list several open steps (`steps`): do them one by one, as `execution.instruction` says; hand each in with pipeline_complete_step, then call pipeline_next_step for the next. `also_waiting` on an answer names decisions a person has to make meanwhile: tell them. pipeline_next_step never takes a step.";
+
 /**
  * A run keeps the stored format it started with; an older format cannot hold everything (forks,
  * claims, a second pause). Numbered after 9a for the same reason: the other rules keep their numbers.
@@ -411,6 +421,9 @@ const ASK_RULE =
 /** The rounds of a check of kind `agent` (TASK-F8Y4). */
 const ROUNDS_RULE =
   "9g. A step that failed a check judged in rounds comes back with `rounds` and the reviewer's findings by id: fix each or reject it with a reason, and reply to every one in `replies` when you hand the step in. Pass `recheck: false` only when `rounds.can_stop` is true.";
+
+/** "Intervene" (TASK-S8RK): the agent names the person's button, and never starts an intervention itself. */
+const INTERVENE_RULE = `9h. ${INTERVENE_HINT} A \`node\` answer with \`intervention\` is that: its prompt is what the person asks instead of the step's instruction; do it, say what you changed and end your turn without pipeline_complete_step (it is refused with INTERVENTION_OPEN until the person ends the intervention).`;
 
 export const SERVER_INSTRUCTIONS = serverInstructions();
 
@@ -1182,6 +1195,16 @@ export const TASK_LINK_TOOLS: ToolDescriptor[] = [
   },
 ];
 
+/** Every name `toolsFor` could serve with these options, before a capability or a narrowed set takes some away. */
+function allToolNames(options: { attachments?: boolean; code?: boolean; taskLink?: boolean }) {
+  return [
+    ...TOOLS,
+    ...(options.attachments === true ? ATTACHMENT_TOOLS : []),
+    ...(options.code === true ? CODE_TOOLS : []),
+    ...(options.taskLink === true ? TASK_LINK_TOOLS : []),
+  ].map((tool) => tool.name);
+}
+
 /**
  * The pipeline tools as one server shows them. The variants are derived here, never copied:
  * `pipeline_start` takes the key of a task only on a server whose runs can be tied to tasks (tasks on,
@@ -1195,11 +1218,18 @@ export function toolsFor(
     attachments?: boolean;
     /** The host's runs reach a code host: the agent's CI tools, for a server that works runs. */
     code?: boolean;
+    /** What the host offers (`HostCapabilities`): the tools of one it does not offer are left out. */
+    capabilities?: HostCapabilities;
     role?: ServerRole;
     served?: readonly string[];
   } = {},
 ): ToolDescriptor[] {
-  const served = options.served === undefined ? undefined : new Set(options.served);
+  const withheld = new Set(withheldTools(options.capabilities));
+  const named = options.served === undefined ? undefined : new Set(options.served);
+  const served =
+    withheld.size === 0
+      ? named
+      : new Set([...(named ?? allToolNames(options))].filter((name) => !withheld.has(name)));
   const proposes = served === undefined || served.has("pipeline_propose_change");
   const manager = options.role === "manager";
   const starts = served === undefined || served.has("pipeline_start");
@@ -1209,8 +1239,10 @@ export function toolsFor(
     ...(options.code === true && !manager ? CODE_TOOLS : []),
     ...(options.taskLink === true && !manager ? TASK_LINK_TOOLS : []),
   ];
-  if (options.taskLink !== true && !manager && proposes && starts) return all;
+  if (options.taskLink !== true && !manager && proposes && starts && withheld.size === 0)
+    return all;
   return all
+    .filter((tool) => !withheld.has(tool.name))
     .map((tool) => variant(tool))
     .map((tool) =>
       // A server that starts no run does not say where a run id comes from.

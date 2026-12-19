@@ -67,7 +67,12 @@ const auto = (effect: Effect): RunEvent | undefined => {
   return undefined;
 };
 
-const approve = (node: string): RunEvent => ({ type: "human_decided", node, decision: "approved" });
+const approve = (node: string): RunEvent => ({
+  type: "human_decided",
+  node,
+  attempt: 1,
+  decision: "approved",
+});
 
 describe("next_step shapes", () => {
   test("an agent node: the prompt is rendered, no feedback, no result spec", () => {
@@ -165,7 +170,10 @@ describe("next_step shapes", () => {
         node_slug: "plan-approval",
         prompt: "Review the plan. Approve to start implementation, or reject with a reason.",
         instructions: expect.stringContaining("docs/plans/dobavit_limit_popytok_vkhoda.md"),
-        how_to_decide: { cli: 'kodel gate approve|reject r7 --reason "..."' },
+        how_to_decide: {
+          cli: 'kodel gate approve|reject r7 --attempt 1 --reason "..."',
+          text: 'run `kodel gate approve|reject r7 --attempt 1 --reason "..."`',
+        },
       },
     });
   });
@@ -185,7 +193,7 @@ describe("next_step shapes", () => {
     ]) {
       expect(text, part).toContain(part);
     }
-    expect(text).toContain("do not run that command");
+    expect(text).toContain("do not run a command it names");
     expect(text).toContain("end your turn");
   });
 

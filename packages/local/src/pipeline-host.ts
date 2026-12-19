@@ -5,18 +5,19 @@
  * flight.
  */
 
+import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import {
   type Caller,
   ChoiceNeeded,
+  type ConnectorAccess,
   canonicalPipeline,
   commandsOf,
   connectorPlan,
-  connectorsOfPipeline,
   connectorsUnavailableError,
   diffNodes,
-  evaluateConnectorAccess,
+  evaluateToolAccess,
   type HistoryAgentLogData,
   type HistoryConfig,
   type HistoryRunData,
@@ -51,9 +52,12 @@ import {
   type ServedSurface,
   type StartOutcome,
   type StartWorkspace,
-  sessionConnectors,
   summarizeRun,
+  type ToolList,
+  toolListsOfPipeline,
+  toolSourceKindOf,
 } from "@kodel-ai/pipeline-core";
+import { withPluginKinds } from "@kodel-ai/pipeline-core/plugins";
 import { AgentLogWriter, logVisitOf, readStoredAgentLog } from "./agent-log";
 import { AgentLogTickers, type Timers } from "./agent-log-ticker";
 import { codeHostRunner } from "./code-runner";
@@ -63,6 +67,7 @@ import { GitSnapshotter, git } from "./git";
 import {
   engineStepsRefusal,
   extraChecksOf,
+  extraNodesOf,
   type HostOptions,
   hashSource,
   hashSpec,
@@ -307,10 +312,16 @@ export class LocalPipelineHost implements PipelineHost {
   constructor(private readonly options: LocalPipelineHostOptions) {
     if (options.proposePlugin !== undefined) this.proposePlugin = options.proposePlugin;
     this.storeRoot = options.storeRoot ?? `${options.root}/.kodel`;
-    this.registry = options.engine?.registry ?? localRegistry();
+    this.registry =
+      options.engine?.registry ??
+      withPluginKinds(
+        localRegistry(),
+        options.pluginSteps?.kinds ?? options.pluginSteps?.manifests ?? [],
+      );
     this.store = new FileStore({
       root: this.storeRoot,
       extraChecks: extraChecksOf(this.registry),
+      extraNodes: extraNodesOf(this.registry),
       ...(options.storage ? { place: options.storage } : {}),
       ...(options.rules ? { rules: options.rules } : {}),
       ...options.workerStartLock,
@@ -592,8 +603,10 @@ export class LocalPipelineHost implements PipelineHost {
         `${waiting.length} proposals already wait for a person; they have to accept or drop some first`,
       );
     }
+    const id = randomUUID();
     await this.store.writePipelineProposal({
       v: 1,
+      id,
       name: spec.name,
       kind: existing ? "change" : "new",
       yaml: input.yaml,
@@ -605,6 +618,7 @@ export class LocalPipelineHost implements PipelineHost {
       ok: true,
       status: "proposed",
       proposal: {
+        id,
         name: spec.name,
         kind: existing ? "change" : "new",
         ...(existing ? { changes: diffNodes(existing.spec, spec) } : {}),
@@ -1074,6 +1088,9 @@ export class LocalPipelineHost implements PipelineHost {
     ).start(input.task, {
       restart,
       ...(prepared?.key === undefined ? {} : { taskKey: prepared.key }),
+      ...(prepared?.key === undefined || prepared.title === undefined
+        ? {}
+        : { taskTitle: prepared.title }),
       ...(prepared === undefined
         ? {}
         : {
@@ -1176,7 +1193,7 @@ export class LocalPipelineHost implements PipelineHost {
   }
 
   /**
-   * Wait for what this process still writes about its runs (the patch of a run that has just ended),
+   * Wait for what this process still writes about its runs (the patch of a run that has just ended, the note of its task),
    * but no longer than `ms`. Called when the server goes away, so the record is not cut off by the exit.
    */
   async settle(ms: number): Promise<void> {
@@ -1203,19 +1220,43 @@ export class LocalPipelineHost implements PipelineHost {
    * (`CONNECTOR_UNAVAILABLE`, naming each and what the person does), TASK-YX58. A run that goes on is not.
    */
   private async assertConnectors(spec: PipelineSpec, input: { task: string; restart: boolean }) {
-    const asked = connectorsOfPipeline(spec, this.registry);
-    if (asked.length === 0) return;
-    const required = sessionConnectors(asked).filter((ref) => ref.optional !== true);
-    if (required.length === 0) return;
+    if (this.blockingLists(spec).length === 0) return;
     if (await this.runExists(spec.name, input)) return;
-    const place = await connectorPlace(this.options.root, this.options.environment ?? process.env);
-    const facts = await place.source.facts(
-      required.map((r) => r.name),
-      place.scope,
-      { signal: AbortSignal.timeout(30_000) },
-    );
-    const { blocking } = connectorPlan(evaluateConnectorAccess(required, facts));
+    const blocking = await this.blockingOf(spec);
     if (blocking.length > 0) throw connectorsUnavailableError(blocking);
+  }
+
+  /**
+   * The connectors a new run of `pipeline` needs and cannot have now, the same check as a start's (F33 of the GitHub
+   * e2e): asked before a start, so the window says so ahead of the run. A pipeline that does not load has none.
+   */
+  async blockingConnectors(pipeline: string): Promise<ConnectorAccess[]> {
+    const found = await this.find(pipeline);
+    return found === undefined ? [] : this.blockingOf(found.spec);
+  }
+
+  /** Only a named plugin or connector that is not optional can block: the implicit grant and `*` never do. */
+  private blockingLists(spec: PipelineSpec): ToolList[] {
+    return toolListsOfPipeline(spec, this.registry).filter(
+      (list): list is ToolList =>
+        list?.some((e) => typeof e === "string" || e.optional !== true) === true,
+    );
+  }
+
+  private async blockingOf(spec: PipelineSpec): Promise<ConnectorAccess[]> {
+    const lists = this.blockingLists(spec);
+    if (lists.length === 0) return [];
+    const place = await connectorPlace(this.options.root, this.options.environment ?? process.env);
+    const facts = (
+      await place.source.list(place.scope, { signal: AbortSignal.timeout(30_000) })
+    ).map((c) => ({ ...c.facts, kind: c.facts.kind ?? toolSourceKindOf(c.transport) }));
+    const blocking = new Map<string, ConnectorAccess>();
+    for (const list of lists) {
+      for (const access of connectorPlan(evaluateToolAccess(list, facts)).blocking) {
+        if (!blocking.has(access.name)) blocking.set(access.name, access);
+      }
+    }
+    return [...blocking.values()];
   }
 
   private async runExists(name: string, input: { task: string; restart: boolean }) {

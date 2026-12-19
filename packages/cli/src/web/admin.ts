@@ -73,8 +73,16 @@ export interface NodeAdmin {
   deleteFiles(plan: FilesPlan): Promise<AdminResult<{ deleted: string[] }>>;
   /** The person's settings of the project, kept under the node's state base. */
   settings(id: string): Promise<AdminResult<ProjectSettingsView>>;
-  /** Change them: the result is checked as the tracker would read it before it is written. */
-  setSettings(id: string, patch: ProjectSettingsPatch): Promise<AdminResult<ProjectSettingsView>>;
+  /**
+   * Change the list of the project's task sources (the rest of its settings is the settings service's, TASK-9W9E): the
+   * result is checked as the tracker would read it before it is written.
+   */
+  setTaskSources(id: string, body: unknown): Promise<AdminResult<ProjectSettingsView>>;
+  /**
+   * `POST /v1/projects/{id}/serve-start`: the `serve.start` rules of the project (`docs/serve.md`), or none (`null`);
+   * each rule names a pipeline of the place the project keeps them in.
+   */
+  setServeStart(id: string, body: unknown): Promise<AdminResult<ProjectSettingsView>>;
   /** Whether the registry has the project: the one lookup `DELETE` and `settings` need (`unknown_project` otherwise). */
   has(id: string): Promise<AdminResult<{ known: boolean }>>;
 }

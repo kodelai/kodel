@@ -9,12 +9,14 @@ const INBOX_WORDS: Record<string, string> = {
   paused: "is paused and waits for you",
   pipeline_change: "waits for you to accept or reject a change of its pipeline",
   proposal: "a proposed pipeline waits for you to accept or reject",
+  settings_proposal: "a proposed change of settings waits for you to accept or discard",
   task_approval: "an agent made or changed the task; it waits for your approval",
   task_open: "the run ended but its task is still open",
   run_failed: "the run failed and its task is still open",
   worker_gone: "its agent is gone",
   worker_stalled: "its agent has stalled",
   worker_not_moving: "its agent is not moving",
+  worker_outdated: "its agent runs another kodel than the node",
   unreadable: "cannot be read",
 };
 

@@ -7,15 +7,24 @@ import {
   type AgentGoneNote,
   type AlsoWaiting,
   factId,
+  INTERVENTION_QUIET_MS,
+  interventionEndCommand,
+  interventionQuietSince,
+  interventionsOf,
   type JournalRecord,
   KodelError,
   type MonitorFact,
   type MonitorHash,
   monitorKey,
   type NextStep,
+  namesOwnership,
+  overrideTargetOf,
+  ownersOf,
   type PipelineChange,
   type RunState,
   runIdTime,
+  skipTargetOf,
+  stageOf,
   TASK_LIMITS,
   type Task,
 } from "@kodel-ai/pipeline-core";
@@ -42,6 +51,8 @@ export interface FactsDeps extends MonitorHash {
   taskTitle?: (key: string) => Promise<string | undefined>;
   /** When this reader first saw the fact, for a fact whose time is not on the disk (milliseconds). */
   seenAt: (id: string) => number;
+  /** The clock an open intervention's quiet is measured by; `Date.now` without it. */
+  now?: () => number;
 }
 
 /** A run that ended, as much of it as the facts of its task need. */
@@ -242,14 +253,40 @@ export async function openRunFacts(
   };
   const file = { read: false, info: undefined as { mtimeMs: number } | undefined };
   const paused = async (node: string, prompt: string | undefined, command: string) => {
-    const reason = state.pauses.find((p) => p.node === node)?.reason;
+    const pause = state.pauses.find((p) => p.node === node);
+    const reason = pause?.reason;
     const line = pauseLine(journal, node, reason);
+    // TASK-S8RK, step 4: the failed check this pause lets the person override; the command asks for the reason.
+    const overrideTarget =
+      pause === undefined
+        ? undefined
+        : await run
+            .currentSpec(state)
+            .then((spec) => overrideTargetOf(pause, state, spec))
+            .catch(() => undefined);
+    // TASK-S8RK: the step this pause lets the person skip, when it may be skipped; the command asks for the reason.
+    const skipTarget = pause === undefined ? undefined : skipTargetOf(pause);
+    const skippable =
+      skipTarget === undefined
+        ? false
+        : await run.skipCheck(skipTarget).then(
+            (c) => c.ok,
+            () => false,
+          );
     const item = {
       kind: "paused",
       ...base,
       node_slug: node,
       ...(prompt === undefined ? {} : { prompt }),
       command,
+      ...(overrideTarget === undefined
+        ? {}
+        : {
+            override_command: `kodel run override ${runId} --check '${overrideTarget.check_id}' --reason "<why>"`,
+          }),
+      ...(skippable && skipTarget !== undefined
+        ? { skip_command: `kodel run skip ${runId} --node ${skipTarget} --reason "<why>"` }
+        : {}),
       part: "runs" as const,
     };
     if (line !== undefined) {
@@ -276,10 +313,20 @@ export async function openRunFacts(
   };
   const also = async (list: AlsoWaiting[] | undefined) => {
     for (const other of list ?? []) {
-      if (other.reason === "gate") gate(other.node_slug, other.prompt, other.how_to_decide.cli);
+      if (other.reason === "gate")
+        gate(other.node_slug, other.prompt, other.how_to_decide.cli ?? other.how_to_decide.text);
       else if (other.reason === "question")
-        question(other.node_slug, other.prompt, other.how_to_decide.cli);
-      else await paused(other.node_slug, other.prompt, other.how_to_decide.cli);
+        question(
+          other.node_slug,
+          other.prompt,
+          other.how_to_decide.cli ?? other.how_to_decide.text,
+        );
+      else
+        await paused(
+          other.node_slug,
+          other.prompt,
+          other.how_to_decide.cli ?? other.how_to_decide.text,
+        );
     }
   };
 
@@ -289,11 +336,23 @@ export async function openRunFacts(
     change = waiting.pipeline_change;
     if (waiting.reason !== "pipeline_changed") {
       if (waiting.reason === "gate") {
-        gate(waiting.node_slug, waiting.prompt, waiting.how_to_decide.cli);
+        gate(
+          waiting.node_slug,
+          waiting.prompt,
+          waiting.how_to_decide.cli ?? waiting.how_to_decide.text,
+        );
       } else if (waiting.reason === "question") {
-        question(waiting.node_slug, waiting.prompt, waiting.how_to_decide.cli);
+        question(
+          waiting.node_slug,
+          waiting.prompt,
+          waiting.how_to_decide.cli ?? waiting.how_to_decide.text,
+        );
       } else {
-        await paused(waiting.node_slug, waiting.prompt, waiting.how_to_decide.cli);
+        await paused(
+          waiting.node_slug,
+          waiting.prompt,
+          waiting.how_to_decide.cli ?? waiting.how_to_decide.text,
+        );
       }
     } else if (waiting.behind === "gate") {
       // Behind a change the gate still waits: both are the person's.
@@ -313,9 +372,11 @@ export async function openRunFacts(
     await paused(
       step.stopped.node_slug,
       "The run stopped after its step, as it was asked to.",
-      step.stopped.how_to_resume.cli,
+      step.stopped.how_to_resume.cli ?? step.stopped.how_to_resume.text,
     );
   }
+  // Whatever else the run's answer is about (a gate of another branch, a pause): every intervention still open.
+  facts.push(...interventionFacts(runId, base, journal, state, deps));
   if (change !== undefined) {
     // The proposal that waits is the last one the journal has; a change made in the file has no line.
     const line =
@@ -351,6 +412,21 @@ export async function openRunFacts(
     else facts.push(fact);
   }
   facts.push(...repoRequestFacts(runId, base, journal, host, deps));
+  // F2: where the pipeline names who owns a step, an item about it says its stage and the roles that decide it.
+  // A host that cannot say (a test's, a run whose pipeline is gone) adds nothing: the items stay as they are.
+  const spec = await Promise.resolve()
+    .then(() => run.currentSpec(state))
+    .catch(() => undefined);
+  if (spec !== undefined && namesOwnership(spec)) {
+    for (const fact of [...facts, ...edited, ...unlogged.map((u) => u.fact)]) {
+      const slug = fact.node_slug;
+      if (typeof slug !== "string") continue;
+      const roles = ownersOf(spec, slug);
+      if (roles.length === 0) continue;
+      fact.stage = stageOf(spec, slug);
+      fact.roles = roles;
+    }
+  }
   return { facts, edited, unlogged, agent: agentOf(state, journal) };
 }
 
@@ -392,6 +468,52 @@ export function repoRequestFacts(
     });
   }
   return facts;
+}
+
+/**
+ * An intervention a person opened on an agent step (TASK-S8RK) and that has seen no turn of the agent for
+ * `INTERVENTION_QUIET_MS`: it holds the step until they end it, so it is theirs to look at.
+ */
+export function interventionFacts(
+  runId: string,
+  base: Record<string, unknown>,
+  journal: readonly JournalRecord[],
+  state: Pick<RunState, "active">,
+  deps: MonitorHash & { now?: () => number },
+): MonitorFact[] {
+  const now = (deps.now ?? Date.now)();
+  // The state says what is open: a journal line alone could name one whose visit is gone.
+  const held = state.active.filter((v) => v.intervention !== undefined);
+  const several = held.length > 1;
+  return interventionsOf(journal)
+    .filter(
+      (view) =>
+        view.ended === undefined &&
+        held.some((v) => v.node === view.node && v.attempt === view.attempt),
+    )
+    .flatMap((open) => {
+      const quiet = interventionQuietSince(journal, open);
+      if (now - quiet < INTERVENTION_QUIET_MS) return [];
+      return [
+        {
+          kind: "intervention",
+          id: factId(
+            "intervention",
+            monitorKey.intervention(runId, open.node, open.attempt, open.seq),
+            deps,
+          ),
+          ...base,
+          node_slug: open.node,
+          attempt: open.attempt,
+          prompt: `A person intervenes in this step: ${open.reason}`,
+          command: several
+            ? `${interventionEndCommand(runId)} --node ${open.node}`
+            : interventionEndCommand(runId),
+          at: iso(quiet + INTERVENTION_QUIET_MS),
+          part: "runs" as const,
+        },
+      ];
+    });
 }
 
 /** A run that completed for a task the engine does not close (`tasks.on_run.mode: ask`, or a source whose `transition` is not `agent`) and that is still open. */
@@ -516,7 +638,8 @@ export async function proposalFacts(
     const view = await deps.host.pipelineProposal(record.name).catch(() => undefined);
     facts.push({
       kind: "proposal",
-      id: factId("proposal", monitorKey.proposal(record.name, record.proposed_at), deps),
+      id: factId("proposal", monitorKey.proposal(record.id), deps),
+      proposal_id: record.id,
       name: record.name,
       proposal: record.kind,
       summary: record.summary,

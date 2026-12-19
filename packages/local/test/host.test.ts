@@ -203,7 +203,7 @@ describe("starting and finding runs", () => {
     const second = await h.start("same task");
     expect(second.reused).toBe(true);
     expect(second.run.runId).toBe(first.run.runId);
-    await first.run.decideHuman("ask", "approved");
+    await first.run.decideHuman({ node: "ask", attempt: 1 }, "approved");
     const third = await h.start("same task");
     expect(third).toMatchObject({ reused: false, terminal: true });
     expect(third.run.runId).toBe(first.run.runId);
@@ -462,7 +462,11 @@ describe("result reports", () => {
 
 describe("extending the host", () => {
   test("a check kind from a plugin brings its own runner", async () => {
-    const registry = defaultRegistry().registerCheck({ kind: "always-no", shape: {} });
+    const registry = defaultRegistry().registerCheck({
+      kind: "always-no",
+      boundTo: "tree",
+      shape: {},
+    });
     const spec = parsePipeline(
       [
         "name: plug",
@@ -493,7 +497,11 @@ describe("extending the host", () => {
   });
 
   test("hp9r_the_journal_of_a_real_run_carries_check_id_and_params_hash", async () => {
-    const registry = defaultRegistry().registerCheck({ kind: "always-no", shape: {} });
+    const registry = defaultRegistry().registerCheck({
+      kind: "always-no",
+      boundTo: "tree",
+      shape: {},
+    });
     const spec = parsePipeline(
       [
         "name: plug",
@@ -531,7 +539,11 @@ describe("extending the host", () => {
   });
 
   test("a check kind with no runner fails clearly instead of hanging", async () => {
-    const registry = defaultRegistry().registerCheck({ kind: "mystery", shape: {} });
+    const registry = defaultRegistry().registerCheck({
+      kind: "mystery",
+      boundTo: "tree",
+      shape: {},
+    });
     const spec = parsePipeline(
       [
         "name: plug",

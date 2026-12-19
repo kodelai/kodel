@@ -304,13 +304,13 @@ describe("t47 a worker in a terminal with the real claude", () => {
       }
 
       // The person decides. The agent goes on by itself, in the same session, to the second gate.
-      const first = await run.decideHuman("first", "approved");
+      const first = await run.decideHuman({ node: "first", attempt: 1 }, "approved");
       expect(first.ok).toBe(true);
       await journalSays(runId, id, "the second gate", (j) => count(j, "gate_waiting") >= 2);
       expect((await adapter.status(id)).state).toBe("running");
       // And again: two gates in a row, the same session both times.
       await sleep(5_000);
-      const second = await run.decideHuman("second", "approved");
+      const second = await run.decideHuman({ node: "second", attempt: 1 }, "approved");
       expect(second.ok).toBe(true);
       const deadline = Date.now() + TURN_TIMEOUT_MS;
       while ((await run.state()).status !== "completed" && Date.now() < deadline) {

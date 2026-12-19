@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { KodelError } from "@kodel-ai/pipeline-core";
-import { PluginProcess } from "../src/plugins/process";
+import { PluginProcess, pluginArea } from "../src/plugins/process";
 import { HOST_SCRIPT, trackerSource, writeMemoryTracker, writePlugin } from "./helpers/plugins";
 
 const dirs: string[] = [];
@@ -255,6 +255,85 @@ export default { setup(host) { host.tasks.provide(new Tracker(host.prefix)); } }
     const e = await failure(work);
     expect(e.message).toContain("cancelled");
     expect(p.alive).toBe(true);
+  });
+});
+
+describe("plugin process: what a plugin writes cannot fill the node", () => {
+  test("papi3_a_line_without_end_is_cut_by_the_node", async () => {
+    const root = writePlugin(
+      join(tmp(), "long"),
+      "long",
+      trackerSource(
+        `process.stdout.write("x".repeat(5 * 1024 * 1024)); process.stdout.write("\\n"); return { tasks: [], truncated: false, problems: [] };`,
+      ),
+    );
+    const { p, logs } = start(root);
+    await p.start();
+    // its stdout goes to the log, cut to the log's line
+    const r = (await p.request("tasks.list", { args: [{}] }, 10_000)) as { tasks: unknown[] };
+    expect(r.tasks).toEqual([]);
+    expect(logs.some((l) => l.length === 4_000)).toBe(true);
+    expect(logs.every((l) => l.length <= 4_000)).toBe(true);
+  });
+
+  test("papi3_a_protocol_line_past_the_limit_ends_the_plugin", async () => {
+    const root = writePlugin(
+      join(tmp(), "flood"),
+      "flood",
+      trackerSource(
+        `const fs = await import("node:fs"); const chunk = Buffer.alloc(64 * 1024, 120); let sent = 0; while (sent < 5 * 1024 * 1024) { try { sent += fs.writeSync(1, chunk); } catch { await new Promise((r) => setTimeout(r, 1)); } } return { tasks: [], truncated: false, problems: [] };`,
+      ),
+    );
+    const { p } = start(root);
+    await p.start();
+    const e = await failure(p.request("tasks.list", { args: [{}] }, 10_000));
+    expect(e.message).toContain("longer than the protocol allows");
+  });
+
+  test("papi3_a_call_cancelled_before_it_goes_out_never_reaches_the_plugin", async () => {
+    const root = await writeMemoryTracker(join(tmp(), "mem"));
+    const { p } = start(root);
+    await p.start();
+    const c = new AbortController();
+    c.abort();
+    const e = await failure(
+      p.request("tasks.create", { args: [{ title: "never" }] }, 5_000, c.signal),
+    );
+    expect(e.message).toContain("cancelled");
+    const r = (await p.request("tasks.list", { args: [{}] }, 5_000)) as { tasks: unknown[] };
+    expect(r.tasks).toEqual([]);
+    expect(p.alive).toBe(true);
+  });
+});
+
+describe("plugin api 2: the area of a process in the sandbox", () => {
+  test("papi3_processes_of_one_plugin_and_project_keep_their_own_code_and_share_the_storage", async () => {
+    const base = tmp();
+    const code = join(base, "src");
+    mkdirSync(code);
+    writeFileSync(join(code, "plugin.mjs"), "export default {};");
+    const hostScript = join(base, "host.js");
+    writeFileSync(hostScript, "// host");
+    const released: string[] = [];
+    const sandbox = { release: async (area: string) => void released.push(area) } as never;
+    const a = await pluginArea({ plugin: "w", project: "p", root: code, hostScript, base });
+    const b = await pluginArea({ plugin: "w", project: "p", root: code, hostScript, base });
+    expect(a.area).toBe(b.area);
+    expect(a.storageDir).toBe(b.storageDir);
+    expect(a.root).not.toBe(b.root);
+    expect(existsSync(join(b.root, "plugin.mjs"))).toBe(true);
+    // the old process ends while the new one runs: its own copy goes, the area and the new copy stay
+    await a.release(sandbox);
+    expect(existsSync(a.root)).toBe(false);
+    expect(existsSync(join(b.root, "plugin.mjs"))).toBe(true);
+    expect(released).toEqual([]);
+    await b.release(sandbox);
+    expect(released).toEqual([b.area]);
+    // a folder of another's, or open to others, is not used
+    chmodSync(join(base, "kodel-plugins"), 0o777);
+    await expect(
+      pluginArea({ plugin: "w", project: "p", root: code, hostScript, base }),
+    ).rejects.toThrow("closed to others");
   });
 });
 

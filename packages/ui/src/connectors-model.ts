@@ -6,6 +6,7 @@ import type {
   ConnectorEntryView,
   ConnectorProbeView,
   NodeConnectorView,
+  PluginPermissionView,
   ProjectConnectorView,
 } from "@kodel-ai/node-client";
 
@@ -190,6 +191,8 @@ export type Tone = "done" | "wait" | "off";
 
 /** A connector of the catalog in a few words, with its tone: what a person scans a list for. */
 export function catalogBadge(c: NodeConnectorView): { tone: Tone; text: string } {
+  // A plugin's tools are trusted with the plugin and turned on in its panel (TASK-Y5R7).
+  if (c.plugin !== undefined) return { tone: "done", text: "Plugin" };
   if (c.approval === undefined) return { tone: "off", text: "Not approved" };
   if (!c.approval.fits) return { tone: "wait", text: "Changed · approve again" };
   if (c.secrets.some((s) => !s.node))
@@ -199,14 +202,22 @@ export function catalogBadge(c: NodeConnectorView): { tone: Tone; text: string }
 
 /** How a connector is reached, on one line: its url, or its command. */
 export function reachLine(c: NodeConnectorView): string {
+  if (c.plugin !== undefined) return `The tools of the plugin ${c.plugin}: turned on in its panel`;
   const t = c.entry.transport;
   return t.kind === "http" ? t.url : t.kind === "plugin" ? t.from : t.command.join(" ");
 }
 
 /** A connector as a project sees it, in a few words, with its tone. */
-export function projectBadge(c: ProjectConnectorView): { tone: Tone; text: string } {
+export function projectBadge(
+  c: ProjectConnectorView,
+  /** The plugin whose one record serves these tools (TASK-Y5R7). */
+  plugin?: string,
+): { tone: Tone; text: string } {
   const f = c.facts;
-  if (f.state === "untrusted") return { tone: "off", text: "Not approved on the node" };
+  // A plugin's tools not turned on here read as untrusted to the project: they are simply off.
+  if (plugin !== undefined && f.grant === undefined) return { tone: "off", text: "Off" };
+  if (f.state === "untrusted")
+    return { tone: "off", text: plugin === undefined ? "Not approved on the node" : "Not trusted" };
   if (f.state === "needs_secret") return { tone: "wait", text: "Needs a secret" };
   if (f.state === "needs_auth") return { tone: "wait", text: "Needs a sign-in" };
   if (f.state === "unavailable") return { tone: "wait", text: "Does not answer" };
@@ -223,3 +234,26 @@ export const missingSecrets = (c: ProjectConnectorView): string[] =>
         .split(/,\s*/)
         .filter((n) => n !== "")
     : [];
+
+/**
+ * What a plugin connector's code may do, as the person approves it: the permission lines of plugin api 2, or for
+ * api 1 the hosts it says it talks to; a plugin that talks to no host says so.
+ */
+export function pluginMayDo(
+  plugin: NonNullable<ConnectorProbeView["plugin"]>,
+): PluginPermissionView[] {
+  const lines: PluginPermissionView[] =
+    plugin.permissions ??
+    plugin.talks_to.map((host) => ({
+      key: `network:${host}`,
+      kind: "network",
+      text: host === "**" ? "Talks to any public host" : `Talks to ${host}`,
+      risk: host === "**" ? "high" : "normal",
+    }));
+  return lines.some((l) => l.kind === "network")
+    ? lines
+    : [
+        { key: "network:none", kind: "network", text: "Talks to no host", risk: "normal" },
+        ...lines,
+      ];
+}

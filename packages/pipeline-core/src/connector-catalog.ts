@@ -15,6 +15,12 @@ import { KodelError } from "./errors";
 import { PLUGIN_VERSION_REF, trustViaSchema } from "./plugins/trust";
 
 export const CONNECTOR_CATALOG_VERSION = 1;
+/**
+ * The version of a catalog the migration of the plugins (TASK-Y5R7, task 6) took a connector of a plugin out of: its
+ * tools are served from the plugin's record now. An older kodel refuses it with "upgrade kodel" instead of losing the
+ * tools of the manager and of the projects without a word. Only a catalog the migration changed is of this version.
+ */
+export const CONNECTOR_CATALOG_RECORD_VERSION = 2;
 export const CONNECTOR_APPROVAL_VERSION = 1;
 export const CONNECTOR_CATALOG_FILE = "catalog.yaml";
 export const MAX_CATALOG_CONNECTORS = 100;
@@ -72,8 +78,9 @@ export const stdioTransportSchema = z
 
 /**
  * A plugin of the node whose `tools` surface is the connector (TASK-YX58, phase 8): its folder on the node (absolute,
- * or `~/…`), or a version of a plugin developed on the node (`plugin:<id>@v<N>`), and its options, checked against its
- * manifest. Its code and its manifest are pinned by the approval.
+ * or `~/…`), a version of a plugin developed on the node (`plugin:<id>@v<N>`), or a plugin kodel ships
+ * (`builtin:<name>`, the GitHub plugin's tools and step), and its options, checked against its manifest. Its code and
+ * its manifest are pinned by the approval.
  */
 export const pluginTransportSchema = z
   .object({
@@ -82,9 +89,17 @@ export const pluginTransportSchema = z
       .string()
       .min(1)
       .max(4_000)
-      .refine((p) => p.startsWith("/") || p.startsWith("~/") || PLUGIN_VERSION_REF.test(p), {
-        message: "a plugin's folder is absolute, or under ~/, or a version: plugin:<id>@v<N>",
-      }),
+      .refine(
+        (p) =>
+          p.startsWith("/") ||
+          p.startsWith("~/") ||
+          PLUGIN_VERSION_REF.test(p) ||
+          /^builtin:[a-z][a-z0-9-]{1,30}$/.test(p),
+        {
+          message:
+            "a plugin's folder is absolute, or under ~/, or a version: plugin:<id>@v<N>, or builtin:<name>",
+        },
+      ),
     options: z.record(z.unknown()).optional(),
   })
   .strict();
@@ -114,7 +129,10 @@ export type CatalogEntry = z.infer<typeof catalogEntrySchema>;
 
 const catalogSchema = z
   .object({
-    version: z.literal(CONNECTOR_CATALOG_VERSION),
+    version: z.union([
+      z.literal(CONNECTOR_CATALOG_VERSION),
+      z.literal(CONNECTOR_CATALOG_RECORD_VERSION),
+    ]),
     connectors: z.record(z.string(), catalogEntrySchema).nullish(),
   })
   .strict();
@@ -151,7 +169,7 @@ export function parseConnectorCatalog(raw: unknown): ConnectorCatalog {
     throw new KodelError("CONFIG_INVALID", "the catalog of connectors is not a mapping");
   }
   const version = (raw as { version?: unknown }).version;
-  if (typeof version === "number" && version > CONNECTOR_CATALOG_VERSION) {
+  if (typeof version === "number" && version > CONNECTOR_CATALOG_RECORD_VERSION) {
     throw new KodelError(
       "CONFIG_INVALID",
       `version ${version}: written by a newer kodel, upgrade kodel`,
@@ -221,6 +239,8 @@ export const connectorToolSchema = z
     description: z.string().max(10_000).optional(),
     input_schema: z.record(z.unknown()),
     read_only: z.boolean().optional(),
+    /** A plugin's tool given only where a pipeline names its plugin (plugin API 2, `explicit`). */
+    explicit: z.boolean().optional(),
   })
   .strict();
 

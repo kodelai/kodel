@@ -53,6 +53,10 @@ replaces (`before`). The versions are under the project's folder of the state ba
   it fails (over the runs of its present definition). Choosing a step opens its window on the right: its prompt or
   command, its checks, where each outcome leads, its limits and its history. A step's reports (`reports`,
   `docs/attachments.md`) are not shown yet; a form changes them in the text as a block list, the skeleton a `|` block.
+- **Stages** (F2): in a pipeline that declares them, each stage is a band behind its steps with its name at the right
+  edge, and the legend names each stage and the roles that own it; a step with an owner of its own says the role on
+  its block. The step's window says its stage and who decides it, and in a draft its form has a **Stage** select and an
+  **Owner** field (empty: the stage's owner). A step added after another is in that step's stage.
 - **YAML** and **History**: the text, and the versions the node keeps, each with what restoring it would change.
 - **Edit** starts a draft. The step's window becomes a form (the prompt, the context, the model, the checks' failing
   values, where each outcome leads, a step added after it or removed) and the YAML an editor; both change one text.
@@ -69,6 +73,71 @@ replaces (`before`). The versions are under the project's folder of the state ba
 - **New pipeline**: designed by the agent (`/kodel-design`, a session of its own), from a template, from a copy of one
   of the project's, or empty; it is a draft until saved.
 - The header of a run's feed names its pipeline as a link to it.
+
+## Stages and owners
+
+A team splits a pipeline between roles (F2): the plan belongs to analysts, the development to developers, QA to
+testers. The pipeline names its owner (`owner`, a role or a list of roles of which any one will do) and its stages
+(`stages`, each with an `id`, a `name` and an `owner`); every node then names its `stage`, and a node may name its own
+`owner` (a review gate a lead decides inside the developers' stage). The format and its rules are in `pipeline_docs`
+(topic `stages`) and in `examples/pipelines/feature.yaml`.
+
+- **Who owns a step**: its own `owner`, else its stage's, else the pipeline's (`ownersOf`). With no `stages` the whole
+  pipeline is one stage, `main`. With no owner anywhere nobody is named, and the host's policy decides.
+- **What the owner of a step does**: decides its gate, answers its questions, deals with its problems, and approves a
+  change of it.
+- **A change of the pipeline names the roles that approve it** (`changeRights`, worked out on the version before, so
+  nobody grants himself a part by naming his role in the text he changes): the stage of each step that changes, is
+  added or removed; the owner of a step with its own `owner` for a change of it, of an edge into or out of it, and of
+  a change that opens a way around it (a gate, or a step with its own owner, that stood in front of a step no longer
+  does); and the pipeline's owner for the structure (the stages, who owns what, a step moved to another stage, an
+  edge between stages, the pipeline's own fields). A change of the pipeline's own owner, and a new pipeline, need the
+  host's right to administer the project besides.
+- A change of a step's stage or owner redoes no work and is no change of its definition (a result keeps it), but it
+  is a change of the pipeline: a run takes it wherever it stands, a finished step included.
+
+A role is an opaque name: the engine never interprets it, the host knows who holds it. On a node every role is the
+person, so nothing here asks a person on a node anything more than before. Kodel Server checks the project roles.
+
+**Where it is checked.** In one place, the decision of the run (`decide`, under the run's lock), so a command, the
+node's API, a dialog and an agent the project lets decide all go through the same check (`checkRoles`). The host puts
+the roles of whoever acted on the event (`Decider.roles`, or `AgentDecision.roles` for an agent that decides for its
+person), or says that its people hold every role (`EngineOptions.personRoles: "all"`, which the node sets). What each
+event needs (`requiredRoles`; every group required, any role of a group enough):
+
+| Event | Roles |
+|---|---|
+| a gate, a question, a skip or a mark to skip, a re-run of results at a gate | the owners of the step (a re-run: of the gate and of each step re-run) |
+| a resume, an intervention | the owners of the step it names, or of the only step that waits or works; else as a stop |
+| an override of a check | the owners of the step of the check, and of the gate it is overridden at when that is another step |
+| a stop after the step, a cancel | the owners of the stages the run is in now, or the pipeline's owner |
+| an acknowledgement of a change outside kodel, a task linked by a person | the pipeline's owner |
+
+A part with no owner named asks nothing. An event that needs a role and names none is refused, as is one whose person
+holds none of the roles: `ROLE_REQUIRED`, with `required_roles` in its details. Whether the pipeline's owner may act
+for any stage is the host's setting (`pipelineOwnerActs` on the event), never the pipeline's text. The journal keeps,
+on the record of the decision, the role the person acted in (`role`, and `roles` when the event needed several
+groups) and `as` (`owner`, or `pipeline_owner_override` when the host's setting let them act); where every role is the person
+(a node) nothing is written.
+
+**Approving a change by groups.** A change of a pipeline, in a run or outside one, is approved group by group: each
+approval is of one group (`GroupApproval`: the group, the role, who, when), and it holds only for the text it approved
+(`base_hash`, the pipeline it was made against, and `change_hash`, the text proposed): another version of the proposal,
+or a pipeline that changed under it, starts the count again (`pendingGroups`, `approvalsOf`, `fullyApproved`). The
+change of a run's pipeline (`pipeline_accepted`) carries the approvals other people gave (`approvals`) and the person
+who accepts (`decider`); the check asks the groups no approval covers yet, plus the right to administer the project
+when the change names another owner of the whole pipeline (`Decider.admin`), and the journal keeps the approvals on the
+`pipeline_accepted` record. A proposal outside a run has an id, new each time (the inbox names it by it), and the node's
+API lists the groups that approve it (`approval` of a proposal). On a node the person holds every role, so one Accept
+approves every group and nothing else changes: a save of the window is never turned into a proposal there.
+
+**Where a person and an agent read who decides.** Where the pipeline names who owns a step, the agent's `waiting`
+answer at its gate, question or pause has `stage` and `roles` and tells the person which role decides it; an item of
+the inbox about it (`manager_inbox`, `kodel monitor`, the node's API) has the same two fields, and its event id does
+not change (the stage is a property of the wait, not its key). The node's API gives a pipeline's `owner`, `stages` and
+`handoffs` (the edges between stages) and each step's `stage` and `owner`; the feed of a run gives each step its
+`stage` and the run its `stages`, and a gate the roles of its owners. Whether the viewer may decide is the host's to
+say (`canDecide`): on a node it always may.
 
 ## Who decides
 

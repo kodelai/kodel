@@ -1,14 +1,20 @@
 /** Reads what the card of a run waiting at a human step shows, and writes the comments a person makes there. */
+
 import type {
   AttachmentInfo,
   GateAttachments,
   JournalRecord,
   NextStep,
   PipelineSpec,
+  RerunProgress,
+  ResultRef,
   ResultReport,
   RunState,
   UsageReport,
 } from "@kodel-ai/pipeline-core";
+import { deciderWords } from "@kodel-ai/pipeline-core";
+import type { CheckItem } from "@kodel-ai/run-feed";
+import { lastReviewRounds, outputRefOf, reviewKey, stepChecks } from "../check-items";
 import { ATTACHMENT_KEY, parseAttachmentKey } from "./attachments";
 import { logLines } from "./load";
 import type {
@@ -32,7 +38,7 @@ import type {
 } from "./session";
 
 type Changes =
-  | { kind: "changes"; files: Record<string, number> }
+  | { kind: "changes"; files: Record<string, number>; note?: string }
   | { kind: "unavailable"; reason: string }
   | { kind: "no_repo" };
 
@@ -57,8 +63,23 @@ export interface GateRun {
   ): Promise<{ text: string; truncated: boolean } | undefined>;
   /** The attachments of the run, on a host that keeps them (T-45). */
   gateAttachments?(node: string): Promise<GateAttachments>;
+  /** What a command or a check of the run printed, by the `output.ref` of its record. */
+  keptOutput?(ref: string): Promise<string | undefined>;
+  /** The rows a reviewer reported in one round of a check judged in rounds (`LocalRun.reviewRows`). */
+  reviewRows?(
+    node: string,
+    attempt: number,
+    index: number,
+    round: number,
+  ): Promise<Record<string, unknown>[] | undefined>;
   /** The commit the run's worktree is at: what an approval of a gate names. */
   head?(): Promise<string | undefined>;
+  /** Whether the results of the run still stand on the files as they are now (`LocalRun.freshness`, TASK-S8RK). */
+  freshness?(): Promise<RunFreshnessFound>;
+  /** The tree of the commit the run is at, as a snapshot takes it (`LocalRun.headTree`, TASK-S8RK). */
+  headTree?(): Promise<string | undefined>;
+  /** The latest re-run at the gate that waits (`LocalRun.rerunProgress`, TASK-S8RK step 3). */
+  rerunProgress?(node?: string): Promise<RerunProgress | undefined>;
   listAttachments?(input?: { name?: string }): Promise<AttachmentInfo[]>;
   readAttachment?(input: {
     name: string;
@@ -75,6 +96,57 @@ export interface GateRun {
     raw: unknown,
     options?: { replace?: boolean },
   ): Promise<Written>;
+}
+
+/** What `GateRun.freshness` finds; the shape of `RunFreshness` of `@kodel-ai/local`. */
+export type RunFreshnessFound =
+  | { state: "no_repo" }
+  | {
+      state: "fresh" | "outdated" | "unknown";
+      tree?: string;
+      outdated: ResultRef[];
+      unknown: ResultRef[];
+    };
+
+/** What a gate says of the freshness of the run's results; nothing without a repository. */
+export function freshnessOf(
+  found: RunFreshnessFound | undefined,
+): Pick<GateDetail, "freshness" | "outdated"> {
+  if (found === undefined || found.state === "no_repo") return {};
+  return {
+    freshness: found.state,
+    outdated: found.outdated.map((r) => ({
+      node: r.node,
+      attempt: r.attempt,
+      ...(r.index === undefined ? {} : { index: r.index }),
+      ...(r.kind === undefined ? {} : { kind: r.kind }),
+      ...(r.check_id === undefined ? {} : { check_id: r.check_id }),
+      bound: r.bound,
+      ...(r.rerunnable === true ? { rerunnable: true as const } : {}),
+      ...(r.durationMs === undefined ? {} : { durationMs: r.durationMs }),
+      ...(r.failed === true ? { failed: true as const } : {}),
+    })),
+  };
+}
+
+/** The latest re-run at a gate as its detail says it; nothing when none ran. */
+export function rerunOf(found: RerunProgress | undefined): Pick<GateDetail, "rerun"> {
+  if (found === undefined) return {};
+  return {
+    rerun: {
+      running: found.running,
+      items: found.items.map((i) => ({
+        node: i.node,
+        ...(i.index === undefined ? {} : { index: i.index }),
+        ...(i.kind === undefined ? {} : { kind: i.kind }),
+        ...(i.check_id === undefined ? {} : { check_id: i.check_id }),
+        status: i.status,
+        ...(i.durationMs === undefined ? {} : { durationMs: i.durationMs }),
+        ...(i.reason === undefined ? {} : { reason: i.reason }),
+        ...(i.othersWrote === true ? { othersWrote: true as const } : {}),
+      })),
+    },
+  };
 }
 
 export interface GateSource {
@@ -164,25 +236,46 @@ async function build(
   const attempt = gate?.attempt ?? active?.attempt ?? 1;
   const since = journal.findLast((r) => r.event === "gate_waiting" && r.node === node)?.ts;
 
-  const [changed, afterGate, comments, reports, said, tokens, spoken, attachments, head] =
-    await Promise.all([
-      run.changesSinceStart().catch((e: unknown) => unavailable(e)),
-      waiting
-        ? run.changesSinceGate(node).catch((e: unknown) => unavailable(e))
-        : { kind: "changes" as const, files: {} },
-      gate ? run.resultsOf(node, attempt).catch(() => undefined) : undefined,
-      readReports(run, journal),
-      waiting ? run.agentReport?.(since ?? state.startedAt).catch(() => undefined) : undefined,
-      run
-        .report?.()
-        .then((r) => tokensOf(r.usage))
-        .catch(() => undefined),
-      run.agentLog?.().catch(() => undefined),
-      readAttachments(run, node).catch(() => undefined),
-      waiting ? run.head?.().catch(() => undefined) : undefined,
-    ]);
+  const [
+    changed,
+    afterGate,
+    comments,
+    reports,
+    said,
+    tokens,
+    spoken,
+    attachments,
+    head,
+    fresh,
+    rerun,
+  ] = await Promise.all([
+    run.changesSinceStart().catch((e: unknown) => unavailable(e)),
+    waiting
+      ? run.changesSinceGate(node).catch((e: unknown) => unavailable(e))
+      : { kind: "changes" as const, files: {} },
+    gate ? run.resultsOf(node, attempt).catch(() => undefined) : undefined,
+    readReports(run, journal),
+    waiting ? run.agentReport?.(since ?? state.startedAt).catch(() => undefined) : undefined,
+    run
+      .report?.()
+      .then((r) => tokensOf(r.usage))
+      .catch(() => undefined),
+    run.agentLog?.().catch(() => undefined),
+    readAttachments(run, node).catch(() => undefined),
+    waiting ? run.head?.().catch(() => undefined) : undefined,
+    waiting ? run.freshness?.().catch(() => undefined) : undefined,
+    waiting ? run.rerunProgress?.(node).catch(() => undefined) : undefined,
+  ]);
   const code = codeOf(spec, journal);
-  const visits = visitsOf(spec, journal, reports, node, gate ? attempt : undefined, now);
+  const uncommitted =
+    waiting !== undefined && head !== undefined
+      ? await uncommittedAt(run, spec, state, node, fresh)
+      : false;
+  const branchesWrote = waiting !== undefined && editedWhileRunning(journal, node, since);
+  const outputs = await readOutputs(run, journal);
+  const reviews = await readReviews(run, journal);
+  const items = stepChecks({ spec, journal, state, now, outputs, reviews });
+  const visits = visitsOf(spec, journal, reports, node, gate ? attempt : undefined, now, items);
   const metrics = metricsOf(visits, state, now, tokens);
   return {
     kind: waiting ? "gate" : "running",
@@ -203,7 +296,68 @@ async function build(
     journal: logLines(journal, now, journal.length),
     ...(head === undefined ? {} : { head }),
     ...(code === undefined ? {} : { code }),
+    ...freshnessOf(fresh),
+    ...rerunOf(rerun),
+    ...(uncommitted ? { uncommitted: true as const } : {}),
+    ...(branchesWrote ? { branchesWrote: true as const } : {}),
+    ...overridesOf(journal),
   };
+}
+
+/** The checks a person overrode in the run (TASK-S8RK, step 4), oldest first: what a final approval goes past. */
+export function overridesOf(journal: readonly JournalRecord[]): Pick<GateDetail, "overrides"> {
+  const overrides: NonNullable<GateDetail["overrides"]> = [];
+  for (const r of journal) {
+    if (r.event !== "check_overridden") continue;
+    if (typeof r.node !== "string" || typeof r.check_id !== "string") continue;
+    overrides.push({
+      node: r.node,
+      ...(typeof r.attempt === "number" ? { attempt: r.attempt } : {}),
+      check_id: r.check_id,
+      ...(typeof r.kind === "string" ? { kind: r.kind } : {}),
+      reason: typeof r.reason === "string" ? r.reason : "",
+      at: r.at === "gate" ? "gate" : "pause",
+      ts: r.ts,
+    });
+  }
+  return overrides.length === 0 ? {} : { overrides };
+}
+
+/**
+ * Whether a gate that approves a commit (a `merge` names it, or a `pr` step of the run ran) waits while the files
+ * hold changes that are not in the commit the run is at (TASK-S8RK, step 2). Unknown says nothing.
+ */
+async function uncommittedAt(
+  run: GateRun,
+  spec: PipelineSpec,
+  state: RunState,
+  node: string,
+  fresh: RunFreshnessFound | undefined,
+): Promise<boolean> {
+  if (run.headTree === undefined || fresh === undefined || fresh.state === "no_repo") return false;
+  if (fresh.tree === undefined) return false;
+  const approvesCommit = spec.nodes.some(
+    (n) =>
+      (n.kind === "merge" && n.params.approval === node) ||
+      (n.kind === "pr" && (state.nodes[n.slug]?.attempt ?? 0) > 0),
+  );
+  if (!approvesCommit) return false;
+  const committed = await run.headTree().catch(() => undefined);
+  return committed !== undefined && committed !== fresh.tree;
+}
+
+/** Whether an edit at the gate changed the files while another branch was at work, since the gate was reached. */
+function editedWhileRunning(
+  journal: JournalRecord[],
+  node: string,
+  since: number | undefined,
+): boolean {
+  return journal.some(
+    (r) =>
+      r.event === "edited_while_running" &&
+      r.gate === node &&
+      (since === undefined || r.ts >= since),
+  );
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -329,12 +483,14 @@ function summarize(found: Changes): ChangeSummary {
   if (found.kind === "no_repo") return found;
   if (found.kind === "unavailable") return found;
   const files = Object.entries(found.files).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  if (files.length === 0) return { kind: "none" };
+  const note = found.note === undefined ? {} : { note: found.note };
+  if (files.length === 0) return { kind: "none", ...note };
   return {
     kind: "files",
     files,
     totalFiles: files.length,
     totalLines: files.reduce((sum, [, lines]) => sum + lines, 0),
+    ...note,
   };
 }
 
@@ -358,6 +514,57 @@ function wordsOf(
   return last?.attempt.summary === undefined
     ? {}
     : { report: { text: last.attempt.summary, ts: 0, from: "journal", step: last.slug } };
+}
+
+/**
+ * What the commands and checks of the latest try of each step printed, by their `output.ref`: the tails their
+ * cards show. An earlier try shows no tail; its full log is read on request.
+ */
+async function readOutputs(run: GateRun, journal: JournalRecord[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const keptOutput = run.keptOutput?.bind(run);
+  if (keptOutput === undefined) return out;
+  const latest = new Map<string, number>();
+  for (const r of journal) {
+    if (typeof r.node === "string" && typeof r.attempt === "number") {
+      latest.set(r.node, Math.max(latest.get(r.node) ?? 0, r.attempt));
+    }
+  }
+  const refs = new Set(
+    journal
+      .filter(
+        (r) =>
+          (r.event === "command_finished" || r.event === "check_finished") &&
+          typeof r.node === "string" &&
+          r.attempt === latest.get(r.node),
+      )
+      .map((r) => outputRefOf(r)?.ref)
+      .filter((ref): ref is string => ref !== undefined),
+  );
+  await Promise.all(
+    [...refs].map(async (ref) => {
+      const text = await keptOutput(ref).catch(() => undefined);
+      if (text !== undefined) out.set(ref, text);
+    }),
+  );
+  return out;
+}
+
+/** What reviewers reported in the last round of each check judged in rounds, by `reviewKey`. */
+async function readReviews(
+  run: GateRun,
+  journal: JournalRecord[],
+): Promise<Map<string, Record<string, unknown>[]>> {
+  const out = new Map<string, Record<string, unknown>[]>();
+  const reviewRows = run.reviewRows?.bind(run);
+  if (reviewRows === undefined) return out;
+  await Promise.all(
+    lastReviewRounds(journal).map(async (r) => {
+      const rows = await reviewRows(r.node, r.attempt, r.index, r.round).catch(() => undefined);
+      if (rows !== undefined) out.set(reviewKey(r.node, r.attempt, r.index, r.round), rows);
+    }),
+  );
+  return out;
 }
 
 /** Every result report a step handed in, by `node:attempt`. */
@@ -389,6 +596,8 @@ function visitsOf(
   /** The try of a human step the run waits at; nothing for a run that is going on. */
   waitingAt: number | undefined,
   now: number,
+  /** The checks of each try as its card shows them, by `<step>:<try>`. */
+  items?: ReadonlyMap<string, CheckItem[]>,
 ): Visit[] {
   const tries = new Map<string, Open>();
   const order: { slug: string; n: number; rework: boolean }[] = [];
@@ -443,6 +652,7 @@ function visitsOf(
         a.decision = {
           decision: String(r.decision ?? ""),
           ...(typeof r.reason === "string" && r.reason !== "" ? { reason: r.reason } : {}),
+          by: deciderWords(r),
         };
         break;
       case "node_finished":
@@ -477,7 +687,8 @@ function visitsOf(
   const visits: Visit[] = order.map(({ slug, n, rework }) => {
     const open = tries.get(keyOf(slug, n)) as Open;
     const report = reports.get(keyOf(slug, n));
-    const attempt = finish(open);
+    const listed = items?.get(keyOf(slug, n));
+    const attempt = listed?.length ? { ...finish(open), items: listed } : finish(open);
     const withReport = report ? { ...attempt, review: report } : attempt;
     const waiting =
       waitingAt !== undefined && slug === start && n === waitingAt && attempt.ok === undefined;

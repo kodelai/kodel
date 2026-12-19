@@ -7,9 +7,10 @@
 import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, join, posix, relative, sep } from "node:path";
+import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { KodelError } from "@kodel-ai/pipeline-core";
 import { MANIFEST_FILE, type PluginManifest, parseManifest } from "@kodel-ai/pipeline-core/plugins";
+import { bundledPluginsDir } from "./bundled";
 
 export const TREE_LIMITS = { files: 2_000, bytes: 50 * 1024 * 1024 } as const;
 
@@ -141,7 +142,11 @@ const SPECIFIERS = [
  * of it. A plugin bundles what it uses. This reads the text, so an import built at run time is not
  * seen; the permission model of the plugin process is the fence for that one.
  */
-export async function importsLeavingTree(root: string, tree: PluginTree): Promise<string[]> {
+export async function importsLeavingTree(
+  root: string,
+  tree: PluginTree,
+  o: { api?: number } = {},
+): Promise<string[]> {
   const out: string[] = [];
   for (const f of tree.files) {
     if (!CODE_FILE.test(f.path)) continue;
@@ -152,6 +157,8 @@ export async function importsLeavingTree(root: string, tree: PluginTree): Promis
       for (const m of text.matchAll(re)) {
         const spec = m[1] as string;
         if (spec.startsWith("node:")) continue;
+        // The host of api 2 answers this import itself (part 3 of the plugin api); nothing is read for it.
+        if (o.api === 2 && spec === "@kodel-ai/plugin-api") continue;
         if (spec.startsWith("./") || spec.startsWith("../")) {
           const target = posix.normalize(posix.join(posix.dirname(f.path), spec));
           if (target.startsWith("../") || target === "..")
@@ -205,7 +212,8 @@ async function readManifest(root: string, expectedId: string | undefined): Promi
 export async function inspectPlugin(root: string, expectedId?: string): Promise<InspectedPlugin> {
   const manifestBytes = await readManifest(root, expectedId);
   const manifestText = manifestBytes.toString("utf8");
-  const manifest = parseManifest(manifestText);
+  // A plugin kodel ships may keep an id kodel keeps for itself (`github`): only its own folder of plugins says so.
+  const manifest = parseManifest(manifestText, { bundled: isBundledFolder(root) });
   if (expectedId !== undefined && manifest.id !== expectedId) {
     throw invalid(expectedId, [
       `the manifest's id is "${manifest.id}", the source names "${expectedId}"`,
@@ -225,9 +233,14 @@ export async function inspectPlugin(root: string, expectedId?: string): Promise<
   if (!tree.files.some((f) => f.path === manifest.entry)) {
     throw invalid(manifest.id, [`the entry ${manifest.entry} is not in the folder`]);
   }
-  const leaving = await importsLeavingTree(root, tree);
+  const leaving = await importsLeavingTree(root, tree, { api: manifest.api });
   if (leaving.length > 0) throw invalid(manifest.id, leaving);
   return { root, manifest, manifestText, tree };
+}
+
+/** Whether a folder is one of the plugins kodel ships (`bundledPluginsDir`): a direct child of that folder. */
+export function isBundledFolder(root: string): boolean {
+  return dirname(resolve(root)) === resolve(bundledPluginsDir());
 }
 
 const changedWhileRead = (path: string) =>

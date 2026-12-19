@@ -2,6 +2,8 @@
 
 Build the pipeline from what the project already does, not from a template. Read (docs:pipeline-spec)
 for the syntax, (docs:checks) for what decides a step and (docs:examples) for complete pipelines.
+When a team splits the work between roles (analysts, developers, testers), give the pipeline stages
+and owners: (docs:stages). Ask which roles the team has; never invent one.
 
 ## 1. Ask how much to ask
 

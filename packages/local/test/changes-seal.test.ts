@@ -196,6 +196,7 @@ describe("a kind of node other than `agent`", () => {
       allowsChecks: true,
       requiresRoutes: false,
       automaticFailures: true,
+      skippable: true,
       labels: () => ({ success: ["passed"], failure: [] }),
       begin: (params, render) => ({ needs: "agent", prompt: render(String(params.prompt)) }),
     };

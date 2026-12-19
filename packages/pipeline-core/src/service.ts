@@ -43,7 +43,7 @@ import { pipelineStepTexts } from "./pipeline-edit";
 import { type Question, validateMessage, validateQuestions } from "./questions";
 import { defaultRegistry, Registry } from "./registry";
 import { renderTemplate } from "./render";
-import type { AgentDecision, DecidedVia, Decision, FindingReply, RunState } from "./run";
+import type { AgentDecision, Decider, Decision, FindingReply, RunState } from "./run";
 import { HOST_TURN_OVER_HINT, hostTurnOver } from "./serve/drive";
 import { runSlug, validateTitle } from "./slug";
 import type { ExecutorRole } from "./tool-roles";
@@ -86,6 +86,8 @@ export type ProposeOutcome =
 
 /** What a person is told about a pipeline the agent proposed outside a run. */
 export interface PipelineProposalInfo {
+  /** The proposal's id (F2): new each time; the inbox names it by this. */
+  id: string;
   name: string;
   /** `new`: no such pipeline. `change`: the pipeline of that name exists and this differs from it. */
   kind: "new" | "change";
@@ -215,7 +217,7 @@ export interface RunHandle {
     reply?: string;
     answers: { question: string; option?: string; other?: string }[];
     byAgent?: AgentDecision;
-    source?: DecidedVia;
+    source?: Decider;
   }): Promise<Decision>;
   /** `replace` starts the stored report over instead of adding the rows to it. */
   reportResult(
@@ -333,9 +335,42 @@ export interface PipelineFileSource {
   chosen: boolean;
 }
 
+/**
+ * What a host offers to the agent of a run beyond the steps themselves. A tool of a capability the host does not offer
+ * is not served, so an agent never sees a tool the host would refuse. Each is offered unless the host says `false`.
+ */
+export interface HostCapabilities {
+  /** Workers take the steps of a fork (`pipeline_take_step`); without it the host works open steps one by one. */
+  workers?: boolean;
+  /** Steps record results: findings, a person's comments (`pipeline_report_result`). */
+  results?: boolean;
+  /** The agent proposes pipelines and plugins for a person to accept (`pipeline_propose_change`, `pipeline_propose_plugin`). */
+  proposals?: boolean;
+  /** The plan of a pipeline is shown before a start (`pipeline_plan`). */
+  plan?: boolean;
+}
+
+/** The tools of each capability. */
+export const CAPABILITY_TOOLS: Readonly<Record<keyof HostCapabilities, readonly string[]>> = {
+  workers: ["pipeline_take_step"],
+  results: ["pipeline_report_result"],
+  proposals: ["pipeline_propose_change", "pipeline_propose_plugin"],
+  plan: ["pipeline_plan"],
+};
+
+/** The tools a host with these capabilities does not offer. */
+export function withheldTools(capabilities: HostCapabilities | undefined): string[] {
+  if (capabilities === undefined) return [];
+  return (Object.keys(CAPABILITY_TOOLS) as (keyof HostCapabilities)[]).flatMap((key) =>
+    capabilities[key] === false ? CAPABILITY_TOOLS[key] : [],
+  );
+}
+
 export interface PipelineHost extends HistoryHost {
   /** The runs of this host keep attachments (T-45): the tools and the check kind are offered. */
   readonly attachments?: boolean;
+  /** What else the host offers to an agent (`HostCapabilities`); absent, everything. */
+  readonly capabilities?: HostCapabilities;
   /** The runs of this host reach the code host of their repository: the agent's CI tools are offered. */
   readonly code?: boolean;
   /** The node and check kinds of this host, when it has more than the built-in ones. */
@@ -437,6 +472,10 @@ async function guarded(work: () => Promise<ToolResult>): Promise<ToolResult> {
   }
 }
 
+/** What a hand-in of a step that is already closed is told, in place of an error. */
+export const ALREADY_CLOSED_NOTE =
+  "This step was already closed and passed (the engine's own checks closed it, or an earlier call did); this call " +
+  "changed nothing. Do not hand it in again: go on as `next` says.";
 const NO_ATTACHMENTS = failure("INVALID_ARGUMENTS", "this server keeps no attachments");
 const NO_PORTS: ToolResult = {
   ok: false,
@@ -1158,6 +1197,10 @@ export class PipelineService {
         ok: true,
         advanced: decision.noop !== true && node?.status === "passed",
         outcome: node?.outcome ?? null,
+        // Not an error for the agent: the step it hands in is closed, by the engine's own checks or an earlier call.
+        ...(decision.noop === true && node?.status === "passed"
+          ? { already_closed: { note: ALREADY_CLOSED_NOTE } }
+          : {}),
         ...(checkFailed && failed
           ? { failed_check: { kind: failed.source.slice("check:".length), reason: failed.reason } }
           : {}),

@@ -245,7 +245,13 @@ describe("ghcode: the run of pr, ci and merge", () => {
     );
     run.send(done("impl"));
     expect(run.at()).toEqual(["approve#1"]);
-    run.send({ type: "human_decided", node: "approve", decision: "approved", head: HEAD_A });
+    run.send({
+      type: "human_decided",
+      node: "approve",
+      attempt: 1,
+      decision: "approved",
+      head: HEAD_A,
+    });
     expect(run.state.nodes.approve?.approvedHead).toBe(HEAD_A);
     const merge = run.issued.find((e) => e.op === "merge");
     expect(merge?.params).toEqual({ method: "rebase", ready: true, approved_head: HEAD_A });
@@ -270,7 +276,13 @@ describe("ghcode: the run of pr, ci and merge", () => {
       passed: false,
     });
     // a new approval of the new head: the next merge carries it
-    run.send({ type: "human_decided", node: "approve", decision: "approved", head: HEAD_B });
+    run.send({
+      type: "human_decided",
+      node: "approve",
+      attempt: 2,
+      decision: "approved",
+      head: HEAD_B,
+    });
     const second = run.issued.filter((e) => e.op === "merge")[1];
     expect(second?.params.approved_head).toBe(HEAD_B);
     run.send({
@@ -291,7 +303,7 @@ describe("ghcode: the run of pr, ci and merge", () => {
         : { outcome: e.op === "ci" ? "all_passed" : "passed", passed: true },
     );
     run.send(done("impl"));
-    run.send({ type: "human_decided", node: "approve", decision: "approved" });
+    run.send({ type: "human_decided", node: "approve", attempt: 1, decision: "approved" });
     const merge = run.issued.find((e) => e.op === "merge");
     expect(merge?.params).toEqual({ method: "rebase", ready: true });
   });
@@ -303,7 +315,13 @@ describe("ghcode: the run of pr, ci and merge", () => {
     }));
     run.send(done("impl"));
     expect(() =>
-      run.send({ type: "human_decided", node: "approve", decision: "approved", head: "HEAD" }),
+      run.send({
+        type: "human_decided",
+        node: "approve",
+        attempt: 1,
+        decision: "approved",
+        head: "HEAD",
+      }),
     ).toThrow("40 lowercase hexadecimal digits");
   });
 });

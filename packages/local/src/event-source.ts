@@ -17,6 +17,7 @@ import {
   type CursorDecoded,
   decodeMonitorCursor,
   encodeCursorBase,
+  factId,
   MONITOR_LIMITS,
   type MonitorFact,
   type MonitorHash,
@@ -27,6 +28,7 @@ import {
   type MonitorSnapshot,
   type MonitorUnpack,
   monitorEvents,
+  monitorKey,
   type RunState,
   type RunTaskLink,
   runIdTime,
@@ -194,11 +196,23 @@ export interface EventSourceDeps {
    * consumer is told so once (`not_watching config`).
    */
   stalledOff?: string;
+  /**
+   * The build of kodel that serves the project, asked at each look: a live agent started by another one is
+   * `worker_outdated` (F35). Nothing, or `undefined`, compares nothing.
+   */
+  build?: () => Promise<string | undefined>;
   now?: () => number;
   /** The pause before a confirming read. */
   sleep?: (ms: number) => Promise<void>;
   /** The folders to take file-system hints from; without it `hints()` watches nothing. */
   watch?: Omit<EventHintsOptions, "onHint" | "onOff" | "now">;
+  /**
+   * The proposals of settings that wait for the person (TASK-9W9E): this project's and the node's. A node's
+   * proposal is listed in each of its projects with the same id, so a watch that handled it skips it.
+   */
+  settingsProposals?: () => Promise<
+    readonly { id: string; title: string; scope: string; project?: string; proposed_at: number }[]
+  >;
 }
 
 /** A fact a look saw and does not vouch for yet. The inbox lists it; a watch waits. */
@@ -467,6 +481,7 @@ export function createEventSource(deps: EventSourceDeps): EventSource {
         });
       }
       const daemon = await deps.daemon?.(at).catch(() => undefined);
+      const build = await deps.build?.().catch(() => undefined);
       const found = agentFacts(views, {
         sha256: hash.sha256,
         now: at,
@@ -474,6 +489,7 @@ export function createEventSource(deps: EventSourceDeps): EventSource {
         ...(daemon === undefined ? {} : { daemon }),
         quietFrom,
         processesVisible: deps.agents.processesVisible(),
+        ...(build === undefined ? {} : { build }),
       });
       const off = found.off?.detail ?? blind;
       return {
@@ -668,6 +684,20 @@ export function createEventSource(deps: EventSourceDeps): EventSource {
     if (full) {
       try {
         proposals = { facts: await proposalFacts(facts) };
+        for (const p of (await deps.settingsProposals?.().catch(() => undefined)) ?? []) {
+          proposals.facts.push({
+            kind: "settings_proposal",
+            id: factId("settings_proposal", monitorKey.settings_proposal(p.id), facts),
+            proposal: p.id,
+            title: p.title,
+            scope: p.scope,
+            ...(p.project === undefined ? {} : { project: p.project }),
+            command:
+              "the person accepts or discards it in kodel's window: its card, or Settings › Proposals",
+            at: iso(p.proposed_at),
+            part: "runs",
+          });
+        }
       } catch (error) {
         proposals = { facts: proposals.facts, off: errorOf(error).message };
       }

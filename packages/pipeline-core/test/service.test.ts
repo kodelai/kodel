@@ -4,6 +4,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
+  ALREADY_CLOSED_NOTE,
   type Decision,
   decide,
   type Effect,
@@ -450,7 +451,12 @@ describe("starting a run", () => {
     const first = asOk(await svc.start({ task: "t" }));
     const run = host.runs.get(first.run_id as string) as FakeRun;
     await run.completeStep("plan", 1);
-    await run.send({ type: "human_decided", node: "plan-approval", decision: "approved" });
+    await run.send({
+      type: "human_decided",
+      node: "plan-approval",
+      attempt: 1,
+      decision: "approved",
+    });
     await run.completeStep("impl", 1);
     await run.completeStep("review", 1).catch(() => undefined);
     await run.send({ type: "cancel" });
@@ -531,6 +537,34 @@ describe("driving a run", () => {
     expect(asOk(await svc.completeStep(args)).advanced).toBe(false);
   });
 
+  test("f14_hand_in_of_a_step_closed_with_the_run_says_it_is_closed", async () => {
+    // The engine closed the last step on its own checks while the agent was in its turn: the run is over when the
+    // agent hands the step in. That is the harmless repeat, said plainly, not NODE_NOT_RUNNING.
+    const { svc } = service([other]);
+    const { run_id } = asOk(await svc.start({ task: "t", pipeline: "other" }));
+    const args = { run_id: run_id as string, node_slug: "a", attempt: 1 };
+    expect(asOk(await svc.completeStep(args)).advanced).toBe(true);
+    const again = asOk(await svc.completeStep({ ...args, summary: "opened the PR" }));
+    expect(again.advanced).toBe(false);
+    expect(again.outcome).toBe("passed");
+    expect(again.already_closed).toEqual({ note: ALREADY_CLOSED_NOTE });
+    expect(again.next).toMatchObject({ done: expect.anything() });
+    // Another ending than the step got, or an attempt it never had, is still refused.
+    expect(await svc.completeStep({ ...args, outcome: "nothing_to_change" })).toMatchObject({
+      code: "NODE_NOT_RUNNING",
+    });
+    expect(await svc.completeStep({ ...args, attempt: 2 })).toMatchObject({
+      code: "NODE_NOT_RUNNING",
+    });
+    // A run canceled after the step passed is not a completed one: the late hand-in hears so.
+    const f = service();
+    const started = asOk(await f.svc.start({ task: "t" }));
+    const plan = { run_id: started.run_id as string, node_slug: "plan", attempt: 1 };
+    expect(asOk(await f.svc.completeStep(plan)).advanced).toBe(true);
+    await (f.host.runs.get(plan.run_id) as FakeRun).send({ type: "cancel" });
+    expect(await f.svc.completeStep(plan)).toMatchObject({ code: "NODE_NOT_RUNNING" });
+  });
+
   test("the engine's refusals come back as codes, not exceptions", async () => {
     const { svc } = service();
     const { run_id } = asOk(await svc.start({ task: "t" }));
@@ -554,7 +588,12 @@ describe("driving a run", () => {
     const { run_id } = asOk(await svc.start({ task: "t" }));
     const run = host.runs.get(run_id as string) as FakeRun;
     await run.completeStep("plan", 1);
-    await run.send({ type: "human_decided", node: "plan-approval", decision: "approved" });
+    await run.send({
+      type: "human_decided",
+      node: "plan-approval",
+      attempt: 1,
+      decision: "approved",
+    });
     await run.completeStep("impl", 1);
     const base = {
       run_id: run_id as string,

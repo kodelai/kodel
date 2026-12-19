@@ -71,6 +71,18 @@ export interface ServeConfig {
 
 /** What `no_rule` says before the node has looked at the pipelines. */
 export const NO_START_RULE = "no serve.start rule in .kodel/config.yaml";
+/** Why a project whose `start` is `[]` starts nothing on its own. */
+export const START_EMPTY = "serve.start is [] in .kodel/config.yaml: tasks are started by hand";
+const SEVERAL_NO_RULE = "pipelines and no serve.start rule";
+
+/**
+ * Whether a project starts nothing because of its `serve.start` rules (none written, `[]`, several pipelines and no
+ * rule): what the window's editor of the rules fixes, and not a problem of a rule's engine or of the environment.
+ */
+export const isNoStartRule = (why: string): boolean =>
+  why.startsWith(NO_START_RULE) ||
+  why.startsWith(START_EMPTY) ||
+  new RegExp(`^\\d+ ${SEVERAL_NO_RULE}\\b`).test(why);
 
 /**
  * The rules of a block that writes no `start`: a project with one pipeline starts its ready tasks with it (the
@@ -89,7 +101,7 @@ export function withDefaultRules(serve: ServeConfig, pipelines: readonly string[
     no_rule:
       pipelines.length === 0
         ? "no pipeline loads, so no task can start"
-        : `${pipelines.length} pipelines and no serve.start rule: write in serve.start of .kodel/config.yaml which pipeline starts a task`,
+        : `${pipelines.length} ${SEVERAL_NO_RULE}: write in serve.start of .kodel/config.yaml which pipeline starts a task`,
   };
 }
 

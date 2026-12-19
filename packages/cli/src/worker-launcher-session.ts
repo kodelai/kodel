@@ -38,6 +38,7 @@ import type {
 } from "@kodel-ai/pipeline-core";
 import {
   agentProblem,
+  BUILD_TEXT_PATTERN,
   effortProblem,
   isLocalSessionId,
   type RedactRule,
@@ -161,7 +162,7 @@ export interface SessionLauncherDeps {
    * block), and then nothing is spawned: a worker whose server would not start has no kodel tool.
    */
   servedTools: readonly string[] | (() => Promise<readonly string[]>);
-  /** The connectors' tools of the project (`<connector>__<tool>`), approved and granted (TASK-YX58). */
+  /** The tools of the project's plugins and connectors (`<plugin>__<tool>`, `mcp_<id>__<tool>`), approved and granted (TASK-YX58). */
   connectorTools?: () => Promise<readonly string[]>;
   /** Finds a program on PATH. */
   which: (name: string) => Promise<string | undefined>;
@@ -261,6 +262,9 @@ export function parseEntry(raw: unknown): SessionListEntry | undefined {
   if (raw.status.childAlive === true) status.childAlive = true;
   if (typeof raw.status.since === "number") status.since = raw.status.since;
   if (typeof raw.status.lastOutputAt === "number") status.lastOutputAt = raw.status.lastOutputAt;
+  if (typeof raw.status.build === "string" && BUILD_TEXT_PATTERN.test(raw.status.build)) {
+    status.build = raw.status.build;
+  }
   if (
     raw.status.group === "unread" ||
     raw.status.group === "stranger" ||
@@ -411,6 +415,7 @@ export function workerStatusOf(
       ? { hostDriven: true as const }
       : {}),
     ...(!unknown && entry.agent?.effort !== undefined ? { effort: entry.agent.effort } : {}),
+    ...(unknown || entry.status.build === undefined ? {} : { build: entry.status.build }),
   };
 }
 

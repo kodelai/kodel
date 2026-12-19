@@ -11,7 +11,11 @@
     "./mcp": "./src/mcp/index.ts",
     "./node": "./src/node/index.ts",
     "./plugins": "./src/plugins/index.ts",
+    "./plugins/author": "./src/plugins/author-index.ts",
+    "./registry": "./src/plugin-registry/index.ts",
     "./serve": "./src/serve/index.ts",
+    "./settings": "./src/settings/index.ts",
+    "./settings/topics": "./src/settings/topics.ts",
     "./queue": "./src/queue/index.ts"
   },
   "dependencies": {

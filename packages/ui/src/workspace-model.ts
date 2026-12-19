@@ -26,8 +26,11 @@ export type WsRoute =
   | { kind: "pipeline"; project: string; name: string }
   | { kind: "pipeline-new"; project?: string }
   | { kind: "proposal"; project: string; name: string }
-  /** The plugins developed on the node; one of them, at one of its conversations or at the latest. */
-  | { kind: "plugins"; proposal?: string }
+  /**
+   * Plugins: the catalog (Browse) or the plugins developed on the node (Develop), New plugin filled from an agent's
+   * proposal; one plugin developed on the node, at one of its conversations or at the latest.
+   */
+  | { kind: "plugins"; tab?: PluginsTab; proposal?: string }
   | { kind: "plugin"; id: string; session?: string };
 
 /** Where an address leads: a place in the centre, or a task or a run's panel to open on the right. */
@@ -44,8 +47,16 @@ export const pipelineHash = (project: string, name: string): string =>
 export const proposalHash = (project: string, name: string): string =>
   `#/proposal/${encodeURIComponent(project)}/${encodeURIComponent(name)}`;
 
-/** The address of the plugins developed on the node. */
-export const pluginsHash = (): string => "#/plugins";
+/** The tabs of Plugins, with their titles. Installed comes with installing from the catalog (TASK-Y5R7). */
+export type PluginsTab = "browse" | "develop";
+export const PLUGINS_TABS: readonly (readonly [PluginsTab, string])[] = [
+  ["browse", "Browse"],
+  ["develop", "Develop"],
+];
+
+/** The address of Plugins, at one of its tabs (Browse without one). */
+export const pluginsHash = (tab?: PluginsTab): string =>
+  tab === undefined ? "#/plugins" : `#/plugins/${tab}`;
 
 /** The address of the Plugins window with New plugin filled from an agent's proposal. */
 export const pluginProposalHash = (proposal: string): string =>
@@ -134,6 +145,8 @@ export function targetOf(hash: string): WsTarget {
   }
   if (hash === "#/pipelines") return { route: { kind: "pipelines" } };
   if (hash === "#/plugins") return { route: { kind: "plugins" } };
+  const tab = /^#\/plugins\/(browse|develop)$/.exec(hash)?.[1];
+  if (tab === "browse" || tab === "develop") return { route: { kind: "plugins", tab } };
   const fromProposal = /^#\/plugins\/proposal\/([^/]+)$/.exec(hash);
   if (fromProposal?.[1]) {
     const proposal = decode(fromProposal[1]);
@@ -224,7 +237,9 @@ export function hashOf(route: WsRoute): string {
         ? "#/pipeline-new"
         : `#/pipeline-new/${encodeURIComponent(route.project)}`;
     case "plugins":
-      return route.proposal === undefined ? pluginsHash() : pluginProposalHash(route.proposal);
+      return route.proposal === undefined
+        ? pluginsHash(route.tab)
+        : pluginProposalHash(route.proposal);
     case "plugin":
       return pluginHash(route.id, route.session);
   }
@@ -424,7 +439,18 @@ export function runStateText(s: Session): string {
  * whose id is `run:<id>` or `session:<wid>`. With its project: two projects may each have a task of the same key.
  */
 export interface WinRef {
-  kind: "task" | "run" | "file" | "step" | "workspace" | "files" | "history" | "wfile";
+  kind:
+    | "task"
+    | "run"
+    | "file"
+    | "step"
+    | "workspace"
+    | "files"
+    | "history"
+    | "wfile"
+    | "plugin"
+    /** A plugin of the catalog (TASK-Y5R7), by its id: the node's, no project. */
+    | "catalog-plugin";
   id: string;
   project?: string;
 }
@@ -513,6 +539,26 @@ export function windowOf(target: WsTarget): WinRef | undefined {
 }
 
 /**
+ * The runs of a task as its source lists them, and after them the runs of the node's stream tied to it that the
+ * source does not list yet: a task's tracker (GitHub) learns of a run later than the node, and until then the card
+ * offered Start for a task autostart had already begun (F34).
+ */
+export function withStreamedRuns(
+  runs: readonly string[],
+  taskKey: string,
+  sessions: readonly Session[] | undefined,
+): string[] {
+  const mine = (sessions ?? []).filter((s) => s.taskKey === taskKey);
+  // An open run is the latest one, listed or not: a task has one open run at most, and a tracker may have missed
+  // an earlier run that finished (F34).
+  const open = new Set(
+    mine.filter((s) => s.status === "running" || s.status === "waiting").map((s) => s.id),
+  );
+  const unlisted = mine.filter((s) => !runs.includes(s.id) && !open.has(s.id)).map((s) => s.id);
+  return [...runs.filter((r) => !open.has(r)), ...unlisted, ...open];
+}
+
+/**
  * The runs of a task as its window shows them: the latest, which its Open leads to, and the earlier ones, folded into
  * one line that says how they ended. A task keeps its runs oldest first.
  */
@@ -550,6 +596,9 @@ export function systemCommentOf(c: { text: string; by?: string }): string | unde
 export const settingsHash = (project: string, section?: string): string =>
   `#/settings/${encodeURIComponent(project)}${section === undefined ? "" : `/${section}`}`;
 
+/** The address of a section of the node's settings. */
+export const nodeSettingsHash = (section: string): string => `#/node/${section}`;
+
 /** Whether a run's title is a slug of its branch (`percent-coupons-lose-a-cent-on-multi-lin`), not words. */
 export const isSlugTitle = (title: string): boolean =>
   /^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(title.trim());
@@ -565,15 +614,25 @@ export function slugTaskProjects(work: readonly WorkEntry[]): string[] {
   ].sort();
 }
 
-/** The words a work entry is listed with: its task's title when the run's own is a slug and the task is known. */
+/**
+ * The words a run is shown with (F22): a run of a task whose own title is a slug of its branch is headed by the task's
+ * title, as the project lists it now, else as the run was given it; any other run by its own title.
+ */
+export function runTitleOf(
+  run: Pick<Session, "title" | "taskKey" | "taskTitle">,
+  tasks?: readonly { key: string; title: string }[],
+): string {
+  if (run.taskKey === undefined || !isSlugTitle(run.title)) return run.title;
+  const listed = tasks?.find((t) => t.key === run.taskKey)?.title.trim();
+  return listed || run.taskTitle?.trim() || run.title;
+}
+
+/** The words a work entry is listed with: its task's title when the run's own is a slug. */
 export function workTitle(
   entry: WorkEntry,
   tasks: ReadonlyMap<string, readonly { key: string; title: string }[] | undefined>,
 ): string {
-  const { run, project } = entry;
-  if (run.taskKey === undefined || !isSlugTitle(run.title)) return run.title;
-  const task = tasks.get(project)?.find((t) => t.key === run.taskKey);
-  return task?.title.trim() || run.title;
+  return runTitleOf(entry.run, tasks.get(entry.project));
 }
 
 /**

@@ -26,12 +26,15 @@ import type {
   PipelineView,
 } from "@kodel-ai/node-client";
 import {
+  changeRights,
   diffNodes,
   editPipelineText,
+  handoffsOf,
   KodelError,
   labelsOf,
   type PipelineSpec,
   parsePipeline,
+  stagesOf,
   validatePipeline,
 } from "@kodel-ai/pipeline-core";
 import { createStatsLoader } from "../tui/stats-load";
@@ -49,7 +52,9 @@ export interface WebPipelines {
   accept(name: string, hash: string): Promise<{ ok: true } | { ok: false; message: string }>;
   discard(name: string): Promise<boolean>;
   /** The proposals that wait, with the hash an accept sends back: what the node's stream compares. */
-  proposals(): Promise<{ name: string; kind: "new" | "change"; hash: string; at: number }[]>;
+  proposals(): Promise<
+    { id: string; name: string; kind: "new" | "change"; hash: string; at: number }[]
+  >;
 }
 
 const OVER = new Set(["completed", "failed", "canceled"]);
@@ -103,9 +108,18 @@ export function specView(
         on_fail: node.on_fail,
         ...(node.join === undefined ? {} : { join: node.join }),
         emits: { success: [...new Set(labels.success)], failure: [...new Set(labels.failure)] },
+        ...(node.stage === undefined ? {} : { stage: node.stage }),
+        ...(node.owner === undefined ? {} : { owner: node.owner }),
       };
     }),
     edges: spec.edges.map((e) => ({ from: e.from, to: e.to, when: e.when })),
+    ...(spec.owner === undefined ? {} : { owner: spec.owner }),
+    ...(spec.stages === undefined
+      ? {}
+      : {
+          stages: stagesOf(spec),
+          handoffs: handoffsOf(spec).map((e) => ({ from: e.from, to: e.to, when: e.when })),
+        }),
   };
 }
 
@@ -183,6 +197,9 @@ export function webPipelines(host: LocalPipelineHost): WebPipelines {
           failed: n.failed,
           median_s: Math.round(n.seconds.median),
           ...(n.failures[0] === undefined ? {} : { top_failure: n.failures[0].reason }),
+          ...(n.overridden > 0 ? { overridden: n.overridden } : {}),
+          ...(n.skipped > 0 ? { skipped: n.skipped } : {}),
+          ...(n.gateTurns === undefined ? {} : { gate_turns: n.gateTurns }),
         })),
       };
     } catch {
@@ -194,6 +211,7 @@ export function webPipelines(host: LocalPipelineHost): WebPipelines {
     async proposals() {
       // A read that fails throws: the stream then skips its tick rather than say every proposal went away.
       return ((await host.pipelineProposals()) ?? []).map((p) => ({
+        id: p.id,
         name: p.name,
         kind: p.kind,
         hash: hashSource(p.yaml),
@@ -232,6 +250,7 @@ export function webPipelines(host: LocalPipelineHost): WebPipelines {
         pipelines: views,
         problems: problems.map((p) => ({ file: p.file, message: p.message })),
         proposals: proposals.map((p) => ({
+          id: p.id,
           name: p.name,
           kind: p.kind,
           summary: p.summary,
@@ -335,11 +354,17 @@ export function webPipelines(host: LocalPipelineHost): WebPipelines {
           spec = undefined;
         }
       }
+      const approval =
+        spec === undefined ? undefined : changeRights(view.current, spec, host.registry);
       return {
+        id: view.record.id,
         name: view.record.name,
         kind: view.record.kind,
         summary: view.record.summary,
         at: view.record.proposed_at,
+        ...(approval === undefined
+          ? {}
+          : { approval: { groups: approval.groups, admin: approval.admin } }),
         yaml: view.record.yaml,
         ...(base === undefined ? {} : { base_yaml: base }),
         hash: view.hash,

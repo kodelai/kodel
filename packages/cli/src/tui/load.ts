@@ -5,6 +5,7 @@ import {
   ENGINE_OPTIONS,
   EXECUTOR_SOURCES,
   type ExecutorSource,
+  type HowToDecide,
   type JournalRecord,
   KodelError,
   type NextStep,
@@ -50,6 +51,8 @@ export interface SessionSource {
         pipeline: string;
         task: string;
         slug?: string;
+        /** The title of the run's task when it started (F22). */
+        taskTitle?: string;
         createdAt: number;
         workdir?: string;
       };
@@ -151,6 +154,9 @@ async function buildSession(
     pipeline: meta.pipeline,
     ...(meta.workdir === undefined ? {} : { workdir: meta.workdir }),
     ...(state?.taskKey === undefined ? {} : { taskKey: state.taskKey }),
+    ...(state?.taskKey === undefined || typeof meta.taskTitle !== "string" || meta.taskTitle === ""
+      ? {}
+      : { taskTitle: meta.taskTitle.slice(0, 200) }),
     ...(foreignRoot === undefined ? {} : { foreignRoot }),
     steps: [] as StepLine[],
     log: [] as string[],
@@ -195,6 +201,7 @@ async function buildSession(
     ...(decided.decision === undefined ? {} : { decision: decided.decision, moved: decided.moved }),
     ...(gone === undefined ? {} : { workerGone: gone }),
     ...(state.stopAfterStep === undefined ? {} : { stopAfterStep: "marked" as const }),
+    ...interventionOf(state),
   };
   const ended =
     state.status === "completed" || state.status === "failed" || state.status === "canceled";
@@ -229,7 +236,7 @@ async function buildSession(
       reason: "paused",
       node_slug: next.stopped.node_slug,
       prompt: "The run stopped after its step, as it was asked to. Resume it to go on.",
-      how_to_decide: { cli: next.stopped.how_to_resume.cli },
+      how_to_decide: next.stopped.how_to_resume,
       tell_the_person: "",
     });
     return { ...stood, stopAfterStep: "stopped" };
@@ -251,6 +258,7 @@ async function buildSession(
   const stoppedAt =
     dead === undefined &&
     "node" in next &&
+    !state.active.some((v) => v.intervention !== undefined) &&
     worker !== undefined &&
     worker.state === "running" &&
     idle !== undefined
@@ -281,7 +289,7 @@ async function buildSession(
           ? ("question" as const)
           : ("pause" as const),
     node: e.node_slug,
-    command: e.how_to_decide.cli,
+    command: commandOf(e.how_to_decide),
   }));
   // A question beside the work is answered from the page as well: its texts go with it.
   const questions = besides.some((b) => b.kind === "question")
@@ -361,16 +369,16 @@ function decisionsOf(state: RunState, w: Waiting): DecisionRef[] {
   });
   const first =
     w.reason === "gate"
-      ? ref("gate", w.node_slug, w.attempt, w.prompt, w.how_to_decide.cli)
+      ? ref("gate", w.node_slug, w.attempt, w.prompt, commandOf(w.how_to_decide))
       : w.reason === "question"
-        ? questionRef(w.node_slug, w.prompt, w.how_to_decide.cli)
-        : ref("pause", w.node_slug, undefined, w.prompt, w.how_to_decide.cli);
+        ? questionRef(w.node_slug, w.prompt, commandOf(w.how_to_decide))
+        : ref("pause", w.node_slug, undefined, w.prompt, commandOf(w.how_to_decide));
   const others = (w.also_waiting ?? []).map((e) =>
     e.reason === "gate"
-      ? ref("gate", e.node_slug, attemptOf(e.node_slug), e.prompt, e.how_to_decide.cli)
+      ? ref("gate", e.node_slug, attemptOf(e.node_slug), e.prompt, commandOf(e.how_to_decide))
       : e.reason === "question"
-        ? questionRef(e.node_slug, e.prompt, e.how_to_decide.cli)
-        : ref("pause", e.node_slug, undefined, e.prompt, e.how_to_decide.cli),
+        ? questionRef(e.node_slug, e.prompt, commandOf(e.how_to_decide))
+        : ref("pause", e.node_slug, undefined, e.prompt, commandOf(e.how_to_decide)),
   );
   return [first, ...others];
 }
@@ -421,8 +429,11 @@ export function openQuestionsOf(state: RunState, journal: JournalRecord[]): Open
   return out;
 }
 
+/** The command a person decides with, or the host's words when it offers none. */
+const commandOf = (how: HowToDecide): string => how.cli ?? how.text;
+
 function fromWaiting(base: Base, state: RunState, journal: JournalRecord[], w: Waiting): Session {
-  const command = w.how_to_decide.cli;
+  const command = commandOf(w.how_to_decide);
   const questions = openQuestionsOf(state, journal);
   const asked = questions.length === 0 ? {} : { questions };
   if (w.reason === "pipeline_changed") {
@@ -645,4 +656,18 @@ export function logLines(journal: JournalRecord[], now: number, last = 14): stri
         : "";
     return `${day}${clock} ${r.event.padEnd(18)} ${detail}`.trimEnd();
   });
+}
+
+/** The intervention open in the run, for the window (TASK-S8RK); the first, when a fork had several. */
+function interventionOf(state: RunState): Pick<Session, "intervention"> {
+  const visit = state.active.find((v) => v.intervention !== undefined);
+  if (visit?.intervention === undefined) return {};
+  return {
+    intervention: {
+      node: visit.node,
+      attempt: visit.attempt,
+      reason: visit.intervention.reason,
+      since: visit.intervention.at,
+    },
+  };
 }

@@ -71,6 +71,8 @@ for distro in $distros; do
     --tmpfs /run --tmpfs /run/lock \
     -p "127.0.0.1:$ssh_port:22" -p "127.0.0.1:$node_port:4317" "kodel-ssh-e2e:$distro" >/dev/null
   names+=("$name")
+  # The node listens at the container's own address, one of docker's private network: never at every address.
+  address="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name")"
   cat >> "$config" <<CONF
 Host $name
   HostName 127.0.0.1
@@ -83,7 +85,7 @@ Host $name
 CONF
   # What the installer does about linger there, with sudo allowed: see the Dockerfile.
   case "$distro" in ubuntu) linger=ok ;; debian) linger=password ;; *) linger=no_sudo ;; esac
-  targets+=("$name:$node_port:$linger")
+  targets+=("$name:$node_port:$linger:$address")
 done
 
 for distro in $distros; do

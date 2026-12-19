@@ -16,31 +16,59 @@ import { basename, join } from "node:path";
 import {
   type CatalogEntry,
   type ConnectorCallResult,
+  type ConnectorCallRun,
   type ConnectorTool,
   connectorConfigText,
   KodelError,
   type ProcessSandbox,
 } from "@kodel-ai/pipeline-core";
 import {
+  type CallCtxWire,
+  checkApi,
+  type DynamicToolDecl,
+  emptyEffects,
+  grantedManifest,
+  manifestSurfaces,
+  optionDefaultsOf,
+  PLUGIN_RUNTIME_LIMITS,
   PLUGIN_VERSION_REF,
+  type PluginFrom,
   type PluginManifest,
+  parseFrom,
+  pluginSourceKey,
   validateOptions,
 } from "@kodel-ai/pipeline-core/plugins";
+import { runtimeAuthFor } from "../plugins/auth-service";
+import { bundledPluginsDir } from "../plugins/bundled";
 import { preparedVersion } from "../plugins/dev";
+import { type DynamicKey, type DynamicToolsKeeper, dynamicTools } from "../plugins/dynamic-tools";
 import { defaultPluginHost } from "../plugins/host-script";
-import { PluginProcess } from "../plugins/process";
+import { fingerprintOf, PluginProcessPool } from "../plugins/pool";
+import { type CallRun, PluginCallError, PluginProcess, permissionsOf } from "../plugins/process";
+import { runInfoOf } from "../plugins/run-access";
+import type { PluginRunContext, PluginRunResolver } from "../plugins/run-context";
+import { RUN_HOST_FEATURES, RunBindings, runHostMethods, runWireOf } from "../plugins/run-host";
+import { toolNamesOf } from "../plugins/step-runner";
 import { PluginStore } from "../plugins/store";
 import { copyTree, hashTree, type InspectedPlugin, inspectPlugin } from "../plugins/tree";
 import { realPath } from "../real-path";
+import { noneSandbox } from "../sandbox";
 import type { McpConnection } from "./client";
 
 type PluginTransport = Extract<CatalogEntry["transport"], { kind: "plugin" }>;
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
-/** The folder a plugin connector names, with `~/` expanded. */
+/**
+ * The folder a plugin connector names, with `~/` expanded; `builtin:<name>` is a plugin kodel ships (its tools and
+ * steps served as a connector's, like the GitHub plugin's).
+ */
 export const pluginFolderOf = (t: PluginTransport, home: string = homedir()): string =>
-  t.from.startsWith("~/") ? join(home, t.from.slice(2)) : t.from;
+  t.from.startsWith("builtin:")
+    ? join(bundledPluginsDir(), t.from.slice("builtin:".length).replace(/[^a-z0-9-]/g, ""))
+    : t.from.startsWith("~/")
+      ? join(home, t.from.slice(2))
+      : t.from;
 
 /**
  * Read the plugin of a connector as data: its manifest (which must declare `tools`), its tree. No code runs. A version
@@ -59,10 +87,10 @@ export async function inspectToolsPlugin(
           (await preparedVersion(base, version[1] as string, Number(version[2]))).dir,
           version[1] as string,
         );
-  if (inspected.manifest.tools === undefined) {
+  if (inspected.manifest.tools === undefined && inspected.manifest.dynamic_tools !== true) {
     throw new KodelError(
       "PLUGIN_INVALID",
-      `plugin "${id}" declares no tools: a connector serves the tools surface of a plugin`,
+      `plugin "${id}" declares no tools: a connector serves the tools surface of a plugin (tools or dynamic_tools)`,
       undefined,
       { plugin: id },
     );
@@ -83,6 +111,7 @@ export const pluginTools = (manifest: PluginManifest): ConnectorTool[] =>
     description: t.description,
     input_schema: t.input as unknown as Record<string, unknown>,
     ...(t.read_only === undefined ? {} : { read_only: t.read_only }),
+    ...(t.explicit === true ? { explicit: true } : {}),
   }));
 
 /**
@@ -111,7 +140,45 @@ export interface PluginConnectInput {
   secrets(names: readonly string[]): Promise<Record<string, string>>;
   env?: Record<string, string | undefined>;
   onLog?: (line: string) => void;
+  /** The project the connection serves (one process per plugin and project in api 2); `manager` for the manager's. */
+  project?: string;
+  /** The node's sandbox: a plugin of api 2 runs only in it. */
+  sandbox?: () => ProcessSandbox;
+  /** The processes of api 2 plugins, shared by the connections of a node; the module's own by default. */
+  pool?: PluginProcessPool;
+  /** The dynamic lists of those processes (part 8); the module's own by default. */
+  dynamic?: DynamicToolsKeeper;
+  /**
+   * The run of a call made on a run's step (plugin api 2, part 6): its working copy is the plugin's `ctx.run` while the
+   * call goes. Absent (a manager, a session with no run): no call has a run.
+   */
+  runs?: PluginRunResolver;
+  /** The runs the calls of the pool's processes are made for; the module's own by default (one with the pool). */
+  runBindings?: RunBindings;
+  /**
+   * Whether the person's approval still holds (plugin api 2, part 4): asked before every call and while the process
+   * lives. Once it is a no, the process stops at once and no call starts it again.
+   */
+  stillApproved?: () => Promise<boolean>;
+  /**
+   * A connector served from a plugin's one record (TASK-Y5R7, task 6): its plugin's id when it is not the connector's
+   * name, the permissions the person turned off, and where its secrets and sign-ins are kept (the record's source and
+   * the project's key, as for every part of the plugin).
+   */
+  record?: { plugin: string; off: readonly string[]; source: string; project: string };
 }
+
+/** The processes of plugins of api 2 a node keeps (one per plugin and project). */
+export const pluginPool = new PluginProcessPool();
+
+/** The runs the calls of `pluginPool`'s processes are made for: a `host.run.*` method finds its call's run here. */
+export const pluginRunBindings = new RunBindings();
+
+/** A tool's answer for a failure the plugin of api 2 answered: its code and message, as the agent reads them. */
+const callFailure = (error: PluginCallError | KodelError) => ({
+  content: [{ type: "text", text: `${error.code}: ${error.message}` }],
+  isError: true as const,
+});
 
 /** A connection to a plugin connector: its process, started with the verified copy, serving its tools only. */
 export async function connectToolsPlugin(input: PluginConnectInput): Promise<McpConnection> {
@@ -123,7 +190,7 @@ export async function connectToolsPlugin(input: PluginConnectInput): Promise<Mcp
   // check never runs.
   let inspected: InspectedPlugin;
   try {
-    inspected = await inspectToolsPlugin(input.id, t, input.base);
+    inspected = await inspectToolsPlugin(input.record?.plugin ?? input.id, t, input.base);
   } catch (error) {
     throw unavailable(error instanceof Error ? error.message : String(error));
   }
@@ -145,9 +212,23 @@ export async function connectToolsPlugin(input: PluginConnectInput): Promise<Mcp
   const store = new PluginStore(input.base);
   const { mkdir } = await import("node:fs/promises");
   await mkdir(store.storageDir(input.id), { recursive: true, mode: 0o700 });
-  const manifest = inspected.manifest;
+  // What runs is what the person granted: a permission turned off is one the plugin never asked for.
+  const manifest =
+    input.record === undefined
+      ? inspected.manifest
+      : grantedManifest(inspected.manifest, input.record.off);
+  checkApi(manifest);
+  const timeouts = new Map(
+    (manifest.tools ?? []).map((tool) => [
+      tool.name,
+      Math.min((tool.timeout_s ?? 60) * 1000, PLUGIN_RUNTIME_LIMITS.toolMaxMs),
+    ]),
+  );
+  if (manifest.api === 2) return connectApiTwo(input, manifest, root, checked.options, timeouts);
   const values = await input.secrets(manifest.env);
   const proc = new PluginProcess({
+    permissions: permissionsOf(manifest),
+    optionDefaults: optionDefaultsOf(manifest.options),
     plugin: input.id,
     hostScript: defaultPluginHost(input.env ?? process.env),
     root,
@@ -168,9 +249,6 @@ export async function connectToolsPlugin(input: PluginConnectInput): Promise<Mcp
       `connector "${input.id}" did not start: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  const timeouts = new Map(
-    (manifest.tools ?? []).map((tool) => [tool.name, (tool.timeout_s ?? 60) * 1000]),
-  );
   return {
     id: input.id,
     async listTools() {
@@ -207,6 +285,345 @@ export async function connectToolsPlugin(input: PluginConnectInput): Promise<Mcp
     },
   };
 }
+
+/**
+ * The connection of a plugin of api 2: its process is the pool's, one per plugin and project, started at the first call
+ * in the node's sandbox and kept until it idles; a connection that closes leaves it to the next.
+ */
+async function connectApiTwo(
+  input: PluginConnectInput,
+  manifest: PluginManifest,
+  root: string,
+  options: Record<string, unknown>,
+  timeouts: Map<string, number>,
+): Promise<McpConnection> {
+  // No project id starts with "@": a connection that names no project never shares a project's process.
+  const project = input.project ?? "@manager";
+  let sandbox: ProcessSandbox;
+  try {
+    if (input.sandbox === undefined) throw new Error("this node gives it no sandbox");
+    sandbox = input.sandbox();
+  } catch (error) {
+    throw new KodelError(
+      "CONNECTOR_UNAVAILABLE",
+      `connector "${input.id}": a plugin of api 2 runs only in the node's sandbox: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  const store = new PluginStore(input.base);
+  const permissions = permissionsOf(manifest);
+  const pool = input.pool ?? pluginPool;
+  const keeper = input.dynamic ?? dynamicTools;
+  const dynamic = manifest.dynamic_tools === true;
+  const fixed = (manifest.tools ?? []).map((tool) => tool.name);
+  // A tool's answer is kept in the run's journal only for a plugin whose view of the run shows pull requests.
+  const showsPullRequests = (manifest.ui?.views ?? []).some(
+    (v) => v.block === "pull_request" && v.disabled === undefined,
+  );
+  const bindings = input.runBindings ?? pluginRunBindings;
+  const t = input.entry.transport as PluginTransport;
+  const version = PLUGIN_VERSION_REF.exec(t.from);
+  const from: PluginFrom =
+    version === null ? { kind: "folder", path: pluginFolderOf(t) } : parseFrom(t.from);
+  /**
+   * Its secrets and sign-ins, kept by the node under its manifest's id (`kodel plugin options <id>`, the node's API):
+   * read at each call, so a secret the person sets is used by the next one. It does not start while a required one
+   * is missing.
+   */
+  const runtimeOf = () =>
+    runtimeAuthFor({
+      base: input.base,
+      id: manifest.id,
+      project: input.record?.project ?? project,
+      source: input.record?.source ?? pluginSourceKey(from),
+      manifest,
+      options,
+    });
+  const keyOf = (withSecrets: Record<string, unknown>) => ({
+    plugin: input.id,
+    project,
+    fingerprint: fingerprintOf({ root, options: withSecrets, permissions, mode: sandbox.mode }),
+    ...(input.stillApproved === undefined ? {} : { valid: input.stillApproved }),
+  });
+  /** The key of the latest start: its options with the secrets of now (a secret the person sets starts it anew). */
+  let key = keyOf(options);
+  const listKey: DynamicKey = { plugin: input.id, project };
+  const surfaces = dynamic ? ["tools", "dynamic_tools"] : ["tools"];
+  // The list of the process a call runs on: asked first when that process did not give the one kept (it restarted).
+  const listOn = (proc: PluginProcess) =>
+    keeper.listedBy(listKey, proc)
+      ? Promise.resolve(keeper.current(listKey) ?? { tools: [], refused: [], at: 0 })
+      : keeper.ask(listKey, proc, fixed);
+  /** The key and the start of a process with the secrets and sign-ins of now. */
+  const startOf = async () => {
+    const runtime = await runtimeOf();
+    key = keyOf(runtime.options);
+    return { key, make: make(runtime) };
+  };
+  const make = (runtime: Awaited<ReturnType<typeof runtimeOf>>) => (): PluginProcess =>
+    new PluginProcess({
+      plugin: input.id,
+      api: 2,
+      hostScript: defaultPluginHost(input.env ?? process.env),
+      root,
+      entry: join(root, ...manifest.entry.split("/")),
+      storageDir: join(store.storageDir(input.id), project.replace(/[^A-Za-z0-9._-]/g, "_")),
+      env: {},
+      options: runtime.options,
+      auth: runtime.auth,
+      permissions,
+      optionDefaults: optionDefaultsOf(manifest.options),
+      project: { id: project, repos: [] },
+      // Every surface the manifest declares, so its setup may provide them all (a tracker and a code host too, the
+      // bundled GitHub plugin's); this process serves its tools only.
+      surfaces: [...new Set([...manifestSurfaces(manifest), ...surfaces])],
+      serve: surfaces,
+      tools: fixed,
+      ...(dynamic
+        ? {
+            // Asked again only on the process that runs now with this very start: never one started for it.
+            onToolsChanged: () =>
+              keeper.changed(listKey, async () => {
+                const proc = pool.running(key);
+                if (proc !== undefined) await keeper.ask(listKey, proc, fixed, true);
+              }),
+          }
+        : {}),
+      sandbox,
+      nodeEnv: { ...process.env, ...(input.env ?? {}) },
+      // `ctx.run.*`: a method finds the run of the call the node made, never one the plugin names.
+      hostMethods: runHostMethods((call) => bindings.resolve(call)),
+      features: [
+        ...RUN_HOST_FEATURES,
+        "auth",
+        ...(dynamic ? ["tools.dynamic", "tools.changed"] : []),
+      ],
+      ...(input.onLog === undefined ? {} : { onLog: input.onLog }),
+    });
+  /**
+   * The run of a call on a run's step, held while the call goes; none when the server serves no run or the step is not
+   * open now. A run whose working copy cannot be read fails the call (`PLUGIN_NO_RUN`): the plugin is never told of a
+   * run it cannot reach.
+   */
+  const bindRun = async (
+    ref: ConnectorCallRun | undefined,
+  ): Promise<
+    | {
+        run: CallRun;
+        ctx: CallCtxWire;
+        release: () => void;
+        onToolCall?: PluginRunContext["onToolCall"];
+      }
+    | undefined
+  > => {
+    if (ref === undefined || input.runs === undefined) return undefined;
+    let release: (() => void) | undefined;
+    try {
+      const context = await input.runs(ref);
+      if (context === undefined) return undefined;
+      const { onToolCall, engine, ...rest } = context;
+      const binding = { ...rest, plugin: input.id, permissions };
+      release = bindings.hold(project, binding);
+      const wire = runWireOf(await runInfoOf(binding));
+      // A step of the plugin's own kind tells it its settings (the base of `github.pr`); another plugin's step does not.
+      const step = binding.step;
+      const ctx = {
+        run:
+          step?.slug !== undefined && step.kind?.startsWith(`${input.id}.`) === true
+            ? { ...wire, step: { slug: step.slug, kind: step.kind, settings: step.settings ?? {} } }
+            : wire,
+        // `ctx.tool`: the names the run's agent sees the plugin's tools by, as a step's hooks and checks are told (e2e F28).
+        tools: toolNamesOf(manifest, engine),
+      };
+      return {
+        run: { id: ref.id, attempt: ref.attempt, step: ref.step },
+        ctx,
+        release,
+        ...(onToolCall === undefined ? {} : { onToolCall }),
+      };
+    } catch (error) {
+      release?.();
+      throw new KodelError(
+        "PLUGIN_NO_RUN",
+        `the working copy of run ${ref.id} could not be read: ${error instanceof Error ? error.message : String(error)}`,
+        undefined,
+        { plugin: input.id },
+      );
+    }
+  };
+  return {
+    id: input.id,
+    async listTools() {
+      if (!dynamic) return pluginTools(manifest);
+      // The static tools stay served when the list cannot be read: the list's fault is its own.
+      const list = await startOf()
+        .then((start) => pool.use(start.key, start.make, listOn))
+        .catch(() => undefined);
+      return [...pluginTools(manifest), ...dynamicConnectorTools(list?.tools ?? [])];
+    },
+    ...(dynamic
+      ? { servesNow: (tool: string) => servesDynamic(keeper.current(listKey), tool) }
+      : {}),
+    async callTool(tool, args, o) {
+      let bound: Awaited<ReturnType<typeof bindRun>>;
+      // What the call does outside, as the node sees it: the run's journal marks an action by it (part 7).
+      const effects = emptyEffects();
+      const started = Date.now();
+      let ok = false;
+      let code: string | undefined;
+      let answered: unknown;
+      try {
+        bound = await bindRun(o.run);
+        const runOf = {
+          // A call with no run is told the names too, as the server serves them (no engine's prefix is known).
+          ...(bound === undefined
+            ? { ctx: { tools: toolNamesOf(manifest, undefined) } }
+            : { run: bound.run, ctx: bound.ctx }),
+          effects,
+        };
+        const start = await startOf();
+        const result = (await pool.use(start.key, start.make, async (proc) => {
+          if (!dynamic || timeouts.has(tool)) {
+            return proc.call(
+              "tools.call",
+              { name: tool, args },
+              {
+                timeoutMs: Math.min(o.timeoutMs, timeouts.get(tool) ?? o.timeoutMs),
+                signal: o.signal,
+                ...runOf,
+              },
+            );
+          }
+          // A dynamic tool goes to the `call` of the last list this process gave: asked first on a new process.
+          const decl = (await listOn(proc)).tools.find((t) => t.name === tool);
+          if (decl === undefined) {
+            throw new PluginCallError(
+              "PLUGIN_INVALID",
+              `plugin "${input.id}" no longer lists the tool ${tool}: its dynamic list changed`,
+            );
+          }
+          const checked = validateOptions(decl.input, args);
+          if (!checked.ok) {
+            throw new PluginCallError(
+              "INVALID_ARGUMENTS",
+              `the arguments do not fit ${tool}: ${checked.issues.join("; ")}`,
+            );
+          }
+          return proc.call(
+            "tools.dynamic.call",
+            { name: tool, args: checked.options },
+            {
+              timeoutMs: Math.min(
+                o.timeoutMs,
+                Math.min((decl.timeout_s ?? 60) * 1000, PLUGIN_RUNTIME_LIMITS.toolMaxMs),
+              ),
+              signal: o.signal,
+              ...runOf,
+            },
+          );
+        })) as ConnectorCallResult;
+        ok = result?.isError !== true;
+        if (ok && showsPullRequests) answered = pullRequestOf(dataOf(result));
+        return {
+          content: Array.isArray(result?.content) ? result.content : [],
+          ...(result?.isError === true ? { isError: true } : {}),
+        };
+      } catch (error) {
+        code =
+          error instanceof PluginCallError || error instanceof KodelError
+            ? error.code
+            : "PLUGIN_FAILED";
+        if (error instanceof PluginCallError) return callFailure(error);
+        // What failed the call is the agent's to read; a plugin that cannot start is a connector that is not there.
+        if (error instanceof KodelError && !NOT_STARTED.has(error.code)) return callFailure(error);
+        throw new KodelError(
+          "CONNECTOR_UNAVAILABLE",
+          `connector "${input.id}": ${error instanceof Error ? error.message : String(error)}`,
+        );
+      } finally {
+        bound?.release();
+        await bound
+          ?.onToolCall?.({
+            plugin: input.id,
+            tool,
+            ok,
+            ...(code === undefined ? {} : { code }),
+            durationMs: Date.now() - started,
+            effects,
+            readOnly: manifest.tools?.find((t) => t.name === tool)?.read_only === true,
+            ...(answered === undefined ? {} : { result: answered }),
+          })
+          // The call is the agent's answer either way; a journal that refused it is said in the plugin's log.
+          .catch((error: unknown) =>
+            input.onLog?.(
+              `kodel: the call of ${tool} could not be journaled: ${error instanceof Error ? error.message : String(error)}`,
+            ),
+          );
+      }
+    },
+    async close() {
+      // The process is the pool's: it serves the next connection of this project, and stops when it idles.
+    },
+  };
+}
+
+/** The fields of a pull request a tool's answer may leave in the run's journal, for the plugin's view of the run. */
+const PR_FIELDS = [
+  "repo",
+  "host",
+  "number",
+  "url",
+  "title",
+  "state",
+  "draft",
+  "base",
+  "branch",
+  "head_sha",
+  "review",
+] as const;
+
+/** Only `{ pull_request }` of an answer, with only the fields its view reads; nothing else goes to history. */
+export function pullRequestOf(data: unknown): unknown {
+  const pr =
+    typeof data === "object" && data !== null
+      ? (data as { pull_request?: unknown }).pull_request
+      : undefined;
+  if (typeof pr !== "object" || pr === null || Array.isArray(pr)) return undefined;
+  const kept: Record<string, unknown> = {};
+  for (const field of PR_FIELDS) {
+    const v = (pr as Record<string, unknown>)[field];
+    if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") kept[field] = v;
+  }
+  return { pull_request: kept };
+}
+
+/** The data of a tool's answer: the JSON of its one text part, when it is JSON (what a plugin's handler returned). */
+function dataOf(result: ConnectorCallResult | undefined): unknown {
+  const parts = Array.isArray(result?.content) ? result.content : [];
+  if (parts.length !== 1) return undefined;
+  const part = parts[0] as { type?: unknown; text?: unknown };
+  if (part.type !== "text" || typeof part.text !== "string") return undefined;
+  try {
+    return JSON.parse(part.text) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The tools of a dynamic list as a connector lists them (never `explicit`: section 9). */
+export const dynamicConnectorTools = (tools: readonly DynamicToolDecl[]): ConnectorTool[] =>
+  tools.map((t) => ({
+    name: t.name,
+    description: t.description,
+    input_schema: t.input as unknown as Record<string, unknown>,
+    ...(t.read_only === undefined ? {} : { read_only: t.read_only }),
+    dynamic: true,
+  }));
+
+const servesDynamic = (list: { tools: readonly DynamicToolDecl[] } | undefined, tool: string) =>
+  list?.tools.some((t) => t.name === tool) === true;
+
+/** The codes of a plugin process that did not start or died: the connector is unavailable, not the call wrong. */
+const NOT_STARTED = new Set<string>(["PLUGIN_FAILED", "PLUGIN_INVALID", "PLUGIN_API_UNSUPPORTED"]);
 
 export interface TryToolInput {
   /** The plugin's folder as it is: nothing is approved. It is read once, and that reading is copied and run. */
@@ -300,8 +717,23 @@ export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult>
       await writeFile(copied, await readFile(hostScript));
       hostScript = copied;
     }
+    checkApi(manifest);
+    const v2 = manifest.api === 2;
     const proc = new PluginProcess({
       plugin: manifest.id,
+      ...(v2
+        ? {
+            api: 2 as const,
+            project: { id: "try", repos: [] },
+            // The person's own try runs where the person runs it; an agent's always in the node's sandbox (below).
+            sandbox: sandbox ?? noneSandbox,
+            nodeEnv: { ...process.env, ...(input.hostEnv ?? {}) },
+          }
+        : {}),
+      permissions: permissionsOf(manifest),
+      optionDefaults: optionDefaultsOf(manifest.options),
+      // An agent's try names its own options: none of them opens an internal address.
+      internalByOption: sandbox === undefined,
       hostScript,
       root,
       entry: join(root, ...manifest.entry.split("/")),
@@ -312,11 +744,15 @@ export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult>
       serve: ["tools"],
       tools: (manifest.tools ?? []).map((t) => t.name),
       onLog: (line) => log.push(line),
-      ...(sandbox === undefined
+      ...(sandbox === undefined || v2
         ? {}
         : {
-            wrap: (spawn: { argv: string[]; cwd: string; env: Record<string, string> }) =>
-              sandbox.wrap({ ...spawn, area }),
+            wrap: (spawn: {
+              argv: string[];
+              cwd: string;
+              env: Record<string, string>;
+              programs: readonly string[];
+            }) => sandbox.wrap({ ...spawn, area }),
           }),
     });
     try {
@@ -328,12 +764,21 @@ export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult>
       });
     }
     try {
-      const result = (await proc.request(
-        "tools.call",
-        { name: input.tool, args: args.options },
-        (decl.timeout_s ?? 60) * 1000,
-        input.signal,
-      )) as ConnectorCallResult;
+      const timeoutMs = (decl.timeout_s ?? 60) * 1000;
+      const result = (
+        v2
+          ? await proc.call(
+              "tools.call",
+              { name: input.tool, args: args.options },
+              { timeoutMs, ...(input.signal === undefined ? {} : { signal: input.signal }) },
+            )
+          : await proc.request(
+              "tools.call",
+              { name: input.tool, args: args.options },
+              timeoutMs,
+              input.signal,
+            )
+      ) as ConnectorCallResult;
       return done({
         ok: true,
         result: {
@@ -342,7 +787,15 @@ export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult>
         },
       });
     } catch (error) {
-      return done({ ok: false, problem: error instanceof Error ? error.message : String(error) });
+      return done({
+        ok: false,
+        problem:
+          error instanceof PluginCallError
+            ? `${error.code}: ${error.message}`
+            : error instanceof Error
+              ? error.message
+              : String(error),
+      });
     } finally {
       await proc.stop();
     }

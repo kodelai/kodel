@@ -482,6 +482,9 @@ export const STOP_VIAS: readonly StopVia[] = ["manager", "web", "local"];
 export const STOP_BY: Readonly<Record<StopAsker, string>> = { person: "stop", finish: "finish" };
 export const stopAskerOf = (by: string): StopAsker => (by === STOP_BY.finish ? "finish" : "person");
 
+/** What a build of kodel looks like in a session's record: `<version>+<commit>`, never free text. */
+export const BUILD_TEXT_PATTERN = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,79}$/;
+
 export interface SessionStatus {
   state: SessionState;
   exitCode?: number;
@@ -499,6 +502,11 @@ export interface SessionStatus {
   childAlive?: boolean;
   lastOutputAt?: number;
   since?: number;
+  /**
+   * The build of kodel that started the session (`<version>+<commit>`), as its status record keeps it; absent for a
+   * record that names none or one this build does not take for a build (`BUILD_TEXT_PATTERN`).
+   */
+  build?: string;
   /**
    * Only for a session whose holder went away without recording its child's end, with the recorded child gone:
    * what is left of the child's process group could not be looked at (`unread`: the process table, the boot
