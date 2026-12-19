@@ -12,6 +12,7 @@ import { ManagerSettingsSection } from "./manager-settings";
 import { McpAccessSection } from "./mcp-access";
 import { NodeSettingsSection } from "./node-settings";
 import { NodeUpdateSection } from "./node-update";
+import { NodePluginsSection } from "./plugin-settings";
 import {
   checkingText,
   GaveUp,
@@ -70,6 +71,7 @@ export function ReadinessScreen(props: { section?: string; project?: string; pro
           />
         ) : null}
         {section === "github" ? <NodeSettingsSection part="github" /> : null}
+        {section === "plugins" ? <NodePluginsSection /> : null}
         {section === "folder" ? <NodeSettingsSection part="folder" /> : null}
         {section === "devices" ? <PairDevice /> : null}
         {section === "mcp" ? <McpAccessSection /> : null}

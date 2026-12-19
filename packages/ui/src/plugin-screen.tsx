@@ -1,9 +1,10 @@
 /** @jsxImportSource preact */
 /**
- * The screen of one plugin (plugin api 2, part 9; docs/plans/plugin_api_design.md, section 13): everything about the
- * plugin in one panel, opened beside the centre like a task or a run (docs/ui.md, "Panels"). From the top: its name,
- * state and the one action that fixes it; trust and update; what it can do and what it may do; its settings with its
- * secrets and sign-ins; where it is used; its version and trust; turning it off and removing it.
+ * The card of one plugin (plugin api 2, part 9; docs/plans/plugin_api_design.md, section 13), opened beside the centre
+ * like a task or a run (docs/ui.md, "Panels"). From the top: its name and state, with the one action that fixes it,
+ * Settings, Project settings and Remove; trust and update; its Description; its Permissions; its Version. Its settings,
+ * secrets and sign-ins are drawn in the node's settings (Plugins, `PluginNodeSettings`), its parts in a project in that
+ * project's settings (Plugins).
  *
  * A secret's value never comes to this page: the node says whether one is set, by whom and when. A value the person
  * types goes to the node once, in its own request, and the field is emptied at once; the settings form leaves secret
@@ -11,6 +12,7 @@
  */
 import type {
   ConnectorProbeView,
+  InstalledPluginView,
   NodeConnectorView,
   PluginAuthView,
   PluginDoctorEntryView,
@@ -28,24 +30,23 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { PENDING_SOURCE_KEY } from "./board-model";
 import { pluginMayDo } from "./connectors-model";
 import { useClient } from "./context";
-import { InstalledProjects } from "./installed";
+import { focusPlugin, INSTALLED_CHANGED_EVENT, changed as installedChanged } from "./installed";
+import { installedSource, projectMenu } from "./installed-model";
 import { Picker } from "./picker";
 import {
   allowedKeys,
   CONNECTORS_CHANGED_EVENT,
-  canLines,
   canSignIn,
   dayWords,
+  features,
   fieldLabel,
   finishTools,
   flowEnd,
   GITHUB_CONNECTOR,
   type MainAction,
-  offKeys,
   panelPluginOf,
   pendingSource,
-  permissionLines,
-  permissionsEditable,
+  permissionGroups,
   plainOptions,
   plainSchema,
   pluginSource,
@@ -59,7 +60,6 @@ import {
   toolsState,
   turnOffTools,
   updateLabel,
-  usedWords,
   verificationLink,
   type WhereAction,
   whereItWorks,
@@ -69,7 +69,7 @@ import { BUILTIN_GITHUB, optionsFromInputs, optionText, summaryLines } from "./p
 import { PLAIN_TEXT } from "./prompt";
 import { InfoTip } from "./settings-frame";
 import { Switch } from "./ui";
-import { settingsHash } from "./workspace-model";
+import { nodeSettingsHash, settingsHash } from "./workspace-model";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -114,9 +114,9 @@ function addGithubSource(project: string) {
 /** How often a sign-in under way is read again while the person enters the code. */
 const FLOW_POLL_MS = 3000;
 
-export function PluginPanel(props: { project: string; plugin: string }) {
+/** What a plugin of a project reads from the node, and the change that reads it again. */
+function usePlugin(project: string, plugin: string) {
   const api = useClient();
-  const { project, plugin } = props;
   const [p, setP] = useState<PluginView | undefined>(undefined);
   const [source, setSource] = useState<string | undefined>(undefined);
   const [doctor, setDoctor] = useState<PluginDoctorEntryView | undefined>(undefined);
@@ -125,17 +125,7 @@ export function PluginPanel(props: { project: string; plugin: string }) {
   const [error, setError] = useState<string | undefined>(undefined);
   const [gone, setGone] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [review, setReview] = useState(false);
   const [done, setDone] = useState<string | undefined>(undefined);
-  // Whether the node keeps the plugin's one record (TASK-Y5R7): its Projects section then says where it works.
-  const [installed, setInstalled] = useState(false);
-  useEffect(() => {
-    setInstalled(false);
-    api.installedPlugin(plugin).then(
-      () => setInstalled(true),
-      () => setInstalled(false),
-    );
-  }, [plugin]);
 
   const readAuth = (view: PluginView) => {
     // The node keeps secrets and sign-ins for a plugin of api 2 it trusts; there is nothing to read before.
@@ -174,19 +164,25 @@ export function PluginPanel(props: { project: string; plugin: string }) {
   useEffect(() => {
     setP(undefined);
     setAuth(undefined);
-    setReview(false);
     setDone(undefined);
     void load();
   }, [project, plugin]);
 
-  // A source added or removed in Task sources changes what this panel says (GitHub's "Where it works").
+  // A source added or removed in Task sources changes what this panel says.
   useEffect(() => {
     const onChanged = (e: Event) => {
       const d = (e as CustomEvent<{ project: string; from?: "panel" }>).detail;
       if (d?.project === project && d.from !== "panel") void load();
     };
     window.addEventListener(PLUGIN_CHANGED_EVENT, onChanged);
-    return () => window.removeEventListener(PLUGIN_CHANGED_EVENT, onChanged);
+    window.addEventListener(INSTALLED_CHANGED_EVENT, onInstalled);
+    function onInstalled() {
+      void load();
+    }
+    return () => {
+      window.removeEventListener(PLUGIN_CHANGED_EVENT, onChanged);
+      window.removeEventListener(INSTALLED_CHANGED_EVENT, onInstalled);
+    };
   }, [project, plugin]);
 
   // While a sign-in waits for its code, read it again until it ends.
@@ -222,6 +218,37 @@ export function PluginPanel(props: { project: string; plugin: string }) {
       setBusy(false);
     }
   };
+  return { p, source, doctor, auth, authError, error, gone, busy, done, act };
+}
+
+/** The node's one record of a plugin: undefined while reading, `null` when it keeps none (or has no such routes). */
+function useRecord(plugin: string): InstalledPluginView | null | undefined {
+  const api = useClient();
+  const [record, setRecord] = useState<InstalledPluginView | null | undefined>(undefined);
+  useEffect(() => {
+    setRecord(undefined);
+    const load = () => api.installedPlugin(plugin).then(setRecord, () => setRecord(null));
+    void load();
+    const onChanged = (e: Event) => {
+      if ((e as CustomEvent<{ plugin: string }>).detail?.plugin === plugin) void load();
+    };
+    window.addEventListener(INSTALLED_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(INSTALLED_CHANGED_EVENT, onChanged);
+  }, [plugin]);
+  return record;
+}
+
+/**
+ * The card of one plugin: what it is, what it may do and which version runs. Its settings live in the node's
+ * settings (Plugins) and the parts it has in a project in that project's settings (Plugins): the header leads there.
+ */
+export function PluginPanel(props: { project: string; plugin: string }) {
+  const api = useClient();
+  const { project, plugin } = props;
+  const { p, source, doctor, auth, error, gone, busy, done, act } = usePlugin(project, plugin);
+  const record = useRecord(plugin);
+  const [review, setReview] = useState(false);
+  useEffect(() => setReview(false), [project, plugin]);
 
   if (error !== undefined && p === undefined)
     return (
@@ -229,22 +256,38 @@ export function PluginPanel(props: { project: string; plugin: string }) {
         <p class="ws-bad">{error}</p>
       </div>
     );
-  // A plugin with one record that is no task source here (its tools only, say): its parts are turned on below.
-  if (gone && installed)
+  // A plugin with one record that is no task source here (its tools only, say): the card reads the record.
+  if (gone && record)
     return (
       <div class="pp-body" id="pp-plugin" data-plugin={plugin} data-state="wait">
-        <header class="pp-hd">
-          <div class="pp-nm">
-            <h2>{plugin === GITHUB_CONNECTOR ? "GitHub" : plugin}</h2>
-            <div class="pp-meta">
-              <span class="pp-src">Installed on this node</span>
-            </div>
-          </div>
-        </header>
-        <InstalledProjects plugin={plugin} focus={project} />
+        <Header
+          title={record.title ?? record.plugin}
+          meta={
+            <>
+              {record.version ? <span>{record.version}</span> : null}
+              <span class="pp-src">{installedSource(record)}</span>
+            </>
+          }
+          project={project}
+          plugin={record.plugin}
+          record={record}
+          busy={busy}
+          onRemove={
+            record.from.startsWith("builtin:")
+              ? undefined
+              : () =>
+                  act(() => api.removeInstalled(record.plugin)).then((e) => {
+                    if (e === undefined) installedChanged(record.plugin);
+                    return e;
+                  })
+          }
+          removeWords={`Remove ${record.title ?? record.plugin} from Kodel? It stops in every project; their tasks stay in the tracker.`}
+        />
+        <Description id={record.plugin} summary={record.summary} />
+        <Permissions p={record} />
       </div>
     );
-  if (gone && plugin === GITHUB_CONNECTOR)
+  if (gone && plugin === GITHUB_CONNECTOR && record === null)
     return (
       <div class="pp-body" id="pp-plugin" data-plugin={plugin} data-state="wait">
         <header class="pp-hd">
@@ -262,7 +305,7 @@ export function PluginPanel(props: { project: string; plugin: string }) {
         />
       </div>
     );
-  if (gone)
+  if (gone && record !== undefined)
     return (
       <div class="pp-body" data-plugin={plugin}>
         <p class="ws-faint" id="pp-gone">
@@ -281,37 +324,74 @@ export function PluginPanel(props: { project: string; plugin: string }) {
   const builtin = p.from === BUILTIN_GITHUB;
   const onMain = (a: MainAction) => {
     if (a.kind === "trust") setReview(true);
-    else if (a.kind === "token") focusById(`pp-secret-${a.field}`);
-    else if (a.kind === "sign_in") focusById(`pp-signin-${a.name}`);
-    else focusById("pp-update");
+    else if (a.kind === "update") focusById("pp-update");
+    // Without a record its settings are the project's, on this card.
+    else if (record === null)
+      focusById(a.kind === "token" ? `pp-secret-${a.field}` : `pp-signin-${a.name}`);
+    // A secret of the project is set on its row in the project's settings; the rest in the node's.
+    else if (
+      a.kind === "token" &&
+      auth?.secrets.find((s) => s.field === a.field)?.scope === "project"
+    )
+      openProjectPluginSettings(project, p.id);
+    else openNodePluginSettings(p.id, project);
+  };
+  const remove = async (): Promise<string | undefined> => {
+    // The node's record goes from every project; a plugin of this project alone goes from it.
+    if (record) {
+      const e = await act(() => api.removeInstalled(record.plugin));
+      if (e === undefined) installedChanged(record.plugin);
+      return e;
+    }
+    return act(() => api.removePlugin(project, p.id));
   };
 
   return (
     <div class="pp-body" id="pp-plugin" data-plugin={p.id} data-state={state.tone}>
-      <header class="pp-hd">
-        <div class="pp-nm">
-          <h2>{pluginTitle(p)}</h2>
-          <div class="pp-meta">
+      <Header
+        title={pluginTitle(p)}
+        meta={
+          <>
             <span class={`pp-badge is-${state.tone}`} data-badge={state.tone}>
               <span class="pp-dot" />
               {state.word}
             </span>
             {p.summary?.version ? <span>{p.summary.version}</span> : null}
             <span class="pp-src">{pluginSource(p)}</span>
-          </div>
-        </div>
-        {state.action ? (
-          <button
-            type="button"
-            class="ws-btn primary pp-btnlg"
-            id="pp-main"
-            disabled={busy}
-            onClick={() => onMain(state.action as MainAction)}
-          >
-            {state.action.label}
-          </button>
-        ) : null}
-      </header>
+          </>
+        }
+        project={project}
+        plugin={p.id}
+        record={record}
+        busy={busy}
+        {...(record === null
+          ? {
+              onSettings: () => focusById("pp-settings"),
+              onProject: (id: string) => {
+                location.hash = settingsHash(id, "sources");
+              },
+            }
+          : {})}
+        main={
+          state.action ? (
+            <button
+              type="button"
+              class="ws-btn primary"
+              id="pp-main"
+              disabled={busy}
+              onClick={() => onMain(state.action as MainAction)}
+            >
+              {state.action.label}
+            </button>
+          ) : null
+        }
+        onRemove={builtin ? undefined : remove}
+        removeWords={
+          record
+            ? `Remove ${pluginTitle(p)} from Kodel? It stops in every project; their tasks stay in the tracker.`
+            : `Remove ${pluginTitle(p)} from ${project}? Its tasks stay in the tracker; the project stops reading them.`
+        }
+      />
 
       {state.note ? (
         <Note tone={state.tone === "bad" ? "bad" : "wait"} id="pp-note">
@@ -365,64 +445,21 @@ export function PluginPanel(props: { project: string; plugin: string }) {
         />
       ) : null}
 
-      <Section title="What it can do" id="pp-can">
-        {canLines(p).length === 0 ? (
-          <Line>Kodel has not read what it provides yet.</Line>
-        ) : (
-          canLines(p).map((l) => <Line key={l}>{l}</Line>)
-        )}
-      </Section>
+      <Description id={p.id} summary={p.summary} />
 
-      <Permissions
-        p={p}
-        busy={busy}
-        onSet={(off) => act(() => api.setPluginPermissions(project, p.id, off))}
-      />
+      <Permissions p={p} />
 
-      <Settings
-        project={project}
-        p={p}
-        auth={auth}
-        authError={authError}
-        busy={busy}
-        onSaveOptions={(options) =>
-          act(() => api.setPluginOptions(project, p.id, options), "Settings saved.")
-        }
-        onSetSecret={(field, value) =>
-          act(
-            () => api.setPluginSecret(project, p.id, field, value),
-            "Saved. Kodel keeps it and never shows it again.",
-          )
-        }
-        onRemoveSecret={(field) => act(() => api.removePluginSecret(project, p.id, field))}
-      />
+      {record === null ? (
+        <ProjectScopedSettings project={project} p={p} busy={busy} act={act} />
+      ) : null}
 
-      <SignIns
-        p={p}
-        auth={auth}
-        busy={busy}
-        onStart={(name) => act(() => api.startPluginSignIn(project, p.id, name))}
-        onSignOut={(name) => act(() => api.signOutOfPlugin(project, p.id, name), "Signed out.")}
-        onClient={(name, client) =>
-          act(() => api.setPluginSignInClient(project, p.id, name, client))
-        }
-      />
-
-      {installed ? (
-        <InstalledProjects plugin={p.id} focus={project} />
-      ) : builtin ? (
+      {builtin && record === null ? (
         <WhereItWorks
           project={project}
           source={source ?? p.source}
           onChanged={() => changed(project, "panel")}
         />
-      ) : (
-        <Section title="Where it is used" id="pp-used">
-          <Line right={<a href={settingsHash(project, "sources")}>Open Task sources</a>}>
-            {usedWords(project, source ?? p.source)}
-          </Line>
-        </Section>
-      )}
+      ) : null}
 
       <Versions
         p={p}
@@ -441,18 +478,356 @@ export function PluginPanel(props: { project: string; plugin: string }) {
           ))}
         </Section>
       ) : null}
-
-      <Danger
-        p={p}
-        project={project}
-        builtin={builtin}
-        busy={busy}
-        onTurnOff={() =>
-          act(() => api.untrustPlugin(project, p.id), "Turned off: its code no longer runs.")
-        }
-        onRemove={() => act(() => api.removePlugin(project, p.id))}
-      />
     </div>
+  );
+}
+
+/**
+ * A plugin's settings in the node's settings: the node's options, kept in its record, then its secrets and sign-ins.
+ * Those are kept by the node for the plugin's source and read through a project where it is on (`carrier`); a secret
+ * of `scope: project` is that project's.
+ */
+export function PluginNodeSettings(props: {
+  record: InstalledPluginView;
+  carrier: string | undefined;
+  onChanged(view: InstalledPluginView): void;
+}) {
+  const api = useClient();
+  const r = props.record;
+  const schema = plainSchema(r.options_schema);
+  const [busy, setBusy] = useState(false);
+  return (
+    <div class="pn-settings" data-plugin={r.plugin}>
+      {schema ? (
+        <div class="pp-field" id={`pn-options-${r.plugin}`}>
+          <span class="pp-flabel">Options</span>
+          <OptionsForm
+            schema={schema}
+            full={r.options_schema}
+            options={r.options}
+            busy={busy}
+            idPrefix={`pn-${r.plugin}`}
+            warnTrust={!r.from.startsWith("builtin:")}
+            onSave={async (options) => {
+              setBusy(true);
+              try {
+                props.onChanged(await api.setInstalledOptions(r.plugin, options));
+                return undefined;
+              } catch (e) {
+                return messageOf(e);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          />
+        </div>
+      ) : null}
+      {props.carrier !== undefined ? (
+        <PluginAuth project={props.carrier} plugin={r.plugin} scope="node" />
+      ) : (
+        <p class="ws-faint">Its secrets and sign-ins are set once it is on in a project.</p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The secrets and sign-ins of a plugin, read through a project where it is on. `node`: what the node keeps for every
+ * project (secrets of `scope: node`, the sign-ins), drawn in the node's settings; `project`: what is this project's
+ * own (secrets of `scope: project`, the variables of api 1 in its secrets), drawn on its row in the project's settings
+ * and nothing when it has none; without `scope`, all of it (a plugin the node keeps no record of, on its card).
+ */
+export function PluginAuth(props: { project: string; plugin: string; scope?: "node" | "project" }) {
+  const api = useClient();
+  const { project, plugin, scope } = props;
+  const [auth, setAuth] = useState<PluginAuthView | undefined>(undefined);
+  // The variables of api 1 the plugin reads from the project's secrets: only a task source of the project has them.
+  const [env, setEnv] = useState<[string, boolean][]>([]);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<string | undefined>(undefined);
+  const load = async () => {
+    try {
+      const [a, view] = await Promise.all([
+        api.pluginAuth(project, plugin),
+        scope === "node" ? Promise.resolve(undefined) : api.plugins(project).catch(() => undefined),
+      ]);
+      setAuth(a);
+      setEnv(Object.entries(panelPluginOf(view?.plugins ?? [], plugin)?.secrets ?? {}));
+      setError(undefined);
+    } catch (e) {
+      // A node without the secrets and sign-ins of plugins (before plugin api 2, part 2) has nothing to show here.
+      setError(e instanceof ApiError && e.status === 404 ? undefined : messageOf(e));
+    }
+  };
+  useEffect(() => {
+    setAuth(undefined);
+    setDone(undefined);
+    void load();
+  }, [project, plugin, scope]);
+  // While a sign-in waits for its code, read it again until it ends.
+  const waiting = auth?.sign_ins.some((s) => s.flow?.state === "waiting") === true;
+  useEffect(() => {
+    if (!waiting) return;
+    const t = setInterval(() => void load(), FLOW_POLL_MS);
+    return () => clearInterval(t);
+  }, [waiting, project, plugin]);
+  const act = async (work: () => Promise<unknown>, after?: string): Promise<string | undefined> => {
+    setBusy(true);
+    setDone(undefined);
+    try {
+      await work();
+      await load();
+      changed(project, "panel");
+      if (after !== undefined) setDone(after);
+      return undefined;
+    } catch (e) {
+      return messageOf(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (auth === undefined) return error !== undefined ? <p class="ws-bad">{error}</p> : null;
+  const secrets = auth.secrets.filter((s) => scope === undefined || s.scope === scope);
+  const signIns = scope !== "project";
+  if (!signIns && secrets.length === 0 && env.length === 0) return null;
+  return (
+    <div class="pn-auth" data-auth={scope ?? "all"}>
+      {secrets.map((s) => (
+        <SecretField
+          key={s.field}
+          project={project}
+          secret={s}
+          busy={busy}
+          onSet={(v) =>
+            act(
+              () => api.setPluginSecret(project, plugin, s.field, v),
+              "Saved. Kodel keeps it and never shows it again.",
+            )
+          }
+          onRemove={() => act(() => api.removePluginSecret(project, plugin, s.field))}
+        />
+      ))}
+      {env.length > 0 ? (
+        <div class="pp-field">
+          <span class="pp-flabel">Secrets it reads</span>
+          {env.map(([name, set]) => (
+            <div class="pp-line" key={name} data-secret={name} data-set={set}>
+              <i />
+              <span class="pp-lt">
+                <code>{name}</code>{" "}
+                <span class={set ? "pp-sub" : "ws-bad"}>{set ? "set" : "not set"}</span>
+              </span>
+            </div>
+          ))}
+          <a class="ws-btn" href={settingsHash(project, "secrets")}>
+            Open the project's secrets
+          </a>
+        </div>
+      ) : null}
+      {signIns ? (
+        <SignIns
+          plugin={plugin}
+          auth={auth}
+          busy={busy}
+          onStart={(name) => act(() => api.startPluginSignIn(project, plugin, name))}
+          onSignOut={(name) => act(() => api.signOutOfPlugin(project, plugin, name), "Signed out.")}
+          onClient={(name, client) =>
+            act(() => api.setPluginSignInClient(project, plugin, name, client))
+          }
+        />
+      ) : null}
+      {error !== undefined ? <p class="ws-bad">{error}</p> : null}
+      {done !== undefined ? <Note tone="ok">{done}</Note> : null}
+    </div>
+  );
+}
+
+/**
+ * The settings of a plugin the node keeps no record of (an older node, or a task source of the project only): they
+ * are the project's, and stay on its card. Its options, secrets and sign-ins, and turning it off.
+ */
+function ProjectScopedSettings(props: {
+  project: string;
+  p: PluginView;
+  busy: boolean;
+  act(work: () => Promise<unknown>, after?: string): Promise<string | undefined>;
+}) {
+  const api = useClient();
+  const { project, p } = props;
+  const [error, setError] = useState<string | undefined>(undefined);
+  const schema = plainSchema(p.options_schema);
+  const builtin = p.from === BUILTIN_GITHUB;
+  return (
+    <Section title="Settings" id="pp-settings">
+      {schema ? (
+        <OptionsForm
+          schema={schema}
+          full={p.options_schema}
+          options={p.options ?? {}}
+          busy={props.busy}
+          warnTrust={(p.api ?? 1) < 2 && !builtin}
+          onSave={(options) =>
+            props.act(() => api.setPluginOptions(project, p.id, options), "Settings saved.")
+          }
+        />
+      ) : null}
+      {p.state === "trusted" ? <PluginAuth project={project} plugin={p.id} /> : null}
+      {p.state === "trusted" && !builtin ? (
+        <div class="pp-actrow">
+          <button
+            type="button"
+            class="ws-btn quiet"
+            disabled={props.busy}
+            onClick={async () => {
+              if (
+                globalThis.confirm?.(
+                  `Turn ${pluginTitle(p)} off? Its code stops at once: runs that use it pause, and Kodel stops renewing its sign-ins. Trust it again to turn it on.`,
+                ) ??
+                true
+              )
+                setError(
+                  await props.act(
+                    () => api.untrustPlugin(project, p.id),
+                    "Turned off: its code no longer runs.",
+                  ),
+                );
+            }}
+          >
+            Turn off
+          </button>
+        </div>
+      ) : null}
+      {error !== undefined ? <p class="ws-bad">{error}</p> : null}
+    </Section>
+  );
+}
+
+/** Opens the node's settings at this plugin, read through `from` when it is on there. */
+export function openNodePluginSettings(plugin: string, from?: string) {
+  focusPlugin(plugin, from);
+  location.hash = nodeSettingsHash("plugins");
+}
+
+/** Opens a project's settings at this plugin's row. */
+export function openProjectPluginSettings(project: string, plugin: string) {
+  focusPlugin(plugin, project);
+  location.hash = settingsHash(project, "plugins");
+}
+
+/**
+ * The header of the card: its name and state, then where its settings are (the node's, and each project's), and, in
+ * red, removing it. The bundled GitHub has no Remove: it comes with kodel, and a project turns its parts off.
+ */
+function Header(props: {
+  title: string;
+  meta: ComponentChildren;
+  project: string;
+  plugin: string;
+  record: InstalledPluginView | null | undefined;
+  busy: boolean;
+  main?: ComponentChildren;
+  onRemove: (() => Promise<string | undefined>) | undefined;
+  removeWords?: string;
+  /** Where Settings and a project of the menu lead; the node's and the project's Plugins by default. */
+  onSettings?: () => void;
+  onProject?: (project: string) => void;
+}) {
+  const [error, setError] = useState<string | undefined>(undefined);
+  const menu = projectMenu(props.record, props.project);
+  return (
+    <>
+      <header class="pp-hd">
+        <div class="pp-nm">
+          <h2>{props.title}</h2>
+          <div class="pp-meta">{props.meta}</div>
+        </div>
+        <div class="pp-acts" id="pp-acts">
+          {props.main}
+          <button
+            type="button"
+            class="ws-btn"
+            id="pp-node-settings"
+            onClick={() =>
+              props.onSettings
+                ? props.onSettings()
+                : openNodePluginSettings(props.plugin, props.project)
+            }
+          >
+            Settings
+          </button>
+          <Picker
+            id="pp-project-settings"
+            class="pp-projpick"
+            label="Project settings"
+            value={undefined}
+            placeholder="Project settings"
+            options={menu.map((m) => ({
+              value: m.id,
+              label: m.name,
+              ...(m.on === "" ? {} : { note: m.on }),
+            }))}
+            onChange={(id) =>
+              props.onProject ? props.onProject(id) : openProjectPluginSettings(id, props.plugin)
+            }
+          />
+          {props.onRemove !== undefined ? (
+            <button
+              type="button"
+              class="ws-btn danger solid"
+              id="pp-remove"
+              disabled={props.busy}
+              onClick={async () => {
+                const remove = props.onRemove;
+                if (remove === undefined) return;
+                if (globalThis.confirm?.(props.removeWords ?? `Remove ${props.title}?`) ?? true)
+                  setError(await remove());
+              }}
+            >
+              Remove
+            </button>
+          ) : null}
+        </div>
+      </header>
+      {error !== undefined ? <p class="ws-bad">{error}</p> : null}
+    </>
+  );
+}
+
+/** What the plugin is for: the manifest's one line, then what it brings, one feature a line. */
+function Description(props: { id: string; summary: PluginView["summary"] }) {
+  const list = features(props.id, props.summary);
+  const line = props.summary?.description;
+  return (
+    <Section title="Description" id="pp-description">
+      {line ? <p class="pp-desc">{line}</p> : null}
+      {list.length === 0 && !line ? (
+        <p class="ws-faint">Kodel has not read what it provides yet.</p>
+      ) : null}
+      {list.length > 0 ? (
+        <ul class="pp-features">
+          {list.map((f) => (
+            <li key={f.name} data-feature={f.name}>
+              <b>{f.name}</b>
+              <span>
+                {f.text}
+                {f.names ? (
+                  <>
+                    {" "}
+                    {f.names.map((n, i) => (
+                      <span key={n}>
+                        <code>{n}</code>
+                        {i < (f.names?.length ?? 0) - 1 ? ", " : ""}
+                      </span>
+                    ))}
+                  </>
+                ) : null}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </Section>
   );
 }
 
@@ -633,123 +1008,32 @@ function UpdateBlock(props: {
 
 // ── what it may do ───────────────────────────────────────────────────────────────
 
-function Permissions(props: {
-  p: PluginView;
-  busy: boolean;
-  onSet(off: string[]): Promise<string | undefined>;
-}) {
-  const [error, setError] = useState<string | undefined>(undefined);
-  const lines = permissionLines(props.p);
-  const editable = permissionsEditable(props.p) && props.p.state === "trusted";
+function Permissions(props: { p: Parameters<typeof permissionGroups>[0] }) {
+  const groups = permissionGroups(props.p);
   return (
-    <Section title="What it may do" id="pp-perms">
-      {lines.length === 0 ? (
-        <Line>No network, no tokens, no commands.</Line>
-      ) : (
-        lines.map((l: PluginPermissionView) => (
-          <div
-            key={l.key}
-            class={`pp-line${l.risk === "high" ? " red" : ""}${l.off === true ? " off" : ""}`}
-            data-perm={l.key}
-          >
-            <i />
-            <span class="pp-lt">{l.text}</span>
-            {l.off === true ? <span class="pp-sub">turned off by you</span> : null}
-            {editable ? (
-              <span class="r">
-                <button
-                  type="button"
-                  class="pp-link"
-                  disabled={props.busy}
-                  onClick={async () =>
-                    setError(await props.onSet(offKeys(lines, l.key, l.off === true)))
-                  }
-                >
-                  {l.off === true ? "Turn on" : "Turn off"}
-                </button>
-              </span>
-            ) : null}
-          </div>
-        ))
-      )}
-      {error !== undefined ? <p class="ws-bad">{error}</p> : null}
+    <Section title="Permissions" id="pp-perms">
+      {groups.length === 0 ? <Line>No network, no tokens, no commands.</Line> : null}
+      {groups.map((g) => (
+        <div class="pp-pgroup" key={g.title}>
+          <span class="pp-flabel">{g.title}</span>
+          {g.lines.map((l: PluginPermissionView) => (
+            <div
+              key={l.key}
+              class={`pp-line${l.risk === "high" ? " red" : ""}${l.off === true ? " off" : ""}`}
+              data-perm={l.key}
+            >
+              <i />
+              <span class="pp-lt">{l.text}</span>
+              {l.off === true ? <span class="pp-sub">off</span> : null}
+            </div>
+          ))}
+        </div>
+      ))}
     </Section>
   );
 }
 
 // ── settings, secrets and sign-ins ───────────────────────────────────────────────
-
-function Settings(props: {
-  project: string;
-  p: PluginView;
-  auth: PluginAuthView | undefined;
-  authError: string | undefined;
-  busy: boolean;
-  onSaveOptions(options: Record<string, unknown>): Promise<string | undefined>;
-  onSetSecret(field: string, value: string): Promise<string | undefined>;
-  onRemoveSecret(field: string): Promise<string | undefined>;
-}) {
-  const { p } = props;
-  const schema = plainSchema(p.options_schema);
-  const envSecrets = Object.entries(p.secrets ?? {});
-  const secretFields = props.auth?.secrets ?? [];
-  const api2Untrusted = (p.api ?? 1) >= 2 && p.state !== "trusted";
-  if (
-    schema === undefined &&
-    envSecrets.length === 0 &&
-    secretFields.length === 0 &&
-    !api2Untrusted
-  )
-    return null;
-  return (
-    <Section title="Settings" id="pp-settings">
-      {schema ? (
-        <OptionsForm
-          schema={schema}
-          full={p.options_schema}
-          options={p.options ?? {}}
-          busy={props.busy}
-          warnTrust={(p.api ?? 1) < 2 && p.from !== BUILTIN_GITHUB}
-          onSave={props.onSaveOptions}
-        />
-      ) : null}
-      {secretFields.map((s) => (
-        <SecretField
-          key={s.field}
-          project={props.project}
-          secret={s}
-          busy={props.busy}
-          onSet={(v) => props.onSetSecret(s.field, v)}
-          onRemove={() => props.onRemoveSecret(s.field)}
-        />
-      ))}
-      {props.authError !== undefined ? <p class="ws-bad">{props.authError}</p> : null}
-      {api2Untrusted ? (
-        <p class="pp-lead">Its tokens and sign-ins can be set once you trust it.</p>
-      ) : null}
-      {envSecrets.length > 0 ? (
-        <div class="pp-field" id="pp-env-secrets">
-          <span class="pp-flabel">
-            Secrets it reads
-            <InfoTip tip="Variables the plugin reads from the project's secrets." />
-          </span>
-          {envSecrets.map(([name, set]) => (
-            <div class="pp-line" key={name} data-secret={name} data-set={set}>
-              <i />
-              <span class="pp-lt">
-                <code>{name}</code>{" "}
-                <span class={set ? "pp-sub" : "ws-bad"}>{set ? "set" : "not set"}</span>
-              </span>
-            </div>
-          ))}
-          <a class="ws-btn" href={settingsHash(props.project, "secrets")}>
-            Open the project's secrets
-          </a>
-        </div>
-      ) : null}
-    </Section>
-  );
-}
 
 function OptionsForm(props: {
   schema: PluginOptionsSchema;
@@ -757,8 +1041,11 @@ function OptionsForm(props: {
   options: Record<string, unknown>;
   busy: boolean;
   warnTrust: boolean;
+  /** Keeps the ids of two forms on one screen apart (two plugins open in the node's settings). */
+  idPrefix?: string;
   onSave(options: Record<string, unknown>): Promise<string | undefined>;
 }) {
+  const prefix = props.idPrefix ?? "pp";
   const saved = plainOptions(props.options, props.full);
   const textsOf = () =>
     Object.fromEntries(Object.entries(saved).map(([k, v]) => [k, optionText(v)]));
@@ -788,7 +1075,7 @@ function OptionsForm(props: {
   return (
     <form
       class="pp-form"
-      id="pp-options"
+      id={`${prefix}-options`}
       onSubmit={async (e) => {
         e.preventDefault();
         if (why !== undefined) return;
@@ -798,7 +1085,7 @@ function OptionsForm(props: {
       {Object.entries(props.schema.properties).map(([name, prop]) => {
         const required = props.schema.required?.includes(name) ?? false;
         const label = `${fieldLabel(name, prop)}${required ? "" : " (optional)"}`;
-        const id = `pp-opt-${name}`;
+        const id = `${prefix}-opt-${name}`;
         return (
           <div class="pp-field" key={name} data-option={name}>
             <label class="pp-flabel" for={prop.enum && prop.type !== "boolean" ? undefined : id}>
@@ -957,7 +1244,7 @@ function SecretField(props: {
 }
 
 function SignIns(props: {
-  p: PluginView;
+  plugin: string;
   auth: PluginAuthView | undefined;
   busy: boolean;
   onStart(name: string): Promise<string | undefined>;
@@ -979,7 +1266,7 @@ function SignIns(props: {
         <SignIn
           key={s.name}
           s={s}
-          plugin={props.p.id}
+          plugin={props.plugin}
           busy={props.busy}
           onStart={() => props.onStart(s.name)}
           onSignOut={() => props.onSignOut(s.name)}
@@ -1027,7 +1314,7 @@ function SignIn(props: {
         <p class="pp-lead">
           Requests to GitHub go out as the node's GitHub sign-in; the plugin never gets its token.{" "}
           <a class="pp-a" href="#/node/github">
-            The node's GitHub sign-in
+            GitHub settings
           </a>
         </p>
       ) : null}
@@ -1190,7 +1477,7 @@ function Versions(props: { p: PluginView; busy: boolean; onCheck(): Promise<stri
         ? "in a terminal"
         : whoWords(r?.via.kind);
   return (
-    <Section title="Version and trust" id="pp-versions">
+    <Section title="Version" id="pp-versions">
       <div class="pp-kv">
         <span>Version</span>
         <span>{p.summary?.version ?? "-"}</span>
@@ -1205,12 +1492,6 @@ function Versions(props: { p: PluginView; busy: boolean; onCheck(): Promise<stri
               {r.version} on {dayWords(Date.parse(r.trusted_at), Date.now())}
               {who ? ` ${who}` : ""}
             </span>
-          </>
-        ) : null}
-        {p.summary ? (
-          <>
-            <span>Code</span>
-            <span class="pp-code">sha256 {p.summary.hashes.tree.slice(0, 12)}…</span>
           </>
         ) : null}
       </div>
@@ -1229,59 +1510,6 @@ function Versions(props: { p: PluginView; busy: boolean; onCheck(): Promise<stri
       ) : null}
       {error !== undefined ? <p class="ws-bad">{error}</p> : null}
     </Section>
-  );
-}
-
-function Danger(props: {
-  p: PluginView;
-  project: string;
-  builtin: boolean;
-  busy: boolean;
-  onTurnOff(): Promise<string | undefined>;
-  onRemove(): Promise<string | undefined>;
-}) {
-  const [error, setError] = useState<string | undefined>(undefined);
-  const name = pluginTitle(props.p);
-  return (
-    <section class="pp-sec" id="pp-danger">
-      <div class="pp-actrow">
-        {props.p.state === "trusted" && !props.builtin ? (
-          <button
-            type="button"
-            class="ws-btn quiet"
-            disabled={props.busy}
-            onClick={async () => {
-              if (
-                globalThis.confirm?.(
-                  `Turn ${name} off? Its code stops at once: runs that use it pause, and Kodel stops renewing its sign-ins. Trust it again to turn it on.`,
-                ) ??
-                true
-              )
-                setError(await props.onTurnOff());
-            }}
-          >
-            Turn off
-          </button>
-        ) : null}
-        <button
-          type="button"
-          class="ws-btn quiet"
-          disabled={props.busy}
-          onClick={async () => {
-            if (
-              globalThis.confirm?.(
-                `Remove ${name} from ${props.project}? Its tasks stay in the tracker; the project stops reading them.`,
-              ) ??
-              true
-            )
-              setError(await props.onRemove());
-          }}
-        >
-          Remove from {props.project}
-        </button>
-      </div>
-      {error !== undefined ? <p class="ws-bad">{error}</p> : null}
-    </section>
   );
 }
 

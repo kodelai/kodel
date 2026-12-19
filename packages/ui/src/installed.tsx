@@ -1,12 +1,13 @@
 /** @jsxImportSource preact */
 /**
- * The plugins installed on the node, one record each (TASK-Y5R7, task 6): the Projects section of a plugin's panel,
- * where its parts (Tasks, Tools, Steps, Code) are turned on and off project by project, and the Installed list of the
+ * The plugins installed on the node, one record each (TASK-Y5R7, task 6): the row of a plugin in a project's settings
+ * (Plugins), where its parts (Tasks, Tools, Steps, Code) are turned on and off there, and the Installed list of the
  * Plugins window. A part turns on only as its settings were shown: the node refuses one whose settings changed since.
- * A plugin not trusted turns nothing on; its trust is read and given here too.
+ * A plugin not trusted turns nothing on; its trust is read and given in the node's settings (Plugins).
  */
 import type { InstalledPluginView, PluginPartName } from "@kodel-ai/node-client";
 import { ApiError } from "@kodel-ai/node-client";
+import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
 import {
@@ -15,74 +16,75 @@ import {
   mayTurnOn,
   ownSettingsText,
   type PartCell,
-  type ProjectRow,
-  projectRows,
+  projectRowOf,
 } from "./installed-model";
 import { CONNECTORS_CHANGED_EVENT } from "./plugin-screen-model";
 import { summaryLines } from "./plugins-model";
+import { nodeSettingsHash } from "./workspace-model";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** Tells the screens that show a plugin's parts that they changed (Task sources, Connectors, the panel). */
 export const INSTALLED_CHANGED_EVENT = "kodel:installed-changed";
 
-function changed(plugin: string) {
+export function changed(plugin: string) {
   window.dispatchEvent(new CustomEvent(INSTALLED_CHANGED_EVENT, { detail: { plugin } }));
 }
 
-/** Reads one record; undefined while reading, `null` when the node has none (or no such routes). */
-function useInstalled(plugin: string) {
-  const api = useClient();
-  const [view, setView] = useState<InstalledPluginView | null | undefined>(undefined);
-  const [error, setError] = useState<string | undefined>(undefined);
-  const load = () =>
-    api.installedPlugin(plugin).then(
-      (v) => {
-        setView(v);
-        setError(undefined);
-      },
-      (e) => {
-        if (e instanceof ApiError && e.status === 404) setView(null);
-        else setError(messageOf(e));
-      },
-    );
-  useEffect(() => {
-    setView(undefined);
-    void load();
-    const onChanged = (e: Event) => {
-      if ((e as CustomEvent<{ plugin: string }>).detail?.plugin === plugin) void load();
-    };
-    window.addEventListener(INSTALLED_CHANGED_EVENT, onChanged);
-    return () => window.removeEventListener(INSTALLED_CHANGED_EVENT, onChanged);
-  }, [plugin]);
-  return { view, setView, error, setError, load };
+/** Sent when the card asks a settings screen to open at a plugin: one already showing takes it at once. */
+export const PLUGIN_FOCUS_EVENT = "kodel:plugin-focus";
+
+/** A plugin to open a settings screen at, and the project the person came from. */
+export interface PluginFocus {
+  plugin: string;
+  project?: string;
+}
+
+/** How long a screen that opens after the click still takes the focus: the hash change that opens it is quick. */
+const FOCUS_MS = 3000;
+let pending: { focus: PluginFocus; until: number } | undefined;
+
+/** Asks the settings screen the card opens next to open at this plugin. Kept in the page: nothing is stored. */
+export function focusPlugin(plugin: string, project?: string) {
+  pending = {
+    focus: { plugin, ...(project === undefined ? {} : { project }) },
+    until: Date.now() + FOCUS_MS,
+  };
+  setTimeout(() => window.dispatchEvent(new CustomEvent(PLUGIN_FOCUS_EVENT)), 0);
+}
+
+/** The plugin a settings screen opens at, if the card asked for one a moment ago. */
+export function takeFocus(): PluginFocus | undefined {
+  if (pending === undefined || pending.until < Date.now()) return undefined;
+  return pending.focus;
 }
 
 /**
- * The Projects section of a plugin's panel: one row per project of the node, a box per part its manifest has. With
- * `focus`, that project's row comes first. Nothing when the node keeps no record of the plugin.
+ * One plugin in one project's settings (Plugins): a box per part its manifest has, the reason of a part that is off,
+ * and Turn on. A part whose settings here pin hosts other than the node's asks first. A plugin not trusted turns
+ * nothing on: the row says where it is trusted.
  */
-export function InstalledProjects(props: { plugin: string; focus?: string }) {
+export function PartsRow(props: {
+  view: InstalledPluginView;
+  project: string;
+  onView(view: InstalledPluginView): void;
+  focus?: boolean;
+  title?: ComponentChildren;
+  trustLink?: ComponentChildren;
+}) {
   const api = useClient();
-  const { view, setView, error, setError } = useInstalled(props.plugin);
+  const v = props.view;
   const [busy, setBusy] = useState(false);
-  const [ask, setAsk] = useState<{ row: ProjectRow; parts: PluginPartName[] } | undefined>(
-    undefined,
-  );
-  if (view === null) return null;
-  if (view === undefined)
-    return (
-      <section class="pp-sec" id="pp-projects">
-        <h3>Projects</h3>
-        <p class="ws-faint">{error ?? "Reading…"}</p>
-      </section>
-    );
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [ask, setAsk] = useState<PluginPartName[] | undefined>(undefined);
+  const row = projectRowOf(v, props.project);
+  if (row === undefined) return null;
   const run = async (work: () => Promise<InstalledPluginView>) => {
     setBusy(true);
     setError(undefined);
     try {
-      setView(await work());
-      changed(props.plugin);
+      props.onView(await work());
+      changed(v.plugin);
       window.dispatchEvent(new CustomEvent(CONNECTORS_CHANGED_EVENT));
     } catch (e) {
       setError(messageOf(e));
@@ -90,99 +92,64 @@ export function InstalledProjects(props: { plugin: string; focus?: string }) {
       setBusy(false);
     }
   };
-  const turnOn = (row: ProjectRow, parts: PluginPartName[]) => {
-    if (row.id === undefined) return;
-    const id = row.id;
-    void run(() => api.enableInstalled(view.plugin, id, { parts, shown_config: row.config }));
+  const turnOn = (parts: PluginPartName[]) =>
+    void run(() =>
+      api.enableInstalled(v.plugin, props.project, { parts, shown_config: row.config }),
+    );
+  const toggle = (cell: PartCell) => {
+    if (cell.state === "on")
+      void run(() => api.disableInstalled(v.plugin, props.project, [cell.part]));
+    else if (row.ownNetwork) setAsk([cell.part]);
+    else turnOn([cell.part]);
   };
-  const toggle = (row: ProjectRow, cell: PartCell) => {
-    if (row.id === undefined) return;
-    const id = row.id;
-    if (cell.state === "on") {
-      void run(() => api.disableInstalled(view.plugin, id, [cell.part]));
-    } else if (row.ownNetwork) setAsk({ row, parts: [cell.part] });
-    else turnOn(row, [cell.part]);
-  };
-  const rows = projectRows(view);
-  const ordered =
-    props.focus === undefined
-      ? rows
-      : [...rows.filter((r) => r.id === props.focus), ...rows.filter((r) => r.id !== props.focus)];
-  const may = mayTurnOn(view);
+  const may = mayTurnOn(v);
   return (
-    <section class="pp-sec" id="pp-projects">
-      <h3>Projects</h3>
-      {may ? null : (
-        <p class="pp-lead" id="pp-projects-trust-first">
-          Trust it first: nothing of it runs until then.
-        </p>
-      )}
-      {ordered.length === 0 ? (
-        <p class="ws-faint">The node has no project yet.</p>
-      ) : (
-        <div class="ip-rows" id="pp-projects-rows">
-          {ordered.map((row) => (
-            <div
-              class={`ip-row${row.id === props.focus ? " is-here" : ""}`}
-              key={row.key}
-              data-project={row.id ?? row.key}
-            >
-              <span class="ip-name" title={row.key}>
-                {row.name}
+    <div
+      class={`ip-row${props.focus === true ? " is-here" : ""}`}
+      data-plugin={v.plugin}
+      data-project={props.project}
+    >
+      <span class="ip-name">{props.title ?? v.title ?? v.plugin}</span>
+      <span class="ip-parts">
+        {row.cells.map((cell) => (
+          <label class={`ip-part is-${cell.state}`} key={cell.part} title={cell.reason}>
+            <input
+              type="checkbox"
+              data-part={cell.part}
+              checked={cell.state === "on"}
+              disabled={busy || (!may && cell.state !== "on")}
+              onChange={() => toggle(cell)}
+            />
+            {cell.label}
+          </label>
+        ))}
+      </span>
+      <span class="ip-word" data-word={row.word}>
+        {row.word}
+      </span>
+      {!may ? <div class="ip-why">Not trusted: nothing of it runs. {props.trustLink}</div> : null}
+      {may && row.cells.some((c) => c.state === "off") ? (
+        <div class="ip-why">
+          {row.cells
+            .filter((c) => c.state === "off")
+            .map((c) => (
+              <span key={c.part}>
+                {c.label}: {c.reason ?? "off"}{" "}
+                <button type="button" class="pp-link" disabled={busy} onClick={() => toggle(c)}>
+                  Turn on
+                </button>
               </span>
-              <span class="ip-parts">
-                {row.cells.map((cell) => (
-                  <label class={`ip-part is-${cell.state}`} key={cell.part} title={cell.reason}>
-                    <input
-                      type="checkbox"
-                      data-part={cell.part}
-                      checked={cell.state === "on"}
-                      disabled={busy || row.id === undefined || (!may && cell.state !== "on")}
-                      onChange={() => toggle(row, cell)}
-                    />
-                    {cell.label}
-                  </label>
-                ))}
-              </span>
-              <span class="ip-word" data-word={row.word}>
-                {row.word}
-              </span>
-              {row.cells.some((c) => c.state === "off") ? (
-                <div class="ip-why">
-                  {row.cells
-                    .filter((c) => c.state === "off")
-                    .map((c) => (
-                      <span key={c.part}>
-                        {c.label}: {c.reason ?? "off"}{" "}
-                        {may && row.id !== undefined ? (
-                          <button
-                            type="button"
-                            class="pp-link"
-                            disabled={busy}
-                            onClick={() => toggle(row, c)}
-                          >
-                            Turn on
-                          </button>
-                        ) : null}
-                      </span>
-                    ))}
-                </div>
-              ) : null}
-              {row.id === undefined ? (
-                <div class="ip-why">Not in this node's projects: kodel plugin enable there.</div>
-              ) : null}
-            </div>
-          ))}
+            ))}
         </div>
-      )}
+      ) : null}
       {ask !== undefined ? (
         <section
           class="pp-box"
           id="pp-projects-ask"
           aria-label="Turn on with this project's settings"
         >
-          <h3>Turn on in {ask.row.name}?</h3>
-          <p class="pp-lead">{ownSettingsText(ask.row)}</p>
+          <h3>Turn on in {row.name}?</h3>
+          <p class="pp-lead">{ownSettingsText(row)}</p>
           <div class="pp-actrow">
             <button
               type="button"
@@ -190,9 +157,9 @@ export function InstalledProjects(props: { plugin: string; focus?: string }) {
               id="pp-projects-ask-go"
               disabled={busy}
               onClick={() => {
-                const { row, parts } = ask;
+                const parts = ask;
                 setAsk(undefined);
-                turnOn(row, parts);
+                turnOn(parts);
               }}
             >
               Turn on
@@ -208,7 +175,7 @@ export function InstalledProjects(props: { plugin: string; focus?: string }) {
           {error}
         </p>
       ) : null}
-    </section>
+    </div>
   );
 }
 
@@ -216,7 +183,6 @@ export function InstalledProjects(props: { plugin: string; focus?: string }) {
 export function InstalledList() {
   const api = useClient();
   const [list, setList] = useState<InstalledPluginView[] | null | undefined>(undefined);
-  const [open, setOpen] = useState<string | undefined>(undefined);
   const load = () =>
     api
       .installedPlugins()
@@ -245,27 +211,18 @@ export function InstalledList() {
                 {badge.text}
               </span>
               <div class="ws-cn-acts">
-                <button
-                  type="button"
+                <a
                   class="ws-btn"
-                  aria-expanded={open === v.plugin}
-                  onClick={() => setOpen(open === v.plugin ? undefined : v.plugin)}
+                  href={nodeSettingsHash("plugins")}
+                  onClick={() => focusPlugin(v.plugin)}
                 >
-                  {open === v.plugin ? "Less" : "Projects"}
-                </button>
+                  Settings
+                </a>
               </div>
             </div>
             <div class="ws-cn-reach" title={v.from}>
               {installedSource(v)}
             </div>
-            {open === v.plugin ? (
-              <>
-                {v.state === "untrusted" || v.state === "changed" ? (
-                  <InstalledTrust view={v} onDone={() => void load()} />
-                ) : null}
-                <InstalledProjects plugin={v.plugin} />
-              </>
-            ) : null}
           </article>
         );
       })}
@@ -274,7 +231,7 @@ export function InstalledList() {
 }
 
 /** What a person reads before trusting an installed plugin, and the trust of what was shown. */
-function InstalledTrust(props: { view: InstalledPluginView; onDone(): void }) {
+export function InstalledTrust(props: { view: InstalledPluginView; onDone(): void }) {
   const api = useClient();
   const v = props.view;
   const [busy, setBusy] = useState(false);

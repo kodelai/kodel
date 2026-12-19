@@ -121,41 +121,100 @@ export function pluginSource(p: PluginView): string {
   return p.from.startsWith("/") ? `Folder ${p.from}` : p.from;
 }
 
-const SURFACES: Record<string, string> = {
-  tasks: "Brings tasks from a tracker",
-  code: "Opens pull requests on a code host",
-  tools: "Gives tools to agents",
-  steps: "Adds kinds of pipeline steps",
-  checks: "Adds checks of step results",
-  ui: "Adds sections to the window",
+/** What its tracker keeps of a task besides the title and the body, as the summary names it (`trust.ts`). */
+const TASK_FIELDS: Record<string, string> = {
+  subtasks: "subtasks",
+  comments: "comments",
+  fields: "custom fields",
+  priority: "priority",
+  types: "types",
+  links: "links between tasks",
+  labels: "labels",
 };
 
-const CAPABILITIES: Record<string, string> = {
-  comments: "writes comments",
-  labels: "keeps labels",
-  query: "filters and sorts",
-  create: "creates tasks",
-  transition: "moves their status",
-};
+/** One line of the Description's features: what the plugin brings, named, then said in a sentence. */
+export interface Feature {
+  name: string;
+  text: string;
+  /** Names the sentence lists in code type (the tools), after it. */
+  names?: string[];
+}
 
-/** "What it can do": one line per surface, with what its tracker can besides. */
-export function canLines(p: PluginView): string[] {
-  const s = p.summary;
+/** A list in words: "a, b and c". */
+const andList = (xs: readonly string[]): string =>
+  xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}` : (xs[0] ?? "");
+
+/**
+ * The features of the Description: one line per thing the plugin brings, in the order a person meets them (its tasks,
+ * the pull requests of runs, the tools of agents, each kind of step, its sections of the window). Built from the
+ * summary the node reads from the manifest; nothing the person cannot read there.
+ */
+export function features(id: string, s: PluginView["summary"]): Feature[] {
   if (s === undefined) return [];
-  return s.surfaces.map((surface) => {
-    const line = SURFACES[surface] ?? `Provides ${surface}`;
-    const caps = surface === "tasks" ? (s.capabilities ?? []) : [];
-    return caps.length === 0
-      ? line
-      : `${line}: ${caps.map((c) => CAPABILITIES[c] ?? c).join(", ")}`;
-  });
+  const out: Feature[] = [];
+  if (s.surfaces.includes("tasks")) {
+    const caps = s.capabilities ?? [];
+    const kept = caps.flatMap((c) => (TASK_FIELDS[c] === undefined ? [] : [TASK_FIELDS[c]]));
+    const linked = caps.some((c) => c.startsWith("runs"));
+    out.push({
+      name: "Tasks",
+      text: `Its issues become tasks of your projects${kept.length > 0 ? `, with ${andList(kept)}` : ""}.${linked ? " A run is linked to its issue." : ""}`,
+    });
+  }
+  if (s.surfaces.includes("code")) {
+    const hosts = s.code_hosts ?? [];
+    out.push({
+      name: "Pull requests",
+      text: `A run opens and updates the pull request of its branch${hosts.length > 0 ? ` on ${andList(hosts)}` : ""}.`,
+    });
+  }
+  const tools = s.tools ?? [];
+  if (tools.length > 0 || s.surfaces.includes("tools"))
+    out.push({
+      name: "Tools for agents",
+      text:
+        tools.length === 0
+          ? "Agents call its tools during a step."
+          : `Agents call ${tools.length === 1 ? "its tool" : `its ${tools.length} tools`} during a step:`,
+      ...(tools.length === 0 ? {} : { names: tools }),
+    });
+  for (const step of s.steps ?? [])
+    out.push({
+      name: `Step ${id}.${step.name}`,
+      text: step.description ?? step.title ?? "A kind of step for pipelines.",
+    });
+  if (s.surfaces.includes("events"))
+    out.push({ name: "Events", text: "It hears what happens to runs and tasks." });
+  if (s.surfaces.includes("ui"))
+    out.push({ name: "Window", text: "It adds sections of its own to the window." });
+  return out;
+}
+
+/** What the Permissions read: a plugin of a project or the node's record of it, which both carry these. */
+type HasPermissions = Pick<PluginView, "permissions" | "summary">;
+
+/** The kinds of permission that read or reach something; the others act. */
+const READS: ReadonlySet<PluginPermissionView["kind"]> = new Set(["network", "read", "secret"]);
+
+/**
+ * The Permissions section: what it reads and talks to, then what it can do, each line in the person's words. A line
+ * the person turned off at the terminal (`kodel plugin grant --off`) stays, marked off; the window changes none.
+ */
+export function permissionGroups(
+  p: HasPermissions,
+): { title: string; lines: PluginPermissionView[] }[] {
+  const lines = permissionLines(p);
+  return [
+    { title: "Reads and talks to", lines: lines.filter((l) => READS.has(l.kind)) },
+    { title: "Can do", lines: lines.filter((l) => !READS.has(l.kind)) },
+  ].filter((g) => g.lines.length > 0);
 }
 
 /**
  * "What it may do": the node's lines as the person granted them (part 4), or, from a node without them, the lines
  * of the trust summary. A host `**` and the node's GitHub sign-in are red.
  */
-export function permissionLines(p: PluginView): PluginPermissionView[] {
+export function permissionLines(p: HasPermissions): PluginPermissionView[] {
   if (p.permissions !== undefined) return p.permissions;
   const s = p.summary;
   if (s === undefined) return [];
@@ -290,6 +349,8 @@ export const scopeWords = (scope: "node" | "project", project: string): string =
 /** A sign-in's state in words. */
 export function signInWords(s: PluginSignInView, now: number): string {
   if (s.disabled !== undefined) return s.disabled;
+  // The node's own GitHub sign-in: set in the node's GitHub settings, never here.
+  if (s.provider === "github" && !s.signed_in) return "The node is not signed in to GitHub";
   if (s.flows.length === 0 && !s.signed_in)
     return "Signing in this way comes in a later version of Kodel.";
   if (!s.signed_in) return s.required ? "Not signed in: the plugin waits for it" : "Not signed in";

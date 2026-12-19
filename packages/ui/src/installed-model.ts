@@ -94,6 +94,33 @@ export function projectRows(v: InstalledPluginView): ProjectRow[] {
   return [...known, ...others];
 }
 
+/** One project of the plugin's Project settings menu: its name and what of the plugin is on there, in words. */
+export interface ProjectMenuItem {
+  id: string;
+  name: string;
+  on: string;
+}
+
+/**
+ * The projects the plugin's Project settings menu lists: every project of the node's registry, with its parts on
+ * there ("Tasks, Code") or "off". Without a record of the plugin (an older node), only the project at hand.
+ */
+export function projectMenu(
+  v: InstalledPluginView | null | undefined,
+  current: string,
+): ProjectMenuItem[] {
+  if (v === null || v === undefined) return [{ id: current, name: current, on: "" }];
+  return projectRows(v).flatMap((r) => {
+    if (r.id === undefined) return [];
+    const on = r.cells.filter((c) => c.state === "on").map((c) => c.label);
+    return [{ id: r.id, name: r.name, on: on.length === 0 ? "off" : on.join(", ") }];
+  });
+}
+
+/** The row of one project of the node, as its settings' Plugins section shows it; undefined outside the record. */
+export const projectRowOf = (v: InstalledPluginView, project: string): ProjectRow | undefined =>
+  projectRows(v).find((r) => r.id === project);
+
 /** What a person reads before turning a part on where its settings are the project's own. */
 export function ownSettingsText(row: ProjectRow): string {
   const pairs = Object.entries(row.options ?? {}).map(

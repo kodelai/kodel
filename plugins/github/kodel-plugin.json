@@ -4,7 +4,7 @@
   "api": 2,
   "entry": "plugin.ts",
   "title": "GitHub",
-  "description": "GitHub, bundled with kodel: issues as tasks, pull requests and checks as the code host, and a step that opens the pull request of a run and waits for its CI.",
+  "description": "Connects Kodel to GitHub: issues become tasks, runs end in pull requests, and agents work with pull requests and CI.",
   "categories": ["tasks", "tools", "steps", "ui"],
   "auth": [{ "name": "github", "provider": "github", "title": "GitHub" }],
   "permissions": {
