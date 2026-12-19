@@ -64,14 +64,20 @@ export function nodeCatalogApi(deps: {
   const records = async (plugins: readonly CatalogPlugin[]) => {
     const out = new Map<string, CatalogInstalledView>();
     if (deps.base === undefined) return out;
-    const list = await new InstalledPlugins(deps.base).list().catch(() => []);
+    const installed = new InstalledPlugins(deps.base);
+    const list = await installed.list().catch(() => []);
     for (const r of list) {
       const entry = plugins.find((p) => p.id === r.plugin);
       if (entry === undefined) continue;
+      const catalog = isCatalogRecord(r, entry);
+      const offer = catalog
+        ? await installed.readOffer(r.plugin).catch(() => undefined)
+        : undefined;
       out.set(r.plugin, {
         from: r.source.from,
-        catalog: isCatalogRecord(r, entry),
+        catalog,
         ...(r.trust === undefined ? {} : { version: r.trust.version }),
+        ...(offer === undefined ? {} : { update: offer.version }),
       });
     }
     return out;

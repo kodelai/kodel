@@ -311,6 +311,9 @@ describe("y5r7 browse", () => {
     expect(targetOf("#/plugins")).toEqual({ route: { kind: "plugins" } });
     expect(targetOf("#/plugins/browse")).toEqual({ route: { kind: "plugins", tab: "browse" } });
     expect(targetOf("#/plugins/develop")).toEqual({ route: { kind: "plugins", tab: "develop" } });
+    expect(targetOf("#/plugins/installed")).toEqual({
+      route: { kind: "plugins", tab: "installed" },
+    });
     expect(hashOf({ kind: "plugins", tab: "develop" })).toBe("#/plugins/develop");
     expect(pluginsHash()).toBe("#/plugins");
   });

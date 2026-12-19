@@ -267,17 +267,23 @@ export class CatalogStore {
 
 /**
  * The node's catalog: the store, refreshed at start and every `CATALOG_REFRESH_MS`. `get()` answers from the copy at
- * once and starts a refresh in the background when the copy is due.
+ * once and starts a refresh in the background when the copy is due. After a download that worked, `afterRefresh` runs
+ * (the look for updates of the plugins of the catalog, TASK-Y5R7, task 5), one pass at a time: a refresh while a pass
+ * runs starts none.
  */
 export class NodeCatalog {
   private timer: ReturnType<typeof setInterval> | undefined;
-  constructor(readonly store: CatalogStore) {}
+  private pass: Promise<void> | undefined;
+  constructor(
+    readonly store: CatalogStore,
+    private readonly afterRefresh?: (view: CatalogView) => Promise<void>,
+  ) {}
 
   start(): void {
     if (this.timer !== undefined) return;
-    void this.store.refresh().catch(() => undefined);
+    void this.refresh();
     this.timer = setInterval(() => {
-      void this.store.refresh().catch(() => undefined);
+      void this.refresh();
     }, CATALOG_REFRESH_MS);
     this.timer.unref?.();
   }
@@ -288,7 +294,28 @@ export class NodeCatalog {
   }
 
   async get(): Promise<CatalogView> {
-    if (await this.store.due()) void this.store.refresh().catch(() => undefined);
+    if (await this.store.due()) void this.refresh();
     return this.store.read();
+  }
+
+  /** Download the copy, then run the pass after it when the download worked; never throws. */
+  async refresh(): Promise<CatalogView | undefined> {
+    const view = await this.store.refresh().catch(() => undefined);
+    if (
+      view !== undefined &&
+      view.state === "fresh" &&
+      view.index !== undefined &&
+      this.afterRefresh !== undefined &&
+      this.pass === undefined
+    ) {
+      const hook = this.afterRefresh;
+      this.pass = hook(view)
+        .catch(() => undefined)
+        .finally(() => {
+          this.pass = undefined;
+        });
+      await this.pass;
+    }
+    return view;
   }
 }

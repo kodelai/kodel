@@ -199,6 +199,79 @@ kodel plugin policy github --autostart kodel,ready --match all --status todo
 kodel plugin policy local --create person --autostart off
 ```
 
+## The plugin catalog
+
+The plugin catalog is a list of plugins Kodel can install in a few clicks: ours (**By Kodel**) and others'
+(**Community**). It is a static index, `https://releases.kodel.ai/plugins/v1/index.json`, built from the catalog
+repository; a plugin or a version is added there by a pull request, with no release of Kodel. Only plugins of api 2
+go into it. It is not the node's catalog of connectors (`docs/connectors.md`), which is the person's own file.
+
+**The node keeps a copy.** `kodel daemon` downloads the whole index at its start, every 6 hours, and when the window
+asks for a copy older than an hour, into `<state base>/registries/kodel/` (a cache: deleted, it is downloaded again).
+Nothing the person looks for or installs goes to the catalog. A failed download never replaces the copy: the window
+shows the copy with its date (Install then needs the network for the code), and a catalog in a format this kodel
+does not read says to upgrade Kodel. `KODEL_CATALOG_URL` in the node's environment points a stand or a test at
+another index.
+
+**Browse** (Plugins → Browse) lists the copy, searched and filtered in the window. A card opens the plugin's panel:
+what it gives, its screenshots, its README, what it may do, its versions with their dates. GitHub, which comes with
+Kodel, is a card of By Kodel too.
+
+**Install is trust.** Install opens a plaque: what the plugin may do (red lines for commands, pushes and the like),
+the projects to turn it on in, the settings its trust needs (an address its network names, set once for the node or
+per project, as the manifest's `scope` says), and Replace when a plugin of the same id is installed from elsewhere.
+A Community plugin with red lines asks for "I understand…" first. Install then makes one record of the plugin
+(below, "One plugin, one record"), trusted and turned on in the projects ticked, in one decision of the person. Before
+anything is written the node fetches the code once, at the catalog's commit, and refuses it when its tree is not
+the one the catalog lists, when it asks for more than the plaque showed, or when the settings do not fit. No plugin
+code runs to install it. Secrets and sign-ins come after, in the plugin's panel.
+
+**The mark of the catalog.** A plugin installed from the catalog keeps `catalog:kodel` as its ref (a colon is never in
+a git ref, so it is never taken for a branch). It is a plugin of the catalog only while its repository and folder are
+the catalog entry's; otherwise it is "outside the catalog". A plugin of the catalog follows the catalog's versions:
+an explicit ref (`--ref`, `{ ref }`) is refused, and untrusting it keeps the mark and its code at the catalog's commit.
+
+**Installed** (Plugins → Installed) lists every plugin of the node, one row each, in three groups: **By Kodel**
+(GitHub, which comes with Kodel, and ours from the catalog), **Community**, and **Outside the catalog** (a git URL, a
+folder, a plugin developed on the node). A row says where it comes from, where it is used and its state in a word
+(Working, Not used, Waits for trust, Changed, Update available, Cannot be read), with the one action that moves it on
+(Update, Review and trust, Add to projects). A click opens its panel: the update, the trust, what it may do, its
+**Projects** (a box per part in every project, and where each part shows: Task sources, Connectors, Pipelines), its
+versions with their dates, and Remove. When it is used in several projects, the project picked under the head is the
+one the gear (its settings, secrets and sign-ins there) and Remove from the project act on. Remove from this node
+removes its record (its secrets stay).
+
+**Updates come in the background and are always the person's.** After each download of the catalog that worked, the
+node looks at its plugins of the catalog one by one: for each, the newest version of the copy this kodel runs, above
+the one in use (never below it). Its code is fetched at the catalog's commit and kept as an offer only when its tree
+and its permissions are the catalog's; nothing of it runs and nothing is updated. A plugin that is not trusted, or one
+whose check fails (no network, code that is not the catalog's), is skipped and the pass goes on; the node's log says
+why. The offer shows as Update in Installed and in Browse. **Update** in the panel shows the versions, What's new, and
+each permission the new version adds with its own **Allow**: the button says what is allowed with it, and an added
+permission not allowed stays off. The node checks the update again as an install: the version is in its copy now, at
+that commit, for this kodel, with the catalog's tree and permissions, and newer than the one in use.
+
+At the terminal: `kodel plugin installed` lists the records (a plugin of the catalog says so, and names an update
+found); `kodel plugin update <id>` of a plugin of the catalog looks for the newest version in the node's copy (it says
+when there is no copy, or how old it is), shows it, and asks for each permission it adds; `kodel plugin uninstall <id>`
+removes a plugin from the node. Both are the person's commands.
+
+**Putting a plugin in the catalog.** The catalog repository has one file per plugin, `plugins/<id>.yaml`:
+
+```yaml
+id: jira
+repository: https://github.com/acme/kodel-jira   # on GitHub; under kodelai, it is By Kodel
+path: plugin                                     # its folder in the repository, if not the root
+versions:
+  - tag: v1.2.0
+    commit: 3f2a91c…                             # the full commit; the tag is only a name
+```
+
+`kodel plugin catalog build <dir> --out <dir>` (or `--check`) fetches every version at its commit as a node does, reads
+it as a node does before trusting it, and writes `index.json` with the files it names (icons, screenshots, READMEs and
+CHANGELOGs, by their sha256). A plugin of api 1, one that would not install, or a manifest without a title, a
+description, a license, its repository and an icon fails the whole build with the reason.
+
 ## Adding one from the window
 
 The project's settings in the desktop app or the page have a **Plugins** section:
@@ -427,15 +500,16 @@ with a reason (the migration or the person turned it off), or absent (the plugin
 matters to the code host: a Code part that is off refuses with its reason, while an absent one leaves `github.com`
 to the bundled GitHub plugin.
 
-- **In the window.** Plugins → Installed lists the records. A plugin's panel has a **Projects** section: one row per
-  project of the node, a box per part, the reason of a part that is off, and Turn on. A part turns on only as its
+- **In the window.** Plugins → Installed lists the records ("The plugin catalog", above). A plugin's panel has a
+  **Projects** section: one row per project of the node, a box per part, the reason of a part that is off, Turn on,
+  and links to where its parts show in the project. A part turns on only as its
   settings were shown: where a project's settings link a host other than the node's, the panel shows them first. A
   plugin that is not trusted turns nothing on. Connectors lists a record's tools as the plugin's row ("Plugin"):
   there is nothing to approve there. A project's Grant and Revoke of that row turn its Tools part on and off.
 - **At the terminal.** `kodel plugin install <git url|folder|builtin:name> [--ref]`, `kodel plugin trust <id>` (with
   no task source of the plugin in the project, it is the node's trust), `kodel plugin enable <id> [--parts
   tasks,tools,steps,code] [--project <dir>]`, `kodel plugin disable <id> [--parts …]`, `kodel plugin untrust <id>`,
-  and `kodel plugin installed` to list them. All of them but the list are the person's commands: they refuse to run
+  `kodel plugin uninstall <id>` to remove one from the node, and `kodel plugin installed` to list them. All of them but the list are the person's commands: they refuse to run
   without a terminal. `kodel connector approve` of a record's connector refuses and names `kodel plugin trust`. A
   project outside the node's registry is turned on only from the terminal, in its folder.
 - **The routes** are a paired device's. Every change first moves the plugins of an older kodel into their records:
@@ -450,9 +524,21 @@ to the bundled GitHub plugin.
 | POST | `/v1/node/plugins/installed/<plugin>/untrust` | take the trust away: nothing of it runs anywhere |
 | POST | `/v1/node/plugins/installed/<plugin>/permissions` | the permissions turned off |
 | POST | `/v1/node/plugins/installed/<plugin>/options` | the node's options; a change of a host makes it "changed" until trusted again |
-| POST | `/v1/node/plugins/installed/<plugin>/update` | update to the version the node found, trusting it as shown |
+| POST | `/v1/node/plugins/installed/<plugin>/update` | update to the version the node found, trusting it as shown (`shown`: the offer's hashes); `allow`: the added permissions the person ticked; a plugin of the catalog is checked against the catalog again |
 | POST | `/v1/node/plugins/installed/<plugin>/projects/<project>` | turn `parts` on, as `shown_config` (the row's `config`) |
 | DELETE | `/v1/node/plugins/installed/<plugin>/projects/<project>` | turn parts off (`?parts=tools,steps`; all of them without it) |
+
+The list and one record say where a plugin comes from (`group`: `kodel`, `community`, `outside`) and, for a plugin of
+the catalog, what the catalog says of it (`catalog`: its title, description, icon and versions with their dates). The
+catalog's own routes are a paired device's too:
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| GET | `/v1/node/catalog` | the node's copy: its state and date, and a card per plugin with what the node has of it (`installed`, with `update` when a newer version was found) |
+| GET | `/v1/node/catalog/<plugin>` | one plugin of the copy, its versions and their permission lines |
+| GET | `/v1/node/catalog/<plugin>/text?file=readme\|changelog[&version=]` | its README or a version's CHANGELOG |
+| GET | `/v1/node/catalog-assets/<sha256>` | a picture the copy names, as `{ png_base64 }` |
+| POST | `/v1/node/catalog/<plugin>/install` | install it, trusted and turned on: `{ version, shown, confirmed, options, projects, replace }` |
 
 ### Upgrading: one record per plugin
 

@@ -115,6 +115,47 @@ describe("y5r7 catalog on the node", () => {
     expect((await empty.refresh()).state).toBe("none");
   });
 
+  test("y5r7_background_pass_after_each_download_that_worked", async () => {
+    const mode: { now: "up" | "down" } = { now: "up" };
+    const up = server();
+    const down = server({ mode: "down" });
+    const store = await storeIn("pass", (url) => (mode.now === "up" ? up(url) : down(url)));
+    const seen: string[] = [];
+    const catalog = new NodeCatalog(store, async (view) => {
+      seen.push(view.state);
+    });
+    await catalog.refresh();
+    expect(seen).toEqual(["fresh"]);
+    // No network: the copy stays, and no plugin is looked at against a catalog that was not read again.
+    mode.now = "down";
+    await catalog.refresh();
+    expect(seen).toEqual(["fresh"]);
+    mode.now = "up";
+    await catalog.refresh();
+    expect(seen).toEqual(["fresh", "fresh"]);
+  });
+
+  test("y5r7_background_pass_one_at_a_time_and_never_throws", async () => {
+    const store = await storeIn("once", server());
+    let calls = 0;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const catalog = new NodeCatalog(store, async () => {
+      calls++;
+      await gate;
+      throw new Error("a plugin could not be checked");
+    });
+    const first = catalog.refresh();
+    // Wait until the first pass runs, then refresh again while it does.
+    while (calls === 0) await new Promise((r) => setTimeout(r, 5));
+    await catalog.refresh();
+    expect(calls).toBe(1);
+    release();
+    expect((await first)?.state).toBe("fresh");
+  });
+
   test("y5r7_catalog_asset_only_by_known_hash", async () => {
     const store = await storeIn("assets", server());
     const view = await store.refresh();
