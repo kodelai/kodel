@@ -35,6 +35,7 @@ import {
   pluginProjectKey,
   pluginStatuses,
   readProjectSettings,
+  refuseCatalogRefetch,
   removePluginSource,
   resolveBase,
   restoreDevPlugin,
@@ -59,6 +60,7 @@ import {
   type TrustSummary,
 } from "@kodel-ai/pipeline-core/plugins";
 import type { Command } from "commander";
+import { BUILD } from "./build-info";
 import { registerAuthorCommands, registerDevRun } from "./plugin-author-commands";
 import { registerCatalogCommands } from "./plugin-catalog-commands";
 
@@ -738,7 +740,7 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
       if (s.api === 2 && s.state === "trusted") {
         let checked: PluginStatus;
         try {
-          checked = await checkPluginUpdate(p, id, opts.ref, now);
+          checked = await checkPluginUpdate(p, id, opts.ref, now, BUILD.version);
         } catch (e) {
           if (e instanceof KodelError) ctx.fail(e.message);
           throw e;
@@ -797,6 +799,12 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
           throw e;
         }
         return;
+      }
+      try {
+        await refuseCatalogRefetch(p, id);
+      } catch (e) {
+        if (e instanceof KodelError) ctx.fail(e.message);
+        throw e;
       }
       const settings = await readProjectSettings(p.home);
       const entry = settings.tasks.sources.find((x) => x.kind === `plugin:${id}`);

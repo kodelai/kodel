@@ -12,6 +12,7 @@ import { KodelError, redactText } from "@kodel-ai/pipeline-core";
 import {
   carriedOff,
   checkOffKeys,
+  compareKodelVersions,
   effectiveOptions,
   formatFrom,
   type ObjectSchema,
@@ -26,11 +27,20 @@ import {
   parseFrom,
   permissionLines,
   pluginKind,
+  secretFields,
   type TrustSummary,
   type TrustVia,
   trustSummary,
   validateOptions,
 } from "@kodel-ai/pipeline-core/plugins";
+import {
+  CATALOG_REF,
+  type CatalogPlugin,
+  catalogSourceMatches,
+  isCatalogRef,
+  isOfficialRepository,
+  shownKey,
+} from "@kodel-ai/pipeline-core/registry";
 import { ConnectorStore } from "../connectors/store";
 import { readRegistry } from "../node/registry-file";
 import { readProjectSettings } from "../project-settings";
@@ -377,6 +387,12 @@ export async function installPlugin(base: string, input: InstallInput): Promise<
     // credential in the url (`parseFrom`), and no query, where a token would hide.
     const sub = input.git.subdir ? { subdir: input.git.subdir } : {};
     parseFrom(formatFrom({ kind: "git", url: input.git.url, commit: "0".repeat(40), ...sub }));
+    if (isCatalogRef(input.git.ref)) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        `${input.git.ref} is the mark of a plugin from the catalog, not a git ref: install it from Browse`,
+      );
+    }
     if (/[?#]/.test(input.git.url)) {
       throw new KodelError(
         "CONFIG_INVALID",
@@ -915,4 +931,329 @@ export async function installedRecordOf(
   id: string,
 ): Promise<PluginRecord | undefined> {
   return new InstalledPlugins(base).read(id).catch(() => undefined);
+}
+
+/** Whether a record is a plugin of this catalog entry: marked so, and its git source is the entry's (decision 3). */
+export function isCatalogRecord(
+  record: PluginRecord,
+  plugin: Pick<CatalogPlugin, "repository" | "path">,
+): boolean {
+  if (record.source.ref !== CATALOG_REF) return false;
+  try {
+    const from = parseFrom(record.source.from);
+    return from.kind === "git" && catalogSourceMatches(from, plugin);
+  } catch {
+    return false;
+  }
+}
+
+/** One project the person ticked at Install: where its settings live, and the values of `scope: project`. */
+export interface CatalogInstallProject {
+  place: PluginPlace;
+  options?: Record<string, unknown>;
+}
+
+export interface CatalogInstallInput {
+  /** The plugin as the node's copy of the catalog lists it. */
+  plugin: CatalogPlugin;
+  version: string;
+  /** This node's kodel, for `requires_kodel`. */
+  kodel: string;
+  /** `shownKey` of the permission lines the person saw. */
+  shown: string;
+  /** The person ticked "I understand…" (a Community plugin with permissions in red). */
+  confirmed: boolean;
+  /** The node's options (`scope: node`), no secret among them. */
+  options: Record<string, unknown>;
+  projects: CatalogInstallProject[];
+  /** The person ticked Replace: a plugin of this id from another source gives way. */
+  replace: boolean;
+  via: TrustVia;
+  by: string;
+  now?: Date;
+  /** How the code is fetched (tests count the fetches). */
+  fetch?: typeof fetchGitSource;
+  /**
+   * The place of a project by its folder in the record: where the line of the replaced source's task source is taken
+   * out. A project it cannot find keeps the line, which then says the plugin is off there.
+   */
+  placeOf?: (folder: string) => Promise<PluginPlace | undefined>;
+}
+
+/** Why a part of a project the replaced source had is off now. */
+const REPLACED = "the plugin now comes from the plugin catalog; turn it on to use it";
+
+const optionsIssue = (id: string, issues: string[]) =>
+  new KodelError(
+    "CONFIG_INVALID",
+    `the options of plugin "${id}" do not fit it: ${issues.join("; ")}`,
+    issues,
+    { plugin: id },
+  );
+
+/**
+ * Install a plugin from the catalog (TASK-Y5R7, task 4): one decision of the person that installs it, trusts it and
+ * turns it on in the projects ticked, as one record marked `catalog:kodel`. The code is fetched once, at the catalog's
+ * commit, and checked before anything is written: its tree is the catalog's, its permissions are those the person saw,
+ * a Community plugin with permissions in red was confirmed, the options fit its schema. Nothing of the plugin runs.
+ */
+export async function installFromCatalog(
+  base: string,
+  input: CatalogInstallInput,
+): Promise<InstalledView> {
+  const now = input.now ?? new Date();
+  const entry = input.plugin;
+  const id = entry.id;
+  const v = entry.versions.find((x) => x.version === input.version);
+  if (v === undefined) {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `version ${input.version} of plugin "${id}" is not in the plugin catalog`,
+      undefined,
+      { plugin: id },
+    );
+  }
+  if (v.requires_kodel !== undefined) {
+    const c = compareKodelVersions(v.requires_kodel, input.kodel);
+    if (c === undefined || c > 0) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        `version ${v.version} of plugin "${id}" needs Kodel ${v.requires_kodel}; this node runs ${input.kodel}`,
+        undefined,
+        { plugin: id },
+      );
+    }
+  }
+  // What the window showed is the catalog's lines: a copy that changed since is looked at again, before any fetch.
+  if (shownKey(v.permissions) !== input.shown) {
+    throw new KodelError(
+      "PLUGIN_UNTRUSTED",
+      `The plugin catalog changed since plugin "${id}" was shown; look at it again`,
+      undefined,
+      { plugin: id },
+    );
+  }
+  const installed = new InstalledPlugins(base);
+  const before = await installed.read(id);
+  if (before !== undefined) {
+    if (isCatalogRecord(before, entry)) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        `plugin "${id}" is installed from the plugin catalog already: turn it on in a project, or update it, in Installed`,
+        undefined,
+        { plugin: id },
+      );
+    }
+    if (!input.replace) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        `plugin "${id}" is installed on this node from ${redactText(before.source.from)}: tick Replace to install the catalog's in its place`,
+        undefined,
+        { plugin: id, from: redactText(before.source.from) },
+      );
+    }
+  }
+  const folders = input.projects.map((p) => p.place.project);
+  if (new Set(folders).size !== folders.length) {
+    throw new KodelError("INVALID_ARGUMENTS", "a project is named twice");
+  }
+
+  // The code, once for every project, at the catalog's commit.
+  const store = new PluginStore(base);
+  const from: PluginFrom = {
+    kind: "git",
+    url: entry.repository,
+    commit: v.commit,
+    ...(entry.path === undefined || entry.path === "" ? {} : { subdir: entry.path }),
+  };
+  const commit = await (input.fetch ?? fetchGitSource)(store, id, entry.repository, v.commit);
+  if (commit !== v.commit) {
+    throw new KodelError(
+      "PLUGIN_UNTRUSTED",
+      "The plugin's code is not what the catalog lists",
+      undefined,
+      { plugin: id },
+    );
+  }
+  const inspected = await inspectPlugin(store.sourceDir(id, from), id);
+  if (inspected.tree.hash !== v.tree) {
+    throw new KodelError(
+      "PLUGIN_UNTRUSTED",
+      "The plugin's code is not what the catalog lists",
+      undefined,
+      { plugin: id, tree: inspected.tree.hash },
+    );
+  }
+  const m = inspected.manifest;
+  if (m.api !== 2) {
+    throw new KodelError("PLUGIN_INVALID", `plugin "${id}" is not of plugin api 2`, undefined, {
+      plugin: id,
+    });
+  }
+  const lines = permissionLines(m);
+  if (shownKey(lines) !== input.shown) {
+    throw new KodelError(
+      "PLUGIN_UNTRUSTED",
+      "The plugin asks for more than the catalog showed",
+      undefined,
+      { plugin: id, permissions: lines },
+    );
+  }
+  const official = entry.official && isOfficialRepository(entry.repository);
+  if (!official && lines.some((l) => l.risk === "high") && !input.confirmed) {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `plugin "${id}" can do what is in red: confirm it to install`,
+      undefined,
+      { plugin: id },
+    );
+  }
+
+  // The options, before any write: by their scope, no secret among them, and fitting the schema in every project.
+  const schema = m.options;
+  const props = schema?.properties ?? {};
+  const secrets = new Set(secretFields(schema));
+  const scopeOf = (name: string) => props[name]?.scope ?? "node";
+  // A field of the plaque is text: a number or a yes/no the manifest asks for is read from it, never guessed.
+  const typed = (values: Record<string, unknown>): Record<string, unknown> =>
+    Object.fromEntries(
+      Object.entries(values).map(([k, v]) => {
+        const type = Object.hasOwn(props, k) ? props[k]?.type : undefined;
+        if (typeof v !== "string") return [k, v];
+        if ((type === "number" || type === "integer") && /^-?\d+(\.\d+)?$/.test(v.trim()))
+          return [k, Number(v.trim())];
+        if (type === "boolean" && (v === "true" || v === "false")) return [k, v === "true"];
+        return [k, v];
+      }),
+    );
+  const nodeValues = typed(input.options);
+  const projectValues = input.projects.map((p) => ({
+    place: p.place,
+    options: typed(p.options ?? {}),
+  }));
+  const wrong: string[] = [];
+  for (const [where, values, scope] of [
+    ["the node", nodeValues, "node"],
+    ...projectValues.map((p) => [p.place.project, p.options, "project"] as const),
+  ] as const) {
+    for (const key of Object.keys(values)) {
+      if (secrets.has(key)) wrong.push(`options.${key} is a secret: it is set after installing`);
+      else if (Object.hasOwn(props, key) && scopeOf(key) !== scope)
+        wrong.push(
+          `options.${key} is set ${scopeOf(key) === "node" ? "once for the node" : "per project"}, not for ${where}`,
+        );
+    }
+  }
+  if (wrong.length > 0) throw optionsIssue(id, wrong);
+  const nodeOnly = validateOptions(
+    schema === undefined
+      ? undefined
+      : { ...schema, required: (schema.required ?? []).filter((n) => scopeOf(n) !== "project") },
+    nodeValues,
+  );
+  if (!nodeOnly.ok) throw optionsIssue(id, nodeOnly.issues);
+  for (const p of projectValues) {
+    const checked = validateOptions(schema, { ...nodeValues, ...p.options });
+    if (!checked.ok) throw optionsIssue(id, checked.issues);
+  }
+
+  const parts = manifestParts(m);
+  const nodeOptions = { ...nodeValues };
+  const hashes: ShownHashes = {
+    tree: inspected.tree.hash,
+    manifest: sha256(inspected.manifestText),
+    config: recordConfigHash(from, nodeOptions, m),
+  };
+  const draft: PluginRecord = {
+    v: PLUGIN_RECORD_VERSION,
+    plugin: id,
+    source: { from: formatFrom(from), ref: CATALOG_REF },
+    ...(input.projects.length > 0 && parts.includes("tools")
+      ? { connector: before?.connector ?? { name: id } }
+      : {}),
+    projects: {},
+  };
+  if (input.projects.length > 0 && parts.includes("tools")) await checkConnectorName(base, draft);
+
+  // The writes: the verified copy, the record in one change, then the task sources' lines.
+  await store.keepVerified(inspected);
+  const ticked = new Set(projectValues.map((p) => p.place.project));
+  let replaced: string[] = [];
+  const written = await installed.change(id, (r) => {
+    if (
+      (r === undefined) !== (before === undefined) ||
+      (r !== undefined && r.source.from !== before?.source.from)
+    ) {
+      throw changedSince(id);
+    }
+    // The record as it is now, not as it was before the fetch: a project the replaced source had keeps nothing on.
+    const projects: Record<string, PluginRecordProject> = {};
+    for (const [folder, kept] of Object.entries(r?.projects ?? {})) {
+      const off: PluginRecordProject["parts"] = {};
+      for (const [part, was] of Object.entries(kept.parts)) {
+        if (was !== undefined) off[part as PluginPart] = { on: false, reason: REPLACED };
+      }
+      projects[folder] = { parts: off };
+    }
+    replaced = Object.keys(projects).filter((f) => !ticked.has(f));
+    for (const p of projectValues) {
+      const own: Record<string, unknown> = {};
+      for (const [k, value] of Object.entries(p.options)) {
+        if (differs(nodeOptions[k], value)) own[k] = value;
+      }
+      const on: PluginRecordProject["parts"] = {};
+      for (const part of parts) on[part] = { on: true };
+      projects[p.place.project] = {
+        parts: on,
+        ...(Object.keys(own).length === 0 ? {} : { options: own }),
+        config: recordConfigHash(from, { ...nodeOptions, ...own }, m),
+      };
+    }
+    return {
+      ...draft,
+      ...(draft.connector === undefined ? {} : { connector: r?.connector ?? draft.connector }),
+      trust: { trusted_at: now.toISOString(), via: input.via, version: m.version, hashes },
+      ...(Object.keys(nodeOptions).length === 0 ? {} : { options: nodeOptions }),
+      projects,
+    };
+  });
+  if (written === undefined) throw await notInstalled(id);
+  if (parts.includes("tasks")) {
+    for (const p of projectValues) await addSourceLine(p.place, id, from, { by: input.by, now });
+  }
+  // A project the replaced source was on keeps no line of a task source that now does nothing there.
+  for (const folder of replaced) {
+    const place = await input.placeOf?.(folder).catch(() => undefined);
+    if (place !== undefined) await removeSourceLine(place, id, input.by, now);
+  }
+  if (before !== undefined) await installed.removeOffer(id);
+  await forgetOldTrust(base, written);
+  const at = now.toISOString();
+  await installed.audit({
+    at,
+    plugin: id,
+    action: "install",
+    by: input.by,
+    from: written.source.from,
+  });
+  await installed.audit({
+    at,
+    plugin: id,
+    action: "trust",
+    by: input.by,
+    version: m.version,
+    from: written.source.from,
+    tree: hashes.tree,
+  });
+  for (const p of input.projects) {
+    await installed.audit({
+      at,
+      plugin: id,
+      action: "enable",
+      by: input.by,
+      project: p.place.project,
+      parts: [...parts],
+    });
+  }
+  return oneInstalled(base, id);
 }

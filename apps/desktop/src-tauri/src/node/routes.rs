@@ -126,6 +126,7 @@ pub const ROUTES: &[Route] = &[
     json("GET", "/v1/node/catalog/{plugin}"),
     json("GET", "/v1/node/catalog/{plugin}/text"),
     json("GET", "/v1/node/catalog-assets/{sha256}"),
+    json("POST", "/v1/node/catalog/{plugin}/install"),
     json("GET", "/v1/node/plugins/installed"),
     json("POST", "/v1/node/plugins/installed"),
     json("GET", "/v1/node/plugins/installed/{plugin}"),

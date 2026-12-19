@@ -23,6 +23,7 @@ import type {
   BuiltinConnectorBody,
   CancelAnswer,
   CardSlot,
+  CatalogInstallBody,
   CatalogListView,
   CatalogPluginView,
   ChangesData,
@@ -900,6 +901,16 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ plugin: InstalledPluginView }>("POST", "/v1/node/plugins/installed", body).then(
         (r) => r.plugin,
       ),
+    /**
+     * Install a plugin of the catalog, trusted and turned on in the projects ticked (TASK-Y5R7, task 4): one decision.
+     * The node refuses it when the code is not the catalog's, or asks for more than `shown` says the person saw.
+     */
+    installFromCatalog: (id: string, body: CatalogInstallBody) =>
+      call<{ plugin: InstalledPluginView }>(
+        "POST",
+        `/v1/node/catalog/${encodeURIComponent(id)}/install`,
+        body,
+      ).then((r) => r.plugin),
     /** Trust the code as shown (`shown` of the view); the node refuses when it changed since. */
     trustInstalled: (
       id: string,

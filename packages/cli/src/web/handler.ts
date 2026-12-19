@@ -121,6 +121,7 @@ import { connectorPutBody, entryOfPutBody, type NodeConnectors } from "./connect
 import type { Device, DeviceStore } from "./devices";
 import { ForwardRefusal, type WebForwards } from "./forwards-api";
 import {
+  catalogInstallBody,
   installBody,
   installedEnableBody,
   installedOffBody,
@@ -4060,6 +4061,17 @@ export function createHandler(options: HandlerOptions): Handler {
         return answer(
           r,
           r.ok ? `installed plugin ${r.plugin.plugin} (${r.plugin.from}); not trusted` : undefined,
+        );
+      }
+      case "POST /v1/node/catalog/{plugin}/install": {
+        const body = parseStrict(catalogInstallBody, request.body);
+        if (!body) return bad();
+        const r = await installed.fromCatalog(plugin, body, caller);
+        return answer(
+          r,
+          r.ok
+            ? `installed plugin ${plugin} ${r.plugin.version ?? ""} from the plugin catalog, trusted (code ${r.plugin.shown?.tree.slice(0, 12) ?? "?"})${body.projects.length === 0 ? "" : `; on in ${body.projects.map((p) => p.project).join(", ")}`}`
+            : undefined,
         );
       }
       case "DELETE /v1/node/plugins/installed/{plugin}":

@@ -1,10 +1,15 @@
 /**
  * The plugin catalog as the window reads it (TASK-Y5R7, task 2): the node's side of `/v1/node/catalog…`. It answers
  * from the node's copy at once; a copy older than an hour is refreshed in the background (`NodeCatalog.get`). It only
- * reads: installing from the catalog is a later route.
+ * reads: installing from the catalog is the person's change of the plugin's record (`web/installed.ts`).
  */
-import type { NodeCatalog } from "@kodel-ai/local";
-import type { CatalogCardView, CatalogListView, CatalogPluginView } from "@kodel-ai/node-client";
+import { InstalledPlugins, isCatalogRecord, type NodeCatalog } from "@kodel-ai/local";
+import type {
+  CatalogCardView,
+  CatalogInstalledView,
+  CatalogListView,
+  CatalogPluginView,
+} from "@kodel-ai/node-client";
 import type { CatalogPlugin } from "@kodel-ai/pipeline-core/registry";
 import type { AdminResult } from "./admin";
 
@@ -48,27 +53,60 @@ const notFound = (what: string) =>
     message: `${what} is not in the plugin catalog.`,
   }) as const;
 
-export function nodeCatalogApi(deps: { catalog: NodeCatalog; kodel: string }): NodeCatalogApi {
+export function nodeCatalogApi(deps: {
+  catalog: NodeCatalog;
+  kodel: string;
+  /** The node's state base, where the plugins' records are: a card says what is installed. */
+  base?: string;
+}): NodeCatalogApi {
   const { catalog, kodel } = deps;
+  /** The node's records by plugin id, as a card shows them; nothing when they cannot be read. */
+  const records = async (plugins: readonly CatalogPlugin[]) => {
+    const out = new Map<string, CatalogInstalledView>();
+    if (deps.base === undefined) return out;
+    const list = await new InstalledPlugins(deps.base).list().catch(() => []);
+    for (const r of list) {
+      const entry = plugins.find((p) => p.id === r.plugin);
+      if (entry === undefined) continue;
+      out.set(r.plugin, {
+        from: r.source.from,
+        catalog: isCatalogRecord(r, entry),
+        ...(r.trust === undefined ? {} : { version: r.trust.version }),
+      });
+    }
+    return out;
+  };
   const copyOf = (view: { copy_at?: string }) =>
     view.copy_at === undefined ? {} : { copy_at: view.copy_at };
   return {
     async list() {
       const view = await catalog.get();
+      const installed = await records(view.index?.plugins ?? []);
       return {
         ok: true,
         state: view.state,
         ...copyOf(view),
         ...(view.error === undefined ? {} : { error: view.error }),
         kodel,
-        plugins: (view.index?.plugins ?? []).map(card),
+        plugins: (view.index?.plugins ?? []).map((p) => {
+          const has = installed.get(p.id);
+          return has === undefined ? card(p) : { ...card(p), installed: has };
+        }),
       };
     },
     async plugin(id) {
       const view = await catalog.get();
       const plugin = view.index?.plugins.find((p) => p.id === id);
       if (plugin === undefined) return notFound(`The plugin ${id}`);
-      return { ok: true, state: view.state, ...copyOf(view), kodel, plugin };
+      const has = (await records([plugin])).get(id);
+      return {
+        ok: true,
+        state: view.state,
+        ...copyOf(view),
+        kodel,
+        plugin,
+        ...(has === undefined ? {} : { installed: has }),
+      };
     },
     async text(id, file, version) {
       if (file !== "readme" && file !== "changelog") {

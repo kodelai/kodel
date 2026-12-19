@@ -150,6 +150,8 @@ export const SCOPE = [
   { method: "GET", path: "/v1/node/catalog/{plugin}", auth: "device" },
   { method: "GET", path: "/v1/node/catalog/{plugin}/text", auth: "device" },
   { method: "GET", path: "/v1/node/catalog-assets/{sha256}", auth: "device" },
+  // Install from the catalog (TASK-Y5R7, task 4): the person's trust, from a paired device only, as one record.
+  { method: "POST", path: "/v1/node/catalog/{plugin}/install", auth: "device" },
   { method: "GET", path: "/v1/node/secrets", auth: "device" },
   { method: "POST", path: "/v1/node/secrets", auth: "device" },
   { method: "DELETE", path: "/v1/node/secrets/{name}", auth: "device" },
@@ -405,6 +407,7 @@ export const INSTALLED_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "POST /v1/node/plugins/installed/{plugin}/update",
   "POST /v1/node/plugins/installed/{plugin}/projects/{project}",
   "DELETE /v1/node/plugins/installed/{plugin}/projects/{project}",
+  "POST /v1/node/catalog/{plugin}/install",
 ]);
 /** The routes of the plugins developed on the node: answered by `web/plugin-dev.ts` (TASK-YX58). */
 export const PLUGIN_DEV_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([

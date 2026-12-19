@@ -10,6 +10,7 @@ import {
   disableInstalled,
   enableInstalled,
   type InstalledView,
+  installFromCatalog,
   installPlugin,
   listInstalled,
   oneInstalled,
@@ -24,7 +25,9 @@ import {
   writeMigration,
 } from "@kodel-ai/local";
 import { KodelError } from "@kodel-ai/pipeline-core";
+import { PROJECT_ID_PATTERN } from "@kodel-ai/pipeline-core/node";
 import type { PluginPart, TrustVia } from "@kodel-ai/pipeline-core/plugins";
+import type { CatalogIndex } from "@kodel-ai/pipeline-core/registry";
 import { z } from "zod";
 import type { AdminResult } from "./admin";
 import type { Caller } from "./plugins";
@@ -47,6 +50,28 @@ export const installBody = z
   })
   .strict()
   .refine((b) => (b.git === undefined) !== (b.folder === undefined));
+/** Install from the plugin catalog: what the person saw and ticked on the plaque (TASK-Y5R7, task 4). */
+export const catalogInstallBody = z
+  .object({
+    version: z.string().min(1).max(100),
+    /** `shownKey` of the permission lines shown. */
+    shown: hash,
+    confirmed: z.boolean(),
+    /** The node's options (`scope: node`). */
+    options: z.record(z.unknown()),
+    projects: z
+      .array(
+        z
+          .object({
+            project: z.string().regex(PROJECT_ID_PATTERN),
+            options: z.record(z.unknown()).optional(),
+          })
+          .strict(),
+      )
+      .max(200),
+    replace: z.boolean(),
+  })
+  .strict();
 export const installedTrustBody = z
   .object({ shown: shownBody, off: z.array(z.string().min(1).max(600)).max(200).optional() })
   .strict();
@@ -105,6 +130,12 @@ export interface NodeInstalled {
     caller: Caller,
   ): Promise<AdminResult<{ plugin: InstalledView }>>;
   remove(id: string, caller: Caller): Promise<AdminResult<{ removed: true }>>;
+  /** Install a plugin of the catalog, trusted and turned on in the projects ticked. */
+  fromCatalog(
+    id: string,
+    body: z.infer<typeof catalogInstallBody>,
+    caller: Caller,
+  ): Promise<AdminResult<{ plugin: InstalledView }>>;
 }
 
 export interface NodeInstalledOptions {
@@ -115,6 +146,10 @@ export interface NodeInstalledOptions {
   now?: () => Date;
   /** After a change of what a project runs: the variables withheld from agents are read again. */
   changed?: () => Promise<void>;
+  /** The version of this node's kodel. */
+  kodel?: string;
+  /** The node's copy of the plugin catalog; absent where the node keeps none. */
+  catalog?: () => Promise<CatalogIndex | undefined>;
 }
 
 const STATUS: Partial<Record<string, number>> = {
@@ -284,6 +319,50 @@ export function nodeInstalled(o: NodeInstalledOptions): NodeInstalled {
         },
         true,
       ),
+    fromCatalog: (id, body, caller) =>
+      changing(caller, async (by) => {
+        const index = await o.catalog?.();
+        if (index === undefined) {
+          return {
+            ok: false,
+            status: 409,
+            code: "no_catalog",
+            message: "This node has no copy of the plugin catalog.",
+          };
+        }
+        const plugin = index.plugins.find((p) => p.id === id);
+        if (plugin === undefined) {
+          return {
+            ok: false,
+            status: 404,
+            code: "not_found",
+            message: `The plugin ${id} is not in the plugin catalog.`,
+          };
+        }
+        const projects = [];
+        for (const p of body.projects) {
+          const place = await placeOf(p.project);
+          if (place === undefined) return unknownProject;
+          projects.push({ place, ...(p.options === undefined ? {} : { options: p.options }) });
+        }
+        const view = await installFromCatalog(o.base, {
+          plugin,
+          version: body.version,
+          kodel: o.kodel ?? "0.0.0",
+          shown: body.shown,
+          confirmed: body.confirmed,
+          options: body.options,
+          projects,
+          replace: body.replace,
+          placeOf: async (folder) =>
+            folder.startsWith("projects/") ? placeOf(folder.slice("projects/".length)) : undefined,
+          via: viaOf(caller),
+          by,
+          now: now(),
+        });
+        await stop(id);
+        return { ok: true, plugin: view };
+      }),
     remove: (id, caller) =>
       changing(
         caller,

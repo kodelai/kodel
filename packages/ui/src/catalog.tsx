@@ -2,14 +2,20 @@
 /**
  * The Browse tab of Plugins (TASK-Y5R7, task 3): the plugin catalog as the node keeps it, searched and filtered in the
  * window. A card opens the plugin in the view panel beside the list (`CatalogPluginPanel`), as a task or a run opens.
- * Installing from the catalog comes with the next task of the catalog; until then the panel says so, and a plugin is
- * added by its git URL in a project's Task sources.
+ * Install opens a plaque in that panel (TASK-Y5R7, task 4): what the plugin will be able to do, the projects to add it
+ * to, the settings its trust needs; installing is the person's trust in that version, one call of the node.
  */
-import type { CatalogListView, CatalogPluginView, PluginView } from "@kodel-ai/node-client";
-import type { CatalogPlugin } from "@kodel-ai/pipeline-core/registry";
-import { useEffect, useState } from "preact/hooks";
+import type {
+  CatalogListView,
+  CatalogPluginView,
+  PluginView,
+  ProjectView,
+} from "@kodel-ai/node-client";
+import type { CatalogPlugin, CatalogVersion } from "@kodel-ai/pipeline-core/registry";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { PENDING_SOURCE_KEY } from "./board-model";
 import {
+  appearsIn,
   authorOf,
   type BrowseCard,
   browseList,
@@ -20,12 +26,20 @@ import {
   catalogBanner,
   GROUP_LABELS,
   iconLetter,
+  installBlocker,
+  installBodyOf,
+  installedFromCatalog,
   needsKodel,
+  needsRiskTick,
   offlineReason,
+  optionLabel,
+  type PlaqueState,
   permissionRows,
+  plaqueOptions,
   versionDate,
 } from "./catalog-model";
 import { useClient } from "./context";
+import { INSTALLED_CHANGED_EVENT } from "./installed";
 import { Markdown } from "./md";
 import { openPluginWindow } from "./plugin-screen";
 import { BUILTIN_GITHUB } from "./plugins-model";
@@ -43,6 +57,9 @@ export function openCatalogWindow(plugin: string) {
     new CustomEvent<CatalogWindowDetail>(CATALOG_WINDOW_EVENT, { detail: { plugin } }),
   );
 }
+
+/** Browse reads the catalog again after an install: a card then says Installed. */
+export const CATALOG_CHANGED_EVENT = "kodel:catalog-changed";
 
 /** The Task sources of `project` open their form that adds a source of this kind. */
 function addSource(project: string, kind: "github" | "git") {
@@ -183,7 +200,10 @@ export function BrowseTab(props: { project?: string; selected?: string }) {
   const [group, setGroup] = useState<CatalogGroup>("all");
   const github = useGithubInProject(props.project);
   useEffect(() => {
-    api.catalog().then(setList, (e) => setError(messageOf(e)));
+    const load = () => api.catalog().then(setList, (e) => setError(messageOf(e)));
+    void load();
+    window.addEventListener(CATALOG_CHANGED_EVENT, load);
+    return () => window.removeEventListener(CATALOG_CHANGED_EVENT, load);
   }, []);
   const now = Date.now();
   const banner = list === undefined ? undefined : catalogBanner(list, now);
@@ -205,7 +225,7 @@ export function BrowseTab(props: { project?: string; selected?: string }) {
       state: list?.state ?? "none",
       ...(list?.copy_at === undefined ? {} : { copyAt: list.copy_at }),
       now,
-      ...(c.builtin && github ? { installed: {} } : {}),
+      ...((c.builtin && github) || installedFromCatalog(c.installed) ? { installed: {} } : {}),
       ...(props.project === undefined ? {} : { project: props.project }),
     });
     const author = authorOf(c);
@@ -379,20 +399,286 @@ function Screenshot(props: { name: string }) {
   );
 }
 
-/** One plugin of the catalog, from what it gives to how it is made: the panel beside Browse. */
-export function CatalogPluginPanel(props: { id: string }) {
+/** The projects of the node, for the plaque's ticks. */
+function useProjects(): ProjectView[] | undefined {
   const api = useClient();
-  const [view, setView] = useState<CatalogPluginView | undefined>(undefined);
-  const [error, setError] = useState<string | undefined>(undefined);
+  const [projects, setProjects] = useState<ProjectView[] | undefined>(undefined);
   useEffect(() => {
     let live = true;
-    api.catalogPlugin(props.id).then(
-      (v) => live && setView(v),
-      (e) => live && setError(messageOf(e)),
+    api.projects().then(
+      (list) => live && setProjects(list),
+      () => live && setProjects([]),
     );
     return () => {
       live = false;
     };
+  }, []);
+  return projects;
+}
+
+/** One permission line of the plaque, red when risky. */
+function PermLine(props: { text: string; risky: boolean; need?: string }) {
+  return (
+    <div class={`ct-line${props.risky ? " red" : ""}`}>
+      <i />
+      <span>
+        {props.text}
+        {props.need === undefined ? null : <span class="ct-need"> · {props.need}</span>}
+      </span>
+    </div>
+  );
+}
+
+/**
+ * The plaque of Install: what the plugin will be able to do, the projects to add it to, the settings its trust needs
+ * (the node's once, a project's under it), Replace when the node has the plugin from elsewhere, and "I understand…"
+ * for a Community plugin with permissions in red. Install is the person's trust in this version: one call of the node,
+ * which checks the code against the catalog before it writes anything.
+ */
+function InstallPlaque(props: {
+  view: CatalogPluginView;
+  version: CatalogVersion;
+  project?: string;
+  onCancel(): void;
+  onDone(project: string | undefined): void;
+}) {
+  const api = useClient();
+  const p = props.view.plugin;
+  const v = props.version;
+  const projects = useProjects();
+  const [state, setState] = useState<PlaqueState>({
+    projects: props.project === undefined ? [] : [props.project],
+    node: {},
+    project: {},
+    replace: false,
+    risk: false,
+  });
+  const [busy, setBusy] = useState<string | undefined>(undefined);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const fields = plaqueOptions(v);
+  const risky = needsRiskTick(p, v);
+  const installed = props.view.installed;
+  const ids = (projects ?? []).map((x) => x.id);
+  const why =
+    projects === undefined
+      ? "Reading the projects…"
+      : installBlocker(
+          p,
+          v,
+          { ...(installed ? { installed } : {}), hasProjects: ids.length > 0 },
+          state,
+        );
+  const tick = (project: string, on: boolean) =>
+    setState({
+      ...state,
+      projects: on
+        ? ids.filter((x) => x === project || state.projects.includes(x))
+        : state.projects.filter((x) => x !== project),
+    });
+  const all = ids.length > 0 && ids.every((x) => state.projects.includes(x));
+  const install = async () => {
+    setError(undefined);
+    setBusy("Fetching…");
+    // One call: the node fetches the code, then checks it against the catalog. The words follow what it does.
+    const later = setTimeout(() => setBusy("Checking…"), 1500);
+    try {
+      await api.installFromCatalog(p.id, installBodyOf(p, v, state));
+      window.dispatchEvent(new CustomEvent(INSTALLED_CHANGED_EVENT, { detail: { plugin: p.id } }));
+      window.dispatchEvent(new CustomEvent(CATALOG_CHANGED_EVENT));
+      props.onDone(state.projects[0]);
+    } catch (e) {
+      setError(messageOf(e));
+    } finally {
+      clearTimeout(later);
+      setBusy(undefined);
+    }
+  };
+  const perms = permissionRows(v.permissions);
+  const where = appearsIn(v.can);
+  return (
+    <section
+      class={`ct-install${risky ? " risky" : ""}`}
+      id="ct-plaque"
+      aria-labelledby="ct-plaque-h"
+    >
+      <h3 id="ct-plaque-h">
+        Install {p.title} {v.version}?
+      </h3>
+      <p>It will be able to:</p>
+      {perms.length === 0 ? (
+        <PermLine text="No network, no secrets, no commands" risky={false} />
+      ) : (
+        perms.map((line) => <PermLine key={line.text} {...line} />)
+      )}
+      {risky ? (
+        <label class="ct-tick" id="ct-risk">
+          <input
+            type="checkbox"
+            checked={state.risk}
+            onChange={(e) => setState({ ...state, risk: (e.target as HTMLInputElement).checked })}
+          />
+          <span>I understand that {p.title} can do what is in red.</span>
+        </label>
+      ) : null}
+      {where.length > 0 ? (
+        <p class="ct-where">
+          It will appear in: <b>{where.join(", ")}</b>
+        </p>
+      ) : null}
+      {fields.node.map((o) => (
+        <div class="ct-field" key={o.name}>
+          <label for={`ct-opt-${o.name}`}>
+            {optionLabel(o)}
+            {o.required ? null : <span class="ws-faint"> (optional)</span>}
+          </label>
+          <input
+            id={`ct-opt-${o.name}`}
+            class="ws-ap-input"
+            value={state.node[o.name] ?? ""}
+            onInput={(e) =>
+              setState({
+                ...state,
+                node: { ...state.node, [o.name]: (e.target as HTMLInputElement).value },
+              })
+            }
+          />
+          {o.network ? (
+            <span class="ct-sub">
+              Part of your trust: {p.title} talks only to this address. Tokens come next.
+            </span>
+          ) : null}
+        </div>
+      ))}
+      <fieldset class="ct-projs">
+        <legend>Add it to</legend>
+        {projects === undefined ? (
+          <span class="ws-faint">Reading…</span>
+        ) : projects.length === 0 ? (
+          <span class="ws-faint">
+            No project yet: it is installed on the node, and turned on in a project later.
+          </span>
+        ) : (
+          <>
+            {projects.length > 1 ? (
+              <label class="ct-check">
+                <input
+                  type="checkbox"
+                  checked={all}
+                  onChange={(e) =>
+                    setState({
+                      ...state,
+                      projects: (e.target as HTMLInputElement).checked ? [...ids] : [],
+                    })
+                  }
+                />
+                All projects
+              </label>
+            ) : null}
+            {projects.map((x) => (
+              <label class="ct-check" key={x.id} data-project={x.id}>
+                <input
+                  type="checkbox"
+                  checked={state.projects.includes(x.id)}
+                  onChange={(e) => tick(x.id, (e.target as HTMLInputElement).checked)}
+                />
+                {x.id}
+              </label>
+            ))}
+          </>
+        )}
+      </fieldset>
+      {fields.project.length === 0
+        ? null
+        : state.projects.map((project) => (
+            <div class="ct-pfields" key={project}>
+              {fields.project.map((o) => (
+                <div class="ct-field" key={o.name}>
+                  <label for={`ct-opt-${project}-${o.name}`}>
+                    {optionLabel(o)} in {project}
+                    {o.required ? null : <span class="ws-faint"> (optional)</span>}
+                  </label>
+                  <input
+                    id={`ct-opt-${project}-${o.name}`}
+                    class="ws-ap-input"
+                    value={state.project[project]?.[o.name] ?? ""}
+                    onInput={(e) =>
+                      setState({
+                        ...state,
+                        project: {
+                          ...state.project,
+                          [project]: {
+                            ...(state.project[project] ?? {}),
+                            [o.name]: (e.target as HTMLInputElement).value,
+                          },
+                        },
+                      })
+                    }
+                  />
+                </div>
+              ))}
+            </div>
+          ))}
+      {installed !== undefined && !installed.catalog ? (
+        <label class="ct-check ct-replace" id="ct-replace">
+          <input
+            type="checkbox"
+            checked={state.replace}
+            onChange={(e) =>
+              setState({ ...state, replace: (e.target as HTMLInputElement).checked })
+            }
+          />
+          <span>
+            Replace {p.title} from <span class="ct-code">{installed.from}</span>
+          </span>
+        </label>
+      ) : null}
+      <p>Installing is your trust in this version. You can turn any of this off later.</p>
+      <div class="ct-actrow">
+        <button
+          type="button"
+          class="ws-btn primary"
+          id="ct-do-install"
+          disabled={why !== undefined || busy !== undefined}
+          title={why}
+          onClick={() => void install()}
+        >
+          {busy ?? "Install"}
+        </button>
+        <button type="button" class="ws-btn" disabled={busy !== undefined} onClick={props.onCancel}>
+          Cancel
+        </button>
+        {why !== undefined && busy === undefined ? <span class="ct-sub">{why}</span> : null}
+      </div>
+      {error === undefined ? null : (
+        <p class="ws-bad ct-install-error" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** One plugin of the catalog, from what it gives to how it is made: the panel beside Browse. */
+export function CatalogPluginPanel(props: { id: string; project?: string }) {
+  const api = useClient();
+  const [view, setView] = useState<CatalogPluginView | undefined>(undefined);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [plaque, setPlaque] = useState(false);
+  const live = useRef(true);
+  useEffect(
+    () => () => {
+      live.current = false;
+    },
+    [],
+  );
+  const load = () =>
+    api.catalogPlugin(props.id).then(
+      (v) => live.current && setView(v),
+      (e) => live.current && setError(messageOf(e)),
+    );
+  useEffect(() => {
+    setPlaque(false);
+    void load();
   }, [props.id]);
   if (error !== undefined) {
     return (
@@ -420,15 +706,19 @@ export function CatalogPluginPanel(props: { id: string }) {
     view.kodel,
   );
   const offline = offlineReason(view.state, view.copy_at, Date.now());
+  const done = installedFromCatalog(view.installed);
   const why =
     needs !== undefined
       ? `This version needs Kodel ${needs}; this node runs ${view.kodel}.`
       : offline !== undefined
         ? `${offline}.`
-        : "Installing from the catalog comes with the next update of Kodel. Until then, add it by its git URL in a project's Task sources.";
+        : undefined;
   const author = p.official ? undefined : p.author;
   const can = latest === undefined ? [] : canLines(p.id, latest.can);
   const perms = latest === undefined ? [] : permissionRows(latest.permissions);
+  const openInstalled = (project: string | undefined) => {
+    if (project !== undefined) openPluginWindow(project, p.id);
+  };
   return (
     <div class="ct-pbody" id="ct-panel" data-plugin={p.id}>
       <div class="ct-hd">
@@ -448,14 +738,52 @@ export function CatalogPluginPanel(props: { id: string }) {
           </div>
         </div>
         <div class="ct-act">
-          <button type="button" class="ws-btn primary" disabled title={why} id="ct-install">
-            {needs === undefined ? "Install" : `Needs Kodel ${needs}`}
-          </button>
+          {done ? (
+            <span class="ct-installed" id="ct-install">
+              Installed{view.installed?.version ? ` ${view.installed.version}` : ""}
+            </span>
+          ) : (
+            <button
+              type="button"
+              class="ws-btn primary"
+              disabled={why !== undefined || plaque || latest === undefined}
+              title={why}
+              id="ct-install"
+              onClick={() => setPlaque(true)}
+            >
+              {needs === undefined ? "Install" : `Needs Kodel ${needs}`}
+            </button>
+          )}
         </div>
       </div>
-      <p class="ct-note" id="ct-install-why">
-        {why}
-      </p>
+      {why === undefined ? null : (
+        <p class="ct-note" id="ct-install-why">
+          {why}
+        </p>
+      )}
+      {done ? (
+        <div class="ct-note ct-done" id="ct-install-why">
+          <span>Installed from the catalog and trusted.</span>
+          {props.project === undefined ? null : (
+            <button type="button" class="ws-btn" onClick={() => openInstalled(props.project)}>
+              Open in {props.project}
+            </button>
+          )}
+        </div>
+      ) : null}
+      {plaque && latest !== undefined && why === undefined && !done ? (
+        <InstallPlaque
+          view={view}
+          version={latest}
+          {...(props.project === undefined ? {} : { project: props.project })}
+          onCancel={() => setPlaque(false)}
+          onDone={(project) => {
+            setPlaque(false);
+            void load();
+            openInstalled(project);
+          }}
+        />
+      ) : null}
       <p class="ct-pdesc">{p.description}</p>
       {p.screenshots.length > 0 ? (
         <div class="ct-shots">

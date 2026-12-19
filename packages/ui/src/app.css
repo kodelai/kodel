@@ -13021,3 +13021,116 @@ span.ct-shot {
   font-family: var(--mono);
   font-size: 12px;
 }
+/* The plaque of Install (TASK-Y5R7, task 4). */
+.ct-install {
+  border: 1px solid var(--ws-ink);
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin: 0 0 12px;
+  box-shadow: var(--ws-shadow);
+}
+.ct-install.risky {
+  border-color: color-mix(in srgb, var(--ws-fail) 55%, transparent);
+}
+.ct-install h3 {
+  font-size: 14px;
+  margin: 0 0 6px;
+}
+.ct-install p {
+  margin: 6px 0;
+  font-size: 13px;
+}
+.ct-tick {
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  cursor: pointer;
+  background: color-mix(in srgb, var(--ws-fail) 7%, var(--ws-bg));
+  border: 1px solid color-mix(in srgb, var(--ws-fail) 35%, transparent);
+}
+.ct-tick input,
+.ct-check input {
+  flex: none;
+  width: auto;
+  min-width: 0;
+  margin: 2px 0 0;
+}
+.ct-where {
+  color: var(--ws-muted);
+}
+.ct-where b {
+  color: var(--ws-ink);
+  font-weight: 500;
+}
+.ct-projs {
+  border: 0;
+  padding: 0;
+  margin: 10px 0 4px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+.ct-projs legend {
+  font-size: 13px;
+  font-weight: 500;
+  padding: 0;
+  margin-bottom: 6px;
+  float: left;
+  width: 100%;
+}
+.ct-check {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 13px;
+  cursor: pointer;
+}
+.ct-replace {
+  display: flex;
+  align-items: flex-start;
+  margin: 10px 0 0;
+}
+.ct-replace > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ct-field {
+  display: grid;
+  gap: 5px;
+  margin: 8px 0 10px;
+  font-size: 13px;
+}
+.ct-field label {
+  font-weight: 500;
+}
+.ct-pfields {
+  border-left: 2px solid var(--ws-line);
+  padding-left: 10px;
+  margin: 4px 0;
+}
+.ct-sub {
+  font-size: 12.5px;
+  color: var(--ws-muted);
+}
+.ct-actrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.ct-done {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.ct-install-error {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+}
