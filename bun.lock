@@ -45,7 +45,7 @@
         "@kodel-ai/pipeline-core": "workspace:*",
         "@kodel-ai/run-feed": "workspace:*",
         "@kodel-ai/ui": "workspace:*",
-        "zod": "^3.24.0",
+        "zod": "^3.25.0",
       },
       "optionalDependencies": {
         "@lydell/node-pty": "1.1.0",
@@ -58,7 +58,7 @@
         "@kodel-ai/pipeline-core": "workspace:*",
         "minimatch": "^10",
         "yaml": "^2.6.0",
-        "zod": "^3.24.0",
+        "zod": "^3.25.0",
       },
       "devDependencies": {
         "@modelcontextprotocol/sdk": "^1.31.0",
@@ -66,22 +66,39 @@
     },
     "packages/node-client": {
       "name": "@kodel-ai/node-client",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "@kodel-ai/pipeline-core": "workspace:*",
         "@kodel-ai/run-feed": "workspace:*",
-        "zod": "^3.24.0",
       },
+      "devDependencies": {
+        "zod": "^3.25.0",
+      },
+      "peerDependencies": {
+        "zod": "^3.25.0 || ^4.0.0",
+      },
+      "optionalPeers": [
+        "zod",
+      ],
     },
     "packages/pipeline-core": {
       "name": "@kodel-ai/pipeline-core",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
-        "@modelcontextprotocol/sdk": "^1.31.0",
         "minimatch": "^10",
         "yaml": "^2.6.0",
-        "zod": "^3.24.0",
       },
+      "devDependencies": {
+        "@modelcontextprotocol/sdk": "^1.31.0",
+        "zod": "^3.25.0",
+      },
+      "peerDependencies": {
+        "@modelcontextprotocol/sdk": "^1.31.0",
+        "zod": "^3.25.0 || ^4.0.0",
+      },
+      "optionalPeers": [
+        "@modelcontextprotocol/sdk",
+      ],
     },
     "packages/plugin-api": {
       "name": "@kodel-ai/plugin-api",
@@ -92,7 +109,7 @@
     },
     "packages/run-feed": {
       "name": "@kodel-ai/run-feed",
-      "version": "0.0.0",
+      "version": "0.1.0",
     },
     "packages/testkit": {
       "name": "@kodel-ai/testkit",
@@ -104,12 +121,17 @@
     },
     "packages/ui": {
       "name": "@kodel-ai/ui",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "@kodel-ai/node-client": "workspace:*",
         "@kodel-ai/pipeline-core": "workspace:*",
         "@kodel-ai/run-feed": "workspace:*",
+      },
+      "devDependencies": {
         "preact": "10",
+      },
+      "peerDependencies": {
+        "preact": "^10.0.0",
       },
     },
   },
