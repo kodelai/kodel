@@ -8,7 +8,7 @@
  * tools the person approved in the catalog. A pipeline lives in the repository and an agent can propose one, so it
  * can never grant anything itself.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import type { ErrorCode } from "./errors";
 import { KodelError } from "./errors";
 import type { CallOptions } from "./tasks";

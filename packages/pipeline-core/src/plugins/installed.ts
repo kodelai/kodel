@@ -9,7 +9,7 @@
  * optional fields of a known `v` and refuses a newer `v` with "upgrade kodel"; `encode` writes every field or refuses.
  * Fixtures: `fixtures/plugin-record-formats/v<N>/`.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { CONNECTOR_ID, TOOL_MASK } from "../connectors";
 import { KodelError } from "../errors";
 import { MAX_OFF_KEYS } from "./grants";

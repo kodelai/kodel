@@ -28,7 +28,7 @@ import { KodelError } from "@kodel-ai/pipeline-core";
 import { PROJECT_ID_PATTERN } from "@kodel-ai/pipeline-core/node";
 import type { PluginPart, TrustVia } from "@kodel-ai/pipeline-core/plugins";
 import type { CatalogIndex } from "@kodel-ai/pipeline-core/registry";
-import { z } from "zod";
+import { z } from "zod/v3";
 import type { AdminResult } from "./admin";
 import type { Caller } from "./plugins";
 

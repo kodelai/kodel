@@ -4,7 +4,7 @@
  * says what is hashed (the canonical texts), the shape of the record and the summary a person reads
  * before saying yes.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { stableJson } from "../canonical";
 import { KodelError } from "../errors";
 import { MAX_OFF_KEYS, networkHosts } from "./grants";

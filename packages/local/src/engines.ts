@@ -19,7 +19,7 @@ import {
   type RedactRule,
   redactText,
 } from "@kodel-ai/pipeline-core";
-import { z } from "zod";
+import { z } from "zod/v3";
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 

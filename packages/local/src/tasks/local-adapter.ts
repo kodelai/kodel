@@ -51,7 +51,7 @@ import {
   type TaskSummary,
 } from "@kodel-ai/pipeline-core";
 import { parse, stringify } from "yaml";
-import { z } from "zod";
+import { z } from "zod/v3";
 
 /** The format of the task files this engine writes. */
 export const LOCAL_TASK_FORMAT = 1;

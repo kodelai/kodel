@@ -10,7 +10,7 @@
  */
 
 import { stringify } from "yaml";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { type ConnectorGrants, connectorGrantsSchema } from "../connector-catalog";
 import { KodelError } from "../errors";
 import { type ProjectIdentity, parseProjectIdentity } from "../project";

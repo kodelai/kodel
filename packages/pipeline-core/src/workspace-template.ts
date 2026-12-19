@@ -6,7 +6,7 @@
  *
  * Pure: the shapes, the codec, the choice of a template for a task and the narrowing.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { KodelError } from "./errors";
 import {
   DOCKER_SANDBOX_DEFAULTS,

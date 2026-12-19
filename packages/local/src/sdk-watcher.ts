@@ -6,7 +6,7 @@
  * silence. The process and the clock come in, so a test drives it by hand.
  */
 import { spawn } from "node:child_process";
-import { z } from "zod";
+import { z } from "zod/v3";
 
 /** The exit code of `kodel wait` whose `--timeout` ran out (`gave_up`): not a failure of the watcher. */
 export const WATCH_GAVE_UP_CODE = 2;

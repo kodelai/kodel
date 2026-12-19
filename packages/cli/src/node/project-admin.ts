@@ -86,7 +86,7 @@ import {
   SYNC_INTERVAL_MIN_S,
   TASK_STORES,
 } from "@kodel-ai/pipeline-core/node";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { type ProbeOptions, probeEngines as probeEnginesReal } from "../engine-probe";
 import type { AdminFailure, FilesPlan, NodeAdmin } from "../web/admin";
 import type { GitHubAccount } from "./github";

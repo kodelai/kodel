@@ -22,7 +22,7 @@ import {
   SANDBOX_MODES,
   SESSION_FORMAT_VERSION,
 } from "@kodel-ai/pipeline-core";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { killTree } from "./command";
 import { processIdentity } from "./process-table";
 import { type PtyHolderParts, type PtyLoader, runPtyHolder } from "./session-pty";

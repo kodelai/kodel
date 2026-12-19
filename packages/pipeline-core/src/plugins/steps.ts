@@ -11,7 +11,7 @@
  *   the step, fields this kodel does not know are passed over and kept in the journal. Texts of the plugin reach the
  *   agent as data, marked with the plugin's name and bounded (`pluginText`).
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import type { CheckHandler, CheckSpecOfKind, NodeHandler, NodeInfo, Registry } from "../registry";
 import { servedToolName } from "../step-tools";
 import type { PluginManifest } from "./manifest";

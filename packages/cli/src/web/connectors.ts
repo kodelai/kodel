@@ -45,7 +45,7 @@ import {
   permissionLines,
   type TrustVia,
 } from "@kodel-ai/pipeline-core/plugins";
-import { z } from "zod";
+import { z } from "zod/v3";
 import type { AdminResult } from "./admin";
 
 /**
