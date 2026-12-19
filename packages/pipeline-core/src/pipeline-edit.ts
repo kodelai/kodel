@@ -366,6 +366,42 @@ function itemEnd(text: string, item: unknown, r: [number, number, number]): numb
   return endOfLine(text, r[1]);
 }
 
+/** A step of a pipeline as the text has it: what `pipeline_resolve` lists, and the lines of the step itself. */
+export interface PipelineStepText {
+  slug: string;
+  kind?: string;
+  name?: string;
+  /** The step's lines as written, comments included; the step laid out anew when it is in a flow list. */
+  text: string;
+}
+
+/** The steps of a pipeline's text, each with its own lines. Throws `INVALID_ARGUMENTS` for text that is not a pipeline. */
+export function pipelineStepTexts(text: string): PipelineStepText[] {
+  const doc = parsed(text);
+  const nodes = doc.get("nodes", true);
+  if (!isSeq(nodes)) return [];
+  const steps: PipelineStepText[] = [];
+  for (const item of nodes.items) {
+    if (!isMap(item)) continue;
+    const slug = item.get("slug");
+    if (typeof slug !== "string") continue;
+    const kind = item.get("kind");
+    const name = item.get("name");
+    const r = range(item);
+    const own =
+      nodes.flow || !r
+        ? stringify(item.toJSON(), { lineWidth: 0 })
+        : text.slice(lineStart(text, r[0]), itemEnd(text, item, r));
+    steps.push({
+      slug,
+      ...(typeof kind === "string" ? { kind } : {}),
+      ...(typeof name === "string" ? { name } : {}),
+      text: own.endsWith("\n") ? own : `${own}\n`,
+    });
+  }
+  return steps;
+}
+
 /** The lines of the step from `start` to `end` as they are written, its slug changed. */
 function copiedStep(text: string, item: unknown, start: number, end: number, slug: string): string {
   const from = lineStart(text, start);

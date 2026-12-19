@@ -18,6 +18,7 @@ import {
   type PipelineSpec,
   type ProposeOutcome,
   parsePipeline,
+  pipelineStepTexts,
   nextStep as projectNextStep,
   type RunEvent,
   type RunHandle,
@@ -44,6 +45,21 @@ const feature = parsePipeline(
 const other = parsePipeline(
   ["name: other", "nodes:", "  - slug: a", "    kind: agent", "    prompt: x", ""].join("\n"),
 );
+
+/** What the fake host says the pipeline's file holds: two steps, the first with a comment. */
+const RESOLVED_YAML = [
+  "name: feature",
+  "nodes:",
+  "  # the plan",
+  "  - slug: plan",
+  "    kind: agent",
+  "    name: The plan",
+  "    prompt: p",
+  "  - slug: go",
+  "    kind: command",
+  "    command: true",
+  "",
+].join("\n");
 
 /** A host that keeps everything in memory and answers effects the simplest way. */
 class FakeHost implements PipelineHost {
@@ -76,6 +92,22 @@ class FakeHost implements PipelineHost {
 
   async resolve(name: string) {
     return this.specs.find((s) => s.name === name);
+  }
+
+  async resolveSource(name: string) {
+    const spec = this.specs.find((s) => s.name === name);
+    if (!spec) return undefined;
+    return {
+      spec,
+      yaml: RESOLVED_YAML,
+      hash: "hash-of-the-file",
+      source: {
+        kind: "file" as const,
+        store: "home" as const,
+        path: `/node/pipelines/${name}.yaml`,
+        chosen: true,
+      },
+    };
   }
 
   async start(input: {
@@ -306,11 +338,56 @@ describe("reading pipelines", () => {
     expect(asOk(await service([feature]).svc.list()).note).toBeUndefined();
   });
 
-  test("resolve returns the spec; an unknown name says what exists", async () => {
+  test("resolve_names_the_store_and_path_of_the_file", async () => {
     const { svc } = service([feature, other]);
-    expect(asOk(await svc.resolve({ pipeline: "feature" })).spec).toMatchObject({
-      name: "feature",
+    const answer = asOk(await svc.resolve({ pipeline: "feature" }));
+    expect(answer).toMatchObject({
+      version: "hash-of-the-file",
+      source: { kind: "file", store: "home", path: "/node/pipelines/feature.yaml", chosen: true },
+      yaml: RESOLVED_YAML,
     });
+  });
+
+  test("resolve_has_no_spec_and_lists_nodes", async () => {
+    const { svc } = service([feature]);
+    const answer = asOk(await svc.resolve({ pipeline: "feature" }));
+    expect("spec" in answer).toBe(false);
+    expect(answer.nodes).toEqual([
+      { slug: "plan", kind: "agent", name: "The plan" },
+      { slug: "go", kind: "command" },
+    ]);
+    expect(Object.keys(answer)).toEqual(["ok", "version", "source", "nodes", "yaml"]);
+  });
+
+  test("resolve_node_returns_the_text_of_one_node", async () => {
+    const { svc } = service([feature]);
+    const one = asOk(await svc.resolve({ pipeline: "feature", node: "go" }));
+    expect(one.node).toEqual({
+      slug: "go",
+      yaml: "  - slug: go\n    kind: command\n    command: true\n",
+    });
+    expect("yaml" in one).toBe(false);
+    const missing = await svc.resolve({ pipeline: "feature", node: "nope" });
+    expect(missing).toMatchObject({ ok: false, code: "INVALID_ARGUMENTS" });
+    if (!missing.ok) expect(missing.message).toContain("plan, go");
+  });
+
+  test("resolve_with_run_id_says_snapshot", async () => {
+    const { svc } = service();
+    const run_id = asOk(await invokeTool(svc, "pipeline_start", { task: "t" })).run_id as string;
+    expect(asOk(await svc.resolve({ pipeline: "feature", run_id })).source).toEqual({
+      kind: "run_snapshot",
+    });
+  });
+
+  test("resolve_description_names_the_place", () => {
+    const tool = TOOLS.find((t) => t.name === "pipeline_resolve");
+    expect(tool?.description).toContain("store: home");
+    expect(Object.keys(tool?.shape ?? {})).toEqual(["pipeline", "run_id", "node"]);
+  });
+
+  test("an unknown pipeline name says what exists", async () => {
+    const { svc } = service([feature, other]);
     const missing = await svc.resolve({ pipeline: "nope" });
     expect(missing).toMatchObject({ ok: false, code: "UNKNOWN_PIPELINE" });
     if (!missing.ok) expect(missing.message).toContain("feature, other");
@@ -802,7 +879,7 @@ describe("the tool surface", () => {
     expect(shapes).toEqual({
       pipeline_list: [],
       pipeline_docs: ["topic"],
-      pipeline_resolve: ["pipeline", "run_id"],
+      pipeline_resolve: ["pipeline", "run_id", "node"],
       pipeline_plan: ["pipeline", "task"],
       pipeline_start: ["task", "pipeline", "restart", "title", "pipeline_version", "cwd"],
       pipeline_next_step: ["run_id", "wait_s", "node_slug", "subagents"],
@@ -956,7 +1033,12 @@ describe("invokeTool", () => {
     const run_id = asOk(await invokeTool(svc, "pipeline_start", { task: "t" })).run_id as string;
     expect(
       await invokeTool(svc, "pipeline_resolve", { pipeline: "feature", run_id }),
-    ).toMatchObject({ ok: true, yaml: "name: pinned\n", version: "h" });
+    ).toMatchObject({
+      ok: true,
+      yaml: "name: pinned\n",
+      version: "h",
+      source: { kind: "run_snapshot" },
+    });
   });
 
   test("anything the agent adds on its own, like a status or an exit code, is ignored", async () => {
@@ -1299,5 +1381,40 @@ describe("the host drives a background run one step at a time (decision V13)", (
     asOk(await two.svc.completeStep({ run_id: run, node_slug: "a", attempt: 1 }));
     const end = asOk(await two.svc.completeStep({ run_id: run, node_slug: "b", attempt: 1 }));
     expect(end.next).toMatchObject({ done: true });
+  });
+});
+
+describe("pipeline_resolve on the reference pipeline", () => {
+  const dev = readFileSync(
+    new URL("../../../examples/pipelines/dev.yaml", import.meta.url),
+    "utf8",
+  );
+
+  test("resolve_dev_answer_is_not_doubled", async () => {
+    // the spec parsed from this very text, as the old answer carried it beside the text
+    const text = readFileSync(
+      new URL("../../../examples/pipelines/feature.yaml", import.meta.url),
+      "utf8",
+    );
+    const host = new FakeHost([feature]);
+    host.resolveSource = async () => ({
+      spec: feature,
+      yaml: text,
+      hash: "h",
+      source: { kind: "file", store: "home", path: "/node/pipelines/feature.yaml", chosen: true },
+    });
+    const answer = asOk(await new PipelineService(host).resolve({ pipeline: "feature" }));
+    // the file once, and beside it the place and the list of steps: AC-5
+    expect(JSON.stringify(answer).length).toBeLessThan(text.length + 2048);
+    // what the old answer weighed: the text and the spec as JSON
+    expect(JSON.stringify({ spec: feature, yaml: text }).length).toBeGreaterThan(
+      text.length + 2048,
+    );
+  });
+
+  test("resolve_node_text_is_the_steps_own_lines_for_every_step", () => {
+    const steps = pipelineStepTexts(dev);
+    expect(steps.length).toBeGreaterThan(5);
+    for (const step of steps) expect(dev).toContain(step.text);
   });
 });

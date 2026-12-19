@@ -110,11 +110,15 @@ describe("a pipeline proposed without a run", () => {
   test("tNN_resolve_without_a_run_returns_the_text_and_its_hash", async () => {
     const answer = await svc(new ProposingHost()).resolve({ pipeline: "demo" });
     expect(answer).toMatchObject({ ok: true, yaml: "name: demo\n", version: "abc" });
-    // a host that cannot give the text still gives the spec
+    // a host that cannot give the text still gives the steps, and no text
     const plain = { resolve: async () => demo };
-    const spec = await svc(plain).resolve({ pipeline: "demo" });
-    expect(spec).toMatchObject({ ok: true });
-    expect(spec.ok && "yaml" in spec).toBe(false);
+    const steps = await svc(plain).resolve({ pipeline: "demo" });
+    expect(steps).toMatchObject({
+      ok: true,
+      nodes: expect.arrayContaining([{ kind: "agent", slug: "write" }]),
+    });
+    expect(steps.ok && "yaml" in steps).toBe(false);
+    expect(steps.ok && "spec" in steps).toBe(false);
   });
 
   test("tNN_the_tool_and_the_instructions_name_the_proposal", () => {
