@@ -515,9 +515,19 @@ export class LocalPipelineHost implements PipelineHost {
 
   async resolveSource(name: string) {
     const found = await this.find(name);
-    return found
-      ? { spec: found.spec, yaml: found.source, hash: hashSource(found.source) }
-      : undefined;
+    if (!found) return undefined;
+    const place = await this.pipelinePlace();
+    return {
+      spec: found.spec,
+      yaml: found.source,
+      hash: hashSource(found.source),
+      source: {
+        kind: "file" as const,
+        store: place.store,
+        path: join(found.dir, found.file),
+        chosen: place.chosen,
+      },
+    };
   }
 
   async proposePipeline(input: {
