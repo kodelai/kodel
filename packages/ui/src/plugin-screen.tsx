@@ -28,6 +28,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { PENDING_SOURCE_KEY } from "./board-model";
 import { pluginMayDo } from "./connectors-model";
 import { useClient } from "./context";
+import { InstalledProjects } from "./installed";
 import { Picker } from "./picker";
 import {
   allowedKeys,
@@ -126,6 +127,15 @@ export function PluginPanel(props: { project: string; plugin: string }) {
   const [busy, setBusy] = useState(false);
   const [review, setReview] = useState(false);
   const [done, setDone] = useState<string | undefined>(undefined);
+  // Whether the node keeps the plugin's one record (TASK-Y5R7): its Projects section then says where it works.
+  const [installed, setInstalled] = useState(false);
+  useEffect(() => {
+    setInstalled(false);
+    api.installedPlugin(plugin).then(
+      () => setInstalled(true),
+      () => setInstalled(false),
+    );
+  }, [plugin]);
 
   const readAuth = (view: PluginView) => {
     // The node keeps secrets and sign-ins for a plugin of api 2 it trusts; there is nothing to read before.
@@ -217,6 +227,21 @@ export function PluginPanel(props: { project: string; plugin: string }) {
     return (
       <div class="pp-body" data-plugin={plugin}>
         <p class="ws-bad">{error}</p>
+      </div>
+    );
+  // A plugin with one record that is no task source here (its tools only, say): its parts are turned on below.
+  if (gone && installed)
+    return (
+      <div class="pp-body" id="pp-plugin" data-plugin={plugin} data-state="wait">
+        <header class="pp-hd">
+          <div class="pp-nm">
+            <h2>{plugin === GITHUB_CONNECTOR ? "GitHub" : plugin}</h2>
+            <div class="pp-meta">
+              <span class="pp-src">Installed on this node</span>
+            </div>
+          </div>
+        </header>
+        <InstalledProjects plugin={plugin} focus={project} />
       </div>
     );
   if (gone && plugin === GITHUB_CONNECTOR)
@@ -383,7 +408,9 @@ export function PluginPanel(props: { project: string; plugin: string }) {
         }
       />
 
-      {builtin ? (
+      {installed ? (
+        <InstalledProjects plugin={p.id} focus={project} />
+      ) : builtin ? (
         <WhereItWorks
           project={project}
           source={source ?? p.source}

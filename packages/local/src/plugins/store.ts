@@ -163,6 +163,11 @@ export class PluginStore {
     return from.path.startsWith("~/") ? join(homedir(), from.path.slice(2)) : from.path;
   }
 
+  /** Keep the copy of the code a person trusted, so a later change of it can be shown file by file. */
+  async keepVerified(inspected: InspectedPlugin): Promise<void> {
+    await copyTree(inspected.root, inspected.tree, this.verifiedDir(inspected.tree.hash));
+  }
+
   /** The plugin's one record on this node; undefined while it has none (its trust is then the projects'). */
   async installedRecord(id: string): Promise<PluginRecord | undefined> {
     return new InstalledPlugins(this.base).read(id);

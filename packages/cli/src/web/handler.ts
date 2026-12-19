@@ -120,6 +120,15 @@ import {
 import { connectorPutBody, entryOfPutBody, type NodeConnectors } from "./connectors";
 import type { Device, DeviceStore } from "./devices";
 import { ForwardRefusal, type WebForwards } from "./forwards-api";
+import {
+  installBody,
+  installedEnableBody,
+  installedOffBody,
+  installedOptionsBody,
+  installedTrustBody,
+  installedUpdateBody,
+  type NodeInstalled,
+} from "./installed";
 import type { NodeMcpAccess } from "./mcp-access";
 import type { NodeWebSource, SettleStatus } from "./node-web";
 import { redactDeep, type WebPipelines } from "./pipelines";
@@ -131,6 +140,7 @@ import {
   ANALYSIS_ROUTES,
   CATALOG_ROUTES,
   CONNECTOR_ROUTES,
+  INSTALLED_ROUTES,
   isMcpRoute,
   MCP_ACCESS_ROUTES,
   matchRoute,
@@ -416,6 +426,8 @@ export interface HandlerOptions {
   plugins?: NodePlugins;
   /** The node's MCP connectors (TASK-YX58); without it the connector routes answer 404. */
   connectors?: NodeConnectors;
+  /** The plugins installed on the node, one record each (TASK-Y5R7); without it those routes answer 404. */
+  installed?: NodeInstalled;
   /** The node's MCP access (`web/mcp-access.ts`): its switch and its tokens; without it those routes answer 404. */
   mcpAccess?: NodeMcpAccess;
   /** The node's voice providers (`docs/voice.md`); without it the voice routes answer 404. */
@@ -448,6 +460,9 @@ export interface HandlerOptions {
 }
 
 // ── request bodies ──────────────────────────────────────────────────────────
+
+/** The parts of a plugin a project turns on one by one (`installed.ts` of pipeline-core). */
+const PART_NAMES = ["tasks", "tools", "steps", "code"] as const;
 
 const settingValueBody = z.union([z.boolean(), z.number(), z.string().max(8_192), z.null()]);
 const settingIdBody = z.string().min(1).max(200);
@@ -3997,6 +4012,124 @@ export function createHandler(options: HandlerOptions): Handler {
     return fail(404, "not_found", "No such route.");
   };
 
+  /** The plugins installed on the node (TASK-Y5R7): what `kodel plugin install|trust|enable|disable` do. */
+  const installedRoute = async (
+    key: RouteKey,
+    request: WebRequest,
+    device: Device,
+    params: Record<string, string>,
+  ): Promise<WebResponse> => {
+    const installed = options.installed;
+    if (!installed) return fail(404, "not_found", "This node does not manage plugins.");
+    const plugin = params.plugin ?? "";
+    const project = params.project ?? "";
+    if (params.plugin !== undefined && !PLUGIN_ID_PATTERN.test(plugin)) {
+      return fail(404, "plugin_not_found", "No such plugin.");
+    }
+    if (params.project !== undefined && !PROJECT_ID_PATTERN.test(project)) {
+      return fail(404, "unknown_project", NO_PROJECT);
+    }
+    const who = callerOf(device, request);
+    const caller = { local: isLocalCall(request), device: isLocal(device) ? "local" : device.id };
+    const bad = () =>
+      fail(
+        400,
+        "bad_request",
+        "The request does not say what to do, or not as this node reads it.",
+      );
+    const answer = <T extends object>(r: AdminResult<T>, line?: string, at?: string) => {
+      if (!r.ok) {
+        options.audit(
+          `${who} was refused: ${r.code} (${plugin ? `plugin ${plugin}` : "the installed plugins"})`,
+        );
+        return fail(r.status, r.code, redactText(r.message));
+      }
+      if (line) options.audit(`${who} ${line}`, at);
+      const { ok: _ok, ...view } = r;
+      return json(200, { ok: true, ...view });
+    };
+    switch (key) {
+      case "GET /v1/node/plugins/installed":
+        return answer(await installed.list());
+      case "GET /v1/node/plugins/installed/{plugin}":
+        return answer(await installed.one(plugin));
+      case "POST /v1/node/plugins/installed": {
+        const body = parseStrict(installBody, request.body);
+        if (!body) return bad();
+        const r = await installed.install(body, caller);
+        return answer(
+          r,
+          r.ok ? `installed plugin ${r.plugin.plugin} (${r.plugin.from}); not trusted` : undefined,
+        );
+      }
+      case "DELETE /v1/node/plugins/installed/{plugin}":
+        return answer(
+          await installed.remove(plugin, caller),
+          `removed plugin ${plugin} from the node`,
+        );
+      case "POST /v1/node/plugins/installed/{plugin}/trust": {
+        const body = parseStrict(installedTrustBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await installed.trust(plugin, body, caller),
+          `trusted plugin ${plugin} on the node (code ${body.shown.tree.slice(0, 12)})${body.off?.length ? `; off ${body.off.join(", ")}` : ""}`,
+        );
+      }
+      case "POST /v1/node/plugins/installed/{plugin}/untrust":
+        return answer(await installed.untrust(plugin, caller), `untrusted plugin ${plugin}`);
+      case "POST /v1/node/plugins/installed/{plugin}/permissions": {
+        const body = parseStrict(installedOffBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await installed.permissions(plugin, body.off, caller),
+          `set the permissions of plugin ${plugin}: ${body.off.length === 0 ? "all granted" : `off ${body.off.join(", ")}`}`,
+        );
+      }
+      case "POST /v1/node/plugins/installed/{plugin}/options": {
+        const body = parseStrict(installedOptionsBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await installed.options(plugin, body.options, caller),
+          `changed the node's options of plugin ${plugin}`,
+        );
+      }
+      case "POST /v1/node/plugins/installed/{plugin}/update": {
+        const body = parseStrict(installedUpdateBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await installed.update(plugin, body, caller),
+          `updated plugin ${plugin} (code ${body.shown.tree.slice(0, 12)})`,
+        );
+      }
+      case "POST /v1/node/plugins/installed/{plugin}/projects/{project}": {
+        const body = parseStrict(installedEnableBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await installed.enable(plugin, project, body, caller),
+          `turned on ${body.parts.join(", ")} of plugin ${plugin}`,
+          project,
+        );
+      }
+      case "DELETE /v1/node/plugins/installed/{plugin}/projects/{project}": {
+        const named = request.query.get("parts");
+        const parts = named === null ? undefined : named.split(",").filter((p) => p !== "");
+        if (parts?.some((p) => !(PART_NAMES as readonly string[]).includes(p))) return bad();
+        return answer(
+          await installed.disable(
+            plugin,
+            project,
+            parts as (typeof PART_NAMES)[number][] | undefined,
+            caller,
+          ),
+          `turned off ${parts?.join(", ") ?? "every part"} of plugin ${plugin}`,
+          project,
+        );
+      }
+      default:
+        return fail(404, "not_found", "No such thing.");
+    }
+  };
+
   /**
    * The plugins developed on the node (TASK-YX58): what `kodel plugin dev|diff|accept|versions` do, and the
    * conversations with the agent that develops one. The person's: an acceptance names the device.
@@ -4538,13 +4671,22 @@ export function createHandler(options: HandlerOptions): Handler {
         const body = parseStrict(connectorGrantBody, request.body ?? "{}");
         if (!body) return bad();
         return answer(
-          await connectors.grant(id ?? "", connector, body.tools),
+          await connectors.grant(
+            id ?? "",
+            connector,
+            body.tools,
+            isLocalCall(request) || isLocal(device) ? "local" : `device ${device.id}`,
+          ),
           `granted connector ${connector}${body.tools?.length ? ` (${body.tools.join(", ")})` : ""}`,
         );
       }
       case "DELETE /v1/projects/{id}/connectors/{connector}/grant":
         return answer(
-          await connectors.revoke(id ?? "", connector),
+          await connectors.revoke(
+            id ?? "",
+            connector,
+            isLocalCall(request) || isLocal(device) ? "local" : `device ${device.id}`,
+          ),
           `revoked connector ${connector}`,
         );
       default:
@@ -4738,6 +4880,7 @@ export function createHandler(options: HandlerOptions): Handler {
       if (CONNECTOR_ROUTES.has(key)) return await connectorRoute(key, request, device, params);
       if (MCP_ACCESS_ROUTES.has(key)) return await mcpAccessRoute(key, request, device, params);
       if (SETTINGS_ROUTES.has(key)) return await settingsRoute(key, request, device, params);
+      if (INSTALLED_ROUTES.has(key)) return await installedRoute(key, request, device, params);
       if (PLUGIN_DEV_ROUTES.has(key)) return await pluginDevRoute(key, request, device, params);
       if (CATALOG_ROUTES.has(key)) return await catalogRoute(key, request, params);
       if (!project) return fail(404, "unknown_project", "No project is served under this id.");

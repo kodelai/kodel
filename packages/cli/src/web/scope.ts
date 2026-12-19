@@ -113,6 +113,21 @@ export const SCOPE = [
   { method: "DELETE", path: "/v1/node/connectors/{connector}/manager", auth: "device" },
   // The plugins developed on the node (TASK-YX58): their working folders, the versions a person accepts, and the
   // conversations with the agent that develops one.
+  // The plugins installed on the node, one record each (TASK-Y5R7): installed, trusted and turned on in a project
+  // by a person only. `installed` is a literal and comes before `{plugin}` of the routes below it.
+  { method: "GET", path: "/v1/node/plugins/installed", auth: "device" },
+  { method: "POST", path: "/v1/node/plugins/installed", auth: "device" },
+  { method: "GET", path: "/v1/node/plugins/installed/{plugin}", auth: "device" },
+  { method: "DELETE", path: "/v1/node/plugins/installed/{plugin}", auth: "device" },
+  { method: "POST", path: "/v1/node/plugins/installed/{plugin}/trust", auth: "device" },
+  { method: "POST", path: "/v1/node/plugins/installed/{plugin}/untrust", auth: "device" },
+  { method: "POST", path: "/v1/node/plugins/installed/{plugin}/permissions", auth: "device" },
+  { method: "POST", path: "/v1/node/plugins/installed/{plugin}/options", auth: "device" },
+  { method: "POST", path: "/v1/node/plugins/installed/{plugin}/update", auth: "device" },
+  // biome-ignore format: one route a line, as the desktop's route table reads them (routes.rs)
+  { method: "POST", path: "/v1/node/plugins/installed/{plugin}/projects/{project}", auth: "device" },
+  // biome-ignore format: one route a line, as the desktop's route table reads them (routes.rs)
+  { method: "DELETE", path: "/v1/node/plugins/installed/{plugin}/projects/{project}", auth: "device" },
   { method: "GET", path: "/v1/node/plugins/proposals", auth: "device" },
   { method: "DELETE", path: "/v1/node/plugins/proposals/{proposal}", auth: "device" },
   { method: "GET", path: "/v1/node/plugins/dev", auth: "device" },
@@ -376,6 +391,20 @@ export const CONNECTOR_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   `GET ${P}/connectors`,
   `POST ${P}/connectors/{connector}/grant`,
   `DELETE ${P}/connectors/{connector}/grant`,
+]);
+/** The routes of the plugins installed on the node: answered by `web/installed.ts` (TASK-Y5R7). */
+export const INSTALLED_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  "GET /v1/node/plugins/installed",
+  "POST /v1/node/plugins/installed",
+  "GET /v1/node/plugins/installed/{plugin}",
+  "DELETE /v1/node/plugins/installed/{plugin}",
+  "POST /v1/node/plugins/installed/{plugin}/trust",
+  "POST /v1/node/plugins/installed/{plugin}/untrust",
+  "POST /v1/node/plugins/installed/{plugin}/permissions",
+  "POST /v1/node/plugins/installed/{plugin}/options",
+  "POST /v1/node/plugins/installed/{plugin}/update",
+  "POST /v1/node/plugins/installed/{plugin}/projects/{project}",
+  "DELETE /v1/node/plugins/installed/{plugin}/projects/{project}",
 ]);
 /** The routes of the plugins developed on the node: answered by `web/plugin-dev.ts` (TASK-YX58). */
 export const PLUGIN_DEV_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([

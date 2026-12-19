@@ -3306,6 +3306,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             const { boundRemote, createReadiness } = await import("./node/readiness");
             const { nodePlugins, refreshWithheldVariables } = await import("./web/plugins");
             const { nodeConnectors } = await import("./web/connectors");
+            const { nodeInstalled } = await import("./web/installed");
             // The node withholds the variables of trusted plugins from every agent it starts (TASK-PC62).
             await refreshWithheldVariables(base, environment);
             const { createGitHubAccount, githubClientId } = await import("./node/github");
@@ -3464,6 +3465,15 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 github: async () => await github.view(),
                 secretsChanged: async () =>
                   (await import("./web/plugins")).refreshWithheldVariables(base, environment),
+              }),
+              installed: nodeInstalled({
+                base,
+                env: environment,
+                rootOf: async (id) =>
+                  (await readRegistry(base).catch(() => undefined))?.projects.find(
+                    (p) => p.id === id,
+                  )?.path,
+                changed: () => refreshWithheldVariables(base, environment),
               }),
               connectors: nodeConnectors({
                 base,

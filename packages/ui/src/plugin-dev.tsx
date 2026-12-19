@@ -20,6 +20,7 @@ import { BrowseTab } from "./catalog";
 import { ClientContext, useClient } from "./context";
 import { Conversation, type ConversationOps } from "./conversation";
 import { useDraft } from "./draft";
+import { InstalledList } from "./installed";
 import type { NodeData } from "./node-data";
 import {
   abilityLines,
@@ -232,6 +233,7 @@ function DevelopTab(props: { proposal?: string; create?: boolean }) {
           a folder of this node. A version runs only after you accept it, and only where you use it.
         </p>
         {error !== undefined ? <p class="ws-bad ws-cn-error">{error}</p> : null}
+        <InstalledList />
         {proposals.length > 0 && !making ? (
           <Proposals
             proposals={proposals}

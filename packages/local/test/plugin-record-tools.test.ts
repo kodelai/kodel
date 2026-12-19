@@ -201,7 +201,7 @@ describe("y5r7 tools from the record", () => {
     await expect(
       place.store.approve("mytools", shown, { kind: "terminal" }, new Date()),
     ).rejects.toThrow(
-      'connector "mytools" is the tools of plugin "mytools": trusted with the plugin (Plugins)',
+      'connector "mytools" is the tools of plugin "mytools": trusted with the plugin, kodel plugin trust mytools (Plugins)',
     );
     await expect(place.store.unapprove("mytools")).rejects.toThrow("trusted with the plugin");
     await expect(place.store.remove("mytools")).rejects.toThrow("remove the plugin (Plugins)");

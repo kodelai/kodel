@@ -14,11 +14,12 @@ import {
 } from "@kodel-ai/pipeline-core";
 import { readRegistry } from "../node/registry-file";
 import type { PluginRunResolver } from "../plugins/run-context";
+import { PluginStore } from "../plugins/store";
 import { ProjectSecrets } from "../project-secrets";
 import { projectHome, readProjectSettings, updateProjectSettings } from "../project-settings";
 import { commandSandbox } from "../sandbox";
 import { resolveBase } from "../storage-paths";
-import { recordNamed, recordNameRefusal } from "./records";
+import { recordNamed } from "./records";
 import { LocalConnectorSource } from "./source";
 import { ConnectorStore, NodeSecrets } from "./store";
 
@@ -70,6 +71,18 @@ export async function connectorPlace(
 }
 
 /** The catalog as this project sees it: every connector with its facts here. */
+/** The project's place for its plugins: the same project, seen by the plugins' side. */
+function pluginPlaceOf(place: ConnectorPlace) {
+  return {
+    base: place.base,
+    store: new PluginStore(place.base),
+    secrets: place.projectSecrets,
+    project: place.project,
+    root: place.home.root,
+    home: place.home,
+  };
+}
+
 export async function connectorStatuses(place: ConnectorPlace): Promise<ConnectorInfo[]> {
   return place.source.list(place.scope, { signal: AbortSignal.timeout(30_000) });
 }
@@ -79,12 +92,17 @@ export async function grantConnector(
   place: ConnectorPlace,
   id: string,
   grant: ConnectorGrant,
+  by = "terminal",
 ): Promise<void> {
   const problem = connectorIdProblem(id);
   if (problem !== undefined) throw new KodelError("INVALID_ARGUMENTS", problem);
-  // A plugin's tools are turned on in a project by its record's `tools` part (TASK-Y5R7), never by a grant.
+  // A plugin's tools are turned on in a project by its record's `tools` part (TASK-Y5R7): a grant of its name is that.
   const record = await recordNamed(place.store.base, id);
-  if (record !== undefined) throw recordNameRefusal(id, record, "it lives in the plugin's record");
+  if (record !== undefined) {
+    const { grantRecordTools } = await import("../plugins/installed-admin");
+    await grantRecordTools(place.base, record.plugin, pluginPlaceOf(place), grant.tools, by);
+    return;
+  }
   if ((await place.store.readCatalog()).connectors[id] === undefined) {
     throw new KodelError(
       "INVALID_ARGUMENTS",
@@ -98,7 +116,21 @@ export async function grantConnector(
 }
 
 /** Take a grant away; whether there was one. */
-export async function revokeConnector(place: ConnectorPlace, id: string): Promise<boolean> {
+export async function revokeConnector(
+  place: ConnectorPlace,
+  id: string,
+  by = "terminal",
+): Promise<boolean> {
+  const record = await recordNamed(place.store.base, id);
+  if (record !== undefined) {
+    const had = record.projects[place.project]?.parts.tools !== undefined;
+    const { disableInstalled } = await import("../plugins/installed-admin");
+    await disableInstalled(place.base, record.plugin, pluginPlaceOf(place), {
+      parts: ["tools", "steps"],
+      by,
+    });
+    return had;
+  }
   let had = false;
   await updateProjectSettings(place.home, (settings) => {
     const grants = { ...(settings.connectors ?? {}) };

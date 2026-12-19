@@ -215,3 +215,54 @@ describe("y5r7 kodel plugin migrate", () => {
     }
   });
 });
+
+describe("y5r7 kodel plugin install, enable, disable", () => {
+  test("y5r7_enable_refused_without_terminal", async () => {
+    for (const args of [
+      ["plugin", "install", plugin],
+      ["plugin", "enable", "acme"],
+      ["plugin", "disable", "acme"],
+    ]) {
+      const refused = await cli(args);
+      expect(refused.code, args.join(" ")).not.toBe(0);
+      expect(refused.err).toContain("for a person at a terminal");
+    }
+    // the records as JSON hold options and permissions: the person's to read; the list itself is anyone's
+    const json = await cli(["plugin", "installed", "--json"]);
+    expect(json.code).not.toBe(0);
+    expect(json.err).toContain("for a person at a terminal");
+    expect((await cli(["plugin", "installed"])).out).toContain("no plugin is installed");
+    expect(
+      JSON.parse((await cli(["plugin", "installed", "--json"], { interactive: true })).out),
+    ).toEqual([]);
+  });
+
+  test("y5r7_install_trust_enable_disable_at_the_terminal", async () => {
+    const installed = await cli(["plugin", "install", plugin], { interactive: true });
+    expect(installed.code, installed.err).toBe(0);
+    expect(installed.out).toContain("installed, not trusted");
+    const early = await cli(["plugin", "enable", "acme"], { interactive: true });
+    expect(early.code).not.toBe(0);
+    expect(early.err).toContain("not trusted");
+    // no task source of it here: its trust is the node's
+    const trusted = await cli(["plugin", "trust", "acme"], { interactive: true });
+    expect(trusted.code, trusted.err).toBe(0);
+    expect(trusted.out).toContain("trusted on this node");
+    const on = await cli(["plugin", "enable", "acme", "--parts", "tasks"], { interactive: true });
+    expect(on.code, on.err).toBe(0);
+    expect((await cli(["plugin", "ls"])).out).toContain("acme  0.1.0  trusted");
+    const listed = await cli(["plugin", "installed"]);
+    expect(listed.out).toMatch(/acme {2}0\.1\.0 {2}trusted/);
+    expect(listed.out).toContain(": tasks");
+    const off = await cli(["plugin", "disable", "acme"], { interactive: true });
+    expect(off.code, off.err).toBe(0);
+    expect((await cli(["plugin", "ls"])).out).toContain("no plugin source in this project");
+  });
+
+  test("y5r7_approve_refused_for_record_connector", async () => {
+    expect((await cli(["plugin", "install", plugin], { interactive: true })).code).toBe(0);
+    const approve = await cli(["connector", "approve", "acme"], { interactive: true });
+    expect(approve.code).not.toBe(0);
+    expect(approve.err).toContain("kodel plugin trust acme");
+  });
+});

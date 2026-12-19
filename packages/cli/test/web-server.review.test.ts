@@ -26,6 +26,7 @@ import {
   type WebRequest,
   type WebResponse,
 } from "../src/web/handler";
+import type { NodeInstalled } from "../src/web/installed";
 import type { NodeWebSource } from "../src/web/node-web";
 import { webPipelines } from "../src/web/pipelines";
 import type { NodePluginDev } from "../src/web/plugin-dev";
@@ -744,9 +745,17 @@ describe("review cli-web: every route's refusals, whatever its parameters say", 
       plugins: recorder<NodePlugins>(calls, "plugins"),
       connectors: recorder<NodeConnectors>(calls, "connectors"),
       voice: recorder<NodeVoice>(calls, "voice"),
+      installed: recorder<NodeInstalled>(calls, "installed"),
     });
     const { credential } = await pairedDevice(devices);
-    const checked = ["{plugin}", "{connector}", "{provider}", "{proposal}", "{source}"];
+    const checked = [
+      "{plugin}",
+      "{connector}",
+      "{provider}",
+      "{proposal}",
+      "{source}",
+      "{project}",
+    ];
     const routes = SCOPE.filter(
       (r) =>
         r.auth === "device" &&
@@ -785,7 +794,7 @@ describe("review cli-web: every route's refusals, whatever its parameters say", 
       );
       await handler.handle(request(route.method, path, { body, cookie: credential }));
     }
-    for (const port of ["plugins.", "connectors.", "voice.", "pluginDev."]) {
+    for (const port of ["plugins.", "connectors.", "voice.", "pluginDev.", "installed."]) {
       expect([port, calls.some((c) => c.startsWith(port))]).toEqual([port, true]);
     }
   });

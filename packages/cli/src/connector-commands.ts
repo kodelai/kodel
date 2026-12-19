@@ -13,6 +13,7 @@ import {
   grantConnector,
   inspectToolsPlugin,
   pluginConfigHash,
+  recordNamed,
   revokeConnector,
   servedTools,
   setManagerConnectorGrant,
@@ -102,9 +103,13 @@ function toolLine(t: ConnectorTool): string {
 
 export function registerConnectorCommands(program: Command, ctx: ConnectorContext): void {
   /** A person's command: refused for anyone else, then the plugins moved into their records first (TASK-Y5R7). */
-  const human = async (): Promise<void> => {
+  const human = async (reducing = false): Promise<void> => {
     ctx.requireHuman();
-    await moveIntoRecords(ctx.environment, ctx.fail);
+    await moveIntoRecords(
+      ctx.environment,
+      ctx.fail,
+      reducing ? { warn: (m) => ctx.out(m) } : undefined,
+    );
   };
   const place = async (): Promise<ConnectorPlace> =>
     connectorPlace(await ctx.root(), ctx.environment);
@@ -341,7 +346,7 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
       "Remove a connector from the node's catalog, with its approval (grants that name it serve nothing)",
     )
     .action(async (id: string) => {
-      await human();
+      await human(true);
       const p = await place();
       await entryOf(p, id);
       await ctx.mustConfirm(`Remove connector "${id}" from the node's catalog, for every project?`);
@@ -357,6 +362,13 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
     .action(async (id: string) => {
       await human();
       const p = await place();
+      // A plugin's tools are trusted with the plugin (TASK-Y5R7): nothing of them is approved here.
+      const record = await recordNamed(p.base, id);
+      if (record !== undefined) {
+        ctx.fail(
+          `connector "${id}" is the tools of plugin "${record.plugin}": trusted with the plugin, kodel plugin trust ${record.plugin}`,
+        );
+      }
       const entry = await entryOf(p, id);
       // A plugin is read once: what is shown is what the approval pins.
       const t = entry.transport;
@@ -426,7 +438,7 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
     .command("unapprove <id>")
     .description("Withdraw the approval of a connector: it stays in the catalog and serves nothing")
     .action(async (id: string) => {
-      await human();
+      await human(true);
       const p = await place();
       await ctx.mustConfirm(`Stop serving connector "${id}" to every project?`);
       const removed = await guard(() => p.store.unapprove(id));
@@ -448,7 +460,10 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
       const p = await place();
       const grant = opts.tools?.length ? { tools: opts.tools } : {};
       if (opts.manager === true) {
-        if ((await p.store.readCatalog()).connectors[id] === undefined) {
+        if (
+          (await p.store.readCatalog()).connectors[id] === undefined &&
+          (await recordNamed(p.base, id)) === undefined
+        ) {
           ctx.fail(`no connector "${id}" in the node's catalog (kodel connector ls)`);
         }
         await guard(() => setManagerConnectorGrant(p.base, id, grant));
@@ -467,7 +482,7 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
     )
     .option("--manager", "take it from the node's manager sessions")
     .action(async (id: string, opts: { manager?: boolean }) => {
-      await human();
+      await human(true);
       const p = await place();
       if (opts.manager === true) {
         await guard(() => setManagerConnectorGrant(p.base, id, undefined));
