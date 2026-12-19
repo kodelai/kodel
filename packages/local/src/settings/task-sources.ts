@@ -85,9 +85,18 @@ async function readNow(ctx: StoreContext): Promise<Now> {
   for (const source of settings.tasks.sources) {
     const policies = views.find((v) => v.name === source.name)?.policies;
     const autostart = policies?.autostart;
+    // A line of a settings file of version 4 names no code: its plugin's record does (TASK-Y5R7).
+    const code =
+      source.from === undefined && source.kind.startsWith("plugin:") && source.kind !== LOCAL
+        ? (
+            await place.store
+              .installedRecord(source.kind.slice("plugin:".length))
+              .catch(() => undefined)
+          )?.source.from
+        : source.from;
     sources.set(source.name, {
       kind: source.kind,
-      tracker: trackerOf(source),
+      tracker: trackerOf(code === undefined ? source : { ...source, from: code }),
       create: policies?.create,
       transition: policies?.transition,
       autostart: typeof autostart === "object" ? "labels" : autostart,

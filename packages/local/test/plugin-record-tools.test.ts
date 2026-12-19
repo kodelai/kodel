@@ -27,6 +27,7 @@ import {
   LocalConnectorSource,
   migrateNodeInMemory,
   NodeSecrets,
+  PluginStore,
   pluginPlace,
   recordConfigHash,
   seeNode,
@@ -82,7 +83,15 @@ async function trustedRecord(
     },
     options,
     connector: { name: "mytools", title: "My tools" },
-    projects: parts === undefined ? {} : { [place.project]: { parts } },
+    projects:
+      parts === undefined
+        ? {}
+        : {
+            [place.project]: {
+              parts,
+              config: recordConfigHash(parseFrom(folder), options, inspected.manifest),
+            },
+          },
     migrated: { at: "2026-12-18T10:00:00.000Z", from: ["connector:mytools"] },
   };
 }
@@ -228,15 +237,10 @@ describe("y5r7 the node's connectors for the migration", () => {
       by: "none",
       reason: "changed since it was approved",
     });
-    const after = (await migrateNodeInMemory(state, { seen: again })).plugins.get(
-      "mytools",
-    )?.record;
-    expect(after?.trust).toBeUndefined();
-    expect(after?.projects[place.project]?.parts.tools).toEqual({
-      on: false,
-      reason: "changed since it was approved",
-      allow: ["a*"],
-    });
+    // it stays in the catalog, where the person approves it again
+    const after = await migrateNodeInMemory(state, { seen: again });
+    expect(after.catalogRemoved).toEqual([]);
+    expect(after.plugins.get("mytools")?.connector).toBeUndefined();
     // nothing was written
     expect(await new InstalledPlugins(state).list()).toEqual([]);
   });
@@ -287,15 +291,22 @@ describe("y5r7 the node's connectors for the migration", () => {
 });
 
 describe("y5r7 steps from the record", () => {
-  const github = (parts: PluginRecord["projects"][string]["parts"]): PluginRecord => ({
-    v: 1,
-    plugin: "github",
-    source: { from: "builtin:github" },
-    projects: { [place.project]: { parts } },
-  });
+  const github = async (
+    parts: PluginRecord["projects"][string]["parts"],
+  ): Promise<PluginRecord> => {
+    const from = parseFrom("builtin:github");
+    const store = new PluginStore(state);
+    const manifest = (await inspectPlugin(store.sourceDir("github", from), "github")).manifest;
+    return {
+      v: 1,
+      plugin: "github",
+      source: { from: "builtin:github" },
+      projects: { [place.project]: { parts, config: recordConfigHash(from, {}, manifest) } },
+    };
+  };
 
   test("y5r7_steps_withheld_when_part_off", async () => {
-    await write(github({ steps: { on: false, reason: "turned off by the person" } }));
+    await write(await github({ steps: { on: false, reason: "turned off by the person" } }));
     const off = await loadPluginSteps({ root, env: env() });
     expect(off?.manifest("github")).toBeUndefined();
     // its kinds stay known: a run kept with its step reads, its calls refuse with the reason
@@ -315,12 +326,12 @@ describe("y5r7 steps from the record", () => {
     expect(refused?.code).toBe("PLUGIN_UNTRUSTED");
     expect(refused?.message).toContain("turned off by the person");
     // a project where it is not turned on at all
-    await write({ ...github({}), projects: {} });
+    await write({ ...(await github({})), projects: {} });
     expect((await loadPluginSteps({ root, env: env() }))?.withheld?.("github")).toBe(
       "not turned on in this project (Plugins)",
     );
     // turned on: the same host gives it from then on
-    await write(github({ steps: { on: true } }));
+    await write(await github({ steps: { on: true } }));
     await off?.refresh?.();
     expect(off?.manifest("github")?.steps?.map((s) => s.name)).toEqual(["pr"]);
     expect(off?.withheld?.("github")).toBeUndefined();
@@ -366,7 +377,9 @@ describe("y5r7 a task source's code from the record", () => {
         },
       },
       off: [],
-      projects: { [pp.project]: { parts, ...(config === undefined ? {} : { config }) } },
+      projects: {
+        [pp.project]: { parts, config: config ?? recordConfigHash(from, {}, inspected.manifest) },
+      },
     });
     const entry = { kind: "plugin:rp", from: tracker };
     // never trusted in the project's old files: the record alone trusts it

@@ -19,6 +19,7 @@ import {
   migrateNode,
   type NodeMigration,
   type PluginManifest,
+  PROJECT_FOLDER,
   parseFrom,
   parseManifest,
   pluginSourceKey,
@@ -26,8 +27,6 @@ import {
   type SeenGrant,
   type SeenTaskSource,
 } from "@kodel-ai/pipeline-core/plugins";
-import { inspectToolsPlugin, pluginConfigHash, pluginFolderOf } from "../connectors/plugin";
-import { ConnectorStore } from "../connectors/store";
 import { readRegistry } from "../node/registry-file";
 import { readProjectSettings } from "../project-settings";
 import { recordConfigHash } from "./record-code";
@@ -48,7 +47,10 @@ export async function projectFolders(base: string): Promise<string[]> {
     } catch {
       continue;
     }
-    for (const name of names.sort()) out.push(`${kind}/${name}`);
+    for (const name of names.sort()) {
+      // A folder no record can name (a name past the rules) is left out: it holds no project kodel made.
+      if (PROJECT_FOLDER.test(`${kind}/${name}`)) out.push(`${kind}/${name}`);
+    }
   }
   return out;
 }
@@ -147,7 +149,7 @@ async function seeSource(
     ...(ref === undefined ? {} : { ref }),
   };
   try {
-    const c = await store.inspect(folder, plugin, entry);
+    const c = await store.inspect(folder, plugin, entry, { projectTrust: true });
     const from = formatFrom(c.from);
     seen.manifests.set(from, c.manifest);
     let trusted: Extract<SeenTaskSource["check"], { ok: true }>["trusted"];
@@ -199,6 +201,11 @@ export const hasKinds = (m: PluginManifest): boolean =>
   m.api === 2 && ((m.steps?.length ?? 0) > 0 || (m.checks?.length ?? 0) > 0);
 
 async function seeCatalog(base: string, seen: SeenNode, plugin?: string): Promise<void> {
+  // Loaded when the catalog is read: the connectors' modules start the plugins' processes, which read the records.
+  const { inspectToolsPlugin, pluginConfigHash, pluginFolderOf } = await import(
+    "../connectors/plugin"
+  );
+  const { ConnectorStore } = await import("../connectors/store");
   const store = new ConnectorStore(base);
   const catalog = await store.readCatalog().catch(() => undefined);
   for (const [id, entry] of Object.entries(catalog?.connectors ?? {}).sort(([a], [b]) =>
@@ -276,11 +283,30 @@ export async function hostsNamed(
   }
 }
 
+/** How long an in-memory migration is reused while the files it read stay the same. */
+const MEMO_MS = 10_000;
+const memo = new Map<
+  string,
+  { stamp: string; at: number; value: NodeMigration & { seen: SeenNode } }
+>();
+
 /** The node's migration over what its files say now, in memory: what the node and the person's commands write. */
 export async function migrateNodeInMemory(
   base: string,
   o: { store?: PluginStore; plugin?: string; now?: Date; seen?: SeenNode } = {},
 ): Promise<NodeMigration & { seen: SeenNode }> {
+  if (o.seen === undefined && o.now === undefined) {
+    // A reader that migrates in memory reads the same files again and again: the trees are hashed again only when a
+    // file the migration reads changed, or after a while (the code of a folder may change on its own).
+    const key = `${base}\0${o.plugin ?? ""}`;
+    const stamp = await inputStamp(base);
+    const hit = memo.get(key);
+    if (hit !== undefined && hit.stamp === stamp && Date.now() - hit.at < MEMO_MS) return hit.value;
+    const value = await migrateNodeInMemory(base, { ...o, now: new Date() });
+    memo.set(key, { stamp, at: Date.now(), value });
+    if (memo.size > 64) memo.delete(memo.keys().next().value as string);
+    return value;
+  }
   const seen = o.seen ?? (await seeNode(base, o));
   const migration = migrateNode({
     sources: seen.sources,
@@ -297,4 +323,55 @@ export async function migrateNodeInMemory(
     },
   });
   return { ...migration, seen };
+}
+
+/**
+ * A fingerprint of every file the migration reads, but the plugins' code: the projects' settings and trust files, the
+ * catalog and the approvals, the registry and the records. Two equal fingerprints mean the migration would read the
+ * same files.
+ */
+export async function inputStamp(base: string): Promise<string> {
+  const hash = createHash("sha256");
+  const add = async (file: string): Promise<void> => {
+    let text: string;
+    try {
+      text = await readFile(file, "utf8");
+    } catch {
+      return;
+    }
+    hash.update(`${file}\0${sha256(text)}\0`);
+  };
+  const filesIn = async (dir: string): Promise<string[]> => {
+    try {
+      return (await readdir(dir)).filter((n) => n.endsWith(".json") || n.endsWith(".yaml")).sort();
+    } catch {
+      return [];
+    }
+  };
+  for (const folder of await projectFolders(base)) {
+    const dir = join(base, ...folder.split("/"));
+    await add(join(dir, PROJECT_SETTINGS_FILE));
+    const trust = join(base, "trust", ...folder.split("/"));
+    for (const name of await filesIn(trust)) await add(join(trust, name));
+  }
+  await add(join(base, "connectors", "catalog.yaml"));
+  const approvals = join(base, "trust", "connectors");
+  for (const name of await filesIn(approvals)) await add(join(approvals, name));
+  await add(join(base, "projects.yaml"));
+  // The person's acceptances of versions of Develop: a version taken back is not served from a memo.
+  const accepted = join(base, "trust", "plugins");
+  let ids: string[] = [];
+  try {
+    ids = (await readdir(accepted)).sort();
+  } catch {
+    ids = [];
+  }
+  for (const id of ids) {
+    for (const name of await filesIn(join(accepted, id))) await add(join(accepted, id, name));
+  }
+  const records = join(base, "plugins", "installed");
+  for (const name of await filesIn(records)) {
+    if (!name.endsWith(".offer.json")) await add(join(records, name));
+  }
+  return hash.digest("hex");
 }

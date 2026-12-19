@@ -8,7 +8,7 @@
  * One record holds one source. The candidates are the trusted task sources and the approved connector of a plugin,
  * grouped by where the code comes from and its tree; the group with the most parts turned on wins, then the one
  * trusted last. An approved connector whose code lost stays in the catalog as it is: what its grants and the manager
- * are served does not change under them.
+ * are served does not change under them. A connector whose approval does not hold stays there too.
  */
 import { stableJson } from "../canonical";
 import type { PluginPartState, PluginRecord, PluginRecordProject } from "./installed";
@@ -254,7 +254,9 @@ function migrateOne(
   const firstCheck = winner?.sources[0]?.check;
   const winnerCode =
     firstCheck?.ok === true ? firstCheck : connectorWon && cc !== undefined ? cc : undefined;
-  const moved = connector !== undefined && (!approved || connectorWon) ? connector : undefined;
+  // A connector whose approval does not hold runs nothing and carries nothing: it stays in the catalog as it is, where
+  // the person approves it (the next migration takes it in then). One whose code lost stays too.
+  const moved = connector !== undefined && approved && connectorWon ? connector : undefined;
   const from =
     winnerCode?.from ??
     (seen.length > 0

@@ -75,6 +75,7 @@ const ARGS: Record<string, string[]> = {
   "plugin policy": ["plugin", "policy", "none", "--autostart", "off"],
   "plugin options": ["plugin", "options", "none", "--set-secret", "token"],
   "plugin accept": ["plugin", "accept", "none"],
+  "plugin migrate": ["plugin", "migrate"],
   "plugin dev new": ["plugin", "dev", "new", "none"],
   "plugin dev restore": ["plugin", "dev", "restore", "none", "--to", "v1"],
   "workspace rm": ["workspace", "rm", "ws_none"],
@@ -179,13 +180,12 @@ describe("t47 a person's commands inside an agent session", () => {
       // add, rm, pin, unpin, hold and release share one action.
       QUEUE_HUMAN_COMMANDS.length - 5,
     );
-    // One call per command of `kodel plugin` and of `kodel secret` (set and rm; ls only names them).
-    expect(source("plugin-commands.ts").match(/ctx\.requireHuman\(\);/g)?.length).toBe(
-      PLUGIN_HUMAN_COMMANDS.length,
-    );
-    expect(source("connector-commands.ts").match(/ctx\.requireHuman\(\);/g)?.length).toBe(
-      CONNECTOR_HUMAN_COMMANDS.length,
-    );
+    // One call per command of `kodel plugin` and of `kodel secret` (set and rm; ls only names them): `human()` is
+    // the guard followed by the move of the plugins into their records (TASK-Y5R7), its own guard counted once.
+    const guards = (file: string) =>
+      (source(file).match(/ctx\.requireHuman\(\);|await human\(\);/g)?.length ?? 0) - 1;
+    expect(guards("plugin-commands.ts")).toBe(PLUGIN_HUMAN_COMMANDS.length);
+    expect(guards("connector-commands.ts")).toBe(CONNECTOR_HUMAN_COMMANDS.length);
     // `agent login --token-stdin` asks it with `pipedInput`: a call all the same.
     expect(source("agent-commands.ts").match(/ctx\.requireHuman\(/g)?.length).toBe(
       AGENT_HUMAN_COMMANDS.length,

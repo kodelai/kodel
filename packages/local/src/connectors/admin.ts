@@ -3,6 +3,7 @@
  * and its grants, and the person's changes of them. Every write here is a person's (`kodel connector add|rm|approve|
  * grant|revoke`, the window); an agent only reads (`ls`, `tools`, `doctor`).
  */
+
 import { relative, sep } from "node:path";
 import {
   type ConnectorGrant,
@@ -17,6 +18,7 @@ import { ProjectSecrets } from "../project-secrets";
 import { projectHome, readProjectSettings, updateProjectSettings } from "../project-settings";
 import { commandSandbox } from "../sandbox";
 import { resolveBase } from "../storage-paths";
+import { recordNamed, recordNameRefusal } from "./records";
 import { LocalConnectorSource } from "./source";
 import { ConnectorStore, NodeSecrets } from "./store";
 
@@ -80,6 +82,9 @@ export async function grantConnector(
 ): Promise<void> {
   const problem = connectorIdProblem(id);
   if (problem !== undefined) throw new KodelError("INVALID_ARGUMENTS", problem);
+  // A plugin's tools are turned on in a project by its record's `tools` part (TASK-Y5R7), never by a grant.
+  const record = await recordNamed(place.store.base, id);
+  if (record !== undefined) throw recordNameRefusal(id, record, "it lives in the plugin's record");
   if ((await place.store.readCatalog()).connectors[id] === undefined) {
     throw new KodelError(
       "INVALID_ARGUMENTS",

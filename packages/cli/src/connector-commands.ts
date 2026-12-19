@@ -29,7 +29,7 @@ import {
 } from "@kodel-ai/pipeline-core";
 import { networkHosts, PLUGIN_VERSION_REF, permissionLines } from "@kodel-ai/pipeline-core/plugins";
 import type { Command } from "commander";
-import { permissionText } from "./plugin-commands";
+import { moveIntoRecords, permissionText } from "./plugin-commands";
 
 /** The person's commands of `kodel connector` (`human-only.ts`); `ls`, `tools` and `doctor` are the agent's. */
 export const CONNECTOR_HUMAN_COMMANDS = [
@@ -101,6 +101,11 @@ function toolLine(t: ConnectorTool): string {
 }
 
 export function registerConnectorCommands(program: Command, ctx: ConnectorContext): void {
+  /** A person's command: refused for anyone else, then the plugins moved into their records first (TASK-Y5R7). */
+  const human = async (): Promise<void> => {
+    ctx.requireHuman();
+    await moveIntoRecords(ctx.environment, ctx.fail);
+  };
   const place = async (): Promise<ConnectorPlace> =>
     connectorPlace(await ctx.root(), ctx.environment);
   const entryOf = async (p: ConnectorPlace, id: string): Promise<CatalogEntry> => {
@@ -241,7 +246,7 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
         command: string[],
         opts: Record<string, string | string[] | undefined>,
       ) => {
-        ctx.requireHuman();
+        await human();
         const url = typeof opts.url === "string" ? opts.url : undefined;
         const plugin = typeof opts.plugin === "string" ? opts.plugin : undefined;
         if (
@@ -336,7 +341,7 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
       "Remove a connector from the node's catalog, with its approval (grants that name it serve nothing)",
     )
     .action(async (id: string) => {
-      ctx.requireHuman();
+      await human();
       const p = await place();
       await entryOf(p, id);
       await ctx.mustConfirm(`Remove connector "${id}" from the node's catalog, for every project?`);
@@ -350,7 +355,7 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
       "Look at a connector and its tools as they are now, and approve them: a local server is started to list them",
     )
     .action(async (id: string) => {
-      ctx.requireHuman();
+      await human();
       const p = await place();
       const entry = await entryOf(p, id);
       // A plugin is read once: what is shown is what the approval pins.
@@ -421,7 +426,7 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
     .command("unapprove <id>")
     .description("Withdraw the approval of a connector: it stays in the catalog and serves nothing")
     .action(async (id: string) => {
-      ctx.requireHuman();
+      await human();
       const p = await place();
       await ctx.mustConfirm(`Stop serving connector "${id}" to every project?`);
       const removed = await guard(() => p.store.unapprove(id));
@@ -439,7 +444,7 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
       "grant it to the node's manager sessions (manager.connectors of the registry)",
     )
     .action(async (id: string, opts: { tools?: string[]; manager?: boolean }) => {
-      ctx.requireHuman();
+      await human();
       const p = await place();
       const grant = opts.tools?.length ? { tools: opts.tools } : {};
       if (opts.manager === true) {
@@ -462,7 +467,7 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
     )
     .option("--manager", "take it from the node's manager sessions")
     .action(async (id: string, opts: { manager?: boolean }) => {
-      ctx.requireHuman();
+      await human();
       const p = await place();
       if (opts.manager === true) {
         await guard(() => setManagerConnectorGrant(p.base, id, undefined));

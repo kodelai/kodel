@@ -106,6 +106,10 @@ export async function recordCode(
     const state = partOf(record, at.project, at.part);
     if (state === undefined) return no("not turned on in this project (Plugins)");
     if (!state.on) return no(state.reason ?? "turned off in this project (Plugins)");
+    // A part is turned on with the settings the person saw pinned: one without them is not run.
+    if (record.projects[at.project]?.config === undefined) {
+      return no("turned on without its settings shown: turn it on again (Plugins)");
+    }
   }
   const manifest = inspected.manifest;
   const trust = record.trust;
@@ -127,6 +131,11 @@ export async function recordCode(
   }
   const project = at === undefined ? undefined : record.projects[at.project];
   const wanted = at === undefined ? (record.options ?? {}) : effectiveOptions(record, at.project);
+  // A plugin kodel ships runs with kodel's trust only as it is: options of the person's (where its sign-in goes) are
+  // trusted by the person, as before its record.
+  if (from.kind === "builtin" && trust === undefined && Object.keys(wanted).length > 0) {
+    return no("not trusted with these options (Plugins)");
+  }
   if (
     project?.config !== undefined &&
     project.config !== recordConfigHash(from, wanted, manifest)

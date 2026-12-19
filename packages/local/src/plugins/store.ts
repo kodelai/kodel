@@ -19,6 +19,10 @@
  * of a plugin developed on the node (`from: plugin:<id>@v<N>`, `dev.ts`) runs from its own copy and is trusted on the
  * whole node by the person's acceptance of it: it has no trust record of a project either.
  *
+ * A plugin with one record (`<base>/plugins/installed/<id>.json`, TASK-Y5R7) is trusted once on the node: every
+ * read and decision of a project then goes to the record (its trust, cuts, offer and ref), never to the project's
+ * trust files, which a person's first decision in this kodel removes (`forgetOldTrust`).
+ *
  * Nothing here runs plugin code; `prepare` says what may run and from where.
  */
 import { createHash, randomBytes } from "node:crypto";
@@ -60,8 +64,8 @@ import {
 } from "@kodel-ai/pipeline-core/plugins";
 import { bundledPluginsDir } from "./bundled";
 import { preparedVersion, versionDir } from "./dev";
-import { InstalledPlugins } from "./installed-store";
-import { recordCode, recordStamp } from "./record-code";
+import { forgetOldTrust, InstalledPlugins } from "./installed-store";
+import { recordCode, recordConfigHash, recordStamp } from "./record-code";
 import { copyTree, hashTree, type InspectedPlugin, inspectPlugin } from "./tree";
 
 const sha256 = (data: string): string => createHash("sha256").update(data).digest("hex");
@@ -159,6 +163,11 @@ export class PluginStore {
     return from.path.startsWith("~/") ? join(homedir(), from.path.slice(2)) : from.path;
   }
 
+  /** The plugin's one record on this node; undefined while it has none (its trust is then the projects'). */
+  async installedRecord(id: string): Promise<PluginRecord | undefined> {
+    return new InstalledPlugins(this.base).read(id);
+  }
+
   async readTrust(project: string, id: string): Promise<TrustRecord | undefined> {
     try {
       return parseTrustRecord(await readFile(this.trustFile(project, id), "utf8"));
@@ -168,7 +177,19 @@ export class PluginStore {
     }
   }
 
+  /** Take the person's trust away: of the project, or, for a plugin with one record, of the node. */
   async removeTrust(project: string, id: string): Promise<boolean> {
+    if ((await this.installedRecord(id)) !== undefined) {
+      let had = false;
+      const written = await new InstalledPlugins(this.base).change(id, (r) => {
+        if (r === undefined) return undefined;
+        had = r.trust !== undefined;
+        const { trust: _t, ...rest } = r;
+        return rest;
+      });
+      if (written !== undefined) await forgetOldTrust(this.base, written);
+      return had;
+    }
     const file = this.trustFile(project, id);
     await rm(this.offerFile(project, id), { force: true });
     await rm(this.refFile(project, id), { force: true });
@@ -212,6 +233,9 @@ export class PluginStore {
   }
 
   async readOffer(project: string, id: string): Promise<PluginOffer | undefined> {
+    if ((await this.installedRecord(id)) !== undefined) {
+      return new InstalledPlugins(this.base).readOffer(id);
+    }
     try {
       return parsePluginOffer(await readFile(this.offerFile(project, id), "utf8"));
     } catch (e) {
@@ -221,6 +245,10 @@ export class PluginStore {
   }
 
   async writeOffer(project: string, offer: PluginOffer): Promise<void> {
+    if ((await this.installedRecord(offer.plugin)) !== undefined) {
+      await new InstalledPlugins(this.base).writeOffer(offer);
+      return;
+    }
     await this.writePrivate(
       this.offerFile(project, offer.plugin),
       `${JSON.stringify(offer, null, 2)}\n`,
@@ -228,11 +256,17 @@ export class PluginStore {
   }
 
   async removeOffer(project: string, id: string): Promise<void> {
+    if ((await this.installedRecord(id)) !== undefined) {
+      await new InstalledPlugins(this.base).removeOffer(id);
+      return;
+    }
     await rm(this.offerFile(project, id), { force: true });
   }
 
   /** The ref a git plugin follows; undefined when none was kept (an older add, a folder). */
   async readRef(project: string, id: string): Promise<string | undefined> {
+    const kept = await this.installedRecord(id).catch(() => undefined);
+    if (kept !== undefined) return kept.source.ref;
     try {
       return parsePluginRef(await readFile(this.refFile(project, id), "utf8")).ref;
     } catch {
@@ -241,6 +275,12 @@ export class PluginStore {
   }
 
   async writeRef(project: string, id: string, ref: string): Promise<void> {
+    if ((await this.installedRecord(id)) !== undefined) {
+      await new InstalledPlugins(this.base).change(id, (r) =>
+        r === undefined ? undefined : { ...r, source: { ...r.source, ref } },
+      );
+      return;
+    }
     await this.writePrivate(
       this.refFile(project, id),
       `${JSON.stringify({ v: 1, plugin: id, ref }, null, 2)}\n`,
@@ -249,6 +289,10 @@ export class PluginStore {
 
   /** Add one line to the audit of the project's trust decisions. */
   async audit(project: string, line: Omit<TrustAuditLine, "v">): Promise<void> {
+    if ((await this.installedRecord(line.plugin).catch(() => undefined)) !== undefined) {
+      await new InstalledPlugins(this.base).audit({ ...line, project });
+      return;
+    }
     const file = this.auditFile(project);
     await mkdir(join(file, ".."), { recursive: true, mode: 0o700 });
     await appendFile(file, `${JSON.stringify({ v: TRUST_AUDIT_VERSION, ...line })}\n`, {
@@ -285,7 +329,11 @@ export class PluginStore {
     id: string,
     entry: PluginEntry,
     /** `any`: a plugin of an api this kodel does not run yet is read too (its manifest as data, nothing runs). */
-    opts: { api?: "runnable" | "any" } = {},
+    opts: {
+      api?: "runnable" | "any";
+      /** Read against the project's own trust file, as before the plugin's record: what the migration checks. */
+      projectTrust?: boolean;
+    } = {},
   ): Promise<PluginCandidate> {
     const from = parseFrom(entry.from);
     let accepted: PluginVersionRecord | undefined;
@@ -324,6 +372,13 @@ export class PluginStore {
     };
     const bundled = from.kind === "builtin";
     const bundledWithOptions = bundled && Object.keys(entry.options ?? {}).length > 0;
+    const kept =
+      accepted === undefined && opts.projectTrust !== true
+        ? await this.installedRecord(id)
+        : undefined;
+    if (kept !== undefined) {
+      return this.inspectRecord(project, id, entry, kept, { inspected, from, checked, hashes });
+    }
     if (accepted !== undefined && accepted.hashes.tree !== hashes.tree) {
       throw new KodelError(
         "PLUGIN_UNTRUSTED",
@@ -399,6 +454,7 @@ export class PluginStore {
     o: { exact?: boolean } = {},
   ): Promise<TrustRecord> {
     const c = await this.inspect(project, id, entry);
+    const kept = c.accepted === undefined ? await this.installedRecord(id) : undefined;
     if (c.accepted) {
       throw new KodelError(
         "INVALID_ARGUMENTS",
@@ -448,6 +504,7 @@ export class PluginStore {
       );
     }
     if (!c.bundled) await copyTree(c.root, c.tree, this.verifiedDir(c.hashes.tree));
+    if (kept !== undefined) return this.trustRecord(project, id, c, via, now, cut);
     return this.writeRecord(project, {
       v: TRUST_RECORD_VERSION,
       project,
@@ -493,6 +550,21 @@ export class PluginStore {
       );
     }
     const cut = checkOffKeys(c.manifest, off);
+    if ((await this.installedRecord(id)) !== undefined) {
+      const written = await new InstalledPlugins(this.base).change(id, (r) => {
+        if (r?.trust === undefined) return r;
+        const { off: _cuts, ...others } = r;
+        return {
+          ...others,
+          trust: { ...r.trust, trusted_at: now.toISOString(), via },
+          ...(cut.length === 0 ? {} : { off: cut }),
+        };
+      });
+      if (written === undefined)
+        throw new KodelError("PLUGIN_NOT_FOUND", `plugin "${id}" is not installed`);
+      await forgetOldTrust(this.base, written);
+      return heldTrust(project, written, c.hashes);
+    }
     const { off: _old, ...rest } = c.record;
     return this.writeRecord(project, {
       ...rest,
@@ -500,6 +572,125 @@ export class PluginStore {
       via,
       ...(cut.length === 0 ? {} : { off: cut }),
     });
+  }
+
+  /**
+   * A plugin with one record read for a project: its trust is the record's. The config a project runs with is the
+   * options in force there; a change of the node's network options since the trust, or of the project's since it was
+   * turned on, is a change of the config.
+   */
+  private async inspectRecord(
+    project: string,
+    id: string,
+    entry: PluginEntry,
+    kept: PluginRecord,
+    read: {
+      inspected: InspectedPlugin;
+      from: PluginFrom;
+      checked: { options: Record<string, unknown> };
+      hashes: TrustHashes;
+    },
+  ): Promise<PluginCandidate> {
+    const { inspected, from, checked } = read;
+    const manifest = inspected.manifest;
+    const bundled = from.kind === "builtin";
+    const nodeConfig = recordConfigHash(from, kept.options ?? {}, manifest);
+    const projectConfig = recordConfigHash(from, entry.options ?? {}, manifest);
+    const hashes: TrustHashes = { ...read.hashes, config: projectConfig };
+    const trust = kept.trust;
+    const pinned = kept.projects[project]?.config;
+    const configChanged =
+      trust === undefined ||
+      trust.hashes.config !== nodeConfig ||
+      (pinned !== undefined && pinned !== projectConfig);
+    const withOptions = Object.keys(entry.options ?? {}).length > 0;
+    let changed: ("code" | "manifest" | "config")[];
+    if (bundled) changed = withOptions && configChanged ? ["config"] : [];
+    else if (trust === undefined) changed = ["code", "manifest", "config"];
+    else {
+      changed = [
+        ...(trust.hashes.tree === hashes.tree ? [] : (["code"] as const)),
+        ...(trust.hashes.manifest === hashes.manifest ? [] : (["manifest"] as const)),
+        ...(configChanged ? (["config"] as const) : []),
+      ];
+    }
+    const record = trust === undefined ? undefined : heldTrust(project, kept, hashes);
+    const source: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(entry)) {
+      if (k !== "options" && k !== "from" && !(POLICY_KEYS as readonly string[]).includes(k))
+        source[k] = v;
+    }
+    return {
+      ...inspected,
+      from,
+      options: checked.options,
+      hashes,
+      summary: trustSummary({
+        manifest,
+        from: bundled ? `bundled with kodel ${manifest.version}` : formatFrom(from),
+        options: checked.options,
+        source,
+        hashes,
+        files: inspected.tree.files.length,
+        bytes: inspected.tree.bytes,
+      }),
+      record,
+      changed,
+      ...(bundled ? { bundled: true as const } : {}),
+    };
+  }
+
+  /**
+   * The person's trust written into a plugin's one record: its source and code as `inspect` read them, the cuts, the
+   * node's network options pinned; in the project it was given from, its parts turn on with the options in force there
+   * as the person saw them. Every old trust file of the plugin goes, so a process of an older kodel stops.
+   */
+  private async trustRecord(
+    project: string,
+    id: string,
+    c: PluginCandidate,
+    via: TrustVia,
+    now: Date,
+    cut: readonly string[],
+  ): Promise<TrustRecord> {
+    const written = await new InstalledPlugins(this.base).change(id, (r) => {
+      if (r === undefined) return undefined;
+      const from = formatFrom(c.from);
+      const { off: _cuts, ...others } = r;
+      const here = r.projects[project] ?? { parts: {} };
+      const parts = { ...here.parts };
+      for (const part of ["tasks", "code"] as const) {
+        if (parts[part] !== undefined) parts[part] = { on: true };
+      }
+      if (parts.tasks === undefined) parts.tasks = { on: true };
+      if (parts.code === undefined && (c.manifest.code?.hosts.length ?? 0) > 0) {
+        parts.code = { on: true };
+      }
+      return {
+        ...others,
+        source: {
+          from,
+          ...(r.source.ref === undefined || from !== r.source.from ? {} : { ref: r.source.ref }),
+        },
+        trust: {
+          trusted_at: now.toISOString(),
+          via,
+          version: c.manifest.version,
+          hashes: {
+            tree: c.hashes.tree,
+            manifest: c.hashes.manifest,
+            config: recordConfigHash(c.from, r.options ?? {}, c.manifest),
+          },
+        },
+        ...(cut.length === 0 ? {} : { off: [...cut] }),
+        projects: { ...r.projects, [project]: { ...here, parts, config: c.hashes.config } },
+      };
+    });
+    if (written === undefined) {
+      throw new KodelError("PLUGIN_NOT_FOUND", `plugin "${id}" is not installed on this node`);
+    }
+    await forgetOldTrust(this.base, written);
+    return heldTrust(project, written, c.hashes);
   }
 
   private async writeRecord(project: string, record: TrustRecord): Promise<TrustRecord> {
@@ -650,6 +841,26 @@ export class PluginStore {
     }
     return (await this.readTrust(project, id).catch(() => undefined)) !== undefined;
   }
+}
+
+/** A plugin's one record seen as a project's trust record: what the reads and the decisions of a project return. */
+function heldTrust(project: string, record: PluginRecord, hashes: TrustHashes): TrustRecord {
+  const trust = record.trust;
+  return {
+    v: TRUST_RECORD_VERSION,
+    project,
+    plugin: record.plugin,
+    trusted_at: trust?.trusted_at ?? new Date(0).toISOString(),
+    via: trust?.via ?? { kind: "local" },
+    hashes: {
+      tree: trust?.hashes.tree ?? hashes.tree,
+      manifest: trust?.hashes.manifest ?? hashes.manifest,
+      config: hashes.config,
+    },
+    version: trust?.version ?? "0.0.0",
+    from: record.source.from,
+    ...((record.off ?? []).length === 0 ? {} : { off: [...(record.off ?? [])] }),
+  };
 }
 
 /** The part of a plugin's one record each trust made by `prepare` of a record was made for. */

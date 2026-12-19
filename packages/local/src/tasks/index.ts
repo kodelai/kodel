@@ -191,8 +191,8 @@ async function openPluginSource(
 }
 
 /**
- * What runs for a plugin's source: the source itself while it names its code (`from`, a settings file of version 3),
- * else its plugin's record (TASK-Y5R7), whose `tasks` part must be on in the project.
+ * What runs for a plugin's source: the source itself while it names its code (`from`, a settings file of version 3)
+ * and its plugin has no record yet, else its plugin's record (TASK-Y5R7), whose `tasks` part must be on here.
  */
 async function pluginSourceEntry(
   source: TaskSettings["sources"][number],
@@ -200,7 +200,9 @@ async function pluginSourceEntry(
   base: string,
   id: string,
 ): Promise<PluginEntry> {
-  if (source.from !== undefined) return { ...source, from: source.from };
+  if (source.from !== undefined && (await new PluginStore(base).installedRecord(id)) === undefined) {
+    return { ...source, from: source.from };
+  }
   const view = (await pluginPartsOf(base, home)).find((v) => v.plugin === id && v.part === "tasks");
   if (view === undefined) {
     throw new KodelError(

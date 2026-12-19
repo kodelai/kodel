@@ -13,17 +13,23 @@ import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  addPluginSource,
   addProject,
   LocalPipelineHost,
   type LocalRun,
   nodePlace,
+  pluginPlace,
+  pluginStatuses,
+  readProjectSettings,
   servePlace,
+  trustPluginSource,
 } from "@kodel-ai/local";
 import type { JournalRecord } from "@kodel-ai/pipeline-core";
 import type { RegistryEntry } from "@kodel-ai/pipeline-core/node";
 import { decisionOf } from "@kodel-ai/pipeline-core/serve";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { writePlugin } from "../../local/test/helpers/plugins";
 import { runCli } from "../src/cli";
 import { runNode } from "../src/daemon-command";
 import type { NodeDaemon, ProjectRuntime } from "../src/node/daemon";
@@ -615,4 +621,33 @@ describe("jegn the demo node", () => {
     expect(existsSync(join(stateDir, "daemon"))).toBe(false);
     expect(existsSync(join(stateDir, "serve"))).toBe(false);
   }, 30_000);
+});
+
+describe("y5r7 the node moves the plugins into their records", () => {
+  test("y5r7_daemon_start_writes_the_migration_readers_see_the_same", async () => {
+    const root = makeProject(SERVED);
+    const env = { ...process.env, KODEL_STATE_DIR: stateDir };
+    const folder = writePlugin(
+      join(stateDir, "src", "rp"),
+      "rp",
+      "export default { setup() {} };\n",
+    );
+    // as an older kodel left it: a line with the plugin's code and a trust file of the project
+    const place = await pluginPlace(root, env);
+    await addPluginSource(place, { folder, prefix: "RP" });
+    await trustPluginSource(place, "rp", { kind: "terminal" }, new Date());
+    const before = (await pluginStatuses(place)).map((s) => [s.id, s.state]);
+    const controller = new AbortController();
+    const node = startNode(new Map(), controller.signal);
+    try {
+      await until("the migration", () => node.out().includes("plugins moved into their records"));
+    } finally {
+      controller.abort();
+      await node.exit;
+    }
+    expect(node.out()).toContain("plugins moved into their records: rp");
+    expect(existsSync(join(stateDir, "plugins", "installed", "rp.json"))).toBe(true);
+    expect((await readProjectSettings(place.home)).version).toBe(4);
+    expect((await pluginStatuses(place)).map((s) => [s.id, s.state])).toEqual(before);
+  });
 });
