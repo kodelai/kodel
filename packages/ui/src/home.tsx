@@ -34,6 +34,7 @@ import {
   type StopProblem,
   taskOfCard,
   tasksAfterRead,
+  tasksReader,
   tasksReadKey,
 } from "./board-model";
 import { BoardStart } from "./board-start";
@@ -96,31 +97,37 @@ export function useTasks(
   const [tasks, setTasks] = useState<ReadonlyMap<string, TaskRow[] | undefined>>(new Map());
   const [asked, setAsked] = useState(0);
   const read = useRef(false);
+  // One read of a project at a time, and its answer is kept even when the runs changed while it was on its way.
+  const shown = useRef(projects);
+  shown.current = projects;
+  const mounted = useRef(true);
+  useEffect(
+    () => () => {
+      mounted.current = false;
+    },
+    [],
+  );
+  const readProject = useMemo(
+    () =>
+      tasksReader(
+        (id) => api.tasks(id).then((load) => (load.status === "ready" ? load.rows : undefined)),
+        (id, rows) => setTasks((old) => tasksAfterRead(old, id, rows)),
+        (id) => mounted.current && shown.current.includes(id),
+      ),
+    [api],
+  );
   const key = projects.join("\n");
   const said = tasksReadKey(data.projects, projects);
   useEffect(() => {
-    let live = true;
     const t = setTimeout(
       () => {
-        for (const id of projects) {
-          api
-            .tasks(id)
-            .then((load) => {
-              if (!live) return;
-              const rows = load.status === "ready" ? load.rows : undefined;
-              setTasks((old) => tasksAfterRead(old, id, rows));
-            })
-            .catch(() => undefined);
-        }
+        for (const id of projects) readProject(id);
       },
       // The first read at once; after that a burst of run events is read once, when it settles.
       read.current ? TASKS_SETTLE_MS : 0,
     );
     read.current = true;
-    return () => {
-      live = false;
-      clearTimeout(t);
-    };
+    return () => clearTimeout(t);
   }, [key, data.runs, said, asked]);
   // A task changed here (an approval): read at once.
   useEffect(() => {
