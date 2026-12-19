@@ -46,7 +46,8 @@ import { runtimeAuthOf } from "./auth-service";
 import { GITHUB_API_ENV } from "./bundled";
 import { defaultPluginHost } from "./host-script";
 import { hostEntryOf, PluginProcess, permissionsOf } from "./process";
-import { type PluginEntry, PluginStore, type PreparedPlugin, pluginEntriesOf } from "./store";
+import { pluginPartsOf } from "./record-view";
+import { type PluginEntry, PluginStore, type PreparedPlugin } from "./store";
 import { surfaceError } from "./tracker";
 import { TrustGuard } from "./trust-guard";
 
@@ -389,37 +390,25 @@ export async function openCodeHost(o: OpenCodeHostOptions): Promise<OpenedCodeHo
     ...(o.timeoutMs === undefined ? {} : { timeoutMs: o.timeoutMs }),
     ...(o.noPermission ? { noPermission: true } : {}),
   };
-  const settings = await readProjectSettings(home);
-  for (const { id, entry } of pluginEntriesOf(settings)) {
-    let hosts: string[] | undefined;
-    try {
-      hosts = (await store.inspect(project, id, entry)).manifest.code?.hosts;
-    } catch (error) {
-      // A source refused as a whole (a link in its folder, an import that leaves it) whose manifest still names the
-      // host is the person's choice of code host: its reason is the answer, never the bundled plugin in its place.
-      if (await namesHost(store, id, entry, remote.host)) throw error;
-      continue; // a source that cannot be read is said by the task source and by doctor
+  // The `code` part of each plugin of the project (TASK-Y5R7): on, it serves; off with a reason, it refuses with it;
+  // absent, the bundled GitHub plugin serves github.com. A part turned off is the person's choice of code host too.
+  for (const view of await pluginPartsOf(o.base, home, { store })) {
+    if (view.part !== "code" || !view.codeHosts.includes(remote.host)) continue;
+    // A source refused as a whole (a link in its folder, an import that leaves it) whose manifest still names the
+    // host is the person's choice of code host: its reason is the answer, never the bundled plugin in its place.
+    if (view.problem !== undefined) throw view.problem;
+    if (!view.state.on && !view.fromLine) {
+      throw new KodelError(
+        "PLUGIN_UNTRUSTED",
+        `plugin "${view.plugin}" serves ${remote.host} as the code host of this project, but it is off here: ${view.state.reason ?? "turned off"}`,
+        undefined,
+        { plugin: view.plugin },
+      );
     }
-    if (hosts?.includes(remote.host)) return pluginCodeHost({ ...common, id, entry });
+    return pluginCodeHost({ ...common, id: view.plugin, entry: view.entry });
   }
   if (remote.host === "github.com") {
     return pluginCodeHost({ ...common, id: "github", entry: BUNDLED_GITHUB_ENTRY });
   }
   return undefined;
-}
-
-/** Whether the manifest of a source, read alone, names the host among its code hosts. */
-async function namesHost(
-  store: PluginStore,
-  id: string,
-  entry: PluginEntry,
-  host: string,
-): Promise<boolean> {
-  try {
-    const dir = store.sourceDir(id, parseFrom(entry.from));
-    const manifest = parseManifest(await readFile(join(dir, MANIFEST_FILE), "utf8"));
-    return manifest.code?.hosts.includes(host) === true;
-  } catch {
-    return false;
-  }
 }
