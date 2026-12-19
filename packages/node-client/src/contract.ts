@@ -1479,7 +1479,15 @@ export interface PluginSummaryView {
   version: string;
   from: string;
   surfaces: string[];
+  /** The manifest's title and its one line about what it is for; absent from an older node. */
+  title?: string;
+  description?: string;
+  /** The names of its tools and its kinds of steps (api 2); absent from an older node. */
+  tools?: string[];
+  steps?: { name: string; title?: string; description?: string }[];
   capabilities?: string[];
+  /** The hosts of the remotes its code host serves (`github.com`). */
+  code_hosts?: string[];
   reads: string[];
   /** The node's sign-ins it gets at run time, read live (`github`); absent from an older node. */
   credentials?: string[];
