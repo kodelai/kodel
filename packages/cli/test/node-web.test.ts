@@ -555,6 +555,7 @@ describe("jegn the node's /v1 API", () => {
       "GET /v1/node/catalog/{plugin} device",
       "GET /v1/node/catalog/{plugin}/text device",
       "GET /v1/node/catalog-assets/{sha256} device",
+      "POST /v1/node/catalog/{plugin}/install device",
       "GET /v1/node/secrets device",
       "POST /v1/node/secrets device",
       "DELETE /v1/node/secrets/{name} device",

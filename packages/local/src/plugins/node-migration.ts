@@ -29,6 +29,7 @@ import {
 } from "@kodel-ai/pipeline-core/plugins";
 import { readRegistry } from "../node/registry-file";
 import { readProjectSettings } from "../project-settings";
+import { baseFolders } from "./base-folders";
 import { recordConfigHash } from "./record-code";
 import { type PluginEntry, PluginStore } from "./store";
 
@@ -37,22 +38,13 @@ const sha256 = (text: string): string => createHash("sha256").update(text).diges
 const pluginIdOf = (kind: string): string | undefined =>
   kind !== LOCAL_SOURCE && kind.startsWith("plugin:") ? kind.slice("plugin:".length) : undefined;
 
-/** Every folder of a project under the base that keeps settings: `projects/<id>`, `checkouts/<key>`. */
+/**
+ * Every folder of a project under the base that keeps settings: `projects/<id>`, `checkouts/<key>`, once each by its
+ * real path (a link to a project folder is not a second project; one out of the base is not followed).
+ */
 export async function projectFolders(base: string): Promise<string[]> {
-  const out: string[] = [];
-  for (const kind of ["projects", "checkouts"]) {
-    let names: string[];
-    try {
-      names = await readdir(join(base, kind));
-    } catch {
-      continue;
-    }
-    for (const name of names.sort()) {
-      // A folder no record can name (a name past the rules) is left out: it holds no project kodel made.
-      if (PROJECT_FOLDER.test(`${kind}/${name}`)) out.push(`${kind}/${name}`);
-    }
-  }
-  return out;
+  // A folder no record can name (a name past the rules) is left out: it holds no project kodel made.
+  return baseFolders(base, [], ["projects", "checkouts"], (folder) => PROJECT_FOLDER.test(folder));
 }
 
 /** A project's settings; undefined when it has none or they cannot be read (said where the project is opened). */
