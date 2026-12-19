@@ -48,9 +48,10 @@ export const proposalHash = (project: string, name: string): string =>
   `#/proposal/${encodeURIComponent(project)}/${encodeURIComponent(name)}`;
 
 /** The tabs of Plugins, with their titles. Installed comes with installing from the catalog (TASK-Y5R7). */
-export type PluginsTab = "browse" | "develop";
+export type PluginsTab = "browse" | "installed" | "develop";
 export const PLUGINS_TABS: readonly (readonly [PluginsTab, string])[] = [
   ["browse", "Browse"],
+  ["installed", "Installed"],
   ["develop", "Develop"],
 ];
 
@@ -145,8 +146,9 @@ export function targetOf(hash: string): WsTarget {
   }
   if (hash === "#/pipelines") return { route: { kind: "pipelines" } };
   if (hash === "#/plugins") return { route: { kind: "plugins" } };
-  const tab = /^#\/plugins\/(browse|develop)$/.exec(hash)?.[1];
-  if (tab === "browse" || tab === "develop") return { route: { kind: "plugins", tab } };
+  const tab = /^#\/plugins\/(browse|installed|develop)$/.exec(hash)?.[1];
+  if (tab === "browse" || tab === "installed" || tab === "develop")
+    return { route: { kind: "plugins", tab } };
   const fromProposal = /^#\/plugins\/proposal\/([^/]+)$/.exec(hash);
   if (fromProposal?.[1]) {
     const proposal = decode(fromProposal[1]);
@@ -450,7 +452,9 @@ export interface WinRef {
     | "wfile"
     | "plugin"
     /** A plugin of the catalog (TASK-Y5R7), by its id: the node's, no project. */
-    | "catalog-plugin";
+    | "catalog-plugin"
+    /** A plugin installed on the node (TASK-Y5R7, task 5), by its id: its one record, no project. */
+    | "installed-plugin";
   id: string;
   project?: string;
 }

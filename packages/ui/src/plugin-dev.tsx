@@ -20,7 +20,7 @@ import { BrowseTab } from "./catalog";
 import { ClientContext, useClient } from "./context";
 import { Conversation, type ConversationOps } from "./conversation";
 import { useDraft } from "./draft";
-import { InstalledList } from "./installed";
+import { InstalledTab } from "./installed";
 import type { NodeData } from "./node-data";
 import {
   abilityLines,
@@ -92,8 +92,8 @@ export function usePluginProposalCount(key: string): number {
 // ── the list ────────────────────────────────────────────────────────────────
 
 /**
- * The Plugins window: Browse (the plugin catalog, TASK-Y5R7) and Develop (the plugins developed on the node). Installed
- * comes with the catalog's installs.
+ * The Plugins window: Browse (the plugin catalog, TASK-Y5R7), Installed (the plugins of the node, one record each, with
+ * their updates) and Develop (the plugins developed on the node).
  */
 export function PluginsScreen(
   props: { proposal?: string; tab?: PluginsTab; project?: string; selected?: string } = {},
@@ -171,6 +171,12 @@ export function PluginsScreen(
             />
           </div>
         </div>
+      ) : tab === "installed" ? (
+        <div class="pl-scroll">
+          <div class="pl-col ct-col">
+            <InstalledTab {...(props.selected === undefined ? {} : { selected: props.selected })} />
+          </div>
+        </div>
       ) : (
         <DevelopTab
           {...(props.proposal === undefined ? {} : { proposal: props.proposal })}
@@ -233,7 +239,6 @@ function DevelopTab(props: { proposal?: string; create?: boolean }) {
           a folder of this node. A version runs only after you accept it, and only where you use it.
         </p>
         {error !== undefined ? <p class="ws-bad ws-cn-error">{error}</p> : null}
-        <InstalledList />
         {proposals.length > 0 && !making ? (
           <Proposals
             proposals={proposals}

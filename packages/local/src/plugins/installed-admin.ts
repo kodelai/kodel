@@ -13,6 +13,7 @@ import {
   carriedOff,
   checkOffKeys,
   compareKodelVersions,
+  compareSemver,
   effectiveOptions,
   formatFrom,
   type ObjectSchema,
@@ -35,10 +36,13 @@ import {
 } from "@kodel-ai/pipeline-core/plugins";
 import {
   CATALOG_REF,
+  type CatalogIndex,
   type CatalogPlugin,
+  type CatalogVersion,
   catalogSourceMatches,
   isCatalogRef,
   isOfficialRepository,
+  newestCatalogVersion,
   shownKey,
 } from "@kodel-ai/pipeline-core/registry";
 import { ConnectorStore } from "../connectors/store";
@@ -823,14 +827,253 @@ export async function removeInstalled(
   });
 }
 
+/** The node's copy of the plugin catalog and this node's kodel: what a plugin of the catalog is checked against. */
+export interface CatalogCheck {
+  index: CatalogIndex;
+  /** This node's kodel, for `requires_kodel`. */
+  kodel: string;
+}
+
+/** The catalog entry of a record of the catalog, or a refusal: one whose source is not the entry's has no update. */
+function catalogEntryOf(record: PluginRecord, index: CatalogIndex): CatalogPlugin {
+  const entry = index.plugins.find((p) => p.id === record.plugin);
+  if (entry === undefined || !isCatalogRecord(record, entry)) {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `plugin "${record.plugin}" is not the one the plugin catalog lists: it has no update from the catalog`,
+      undefined,
+      { plugin: record.plugin },
+    );
+  }
+  return entry;
+}
+
+const notTheCatalogs = (id: string, version: string) =>
+  new KodelError(
+    "PLUGIN_UNTRUSTED",
+    `The code of ${id} ${version} is not what the catalog lists`,
+    undefined,
+    { plugin: id },
+  );
+const asksForMore = (id: string, lines: PermissionLine[]) =>
+  new KodelError(
+    "PLUGIN_UNTRUSTED",
+    "The plugin asks for more than the catalog showed",
+    undefined,
+    { plugin: id, permissions: lines },
+  );
+
+/**
+ * Look for a newer version of a plugin of the catalog (TASK-Y5R7, task 5): the newest version of the node's copy this
+ * kodel runs, above the one in use, never below it. Its code is fetched at the catalog's commit and kept as an offer
+ * only when its tree and its permissions are the ones the catalog lists; nothing of it runs, and nothing is updated:
+ * an update is always the person's. Refused for a plugin that is not trusted as it is. The version offered, or
+ * undefined when the one in use is the newest.
+ */
+export async function checkInstalledUpdate(
+  base: string,
+  id: string,
+  input: CatalogCheck & { now?: Date; fetch?: typeof fetchGitSource },
+): Promise<string | undefined> {
+  const record = await mustRead(base, id);
+  const entry = catalogEntryOf(record, input.index);
+  const view = await installedView(base, record);
+  if (view.state !== "trusted" || view.version === undefined) {
+    throw new KodelError(
+      "PLUGIN_UNTRUSTED",
+      `plugin "${id}" is not trusted as it is: trust it first, then look for updates`,
+      undefined,
+      { plugin: id },
+    );
+  }
+  const from = parseFrom(record.source.from);
+  // A record of the catalog is a git source (`isCatalogRecord`): this only narrows the type.
+  if (from.kind !== "git") throw notTheCatalogs(id, view.version);
+  const current = view.version;
+  const installed = new InstalledPlugins(base);
+  const target = newestCatalogVersion(entry, { kodel: input.kodel, current });
+  if (
+    target === undefined ||
+    target.commit === from.commit ||
+    (compareSemver(target.version, current) ?? 0) <= 0
+  ) {
+    await installed.removeOffer(id);
+    return undefined;
+  }
+  // Found before, at the same commit: its code is on disk already, checked when it was kept.
+  const kept = await installed.readOffer(id).catch(() => undefined);
+  if (
+    kept !== undefined &&
+    kept.ref === CATALOG_REF &&
+    kept.commit === target.commit &&
+    kept.version === target.version
+  ) {
+    return kept.version;
+  }
+  const store = new PluginStore(base);
+  const commit = await (input.fetch ?? fetchGitSource)(store, id, from.url, target.commit);
+  const next: PluginFrom = { ...from, commit };
+  // Code that is not the catalog's is never kept: it would be fetched again on every pass anyway.
+  const refuse = async (error: KodelError): Promise<never> => {
+    if (commit !== from.commit)
+      await rm(store.gitDir(id, commit), { recursive: true, force: true });
+    throw error;
+  };
+  const inspected = await inspectPlugin(store.sourceDir(id, next), id).catch((e: unknown) =>
+    refuse(
+      e instanceof KodelError
+        ? e
+        : new KodelError("PLUGIN_INVALID", String(e), undefined, { plugin: id }),
+    ),
+  );
+  if (commit !== target.commit || inspected.tree.hash !== target.tree) {
+    return refuse(notTheCatalogs(id, target.version));
+  }
+  const m = inspected.manifest;
+  if (m.api !== 2 || m.id !== id) return refuse(notTheCatalogs(id, target.version));
+  const lines = permissionLines(m);
+  if (shownKey(lines) !== shownKey(target.permissions)) return refuse(asksForMore(id, lines));
+  // Written under the records' lock, against the record as it is now: an update or a removal while the code was
+  // fetched wins, and no offer is left for a plugin that moved on or is gone.
+  const written = await installed.withLock(async () => {
+    const latest = await installed.read(id);
+    if (latest === undefined || latest.source.from !== record.source.from) return false;
+    await installed.writeOffer({
+      v: 1,
+      plugin: id,
+      from: formatFrom(next),
+      version: m.version,
+      commit,
+      ref: CATALOG_REF,
+      found_at: (input.now ?? new Date()).toISOString(),
+    });
+    return true;
+  });
+  return written ? m.version : undefined;
+}
+
+/** What a pass over the plugins of the catalog found for one of them. */
+export interface InstalledCheckResult {
+  plugin: string;
+  /** The version offered now. */
+  offered?: string;
+  /** Why this plugin was not checked: it never stops the pass. */
+  error?: string;
+}
+
+/**
+ * The background pass after the node's copy of the catalog was refreshed (TASK-Y5R7, task 5): every record marked
+ * `catalog:kodel` whose source is the catalog's is looked at in turn. A refusal of one plugin (not trusted, its code
+ * not the catalog's, no network) is kept in its result and the pass goes on.
+ */
+export async function checkInstalledUpdates(
+  base: string,
+  input: CatalogCheck & { now?: Date; fetch?: typeof fetchGitSource },
+): Promise<InstalledCheckResult[]> {
+  const out: InstalledCheckResult[] = [];
+  const records = await new InstalledPlugins(base).list().catch(() => []);
+  for (const record of records) {
+    const entry = input.index.plugins.find((p) => p.id === record.plugin);
+    if (entry === undefined || !isCatalogRecord(record, entry)) continue;
+    try {
+      const offered = await checkInstalledUpdate(base, record.plugin, input);
+      out.push({ plugin: record.plugin, ...(offered === undefined ? {} : { offered }) });
+    } catch (error) {
+      out.push({
+        plugin: record.plugin,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * An update of a plugin of the catalog is checked again as an install is: the version the offer names is in the
+ * node's copy now, at that commit, for this kodel; its tree and its permission lines are the catalog's; and it is
+ * newer than the version in use. The catalog version, or a refusal.
+ */
+function checkCatalogOffer(
+  record: PluginRecord,
+  offer: PluginOffer,
+  catalog: CatalogCheck | undefined,
+  read: Read,
+  current: string | undefined,
+): CatalogVersion {
+  const id = record.plugin;
+  if (catalog === undefined) {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      "No copy of the plugin catalog on this node",
+      undefined,
+      { plugin: id },
+    );
+  }
+  const entry = catalogEntryOf(record, catalog.index);
+  // The source it moves to is the entry's too: an offer naming another repository is no update of the catalog.
+  const to = (() => {
+    try {
+      return parseFrom(offer.from);
+    } catch {
+      return undefined;
+    }
+  })();
+  if (to?.kind !== "git" || !catalogSourceMatches(to, entry))
+    throw notTheCatalogs(id, offer.version);
+  const v = entry.versions.find((x) => x.version === offer.version && x.commit === offer.commit);
+  if (v === undefined) {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `version ${offer.version} of plugin "${id}" is not in the plugin catalog any more`,
+      undefined,
+      { plugin: id },
+    );
+  }
+  if (v.requires_kodel !== undefined) {
+    const c = compareKodelVersions(v.requires_kodel, catalog.kodel);
+    if (c === undefined || c > 0) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        `version ${v.version} of plugin "${id}" needs Kodel ${v.requires_kodel}; this node runs ${catalog.kodel}`,
+        undefined,
+        { plugin: id },
+      );
+    }
+  }
+  if (read.inspected.tree.hash !== v.tree) throw notTheCatalogs(id, v.version);
+  const m = read.inspected.manifest;
+  if (m.api !== 2 || m.version !== v.version) throw notTheCatalogs(id, v.version);
+  const lines = permissionLines(m);
+  if (shownKey(lines) !== shownKey(v.permissions)) throw asksForMore(id, lines);
+  if (current === undefined || (compareSemver(v.version, current) ?? 0) <= 0) {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `version ${v.version} of plugin "${id}" is not newer than ${current ?? "the one in use"}: Kodel never updates back`,
+      undefined,
+      { plugin: id },
+    );
+  }
+  return v;
+}
+
 /**
  * Update to the version the node found (its offer), trusting it as shown: the source moves to the offer's commit
- * with the trust of what the person saw, in one write. Without an offer there is nothing to update to.
+ * with the trust of what the person saw, in one write. Without an offer there is nothing to update to. A permission
+ * the new version adds stays off unless the person allowed it (`allow`); a plugin of the catalog is checked against
+ * the node's copy of the catalog first, as an install is.
  */
 export async function updateInstalled(
   base: string,
   id: string,
-  input: { shown: ShownHashes; via: TrustVia; by: string; now?: Date },
+  input: {
+    shown: ShownHashes;
+    /** The keys of the permissions the update adds that the person allowed. */
+    allow?: readonly string[];
+    catalog?: CatalogCheck;
+    via: TrustVia;
+    by: string;
+    now?: Date;
+  },
 ): Promise<InstalledView> {
   const now = input.now ?? new Date();
   const installed = new InstalledPlugins(base);
@@ -851,9 +1094,45 @@ export async function updateInstalled(
     config: recordConfigHash(read.from, record.options ?? {}, m),
   };
   if (differs(hashes, input.shown)) throw changedSince(id);
-  // A permission the new version adds is off until the person turns it on; a cut it no longer asks for is dropped.
   const before = await readCode(base, record).catch(() => undefined);
+  if (isCatalogRef(record.source.ref) || isCatalogRef(offer.ref)) {
+    checkCatalogOffer(record, offer, input.catalog, read, before?.inspected.manifest.version);
+  }
+  // A permission the new version adds is off until the person turns it on; a cut it no longer asks for is dropped.
   const cut = updateCuts(before?.inspected.manifest, m, record.off ?? []);
+  const allow = new Set(input.allow ?? []);
+  if (allow.size > 0) {
+    // What the update adds is known only against the code in use: without it, nothing is allowed by name.
+    if (before === undefined) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        `the code of plugin "${id}" in use cannot be read: update it without allowing anything, then turn permissions on`,
+        undefined,
+        { plugin: id },
+      );
+    }
+    const old = new Set(
+      before?.inspected.manifest.api === 2
+        ? permissionLines(before.inspected.manifest).map((l) => l.key)
+        : [],
+    );
+    const added = new Set(
+      (m.api === 2 ? permissionLines(m) : [])
+        .map((l) => l.key)
+        // A permission the person cut stays theirs to turn on again, never by an update's Allow.
+        .filter((k) => !old.has(k) && !(record.off ?? []).includes(k)),
+    );
+    const stray = [...allow].filter((k) => !added.has(k));
+    if (stray.length > 0) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        `the update of plugin "${id}" adds no permission ${stray.join(", ")}`,
+        undefined,
+        { plugin: id },
+      );
+    }
+  }
+  const off = cut.filter((k) => !allow.has(k));
   await new PluginStore(base).keepVerified(read.inspected);
   const written = await installed.change(id, (r) => {
     if (r === undefined) return undefined;
@@ -863,11 +1142,15 @@ export async function updateInstalled(
       ...rest,
       source: { from: offer.from, ref: offer.ref },
       trust: { trusted_at: now.toISOString(), via: input.via, version: m.version, hashes },
-      ...(cut.length === 0 ? {} : { off: [...cut] }),
+      ...(off.length === 0 ? {} : { off: [...off] }),
     };
   });
   if (written === undefined) throw await notInstalled(id);
-  await installed.removeOffer(id);
+  // Only the offer that was put in place goes: a newer one the background found meanwhile stays.
+  await installed.withLock(async () => {
+    const still = await installed.readOffer(id).catch(() => undefined);
+    if (still === undefined || still.commit === offer.commit) await installed.removeOffer(id);
+  });
   await forgetOldTrust(base, written);
   await installed.audit({
     at: now.toISOString(),

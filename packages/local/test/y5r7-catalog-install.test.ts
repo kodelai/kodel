@@ -23,6 +23,8 @@ import {
   addSourceLine,
   buildCatalog,
   type CatalogInstallInput,
+  checkInstalledUpdate,
+  checkInstalledUpdates,
   checkPluginUpdate,
   connectorPlace,
   fetchGitSource,
@@ -560,8 +562,12 @@ describe("y5r7 the mark of the catalog", () => {
     expect(offer?.commit).toBe(v2);
     expect(offer?.ref).toBe(CATALOG_REF);
     const view = await oneInstalled(state, "jira");
+    const index = JSON.parse(
+      readFileSync(join(state, "registries", "kodel", "index.json"), "utf8"),
+    ) as CatalogIndex;
     await updateInstalled(state, "jira", {
       shown: view.offer?.shown as never,
+      catalog: { index, kodel: "0.9.0" },
       via: { kind: "terminal" },
       by: "terminal",
     });
@@ -630,5 +636,247 @@ describe("y5r7 the mark of the catalog", () => {
       )
     ).manifest;
     expect(shownKey(permissionLines(m))).toBe(shownOf(plugin));
+  });
+});
+
+describe("y5r7 updates of the plugins of the catalog", () => {
+  const copyOf = () =>
+    JSON.parse(
+      readFileSync(join(state, "registries", "kodel", "index.json"), "utf8"),
+    ) as CatalogIndex;
+  const jiraAt = async (versions: [string, (d: string) => void][]) => {
+    const url = `https://github.com/kodelai/${name("jira")}`;
+    const commits: [string, string][] = [];
+    for (const [tag, write] of versions) commits.push([tag, repo("kodelai", name("jira"), write)]);
+    const first = commits[0] as [string, string];
+    const index = await catalog(state, { jira: entry("jira", url, [first]) });
+    await installFromCatalog(
+      state,
+      input(pluginOf(index, "jira"), { options: { url: "https://x.example.com" } }),
+    );
+    await catalog(state, { jira: entry("jira", url, commits) });
+    return { url, commits, index: copyOf() };
+  };
+  const update = (index: CatalogIndex, more: { allow?: string[] } = {}) =>
+    oneInstalled(state, "jira").then((v) =>
+      updateInstalled(state, "jira", {
+        shown: v.offer?.shown as never,
+        catalog: { index, kodel: "0.9.0" },
+        via: { kind: "device", device: "dev_1" },
+        by: "device dev_1",
+        ...more,
+      }),
+    );
+
+  test("y5r7_background_check_offers_and_never_updates", async () => {
+    const { commits, index } = await jiraAt([
+      ["v1.2.0", (d) => jira(d, "1.2.0")],
+      ["v1.3.0", (d) => jira(d, "1.3.0")],
+    ]);
+    const found = await checkInstalledUpdates(state, { index, kodel: "0.9.0", now: NOW });
+    expect(found).toEqual([{ plugin: "jira", offered: "1.3.0" }]);
+    const offer = await new InstalledPlugins(state).readOffer("jira");
+    expect(offer?.ref).toBe(CATALOG_REF);
+    expect(offer?.commit).toBe(commits[1]?.[1]);
+    // Offered, not applied: the record still runs 1.2.0, trusted as it was.
+    const record = await new InstalledPlugins(state).read("jira");
+    expect(record?.trust?.version).toBe("1.2.0");
+    expect(record?.source.from).toContain(commits[0]?.[1]);
+    expect((await oneInstalled(state, "jira")).offer?.version).toBe("1.3.0");
+  });
+
+  test("y5r7_background_check_goes_on_after_refusal", async () => {
+    const lintUrl = `https://github.com/someone/${name("linter")}`;
+    const l1 = repo("someone", name("linter"), (d) => linter(d, "0.3.0"));
+    const jUrl = `https://github.com/kodelai/${name("jira")}`;
+    const j1 = repo("kodelai", name("jira"), (d) => jira(d, "1.2.0"));
+    let index = await catalog(state, {
+      jira: entry("jira", jUrl, [["v1.2.0", j1]]),
+      linter: entry("linter", lintUrl, [["v0.3.0", l1]]),
+    });
+    await installFromCatalog(
+      state,
+      input(pluginOf(index, "jira"), { options: { url: "https://x.example.com" } }),
+    );
+    await installFromCatalog(state, input(pluginOf(index, "linter"), { confirmed: true }));
+    // Jira is not trusted any more: its look for an update is refused, and the linter's goes on after it.
+    await untrustInstalled(state, "jira", { by: "terminal" });
+    const j2 = repo("kodelai", name("jira"), (d) => jira(d, "1.3.0"));
+    const l2 = repo("someone", name("linter"), (d) => linter(d, "0.4.0"));
+    index = await catalog(state, {
+      jira: entry("jira", jUrl, [
+        ["v1.2.0", j1],
+        ["v1.3.0", j2],
+      ]),
+      linter: entry("linter", lintUrl, [
+        ["v0.3.0", l1],
+        ["v0.4.0", l2],
+      ]),
+    });
+    const found = await checkInstalledUpdates(state, { index, kodel: "0.9.0", now: NOW });
+    const byId = Object.fromEntries(found.map((r) => [r.plugin, r]));
+    expect(byId.jira?.error).toMatch(/not trusted as it is/);
+    expect(byId.linter?.offered).toBe("0.4.0");
+    expect(await new InstalledPlugins(state).readOffer("jira")).toBeUndefined();
+  });
+
+  test("y5r7_background_check_skips_plugins_outside_the_catalog", async () => {
+    const commit = repo("kodelai", name("jira"), (d) => jira(d, "1.2.0"));
+    // Installed by git URL: the same id as the catalog's, but not marked: it is not looked at.
+    await installPlugin(state, {
+      git: { url: `https://github.com/kodelai/${name("jira")}`, ref: "main" },
+      by: "terminal",
+    });
+    const index = await catalog(state, {
+      jira: entry("jira", `https://github.com/kodelai/${name("jira")}`, [["v1.2.0", commit]]),
+    });
+    expect(await checkInstalledUpdates(state, { index, kodel: "0.9.0", now: NOW })).toEqual([]);
+    const e = await failure(checkInstalledUpdate(state, "jira", { index, kodel: "0.9.0" }));
+    expect(e.message).toMatch(/not the one the plugin catalog lists/);
+  });
+
+  test("y5r7_update_rechecks_tree_against_catalog", async () => {
+    const { index } = await jiraAt([
+      ["v1.2.0", (d) => jira(d, "1.2.0")],
+      ["v1.3.0", (d) => jira(d, "1.3.0")],
+    ]);
+    await checkInstalledUpdate(state, "jira", { index, kodel: "0.9.0", now: NOW });
+    // The copy of the catalog now lists another tree for 1.3.0: the code offered is not the catalog's.
+    const changed = structuredClone(index);
+    const v = pluginOf(changed, "jira").versions.find((x) => x.version === "1.3.0");
+    if (v === undefined) throw new Error("no 1.3.0");
+    v.tree = "0".repeat(64);
+    const e = await failure(update(changed));
+    expect(e.message).toMatch(/not what the catalog lists/);
+    expect((await new InstalledPlugins(state).read("jira"))?.trust?.version).toBe("1.2.0");
+    // Without a copy of the catalog a plugin of the catalog is not updated at all.
+    const none = await failure(
+      oneInstalled(state, "jira").then((x) =>
+        updateInstalled(state, "jira", {
+          shown: x.offer?.shown as never,
+          via: { kind: "terminal" },
+          by: "terminal",
+        }),
+      ),
+    );
+    expect(none.message).toMatch(/No copy of the plugin catalog/);
+    // The background never keeps code that is not the catalog's.
+    await new InstalledPlugins(state).removeOffer("jira");
+    const bad = await failure(
+      checkInstalledUpdate(state, "jira", { index: changed, kodel: "0.9.0" }),
+    );
+    expect(bad.message).toMatch(/not what the catalog lists/);
+    expect(existsSync(new PluginStore(state).gitDir("jira", v.commit))).toBe(false);
+    expect(await new InstalledPlugins(state).readOffer("jira")).toBeUndefined();
+  });
+
+  test("y5r7_update_refuses_permissions_past_the_catalog", async () => {
+    const { index } = await jiraAt([
+      ["v1.2.0", (d) => jira(d, "1.2.0")],
+      [
+        "v1.3.0",
+        (d) =>
+          jira(d, "1.3.0", { permissions: { network: [{ option: "url" }], exec: ["make sync"] } }),
+      ],
+    ]);
+    await checkInstalledUpdate(state, "jira", { index, kodel: "0.9.0", now: NOW });
+    const shown = structuredClone(index);
+    const v = pluginOf(shown, "jira").versions.find((x) => x.version === "1.3.0");
+    if (v === undefined) throw new Error("no 1.3.0");
+    v.permissions = v.permissions.filter((l) => l.kind !== "exec");
+    const e = await failure(update(shown));
+    expect(e.message).toMatch(/asks for more than the catalog showed/);
+    expect((await new InstalledPlugins(state).read("jira"))?.trust?.version).toBe("1.2.0");
+  });
+
+  test("y5r7_update_added_permission_off_unless_allowed", async () => {
+    const { index } = await jiraAt([
+      ["v1.2.0", (d) => jira(d, "1.2.0")],
+      [
+        "v1.3.0",
+        (d) =>
+          jira(d, "1.3.0", { permissions: { network: [{ option: "url" }], exec: ["make sync"] } }),
+      ],
+    ]);
+    await checkInstalledUpdate(state, "jira", { index, kodel: "0.9.0", now: NOW });
+    const offered = await oneInstalled(state, "jira");
+    const added = (offered.offer?.permissions ?? []).filter(
+      (l) => !(offered.permissions ?? []).some((x) => x.key === l.key),
+    );
+    expect(added.map((l) => l.kind)).toEqual(["exec"]);
+    const key = added[0]?.key as string;
+    // A key the update does not add is no permission to allow.
+    const stray = await failure(update(index, { allow: ["network:elsewhere"] }));
+    expect(stray.message).toMatch(/adds no permission/);
+    const updated = await update(index, { allow: [key] });
+    expect(updated.version).toBe("1.3.0");
+    expect(updated.off).not.toContain(key);
+  });
+
+  test("y5r7_update_without_allow_leaves_added_off", async () => {
+    const { index } = await jiraAt([
+      ["v1.2.0", (d) => jira(d, "1.2.0")],
+      [
+        "v1.3.0",
+        (d) =>
+          jira(d, "1.3.0", { permissions: { network: [{ option: "url" }], exec: ["make sync"] } }),
+      ],
+    ]);
+    await checkInstalledUpdate(state, "jira", { index, kodel: "0.9.0", now: NOW });
+    const updated = await update(index);
+    const exec = (updated.permissions ?? []).find((l) => l.kind === "exec");
+    expect(exec?.off).toBe(true);
+    expect(updated.off).toContain(exec?.key as string);
+  });
+
+  test("y5r7_update_never_goes_back", async () => {
+    const { url, commits, index } = await jiraAt([
+      ["v1.2.0", (d) => jira(d, "1.2.0")],
+      ["v1.1.0", (d) => jira(d, "1.1.0")],
+    ]);
+    // An offer of an older version the catalog lists, as a stale or crafted file would name it.
+    const older = commits[1]?.[1] as string;
+    await fetchGitSource(new PluginStore(state), "jira", url, older);
+    await new InstalledPlugins(state).writeOffer({
+      v: 1,
+      plugin: "jira",
+      from: `git:${url}#${older}`,
+      version: "1.1.0",
+      commit: older,
+      ref: CATALOG_REF,
+      found_at: NOW.toISOString(),
+    });
+    const e = await failure(update(index));
+    expect(e.message).toMatch(/never updates back/);
+    expect((await new InstalledPlugins(state).read("jira"))?.trust?.version).toBe("1.2.0");
+  });
+
+  test("y5r7_update_allow_needs_the_code_in_use", async () => {
+    const { commits, index } = await jiraAt([
+      ["v1.2.0", (d) => jira(d, "1.2.0")],
+      [
+        "v1.3.0",
+        (d) =>
+          jira(d, "1.3.0", { permissions: { network: [{ option: "url" }], exec: ["make sync"] } }),
+      ],
+    ]);
+    await checkInstalledUpdate(state, "jira", { index, kodel: "0.9.0", now: NOW });
+    const offered = await oneInstalled(state, "jira");
+    const key = (offered.offer?.permissions ?? []).find((l) => l.kind === "exec")?.key as string;
+    // Followed by a branch, not the catalog: the update is checked against the code in use alone.
+    const installed = new InstalledPlugins(state);
+    const offer = await installed.readOffer("jira");
+    if (offer === undefined) throw new Error("no offer");
+    await installed.writeOffer({ ...offer, ref: "main" });
+    await installed.change("jira", (r) =>
+      r === undefined ? r : { ...r, source: { ...r.source, ref: "main" } },
+    );
+    // The code in use is gone: what the update adds cannot be told, so nothing is allowed by name.
+    await rm(new PluginStore(state).gitDir("jira", commits[0]?.[1] as string), {
+      recursive: true,
+      force: true,
+    });
+    const e = await failure(update(index, { allow: [key] }));
+    expect(e.message).toMatch(/cannot be read/);
   });
 });

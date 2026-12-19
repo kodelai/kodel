@@ -266,3 +266,39 @@ describe("y5r7 kodel plugin install, enable, disable", () => {
     expect(approve.err).toContain("kodel plugin trust acme");
   });
 });
+
+describe("y5r7 kodel plugin update and uninstall of the node's plugins", () => {
+  test("y5r7_cli_update_says_no_catalog_copy", async () => {
+    const { InstalledPlugins } = await import("@kodel-ai/local");
+    const { PLUGIN_RECORD_VERSION } = await import("@kodel-ai/pipeline-core/plugins");
+    await new InstalledPlugins(state).change("jira", () => ({
+      v: PLUGIN_RECORD_VERSION,
+      plugin: "jira",
+      source: {
+        from: `git:https://github.com/kodelai/kodel-jira#${"a".repeat(40)}`,
+        ref: "catalog:kodel",
+      },
+      projects: {},
+    }));
+    // A plugin of the catalog follows the catalog: never a git ref, and never without a copy of it.
+    const ref = await cli(["plugin", "update", "jira", "--ref", "main"], { interactive: true });
+    expect(ref.code).not.toBe(0);
+    expect(ref.err).toContain("follows the catalog's versions, not a git ref");
+    const r = await cli(["plugin", "update", "jira"], { interactive: true });
+    expect(r.code).not.toBe(0);
+    expect(r.err).toContain("No copy of the plugin catalog on this node");
+    // The list says where it comes from.
+    expect((await cli(["plugin", "installed"])).out).toContain("from the plugin catalog");
+  });
+
+  test("y5r7_uninstall_removes_the_record_at_the_terminal_only", async () => {
+    expect((await cli(["plugin", "install", plugin], { interactive: true })).code).toBe(0);
+    const refused = await cli(["plugin", "uninstall", "acme"]);
+    expect(refused.code).not.toBe(0);
+    expect(refused.err).toContain("for a person at a terminal");
+    const done = await cli(["plugin", "uninstall", "acme"], { interactive: true });
+    expect(done.code, done.err).toBe(0);
+    expect(done.out).toContain("removed acme from this node");
+    expect((await cli(["plugin", "installed"])).out).toContain("no plugin is installed");
+  });
+});

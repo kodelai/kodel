@@ -928,7 +928,7 @@ function GrantCard(props: {
 function PluginLink(props: { plugin: string; project?: string }) {
   if (props.project === undefined)
     return (
-      <a class="ws-btn ws-cn-plugin" href={pluginsHash()} title="Where it is installed">
+      <a class="ws-btn ws-cn-plugin" href={pluginsHash("installed")} title="Where it is installed">
         Plugin
       </a>
     );
