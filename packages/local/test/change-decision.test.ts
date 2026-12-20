@@ -138,6 +138,27 @@ describe("the change of a run's pipeline as a window shows and decides it", () =
     });
   });
 
+  test("web_run_pipeline_change_accept_lets_the_run_go_on_under_the_new_pipeline", async () => {
+    const run = await startRun();
+    const failing = PIPELINE('node -e "process.exit(3)"');
+    const found = await proposed(run, failing);
+    const context = await run.changeContext(found);
+    const done = await run.decideChange({
+      action: "accept",
+      source: "proposal",
+      hash: found.hash,
+      standing: found.info.standing,
+      ...(context.fileHash === undefined ? {} : { fileHash: context.fileHash }),
+      decider: { via: "web", by: "device-1" },
+    });
+    expect(done.ok).toBe(true);
+    // what the CLI does after `apply`, the node does by itself: the step is judged by the new check, which fails
+    // where the old one would have passed
+    await run.completeStep("write", 1);
+    await run.waitForRest(10_000);
+    expect((await run.state()).nodes.write?.lastFailure?.source).toBe("check:command");
+  });
+
   test("web_run_pipeline_change_accept_refuses_stale", async () => {
     const run = await startRun();
     const found = await proposed(run);

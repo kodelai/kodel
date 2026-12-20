@@ -29,6 +29,7 @@ import { CheckList } from "./check-card";
 import { useClient } from "./context";
 import { Icon } from "./icons";
 import { BlockView, blocksOf, Markdown } from "./md";
+import { PipelineChangePanel, PipelineChangePin } from "./pipeline-change";
 import { QuestionPin } from "./question-answer";
 import { commentsQuestion } from "./review-model";
 import { RunPluginSections } from "./run-views";
@@ -138,7 +139,7 @@ function Lead(props: { s: Session | undefined; d: GateDetail; picked: DecisionRe
         ))}
       </div>
       <StepStrip steps={s?.steps ?? []} />
-      {atComputer && s?.command ? (
+      {atComputer && s?.command && s.need !== "pipeline_edit" ? (
         <div class="at-computer">
           Decide at the computer:
           <code>{s.command}</code>
@@ -1091,6 +1092,8 @@ export function RunScreen(props: {
     (waiting || session?.status === "running");
   const cancelable = me.canCancel && (waiting || session?.status === "running");
   const decidable = waiting && picked !== undefined && me.canDecide;
+  const [showChange, setShowChange] = useState(false);
+  const changeWaits = session?.need === "pipeline_edit" && session.status === "waiting";
   const changes = detail?.changes;
   const report = detail?.report;
 
@@ -1294,6 +1297,9 @@ export function RunScreen(props: {
       {detail ? (
         <>
           <Lead s={session} d={detail} picked={picked} />
+          {changeWaits && showChange ? (
+            <PipelineChangePanel runId={id} canDecide={me.canDecide} notify={props.notify} />
+          ) : null}
 
           <RunPluginSections
             runId={id}
@@ -1502,6 +1508,18 @@ export function RunScreen(props: {
               Ask
             </button>
           ) : null}
+        </div>
+      ) : null}
+      {!chosen && changeWaits ? (
+        <div class="actionbar">
+          <PipelineChangePin
+            runId={id}
+            prompt={session?.prompt}
+            canDecide={me.canDecide}
+            notify={props.notify}
+            onDecided={() => void load()}
+            onOpen={() => setShowChange((v) => !v)}
+          />
         </div>
       ) : null}
       {!chosen && waiting && picked && !me.canDecide ? (

@@ -4878,23 +4878,23 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       await mustConfirm(
         `${await describePendingChange(run, found)}\n\nAccept it for run ${plain(runId)}?`,
       );
-      // What is accepted is what was shown: if the text moved while the person read, nothing is taken.
-      const again = await run.pendingChange(undefined, found.info.source);
-      if (!again || again.hash !== found.hash) {
+      // What is accepted is what was shown, the same check the window makes: if the change, where the run stands
+      // or the pipeline file moved while the person read, nothing is taken.
+      const shown = await run.changeContext(found);
+      const done = await run.decideChange({
+        action: "accept",
+        source: found.info.source,
+        hash: found.hash,
+        standing: found.info.standing,
+        ...(shown.fileHash === undefined ? {} : { fileHash: shown.fileHash }),
+        ...(opts.reason === undefined ? {} : { reason: opts.reason }),
+        decider: { via: "cli" },
+      });
+      if (!done.ok) {
         throw new UserError(
-          `the change was modified while you were looking at it; nothing was accepted. Look at it again: kodel pipeline changes ${runId}`,
+          `${done.engineCode === undefined ? "" : `${done.engineCode}: `}${plain(done.message)} Nothing was accepted. Look at it again: kodel pipeline changes ${runId}`,
         );
       }
-      // And what was shown is what the run was doing then: if it moved on while the person read, the
-      // engine refuses and says to look again.
-      failIfRefused(
-        await run.acceptChange({
-          source: found.info.source,
-          text: found.text,
-          standing: found.info.standing,
-          ...(opts.reason === undefined ? {} : { reason: opts.reason }),
-        }),
-      );
       // Only the steps the change redid: the branches it left alone go on without this command.
       await afterDecision(
         run,

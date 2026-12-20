@@ -34,7 +34,7 @@ export function openPipelineChangeWindow(project: string, runId: string): void {
 const CHANGE_DECIDED_EVENT = "kodel:pipeline-change-decided";
 
 /** The change of the run as the node has it now; `undefined` when none waits, `null` while it is read. */
-function useChange(project: string, runId: string) {
+function useChange(project: string | undefined, runId: string) {
   const api = useClient();
   const [change, setChange] = useState<PipelineChangeView | undefined | null>(null);
   const [error, setError] = useState<string | undefined>();
@@ -60,7 +60,7 @@ function useChange(project: string, runId: string) {
 
 /** Discard and Accept of a change, the second press asked for where the banner says so. */
 function Decide(props: {
-  project: string;
+  project: string | undefined;
   runId: string;
   change: PipelineChangeView;
   canDecide: boolean;
@@ -161,7 +161,10 @@ function Decide(props: {
 
 /** The one line on the run that says a change of its pipeline waits. */
 export function PipelineChangePin(props: {
-  project: string;
+  /** The run's project; none on the page of a single project, where the client knows it. */
+  project?: string;
+  /** Opens the change where the screen has room for it; by default in a panel beside the run. */
+  onOpen?: () => void;
   runId: string;
   /** The engine's own words, shown while the change cannot be read. */
   prompt?: string | undefined;
@@ -195,7 +198,12 @@ export function PipelineChangePin(props: {
           <button
             type="button"
             class="ws-btn pc-open"
-            onClick={() => openPipelineChangeWindow(props.project, props.runId)}
+            onClick={() =>
+              props.onOpen !== undefined
+                ? props.onOpen()
+                : props.project !== undefined &&
+                  openPipelineChangeWindow(props.project, props.runId)
+            }
           >
             Open
           </button>
@@ -222,7 +230,7 @@ export function PipelineChangePin(props: {
 
 /** The change in the panel beside the run: what it says and changes, as a diff, with the decision under it. */
 export function PipelineChangePanel(props: {
-  project: string;
+  project?: string;
   runId: string;
   canDecide: boolean;
   notify: (text: string, ok: boolean) => void;

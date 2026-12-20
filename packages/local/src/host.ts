@@ -2381,7 +2381,13 @@ export class LocalRun {
     decider?: Decider;
   }): Promise<
     | { ok: true; effects: string[] }
-    | { ok: false; code: "not_found" | "modified" | "refused"; message: string }
+    | {
+        ok: false;
+        code: "not_found" | "modified" | "refused";
+        message: string;
+        /** The engine's own code, when it was the engine that refused. */
+        engineCode?: string;
+      }
   > {
     const state = await this.state();
     const found = await this.pendingChange(state, input.source);
@@ -2409,13 +2415,6 @@ export class LocalRun {
     if (found.info.refused !== undefined) {
       return { ok: false, code: "refused", message: found.info.refused };
     }
-    if (input.standing !== undefined && input.standing !== found.info.standing) {
-      return {
-        ok: false,
-        code: "modified",
-        message: "The run moved on after the change was shown; look at it again.",
-      };
-    }
     if (input.source === "proposal") {
       // The accept writes the proposal over the run's pipeline file: a file edited since it was shown is
       // not written over, and a hand edit that was never shown needs the hash the person was given.
@@ -2431,15 +2430,17 @@ export class LocalRun {
     const done = await this.acceptChange({
       source: input.source,
       text: found.text,
-      standing: found.info.standing,
+      // The engine refuses once the run stands elsewhere than where the person saw it.
+      standing: input.standing ?? found.info.standing,
       ...(input.reason === undefined ? {} : { reason: input.reason }),
       ...(input.decider === undefined ? {} : { decider: input.decider }),
     });
     if (!done.ok) {
       return {
         ok: false,
-        code: done.error.code === "PIPELINE_CHANGE_REFUSED" ? "refused" : "modified",
+        code: done.error.message.includes("moved on") ? "modified" : "refused",
         message: done.error.message,
+        engineCode: done.error.code,
       };
     }
     return { ok: true, effects: found.info.effects.map((effect) => effect.node) };
