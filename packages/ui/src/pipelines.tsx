@@ -21,6 +21,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { useDraft } from "./draft";
 import type { NodeData } from "./node-data";
+import { ChangesList, DiffBox, plural } from "./pipeline-parts";
 import {
   changeDraft,
   draftChanged,
@@ -45,7 +46,6 @@ import {
   failRate,
   failWhenAll,
   holderOf,
-  hunks,
   type Layout,
   layoutPipeline,
   lineDiff,
@@ -55,7 +55,6 @@ import {
   shortDuration,
   stageBands,
   TEMPLATES,
-  unchangedSteps,
   workOf,
 } from "./pipelines-model";
 import { PLAIN_TEXT } from "./prompt";
@@ -118,8 +117,6 @@ function Strip(props: { strip: PipelineSummaryView["strip"] }) {
     </span>
   );
 }
-
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 function facts(p: { steps: number; gates: number; forks: number }): string {
   return [
@@ -1124,67 +1121,6 @@ function HistoryView(props: { project: string; name: string; s: PipelineSession 
           </div>
           {same ? null : <DiffBox lines={diff} />}
         </section>
-      ) : null}
-    </div>
-  );
-}
-
-function DiffBox(props: { lines: ReturnType<typeof lineDiff> }) {
-  const parts = hunks(props.lines);
-  if (!props.lines.some((l) => l.kind !== "same")) return <p class="ws-faint">The same text.</p>;
-  return (
-    <div class="pl-diffbox diff">
-      {parts.map((p, i) =>
-        "fold" in p ? (
-          <div class="d-hunk" key={i}>
-            ⋯ {plural(p.fold, "line")} the same
-          </div>
-        ) : (
-          <div
-            key={i}
-            class={`d-row ${p.kind === "add" ? "d-add" : p.kind === "del" ? "d-del" : ""}`}
-          >
-            <span class="d-num">{p.n}</span>
-            <span class="d-sign">{p.kind === "add" ? "+" : p.kind === "del" ? "−" : ""}</span>
-            <span class="d-code">{p.text}</span>
-          </div>
-        ),
-      )}
-    </div>
-  );
-}
-
-const CHANGE_WORDS: Record<string, string> = {
-  added: "new",
-  removed: "removed",
-  work: "work",
-  checks: "checks",
-  routing: "ways on",
-};
-
-function ChangesList(props: { changes: { slug: string; changes: string[] }[]; total: number }) {
-  const same = unchangedSteps(props.changes, props.total);
-  return (
-    <div class="pl-changes" id="pl-changes">
-      {props.changes.map((c) => (
-        <div class="pl-chg" key={c.slug}>
-          <span class="pl-cslug">{c.slug}</span>
-          {c.changes.map((k) => (
-            <span
-              key={k}
-              class={`pl-diff ${k === "added" ? "new" : k === "removed" ? "gone" : "changed"}`}
-            >
-              {CHANGE_WORDS[k] ?? k}
-            </span>
-          ))}
-        </div>
-      ))}
-      {same > 0 ? (
-        <div class="pl-chg none">
-          <span class="ws-faint">
-            {plural(same, "other step")} and their ways stay as they are.
-          </span>
-        </div>
       ) : null}
     </div>
   );

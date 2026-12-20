@@ -2316,6 +2316,136 @@ export class LocalRun {
   }
 
   /**
+   * What a window shows of the change that waits besides the engine's own view of it (`pendingChange`): the
+   * words of the agent's proposal, the pipeline as the run stands on it, and the run's own pipeline file: whether
+   * it was also edited by hand, and its hash, which a decision sends back so that a file changed since is not
+   * written over.
+   */
+  async changeContext(found: PendingFound): Promise<{
+    summary?: string;
+    pipeline: string;
+    total: number;
+    baseYaml: string;
+    fileEdited: boolean;
+    fileHash?: string;
+  }> {
+    const state = await this.state();
+    const baseYaml = (await this.host.store.readSpec(this.runId, state.specHash)) ?? "";
+    let summary: string | undefined;
+    if (found.info.source === "proposal") {
+      for (const record of await this.host.store.readJournal(this.runId)) {
+        if (
+          record.event === "pipeline_change_proposed" &&
+          record.withdrawn !== true &&
+          record.hash === found.hash &&
+          typeof record.summary === "string"
+        ) {
+          summary = record.summary;
+        }
+      }
+    }
+    let fileHash: string | undefined;
+    const where = await this.watched(state);
+    if (where) {
+      try {
+        fileHash = hashSource(await readFile(where.path, "utf8"));
+      } catch {
+        fileHash = undefined;
+      }
+    }
+    const fileEdited =
+      found.info.source === "proposal" && (await this.pendingChange(state, "file")) !== undefined;
+    return {
+      ...(summary === undefined ? {} : { summary }),
+      pipeline: found.spec.name,
+      total: found.spec.nodes.length,
+      baseYaml,
+      fileEdited,
+      ...(fileHash === undefined ? {} : { fileHash }),
+    };
+  }
+
+  /**
+   * A person accepts or drops the change they were shown. Only what was shown is touched: the source, the
+   * hash of the change and, for an accept, where the run stood and the hash of the pipeline file must still
+   * be the ones the person looked at, or nothing is written (`modified`): a proposal taken back, a file edited
+   * again, or a run that moved on would otherwise be decided without being seen.
+   */
+  async decideChange(input: {
+    action: "accept" | "discard";
+    source: "file" | "proposal";
+    hash: string;
+    standing?: string;
+    fileHash?: string;
+    reason?: string;
+    decider?: Decider;
+  }): Promise<
+    | { ok: true; effects: string[] }
+    | { ok: false; code: "not_found" | "modified" | "refused"; message: string }
+  > {
+    const state = await this.state();
+    const found = await this.pendingChange(state, input.source);
+    if (!found) {
+      return (await this.pendingChange(state)) === undefined
+        ? { ok: false, code: "not_found", message: "No change of this run's pipeline waits." }
+        : {
+            ok: false,
+            code: "modified",
+            message: "The change is not the one that was shown; look at it again.",
+          };
+    }
+    if (found.hash !== input.hash) {
+      return {
+        ok: false,
+        code: "modified",
+        message: "The change was modified after it was shown; look at it again.",
+      };
+    }
+    if (input.action === "discard") {
+      if (input.source === "proposal") await this.discardProposal();
+      else await this.restoreFile();
+      return { ok: true, effects: [] };
+    }
+    if (found.info.refused !== undefined) {
+      return { ok: false, code: "refused", message: found.info.refused };
+    }
+    if (input.standing !== undefined && input.standing !== found.info.standing) {
+      return {
+        ok: false,
+        code: "modified",
+        message: "The run moved on after the change was shown; look at it again.",
+      };
+    }
+    if (input.source === "proposal") {
+      // The accept writes the proposal over the run's pipeline file: a file edited since it was shown is
+      // not written over, and a hand edit that was never shown needs the hash the person was given.
+      const context = await this.changeContext(found);
+      if (context.fileHash !== undefined && input.fileHash !== context.fileHash) {
+        return {
+          ok: false,
+          code: "modified",
+          message: "The pipeline file changed after the change was shown; look at it again.",
+        };
+      }
+    }
+    const done = await this.acceptChange({
+      source: input.source,
+      text: found.text,
+      standing: found.info.standing,
+      ...(input.reason === undefined ? {} : { reason: input.reason }),
+      ...(input.decider === undefined ? {} : { decider: input.decider }),
+    });
+    if (!done.ok) {
+      return {
+        ok: false,
+        code: done.error.code === "PIPELINE_CHANGE_REFUSED" ? "refused" : "modified",
+        message: done.error.message,
+      };
+    }
+    return { ok: true, effects: found.info.effects.map((effect) => effect.node) };
+  }
+
+  /**
    * Write a version the run has had (the one it is on, by default) into the run's own pipeline file.
    * A version the run could not be moved to now is refused before anything is written, so the file is
    * never left in a state that only gets in the way.
@@ -2560,6 +2690,8 @@ export class LocalRun {
     text: string;
     reason?: string;
     byAgent?: AgentDecision;
+    /** The person who accepted it, as the door they came through says (the window, the terminal). */
+    decider?: Decider;
     /** The `standing` of the change as it was shown; the engine refuses once the run has moved on. */
     standing?: string;
   }): Promise<Decision> {
@@ -2604,6 +2736,7 @@ export class LocalRun {
       before,
       ...(input.reason === undefined ? {} : { reason: input.reason }),
       ...(input.byAgent === undefined ? {} : { byAgent: input.byAgent }),
+      ...(input.decider === undefined ? {} : { decider: input.decider }),
       ...(input.standing === undefined ? {} : { standing: input.standing }),
     });
     if (decision.ok) await this.host.store.removeProposal(this.runId).catch(() => undefined);

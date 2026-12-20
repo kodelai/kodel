@@ -529,8 +529,8 @@ any other host of this API (Kodel Server, once it serves it) is held to the same
 | `/v1/pair` (redeem a code of `kodel web pair`) | POST | anyone, limited tries |
 | `/v1/node`, `/v1/node/readiness`, `/v1/projects`, `/v1/inbox`, `/v1/events` (event stream) | GET | a device |
 | `/v1/node/autostart`, `/v1/projects/<project>/autostart` (pause or resume a queue) | POST | a device |
-| `/v1/projects/<project>/me`, `/runs`, `/runs/<id>`, `/runs/<id>/diff?path=[&since=<node>:<attempt>][&full=1]`, `/runs/<id>/feed`, `/runs/<id>/feed/events`, `/runs/<id>/checks/<node>/<attempt>/<index>/output`, `/runs/<id>/ask`, `/runs/<id>/agent`, `/runs/<id>/agent/events`, `/runs/<id>/task/draft`, `/tasks`, `/tasks/<key>` | GET | a device |
-| `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/answers/check`, `/answers`, `/cancel/check`, `/cancel/decide`, `/stop`, `/override/check`, `/override`, `/rerun/check`, `/rerun`, `/skip/check`, `/skip`, `/task`, `/ask`, `/agent/stop`, `/agent/restart`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
+| `/v1/projects/<project>/me`, `/runs`, `/runs/<id>`, `/runs/<id>/diff?path=[&since=<node>:<attempt>][&full=1]`, `/runs/<id>/feed`, `/runs/<id>/feed/events`, `/runs/<id>/checks/<node>/<attempt>/<index>/output`, `/runs/<id>/ask`, `/runs/<id>/agent`, `/runs/<id>/agent/events`, `/runs/<id>/task/draft`, `/runs/<id>/pipeline-change`, `/tasks`, `/tasks/<key>` | GET | a device |
+| `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/answers/check`, `/answers`, `/cancel/check`, `/cancel/decide`, `/stop`, `/override/check`, `/override`, `/rerun/check`, `/rerun`, `/skip/check`, `/skip`, `/pipeline-change/accept`, `/pipeline-change/discard`, `/task`, `/ask`, `/agent/stop`, `/agent/restart`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
 | `/v1/projects/<project>/runs/<id>/comments` | POST, DELETE | a device |
 | `/v1/projects/<project>/workers`, `/workers/<wid>`, `/workers/<wid>/events`, `/workers/<wid>/task/draft`, `/engines` | GET | a device |
 | `/v1/projects/<project>/workspaces/<ws>` (where a run or a session works), `/tree`, `/view`, `/changes`, `/log`, `/commits/<sha>` | GET | a device |
@@ -646,6 +646,24 @@ redaction; a pipeline whose text it changed is answered with `redacted: true` an
 | `POST /v1/projects/<project>/proposals/<name>/discard` | `{"ok":true}`; `404 not_found` |
 
 Each save and accept is one line in the audit, with the device.
+
+### The change of a run's pipeline
+
+A run stops at the end of its step while a change of its own pipeline waits: the agent's proposal (`pipeline_propose_change`
+with a run), or an edit of the run's pipeline file. The run's page shows it as one line, with Open, Discard (for an
+edited file, Put the file back) and Accept; Open shows what the agent says, what changes, what runs again and the
+text as a diff in a panel beside the run. These are the window's way of `kodel pipeline changes apply|discard`:
+
+| Call | Answer |
+|---|---|
+| `GET /v1/projects/<project>/runs/<id>/pipeline-change` | `{"ok":true,"change":{source (`proposal` or `file`), watched?, summary?, pipeline, changes, total, redo, refused?, hash, standing, yaml, base_yaml, file_edited, file_hash?, redacted?}}`; `404 not_found` when none waits |
+| `POST …/pipeline-change/accept` `{source, hash, standing, file_hash?}` | `{"ok":true}`; `409 modified` (the change, where the run stands or the pipeline file is not what was shown), `409 refused` (the engine's reason), `409 redacted` (part of the text is shown redacted: accept it at the node's machine), `404 not_found` |
+| `POST …/pipeline-change/discard` `{source, hash}` | `{"ok":true}`: the proposal is dropped, or the file is put back as the run has it; `409 modified`, `404 not_found` |
+
+Only what was shown is decided. `file_edited` says a proposal waits and the pipeline file was also edited by hand:
+accepting writes the proposal over the file, so the window asks first, and the accept sends `file_hash` back so that a
+file changed since is not written over. An accept is in the run's history as a decision of the person (`web`, or `local`
+over the node's socket); a discard is one line in the audit.
 
 ### Pairing another device from the window
 

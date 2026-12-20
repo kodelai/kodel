@@ -1,0 +1,309 @@
+/** @jsxImportSource preact */
+/**
+ * A change of the pipeline of a run that waits for the person: the agent's proposal, or an edit of the run's own
+ * pipeline file. On the run it is one line (`PipelineChangePin`) with Open, Discard and Accept; Open shows it in a
+ * panel beside the run (`PipelineChangePanel`), built from the parts of the proposal screen of Pipelines
+ * (`pipeline-parts.tsx`): what the agent says, what changes, what runs again, and the text as a diff. A decision is
+ * written only for what was shown: the node refuses a change that moved on since (`modified`), and the window then
+ * reads it again.
+ */
+import { ApiError, type PipelineChangeView } from "@kodel-ai/node-client";
+import { useCallback, useEffect, useState } from "preact/hooks";
+import { useClient } from "./context";
+import { bannerOf, pipelineChangeWinId } from "./pipeline-change-model";
+import { ChangesList, DiffBox } from "./pipeline-parts";
+import { diffCounts, lineDiff } from "./pipelines-model";
+
+const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** A run's change opens in the view panel, by where it was clicked. */
+export const PIPELINE_CHANGE_WINDOW_EVENT = "kodel:pipeline-change-window";
+export interface PipelineChangeWindowDetail {
+  project: string;
+  id: string;
+}
+export function openPipelineChangeWindow(project: string, runId: string): void {
+  window.dispatchEvent(
+    new CustomEvent<PipelineChangeWindowDetail>(PIPELINE_CHANGE_WINDOW_EVENT, {
+      detail: { project, id: pipelineChangeWinId(runId) },
+    }),
+  );
+}
+
+/** Tells the pins and panels of a run that its change was decided, so that each reads it again. */
+const CHANGE_DECIDED_EVENT = "kodel:pipeline-change-decided";
+
+/** The change of the run as the node has it now; `undefined` when none waits, `null` while it is read. */
+function useChange(project: string, runId: string) {
+  const api = useClient();
+  const [change, setChange] = useState<PipelineChangeView | undefined | null>(null);
+  const [error, setError] = useState<string | undefined>();
+  const load = useCallback(() => {
+    api.pipelineChange(runId, project).then(
+      (c) => {
+        setChange(c);
+        setError(undefined);
+      },
+      (e) => setError(messageOf(e)),
+    );
+  }, [api, project, runId]);
+  useEffect(() => {
+    load();
+    const again = (e: Event) => {
+      if ((e as CustomEvent<string>).detail === runId) load();
+    };
+    window.addEventListener(CHANGE_DECIDED_EVENT, again);
+    return () => window.removeEventListener(CHANGE_DECIDED_EVENT, again);
+  }, [load, runId]);
+  return { change, error, load };
+}
+
+/** Discard and Accept of a change, the second press asked for where the banner says so. */
+function Decide(props: {
+  project: string;
+  runId: string;
+  change: PipelineChangeView;
+  canDecide: boolean;
+  notify: (text: string, ok: boolean) => void;
+  onDecided: () => void;
+}) {
+  const api = useClient();
+  const { change } = props;
+  const banner = bannerOf(change);
+  const [asking, setAsking] = useState<"accept" | "discard" | undefined>();
+  const [busy, setBusy] = useState(false);
+  const run = async (what: "accept" | "discard") => {
+    setBusy(true);
+    try {
+      if (what === "accept") {
+        await api.acceptPipelineChange(
+          props.runId,
+          {
+            source: change.source,
+            hash: change.hash,
+            standing: change.standing,
+            ...(change.file_hash === undefined ? {} : { file_hash: change.file_hash }),
+          },
+          props.project,
+        );
+        props.notify("The change is accepted: the run goes on with the new pipeline.", true);
+      } else {
+        await api.discardPipelineChange(
+          props.runId,
+          { source: change.source, hash: change.hash },
+          props.project,
+        );
+        props.notify(
+          change.source === "file"
+            ? "The pipeline file is back as it was."
+            : "The proposal is dropped.",
+          true,
+        );
+      }
+    } catch (e) {
+      props.notify(
+        e instanceof ApiError && e.code === "modified"
+          ? "The change moved on since you looked at it. It is shown again; nothing was written."
+          : messageOf(e),
+        false,
+      );
+    } finally {
+      setAsking(undefined);
+      setBusy(false);
+      window.dispatchEvent(new CustomEvent<string>(CHANGE_DECIDED_EVENT, { detail: props.runId }));
+      props.onDecided();
+    }
+  };
+  const press = (what: "accept" | "discard") => {
+    if (banner.confirm[what] !== undefined && asking !== what) setAsking(what);
+    else void run(what);
+  };
+  if (!props.canDecide) return null;
+  if (asking !== undefined) {
+    return (
+      <>
+        <span class="tf-pin-why">{banner.confirm[asking]}</span>
+        <button type="button" class="ws-btn" disabled={busy} onClick={() => setAsking(undefined)}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          class="ws-btn primary"
+          disabled={busy}
+          onClick={() => void run(asking)}
+        >
+          Yes
+        </button>
+      </>
+    );
+  }
+  return (
+    <>
+      <button
+        type="button"
+        class="ws-btn pc-discard"
+        disabled={busy}
+        onClick={() => press("discard")}
+      >
+        {banner.discard}
+      </button>
+      <button
+        type="button"
+        class="ws-btn primary pc-accept"
+        disabled={busy || !banner.canAccept}
+        onClick={() => press("accept")}
+      >
+        Accept
+      </button>
+    </>
+  );
+}
+
+/** The one line on the run that says a change of its pipeline waits. */
+export function PipelineChangePin(props: {
+  project: string;
+  runId: string;
+  /** The engine's own words, shown while the change cannot be read. */
+  prompt?: string | undefined;
+  canDecide: boolean;
+  notify: (text: string, ok: boolean) => void;
+  onDecided: () => void;
+}) {
+  const { change, error, load } = useChange(props.project, props.runId);
+  if (change === null || change === undefined) {
+    return (
+      <div class="tf-pin" id="tf-pin-pipeline-change">
+        <div class="tf-pin-top">
+          <span class="tf-st waiting">!</span>
+          <b>A change of this run's pipeline waits</b>
+        </div>
+        {error !== undefined || change === undefined ? (
+          <div class="tf-pin-why">{error ?? props.prompt ?? "It cannot be read now."}</div>
+        ) : null}
+      </div>
+    );
+  }
+  const banner = bannerOf(change);
+  return (
+    <div class={`tf-pin${banner.reason === undefined ? "" : " err"}`} id="tf-pin-pipeline-change">
+      <div class="tf-pin-bar">
+        <span class="tf-st waiting">!</span>
+        <span class="tf-pin-name">
+          <b>{banner.title}</b>
+        </span>
+        <span class="tf-pin-acts">
+          <button
+            type="button"
+            class="ws-btn pc-open"
+            onClick={() => openPipelineChangeWindow(props.project, props.runId)}
+          >
+            Open
+          </button>
+          <Decide
+            project={props.project}
+            runId={props.runId}
+            change={change}
+            canDecide={props.canDecide}
+            notify={props.notify}
+            onDecided={() => {
+              load();
+              props.onDecided();
+            }}
+          />
+        </span>
+      </div>
+      {banner.reason === undefined ? null : (
+        <div class="tf-pin-why">It cannot be accepted: {banner.reason}</div>
+      )}
+      {banner.warning === undefined ? null : <div class="tf-pin-why">{banner.warning}</div>}
+    </div>
+  );
+}
+
+/** The change in the panel beside the run: what it says and changes, as a diff, with the decision under it. */
+export function PipelineChangePanel(props: {
+  project: string;
+  runId: string;
+  canDecide: boolean;
+  notify: (text: string, ok: boolean) => void;
+}) {
+  const { change, error, load } = useChange(props.project, props.runId);
+  if (change === null) {
+    return <p class="ws-faint ws-pad">{error ?? "Reading the change…"}</p>;
+  }
+  if (change === undefined) {
+    return (
+      <p class="ws-faint ws-pad" id="pc-gone">
+        This change is gone: it was accepted or dropped, or the run moved on.
+      </p>
+    );
+  }
+  const banner = bannerOf(change);
+  const diff = lineDiff(change.base_yaml, change.yaml);
+  const counts = diffCounts(diff);
+  return (
+    <div class="ws-view pl-place" id="pc-panel">
+      <div class="pl-scroll">
+        <div class="pl-col">
+          {change.summary === undefined ? null : (
+            <div class="pl-agent">
+              <span class="pl-who">Agent</span>
+              {change.summary}
+            </div>
+          )}
+          {banner.reason === undefined ? null : (
+            <p class="ws-bad" id="pc-refused">
+              {banner.reason}
+            </p>
+          )}
+          {banner.warning === undefined ? null : (
+            <p class="ws-bad" id="pc-warning">
+              {banner.warning}
+            </p>
+          )}
+          <h2 class="pl-h">What changes</h2>
+          <ChangesList changes={change.changes} total={change.total} />
+          {change.redo.length === 0 ? null : (
+            <>
+              <h2 class="pl-h">Runs again once accepted</h2>
+              <ul class="ws-faint" id="pc-redo">
+                {change.redo.map((r) => (
+                  <li key={r}>{r}</li>
+                ))}
+              </ul>
+            </>
+          )}
+          <h2 class="pl-h">
+            YAML{" "}
+            <span class="ws-faint">
+              +{counts.add} −{counts.del}
+            </span>
+          </h2>
+          <DiffBox lines={diff} />
+        </div>
+      </div>
+      <div class="ws-composer tf-dock pl-dock">
+        <div class="ws-comp">
+          <div class="tf-pin gate" id="pc-dock">
+            <div class="tf-pin-bar">
+              <span class="tf-st waiting">!</span>
+              <span class="tf-pin-name">
+                Waiting for you: <b>the change of {change.pipeline}</b>
+              </span>
+              <span class="tf-pin-acts">
+                <Decide
+                  project={props.project}
+                  runId={props.runId}
+                  change={change}
+                  canDecide={props.canDecide}
+                  notify={props.notify}
+                  onDecided={load}
+                />
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

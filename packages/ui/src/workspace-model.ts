@@ -450,7 +450,9 @@ export interface WinRef {
     | "wfile"
     | "plugin"
     /** A plugin of the catalog (TASK-Y5R7), by its id: the node's, no project. */
-    | "catalog-plugin";
+    | "catalog-plugin"
+    /** The change of a run's pipeline that waits for the person, by the run's id. */
+    | "pipeline-change";
   id: string;
   project?: string;
 }

@@ -4918,17 +4918,31 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         env.out(`${runId}: no change of the pipeline waits\n`);
         return;
       }
+      // What is dropped is what was shown: the same check the window makes, so a proposal taken back or a
+      // file edited again while the person read is never written over.
+      const dropped = async () => {
+        const done = await run.decideChange({
+          action: "discard",
+          source: found.info.source,
+          hash: found.hash,
+        });
+        if (!done.ok) {
+          throw new UserError(
+            `${plain(done.message)} Nothing was dropped. Look at it again: kodel pipeline changes ${runId}`,
+          );
+        }
+      };
       if (found.info.source === "proposal") {
         await mustConfirm(`Drop the agent's proposal for run ${plain(runId)}?`);
-        await run.discardProposal();
+        await dropped();
         env.out(`${runId}: the proposal is dropped\n`);
         return;
       }
       await mustConfirm(
         `The change is in ${plain(found.info.watched ?? "the pipeline file")}. Put the file back as run ${plain(runId)} has it?`,
       );
-      const restored = await run.restoreFile();
-      env.out(`${runId}: ${plain(restored.path)} is back as it was\n`);
+      await dropped();
+      env.out(`${runId}: ${plain(found.info.watched ?? "the pipeline file")} is back as it was\n`);
     });
 
   changes
