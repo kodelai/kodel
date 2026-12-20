@@ -10,7 +10,7 @@
 import { ApiError, type PipelineChangeView } from "@kodel-ai/node-client";
 import { useCallback, useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
-import { bannerOf, pipelineChangeWinId } from "./pipeline-change-model";
+import { bannerOf, panelStateOf, pipelineChangeWinId } from "./pipeline-change-model";
 import { ChangesList, DiffBox } from "./pipeline-parts";
 import { diffCounts, lineDiff } from "./pipelines-model";
 
@@ -31,6 +31,7 @@ export function openPipelineChangeWindow(project: string, runId: string): void {
 }
 
 /** Tells the pins and panels of a run that its change was decided, so that each reads it again. */
+export const CHANGE_POLL_MS = 4000;
 const CHANGE_DECIDED_EVENT = "kodel:pipeline-change-decided";
 
 /** The change of the run as the node has it now; `undefined` when none waits, `null` while it is read. */
@@ -53,7 +54,13 @@ function useChange(project: string | undefined, runId: string) {
       if ((e as CustomEvent<string>).detail === runId) load();
     };
     window.addEventListener(CHANGE_DECIDED_EVENT, again);
-    return () => window.removeEventListener(CHANGE_DECIDED_EVENT, again);
+    // The agent may take its proposal back, the file may be put right, the run may move on, or the change may be
+    // decided at the node: read it again while it is shown, so that the buttons never outlive it.
+    const timer = setInterval(load, CHANGE_POLL_MS);
+    return () => {
+      window.removeEventListener(CHANGE_DECIDED_EVENT, again);
+      clearInterval(timer);
+    };
   }, [load, runId]);
   return { change, error, load };
 }
@@ -237,10 +244,11 @@ export function PipelineChangePanel(props: {
   notify: (text: string, ok: boolean) => void;
 }) {
   const { change, error, load } = useChange(props.project, props.runId);
-  if (change === null) {
+  const state = panelStateOf(change);
+  if (state === "reading") {
     return <p class="ws-faint ws-pad">{error ?? "Reading the change…"}</p>;
   }
-  if (change === undefined) {
+  if (change === undefined || change === null) {
     return (
       <p class="ws-faint ws-pad" id="pc-gone">
         This change is gone: it was accepted or dropped, or the run moved on.

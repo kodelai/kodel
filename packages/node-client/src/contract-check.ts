@@ -879,6 +879,7 @@ export const pipelineChangeSchema = z.object({
   yaml: z.string(),
   base_yaml: z.string(),
   file_edited: z.boolean(),
+  redacted: z.boolean().optional(),
   file_hash: z.string().optional(),
 });
 fits<PipelineChangeView, typeof pipelineChangeSchema>(pipelineChangeSchema, true);

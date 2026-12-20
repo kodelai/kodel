@@ -96,6 +96,29 @@ describe("the change of a run's pipeline as a window shows and decides it", () =
     expect((await run.changeContext(found)).pipeline).toBe("demo");
   });
 
+  test("web_run_pipeline_change_shows_and_is_decided_at_a_pause", async () => {
+    const run = await startRun();
+    // the person asked the run to stop after this step: it rests at a pause, not at a gate
+    expect((await run.stopAfterStep({ reason: "look first" })).ok).toBe(true);
+    await run.completeStep("write", 1);
+    await run.waitForRest(10_000);
+    const state = await run.state();
+    expect(state.active.some((v) => v.node === "approve")).toBe(false);
+    const found = await proposed(run);
+    const context = await run.changeContext(found);
+    expect(context.summary).toBe("a different check");
+    const done = await run.decideChange({
+      action: "accept",
+      source: "proposal",
+      hash: found.hash,
+      standing: found.info.standing,
+      ...(context.fileHash === undefined ? {} : { fileHash: context.fileHash }),
+      decider: { via: "web", by: "device-1" },
+    });
+    expect(done.ok).toBe(true);
+    expect(await run.pendingChange()).toBeUndefined();
+  });
+
   test("web_run_pipeline_change_file_source", async () => {
     const run = await startRun();
     await writeFile(join(dir, FILE), EDITED);

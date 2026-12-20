@@ -19,6 +19,9 @@ export interface ChangeBanner {
   confirm: { accept?: string; discard?: string };
 }
 
+export const REDACTED_REASON =
+  "The text holds something that is shown redacted here. Look at it and accept it at the node's machine.";
+
 export const EDIT_WARNING =
   "The pipeline file was also edited by hand. Accepting replaces that edit with the proposal.";
 
@@ -28,10 +31,14 @@ export function bannerOf(change: PipelineChangeView): ChangeBanner {
     title: file
       ? "The pipeline file of this run was edited"
       : "The agent proposed changes to this run's pipeline",
-    ...(change.refused === undefined ? {} : { reason: change.refused }),
+    ...(change.refused !== undefined
+      ? { reason: change.refused }
+      : change.redacted
+        ? { reason: REDACTED_REASON }
+        : {}),
     ...(change.file_edited && !file ? { warning: EDIT_WARNING } : {}),
     discard: file ? "Put the file back" : "Discard",
-    canAccept: change.refused === undefined,
+    canAccept: change.refused === undefined && !change.redacted,
     confirm: {
       ...(change.file_edited && !file
         ? { accept: "Replace the edit in the file with this proposal?" }
@@ -43,3 +50,24 @@ export function bannerOf(change: PipelineChangeView): ChangeBanner {
 
 /** The id of the panel that shows a run's change, as `WinRef.id`: the run, as the panel is the run's. */
 export const pipelineChangeWinId = (runId: string): string => runId;
+
+/** What the panel shows: `null` while the change is read, `undefined` once it is gone. */
+export function panelStateOf(
+  change: PipelineChangeView | undefined | null,
+): "reading" | "gone" | "shown" {
+  return change === null ? "reading" : change === undefined ? "gone" : "shown";
+}
+
+/** The buttons of the pin: nothing waits, no pin; a device that may not decide sees Open only. */
+export function pinButtonsOf(
+  change: PipelineChangeView | undefined,
+  canDecide: boolean,
+): { pin: boolean; open: boolean; discard: boolean; accept: boolean } {
+  if (change === undefined) return { pin: false, open: false, discard: false, accept: false };
+  return {
+    pin: true,
+    open: true,
+    discard: canDecide,
+    accept: canDecide && bannerOf(change).canAccept,
+  };
+}

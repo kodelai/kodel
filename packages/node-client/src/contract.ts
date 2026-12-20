@@ -2686,6 +2686,8 @@ export interface PipelineChangeView {
   base_yaml: string;
   /** A proposal waits and the run's pipeline file was also edited by hand: accepting writes the proposal over it. */
   file_edited: boolean;
+  /** The text holds what the node redacts for this device: it is shown redacted and cannot be accepted here. */
+  redacted?: boolean;
   /** The hash of the run's pipeline file as it is: sent back with an accept, which refuses a file changed since. */
   file_hash?: string;
 }

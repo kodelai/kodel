@@ -3,9 +3,16 @@
  * opens from it once, and the parts it shares with the proposal screen of Pipelines.
  */
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import type { PipelineChangeView } from "@kodel-ai/node-client";
 import { EMPTY, openFromMain, panelsOf, roleOf } from "../../ui/src/panels-model";
-import { bannerOf, EDIT_WARNING } from "../../ui/src/pipeline-change-model";
+import {
+  bannerOf,
+  EDIT_WARNING,
+  panelStateOf,
+  pinButtonsOf,
+  REDACTED_REASON,
+} from "../../ui/src/pipeline-change-model";
 import { diffCounts, lineDiff, unchangedSteps } from "../../ui/src/pipelines-model";
 
 const change = (extra: Partial<PipelineChangeView> = {}): PipelineChangeView => ({
@@ -90,5 +97,59 @@ describe("the panel of a change of a run's pipeline", () => {
     // an empty base reads as all added
     expect(diffCounts(lineDiff("", c.yaml)).add).toBeGreaterThan(0);
     expect(unchangedSteps(c.changes, c.total)).toBe(5);
+  });
+});
+
+describe("what the window shows by the state of the change", () => {
+  test("run_pipeline_change_banner_model_redacted_text_cannot_be_accepted_here", () => {
+    const b = bannerOf(change({ redacted: true }));
+    expect(b.canAccept).toBe(false);
+    expect(b.reason).toBe(REDACTED_REASON);
+    // the engine's own refusal is the reason when there is one
+    expect(bannerOf(change({ redacted: true, refused: "x" })).reason).toBe("x");
+    expect(pinButtonsOf(change({ redacted: true }), true).accept).toBe(false);
+  });
+
+  test("run_pipeline_change_no_change_no_pin", () => {
+    expect(pinButtonsOf(undefined, true)).toEqual({
+      pin: false,
+      open: false,
+      discard: false,
+      accept: false,
+    });
+  });
+
+  test("run_pipeline_change_a_device_that_may_not_decide_sees_open_only", () => {
+    expect(pinButtonsOf(change(), false)).toEqual({
+      pin: true,
+      open: true,
+      discard: false,
+      accept: false,
+    });
+    expect(pinButtonsOf(change(), true)).toMatchObject({ discard: true, accept: true });
+  });
+
+  test("pipeline_change_panel_model_a_change_that_is_gone_is_said_so", () => {
+    expect(panelStateOf(null)).toBe("reading");
+    expect(panelStateOf(undefined)).toBe("gone");
+    expect(panelStateOf(change())).toBe("shown");
+  });
+});
+
+describe("the parts shared with the proposal screen of Pipelines", () => {
+  const src = (f: string) => readFileSync(new URL(`../../ui/src/${f}`, import.meta.url), "utf8");
+
+  test("pipelines_proposal_screen_unchanged_after_extract", () => {
+    const parts = src("pipeline-parts.tsx");
+    const screen = src("pipelines.tsx");
+    for (const name of ["ChangesList", "DiffBox", "plural"])
+      expect(parts).toMatch(new RegExp(`export (function|const) ${name}\\b`));
+    // the proposal screen takes the parts and keeps no copy of them
+    expect(screen).toMatch(/from "\.\/pipeline-parts"/);
+    expect(screen).not.toMatch(/(function|const) (ChangesList|DiffBox|CHANGE_WORDS)\b/);
+    // and the screen of a run's change builds on the same parts
+    expect(src("pipeline-change.tsx")).toMatch(
+      /ChangesList[\s\S]*DiffBox[\s\S]*from "\.\/pipeline-parts"/,
+    );
   });
 });
