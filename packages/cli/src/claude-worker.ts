@@ -210,6 +210,11 @@ export interface McpConfigInput {
   /** `KODEL_STATE_DIR` of the TUI's environment, when set: the worker's server keeps the history where the TUI reads it. */
   stateDir?: string;
   /**
+   * `KODEL_NODE` of the starter's environment, when set: the Node the worker's server runs the plugins of the run's
+   * steps on. The agent's environment has no `KODEL_*`, so without it the server would take `node` of `PATH`.
+   */
+  node?: string;
+  /**
    * The command the server's answers offer (`workerWaitCommand`), for a worker that stays alive at a wait.
    * Without it the server offers none: a `-p` worker's turn ends there.
    */
@@ -229,7 +234,8 @@ export interface McpConfigInput {
 
 /**
  * The `--mcp-config` JSON: one server, this binary, `--role worker --no-decisions` and either
- * `--no-wait-hint` or the worker's own wait command. No task text.
+ * `--no-wait-hint` or the worker's own wait command, and in `env` the starter's `KODEL_STATE_DIR` and `KODEL_NODE`.
+ * No task text.
  */
 export function workerMcpConfig(input: McpConfigInput): string {
   const wait =
@@ -257,7 +263,14 @@ export function workerMcpConfig(input: McpConfigInput): string {
                 ...(input.manual.task === undefined ? [] : ["--session-task", input.manual.task]),
               ]),
         ],
-        ...(input.stateDir === undefined ? {} : { env: { KODEL_STATE_DIR: input.stateDir } }),
+        ...(input.stateDir === undefined && input.node === undefined
+          ? {}
+          : {
+              env: {
+                ...(input.stateDir === undefined ? {} : { KODEL_STATE_DIR: input.stateDir }),
+                ...(input.node === undefined ? {} : { KODEL_NODE: input.node }),
+              },
+            }),
       },
     },
   });

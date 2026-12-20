@@ -476,11 +476,13 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
   const defaultOwn = profile;
   const ptyProbe = deps.ptyProbe ?? probePty;
   const stateDir = deps.environment.KODEL_STATE_DIR;
+  const node = deps.environment.KODEL_NODE;
   const server = {
     exec: deps.self.exec,
     args: deps.self.args,
     root: deps.root,
     ...(stateDir === undefined || stateDir === "" ? {} : { stateDir }),
+    ...(node === undefined || node === "" ? {} : { node }),
   };
   const served = async (): Promise<readonly string[]> =>
     typeof deps.servedTools === "function" ? deps.servedTools() : deps.servedTools;
