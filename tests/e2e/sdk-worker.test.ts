@@ -502,6 +502,9 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
         await until("the run waits at its gate", async () =>
           "waiting" in (await run.inspect()) ? true : undefined,
         );
+        // The agent ends its turn at the gate first: a decision made while the turn still runs is read by the agent
+        // itself at its next call, and then nothing is left for the holder to tell.
+        await idle(w, runId, 1);
         // At its gate the live worker holds no worker place, and the daemon starts or resumes nothing.
         const atWait = await daemon.plan();
         if (atWait.config !== "ok") throw new Error(atWait.reason);
@@ -512,29 +515,11 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
         // The person decides: the holder tells the agent, and the daemon continues nothing beside it.
         await run.decideHuman({ node: "approve", attempt: 1 }, "approved");
         expect(await daemon.cycle()).toMatchObject({ kind: "active" });
-        try {
-          await until(
-            "the approval is told",
-            () => (wakes(w.fake, runId).length === 1 ? true : undefined),
-            WAKE_MS,
-          );
-        } catch (error) {
-          // DEBUG TASK-PGNM: what the daemon and the holder did, for the CI log
-          console.log("DEBUG wakes", JSON.stringify(wakes(w.fake, runId)));
-          console.log("DEBUG starts", JSON.stringify(w.fake.starts()));
-          console.log("DEBUG daemon", JSON.stringify(lines));
-          console.log("DEBUG sessions", JSON.stringify(await w.adapter.list()));
-          for (const row of await w.adapter.list()) {
-            console.log("DEBUG row", row.id, row.name, JSON.stringify(row.status));
-            const feed = await w.adapter.feed(row.id).catch(() => []);
-            console.log("DEBUG feed", JSON.stringify(feed.slice(-25)).slice(-6000));
-          }
-          console.log(
-            "DEBUG journal",
-            JSON.stringify((await run.journal()).map((r) => [r.seq, r.event, r.ts])),
-          );
-          throw error;
-        }
+        await until(
+          "the approval is told",
+          () => (wakes(w.fake, runId).length === 1 ? true : undefined),
+          WAKE_MS,
+        );
         await until("the run is done", async () =>
           (await run.state()).status === "completed" ? true : undefined,
         );
