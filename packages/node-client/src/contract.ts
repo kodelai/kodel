@@ -2771,7 +2771,7 @@ export type {
 } from "@kodel-ai/pipeline-core/settings";
 
 /** A value of a setting as the API carries it: `null` is "not set". */
-export type SettingValue = boolean | number | string | null;
+export type SettingValue = boolean | number | string | null | string[];
 
 export interface SettingsAnswer {
   settings: import("@kodel-ai/pipeline-core/settings").SettingValueView[];

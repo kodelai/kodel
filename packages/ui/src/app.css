@@ -4698,6 +4698,18 @@ body:has(.ws) {
   color: var(--ws-ink);
   font-weight: 500;
 }
+/* A choice the node does not allow now (TASK-8K3T): locked, why behind its (i). */
+.ws-seg button.ws-seg-locked,
+.ws-seg button:disabled {
+  color: var(--ws-faint);
+  cursor: default;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.ws-seg button.ws-seg-locked .ws-info {
+  pointer-events: auto;
+}
 
 /* The drop-down of the screens (picker.tsx). */
 .ws-picker {
@@ -12378,6 +12390,62 @@ body:has(.ws.phone) {
   font-size: 12px;
 }
 
+/* The node's sandbox (sandbox-settings.tsx, TASK-8K3T): the shared folders, the comparison of the modes. */
+.ws-set-paths {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.ws-set-path {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+.ws-set-path > .ws-mono {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 5px 8px;
+  background: var(--ws-sunk);
+  border-radius: 6px;
+  font-size: 12.5px;
+}
+.ws-set-path > .ws-ap-input {
+  flex: 1;
+  min-width: 0;
+}
+.ws-set-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 18px 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.ws-sandbox-compare {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  margin: 4px 0 12px;
+}
+.ws-sandbox-compare th,
+.ws-sandbox-compare td {
+  text-align: left;
+  vertical-align: top;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--ws-line);
+}
+.ws-sandbox-compare thead th.on {
+  color: var(--ws-ink);
+}
+.ws-sandbox-compare tbody th {
+  font-weight: 500;
+  color: var(--ws-muted);
+  white-space: nowrap;
+}
 /* sections plugins add to a run's card (ui.views, plugin api part 10): the pull_request block */
 .pv-section {
   border-bottom: 1px solid var(--line);

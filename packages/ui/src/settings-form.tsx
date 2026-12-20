@@ -141,6 +141,7 @@ export function SettingsForm(props: {
                     control={view.control}
                     value={value}
                     {...(view.optional ? { optional: true } : {})}
+                    {...(view.unavailable === undefined ? {} : { unavailable: view.unavailable })}
                     disabled={busy}
                     onChange={(next) => {
                       setSaved(false);
