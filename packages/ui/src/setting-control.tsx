@@ -159,7 +159,7 @@ function PathsField(props: SettingControlProps & { control: Extract<Control, { k
   const bad =
     typed.trim() !== "" && !typed.trim().startsWith("/") && !typed.trim().startsWith("~/");
   return (
-    <div class="ws-set-paths" id={props.id} aria-label={props.label}>
+    <div class="ws-set-paths" id={props.id} role="group" aria-label={props.label}>
       {list.length === 0 ? <span class="ws-faint">{props.control.empty ?? "None"}</span> : null}
       {list.map((path) => (
         <div class="ws-set-path" key={path}>
