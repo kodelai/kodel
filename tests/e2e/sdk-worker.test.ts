@@ -525,13 +525,14 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
           console.log("DEBUG daemon", JSON.stringify(lines));
           console.log("DEBUG sessions", JSON.stringify(await w.adapter.list()));
           for (const row of await w.adapter.list()) {
-            const dir = join(w.state, "run", String(process.getuid?.() ?? 0));
             console.log("DEBUG row", row.id, row.name, JSON.stringify(row.status));
-            for (const file of ["tail.txt", "status.json"]) {
-              const at = join(dir, row.id, file);
-              if (existsSync(at)) console.log("DEBUG", file, readFileSync(at, "utf8").slice(-3000));
-            }
+            const feed = await w.adapter.feed(row.id).catch(() => []);
+            console.log("DEBUG feed", JSON.stringify(feed.slice(-25)).slice(-6000));
           }
+          console.log(
+            "DEBUG journal",
+            JSON.stringify((await run.journal()).map((r) => [r.seq, r.event, r.ts])),
+          );
           throw error;
         }
         await until("the run is done", async () =>
