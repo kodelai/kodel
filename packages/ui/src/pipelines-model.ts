@@ -537,3 +537,48 @@ export function unchangedSteps(
 ): number {
   return Math.max(0, total - changes.filter((c) => !c.changes.includes("removed")).length);
 }
+
+/** A band of the diagram's rows that belong to one stage (F2): drawn behind its steps, named in the gutter. */
+export interface StageBand {
+  stage: string;
+  /** The stage's name, else its id. */
+  label: string;
+  /** The roles that own it; empty when nobody is named. */
+  owner: string[];
+  from: number;
+  to: number;
+}
+
+/**
+ * The bands of rows each stage of a pipeline covers, top down: a row belongs to the stage of its first step, and
+ * rows next to each other of the same stage are one band. A stage whose steps stand apart has a band for each part.
+ * None for a pipeline without stages.
+ */
+export function stageBands(spec: PipelineSpecView, layout: Layout): StageBand[] {
+  if (spec.stages === undefined || spec.stages.length === 0) return [];
+  const stages = new Map(spec.stages.map((s) => [s.id, s]));
+  const stageOf = new Map(spec.nodes.map((n) => [n.slug, n.stage]));
+  const rowStage: (string | undefined)[] = [];
+  for (const placed of [...layout.nodes].sort((a, b) => a.col - b.col)) {
+    if (rowStage[placed.row] === undefined) rowStage[placed.row] = stageOf.get(placed.slug);
+  }
+  const bands: StageBand[] = [];
+  for (let row = 0; row < layout.rows; row++) {
+    const id = rowStage[row];
+    if (id === undefined) continue;
+    const last = bands.at(-1);
+    if (last !== undefined && last.stage === id && last.to === row - 1) {
+      last.to = row;
+      continue;
+    }
+    const stage = stages.get(id);
+    bands.push({
+      stage: id,
+      label: stage?.name ?? id,
+      owner: stage?.owner ?? [],
+      from: row,
+      to: row,
+    });
+  }
+  return bands;
+}

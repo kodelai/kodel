@@ -26,6 +26,7 @@ import {
   type WebRequest,
   type WebResponse,
 } from "../src/web/handler";
+import type { NodeInstalled } from "../src/web/installed";
 import type { NodeWebSource } from "../src/web/node-web";
 import { webPipelines } from "../src/web/pipelines";
 import type { NodePluginDev } from "../src/web/plugin-dev";
@@ -744,9 +745,17 @@ describe("review cli-web: every route's refusals, whatever its parameters say", 
       plugins: recorder<NodePlugins>(calls, "plugins"),
       connectors: recorder<NodeConnectors>(calls, "connectors"),
       voice: recorder<NodeVoice>(calls, "voice"),
+      installed: recorder<NodeInstalled>(calls, "installed"),
     });
     const { credential } = await pairedDevice(devices);
-    const checked = ["{plugin}", "{connector}", "{provider}", "{proposal}", "{source}"];
+    const checked = [
+      "{plugin}",
+      "{connector}",
+      "{provider}",
+      "{proposal}",
+      "{source}",
+      "{project}",
+    ];
     const routes = SCOPE.filter(
       (r) =>
         r.auth === "device" &&
@@ -785,7 +794,7 @@ describe("review cli-web: every route's refusals, whatever its parameters say", 
       );
       await handler.handle(request(route.method, path, { body, cookie: credential }));
     }
-    for (const port of ["plugins.", "connectors.", "voice.", "pluginDev."]) {
+    for (const port of ["plugins.", "connectors.", "voice.", "pluginDev.", "installed."]) {
       expect([port, calls.some((c) => c.startsWith(port))]).toEqual([port, true]);
     }
   });
@@ -963,5 +972,46 @@ describe("review cli-web: a pipeline's name in the address stays in the pipeline
     for (const name of ["dev", "dev.v2", "..dev", "my-pipeline_1"]) {
       expect([name, pathLikeParam(name)]).toEqual([name, false]);
     }
+  });
+});
+
+describe("y5r7 the bundled GitHub from the window (F38)", () => {
+  test("y5r7_connector_add_builtin_from_window", async () => {
+    const devices = new DeviceStore(join(dir, "web"));
+    const calls: string[] = [];
+    const handler = createHandler({
+      source: sourceOf([{ id: "a", api: await demoApi(Date.now()) }]),
+      devices,
+      assets: ASSETS,
+      secureCookie: false,
+      audit: () => undefined,
+      connectors: recorder<NodeConnectors>(calls, "connectors"),
+    });
+    const { credential } = await pairedDevice(devices);
+    const post = (body: unknown) =>
+      handler.handle(request("POST", "/v1/node/connectors", { body, cookie: credential }));
+    // What `kodel connector add github --plugin builtin:github` writes, from the window.
+    expect((await post({ id: "github", plugin: "builtin:github", title: "GitHub" })).status).toBe(
+      200,
+    );
+    expect(calls).toEqual([
+      'connectors.put("github", {"title":"GitHub","transport":{"kind":"plugin","from":"builtin:github"}})',
+    ]);
+    // Only a plugin kodel ships is named this way: a folder or a repository of the node's disk is not.
+    for (const plugin of [
+      "/tmp/x",
+      "~/p",
+      "git:https://example.com/p",
+      "builtin:../x",
+      "plugin:p@v1",
+    ]) {
+      expect([plugin, (await post({ id: "x", plugin })).status]).toEqual([plugin, 400]);
+    }
+    expect((await post({ id: "x", plugin: "builtin:github", entry: {} })).status).toBe(400);
+    // The entry as written still goes as it did.
+    expect(
+      (await post({ id: "e", entry: { transport: { kind: "http", url: "https://e" } } })).status,
+    ).toBe(200);
+    expect(calls).toHaveLength(2);
   });
 });

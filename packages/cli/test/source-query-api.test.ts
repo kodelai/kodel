@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { pluginPlace, projectHome, readProjectSettings, removePluginSource } from "@kodel-ai/local";
 import { writeGitHubCredential } from "../../local/src/github-credential";
 import { type FakeGitHub, startFakeGitHub } from "../../local/test/helpers/fake-github";
+import { describe25 } from "../../local/test/helpers/node25";
 import { runCli } from "../src/cli";
 import { demoApi } from "../src/web/command";
 import { DeviceStore } from "../src/web/devices";
@@ -50,6 +51,8 @@ const env = () => ({
   KODEL_GITHUB_API: fake.url,
   PATH: process.env.PATH ?? "",
   HOME: process.env.HOME ?? "",
+  // The Node of plugins of api 2 (the bundled GitHub plugin), when the test found one.
+  ...(process.env.KODEL_NODE ? { KODEL_NODE: process.env.KODEL_NODE } : {}),
 });
 
 async function setup() {
@@ -111,7 +114,7 @@ async function cli(args: string[]) {
   return { code, out };
 }
 
-describe("nxkz the routes of a source's selection", () => {
+describe25("nxkz the routes of a source's selection", () => {
   test("nxkz_api_fields_of_the_local_source", async () => {
     const { call } = await setup();
     const r = await call("POST", "/v1/projects/a/source-query/fields", { source: "local" });

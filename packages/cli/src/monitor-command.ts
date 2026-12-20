@@ -22,8 +22,11 @@ import {
   listSettingsProposals,
   loadConfig,
   monitorDeps,
+  nodePlace,
   nodeProjectOf,
+  type OpenedTasks,
   openTaskService,
+  readNodeRecord,
   resolveBase,
   type StoragePlace,
   serveDaemonOf,
@@ -415,6 +418,14 @@ export async function openMonitorSource(input: {
   environment: Record<string, string | undefined>;
   launcher: { exec: string; args: string[] };
   now?: () => number;
+  /**
+   * The build of the node that serves the project, when the reader is that node (F35). Without it, the build the
+   * live node's record names: an agent is never compared with the build of a reader that started it (a manager's
+   * server or `kodel monitor`, on whatever build), and with no live node it is not compared at all.
+   */
+  nodeBuild?: string;
+  /** The project's task service when the reader already holds one (the node's build of the project); else one is opened. */
+  openTasks?: () => Promise<OpenedTasks>;
 }): Promise<EventSource> {
   const { root, dataDir, environment } = input;
   const base = resolveBase(environment);
@@ -422,7 +433,8 @@ export async function openMonitorSource(input: {
   let trackerKind: string | undefined;
   let tasksDir: string | undefined;
   try {
-    const opened = await openTaskService({ storeRoot: dataDir, env: environment });
+    const opened = await (input.openTasks?.() ??
+      openTaskService({ storeRoot: dataDir, env: environment }));
     tasks = serveTasksOf(opened.service);
     // Only a project whose tasks are all local files is read at every look; another tracker is asked less often.
     const kinds = new Set(opened.settings.sources.map((source) => source.kind));
@@ -466,6 +478,13 @@ export async function openMonitorSource(input: {
     daemon: serveDaemonOf(servePlace({ base, root })),
     stalledAfterS: stalled.afterS,
     ...(stalled.off === undefined ? {} : { stalledOff: stalled.off }),
+    build:
+      input.nodeBuild !== undefined
+        ? async () => input.nodeBuild
+        : async () => {
+            const read = await readNodeRecord(nodePlace({ base })).catch(() => undefined);
+            return read?.kind === "record" && read.alive ? read.record.build : undefined;
+          },
     ...(input.now === undefined ? {} : { now: input.now }),
     watch: {
       runsRoot: input.place.runsRoot,

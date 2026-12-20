@@ -24,6 +24,13 @@ import {
 } from "../tasks";
 
 export const PROJECT_SETTINGS_VERSION = 3;
+/**
+ * The version of a file whose plugin sources live in the plugins' records (TASK-Y5R7, task 6): a source `plugin:<id>`
+ * names its plugin and keeps its name, prefix, selection and policies, never its code (`from`) or its options. Only a
+ * file the migration or a person's command of a newer kodel touched is of this version; an older kodel refuses it
+ * with "upgrade kodel" instead of losing the plugin.
+ */
+export const PROJECT_SETTINGS_RECORD_VERSION = 4;
 export const PROJECT_SETTINGS_FILE = "settings.yaml";
 
 /** Where the files of the `local` task adapter are kept: under the state base, or in the project's `.kodel`. */
@@ -280,7 +287,10 @@ const sourceSchema = z
 
 const settingsSchema = z
   .object({
-    version: z.literal(PROJECT_SETTINGS_VERSION),
+    version: z.union([
+      z.literal(PROJECT_SETTINGS_VERSION),
+      z.literal(PROJECT_SETTINGS_RECORD_VERSION),
+    ]),
     // read apart, by the codec of the identity, so a refusal names its key the same way everywhere
     project: z.unknown().optional(),
     tasks: z
@@ -341,7 +351,7 @@ export function parseProjectSettings(raw: unknown): ProjectSettings {
     throw invalid(`version: missing; add "version: ${PROJECT_SETTINGS_VERSION}"`);
   }
   if (typeof version === "number" && Number.isInteger(version)) {
-    if (version > PROJECT_SETTINGS_VERSION) {
+    if (version > PROJECT_SETTINGS_RECORD_VERSION) {
       throw invalid(`version ${version}: written by a newer kodel, upgrade kodel`);
     }
     if (version === 2) {
@@ -351,7 +361,7 @@ export function parseProjectSettings(raw: unknown): ProjectSettings {
     }
     if (version < PROJECT_SETTINGS_VERSION) {
       throw invalid(
-        `version ${version}: this kodel reads version ${PROJECT_SETTINGS_VERSION} only; remove the file and set the project up again`,
+        `version ${version}: this kodel reads versions ${PROJECT_SETTINGS_VERSION} and ${PROJECT_SETTINGS_RECORD_VERSION} only; remove the file and set the project up again`,
       );
     }
   }
@@ -368,7 +378,7 @@ export function parseProjectSettings(raw: unknown): ProjectSettings {
   const tasks = parsed.data.tasks;
   const agents = parsed.data.agents;
   const defaults = defaultProjectSettings().tasks;
-  const sources = taskSources(tasks?.sources);
+  const sources = taskSources(tasks?.sources, parsed.data.version);
   const defaultCreate = tasks?.default_create ?? defaults.default_create;
   const target = sources.find((source) => source.name === defaultCreate);
   if (target === undefined) {
@@ -425,6 +435,7 @@ function taskSources(
         select?: z.infer<typeof selectSchema>;
       }[]
     | undefined,
+  version: number,
 ): TaskSourceSettings[] {
   const listed: TaskSourceSettings[] = (raw ?? []).map((source, n) => {
     const select =
@@ -436,6 +447,19 @@ function taskSources(
       throw invalid(
         `tasks.sources: from is for a plugin's source (kind: plugin:<id>), not ${source.kind}`,
       );
+    }
+    if (plugin && version >= PROJECT_SETTINGS_RECORD_VERSION) {
+      const given = {
+        from: source.from !== undefined,
+        options: source.options !== undefined && Object.keys(source.options).length > 0,
+      };
+      for (const key of ["from", "options"] as const) {
+        if (given[key]) {
+          throw invalid(
+            `tasks.sources[${n}].${key}: lives in the plugin's record (Plugins), not in a settings file of version ${version}`,
+          );
+        }
+      }
     }
     return {
       kind: source.kind,

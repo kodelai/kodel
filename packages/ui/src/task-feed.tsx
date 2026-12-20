@@ -6,15 +6,17 @@
  * window of the workspace's right column. The model is `@kodel-ai/run-feed`, glued to the screen by
  * `task-feed-model.ts`.
  */
-
 import type {
   AgentView,
   DecisionRef,
   EventStream,
   GateCode,
   GateDetail,
+  GateOverride,
   HandEditLook,
   Me,
+  RunSkipCheckView,
+  RunSkipMarkCheckView,
   Session,
 } from "@kodel-ai/node-client";
 import {
@@ -41,8 +43,10 @@ import {
   showAttempt,
   stepLabel,
 } from "@kodel-ai/run-feed";
-import type { ComponentChildren } from "preact";
+import { type ComponentChildren, Fragment } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { agentChanged, onAgentChanged } from "./agent-events";
+import { CheckList } from "./check-card";
 import { useClient } from "./context";
 import { useDraft } from "./draft";
 import { GateCodeBlock } from "./gate-code";
@@ -50,8 +54,16 @@ import { CommentList } from "./gate-comments";
 import { CANNOT_DECIDE, GateConfirm, NOT_SHOWN_YET, useGateDecide } from "./gate-decide";
 import { showFilePlace, useGateDraft } from "./gate-draft";
 import { Icon } from "./icons";
+import { InterveneFlow, InterventionPin } from "./intervene";
 import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
+import { defaultRerun, OutdatedChecksPin, outdatedKeyOf, type RerunPick } from "./outdated-pin";
+import { OverrideFlow, OverridesBlock } from "./override-flow";
+
+/** How often a gate's detail is read again while checks run again there. */
+const RERUN_POLL_MS = 1500;
+
+import { CheckTitles, checkTitlesOf } from "./check-titles";
 import { PLAIN_TEXT } from "./prompt";
 import { PromptBox } from "./prompt-box";
 import { QuestionPin } from "./question-answer";
@@ -73,6 +85,8 @@ import {
   sentBackMark,
   shortQuote,
 } from "./review-model";
+import { PullRequestChips, RunPanelViews, useRunViews } from "./run-views";
+import { RestartButton } from "./start";
 import {
   agentStateWord,
   agentStoppedWords,
@@ -111,7 +125,7 @@ import {
 } from "./task-feed-model";
 import { WhereLine } from "./where";
 import { runWorkspace } from "./where-model";
-import { type FileRef, fileWinId, pipelineHash, workHash } from "./workspace-model";
+import { type FileRef, fileWinId, pipelineHash, runTitleOf, workHash } from "./workspace-model";
 import { WorkspacePrepCard } from "./workspace-prep";
 
 type Notify = (text: string, ok: boolean) => void;
@@ -285,7 +299,10 @@ function useRunFeed(runId: string, project: string) {
   const viewOf = useMemo(() => createFeedViewCache(), [hub]);
   const { feed, turns, run, start, load } = hub.state;
   const view = useMemo(() => viewOf(feed, turns), [feed, turns, viewOf]);
-  return { load, run, start, view, reload: hub.reload };
+  // Whether the agent's turn goes on, and how many have ended: what a gate shows as outdated is read once one ends.
+  const turning = turns.some((t) => t.status === "running");
+  const turnsDone = turns.length - turns.filter((t) => t.status === "running").length;
+  return { load, run, start, view, reload: hub.reload, turning, turnsDone };
 }
 
 /** Whether the technical details show, on every screen of a run at once. */
@@ -357,9 +374,12 @@ function useAgent(
         .catch(() => on && setAgent(undefined));
     void look();
     const t = live ? setInterval(() => void look(), AGENT_POLL_MS) : undefined;
+    // A stop or a restart pressed on this page is shown as soon as the node answered it, not at the next poll (F36).
+    const unhear = onAgentChanged(runId, () => void look());
     return () => {
       on = false;
       if (t) clearInterval(t);
+      unhear();
     };
   }, [project, runId, key, live, here]);
   return agent;
@@ -667,6 +687,10 @@ export interface GateLook {
   head?: string;
   /** The pull request and checks of the run, from its `pr` and `ci` steps. */
   code?: GateCode;
+  /** The checks a person overrode in the run (TASK-S8RK): what an approval goes past. */
+  overrides?: GateOverride[];
+  /** Files changed after the checks ran (an edit at the gate included): what the outdated checks did not see. */
+  changedAfterChecks?: string[];
 }
 
 /**
@@ -774,7 +798,8 @@ function GateReviewView(props: { project: string; runId: string; look: GateLook 
       {notes.length > 0 ? <div class="tf-rh">What to decide</div> : null}
       {notes.map((note) => (
         <div key={note.key} class="tf-note-of" data-note={`${note.step.slug}:${note.step.attempt}`}>
-          {notes.length > 1 ? (
+          {/* A step skipped on the way says which it was: its note is the person's reason, not the step's work. */}
+          {notes.length > 1 || note.step.status === "skipped" ? (
             <div class="tf-note-from">
               {stepLabel(note.step)}
               {showAttempt(note.step) ? `, attempt ${note.step.attempt}` : ""}
@@ -783,6 +808,7 @@ function GateReviewView(props: { project: string; runId: string; look: GateLook 
           <AgentWords text={note.text} />
         </div>
       ))}
+      <OverridesBlock overrides={look?.overrides} />
       {look?.code ? <GateCodeBlock code={look.code} head={look.head} /> : null}
       {look ? <PreviousComments project={props.project} runId={props.runId} look={look} /> : null}
       {look ? <GateComments project={props.project} runId={props.runId} look={look} /> : null}
@@ -791,10 +817,34 @@ function GateReviewView(props: { project: string; runId: string; look: GateLook 
         {recent.length > 0 ? <span class="ws-faint"> · {recent.length}</span> : null}
       </div>
       {files?.note ? <p class="ws-faint tf-small">{files.note}</p> : null}
+      {(look?.changedAfterChecks?.length ?? 0) > 0 ? (
+        <p class="tf-small" id="tf-gate-after-checks">
+          Changed after the checks ran:{" "}
+          {look?.changedAfterChecks?.map((f, i) => (
+            <span key={f}>
+              {i > 0 ? ", " : ""}
+              <code>{f}</code>
+            </span>
+          ))}
+        </p>
+      ) : null}
+      {files?.runNote ? (
+        <p class="ws-faint tf-small" data-note="earlier-work">
+          {files.runNote}
+        </p>
+      ) : null}
       {files === undefined ? (
         <p class="ws-faint tf-small">Loading…</p>
+      ) : recent.length === 0 && earlier.length === 0 && files.unreadable !== true ? (
+        <p class="tf-small" data-empty="run">
+          This run changed no file of its own: there is nothing new in it to approve.
+        </p>
       ) : recent.length === 0 ? (
-        <p class="ws-faint tf-small">No files changed.</p>
+        <p class="ws-faint tf-small">
+          {(look?.changedAfterChecks?.length ?? 0) > 0
+            ? "No file changed in the steps since; the changes after the checks are below."
+            : "No files changed."}
+        </p>
       ) : (
         <FileRows
           at={{ project: props.project, runId: props.runId, since }}
@@ -919,6 +969,10 @@ function CardView(props: {
       : cardMeta(step, now);
   const id = cardIdOf(runId, step);
   const running = step.status === "running" && !stopped;
+  const checkSource = { project: props.project, runId, node: step.slug, attempt: step.attempt };
+  const checks = step.checks ?? [];
+  // While the agent works, its checks are all ahead: the list shows once the engine is on them.
+  const checksStarted = checks.some((c) => c.status !== "next");
   const calls = log.filter((e) => e.kind === "tool_call").length;
   const session =
     step.holder?.kind === "other_session" || step.holder?.kind === "delegate"
@@ -980,6 +1034,15 @@ function CardView(props: {
         {props.tech ? deep : null}
       </>
     );
+  } else if ((label === "command" || label === "kodel") && checks.length > 0) {
+    body = (
+      <>
+        {/* A command step's summary is what it printed: its check shows that. */}
+        <CheckList checks={checks} source={checkSource} bare={checks.length === 1} />
+        {arts}
+        {props.tech ? deep : null}
+      </>
+    );
   } else if (label === "command" || label === "kodel") {
     const c = step.check;
     const out = tail(c?.output ?? step.output);
@@ -1016,6 +1079,7 @@ function CardView(props: {
             <Typing />
           </div>
         )}
+        {checksStarted ? <CheckList checks={checks} source={checkSource} /> : null}
       </>
     );
   } else {
@@ -1027,7 +1091,9 @@ function CardView(props: {
             The agent stopped: <span class="tf-mono">{props.agent?.state ?? "gone"}</span>
           </div>
         ) : null}
-        {step.error?.message ? <div class="tf-sum tf-bad">{step.error.message}</div> : null}
+        {step.error?.message && !checks.some((c) => c.status === "failed") ? (
+          <div class="tf-sum tf-bad">{step.error.message}</div>
+        ) : null}
         <div class="tf-metrics">
           {m?.tokens !== undefined ? (
             <span>
@@ -1052,7 +1118,7 @@ function CardView(props: {
               lines
             </span>
           ) : null}
-          {m?.checks ? (
+          {m?.checks && checks.length === 0 ? (
             <span>
               checks{" "}
               <b>
@@ -1062,6 +1128,7 @@ function CardView(props: {
           ) : null}
         </div>
         {arts}
+        {checks.length > 0 ? <CheckList checks={checks} source={checkSource} /> : null}
         <FileChips at={at} paths={props.files ?? []} />
         {log.length > 0 ? <CardLog log={log} view={view} tech={props.tech} /> : null}
         {result ? (
@@ -1134,8 +1201,15 @@ function GatePin(props: {
   head?: string | undefined;
   /** The gate's detail is read at the attempt that waits: Approve waits for it. */
   shown: boolean;
+  /** Checks run again at the gate (TASK-S8RK): the gate is decided once they are done. */
+  rerunning?: boolean;
+  /** Runs the outdated checks again instead of approving past them ("Re-run first"). */
+  onRerunFirst?: (() => void) | undefined;
+  /** How many checks are outdated at the gate: the Approve panel says a reason is asked next. */
+  outdated?: number;
 }) {
   const flow = useGateDecide({
+    ...(props.outdated === undefined ? {} : { outdated: props.outdated }),
     ...(props.head === undefined ? {} : { head: props.head }),
     shown: props.shown,
     project: props.project,
@@ -1173,8 +1247,15 @@ function GatePin(props: {
               type="button"
               class="ws-btn primary"
               id="tf-gate-approve"
-              disabled={busy || cannot !== undefined || !props.shown}
-              title={cannot ?? (props.shown ? "Approve the gate" : NOT_SHOWN_YET)}
+              disabled={busy || cannot !== undefined || !props.shown || props.rerunning === true}
+              title={
+                cannot ??
+                (props.rerunning === true
+                  ? "Wait for the re-run"
+                  : props.shown
+                    ? "Approve the gate"
+                    : NOT_SHOWN_YET)
+              }
               onClick={() => flow.open("approve")}
             >
               Approve
@@ -1182,7 +1263,12 @@ function GatePin(props: {
           </span>
         )}
       </div>
-      <GateConfirm flow={flow} comments={props.comments} onOpen={props.onOpen} />
+      <GateConfirm
+        flow={flow}
+        comments={props.comments}
+        onOpen={props.onOpen}
+        {...(props.onRerunFirst === undefined ? {} : { onRerunFirst: props.onRerunFirst })}
+      />
     </div>
   );
 }
@@ -1211,6 +1297,40 @@ function IdlePin(props: { step: RunStep; reason: string | undefined }) {
 }
 
 /**
+ * A live agent that another kodel than the node's started (F35): it goes on with that program, kodel's tools included, until it is
+ * stopped and started again. The person picks the moment: Stop agent here, then Restart agent on the pin that follows.
+ */
+function OutdatedPin(props: {
+  project: string;
+  runId: string;
+  build: string;
+  canStop: boolean;
+  notify: Notify;
+}) {
+  return (
+    <div class="tf-pin" id="tf-pin-outdated">
+      <div class="tf-pin-top">
+        <span class="tf-st waiting">↻</span>
+        <b>The agent runs another kodel</b>
+        <span class="ws-faint tf-mono">{props.build}</span>
+      </div>
+      <div class="tf-pin-why">
+        It goes on with the kodel it was started with, not this node's. To use this node's, stop it
+        and press Restart agent: it starts again in a new conversation, at the step the run is at.
+      </div>
+      <div class="tf-pin-acts">
+        <StopAgent
+          project={props.project}
+          runId={props.runId}
+          allowed={props.canStop}
+          notify={props.notify}
+        />
+      </div>
+    </div>
+  );
+}
+
+/**
  * A run that stopped and waits for the person to go on: why, as the engine says it, and Resume, the same decision as
  * `kodel resume` (asked first, then confirmed).
  */
@@ -1219,12 +1339,29 @@ function PausePin(props: {
   runId: string;
   pause: DecisionRef;
   canDecide: boolean;
+  /** The node can override a check (`kodel run override`, TASK-S8RK). */
+  canOverride: boolean;
+  /** The node can skip a step at a pause (`kodel run skip`, TASK-S8RK). */
+  canSkip: boolean;
   notify: (text: string, ok: boolean) => void;
   onResumed: () => void;
 }) {
   const api = useClient();
   const [asked, setAsked] = useState<{ flow: number; questions: string[] } | undefined>();
   const [busy, setBusy] = useState(false);
+  const [overriding, setOverriding] = useState(false);
+  const [skip, setSkip] = useState<SkipState | undefined>();
+  const askSkip = async () => {
+    setBusy(true);
+    try {
+      const check = await api.skipCheck(props.runId, { pause: props.pause.node }, props.project);
+      setSkip(check.ok ? { check, reason: "" } : { refused: check.reason });
+    } catch (e) {
+      props.notify((e as Error).message, false);
+    } finally {
+      setBusy(false);
+    }
+  };
   const ask = async () => {
     setBusy(true);
     try {
@@ -1276,10 +1413,15 @@ function PausePin(props: {
           ))}
         </ul>
       ) : null}
+      {skip && "refused" in skip ? (
+        <div class="tf-pin-why tf-bad" id="tf-skip-refused">
+          Can't skip: {skip.refused}
+        </div>
+      ) : null}
       <div class="tf-pin-acts">
         {!props.canDecide ? (
           <span class="tf-note">This device may not resume the run.</span>
-        ) : asked ? (
+        ) : overriding || (skip && "check" in skip) ? null : asked ? (
           <>
             <button
               type="button"
@@ -1300,16 +1442,159 @@ function PausePin(props: {
             </button>
           </>
         ) : (
-          <button
-            type="button"
-            class="ws-btn primary"
-            id="tf-resume"
-            disabled={busy}
-            onClick={() => void ask()}
-          >
-            Resume
-          </button>
+          <>
+            {props.canOverride ? (
+              <button
+                type="button"
+                class="ws-btn"
+                id="tf-override"
+                disabled={busy}
+                onClick={() => setOverriding(true)}
+              >
+                Override check…
+              </button>
+            ) : null}
+            {props.canSkip ? (
+              <button
+                type="button"
+                class="ws-btn"
+                id="tf-skip"
+                disabled={busy}
+                onClick={() => void askSkip()}
+              >
+                Skip step…
+              </button>
+            ) : null}
+            <button
+              type="button"
+              class="ws-btn primary"
+              id="tf-resume"
+              disabled={busy}
+              onClick={() => void ask()}
+            >
+              Resume
+            </button>
+          </>
         )}
+      </div>
+      {overriding && props.canDecide ? (
+        <OverrideFlow
+          project={props.project}
+          runId={props.runId}
+          ask={{ pause: props.pause.node }}
+          notify={props.notify}
+          onCancel={() => setOverriding(false)}
+          onDone={() => {
+            setOverriding(false);
+            props.onResumed();
+          }}
+        />
+      ) : null}
+      {skip && "check" in skip ? (
+        <SkipStep
+          project={props.project}
+          runId={props.runId}
+          state={skip}
+          set={setSkip}
+          notify={props.notify}
+          onSkipped={props.onResumed}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+/** Skip step at a pause (TASK-S8RK): what the step is checked, then a reason. */
+type SkipState =
+  | { check: Extract<RunSkipCheckView, { ok: true }>; reason: string; error?: string }
+  | { refused: string };
+
+/**
+ * The confirmation of a skip: the step, the person's reason (kept with the run), where the run goes next and what
+ * later stands on the step, before anything is written.
+ */
+function SkipStep(props: {
+  project: string;
+  runId: string;
+  state: Extract<SkipState, { check: unknown }>;
+  set: (state: SkipState | undefined) => void;
+  notify: (text: string, ok: boolean) => void;
+  onSkipped: () => void;
+}) {
+  const api = useClient();
+  const [busy, setBusy] = useState(false);
+  const { check, reason, error } = props.state;
+  const skip = async () => {
+    setBusy(true);
+    try {
+      const result = await api.skip(props.runId, check.flow, reason.trim(), props.project);
+      if (result.status === "refused") {
+        props.set({ ...props.state, error: result.reason });
+        return;
+      }
+      props.notify(`Skipped ${check.node}`, true);
+      props.set(undefined);
+      props.onSkipped();
+    } catch (e) {
+      props.set({ ...props.state, error: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const readers = check.readers;
+  return (
+    <div class="tf-skip" id="tf-skip-confirm">
+      <div class="tf-pin-top">
+        <b>Skip {check.node}?</b>
+      </div>
+      <label class="tf-pin-label" for="tf-skip-reason">
+        Reason (saved to history)
+      </label>
+      <textarea
+        id="tf-skip-reason"
+        class="tf-pin-text"
+        rows={2}
+        value={reason}
+        placeholder="Checked by hand"
+        {...PLAIN_TEXT}
+        onInput={(e) => props.set({ check, reason: (e.target as HTMLTextAreaElement).value })}
+      />
+      <div class="tf-pin-why">
+        Next: {check.next}.{" "}
+        {check.attachments.length > 0
+          ? `${check.node} keeps ${check.attachments.join(", ")}; no new version will come. `
+          : ""}
+        {readers.length === 0 ? `No later step depends on ${check.node}.` : "Later steps read it:"}
+      </div>
+      {readers.length > 0 ? (
+        <ul class="tf-pin-why tf-pin-q tf-skip-warn" id="tf-skip-readers">
+          {readers.map((r) => (
+            <li key={r.node}>
+              {r.node} reads {r.reads.join(", ")}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {check.pause === "stop" ? (
+        <div class="tf-pin-why" id="tf-skip-stops">
+          The run stops again after {check.node}.
+        </div>
+      ) : null}
+      {error ? <div class="tf-pin-why tf-bad">{error}</div> : null}
+      <div class="tf-pin-acts">
+        <button type="button" class="ws-btn" disabled={busy} onClick={() => props.set(undefined)}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          class="ws-btn primary"
+          id="tf-skip-go"
+          disabled={busy || reason.trim() === ""}
+          title={reason.trim() === "" ? "Say why first" : undefined}
+          onClick={() => void skip()}
+        >
+          Skip step
+        </button>
       </div>
     </div>
   );
@@ -1438,6 +1723,8 @@ function AgentPin(props: {
   agent: AgentView;
   canCancel: boolean;
   onCancel: () => void;
+  /** Where the node can start the agent again (`canRestartAgent`); absent: the button says it cannot. */
+  restart?: { runId: string; project: string; notify: (text: string, ok: boolean) => void };
   /** The cancel of the run, once pressed. */
   children?: ComponentChildren;
 }) {
@@ -1457,7 +1744,9 @@ function AgentPin(props: {
         {agent.engine ? ` · ${agent.engine}` : ""}
       </div>
       <div class="tf-pin-acts">
-        <span class="tf-note">Restarting an agent needs a newer node.</span>
+        {props.restart === undefined ? (
+          <span class="tf-note">Restarting an agent needs a newer node.</span>
+        ) : null}
         <button
           type="button"
           class="ws-btn danger"
@@ -1466,15 +1755,25 @@ function AgentPin(props: {
         >
           Cancel run
         </button>
-        <button
-          type="button"
-          class="ws-btn primary"
-          id="tf-agent-restart"
-          disabled
-          title="This node cannot restart a run's agent yet"
-        >
-          Restart agent
-        </button>
+        {props.restart === undefined ? (
+          <button
+            type="button"
+            class="ws-btn primary"
+            id="tf-agent-restart"
+            disabled
+            title="This node cannot restart a run's agent yet"
+          >
+            Restart agent
+          </button>
+        ) : (
+          // The agent starts again on this step, in a new conversation told to go on with the run (F8).
+          <RestartButton
+            runId={props.restart.runId}
+            project={props.restart.project}
+            notify={props.restart.notify}
+            class="ws-btn primary"
+          />
+        )}
       </div>
       {props.children}
     </div>
@@ -1485,35 +1784,309 @@ function AgentPin(props: {
 
 const PALETTE = ["var(--ws-mgr)", "var(--ws-run)", "var(--ws-accent)", "var(--ws-done)"];
 
-function Rail(props: { items: RailItem[]; onGo: (step: RunStep) => void }) {
+/** Where the rail may mark a future step to be skipped (TASK-S8RK): the node allows it and the run goes on. */
+export interface RailSkip {
+  project: string;
+  runId: string;
+  notify: (text: string, ok: boolean) => void;
+  onChanged: () => void;
+}
+
+export function Rail(props: { items: RailItem[]; onGo: (step: RunStep) => void; skip?: RailSkip }) {
+  const [open, setOpen] = useState<string | undefined>();
   return (
     <div class="tf-rail" id="tf-rail">
-      {props.items.map((r) => (
+      {props.items.map((r) => {
+        // A future step: Skip… marks it to be skipped when the run comes to it. A marked step, a past one included
+        // (its next entry along a rework edge is skipped), reads Will skip and opens its mark with Undo.
+        const markable =
+          props.skip !== undefined &&
+          (r.skipMark !== undefined || (r.noSkip !== true && (r.todo || r.ahead === true)));
+        const shown = open === r.key && props.skip !== undefined;
+        return (
+          <Fragment key={r.key}>
+            <button
+              type="button"
+              class={`tf-ri${r.current ? " cur" : ""}${r.todo ? " todo" : ""}${markable ? " markable" : ""}${shown ? " open" : ""}`}
+              data-go={r.key}
+              disabled={r.todo && !markable}
+              aria-expanded={markable ? shown : undefined}
+              title={markable && r.skipMark === undefined ? "Skip…" : undefined}
+              onClick={() => (markable ? setOpen(shown ? undefined : r.key) : props.onGo(r.step))}
+            >
+              <span class={`tf-st ${r.step.status === "rejected" ? "failed" : r.step.status}`}>
+                {statusMark(r.step)}
+              </span>
+              <span class="n">
+                {r.label}
+                {r.attempt !== undefined ? <small> · {r.attempt}</small> : null}
+              </span>
+              <span class="m">
+                {r.skipMark !== undefined ? (
+                  <span class="pl-badge tf-will-skip">Will skip</span>
+                ) : markable ? (
+                  <span class="tf-ri-skip">Skip…</span>
+                ) : (
+                  r.meta
+                )}
+              </span>
+            </button>
+            {shown && props.skip !== undefined ? (
+              <RailSkipMenu
+                item={r}
+                at={props.skip}
+                nameOf={(slug) => props.items.find((i) => i.step.slug === slug)?.label ?? slug}
+                onClose={() => setOpen(undefined)}
+                onGo={r.todo ? undefined : () => props.onGo(r.step)}
+              />
+            ) : null}
+          </Fragment>
+        );
+      })}
+    </div>
+  );
+}
+
+type RailSkipState =
+  | { status: "loading" }
+  | { status: "refused"; reason: string }
+  | {
+      status: "ready";
+      check: Extract<RunSkipMarkCheckView, { ok: true }>;
+      reason: string;
+      error?: string;
+    };
+
+/**
+ * Under a future step of the rail: mark it to be skipped when the run comes to it, with a reason (kept with the run),
+ * where the run goes instead and what later reads the step; or, for a marked step, its reason and Undo.
+ */
+function RailSkipMenu(props: {
+  item: RailItem;
+  at: RailSkip;
+  /** A step's name on the rail, by its slug. */
+  nameOf: (slug: string) => string;
+  onClose: () => void;
+  /** A marked step that has run: open its last attempt. */
+  onGo?: () => void;
+}) {
+  const api = useClient();
+  const { item, at } = props;
+  const slug = item.step.slug;
+  const [state, setState] = useState<RailSkipState>({ status: "loading" });
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (item.skipMark !== undefined) return;
+    let on = true;
+    api
+      .skipMarkCheck(at.runId, slug, at.project)
+      .then((check) => {
+        if (!on) return;
+        setState(
+          check.ok
+            ? { status: "ready", check, reason: "" }
+            : { status: "refused", reason: check.reason },
+        );
+      })
+      .catch((e: Error) => on && setState({ status: "refused", reason: e.message }));
+    return () => {
+      on = false;
+    };
+  }, [api, at.runId, at.project, slug, item.skipMark]);
+  const undo = async () => {
+    setBusy(true);
+    try {
+      const result = await api.clearSkipMark(at.runId, slug, at.project);
+      if (result.status === "refused") at.notify(result.reason, false);
+      else {
+        at.notify(`${item.label} will run`, true);
+        props.onClose();
+        at.onChanged();
+      }
+    } catch (e) {
+      at.notify((e as Error).message, false);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const mark = async (ready: Extract<RailSkipState, { status: "ready" }>) => {
+    setBusy(true);
+    try {
+      const result = await api.skip(at.runId, ready.check.flow, ready.reason.trim(), at.project);
+      if (result.status === "refused") {
+        setState({ ...ready, error: result.reason });
+        return;
+      }
+      at.notify(`${item.label} will be skipped`, true);
+      props.onClose();
+      at.onChanged();
+    } catch (e) {
+      setState({ ...ready, error: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (item.skipMark !== undefined) {
+    return (
+      <div class="tf-skip tf-rail-skip" id="tf-rail-skip">
+        <div class="tf-pin-top">
+          <b>Will skip {item.label}</b>
+        </div>
+        <div class="tf-pin-why">{item.skipMark}</div>
+        <div class="tf-pin-acts">
+          <button type="button" class="ws-btn" disabled={busy} onClick={props.onClose}>
+            Close
+          </button>
+          {props.onGo !== undefined ? (
+            <button type="button" class="ws-btn" disabled={busy} onClick={props.onGo}>
+              Open step
+            </button>
+          ) : null}
+          <button
+            type="button"
+            class="ws-btn primary"
+            id="tf-rail-skip-undo"
+            disabled={busy}
+            onClick={() => void undo()}
+          >
+            Undo
+          </button>
+        </div>
+      </div>
+    );
+  }
+  if (state.status === "loading") {
+    return (
+      <div class="tf-skip tf-rail-skip" id="tf-rail-skip">
+        <span class="ws-faint tf-small">Checking…</span>
+      </div>
+    );
+  }
+  if (state.status === "refused") {
+    return (
+      <div class="tf-skip tf-rail-skip" id="tf-rail-skip">
+        <div class="tf-pin-why tf-bad" id="tf-rail-skip-refused">
+          Can't skip: {state.reason}
+        </div>
+        <div class="tf-pin-acts">
+          <button type="button" class="ws-btn" onClick={props.onClose}>
+            Close
+          </button>
+          {props.onGo !== undefined ? (
+            <button type="button" class="ws-btn" onClick={props.onGo}>
+              Open step
+            </button>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
+  const { check, reason, error } = state;
+  return (
+    <div class="tf-skip tf-rail-skip" id="tf-rail-skip">
+      <div class="tf-pin-top">
+        <b>Skip {item.label}</b>
+      </div>
+      <label class="tf-pin-label" for="tf-rail-skip-reason">
+        Reason (saved to history)
+      </label>
+      <textarea
+        id="tf-rail-skip-reason"
+        class="tf-pin-text"
+        rows={2}
+        value={reason}
+        placeholder="One-line fix"
+        {...PLAIN_TEXT}
+        onInput={(e) => setState({ ...state, reason: (e.target as HTMLTextAreaElement).value })}
+      />
+      <div class="tf-pin-why">
+        Goes straight to {props.nameOf(check.next)}. Undo any time before it starts.
+      </div>
+      {check.readers.length > 0 ? (
+        <ul class="tf-pin-why tf-pin-q tf-skip-warn" id="tf-rail-skip-readers">
+          {check.readers.map((r) => (
+            <li key={r.node}>
+              {r.node} reads {r.reads.join(", ")}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {error ? <div class="tf-pin-why tf-bad">{error}</div> : null}
+      <div class="tf-pin-acts">
+        <button type="button" class="ws-btn" disabled={busy} onClick={props.onClose}>
+          Cancel
+        </button>
+        {props.onGo !== undefined ? (
+          // A step that ran before: its last attempt is still a click away.
+          <button type="button" class="ws-btn" disabled={busy} onClick={props.onGo}>
+            Open step
+          </button>
+        ) : null}
         <button
           type="button"
-          key={r.key}
-          class={`tf-ri${r.current ? " cur" : ""}${r.todo ? " todo" : ""}`}
-          data-go={r.key}
-          disabled={r.todo}
-          onClick={() => props.onGo(r.step)}
+          class="ws-btn primary"
+          id="tf-rail-skip-go"
+          disabled={busy || reason.trim() === ""}
+          title={reason.trim() === "" ? "Say why first" : undefined}
+          onClick={() => void mark(state)}
         >
-          <span class={`tf-st ${r.step.status === "rejected" ? "failed" : r.step.status}`}>
-            {statusMark(r.step)}
-          </span>
-          <span class="n">
-            {r.label}
-            {r.attempt !== undefined ? <small> · {r.attempt}</small> : null}
-          </span>
-          <span class="m">{r.meta}</span>
+          Skip step
         </button>
-      ))}
+      </div>
     </div>
   );
 }
 
 type Canceling =
   | { step: "reason"; reason: string }
-  | { step: "confirm"; reason: string; flow: number; task: string | null };
+  | {
+      step: "confirm";
+      reason: string;
+      flow: number;
+      task: string | null;
+      /** The task is closed in its tracker already; absent when the tracker could not be asked. */
+      taskClosed?: boolean;
+    };
+
+/**
+ * Whether the task of a live run was closed in its tracker while the run goes on (F21 of the GitHub e2e): read again
+ * with the run's steps. `undefined` while unknown, or when the run has no task.
+ */
+function useTaskClosed(
+  project: string,
+  taskKey: string | undefined,
+  live: boolean,
+  tick: string,
+): boolean | undefined {
+  const api = useClient();
+  const [closed, setClosed] = useState<{ key: string; closed: boolean }>();
+  useEffect(() => {
+    if (taskKey === undefined || !live) return;
+    let on = true;
+    api
+      .task(taskKey, project)
+      .then((slot) => {
+        if (on && slot.status === "ready") {
+          setClosed({ key: taskKey, closed: slot.card.state === "done" });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      on = false;
+    };
+  }, [project, taskKey, live, tick]);
+  return closed !== undefined && closed.key === taskKey && live ? closed.closed : undefined;
+}
+
+/** Said over a run that still goes on whose task was closed in its tracker: nothing is canceled on its own (F21). */
+function TaskClosedNote(props: { taskKey: string }) {
+  return (
+    <p class="tf-small tf-closed" id="tf-task-closed">
+      Task {props.taskKey} was closed in its tracker while this run goes on. The run keeps its
+      place; cancel it if the work is no longer needed.
+    </p>
+  );
+}
 
 /** Cancelling the run, in the panel: the reason first, checked, then a second press ends the run. */
 function CancelFlow(props: {
@@ -1562,8 +2135,16 @@ function CancelFlow(props: {
               onClick={() =>
                 void act(async () => {
                   const reason = state.reason.trim();
-                  const { flow, task } = await api.checkCancel(props.runId, reason, props.project);
-                  props.set({ step: "confirm", reason, flow, task });
+                  const checked = await api.checkCancel(props.runId, reason, props.project);
+                  props.set({
+                    step: "confirm",
+                    reason,
+                    flow: checked.flow,
+                    task: checked.task,
+                    ...(checked.task_closed === undefined
+                      ? {}
+                      : { taskClosed: checked.task_closed }),
+                  });
                 })
               }
             >
@@ -1575,7 +2156,11 @@ function CancelFlow(props: {
         <>
           <p class="tf-small">
             The run ends for good and its agents stop; the worktree and the branch stay.
-            {state.task ? ` Task ${state.task} stays open.` : ""}
+            {state.task
+              ? state.taskClosed === true
+                ? ` Task ${state.task} is closed in its tracker already, and stays closed.`
+                : ` Task ${state.task} stays open.`
+              : ""}
           </p>
           <div class="tf-pin-acts">
             <button type="button" class="ws-btn" onClick={() => props.set(undefined)}>
@@ -1600,6 +2185,89 @@ function CancelFlow(props: {
         </>
       )}
     </div>
+  );
+}
+
+/**
+ * Stop agent (F24): the run's agent is stopped and the run stays open with its task, as on the run's old screen: the
+ * node asks first (`confirm`), and the person says yes here before anything stops.
+ */
+function StopAgent(props: { project: string; runId: string; allowed: boolean; notify: Notify }) {
+  const api = useClient();
+  const [flow, setFlow] = useState<number | undefined>();
+  const [busy, setBusy] = useState(false);
+  const act = async (step: () => Promise<void>) => {
+    setBusy(true);
+    try {
+      await step();
+    } catch (e) {
+      setFlow(undefined);
+      props.notify((e as Error).message, false);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const ask = () =>
+    act(async () => {
+      const r = await api.stopAgent(props.runId, undefined, props.project);
+      if (r.step === "confirm") setFlow(r.flow);
+      else {
+        if (r.result.status === "stopped") agentChanged(props.runId);
+        props.notify(
+          r.result.status === "stopped" ? "Agent stopped" : r.result.reason,
+          r.result.status === "stopped",
+        );
+      }
+    });
+  const confirm = () =>
+    act(async () => {
+      if (flow === undefined) return;
+      const r = await api.stopAgent(props.runId, flow, props.project);
+      setFlow(undefined);
+      if (r.step === "done") {
+        const { result } = r;
+        if (result.status === "stopped") agentChanged(props.runId);
+        props.notify(
+          result.status === "stopped" ? `${result.agent} stopped. ${result.note}` : result.reason,
+          result.status === "stopped",
+        );
+      }
+    });
+  return (
+    <>
+      <button
+        type="button"
+        class="ws-btn"
+        id="tf-stop-agent"
+        disabled={busy || !props.allowed || flow !== undefined}
+        title="Stop the run's agent; the run stays open with its task"
+        onClick={() => void ask()}
+      >
+        Stop agent
+      </button>
+      {flow === undefined ? null : (
+        <div class="tf-cancel" id="tf-stop-agent-confirm">
+          <p class="tf-small">
+            Stop the agent? The run stays open with its task; nothing is cancelled. A terminal
+            attached to the agent is closed with it. The daemon does not start the agent again.
+          </p>
+          <div class="tf-pin-acts">
+            <button type="button" class="ws-btn" onClick={() => setFlow(undefined)}>
+              Keep it
+            </button>
+            <button
+              type="button"
+              class="ws-btn danger"
+              id="tf-stop-agent-yes"
+              disabled={busy}
+              onClick={() => void confirm()}
+            >
+              Stop agent
+            </button>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -1739,11 +2407,14 @@ export function RunPanel(props: {
   );
   const [tech] = useTech();
   const [canceling, setCanceling] = useState<Canceling | undefined>();
+  const [intervening, setIntervening] = useState(false);
   const rail = useMemo(() => (run ? railOf(run, now) : []), [run, now]);
   const detail = useDetail(project, runId, stepsKey);
   const changes = useMemo(() => runChangesOf(detail), [detail]);
   const arts = useMemo(() => (run ? artifactsOf(run) : []), [run]);
   const time = useMemo(() => (run ? timeOf(run, now) : undefined), [run, now]);
+  const pv = useRunViews(runId, project, run === undefined ? undefined : live);
+  const taskClosed = useTaskClosed(project, run?.taskKey ?? session?.taskKey, live, stepsKey);
 
   if (!run || !time) {
     return (
@@ -1768,6 +2439,24 @@ export function RunPanel(props: {
   const notHere = here ? undefined : `Open the project ${project} to act on this run`;
   const holdable = here && me.canStopRun === true && session?.stopAfterStep === undefined && live;
   const cancelable = here && me.canCancel && live;
+  // An agent's step at work: the one a person may intervene in when its instruction forbids what they ask (TASK-S8RK).
+  const atWork = run.steps.filter(
+    (s) => s.status === "running" && s.holder !== null && s.holder.kind !== "human",
+  );
+  const workStep = atWork.length === 1 ? atWork[0] : undefined;
+  const intervenable =
+    here &&
+    me.canIntervene === true &&
+    live &&
+    session?.intervention === undefined &&
+    workStep !== undefined;
+  // The agent is at work (or starting): it can be stopped, and Restart agent brings it back (F24).
+  const stoppable =
+    here &&
+    me.canStopAgent &&
+    live &&
+    agent !== undefined &&
+    (agent.state === "running" || agent.state === "starting");
 
   return (
     <div class="tf-panel" id="tf-panel" data-run={runId} data-state={state.word}>
@@ -1779,10 +2468,21 @@ export function RunPanel(props: {
         <span class="ws-sp" />
         <span class="ws-faint">{spanText(time.totalMs)}</span>
       </div>
+      {/* With the feed open beside it, the feed says it over the gate: once is enough. */}
+      {taskClosed === true && !props.feedOpen && (run.taskKey ?? session?.taskKey) !== undefined ? (
+        <TaskClosedNote taskKey={(run.taskKey ?? session?.taskKey) as string} />
+      ) : null}
       <section class="tf-sec">
         <h3>Steps</h3>
-        <Rail items={rail} onGo={go} />
+        <Rail
+          items={rail}
+          onGo={go}
+          {...(here && me.canMarkSkip === true && live
+            ? { skip: { project, runId, notify: data.notify, onChanged: reload } }
+            : {})}
+        />
       </section>
+      <RunPanelViews views={pv.views} {...(pv.error === undefined ? {} : { error: pv.error })} />
       <section class="tf-sec">
         <h3>Changes</h3>
         <ChangedFiles at={{ project, runId }} changes={changes} id="tf-files" />
@@ -1836,6 +2536,18 @@ export function RunPanel(props: {
               </span>
             </>
           ) : null}
+          {live && agent?.outdated !== undefined ? (
+            <>
+              <span>Kodel</span>
+              <span
+                id="tf-agent-outdated"
+                title="The agent goes on with the kodel it was started with"
+              >
+                <span class="tf-mono">{agent.outdated}</span>, not this node's. Stop and restart the
+                agent to use this node's.
+              </span>
+            </>
+          ) : null}
           {run.startedAt ? (
             <>
               <span>Started</span>
@@ -1871,6 +2583,32 @@ export function RunPanel(props: {
                   marked={session?.stopAfterStep !== undefined}
                   notify={data.notify}
                 />
+                {me.canIntervene === true ? (
+                  <button
+                    type="button"
+                    class="ws-btn"
+                    id="tf-intervene-open"
+                    disabled={!intervenable || intervening}
+                    title={
+                      session?.intervention !== undefined
+                        ? "An intervention is open: resume the step first"
+                        : workStep === undefined
+                          ? "Only an agent's step at work can be intervened in"
+                          : "Let the agent do what its step forbids, then go back to it"
+                    }
+                    onClick={() => setIntervening(true)}
+                  >
+                    Intervene
+                  </button>
+                ) : null}
+                {agent !== undefined && me.canStopAgent ? (
+                  <StopAgent
+                    project={project}
+                    runId={runId}
+                    allowed={stoppable}
+                    notify={data.notify}
+                  />
+                ) : null}
                 <button
                   type="button"
                   class="ws-btn danger"
@@ -1900,6 +2638,20 @@ export function RunPanel(props: {
               }}
             />
           ) : null}
+          {intervening && intervenable && workStep !== undefined ? (
+            <InterveneFlow
+              project={project}
+              runId={runId}
+              node={workStep.slug}
+              stepName={workStep.name || workStep.slug}
+              notify={data.notify}
+              onClose={() => setIntervening(false)}
+              onDone={() => {
+                setIntervening(false);
+                if (!api.canStream) reload();
+              }}
+            />
+          ) : null}
         </section>
       ) : null}
     </div>
@@ -1908,7 +2660,7 @@ export function RunPanel(props: {
 
 /** The words on the bar of a run's window, after "Run": the run's title, or its pipeline. */
 export function runWindowTitle(session: Session | undefined, id: string): string {
-  return session?.title ?? session?.pipeline ?? id;
+  return (session === undefined ? undefined : runTitleOf(session)) ?? id;
 }
 
 // The screen.
@@ -1932,8 +2684,21 @@ export function TaskFeedScreen(props: {
   const api = useClient();
   const { project, runId, data } = props;
   const { me, now } = data;
-  const { load, run, start, view, reload, live, stepsKey, agent, session, gate, stopped } =
-    useRunState(project, runId, data);
+  const {
+    load,
+    run,
+    start,
+    view,
+    reload,
+    live,
+    stepsKey,
+    agent,
+    session,
+    gate,
+    stopped,
+    turning,
+    turnsDone,
+  } = useRunState(project, runId, data);
   // The run stopped and waits for the person to go on (a step that failed too often, a stop asked for): Resume.
   const pause = session?.decisions?.find((d) => d.kind === "pause");
   // A step asks the person a question (TASK-F8Y4): answered here, and the step goes on from the answer.
@@ -1941,8 +2706,49 @@ export function TaskFeedScreen(props: {
   // What the agent records at the gate while it waits is read again as soon as its call is done, and so is the list
   // after the person took a recorded comment out.
   const [commentsTick, setCommentsTick] = useState(0);
-  const detail = useDetail(project, runId, `${stepsKey}|${reportsKey(view)}|${commentsTick}`);
+  const detail = useDetail(
+    project,
+    runId,
+    `${stepsKey}|${reportsKey(view)}|${commentsTick}|${turnsDone}`,
+  );
+  // What became outdated at the gate (TASK-S8RK): shown once the agent's turn ended, until the person dismisses it.
+  const [dismissed, setDismissed] = useState<string | undefined>();
+  const outdatedKey = outdatedKeyOf(detail);
+  // A dismissal holds for what the person saw: another turn of the agent at the gate shows the pin again.
+  const pinKey = outdatedKey === undefined ? undefined : `${outdatedKey}|t${turnsDone}`;
+  // The run's checks by their ids, named for a person in the pins and confirmations (TASK-S8RK).
+  const titles = useMemo(() => checkTitlesOf(run?.steps ?? []), [run]);
+  // A re-run at the gate (TASK-S8RK, step 3): started from the pin, followed there until it ends.
+  const [rerunBusy, setRerunBusy] = useState(false);
+  const rerunning = detail?.kind === "gate" && detail.rerun?.running === true;
+  useEffect(() => {
+    if (!rerunning) return;
+    const timer = setInterval(() => setCommentsTick((t) => t + 1), RERUN_POLL_MS);
+    return () => clearInterval(timer);
+  }, [rerunning]);
+  const startRerun = async (picks: RerunPick[]) => {
+    if (detail?.kind !== "gate" || picks.length === 0) return;
+    setRerunBusy(true);
+    try {
+      const checked = await api.rerunCheck(runId, { node: detail.node, items: picks }, project);
+      if (!checked.result.ok) {
+        data.notify(checked.result.message, false);
+        return;
+      }
+      const done = await api.rerun(runId, checked.flow, project);
+      if (!done.ok) data.notify(done.message, false);
+    } catch (error) {
+      data.notify(error instanceof Error ? error.message : String(error), false);
+    } finally {
+      setRerunBusy(false);
+      setCommentsTick((t) => t + 1);
+    }
+  };
   const known = useMemo(() => (run ? artifactsOf(run) : []), [run]);
+  // The run's pull requests, named in the head: the person sees their state without opening the panel.
+  const pv = useRunViews(runId, project, run === undefined ? undefined : live);
+  const closedKey = run?.taskKey ?? session?.taskKey;
+  const taskClosed = useTaskClosed(project, closedKey, live, stepsKey);
 
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [tech, setTech] = useTech();
@@ -1984,6 +2790,7 @@ export function TaskFeedScreen(props: {
           { slug: gateStep.slug, attempt: gateStep.attempt },
           run,
           changes?.files,
+          changes,
         )
       : undefined;
     return {
@@ -1997,6 +2804,12 @@ export function TaskFeedScreen(props: {
         ? { head: detail.head }
         : {}),
       ...(detail?.code === undefined ? {} : { code: detail.code }),
+      ...(detail?.overrides === undefined ? {} : { overrides: detail.overrides }),
+      ...(detail?.kind === "gate" &&
+      detail.node === gateStep.slug &&
+      detail.changedAfterChecks.length > 0
+        ? { changedAfterChecks: detail.changedAfterChecks }
+        : {}),
     };
   }, [run, view, gateCard, detail, windows, changes, gateComments, known]);
   const attemptFiles = useMemo(
@@ -2113,7 +2926,8 @@ export function TaskFeedScreen(props: {
     }
   };
 
-  const title = session?.title ?? run?.pipelineName ?? runId;
+  const title =
+    (session === undefined ? undefined : runTitleOf(session)) ?? run?.pipelineName ?? runId;
   const taskKey = run?.taskKey ?? session?.taskKey;
   const sub = [run?.pipelineName ?? session?.pipeline, agent?.engine].filter(Boolean).join(" · ");
   // The run keeps the version it started with; the link opens the pipeline as it is now.
@@ -2124,6 +2938,7 @@ export function TaskFeedScreen(props: {
         {title}
       </h1>
       {taskKey ? <span class="tf-key">{taskKey}</span> : null}
+      <PullRequestChips views={pv.views} />
       <span class="ws-sp" />
       {sub ? (
         <span class="ws-faint tf-small tf-sub" title={sub}>
@@ -2186,225 +3001,295 @@ export function TaskFeedScreen(props: {
   const cancelable = me.canCancel && live;
 
   return (
-    <div
-      class={`ws-view tf${tech ? " tech-on" : ""}`}
-      id="ws-task-feed"
-      data-run={runId}
-      data-state={state.word}
-    >
-      {head}
-      {where}
+    <CheckTitles.Provider value={titles}>
       <div
-        class="tf-feed"
-        id="tf-feed"
-        ref={feedBox}
-        onScroll={(e) => {
-          const b = e.currentTarget as HTMLDivElement;
-          pinned.current = b.scrollHeight - b.scrollTop - b.clientHeight < 40;
-          if (pinned.current) setBehind(false);
-        }}
+        class={`ws-view tf${tech ? " tech-on" : ""}`}
+        id="ws-task-feed"
+        data-run={runId}
+        data-state={state.word}
       >
-        <div class="tf-col" ref={column}>
-          {/* How the run's workspace was prepared (TASK-8K3T): the first card. */}
-          <WorkspacePrepCard project={project} runId={runId} />
-          {items.length === 0 ? <p class="ws-faint">Nothing yet.</p> : null}
-          {items.map((item) => {
-            if (item.kind === "system") {
-              return (
-                <div key={item.line.id} class="tf-sys">
-                  <span>
-                    {item.line.text}
-                    {clockOf(item.line.at) ? ` · ${clockOf(item.line.at)}` : ""}
-                    {tech && item.line.id.startsWith("sys:start:") ? (
-                      <span class="tf-tech">
-                        {" "}
-                        {[run.runId, agent?.name, agent ? "worker: sdk" : ""]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </span>
-                    ) : null}
-                  </span>
-                </div>
-              );
-            }
-            if (item.kind === "ask") {
-              return (
-                <div key="ask" class="tf-msg you tf-ask" id="tf-ask">
-                  {item.ask.key ? <span class="tf-key">{item.ask.key}</span> : null}
-                  <b>{item.ask.title}</b>
-                  {item.ask.body ? <Markdown text={item.ask.body} /> : null}
-                </div>
-              );
-            }
-            if (item.kind === "entry") {
-              return <EntryLine key={item.entry.id} entry={item.entry} view={view} tech={tech} />;
-            }
-            const { card } = item;
-            const id = card.entry.id;
-            return (
-              <CardView
-                key={id}
-                card={card}
-                log={item.log}
-                view={view}
-                open={isOpen(card.step, id)}
-                onToggle={() =>
-                  setToggled((old) =>
-                    new Map(old).set(id, !(old.get(id) ?? openByDefault(card.step, stopped, gate))),
-                  )
-                }
-                now={now}
-                tech={tech}
-                stopped={stopped}
-                agent={agent}
-                project={project}
-                look={id === gateCard ? look : undefined}
-                tests={id === gateCard ? tests : undefined}
-                files={attemptFiles.get(id)}
-                known={known}
-                asking={
-                  question !== undefined &&
-                  question.node === card.step.slug &&
-                  question.attempt === card.step.attempt
-                }
-                refOf={(el) => {
-                  if (el) cards.current.set(id, el);
-                  else cards.current.delete(id);
-                }}
-              />
-            );
-          })}
-          {view.queued.map((q) => (
-            <div key={q.id} class="tf-msg you queued" title="Waits for the end of the turn">
-              {q.text}
-            </div>
-          ))}
-        </div>
-      </div>
-      {behind ? (
-        <div class="tf-follow-at">
-          <button type="button" class="tf-follow" id="tf-follow" onClick={follow}>
-            ↓ Latest
-          </button>
-        </div>
-      ) : null}
-      <div class="ws-composer tf-dock">
-        <div class="ws-comp">
-          {session?.need === "hand_edit" ? (
-            <HandEditPin
-              project={project}
-              runId={runId}
-              prompt={session.prompt}
-              canAck={me.canDecide && me.canAck === true}
-              notify={data.notify}
-              onAccepted={reload}
-            />
-          ) : question ? (
-            <QuestionPin
-              key={question.id}
-              project={project}
-              runId={runId}
-              question={question}
-              canDecide={me.canDecide}
-              notify={data.notify}
-              onAnswered={reload}
-            />
-          ) : pause ? (
-            <PausePin
-              project={project}
-              runId={runId}
-              pause={pause}
-              canDecide={me.canDecide}
-              notify={data.notify}
-              onResumed={reload}
-            />
-          ) : gate && ref && draftKey ? (
-            <GatePin
-              key={draftKey}
-              project={project}
-              runId={runId}
-              gate={gate}
-              decision={ref}
-              draftKey={draftKey}
-              comments={gateComments}
-              onOpen={(c) => openComment(project, runId, c, look?.files, look?.artifactsSince)}
-              canDecide={me.canDecide}
-              notify={data.notify}
-              onDecided={reload}
-              onCommentsChanged={() => setCommentsTick((t) => t + 1)}
-              head={look?.head}
-              shown={
-                gateStep !== undefined &&
-                detail?.kind === "gate" &&
-                detail.node === gateStep.slug &&
-                detail.attempt === gateStep.attempt
+        {head}
+        {where}
+        <div
+          class="tf-feed"
+          id="tf-feed"
+          ref={feedBox}
+          onScroll={(e) => {
+            const b = e.currentTarget as HTMLDivElement;
+            pinned.current = b.scrollHeight - b.scrollTop - b.clientHeight < 40;
+            if (pinned.current) setBehind(false);
+          }}
+        >
+          <div class="tf-col" ref={column}>
+            {/* How the run's workspace was prepared (TASK-8K3T): the first card. */}
+            <WorkspacePrepCard project={project} runId={runId} />
+            {items.length === 0 ? <p class="ws-faint">Nothing yet.</p> : null}
+            {items.map((item) => {
+              if (item.kind === "system") {
+                return (
+                  <div key={item.line.id} class="tf-sys">
+                    <span>
+                      {item.line.text}
+                      {clockOf(item.line.at) ? ` · ${clockOf(item.line.at)}` : ""}
+                      {tech && item.line.id.startsWith("sys:start:") ? (
+                        <span class="tf-tech">
+                          {" "}
+                          {[run.runId, agent?.name, agent ? "worker: sdk" : ""]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </span>
+                      ) : null}
+                    </span>
+                  </div>
+                );
               }
-            />
-          ) : stopped && agent ? (
-            <AgentPin
-              step={stopped}
-              agent={agent}
-              canCancel={cancelable && canceling === undefined}
-              onCancel={() => setCanceling({ step: "reason", reason: "" })}
-            >
-              {canceling ? (
-                <CancelFlow
+              if (item.kind === "ask") {
+                return (
+                  <div key="ask" class="tf-msg you tf-ask" id="tf-ask">
+                    {item.ask.key ? <span class="tf-key">{item.ask.key}</span> : null}
+                    <b>{item.ask.title}</b>
+                    {item.ask.body ? <Markdown text={item.ask.body} /> : null}
+                  </div>
+                );
+              }
+              if (item.kind === "entry") {
+                return <EntryLine key={item.entry.id} entry={item.entry} view={view} tech={tech} />;
+              }
+              const { card } = item;
+              const id = card.entry.id;
+              return (
+                <CardView
+                  key={id}
+                  card={card}
+                  log={item.log}
+                  view={view}
+                  open={isOpen(card.step, id)}
+                  onToggle={() =>
+                    setToggled((old) =>
+                      new Map(old).set(
+                        id,
+                        !(old.get(id) ?? openByDefault(card.step, stopped, gate)),
+                      ),
+                    )
+                  }
+                  now={now}
+                  tech={tech}
+                  stopped={stopped}
+                  agent={agent}
                   project={project}
-                  runId={runId}
-                  state={canceling}
-                  set={setCanceling}
-                  notify={data.notify}
-                  onDone={() => {
-                    if (!api.canStream) reload();
+                  look={id === gateCard ? look : undefined}
+                  tests={id === gateCard ? tests : undefined}
+                  files={attemptFiles.get(id)}
+                  known={known}
+                  asking={
+                    question !== undefined &&
+                    question.node === card.step.slug &&
+                    question.attempt === card.step.attempt
+                  }
+                  refOf={(el) => {
+                    if (el) cards.current.set(id, el);
+                    else cards.current.delete(id);
                   }}
                 />
-              ) : null}
-            </AgentPin>
-          ) : idle ? (
-            <IdlePin
-              step={idle}
-              reason={run ? stopReasonOf(cardLog(run, view, idle), view.bodies) : undefined}
+              );
+            })}
+            {view.queued.map((q) => (
+              <div key={q.id} class="tf-msg you queued" title="Waits for the end of the turn">
+                {q.text}
+              </div>
+            ))}
+          </div>
+        </div>
+        {behind ? (
+          <div class="tf-follow-at">
+            <button type="button" class="tf-follow" id="tf-follow" onClick={follow}>
+              ↓ Latest
+            </button>
+          </div>
+        ) : null}
+        <div class="ws-composer tf-dock">
+          <div class="ws-comp">
+            {taskClosed === true && closedKey !== undefined ? (
+              <TaskClosedNote taskKey={closedKey} />
+            ) : null}
+            {session?.need === "hand_edit" ? (
+              <HandEditPin
+                project={project}
+                runId={runId}
+                prompt={session.prompt}
+                canAck={me.canDecide && me.canAck === true}
+                notify={data.notify}
+                onAccepted={reload}
+              />
+            ) : question ? (
+              <QuestionPin
+                key={question.id}
+                project={project}
+                runId={runId}
+                question={question}
+                canDecide={me.canDecide}
+                notify={data.notify}
+                onAnswered={reload}
+              />
+            ) : session?.intervention !== undefined ? (
+              <InterventionPin
+                project={project}
+                runId={runId}
+                intervention={session.intervention}
+                stepName={
+                  run?.steps.find((s) => s.slug === session.intervention?.node)?.name ||
+                  session.intervention.node
+                }
+                canResume={me.canIntervene === true}
+                notify={data.notify}
+                onResumed={reload}
+              />
+            ) : pause ? (
+              <PausePin
+                project={project}
+                runId={runId}
+                pause={pause}
+                canDecide={me.canDecide}
+                canOverride={me.canOverride === true}
+                canSkip={me.canSkip === true}
+                notify={data.notify}
+                onResumed={reload}
+              />
+            ) : gate && ref && draftKey ? (
+              <>
+                {detail?.kind === "gate" &&
+                detail.node === gate.slug &&
+                (rerunning || (pinKey !== undefined && pinKey !== dismissed && !turning)) ? (
+                  <OutdatedChecksPin
+                    detail={detail}
+                    onDismiss={() => setDismissed(pinKey)}
+                    busy={rerunBusy}
+                    {...(me.canDecide ? { onRerun: (p: RerunPick[]) => void startRerun(p) } : {})}
+                    {...(me.canDecide && me.canOverride === true
+                      ? {
+                          override: {
+                            project,
+                            runId,
+                            notify: data.notify,
+                            // The pin and "Overrides · N" are read from the gate's detail: read it again.
+                            onDone: () => {
+                              reload();
+                              setCommentsTick((t) => t + 1);
+                            },
+                          },
+                        }
+                      : {})}
+                  />
+                ) : null}
+                <GatePin
+                  key={draftKey}
+                  project={project}
+                  runId={runId}
+                  gate={gate}
+                  decision={ref}
+                  draftKey={draftKey}
+                  comments={gateComments}
+                  onOpen={(c) => openComment(project, runId, c, look?.files, look?.artifactsSince)}
+                  canDecide={me.canDecide}
+                  notify={data.notify}
+                  onDecided={reload}
+                  onCommentsChanged={() => setCommentsTick((t) => t + 1)}
+                  head={look?.head}
+                  {...(detail?.kind === "gate" && detail.node === gate.slug
+                    ? { outdated: detail.outdated?.length ?? 0 }
+                    : {})}
+                  rerunning={rerunning || rerunBusy}
+                  onRerunFirst={
+                    me.canDecide && defaultRerun(detail).length > 0
+                      ? () => void startRerun(defaultRerun(detail))
+                      : undefined
+                  }
+                  shown={
+                    gateStep !== undefined &&
+                    detail?.kind === "gate" &&
+                    detail.node === gateStep.slug &&
+                    detail.attempt === gateStep.attempt
+                  }
+                />
+              </>
+            ) : stopped && agent ? (
+              <AgentPin
+                step={stopped}
+                agent={agent}
+                canCancel={cancelable && canceling === undefined}
+                onCancel={() => setCanceling({ step: "reason", reason: "" })}
+                {...(data.me?.canRestartAgent === true
+                  ? { restart: { runId, project, notify: data.notify } }
+                  : {})}
+              >
+                {canceling ? (
+                  <CancelFlow
+                    project={project}
+                    runId={runId}
+                    state={canceling}
+                    set={setCanceling}
+                    notify={data.notify}
+                    onDone={() => {
+                      if (!api.canStream) reload();
+                    }}
+                  />
+                ) : null}
+              </AgentPin>
+            ) : idle ? (
+              // What waits for the person comes first; the panel still says which kodel the agent runs.
+              <IdlePin
+                step={idle}
+                reason={run ? stopReasonOf(cardLog(run, view, idle), view.bodies) : undefined}
+              />
+            ) : agentLive && agent?.outdated !== undefined ? (
+              <OutdatedPin
+                project={project}
+                runId={runId}
+                build={agent.outdated}
+                canStop={me.canStopAgent === true}
+                notify={data.notify}
+              />
+            ) : null}
+            <PromptBox
+              id="tf-text"
+              sendId="tf-send"
+              field={field}
+              boxClass={`tf-cbox${atGate ? " gate" : ""}`}
+              rows={1}
+              value={text}
+              onInput={setText}
+              onSend={() => void send()}
+              canSend={canSend}
+              disabled={!(atGate || agentLive) || !me.canChat}
+              placeholder={
+                !live
+                  ? "The run is over."
+                  : !me.canChat
+                    ? "This device may not write to the agent."
+                    : atGate
+                      ? "Answer the agent or ask about this step"
+                      : !agentLive
+                        ? "No agent works this run now."
+                        : idle
+                          ? "Tell the agent what to do next…"
+                          : "Message the agent…"
+              }
+              label={atGate ? "Question to the run's agent" : "Message to the run's agent"}
+              sendLabel={atGate ? "Ask" : "Send"}
+              hintId="tf-text-hint"
+              hint={
+                atGate
+                  ? "The agent answers here and records your answers as comments; the gate waits for your decision."
+                  : idle
+                    ? "It wakes the agent: it goes on from what you write."
+                    : agentLive
+                      ? "It reaches the agent at the end of its turn."
+                      : ""
+              }
             />
-          ) : null}
-          <PromptBox
-            id="tf-text"
-            sendId="tf-send"
-            field={field}
-            boxClass={`tf-cbox${atGate ? " gate" : ""}`}
-            rows={1}
-            value={text}
-            onInput={setText}
-            onSend={() => void send()}
-            canSend={canSend}
-            disabled={!(atGate || agentLive) || !me.canChat}
-            placeholder={
-              !live
-                ? "The run is over."
-                : !me.canChat
-                  ? "This device may not write to the agent."
-                  : atGate
-                    ? "Answer the agent or ask about this step"
-                    : !agentLive
-                      ? "No agent works this run now."
-                      : idle
-                        ? "Tell the agent what to do next…"
-                        : "Message the agent…"
-            }
-            label={atGate ? "Question to the run's agent" : "Message to the run's agent"}
-            sendLabel={atGate ? "Ask" : "Send"}
-            hintId="tf-text-hint"
-            hint={
-              atGate
-                ? "The agent answers here and records your answers as comments; the gate waits for your decision."
-                : idle
-                  ? "It wakes the agent: it goes on from what you write."
-                  : agentLive
-                    ? "It reaches the agent at the end of its turn."
-                    : ""
-            }
-          />
+          </div>
         </div>
       </div>
-    </div>
+    </CheckTitles.Provider>
   );
 }

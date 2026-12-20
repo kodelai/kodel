@@ -54,8 +54,7 @@ export class TrustGuard {
     if (this.lost !== undefined) throw this.lost;
     if (await this.store.stillTrusted(this.project, this.plugin, this.record)) return;
     hooks.stop();
-    const now = await this.store.readTrust(this.project, this.plugin).catch(() => undefined);
-    if (now === undefined) {
+    if (!(await this.store.trustThere(this.project, this.plugin, this.record))) {
       this.lost = this.refused();
       this.halt();
       throw this.lost;

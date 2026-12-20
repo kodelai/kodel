@@ -115,6 +115,25 @@ export function holdTask(
   };
 }
 
+/**
+ * Holds a task whose run's pull requests were all closed without a merge (`pr_closed`, F25 of the GitHub e2e), unless a
+ * person or a manager said otherwise of it: their entry in the Queue, their pin and their hold stay as they are.
+ */
+export function holdTurnedDown(
+  record: QueueRecord,
+  key: string,
+  hold: { run: string; at: number },
+): QueueRecord {
+  if (record.pins.includes(key)) return record;
+  if (record.entries.some((e) => e.key === key && (e.by === "person" || e.by === "manager"))) {
+    return record;
+  }
+  const held = record.hold.find((h) => h.key === key);
+  if (held !== undefined && (held.why === "person" || held.why === "manager")) return record;
+  if (held?.why === "pr_closed" && held.run === hold.run) return record;
+  return holdTask(record, key, { why: "pr_closed", run: hold.run, at: hold.at });
+}
+
 /** Applies a person's or a manager's operation to some tasks. */
 export function applyQueueOp(
   record: QueueRecord,

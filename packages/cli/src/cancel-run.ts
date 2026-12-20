@@ -14,7 +14,7 @@
 import type { CancelAnswer } from "@kodel-ai/node-client";
 import {
   type AgentDecision,
-  type DecidedVia,
+  type Decider,
   type Decision,
   KodelError,
   MAX_CANCEL_REASON,
@@ -28,7 +28,7 @@ export interface CancelableRun {
   cancel(options: {
     reason?: string;
     byAgent?: AgentDecision;
-    source?: DecidedVia;
+    source?: Decider;
   }): Promise<Decision & { warning?: string }>;
   location(): Promise<{ path: string; branch?: string } | undefined>;
   /** The root of another checkout that made the run, when it is not this one. */
@@ -51,7 +51,7 @@ export interface CancelInput {
   /** The agent cancels on the person's instruction (a manager); absent for a person's own cancel. */
   byAgent?: AgentDecision;
   /** A person over the node's local socket: the journal says so. */
-  source?: DecidedVia;
+  source?: Decider;
 }
 
 export type CancelResult = CancelAnswer | { ok: false; error: KodelError };

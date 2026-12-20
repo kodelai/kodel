@@ -111,6 +111,7 @@ async function main(): Promise<void> {
       forward("run.apply")({ patch, paths, repo: o.repo }),
     push: (o: Json) => forward("run.push")({ repo: o.repo }),
     head: (o: Json) => forward("run.head")({ repo: o.repo }),
+    fetchBase: (o: Json) => forward("run.fetchBase")({ repo: o.repo }),
   };
   const loopback = (url: URL) =>
     url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]";
