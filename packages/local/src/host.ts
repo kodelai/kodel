@@ -4923,12 +4923,16 @@ export class LocalRun {
     }
   }
 
-  /** Journal what a plugin did on the run (`plugin_*`); a prepared step is written once per attempt. */
+  /**
+   * Journal what a plugin did on the run (`plugin_*`); a prepared step is written once per attempt, and an error again
+   * only when it differs (an error binds nothing: the attempt is prepared again).
+   */
   private async notePlugin(event: RunEvent): Promise<void> {
     await this.loop.serial(async () => {
       if (event.type === "plugin_step_prepared") {
         const journal = await this.host.store.readJournal(this.runId);
-        if (preparedOf(journal, event.node, event.attempt) !== undefined) return;
+        const kept = preparedOf(journal, event.node, event.attempt);
+        if (kept !== undefined && (kept.error === undefined || kept.error === event.error)) return;
       }
       const decision = await this.loop.decideHeld(event, false);
       if (!decision.ok) throw decision.error;

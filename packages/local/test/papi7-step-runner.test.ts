@@ -465,3 +465,55 @@ describe("papi7 checks of a plugin on a step", () => {
     expect(r).toEqual({ error: expect.stringMatching(/not given to this project/) });
   });
 });
+
+describe("an error of a step's hooks binds nothing", () => {
+  const NODE_REFUSAL =
+    'plugins of api 2 need Node 26 or later, whose --permission closes their network; "node" is v22.23.5';
+
+  test("prepare_error_is_asked_again_and_the_first_answer_then_binds", async () => {
+    let refuse = true;
+    const h = harness((method) => {
+      if (refuse) throw new Error(NODE_REFUSAL);
+      if (method === "steps.prompt") return { value: "Open the pull request." };
+      return { value: [{ kind: "analyzer.clean", params: {} }] };
+    });
+    expect(await prepareStep(h.deps, { ...at, signal })).toEqual({ error: NODE_REFUSAL });
+    // The person put a newer Node in place and resumed: the hooks are asked again.
+    refuse = false;
+    const fixed = await prepareStep(h.deps, { ...at, signal });
+    expect(fixed).toEqual({
+      prompt: "Open the pull request.",
+      checks: [{ kind: "analyzer.clean", params: { severity: "error" } }],
+    });
+    // From then on the answer binds the attempt, whatever the plugin says later.
+    refuse = true;
+    expect(await prepareStep(h.deps, { ...at, signal })).toEqual(fixed);
+    expect(
+      h.journal.filter((r) => r.event === "plugin_step_prepared").map((r) => r.error ?? "ok"),
+    ).toEqual([NODE_REFUSAL, "ok"]);
+  });
+
+  test("prepare_the_same_error_again_is_not_journaled_again", async () => {
+    const h = harness(() => {
+      throw new Error(NODE_REFUSAL);
+    });
+    for (let i = 0; i < 3; i++) {
+      expect((await prepareStep(h.deps, { ...at, signal })).error).toBe(NODE_REFUSAL);
+    }
+    expect(h.journal.filter((r) => r.event === "plugin_step_prepared")).toHaveLength(1);
+  });
+
+  test("prepare_a_kept_error_lets_the_check_run_once_the_plugin_answers", async () => {
+    let refuse = true;
+    const h = harness((method) => {
+      if (refuse) throw new Error(NODE_REFUSAL);
+      if (method === "steps.prompt") return { value: "Open the pull request." };
+      if (method === "steps.checks") return { value: [{ kind: "analyzer.clean", params: {} }] };
+      return { passed: true, reason: "nothing found" };
+    });
+    const check = () => runStepChecks(h.deps, { ...at, visitAttempts: [1], signal });
+    expect(await check()).toEqual({ broken: expect.stringMatching(/cannot go on:[\s\S]*Node 26/) });
+    refuse = false;
+    expect(await check()).not.toHaveProperty("broken");
+  });
+});
