@@ -44,6 +44,7 @@ import {
   resolveBase,
   SAFE_CONFIG,
   type ServeStartRule,
+  serveStartHash,
   serveStartText,
   setProjectsFolder,
   taskStoreRoot,
@@ -74,6 +75,7 @@ import {
   defaultProjectId,
   PIPELINE_STORES,
   PROJECT_ID_PATTERN,
+  PROJECT_SETTINGS_RECORD_VERSION,
   type ProjectSettings,
   parseProjectSettings,
   projectsFolderOf,
@@ -327,6 +329,7 @@ const serveStartSchema = z
       )
       .max(64)
       .nullable(),
+    base: z.string().max(128).optional(),
   })
   .strict();
 
@@ -1209,7 +1212,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       try {
         return {
           ok: true,
-          ...(await viewOfSettings(found.home, await readProjectSettings(found.home))),
+          ...(await viewOfSettings(id, found.home, await readProjectSettings(found.home))),
         };
       } catch (error) {
         return settingsRefusal(error);
@@ -1236,10 +1239,21 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
           const place = await pipelinePlace(home.root, { home });
           const refused = await serveStartProblem(id, home, place, current, rules);
           if (refused !== undefined) return refused;
+          const base = parsed.data.base;
+          if (base !== undefined) {
+            const now = await readServeStart(home.folder).catch(() => undefined);
+            if (serveStartHash(now) !== base) {
+              return fail(
+                409,
+                "serve_changed",
+                "the serve.start rules changed since they were read (in another window or in the file): read them again",
+              );
+            }
+          }
           // Checked by the parser of the config before anything is written.
           await serveStartText(home.folder, rules);
           await writeServeStart(home.folder, rules);
-          return { ok: true as const, ...(await viewOfSettings(home, current)) };
+          return { ok: true as const, ...(await viewOfSettings(id, home, current)) };
         });
       } catch (error) {
         return settingsRefusal(error);
@@ -1275,7 +1289,11 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
           const kinds = createTaskRegistry(taskStoreRoot(home, next));
           for (const source of next.tasks.sources) {
             // A plugin's source is checked by the plugin layer (its manifest, its options, its trust), not here.
-            if (source.kind.startsWith("plugin:") && source.from !== undefined) continue;
+            if (
+              source.kind.startsWith("plugin:") &&
+              (source.from !== undefined || next.version >= PROJECT_SETTINGS_RECORD_VERSION)
+            )
+              continue;
             try {
               await kinds.create(source.kind, {
                 options: source.options,
@@ -1290,7 +1308,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
           }
           return next;
         });
-        return { ok: true, ...(await viewOfSettings(home, written)) };
+        return { ok: true, ...(await viewOfSettings(id, home, written)) };
       } catch (error) {
         return settingsRefusal(error);
       }
@@ -1489,6 +1507,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
   }
 
   async function viewOfSettings(
+    id: string,
     home: Awaited<ReturnType<typeof projectHome>>,
     settings: ProjectSettings,
   ): Promise<ProjectSettingsView> {
@@ -1526,12 +1545,17 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         agents: settings.agents,
         pipelines: { store: place.store, chosen: place.chosen },
         sync: settings.sync,
-        serve: await readServeStart(home.folder).then(
-          (start) => (start === undefined ? {} : { start }),
-          (error: unknown) => ({
-            problem: redactText(error instanceof Error ? error.message : String(error)),
-          }),
-        ),
+        serve: {
+          ...(await readServeStart(home.folder).then(
+            (start) => ({ ...(start === undefined ? {} : { start }), hash: serveStartHash(start) }),
+            (error: unknown) => ({
+              problem: redactText(error instanceof Error ? error.message : String(error)),
+            }),
+          )),
+          ...((await configInCheckout(id, home))
+            ? { in_checkout: tilde(join(home.folder, CONFIG_FILE)) }
+            : {}),
+        },
       },
       folder: tilde(home.root),
       tasks_folder: tilde(folder),
@@ -1545,6 +1569,19 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
   }
 
   /**
+   * Whether the project's config is not the node's own folder: a home found another way (a `project_id` in the
+   * checkout's config) is not the place the person's rules of this project are kept, and the window does not write it.
+   */
+  async function configInCheckout(
+    id: string,
+    home: Awaited<ReturnType<typeof projectHome>>,
+  ): Promise<boolean> {
+    return (
+      (await realOrSelf(home.folder)) !== (await realOrSelf(nodeProjectFolder(options.base, id)))
+    );
+  }
+
+  /**
    * Why the window may not write these `serve.start` rules: a project whose config is not the node's own (it would be a
    * file of the checkout), a pipeline the project does not have, a source it does not keep.
    */
@@ -1555,11 +1592,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
     next: ProjectSettings,
     rules: ServeStartRule[] | null,
   ): Promise<AdminFailure | undefined> {
-    // Only the project's own folder of the node: a home found another way (a `project_id` in the checkout's config)
-    // is not the place the person's rules of this project are kept.
-    if (
-      (await realOrSelf(home.folder)) !== (await realOrSelf(nodeProjectFolder(options.base, id)))
-    ) {
+    if (await configInCheckout(id, home)) {
       return fail(
         409,
         "config_in_checkout",

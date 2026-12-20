@@ -144,3 +144,96 @@ describe("papi7 a plugin's step on the host", () => {
     expect(records.some((r) => r.event === "plugin_call" && r.call === "check")).toBe(true);
   }, 30_000);
 });
+
+/**
+ * F16 of the GitHub e2e: the person takes the plugin away from the project (`kodel connector revoke`) while a run is in
+ * its step. The node still knows the plugin's kinds, so every run kept with them reads as before (never "written by a
+ * newer kodel"); the step waits for the person with the reason, a new run of the pipeline is refused, and the run goes
+ * on once the plugin is given again.
+ */
+describe("f16 a plugin taken away from the project", () => {
+  let grantedNow = true;
+  const withheldSteps: PluginSteps = {
+    get manifests() {
+      return grantedNow ? [manifest] : [];
+    },
+    kinds: [manifest],
+    manifest: (id) => (grantedNow && id === "analyzer" ? manifest : undefined),
+    withheld: (id) =>
+      !grantedNow && id === "analyzer"
+        ? 'the connector "analyzer" is not granted to this project (the person grants it: kodel connector grant analyzer)'
+        : undefined,
+    refresh: async () => {},
+    async call(plugin, method, params, o) {
+      if (!grantedNow) {
+        const { KodelError } = await import("@kodel-ai/pipeline-core");
+        throw new KodelError("PLUGIN_UNTRUSTED", `plugin "${plugin}" is not given to this project`);
+      }
+      return steps.call(plugin, method, params, o);
+    },
+    runSandbox: () => ({}) as ProcessSandbox,
+  };
+  const withheldHost = () =>
+    new LocalPipelineHost({ root: dir, heartbeatMs: 0, pluginSteps: withheldSteps });
+
+  test("f16_revoked_plugin_keeps_runs_readable_waits_and_goes_on_once_granted", async () => {
+    grantedNow = true;
+    const { run: first } = await withheldHost().start({
+      pipeline: "demo",
+      task: "t",
+      restart: false,
+    });
+    const run = (await withheldHost().open(first.runId)) as LocalRun;
+    started.push(run);
+    expect(node(await run.nextStep({}))?.kind).toBe("analyzer.fix");
+
+    // Revoked: a host made now still reads the run and lists it.
+    grantedNow = false;
+    const after = withheldHost();
+    const listed = (await after.runSummaries()).find((r) => r.meta.runId === run.runId);
+    expect(listed?.unreadable).toBeUndefined();
+    expect(listed?.state?.active.map((v) => v.node)).toEqual(["lint"]);
+    const reopened = (await after.open(run.runId)) as LocalRun;
+    started.push(reopened);
+
+    // The agent completes the step: its check cannot run, and the run waits for the person with the reason.
+    clean = true;
+    await reopened.completeStep("lint", 1, "done");
+    await reopened.settle();
+    const waiting = await reopened.state();
+    expect(waiting.status).toBe("paused");
+    expect(waiting.pauses.map((p) => p.reason)).toEqual(["check_broken"]);
+    const said = JSON.stringify(await journal(run.runId));
+    expect(said).toContain("PLUGIN_UNTRUSTED: the plugin analyzer is not given to this project");
+    expect(said).toContain("kodel connector grant analyzer");
+    expect(said).not.toContain("newer kodel");
+
+    // A new run of the pipeline is refused while the plugin is not given.
+    await expect(
+      after.start({ pipeline: "demo", task: "another", restart: false }),
+    ).rejects.toMatchObject({ code: "PLUGIN_UNTRUSTED" });
+
+    // Given again: the person lets the run go on, and the plugin's check closes the step.
+    grantedNow = true;
+    await reopened.resume();
+    await reopened.settle();
+    expect((await reopened.state()).nodes.lint?.status).toBe("passed");
+  }, 30_000);
+
+  test("f16_a_plugin_the_node_does_not_have_is_not_called_a_newer_kodel", async () => {
+    grantedNow = true;
+    const { run } = await withheldHost().start({ pipeline: "demo", task: "t", restart: false });
+    started.push(run as LocalRun);
+    await (run as LocalRun).settle();
+    // No plugin at all (its connector removed from the node's catalog): unreadable, but said as what it is.
+    const error = await new LocalPipelineHost({ root: dir, heartbeatMs: 0 }).open(run.runId).then(
+      () => undefined,
+      (e: unknown) => e as { code?: string; message?: string },
+    );
+    expect(error?.code).toBe("UNSUPPORTED_FORMAT");
+    expect(error?.message).toContain(
+      "names a kind of the plugin analyzer, which this node does not have",
+    );
+    expect(error?.message).not.toContain("newer kodel");
+  }, 30_000);
+});

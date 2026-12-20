@@ -9,6 +9,7 @@ import {
   grantedManifest,
   grownLines,
   manifestChanges,
+  networkHosts,
   newestTag,
   type PluginManifest,
   parseManifest,
@@ -17,6 +18,7 @@ import {
   parseTrustRecord,
   permissionLines,
   plainText,
+  trustSummary,
 } from "../src/plugins";
 
 const manifest = (extra: Record<string, unknown> = {}): PluginManifest =>
@@ -55,6 +57,35 @@ const manifest = (extra: Record<string, unknown> = {}): PluginManifest =>
   );
 
 const keys = (m: PluginManifest) => permissionLines(m).map((l) => l.key);
+
+describe("papi4 where a plugin of api 2 talks (the e2e of the GitHub plugin, F1)", () => {
+  test("papi4_the_hosts_of_permissions_network_are_shown_at_trust_and_approval", () => {
+    expect(networkHosts(manifest())).toEqual([
+      "api.weather.example.com",
+      "**",
+      "the host the option api_url names",
+    ]);
+    const s = trustSummary({
+      manifest: manifest(),
+      from: "builtin:weather",
+      options: {},
+      source: {},
+      hashes: { tree: "0".repeat(64), manifest: "0".repeat(64), config: "0".repeat(64) },
+      files: 1,
+      bytes: 1,
+    });
+    expect(s.talks_to).toContain("api.weather.example.com");
+  });
+
+  test("papi4_the_bundled_github_plugin_names_its_hosts", () => {
+    const github = parseManifest(
+      readFileSync(join(import.meta.dir, "../../../plugins/github/kodel-plugin.json"), "utf8"),
+      { bundled: true },
+    );
+    expect(networkHosts(github)).toContain("api.github.com");
+    expect(permissionLines(github).some((l) => l.key === "push")).toBe(true);
+  });
+});
 
 describe("papi4 grants", () => {
   test("papi4_one_line_per_permission_with_a_stable_key_and_risk", () => {

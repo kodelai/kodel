@@ -13,7 +13,9 @@ import type {
   TaskState,
   WorkspaceSetup,
 } from "@kodel-ai/pipeline-core";
+import type { CatalogCan, CatalogPlugin } from "@kodel-ai/pipeline-core/registry";
 import type { DecisionMark, WaitMark } from "@kodel-ai/pipeline-core/serve";
+import type { CheckItem } from "@kodel-ai/run-feed";
 
 /**
  * Where a run or a session works (RWSP): `GET /v1/projects/{id}/workspaces/{ws}`, `{ws}` being `run:<id>`,
@@ -173,7 +175,9 @@ export type CommentsChoice = "carry" | "drop";
 /**
  * What the checks said before anything is written: the questions to ask, or why not. `code`
  * `GATE_COMMENTS_UNDECIDED`: an approval of a gate with comments (`comments` of them) that did not
- * say what becomes of them; ask the person and check again with the choice.
+ * say what becomes of them; ask the person and check again with the choice. `GATE_OUTDATED` (with
+ * `needsReason`): an approval past results that are outdated since the files changed (`outdated` names
+ * them, TASK-S8RK); ask the person for a reason and check again with it.
  */
 export type CheckResult =
   | {
@@ -190,8 +194,10 @@ export type CheckResult =
       ok: false;
       message: string;
       needsReason?: true;
-      code?: "GATE_COMMENTS_UNDECIDED";
+      code?: "GATE_COMMENTS_UNDECIDED" | "GATE_OUTDATED";
       comments?: number;
+      /** For `GATE_OUTDATED`: the outdated results, as a person names them. */
+      outdated?: string[];
     };
 
 /** What came of a write: the notice for the person. */
@@ -226,6 +232,11 @@ export interface Session {
   workdir?: string;
   /** The key of the task the engine tied this run to; absent when the run is not tied to one. */
   taskKey?: string;
+  /**
+   * The title of that task as the run was given it (the first line of its task text): the words a run tied to a task
+   * is shown with, where `title` is a slug of its branch. Absent when the run is not tied to a task.
+   */
+  taskTitle?: string;
   /** The root of the checkout that made the run, when it is another one: `kodel serve` here leaves it alone. */
   foreignRoot?: string;
   /** The card's lines about what is asked of the person. */
@@ -268,8 +279,29 @@ export interface Session {
    * runs to its end, `stopped` once it stands and waits for `kodel resume`.
    */
   stopAfterStep?: "marked" | "stopped";
+  /**
+   * A person intervenes in an agent step of the run (TASK-S8RK, `kodel run intervene`): the agent works on what they
+   * asked instead of the step's instruction, until they end it ("Resume step").
+   */
+  intervention?: InterventionView;
   steps: StepLine[];
   log: string[];
+}
+
+/** An intervention that is open on an agent step. `since` is in milliseconds since the epoch. */
+export interface InterventionView {
+  node: string;
+  attempt: number;
+  reason: string;
+  since: number;
+}
+
+/** `GET /v1/projects/{id}/runs/{run}/checks/{node}/{attempt}/{index}/output`: all one check printed, as kept. */
+export interface CheckOutputView {
+  text: string;
+  /** The size of the stored tail, after redaction; `truncated` says the check printed more than the node kept. */
+  bytes: number;
+  truncated: boolean;
 }
 
 /** What the engine itself found out, as opposed to what the agent says. */
@@ -287,8 +319,15 @@ export interface Finding {
 }
 
 export type ChangeSummary =
-  | { kind: "files"; files: [string, number][]; totalFiles: number; totalLines: number }
-  | { kind: "none" }
+  | {
+      kind: "files";
+      files: [string, number][];
+      totalFiles: number;
+      totalLines: number;
+      /** What the list leaves out or goes on from: an earlier run's work of the task, merged or not. */
+      note?: string;
+    }
+  | { kind: "none"; note?: string }
   | { kind: "unavailable"; reason: string }
   | { kind: "no_repo" };
 
@@ -305,7 +344,10 @@ export interface Attempt {
   /** What the agent said it did; it is the agent's word, not checked. */
   summary?: string;
   checks: CheckLine[];
-  decision?: { decision: string; reason?: string };
+  /** The checks of this try as the step's card shows them (`CheckItem`): the ones ahead and the ones not run too. */
+  items?: CheckItem[];
+  /** At a gate: what was decided, the words given with it, and who decided (`agent`, `person via web`, …). */
+  decision?: { decision: string; reason?: string; by?: string };
   review?: { completeness: string; findings: Finding[] };
   /** The journal records of this try, formatted. */
   log: string[];
@@ -468,6 +510,90 @@ export interface GateDetail {
   head?: string;
   /** The pull request and checks of the run, when it has `pr` or `ci` steps that ran. */
   code?: GateCode;
+  /**
+   * For a gate: whether the results of the run's steps still stand on the files as they are now (TASK-S8RK). `unknown`:
+   * the files could not be taken (git failed or took too long), or a step's checks left no tree. Absent without a
+   * repository, or from a host that cannot tell.
+   */
+  freshness?: Freshness;
+  /** For a gate: the results that no longer stand on the files as they are now, oldest first. */
+  outdated?: OutdatedResult[];
+  /**
+   * For a gate that approves a commit (a `merge` stands on it, or the run opened a pull request): the files hold
+   * changes that are not in that commit, an edit at the gate left uncommitted, say (TASK-S8RK, step 2).
+   */
+  uncommitted?: true;
+  /** For a gate: an edit at it changed the files while another branch of the fork was at work (`edited_while_running`). */
+  branchesWrote?: true;
+  /** For a gate: the latest re-run there (TASK-S8RK, step 3), while it runs and after; absent when none ran. */
+  rerun?: GateRerunView;
+  /**
+   * The checks a person overrode in this run (TASK-S8RK, step 4), oldest first: what a final approval goes past. Absent
+   * when none was.
+   */
+  overrides?: GateOverride[];
+}
+
+/** A check a person overrode (`check_overridden`), as a gate lists it. */
+export interface GateOverride {
+  node: string;
+  attempt?: number;
+  check_id: string;
+  /** The check's kind (`command`, `agent`, ...). */
+  kind?: string;
+  reason: string;
+  at: "pause" | "gate";
+  /** When (milliseconds). */
+  ts: number;
+}
+
+/** A re-run at a gate: what it runs, in order, and how each item came out. The gate is not decided while it runs. */
+export interface GateRerunView {
+  running: boolean;
+  items: GateRerunItem[];
+}
+
+export interface GateRerunItem {
+  node: string;
+  /** The check's place among the step's checks; absent for the work of a command step. */
+  index?: number;
+  kind?: string;
+  check_id?: string;
+  status: "queued" | "running" | "passed" | "failed";
+  durationMs?: number;
+  /** Why it failed. */
+  reason?: string;
+  /** Another branch of the fork wrote while it ran. */
+  othersWrote?: true;
+}
+
+/** What a re-run at a gate would run, before the person confirms it (`POST …/rerun/check`). */
+export type RerunCheckView =
+  | { ok: true; gate: string; items: { node: string; check_id?: string; index?: number }[] }
+  | { ok: false; code: string; message: string };
+
+/** What came of the confirmed re-run: it started (and runs on the node), or it was refused. */
+export type RerunView = { ok: true; gate: string } | { ok: false; code: string; message: string };
+
+export type Freshness = "fresh" | "outdated" | "unknown";
+
+/** A result of a step that is outdated: a check of the step, or the work of a command step (no `index`). */
+export interface OutdatedResult {
+  node: string;
+  attempt: number;
+  index?: number;
+  /** The check's kind (`command`, `diff`, ...). */
+  kind?: string;
+  /** The check's id in the pipeline, when it has one. */
+  check_id?: string;
+  /** What it stood on and changed since: the files, or a version of an attachment. */
+  bound: "tree" | "attachment";
+  /** It may run again at the gate (`Re-run`): a check of the files, or a command step. */
+  rerunnable?: true;
+  /** How long it took when it last ran, so the quick ones can be offered first. */
+  durationMs?: number;
+  /** It ran again at the gate and failed there: listed whatever the files, and an approval past it takes a reason. */
+  failed?: true;
 }
 
 /** A worker of a run that `kodel serve` saw gone, as its `worker_note` says (TASK-G8KM, T-44). */
@@ -615,6 +741,12 @@ export interface AgentView {
   /** `running` while its holder lives; any other state shows the feed it kept. */
   state: SessionState | "unknown";
   capabilities: SdkCapabilities;
+  /**
+   * The build of kodel (`<version>+<commit>`) a live agent runs, when it is not the node's, older or newer (F35): it keeps running the
+   * program it was started with until it is stopped and started again. Absent for one on the node's build, one that
+   * no longer runs, and one whose record names no build.
+   */
+  outdated?: string;
 }
 
 // A session a person started by hand, with no run (the web UI's Worker mode).
@@ -873,6 +1005,14 @@ export interface Me {
   canRestartAgent?: boolean;
   /** Stop a run after its current step (`kodel run stop`): off in the demo and where the server writes nothing. */
   canStopRun?: boolean;
+  /** Intervene in an agent step and end it (`kodel run intervene`, TASK-S8RK): off in the demo and where nothing is written. */
+  canIntervene?: boolean;
+  /** Override a check at a pause or a gate (`kodel run override`, TASK-S8RK): off in the demo and where nothing is written. */
+  canOverride?: boolean;
+  /** Skip a step at a pause (`kodel run skip`, TASK-S8RK): off in the demo and where the server writes nothing. */
+  canSkip?: boolean;
+  /** Mark a step to be skipped on its next entry (`kodel run skip --mark`, TASK-S8RK step 6). */
+  canMarkSkip?: boolean;
   /** Tie a run made without a task to one afterwards (`kodel run link`, TS5): off where nothing is written. */
   canLinkTask?: boolean;
   /** Accept the state of a run changed outside kodel, as `kodel ack` does: off where nothing is written. */
@@ -903,10 +1043,113 @@ export type ActionAnswer<R> =
   | { step: "done"; result: R };
 export type StartResultView =
   | { status: "started"; run_id: string; agent: string; pipeline: string; forced?: string[] }
-  | { status: "refused"; why: string; reason: string; hint?: string; retry?: true };
+  | {
+      status: "refused";
+      why: string;
+      reason: string;
+      hint?: string;
+      retry?: true;
+      /** `has_run`: the task's open run; `agent_failed`: the run that was made. */
+      run_id?: string;
+      /** `connectors`: what the pipeline needs and cannot have; the person fixes it in Node → Connectors (F33). */
+      connectors?: { name: string; status: string }[];
+    };
+/**
+ * What an override of a check would do (TASK-S8RK, `POST R/override/check`), shown before the person confirms: the check,
+ * the step whose result it waives, and where (at a pause it lets the step go on, at a gate it only waives the result).
+ */
+export type RunOverrideCheckView =
+  | {
+      ok: true;
+      /** The check, by its id (`<step>/<kind>#<n>`). */
+      check: string;
+      node: string;
+      attempt: number;
+      at: "pause" | "gate";
+      /** At a pause: its reason. */
+      pause?: string;
+      /** At a gate: the gate. */
+      gate?: string;
+      /** The flow the override itself names (`POST R/override`). */
+      flow: number;
+    }
+  | {
+      ok: false;
+      check: string;
+      code: string;
+      reason: string;
+      /** The checks the run's pauses let a person override now. */
+      targets: string[];
+    };
+
+/** What an override did (`POST R/override`). */
+export type RunOverrideView =
+  | { status: "overridden"; run_id: string; check: string; at: "pause" | "gate" }
+  | { status: "refused"; code: string; reason: string };
+
 /** What a stop of a run after its step did (`kodel run stop`, the page's button). */
+/**
+ * What a skip of a step at a pause would do (TASK-S8RK, `POST R/skip/check`), shown before the person confirms: the
+ * pause it lifts, and what later in the pipeline stands on the step (its attachments and the steps that read them).
+ */
+export type RunSkipCheckView =
+  | {
+      ok: true;
+      node: string;
+      /** The reason of the pause the skip lifts. */
+      pause: string;
+      /** The attempt it closes; absent for a step not entered yet. */
+      attempt?: number;
+      /** The outcome the step is routed by. */
+      label: string;
+      /** The step the run goes on to. */
+      next: string;
+      attachments: string[];
+      readers: { node: string; reads: string[] }[];
+      /** The flow the skip itself names (`POST R/skip`). */
+      flow: number;
+    }
+  | {
+      ok: false;
+      node: string;
+      code: string;
+      reason: string;
+      /** The steps the run's pauses let a person skip now. */
+      targets: string[];
+    };
+
+/** What a skip did (`POST R/skip`). */
+export type RunSkipView =
+  | { status: "skipped"; run_id: string; node: string }
+  /** A step marked to be skipped on its next entry, or its mark lifted (step 6); `noop` when nothing changed. */
+  | { status: "marked" | "cleared"; run_id: string; node: string; noop?: true }
+  | { status: "refused"; code: string; reason: string };
+
+/**
+ * What a mark to skip a step in advance would do (TASK-S8RK, `POST R/skip/check` with `mark: true`), shown before the
+ * person confirms: where the run goes instead, and what later in the pipeline stands on the step.
+ */
+export type RunSkipMarkCheckView =
+  | {
+      ok: true;
+      node: string;
+      /** The outcome the step is routed by. */
+      label: string;
+      /** The step the run goes on to instead. */
+      next: string;
+      attachments: string[];
+      readers: { node: string; reads: string[] }[];
+      /** The flow the mark itself names (`POST R/skip`). */
+      flow: number;
+    }
+  | { ok: false; node: string; code: string; reason: string };
+
 export type RunStopView =
   | { status: "marked" | "stopped" | "already"; run_id: string; at: string[] }
+  | { status: "refused"; code: string; reason: string };
+/** What an intervention asked for did (`kodel run intervene`, the page's Intervene and Resume step). */
+export type RunInterveneView =
+  | { status: "started" | "ended" | "already"; run_id: string; node: string; attempt: number }
   | { status: "refused"; code: string; reason: string };
 /** What a link of a run or a session to a task did (TS5: `kodel run link`, the page's "Link to task"). */
 export type RunLinkView =
@@ -1047,6 +1290,8 @@ export interface AutostartView {
   }[];
   /** Why Autostart does not take a task of the Backlog, by key; a task it may take has none. */
   why_not?: Record<string, string>;
+  /** The kind of the hold of each held task of the Backlog, by key (`pr_closed`, `person`, ...); absent before F25. */
+  holds?: Record<string, string>;
   /** The place of each open task in the Backlog's order. */
   places?: Record<string, number>;
   /** The agents at work and the runs that wait for the person, against their limits, as the last cycle counted. */
@@ -1180,6 +1425,13 @@ export interface GitHubView {
   /** The account the node is signed in as. */
   login?: string;
   connected_at?: number;
+  /**
+   * Why the sign-in no longer works, while it is still kept: `expired`, its token ran out and GitHub did not renew it;
+   * `refused`, GitHub answered 401 to it. The person connects GitHub again.
+   */
+  problem?: "expired" | "refused";
+  /** When the token runs out, when nothing will renew it. */
+  expires_at?: number;
   /** A sign-in under way, or how the last one ended. */
   flow?: GitHubFlowView;
 }
@@ -1249,7 +1501,14 @@ export interface ProjectSettings {
    * (a project with one pipeline starts its tasks with it); `[]`: it starts nothing on its own. `problem`: the config
    * cannot be read.
    */
-  serve?: { start?: ServeStartRule[]; problem?: string };
+  serve?: {
+    start?: ServeStartRule[];
+    problem?: string;
+    /** What a save names as the rules it read (`base`): rules changed since are not written over. */
+    hash?: string;
+    /** The rules are in the project's checkout, in this file (`~` for the home folder): the window does not write them. */
+    in_checkout?: string;
+  };
 }
 
 /** One rule of `serve.start`, as the person wrote it (`docs/serve.md`, "The `serve` block"). */
@@ -1292,7 +1551,15 @@ export interface PluginSummaryView {
   version: string;
   from: string;
   surfaces: string[];
+  /** The manifest's title and its one line about what it is for; absent from an older node. */
+  title?: string;
+  description?: string;
+  /** The names of its tools and its kinds of steps (api 2); absent from an older node. */
+  tools?: string[];
+  steps?: { name: string; title?: string; description?: string }[];
   capabilities?: string[];
+  /** The hosts of the remotes its code host serves (`github.com`). */
+  code_hosts?: string[];
   reads: string[];
   /** The node's sign-ins it gets at run time, read live (`github`); absent from an older node. */
   credentials?: string[];
@@ -1336,6 +1603,85 @@ export interface PluginView {
   permissions?: PluginPermissionView[];
   /** A newer version the person may update to (plugin api 2, part 4); absent when there is none. */
   update?: PluginUpdateView;
+}
+
+/** A part of a plugin a project turns on by itself (TASK-Y5R7). */
+export type PluginPartName = "tasks" | "tools" | "steps" | "code";
+
+/** A part of a plugin in a project: on, or off with the reason. Absent: the plugin was never there. */
+export interface InstalledPartView {
+  on: boolean;
+  reason?: string;
+  /** The tools this project gets (masks). */
+  allow?: string[];
+}
+
+/** A plugin installed on the node in one project of the node (`GET /v1/node/plugins/installed/{plugin}`). */
+export interface InstalledProjectView {
+  /** The project's folder under the node's state (`projects/<id>`, `checkouts/<key>`). */
+  project: string;
+  /** Its id in the node's registry; absent for a project outside it, which only the terminal turns on. */
+  id?: string;
+  name?: string;
+  parts: Partial<Record<PluginPartName, InstalledPartView>>;
+  options?: Record<string, unknown>;
+  /** The hash of the network settings in force here: sent back to turn a part on as it was shown. */
+  config: string;
+  /** Its settings here pin hosts other than the node's: shown before a part is turned on. */
+  own_network: boolean;
+}
+
+/** A plugin installed on the node, its one record (`GET /v1/node/plugins/installed`, TASK-Y5R7). */
+export interface InstalledPluginView {
+  plugin: string;
+  title?: string;
+  version?: string;
+  from: string;
+  ref?: string;
+  state: "trusted" | "untrusted" | "changed" | "bundled" | "broken";
+  changed?: ("code" | "manifest" | "config")[];
+  problem?: string;
+  /** The parts its manifest has. */
+  parts: PluginPartName[];
+  summary?: PluginSummaryView;
+  /** What a trust pins now: sent back with it. */
+  shown?: { tree: string; manifest: string; config: string };
+  permissions?: PluginPermissionView[];
+  off: string[];
+  options: Record<string, unknown>;
+  options_schema?: PluginOptionsSchema;
+  connector?: { name: string; title?: string; allow?: string[] };
+  trusted_at?: string;
+  projects: InstalledProjectView[];
+  /**
+   * A newer version the node found: what an update pins (`shown`, sent back with it), what the person reads before,
+   * and its permissions; one it adds starts off (`off`).
+   */
+  offer?: {
+    version: string;
+    from: string;
+    ref: string;
+    shown?: { tree: string; manifest: string; config: string };
+    summary?: PluginSummaryView;
+    permissions?: PluginPermissionView[];
+    off?: string[];
+    problem?: string;
+  };
+  /** It was made from what an older kodel kept. */
+  migrated?: boolean;
+  /**
+   * Where it comes from, as Installed groups it: `kodel` (built in, or ours in the catalog), `community` (the
+   * catalog's, by others), `outside` (a git URL, a folder, a plugin developed on the node). Absent from an older node.
+   */
+  group?: "kodel" | "community" | "outside";
+  /** What the catalog says of a plugin of the catalog: its icon (a file of the catalog), text and versions. */
+  catalog?: {
+    title: string;
+    description: string;
+    icon: string;
+    official: boolean;
+    versions: { version: string; published_at: string }[];
+  };
 }
 
 /** One permission of a plugin as the person reads it (docs/plans/plugin_api_design.md, section 13). */
@@ -1618,6 +1964,17 @@ export interface ConnectorEntryView {
   tools?: { allow: string[] };
 }
 
+/**
+ * A plugin kodel ships, put in the catalog by its name (`POST /v1/node/connectors`), as `kodel connector add <id>
+ * --plugin builtin:<name>`: its tools and steps, for the projects it is granted to (F38).
+ */
+export interface BuiltinConnectorBody {
+  id: string;
+  /** `builtin:<name>`. */
+  plugin: string;
+  title?: string;
+}
+
 /** What a token of an MCP client may do: everything (and what a new kodel adds), or these groups. */
 export type McpTokenRights = "all" | string[];
 
@@ -1672,6 +2029,8 @@ export interface NodeConnectorView {
   config: string;
   /** The grant to the node's manager sessions: masks, or `all`; absent when it has none. */
   manager?: string[] | "all";
+  /** The tools of a plugin's one record (TASK-Y5R7): trusted and turned on in its panel, never approved here. */
+  plugin?: string;
 }
 
 /** One tool of a connector as its server lists it. */
@@ -1690,6 +2049,85 @@ export interface ConnectorProbeView {
   tools: ConnectorToolView[];
   tools_hash: string;
   diff?: { added: string[]; removed: string[]; changed: string[]; same: string[] };
+  /** A plugin's: where it talks, and with plugin api 2 what else it may do. */
+  plugin?: { talks_to: string[]; permissions?: PluginPermissionView[] };
+}
+
+/**
+ * How the node's copy of the plugin catalog stands (TASK-Y5R7): `fresh`, `stale` (the last download failed; the copy is
+ * from `copy_at`), `none` (no copy) or `needs_upgrade` (the catalog is in a format this kodel does not read).
+ */
+export type CatalogStateView = "fresh" | "stale" | "none" | "needs_upgrade";
+
+/** A plugin of the catalog as its card shows it (`GET /v1/node/catalog`): the latest version's facts. */
+export interface CatalogCardView {
+  id: string;
+  title: string;
+  description: string;
+  author?: string;
+  /** Ours (By Kodel); the others are Community. */
+  official: boolean;
+  repository: string;
+  homepage?: string;
+  license: string;
+  categories: string[];
+  keywords: string[];
+  /** The icon's name in the catalog (`a/<sha256>.png`): `GET /v1/node/catalog-assets/{sha256}` gives its bytes. */
+  icon: string;
+  latest: string;
+  /** The oldest kodel the latest version works on. */
+  requires_kodel?: string;
+  can: CatalogCan;
+  published_at: string;
+  /** What the node has of it, when it has a record of this id. */
+  installed?: CatalogInstalledView;
+}
+
+/**
+ * What the node has of a plugin of the catalog: its one record. `catalog` when the record is this catalog entry's
+ * (marked `catalog:kodel`, the same repository and folder); otherwise it came from elsewhere and Install replaces it.
+ */
+export interface CatalogInstalledView {
+  from: string;
+  catalog: boolean;
+  version?: string;
+  /** A newer version of the catalog the node found for it: Update, in Installed (TASK-Y5R7, task 5). */
+  update?: string;
+}
+
+/** What Install sends (`POST /v1/node/catalog/{plugin}/install`): what the person saw and ticked. */
+export interface CatalogInstallBody {
+  version: string;
+  /** `shownKey` of the permission lines shown. */
+  shown: string;
+  /** "I understand…" ticked (a Community plugin with permissions in red). */
+  confirmed: boolean;
+  /** The options of `scope: node`. */
+  options: Record<string, unknown>;
+  /** The projects ticked, each with its options of `scope: project`. */
+  projects: { project: string; options?: Record<string, unknown> }[];
+  /** Replace ticked: a plugin of the same id from another source gives way. */
+  replace: boolean;
+}
+
+/** The node's copy of the catalog (`GET /v1/node/catalog`): the whole list; the window filters it. */
+export interface CatalogListView {
+  state: CatalogStateView;
+  copy_at?: string;
+  /** Why the last download failed. */
+  error?: string;
+  /** The version of the node's kodel, to compare with `requires_kodel`. */
+  kodel: string;
+  plugins: CatalogCardView[];
+}
+
+/** One plugin of the catalog with every version (`GET /v1/node/catalog/{plugin}`). */
+export interface CatalogPluginView {
+  state: CatalogStateView;
+  copy_at?: string;
+  kodel: string;
+  plugin: CatalogPlugin;
+  installed?: CatalogInstalledView;
 }
 
 /** A plugin developed on the node (`GET /v1/node/plugins/dev`): its last accepted version and what changed since. */
@@ -1871,6 +2309,13 @@ export interface InboxView {
   command?: string;
   /** Why an agent is not moving (`worker_not_moving`): `agent_stopped` (its turn ended at its step) waits for the person. */
   why?: string;
+  /** The build of kodel a live agent runs (`worker_outdated`), when it is not the node's. */
+  build?: string;
+  /** F2: where the pipeline names who owns the step, its stage and the roles that decide it. */
+  stage?: string;
+  roles?: string[];
+  /** Of a pipeline proposed outside a run (`proposal`): its id, new with each proposal (F2). */
+  proposal_id?: string;
 }
 
 /**
@@ -2093,6 +2538,9 @@ export interface PipelineNodeSpec {
   join?: "all";
   /** The labels it ends with on success and on a failure. */
   emits: { success: string[]; failure: string[] };
+  /** F2: its stage, when the pipeline declares stages, and its own owner, when it names one. */
+  stage?: string;
+  owner?: string[];
 }
 
 export interface PipelineEdgeSpec {
@@ -2109,6 +2557,13 @@ export interface PipelineSpecView {
   entry: string;
   nodes: PipelineNodeSpec[];
   edges: PipelineEdgeSpec[];
+  /**
+   * F2, where the pipeline names them: its owner, its stages (each with the owner it is given, its own or the
+   * pipeline's), and the edges between stages (the hand-offs and the ways back) the diagram draws apart.
+   */
+  owner?: string[];
+  stages?: { id: string; name?: string; owner: string[] }[];
+  handoffs?: PipelineEdgeSpec[];
 }
 
 /** How one step fared over the runs of the pipeline's present definition. */
@@ -2122,6 +2577,12 @@ export interface PipelineNodeStats {
   median_s: number;
   /** The most frequent reason of a failure, in the engine's words. */
   top_failure?: string;
+  /** Checks of the step a person overrode, over every run (TASK-S8RK). */
+  overridden?: number;
+  /** Times a person skipped the step, over every run: neither a failure nor a pass. */
+  skipped?: number;
+  /** At a gate: the agent's turns on the person's messages, and how many changed the files. */
+  gate_turns?: { turns: number; edits: number };
 }
 
 export interface PipelineStatsView {
@@ -2152,6 +2613,8 @@ export interface PipelineSummaryView {
 
 /** A pipeline proposed by an agent outside a run, waiting for the person. */
 export interface PipelineProposalSummary {
+  /** New each time a proposal is made (F2): what the inbox names it by. */
+  id: string;
   name: string;
   kind: "new" | "change";
   summary: string;
@@ -2168,7 +2631,7 @@ export interface PipelineProposalSummary {
  */
 export interface PipelineProposalsEvent {
   project: string;
-  proposals: { name: string; kind: "new" | "change"; hash: string; at: number }[];
+  proposals: { id: string; name: string; kind: "new" | "change"; hash: string; at: number }[];
 }
 
 export interface PipelinePlaceView {
@@ -2221,7 +2684,7 @@ export interface PipelineIssue {
 /** What differs per step between two versions of a pipeline. */
 export interface PipelineNodeChange {
   slug: string;
-  changes: ("added" | "removed" | "work" | "checks" | "routing")[];
+  changes: ("added" | "removed" | "work" | "checks" | "routing" | "owner")[];
 }
 
 /**
@@ -2250,11 +2713,23 @@ export type PipelineSaveAnswer =
   | { ok: true; name: string; file: string; kind: "new" | "change"; hash: string }
   | { ok: false; code: "invalid" | "conflict" | "exists" | "refused"; message: string };
 
+/**
+ * The roles that must approve a change of a pipeline (F2, `changeRights`): every group, any role of a group; `admin`:
+ * the right to administer the project besides. On a node the person holds every role, and one Accept approves all.
+ */
+export interface PipelineApprovalView {
+  groups: { key: string; roles: string[] }[];
+  admin: boolean;
+}
+
 export interface PipelineProposalView {
+  id: string;
   name: string;
   kind: "new" | "change";
   summary: string;
   at: number;
+  /** Who must approve it; absent when the stored text is not a pipeline this node reads. */
+  approval?: PipelineApprovalView;
   yaml: string;
   /** The text it changes, for a change. */
   base_yaml?: string;
@@ -2412,7 +2887,7 @@ export interface QueueEntryView {
 /** A held task and why: by a person, by a manager, or after a run that left it open. */
 export interface QueueHoldView {
   key: string;
-  why: "person" | "manager" | "run_failed" | "run_cancelled" | "run_ended_open";
+  why: "person" | "manager" | "run_failed" | "run_cancelled" | "run_ended_open" | "pr_closed";
   run?: string;
   who?: string;
   at: number;
@@ -2484,3 +2959,13 @@ export type QueueChangeInput =
         budget_usd?: number;
       };
     };
+
+// ── views of plugins in a run's card (plugin api part 10, the `pull_request` block) ─────────────────────────────
+
+export type {
+  CiSummary,
+  PullRequestBlockData,
+  PullRequestCard,
+  PullRequestCardState,
+  RunPluginView,
+} from "@kodel-ai/pipeline-core/plugins";

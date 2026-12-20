@@ -10,6 +10,7 @@ import examples from "../agent-docs/examples.md" with { type: "text" };
 import design from "../agent-docs/pipeline-design.md" with { type: "text" };
 import quality from "../agent-docs/pipeline-quality.md" with { type: "text" };
 import spec from "../agent-docs/pipeline-spec.md" with { type: "text" };
+import stages from "../agent-docs/stages.md" with { type: "text" };
 import { commonNodeShape, edgeSchema, topSchema } from "./pipeline";
 import type { Registry } from "./registry";
 
@@ -87,11 +88,25 @@ const section = (title: string, shape: z.ZodRawShape) => `### ${title}\n\n${fiel
 /** The kinds that work on the code host: their fields are in a topic of their own, to keep this one small. */
 const onCodeHost = (registry: Registry, kind: string) => registry.node(kind)?.feature === "code";
 
+/** The fields of stages and owners: in a topic of their own (`stages`), to keep the spec small. */
+const OWNERSHIP_TOP = ["owner", "stages"] as const;
+const OWNERSHIP_NODE = ["stage", "owner"] as const;
+const without = (shape: z.ZodRawShape, keys: readonly string[]): z.ZodRawShape =>
+  Object.fromEntries(Object.entries(shape).filter(([key]) => !keys.includes(key)));
+const only = (shape: z.ZodRawShape, keys: readonly string[]): z.ZodRawShape =>
+  Object.fromEntries(Object.entries(shape).filter(([key]) => keys.includes(key)));
+
+const stagesReference = () =>
+  [
+    section("Pipeline", only(topSchema.shape, OWNERSHIP_TOP)),
+    section("Every node", only(commonNodeShape, OWNERSHIP_NODE)),
+  ].join("\n\n");
+
 const specReference = (registry: Registry) => {
   const code = registry.nodeKinds().filter((kind) => onCodeHost(registry, kind));
   return [
-    section("Pipeline", topSchema.shape),
-    section("Every node", { ...commonNodeShape, ...nodeChecks }),
+    section("Pipeline", without(topSchema.shape, OWNERSHIP_TOP)),
+    section("Every node", without({ ...commonNodeShape, ...nodeChecks }, OWNERSHIP_NODE)),
     ...registry
       .nodeKinds()
       .filter((kind) => !onCodeHost(registry, kind))
@@ -141,6 +156,11 @@ export function docTopics(registry: Registry): DocTopic[] {
       topic: "pipeline-spec",
       summary: "The pipeline file: nodes, edges, placeholders, and every field",
       text: fill(spec, specReference(registry)),
+    },
+    {
+      topic: "stages",
+      summary: "Stages and owners: which role decides a step and approves a change of it",
+      text: fill(stages, stagesReference()),
     },
     {
       topic: "checks",

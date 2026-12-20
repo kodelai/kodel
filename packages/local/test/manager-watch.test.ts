@@ -29,9 +29,11 @@ import {
   type EventSource,
   type EventSourceDeps,
   type HintWatch,
+  type LocalManagerReads,
   type ManagerReadsOptions,
   monitorDeps,
   sessionAgents,
+  TRACKER_ASK_FRESH_MS,
 } from "../src";
 import {
   consumer,
@@ -213,7 +215,7 @@ function project(runs: FakeRun[], more: Partial<EventSourceDeps> = {}, taskLink?
     historyRun: async () => undefined,
     historyRedact: (text: string) => text,
   } as unknown as ManagerReadsOptions["host"];
-  const server = (): ManagerHost =>
+  const server = (): LocalManagerReads =>
     createManagerReads({
       host,
       ...(more.tasks === undefined ? {} : { tasks: more.tasks }),
@@ -836,9 +838,9 @@ describe("vakc the inbox on the event source", () => {
 
   test("vakc_a_remote_tracker_is_asked_once_a_minute", async () => {
     // TC-68, the server's half: a watch spares a tracker that is not the project's files; the inbox,
-    // which a person reads now, asks it at every call.
+    // which a person reads now, asks it once its last answer is `TRACKER_ASK_FRESH_MS` old (TASK-PGNM).
     const tracker = fakeTracker();
-    const { server, call } = project(
+    const { time, server, call } = project(
       [{ id: runAt(T0 - 5 * MIN), status: "running" }],
       { tasks: tracker.port, trackerKind: "remote" },
       link,
@@ -852,6 +854,11 @@ describe("vakc the inbox on the event source", () => {
     for (let calls = 1; calls <= 3; calls++) {
       await call(reads, "manager_inbox");
       expect(tracker.lists).toBe(1 + calls);
+      // The next inbox within the time is answered from what the tracker said.
+      await call(reads, "manager_inbox");
+      expect(tracker.lists).toBe(1 + calls);
+      time.at(TRACKER_ASK_FRESH_MS, () => undefined);
+      time.step();
     }
   });
 

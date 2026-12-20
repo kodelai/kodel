@@ -14,6 +14,7 @@ import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bindNodeSocket, nodeSocketPlace } from "@kodel-ai/local";
+import type { Decider } from "@kodel-ai/pipeline-core";
 import { demoApi } from "../src/web/command";
 import { DeviceStore } from "../src/web/devices";
 import {
@@ -44,8 +45,8 @@ const bodyOf = (r: WebResponse) => JSON.parse(String(r.body)) as Record<string, 
 /** What a project's API was made to write, and through which door. */
 interface Seen {
   done: string[];
-  decideSource: (string | undefined)[];
-  cancelSource: (string | undefined)[];
+  decideSource: (Decider | undefined)[];
+  cancelSource: (Decider | undefined)[];
   startVia: (string | undefined)[];
   stopVia: (string | undefined)[];
 }
@@ -436,15 +437,44 @@ describe("lsok the handler on the local socket", () => {
       await handler.handle(make("POST", at("a", "/runs/r_1/agent/stop"), { flow: stop.flow }));
     };
     await act((m, p, b) => local(m, p, b));
-    expect(seen.decideSource).toEqual(["local"]);
-    expect(seen.cancelSource).toEqual(["local"]);
+    expect(seen.decideSource).toEqual([{ via: "local" }]);
+    expect(seen.cancelSource).toEqual([{ via: "local" }]);
     expect(seen.startVia).toEqual(["local", "local"]);
     expect(seen.stopVia).toEqual(["local"]);
     await act((m, p, b) => req(m, p, { cookie, body: b }));
-    expect(seen.decideSource).toEqual(["local", undefined]);
-    expect(seen.cancelSource).toEqual(["local", undefined]);
+    // A paired device is named by its id: who decided, never its token.
+    expect(seen.decideSource).toMatchObject([{ via: "local" }, { via: "web" }]);
+    expect(seen.cancelSource).toMatchObject([{ via: "local" }, { via: "web" }]);
+    expect(typeof seen.decideSource[1]?.by).toBe("string");
+    expect(seen.decideSource[1]?.by).toBe(seen.cancelSource[1]?.by);
     expect(seen.startVia).toEqual(["local", "local", "web", "web"]);
     expect(seen.stopVia).toEqual(["local", "web"]);
+  });
+
+  test("gate_decision_of_the_page_names_the_attempt_and_the_device", async () => {
+    const { handler, cookie, seen } = await node();
+    // A gate decided without the attempt the page showed is refused before anything is checked.
+    const unpinned = await handler.handle(
+      req("POST", at("a", "/runs/r_1/decisions/check"), {
+        cookie,
+        body: { ref: { kind: "gate", node: "build" }, decision: "approve" },
+      }),
+    );
+    expect([unpinned.status, bodyOf(unpinned).code]).toEqual([400, "bad_request"]);
+    const me = bodyOf(await handler.handle(req("GET", at("a", "/me"), { cookie })));
+    const checked = bodyOf(
+      await handler.handle(
+        req("POST", at("a", "/runs/r_1/decisions/check"), {
+          cookie,
+          body: { ref: { kind: "gate", node: "build", attempt: 2 }, decision: "approve" },
+        }),
+      ),
+    );
+    await handler.handle(
+      req("POST", at("a", "/runs/r_1/decisions"), { cookie, body: { flow: checked.flow } }),
+    );
+    // Who decided is the paired device, by its id: never its token or its name.
+    expect(seen.decideSource).toEqual([{ via: "web", by: (me.device as { id: string }).id }]);
   });
 
   test("lsok_flow_is_not_a_devices_flow", async () => {
@@ -482,7 +512,7 @@ describe("lsok the handler on the local socket", () => {
       local("POST", at("a", "/runs/r_1/decisions"), { flow: again.flow }),
     );
     expect(other.status).toBe(200);
-    expect(seen.decideSource).toEqual(["local"]);
+    expect(seen.decideSource).toEqual([{ via: "local" }]);
   });
 
   test("lsok_me_and_pairing_limit", async () => {

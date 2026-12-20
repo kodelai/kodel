@@ -126,6 +126,35 @@ describe("ph1exec the executor in the node's process", () => {
     ).rejects.toThrow("does not run agents of app");
   });
 
+  test("f8_a_person_s_restart_of_a_run_s_agent_goes_through_the_executor", async () => {
+    // F8 of the GitHub e2e: the node's launcher had no restart, so Restart agent was never offered there.
+    const queue = new HostQueue(() => 4);
+    const executor = new InProcessExecutor({ maxAgents: () => 4, engines: async () => [], queue });
+    const events: ExecutorEvent[] = [];
+    executor.events((event) => events.push(event));
+    const { launcher, calls } = fakeLauncher();
+    expect(executor.launcherFor("app", launcher).restart).toBeUndefined();
+    const restarting = {
+      ...launcher,
+      restart: async (input: { runId: string }) => {
+        calls.push(`restart ${input.runId}`);
+        return { name: `kw-${input.runId}` };
+      },
+    } as WorkerLauncher;
+    const facade = executor.launcherFor("app", restarting);
+    expect(
+      await facade.restart?.({
+        runId: "r9",
+        workdir: dir,
+        title: "R",
+        startedBy: { by: "person", via: "web" },
+      }),
+    ).toEqual({ name: "kw-r9" });
+    expect(calls).toEqual(["restart r9"]);
+    expect(queue.load().projects).toEqual({ app: 1 });
+    expect(events.at(-1)).toMatchObject({ kind: "started", agent: "kw-r9", runId: "r9" });
+  });
+
   test("ph1exec_the_node_writes_the_executor_load_and_forgets_a_project_taken_away", async () => {
     const queue = new HostQueue(() => 3);
     const records: { agents?: unknown; projects?: { id: string; working?: number }[] }[] = [];

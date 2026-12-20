@@ -7,11 +7,11 @@
  */
 
 import type { RunStopView } from "@kodel-ai/node-client";
-import { type DecidedVia, type Decision, type RunState, runStands } from "@kodel-ai/pipeline-core";
+import { type Decider, type Decision, type RunState, runStands } from "@kodel-ai/pipeline-core";
 
 export interface StoppableRun {
   state(): Promise<RunState>;
-  stopAfterStep(options: { reason?: string; source?: DecidedVia }): Promise<Decision>;
+  stopAfterStep(options: { reason?: string; source?: Decider }): Promise<Decision>;
   /** The root of another checkout that made the run, when it is not this one. */
   foreignRoot?(): Promise<string | undefined>;
 }
@@ -56,7 +56,7 @@ export async function stopRefusal(
 /** Marks the run; a run already marked is answered as it is, with nothing written. */
 export async function stopRunAfterStep(
   run: StoppableRun,
-  options: { source?: DecidedVia } = {},
+  options: { source?: Decider } = {},
 ): Promise<RunStopView> {
   const before = await run.state();
   const runId = before.runId;

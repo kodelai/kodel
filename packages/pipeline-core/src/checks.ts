@@ -3,8 +3,10 @@
  * `diff`, an exit code for `command` (the `result` verdict is in `result.ts`). Hosts run the
  * command or take the snapshot; the rules for what counts as a pass live here, once.
  */
+
 import { minimatch } from "minimatch";
 import type { ErrorCode } from "./errors";
+import type { AttachmentStamp } from "./outdated";
 
 /** Changed lines per path since a baseline. Paths with 0 lines are treated as unchanged. */
 export type ChangeSet = Record<string, number>;
@@ -16,6 +18,8 @@ export interface CheckVerdict {
   code?: ErrorCode;
   /** For a check that ran a command: what it exited with, kept in the journal. */
   exit?: number;
+  /** For a check bound to an attachment: the version it judged (TASK-S8RK). */
+  attachment?: AttachmentStamp;
 }
 
 const pass = (): CheckVerdict => ({ passed: true, reason: "" });

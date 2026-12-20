@@ -141,7 +141,7 @@ const change = {
 
 const atGate = drive(feature, auto);
 const paused = drive(feature, auto, [
-  { type: "human_decided", node: "plan-approval", decision: "approved" },
+  { type: "human_decided", node: "plan-approval", attempt: 1, decision: "approved" },
 ]);
 
 /** Every kind of answer whose text names the command, with the options that make it. */
