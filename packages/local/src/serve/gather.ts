@@ -232,8 +232,11 @@ export function createRunGatherer(deps: {
         const run = await deps.host.open(runId);
         if (run === undefined) throw new KodelError("UNKNOWN_RUN", `there is no run "${runId}"`);
         const next = await run.inspect();
-        const waiting = "waiting" in next;
-        const agentStep = "node" in next;
+        // A person who intervenes in a step (any branch of a fork) holds the run as at a gate (TASK-S8RK): its agent
+        // idle meanwhile waits for that person by design, and has not stopped.
+        const intervening = state.active.some((v) => v.intervention !== undefined);
+        const waiting = "waiting" in next || intervening;
+        const agentStep = "node" in next && !intervening;
         const at = now();
         const kept = liveTerminal ? liveJournals.get(runId) : undefined;
         // The journal of a live worker's run is read at most once a minute, and when its answer changed

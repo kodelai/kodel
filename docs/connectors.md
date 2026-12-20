@@ -83,7 +83,8 @@ nodes:
 
 ## The node's catalog
 
-The connectors a node knows are the person's file `<state base>/connectors/catalog.yaml`. A person changes it with
+Not to be confused with the plugin catalog of `docs/plugins.md`, the list of plugins Kodel installs. The connectors
+a node knows are the person's file `<state base>/connectors/catalog.yaml`. A person changes it with
 `kodel connector add|rm` in a terminal on the node, or from the window (below); an agent never writes it.
 
 ```yaml
@@ -120,6 +121,20 @@ connectors:
   program on `PATH`, or a script in its folder.
 
 ## Your own tools: a plugin
+
+A plugin's tools come to a project in one of two ways:
+
+- **A plugin installed on the node** (`docs/plugins.md`, "One plugin, one record", and the plugins of the plugin
+  catalog, "The plugin catalog"): its one record serves its tools as a connector named after the plugin. It is not in
+  `catalog.yaml` and has nothing to approve here: the person trusted it once, when installing it. Connectors lists it
+  as the plugin's row with **Plugin**, which opens its panel; a project's **Grant** and **Revoke** of that row turn its
+  Tools part on and off, and `kodel connector approve` of it refuses and names `kodel plugin trust`. Its Tools part is not
+  turned on while a connector of `catalog.yaml` holds the same name.
+  A connector of a plugin that an older kodel kept in the catalog and that the move into records left there (a
+  second connector of the same plugin, or one whose approval did not hold) stays a connector of the catalog,
+  approved as below.
+- **A connector of the catalog** (`kodel connector add <id> --plugin …`), below: the way of a plugin developed on the
+  node (`plugin:<id>@v<N>`) and of a folder the person points at.
 
 A connector may be a **plugin** of yours (`docs/plugins.md`) whose `tools` surface is its tools: a folder with a
 manifest that declares each tool and its input, and the code that handles them. Nothing is installed and no MCP
@@ -287,9 +302,16 @@ In the window (the desktop app, the web UI):
 - **The node's settings → Connectors**: the catalog. Add an HTTP server or a local program (secrets written as
   `${secret:NAME}`), set the node's secrets, **Review the tools** (a local program is started only after a yes: its
   tools are listed as the server gives them now, marked `new` or `changed` against the last approval, with any
-  that an engine could not be given) and **Approve** them; **Withdraw approval**, **Remove**.
+  that an engine could not be given) and **Approve** them; **Withdraw approval**, **Remove**. While the catalog has no
+  GitHub that comes with Kodel, a row offers to **Add** it (`kodel connector add github --plugin builtin:github`); only
+  under the name `github`, which serves the step `github.pr`, so not while another connector holds that name.
 - **A project's settings → Connectors**: each connector of the catalog with its state for the project; **Grant** it
   (every approved tool, or masks), change the masks, **Revoke**.
+- **GitHub's panel** (**Plugin** on its connector, here or in a project's Connectors, or on its task source): *Where
+  it works* in the project. **Tasks** turns its issues on as a task source (the add form of Task sources). **Tools and
+  steps** turns on the pull request tools and the step `github.pr` in one action of the person: the connector is added
+  if missing, what its code may do is shown, and on **Approve and turn on** it is approved as shown and granted to the
+  project. **Turn off** takes only the project's grant.
 
 The window's calls are the node's API (`docs/web.md`); like the person's commands they are open to every paired
 device and audited, and an approval names the device:
@@ -298,6 +320,7 @@ device and audited, and an approval names the device:
 | --- | --- |
 | `GET /v1/node/connectors` | the catalog: each entry, the secrets it reads and whether the node has them, its approval |
 | `POST /v1/node/connectors` `{id, entry}` | add or change an entry (it serves nothing until approved as it stands) |
+| `POST /v1/node/connectors` `{id, plugin, title?}` | add a plugin kodel ships by its name (`builtin:github`), as `kodel connector add <id> --plugin builtin:<name>`; nothing else is named this way |
 | `DELETE /v1/node/connectors/{connector}` | remove it, with its approval |
 | `POST /v1/node/connectors/{connector}/probe` `{project?}` | reach it and list its tools now, with the hashes the approval sends back |
 | `POST /v1/node/connectors/{connector}/approve` `{config, tools_hash, project?}` | the node lists the tools again and records them only if they are what was shown (`409 connector_changed` otherwise) |
@@ -364,7 +387,12 @@ sees neither the connector's address nor its credential.
 - **claude** gets each served name in its `--allowedTools` (the whole server, `mcp__kodel`, when a plugin of dynamic
   tools is granted: see "Tools that change"); codex and opencode take every tool of kodel's server.
 - **The start of a run** is refused (`CONNECTOR_UNAVAILABLE`, with each connector's status in `details`) when a
-  plugin or connector a step names (not `optional`) is not available; a run that goes on is not stopped.
+  plugin or connector a step names (not `optional`) is not available; a run that goes on is not stopped. The node asks
+  the same before: a start from the window or a manager is refused at its check (`why: connectors`, each connector and
+  its status in `connectors`), before the person confirms, and the window links to Node → Connectors (a grant: the
+  project's Connectors) instead of naming a command. `kodel daemon` asks it for the pipelines of the `serve.start`
+  rules with the engines' check, at most once a minute: while one is missing it starts nothing, uses no attempt of a
+  task, and the board says which connector needs what.
 - Not yet: an agent the person runs themselves (Claude Code with `.mcp.json`) gets no connector from kodel;
   `pipeline_next_step` naming a step's connectors (**later**).
 

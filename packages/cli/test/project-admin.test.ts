@@ -1113,7 +1113,7 @@ describe("settings", () => {
     // No rule written is not an empty list (`docs/serve.md`, "No `start` at all").
     await rm(join(base, "projects", "app", "config.yaml"));
     const none = await admin().settings("app");
-    expect(none.ok && none.settings.serve).toEqual({});
+    expect(none.ok && none.settings.serve).toEqual({ hash: expect.any(String) });
   });
 
   test("pscr_e_settings_write_the_serve_start_rules_and_keep_their_engine", async () => {
@@ -1158,7 +1158,7 @@ describe("settings", () => {
     const cleared = await admin().setServeStart("app", {
       start: null,
     });
-    expect(cleared.ok && cleared.settings.serve).toEqual({});
+    expect(cleared.ok && cleared.settings.serve).toEqual({ hash: expect.any(String) });
     expect(await nodeConfig()).not.toContain("start");
     expect(await nodeConfig()).toContain("stalled_after_s: 600");
   });
@@ -1190,6 +1190,34 @@ describe("settings", () => {
       }),
     ).toMatchObject({ ok: false, status: 400 });
     expect(await nodeConfig()).toBe(was);
+  });
+
+  test("e2e_github_f19_a_save_from_rules_that_changed_since_they_were_read_is_refused", async () => {
+    await registered(SERVE);
+    await withPipelines("fix", "dev");
+    const read = await admin().settings("app");
+    const base = read.ok ? read.settings.serve?.hash : undefined;
+    expect(base).toBeString();
+    // Another window saves meanwhile.
+    expect(
+      await admin().setServeStart("app", { start: [{ pipeline: "fix" }], base }),
+    ).toMatchObject({ ok: true });
+    const was = await nodeConfig();
+    // The first window's save names what it read: refused, the file as the other window left it.
+    expect(
+      await admin().setServeStart("app", { start: [{ pipeline: "dev" }], base }),
+    ).toMatchObject({ ok: false, status: 409, code: "serve_changed" });
+    expect(await nodeConfig()).toBe(was);
+    // Read again, it saves.
+    const again = await admin().settings("app");
+    expect(
+      await admin().setServeStart("app", {
+        start: [{ pipeline: "dev" }],
+        base: again.ok ? again.settings.serve?.hash : undefined,
+      }),
+    ).toMatchObject({ ok: true, settings: { serve: { start: [{ pipeline: "dev" }] } } });
+    // The node's own folder: the rules are not said to be in the checkout.
+    expect(again.ok && again.settings.serve?.in_checkout).toBeFalsy();
   });
 
   test("pscr_e_the_serve_start_rules_change_no_other_block_of_the_config", async () => {

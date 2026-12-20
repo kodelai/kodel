@@ -9,15 +9,22 @@
  * copy and nothing else, and passes the run in the call's `ctx`.
  */
 import { join } from "node:path";
-import { type CatalogEntry, KodelError, type ProcessSandbox } from "@kodel-ai/pipeline-core";
+import {
+  type CatalogEntry,
+  connectorConfigText,
+  KodelError,
+  type ProcessSandbox,
+} from "@kodel-ai/pipeline-core";
 import {
   type CallCtxWire,
   type CallEffects,
   checkApi,
+  grantedManifest,
   manifestSurfaces,
   optionDefaultsOf,
   PLUGIN_VERSION_REF,
   type PluginManifest,
+  type PluginRecord,
   parseFrom,
   pluginSourceKey,
   validateOptions,
@@ -29,13 +36,15 @@ import {
   pluginConfigHash,
   pluginFolderOf,
 } from "../connectors/plugin";
-import type { ConnectorStore } from "../connectors/store";
 import { readProjectSettings } from "../project-settings";
 import { commandSandbox } from "../sandbox";
 import { runtimeAuthFor } from "./auth-service";
 import { defaultPluginHost } from "./host-script";
+import { InstalledPlugins } from "./installed-store";
+import { hasKinds } from "./node-migration";
 import { fingerprintOf, PluginProcessPool } from "./pool";
 import { PluginProcess, permissionsOf } from "./process";
+import { recordCode, recordProjectKey, recordSourceKey, recordStamp } from "./record-code";
 import type { RunBinding } from "./run-access";
 import { runInfoOf } from "./run-access";
 import { RUN_HOST_FEATURES, RunBindings, runHostMethods, runWireOf } from "./run-host";
@@ -55,9 +64,20 @@ export interface PluginStepCall {
 
 /** The plugins with kinds of steps and checks a project's host knows, and the calls of their code. */
 export interface PluginSteps {
-  /** Their manifests, as read when the host was made: the kinds of the registry. */
+  /** The manifests of the plugins given to the project, as read when the host was made. */
   readonly manifests: readonly PluginManifest[];
+  /**
+   * The manifests whose kinds the host's registry knows: those given, and those of the node's catalog that are not
+   * given now (not granted to the project, not approved, or changed since the approval). A run kept with a step of
+   * such a plugin stays readable; the step waits for the person (`withheld` says why) and its calls refuse.
+   */
+  readonly kinds?: readonly PluginManifest[];
+  /** The manifest of a plugin given to the project; undefined for one that is not (`withheld`). */
   manifest(plugin: string): PluginManifest | undefined;
+  /** Why a plugin the node knows is not given to the project now; undefined for one that is, or that it does not know. */
+  withheld?(plugin: string): string | undefined;
+  /** Reads again the plugins that were not given: one given since (the person granted it again) is given from now on. */
+  refresh?(): Promise<void>;
   /** One call (`checks.run`, `steps.prompt|checks|onFail`) of the plugin's process. */
   call(
     plugin: string,
@@ -81,6 +101,10 @@ interface Approved {
   approved: string;
   /** The source of its code, by which its secrets and sign-ins are kept. */
   source: string;
+  /** The key of the project in its secrets: the folder for a connector, the record's key for a record's. */
+  authProject?: string;
+  /** Given by a plugin's one record (TASK-Y5R7): what of the record the steps were read under. */
+  record?: { stamp: string };
 }
 
 /** The surfaces of a manifest with its kinds of checks and steps, which a process of this module serves. */
@@ -90,14 +114,144 @@ const kindSurfaces = (m: PluginManifest): string[] => [
   ...((m.steps?.length ?? 0) > 0 ? ["steps"] : []),
 ];
 
-/** Whether a manifest adds kinds of steps or checks. */
-const hasKinds = (m: PluginManifest): boolean =>
-  m.api === 2 && ((m.steps?.length ?? 0) > 0 || (m.checks?.length ?? 0) > 0);
+/** Whether two manifests declare the same kinds of steps and checks, as the registry was built with the first. */
+const sameKinds = (a: PluginManifest, b: PluginManifest): boolean =>
+  JSON.stringify([a.steps ?? [], a.checks ?? []]) ===
+  JSON.stringify([b.steps ?? [], b.checks ?? []]);
+
+/** A plugin of the node's catalog with kinds that is not given to the project now, and why. */
+interface Withheld {
+  id: string;
+  manifest: PluginManifest;
+  reason: string;
+}
+
+type Place = Awaited<ReturnType<typeof connectorPlace>>;
+
+/**
+ * One connector of the catalog, as the project has it now: given (approved as it is, granted to the project), withheld
+ * (its kinds are known but it is not given: the reason), or nothing (not a plugin with kinds of steps or checks).
+ */
+async function resolvePlugin(
+  place: Place,
+  id: string,
+  entry: CatalogEntry,
+  grants: Record<string, unknown>,
+  onProblem?: (message: string) => void,
+): Promise<{ given: Approved } | { withheld: Withheld } | undefined> {
+  if (entry.transport.kind !== "plugin") return undefined;
+  try {
+    const inspected = await inspectToolsPlugin(id, entry.transport, place.base);
+    if (!hasKinds(inspected.manifest)) return undefined;
+    if (inspected.manifest.id !== id) {
+      onProblem?.(
+        `plugin connector "${id}" serves the plugin "${inspected.manifest.id}": its kinds of steps and checks are used only under the plugin's own id`,
+      );
+      return undefined;
+    }
+    const withheld = (reason: string) => ({
+      withheld: { id, manifest: inspected.manifest, reason },
+    });
+    if (grants[id] === undefined) {
+      return withheld(
+        `the connector "${id}" is not granted to this project (the person grants it: kodel connector grant ${id})`,
+      );
+    }
+    const approval = await place.store.readApproval(id);
+    if (approval === undefined) {
+      return withheld(
+        `the connector "${id}" is not approved (the person approves it: kodel connector approve ${id})`,
+      );
+    }
+    if (pluginConfigHash(entry, inspected) !== approval.config) {
+      return withheld(
+        `the connector "${id}" changed since the person approved it (kodel connector approve ${id})`,
+      );
+    }
+    checkApi(inspected.manifest);
+    const options = validateOptions(inspected.manifest.options, entry.transport.options);
+    if (!options.ok) return withheld(`the options of the connector "${id}" are not valid`);
+    const root = await keepVerifiedCopy(place.base, inspected);
+    const t = entry.transport;
+    const from =
+      PLUGIN_VERSION_REF.exec(t.from) === null
+        ? { kind: "folder" as const, path: pluginFolderOf(t) }
+        : parseFrom(t.from);
+    return {
+      given: {
+        id,
+        entry,
+        manifest: inspected.manifest,
+        root,
+        options: options.options,
+        approved: approval.config,
+        source: pluginSourceKey(from),
+      },
+    };
+  } catch (error) {
+    onProblem?.(`plugin "${id}": ${error instanceof Error ? error.message : String(error)}`);
+    return undefined;
+  }
+}
+
+/**
+ * A plugin with one record, as the project has it now (TASK-Y5R7): given when its `steps` part is on here and its code
+ * is what the record trusts, withheld (its kinds known) otherwise, nothing when it adds no kinds.
+ */
+async function resolveRecord(
+  place: Place,
+  record: PluginRecord,
+  onProblem?: (message: string) => void,
+): Promise<{ given: Approved } | { withheld: Withheld } | undefined> {
+  const at = { project: place.project, part: "steps" as const };
+  const code = await recordCode(place.base, record, at);
+  const manifest = code.inspected?.manifest;
+  if (manifest === undefined || !hasKinds(manifest)) {
+    if (!code.ok || manifest === undefined) {
+      if (record.projects[place.project]?.parts.steps !== undefined) {
+        onProblem?.(`plugin "${record.plugin}": ${code.ok ? "it cannot be read" : code.reason}`);
+      }
+    }
+    return undefined;
+  }
+  const id = record.plugin;
+  if (!code.ok) return { withheld: { id, manifest, reason: code.reason } };
+  try {
+    const root = await keepVerifiedCopy(place.base, code.inspected);
+    const t = {
+      kind: "plugin" as const,
+      from: record.source.from.startsWith("builtin:") ? record.source.from : root,
+      options: code.options,
+    };
+    return {
+      given: {
+        id,
+        entry: { transport: t },
+        manifest: grantedManifest(manifest, code.off),
+        root,
+        options: code.options,
+        approved: code.stamp,
+        source: recordSourceKey(record),
+        authProject: await recordProjectKey(place.base, place.project),
+        record: { stamp: code.stamp },
+      },
+    };
+  } catch (error) {
+    onProblem?.(`plugin "${id}": ${error instanceof Error ? error.message : String(error)}`);
+    return undefined;
+  }
+}
+
+/** The records of the node; none when they cannot be read (said where the plugins are listed). */
+const recordsOf = async (base: string): Promise<PluginRecord[]> =>
+  new InstalledPlugins(base).list().catch(() => []);
 
 /**
  * The plugins of the project at `root` that add kinds of steps or checks: approved connectors of the catalog, of
- * transport `plugin`, granted to the project, whose id is the manifest's (a kind is named by the manifest's id). One
- * that cannot be read is left out and said through `onProblem`; nothing here fails the host.
+ * transport `plugin`, granted to the project, whose id is the manifest's (a kind is named by the manifest's id). Those
+ * of the catalog that are not given now are kept apart (`withheld`): their kinds are known, so a run kept with one of
+ * their steps is read, never taken for a newer kodel's. One that cannot be read is left out and said through
+ * `onProblem`; nothing here fails the host.
  */
 export async function loadPluginSteps(input: {
   root: string;
@@ -106,7 +260,7 @@ export async function loadPluginSteps(input: {
   pool?: PluginProcessPool;
 }): Promise<PluginSteps | undefined> {
   const env = input.env ?? process.env;
-  let place: Awaited<ReturnType<typeof connectorPlace>>;
+  let place: Place;
   try {
     place = await connectorPlace(input.root, env);
   } catch {
@@ -116,52 +270,29 @@ export async function loadPluginSteps(input: {
   const catalog = await place.store.readCatalog().catch(() => undefined);
   if (catalog === undefined) return undefined;
   const found: Approved[] = [];
-  for (const [id, entry] of Object.entries(catalog.connectors)) {
-    if (entry.transport.kind !== "plugin" || grants[id] === undefined) continue;
-    try {
-      const approval = await place.store.readApproval(id);
-      if (approval === undefined) continue;
-      const inspected = await inspectToolsPlugin(id, entry.transport, place.base);
-      if (!hasKinds(inspected.manifest)) continue;
-      if (inspected.manifest.id !== id) {
-        input.onProblem?.(
-          `plugin connector "${id}" serves the plugin "${inspected.manifest.id}": its kinds of steps and checks are used only under the plugin's own id`,
-        );
-        continue;
-      }
-      if (pluginConfigHash(entry, inspected) !== approval.config) continue;
-      checkApi(inspected.manifest);
-      const options = validateOptions(inspected.manifest.options, entry.transport.options);
-      if (!options.ok) continue;
-      const root = await keepVerifiedCopy(place.base, inspected);
-      const t = entry.transport;
-      const from =
-        PLUGIN_VERSION_REF.exec(t.from) === null
-          ? { kind: "folder" as const, path: pluginFolderOf(t) }
-          : parseFrom(t.from);
-      found.push({
-        id,
-        entry,
-        manifest: inspected.manifest,
-        root,
-        options: options.options,
-        approved: approval.config,
-        source: pluginSourceKey(from),
-      });
-    } catch (error) {
-      input.onProblem?.(
-        `plugin "${id}": ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
+  const withheld: Withheld[] = [];
+  // A plugin with one record gives its kinds from it; the catalog's connector of its name is no longer its own.
+  const records = await recordsOf(place.base);
+  const taken = new Set(records.flatMap((r) => [r.plugin, r.connector?.name ?? r.plugin]));
+  for (const record of records) {
+    const r = await resolveRecord(place, record, input.onProblem);
+    if (r === undefined) continue;
+    if ("given" in r) found.push(r.given);
+    else withheld.push(r.withheld);
   }
-  if (found.length === 0) return undefined;
+  for (const [id, entry] of Object.entries(catalog.connectors)) {
+    if (taken.has(id)) continue;
+    const r = await resolvePlugin(place, id, entry, grants, input.onProblem);
+    if (r === undefined) continue;
+    if ("given" in r) found.push(r.given);
+    else withheld.push(r.withheld);
+  }
+  if (found.length === 0 && withheld.length === 0) return undefined;
   return new LocalPluginSteps({
-    base: place.base,
-    home: place.home,
-    store: place.store,
-    project: place.project,
+    place,
     env,
     plugins: found,
+    withheld,
     pool: input.pool ?? stepsPool,
   });
 }
@@ -170,34 +301,102 @@ export async function loadPluginSteps(input: {
 export const stepsPool = new PluginProcessPool();
 
 class LocalPluginSteps implements PluginSteps {
-  readonly manifests: readonly PluginManifest[];
+  manifests: readonly PluginManifest[];
+  /** Fixed when the host is made: the registry is built from them once. */
+  readonly kinds: readonly PluginManifest[];
   private readonly bindings = new RunBindings();
   private readonly sandboxOf: (area?: string) => ProcessSandbox;
+  private readonly plugins: Approved[];
+  private withheldNow: Withheld[];
 
   constructor(
     private readonly o: {
-      base: string;
-      /** The project's folder under the state base, whose settings grant it the connectors. */
-      home: Awaited<ReturnType<typeof connectorPlace>>["home"];
-      store: ConnectorStore;
-      project: string;
+      place: Place;
       env: Record<string, string | undefined>;
       plugins: Approved[];
+      withheld: Withheld[];
       pool: PluginProcessPool;
     },
   ) {
-    this.manifests = o.plugins.map((p) => p.manifest);
-    this.sandboxOf = commandSandbox({ stateBase: o.base, env: o.env });
+    this.plugins = [...o.plugins];
+    this.withheldNow = [...o.withheld];
+    this.manifests = this.plugins.map((p) => p.manifest);
+    this.kinds = [...this.manifests, ...this.withheldNow.map((w) => w.manifest)];
+    this.sandboxOf = commandSandbox({ stateBase: o.place.base, env: o.env });
   }
 
   manifest(plugin: string): PluginManifest | undefined {
-    return this.o.plugins.find((p) => p.id === plugin)?.manifest;
+    return this.plugins.find((p) => p.id === plugin)?.manifest;
+  }
+
+  withheld(plugin: string): string | undefined {
+    return this.withheldNow.find((w) => w.id === plugin)?.reason;
+  }
+
+  /** One plugin as the project has it now: from its record when it has one, else from the catalog. */
+  private async resolveNow(
+    id: string,
+  ): Promise<{ given: Approved } | { withheld: Withheld } | undefined> {
+    const { place } = this.o;
+    const record = await new InstalledPlugins(place.base).read(id).catch(() => undefined);
+    if (record !== undefined) return resolveRecord(place, record);
+    const grants = (await readProjectSettings(place.home).catch(() => undefined))?.connectors ?? {};
+    const entry = (await place.store.readCatalog().catch(() => undefined))?.connectors[id];
+    return entry === undefined ? undefined : resolvePlugin(place, id, entry, grants);
+  }
+
+  async refresh(): Promise<void> {
+    if (this.withheldNow.length === 0) return;
+    const next: Withheld[] = [];
+    for (const w of this.withheldNow) {
+      const r = await this.resolveNow(w.id);
+      // Given again, with the kinds the registry was built with: from now on its calls go to it.
+      if (r !== undefined && "given" in r && sameKinds(r.given.manifest, w.manifest)) {
+        this.plugins.push(r.given);
+      } else {
+        next.push(r !== undefined && "withheld" in r ? { ...w, reason: r.withheld.reason } : w);
+      }
+    }
+    this.withheldNow = next;
+    this.manifests = this.plugins.map((p) => p.manifest);
+  }
+
+  /** A plugin that is no longer given moves to the withheld ones, its kinds kept, with why it is not given now. */
+  private async withhold(p: Approved): Promise<undefined> {
+    const r = await this.resolveNow(p.id);
+    const reason =
+      r !== undefined && "withheld" in r
+        ? r.withheld.reason
+        : p.record !== undefined
+          ? `plugin "${p.id}" changed since it was trusted (Plugins)`
+          : `the connector "${p.id}" changed since the person approved it (kodel connector approve ${p.id})`;
+    const at = this.plugins.indexOf(p);
+    if (at >= 0) this.plugins.splice(at, 1);
+    this.withheldNow = [
+      ...this.withheldNow.filter((w) => w.id !== p.id),
+      { id: p.id, manifest: p.manifest, reason },
+    ];
+    this.manifests = this.plugins.map((x) => x.manifest);
+    return undefined;
   }
 
   /** Whether the connector is still approved as it was read and still granted to the project. */
   private async stillGiven(p: Approved): Promise<boolean> {
-    if ((await this.o.store.readApproval(p.id))?.config !== p.approved) return false;
-    const grants = (await readProjectSettings(this.o.home))?.connectors ?? {};
+    if (p.record !== undefined) {
+      // Its record as it was read: a trust taken away, a part turned off, a change of its options stops it.
+      const now = await new InstalledPlugins(this.o.place.base).read(p.id);
+      return (
+        now !== undefined &&
+        recordStamp(now, { project: this.o.place.project, part: "steps" }) === p.record.stamp
+      );
+    }
+    if ((await this.o.place.store.readApproval(p.id))?.config !== p.approved) return false;
+    // How it is reached, as it was read: one changed since is no longer what the person approved.
+    const entry = (await this.o.place.store.readCatalog()).connectors?.[p.id];
+    if (entry === undefined || connectorConfigText(entry) !== connectorConfigText(p.entry)) {
+      return false;
+    }
+    const grants = (await readProjectSettings(this.o.place.home))?.connectors ?? {};
     return grants[p.id] !== undefined;
   }
 
@@ -211,30 +410,39 @@ class LocalPluginSteps implements PluginSteps {
     params: Record<string, unknown>,
     c: PluginStepCall,
   ): Promise<unknown> {
-    const p = this.o.plugins.find((x) => x.id === plugin);
+    if (this.withheld(plugin) !== undefined) await this.refresh();
+    const found = this.plugins.find((x) => x.id === plugin);
+    // Taken away since it was read (revoked, or changed since the approval): withheld from now on, with the reason.
+    const p =
+      found === undefined || (await this.stillGiven(found).catch(() => false))
+        ? found
+        : await this.withhold(found);
     if (p === undefined) {
+      const why = this.withheld(plugin);
       throw new KodelError(
         "PLUGIN_UNTRUSTED",
-        `plugin "${plugin}" is not given to this project (an approved connector granted to it)`,
+        why === undefined
+          ? `plugin "${plugin}" is not given to this project (an approved connector granted to it)`
+          : `plugin "${plugin}" is not given to this project: ${why}`,
         undefined,
         { plugin },
       );
     }
-    const store = new PluginStore(this.o.base);
+    const store = new PluginStore(this.o.place.base);
     const sandbox = this.sandboxOf();
     const permissions = permissionsOf(p.manifest);
     // Its secrets and sign-ins of now (part 4), read at each call as a connector's are: a missing one refuses the call.
     const runtime = await runtimeAuthFor({
-      base: this.o.base,
+      base: this.o.place.base,
       id: plugin,
-      project: this.o.project,
+      project: p.authProject ?? this.o.place.project,
       source: p.source,
       manifest: p.manifest,
       options: p.options,
     });
     const key = {
       plugin,
-      project: this.o.project,
+      project: this.o.place.project,
       fingerprint: fingerprintOf({
         root: p.root,
         options: runtime.options,
@@ -252,13 +460,16 @@ class LocalPluginSteps implements PluginSteps {
         hostScript: defaultPluginHost(this.o.env),
         root: p.root,
         entry: join(p.root, ...p.manifest.entry.split("/")),
-        storageDir: join(store.storageDir(plugin), this.o.project.replace(/[^A-Za-z0-9._-]/g, "_")),
+        storageDir: join(
+          store.storageDir(plugin),
+          this.o.place.project.replace(/[^A-Za-z0-9._-]/g, "_"),
+        ),
         env: {},
         options: runtime.options,
         auth: runtime.auth,
         permissions,
         optionDefaults: optionDefaultsOf(p.manifest.options),
-        project: { id: this.o.project, repos: [] },
+        project: { id: this.o.place.project, repos: [] },
         surfaces: kindSurfaces(p.manifest),
         serve: kindSurfaces(p.manifest).filter((s) => s === "checks" || s === "steps"),
         // Its setup handles its tools too: they are named so that it may, and served by the connector's process.
@@ -274,7 +485,8 @@ class LocalPluginSteps implements PluginSteps {
         hostMethods: runHostMethods((call) => this.bindings.resolve(call)),
         features: [...RUN_HOST_FEATURES, "auth"],
       });
-    const release = c.run === undefined ? undefined : this.bindings.hold(this.o.project, c.run);
+    const release =
+      c.run === undefined ? undefined : this.bindings.hold(this.o.place.project, c.run);
     try {
       const ctx: CallCtxWire = {
         ...(c.run === undefined ? {} : { run: runWireOf(await runInfoOf(c.run)) }),

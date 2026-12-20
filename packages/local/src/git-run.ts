@@ -69,6 +69,22 @@ export const SAFE_CONFIG = [
  */
 export const NO_HOOKS = ["-c", `core.hooksPath=${devNull}`];
 
+/**
+ * No replace refs and no grafts, in every git call of the node: the repository is often an agent's, and a
+ * `refs/replace/*` it planted would make a commit the node checks (a run's base, its fork) stand for another.
+ */
+export const PLAIN_HISTORY: Record<string, string> = {
+  GIT_NO_REPLACE_OBJECTS: "1",
+  GIT_GRAFT_FILE: devNull,
+};
+
+/**
+ * Commits read from their objects, not from a commit-graph file: the file is the repository's own (an agent's), and
+ * the parents and root tree it lists for a commit are what git would believe. For the calls that decide what a run
+ * changed.
+ */
+export const NO_COMMIT_GRAPH = ["-c", "core.commitGraph=false"];
+
 /** The git command in an argument list, past options such as `-c key=value`: what an error names. */
 export function commandName(args: string[]): string {
   for (let i = 0; i < args.length; i += 1) {
@@ -93,7 +109,7 @@ export function git(
       [...SAFE_CONFIG, ...args],
       {
         cwd,
-        env: { ...process.env, ...env },
+        env: { ...process.env, ...env, ...PLAIN_HISTORY },
         maxBuffer: 256 * 1024 * 1024,
         encoding: "utf8",
         windowsHide: true,

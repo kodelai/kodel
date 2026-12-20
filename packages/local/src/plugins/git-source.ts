@@ -15,7 +15,11 @@ const run = promisify(execFile);
 
 export const GIT_TIMEOUT_MS = 120_000;
 
-/** `-c` settings that keep a clone from running anything of the repository's. */
+/**
+ * `-c` settings that keep a clone from running anything of the repository's, and that check out the bytes of the
+ * commit whatever the person's global config says (no line-ending conversion, no LFS filter): the tree hash a node pins
+ * is then the one the plugin catalog's build lists (TASK-Y5R7).
+ */
 const SAFE = [
   "-c",
   "core.hooksPath=/dev/null",
@@ -25,6 +29,18 @@ const SAFE = [
   "protocol.ext.allow=never",
   "-c",
   "submodule.recurse=false",
+  "-c",
+  "core.autocrlf=false",
+  "-c",
+  "core.eol=lf",
+  "-c",
+  "filter.lfs.smudge=",
+  "-c",
+  "filter.lfs.clean=",
+  "-c",
+  "filter.lfs.process=",
+  "-c",
+  "filter.lfs.required=false",
 ];
 
 const gitEnv = (): NodeJS.ProcessEnv => ({
