@@ -193,7 +193,7 @@ describe("t45 the attachment check", () => {
     await text(run, "plan", "one\ntwo\n");
     expect((await complete(run, "plan")).status).toBe("passed");
     // another node's version: `impl` asks for plan.md and `plan` wrote it
-    await run.decideHuman("approval", "approved");
+    await run.decideHuman({ node: "approval", attempt: 1 }, "approved");
     await run.settle();
     const other = await complete(run, "impl");
     expect(other.status).toBe("rework");
@@ -205,7 +205,7 @@ describe("t45 the attachment check", () => {
     const fresh = (await host(CHECKED).start("another task")).run;
     await text(fresh, "plan", "one\ntwo\n");
     expect((await complete(fresh, "plan")).status).toBe("passed");
-    await fresh.decideHuman("approval", "rejected", "again");
+    await fresh.decideHuman({ node: "approval", attempt: 1 }, "rejected", "again");
     await fresh.settle();
     const attempt = (await fresh.state()).nodes.plan?.attempt ?? 0;
     const stale = await complete(fresh, "plan", attempt);
@@ -231,7 +231,7 @@ describe("t45 the attachment check", () => {
     const run = await started();
     await text(run, "plan", "one\ntwo\n");
     expect((await complete(run, "plan")).status).toBe("passed");
-    await run.decideHuman("approval", "rejected", "again");
+    await run.decideHuman({ node: "approval", attempt: 1 }, "rejected", "again");
     await run.settle();
     const attempt = (await run.state()).nodes.plan?.attempt ?? 0;
     // the same bytes again: not a no-op in a new visit, so the step is never stuck with a plan it

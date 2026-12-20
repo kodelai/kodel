@@ -125,8 +125,12 @@ export class LocalScenarioEngine implements ScenarioEngine {
     switch (event.kind) {
       case "humanApprove":
       case "humanReject": {
+        // The scenario's person decides the attempt that waits, as a person shown it would.
+        const waiting = (await this.run.state()).active.find(
+          (v) => v.node === event.node && v.phase === "human",
+        );
         const result = await this.run.decideHuman(
-          event.node,
+          { node: event.node, attempt: waiting?.attempt ?? 0 },
           event.kind === "humanApprove" ? "approved" : "rejected",
           event.reason,
         );

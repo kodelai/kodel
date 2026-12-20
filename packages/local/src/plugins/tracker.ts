@@ -35,9 +35,10 @@ import {
   pluginKind,
 } from "@kodel-ai/pipeline-core/plugins";
 import { githubToken } from "../github-credential";
+import { projectBoundRepos } from "../project-remote";
 import type { ProjectSecrets } from "../project-secrets";
 import { runtimeAuthOf } from "./auth-service";
-import { GITHUB_API_ENV, projectRepos } from "./bundled";
+import { GITHUB_API_ENV } from "./bundled";
 import { hostEntryOf, PluginCallError, PluginProcess, permissionsOf } from "./process";
 import type { PluginEntry, PluginStore } from "./store";
 import { TrustGuard } from "./trust-guard";
@@ -235,7 +236,11 @@ class PluginTrackerAdapter implements TaskAdapter {
       if (this.p.bundled && api) env[GITHUB_API_ENV] = api;
       const extra = this.p.bundled ? hostEntryOf(api) : undefined;
       const v2 = this.p.manifest.api === 2;
-      const repos = this.o.projectRoot ? await projectRepos(this.o.projectRoot) : [];
+      // The repository the node knows (the catalog, else the pinned origin), never the checkout's remotes as they are now:
+      // a run's agent shares `.git/config` with the main checkout and may have re-pointed `origin` (F18).
+      const repos = this.o.projectRoot
+        ? await projectBoundRepos(this.o.projectRoot, this.o.env ?? process.env)
+        : [];
       const given = (value: string) => {
         if (!this.secretValues.includes(value)) this.secretValues = [...this.secretValues, value];
       };
@@ -249,6 +254,16 @@ class PluginTrackerAdapter implements TaskAdapter {
             manifest: this.p.manifest,
             options: this.p.options,
             given,
+            // A test's sign-in and fake GitHub (`credential`, `KODEL_GITHUB_API`): the bundled plugin's only.
+            ...(this.o.credential === undefined
+              ? {}
+              : {
+                  github: {
+                    token: () =>
+                      (this.o.credential as (n: string) => Promise<string | undefined>)("github"),
+                  },
+                }),
+            ...(this.p.bundled && api ? { githubApi: api } : {}),
           })
         : undefined;
       const proc = new PluginProcess({
@@ -265,6 +280,11 @@ class PluginTrackerAdapter implements TaskAdapter {
               ...(this.o.sandbox === undefined ? {} : { sandbox: this.o.sandbox() }),
               nodeEnv: { ...process.env, ...(this.o.env ?? {}) },
               ...(runtime === undefined ? {} : { auth: runtime.auth, features: ["auth"] }),
+              // Its setup handles its tools and defines its steps too: they are named so that it may, and served by
+              // the processes of its connector (`connectors/plugin.ts`, `steps.ts`).
+              tools: (this.p.manifest.tools ?? []).map((t) => t.name),
+              checks: (this.p.manifest.checks ?? []).map((c) => c.name),
+              steps: (this.p.manifest.steps ?? []).map((x) => x.name),
             }
           : {}),
         hostScript: this.o.hostScript,

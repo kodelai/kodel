@@ -91,7 +91,15 @@ const binding = (over: Partial<RunBinding> = {}): RunBinding => ({
   plugin: "lint",
   run: { id: "r-1", attempt: 1 },
   repos: [
-    { name: "app", dir: repo.dir, branch: "kodel/run-1", base: repo.base, baseBranch: "main" },
+    {
+      name: "app",
+      dir: repo.dir,
+      branch: "kodel/run-1",
+      base: repo.base,
+      baseBranch: "main",
+      // The remote as the node pinned it: a push goes there, never to the working copy's own origin.
+      remote: join(repo.dir, "..", "origin.git"),
+    },
   ],
   permissions: PERMS,
   sandbox: () => fakeDisk,
@@ -149,7 +157,15 @@ describe("papi6 the run", () => {
     expect(info).toEqual({
       id: "r-1",
       attempt: 1,
-      repos: [{ name: "app", branch: "kodel/run-1", base: repo.base, head: repo.base }],
+      repos: [
+        {
+          name: "app",
+          branch: "kodel/run-1",
+          base: repo.base,
+          head: repo.base,
+          remote: join(repo.dir, "..", "origin.git"),
+        },
+      ],
     });
   });
 });
@@ -536,7 +552,7 @@ describe("papi6 exec", () => {
 describe("papi6 push", () => {
   const withOrigin = () => {
     const remote = join(repo.dir, "..", "origin.git");
-    git(repo.dir, "init", "-q", "--bare", remote);
+    git(repo.dir, "init", "-q", "--bare", "-b", "main", remote);
     git(repo.dir, "remote", "add", "origin", remote);
     return remote;
   };
@@ -579,7 +595,16 @@ describe("papi6 push", () => {
     git(repo.dir, "checkout", "-q", "main");
     const onMain = binding({
       step: { push: true },
-      repos: [{ name: "app", dir: repo.dir, branch: "main", base: repo.base, baseBranch: "main" }],
+      repos: [
+        {
+          name: "app",
+          dir: repo.dir,
+          branch: "main",
+          base: repo.base,
+          baseBranch: "main",
+          remote: join(repo.dir, "..", "origin.git"),
+        },
+      ],
     });
     expect(await codeOf(callRun(onMain, "host.run.push", {}))).toBe("PLUGIN_PERMISSION_DENIED");
   });
@@ -599,6 +624,92 @@ describe("papi6 push", () => {
     expect(git(remote, "rev-parse", "refs/heads/kodel/run-1")).toBe(
       git(repo.dir, "rev-parse", "HEAD"),
     );
+  });
+
+  /** `main` on the remote, then a commit of someone else's on it that changes `path`; the run's repo fetches it. */
+  const baseMoves = (path: string, text: string): string => {
+    const remote = withOrigin();
+    git(repo.dir, "push", "-q", "origin", "main");
+    const other = join(repo.dir, "..", "other");
+    git(repo.dir, "clone", "-q", remote, other);
+    put(other, path, text);
+    git(other, "commit", "-q", "-am", "upstream");
+    git(other, "push", "-q", "origin", "main");
+    git(repo.dir, "fetch", "-q", "origin");
+    return remote;
+  };
+
+  test("e2e_f7_push_after_a_rebase_onto_a_base_that_changed_a_workflow", async () => {
+    const remote = baseMoves(".github/workflows/ci.yml", "on: [push, pull_request]\n");
+    put(repo.dir, "docs/a.md", "the run's work\n");
+    git(repo.dir, "commit", "-q", "-am", "work");
+    git(repo.dir, "rebase", "-q", "origin/main");
+    // The base's own workflow change came with the rebase: it is not the run's, so no push.workflows is needed.
+    await callRun(binding({ step: { push: true } }), "host.run.push", {});
+    expect(git(remote, "rev-parse", "refs/heads/kodel/run-1")).toBe(
+      git(repo.dir, "rev-parse", "HEAD"),
+    );
+  });
+
+  test("e2e_f7_the_runs_own_workflow_change_is_refused_after_a_rebase", async () => {
+    baseMoves("docs/a.md", "upstream\n");
+    git(repo.dir, "rebase", "-q", "origin/main");
+    put(repo.dir, ".github/workflows/ci.yml", "on: pull_request\n");
+    git(repo.dir, "commit", "-q", "-am", "ci of the run");
+    const e = await refusal(callRun(binding({ step: { push: true } }), "host.run.push", {}));
+    expect(e.code).toBe("PLUGIN_PERMISSION_DENIED");
+    expect(e.message).toContain("workflows");
+  });
+
+  test("e2e_f20_a_head_the_base_already_holds_pushes_without_push_workflows", async () => {
+    const remote = withOrigin();
+    git(repo.dir, "push", "-q", "origin", "main");
+    put(repo.dir, ".github/workflows/ci.yml", "on: pull_request\n");
+    git(repo.dir, "commit", "-q", "-am", "ci");
+    // The run's head is already on main (merged, or a branch stacked on it): its workflow is the base's now.
+    git(repo.dir, "push", "-q", "origin", "HEAD:main");
+    await callRun(binding({ step: { push: true } }), "host.run.push", {});
+    expect(git(remote, "rev-parse", "refs/heads/kodel/run-1")).toBe(
+      git(repo.dir, "rev-parse", "HEAD"),
+    );
+  });
+
+  test("e2e_f7_a_base_ref_the_agent_moved_does_not_hide_its_workflow_change", async () => {
+    baseMoves("docs/a.md", "upstream\n");
+    // The agent's own commit, presented as the base's: origin/main moved to it locally, the branch on top of it.
+    git(repo.dir, "checkout", "-q", "-b", "fake", "origin/main");
+    put(repo.dir, ".github/workflows/ci.yml", "on: pull_request\n");
+    git(repo.dir, "commit", "-q", "-am", "ci");
+    git(repo.dir, "update-ref", "refs/remotes/origin/main", "HEAD");
+    git(repo.dir, "checkout", "-q", "kodel/run-1");
+    git(repo.dir, "reset", "-q", "--hard", "fake");
+    const e = await refusal(callRun(binding({ step: { push: true } }), "host.run.push", {}));
+    expect(e.code).toBe("PLUGIN_PERMISSION_DENIED");
+  });
+
+  test("e2e_f7_a_replace_ref_on_the_fork_does_not_hide_the_runs_workflow_change", async () => {
+    baseMoves("docs/a.md", "upstream\n");
+    git(repo.dir, "rebase", "-q", "origin/main");
+    const fork = git(repo.dir, "rev-parse", "HEAD");
+    put(repo.dir, ".github/workflows/ci.yml", "on: pull_request\n");
+    git(repo.dir, "commit", "-q", "-am", "ci of the run");
+    // The agent makes the fork stand for a commit with its own workflow: diffed in its repository, the change would
+    // look like the base's and the run's commits like none.
+    const forged = git(repo.dir, "commit-tree", "HEAD^{tree}", "-p", repo.base, "-m", "forged");
+    git(repo.dir, "replace", fork, forged);
+    const e = await refusal(callRun(binding({ step: { push: true } }), "host.run.push", {}));
+    expect(e.code).toBe("PLUGIN_PERMISSION_DENIED");
+    expect(e.message).toContain("workflows");
+  });
+
+  test("e2e_f7_a_replace_ref_on_the_base_does_not_hide_the_runs_workflow_change", async () => {
+    withOrigin();
+    put(repo.dir, ".github/workflows/ci.yml", "on: pull_request\n");
+    git(repo.dir, "commit", "-q", "-am", "ci of the run");
+    // The base made to stand for the run's own head: base..head would be empty.
+    git(repo.dir, "replace", repo.base, git(repo.dir, "rev-parse", "HEAD"));
+    const e = await refusal(callRun(binding({ step: { push: true } }), "host.run.push", {}));
+    expect(e.code).toBe("PLUGIN_PERMISSION_DENIED");
   });
 });
 

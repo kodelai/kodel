@@ -26,6 +26,8 @@ export interface DriveHostPort {
 export interface DriveWorkerView {
   state: string;
   hostDriven?: true;
+  /** When the agent last said anything (milliseconds), when its record tells. */
+  lastOutputAt?: number;
 }
 
 /** What the drive asks of the executor. */
@@ -44,7 +46,11 @@ export function createHostDriver(deps: {
   host: DriveHostPort;
   executor: DriveExecutorPort;
   log: (line: string) => void;
+  now?: () => number;
 }): HostDriver {
+  const now = deps.now ?? Date.now;
+  /** When each run was first seen over while its agent lived: its turn may still be ending. */
+  const overSince = new Map<string, number>();
   /** Turns given, by `turnKey`: how many for each attempt of a step. Kept for the life of the node. */
   const given = new Map<string, number>();
   /** Ended runs whose agent was let go: not read again. */
@@ -96,16 +102,28 @@ export function createHostDriver(deps: {
       try {
         const run = await deps.host.open(runId);
         if (run === undefined) continue;
+        const step = await run.inspect();
+        const at = now();
+        if ("done" in step && !overSince.has(runId)) overSince.set(runId, at);
+        const since = overSince.get(runId);
         const action = planHostTurn({
           runId,
-          step: await run.inspect(),
-          agent: { live, hostDriven: true },
+          step,
+          agent: {
+            live,
+            hostDriven: true,
+            ...(agent.lastOutputAt === undefined
+              ? {}
+              : { quietMs: Math.max(0, at - agent.lastOutputAt) }),
+          },
           given: (key) => given.get(key) ?? 0,
+          ...(since === undefined ? {} : { overForMs: at - since }),
         });
         if (action.kind === "finish") {
           await deps.executor.finish(runId);
           deps.log(`run ${runId} is over: its agent is let go`);
           done.add(runId);
+          overSince.delete(runId);
           for (const key of given.keys()) if (key.startsWith(`${runId}:`)) given.delete(key);
         } else if (action.kind === "turn") {
           const taken = await deps.executor.turn({
@@ -120,6 +138,7 @@ export function createHostDriver(deps: {
           }
         } else if (!live && ENDED.includes(summary.state?.status ?? "")) {
           done.add(runId);
+          overSince.delete(runId);
         }
         troubles.delete(runId);
       } catch (error) {

@@ -245,7 +245,7 @@ describe("t_decisions: the agent decides a gate on the person's instruction", ()
   test("t_decisions_a_person_decision_has_no_decided_by_mark", async () => {
     const s = await connect({ gate: true });
     const { runId } = await toGate(s);
-    await (await s.host.open(runId))?.decideHuman("approve", "approved");
+    await (await s.host.open(runId))?.decideHuman({ node: "approve", attempt: 1 }, "approved");
     const journal = await journalOf(runId);
     expect(journal).toContain("gate_decided");
     expect(journal).not.toContain("decided_by");
@@ -624,7 +624,7 @@ describe("t_decisions: what the agent says it was told is redacted and shown", (
   test("t_decisions_a_person_gate_decision_is_not_in_agent_decisions", async () => {
     const s = await connect({ gate: true });
     const { runId } = await toGate(s);
-    await (await s.host.open(runId))?.decideHuman("approve", "approved");
+    await (await s.host.open(runId))?.decideHuman({ node: "approve", attempt: 1 }, "approved");
     const run = await s.host.open(runId);
     const report = summarizeRun(await run!.state(), await run!.journal());
     expect(report.agent_decisions).toEqual([]);
@@ -792,7 +792,7 @@ describe("t40 the agent decides one thing while others wait", () => {
     const run = await s.host.open(runId);
     const wrapped = await (s.humans as HumanHost).open(runId);
     expect((await wrapped?.pendingChange())?.hash).toBe(hash);
-    const decided = await run?.decideHuman("b-gate", "approved");
+    const decided = await run?.decideHuman({ node: "b-gate", attempt: 1 }, "approved");
     expect(decided?.ok).toBe(true);
     const accepted = await s.call("pipeline_accept_change", {
       run_id: runId,

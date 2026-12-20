@@ -127,7 +127,7 @@ describe("tne3n cancelRun over a real host", () => {
     const over = await cancelRun(ports([]), {
       runId: local.run.runId,
       reason: "a duplicate",
-      source: "local",
+      source: { via: "local" },
     });
     expect(over).toMatchObject({ ok: true, status: "canceled" });
     const finished = (await journalOf(local.run.runId)).find((r) => r.event === "run_finished");
@@ -149,7 +149,9 @@ describe("tne3n cancelRun over a real host", () => {
     ).toBe(true);
     await run.settle();
     const prepared = await prepareGateDecision(run, { decision: "approve", node: "approve" });
-    const decided = await commitGateDecision(run, prepared, undefined, { source: "local" });
+    const decided = await commitGateDecision(run, prepared, undefined, {
+      source: { via: "local" },
+    });
     expect(decided.ok).toBe(true);
     const gate = (await journalOf(gated.run.runId)).find((r) => r.event === "gate_decided");
     expect(gate).toMatchObject({ decision: "approved", decided_via: "local" });

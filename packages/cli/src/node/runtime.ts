@@ -14,11 +14,15 @@ import {
   createServeDaemon,
   ensureProjectIdentity,
   fileQueuePort,
+  holdTurnedDownTask,
   type LocalPipelineHost,
   liveUsersAmong,
-  openTaskService,
+  MERGE_WATCH_MS,
+  newMergeWatchMemory,
   type ProjectRoot,
   projectHome,
+  projectRemote,
+  pullRequestReader,
   readAgentLimits,
   readProjectSettings,
   realPath,
@@ -29,6 +33,7 @@ import {
   type ServeTasksPort,
   type StoragePlace,
   serveTasksOf,
+  settleMergedRuns,
   sweepWorkspaces,
   syncCheckout as syncCheckoutOf,
   type WorkspaceOccupant,
@@ -37,6 +42,7 @@ import type { HostQueue, InboxItem, SessionListEntry } from "@kodel-ai/pipeline-
 import { DEFAULT_RUN_AGENTS, type RegistryEntry } from "@kodel-ai/pipeline-core/node";
 import type { ServeMemory } from "@kodel-ai/pipeline-core/serve";
 import { servePlaces } from "@kodel-ai/pipeline-core/serve";
+import { BUILD_TEXT } from "../build-info";
 import { liveHandSessions } from "../host-limits";
 import { handSessionOccupants } from "../manager-workspaces";
 import { openMonitorSource } from "../monitor-command";
@@ -46,6 +52,7 @@ import type { NodeWebProject } from "../web/node-web";
 import { serveLauncherOf } from "../worker-factory";
 import type { WorkerLauncher } from "../worker-launcher";
 import type { ProjectRuntime } from "./daemon";
+import { sharedTaskService } from "./shared-tasks";
 
 const realOr = (path: string): string => {
   try {
@@ -137,12 +144,15 @@ export async function openProjectRuntime<S extends RuntimeScope>(
   const place = await scope.storagePlace().catch(() => undefined);
   const launcher = input.platform === "win32" ? undefined : await scope.openWorkerLauncher();
   let tasks: ServeTasksPort | undefined;
-  try {
-    const opened = await openTaskService({
+  // One service for the build: the page's routes, the serve loop and the inbox share its adapters and what they keep.
+  const openTasks = () =>
+    sharedTaskService(scope, {
       storeRoot: dataDir,
       root,
       env: { ...input.environment, KODEL_STATE_DIR: input.base },
     });
+  try {
+    const opened = await openTasks();
     tasks = serveTasksOf(opened.service);
   } catch (error) {
     input.log(
@@ -165,6 +175,8 @@ export async function openProjectRuntime<S extends RuntimeScope>(
               place,
               environment: input.environment,
               launcher: input.launcher,
+              nodeBuild: BUILD_TEXT,
+              openTasks,
             }),
         }),
   });
@@ -172,6 +184,7 @@ export async function openProjectRuntime<S extends RuntimeScope>(
     id: entry.id,
     api: built.api,
     redact: built.redact,
+    tasksChanged: () => reads.tasksChanged?.(),
     inbox: async (): Promise<InboxItem[]> => {
       const data = await reads.inbox?.();
       return redactDeep(
@@ -217,6 +230,19 @@ export async function openProjectRuntime<S extends RuntimeScope>(
           sessions,
           grant: (report) => queue.report(entry.id, report),
         };
+  // The tasks of completed runs whose pull requests are open: asked about at most once a minute (F13).
+  let lastMergeWatch = 0;
+  const mergeWatch = newMergeWatchMemory();
+  // The project's folder under this node's own state base, whatever the environment names (a node given its base by
+  // `--state` or a test): the Queue is never written outside it.
+  const queuePort = fileQueuePort(input.base, async () =>
+    relative(
+      input.base,
+      (await projectHome(root, { ...input.environment, KODEL_STATE_DIR: input.base })).folder,
+    )
+      .split("\\")
+      .join("/"),
+  );
   // Keeping the checkout up to date with origin (`sync` of the settings), for a project of one repository.
   const syncCheckout = createCheckoutSyncer({
     read: async () => {
@@ -228,7 +254,11 @@ export async function openProjectRuntime<S extends RuntimeScope>(
       };
     },
     log: (line) => input.log(`${entry.id}: ${line}`),
-    sync: (branch) => syncCheckoutOf(root, branch),
+    // From the remote the node knows (the catalog, else the origin it pinned), never `origin` as a worktree left it (F18).
+    sync: async (branch) => {
+      const from = await projectRemote(root, input.environment).catch(() => undefined);
+      return from === undefined ? { kind: "unreachable" } : syncCheckoutOf(root, branch, from);
+    },
   });
   return {
     identity,
@@ -246,19 +276,11 @@ export async function openProjectRuntime<S extends RuntimeScope>(
         ...(slots === undefined ? {} : { slots }),
         ...(input.dispatch === undefined ? {} : { dispatch: input.dispatch }),
         // The node keeps the project's Queue: only its members start, and Autostart refills it (TASK-NBWQ).
-        // The project's folder under this node's own state base, whatever the environment names (a node given its
-        // base by `--state` or a test): the Queue is never written outside it.
-        queue: fileQueuePort(input.base, async () =>
-          relative(
-            input.base,
-            (await projectHome(root, { ...input.environment, KODEL_STATE_DIR: input.base })).folder,
-          )
-            .split("\\")
-            .join("/"),
-        ),
+        queue: queuePort,
         record,
         log: input.log,
         version: input.version,
+        build: BUILD_TEXT,
         ...(memory === undefined ? {} : { memory }),
       });
     },
@@ -284,6 +306,32 @@ export async function openProjectRuntime<S extends RuntimeScope>(
     },
     async drive() {
       await driver?.drive();
+    },
+    async watchMerges() {
+      const at = Date.now();
+      if (at - lastMergeWatch < MERGE_WATCH_MS) return [];
+      lastMergeWatch = at;
+      try {
+        return await settleMergedRuns({
+          runSummaries: () => host.runSummaries(),
+          open: async (runId) => (await host.open(runId)) ?? undefined,
+          reader: async () =>
+            pullRequestReader({
+              root,
+              base: input.base,
+              env: { ...input.environment, KODEL_STATE_DIR: input.base },
+            }),
+          now: Date.now,
+          memory: mergeWatch,
+          // Its pull request was turned down: Autostart does not do the work again on its own (F25).
+          hold: (key, runId) => holdTurnedDownTask(queuePort, key, runId),
+        });
+      } catch (error) {
+        input.log(
+          `${entry.id}: the merges of the pull requests of completed runs were not looked at (${error instanceof Error ? error.message : String(error)})`,
+        );
+        return [];
+      }
     },
     async sweepWorkspaces() {
       try {

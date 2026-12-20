@@ -14,6 +14,8 @@
  * branches have settled. Pauses are per branch (`pauses[]`); the run is `paused` only when nothing
  * can move.
  */
+
+import type { GroupApproval } from "./approvals";
 import { type AttachmentClaim, type AttachmentType, attachmentRecordOf } from "./attachments";
 import type { ReviewUsage } from "./backend";
 import { canonicalNode, checkIdOf, type NodeForms, stableJson } from "./canonical";
@@ -33,7 +35,22 @@ import { cannotHoldError, withRunId } from "./formats/messages";
 import { capabilitiesOf, encodeJournalRecord, encodeRunState } from "./formats/registry";
 import type { FormatCapabilities } from "./formats/types";
 import type { HistoryConfig } from "./history-config";
+import { interventionReason, interventionTarget, type OpenIntervention } from "./intervention";
 import { normalizeOrigin, type RunOrigin, STOP_INSTRUCTION_MAX } from "./origin";
+import {
+  type AttachmentStamp,
+  cleanAttachmentStamp,
+  cleanOutdatedMarks,
+  type OutdatedMark,
+} from "./outdated";
+import {
+  type AcceptedCheck,
+  acceptedChecksOf,
+  type OverridePin,
+  overrideReason,
+  planOverride,
+  staleOverride,
+} from "./override";
 import type { NodeSpec, PipelineSpec } from "./pipeline";
 import { type AcceptEffect, diffPipelines, standingOf } from "./pipeline-diff";
 import { assertEpoch, derivedRecordId, FIRST_EPOCH, type RecordStamp } from "./project";
@@ -50,6 +67,7 @@ import {
 } from "./questions";
 import {
   beginsAsSession,
+  boundToOf,
   COMMIT_HEAD,
   checkFeaturesOf,
   defaultRegistry,
@@ -58,10 +76,14 @@ import {
   RESTART_FAILED,
   type Registry,
   requestedModelOf,
+  rerunnableCheck,
+  rerunnableNode,
   roundsOf,
   routeLabel,
 } from "./registry";
 import { renderContextOf, renderDeep, renderTemplate } from "./render";
+import { type ActorRoles, checkRoles, type RoleGrant } from "./roles";
+import { planSkip, planSkipMark, skipEdgeOf, skipReason } from "./skip";
 import { runSlug } from "./slug";
 import { TASK_LIMITS } from "./tasks";
 import {
@@ -102,6 +124,82 @@ export const DEFAULT_MAX_RESTARTS = 3;
 /** How many times work may be taken over from a process known to be gone before the run pauses. */
 export const MAX_TAKEOVERS = 10;
 
+/**
+ * Every `event` a journal record of this engine can have, so a host that reads the journal by event (a query of a
+ * database, a feed) names them from here. They are not the names of the events of the machine (`RunEvent.type`): a
+ * `human_decided` is journaled as `gate_decided`, a `cancel` as `run_finished`.
+ */
+export const JOURNAL_EVENTS = [
+  "agent_completed",
+  "agent_log_failed",
+  "agent_log_saved",
+  "agent_session_named",
+  "agent_stopped",
+  "attachment_written",
+  "branch_settled",
+  "call_refused",
+  "changes_recorded",
+  "check_finished",
+  "check_overridden",
+  "check_passed_over",
+  "check_round",
+  "checks_rerun",
+  "checks_settled",
+  "command_finished",
+  "edited_while_running",
+  "engine_session_started",
+  "feedback_reported",
+  "fork_started",
+  "gate_decided",
+  "gate_turn",
+  "gate_turn_started",
+  "gate_waiting",
+  "intervention_ended",
+  "intervention_started",
+  "join_reached",
+  "manager_command",
+  "manual_edit",
+  "node_entered",
+  "node_finished",
+  "node_restarted",
+  "node_skipped",
+  "node_superseded",
+  "override_void",
+  "pipeline_accepted",
+  "pipeline_change_proposed",
+  "plugin_call",
+  "plugin_check",
+  "plugin_step_prepared",
+  "question_answered",
+  "question_opened",
+  "repo_added",
+  "repo_requested",
+  "report_accepted",
+  "rerun_finished",
+  "rerun_started",
+  "run_finished",
+  "run_migrated",
+  "run_paused",
+  "run_resumed",
+  "run_started",
+  "served_write_failed",
+  "skip_cleared",
+  "skip_marked",
+  "step_claim_conflict",
+  "step_claimed",
+  "step_served",
+  "stop_cleared",
+  "stop_marked",
+  "task_link",
+  "task_linked",
+  "tool_calls_failed",
+  "tool_calls_recorded",
+  "usage_failed",
+  "usage_recorded",
+  "worker_note",
+] as const;
+export type JournalEvent = (typeof JOURNAL_EVENTS)[number];
+
 export interface EngineOptions {
   registry?: Registry;
   /** How long engine work may go without a heartbeat before it counts as interrupted. */
@@ -132,6 +230,24 @@ export interface EngineOptions {
    * run and their place in it.
    */
   stamp?: RecordStamp;
+  /**
+   * The roles a person holds when the event names none (F2): `all` for a host whose people hold every role (a node,
+   * where every role is the one person). Absent: an event that needs a role and names none is refused.
+   */
+  personRoles?: "all";
+}
+
+/**
+ * Put the role a person acted in on the records of their decision: the ones marked as a decision (`decided_via`, or
+ * `decided_by: "agent"` for an agent that decided for them). A format that marks no decision writes no role.
+ */
+function markGrant(journal: JournalRecord[], grant: RoleGrant) {
+  for (const record of journal as unknown as Record<string, unknown>[]) {
+    if (record.decided_via === undefined && record.decided_by !== "agent") continue;
+    record.role = grant.role;
+    if (grant.roles !== undefined) record.roles = grant.roles;
+    record.as = grant.as;
+  }
 }
 
 /** Whether a pipeline has a step that runs as a session (an agent node with `engine:`). */
@@ -157,6 +273,15 @@ export function cleanWorkerModels(models: readonly unknown[]): string[] {
  */
 export function hasModelSteps(spec: PipelineSpec, registry: Registry = defaultRegistry()): boolean {
   return spec.nodes.some((node) => requestedModelOf(registry, node) !== undefined);
+}
+
+/** Whether a pipeline names stages or owners (F2), which only a format with the `stages` feature holds. */
+export function namesOwnership(spec: PipelineSpec): boolean {
+  return (
+    spec.stages !== undefined ||
+    spec.owner !== undefined ||
+    spec.nodes.some((n) => n.stage !== undefined || n.owner !== undefined)
+  );
 }
 
 /**
@@ -326,10 +451,12 @@ export interface NodeRun {
   /** Rounds granted on top of `max_rounds` by the person's answer to the engine's question, by `check_id`. */
   extraRounds?: Record<string, number>;
   /**
-   * The checks the person accepted as they are when their rounds ran out (`accept`), by `check_id`: a later
-   * hand-in of the same visit does not run them again.
+   * The checks a person took on themselves for the rest of the visit (D-19): accepted as they are when their rounds
+   * ran out (`accept`), or overridden at a pause (TASK-S8RK, `overridden`). A later hand-in of the same visit does not
+   * run them again, unless the check's definition (`params_hash`) changed since (D-20). Read with `acceptedChecksOf`,
+   * which also takes a bare `check_id` of an older state.
    */
-  acceptedChecks?: string[];
+  acceptedChecks?: AcceptedCheck[];
   /** The ids of the findings of the last failed round, by `check_id`: what the author must reply to. */
   lastFindings?: Record<string, string[]>;
 }
@@ -435,7 +562,48 @@ export interface Visit {
    * it is does not re-issue, so a command or check in flight in a sibling branch is kept.
    */
   spec?: string;
+  /**
+   * The working trees the host recorded in this visit's checks phase (TASK-S8RK): the first a check bound to the
+   * tree ran on, and the latest one known. `null`: the host tried and could not take it. Absent until a result
+   * carries a tree; the latest is the phase's tree (`checks_settled`) when the phase ends.
+   */
+  trees?: { first?: string | null; last: string | null };
+  /**
+   * A person intervenes in this agent step (TASK-S8RK, step 7): the agent is handed the intervention's instruction
+   * instead of the step's, and the step is not handed in, until the person ends it. Only in the `agent` phase.
+   */
+  intervention?: OpenIntervention;
+  /** How many interventions this visit had: the host that drives the run tells its turns apart by it. */
+  interventions?: number;
+  /**
+   * A re-run at a gate the person asked for (TASK-S8RK, step 3): only on a gate's visit, while it runs. The gate is not
+   * decided until it ends; a restart of the process issues `items[next]` again.
+   */
+  rerun?: GateRerun;
+  /** How many re-runs this gate's visit started. */
+  reruns?: number;
 }
+
+/** One result a re-run at a gate runs again: a check of a step (`index`), or the work of a command step (none). */
+export interface RerunItem {
+  node: string;
+  /** The step's attempt whose result runs again: its latest. */
+  attempt: number;
+  index?: number;
+  check_id?: string;
+  params_hash?: string;
+}
+
+/** What a re-run at a gate runs, in order, and the first item that has not finished. */
+export interface GateRerun {
+  items: RerunItem[];
+  next: number;
+  /** Which re-run of this visit it is, from 1. */
+  round: number;
+}
+
+/** The most items one re-run takes: a pipeline has far fewer checks. */
+export const MAX_RERUN_ITEMS = 64;
 
 /** A question the step waits on. */
 export interface OpenQuestion {
@@ -551,6 +719,11 @@ export interface RunState {
    * step that settles pauses the run with a `stop` pause instead, until `resume` lifts the mark.
    */
   stopAfterStep?: StopMark;
+  /**
+   * Steps a person marked to skip on their next entry (TASK-S8RK, `skip_marked`): such a step does not start, it
+   * closes as `skipped` and the run goes on by its edge; the mark is used up. Absent when there is none.
+   */
+  skipMarks?: SkipMark[];
   /** Every time a fork fired, by instance id, in order; absent until the first fork. */
   forks?: Record<string, ForkState>;
   nextVisitId: number;
@@ -624,10 +797,41 @@ export interface RunState {
 }
 
 /** Who marked a run to stop after its step, and when. */
+/** What an agent's turn at a gate cost, as its engine said it (`gate_turn.usage`). */
+export interface GateTurnUsage {
+  input_tokens?: number;
+  output_tokens?: number;
+  usd?: number;
+}
+
+function cleanGateTurnUsage(value: GateTurnUsage | undefined): GateTurnUsage | undefined {
+  if (value === undefined || typeof value !== "object" || value === null) return undefined;
+  const count = (v: unknown) =>
+    typeof v === "number" && Number.isFinite(v) && v >= 0 && v < 1e12 ? v : undefined;
+  const input = count(value.input_tokens);
+  const output = count(value.output_tokens);
+  const usd = count(value.usd);
+  const out: GateTurnUsage = {
+    ...(input === undefined ? {} : { input_tokens: Math.round(input) }),
+    ...(output === undefined ? {} : { output_tokens: Math.round(output) }),
+    ...(usd === undefined ? {} : { usd }),
+  };
+  return Object.keys(out).length === 0 ? undefined : out;
+}
+
 export interface StopMark {
   at: number;
   /** Why, in a few words (a move of the project, a change of executor); absent for a person's own stop. */
   reason?: string;
+}
+
+/** A step marked to be skipped on its next entry (`RunState.skipMarks`). */
+export interface SkipMark {
+  node: string;
+  reason: string;
+  at: number;
+  /** Who marked it, when the format keeps it. */
+  via?: Decider;
 }
 
 /** The longest reason a stop mark keeps. */
@@ -748,6 +952,10 @@ export interface AgentDecision {
    * worker still has to be resumed. Kept only where the format holds the role of a server.
    */
   viaManager?: boolean;
+  /** The roles of the person the agent decides for (whose session or token it is), as `Decider.roles`. */
+  roles?: ActorRoles;
+  /** As `Decider.pipelineOwnerActs`. */
+  pipelineOwnerActs?: boolean;
 }
 
 /** The journal fields that mark a decision as the agent's; a person's decision has none. */
@@ -761,20 +969,99 @@ const decidedBy = (by: AgentDecision | undefined, role: boolean): Record<string,
       };
 
 /**
- * Where a person's decision came from when it was not a person's terminal or a paired device: the node's local
- * socket. The journal keeps it as `decided_via: "local"`; an agent's decision never carries it (its own mark is
- * `decided_by`), and a format that cannot hold it (format 1) writes nothing.
+ * The ways a person's decision reaches a run, as the host that took it says: `cli` a command at a terminal, `tui` the
+ * terminal UI, `web` a paired device (the page, the desktop app), `dialog` a form the agent's client showed (MCP
+ * elicitation), `local` the node's local socket, `server` a person signed in to a team server that hosts the run. The
+ * journal keeps it as `decided_via`. An agent's decision never carries one of these: its own mark is `decided_by:
+ * "agent"`, with `decided_via: "manager"` when it came through a manager's server.
  */
-export type DecidedVia = "local";
+export const DECIDED_VIA = ["cli", "tui", "web", "dialog", "local", "server"] as const;
+export type DecidedVia = (typeof DECIDED_VIA)[number];
 
-const sourceMark = (source: DecidedVia | undefined, caps: FormatCapabilities) =>
-  source !== undefined && caps.decisionSource ? { decided_via: source } : {};
+/** A gate as the decider was shown it: the step and the attempt of it that waited. */
+export interface GateRef {
+  node: string;
+  attempt: number;
+}
+
+/** The longest `by` a decision keeps. */
+export const MAX_DECIDER_ID = 200;
+
+/**
+ * Who decided, as the host knows them: the way (`via`) and, where the host has one, `by`, an opaque id of the person
+ * or the device (a paired device's id, a server's user id). Never a secret, never a name the engine reads: the engine
+ * only keeps it, as `decider` on the journal record. Set by the path that took the decision, never by a tool's
+ * arguments.
+ */
+export interface Decider {
+  via: DecidedVia;
+  by?: string;
+  /**
+   * The roles the person holds in the project, as the host found them (F2): `all` on a node, where every role is the
+   * one person. The engine checks them against the owners of what the event touches (`checkRoles`) and journals the
+   * role that matched; it never keeps the list. Absent: the host's `EngineOptions.personRoles`, or a refusal
+   * (`ROLE_REQUIRED`) where an owner is named.
+   */
+  roles?: ActorRoles;
+  /** The host lets the pipeline's owner act for any stage and step (a setting of the host, never the pipeline's). */
+  pipelineOwnerActs?: boolean;
+  /**
+   * The person has the host's right to administer the project (on a server `project:update`): what a change of the
+   * pipeline's own owner needs besides its groups (`ChangeRights.admin`). `roles: "all"` has it too.
+   */
+  admin?: boolean;
+}
+
+/** Whether `value` is a source of this build: a known `via`, and a `by` that is a short single-line string. */
+export function isDecider(value: unknown): value is Decider {
+  if (typeof value !== "object" || value === null) return false;
+  const v = value as Record<string, unknown>;
+  if (!(DECIDED_VIA as readonly unknown[]).includes(v.via)) return false;
+  if (v.roles !== undefined && v.roles !== "all") {
+    if (!Array.isArray(v.roles) || !v.roles.every((r) => typeof r === "string")) return false;
+  }
+  if (v.pipelineOwnerActs !== undefined && typeof v.pipelineOwnerActs !== "boolean") return false;
+  if (v.admin !== undefined && typeof v.admin !== "boolean") return false;
+  return (
+    v.by === undefined ||
+    (typeof v.by === "string" &&
+      v.by.length > 0 &&
+      v.by.length <= MAX_DECIDER_ID &&
+      ![...v.by].some((c) => c.charCodeAt(0) < 0x20))
+  );
+}
+
+/**
+ * Who made a decision, in a few words, from the marks of its journal record: `agent`, `agent via manager`, `person`,
+ * `person via web`, `person via server (<id>)`. What the history shows beside a decision.
+ */
+export function deciderWords(record: Readonly<Record<string, unknown>>): string {
+  const via = typeof record.decided_via === "string" ? ` via ${record.decided_via}` : "";
+  if (record.decided_by === "agent") return `agent${via}`;
+  const id = typeof record.decider === "string" ? ` (${record.decider})` : "";
+  return `person${via}${id}`;
+}
+
+const sourceMark = (source: Decider | undefined, caps: FormatCapabilities) =>
+  source !== undefined && caps.decisionSource
+    ? { decided_via: source.via, ...(source.by === undefined ? {} : { decider: source.by }) }
+    : {};
 
 /** A file in the run folder that holds what a command printed; `bytes` counts what is stored. */
 export interface OutputRef {
   ref: string;
   bytes: number;
   truncated: boolean;
+}
+
+/** Which item of which gate's re-run a piece of work is (`Effect.rerun`). */
+export interface RerunTag {
+  gate: string;
+  attempt: number;
+  item: number;
+  /** The gate's visit and how many re-runs it started, so what each keeps has a name of its own. */
+  visitId: number;
+  round: number;
 }
 
 export type RunEvent =
@@ -808,6 +1095,21 @@ export type RunEvent =
       baseCommit?: string;
       /** The branch that commit was taken from, and that the work goes back into. */
       baseBranch?: string;
+      /**
+       * What the agent and the person should know of where the run works: that it goes on with the work of an earlier
+       * run of its task in the task's workspace, say. Only journaled.
+       */
+      workdirNote?: string;
+      /**
+       * The working copy already holds work of an earlier run of the task, from `baseCommit` on: the run's changes are
+       * counted from that commit, not from the files as they were at the start.
+       */
+      earlierWork?: boolean;
+      /**
+       * The task's earlier run left work that its base branch already holds (merged): the run does not go on with it
+       * and starts from the base. Only journaled, for the person to be told.
+       */
+      earlierMerged?: boolean;
       /** The coding agent that drives the run, when the host knows it (`RunState.driverEngine`). */
       driverEngine?: string;
     }
@@ -865,7 +1167,7 @@ export type RunEvent =
       reply?: string;
       answers: { question: string; option?: string; other?: string }[];
       byAgent?: AgentDecision;
-      source?: DecidedVia;
+      source?: Decider;
     }
   /** The engine work of a node (its own command) finished. The host judged the exit code. */
   | {
@@ -889,6 +1191,12 @@ export type RunEvent =
       outcome?: string;
       /** What the code host reported (a pull request, the checks), for the journal; never a secret. */
       result?: Record<string, unknown>;
+      /**
+       * For a command the host ran: the working tree it ran on, and the one it left when the host took it too
+       * (`run_command.tree.after`, or a failure). `null`: the host tried and could not take it.
+       */
+      tree?: string | null;
+      treeAfter?: string | null;
     }
   | {
       type: "check_finished";
@@ -911,6 +1219,14 @@ export type RunEvent =
       broken?: boolean;
       /** For a check judged in rounds: what its reviewer used in this round, as far as its engine says. */
       usage?: ReviewUsage;
+      /**
+       * For a check bound to the tree (`run_check.tree`): the tree it ran on, and the one it left when the host
+       * took it too. `null`: the host tried and could not take it.
+       */
+      tree?: string | null;
+      treeAfter?: string | null;
+      /** For a check bound to an attachment: the version it judged. */
+      attachment?: AttachmentStamp;
     }
   /**
    * A person accepted another version of the pipeline for this run. The event is decided with the
@@ -925,6 +1241,13 @@ export type RunEvent =
       before: PipelineSpec;
       reason?: string;
       byAgent?: AgentDecision;
+      /** The person who accepted it, as the host says (F2: their roles approve the groups still open). */
+      decider?: Decider;
+      /**
+       * The approvals of groups other people gave before (F2, `changeRights`), of this very change (`from` and `to`
+       * as their `base_hash` and `change_hash`); the person who accepts approves the rest.
+       */
+      approvals?: GroupApproval[];
       /**
        * Where the run stood when the change was shown (`standingOf`): the change is refused when the
        * run has moved on since, so what is accepted is what was looked at.
@@ -976,11 +1299,16 @@ export type RunEvent =
   | {
       type: "human_decided";
       node: string;
+      /**
+       * The attempt of the gate the decider was shown. A gate that waits at another attempt refuses it
+       * (`ATTEMPT_MISMATCH`): an approval read on an earlier round never lands on the current one.
+       */
+      attempt: number;
       decision: "approved" | "rejected";
       reason?: string;
       byAgent?: AgentDecision;
-      /** The person decided over the node's local socket. */
-      source?: DecidedVia;
+      /** Who decided, as the host that took the decision says (a person's decision only). */
+      source?: Decider;
       /**
        * What an approval does with the comments recorded at the gate: `carry` hands them (`carried`,
        * as CSV, `commentCount` rows) to every step the approval leads into, `drop` leaves them behind.
@@ -991,6 +1319,69 @@ export type RunEvent =
       carried?: string;
       /** The commit the person was shown (40 hex digits); an approval keeps it on the gate (`approvedHead`). */
       head?: string;
+      /** The working tree when the decision was made, as the host took it (TASK-S8RK). */
+      tree?: string;
+      /**
+       * The results of the run that were outdated when the person decided, as they were shown them (TASK-S8RK, step
+       * 2); an approval past them carries the person's `reason`. `freshness: "unknown"`: whether the results still
+       * hold could not be told. Both absent where no repository says anything.
+       */
+      outdated?: OutdatedMark[];
+      freshness?: "known" | "unknown";
+    }
+  /**
+   * The agent's turn at a gate, on a person's question, ended (TASK-S8RK, step 2): the tree before and after it
+   * (`null`: not taken), and what the turn cost. A turn that changed the tree while another branch of a fork was in
+   * its work phase is also `edited_while_running` (D-3): the edit and that branch's work share the one tree.
+   * `busyBefore`: the branches the host saw at work when the turn began.
+   */
+  /**
+   * The person's message at a waiting gate went to the agent (TASK-S8RK, step 2): its turn is followed until the
+   * `gate_turn` of the same gate and attempt.
+   */
+  | { type: "gate_turn_started"; node: string; attempt: number }
+  | {
+      type: "gate_turn";
+      node: string;
+      attempt: number;
+      treeBefore: string | null;
+      treeAfter: string | null;
+      usage?: GateTurnUsage;
+      busyBefore?: { node: string; attempt: number }[];
+    }
+  /**
+   * A person asks a gate that waits to run results of the run again, on the files as they are now (TASK-S8RK, step
+   * 3): checks of steps (`check_id`, or `index`) and the work of command steps (neither). Journaled as
+   * `rerun_started`; the route of the run does not change. Never an agent's tool.
+   */
+  | {
+      type: "rerun_requested";
+      node: string;
+      items: { node: string; check_id?: string; index?: number }[];
+      source?: Decider;
+    }
+  /**
+   * One item of a re-run at a gate finished (`item`: its place in the re-run). Journaled as `rerun_finished`, never as
+   * `check_finished`: the checks of the step's attempt stay what they were.
+   */
+  | {
+      type: "rerun_finished";
+      gate: string;
+      attempt: number;
+      item: number;
+      /** Which re-run of which visit of the gate the item belongs to: a result of another one is late, and dropped. */
+      round?: number;
+      visitId?: number;
+      passed: boolean;
+      reason?: string;
+      exit?: number;
+      duration_ms?: number;
+      command?: string;
+      output?: OutputRef;
+      output_error?: string;
+      tree?: string | null;
+      treeAfter?: string | null;
+      attachment?: AttachmentStamp;
     }
   | { type: "heartbeat"; node: string; attempt: number; owner?: string }
   /** The agent noticed a problem in a step description. Journaled; it never changes the run. */
@@ -1103,7 +1494,7 @@ export type RunEvent =
   /** Tool calls could not be recorded, for this reason; journaled once per reason. */
   | { type: "tool_calls_failed"; reason: ToolCallsFailure; session?: string }
   /** A human accepted a change made to the run's files outside kodel. Journaled; changes nothing else. */
-  | { type: "acknowledge"; note?: string; source?: DecidedVia }
+  | { type: "acknowledge"; note?: string; source?: Decider }
   /**
    * Look for engine work that was interrupted. `deadOwners` are the owners (see `Visit.owner`) the
    * host knows to be gone, so their work restarts at once instead of after `staleMs`.
@@ -1116,20 +1507,64 @@ export type RunEvent =
        * over (and start in its own process) work of a sibling branch it will not wait for.
        */
       nodes?: string[];
+      /**
+       * Gates whose re-run is held by a process that is gone or silent: that re-run is ended, its unfinished items
+       * failed, instead of started again here (a person acts at the gate, in a process that will not run it).
+       */
+      endReruns?: string[];
     }
   /**
    * Carry a paused branch on; `node` picks the pause when more than one branch is paused.
    * `engineSession: "cleared"`: the host looked the paused step's open engine session up and found it
    * ended or gone (the person's resume is the confirmation); without it such a pause is not lifted.
    */
-  | { type: "resume"; node?: string; engineSession?: "cleared"; source?: DecidedVia }
+  | { type: "resume"; node?: string; engineSession?: "cleared"; source?: Decider }
   /**
    * Mark the run to stop after its current step: a person's command, the node's API, or the host
    * itself before a move. Every step that settles from now on pauses the run (`stop`) instead of
    * taking its route; an open agent step no claim holds is set aside at once. A gate or a pause
    * that waits is left as it is. `resume` lifts the mark. Never an agent's tool.
    */
-  | { type: "stop_after_step"; reason?: string; source?: DecidedVia }
+  | { type: "stop_after_step"; reason?: string; source?: Decider }
+  /**
+   * A person intervenes in an agent step at work (TASK-S8RK, step 7): `reason` is what they ask the agent to do outside
+   * the step. `node` picks the step when several are active. Never an agent's tool.
+   */
+  | { type: "intervene"; node?: string; reason: string; source?: Decider }
+  /** A person ends the intervention open on `node` (or the only one open): the agent goes back to its step. */
+  | { type: "intervention_end"; node?: string; source?: Decider }
+  /**
+   * A person overrides a check (TASK-S8RK, `kodel run override`, the node's API): at a pause (`planOverride`) the
+   * visit of the step whose check failed opens again in its checks phase and the check is passed over; at a gate the
+   * override is recorded and the route is left as it is. `resumeAfter`: the host found the files as the failed
+   * check's phase left them, so the checks go on after it (otherwise from the first). `tree`: the files now. `expect`:
+   * where the run waited and for which attempt when the person looked; a run that moved on since refuses the override
+   * (`OVERRIDE_STALE`). An agent never overrides: an event that names one is refused. Never an agent's tool.
+   */
+  | {
+      type: "override_check";
+      check: string;
+      reason: string;
+      expect?: OverridePin;
+      tree?: string | null;
+      resumeAfter?: boolean;
+      byAgent?: AgentDecision;
+      source?: Decider;
+    }
+  /**
+   * A person skips a step at a pause (TASK-S8RK, `kodel run skip`, the node's API): the step a pause names
+   * (`skipTargetOf`) closes as `skipped` and the run goes on by its edge without a condition (`planSkip` says when it
+   * may). Neither a failure nor a pass. `engineSession: "cleared"` as with `resume`. Never an agent's tool.
+   */
+  | { type: "skip"; node: string; reason: string; engineSession?: "cleared"; source?: Decider }
+  /**
+   * A person marks a step to be skipped on its next entry (TASK-S8RK, `kodel run skip --mark`): when the run comes to
+   * it, it does not start, closes as `skipped` and the run goes on by its edge; the mark is used up. Refused for a step
+   * that may not be skipped (`planSkipMark`). A step marked already is a repeat. Never an agent's tool.
+   */
+  | { type: "skip_mark"; node: string; reason: string; source?: Decider }
+  /** A person lifts a mark to skip a step (`kodel run skip --clear`); a step not marked is a repeat. */
+  | { type: "skip_clear"; node: string; source?: Decider }
   /**
    * The host that starts engine sessions found a session visit with no open record (a person's command
    * entered it, or an earlier record was cleared): the record is written and the start issued now. Not
@@ -1174,7 +1609,7 @@ export type RunEvent =
    * canceled; `byAgent` marks a cancel the agent made on the person's instruction (a manager with
    * `decisions.agent.cancel_run`). A run that is over takes no cancel (`Repeat`): the host says why.
    */
-  | { type: "cancel"; reason?: string; byAgent?: AgentDecision; source?: DecidedVia }
+  | { type: "cancel"; reason?: string; byAgent?: AgentDecision; source?: Decider }
   /**
    * The patch of the whole run, or why there is none. Applied once the run has finished, like
    * `task_note`; only journaled.
@@ -1183,9 +1618,11 @@ export type RunEvent =
   /** What the tie between the run and its task did (or could not do); only goes to the journal. */
   | {
       type: "task_note";
-      what: "linked" | "restarted" | "closed" | "commented" | "hinted" | "failed";
+      what: "linked" | "restarted" | "closed" | "commented" | "hinted" | "awaits_merge" | "failed";
       task: string;
       note?: string;
+      /** `awaits_merge`: the pull requests the task waits for; `closed` after it: the ones that merged. */
+      prs?: { host: string; repo: string; number: number; url: string }[];
       /** The task had been done and the person allowed starting it again. */
       restarting?: true;
     }
@@ -1196,7 +1633,7 @@ export type RunEvent =
    * it; the earlier records are not rewritten. A run tied to another task is refused; the same key is a repeat.
    * Allowed in every status: a finished run is linked as well.
    */
-  | { type: "task_linked"; task: string; by: "person" | "agent"; source?: DecidedVia }
+  | { type: "task_linked"; task: string; by: "person" | "agent"; source?: Decider }
   /**
    * A background worker of the run is gone (TASK-G8KM, T-44): written by the daemon that started it, a
    * fact about the run's agent and nothing else, so only journaled. The engine checks the shape only;
@@ -1269,6 +1706,11 @@ export type RunEvent =
       action: boolean;
       /** A tool declared `read_only` acted all the same. */
       read_only_broken?: boolean;
+      /**
+       * What a tool answered, as data (the JSON of its text), at most `PLUGIN_RESULT_MAX` bytes: what a plugin's view
+       * of the run shows (`tools` of its data, plugin api part 10). Redacted on the way in like the rest of the journal.
+       */
+      result?: unknown;
     }
   /**
    * What a check of a plugin answered on a step (beyond the verdict the check event keeps): its facts and details,
@@ -1313,9 +1755,20 @@ export const PLUGIN_PROMPT_MAX = 16_000;
 const PLUGIN_TEXT_MAX = 4_000;
 /** The most characters of the checks (their params included) a `plugin_step_prepared` event keeps. */
 const PLUGIN_CHECKS_MAX = 64 * 1024;
+/** The most bytes of a tool's answer a `plugin_call` event keeps. */
+export const PLUGIN_RESULT_MAX = 64 * 1024;
 /** The most bytes of facts or details a `plugin_check` event keeps. */
 const PLUGIN_FACTS_MAX = 256 * 1024;
 const PLUGIN_NAME = /^[a-z][a-z0-9-]{1,30}$/;
+/** Whether a value is JSON of at most `max` bytes. */
+const fitsIn = (value: unknown, max: number): boolean => {
+  try {
+    const text = JSON.stringify(value);
+    return text !== undefined && new TextEncoder().encode(text).length <= max;
+  } catch {
+    return false;
+  }
+};
 const isPlainRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -1345,6 +1798,10 @@ export type Effect =
       restart: boolean;
       /** The pipeline version the work is issued under: the host labels the result with it. */
       spec?: string;
+      /** Take the tree before the command, and after it too when `after` (nothing after it takes one). */
+      tree?: { after: boolean };
+      /** The command runs again in a re-run at a gate: its result is that item's `rerun_finished`. */
+      rerun?: RerunTag;
     }
   | {
       type: "run_check";
@@ -1360,6 +1817,13 @@ export type Effect =
       restart: boolean;
       /** The pipeline version the check is issued under: the host labels the result with it. */
       spec?: string;
+      /**
+       * The check is bound to the tree (`CheckHandler.boundTo`): take the tree before it, and after it too when
+       * `after` (the next check takes none, so the tree it leaves may be the phase's).
+       */
+      tree?: { after: boolean };
+      /** The check runs again in a re-run at a gate: its result is that item's `rerun_finished`. */
+      rerun?: RerunTag;
     }
   | { type: "await_human"; node: string; attempt: number; prompt: string; instructions?: string }
   | RunHostEffect
@@ -1436,6 +1900,18 @@ const ENVELOPE_KEYS: ReadonlySet<string> = new Set(["v", "id", "epoch", "seq", "
 class Repeat extends Error {}
 
 const fail = (code: ErrorCode, message: string) => new KodelError(code, message);
+
+/** A tree id the host gave, or `null` for anything else: what it could not take is not known. */
+const treeOrNull = (value: unknown): string | null => (isTreeId(value) ? value : null);
+
+/** The trees a result carries into the journal, as the host gave them (TASK-S8RK). */
+const treeFields = (event: {
+  tree?: string | null;
+  treeAfter?: string | null;
+}): { tree?: string | null; tree_after?: string | null } => ({
+  ...(event.tree === undefined ? {} : { tree: treeOrNull(event.tree) }),
+  ...(event.treeAfter === undefined ? {} : { tree_after: treeOrNull(event.treeAfter) }),
+});
 
 // ── the machine ─────────────────────────────────────────────────────────────
 
@@ -1519,7 +1995,7 @@ class Machine {
 
   private render = (text: string) => renderTemplate(text, renderContextOf(this.s));
 
-  private log(event: string, data: Record<string, unknown> = {}) {
+  private log(event: JournalEvent, data: Record<string, unknown> = {}) {
     const taken = Object.keys(data).find((key) => ENVELOPE_KEYS.has(key));
     if (taken !== undefined) throw new Error(`the ${event} record names its own ${taken}`);
     this.s.seq += 1;
@@ -1643,6 +2119,15 @@ class Machine {
     return event.specHash !== (visit?.spec ?? this.s.specHash);
   }
 
+  /** The attempt a hand-in names passed already, with the ending it asks for (or it asks for none). */
+  private passedAlready(event: { node: string; attempt?: number; outcome?: string }): boolean {
+    const node = this.s.nodes[event.node];
+    if (node === undefined || node.status !== "passed") return false;
+    if (this.s.active.some((v) => v.node === event.node)) return false;
+    if (event.attempt !== undefined && event.attempt !== node.attempt) return false;
+    return event.outcome === undefined || event.outcome === (node.outcome ?? "passed");
+  }
+
   /** The active visit an event is about, or a precise error, or `Repeat` for a duplicate. */
   private visitFor(slug: string, attempt: number | undefined, phases: Phase[]): Visit {
     this.node(slug);
@@ -1670,6 +2155,34 @@ class Machine {
       );
     }
     return visit;
+  }
+
+  /**
+   * The visit a gate decision is for. Only a `human` step is decided (`NOT_AT_GATE` otherwise), and only at the attempt
+   * the decider was shown (`ATTEMPT_MISMATCH`). A decision the gate already took, for the same attempt, is a repeat
+   * (a delivery made twice); another decision for an attempt already decided is refused, never taken silently.
+   */
+  private gateVisit(event: Extract<RunEvent, { type: "human_decided" }>): Visit {
+    const node = this.node(event.node);
+    if (node.kind !== "human") {
+      throw fail("NOT_AT_GATE", `node "${event.node}" is not a gate (it is a ${node.kind} step)`);
+    }
+    if (!Number.isInteger(event.attempt) || event.attempt < 1) {
+      throw fail("INVALID_ARGUMENTS", "a gate decision names the attempt it was made at");
+    }
+    try {
+      return this.visitFor(event.node, event.attempt, ["human"]);
+    } catch (error) {
+      if (!(error instanceof Repeat)) throw error;
+      const outcome = this.run(event.node).outcome;
+      if (outcome !== event.decision) {
+        throw fail(
+          "NODE_NOT_RUNNING",
+          `attempt ${event.attempt} of "${event.node}" was already ${outcome ?? "closed"}; it cannot now be ${event.decision}`,
+        );
+      }
+      throw error;
+    }
   }
 
   /** The hashes of the definition an attempt runs on, so the history shows which one it was. */
@@ -1861,6 +2374,7 @@ class Machine {
     const node = this.node(visit.node);
     const run = this.run(visit.node);
     this.s.active = this.s.active.filter((v) => v !== visit);
+    this.dropIntervention(visit, "closed");
     run.outcome = node.on_fail;
     run.status = "failed";
     run.consecutiveFailures += 1;
@@ -1991,6 +2505,9 @@ class Machine {
       restart,
     };
     effect.spec = this.issuedUnder(visit);
+    // The tree a command runs on is taken before it; the tree it leaves only when no check of the node takes one
+    // next, or it fails (then the phase ends with it).
+    effect.tree = { after: !this.takesTree(node, 0) };
     if (node.timeout !== undefined) effect.timeout = node.timeout;
     return effect;
   }
@@ -2013,29 +2530,56 @@ class Machine {
       return;
     }
     const rounds = roundsOf(this.registry, check);
-    let round: number | undefined;
-    if (rounds !== undefined) {
-      const checkId =
-        checkIdOf(node, visit.checkIndex) ?? `${node.slug}/${check.kind}#${visit.checkIndex + 1}`;
-      const done = this.run(node.slug).checkRounds?.[checkId] ?? 0;
-      // The person accepted this check when its rounds ran out: it is not run again in this visit.
-      if (this.run(node.slug).acceptedChecks?.includes(checkId)) {
-        this.log("check_round", {
-          node: node.slug,
-          attempt: visit.attempt,
-          check_id: checkId,
-          round: done,
-          accepted_by_person: true,
-        });
+    const checkId =
+      checkIdOf(node, visit.checkIndex) ?? `${node.slug}/${check.kind}#${visit.checkIndex + 1}`;
+    // A person took this check on themselves in this visit (accepted when its rounds ran out, or overridden): it is
+    // not run again, unless its definition changed since (D-20); then the override is void and the check runs.
+    const run = this.run(node.slug);
+    const accepted = acceptedChecksOf(run).find((a) => a.check_id === checkId);
+    if (accepted !== undefined) {
+      const hash = this.fingerprint?.(stableJson(check.params));
+      if (
+        accepted.params_hash === undefined ||
+        hash === undefined ||
+        accepted.params_hash === hash
+      ) {
+        if (accepted.overridden === true) {
+          this.log("check_passed_over", {
+            node: node.slug,
+            attempt: visit.attempt,
+            index: visit.checkIndex,
+            check_id: checkId,
+            overridden: true,
+          });
+        } else {
+          this.log("check_round", {
+            node: node.slug,
+            attempt: visit.attempt,
+            check_id: checkId,
+            round: run.checkRounds?.[checkId] ?? 0,
+            accepted_by_person: true,
+          });
+        }
         visit.checkIndex += 1;
         this.emitCheck(visit, false);
         return;
       }
+      run.acceptedChecks = acceptedChecksOf(run).filter((a) => a.check_id !== checkId);
+      if (run.acceptedChecks.length === 0) delete run.acceptedChecks;
+      this.log("override_void", {
+        node: node.slug,
+        attempt: visit.attempt,
+        check_id: checkId,
+        params_hash: accepted.params_hash,
+      });
+    }
+    let round: number | undefined;
+    if (rounds !== undefined) {
+      const done = run.checkRounds?.[checkId] ?? 0;
       // The author stopped the rounds for this hand-in, and `agent_completed` already refused it before
       // `min_rounds` or without a reply to every finding: the check is left out, and the journal says so.
       if (visit.recheck === false && done >= rounds.min && rounds.authorCanStop && done > 0) {
         // Its findings were answered with the stop: they are not asked for again at a later stop.
-        const run = this.run(node.slug);
         if (run.lastFindings !== undefined) {
           const { [checkId]: _answered, ...rest } = run.lastFindings;
           if (Object.keys(rest).length === 0) delete run.lastFindings;
@@ -2077,15 +2621,69 @@ class Machine {
     };
     if (baseline !== undefined) effect.baseline = baseline;
     if (round !== undefined) effect.round = round;
+    if (boundToOf(this.registry, check.kind) === "tree") {
+      // The tree it leaves is taken too when the next check takes none: it may be the tree the phase ends on.
+      effect.tree = { after: !this.takesTree(node, visit.checkIndex + 1) };
+    }
     this.effects.push(effect);
+  }
+
+  /**
+   * Whether the check at `index` surely runs and takes the tree before it. A check with rounds may be left out
+   * (the person accepted it, or the author stopped the rounds), so the one before it does not count on it: else a
+   * check that wrote files would end the phase on the tree it ran on, and look outdated by its own write.
+   */
+  private takesTree(node: NodeSpec, index: number): boolean {
+    const check = node.checks[index];
+    if (check === undefined) return false;
+    if (boundToOf(this.registry, check.kind) !== "tree") return false;
+    return roundsOf(this.registry, check) === undefined;
+  }
+
+  /** Keep the trees a result carries on its visit: the first one of the phase, and the latest known. */
+  private noteTrees(
+    visit: Visit,
+    event: { tree?: string | null; treeAfter?: string | null },
+    check: boolean,
+  ): void {
+    if (event.tree === undefined && event.treeAfter === undefined) return;
+    const before = event.tree === undefined ? undefined : treeOrNull(event.tree);
+    const after = event.treeAfter === undefined ? undefined : treeOrNull(event.treeAfter);
+    const trees = visit.trees ?? { last: null };
+    if (check && trees.first === undefined && before !== undefined) trees.first = before;
+    trees.last = after ?? before ?? trees.last;
+    visit.trees = trees;
+  }
+
+  /**
+   * The checks phase of a visit ended (it passed, or a result failed it): its tree is the one a result is judged
+   * outdated against (TASK-S8RK, D-13), and a phase that left another tree than its first check ran on wrote files.
+   * Only a visit whose results carried a tree says so.
+   */
+  private settleChecks(visit: Visit): void {
+    const trees = visit.trees;
+    if (trees === undefined) return;
+    delete visit.trees;
+    const wrote =
+      typeof trees.first === "string" &&
+      typeof trees.last === "string" &&
+      trees.first !== trees.last;
+    this.log("checks_settled", {
+      node: visit.node,
+      attempt: visit.attempt,
+      tree: trees.last,
+      ...(wrote ? { wrote_files: true } : {}),
+    });
   }
 
   // outcomes and routing
 
   private finish(visit: Visit, label: string, failure: Feedback | undefined) {
+    this.settleChecks(visit);
     const node = this.node(visit.node);
     const run = this.run(visit.node);
     this.s.active = this.s.active.filter((v) => v !== visit);
+    this.dropIntervention(visit, "closed");
     run.outcome = label;
     delete visit.heartbeatAt;
     // The comments of a gate were for the attempt that has just ended.
@@ -2191,6 +2789,8 @@ class Machine {
   private proceed(route: BlockedRoute) {
     const fromRun = this.run(route.from);
     const pauseFields = route.fork === undefined ? {} : { fork: route.fork };
+    // A step marked to be skipped goes first: it does not start, and a stop mark then stops after it.
+    if (this.skipMarked(route)) return;
     if (this.s.stopAfterStep !== undefined) {
       // Marked to stop after the step: the route is kept, whole (a held-back fork with its heads),
       // and taken by `resume`.
@@ -2525,7 +3125,7 @@ class Machine {
     status: "completed" | "failed" | "canceled",
     reason?: string,
     byAgent?: AgentDecision,
-    source?: DecidedVia,
+    source?: Decider,
   ) {
     this.s.status = status;
     this.s.finishedAt = this.now;
@@ -2534,6 +3134,7 @@ class Machine {
         .filter((visit) => visit.phase === "agent")
         .map((visit) => `${visit.node}:${visit.attempt}`);
     }
+    for (const visit of this.s.active) this.dropIntervention(visit, status);
     this.s.active = [];
     this.s.pauses = [];
     // A worker's hold means nothing once the run is over; a cancel drops it so that no worker reads
@@ -2569,6 +3170,18 @@ class Machine {
   // events
 
   apply(event: RunEvent) {
+    // Who decided is the host's word, kept as it is: one this build cannot read is refused, never written.
+    if (
+      event.type !== "pipeline_accepted" &&
+      "source" in event &&
+      event.source !== undefined &&
+      !isDecider(event.source)
+    ) {
+      throw fail(
+        "INVALID_ARGUMENTS",
+        `who decided is not understood (a way of ${DECIDED_VIA.join(", ")}, and an id of at most ${MAX_DECIDER_ID} characters on one line)`,
+      );
+    }
     if (event.type === "start") return this.start(event);
     if (event.type === "acknowledge") {
       this.log("manual_edit", { note: event.note ?? null, ...sourceMark(event.source, this.caps) });
@@ -2589,6 +3202,7 @@ class Machine {
         task: event.task,
         ...(event.note === undefined ? {} : { note: event.note }),
         ...(event.restarting === true ? { restarting: true } : {}),
+        ...(event.prs === undefined ? {} : { prs: event.prs }),
       });
       return;
     }
@@ -2680,6 +3294,16 @@ class Machine {
       return this.resume(event.node, event.engineSession === "cleared", event.source);
     }
     if (event.type === "stop_after_step") return this.markStop(event);
+    if (event.type === "intervene") return this.intervene(event);
+    if (event.type === "intervention_end") return this.endIntervention(event);
+    if (event.type === "override_check") return this.override(event);
+    if (event.type === "skip") return this.skip(event);
+    if (event.type === "skip_mark") return this.markSkip(event);
+    if (event.type === "skip_clear") return this.clearSkipMark(event.node, "person", event.source);
+    if (event.type === "gate_turn_started") return this.gateTurnStarted(event);
+    if (event.type === "gate_turn") return this.gateTurn(event);
+    if (event.type === "rerun_requested") return this.rerunRequested(event);
+    if (event.type === "rerun_finished") return this.rerunFinished(event);
     if (event.type === "engine_session_started") return this.sessionStarted(event);
     if (event.type === "engine_start_abandoned") {
       const record = this.recordOf(event.node, event.attempt);
@@ -2708,6 +3332,16 @@ class Machine {
         this.s.active.some(
           (v) => v.node === event.node && v.attempt === event.attempt && v.suspended === true,
         )
+      ) {
+        throw new Repeat();
+      }
+      // The engine closed the step on its own checks (a pull request current and green) while its agent was still in
+      // its turn, and that closed the run: the agent's own hand-in that follows is the same repeat as in a run that
+      // goes on, not an error, so long as it asks for the ending the step got. A run canceled or failed since says so.
+      if (
+        event.type === "agent_completed" &&
+        this.s.status === "completed" &&
+        this.passedAlready(event)
       ) {
         throw new Repeat();
       }
@@ -2747,6 +3381,12 @@ class Machine {
             );
           }
           throw error;
+        }
+        if (visit.intervention !== undefined) {
+          throw fail(
+            "INTERVENTION_OPEN",
+            `a person is intervening in step "${event.node}"; the step is handed in only after they end it. Call pipeline_next_step for what they ask`,
+          );
         }
         this.claimCrossed(event);
         const node = this.node(event.node);
@@ -2819,6 +3459,8 @@ class Machine {
           ...(event.recheck === undefined ? {} : { recheck: event.recheck }),
           ...(replies.length === 0 ? {} : { replies }),
         });
+        // A new hand-in: the trees of an earlier checks phase of this visit are not this one's.
+        delete visit.trees;
         this.afterWork(visit);
         return;
       }
@@ -2854,7 +3496,9 @@ class Machine {
           ...(outcome.label === undefined ? {} : { outcome: outcome.label }),
           ...(event.result === undefined ? {} : { result: event.result }),
           ...(outcome.passed ? {} : { reason: outcome.reason ?? reason }),
+          ...treeFields(event),
         });
+        this.noteTrees(visit, event, false);
         if (outcome.passed) {
           // Like an agent's declared outcome: the checks still decide, and a pass ends with this label.
           if (outcome.label !== undefined) {
@@ -2942,7 +3586,10 @@ class Machine {
           ...(event.output_error === undefined ? {} : { output_error: event.output_error }),
           ...this.reviewerUsage(event),
           ...(event.passed ? {} : { reason: event.reason }),
+          ...treeFields(event),
+          ...this.attachmentField(check.kind, event.attachment),
         });
+        this.noteTrees(visit, event, true);
         const rounds = roundsOf(this.registry, check);
         if (rounds !== undefined) {
           this.roundFinished(
@@ -2966,12 +3613,38 @@ class Machine {
         return;
       }
       case "human_decided": {
-        const visit = this.visitFor(event.node, undefined, ["human"]);
+        const visit = this.gateVisit(event);
+        // AC-5: what a re-run finds is part of what the gate is decided on.
+        if (visit.rerun !== undefined) {
+          throw fail(
+            "GATE_RERUN_RUNNING",
+            `checks run again at "${event.node}"; decide when they are done`,
+          );
+        }
         const approved = event.decision === "approved";
         if (event.head !== undefined && !COMMIT_HEAD.test(event.head)) {
           throw fail(
             "INVALID_ARGUMENTS",
             "the head of a gate decision is a commit: 40 lowercase hexadecimal digits (64 for a workspace of several repositories)",
+          );
+        }
+        const outdated =
+          event.outdated === undefined ? undefined : cleanOutdatedMarks(event.outdated);
+        if (event.outdated !== undefined && outdated === undefined) {
+          throw fail(
+            "INVALID_ARGUMENTS",
+            "the outdated results of a gate decision are not a list of results",
+          );
+        }
+        // D-21: an agent the project lets decide never approves past results that are outdated or cannot be judged.
+        if (
+          approved &&
+          event.byAgent !== undefined &&
+          ((outdated?.total ?? 0) > 0 || event.freshness === "unknown")
+        ) {
+          throw fail(
+            "GATE_OUTDATED",
+            "results of this run are outdated or could not be judged since the files changed; only the person approves past them",
           );
         }
         const carried =
@@ -2981,6 +3654,7 @@ class Machine {
         const to = carried === undefined ? [] : this.approvedTargets(event.node);
         this.log("gate_decided", {
           node: event.node,
+          attempt: visit.attempt,
           decision: event.decision,
           reason: event.reason ?? null,
           ...(approved && event.comments !== undefined
@@ -2995,6 +3669,16 @@ class Machine {
           ...decidedBy(event.byAgent, this.caps.executorRole),
           ...(event.byAgent === undefined ? sourceMark(event.source, this.caps) : {}),
           ...(event.head === undefined ? {} : { head: event.head }),
+          ...(isTreeId(event.tree) ? { tree: event.tree } : {}),
+          ...(outdated === undefined || outdated.total === 0
+            ? {}
+            : {
+                outdated: outdated.marks,
+                ...(outdated.total > outdated.marks.length
+                  ? { outdated_total: outdated.total }
+                  : {}),
+              }),
+          ...(event.freshness === undefined ? {} : { freshness: event.freshness }),
         });
         // The latest decision is the one a merge stands on: an approval that named no commit, and a
         // rejection, leave it none.
@@ -3028,7 +3712,9 @@ class Machine {
         if (
           !visit ||
           visit.suspended ||
-          (visit.phase !== "engine" && visit.phase !== "checks") ||
+          (visit.phase !== "engine" &&
+            visit.phase !== "checks" &&
+            !(visit.phase === "human" && visit.rerun !== undefined)) ||
           this.isSession(visit)
         ) {
           throw new Repeat();
@@ -3047,6 +3733,15 @@ class Machine {
         const dead = new Set(event.deadOwners ?? []);
         for (const visit of [...this.s.active]) {
           if (event.nodes !== undefined && !event.nodes.includes(visit.node)) continue;
+          if (visit.phase === "human" && visit.rerun !== undefined) {
+            const gone = visit.owner !== undefined && dead.has(visit.owner);
+            const stale =
+              visit.heartbeatAt === undefined || this.now - visit.heartbeatAt >= this.staleMs;
+            if (!gone && !stale) continue;
+            if (event.endReruns?.includes(visit.node)) this.endRerun(visit);
+            else this.restartRerun(visit, gone);
+            continue;
+          }
           const engineWork = visit.phase === "engine" || visit.phase === "checks";
           if (!engineWork || visit.suspended || visit.heartbeatAt === undefined) continue;
           // A session outlives its process: it is joined, never restarted (`engine_session_joined`).
@@ -3106,6 +3801,13 @@ class Machine {
       ...(origin === undefined || !this.caps.origin ? {} : { origin }),
       ...(event.baseCommit === undefined ? {} : { base_commit: event.baseCommit }),
       ...(event.baseBranch === undefined ? {} : { base_branch: event.baseBranch }),
+      ...(typeof event.workdirNote === "string" && event.workdirNote !== ""
+        ? { workdir_note: event.workdirNote.slice(0, 1_000) }
+        : {}),
+      ...(event.earlierWork === true && event.baseCommit !== undefined
+        ? { earlier_work: true }
+        : {}),
+      ...(event.earlierMerged === true ? { earlier_merged: true } : {}),
     });
     const needsRunBaseline = this.spec.nodes.some((n) =>
       n.checks.some((c) => this.registry.check(c.kind)?.baseline?.(c.params) === "run"),
@@ -3581,6 +4283,11 @@ class Machine {
       ...(event.pushed ? { pushed: true } : {}),
       action: event.action,
       ...(event.read_only_broken === true ? { read_only_broken: true } : {}),
+      ...(event.call === "tool" &&
+      event.result !== undefined &&
+      fitsIn(event.result, PLUGIN_RESULT_MAX)
+        ? { result: event.result }
+        : {}),
     });
   }
 
@@ -3911,6 +4618,7 @@ class Machine {
     const node = this.node(visit.node);
     const run = this.run(visit.node);
     this.s.active = this.s.active.filter((v) => v !== visit);
+    this.dropIntervention(visit, "closed");
     run.outcome = ROUND_FAILED;
     run.status = "failed";
     run.lastFailure = failure;
@@ -3932,6 +4640,16 @@ class Machine {
       rework: true,
       ...(visit.fork === undefined ? {} : { fork: visit.fork }),
     });
+  }
+
+  /** The version of the attachment a check bound to one judged, for the journal; nothing for another check. */
+  private attachmentField(
+    kind: string,
+    stamp: AttachmentStamp | undefined,
+  ): { attachment?: AttachmentStamp } {
+    if (stamp === undefined || boundToOf(this.registry, kind) !== "attachment") return {};
+    const clean = cleanAttachmentStamp(stamp);
+    return clean === undefined ? {} : { attachment: clean };
   }
 
   /** What a reviewer used in its round, journaled as given: it decides nothing. */
@@ -4117,6 +4835,13 @@ class Machine {
       );
     }
     const visit = this.visitFor(slug, event.attempt, ["agent"]);
+    // A question would make the step wait for an answer while the person holds it: they are already there.
+    if (visit.intervention !== undefined) {
+      throw fail(
+        "INTERVENTION_OPEN",
+        `a person is intervening in step "${slug}"; ask them in your reply instead, and call pipeline_next_step for what they ask`,
+      );
+    }
     if (visit.stopped === true) {
       throw fail(
         "NODE_NOT_RUNNING",
@@ -4204,8 +4929,13 @@ class Machine {
     const run = this.run(visit.node);
     if (choice === ENGINE_OPTIONS.accept) {
       // Accepted for the rest of the visit: its findings need no reply, and it does not run again.
-      if (!run.acceptedChecks?.includes(checkId)) {
-        run.acceptedChecks = [...(run.acceptedChecks ?? []), checkId];
+      const accepted = acceptedChecksOf(run);
+      if (!accepted.some((a) => a.check_id === checkId)) {
+        const hash = this.fingerprint?.(stableJson(check.params));
+        run.acceptedChecks = [
+          ...accepted,
+          { check_id: checkId, ...(hash === undefined ? {} : { params_hash: hash }) },
+        ];
       }
       if (run.lastFindings !== undefined) {
         const { [checkId]: _accepted, ...rest } = run.lastFindings;
@@ -4341,6 +5071,9 @@ class Machine {
     if (hasModelSteps(this.spec, this.registry) && !this.caps.pipelineFeatures.includes("model")) {
       throw cannotHoldError(this.s.v, "a pipeline with a step that asks for a model", this.s.runId);
     }
+    if (namesOwnership(this.spec) && !this.caps.pipelineFeatures.includes("stages")) {
+      throw cannotHoldError(this.s.v, "a pipeline with stages or owners", this.s.runId);
+    }
     const lacking = unheldCheckFeature(this.spec, this.registry, this.caps);
     if (lacking !== undefined) throw cannotHoldError(this.s.v, lacking, this.s.runId);
     // An unknown outcome waits for a person's resume, which looks the session up first; a change
@@ -4379,6 +5112,7 @@ class Machine {
         };
       } else if (changes.includes("removed")) {
         this.run(slug).removed = true;
+        this.clearSkipMark(slug, "node_removed");
       }
     }
     this.s.specHash = event.to;
@@ -4390,6 +5124,18 @@ class Machine {
       effects: diff.effects,
       ...(event.reason === undefined ? {} : { reason: event.reason }),
       ...decidedBy(event.byAgent, this.caps.executorRole),
+      ...(event.byAgent === undefined ? sourceMark(event.decider, this.caps) : {}),
+      ...(event.approvals === undefined || event.approvals.length === 0
+        ? {}
+        : {
+            approvals: event.approvals.map((a) => ({
+              group: a.group,
+              ...(a.role === undefined ? {} : { role: a.role }),
+              ...(a.via === undefined ? {} : { via: a.via }),
+              ...(a.by === undefined ? {} : { by: a.by }),
+              at: a.at,
+            })),
+          }),
     });
 
     // Each effect names its own node, and no node is standing in two places at once (a branch is
@@ -4412,6 +5158,7 @@ class Machine {
       // The attempt is closed without a verdict: it is not routed, it does not count as a failure,
       // and it does not use up an attempt of the node.
       this.s.active = this.s.active.filter((v) => v !== visit);
+      this.dropIntervention(visit, "superseded");
       this.log("node_superseded", { node: visit.node, attempt: visit.attempt });
       this.unpause(visit.node);
       this.run(visit.node).extraAttempts += 1;
@@ -4434,6 +5181,7 @@ class Machine {
         visit.checkIndex = 0;
         visit.heartbeatAt = this.now;
         delete visit.owner;
+        delete visit.trees;
         this.log("checks_rerun", { node: visit.node, attempt: visit.attempt });
         this.emitCheck(visit, true);
         return;
@@ -4490,8 +5238,726 @@ class Machine {
     }
   }
 
+  // re-runs at a gate (TASK-S8RK, step 3)
+
+  /** A person asks a gate that waits to run results again; see `rerun_requested`. */
+  private rerunRequested(event: Extract<RunEvent, { type: "rerun_requested" }>) {
+    if (this.ended) throw fail("NODE_NOT_RUNNING", `the run is ${this.s.status}`);
+    const gate = this.s.active.find((v) => v.node === event.node && v.phase === "human");
+    if (gate === undefined) {
+      throw fail("NOT_AT_GATE", `the run does not wait at "${event.node}"`);
+    }
+    if (gate.rerun !== undefined) {
+      throw fail("GATE_RERUN_RUNNING", `checks already run again at "${event.node}"`);
+    }
+    if (
+      !Array.isArray(event.items) ||
+      event.items.length === 0 ||
+      event.items.length > MAX_RERUN_ITEMS
+    ) {
+      throw fail(
+        "INVALID_ARGUMENTS",
+        `a re-run names 1 to ${MAX_RERUN_ITEMS} checks or command steps`,
+      );
+    }
+    const items: RerunItem[] = [];
+    const seen = new Set<string>();
+    for (const asked of event.items) {
+      const item = this.rerunItem(asked, gate);
+      const key = `${item.node}|${item.index ?? "work"}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push(item);
+    }
+    gate.reruns = (gate.reruns ?? 0) + 1;
+    gate.rerun = { items, next: 0, round: gate.reruns };
+    gate.restarts = 0;
+    delete gate.takeovers;
+    delete gate.owner;
+    this.log("rerun_started", {
+      gate: gate.node,
+      attempt: gate.attempt,
+      items: items.map((i) => ({
+        node: i.node,
+        ...(i.index === undefined ? {} : { index: i.index }),
+        ...(i.check_id === undefined ? {} : { check_id: i.check_id }),
+        ...(i.params_hash === undefined ? {} : { params_hash: i.params_hash }),
+      })),
+      ...sourceMark(event.source, this.caps),
+    });
+    this.emitRerun(gate, false);
+  }
+
+  /** One item a person asked to run again, as the run knows it; refused when it cannot run again (D-16). */
+  private rerunItem(asked: unknown, gate: Visit): RerunItem {
+    const {
+      node: slug,
+      check_id,
+      index,
+    } = (typeof asked === "object" && asked !== null ? asked : {}) as Record<string, unknown>;
+    if (typeof slug !== "string" || slug.length === 0) {
+      throw fail("INVALID_ARGUMENTS", "an item of a re-run names its step");
+    }
+    const node = this.spec.nodes.find((n) => n.slug === slug);
+    if (node === undefined) throw fail("UNKNOWN_NODE", `the pipeline has no step "${slug}"`);
+    if (slug === gate.node) {
+      throw fail("INVALID_ARGUMENTS", `"${slug}" is the gate itself; it has nothing to run again`);
+    }
+    const run = this.s.nodes[slug];
+    if (run === undefined || run.attempt === 0) {
+      throw fail("INVALID_ARGUMENTS", `"${slug}" has not run yet; there is nothing to run again`);
+    }
+    if (this.s.active.some((v) => v.node === slug)) {
+      throw fail("INVALID_ARGUMENTS", `"${slug}" is running now; its results are not settled`);
+    }
+    if (check_id === undefined && index === undefined) {
+      const begin = rerunnableNode(this.registry, node.kind)
+        ? this.handler(node).begin(node.params, this.render)
+        : undefined;
+      if (begin?.needs !== "engine") {
+        throw fail(
+          "INVALID_ARGUMENTS",
+          `the work of "${slug}" (${node.kind}) does not run again at a gate; only a command step's does. Name one of its checks, or send the step back`,
+        );
+      }
+      return { node: slug, attempt: run.attempt };
+    }
+    const at =
+      typeof check_id === "string"
+        ? node.checks.findIndex((_, i) => checkIdOf(node, i) === check_id)
+        : typeof index === "number" && Number.isInteger(index)
+          ? index
+          : -1;
+    const check = at >= 0 ? node.checks[at] : undefined;
+    if (check === undefined) {
+      throw fail(
+        "INVALID_ARGUMENTS",
+        `"${slug}" has no check ${typeof check_id === "string" ? `"${check_id}"` : `#${String(index)}`}`,
+      );
+    }
+    if (!rerunnableCheck(this.registry, check.kind)) {
+      throw fail(
+        "INVALID_ARGUMENTS",
+        `a "${check.kind}" check does not run again at a gate (it judges what the step's agent did, not the files); override it or send the step back`,
+      );
+    }
+    const id = checkIdOf(node, at);
+    const paramsHash = this.fingerprint?.(stableJson(check.params));
+    return {
+      node: slug,
+      attempt: run.attempt,
+      index: at,
+      ...(id === undefined ? {} : { check_id: id }),
+      ...(paramsHash === undefined ? {} : { params_hash: paramsHash }),
+    };
+  }
+
+  /** Issue the next item of the gate's re-run, or end the re-run when none is left. */
+  private emitRerun(gate: Visit, restart: boolean) {
+    const rerun = gate.rerun;
+    if (rerun === undefined) return;
+    const item = rerun.items[rerun.next];
+    if (item === undefined) {
+      delete gate.rerun;
+      delete gate.owner;
+      delete gate.heartbeatAt;
+      return;
+    }
+    gate.heartbeatAt = this.now;
+    const tag: RerunTag = {
+      gate: gate.node,
+      attempt: gate.attempt,
+      item: rerun.next,
+      visitId: gate.visitId,
+      round: rerun.round,
+    };
+    const node = this.spec.nodes.find((n) => n.slug === item.node);
+    const check = item.index === undefined ? undefined : node?.checks[item.index];
+    // The pipeline changed under the re-run (an accepted change): what was asked is no longer there.
+    const gone = (why: string) => {
+      this.logRerun(gate, item, { passed: false, reason: why });
+      rerun.next += 1;
+      this.emitRerun(gate, false);
+    };
+    if (node === undefined) return gone(`the pipeline no longer has "${item.node}"`);
+    if (item.index === undefined) {
+      const begin = this.handler(node).begin(node.params, this.render);
+      if (begin.needs !== "engine") return gone(`"${item.node}" no longer runs a command`);
+      const effect: Effect = {
+        type: "run_command",
+        node: node.slug,
+        attempt: item.attempt,
+        command: begin.command,
+        expect: begin.expect,
+        restart,
+        tree: { after: true },
+        rerun: tag,
+      };
+      if (node.timeout !== undefined) effect.timeout = node.timeout;
+      this.effects.push(effect);
+      return;
+    }
+    if (check === undefined || checkIdOf(node, item.index) !== item.check_id) {
+      return gone(`the pipeline changed: "${item.node}" no longer has that check`);
+    }
+    // Rendered from the run as it is now; a `diff` is judged against the step's own baseline, as in its visit.
+    const params = renderDeep(check.params, renderContextOf(this.s));
+    const kind = this.registry.check(check.kind)?.baseline?.(params);
+    const visitId = this.s.nodes[node.slug]?.visitId ?? 0;
+    const baseline =
+      kind === "run"
+        ? "run"
+        : kind === "node"
+          ? `visit:${visitId}`
+          : kind === "attempt"
+            ? `attempt:${visitId}:${item.attempt}`
+            : undefined;
+    const effect: Effect = {
+      type: "run_check",
+      node: node.slug,
+      attempt: item.attempt,
+      index: item.index,
+      kind: check.kind,
+      params,
+      restart,
+      rerun: tag,
+    };
+    if (baseline !== undefined) effect.baseline = baseline;
+    if (boundToOf(this.registry, check.kind) === "tree") effect.tree = { after: true };
+    this.effects.push(effect);
+  }
+
+  /** Journal one finished item of a re-run. */
+  private logRerun(
+    gate: Visit,
+    item: RerunItem,
+    result: Omit<
+      Extract<RunEvent, { type: "rerun_finished" }>,
+      "type" | "gate" | "attempt" | "item" | "round" | "visitId"
+    >,
+  ) {
+    const node = this.spec.nodes.find((n) => n.slug === item.node);
+    const kind = item.index === undefined ? undefined : node?.checks[item.index]?.kind;
+    const before = result.tree === undefined ? undefined : treeOrNull(result.tree);
+    const after = result.treeAfter === undefined ? undefined : treeOrNull(result.treeAfter);
+    // In a fork, another branch may write while the item runs: the tree it leaves is then not only its own.
+    const others =
+      typeof before === "string" &&
+      typeof after === "string" &&
+      before !== after &&
+      this.s.active.some(
+        (v) =>
+          v !== gate &&
+          v.node !== item.node &&
+          (v.phase === "agent" || v.phase === "engine" || v.phase === "checks"),
+      );
+    this.log("rerun_finished", {
+      gate: gate.node,
+      attempt: gate.attempt,
+      node: item.node,
+      // The step's attempt whose result ran again: what the result stands for in freshness.
+      step_attempt: item.attempt,
+      ...(item.index === undefined ? {} : { index: item.index }),
+      ...(kind === undefined ? {} : { kind }),
+      ...(item.check_id === undefined ? {} : { check_id: item.check_id }),
+      ...(item.params_hash === undefined ? {} : { params_hash: item.params_hash }),
+      passed: result.passed,
+      ...(result.exit === undefined ? {} : { exit: result.exit }),
+      ...(result.duration_ms === undefined ? {} : { duration_ms: result.duration_ms }),
+      ...(result.command === undefined ? {} : { command: result.command }),
+      ...(result.output === undefined ? {} : { output: result.output }),
+      ...(result.output_error === undefined ? {} : { output_error: result.output_error }),
+      ...(result.passed ? {} : { reason: result.reason ?? "it failed" }),
+      ...(before === undefined ? {} : { tree: before }),
+      ...(after === undefined ? {} : { tree_after: after }),
+      ...(kind === undefined ? {} : this.attachmentField(kind, result.attachment)),
+      ...(others ? { others_wrote: true } : {}),
+    });
+  }
+
+  /** One item of a re-run finished; see `rerun_finished`. A late or repeated result changes nothing. */
+  private rerunFinished(event: Extract<RunEvent, { type: "rerun_finished" }>) {
+    if (this.ended) throw new Repeat();
+    const gate = this.s.active.find(
+      (v) => v.node === event.gate && v.attempt === event.attempt && v.phase === "human",
+    );
+    const rerun = gate?.rerun;
+    if (gate === undefined || rerun === undefined || rerun.next !== event.item) throw new Repeat();
+    // A straggler of an earlier re-run (or visit) of this gate must not stand as this one's result.
+    if (event.round !== undefined && event.round !== rerun.round) throw new Repeat();
+    if (event.visitId !== undefined && event.visitId !== gate.visitId) throw new Repeat();
+    const item = rerun.items[event.item];
+    if (item === undefined) throw new Repeat();
+    const { type: _t, gate: _g, attempt: _a, item: _i, round: _r, visitId: _v, ...result } = event;
+    this.logRerun(gate, item, result);
+    rerun.next += 1;
+    gate.restarts = 0;
+    this.emitRerun(gate, false);
+  }
+
+  /**
+   * A re-run whose process is gone or silent, met by a person acting at the gate (`tick.endReruns`): it is not started
+   * again in that person's process, which will not run it, but ended, every item that did not finish failed, so the
+   * gate can be decided or run again.
+   */
+  private endRerun(gate: Visit) {
+    const rerun = gate.rerun;
+    if (rerun === undefined) return;
+    for (const item of rerun.items.slice(rerun.next)) {
+      this.logRerun(gate, item, {
+        passed: false,
+        reason: "the re-run was interrupted before it finished; run it again",
+      });
+    }
+    delete gate.rerun;
+    delete gate.owner;
+    delete gate.heartbeatAt;
+    delete gate.takeovers;
+    gate.restarts = 0;
+  }
+
+  /** The process running an item of a re-run went silent or is gone: the item is issued again, a few times. */
+  private restartRerun(gate: Visit, ownerGone: boolean) {
+    const rerun = gate.rerun;
+    const item = rerun?.items[rerun.next];
+    if (rerun === undefined || item === undefined) return;
+    if (ownerGone) gate.takeovers = (gate.takeovers ?? 0) + 1;
+    else gate.restarts += 1;
+    const count = ownerGone ? (gate.takeovers ?? 0) : gate.restarts;
+    if (count > (ownerGone ? MAX_TAKEOVERS : this.maxRestarts)) {
+      this.logRerun(gate, item, {
+        passed: false,
+        reason: "the re-run was restarted too often; run it again",
+      });
+      rerun.next += 1;
+      gate.restarts = 0;
+      delete gate.takeovers;
+      delete gate.owner;
+      this.emitRerun(gate, false);
+      return;
+    }
+    delete gate.owner;
+    this.log("node_restarted", {
+      node: gate.node,
+      attempt: gate.attempt,
+      restarts: gate.restarts,
+      rerun: true,
+      reason: ownerGone
+        ? "the process running the re-run is gone"
+        : "the process running the re-run stopped answering",
+    });
+    this.emitRerun(gate, true);
+  }
+
+  /** A person skips a step at a pause; see the `skip` event. */
+  private skip(event: Extract<RunEvent, { type: "skip" }>) {
+    if (this.ended) throw fail("NODE_NOT_RUNNING", `the run is ${this.s.status}`);
+    const reason = skipReason(event.reason);
+    const planned = planSkip(this.s, this.spec, this.registry, event.node);
+    if (!planned.ok) throw planned.error;
+    const { plan } = planned;
+    const { pause } = plan;
+    // As with `resume`: a step whose engine session may still run is skipped only by a host that looked it up.
+    const record = this.s.engineSession;
+    const cleared = record !== undefined && record.node === plan.node ? record : undefined;
+    if (cleared !== undefined) {
+      if (event.engineSession !== "cleared") {
+        throw new KodelError(
+          "INVALID_ARGUMENTS",
+          `the session ${cleared.id ?? cleared.name} of "${plan.node}" may still run; skip from a kodel that runs engine steps, which looks it up first (if it still runs, stop it first: kodel agent stop ${cleared.id ?? cleared.name})`,
+        );
+      }
+      delete this.s.engineSession;
+    }
+    this.s.pauses = this.s.pauses.filter((p) => p !== pause);
+    const node = this.node(plan.node);
+    const run = this.run(plan.node);
+    const open = this.s.active.find((v) => v.node === plan.node);
+    if (open !== undefined) this.s.active = this.s.active.filter((v) => v !== open);
+    // A step a `stop` pause skips before it was entered stands where its route would have put it.
+    if (open === undefined && pause.reason === "stop" && pause.blocked !== undefined) {
+      if (pause.blocked.fork !== undefined) run.fork = pause.blocked.fork;
+      else if (pause.blocked.from !== plan.node) delete run.fork;
+    }
+    run.status = "skipped";
+    run.outcome = plan.label;
+    run.consecutiveFailures = 0;
+    delete run.lastFailure;
+    delete run.declared;
+    delete run.claim;
+    this.log("node_skipped", {
+      node: plan.node,
+      ...(plan.attempt === undefined ? {} : { attempt: plan.attempt }),
+      reason,
+      when: "pause",
+      pause: pause.reason,
+      label: plan.label,
+      ...this.forkFields(run.fork),
+      ...(cleared === undefined ? {} : { session: cleared.id ?? cleared.name }),
+      ...sourceMark(event.source, this.caps),
+    });
+    // The skip at the pause did what a mark on this step was for: the mark goes, so a later entry runs the step.
+    this.clearSkipMark(plan.node, "skipped_at_pause");
+    this.route(node, plan.label, false);
+  }
+
+  /** A person marks a step to be skipped on its next entry; see the `skip_mark` event. */
+  private markSkip(event: Extract<RunEvent, { type: "skip_mark" }>) {
+    if (this.ended) throw fail("NODE_NOT_RUNNING", `the run is ${this.s.status}`);
+    if (this.s.skipMarks?.some((m) => m.node === event.node)) throw new Repeat();
+    const reason = skipReason(event.reason);
+    const planned = planSkipMark(this.s, this.spec, this.registry, event.node);
+    if (!planned.ok) throw planned.error;
+    const via =
+      event.source !== undefined && this.caps.decisionSource
+        ? {
+            via: event.source.via,
+            ...(event.source.by === undefined ? {} : { by: event.source.by }),
+          }
+        : undefined;
+    this.s.skipMarks = [
+      ...(this.s.skipMarks ?? []),
+      { node: event.node, reason, at: this.now, ...(via === undefined ? {} : { via }) },
+    ];
+    this.log("skip_marked", {
+      node: event.node,
+      reason,
+      label: planned.plan.label,
+      next: planned.plan.next,
+      ...sourceMark(event.source, this.caps),
+    });
+  }
+
+  /** A mark to skip `node` goes: a person lifted it, the node left the pipeline, or it was skipped at a pause. */
+  private clearSkipMark(
+    node: string,
+    why: "person" | "node_removed" | "not_skippable" | "skipped_at_pause",
+    source?: Decider,
+  ) {
+    if (why === "person" && this.ended)
+      throw fail("NODE_NOT_RUNNING", `the run is ${this.s.status}`);
+    const marks = this.s.skipMarks ?? [];
+    if (!marks.some((m) => m.node === node)) {
+      if (why === "person") throw new Repeat();
+      return;
+    }
+    const left = marks.filter((m) => m.node !== node);
+    if (left.length === 0) delete this.s.skipMarks;
+    else this.s.skipMarks = left;
+    this.log("skip_cleared", { node, why, ...sourceMark(source, this.caps) });
+  }
+
+  /**
+   * The route leads into a step marked to be skipped: the step does not start, it closes as `skipped` and the run goes
+   * on by its edge (`node_skipped`, `when: "marked"`); the mark is used up, so a later entry runs the step. A step
+   * that can no longer be skipped (its pipeline changed) loses the mark and starts. False when nothing was skipped.
+   */
+  private skipMarked(route: BlockedRoute): boolean {
+    const mark = this.s.skipMarks?.find((m) => m.node === route.to);
+    if (mark === undefined) return false;
+    // A fork held back, a route into a join and a step that goes again on itself are not an entry a mark takes.
+    if (route.heads !== undefined || route.join !== undefined || route.to === route.from) {
+      return false;
+    }
+    // A step that failed too often in a row pauses the run before its route is taken, whatever comes next.
+    const from = this.nodes.get(route.from);
+    const fromRun = this.run(route.from);
+    if (
+      from !== undefined &&
+      fromRun.status === "failed" &&
+      this.handler(from).automaticFailures &&
+      fromRun.consecutiveFailures >= from.max_consecutive_failures
+    ) {
+      return false;
+    }
+    const node = this.nodes.get(route.to);
+    if (node === undefined) return false;
+    const edge = skipEdgeOf(this.spec, this.registry, node);
+    if (this.registry.node(node.kind)?.skippable !== true || node.join !== undefined || !edge.ok) {
+      this.clearSkipMark(route.to, "not_skippable");
+      return false;
+    }
+    const left = (this.s.skipMarks ?? []).filter((m) => m !== mark);
+    if (left.length === 0) delete this.s.skipMarks;
+    else this.s.skipMarks = left;
+    const run = this.run(route.to);
+    if (route.fork !== undefined) run.fork = route.fork;
+    else delete run.fork;
+    run.status = "skipped";
+    run.outcome = edge.label;
+    run.consecutiveFailures = 0;
+    delete run.lastFailure;
+    delete run.lastFailures;
+    delete run.declared;
+    delete run.claim;
+    this.log("node_skipped", {
+      node: route.to,
+      reason: mark.reason,
+      when: "marked",
+      from: route.from,
+      label: edge.label,
+      ...this.forkFields(route.fork),
+      ...sourceMark(mark.via, this.caps),
+    });
+    this.route(node, edge.label, false);
+    return true;
+  }
+
+  /** The person's message at a waiting gate went to the agent; see the `gate_turn_started` event. */
+  private gateTurnStarted(event: Extract<RunEvent, { type: "gate_turn_started" }>) {
+    if (this.s.status !== "running") throw new Repeat();
+    const gate = this.s.active.find(
+      (v) => v.node === event.node && v.attempt === event.attempt && v.phase === "human",
+    );
+    if (gate === undefined) throw new Repeat();
+    this.log("gate_turn_started", { node: event.node, attempt: event.attempt });
+  }
+
+  /**
+   * The agent's turn at a gate ended; see the `gate_turn` event. A turn that ends after its gate was decided is
+   * recorded all the same, marked `late`: what it changed came after the decision, and the history says so.
+   */
+  private gateTurn(event: Extract<RunEvent, { type: "gate_turn" }>) {
+    if (this.s.nodes[event.node] === undefined || !Number.isInteger(event.attempt))
+      throw new Repeat();
+    const gate =
+      this.s.status === "running"
+        ? this.s.active.find(
+            (v) => v.node === event.node && v.attempt === event.attempt && v.phase === "human",
+          )
+        : undefined;
+    const before = isTreeId(event.treeBefore) ? event.treeBefore : null;
+    const after = isTreeId(event.treeAfter) ? event.treeAfter : null;
+    const usage = cleanGateTurnUsage(event.usage);
+    this.log("gate_turn", {
+      node: event.node,
+      attempt: event.attempt,
+      tree_before: before,
+      tree_after: after,
+      ...(usage === undefined ? {} : { usage }),
+      ...(gate === undefined ? { late: true } : {}),
+    });
+    if (gate === undefined || before === null || after === null || before === after) return;
+    const branches = new Map<string, { node: string; attempt: number }>();
+    const atWork = [
+      ...(event.busyBefore ?? []),
+      ...this.s.active.filter((v) => v.phase === "agent" || v.phase === "engine"),
+    ];
+    for (const v of atWork.slice(0, 64)) {
+      if (v.node === event.node || typeof v.node !== "string" || !Number.isInteger(v.attempt))
+        continue;
+      if (this.s.nodes[v.node] === undefined) continue;
+      branches.set(`${v.node}#${v.attempt}`, { node: v.node, attempt: v.attempt });
+    }
+    if (branches.size === 0) return;
+    this.log("edited_while_running", {
+      gate: event.node,
+      branches: [...branches.values()],
+      tree_before: before,
+      tree_after: after,
+    });
+  }
+
+  /** The visit an intervention is about (`interventionTarget`), or the engine's refusal. */
+  private interventionVisit(node: string | undefined, end: boolean): Visit {
+    if (node !== undefined) this.node(node);
+    const target = interventionTarget(this.s, node, end);
+    if (!target.ok) {
+      throw new KodelError(
+        target.code,
+        target.message,
+        target.valid === undefined ? undefined : [{ field: "node", valid: target.valid }],
+      );
+    }
+    const visit = this.s.active.find((v) => v.node === target.node);
+    if (visit === undefined) throw new Error(`no visit of ${target.node}`);
+    return visit;
+  }
+
+  /** A person intervenes in an agent step at work; see the `intervene` event. */
+  private intervene(event: Extract<RunEvent, { type: "intervene" }>) {
+    if (this.ended) throw fail("NODE_NOT_RUNNING", `the run is ${this.s.status}`);
+    const visit = this.interventionVisit(event.node, false);
+    const reason = interventionReason(event.reason);
+    if (visit.intervention !== undefined) {
+      if (visit.intervention.reason === reason) throw new Repeat();
+      throw fail(
+        "INVALID_ARGUMENTS",
+        `an intervention is already open on "${visit.node}"; end it first (--end)`,
+      );
+    }
+    visit.intervention = { reason, at: this.now };
+    visit.interventions = (visit.interventions ?? 0) + 1;
+    // Its time is the person's, not the engine's: whatever watches the visit sees it alive.
+    visit.heartbeatAt = this.now;
+    this.log("intervention_started", {
+      node: visit.node,
+      attempt: visit.attempt,
+      reason,
+      ...this.forkFields(visit.fork),
+      ...sourceMark(event.source, this.caps),
+    });
+  }
+
+  /** A person ends an intervention: the agent is handed its step again; see the `intervention_end` event. */
+  private endIntervention(event: Extract<RunEvent, { type: "intervention_end" }>) {
+    if (this.ended) throw fail("NODE_NOT_RUNNING", `the run is ${this.s.status}`);
+    const visit = this.interventionVisit(event.node, true);
+    const open = visit.intervention;
+    if (open === undefined) throw new Repeat();
+    delete visit.intervention;
+    visit.heartbeatAt = this.now;
+    this.log("intervention_ended", {
+      node: visit.node,
+      attempt: visit.attempt,
+      duration_ms: Math.max(0, this.now - open.at),
+      ...this.forkFields(visit.fork),
+      ...sourceMark(event.source, this.caps),
+    });
+  }
+
+  /**
+   * A visit with an intervention open goes another way than the person's end (a restart by an accepted change of the
+   * pipeline, the end of the run, an attempt closed by the engine): the journal closes the intervention with why, so
+   * that nothing reads it as open (the inbox, the report) and no worker is resumed after it.
+   */
+  private dropIntervention(visit: Visit, why: string) {
+    const open = visit.intervention;
+    if (open === undefined) return;
+    delete visit.intervention;
+    this.log("intervention_ended", {
+      node: visit.node,
+      attempt: visit.attempt,
+      duration_ms: Math.max(0, this.now - open.at),
+      why,
+      ...this.forkFields(visit.fork),
+    });
+  }
+
+  /** A person overrides a check; see the `override_check` event. */
+  private override(event: Extract<RunEvent, { type: "override_check" }>) {
+    if (this.ended) throw fail("NODE_NOT_RUNNING", `the run is ${this.s.status}`);
+    // AC-6: only a person waives a check; an agent may propose it, never do it, whatever the project lets it decide.
+    if (event.byAgent !== undefined) {
+      throw fail(
+        "INVALID_ARGUMENTS",
+        "only a person overrides a check; tell the person, who runs kodel run override",
+      );
+    }
+    const reason = overrideReason(event.reason);
+    const planned = planOverride(this.s, this.spec, event.check);
+    if (!planned.ok) throw planned.error;
+    const { plan } = planned;
+    const stale = event.expect === undefined ? undefined : staleOverride(plan, event.expect);
+    if (stale !== undefined) throw stale;
+    const node = this.node(plan.node);
+    const check = node.checks[plan.index];
+    if (check === undefined)
+      throw fail("INVALID_ARGUMENTS", `the pipeline has no check "${event.check}"`);
+    const paramsHash = this.fingerprint?.(stableJson(check.params));
+    this.log("check_overridden", {
+      node: plan.node,
+      attempt: plan.attempt,
+      index: plan.index,
+      kind: check.kind,
+      check_id: plan.check_id,
+      ...(paramsHash === undefined ? {} : { params_hash: paramsHash }),
+      reason,
+      ...(isTreeId(event.tree) ? { tree: event.tree } : {}),
+      at: plan.at,
+      ...(plan.at === "gate" ? { gate: plan.gate } : { pause: plan.pause.reason }),
+      ...this.forkFields(this.run(plan.node).fork),
+      ...sourceMark(event.source, this.caps),
+    });
+    // At a gate the result is only waived: the route is the gate's, and an approval reads the override (outdated.ts).
+    if (plan.at === "gate") return;
+
+    const { pause } = plan;
+    this.s.pauses = this.s.pauses.filter((p) => p !== pause);
+    const run = this.run(plan.node);
+    const accepted = acceptedChecksOf(run).filter((a) => a.check_id !== plan.check_id);
+    run.acceptedChecks = [
+      ...accepted,
+      {
+        check_id: plan.check_id,
+        ...(paramsHash === undefined ? {} : { params_hash: paramsHash }),
+        overridden: true,
+      },
+    ];
+    if (run.lastFindings !== undefined) {
+      const { [plan.check_id]: _waived, ...rest } = run.lastFindings;
+      if (Object.keys(rest).length === 0) delete run.lastFindings;
+      else run.lastFindings = rest;
+    }
+    // A stop the person set to override before the limits ran out is lifted with it, as `resume` lifts one: the
+    // step goes on, and so do the other steps held at the mark. The overridden pause was taken out of `pauses` above,
+    // so `stops` holds only the others: their held routes go on below, the overridden one's is dropped.
+    const stops = pause.reason === "stop" ? this.s.pauses.filter((p) => p.reason === "stop") : [];
+    if (pause.reason === "stop") {
+      delete this.s.stopAfterStep;
+      this.s.pauses = this.s.pauses.filter((p) => p.reason !== "stop");
+      for (const visit of this.s.active) delete visit.stopped;
+    }
+
+    if (plan.suspended) {
+      // `check_broken`: the visit is open at the check that could not judge; it goes on after it.
+      const visit = this.s.active.find((v) => v.node === plan.node && v.suspended === true);
+      if (visit !== undefined) {
+        visit.suspended = false;
+        visit.restarts = 0;
+        visit.heartbeatAt = this.now;
+        delete visit.owner;
+        visit.checkIndex = plan.index + 1;
+        this.emitCheck(visit, false);
+      }
+    } else {
+      // The attempt failed this check and the run was held back: the held route is dropped and the attempt is opened
+      // again to be checked, as `checks_rerun` does after a change (D-18). It is the same attempt, so it ends with the
+      // outcome the agent declared for it.
+      run.status = "running";
+      run.consecutiveFailures = Math.max(0, run.consecutiveFailures - 1);
+      if (run.fork !== undefined) {
+        const fork = this.s.forks?.[run.fork.id];
+        if (fork?.arrived[run.fork.branch]?.node === plan.node)
+          delete fork.arrived[run.fork.branch];
+      }
+      const from = event.resumeAfter === true ? plan.index + 1 : 0;
+      const reopened: Visit = {
+        node: plan.node,
+        attempt: run.attempt,
+        visitId: run.visitId,
+        phase: "checks",
+        ...(run.fork === undefined ? {} : { fork: run.fork }),
+        ...(run.declared === undefined ? {} : { declared: run.declared }),
+        checkIndex: from,
+        restarts: 0,
+        heartbeatAt: this.now,
+        startedAt: this.now,
+        ...(this.caps.visitSpec ? { spec: this.s.specHash } : {}),
+      };
+      this.s.active.push(reopened);
+      this.log("checks_rerun", {
+        node: plan.node,
+        attempt: run.attempt,
+        from,
+        overridden: plan.check_id,
+      });
+      this.emitCheck(reopened, false);
+    }
+    for (const stop of stops) {
+      if (this.ended) return;
+      this.log("run_resumed", {
+        reason: stop.reason,
+        node: stop.node,
+        ...this.forkFields(stop.fork),
+        ...sourceMark(event.source, this.caps),
+      });
+      if (stop.blocked) this.proceed(stop.blocked);
+    }
+  }
+
   /** The run is marked to stop after its current step; see the `stop_after_step` event. */
-  private markStop(event: { reason?: string; source?: DecidedVia }) {
+  private markStop(event: { reason?: string; source?: Decider }) {
     if (this.ended) throw fail("NODE_NOT_RUNNING", `the run is ${this.s.status}`);
     if (!this.caps.stopAfterStep) {
       throw fail(
@@ -4522,7 +5988,7 @@ class Machine {
    * A person lifts a stop mark (`resume`): every `stop` pause goes at once, the steps set aside are
    * handed out again and the held routes are taken. The budget of no node changes: a stop is no failure.
    */
-  private liftStop(source: DecidedVia | undefined) {
+  private liftStop(source: Decider | undefined) {
     const stops = this.s.pauses.filter((p) => p.reason === "stop");
     delete this.s.stopAfterStep;
     this.s.pauses = this.s.pauses.filter((p) => p.reason !== "stop");
@@ -4546,7 +6012,7 @@ class Machine {
     }
   }
 
-  private resume(node: string | undefined, sessionCleared = false, source?: DecidedVia) {
+  private resume(node: string | undefined, sessionCleared = false, source?: Decider) {
     if (this.ended) throw fail("NODE_NOT_RUNNING", `the run is ${this.s.status}`);
     const { pauses } = this.s;
     if (
@@ -4722,9 +6188,17 @@ export function decide(
     if (event.history !== undefined) draft.history = event.history;
     if (event.engine !== undefined) draft.engineVersion = event.engine.version;
   }
+  // Who may act (F2): checked on the run as it is, under the run's lock, before anything is decided.
+  let grant: RoleGrant | undefined;
+  if (state) {
+    const checked = checkRoles(spec, state, event, options.personRoles, registry);
+    if (!checked.ok) return { ok: false, error: checked.error };
+    grant = checked.grant;
+  }
   const machine = new Machine(spec, draft, now, options, facts);
   try {
     machine.apply(event);
+    if (grant !== undefined) markGrant(machine.journal, grant);
     machine.settle();
     if (options.workOwner !== undefined) claimIssuedWork(draft, machine.effects, options.workOwner);
   } catch (error) {

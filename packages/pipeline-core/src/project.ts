@@ -207,6 +207,10 @@ export function parseProjectIdentity(raw: unknown, at = "project"): ProjectIdent
  * globally unique record ids (a uuid each; the core has no randomness of its own).
  */
 export interface RecordStamp {
+  /**
+   * The project, as the host names it: an opaque id the core only writes down and compares (the node writes its
+   * project id; a server may write the uuid of its project). Never a path or a name the core reads.
+   */
   project: string;
   epoch: number;
   newId: () => string;

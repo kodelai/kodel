@@ -2,13 +2,15 @@
  * Who a project is on this machine (`project.ts` of the core): made once, the first time a reader needs it, and
  * kept in the project's settings under the state base (`project-settings.ts`), so every process that finds the
  * settings from the project root finds the same uuid. The one repository of today is the checkout: its `origin`
- * (without a credential in it) and its default branch.
+ * (without a credential in it) and its default branch. The same moment pins that `origin` as written (`pinOrigin`):
+ * the remote the node goes on using when the catalog names no clone URL.
  */
 import { randomBytes } from "node:crypto";
 import { basename } from "node:path";
 import { KodelError, newProjectIdentity, type ProjectIdentity } from "@kodel-ai/pipeline-core";
 import type { ProjectSettings } from "@kodel-ai/pipeline-core/node";
 import { git } from "./git";
+import { pinOrigin } from "./project-remote";
 import {
   type ProjectHome,
   projectHome,
@@ -52,7 +54,8 @@ export async function checkoutFacts(
       return undefined;
     }
   };
-  const cloneUrl = await run(["remote", "get-url", "origin"]);
+  // As the configuration writes it: `remote get-url` would apply a `url.*.insteadOf` of the moment.
+  const cloneUrl = await run(["config", "--get", "remote.origin.url"]);
   const remoteHead = await run(["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"]);
   const defaultBranch =
     remoteHead?.replace(/^origin\//, "") ?? (await run(["symbolic-ref", "--short", "-q", "HEAD"]));
@@ -92,6 +95,7 @@ export async function ensureProjectIdentity(
       folderName: basename(home.root),
       ...facts,
     });
+    await pinOrigin(home.root, home.folder);
     const written = await writeProjectSettings(home, { ...settings, project });
     return written.project ?? project;
   });

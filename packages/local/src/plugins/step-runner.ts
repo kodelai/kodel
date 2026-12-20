@@ -13,7 +13,12 @@
  * Every call of the plugin is journaled with what it did outside (`plugin_call`); every answer of a check with its
  * facts and the fields this kodel passed over (`plugin_check`).
  */
-import type { JournalRecord, Registry, RunEvent } from "@kodel-ai/pipeline-core";
+import {
+  type JournalRecord,
+  KodelError,
+  type Registry,
+  type RunEvent,
+} from "@kodel-ai/pipeline-core";
 import {
   agentToolName,
   type CallEffects,
@@ -51,7 +56,7 @@ export interface StepRunnerDeps {
     kind: string,
     params: Record<string, unknown>,
     signal: AbortSignal,
-  ): Promise<{ passed: boolean; reason: string } | { broken: string }>;
+  ): Promise<{ passed: boolean; reason: string; facts?: unknown } | { broken: string }>;
   /**
    * A `command` check a plugin's step gives: the plugin's own command, run as `ctx.run.exec` runs it (its `exec`
    * permission, the run's sandbox, a copy of the working copy), never as an author's check command. `effects` is marked
@@ -228,6 +233,12 @@ export async function prepareStep(
   const decl = manifest?.steps?.find((s) => stepKindOf(plugin, s.name) === c.kind);
   let prepared: Prepared;
   const ignored: string[] = [];
+  const withheld = deps.steps.withheld?.(plugin);
+  if (manifest === undefined && withheld !== undefined) {
+    // Not the plugin's answer but the person's setting of now: nothing is kept, so the attempt is prepared again once
+    // the plugin is given again (the person grants it and lets the run go on).
+    return { error: notGiven(plugin, withheld) };
+  }
   if (manifest === undefined || decl === undefined) {
     prepared = {
       error: `the plugin ${plugin} with the step ${c.kind} is not given to this project`,
@@ -273,6 +284,10 @@ export async function prepareStep(
       } catch (error) {
         // A call stopped from outside (the work was stopped) says nothing about the plugin: nothing is kept.
         if (c.signal.aborted) throw error;
+        // Nor does a plugin taken away while it was asked: the attempt is prepared again once it is given again.
+        if (error instanceof KodelError && error.code === "PLUGIN_UNTRUSTED") {
+          return { error: message(error) };
+        }
         prepared = { error: message(error) };
       }
     }
@@ -313,6 +328,9 @@ export async function runPluginCheck(
   const plugin = pluginOfKind(c.kind) ?? "";
   const manifest = deps.steps.manifest(plugin);
   const decl = manifest?.checks?.find((d) => stepKindOf(plugin, d.name) === c.kind);
+  if (manifest === undefined && deps.steps.withheld?.(plugin) !== undefined) {
+    return { error: notGiven(plugin, deps.steps.withheld?.(plugin)) };
+  }
   if (manifest === undefined || decl === undefined) {
     return { error: `the plugin ${plugin} with the check ${c.kind} is not given to this project` };
   }
@@ -445,6 +463,13 @@ export function failureText(plugin: string, reason: string, facts?: unknown): st
   return parts.join("\n");
 }
 
+/** Why a plugin's step or check cannot go on: the plugin is not given to the project, and why when the node knows. */
+export function notGiven(plugin: string, why: string | undefined): string {
+  return `PLUGIN_UNTRUSTED: the plugin ${plugin} is not given to this project${
+    why === undefined ? "" : `: ${why}`
+  }. Its step waits for the person; once it is given again, the run goes on with kodel resume`;
+}
+
 /** How the engine's check of a plugin's step came out: a verdict, or no verdict (`broken`: the person decides). */
 export type StepChecksOutcome =
   | { passed: true }
@@ -479,7 +504,9 @@ export async function runStepChecks(
   // Read again here, whatever the journal says: what runs is what the plugin may name, and a step with nothing that
   // checks it is never passed.
   const owner = deps.steps.manifest(plugin);
-  if (owner === undefined) return { broken: `the plugin ${plugin} is not given to this project` };
+  if (owner === undefined) {
+    return { broken: notGiven(plugin, deps.steps.withheld?.(plugin)) };
+  }
   let checks: StepCheck[];
   try {
     checks = readStepChecks(owner, deps.registry, prepared.checks ?? []).checks;
@@ -540,7 +567,12 @@ export async function runStepChecks(
         : await deps.builtin(check.kind, check.params, c.signal);
     if ("broken" in r) return { broken: r.broken };
     if (r.passed) continue;
-    failures.push({ kind: check.kind, reason: r.reason });
+    // The facts of a check of the code host (the pull request, whether it merges) are the onFail hook's too.
+    failures.push({
+      kind: check.kind,
+      reason: r.reason,
+      ...("facts" in r && r.facts !== undefined ? { facts: r.facts } : {}),
+    });
     break;
   }
   if (failures.length === 0) return { passed: true };
