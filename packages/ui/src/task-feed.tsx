@@ -3110,6 +3110,15 @@ export function TaskFeedScreen(props: {
             {taskClosed === true && closedKey !== undefined ? (
               <TaskClosedNote taskKey={closedKey} />
             ) : null}
+            {session?.pipelineChange === true && session.need !== "pipeline_edit" ? (
+              <PipelineChangePin
+                project={project}
+                runId={runId}
+                canDecide={me.canDecide}
+                notify={data.notify}
+                onDecided={reload}
+              />
+            ) : null}
             {session?.need === "pipeline_edit" ? (
               <PipelineChangePin
                 project={project}

@@ -1092,7 +1092,10 @@ export function RunScreen(props: {
     (waiting || session?.status === "running");
   const cancelable = me.canCancel && (waiting || session?.status === "running");
   const decidable = waiting && picked !== undefined && me.canDecide;
-  const changeWaits = session?.need === "pipeline_edit" && session.status === "waiting";
+  const changeWaits =
+    session?.need === "pipeline_edit"
+      ? session.status === "waiting"
+      : session?.pipelineChange === true;
   const changes = detail?.changes;
   const report = detail?.report;
 
@@ -1511,7 +1514,7 @@ export function RunScreen(props: {
           <PipelineChangePin
             project={props.project}
             runId={id}
-            prompt={session?.prompt}
+            prompt={session?.need === "pipeline_edit" ? session.prompt : undefined}
             canDecide={me.canDecide}
             notify={props.notify}
             onDecided={() => void load()}

@@ -278,6 +278,8 @@ export interface Session {
    * runs to its end, `stopped` once it stands and waits for `kodel resume`.
    */
   stopAfterStep?: "marked" | "stopped";
+  /** A change of the run's pipeline waits for the person, whatever else the run waits for (`pipeline-change`). */
+  pipelineChange?: boolean;
   /**
    * A person intervenes in an agent step of the run (TASK-S8RK, `kodel run intervene`): the agent works on what they
    * asked instead of the step's instruction, until they end it ("Resume step").

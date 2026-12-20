@@ -8,7 +8,7 @@
  * reads it again.
  */
 import { ApiError, type PipelineChangeView } from "@kodel-ai/node-client";
-import { useCallback, useEffect, useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { bannerOf, panelStateOf, pipelineChangeWinId } from "./pipeline-change-model";
 import { ChangesList, DiffBox } from "./pipeline-parts";
@@ -34,35 +34,91 @@ export function openPipelineChangeWindow(project: string, runId: string): void {
 export const CHANGE_POLL_MS = 4000;
 const CHANGE_DECIDED_EVENT = "kodel:pipeline-change-decided";
 
+type ChangeApi = ReturnType<typeof useClient>;
+interface Shared {
+  change: PipelineChangeView | undefined | null;
+  error: string | undefined;
+  /** The version the person first saw; another one later is said so, not swapped in silently. */
+  seen: string | undefined;
+  listeners: Set<() => void>;
+  timer: ReturnType<typeof setInterval> | undefined;
+  load: () => void;
+}
+/** One reading per run and client, so that the pin and the panel always show the same version. */
+const shared = new WeakMap<ChangeApi, Map<string, Shared>>();
+
+function sharedOf(api: ChangeApi, project: string | undefined, runId: string): Shared {
+  let byRun = shared.get(api);
+  if (!byRun) {
+    byRun = new Map();
+    shared.set(api, byRun);
+  }
+  const key = `${project ?? ""}\n${runId}`;
+  let entry = byRun.get(key);
+  if (entry) return entry;
+  const made: Shared = {
+    change: null,
+    error: undefined,
+    seen: undefined,
+    listeners: new Set(),
+    timer: undefined,
+    load: () => {
+      api.pipelineChange(runId, project).then(
+        (c) => {
+          made.change = c;
+          made.error = undefined;
+          if (c === undefined) made.seen = undefined;
+          else if (made.seen === undefined) made.seen = c.hash;
+          for (const l of made.listeners) l();
+        },
+        (e) => {
+          made.error = messageOf(e);
+          for (const l of made.listeners) l();
+        },
+      );
+    },
+  };
+  entry = made;
+  byRun.set(key, entry);
+  return entry;
+}
+
 /** The change of the run as the node has it now; `undefined` when none waits, `null` while it is read. */
 function useChange(project: string | undefined, runId: string) {
   const api = useClient();
-  const [change, setChange] = useState<PipelineChangeView | undefined | null>(null);
-  const [error, setError] = useState<string | undefined>();
-  const load = useCallback(() => {
-    api.pipelineChange(runId, project).then(
-      (c) => {
-        setChange(c);
-        setError(undefined);
-      },
-      (e) => setError(messageOf(e)),
-    );
-  }, [api, project, runId]);
+  const entry = sharedOf(api, project, runId);
+  const [, bump] = useState(0);
   useEffect(() => {
-    load();
-    const again = (e: Event) => {
-      if ((e as CustomEvent<string>).detail === runId) load();
+    const again = () => bump((n) => n + 1);
+    entry.listeners.add(again);
+    if (entry.listeners.size === 1) {
+      entry.load();
+      // The agent may take its proposal back, the file may be put right, the run may move on, or the change may be
+      // decided at the node: read it again while it is shown, so that the buttons never outlive it.
+      entry.timer = setInterval(entry.load, CHANGE_POLL_MS);
+    } else again();
+    const decided = (e: Event) => {
+      if ((e as CustomEvent<string>).detail === runId) entry.load();
     };
-    window.addEventListener(CHANGE_DECIDED_EVENT, again);
-    // The agent may take its proposal back, the file may be put right, the run may move on, or the change may be
-    // decided at the node: read it again while it is shown, so that the buttons never outlive it.
-    const timer = setInterval(load, CHANGE_POLL_MS);
+    window.addEventListener(CHANGE_DECIDED_EVENT, decided);
     return () => {
-      window.removeEventListener(CHANGE_DECIDED_EVENT, again);
-      clearInterval(timer);
+      window.removeEventListener(CHANGE_DECIDED_EVENT, decided);
+      entry.listeners.delete(again);
+      if (entry.listeners.size === 0) {
+        clearInterval(entry.timer);
+        entry.timer = undefined;
+        // Nobody looks: the next look starts afresh.
+        entry.change = null;
+        entry.seen = undefined;
+      }
     };
-  }, [load, runId]);
-  return { change, error, load };
+  }, [entry, runId]);
+  const updated =
+    entry.change !== null &&
+    entry.change !== undefined &&
+    entry.seen !== undefined &&
+    entry.seen !== entry.change.hash;
+  return { change: entry.change, error: entry.error, load: entry.load, updated };
 }
 
 /** Discard and Accept of a change, the second press asked for where the banner says so. */
@@ -180,6 +236,8 @@ export function PipelineChangePin(props: {
   onDecided: () => void;
 }) {
   const { change, error, load } = useChange(props.project, props.runId);
+  // Without the engine's words (a change beside another wait) a change that is not there is no pin at all.
+  if ((change === null || change === undefined) && props.prompt === undefined) return null;
   if (change === null || change === undefined) {
     return (
       <div class="tf-pin" id="tf-pin-pipeline-change">
@@ -243,7 +301,7 @@ export function PipelineChangePanel(props: {
   canDecide: boolean;
   notify: (text: string, ok: boolean) => void;
 }) {
-  const { change, error, load } = useChange(props.project, props.runId);
+  const { change, error, load, updated } = useChange(props.project, props.runId);
   const state = panelStateOf(change);
   if (state === "reading") {
     return <p class="ws-faint ws-pad">{error ?? "Reading the change…"}</p>;
@@ -268,6 +326,11 @@ export function PipelineChangePanel(props: {
               {change.summary}
             </div>
           )}
+          {updated ? (
+            <p class="ws-bad" id="pc-updated">
+              This change was updated while you looked. What is shown now is what Accept writes.
+            </p>
+          ) : null}
           {banner.reason === undefined ? null : (
             <p class="ws-bad" id="pc-refused">
               {banner.reason}

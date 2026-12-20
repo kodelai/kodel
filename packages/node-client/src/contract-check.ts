@@ -295,6 +295,7 @@ const runCardSchema = z.object({
   moved: z.boolean().optional(),
   // TASK-S8RK: a stop after the current step, and an intervention in an agent step.
   stopAfterStep: z.enum(["marked", "stopped"]).optional(),
+  pipelineChange: z.boolean().optional(),
   intervention: interventionSchema.optional(),
 });
 fits<Session, typeof runCardSchema>(runCardSchema, true);

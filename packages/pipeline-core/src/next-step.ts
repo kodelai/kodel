@@ -341,6 +341,8 @@ export type NextStep =
         reason?: string;
         how_to_resume: HowToDecide;
         tell_the_person: string;
+        /** A change of the pipeline that waits for the person; the run stays stopped. */
+        pipeline_change?: PipelineChange;
       };
     }
   | {
@@ -778,19 +780,8 @@ function nextStepBase(
   const pending = options.pending;
   if (!pending || "done" in step) return step;
   const { blocking, ...change } = pending;
-  // A run that rests at its stop mark still has a change that waits for the person: it is shown like one behind a
-  // pause, so that a window offers the decision there too.
-  if ("stopped" in step) {
-    return changedWaiting(
-      wait,
-      options.howToDecide ?? cliHowToDecide,
-      state.runId,
-      change,
-      step.stopped.node_slug ?? "",
-      "paused",
-      undefined,
-    );
-  }
+  // A stopped run stays stopped: the change is only named, for a window that shows it beside the stop.
+  if ("stopped" in step) return { stopped: { ...step.stopped, pipeline_change: change } };
   if ("waiting" in step) {
     if (!blocking) return { waiting: { ...step.waiting, pipeline_change: change } };
     // A question waits behind the change as well: it is listed beside it, so nobody loses it until the change is
