@@ -8,7 +8,7 @@ import { readFile, stat, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { claudeConfigDir, findSessionLog, firstCwd } from "@kodel-ai/local/history";
-import type { DecidedVia, Decision, RunState } from "@kodel-ai/pipeline-core";
+import type { Decider, Decision, RunState } from "@kodel-ai/pipeline-core";
 import { renderUnicodeCompact } from "uqr";
 import { type CancelPorts, cancelRun } from "../cancel-run";
 import { plain } from "../plain";
@@ -38,7 +38,7 @@ export interface AckSource {
     | {
         state(): Promise<RunState>;
         integrityStatus(): Promise<"ok" | "modified" | "unknown">;
-        acknowledge(note?: string, source?: DecidedVia): Promise<Decision>;
+        acknowledge(note?: string, source?: Decider): Promise<Decision>;
       }
     | undefined
   >;
@@ -111,7 +111,7 @@ export function projectApi(
   return {
     ...(cancelPorts
       ? {
-          cancel: async (runId: string, reason: string, source?: DecidedVia) => {
+          cancel: async (runId: string, reason: string, source?: Decider) => {
             const answer = await cancelRun(await cancelPorts(), {
               runId,
               reason,

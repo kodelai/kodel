@@ -77,7 +77,9 @@ export const isAgentStep = (step: RunStep): boolean => holderLabel(step) === "ag
 export function stepCards(run: RunView): StepCard[] {
   const cards: StepCard[] = [];
   for (const step of run.steps) {
-    if (step.status === "pending" || step.status === "skipped") continue;
+    // A step skipped before it began is on the rail only; an attempt that began and was skipped (TASK-S8RK) keeps its card.
+    if (step.status === "pending" || (step.status === "skipped" && step.startedAt === undefined))
+      continue;
     const human = step.holder?.kind === "human";
     const at =
       human && !isActive(step)
@@ -414,6 +416,12 @@ export interface RailItem {
   current: boolean;
   /** Not started yet: nothing to scroll to. */
   todo: boolean;
+  /** Ran before and comes again on the run's route: it may be marked to be skipped on that entry. */
+  ahead?: boolean;
+  /** No mark can skip it (a gate, a join, no plain edge): the rail offers none. */
+  noSkip?: boolean;
+  /** A person marked the step to be skipped when the run comes to it (TASK-S8RK): the reason. */
+  skipMark?: string;
 }
 
 export function railOf(run: RunView, now: number): RailItem[] {
@@ -450,6 +458,9 @@ export function railOf(run: RunView, now: number): RailItem[] {
       meta,
       current: live && step === cur && isActive(step),
       todo: step.status === "pending",
+      ...(step.ahead === true && live ? { ahead: true } : {}),
+      ...(step.noSkip === true ? { noSkip: true } : {}),
+      ...(step.skipMark === undefined ? {} : { skipMark: step.skipMark.reason }),
     };
   });
 }
@@ -466,6 +477,8 @@ export interface RunChanges {
   /** Files the node counted but did not list. */
   more: number;
   note?: string;
+  /** The node could not read the run's changes: an empty list then says nothing. */
+  unreadable?: boolean;
 }
 
 /**
@@ -481,13 +494,19 @@ export function runChangesOf(detail: GateDetail | undefined): RunChanges | undef
       return {
         files: c.files.map(([path, lines]) => ({ path, lines })),
         more: Math.max(0, c.totalFiles - c.files.length),
+        ...(c.note === undefined ? {} : { note: c.note }),
       };
     case "none":
-      return { files: [], more: 0 };
+      return { files: [], more: 0, ...(c.note === undefined ? {} : { note: c.note }) };
     case "no_repo":
-      return { files: [], more: 0, note: "This project is not a git repository." };
+      return {
+        files: [],
+        more: 0,
+        note: "This project is not a git repository.",
+        unreadable: true,
+      };
     default:
-      return { files: [], more: 0, note: `Changes can't be read: ${c.reason}` };
+      return { files: [], more: 0, note: `Changes can't be read: ${c.reason}`, unreadable: true };
   }
 }
 

@@ -88,7 +88,12 @@ const work = (node: string, passed: boolean, attempt = 1): RunEvent => ({
   passed,
   reason: passed ? "" : "red",
 });
-const approve = (node: string): RunEvent => ({ type: "human_decided", node, decision: "approved" });
+const approve = (node: string): RunEvent => ({
+  type: "human_decided",
+  node,
+  attempt: 1,
+  decision: "approved",
+});
 
 /** Run the events at the given times (seconds); return the state and the whole journal. */
 function play(spec: PipelineSpec, steps: [number, RunEvent][]) {

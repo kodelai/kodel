@@ -155,6 +155,9 @@ describe("the serve block of the config (T-44)", () => {
       "manager_command",
       "repo_added",
       "repo_requested",
+      "plugin_step_prepared",
+      "plugin_call",
+      "plugin_check",
     ]);
   });
 });

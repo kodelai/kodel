@@ -157,7 +157,7 @@ describe("E1: the run loop of the core", () => {
     // Sent back by the person: the check passes now and keeps nothing.
     exit = 0;
     kept.outputs.clear();
-    await loop.apply({ type: "human_decided", node: "look", decision: "rejected" });
+    await loop.apply({ type: "human_decided", node: "look", attempt: 1, decision: "rejected" });
     await loop.settle();
     expect([...kept.outputs.keys()].every((k) => !k.includes("check"))).toBe(true);
   });
@@ -386,10 +386,15 @@ describe("E1: the answers of the loop", () => {
     await loop.apply({ type: "agent_completed", node: "a", attempt: 1 });
     expect(kept.state?.active[0]?.node).toBe("look");
     rows = [{ place: "intro" }];
-    const unsaid = await loop.decideGate({ node: "look", decision: "approved" });
+    const unsaid = await loop.decideGate({ node: "look", attempt: 1, decision: "approved" });
     expect(unsaid.ok).toBe(false);
     if (!unsaid.ok) expect(unsaid.error.code).toBe("GATE_COMMENTS_UNDECIDED");
-    const back = await loop.decideGate({ node: "look", decision: "rejected", reason: "redo" });
+    const back = await loop.decideGate({
+      node: "look",
+      attempt: 1,
+      decision: "rejected",
+      reason: "redo",
+    });
     expect(back.ok).toBe(true);
     const reason = JSON.stringify(kept.records.filter((r) => r.event === "gate_decided"));
     expect(reason).toContain("redo");

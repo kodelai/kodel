@@ -76,6 +76,11 @@ export interface ProjectRuntime {
    * `sync.interval_s`; says in the log what it did or why not, once per change. Never throws.
    */
   syncCheckout?(): Promise<void>;
+  /**
+   * Closes the tasks of completed runs whose pull requests merged since (F13 of the GitHub e2e), at most every
+   * `MERGE_WATCH_MS`; answers a line for each task it closed or left to the person. Never throws.
+   */
+  watchMerges?(): Promise<string[]>;
 }
 
 /** What the node reads of its registry at a look: the projects and what decides whether it starts their tasks. */
@@ -126,6 +131,8 @@ export interface NodeAutostartView {
   }[];
   /** Why Autostart does not take a task of the Backlog, by key; a task it may take has none. */
   why_not?: Record<string, string>;
+  /** The kind of the hold of each held task of the Backlog, by key (`pr_closed`, `person`, ...). */
+  holds?: Record<string, string>;
   /** The place of each open task in the Backlog's order. */
   places?: Record<string, number>;
   /** The agents at work and the runs that wait for the person, against their limits, as the last cycle counted. */
@@ -255,6 +262,8 @@ interface Slot {
   resumedAt?: number;
   /** Since when the node starts the project's tasks on its own: a turn-on is announced once (AC-27). */
   servingSince?: number;
+  /** Why the project's rules start no task, as last said: said again only when it changes. */
+  noRule?: string;
   /** The queue of the project's last cycle. */
   queue?: {
     tasks: string[];
@@ -262,6 +271,7 @@ interface Slot {
     full?: NodeAutostartView["full"];
     members?: NodeAutostartView["members"];
     why_not?: NodeAutostartView["why_not"];
+    holds?: NodeAutostartView["holds"];
     places?: NodeAutostartView["places"];
     autostart?: NodeAutostartView["autostart"];
     counts?: NodeAutostartView["counts"];
@@ -349,6 +359,7 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
       ...(hold !== undefined || slot.queue?.stop === undefined ? {} : { stop: slot.queue.stop }),
       ...(slot.queue?.members === undefined ? {} : { members: slot.queue.members }),
       ...(slot.queue?.why_not === undefined ? {} : { why_not: slot.queue.why_not }),
+      ...(slot.queue?.holds === undefined ? {} : { holds: slot.queue.holds }),
       ...(slot.queue?.places === undefined ? {} : { places: slot.queue.places }),
       ...(slot.queue?.autostart === undefined ? {} : { autostart: slot.queue.autostart }),
       ...(slot.queue?.counts === undefined ? {} : { counts: slot.queue.counts }),
@@ -455,6 +466,19 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
           "active",
           result.blocked === undefined ? undefined : `starts are blocked: ${result.blocked}`,
         );
+        // No rule starts a task: the node is on here but starts nothing on its own, and says so once (F2 of the
+        // GitHub e2e: a source's autostart by labels was set, and the node said it starts tasks).
+        if (result.no_rule !== undefined) {
+          notActing(slot);
+          if (slot.noRule !== result.no_rule) {
+            slot.noRule = result.no_rule;
+            const line = `${slot.entry.id}: autostart is on, but no task starts here on its own: ${result.no_rule}`;
+            deps.log(line);
+            deps.audit(line);
+          }
+          return;
+        }
+        delete slot.noRule;
         if (turnedOn) announce(slot);
         return;
       }
@@ -796,6 +820,7 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
           if (slot.state !== "missing" && runtime !== undefined && slot.chores === undefined) {
             const chores = (async () => {
               await runtime.syncCheckout?.();
+              for (const line of (await runtime.watchMerges?.()) ?? []) deps.log(`${id}: ${line}`);
               if (!sweepWorkspaces) return;
               const removed = (await runtime.sweepWorkspaces?.()) ?? [];
               if (removed.length > 0) {

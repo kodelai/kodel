@@ -171,3 +171,134 @@ describe("kodel plugin", () => {
     );
   });
 });
+
+describe("y5r7 kodel plugin migrate", () => {
+  test("y5r7_migrate_refused_without_terminal_and_moves_at_one", async () => {
+    const refused = await cli(["plugin", "migrate"]);
+    expect(refused.code).not.toBe(0);
+    expect(refused.err).toContain("for a person at a terminal");
+    expect(
+      (await cli(["plugin", "add", plugin, "--prefix", "ACM"], { interactive: true })).code,
+    ).toBe(0);
+    const moved = await cli(["plugin", "migrate"], { interactive: true });
+    expect(moved.code, moved.err).toBe(0);
+    expect(moved.out).toContain("records:  acme");
+    expect(moved.out).toContain("(version 4)");
+    expect((await cli(["plugin", "migrate"], { interactive: true })).out).toContain(
+      "nothing to move",
+    );
+    // the person trusts it in the project: the record's trust, its source on here
+    expect((await cli(["plugin", "trust", "acme"], { interactive: true })).code).toBe(0);
+    expect((await cli(["plugin", "ls"])).out).toContain("acme  0.1.0  trusted");
+    const record = JSON.parse(
+      await readFile(join(state, "plugins", "installed", "acme.json"), "utf8"),
+    ) as { trust?: unknown };
+    expect(record.trust).toBeDefined();
+  });
+
+  test("y5r7_no_mcp_tool_writes_record", async () => {
+    // What writes a record: the node at its start and the person's commands; no server of tools reaches it.
+    const src = join(import.meta.dir, "..", "src");
+    const core = join(import.meta.dir, "..", "..", "pipeline-core", "src", "mcp");
+    const { readdirSync, readFileSync } = await import("node:fs");
+    const files = [
+      ...readdirSync(src)
+        .filter((f) => /^(mcp-|manager-)/.test(f))
+        .map((f) => join(src, f)),
+      ...readdirSync(core).map((f) => join(core, f)),
+    ];
+    expect(files.length).toBeGreaterThan(5);
+    for (const file of files) {
+      expect(readFileSync(file, "utf8"), file).not.toMatch(
+        /writeMigration|InstalledPlugins|forgetOldTrust|moveIntoRecords/,
+      );
+    }
+  });
+});
+
+describe("y5r7 kodel plugin install, enable, disable", () => {
+  test("y5r7_enable_refused_without_terminal", async () => {
+    for (const args of [
+      ["plugin", "install", plugin],
+      ["plugin", "enable", "acme"],
+      ["plugin", "disable", "acme"],
+    ]) {
+      const refused = await cli(args);
+      expect(refused.code, args.join(" ")).not.toBe(0);
+      expect(refused.err).toContain("for a person at a terminal");
+    }
+    // the records as JSON hold options and permissions: the person's to read; the list itself is anyone's
+    const json = await cli(["plugin", "installed", "--json"]);
+    expect(json.code).not.toBe(0);
+    expect(json.err).toContain("for a person at a terminal");
+    expect((await cli(["plugin", "installed"])).out).toContain("no plugin is installed");
+    expect(
+      JSON.parse((await cli(["plugin", "installed", "--json"], { interactive: true })).out),
+    ).toEqual([]);
+  });
+
+  test("y5r7_install_trust_enable_disable_at_the_terminal", async () => {
+    const installed = await cli(["plugin", "install", plugin], { interactive: true });
+    expect(installed.code, installed.err).toBe(0);
+    expect(installed.out).toContain("installed, not trusted");
+    const early = await cli(["plugin", "enable", "acme"], { interactive: true });
+    expect(early.code).not.toBe(0);
+    expect(early.err).toContain("not trusted");
+    // no task source of it here: its trust is the node's
+    const trusted = await cli(["plugin", "trust", "acme"], { interactive: true });
+    expect(trusted.code, trusted.err).toBe(0);
+    expect(trusted.out).toContain("trusted on this node");
+    const on = await cli(["plugin", "enable", "acme", "--parts", "tasks"], { interactive: true });
+    expect(on.code, on.err).toBe(0);
+    expect((await cli(["plugin", "ls"])).out).toContain("acme  0.1.0  trusted");
+    const listed = await cli(["plugin", "installed"]);
+    expect(listed.out).toMatch(/acme {2}0\.1\.0 {2}trusted/);
+    expect(listed.out).toContain(": tasks");
+    const off = await cli(["plugin", "disable", "acme"], { interactive: true });
+    expect(off.code, off.err).toBe(0);
+    expect((await cli(["plugin", "ls"])).out).toContain("no plugin source in this project");
+  });
+
+  test("y5r7_approve_refused_for_record_connector", async () => {
+    expect((await cli(["plugin", "install", plugin], { interactive: true })).code).toBe(0);
+    const approve = await cli(["connector", "approve", "acme"], { interactive: true });
+    expect(approve.code).not.toBe(0);
+    expect(approve.err).toContain("kodel plugin trust acme");
+  });
+});
+
+describe("y5r7 kodel plugin update and uninstall of the node's plugins", () => {
+  test("y5r7_cli_update_says_no_catalog_copy", async () => {
+    const { InstalledPlugins } = await import("@kodel-ai/local");
+    const { PLUGIN_RECORD_VERSION } = await import("@kodel-ai/pipeline-core/plugins");
+    await new InstalledPlugins(state).change("jira", () => ({
+      v: PLUGIN_RECORD_VERSION,
+      plugin: "jira",
+      source: {
+        from: `git:https://github.com/kodelai/kodel-jira#${"a".repeat(40)}`,
+        ref: "catalog:kodel",
+      },
+      projects: {},
+    }));
+    // A plugin of the catalog follows the catalog: never a git ref, and never without a copy of it.
+    const ref = await cli(["plugin", "update", "jira", "--ref", "main"], { interactive: true });
+    expect(ref.code).not.toBe(0);
+    expect(ref.err).toContain("follows the catalog's versions, not a git ref");
+    const r = await cli(["plugin", "update", "jira"], { interactive: true });
+    expect(r.code).not.toBe(0);
+    expect(r.err).toContain("No copy of the plugin catalog on this node");
+    // The list says where it comes from.
+    expect((await cli(["plugin", "installed"])).out).toContain("from the plugin catalog");
+  });
+
+  test("y5r7_uninstall_removes_the_record_at_the_terminal_only", async () => {
+    expect((await cli(["plugin", "install", plugin], { interactive: true })).code).toBe(0);
+    const refused = await cli(["plugin", "uninstall", "acme"]);
+    expect(refused.code).not.toBe(0);
+    expect(refused.err).toContain("for a person at a terminal");
+    const done = await cli(["plugin", "uninstall", "acme"], { interactive: true });
+    expect(done.code, done.err).toBe(0);
+    expect(done.out).toContain("removed acme from this node");
+    expect((await cli(["plugin", "installed"])).out).toContain("no plugin is installed");
+  });
+});

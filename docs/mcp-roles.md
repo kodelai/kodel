@@ -33,6 +33,12 @@ for the person, whatever `decisions.agent` says. When a run tied to a task ends 
 task (`tasks.on_run.mode: ask`), the worker is told to tell the person the task is still open; the person closes
 it (`kodel task set`, or through a manager).
 
+A host serves only what it can do (`HostCapabilities` of the host, each on unless it says `false`): without
+`workers` there is no `pipeline_take_step` and the open steps of a fork are done one by one, without `results` no
+`pipeline_report_result`, without `proposals` neither `pipeline_propose_change` nor `pipeline_propose_plugin`, and
+without `plan` no `pipeline_plan`. The rules of the instructions follow the same set, so an agent is never told of a
+tool the host would refuse. The node offers all four.
+
 **`manager`** looks after the runs for the person and works none: the history tools (`history_runs`,
 `history_run_details`, `history_agent_log`, `history_stats`), every task tool, `pipeline_list`,
 `pipeline_resolve`, `pipeline_docs`, `pipeline_propose_change` (for the project only: a call with `run_id` is
@@ -45,7 +51,7 @@ the tools that act for the person, served only under their keys of `decisions.ag
 
 | Tool | What it reads |
 | --- | --- |
-| `manager_inbox` | Everything that waits for the person: a gate (with the step's slug and attempt), a paused run, a change of a run's pipeline (its hash, summary and what differs), a pipeline proposed outside a run, a task that waits for approval, a finished run whose task is still open, a failed run whose task is still open (`run_failed`), a repository the run's agent asked the person to add (`repo_request`), a background worker that is gone (`worker_gone`), quiet for too long (`worker_stalled`) or not going on after a decision or its start (`worker_not_moving`). Each entry has an `id`, the same as the id of its event (The watch, below), the command the person runs and, for a run started for a task, `task_key` and `title`. What could not be looked at is named in `off` (`runs`, `tasks`, `agents`). A run this kodel cannot read is one entry of kind `unreadable` (a newer format, a state that does not fit its format, a state changed outside kodel); another checkout's runs are not shown. |
+| `manager_inbox` | Everything that waits for the person: a gate (with the step's slug and attempt), a paused run, a change of a run's pipeline (its hash, summary and what differs), a pipeline proposed outside a run, a task that waits for approval, a finished run whose task is still open, a failed run whose task is still open (`run_failed`), a repository the run's agent asked the person to add (`repo_request`), a background worker that is gone (`worker_gone`), quiet for too long (`worker_stalled`) or not going on after a decision or its start (`worker_not_moving`), and a live one started by another build of kodel than the node that serves the project (`worker_outdated`). Each entry has an `id`, the same as the id of its event (The watch, below), the command the person runs and, for a run started for a task, `task_key` and `title`. What could not be looked at is named in `off` (`runs`, `tasks`, `agents`). A run this kodel cannot read is one entry of kind `unreadable` (a newer format, a state that does not fit its format, a state changed outside kodel); another checkout's runs are not shown. |
 | `manager_run_report` | Where the time of a run went and what was redone. |
 | `manager_gate_changes` | The files a run changed since it started, as the person is shown them at a gate, and the attachments the run keeps (the latest version of each, `new` on one written since the run stopped at the gate) with their `attachments_fingerprint`. |
 | `manager_serve_status` | What `kodel daemon` is doing for this checkout. |
@@ -299,6 +305,7 @@ Two groups, the same for the monitor and for `manager_watch`, with no flag and n
 | `worker_gone` | yes | an open run has no agent: the person decides whether one is started again |
 | `worker_stalled` | yes | an agent has been quiet longer than `serve.stalled_after_s` |
 | `worker_not_moving` (`since_decision`, `no_first_call`, `not_resumed`, `agent_stopped`) | yes | after the person's decision, or after its start, the agent did not go on; `agent_stopped`: a live `worker: sdk` agent ended its turn at the step open for it and nobody woke it for 20 s (the run waits for the person to write to it) |
+| `worker_outdated` | yes | a live agent was started by another build of kodel (`build`) than the live node that serves the project (`current`; with no live node nothing is compared): it keeps running the program it was started with, kodel's tools included, until the person stops it and presses Restart agent; nothing restarts it for them |
 | `run_failed` | only when the run has a task | a run failed |
 | `run_started` | no, an event only | a new run appeared |
 | `run_completed` | no, an event only | a run reached its end |
@@ -372,6 +379,7 @@ with a new cursor version.
 | `worker_gone` | run id; the session's id (the name of its record's folder, never the name `kw-…`); for a daemon's note without an id, empty and the number of the note's journal line |
 | `worker_stalled` | run id; session id; the moment the quiet began, from the disk |
 | `worker_not_moving` | run id; reason; the number of the decision's journal line (for `no_first_call`, the session id; for `agent_stopped`, when the turn ended) |
+| `worker_outdated` | run id; session id; the build that started the session |
 | `run_started`, `run_completed`, `run_failed`, `run_canceled` | run id |
 
 A pause whose journal line has not been written yet is not a fact: the source waits for the line at its next looks,
