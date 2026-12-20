@@ -266,7 +266,8 @@ until a person there runs `kodel web revoke <device>`, which the window names.
   passed through, and the window then says the device was revoked there. The errors of its own: `BAD_NODE_ADDRESS`,
   `NODE_PAIR_REFUSED` (a wrong, used or old code, or too many tries: the node's words), `NODE_UNKNOWN` (no node of
   that id), `NODE_NOT_PAIRED` (the keychain has no credential for it any more: pair it again), `NODES_STORE_FAILED`
-  (`nodes.json` unreadable), and the keychain's `SECRET_STORE_LOCKED`, `SECRET_STORE_DENIED`,
+  (`nodes.json` unreadable), `SERVER_SIGN_IN_FAILED`, `SERVER_SIGN_IN_REFUSED`, `SERVER_SIGNED_OUT` and
+  `SERVER_API_MISMATCH` of a Kodel Server ("Kodel Server" below), and the keychain's `SECRET_STORE_LOCKED`, `SECRET_STORE_DENIED`,
   `SECRET_STORE_UNAVAILABLE` and `SECRET_STORE_FAILED`.
 - **The window** shows the open node at the top of the left column, above its projects: its name, its state in a word
   and what waits on every node; its menu lists the nodes with where each is, its state and what waits on it, their
@@ -305,6 +306,52 @@ known, grey is not set up and not needed) and under it what to do on the node's 
 `GET /v1/node/readiness`, which is not a local-only call: a remote node answers it to the paired app (`routes.rs`
 allows it on both), and it is the same check as `kodel daemon check` there. "Check again" asks anew; the node keeps
 an answer ten seconds. A node of an older build answers 404, and the screen says to update kodel there.
+
+### Kodel Server
+
+Kodel Server serves the same `/v1` as a node, for the projects an admin set up there, and is one more node of the
+app: "Add a node…" › **Kodel Server** asks for its address (`https://host[:port]`, or `http://` on a local network
+as for a node) and an optional name. The way in is OAuth, not a pairing code (`src-tauri/src/node/server.rs`,
+command `server_sign_in`):
+
+1. Rust reads the server's metadata (`/.well-known/oauth-authorization-server`); every endpoint it names must be on
+   the origin the person typed, or the sign-in stops: the tokens go nowhere else. The server derives its issuer from
+   the request's host, so the address is used exactly as typed (`127.0.0.1` and `localhost` are two servers to it).
+2. It listens on a loopback port of its own (`127.0.0.1:<any>`), registers the app as a client with that redirect
+   (dynamic registration, made again at each sign-in), and opens the server's sign-in page in the person's browser
+   with a PKCE challenge (S256), `resource=<origin>/v1` and `scope=kodel`.
+3. The person signs in and allows the app there; the browser lands on the loopback port with the code, and the page
+   says to go back to the app. Rust exchanges the code (with the verifier) for an access token (an hour) and a refresh
+   token, checks `GET /v1/node` (`Kodel-Api: 1` and `product: "server"`; else `SERVER_API_MISMATCH` or
+   `SERVER_SIGN_IN_FAILED`), and keeps the tokens in the keychain under the node's id, as a paired node's credential
+   is kept. `nodes.json` keeps the client id, the token and revocation endpoints and the organisation, no secret.
+   The node is named after the organisation unless the person gave a name. Stop (`server_sign_in_cancel`) ends the
+   wait; the browser has ten minutes.
+4. Every call then carries `Authorization: Bearer <access token>`. A token that ends within a minute is renewed
+   first (one renewal at a time: the server rotates the refresh token, and the old one dies); a 401 to a call renews
+   it once and asks again. A renewal the server refuses (`invalid_grant`: revoked there, or used twice) takes the
+   tokens out of the keychain and answers `SERVER_SIGNED_OUT`, so the app never tries again by itself: the window
+   says "Signed out of the server" with **Sign in again**, which runs the same sign-in for that address and keeps its
+   id.
+5. **Sign out** (the node's settings, where a paired node has Forget) revokes the refresh token on the server
+   (`POST …/revoke`) and forgets the tokens and the node here; a server that does not answer is signed out here all
+   the same.
+
+One sign-in is one organisation of the server: the one of the browser's session at the consent. The same address
+signed in again replaces the sign-in before it.
+
+What the server does not serve, the window leaves out rather than showing its 404 (`product: "server"` of `GET
+/v1/node`, read by `@kodel-ai/ui`, `server-node.ts`): the node's sections of the settings but the app's own, a
+project's settings, plugins, adding a project, and the sessions started by hand where its `me` has no
+`canWorkers`. Its managers' conversations and its sessions (workers and their workspaces) are the shared screens as
+on a node; what its engine cannot start yet (no LLM provider, no runner) is said in the manager's input. A server has no
+`/healthz`: its `/v1/projects` is the check. Its `build` is the server's own version, so no update hint compares it
+with the app's kodel. The gates, the run's feed, the tasks and the pipelines are the shared screens as on a node,
+limited by the rights its `GET /v1/projects/{id}/me` gives.
+
+The whole sign-in, the renewal, the rotation and the sign-out are tested against a running server by hand
+(`src/node/server.rs`, test `live_server_sign_in_renew_and_sign_out`, with `KODEL_TEST_SERVER` and
+`KODEL_TEST_SERVER_SESSION`, a session token of a test user there that plays the browser's consent).
 
 ### Installing a node over SSH
 

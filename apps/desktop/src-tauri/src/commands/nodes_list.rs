@@ -14,7 +14,8 @@ use crate::node::{Node, start};
 #[serde(rename_all = "camelCase")]
 pub struct NodeEntry {
     pub id: String,
-    /// `local` (this machine's, over its socket), `remote` (paired at an address) or `ssh` (reached through SSH).
+    /// `local` (this machine's, over its socket), `remote` (paired at an address), `ssh` (reached through SSH) or
+    /// `server` (a Kodel Server the person signed in to).
     pub kind: &'static str,
     pub name: String,
     /// The socket of this machine's node, or the address of a remote one.
@@ -29,12 +30,19 @@ pub struct NodeEntry {
 impl From<RemoteNode> for NodeEntry {
     fn from(node: RemoteNode) -> Self {
         let ssh = node.ssh.is_some();
+        let server = node.server.is_some();
         Self {
             id: node.id,
-            kind: if ssh { "ssh" } else { "remote" },
+            kind: if ssh {
+                "ssh"
+            } else if server {
+                "server"
+            } else {
+                "remote"
+            },
             name: node.name,
             address: node.address,
-            device: (!ssh).then_some(node.device),
+            device: (!ssh && !server).then_some(node.device),
             open_elsewhere: false,
         }
     }

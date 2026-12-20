@@ -26,6 +26,7 @@ import {
   slotsSummary,
 } from "./readiness-model";
 import { SandboxSection } from "./sandbox-settings";
+import { useServerNode } from "./server-node";
 import { SettingsForm } from "./settings-form";
 import { SectionHead, SettingsFrame } from "./settings-frame";
 import { CATALOG_SECTIONS, NODE_SECTIONS, type NodeSection, nodeSection } from "./settings-menu";
@@ -51,7 +52,14 @@ const SAID: Record<ReadinessState, string> = {
 /** The node's settings: one section of them in the frame of the settings. */
 export function ReadinessScreen(props: { section?: string; project?: string; projects: string[] }) {
   const platform = usePlatform();
-  const section: NodeSection = nodeSection(props.section, platform.nodeSettings !== undefined);
+  const server = useServerNode();
+  const section: NodeSection = nodeSection(
+    props.section,
+    platform.nodeSettings !== undefined,
+    server === true,
+  );
+  // Nothing is asked of a node until it said whether it is a server, whose node sections would only answer 404.
+  if (server === undefined) return null;
   // The project a connector's "Plugin" opens its panel in: only the one at hand, never one picked for the person.
   const plugins = props.project;
   return (

@@ -17,6 +17,7 @@ pub mod nodes_watch;
 pub mod notify;
 pub mod open_external;
 pub mod pick_folder;
+pub mod server_sign_in;
 pub mod ssh;
 pub mod update;
 pub mod voice;
@@ -39,6 +40,8 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         node_select::node_select,
         node_setup::node_setup,
         node_pair::node_pair,
+        server_sign_in::server_sign_in,
+        server_sign_in::server_sign_in_cancel,
         node_forget::node_forget,
         cli_command::cli_command_status,
         cli_command::install_cli_command,

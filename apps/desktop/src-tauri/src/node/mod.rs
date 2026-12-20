@@ -10,6 +10,7 @@ pub mod client;
 pub mod remote;
 pub mod remotes;
 pub mod routes;
+pub mod server;
 pub mod ssh;
 pub mod ssh_tunnel;
 pub mod start;

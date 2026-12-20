@@ -102,7 +102,9 @@ export function proposalsWaiting(data: NodeData, filter: ProjectFilter): number 
 
 // ── the strip of a card ──────────────────────────────────────────────────────
 
-function Strip(props: { strip: PipelineSummaryView["strip"] }) {
+function Strip(props: { strip: PipelineSummaryView["strip"] | undefined }) {
+  // Kodel Server does not draw the strip yet: the card then has none.
+  if (props.strip === undefined) return null;
   return (
     <span class="pl-strip" aria-hidden="true">
       {props.strip.map((s, i) =>
@@ -121,11 +123,11 @@ function Strip(props: { strip: PipelineSummaryView["strip"] }) {
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-function facts(p: { steps: number; gates: number; forks: number }): string {
+function facts(p: { steps: number; gates: number; forks?: number }): string {
   return [
     plural(p.steps, "step"),
     plural(p.gates, "gate"),
-    ...(p.forks > 0 ? [plural(p.forks, "fork")] : []),
+    ...((p.forks ?? 0) > 0 ? [plural(p.forks ?? 0, "fork")] : []),
   ].join(" · ");
 }
 

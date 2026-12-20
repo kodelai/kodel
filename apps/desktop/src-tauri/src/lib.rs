@@ -63,6 +63,7 @@ pub fn configure_with<R: Runtime>(
         .manage(crate::node::voice::Voices::default())
         .manage(crate::node::watch::Watch::default())
         .manage(commands::ssh::Installs::default())
+        .manage(commands::server_sign_in::SignIns::default())
         .manage(AppUpdates::new(updates))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())

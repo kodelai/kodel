@@ -7,6 +7,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { useClient, usePlatform } from "./context";
 import { Picker } from "./picker";
+import { useServerNode } from "./server-node";
 import { type MenuItem, nodeSections, PROJECT_SECTIONS } from "./settings-menu";
 import { settingsHash } from "./workspace-model";
 
@@ -26,6 +27,7 @@ export function SettingsFrame(props: SettingsWhere & { children: ComponentChildr
   const [flags, setFlags] = useState<Record<string, true>>({});
   // Whether the node updates its own kodel (`--self-update`): only then is its section listed.
   const [selfUpdate, setSelfUpdate] = useState(false);
+  const server = useServerNode() === true;
   useEffect(() => {
     let live = true;
     api.node().then(
@@ -90,7 +92,8 @@ export function SettingsFrame(props: SettingsWhere & { children: ComponentChildr
     <div class="ws-view ws-cfg-box" id="ws-settings-frame" data-scope={props.scope}>
       <div class="ws-cfg">
         <nav class="ws-cfg-nav" aria-label="Settings">
-          {project !== undefined ? (
+          {/* A project of Kodel Server is set up by its admin in the server's own web. */}
+          {project !== undefined && !server ? (
             <div class="ws-cfg-group" data-group="project">
               <div class="ws-cfg-gh">
                 Project<span class="ws-cfg-short">{project}</span>
@@ -123,7 +126,7 @@ export function SettingsFrame(props: SettingsWhere & { children: ComponentChildr
             </div>
             <div class="ws-cfg-name">{node}</div>
             <div class="ws-cfg-items">
-              {nodeSections(platform.nodeSettings !== undefined, selfUpdate).map((s) =>
+              {nodeSections(platform.nodeSettings !== undefined, selfUpdate, server).map((s) =>
                 item("node", s, `#/node/${s.id}`),
               )}
             </div>
