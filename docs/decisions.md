@@ -28,6 +28,23 @@ or by accepting a proposal of a manager in its card (`docs/settings.md`): the ma
 it on, and the card says what each one lets an agent do. The config of a project of the node lives under the state
 base, which the agents' sandbox does not open, so a change there takes effect from the agent's next call.
 
+## The attempt, who decided, and how to decide
+
+A decision of a gate is of the attempt the person was shown: a gate that has moved on to another attempt refuses it
+(`ATTEMPT_MISMATCH`) and the person looks again; `kodel gate --attempt <n>` pins it from a terminal, and the command an
+agent gives the person names it. A step that is not a gate is never decided as one (`NOT_AT_GATE`). The journal keeps
+who decided: the way (`decided_via`: `cli`, `tui`, `web`, `dialog`, `local` or `server`) and, from a paired device,
+the device's id (`decider`); the history shows it beside the decision (`docs/run-formats.md`).
+
+Where a pipeline names owners of its stages and steps (`docs/pipelines.md`, "Stages and owners"), a decision is also
+refused to a person who holds none of the owning roles (`ROLE_REQUIRED`). On a node the person holds every role, so
+this never refuses there; an agent that decides for a person (`decisions.agent`) is checked with that person's roles.
+
+What the agent tells the person comes from the host: `how_to_decide` (and `how_to_resume`) of an answer is
+`{cli?, url?, text}`. The node gives the command of `kodel` (`cli`, and `text` that names it); a host that decides
+elsewhere gives its own (a page in `url`, the words in `text`, `NextStepOptions.howToDecide`), and then no text of the
+answer names a command of `kodel`, `kodel wait` or a way to run one in the background unless the host offers it.
+
 ## Comments at a gate
 
 Every gate takes comments while it waits: rows of its `results` columns, recorded by the person from the
@@ -66,6 +83,57 @@ at the terminal, and the dialog (`decisions.dialog`) and the manager's `pipeline
 write refuses the decision; look again. The journal's `gate_decided` record says what was done:
 `comments: {count, choice: "carried", to: [<steps>]}` or `{count, choice: "dropped"}`. The comments are
 redacted on the way into the run's state, like every text that comes from outside.
+
+## An edit at a gate (TASK-S8RK)
+
+While a gate waits, the person may ask the run's agent (`worker: sdk`) from the feed to change a file or run a
+command; the agent does it, commits the edit when the run has made commits (it never pushes), decides nothing and
+says what it changed. The node records the turn (`gate_turn`, with the tree before and after it and what it cost)
+and, when another branch of a fork was at work meanwhile, `edited_while_running` (D-3: there is no lock on the
+files, only the record). The gate then lists the checks and command steps that ran on files that changed since:
+in the window, a pin above the gate (Dismiss hides it until the list grows).
+
+An approval past those results needs the person's reason (D-14): `kodel gate approve --reason`, the reason the
+terminal UI and the dialog ask for, or Approve anyway in the window. `gate_decided` keeps the list (`outdated`:
+the step, the check's id and parameters) and `freshness: known`; the reason is the decision's `reason`. When the
+engine cannot tell whether the results hold (git failed, a phase left no tree) the confirmation says so and no
+reason is needed (`freshness: unknown`); without a repository nothing is said. The list is looked at again before
+the write: a result outdated since the person looked refuses the approval ("look again"). When the gate approves
+a commit (a `merge` names it, or the run opened a pull request) and the files differ from that commit, the
+confirmation says on a line of its own that the edit is not in the approved commit.
+
+## Intervene: when the step's instruction forbids what you ask (TASK-S8RK)
+
+An ordinary edit needs no button: at a gate the agent makes it on request ("An edit at a gate" above). When the
+instruction of an agent step at work forbids what the person asks (a step that only plans, say), the agent does not
+do it; it says "This is outside the current step. Press "Intervene" (or `kodel run intervene <run>`), and I will do
+it." It never starts an intervention itself: no tool of an agent does, and the command is a person's (D-2).
+
+`kodel run intervene <run> --reason <text>` (`--node <slug>` when several steps are active), or Intervene in the run's
+actions in the window, asks the person and then opens it: the agent is handed the intervention's instruction (what the
+person asked) instead of the step's, until the person ends it with `kodel run intervene <run> --end` or Resume step on
+the pin in the feed. Only the text changes: the deny lists of the engines stay, the agent decides nothing, never
+pushes, and `pipeline_complete_step` is refused with `INTERVENTION_OPEN` meanwhile. Only an agent step in its work
+phase takes one: not its checks, not a gate (where the edit is allowed anyway), not a question or a pause. A node that
+drives the run gives the agent one turn for the intervention and no step until it ends, and one turn after the end
+(inside the attempt's own budget of turns); a print worker that ended its turn during it is resumed after the end, and
+an agent that watches its run itself is told to start its wait command. The agent cannot ask a question meanwhile
+(`INTERVENTION_OPEN`: the person is already there). An agent idle during it, in any branch of a fork, is not
+"stopped": one open for an hour with no turn of the agent is an item of the inbox. A restart of the step by an
+accepted change of the pipeline, or the end of the run, closes it in the journal. After the end the agent gets its
+step back, and whatever it changed shows as outdated results at the next gate, as for any edit. The report keeps the
+intervention's time and tokens apart from the step's work.
+
+What became outdated can run again at the gate instead, without sending the run back: in the window, the pin's boxes
+(the quick ones are ticked) and Re-run, or Re-run first in the confirmation of an approval; at a terminal, `kodel gate
+rerun <run> [--node <gate>] (--check <step>/<kind>#<n> | --step <command step>) ...`, which asks for a confirmation and
+waits for the result. Checks of the files (`command`, `diff`, `attachment`) and command steps run again on the files as
+they are now; a `result` check (the step's agent wrote it) does not, and is overridden or sent back. The gate is not
+decided while a re-run goes on (`GATE_RERUN_RUNNING`), by the person or by an agent. A passing re-run makes its result
+fresh; a failing one stays listed, and an approval past it takes a reason like an outdated one. `kodel wait` and the
+run's agent are woken when a re-run ends. A re-run whose process is gone (Ctrl+C on `kodel gate rerun`, a node that
+restarted) does not hold the gate: the next decision or re-run ends it and marks what it did not finish failed; an
+approval made then is refused once, so the person sees those results first.
 
 ## Cancelling a run
 
@@ -119,6 +187,88 @@ reason, for a later move of a project or a change of executor. The journal keeps
 `set_aside` and the reason), the `run_paused` and `run_resumed` lines of reason `stop`, and `stop_cleared` for a mark
 taken off before anything stood (`docs/run-formats.md`, "Stop after the step").
 
+## Overriding a check (TASK-S8RK)
+
+A check that keeps failing for a reason the person takes on themselves (a flaky test, a finding tracked elsewhere, a
+reviewer that is down) is overridden by a person: `kodel run override <run> --check <check_id> --reason <why>`, or
+Override check… in the pin of a paused run and Override… beside an outdated result at a gate in the window. The whole
+check is waived, never a single finding (D-8); the check is named by its id (`<step>/<kind>#<n>`) and its definition
+by its `params_hash` (D-20). It asks for a confirmation; the reason is kept with the run (at most 2,000 characters,
+and a credential in it refuses the write). What it does depends on where the run waits:
+
+| Pause | The check it overrides |
+|---|---|
+| `consecutive` | the failed check of the step that paused |
+| `total` | the failed check of the step whose route was held back (`blocked.from`), not of the step out of attempts |
+| `stop` | the failed check of the step that stopped, if it failed by a check; the stop mark is lifted with it |
+| `restarts` | none: no check failed (resume, or skip the step) |
+| `check_broken` | the check that could not judge |
+
+- **At a pause** the held route is dropped and the attempt that failed is opened again in its checks phase, as after
+  an accepted change (D-18): one failure in a row is taken back, a branch's arrival at its join is undone. The checks
+  go on after the overridden one when the files are as its phase left them, otherwise from the first; the overridden
+  check is passed over for the rest of the visit (`NodeRun.acceptedChecks`, any kind). The run then goes by the
+  outcome of the phase: another check that fails fails the step as usual.
+- **At a gate** the override is recorded and nothing moves: an approval no longer counts that result as outdated.
+  Only a result that is outdated or cannot be judged can be overridden there.
+- An override is of one definition of the check: once an accepted change of the pipeline changes the check, the
+  override is void (`override_void`) and the check runs again, and a result overridden at a gate is outdated again.
+- Before the limits run out a failed check sends the step back by its `on_fail` and pauses nothing; to override it
+  sooner, stop the run after its step first (`kodel run stop`).
+- An override is of what the person confirmed: where the run waited (the pause and its reason, or the gate and its
+  visit) and the attempt whose result it was. A run that moved on meanwhile (another device resumed it and it paused
+  again, a gate sent the step back) refuses it with `OVERRIDE_STALE`, checked again under the run's lock; look again.
+
+Only a person overrides (AC-6): no agent's tool does it, `run override` refuses inside an agent's session, and the
+engine refuses an override that names an agent, whatever `decisions.agent` lets it decide. The journal keeps
+`check_overridden` (`docs/run-formats.md`); `kodel wait` and a background agent wake on one at a pause, and the
+report, the stats of the pipeline and the final gate ("Overrides · N") list every override.
+
+## Skipping a step at a pause
+
+A step the run cannot get past ("this one cannot be fixed, go on") is skipped by a person with `kodel run skip <run>
+--node <slug> --reason <text>`, or **Skip step…** in the pause's pin in the window (TASK-S8RK). Each shows first what
+the skip does: where the run goes next and what later stands on the step (the attachments it keeps with the run and
+the later steps that name them), and asks for a confirmation. The step closes as `skipped` and the run goes on by its
+edge without a condition (the edge of its first success label).
+
+Which step a pause lets the person skip:
+
+| Pause | The step skipped |
+|---|---|
+| `consecutive` | the step that failed too often in a row |
+| `total` | the step whose route was held back (`blocked.from`), not the step out of attempts |
+| `stop` | the next step, or the open step set aside at the mark; the mark stays, so the run stops again after it |
+| `restarts`, `check_broken` | the step that paused |
+
+Refused: a gate, a step that opens a fork, a join, a step of a kind that declares it cannot be skipped (`pr`, `ci`,
+`merge`: the trait `skippable` of the node's kind, never a match on names), and a step without exactly one edge for
+its first success label. In a fork, a skipped step settles its branch for the join. A skip is neither a failure nor a
+pass: it starts no failure count and is counted apart in `kodel report` (`skips`) and in the stats of the pipeline
+(`skipped`). The reason is trimmed, at most 2000 characters, and a credential in it refuses the skip (`SECRET_IN_RECORD`)
+instead of being masked.
+
+Like `resume`, the skip is a person's command (Principle 6): no agent's tool skips, `run skip` refuses inside an agent's
+session and without a terminal, and `node_skipped` wakes `kodel wait` and a background agent as a resume does. What the
+next steps get is what is there: no template gives them the skipped step's result, and a check that needs what the step
+would have made fails as it would (fail closed). The journal keeps `node_skipped` (`docs/run-formats.md`, "Skipping a step").
+
+## Skipping a step in advance
+
+A step that has not started can be marked to be skipped when the run comes to it: `kodel run skip <run> --node <slug>
+--reason <text> --mark`, or **Skip…** on a future step of the window's step rail (TASK-S8RK). Like the skip at a pause, it
+shows where the run will go instead and what later stands on the step, and asks for a confirmation. The mark is once:
+at the next entry into the step it does not start, it closes as `skipped` (`node_skipped` with `when: "marked"`) and
+the run goes on by its edge without a condition; the mark is used up, so a later entry (a rework edge back to it) runs
+the step. With the run marked to stop after its step as well, the skip goes first and the run stops after it.
+
+The same steps are refused as at a pause, at the time of the mark: a gate, a step that opens a fork, a join, a kind that
+declares it cannot be skipped, a step without exactly one edge for its first success label; and a step being worked now
+(stop the run after it and skip it at the pause). `--clear` lifts the mark (`skip_cleared`, `why: "person"`). A mark on a
+step that an accepted change of the pipeline removes goes with it (`why: "node_removed"`); one on a step that a change
+made unskippable goes when the run comes to it, and the step runs (`why: "not_skippable"`). Marking and lifting are a
+person's commands, as the skip at a pause is.
+
 ## `decisions.dialog`
 
 A client that can show a form (MCP elicitation) is asked there when a call would answer `waiting`, and
@@ -148,7 +298,14 @@ has both). What the engine does check is the same as for the command: the run is
 and attempt, no other change of the pipeline holds the run, a rejection has a reason (or recorded
 comments), an approval of a gate with comments says what becomes of them (`comments`, "Comments at a
 gate" above), an approval when the engine could not tell what changed needs `confirm_unverified`, and a
-change is taken only if it is still the version named by `change_hash`. The waiting text offers
+change is taken only if it is still the version named by `change_hash`. An agent never approves a gate whose
+checks ran on files that changed since, or whose checks cannot be told to still hold ("An edit at a gate"
+below), nor one while the agent is still at work on the person's message there (a `gate_turn_started` that no
+`gate_turn` closed): that approval is refused with `GATE_OUTDATED`, by the tool and by the host, and the person decides
+it. A folder that git stops seeing in a run that stood on a tree counts as "cannot be told", not as "no repository".
+The agent's approval judges the results from the journal as kodel wrote it: every write chains the journal's lines into
+a hash kept beside the state's trusted hash (`<run>.journal`), and a journal whose chain is not that one (a line
+changed, taken out or put in) is "cannot be told". `kodel ack` accepts the journal as it is, with the state. The waiting text offers
 `pipeline_accept_change` only for a change that has a hash and was not refused.
 
 The tools work with the dialog off too (then they never wait on a form). With it on, the dialog and the

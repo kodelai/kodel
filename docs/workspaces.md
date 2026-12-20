@@ -46,7 +46,12 @@ a tracked file and its history is behind `origin`'s, moves it forward (`git merg
 password prompt. It never switches a branch, overwrites a change or rewrites history: a checkout on another branch, with
 changes, or with commits `origin` has not is left as it is, and the node's log says why, once, in kodel's words (git's
 own may hold an address with a credential). Each move is said too. What the checkout holds then is current: its
-pipelines in `.kodel/pipelines`, the files a manager reads, the base of a session.
+pipelines in `.kodel/pipelines`, the files a manager reads, the base of a session. Here and for the base of a new
+worktree (below) "`origin`" is the project's repository as the node knows it (the catalog's clone URL, else the origin
+pinned with the project's identity, `docs/plugins.md`), never `origin` as git's configuration says it now: a run's agent
+shares `.git/config` with the main checkout. A `url.*.insteadOf` of the repository's own configuration that rewrites
+that address stops the sync (and the fetch of a worktree's base), and the base of a new worktree is kept in a ref of the
+node's own (`refs/kodel/base/<branch>`): when the fetch fails, a run starts from the base the node last fetched.
 
 It is on for a project whose checkout the node cloned (`POST /v1/projects/clone`, then the add of that folder) and off
 for a folder that was there: that one is the person's to pull. A run starts from its main branch as `origin` has it
@@ -224,6 +229,20 @@ A run of a task works in the task's workspace when one is free, as on Kodel Serv
 when the node made it for the task, it is `ready`, git still lists it, and no run that has not ended works there;
 people's sessions may work beside a run. The run goes on with the workspace's branch, and its record gets the run as
 a user. When none is free, a new workspace is made.
+
+The work an earlier run of the task left there (a canceled run's commits, changes not committed) is the new run's too,
+and the run says so: the start's note to the agent and the run's journal (`workdir_note`, `earlier_work`) name the
+workspace, its branch and how many commits it holds. Its changes count from the commit the workspace was made from,
+not from the files as they were at the start: the run's list of changes and a `diff` check show that work, and a step
+that only checks it is not "nothing changed".
+
+Unless the base branch already holds that work: the earlier run's pull request was merged, squashed or not (read
+against the base branch as the remote has it, `docs/code-host.md`). Going on with it would show it as the new run's
+again, a pull request of nothing to approve. When the workspace holds nothing else (no change not committed), the run
+does not reuse it: it starts from the base branch in a new workspace, and its note and journal say why
+(`earlier_merged`), at the start and with the run's changes at a gate. A workspace that also holds changes not
+committed is reused, and the files the base branch already holds as the run has them are left out of its changes; the
+note at the gate names them.
 
 What decides, from the strongest:
 1. **The start**: `workspace` of `pipeline_start`, `task` (the task's workspace when free) or `new` (one of its own).

@@ -985,9 +985,10 @@ export function readManifestV2(
   id: string | undefined,
   issues: string[],
   warnings: string[],
+  bundled = false,
 ): Omit<PluginManifest, "id" | "api"> {
   const r: Reading = { id, issues, warnings };
-  if (id !== undefined && isReservedPluginId(id)) {
+  if (id !== undefined && !bundled && isReservedPluginId(id)) {
     issues.push(
       `id "${id}" is taken by kodel (${RESERVED_PLUGIN_IDS.join(", ")}, and ids starting with ${RESERVED_PLUGIN_ID_PREFIXES.join(" or ")})`,
     );

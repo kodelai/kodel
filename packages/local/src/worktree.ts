@@ -15,6 +15,7 @@ import { isAbsolute, join, resolve, sep } from "node:path";
 import { KodelError, type WorkspaceRecord, type WorkspaceUser } from "@kodel-ai/pipeline-core";
 import { DEFAULT_WORKTREE, type WorktreeConfig } from "./config";
 import { git, readHead } from "./git";
+import { projectRemote, repositoryRewrite } from "./project-remote";
 import type { ProjectClones } from "./project-repositories";
 import { realPath } from "./real-path";
 import { checkoutInSandbox, makeCloneWorkspace } from "./workspace-clones";
@@ -44,6 +45,10 @@ export interface Workdir {
   baseBranch?: string;
   /** The node's record of the folder (TASK-WS), when the provider keeps records. */
   workspace?: string;
+  /** The folder already holds work of an earlier run of the task, from `base` on: it counts as the new run's. */
+  earlierWork?: boolean;
+  /** The task's workspace held an earlier run's work that the base branch already holds: this folder is a new one. */
+  earlierMerged?: boolean;
 }
 
 /** Where a provider keeps the node's records of the folders it makes (TASK-WS). */
@@ -86,6 +91,18 @@ export interface WorkdirProvider {
 export interface TaskReuse {
   /** Whether a run that has not ended works in it. */
   busy(record: WorkspaceRecord): Promise<boolean>;
+  /**
+   * Whether the base branch, as the remote has it, already holds the commits of `head` since `base` (merged, squashed
+   * or not); `undefined` when that cannot be told. Read by the host, which knows the remote and its sign-in.
+   */
+  merged?(work: {
+    path: string;
+    base: string;
+    baseBranch: string;
+    head: string;
+    /** How long it may take: the start waits for it. */
+    timeoutMs: number;
+  }): Promise<boolean | undefined>;
 }
 
 class SetupFailed extends Error {
@@ -96,6 +113,9 @@ class SetupFailed extends Error {
     super(message);
   }
 }
+
+/** How long the start of a task's run waits, in all, to learn whether its earlier work was merged. */
+const MERGED_CHECK_MS = 30_000;
 
 /** A branch name as the catalog keeps it (`project-repositories.ts`). */
 const BASE_BRANCH = /^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$/;
@@ -199,11 +219,19 @@ export class GitWorktreeProvider implements WorkdirProvider {
       const inReused = reused === undefined ? undefined : await this.joined(reused, user);
       if (inReused !== undefined) return inReused;
     }
+    let merged: string | undefined;
     if (input.task !== undefined && input.reuse !== undefined) {
-      const reused = await this.ofTask(input.task, input.reuse, user);
-      if (reused !== undefined) return reused;
+      const found = await this.ofTask(input.task, input.reuse, user);
+      if (found.workdir !== undefined) return found.workdir;
+      merged = found.merged;
     }
-    return this.create(input.runId, user, input.task, input.template);
+    const made = await this.create(input.runId, user, input.task, input.template);
+    if (merged === undefined) return made;
+    return {
+      ...made,
+      note: made.note === undefined ? merged : `${merged} ${made.note}`,
+      earlierMerged: true,
+    };
   }
 
   /**
@@ -216,12 +244,16 @@ export class GitWorktreeProvider implements WorkdirProvider {
     task: string,
     reuse: TaskReuse,
     user: WorkspaceUser,
-  ): Promise<Workdir | undefined> {
-    if (this.records === undefined) return undefined;
+  ): Promise<{ workdir?: Workdir; merged?: string }> {
+    if (this.records === undefined) return {};
     const project = await realPath(this.root);
     const found = listWorkspaceRecords(this.records.stateBase, project)
       .filter((r) => r.task === task && r.status === "ready" && r.repos.length >= 1)
       .sort((a, b) => b.last_activity_at.localeCompare(a.last_activity_at));
+    let merged: string | undefined;
+    // One wait for the whole search: with the remote down, a task with many old workspaces does not wait for each.
+    const asksUntil = Date.now() + MERGED_CHECK_MS;
+    let ask = reuse.merged !== undefined;
     for (const record of found) {
       if (await reuse.busy(record)) continue;
       try {
@@ -231,19 +263,95 @@ export class GitWorktreeProvider implements WorkdirProvider {
       }
       const repo = record.repos[0];
       if (repo === undefined) continue;
+      const branch = repo.branch.replace(/^refs\/heads\//, "");
+      const head = await readHead(record.path);
+      // The run goes on with the work of the task's earlier runs: its changes count from where the workspace began,
+      // so what they did is this run's too (a `diff` check, the files at a gate), and the run says so.
+      const began = await this.workBegan(record.path, repo.base_commit, head);
+      const baseBranch = this.records.baseBranch;
+      // Unless that work is already in the base branch (its pull request was merged): going on with it would show it
+      // as this run's again, a change of nothing to approve. The run starts from the base in a new workspace.
+      const left = asksUntil - Date.now();
+      const isMerged =
+        ask &&
+        left > 0 &&
+        began !== undefined &&
+        !began.dirty &&
+        head !== undefined &&
+        baseBranch !== undefined &&
+        reuse.merged !== undefined
+          ? await reuse.merged({
+              path: record.path,
+              base: began.base,
+              baseBranch,
+              head,
+              timeoutMs: left,
+            })
+          : false;
+      // The remote could not tell: this workspace is reused as before, and no other is asked about.
+      if (isMerged === undefined) ask = false;
+      if (isMerged === true) {
+        merged ??= `the earlier run of task ${task} left its work on branch ${branch} (workspace ${record.id}), and ${baseBranch} already holds it (merged): this run does not go on with it and starts from ${baseBranch} in a new workspace.`;
+        continue;
+      }
       const taken = await joinWorkspace(this.records.stateBase, record.id, user, undefined, record);
       if (taken === undefined) continue;
-      const base = await readHead(record.path);
+      const base = began?.base ?? head;
       return {
-        path: record.path,
-        created: false,
-        branch: repo.branch.replace(/^refs\/heads\//, ""),
-        workspace: record.id,
-        note: `the run works in the workspace of task ${task} (${record.id}), on its branch`,
-        ...(base === undefined ? {} : { base }),
+        workdir: {
+          path: record.path,
+          created: false,
+          branch,
+          workspace: record.id,
+          note:
+            began === undefined
+              ? `the run works in the workspace of task ${task} (${record.id}), on its branch`
+              : `the run goes on with the work of an earlier run of task ${task}: it works in the task's workspace (${record.id}) on its branch ${branch}, which holds ${began.what} since ${began.base.slice(0, 12)}. That work is this run's too: the run's changes count from ${began.base.slice(0, 12)}, except what ${baseBranch ?? "the base branch"} already holds. Read it before you change anything.`,
+          ...(base === undefined ? {} : { base }),
+          ...(began === undefined || baseBranch === undefined ? {} : { baseBranch }),
+          ...(began === undefined ? {} : { earlierWork: true }),
+        },
       };
     }
-    return undefined;
+    return merged === undefined ? {} : { merged };
+  }
+
+  /**
+   * The work a task's workspace already holds: the commits on its branch since the commit it was made from, and the
+   * changes not committed. `undefined` when it holds none, or the commit it was made from is not under its head.
+   */
+  private async workBegan(
+    path: string,
+    base: string | undefined,
+    head: string | undefined,
+  ): Promise<{ base: string; what: string; dirty: boolean } | undefined> {
+    if (base === undefined || head === undefined || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(base))
+      return undefined;
+    const onIt = await git(["merge-base", "--is-ancestor", base, head], path).then(
+      () => true,
+      () => false,
+    );
+    if (!onIt) return undefined;
+    const commits =
+      base === head
+        ? 0
+        : Number(
+            (
+              await git(["rev-list", "--count", `${base}..${head}`], path).catch(() => ({
+                stdout: "0",
+              }))
+            ).stdout.trim(),
+          ) || 0;
+    const dirty = await git(["status", "--porcelain", "--untracked-files=normal"], path).then(
+      (r) => r.stdout.trim() !== "",
+      () => false,
+    );
+    if (commits === 0 && !dirty) return undefined;
+    const parts = [
+      ...(commits === 0 ? [] : [`${commits} commit${commits === 1 ? "" : "s"}`]),
+      ...(dirty ? ["changes not committed"] : []),
+    ];
+    return { base, what: parts.join(" and "), dirty };
   }
 
   /** The workspace of clones of this project a folder lies in, as a folder to reuse. */
@@ -263,7 +371,8 @@ export class GitWorktreeProvider implements WorkdirProvider {
 
   /**
    * Where a new worktree starts. A project of the node names its main branch: that branch as `origin` has it now,
-   * fetched first with no hook and no prompt; when `origin` cannot be reached, as it was last fetched, and said so.
+   * fetched first with no hook and no prompt; when `origin` cannot be reached, as the node last fetched it
+   * (`refs/kodel/base/<branch>`), and said so.
    * Otherwise, and for a branch never fetched, the checkout's HEAD and the branch it is on.
    */
   private async startPoint(
@@ -285,32 +394,50 @@ export class GitWorktreeProvider implements WorkdirProvider {
     const wanted = this.records?.baseBranch;
     if (wanted === undefined || !BASE_BRANCH.test(wanted) || wanted.includes(".."))
       return fromHead();
-    const ref = `refs/remotes/origin/${wanted}`;
-    // git's own words are not passed on: they may hold an address with a credential.
-    let unreachable = false;
+    // A ref of the node's own, never `refs/remotes/origin/*`: an agent's `git fetch` (or `update-ref`) moves those, and
+    // a fetch that fails would then start the next run from whatever they name.
+    const ref = `refs/kodel/base/${wanted}`;
+    // From the remote the node knows (the catalog, else the origin pinned with the project's identity), never `origin`
+    // as git's configuration says it now: an earlier run's agent may have re-pointed it from its worktree (F18), and
+    // the next run would start from that repository's code.
+    let why: string | undefined;
     try {
-      await git(
-        [
-          "fetch",
-          "--quiet",
-          "--no-tags",
-          "--end-of-options",
-          "origin",
-          `+refs/heads/${wanted}:${ref}`,
-        ],
-        this.root,
-        {
-          GIT_TERMINAL_PROMPT: "0",
-          GIT_ASKPASS: "/bin/false",
-          GIT_CONFIG_COUNT: "1",
-          GIT_CONFIG_KEY_0: "core.hooksPath",
-          GIT_CONFIG_VALUE_0: hooks,
-        },
-        undefined,
-        FETCH_TIMEOUT_MS,
-      );
-    } catch {
-      unreachable = true;
+      const from = await projectRemote(this.root, {
+        ...(this.records?.env ?? process.env),
+        KODEL_STATE_DIR: this.records?.stateBase,
+      });
+      if (from === undefined) {
+        why = "the node knows no remote of the project";
+      } else {
+        why = await repositoryRewrite(this.root, from, false);
+        if (why === undefined) {
+          // git's own words are not passed on: they may hold an address with a credential.
+          await git(
+            [
+              "fetch",
+              "--quiet",
+              "--no-tags",
+              "--end-of-options",
+              from,
+              `+refs/heads/${wanted}:${ref}`,
+            ],
+            this.root,
+            {
+              GIT_TERMINAL_PROMPT: "0",
+              GIT_ASKPASS: "/bin/false",
+              GIT_CONFIG_COUNT: "1",
+              GIT_CONFIG_KEY_0: "core.hooksPath",
+              GIT_CONFIG_VALUE_0: hooks,
+            },
+            undefined,
+            FETCH_TIMEOUT_MS,
+          ).catch(() => {
+            why = "origin could not be fetched";
+          });
+        }
+      }
+    } catch (error) {
+      why = (error as Error).message;
     }
     const base = await git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], this.root).then(
       (r) => r.stdout.trim() || undefined,
@@ -320,17 +447,17 @@ export class GitWorktreeProvider implements WorkdirProvider {
       const head = await fromHead();
       return {
         ...head,
-        note: `origin/${wanted} could not be ${unreachable ? "fetched" : "read"}; the worktree starts from the checkout's HEAD instead`,
+        note: `origin/${wanted} could not be ${why === undefined ? "read" : `fetched (${why})`}; the worktree starts from the checkout's HEAD instead`,
       };
     }
     return {
       base,
       baseBranch: wanted,
-      ...(unreachable
-        ? {
-            note: `origin could not be fetched; the worktree starts from origin/${wanted} as it was last fetched`,
-          }
-        : {}),
+      ...(why === undefined
+        ? {}
+        : {
+            note: `${why}; the worktree starts from origin/${wanted} as the node last fetched it`,
+          }),
       fromHead: false,
     };
   }

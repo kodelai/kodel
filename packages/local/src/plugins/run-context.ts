@@ -25,6 +25,8 @@ export interface PluginToolCallRecord {
   effects: CallEffects;
   /** The manifest declares the tool `read_only`. */
   readOnly: boolean;
+  /** What the tool answered, as data (the JSON of its text part), when it answered one. */
+  result?: unknown;
 }
 
 /**
@@ -33,6 +35,8 @@ export interface PluginToolCallRecord {
  */
 export type PluginRunContext = Omit<RunBinding, "plugin" | "permissions" | "narrowed"> & {
   onToolCall?: (call: PluginToolCallRecord) => Promise<void>;
+  /** The engine that drives the run (`claude`, ...): the names its agent sees the plugin's tools by (`ctx.tool`). */
+  engine?: string;
 };
 
 /** The run of a call by the step it is made on; undefined when that step is not the run's, or not open now. */
@@ -42,7 +46,8 @@ export type PluginRunResolver = (ref: ConnectorCallRun) => Promise<PluginRunCont
 export interface PluginRunSource {
   readonly runId: string;
   pinnedPipeline(): Promise<{ spec: PipelineSpec }>;
-  state(): Promise<{ status: RunStatus }>;
+  /** The run's status, the branch its work is based on (the journal's `base_branch`) and the engine that drives it. */
+  state(): Promise<{ status: RunStatus; baseBranch?: string; driverEngine?: string }>;
   pluginRun(): Promise<{ cwd: string; task?: string; repos: RunRepoBinding[] }>;
 }
 
@@ -80,16 +85,21 @@ export function localPluginRuns(input: LocalPluginRunsInput): PluginRunResolver 
   const credential =
     input.credential ??
     (async (name: string) => (name === "github" ? await githubToken(input.base) : undefined));
-  const isOpen = async (ref: ConnectorCallRun): Promise<boolean> => {
+  const openState = async (
+    ref: ConnectorCallRun,
+  ): Promise<{ baseBranch?: string; driverEngine?: string } | undefined> => {
     const [state, open] = await Promise.all([input.run.state(), input.open()]);
-    return (
-      state.status === "running" &&
+    return state.status === "running" &&
       open.some((s) => s.slug === ref.step && s.attempt === ref.attempt)
-    );
+      ? state
+      : undefined;
   };
+  const isOpen = async (ref: ConnectorCallRun): Promise<boolean> =>
+    (await openState(ref)) !== undefined;
   return async (ref) => {
     if (ref.id !== input.run.runId) return undefined;
-    if (!(await isOpen(ref))) return undefined;
+    const state = await openState(ref);
+    if (state === undefined) return undefined;
     const [{ spec }, where] = await Promise.all([
       input.run.pinnedPipeline(),
       input.run.pluginRun(),
@@ -100,9 +110,16 @@ export function localPluginRuns(input: LocalPluginRunsInput): PluginRunResolver 
         attempt: ref.attempt,
         ...(where.task === undefined ? {} : { task: where.task }),
       },
-      repos: where.repos,
-      step: { slug: ref.step, push: stepAllowsPush(spec, ref.step) },
+      // The base branch comes from the run's state, as for a plugin's hook or check: `fetchBase` and the refusal to
+      // push to the base read it from the binding (e2e F28).
+      repos: withBaseBranch(where.repos, state.baseBranch),
+      step: {
+        slug: ref.step,
+        push: stepAllowsPush(spec, ref.step),
+        ...stepOf(spec, ref.step),
+      },
       sandbox: () => sandboxOf(where.cwd),
+      ...(state.driverEngine === undefined ? {} : { engine: state.driverEngine }),
       live: () => isOpen(ref),
       credential,
       env: input.env,
@@ -116,5 +133,31 @@ export function localPluginRuns(input: LocalPluginRunsInput): PluginRunResolver 
               input.onToolCall?.(ref, call) ?? Promise.resolve(),
           }),
     };
+  };
+}
+
+/** The run's working copies, each with the branch the run's work is based on, when the run's state names one. */
+export function withBaseBranch(
+  repos: RunRepoBinding[],
+  baseBranch: string | undefined,
+): RunRepoBinding[] {
+  return baseBranch === undefined || baseBranch === ""
+    ? repos
+    : repos.map((r) => ({ ...r, baseBranch }));
+}
+
+/** The kind and the settings of a step of the pinned pipeline, as its author wrote them. */
+function stepOf(
+  spec: PipelineSpec,
+  slug: string,
+): { kind?: string; settings?: Record<string, unknown> } {
+  const node = spec.nodes.find((n) => n.slug === slug);
+  if (node === undefined) return {};
+  const settings = node.params?.settings;
+  return {
+    kind: node.kind,
+    ...(settings !== null && typeof settings === "object" && !Array.isArray(settings)
+      ? { settings: settings as Record<string, unknown> }
+      : {}),
   };
 }

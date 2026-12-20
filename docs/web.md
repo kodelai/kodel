@@ -114,7 +114,10 @@ and then asks for a second tap ("Tap again to cancel"): only that second request
 cancels. It is the same cancel as `kodel run cancel`: the run ends as `canceled` with your reason, its
 background agents and the engine session of its step are stopped, and its worktree and branch stay. The
 answer says what is left: a task that stays open (its key), the branch, the worktree, the commands that
-remove them, and any agent that could not be stopped. A finished run cannot be canceled. Each cancel is a
+remove them, and any agent that could not be stopped. The second tap says what becomes of the task as its tracker
+has it then: one closed there while the run went on (an issue closed on GitHub, say) "stays closed". Such a run is
+not canceled on its own: its window says, over the feed and in its panel, that its task was closed in its tracker,
+and leaves the cancel to the person. A finished run cannot be canceled. Each cancel is a
 line of the server's audit log with the device and the reason, redacted.
 
 ## Stopping a run after its step
@@ -125,6 +128,39 @@ to confirm, and only a second request from the same device marks the run, as `ko
 and the run holds until it is resumed. The page then says "Stops after its current step" while a step still runs to
 its end, and "Stopped after its step" once the run stands; a stopped run waits like a paused one, and its Resume
 lets it go on. Each stop is a line of the server's audit log.
+
+## Intervening in a step
+
+When an agent step is at work, the run's actions have **Intervene** (except with `--demo`): say what the agent is to do
+outside the step, confirm, and the agent works on that instead of the step's instruction (`docs/decisions.md`,
+"Intervene"). The feed then pins **Intervening** with what you asked and for how long; **Resume step**, confirmed, gives
+the agent its step back. It is `POST /v1/projects/{id}/runs/{run}/intervene` (`{reason, node?}` or `{end: true,
+node?}`): the first request checks and answers `confirm` with a `flow`, the same device's second one with that `flow`
+writes; `Me.canIntervene` says whether this device may. Each is a line of the server's audit log.
+
+## Overriding a check
+
+A paused run's pin has **Override check…** beside Resume when a check of the step failed, except with `--demo`
+(`Me.canOverride`), and so does each outdated result in the gate's pin. It asks the node what the override would do
+(`POST /v1/projects/{id}/runs/{run}/override/check` with the pause's node, or with the check's id); the person writes a
+reason and confirms; `POST .../override` with the check's flow and the reason overrides it, as `kodel run override`
+does (`docs/decisions.md`, "Overriding a check"). A flow is the same device's and run's only, and of the pause or gate
+and attempt it was asked at: a run that moved on since refuses the override (`OVERRIDE_STALE`) and the flow is spent. The final gate lists every
+override of the run ("Overrides · N"). Each override is a line of the server's audit log with the reason, redacted.
+
+## Skipping a step at a pause
+
+A paused run's pin has **Skip step…** beside Resume, except with `--demo` (`Me.canSkip`). It asks the node what the skip
+would do (`POST /v1/projects/{id}/runs/{run}/skip/check` with the pause's node, or with the step): the step the pause
+names, where the run goes next and the later steps that read what the step keeps. The person writes a reason and
+confirms; `POST .../skip` with the check's flow and the reason skips the step, as `kodel run skip` does (`docs/decisions.md`,
+"Skipping a step at a pause"). A flow is the same device's and run's only. Each skip is a line of the server's audit log
+with the reason, redacted.
+
+A future step of the step rail has **Skip…** (`Me.canMarkSkip`): `POST .../skip/check` with `{node, mark: true}` says
+where the run will go instead and what reads the step, and `POST .../skip` with that flow and the reason marks the step
+to be skipped when the run comes to it, as `kodel run skip --mark` does. A marked step reads **Will skip** on the rail,
+with **Undo**: `POST .../skip` with `{node, clear: true}` lifts the mark. Marks and lifts are lines of the audit log.
 
 ## Starting a task and stopping an agent
 
@@ -147,8 +183,12 @@ tools (`docs/mcp-roles.md`):
   without `flow`, then with it). It is the same engine and mechanism, in a new conversation told to go on with the run
   (`pipeline_next_step`), under the name of the record that ended; the run and its task are kept, and nothing is
   written to the journal. The engine's preflight is asked first, so a refusal (an engine too old, not signed in) comes
-  back in its words. A run that waits for a decision, an agent that is alive, one that ended at a wait (the decision
-  resumes it) and one a person stopped are refused. The card and the run's screen offer it beside **Cancel run**.
+  back in its words. A run that waits for a decision, an agent that is alive and one that ended at a wait (the decision
+  resumes it) are refused. An agent a person stopped (`kodel agent stop`, Stop agent) or a manager stopped for them
+  (`manager_stop_agent`) while its run works a step is started again too: the daemon leaves it stopped, and this
+  button is how the person brings it back. On a node the
+  restart goes through the node's executor like any start. The card and the run's window ("The agent stopped") offer it
+  beside **Cancel run**.
 
 None of these buttons needs a key of `decisions.agent`: those keys (`start_task`, `stop_agent`, `docs/decisions.md`) are for an
 agent, and a paired person is not one. The buttons work with the keys off, and the keys do not change them. They are
@@ -209,6 +249,7 @@ same name) with the events their holders kept. It writes nothing and decides not
 | --- | --- |
 | `GET /v1/projects/<project>/runs/<id>/feed` | `{"ok":true, run, start, events, turns, cursor, truncated?}`: `run` the rail (`RunView`), `start` the "pipeline started" block, `events` the feed of every session of the run and the journal's steps, ascending by a `seq` the node assigns (unique across the sessions), `turns` the messages of those sessions, `changes` (when the run kept trees, in git) what each gate changed since the gate before and each agent hand-in since the one before (`packages/run-feed/README.md`); `404 not_found` for a run that is not there |
 | `GET /v1/projects/<project>/runs/<id>/feed/events[?from=<cursor>]` | `text/event-stream` of `RunFeedStreamEvent` frames, the event name the frame's `event`: `run` (the whole rail, when it changed) and `turns` first, `events` with `id: <cursor>`, `delta` (a piece of an answer being written, never kept), `reset` (the cursor is not one of this feed: read the answer again; the stream goes on from now) and `end` (the run is over and no session of it runs). `Last-Event-ID` wins over `from`; without either it starts at the beginning. `404 not_found` |
+| `GET /v1/projects/<project>/runs/<id>/checks/<node>/<attempt>/<index>/output` | All one check of a step printed, as the node kept it (`{ok, output: {text, bytes, truncated}}`, redacted): `<index>` is the check's place among the step's checks (`CheckItem.index`), or `command` for a command step's own command. The step's card shows a tail of it and offers this as the full log. `400 bad_request` for an attempt or an index that is none, `404 not_found` when that check kept nothing |
 
 What each step carries: an agent's attempt its status, the session that worked it (`this_session` for the run's
 latest session, else the record's name), its summary from `pipeline_complete_step`, its duration, tokens and cost from
@@ -468,9 +509,17 @@ device's cookie is a person; a token (`Authorization: Bearer kodel_...`) opens t
 
 The version is one constant, `NODE_API_VERSION` of `@kodel-ai/node-client`. What the clients read from the answers of
 the main scenario is a check of its own, `checkContract` of `@kodel-ai/node-client/contract-check`: the node, its
-projects, the inbox, the managers, a project's rights (`me`), tasks, runs and sessions, a run's feed, the event stream
-and the refusal of another version, each answer held to a zod schema that the typecheck keeps in step with the types of
-`contract.ts`. It only reads, takes an address, a device's credential, a project and a run, and lists what does not
+projects with their Queue and Autostart, the inbox (with the stage and roles of a step and a proposal's id), the
+managers, a project's rights (`me`), tasks, runs and sessions (what waits in a run, its questions, the last decision and
+whether an agent made it through a manager, a stop after a step, an intervention), the project's Queue, its pipelines
+(each step's stage and owner, the stages and hand-offs) and a proposal that waits (its id and the roles that approve
+it, group by group), a run's detail (who decided each gate, the freshness of its results) and feed (each step's holder,
+stage and skip marks, the run's stages), the event stream, the MCP endpoint and the refusal of another version. Each
+answer is held to a zod schema that the typecheck keeps in step with the types of `contract.ts`. The MCP endpoint
+must name the API's version too: without a token it must refuse as MCP does (`401` with a Bearer challenge and a
+JSON-RPC error) or be off (`404`); with a token of the node's MCP access the check sends `initialize`, reads the
+server's answer and closes the session it opened, and calls no tool. Besides that session it only reads; it takes an
+address, a device's credential, a project, a run and an MCP token (the last two optional), and lists what does not
 hold. The end-to-end test of a remote node (`packages/cli/test/remote-node-e2e.test.ts`) runs it against a real node;
 any other host of this API (Kodel Server, once it serves it) is held to the same check.
 
@@ -480,8 +529,8 @@ any other host of this API (Kodel Server, once it serves it) is held to the same
 | `/v1/pair` (redeem a code of `kodel web pair`) | POST | anyone, limited tries |
 | `/v1/node`, `/v1/node/readiness`, `/v1/projects`, `/v1/inbox`, `/v1/events` (event stream) | GET | a device |
 | `/v1/node/autostart`, `/v1/projects/<project>/autostart` (pause or resume a queue) | POST | a device |
-| `/v1/projects/<project>/me`, `/runs`, `/runs/<id>`, `/runs/<id>/diff?path=[&since=<node>:<attempt>][&full=1]`, `/runs/<id>/feed`, `/runs/<id>/feed/events`, `/runs/<id>/ask`, `/runs/<id>/agent`, `/runs/<id>/agent/events`, `/runs/<id>/task/draft`, `/tasks`, `/tasks/<key>` | GET | a device |
-| `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/answers/check`, `/answers`, `/cancel/check`, `/cancel/decide`, `/stop`, `/task`, `/ask`, `/agent/stop`, `/agent/restart`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
+| `/v1/projects/<project>/me`, `/runs`, `/runs/<id>`, `/runs/<id>/diff?path=[&since=<node>:<attempt>][&full=1]`, `/runs/<id>/feed`, `/runs/<id>/feed/events`, `/runs/<id>/checks/<node>/<attempt>/<index>/output`, `/runs/<id>/ask`, `/runs/<id>/agent`, `/runs/<id>/agent/events`, `/runs/<id>/task/draft`, `/tasks`, `/tasks/<key>` | GET | a device |
+| `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/answers/check`, `/answers`, `/cancel/check`, `/cancel/decide`, `/stop`, `/override/check`, `/override`, `/rerun/check`, `/rerun`, `/skip/check`, `/skip`, `/task`, `/ask`, `/agent/stop`, `/agent/restart`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
 | `/v1/projects/<project>/runs/<id>/comments` | POST, DELETE | a device |
 | `/v1/projects/<project>/workers`, `/workers/<wid>`, `/workers/<wid>/events`, `/workers/<wid>/task/draft`, `/engines` | GET | a device |
 | `/v1/projects/<project>/workspaces/<ws>` (where a run or a session works), `/tree`, `/view`, `/changes`, `/log`, `/commits/<sha>` | GET | a device |

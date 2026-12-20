@@ -33,6 +33,7 @@ import {
   projectStamp,
   readGitHubCredential,
   readRegistry,
+  refuseCatalogRefetch,
   removePluginSource,
   type SecretView,
   type SourcePolicyView,
@@ -51,6 +52,7 @@ import {
   untrustPluginSource,
   VoiceSecrets,
   withheldRulesOf,
+  writeMigration,
 } from "@kodel-ai/local";
 import {
   canonicalSelection,
@@ -280,6 +282,8 @@ export interface NodePluginsOptions {
   /** The checkout of a project of the registry, or undefined for an id it does not have. */
   rootOf(project: string): Promise<string | undefined>;
   now?: () => Date;
+  /** This node's kodel: an update from the plugin catalog skips a version that needs a newer one. */
+  kodel?: string;
 }
 
 /**
@@ -475,6 +479,26 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
   const stopped = async (project: string, plugin: string) => {
     await pluginPool.close(plugin, project, { revoked: true }).catch(() => undefined);
   };
+  /**
+   * A person's change of a project's plugin moves the plugins of an older kodel into their records first, as the
+   * node's own routes do (TASK-Y5R7): what it changes is then the record. One that takes access away goes on when the
+   * move fails.
+   */
+  const moved = async (reducing: boolean) => {
+    try {
+      await writeMigration(o.base, { by: "local" });
+    } catch (error) {
+      if (!reducing) throw error;
+    }
+  };
+  /**
+   * A source an older path added (a line with its code) moves into its record at once, and is answered as it reads
+   * from there: what the person is shown to trust is what the trust then checks.
+   */
+  const afterMove = async (p: PluginPlace, added: PluginStatus): Promise<PluginStatus> => {
+    await moved(false);
+    return (await pluginStatuses(p)).find((x) => x.id === added.id) ?? added;
+  };
   const guarded = async <T>(project: string, work: (p: PluginPlace) => Promise<AdminResult<T>>) => {
     try {
       const p = await place(project);
@@ -492,6 +516,7 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
       }),
     add: (project, body) =>
       guarded(project, async (p) => {
+        await moved(false);
         const plugin = await addPluginSource(p, {
           ...(body.git
             ? {
@@ -512,17 +537,18 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
         });
         drop(project);
         await changed();
-        return { ok: true, plugin };
+        return { ok: true, plugin: await afterMove(p, plugin) };
       }),
     update: (project, id, ref) =>
       guarded(project, async (p) => {
+        await moved(false);
         const s = await status(p, id);
         // A trusted plugin of api 2 is updated by the person's choice (part 4): the node fetches what is newer and
         // offers it; nothing changes until the person updates to it.
         if (s.api === 2 && s.state === "trusted" && parseFromSafe(s.from)?.kind === "git") {
           return {
             ok: true,
-            plugin: await checkPluginUpdate(p, id, ref, o.now?.() ?? new Date()),
+            plugin: await checkPluginUpdate(p, id, ref, o.now?.() ?? new Date(), o.kodel),
           };
         }
         const from = parseFromSafe(s.from);
@@ -532,6 +558,7 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
             `plugin "${id}" comes from a folder; it has no commit to move to`,
           );
         }
+        await refuseCatalogRefetch(p, id);
         const prefix = s.summary?.source.prefix;
         if (typeof prefix !== "string")
           throw new KodelError("CONFIG_INVALID", `the source of "${id}" has no prefix`);
@@ -545,10 +572,11 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
         });
         drop(project);
         await changed();
-        return { ok: true, plugin };
+        return { ok: true, plugin: await afterMove(p, plugin) };
       }),
     remove: (project, id, caller) =>
       guarded(project, async (p) => {
+        await moved(true);
         const now = o.now?.() ?? new Date();
         await removePluginSource(p, id, actorOf(viaOf(caller)), now);
         await stopped(project, id);
@@ -558,6 +586,7 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
       }),
     options: (project, id, options) =>
       guarded(project, async (p) => {
+        await moved(false);
         const plugin = await setPluginOptions(p, id, options);
         drop(project);
         await changed();
@@ -606,6 +635,7 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
       }),
     trust: (project, id, hashes, caller, off) =>
       guarded(project, async (p) => {
+        await moved(false);
         await trustPluginSource(p, id, viaOf(caller), o.now?.() ?? new Date(), hashes, off);
         // A process started under an older trust stops: the next one runs what the person trusted now.
         await stopped(project, id);
@@ -615,6 +645,7 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
       }),
     untrust: (project, id, caller) =>
       guarded(project, async (p) => {
+        await moved(true);
         await untrustPluginSource(p, id, actorOf(viaOf(caller)), o.now?.() ?? new Date());
         await stopped(project, id);
         drop(project);
@@ -623,6 +654,7 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
       }),
     permissions: (project, id, off, caller) =>
       guarded(project, async (p) => {
+        await moved(false);
         const plugin = await setPluginPermissions(
           p,
           id,
@@ -637,6 +669,7 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
       }),
     updateTo: (project, id, choice, caller) =>
       guarded(project, async (p) => {
+        await moved(false);
         const plugin = await applyPluginUpdate(
           p,
           id,

@@ -284,7 +284,7 @@ describe("handler", () => {
     await handler.handle(
       request("POST", at("demo", "/runs/r_x/decisions/check"), {
         cookie,
-        body: { ref: { kind: "gate", node: "n" }, decision: "approve" },
+        body: { ref: { kind: "gate", node: "n", attempt: 1 }, decision: "approve" },
       }),
     );
     expect(seen).toMatchObject([{ decision: "approve", headRequired: true }]);

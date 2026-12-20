@@ -73,6 +73,7 @@ function source(fake: Fake, proposals = 0): SessionSource {
           pipeline: "dev",
           task: "fix the wait timeout",
           slug: "fix-wait",
+          taskTitle: "Fix the wait timeout",
           createdAt: NOW - 30 * MIN,
         },
         state: "state" in fake ? fake.state : state(),
@@ -288,5 +289,18 @@ describe("task_g4jy_session_carries_the_task_key", () => {
     // A state that cannot be read has nothing to take it from.
     const lost = await one({ state: undefined });
     expect(lost.session.taskKey).toBeUndefined();
+  });
+});
+
+describe("f22 a run of a task carries the task's title", () => {
+  test("f22_a_run_of_a_task_carries_the_title_its_task_had_when_it_started", async () => {
+    const tied = await one({
+      next: waitingNext({ reason: "gate" }),
+      state: state({ taskKey: "GH-5" }),
+    });
+    expect(tied.session.title).toBe("fix-wait");
+    expect(tied.session.taskTitle).toBe("Fix the wait timeout");
+    const free = await one({ next: waitingNext({ reason: "gate" }) });
+    expect(free.session.taskTitle).toBeUndefined();
   });
 });

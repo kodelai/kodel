@@ -8,11 +8,13 @@
  */
 import { stableJson } from "../canonical";
 import { KodelError } from "../errors";
+import { pluginSourceKey } from "./auth-records";
 import type { PluginManifest } from "./manifest";
 import type { ObjectSchema } from "./options-schema";
 import { secretFields } from "./options-schema";
 import { isInternalHost, type PluginPermissions } from "./patterns";
 import { POLICY_KEYS } from "./policies";
+import type { PluginFrom } from "./trust";
 
 export type PermissionKind =
   | "network"
@@ -62,6 +64,17 @@ const bareHost = (entry: string): string =>
     .replace(/^[a-z]+:\/\//, "")
     .replace(/:\d+$/, "")
     .replace(/^\[|\]$/g, "");
+
+/**
+ * Where a plugin says it talks, as a person reads it before trusting or approving: the hosts of api 1 (`network`),
+ * or those of `permissions.network` in api 2, an option's host named by the option.
+ */
+export function networkHosts(manifest: PluginManifest): string[] {
+  if (manifest.api < 2) return [...manifest.network];
+  return (manifest.permissions?.network ?? []).map((rule) =>
+    "option" in rule ? `the host the option ${rule.option} names` : rule.host,
+  );
+}
 
 /** Every line of a plugin of api 2: its permissions, its secrets and sign-ins, and what is only shown. */
 export function permissionLines(
@@ -331,6 +344,26 @@ export function canonicalConfigV2(
   }
   pinned.network_options = linked;
   return stableJson(pinned);
+}
+
+/**
+ * The text whose hash pins the config of a plugin of api 2 in its one record (TASK-Y5R7, task 6): where its code comes
+ * from (the source key, without the commit, which the tree pins) and the values of the options its network links to,
+ * defaults counted. The name, the prefix and the kind of a task source give no permission and are left out.
+ */
+export function canonicalConfigV3(
+  from: PluginFrom,
+  options: Record<string, unknown>,
+  manifest: PluginManifest,
+): string {
+  const linked: Record<string, unknown> = {};
+  for (const name of networkOptionNames(manifest)) {
+    const prop = manifest.options?.properties[name];
+    const fallback = prop !== undefined && prop.type !== "array" ? prop.default : undefined;
+    const value = options[name] ?? fallback;
+    if (value !== undefined) linked[name] = value;
+  }
+  return stableJson({ from: pluginSourceKey(from), network_options: linked });
 }
 
 /** What changed between two manifests besides the permissions, one line each: version, tools, steps, checks, sign-ins. */

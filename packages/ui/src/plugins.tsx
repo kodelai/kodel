@@ -25,7 +25,7 @@ import { useEffect, useState } from "preact/hooks";
 import { PENDING_SOURCE_KEY } from "./board-model";
 import { useClient } from "./context";
 import { Picker } from "./picker";
-import { openPluginWindow, PLUGIN_CHANGED_EVENT } from "./plugin-screen";
+import { ADD_SOURCE_EVENT, openPluginWindow, PLUGIN_CHANGED_EVENT } from "./plugin-screen";
 import {
   agentMay,
   agentPolicy,
@@ -109,6 +109,22 @@ export function PluginsSection(props: { project: string }) {
     };
     window.addEventListener(PLUGIN_CHANGED_EVENT, onChanged);
     return () => window.removeEventListener(PLUGIN_CHANGED_EVENT, onChanged);
+  }, [project]);
+  // The GitHub plugin's "Turn on" of its Tasks row, while these sources are already shown.
+  useEffect(() => {
+    const onAdd = (e: Event) => {
+      const d = (e as CustomEvent<{ project: string; kind: Kind }>).detail;
+      if (d?.project !== project) return;
+      try {
+        sessionStorage.removeItem(PENDING_SOURCE_KEY);
+      } catch {
+        // Nothing was left.
+      }
+      setAddKind(d.kind);
+      setAdding(true);
+    };
+    window.addEventListener(ADD_SOURCE_EVENT, onAdd);
+    return () => window.removeEventListener(ADD_SOURCE_EVENT, onAdd);
   }, [project]);
   useEffect(() => {
     setView(undefined);
@@ -252,6 +268,12 @@ export function PluginsSection(props: { project: string }) {
                   if (failed === undefined) {
                     setAdding(false);
                     if (id !== undefined) setPicked(id);
+                    // An open plugin panel (GitHub's "Where it works") reads its project again.
+                    window.dispatchEvent(
+                      new CustomEvent<{ project: string }>(PLUGIN_CHANGED_EVENT, {
+                        detail: { project },
+                      }),
+                    );
                   }
                   return failed;
                 }}

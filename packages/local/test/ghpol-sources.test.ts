@@ -12,6 +12,7 @@ import { MemoryTaskAdapter } from "../../testkit/src";
 import {
   addPluginSource,
   CONFIG_FILE,
+  ensureProjectIdentity,
   LocalTaskAdapter,
   openTaskService,
   pluginDoctor,
@@ -208,6 +209,8 @@ describe("ghpol doctor", () => {
       "origin",
       "https://github.com/acme/shop.git",
     ]);
+    // The repository a plugin is told of is the origin the node pinned with the project's identity (F18).
+    await ensureProjectIdentity(root, env);
     const dir = writePlugin(
       join(state, "plugins", "local", "rp"),
       "rp",

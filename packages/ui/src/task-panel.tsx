@@ -6,17 +6,25 @@
  * project is open, and reads it again when the project's runs change.
  */
 import { type CardSlot, formatAge, type Session } from "@kodel-ai/node-client";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useMemo, useState } from "preact/hooks";
 import { TaskAnalysis } from "./analyzer";
 import { ApproveButton } from "./approve";
 import { useClient } from "./context";
 import { Markdown, TitleText } from "./md";
 import { PLAIN_TEXT } from "./prompt";
 import { PublishButton } from "./publish";
+import { ReadAgain } from "./read-again";
 import { nameOf } from "./run";
-import { StartButton } from "./start";
+import { alreadyRun, StartButton } from "./start";
 import { clockOf } from "./task-feed-model";
-import { dotOf, runStateText, systemCommentOf, taskHash, taskRunsOf } from "./workspace-model";
+import {
+  dotOf,
+  runStateText,
+  systemCommentOf,
+  taskHash,
+  taskRunsOf,
+  withStreamedRuns,
+} from "./workspace-model";
 
 function LinkList(props: {
   title: string;
@@ -61,21 +69,29 @@ export function TaskPanel(props: {
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
   const [earlierOpen, setEarlierOpen] = useState(false);
-  useEffect(() => {
-    let live = true;
-    api
-      .task(taskKey, project)
-      .then((s) => live && setSlot(s))
-      .catch((e: Error) => live && setSlot({ status: "failed", message: e.message }));
-    return () => {
-      live = false;
-    };
-  }, [taskKey, project, props.sessions, asked]);
+  // The card is read again when the runs change, but a read is never dropped for a newer one: while a run streams, the
+  // runs change faster than a code host answers (F23). The panel of another task is another panel (`key`).
+  const reader = useMemo(
+    () =>
+      new ReadAgain<CardSlot>(
+        () =>
+          api
+            .task(taskKey, project)
+            .catch((e: Error): CardSlot => ({ status: "failed", message: e.message })),
+        setSlot,
+      ),
+    [api, taskKey, project],
+  );
+  useEffect(() => () => reader.stop(), [reader]);
+  useEffect(() => reader.ask(), [reader, props.sessions, asked]);
 
   if (slot.status === "loading") return <p class="ws-faint">Loading…</p>;
   if (slot.status === "failed") return <p class="ws-bad">{slot.message}</p>;
   const card = slot.card;
-  const { latest, earlier, ended } = taskRunsOf(card.runs, props.sessions);
+  const { latest, earlier, ended } = taskRunsOf(
+    withStreamedRuns(card.runs, card.key, props.sessions),
+    props.sessions,
+  );
   const latestSession = props.sessions?.find((s) => s.id === latest);
   const open = (run: string) => props.onOpenRun?.(run);
   const save = async () => {
@@ -124,7 +140,9 @@ export function TaskPanel(props: {
             class="ws-btn primary"
             onDone={(r) => {
               setAsked((n) => n + 1);
-              if (r.status === "started") open(r.run_id);
+              // A run that autostart began a moment before is opened as if this Start had made it (F34).
+              const run = r.status === "started" ? r.run_id : alreadyRun(r);
+              if (run !== undefined) open(run);
             }}
           />
         ) : null}

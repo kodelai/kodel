@@ -85,6 +85,8 @@ export interface RunRepo {
   readonly branch: string;
   readonly base: string;
   readonly head?: string;
+  /** The url of its `origin` remote, without a credential: which repository of a code host it is. */
+  readonly remote?: string;
 }
 
 /** `opts` of `ctx.run.*`: the repository, when the run has several. */
@@ -108,6 +110,12 @@ export interface RunContext {
   readonly round: number;
   /** The key of the run's task, when it has one. */
   readonly task?: string;
+  /** The step of the call when it is of one of this plugin's kinds: its settings as the pipeline gives them. */
+  readonly step?: {
+    readonly slug: string;
+    readonly kind: string;
+    readonly settings: Readonly<Record<string, unknown>>;
+  };
   readonly repos: readonly RunRepo[];
   /** A file of the working copy (`read`). */
   read(path: string, opts?: RunCallOptions): Promise<string>;
@@ -131,6 +139,25 @@ export interface RunContext {
   push(opts?: RunCallOptions): Promise<{ pushed: string }>;
   /** `HEAD` and whether the copy is clean. */
   head(opts?: RunCallOptions): Promise<{ head: string; clean: boolean }>;
+  /**
+   * Fetch the base branch of the run's work as the remote has it now, with the node's sign-in, into the working copy's
+   * objects (`push`): the agent merges `tip` itself. Nothing of the working copy changes. `conflicts` are the files a
+   * merge of `tip` into `HEAD` would leave conflicted, when the node could tell.
+   */
+  fetchBase(opts?: RunCallOptions): Promise<FetchedBase>;
+}
+
+/** What `ctx.run.fetchBase` answers. */
+export interface FetchedBase {
+  /** The base branch, as the remote names it. */
+  branch: string;
+  /** Its tip on the remote, now in the working copy's objects. */
+  tip: string;
+  /** `HEAD` already holds `tip`: there is nothing to merge. */
+  merged: boolean;
+  /** Commits of the base branch `HEAD` does not hold. */
+  behind: number;
+  conflicts?: string[];
 }
 
 /** What a handler of a tool, a check, a hook of a step or a method of a tracker gets. */
@@ -357,6 +384,11 @@ export interface PluginHost<M = ManifestShape> {
     ): void;
   };
   tasks: { provide(tracker: TaskTracker<OptionsOf<M>, AuthName<M>>): void };
+  /**
+   * The code host contract (`code` in the manifest; `CodeHost` of `@kodel-ai/pipeline-core`, each method with the
+   * call's `ctx` last). Kodel's own plugins use it; it is not in the author's guide yet.
+   */
+  code: { provide(host: Record<string, unknown>): void };
   permissions: { check(req: PermissionQuery): Promise<PermissionAnswer> };
   /** Whether this Kodel has something newer: `host.supports("run.exec")`. */
   supports(feature: string): boolean;

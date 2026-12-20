@@ -225,6 +225,7 @@ describe("hp9r journal", () => {
 describe("hp9r more cases", () => {
   const extra = defaultRegistry().registerCheck({
     kind: "extra",
+    boundTo: "tree",
     shape: { a: z.unknown().optional() },
   });
   const withExtra = (checks: string[]) =>

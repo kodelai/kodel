@@ -4,7 +4,6 @@
  * machine, and the section of its settings that forgets it. The switch of nodes is `node/menu.ts`.
  * Rust redeems the code and keeps the device's credential (`src-tauri/src/node/remote.rs`); nothing here holds it.
  */
-import { Icon } from "@kodel-ai/ui";
 import { useState } from "preact/hooks";
 import { type CommandError, isCommandError, type NodeEntry, type NodesAnswer } from "../bridge.ts";
 

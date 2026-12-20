@@ -42,12 +42,15 @@ const CODE_METHODS = [
   "findPr",
   "openPr",
   "getPr",
+  "updatePr",
   "checks",
   "failedLogs",
   "rerunFailed",
   "ready",
   "merge",
 ];
+/** Contract 2 adds `updatePr`; a code host written for contract 1 still starts, and that one call is refused. */
+const CODE_OPTIONAL = ["updatePr"];
 const MAX_LINE = 4 * 1024 * 1024;
 
 // stdout is the protocol. Everything the plugin prints goes to stderr, which Kodel keeps as its log;
@@ -365,7 +368,17 @@ let processOptions: Readonly<Record<string, unknown>> = Object.freeze({});
 let processProject: Readonly<Record<string, unknown>> = Object.freeze({ id: "", repos: [] });
 let processPrefix: string | undefined;
 
-const RUN_METHODS = ["read", "files", "diff", "exec", "write", "apply", "push", "head"] as const;
+const RUN_METHODS = [
+  "read",
+  "files",
+  "diff",
+  "exec",
+  "write",
+  "apply",
+  "push",
+  "head",
+  "fetchBase",
+] as const;
 
 /** The `ctx` of one call: the process's options and project, the call's signal, and what asks the node for it. */
 function contextOf(call: string, wire: unknown, signal: AbortSignal): Record<string, unknown> {
@@ -398,6 +411,8 @@ function contextOf(call: string, wire: unknown, signal: AbortSignal): Record<str
       return n;
     },
     ...(processPrefix === undefined ? {} : { prefix: processPrefix }),
+    // `code.getPr` asked for the review summary as well (`CallOptions.reviews`).
+    ...((wire as { reviews?: unknown } | undefined)?.reviews === true ? { reviews: true } : {}),
   };
   const run = (wire as { run?: Record<string, unknown> } | undefined)?.run;
   if (run && typeof run === "object") {
@@ -596,7 +611,7 @@ function checkProvided(surfaces: string[]): void {
     }
   }
   if (surfaces.includes("code")) {
-    const missing = CODE_METHODS.filter((m) => !code.has(m));
+    const missing = CODE_METHODS.filter((m) => !code.has(m) && !CODE_OPTIONAL.includes(m));
     if (missing.length > 0) {
       throw Object.assign(new Error(`the code host does not provide ${missing.join(", ")}`), {
         code: "PLUGIN_INVALID",

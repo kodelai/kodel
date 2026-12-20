@@ -77,6 +77,8 @@ export interface RunMeta {
   task: string;
   /** The run's slug; runs from before it existed have none. */
   slug?: string;
+  /** The title of the run's task when it started, redacted: what the run is shown with (F22). */
+  taskTitle?: string;
   specHash: string;
   createdAt: number;
   /** Where the run works, when not in the repository root. Runs from before this read as the root. */
@@ -145,6 +147,12 @@ export interface HeldLock {
 /** A pipeline the agent proposed outside a run; kept until a person accepts it or drops it. */
 export interface PipelineProposalRecord {
   v: 1;
+  /**
+   * A new uuid each time a proposal is made (F2): what the inbox and the node's API name it by, and what the
+   * approvals of its groups are bound to, with `base_hash` and the hash of `yaml`. A pipeline has one proposal that
+   * waits: a new one for the same name replaces it, under a new id.
+   */
+  id: string;
   name: string;
   kind: "new" | "change";
   yaml: string;
@@ -163,6 +171,26 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 /** A session id as the name of a stored log: the guard of the executor record, and no name Windows takes for a device. */
 const SAFE_SESSION_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const RESERVED_NAME = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
+
+/** The chain of an empty journal. */
+export const JOURNAL_CHAIN_START = "0".repeat(64);
+
+/**
+ * The journal's chain carried over `text`: each complete line (one that ends in a newline) is hashed with the chain so
+ * far, so a line changed, taken out or put in anywhere gives another chain. A torn last line is not counted, as
+ * `readJournal` does not read it.
+ */
+export function chainJournal(start: string, text: string): string {
+  let chain = start;
+  let from = 0;
+  for (;;) {
+    const end = text.indexOf("\n", from);
+    if (end < 0) return chain;
+    const line = text.slice(from, end);
+    if (line.trim() !== "") chain = sha256(`${chain}\n${line}`);
+    from = end + 1;
+  }
+}
 
 /** How many bytes at the end of the stored stream are hashed to tell that it is still the one the journal vouches for. */
 export const AGENT_LOG_TAIL_BYTES = 64;
@@ -239,6 +267,15 @@ export function newerKeptCopy(error: unknown, runId: string): KodelError | undef
         /^field "[^"]+" is not allowed|unknown (node|check) kind/.test(message),
     );
   if (unknown === undefined) return undefined;
+  // `<plugin>.<name>`: the kind of a plugin this node does not have now (its connector was removed from the catalog),
+  // not one a newer kodel added. Still unsupported here, but said as what it is.
+  const plugin = /^unknown (?:node|check) kind "([^".]+)\.[^"]+"/.exec(unknown)?.[1];
+  if (plugin !== undefined) {
+    return new KodelError(
+      "UNSUPPORTED_FORMAT",
+      `the pipeline of run ${runId} names a kind of the plugin ${plugin}, which this node does not have (${unknown.replace(/ \(registered: .*\)$/, "")}): the person adds its connector again to read the run (kodel connector add)`,
+    );
+  }
   return new KodelError(
     "UNSUPPORTED_FORMAT",
     `the pipeline of run ${runId} was written by a newer kodel (${unknown}); upgrade kodel`,
@@ -803,6 +840,8 @@ export class FileStore {
     if (record?.v !== 1 || record.name !== name) return undefined;
     // Anything else in the folder is not a record this kodel wrote, whatever put it there.
     const whole =
+      typeof record.id === "string" &&
+      record.id !== "" &&
       typeof record.yaml === "string" &&
       typeof record.summary === "string" &&
       typeof record.proposed_at === "number" &&
@@ -1102,9 +1141,26 @@ export class FileStore {
 
   // journal
 
+  /**
+   * The chain of the journal as it is on disk (`chainJournal` over every complete line): what the trusted
+   * `<run>.journal` hash is held against (TASK-S8RK).
+   */
+  async journalChain(runId: string): Promise<string> {
+    let text: string;
+    try {
+      text = await readFile(join(this.runDir(runId), "journal.jsonl"), "utf8");
+    } catch (error) {
+      if (isMissing(error)) return JOURNAL_CHAIN_START;
+      throw error;
+    }
+    return chainJournal(JOURNAL_CHAIN_START, text);
+  }
+
+  /** `before` is given the text about to be appended, before the file changes (to stage its chain). */
   async appendJournal(
     runId: string,
     records: ReadonlyArray<Record<string, unknown>>,
+    before?: (text: string) => Promise<void>,
   ): Promise<void> {
     if (records.length === 0) return;
     const lines = records
@@ -1130,6 +1186,7 @@ export class FileStore {
         return `${JSON.stringify(redacted)}\n`;
       })
       .join("");
+    await before?.(lines);
     try {
       const handle = await open(join(this.runDir(runId), "journal.jsonl"), "a");
       try {
@@ -1152,6 +1209,30 @@ export class FileStore {
       if (isMissing(error)) return [];
       throw error;
     }
+    return this.parseJournal(runId, text);
+  }
+
+  /**
+   * The records and the chain of the same bytes (TASK-S8RK): what is judged from them is what the chain, held against
+   * the trusted one, vouches for.
+   */
+  async readJournalChained(runId: string): Promise<{ records: JournalRecord[]; chain: string }> {
+    let text: string;
+    try {
+      text = await readFile(join(this.runDir(runId), "journal.jsonl"), "utf8");
+    } catch (error) {
+      if (isMissing(error)) return { records: [], chain: JOURNAL_CHAIN_START };
+      throw error;
+    }
+    // Only complete lines: a last line with no newline is not in the chain, so it is not read either.
+    const complete = text.slice(0, text.lastIndexOf("\n") + 1);
+    return {
+      records: this.parseJournal(runId, complete),
+      chain: chainJournal(JOURNAL_CHAIN_START, complete),
+    };
+  }
+
+  private parseJournal(runId: string, text: string): JournalRecord[] {
     const lines = text.split("\n").filter((line) => line.trim());
     const records: JournalRecord[] = [];
     for (const [i, line] of lines.entries()) {
@@ -1243,7 +1324,8 @@ export class FileStore {
     part: string,
     text: string,
   ): Promise<{ ref: string; bytes: number }> {
-    if (!/^(command|check\d+)$/.test(part)) {
+    // A re-run at a gate keeps its own (`-g<visit>r<round>i<item>`, TASK-S8RK): the step's output stays as it was.
+    if (!/^(command|check\d+)(-g\d+r\d+i\d+)?$/.test(part)) {
       throw new KodelError("INVALID_ARGUMENTS", `"${part}" is not an artifact part`);
     }
     const ref = `artifacts/${artifactFileName(node)}-${attempt}-${part}.txt`;
