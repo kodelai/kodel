@@ -32,6 +32,7 @@ import {
   EMPTY,
   encodeLayouts,
   fit,
+  hereOf,
   type Layout,
   openFromMain,
   openInside,
@@ -40,6 +41,7 @@ import {
   pageKeyOf,
   panelsOf,
   roomForPanel,
+  sameRef,
   shownAnywhere,
   switchPage,
   usedWidth,
@@ -1107,20 +1109,42 @@ export function Workspace(props: {
   };
   const saveRef = useRef(saveLayouts);
   saveRef.current = saveLayouts;
-  // A run opened from a task's panel: the click that did it, for the panel the task screen opens it in.
-  const runClick = useRef<{ shift: boolean } | "phone">();
+  // A run opened from a task's panel: the click that did it and the task it was opened from, for the panel the task
+  // screen opens it in.
+  const runClick = useRef<{ shift: boolean; from?: WinRef } | "phone">();
   // The task screen shows its run in a panel beside it, where the centre keeps room for the feed.
-  const withRunPanel = (l: Layout): Layout => {
-    if (route.kind !== "work") return l;
+  const withRunPanel = (l: Layout, to: WsRoute): Layout => {
+    if (to.kind !== "work") return l;
     const click = runClick.current;
     runClick.current = undefined;
     // A phone has room for the feed alone: the task screen opens bare, and what the page left keeps its own set.
     if (click === "phone") return EMPTY;
-    const win: WinRef = { kind: "run", id: route.run, project: route.project };
+    const win: WinRef = { kind: "run", id: to.run, project: to.project };
     if (shownAnywhere(l, win)) return l;
-    if (click !== undefined) return openFromMain(l, win, click, roomNow());
+    const from = click?.from;
+    if (from !== undefined) {
+      // Opened from a task's panel: the run goes over that task in the task screen's set, and ‹ goes back to it.
+      const withTask = shownAnywhere(l, from) ? l : openFromMain(l, from, {}, roomNow());
+      const panel = panelsOf(withTask).find((p) => sameRef(hereOf(p), from));
+      if (panel !== undefined) return openInside(withTask, panel.id, win, {}, roomNow());
+    }
+    if (click !== undefined) return openFromMain(l, win, { shift: click.shift }, roomNow());
     if (!roomForPanel(l, window.innerWidth - widthsRef.current.left)) return l;
     return openFromMain(l, win, {}, roomNow());
+  };
+  // The address names another page: the panels shown stay with the page they were opened on, and `to` shows its own.
+  // Done in the same queue of updates as the window the address may open next, so that window lands on `to`'s set and
+  // not on the page left (an effect after the render came too late for it).
+  const goPage = (to: WsRoute) => {
+    const key = pageKeyOf(to);
+    setLayout((l) => {
+      if (owner.current === key) return l;
+      const next = switchPage(pagesRef.current, owner.current, l, key);
+      pagesRef.current = next.pages;
+      owner.current = key;
+      // The width is the new window's, so what was kept at another width is fitted to it.
+      return fit(withRunPanel(next.layout, to), roomNow());
+    });
   };
   // Set when the node changed: the layout drawn then is still the last node's, and is not saved under the new one.
   const nodeSwitched = useRef(false);
@@ -1131,16 +1155,8 @@ export function Workspace(props: {
     }
     saveLayouts(layout);
   }, [layout, layoutKey]);
-  // Another page: the panels shown stay with the page they were opened on, and the new page shows its own.
-  useEffect(() => {
-    if (owner.current === pageKey) return;
-    const next = switchPage(pagesRef.current, owner.current, layoutRef.current, pageKey);
-    pagesRef.current = next.pages;
-    owner.current = pageKey;
-    // The task screen opens its run's panel at once; the width is the new window's, so what was kept at another width
-    // is fitted to it.
-    setLayout(fit(withRunPanel(next.layout), roomNow()));
-  }, [pageKey]);
+  // A page reached other than by the address (the onboarding of a node with no project): the same switch.
+  useEffect(() => goPage(route), [pageKey]);
   // A session started on the board has its id: the panels opened there go with it, and the board is empty again.
   useEffect(() => {
     const onStarted = (e: Event) => {
@@ -1307,7 +1323,10 @@ export function Workspace(props: {
       const target = targetOf(location.hash);
       const win = windowOf(target);
       if (win === undefined) {
-        if ("route" in target) setRoute(target.route);
+        if ("route" in target) {
+          goPage(target.route);
+          setRoute(target.route);
+        }
         return;
       }
       // A task or a run's panel opens beside the place, which stays: the address goes back to it.
@@ -1324,7 +1343,7 @@ export function Workspace(props: {
     ? undefined
     : data?.projects.find((p) => p.id === filter.project && !isServed(p));
   // The page the address opened is the task screen: its run's panel opens too (a later arrival is `pageKey`'s effect).
-  useEffect(() => setLayout(withRunPanel), []);
+  useEffect(() => setLayout((l) => withRunPanel(l, route)), []);
   const runWindow: RunWindowToggle = (() => {
     if (route.kind !== "work") return { state: "closed", flip: () => undefined };
     const win: WinRef = { kind: "run", id: route.run, project: route.project };
@@ -1338,7 +1357,7 @@ export function Workspace(props: {
   })();
   // A task's panel opens the feed of one of its runs in the centre, and the run in a panel of the task screen: the
   // panels of the page this click leaves stay as they are.
-  const openRun = (project: string, run: string) => {
+  const openRun = (project: string, run: string, from?: WinRef) => {
     const click = lastClick.current;
     lastClick.current = undefined;
     const here = routeRef.current;
@@ -1352,7 +1371,7 @@ export function Workspace(props: {
         // Already on that task screen: no page change brings the panel, so it opens now.
         const win: WinRef = { kind: "run", id: run, project };
         setLayout((l) => (shownAnywhere(l, win) ? l : openFromMain(l, win, { shift }, roomNow())));
-      } else runClick.current = { shift };
+      } else runClick.current = from?.kind === "task" ? { shift, from } : { shift };
     }
     location.hash = workHash(project, run);
   };
@@ -1425,7 +1444,7 @@ export function Workspace(props: {
               at={at}
               head={head}
               deep={deep}
-              onOpenRun={openRun}
+              onOpenRun={(project, run) => openRun(project, run, at)}
             />
           )}
         />
