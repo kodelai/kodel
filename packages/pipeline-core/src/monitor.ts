@@ -167,7 +167,10 @@ export const monitorKey = {
     hash,
     seq,
   ],
-  proposal: (name: string, proposedAt: number): KeyPart[] => [name, proposedAt],
+  /** A pipeline proposed outside a run (F2): its id is new each time, as a settings proposal's. */
+  proposal: (id: string): KeyPart[] => [id],
+  /** A proposal of settings a manager made (TASK-9W9E): its id is new each time. */
+  settings_proposal: (id: string): KeyPart[] => [id],
   /** `stateHash`: of the raw state file; absent when there is no file. */
   unreadable: (runId: string, problem: string, stateHash?: string): KeyPart[] => [
     runId,
@@ -195,6 +198,13 @@ export const monitorKey = {
     sessionId,
     sessionId === undefined ? noteSeq : undefined,
   ],
+  /** `seq`: the journal line `intervention_started` (TASK-S8RK). */
+  intervention: (runId: string, node: string, attempt: number, seq: number): KeyPart[] => [
+    runId,
+    node,
+    attempt,
+    seq,
+  ],
   worker_stalled: (runId: string, sessionId: string, quietSince: number): KeyPart[] => [
     runId,
     sessionId,
@@ -205,6 +215,12 @@ export const monitorKey = {
     runId,
     why,
     mark,
+  ],
+  /** `build`: the one the session was started by; a later start of the agent is a new session, so a new wait (F35). */
+  worker_outdated: (runId: string, sessionId: string, build: string): KeyPart[] => [
+    runId,
+    sessionId,
+    build,
   ],
   run_started: (runId: string): KeyPart[] => [runId],
   run_completed: (runId: string): KeyPart[] => [runId],
@@ -790,6 +806,12 @@ function detailOf(fact: MonitorFact, redact: (text: string) => string): string |
       return `quiet ${count(fact.quiet_s)}s`;
     case "worker_not_moving":
       return `${word(fact.why, redact) ?? "unknown"} ${count(fact.seconds)}s`;
+    case "worker_outdated": {
+      // `<version>+<commit>`: each half a bare word, the `+` kept.
+      const halves =
+        typeof fact.build === "string" ? fact.build.split("+").map((h) => word(h, redact)) : [];
+      return `build ${halves.length > 0 && halves.every((h) => h !== undefined) ? halves.join("+") : "unknown"}`;
+    }
     default:
       return undefined;
   }

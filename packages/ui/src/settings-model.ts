@@ -1,11 +1,12 @@
 /**
  * What the settings screen of a project works out without drawing: the draft the person edits, what is changed in
- * it, and the patch the node is sent. The node checks the values again (`POST /v1/projects/{id}/settings`).
+ * it, and the change the node is sent: the values through the settings of the node (`POST /v1/settings`, each with
+ * what the screen showed), the list of task sources through its own call (TASK-9W9E).
  */
 import type {
   PipelineStore,
   ProjectSettings,
-  ProjectSettingsPatch,
+  SettingValue,
   TaskSourcePolicy,
   TaskSourceSettings,
   TaskStore,
@@ -18,10 +19,6 @@ export interface SettingsDraft {
   prefix: string;
   /** The source new tasks go to when they name none (`tasks.default_create`). */
   defaultCreate: string;
-  /** The limits of the project's agents, as typed; `max` empty means no cap of the project. */
-  max: string;
-  maxOpen: string;
-  maxParallel: string;
   /** Where the pipelines are kept (`pipelines.store`). */
   pipelines: PipelineStore;
   /** At a change of the place: the node copies the pipelines of the place left into the new one, when it has none. */
@@ -40,10 +37,6 @@ export function draftOf(settings: ProjectSettings): SettingsDraft {
     store: settings.tasks.store,
     prefix: local?.prefix ?? "",
     defaultCreate: settings.tasks.default_create,
-    // A node of an older build says nothing of the limits: its defaults.
-    max: settings.agents?.max === undefined ? "" : String(settings.agents.max),
-    maxOpen: String(settings.agents?.max_open ?? 2),
-    maxParallel: String(settings.agents?.max_parallel ?? 8),
     // A node of an older build keeps them in the project.
     pipelines: settings.pipelines?.store ?? "project",
     bringPipelines: true,
@@ -69,64 +62,62 @@ export function policyText(source: Pick<TaskSourceSettings, "kind" | "create" | 
     : `create: ${create} · status: ${transition}`;
 }
 
-/** A limit of the agents: a whole number from 1 to 64 (the node's own bounds). */
-const LIMIT = /^(?:[1-9]|[1-5][0-9]|6[0-4])$/;
-
 /** Why the draft cannot be saved, or undefined. */
 export function draftProblem(draft: SettingsDraft): string | undefined {
   if (draft.prefix !== "" && !PREFIX.test(draft.prefix)) {
     return "The prefix is 2 to 10 capital letters and digits, starting with a letter (like TASK).";
   }
-  return agentsProblem(draft);
-}
-
-/** Why the limits of the agents cannot be saved, or undefined. */
-export function agentsProblem(draft: SettingsDraft): string | undefined {
-  const ok =
-    (draft.max === "" || LIMIT.test(draft.max)) &&
-    LIMIT.test(draft.maxOpen) &&
-    LIMIT.test(draft.maxParallel);
-  return ok
-    ? undefined
-    : "Each limit is a whole number from 1 to 64; leave the first empty for no cap of the project.";
+  return undefined;
 }
 
 export const sameDraft = (a: SettingsDraft, b: SettingsDraft): boolean =>
   a.store === b.store &&
   a.prefix === b.prefix &&
   a.defaultCreate === b.defaultCreate &&
-  a.max === b.max &&
-  a.maxOpen === b.maxOpen &&
-  a.maxParallel === b.maxParallel &&
   a.pipelines === b.pipelines;
 
-/**
- * The change the node is sent: only what differs from what it said. A new prefix sends the whole list of sources
- * back, the others as they were.
- */
-export function patchOf(saved: ProjectSettings, draft: SettingsDraft): ProjectSettingsPatch {
+/** What the node is sent for a draft: only what differs from what it said. */
+export interface SettingsChange {
+  values: { setting: string; from: SettingValue; to: SettingValue }[];
+  /** The whole list of sources, the local one with its new prefix; absent when the prefix is kept. */
+  sources?: TaskSourceSettings[];
+  /** At a change of the place of the pipelines: copy them over. */
+  bring: boolean;
+}
+
+export function changeOf(saved: ProjectSettings, draft: SettingsDraft): SettingsChange {
   const was = draftOf(saved);
-  const tasks: NonNullable<ProjectSettingsPatch["tasks"]> = {};
-  if (draft.store !== was.store) tasks.store = draft.store;
-  if (draft.defaultCreate !== was.defaultCreate) tasks.default_create = draft.defaultCreate;
-  if (draft.prefix !== was.prefix) {
-    tasks.sources = saved.tasks.sources.map((source) => {
-      if (source.kind !== LOCAL_SOURCE) return source;
-      const { prefix: _old, ...rest } = source;
-      return draft.prefix === "" ? rest : { ...rest, prefix: draft.prefix };
+  const values: SettingsChange["values"] = [];
+  if (draft.store !== was.store) {
+    values.push({ setting: "project.tasks.store", from: was.store, to: draft.store });
+  }
+  if (draft.defaultCreate !== was.defaultCreate) {
+    values.push({
+      setting: "project.tasks.default_create",
+      from: was.defaultCreate,
+      to: draft.defaultCreate,
     });
   }
-  const agents: NonNullable<ProjectSettingsPatch["agents"]> = {};
-  if (draft.max !== was.max) agents.max = draft.max === "" ? null : Number(draft.max);
-  if (draft.maxOpen !== was.maxOpen) agents.max_open = Number(draft.maxOpen);
-  if (draft.maxParallel !== was.maxParallel) agents.max_parallel = Number(draft.maxParallel);
+  if (draft.pipelines !== was.pipelines) {
+    // A place the node found and the person never chose is not stored: the change is made from nothing.
+    values.push({
+      setting: "project.pipelines.store",
+      from: saved.pipelines?.chosen === false ? null : (saved.pipelines?.store ?? null),
+      to: draft.pipelines,
+    });
+  }
+  const sources =
+    draft.prefix === was.prefix
+      ? undefined
+      : saved.tasks.sources.map((source) => {
+          if (source.kind !== LOCAL_SOURCE) return source;
+          const { prefix: _old, ...rest } = source;
+          return draft.prefix === "" ? rest : { ...rest, prefix: draft.prefix };
+        });
   return {
-    ...(Object.keys(tasks).length === 0 ? {} : { tasks }),
-    ...(Object.keys(agents).length === 0 ? {} : { agents }),
-    // A place the node found is written once the person chooses one, even the same.
-    ...(draft.pipelines !== was.pipelines
-      ? { pipelines: { store: draft.pipelines, ...(draft.bringPipelines ? { bring: true } : {}) } }
-      : {}),
+    values,
+    ...(sources === undefined ? {} : { sources }),
+    bring: draft.pipelines !== was.pipelines && draft.bringPipelines,
   };
 }
 

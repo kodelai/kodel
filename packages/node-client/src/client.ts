@@ -7,7 +7,7 @@
  * but the node's own is about that one.
  */
 
-import type { Effort } from "@kodel-ai/pipeline-core";
+import type { Effort, WorkspaceSetup } from "@kodel-ai/pipeline-core";
 import type { RunFeedAnswer, RunFeedCursor } from "@kodel-ai/run-feed";
 import type {
   ActionAnswer,
@@ -20,9 +20,14 @@ import type {
   AskRef,
   AskThread,
   AutostartPause,
+  BuiltinConnectorBody,
   CancelAnswer,
   CardSlot,
+  CatalogInstallBody,
+  CatalogListView,
+  CatalogPluginView,
   ChangesData,
+  CheckOutputView,
   CheckResult,
   CloneResult,
   Comment,
@@ -37,6 +42,7 @@ import type {
   DevPluginView,
   DictationPatch,
   DictationSettingsView,
+  EngineSignInView,
   EngineView,
   ForwardItemView,
   GateDetail,
@@ -45,6 +51,7 @@ import type {
   GitHubView,
   HandEditLook,
   InboxView,
+  InstalledPluginView,
   LogPage,
   MachineReadinessView,
   ManagerEngine,
@@ -59,6 +66,7 @@ import type {
   NewTaskInput,
   NodeConnectorView,
   NodeReadiness,
+  NodeSandboxView,
   NodeSecretView,
   NodeSelfUpdateView,
   NodeSettingsView,
@@ -69,11 +77,17 @@ import type {
   PipelineProposalView,
   PipelineSaveAnswer,
   PipelineView,
+  PluginAuthView,
   PluginDoctorView,
+  PluginPartName,
   PluginProposalView,
+  PluginSecretFieldView,
   PluginSessionView,
+  PluginSignInFlowView,
+  PluginSignInView,
   PluginSummaryView,
   PluginsView,
+  PluginUpdateInput,
   PluginView,
   ProjectAdded,
   ProjectCheck,
@@ -84,17 +98,34 @@ import type {
   ProjectSettingsPatch,
   ProjectSettingsView,
   ProjectView,
+  ProposalView,
   PublishedTask,
   QuestionAnswerInput,
   QueueChangeInput,
   QueueView,
   ReadinessGroup,
+  RegistryView,
   RepositoryView,
+  RerunCheckView,
+  RerunView,
   RestartResultView,
+  RunInterveneView,
   RunLinkView,
+  RunOverrideCheckView,
+  RunOverrideView,
+  RunPluginView,
+  RunSkipCheckView,
+  RunSkipMarkCheckView,
+  RunSkipView,
   RunStopView,
   SelectConditionView,
+  ServeStartRule,
   Session,
+  SettingsAcceptBody,
+  SettingsAnswer,
+  SettingsApplied,
+  SettingsChangeBody,
+  SetupTryView,
   SourceCountView,
   SourcePoliciesInput,
   SourcePolicyView,
@@ -117,13 +148,19 @@ import type {
   WorkerView,
   WorkspaceItemView,
   WorkspacePlace,
+  WorkspaceSetupLogView,
+  WorkspaceSetupView,
 } from "./contract";
 import { DEFAULT_RETRY_MS, type EventHandlers, type EventStream, fetchEvents } from "./events";
 
 /** How a client proves the device to the node. */
 export type NodeAuth =
-  /** The browser sends the device's cookie itself: only for a page served by the node, on its own origin. */
-  | { kind: "cookie" }
+  /**
+   * The browser sends the sign-in cookie itself: a page served by the host of `/v1`, on its own origin, or with
+   * `crossOrigin` a page of another origin of the same site whose host lets it send credentials (CORS with
+   * `Access-Control-Allow-Credentials`): a web app embedding the screens beside its own API (`docs/packages.md`).
+   */
+  | { kind: "cookie"; crossOrigin?: boolean }
   /**
    * A paired device's credential (the cookie value a pairing of `kodel web pair` sets), sent as `Authorization:
    * Bearer` with every call and every stream: a client the node does not serve. An MCP token is no device.
@@ -138,6 +175,7 @@ export type NodeAuth =
 /** The browser's `EventSource`, or a stand-in with the same surface (tests). */
 export type EventSourceLike = new (
   url: string,
+  init?: { withCredentials?: boolean },
 ) => {
   addEventListener(type: string, listener: (e: Event) => void): void;
   close(): void;
@@ -186,6 +224,8 @@ export class ApiError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    /** What else the refusal carries (`changed` of `settings_changed`). */
+    readonly data: Record<string, unknown> = {},
   ) {
     super(message);
   }
@@ -226,13 +266,39 @@ export function createNodeClient(options: NodeClientOptions) {
   const task = (key: string, project?: string) => `${tasksApi(project)}/${encodeURIComponent(key)}`;
   const managerApi = (id: string) => `/v1/managers/${encodeURIComponent(id)}`;
   const devPluginApi = (id: string) => `/v1/node/plugins/dev/${encodeURIComponent(id)}`;
+  const installedApi = (id: string) => `/v1/node/plugins/installed/${encodeURIComponent(id)}`;
   const pluginSessionApi = (id: string, session: string) =>
     `${devPluginApi(id)}/sessions/${encodeURIComponent(session)}`;
+  const credentials = (): RequestCredentials =>
+    auth.kind !== "cookie" ? "omit" : auth.crossOrigin === true ? "include" : "same-origin";
   const authHeaders = (): Record<string, string> =>
     auth.kind === "bearer" ? { authorization: `Bearer ${auth.token}` } : {};
 
+  /**
+   * The writes on their way, by what they send. Two clicks in one frame both pass a button's `disabled`, which comes
+   * with the next render: the second identical write gets the first one's answer instead of reaching the node again
+   * (F31 of the GitHub e2e: a start, a stop, a task made twice).
+   */
+  const writing = new Map<string, Promise<unknown>>();
+
   /** `waitMs`: how long a transport that has a limit of its own waits for the answer (`WAIT_HEADER`). */
-  async function call<T>(
+  function call<T>(method: string, path: string, body?: unknown, waitMs?: number): Promise<T> {
+    if (method === "GET") return send<T>(method, path, body, waitMs);
+    let key: string;
+    try {
+      key = JSON.stringify([method, path, body ?? null, waitMs ?? null]);
+    } catch (error) {
+      // Thrown as the call's rejection, as before: a caller's catch sees it.
+      return Promise.reject(error);
+    }
+    const going = writing.get(key);
+    if (going !== undefined) return going as Promise<T>;
+    const sent = send<T>(method, path, body, waitMs).finally(() => writing.delete(key));
+    writing.set(key, sent);
+    return sent;
+  }
+
+  async function send<T>(
     method: string,
     path: string,
     body?: unknown,
@@ -240,8 +306,8 @@ export function createNodeClient(options: NodeClientOptions) {
   ): Promise<T> {
     const res = await doFetch(url(path), {
       method,
-      // The cookie goes along only to the page's own origin; a token needs no cookie at all.
-      credentials: auth.kind === "cookie" ? "same-origin" : "omit",
+      // The cookie goes along only to the page's own origin, or to the host it names; a token needs no cookie at all.
+      credentials: credentials(),
       headers: {
         ...authHeaders(),
         ...(body === undefined ? {} : { "content-type": "application/json" }),
@@ -259,7 +325,8 @@ export function createNodeClient(options: NodeClientOptions) {
       throw new ApiError(res.status, "bad_answer", `The server answered ${res.status}.`);
     }
     if (!res.ok || data.ok === false) {
-      throw new ApiError(res.status, data.code ?? "failed", data.message ?? `Error ${res.status}`);
+      const { ok: _ok, code, message, ...rest } = data;
+      throw new ApiError(res.status, code ?? "failed", message ?? `Error ${res.status}`, rest);
     }
     return data as T;
   }
@@ -280,7 +347,9 @@ export function createNodeClient(options: NodeClientOptions) {
     /** The id of the last event read: a stream opened again goes on from it, not from the cursor it first had. */
     let lastId: string | undefined;
     const open = () => {
-      const current = new Source(lastId === undefined ? url(path) : withFrom(url(path), lastId));
+      const at = lastId === undefined ? url(path) : withFrom(url(path), lastId);
+      const current =
+        auth.crossOrigin === true ? new Source(at, { withCredentials: true }) : new Source(at);
       source = current;
       current.addEventListener("open", () => {
         delay = DEFAULT_RETRY_MS;
@@ -427,14 +496,92 @@ export function createNodeClient(options: NodeClientOptions) {
         url: r.url,
         ...(r.secret === undefined ? {} : { secret: r.secret }),
       })),
+    /** The node's sandbox: its mode, the modes it allows, its default image, shared folders, backends, engines. */
+    sandbox: () =>
+      call<{ sandbox: NodeSandboxView }>("GET", "/v1/node/sandbox").then((r) => r.sandbox),
+    /** Where an engine's sign-in for the sandbox stands, a device code under way included. */
+    engineSignIn: (engine: string) =>
+      call<{ flow: EngineSignInView }>(
+        "GET",
+        `/v1/node/engines/${encodeURIComponent(engine)}/login`,
+      ).then((r) => r.flow),
+    /** Sign an engine in for the sandbox: a device code (codex, opencode), a pasted token (claude), a key (opencode). */
+    startEngineSignIn: (
+      engine: string,
+      input:
+        | { method: "device" }
+        | { method: "token"; token: string }
+        | { method: "key"; provider: string; key: string },
+    ) =>
+      call<{ flow: EngineSignInView }>(
+        "POST",
+        `/v1/node/engines/${encodeURIComponent(engine)}/login`,
+        input,
+        30_000,
+      ).then((r) => r.flow),
+    cancelEngineSignIn: (engine: string) =>
+      call<{ flow: EngineSignInView }>(
+        "DELETE",
+        `/v1/node/engines/${encodeURIComponent(engine)}/login`,
+      ).then((r) => r.flow),
+    /** The node's sign-ins to image registries, never a password. */
+    registries: () =>
+      call<{ registries: RegistryView[] }>("GET", "/v1/node/registries").then((r) => r.registries),
+    /** Sign the node in to a registry: docker tries it first, and only a sign-in that works is kept. */
+    signInRegistry: (host: string, username: string, password: string) =>
+      call<{ registry: RegistryView }>("POST", "/v1/node/registries", {
+        host,
+        username,
+        password,
+      }).then((r) => r.registry),
+    signOutRegistry: (host: string) =>
+      call<{ removed: boolean }>("DELETE", `/v1/node/registries/${encodeURIComponent(host)}`).then(
+        (r) => r.removed,
+      ),
+    /** The workspace setups of a project. */
+    workspaceSetups: (project: string) =>
+      call<{ setups: WorkspaceSetupView[] }>(
+        "GET",
+        `/v1/projects/${encodeURIComponent(project)}/workspace-setups`,
+      ).then((r) => r.setups),
+    /** Add a setup (`slug` absent) or replace the setup of `slug`. */
+    putWorkspaceSetup: (project: string, setup: WorkspaceSetup, slug?: string) =>
+      call<{ setup: WorkspaceSetupView }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(project)}/workspace-setups${slug === undefined ? "" : `/${encodeURIComponent(slug)}`}`,
+        { setup },
+      ).then((r) => r.setup),
+    removeWorkspaceSetup: (project: string, slug: string) =>
+      call<{ removed: boolean }>(
+        "DELETE",
+        `/v1/projects/${encodeURIComponent(project)}/workspace-setups/${encodeURIComponent(slug)}`,
+      ).then((r) => r.removed),
+    /** Try it: a real workspace made with the setup as given; follow it with `setupTry`, end it with `stopSetupTry`. */
+    trySetup: (project: string, setup: WorkspaceSetup) =>
+      call<{ try: SetupTryView }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(project)}/workspace-setups/try`,
+        { setup },
+      ).then((r) => r.try),
+    setupTry: (project: string, id: string) =>
+      call<{ try: SetupTryView }>(
+        "GET",
+        `/v1/projects/${encodeURIComponent(project)}/workspace-setups/try/${encodeURIComponent(id)}`,
+      ).then((r) => r.try),
+    stopSetupTry: (project: string, id: string) =>
+      call<{ try: SetupTryView }>(
+        "DELETE",
+        `/v1/projects/${encodeURIComponent(project)}/workspace-setups/try/${encodeURIComponent(id)}`,
+      ).then((r) => r.try),
+    /** The output of a workspace's preparation, redacted: whole, or its last `tail` lines. */
+    workspaceSetupLog: (project: string, workspace: string, tail?: number) =>
+      call<WorkspaceSetupLogView>(
+        "GET",
+        `/v1/projects/${encodeURIComponent(project)}/workspaces/${encodeURIComponent(workspace)}/setup-log${tail === undefined ? "" : `?tail=${tail}`}`,
+      ).then((r) => r.log),
     /** The node's own settings: where clones go, and its GitHub sign-in (never the token). */
     nodeSettings: () =>
       call<{ settings: NodeSettingsView }>("GET", "/v1/node/settings").then((r) => r.settings),
-    /** Change where clones go by default; `null` goes back to `~/Projects`. */
-    setNodeSettings: (patch: { projects_folder: string | null }) =>
-      call<{ settings: NodeSettingsView }>("POST", "/v1/node/settings", patch).then(
-        (r) => r.settings,
-      ),
     /** Where the node's sign-in to GitHub stands, a device sign-in under way included. */
     github: () => call<{ github: GitHubView }>("GET", "/v1/node/github").then((r) => r.github),
     /** Start a GitHub device sign-in: the person types the code at GitHub; the node waits for it. */
@@ -499,12 +646,22 @@ export function createNodeClient(options: NodeClientOptions) {
         "GET",
         `/v1/projects/${encodeURIComponent(id)}/settings`,
       ).then(({ ok: _ok, ...view }) => view as ProjectSettingsView),
-    /** The node rebuilds the project at its next look and says nothing of it: read the tasks again until they answer. */
-    setProjectSettings: (id: string, patch: ProjectSettingsPatch) =>
+    /** The `serve.start` rules of a project (`docs/serve.md`), or none (`null`); a person's call. */
+    setServeStart: (id: string, start: readonly ServeStartRule[] | null, base?: string) =>
       call<ProjectSettingsView & { ok: true }>(
         "POST",
-        `/v1/projects/${encodeURIComponent(id)}/settings`,
-        patch,
+        `/v1/projects/${encodeURIComponent(id)}/serve-start`,
+        base === undefined ? { start } : { start, base },
+      ).then(({ ok: _ok, ...view }) => view as ProjectSettingsView),
+    /**
+     * The task sources of the project, a list (the rest of its settings changes through `changeSettings`). The node
+     * rebuilds the project at its next look and says nothing of it: read the tasks again until they answer.
+     */
+    setTaskSources: (id: string, sources: readonly unknown[]) =>
+      call<ProjectSettingsView & { ok: true }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(id)}/task-sources`,
+        { sources },
       ).then(({ ok: _ok, ...view }) => view as ProjectSettingsView),
     /** The pipelines of the open project, where they are kept, and the agent's proposals that wait. */
     pipelines: (project?: string) =>
@@ -559,6 +716,35 @@ export function createNodeClient(options: NodeClientOptions) {
         "POST",
         `${projectApi(project)}/proposals/${encodeURIComponent(name)}/discard`,
         {},
+      ),
+    /** The settings of the node or a project, as the catalog names them (TASK-9W9E). */
+    settings: (query: { scope: "node" | "project"; project?: string; section?: string }) => {
+      const params = new URLSearchParams({ scope: query.scope });
+      if (query.project !== undefined) params.set("project", query.project);
+      if (query.section !== undefined) params.set("section", query.section);
+      return call<SettingsAnswer>("GET", `/v1/settings?${params.toString()}`);
+    },
+    /** A change made on a settings screen; a key changed since `from` is an `ApiError` `settings_changed` with `changed`. */
+    changeSettings: (body: SettingsChangeBody) =>
+      call<{ applied: SettingsApplied[] }>("POST", "/v1/settings", body),
+    settingsProposals: () =>
+      call<{ proposals: ProposalView[] }>("GET", "/v1/settings/proposals").then((r) => r.proposals),
+    settingsProposal: (id: string) =>
+      call<{ proposal: ProposalView }>(
+        "GET",
+        `/v1/settings/proposals/${encodeURIComponent(id)}`,
+      ).then((r) => r.proposal),
+    acceptSettingsProposal: (id: string, body: SettingsAcceptBody) =>
+      call<{ applied: SettingsApplied[]; proposal?: ProposalView }>(
+        "POST",
+        `/v1/settings/proposals/${encodeURIComponent(id)}/accept`,
+        body,
+      ),
+    discardSettingsProposal: (id: string, via?: string) =>
+      call<{ proposal?: ProposalView }>(
+        "POST",
+        `/v1/settings/proposals/${encodeURIComponent(id)}/discard`,
+        via === undefined ? {} : { via },
       ),
     /** The plugin sources of a project (TASK-PC62): trusted or not, what changed, which secrets are set. */
     plugins: (id: string) =>
@@ -651,13 +837,65 @@ export function createNodeClient(options: NodeClientOptions) {
         `/v1/projects/${encodeURIComponent(id)}/plugins/${encodeURIComponent(plugin)}/untrust`,
         {},
       ),
+    /**
+     * The secrets and sign-ins of a plugin of api 2: whether each secret is set (never its value), whether the person
+     * signed in, the sign-in under way, and what keeps the plugin from starting.
+     */
+    pluginAuth: (id: string, plugin: string) =>
+      call<{ auth: PluginAuthView }>("GET", `${pluginPath(id, plugin)}/auth`).then((r) => r.auth),
+    /** Keep a secret of a plugin in the node's store; the answer says it is set, never what it is. */
+    setPluginSecret: (id: string, plugin: string, field: string, value: string) =>
+      call<{ secret: PluginSecretFieldView }>("POST", `${pluginPath(id, plugin)}/secrets`, {
+        field,
+        value,
+      }).then((r) => r.secret),
+    removePluginSecret: (id: string, plugin: string, field: string) =>
+      call<{ removed: boolean }>(
+        "DELETE",
+        `${pluginPath(id, plugin)}/secrets/${encodeURIComponent(field)}`,
+        {},
+      ).then((r) => r.removed),
+    /** Start a sign-in of a plugin: the code the person enters at the service's page. */
+    startPluginSignIn: (id: string, plugin: string, name: string) =>
+      call<{ flow: PluginSignInFlowView }>(
+        "POST",
+        `${pluginPath(id, plugin)}/sign-ins/${encodeURIComponent(name)}/start`,
+        {},
+      ).then((r) => r.flow),
+    signOutOfPlugin: (id: string, plugin: string, name: string) =>
+      call<{ removed: boolean }>(
+        "POST",
+        `${pluginPath(id, plugin)}/sign-ins/${encodeURIComponent(name)}/sign-out`,
+        {},
+      ).then((r) => r.removed),
+    /** The person's own OAuth app for a sign-in; `null` takes a key away. The secret is never sent back. */
+    setPluginSignInClient: (
+      id: string,
+      plugin: string,
+      name: string,
+      client: { client_id?: string | null; client_secret?: string | null },
+    ) =>
+      call<{ sign_in: PluginSignInView }>(
+        "POST",
+        `${pluginPath(id, plugin)}/sign-ins/${encodeURIComponent(name)}/client`,
+        client,
+      ).then((r) => r.sign_in),
+    /**
+     * Update a plugin to a version the node offers (`PluginView.update`), allowing the added permissions named in
+     * `allow`: the person's trust in that version (plugin api 2, part 4).
+     */
+    updatePluginTo: (id: string, plugin: string, input: PluginUpdateInput) =>
+      call<{ plugin: PluginView }>("POST", `${pluginPath(id, plugin)}/update`, input).then(
+        (r) => r.plugin,
+      ),
+    /** Turn permissions of a plugin off (or on again); `off` names every key that is off now (part 4). */
+    setPluginPermissions: (id: string, plugin: string, off: string[]) =>
+      call<{ plugin: PluginView }>("POST", `${pluginPath(id, plugin)}/permissions`, { off }).then(
+        (r) => r.plugin,
+      ),
     /** The node's MCP access: whether `/v1/node/mcp` is served, its address, the groups a token may allow, the tokens. */
     mcpAccess: () =>
       call<{ access: McpAccessView }>("GET", "/v1/node/mcp-access").then((r) => r.access),
-    setMcpAccess: (enabled: boolean) =>
-      call<{ access: McpAccessView }>("POST", "/v1/node/mcp-access", { enabled }).then(
-        (r) => r.access,
-      ),
     /** A token for one MCP client; its secret comes back here once and never again. */
     addMcpToken: (input: { name: string; rights: McpTokenRights; projects: "all" | string[] }) =>
       call<{ token: string; info: McpTokenView }>("POST", "/v1/node/mcp-tokens", input),
@@ -680,6 +918,11 @@ export function createNodeClient(options: NodeClientOptions) {
     /** Add or change a connector of the catalog; it serves nothing until approved as it stands. */
     putConnector: (id: string, entry: ConnectorEntryView) =>
       call<{ connector: NodeConnectorView }>("POST", "/v1/node/connectors", { id, entry }).then(
+        (r) => r.connector,
+      ),
+    /** Put a plugin kodel ships in the catalog by its name (`builtin:github`); approving it is a step of its own. */
+    addBuiltinConnector: (body: BuiltinConnectorBody) =>
+      call<{ connector: NodeConnectorView }>("POST", "/v1/node/connectors", body).then(
         (r) => r.connector,
       ),
     removeConnector: (id: string) =>
@@ -722,6 +965,102 @@ export function createNodeClient(options: NodeClientOptions) {
         "DELETE",
         `/v1/node/connectors/${encodeURIComponent(id)}/manager`,
       ).then((r) => r.connector),
+    /** The node's copy of the plugin catalog (TASK-Y5R7): every plugin, the window filters. */
+    catalog: () => call<CatalogListView>("GET", "/v1/node/catalog"),
+    /** One plugin of the catalog with all its versions. */
+    catalogPlugin: (id: string) =>
+      call<CatalogPluginView>("GET", `/v1/node/catalog/${encodeURIComponent(id)}`),
+    /** The README of a plugin, or the CHANGELOG of one of its versions, as markdown. */
+    catalogText: (id: string, file: "readme" | "changelog", version?: string) => {
+      const params = new URLSearchParams({ file });
+      if (version !== undefined) params.set("version", version);
+      return call<{ markdown: string }>(
+        "GET",
+        `/v1/node/catalog/${encodeURIComponent(id)}/text?${params.toString()}`,
+      ).then((r) => r.markdown);
+    },
+    /** A picture of the catalog (`a/<sha256>.png`) as a `data:` address the window can show. */
+    catalogImage: (name: string) => {
+      const hash = /^a\/([0-9a-f]{64})\.png$/.exec(name)?.[1] ?? "";
+      return call<{ png_base64: string }>("GET", `/v1/node/catalog-assets/${hash}`).then(
+        (r) => `data:image/png;base64,${r.png_base64}`,
+      );
+    },
+    /** The plugins installed on the node, one record each, with their parts in every project (TASK-Y5R7). */
+    installedPlugins: () =>
+      call<{ plugins: InstalledPluginView[] }>("GET", "/v1/node/plugins/installed").then(
+        (r) => r.plugins,
+      ),
+    installedPlugin: (id: string) =>
+      call<{ plugin: InstalledPluginView }>("GET", installedApi(id)).then((r) => r.plugin),
+    /** Install from git or a folder of the node; it runs nowhere until trusted and turned on. */
+    installPlugin: (body: {
+      git?: { url: string; ref?: string; path?: string };
+      folder?: string;
+    }) =>
+      call<{ plugin: InstalledPluginView }>("POST", "/v1/node/plugins/installed", body).then(
+        (r) => r.plugin,
+      ),
+    /**
+     * Install a plugin of the catalog, trusted and turned on in the projects ticked (TASK-Y5R7, task 4): one decision.
+     * The node refuses it when the code is not the catalog's, or asks for more than `shown` says the person saw.
+     */
+    installFromCatalog: (id: string, body: CatalogInstallBody) =>
+      call<{ plugin: InstalledPluginView }>(
+        "POST",
+        `/v1/node/catalog/${encodeURIComponent(id)}/install`,
+        body,
+      ).then((r) => r.plugin),
+    /** Trust the code as shown (`shown` of the view); the node refuses when it changed since. */
+    trustInstalled: (
+      id: string,
+      shown: { tree: string; manifest: string; config: string },
+      off?: string[],
+    ) =>
+      call<{ plugin: InstalledPluginView }>("POST", `${installedApi(id)}/trust`, {
+        shown,
+        ...(off === undefined ? {} : { off }),
+      }).then((r) => r.plugin),
+    /** The node's options of the plugin; a project keeps only its values that differ. A changed host asks trust again. */
+    setInstalledOptions: (id: string, options: Record<string, unknown>) =>
+      call<{ plugin: InstalledPluginView }>("POST", `${installedApi(id)}/options`, {
+        options,
+      }).then((r) => r.plugin),
+    untrustInstalled: (id: string) =>
+      call<{ plugin: InstalledPluginView }>("POST", `${installedApi(id)}/untrust`, {}).then(
+        (r) => r.plugin,
+      ),
+    /** Turn parts on in a project as its settings were shown (`config` of its row). */
+    enableInstalled: (
+      id: string,
+      project: string,
+      body: { parts: PluginPartName[]; shown_config: string; allow?: string[] },
+    ) =>
+      call<{ plugin: InstalledPluginView }>(
+        "POST",
+        `${installedApi(id)}/projects/${encodeURIComponent(project)}`,
+        body,
+      ).then((r) => r.plugin),
+    disableInstalled: (id: string, project: string, parts?: PluginPartName[]) =>
+      call<{ plugin: InstalledPluginView }>(
+        "DELETE",
+        `${installedApi(id)}/projects/${encodeURIComponent(project)}${parts === undefined ? "" : `?parts=${parts.join(",")}`}`,
+      ).then((r) => r.plugin),
+    removeInstalled: (id: string) =>
+      call<{ removed: true }>("DELETE", installedApi(id)).then((r) => r.removed),
+    /**
+     * Update to the version the node found (`offer` of the view), trusting it as shown (`offer.shown`). A permission it
+     * adds stays off unless named in `allow`; a plugin of the catalog is checked against the catalog again.
+     */
+    updateInstalled: (
+      id: string,
+      shown: { tree: string; manifest: string; config: string },
+      allow?: string[],
+    ) =>
+      call<{ plugin: InstalledPluginView }>("POST", `${installedApi(id)}/update`, {
+        shown,
+        ...(allow === undefined ? {} : { allow }),
+      }).then((r) => r.plugin),
     /** The plugins agents proposed to develop, the oldest first. */
     pluginProposals: () =>
       call<{ proposals: PluginProposalView[] }>("GET", "/v1/node/plugins/proposals").then(
@@ -774,18 +1113,6 @@ export function createNodeClient(options: NodeClientOptions) {
     /** The node's voice providers and the default one (`docs/voice.md`); never a key. */
     voiceSettings: () =>
       call<{ settings: VoiceSettingsView }>("GET", "/v1/node/voice").then((r) => r.settings),
-    /** The provider talks go through; `null` leaves none. */
-    setVoiceDefault: (id: string | null) =>
-      call<{ settings: VoiceSettingsView }>("POST", "/v1/node/voice", { default: id }).then(
-        (r) => r.settings,
-      ),
-    /** Adds a provider or changes its settings; a key given is checked before it is kept. */
-    saveVoiceProvider: (id: string, patch: VoiceProviderPatch) =>
-      call<{ settings: VoiceSettingsView }>(
-        "POST",
-        `/v1/node/voice/${encodeURIComponent(id)}`,
-        patch,
-      ).then((r) => r.settings),
     removeVoiceProvider: (id: string) =>
       call<{ settings: VoiceSettingsView }>(
         "DELETE",
@@ -912,6 +1239,12 @@ export function createNodeClient(options: NodeClientOptions) {
         `${run(id, options.project)}/diff?${q.toString()}`,
       ).then((r) => r.diff);
     },
+    /**
+     * The views plugins add to the run's card (`ui.views`, plugin api part 10): today a section drawn by a block of the
+     * window, the pull requests of the run with their state and CI.
+     */
+    runViews: (id: string, project?: string) =>
+      call<{ views: RunPluginView[] }>("GET", `${run(id, project)}/views`).then((r) => r.views),
     addComment: (id: string, node: string, attempt: number, c: Comment, project?: string) =>
       call<{ ok: true }>("POST", `${run(id, project)}/comments`, { node, attempt, ...c }),
     deleteComment: (id: string, node: string, attempt: number, index: number, project?: string) =>
@@ -928,6 +1261,8 @@ export function createNodeClient(options: NodeClientOptions) {
       via?: string,
       /** The commit the person was shown at the gate (40 hex digits); an approval records it for a merge. */
       head?: string,
+      /** Why the person approves past results that are outdated (TASK-S8RK); asked for with `GATE_OUTDATED`. */
+      outdatedReason?: string,
     ) =>
       call<{ flow: number; result: CheckResult }>("POST", `${run(id, project)}/decisions/check`, {
         ref,
@@ -936,6 +1271,7 @@ export function createNodeClient(options: NodeClientOptions) {
         ...(comments === undefined ? {} : { comments }),
         ...(via === undefined ? {} : { via }),
         ...(head === undefined ? {} : { head }),
+        ...(outdatedReason === undefined ? {} : { outdated_reason: outdatedReason }),
       }),
     /** What the analyzer of `project` keeps of its Backlog (TASK-JVAR). */
     analysis: (project: string) =>
@@ -1006,9 +1342,13 @@ export function createNodeClient(options: NodeClientOptions) {
       }).then(() => undefined),
     /** The calls about a run name its project (`project`) when it is not the open one: a run belongs to one project. */
     checkCancel: (id: string, reason: string, project?: string) =>
-      call<{ flow: number; task: string | null }>("POST", `${run(id, project)}/cancel/check`, {
-        reason,
-      }),
+      call<{ flow: number; task: string | null; task_closed?: boolean }>(
+        "POST",
+        `${run(id, project)}/cancel/check`,
+        {
+          reason,
+        },
+      ),
     cancel: (id: string, flow: number, project?: string) =>
       call<{ answer: CancelAnswer }>("POST", `${run(id, project)}/cancel/decide`, { flow }).then(
         (r) => r.answer,
@@ -1025,6 +1365,72 @@ export function createNodeClient(options: NodeClientOptions) {
         "POST",
         `${run(id, project)}/stop`,
         flow === undefined ? {} : { flow },
+      ),
+    /**
+     * Intervenes in an agent step (`reason`, what the agent is to do outside the step) or ends the open intervention
+     * (`end`): first a check and a question (`confirm`), then with its `flow`. A person's action (TASK-S8RK).
+     */
+    interveneRun: (
+      id: string,
+      body: { node?: string; reason?: string; end?: true; flow?: number },
+      project?: string,
+    ) => call<ActionAnswer<RunInterveneView>>("POST", `${run(id, project)}/intervene`, body),
+    /**
+     * What an override of a check would do, with the flow the override names (TASK-S8RK): of the check `check`, or of
+     * the failed check of the step the pause at `pause` names.
+     */
+    overrideCheck: (id: string, ask: { check: string } | { pause: string }, project?: string) =>
+      call<{ check: RunOverrideCheckView }>("POST", `${run(id, project)}/override/check`, ask).then(
+        (r) => r.check,
+      ),
+    /** Overrides the check a check named, with the person's reason. */
+    override: (id: string, flow: number, reason: string, project?: string) =>
+      call<{ result: RunOverrideView }>("POST", `${run(id, project)}/override`, {
+        flow,
+        reason,
+      }).then((r) => r.result),
+    /**
+     * Checks a re-run at the run's gate (TASK-S8RK, step 3): what it would run, or why not. The answer's `flow` is
+     * what `rerun` takes once the person confirmed.
+     */
+    rerunCheck: (
+      id: string,
+      body: { node?: string; items: { node: string; check_id?: string }[] },
+      project?: string,
+    ) =>
+      call<{ flow: number; result: RerunCheckView }>(
+        "POST",
+        `${run(id, project)}/rerun/check`,
+        body,
+      ),
+    /** Runs what `rerunCheck` showed again at the gate; it goes on on the node, the run's detail shows how. */
+    rerun: (id: string, flow: number, project?: string) =>
+      call<{ result: RerunView }>("POST", `${run(id, project)}/rerun`, { flow }).then(
+        (r) => r.result,
+      ),
+    /**
+     * What a skip at a pause would do, with the flow the skip names (TASK-S8RK): of the step `node`, or of the step the
+     * pause at `pause` lets the person skip.
+     */
+    skipCheck: (id: string, ask: { node: string } | { pause: string }, project?: string) =>
+      call<{ check: RunSkipCheckView }>("POST", `${run(id, project)}/skip/check`, ask).then(
+        (r) => r.check,
+      ),
+    /** Skips the step a check named, with the person's reason. */
+    skip: (id: string, flow: number, reason: string, project?: string) =>
+      call<{ result: RunSkipView }>("POST", `${run(id, project)}/skip`, { flow, reason }).then(
+        (r) => r.result,
+      ),
+    /** What a mark to skip `node` on its next entry would do, with the flow the mark names (`skip` takes it). */
+    skipMarkCheck: (id: string, node: string, project?: string) =>
+      call<{ check: RunSkipMarkCheckView }>("POST", `${run(id, project)}/skip/check`, {
+        node,
+        mark: true,
+      }).then((r) => r.check),
+    /** Lifts a mark to skip `node` on its next entry. */
+    clearSkipMark: (id: string, node: string, project?: string) =>
+      call<{ result: RunSkipView }>("POST", `${run(id, project)}/skip`, { node, clear: true }).then(
+        (r) => r.result,
       ),
     /** A task drafted from the run's history, for the person to edit before "Create task from this". */
     runTaskDraft: (id: string, project?: string) =>
@@ -1085,10 +1491,6 @@ export function createNodeClient(options: NodeClientOptions) {
     /** The person's settings of the node's manager conversations. */
     managerSettings: () =>
       call<{ settings: ManagerSettingsView }>("GET", "/v1/node/manager").then((r) => r.settings),
-    setManagerSettings: (change: ManagerSettingsChange) =>
-      call<{ settings: ManagerSettingsView }>("POST", "/v1/node/manager", change).then(
-        (r) => r.settings,
-      ),
     /** As `agentEvents`: `agent` (the view), unnamed `SessionEvent`s and `end`; the feed runs through every session of the conversation. */
     managerEvents: (id: string, handlers: EventHandlers) =>
       events(`${managerApi(id)}/events`, handlers),
@@ -1120,6 +1522,21 @@ export function createNodeClient(options: NodeClientOptions) {
      */
     runFeed: (id: string, project?: string) =>
       call<RunFeedAnswer>("GET", `${run(id, project)}/feed`),
+    /**
+     * All one check of a step printed (`CheckItem.output`): `index` is the check's place (`CheckItem.index`), or
+     * `command` for a command step's own command.
+     */
+    checkOutput: (
+      id: string,
+      node: string,
+      attempt: number,
+      index: number | "command",
+      project?: string,
+    ) =>
+      call<{ output: CheckOutputView }>(
+        "GET",
+        `${run(id, project)}/checks/${encodeURIComponent(node)}/${attempt}/${index}/output`,
+      ).then((r) => r.output),
     /**
      * The run's feed as it goes on from `from` (the answer's `cursor`): the frames of `RunFeedStreamEvent`, by their
      * event name (`run`, `events`, `turns`, `delta`, `reset`, `end`), each with its JSON as the data.
@@ -1336,3 +1753,7 @@ export function createNodeClient(options: NodeClientOptions) {
 }
 
 export type NodeClient = ReturnType<typeof createNodeClient>;
+
+/** The address of a plugin of a project. */
+const pluginPath = (id: string, plugin: string) =>
+  `/v1/projects/${encodeURIComponent(id)}/plugins/${encodeURIComponent(plugin)}`;

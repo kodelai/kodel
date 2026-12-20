@@ -7,8 +7,15 @@
  * It imports nothing but `node:` modules and uses only erasable TypeScript, so Node runs this file as it
  * is in development and the build bundles it as `dist/kodel-plugin-host.js`.
  *
+ * Two protocols (`initialize` says which): 1 for plugins of api 1, as before; 2 for plugins of api 2 (part 3 of the
+ * plugin api): `setup(host)` registers handlers that get `(input, ctx)`, every call carries the call id the node issued,
+ * `globalThis.fetch` is replaced before the plugin's code is imported and asks the node (`host.fetch`), and the import
+ * of `@kodel-ai/plugin-api` is answered by this host. A plugin of api 1 on a Node that closes the net (25+) gets the
+ * node's `fetch` too (`net: "node"`).
+ *
  * argv: <entry file> <storage dir>
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
@@ -35,12 +42,15 @@ const CODE_METHODS = [
   "findPr",
   "openPr",
   "getPr",
+  "updatePr",
   "checks",
   "failedLogs",
   "rerunFailed",
   "ready",
   "merge",
 ];
+/** Contract 2 adds `updatePr`; a code host written for contract 1 still starts, and that one call is refused. */
+const CODE_OPTIONAL = ["updatePr"];
 const MAX_LINE = 4 * 1024 * 1024;
 
 // stdout is the protocol. Everything the plugin prints goes to stderr, which Kodel keeps as its log;
@@ -80,31 +90,375 @@ if (!entry) {
 const tasks = new Map<string, Handler>();
 const code = new Map<string, Handler>();
 const tools = new Map<string, Handler>();
+const checkHandlers = new Map<string, Handler>();
+const stepDefs = new Map<string, Record<string, unknown>>();
 let declaredTools: string[] = [];
+let declaredChecks: string[] = [];
+let declaredSteps: string[] = [];
+let stepsOff: string[] = [];
+// Dynamic tools (part 8): the function that gives the list, and the `call` of each tool of the last list it gave.
+let dynamicList: ((ctx: unknown) => unknown) | undefined;
+let dynamicCalls = new Map<string, Handler>();
 let declaredEnv: string[] = [];
 let declaredCredentials: string[] = [];
 // Calls of the plugin to Kodel, by their string id; Kodel answers each on stdin.
 const hostCalls = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
 let nextHostCall = 1;
 
-function askKodel(method: string, params: Record<string, unknown>): Promise<unknown> {
+function askKodel(
+  method: string,
+  params: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<unknown> {
   const id = `h${nextHostCall++}`;
   return new Promise((resolve, reject) => {
-    hostCalls.set(id, { resolve, reject });
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const onAbort = () => {
+      if (!hostCalls.has(id)) return;
+      hostCalls.delete(id);
+      send({ method: "host.cancel", params: { id } });
+      reject(signal?.reason);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    hostCalls.set(id, {
+      resolve: (v) => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve(v);
+      },
+      reject: (e) => {
+        signal?.removeEventListener("abort", onAbort);
+        reject(e);
+      },
+    });
     send({ id, method, params });
   });
 }
+
+// ------------------------------------------------------------------------------------------------ api 2
+
+/** The error a plugin throws with a code, and the form Kodel's errors reach it in (`@kodel-ai/plugin-api`). */
+class PluginError extends Error {
+  readonly code: string;
+  readonly details?: Record<string, unknown>;
+  readonly retryable?: boolean;
+  constructor(
+    code: string,
+    message: string,
+    options: { details?: Record<string, unknown>; retryable?: boolean; cause?: unknown } = {},
+  ) {
+    super(message, options.cause === undefined ? undefined : { cause: options.cause });
+    this.name = "PluginError";
+    this.code = code;
+    if (options.details !== undefined) this.details = options.details;
+    if (options.retryable !== undefined) this.retryable = options.retryable;
+  }
+}
+
+function isPluginError(e: unknown, code?: string): e is PluginError {
+  const c = (e as { code?: unknown } | null)?.code;
+  return (
+    e instanceof Error &&
+    (e instanceof PluginError || typeof c === "string") &&
+    (code === undefined || c === code)
+  );
+}
+
+/** The mark of what `agentStep` makes, the same as `@kodel-ai/plugin-api`'s, so a step built by either is one. */
+const AGENT_STEP = Symbol.for("kodel.plugin.agentStep");
+const STEP_HOOKS = ["prompt", "checks", "onFail"] as const;
+
+/** `agentStep(hooks)`: data the host reads, a mark and the hooks; the defaults are the node's. */
+const agentStep = (def: Record<string, unknown>) =>
+  Object.freeze({ ...def, base: "agent", [AGENT_STEP]: true });
+
+const API_MODULE = Symbol.for("kodel.plugin-api");
+
+/** Kodel's error, as a plugin sees it: a `PluginError` with Kodel's code. */
+const kodelError = (error: unknown): PluginError => {
+  const e = (error ?? {}) as { message?: unknown; data?: Record<string, unknown> };
+  const data = (e.data ?? {}) as { code?: unknown; details?: unknown; retryable?: unknown };
+  return new PluginError(
+    typeof data.code === "string" ? data.code : "PLUGIN_FAILED",
+    String(e.message ?? "kodel refused the call"),
+    {
+      ...(data.details && typeof data.details === "object"
+        ? { details: data.details as Record<string, unknown> }
+        : {}),
+      ...(typeof data.retryable === "boolean" ? { retryable: data.retryable } : {}),
+    },
+  );
+};
+
+/** The call a piece of the plugin's code runs for: its id goes with every request it makes of the node. */
+const currentCall = new AsyncLocalStorage<{ call: string }>();
+let protocol = 1;
+/** Where a plugin's network goes: straight out (api 1 on Node 22), or through the node. */
+let netThroughNode = false;
+let fetchInline = 2 * 1024 * 1024;
+let fetchLimit = 10 * 1024 * 1024;
+
+const toBase64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base64");
+
+async function readBlob(
+  call: string | undefined,
+  blob: string,
+  signal: AbortSignal,
+): Promise<Buffer> {
+  const parts: Buffer[] = [];
+  let offset = 0;
+  for (;;) {
+    const r = (await askKodel(
+      "host.blob.get",
+      { ...(call === undefined ? {} : { call }), blob, offset },
+      signal,
+    )) as { data?: unknown; next?: unknown };
+    const part = Buffer.from(typeof r?.data === "string" ? r.data : "", "base64");
+    parts.push(part);
+    if (typeof r?.next !== "number") break;
+    offset = r.next;
+  }
+  return Buffer.concat(parts);
+}
+
+/** `fetch` of a plugin whose network goes through the node: the same call, made by the node after its checks. */
+async function kodelFetch(input: unknown, init?: Record<string, unknown>): Promise<Response> {
+  const { auth, ...rest } = (init ?? {}) as { auth?: unknown } & Record<string, unknown>;
+  const request = new Request(input as string, rest as RequestInit);
+  const call = currentCall.getStore()?.call;
+  if (protocol >= 2 && call === undefined) {
+    throw new PluginError(
+      "PLUGIN_NETWORK_DENIED",
+      "fetch runs only inside a call of kodel (a handler), not in setup or after its call ended",
+    );
+  }
+  const signal = request.signal;
+  if (signal.aborted) throw signal.reason;
+  const bytes = request.body === null ? undefined : Buffer.from(await request.arrayBuffer());
+  if (bytes !== undefined && bytes.length > fetchLimit) {
+    throw new PluginError(
+      "PLUGIN_RESPONSE_TOO_LARGE",
+      `the body of a request is larger than ${fetchLimit / 1024 / 1024} MB`,
+    );
+  }
+  const params: Record<string, unknown> = {
+    ...(call === undefined ? {} : { call }),
+    url: request.url,
+    method: request.method,
+    headers: headerPairs(request.headers),
+    redirect: request.redirect,
+    ...(typeof auth === "string" ? { auth } : {}),
+  };
+  if (bytes !== undefined) {
+    if (bytes.length <= fetchInline) params.body = toBase64(bytes);
+    else {
+      let blob: string | undefined;
+      for (let at = 0; at < bytes.length; at += fetchInline) {
+        const r = (await askKodel(
+          "host.blob.put",
+          {
+            ...(call === undefined ? {} : { call }),
+            ...(blob === undefined ? {} : { blob }),
+            data: toBase64(bytes.subarray(at, at + fetchInline)),
+          },
+          signal,
+        )) as { blob?: unknown };
+        blob = String(r?.blob ?? "");
+      }
+      params.body_blob = blob;
+    }
+  }
+  let answer: Record<string, unknown>;
+  try {
+    answer = (await askKodel("host.fetch", params, signal)) as Record<string, unknown>;
+  } catch (error) {
+    if (signal.aborted) throw signal.reason;
+    const e = error instanceof PluginError ? error : kodelError(error);
+    // A request that failed on its way is what fetch throws for it everywhere: a TypeError.
+    if (e.code === "PLUGIN_FAILED") throw new TypeError(e.message, { cause: e });
+    throw e;
+  }
+  const status = Number(answer.status);
+  const body =
+    typeof answer.body_blob === "string"
+      ? await readBlob(call, answer.body_blob, signal)
+      : Buffer.from(typeof answer.body === "string" ? answer.body : "", "base64");
+  const nullBody = [101, 103, 204, 205, 304].includes(status) || request.method === "HEAD";
+  const headers = new Headers();
+  for (const pair of Array.isArray(answer.headers) ? answer.headers : []) {
+    const [k, v] = pair as [unknown, unknown];
+    if (typeof k === "string" && typeof v === "string") {
+      try {
+        headers.append(k, v);
+      } catch {
+        // a header the Response cannot carry (set-cookie): left out, as fetch does
+      }
+    }
+  }
+  const response = new Response(nullBody ? null : new Uint8Array(body), {
+    status,
+    statusText: typeof answer.status_text === "string" ? answer.status_text : "",
+    headers,
+  });
+  Object.defineProperty(response, "url", { value: String(answer.url ?? request.url) });
+  Object.defineProperty(response, "redirected", { value: answer.redirected === true });
+  return response;
+}
+
+function headerPairs(headers: Headers): [string, string][] {
+  const pairs: [string, string][] = [];
+  headers.forEach((value, key) => {
+    pairs.push([key, value]);
+  });
+  return pairs;
+}
+
+/** Answer `import "@kodel-ai/plugin-api"` with this host's implementation, and refuse every other package. */
+async function installImports(): Promise<void> {
+  (globalThis as Record<symbol, unknown>)[API_MODULE] = Object.freeze({
+    PluginError,
+    isPluginError,
+    agentStep,
+  });
+  const source =
+    "const a = globalThis[Symbol.for('kodel.plugin-api')];" +
+    "export const PluginError = a.PluginError; export const isPluginError = a.isPluginError;" +
+    "export const agentStep = a.agentStep;";
+  const api = `data:text/javascript,${encodeURIComponent(source)}`;
+  const { registerHooks } = (await import("node:module")) as unknown as {
+    registerHooks: (hooks: {
+      resolve: (
+        spec: string,
+        ctx: unknown,
+        next: (spec: string, ctx: unknown) => unknown,
+      ) => unknown;
+    }) => void;
+  };
+  registerHooks({
+    resolve(spec, ctx, next) {
+      if (spec === "@kodel-ai/plugin-api") return { url: api, shortCircuit: true };
+      const relative =
+        spec.startsWith("./") ||
+        spec.startsWith("../") ||
+        spec.startsWith("/") ||
+        spec.startsWith("file:") ||
+        spec.startsWith("node:") ||
+        spec.startsWith("data:");
+      if (!relative) {
+        throw Object.assign(
+          new Error(
+            `the plugin imports the package ${JSON.stringify(spec)}: a plugin imports only its own files and @kodel-ai/plugin-api; bundle its libraries into one file (esbuild --bundle) and name it in entry`,
+          ),
+          { code: "PLUGIN_INVALID" },
+        );
+      }
+      return next(spec, ctx);
+    },
+  });
+}
+
+/** Marks what `host.tools.result` made: MCP's answer, sent as it is; anything else a tool returns is data. */
+const TOOL_RESULT = Symbol("kodel.tool-result");
+
+let features: string[] = [];
+let limits: Record<string, number> = {};
+let processOptions: Readonly<Record<string, unknown>> = Object.freeze({});
+let processProject: Readonly<Record<string, unknown>> = Object.freeze({ id: "", repos: [] });
+let processPrefix: string | undefined;
+
+const RUN_METHODS = [
+  "read",
+  "files",
+  "diff",
+  "exec",
+  "write",
+  "apply",
+  "push",
+  "head",
+  "fetchBase",
+] as const;
+
+/** The `ctx` of one call: the process's options and project, the call's signal, and what asks the node for it. */
+function contextOf(call: string, wire: unknown, signal: AbortSignal): Record<string, unknown> {
+  const ask = (method: string, params: Record<string, unknown>, s?: AbortSignal) =>
+    askKodel(method, { call, ...params }, s ?? signal).catch((e) => {
+      throw e instanceof PluginError ? e : kodelError(e);
+    });
+  const auth = Object.freeze({
+    status: (name: string) => ask("host.auth.status", { name }),
+    token: (name: string, opts?: Record<string, unknown>) =>
+      ask("host.auth.token", { name, ...(opts === undefined ? {} : { opts }) }),
+  });
+  const names = (wire as { tools?: unknown } | undefined)?.tools;
+  const served: Record<string, unknown> =
+    names !== null && typeof names === "object" ? { ...(names as Record<string, unknown>) } : {};
+  const ctx: Record<string, unknown> = {
+    options: processOptions,
+    project: processProject,
+    signal,
+    auth,
+    // The name an agent of this call sees one of the plugin's tools by: the node says, by engine.
+    tool(name: string): string {
+      const n = Object.hasOwn(served, name) ? served[name] : undefined;
+      if (typeof n !== "string") {
+        throw new PluginError(
+          "PLUGIN_INVALID",
+          `${JSON.stringify(name)} is not a tool of this plugin`,
+        );
+      }
+      return n;
+    },
+    ...(processPrefix === undefined ? {} : { prefix: processPrefix }),
+    // `code.getPr` asked for the review summary as well (`CallOptions.reviews`).
+    ...((wire as { reviews?: unknown } | undefined)?.reviews === true ? { reviews: true } : {}),
+  };
+  const run = (wire as { run?: Record<string, unknown> } | undefined)?.run;
+  if (run && typeof run === "object") {
+    const methods: Record<string, unknown> = {};
+    for (const m of RUN_METHODS) {
+      methods[m] = (...args: unknown[]) => {
+        const last = args[args.length - 1] as { signal?: AbortSignal } | undefined;
+        const opts =
+          last && typeof last === "object" && !Array.isArray(last) && args.length > 0
+            ? last
+            : undefined;
+        return ask(`host.run.${m}`, { args }, opts?.signal);
+      };
+    }
+    ctx.run = Object.freeze({ ...run, ...methods });
+  }
+  return Object.freeze(ctx);
+}
+
+/** The error a handler threw, in the one form of the wire: `{ code, message, details?, retryable? }`. */
+const failureV2 = (id: number, e: unknown): void => {
+  const err = (e ?? {}) as {
+    code?: unknown;
+    message?: unknown;
+    details?: unknown;
+    retryable?: unknown;
+  };
+  const message = typeof err.message === "string" ? err.message : String(e);
+  const data: Record<string, unknown> = {
+    code: typeof err.code === "string" ? err.code : "PLUGIN_FAILED",
+  };
+  if (err.details && typeof err.details === "object") data.details = err.details;
+  if (typeof err.retryable === "boolean") data.retryable = err.retryable;
+  send({ id, error: { code: -32000, message: message.slice(0, 4000), data } });
+};
 let initialized = false;
 const calls = new Map<number, AbortController>();
 
-interface PluginError {
+interface ThrownShape {
   code?: unknown;
   message?: unknown;
   details?: unknown;
 }
 
 const failure = (id: number, rpcCode: number, e: unknown): void => {
-  const err = (e ?? {}) as PluginError;
+  const err = (e ?? {}) as ThrownShape;
   const message = typeof err.message === "string" ? err.message : String(e);
   const data: Record<string, unknown> = {};
   if (typeof err.code === "string") data.code = err.code;
@@ -122,6 +476,27 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
   declaredEnv = Array.isArray(params.env) ? (params.env as string[]) : [];
   declaredCredentials = Array.isArray(params.credentials) ? (params.credentials as string[]) : [];
   declaredTools = Array.isArray(params.tools) ? (params.tools as string[]) : [];
+  declaredChecks = Array.isArray(params.checks) ? (params.checks as string[]) : [];
+  declaredSteps = Array.isArray(params.steps) ? (params.steps as string[]) : [];
+  stepsOff = Array.isArray(params.steps_off) ? (params.steps_off as string[]) : [];
+  protocol = params.protocol === 2 ? 2 : 1;
+  netThroughNode = protocol === 2 || params.net === "node";
+  if (protocol === 2) {
+    features = Array.isArray(params.features)
+      ? (params.features as unknown[]).filter((f): f is string => typeof f === "string")
+      : [];
+    limits = Object.freeze({ ...((params.limits ?? {}) as Record<string, number>) });
+    if (typeof limits.fetchBytes === "number") fetchLimit = limits.fetchBytes;
+    processOptions = deepFreeze({ ...options }) as Readonly<Record<string, unknown>>;
+    processProject = deepFreeze(projectOf(params.project)) as Readonly<Record<string, unknown>>;
+    processPrefix = typeof params.prefix === "string" ? params.prefix : undefined;
+    await installImports();
+  }
+  if (typeof params.inline_bytes === "number") fetchInline = params.inline_bytes;
+  // Before the plugin's code runs: a client it builds at import time keeps this fetch, never the real one.
+  if (netThroughNode) {
+    (globalThis as { fetch: unknown }).fetch = kodelFetch;
+  }
   const mod = (await import(pathToFileURL(entry as string).href)) as { default?: unknown };
   const plugin = mod.default as { setup?: (host: unknown) => unknown } | undefined;
   if (!plugin || typeof plugin.setup !== "function") {
@@ -162,13 +537,21 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
         if (typeof fn === "function") into.set(name, (fn as Handler).bind(impl));
       }
     };
+  if (protocol === 2) {
+    const host = hostV2(declared, surfaces, provider);
+    await plugin.setup(host);
+    checkProvided(surfaces);
+    initialized = true;
+    send({ id, result: { protocol: 2, api: 2, provides: providedOf(surfaces) } });
+    return;
+  }
   const host = {
     options: Object.freeze({ ...options }),
     project: Object.freeze({ repos: Object.freeze(repos) }),
     ...(typeof params.prefix === "string" ? { prefix: params.prefix } : {}),
     env: (name: string): string | undefined =>
       declaredEnv.includes(name) ? process.env[name] : undefined,
-    fetch: globalThis.fetch,
+    fetch: netThroughNode ? kodelFetch : globalThis.fetch,
     credentials: Object.freeze({
       async get(name: string): Promise<string | undefined> {
         if (!declaredCredentials.includes(name)) {
@@ -211,6 +594,12 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
     },
   };
   await plugin.setup(host);
+  checkProvided(surfaces);
+  initialized = true;
+  send({ id, result: { api: API, provides: providedOf(surfaces) } });
+}
+
+function checkProvided(surfaces: string[]): void {
   if (surfaces.includes("tasks")) {
     const missing = ["resolveKey", "schema", "create", "get", "list", "update"].filter(
       (m) => !tasks.has(m),
@@ -222,12 +611,18 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
     }
   }
   if (surfaces.includes("code")) {
-    const missing = CODE_METHODS.filter((m) => !code.has(m));
+    const missing = CODE_METHODS.filter((m) => !code.has(m) && !CODE_OPTIONAL.includes(m));
     if (missing.length > 0) {
       throw Object.assign(new Error(`the code host does not provide ${missing.join(", ")}`), {
         code: "PLUGIN_INVALID",
       });
     }
+  }
+  if (surfaces.includes("dynamic_tools") && dynamicList === undefined) {
+    throw Object.assign(
+      new Error("dynamic_tools is declared but setup does not call host.tools.dynamic"),
+      { code: "PLUGIN_INVALID" },
+    );
   }
   if (surfaces.includes("tools")) {
     const missing = declaredTools.filter((t) => !tools.has(t));
@@ -237,17 +632,175 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
       });
     }
   }
-  initialized = true;
+  if (surfaces.includes("checks")) {
+    const missing = declaredChecks.filter((c) => !checkHandlers.has(c));
+    if (missing.length > 0) {
+      throw Object.assign(
+        new Error(
+          `the plugin does not handle the checks ${missing.join(", ")} (host.checks.handle)`,
+        ),
+        { code: "PLUGIN_INVALID" },
+      );
+    }
+  }
+  if (surfaces.includes("steps")) {
+    const missing = declaredSteps.filter((n) => !stepDefs.has(n) && !stepsOff.includes(n));
+    if (missing.length > 0) {
+      throw Object.assign(
+        new Error(`the plugin does not define the steps ${missing.join(", ")} (host.steps.define)`),
+        { code: "PLUGIN_INVALID" },
+      );
+    }
+  }
+}
+
+function providedOf(surfaces: string[]): Record<string, string[]> {
   const provides: Record<string, string[]> = {};
   if (surfaces.includes("tools")) provides.tools = [...tools.keys()];
   if (surfaces.includes("tasks")) provides.tasks = [...tasks.keys()];
   if (surfaces.includes("code")) provides.code = [...code.keys()];
-  send({ id, result: { api: API, provides } });
+  if (surfaces.includes("checks")) provides.checks = [...checkHandlers.keys()];
+  if (surfaces.includes("steps")) provides.steps = [...stepDefs.keys()];
+  return provides;
+}
+
+function deepFreeze(v: unknown): unknown {
+  if (v !== null && typeof v === "object" && !Object.isFrozen(v)) {
+    for (const k of Object.keys(v)) deepFreeze((v as Record<string, unknown>)[k]);
+    Object.freeze(v);
+  }
+  return v;
+}
+
+function projectOf(raw: unknown): { id: string; repos: { name: string; remotes: string[] }[] } {
+  const p = (raw ?? {}) as { id?: unknown; repos?: unknown };
+  const repos = (Array.isArray(p.repos) ? p.repos : [])
+    .filter((r) => typeof (r as { name?: unknown })?.name === "string")
+    .map((r) => {
+      const remotes = (r as { remotes?: unknown }).remotes;
+      return {
+        name: (r as { name: string }).name,
+        remotes: Array.isArray(remotes)
+          ? remotes.filter((x): x is string => typeof x === "string")
+          : [],
+      };
+    });
+  return { id: typeof p.id === "string" ? p.id : "", repos };
+}
+
+type Provider = (
+  surface: string,
+  methods: string[],
+  into: Map<string, Handler>,
+  what: string,
+) => (impl: Record<string, unknown>) => void;
+
+/** `host` of api 2: what is one for the whole process; everything about a call is in its `ctx`. */
+function hostV2(
+  declared: string[],
+  surfaces: string[],
+  provider: Provider,
+): Record<string, unknown> {
+  const invalid = (message: string) =>
+    Object.assign(new Error(message), { code: "PLUGIN_INVALID" });
+  return Object.freeze({
+    tools: Object.freeze({
+      handle(name: string, handler: unknown): void {
+        if (!declared.includes("tools") || !declaredTools.includes(name)) {
+          throw invalid(`the manifest does not declare the tool ${JSON.stringify(name)}`);
+        }
+        if (typeof handler !== "function") {
+          throw invalid(`the handler of the tool ${name} is not a function`);
+        }
+        if (tools.has(name)) throw invalid(`the tool ${name} is handled twice`);
+        if (surfaces.includes("tools")) tools.set(name, handler as Handler);
+      },
+      dynamic(fn: unknown): void {
+        if (!declared.includes("dynamic_tools")) {
+          throw invalid("host.tools.dynamic: the manifest does not declare dynamic_tools");
+        }
+        if (typeof fn !== "function") throw invalid("host.tools.dynamic takes a function");
+        if (dynamicList !== undefined) throw invalid("host.tools.dynamic is called twice");
+        dynamicList = fn as (ctx: unknown) => unknown;
+      },
+      changed(): void {
+        // The node keeps the pace and decides when to ask; outside a call too, so a notification.
+        if (declared.includes("dynamic_tools")) send({ method: "host.tools.changed", params: {} });
+      },
+      result(r: unknown): unknown {
+        const content = (r as { content?: unknown } | null)?.content;
+        if (!Array.isArray(content)) {
+          throw invalid("host.tools.result takes { content: [...] }");
+        }
+        return Object.freeze({
+          [TOOL_RESULT]: true,
+          content,
+          ...((r as { isError?: unknown }).isError === true ? { isError: true } : {}),
+        });
+      },
+    }),
+    checks: Object.freeze({
+      handle(name: string, handler: unknown): void {
+        // A process that does not serve checks (one that serves the plugin's tools) takes the plugin's setup as it is.
+        if (!surfaces.includes("checks")) return;
+        if (!declared.includes("checks") || !declaredChecks.includes(name)) {
+          throw invalid(`the manifest does not declare the check ${JSON.stringify(name)}`);
+        }
+        if (typeof handler !== "function") {
+          throw invalid(`the handler of the check ${name} is not a function`);
+        }
+        if (checkHandlers.has(name)) throw invalid(`the check ${name} is handled twice`);
+        checkHandlers.set(name, handler as Handler);
+      },
+    }),
+    steps: Object.freeze({
+      define(name: string, step: unknown): void {
+        if (!surfaces.includes("steps")) return;
+        if (!declared.includes("steps") || !declaredSteps.includes(name)) {
+          throw invalid(`the manifest does not declare the step ${JSON.stringify(name)}`);
+        }
+        const s = step as Record<PropertyKey, unknown> | null;
+        if (s === null || typeof s !== "object" || s[AGENT_STEP] !== true || s.base !== "agent") {
+          throw invalid(`steps.define("${name}") takes agentStep({ ... })`);
+        }
+        for (const hook of STEP_HOOKS) {
+          if (s[hook] !== undefined && typeof s[hook] !== "function") {
+            throw invalid(`the hook ${hook} of the step ${name} is not a function`);
+          }
+        }
+        if (stepDefs.has(name)) throw invalid(`the step ${name} is defined twice`);
+        stepDefs.set(name, s as Record<string, unknown>);
+      },
+    }),
+    tasks: Object.freeze({ provide: provider("tasks", TASK_METHODS, tasks, "a tracker") }),
+    code: Object.freeze({ provide: provider("code", CODE_METHODS, code, "a code host") }),
+    permissions: Object.freeze({
+      async check(request: unknown): Promise<unknown> {
+        const call = currentCall.getStore()?.call;
+        try {
+          return await askKodel("host.permissions.check", {
+            ...(call === undefined ? {} : { call }),
+            request,
+          });
+        } catch (e) {
+          throw kodelError(e);
+        }
+      },
+    }),
+    supports: (feature: string): boolean => features.includes(feature),
+    limits,
+    log: (...args: unknown[]) => toErr(...args),
+    storageDir,
+  });
 }
 
 async function call(id: number, method: string, params: unknown): Promise<void> {
   if (!initialized) return failure(id, -32600, new Error("not initialized"));
   if (method === "tools.call") return callTool(id, params);
+  if (protocol === 2 && method === "checks.run") return callCheck(id, params);
+  if (protocol === 2 && method.startsWith("steps.")) return callStepHook(id, method, params);
+  if (protocol === 2 && method === "tools.dynamic.list") return listDynamic(id, params);
+  if (protocol === 2 && method === "tools.dynamic.call") return callTool(id, params, dynamicCalls);
   const fn = method.startsWith("tasks.")
     ? tasks.get(method.slice("tasks.".length))
     : method.startsWith("code.")
@@ -260,19 +813,105 @@ async function call(id: number, method: string, params: unknown): Promise<void> 
   const controller = new AbortController();
   calls.set(id, controller);
   try {
-    const result = await fn(...args, { signal: controller.signal });
+    let result: unknown;
+    if (protocol === 2) {
+      const call = String((params as { call?: unknown })?.call ?? "");
+      const ctx = contextOf(call, (params as { ctx?: unknown })?.ctx, controller.signal);
+      result = await currentCall.run({ call }, () => fn(...args, ctx));
+    } else result = await fn(...args, { signal: controller.signal });
     send({ id, result: result === undefined ? null : result });
   } catch (e) {
-    failure(id, -32000, e);
+    if (protocol === 2) failureV2(id, e);
+    else failure(id, -32000, e);
+  } finally {
+    calls.delete(id);
+  }
+}
+
+/** The `ctx` of a check or a hook of a step: the call's, with the step's settings (and, in `onFail`, the failures). */
+function stepContext(
+  call: string,
+  params: Record<string, unknown>,
+  signal: AbortSignal,
+  extra: Record<string, unknown>,
+): Record<string, unknown> {
+  return Object.freeze({ ...contextOf(call, params.ctx, signal), ...extra });
+}
+
+/** `checks.run { name, params }`: the handler's answer as it is; the node reads it, strictly. */
+async function callCheck(id: number, params: unknown): Promise<void> {
+  const p = (params ?? {}) as Record<string, unknown>;
+  const fn = typeof p.name === "string" ? checkHandlers.get(p.name) : undefined;
+  if (!fn)
+    return failure(
+      id,
+      -32601,
+      new Error(`the check ${String(p.name)} is not provided by this plugin`),
+    );
+  const given =
+    p.params !== null && typeof p.params === "object" && !Array.isArray(p.params) ? p.params : {};
+  const controller = new AbortController();
+  calls.set(id, controller);
+  try {
+    const call = String(p.call ?? "");
+    const ctx = stepContext(call, p, controller.signal, {});
+    const result = await currentCall.run({ call }, () => fn(Object.freeze({ ...given }), ctx));
+    send({ id, result: result === undefined ? null : result });
+  } catch (e) {
+    failureV2(id, e);
+  } finally {
+    calls.delete(id);
+  }
+}
+
+/**
+ * `steps.prompt|checks|onFail { name, settings, failures? }`: `{ value }`, what the hook answered, or `{ none: true }`
+ * when the step defines no such hook and the node's default stands in.
+ */
+async function callStepHook(id: number, method: string, params: unknown): Promise<void> {
+  const hook = method.slice("steps.".length);
+  const p = (params ?? {}) as Record<string, unknown>;
+  const step = typeof p.name === "string" ? stepDefs.get(p.name) : undefined;
+  if (!step || !(STEP_HOOKS as readonly string[]).includes(hook)) {
+    return failure(
+      id,
+      -32601,
+      new Error(`${method} of ${String(p.name)} is not provided by this plugin`),
+    );
+  }
+  const fn = step[hook];
+  if (typeof fn !== "function") {
+    send({ id, result: { none: true } });
+    return;
+  }
+  const controller = new AbortController();
+  calls.set(id, controller);
+  try {
+    const call = String(p.call ?? "");
+    const settings = deepFreeze(
+      p.settings !== null && typeof p.settings === "object" ? { ...(p.settings as object) } : {},
+    );
+    const extra: Record<string, unknown> = { settings };
+    if (hook === "onFail")
+      extra.failures = deepFreeze(Array.isArray(p.failures) ? [...p.failures] : []);
+    const ctx = stepContext(call, p, controller.signal, extra);
+    const value = await currentCall.run({ call }, () => (fn as Handler).call(step, ctx));
+    send({ id, result: { value: value === undefined ? null : value } });
+  } catch (e) {
+    failureV2(id, e);
   } finally {
     calls.delete(id);
   }
 }
 
 /** `tools.call { name, args }`: MCP's `{ content }` as the handler gives it, else its JSON as one text part. */
-async function callTool(id: number, params: unknown): Promise<void> {
+async function callTool(
+  id: number,
+  params: unknown,
+  from: Map<string, Handler> = tools,
+): Promise<void> {
   const p = (params ?? {}) as { name?: unknown; args?: unknown };
-  const fn = typeof p.name === "string" ? tools.get(p.name) : undefined;
+  const fn = typeof p.name === "string" ? from.get(p.name) : undefined;
   if (!fn)
     return failure(
       id,
@@ -283,6 +922,34 @@ async function callTool(id: number, params: unknown): Promise<void> {
     p.args !== null && typeof p.args === "object" && !Array.isArray(p.args) ? p.args : {};
   const controller = new AbortController();
   calls.set(id, controller);
+  if (protocol === 2) {
+    try {
+      const call = String((params as { call?: unknown })?.call ?? "");
+      const ctx = contextOf(call, (params as { ctx?: unknown })?.ctx, controller.signal);
+      const result = await currentCall.run({ call }, () => fn(args, ctx));
+      const marked =
+        result !== null && typeof result === "object" && TOOL_RESULT in (result as object);
+      const r = result as { content: unknown[]; isError?: boolean };
+      send({
+        id,
+        result: marked
+          ? { content: r.content, ...(r.isError === true ? { isError: true } : {}) }
+          : {
+              content: [
+                {
+                  type: "text",
+                  text: typeof result === "string" ? result : safeJson(result ?? null),
+                },
+              ],
+            },
+      });
+    } catch (e) {
+      failureV2(id, e);
+    } finally {
+      calls.delete(id);
+    }
+    return;
+  }
   try {
     const result = await fn(args, { signal: controller.signal });
     const content =
@@ -301,6 +968,61 @@ async function callTool(id: number, params: unknown): Promise<void> {
     send({ id, result: content });
   } catch (e) {
     failure(id, -32000, e);
+  } finally {
+    calls.delete(id);
+  }
+}
+
+/** A dynamic tool's name as Kodel serves it; the node applies the same rule and is the one that decides. */
+function normalizeToolName(name: string): string {
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^[_0-9]+|_+$/g, "");
+}
+
+/**
+ * `tools.dynamic.list { call }`: the list `host.tools.dynamic` gives now, without the functions (the node reads and
+ * checks it); the `call` of each is kept for `tools.dynamic.call`, by the name the node serves it under. A name two
+ * tools share keeps no call: the node gives neither.
+ */
+async function listDynamic(id: number, params: unknown): Promise<void> {
+  const fn = dynamicList;
+  if (fn === undefined) return failure(id, -32601, new Error("this plugin has no dynamic tools"));
+  const controller = new AbortController();
+  calls.set(id, controller);
+  try {
+    const call = String((params as { call?: unknown })?.call ?? "");
+    const ctx = contextOf(call, undefined, controller.signal);
+    const list = await currentCall.run({ call }, () => fn(ctx));
+    if (!Array.isArray(list)) throw new Error("host.tools.dynamic answered no list of tools");
+    const next = new Map<string, Handler>();
+    const twice = new Set<string>();
+    const out = list.map((t: unknown) => {
+      if (t === null || typeof t !== "object" || Array.isArray(t)) return null;
+      const tool = t as Record<string, unknown>;
+      const call = tool.call;
+      if (typeof tool.name === "string" && typeof call === "function") {
+        const name = normalizeToolName(tool.name);
+        if (next.has(name)) twice.add(name);
+        next.set(name, (args: Json, ctx: Json) => (call as Handler).call(tool, args, ctx));
+      }
+      return {
+        name: tool.name,
+        description: tool.description,
+        input: tool.input,
+        read_only: tool.read_only,
+        timeout_s: tool.timeout_s,
+        call: typeof call === "function",
+      };
+    });
+    for (const name of twice) next.delete(name);
+    dynamicCalls = next;
+    send({ id, result: { tools: out } });
+  } catch (e) {
+    failureV2(id, e);
   } finally {
     calls.delete(id);
   }
@@ -327,9 +1049,11 @@ lines.on("line", (line) => {
     const error = msg.error as { message?: unknown; data?: { code?: unknown } } | undefined;
     if (error) {
       waiting.reject(
-        Object.assign(new Error(String(error.message ?? "kodel refused the call")), {
-          ...(typeof error.data?.code === "string" ? { code: error.data.code } : {}),
-        }),
+        protocol === 2 || netThroughNode
+          ? kodelError(error)
+          : Object.assign(new Error(String(error.message ?? "kodel refused the call")), {
+              ...(typeof error.data?.code === "string" ? { code: error.data.code } : {}),
+            }),
       );
     } else waiting.resolve(msg.result);
     return;

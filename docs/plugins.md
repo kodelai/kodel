@@ -59,8 +59,8 @@ it is trusted again. A GitHub Enterprise source added before this rule is untrus
 Its policies (who creates tasks there, who moves them, which start on their own) are kept by the node: see
 "Policies" below.
 
-- **Tasks**: the issues of the project's own repository, the first GitHub remote of its checkout (`origin` first);
-  there is no `repo` option. Statuses Open, In progress (the label `in progress`), Closed and Not planned; the other
+- **Tasks**: the issues of the project's own repository, as the node knows it (`host.project.repos`, below); there is
+  no `repo` option. Statuses Open, In progress (the label `in progress`), Closed and Not planned; the other
   labels are the task's labels (`capabilities.labels`: a task is created and changed with them, the list filters by
   one, and the source's Autostart can wait for one); the runs of a task are comments marked `<!-- kodel:run … -->`.
   Such a mark counts only in a comment written by the node's own GitHub login: anyone can write the same text in a
@@ -85,22 +85,80 @@ Its policies (who creates tasks there, who moves them, which start on their own)
   the node's sign-in (`docs/daemon.md`, "Connect GitHub"); without it the source has no issue fields.
 - **Code host**: pull requests, their checks and merges (below) for every remote on `github.com`, with no source to
   add: when no trusted plugin of the project names the host of a remote, the bundled one serves `github.com`.
-- It uses the node's GitHub sign-in at every request (`credentials: ["github"]`), sent only to the API's own origin.
-  Options: `api_url` and `web_host` for a GitHub Enterprise server; `api_url` must be an `https` address, and a source
-  with options needs the person's trust (above).
+- It is a plugin of api 2: it runs on Node 25 or later in the node's sandbox, like every plugin of api 2 (an older
+  Node refuses to start it and says which to install). Every request is `fetch(url, { auth: "github" })`: the node sets
+  its GitHub sign-in, to GitHub's hosts only, and the plugin never holds the token. Options: `api_url` and `web_host`
+  for a GitHub Enterprise server; `api_url` must be an `https` address (its host is in `permissions.network`), and a
+  source with options needs the person's trust (above). The node's sign-in goes to an Enterprise host only once the
+  node lists it among its GitHub hosts.
 - Added as a task source like any plugin, with `builtin:github` for its place: `kodel plugin add builtin:github
   --prefix GH`, or the folder `builtin:github` in the window's add form.
+- **The pull request of a run** (tools and the step `github.pr`): the same plugin served as a connector of the node,
+  `kodel connector add github --plugin builtin:github`, approved (`kodel connector approve github`) and granted to the
+  project (`kodel connector grant github`): the person's commands, or one action in the window (*Where it works* on
+  GitHub's panel, `docs/connectors.md`). Its id is kodel's own: only the folder kodel ships may take it. Then a
+  pipeline names the step:
+
+  ```yaml
+  - slug: pr
+    kind: github.pr
+    push: true            # the step's tools push the run's branch
+    settings: { base: main, wait_ci: true, max_fix_rounds: 3 }
+  ```
+
+  The agent of the step gets `github__pr_get`, `github__pr_open`, `github__pr_update`, `github__pr_push`,
+  `github__pr_sync_base`, `github__ci_status`, `github__ci_logs` and `github__ci_rerun` (explicit tools: given to this
+  step, not to every step).
+  They work on the run's branch of its first working copy only: no merge, no close, no change of base, labels or
+  reviewers. `pr_open` and `pr_push` push a clean working copy only; `ci_rerun` runs the failed checks of one commit
+  twice at most. The step is closed by the engine's own checks, `pr_current` (the pull request is open into the base
+  and points at the run's `HEAD`) and, with `wait_ci`, `ci_green` (CI is green on that commit, with `max_fix_rounds`
+  rounds to fix it), never by the agent's word. Settings: `base`, `draft`, `wait_ci`, `max_fix_rounds`, `ci_require`
+  (`required` or `all`), `no_ci` (`pass` or `fail`), `language` (of the pull request's text).
+
+  A pull request that conflicts with its base gets no `pull_request` CI on GitHub, and GitHub says whether it merges
+  only some time after a push. Both checks wait for that answer (60 s at most) and, when it does not merge, fail with
+  the conflict, not with "no check ran"; the step's `onFail` puts it first and tells the agent there are no CI logs to
+  read. The agent's sandbox has no GitHub sign-in, so it cannot fetch the base itself: `pr_sync_base` asks the node
+  (`ctx.run.fetchBase`, the `push` permission), which fetches the base branch from the remote it knows, with its own
+  sign-in, in a repository of its own that borrows the run's objects (never through the run's git config, which the
+  agent can write), and copies only the fetched pack into the run's objects. No ref, file or setting of the working
+  copy changes. The tool answers the base's tip, how far behind the branch is and the files a merge will conflict in
+  (`git merge-tree`); the agent merges that commit (`git merge --signoff --no-edit <tip>`), resolves the conflicts,
+  commits and pushes with `pr_push`.
+- **In the run's card**: the plugin's view `pr` (`ui.views`, `placement: run.section`, `block: pull_request`) shows the
+  pull requests its tools opened in the run, each with its state (draft, open, merged, closed), its review and its CI
+  (passing, running, failing with the failing checks), and links to GitHub. The node reads them from the run's journal
+  (each tool's answer is kept with its call, `plugin_call.result`) and asks the code host for their state now, kept
+  half a minute (`GET /v1/projects/{id}/runs/{run}/views`). A pull request the host cannot be asked about is shown as the
+  run last saw it, and says so.
 
 ## The code host surface
 
 A plugin may serve a **code host** beside a tracker, or alone: `"code": { "hosts": ["github.com"] }` in its manifest
 names the hosts of the remotes it serves, and `host.code.provide(impl)` registers the methods of the contract
-`CodeHost` (`packages/pipeline-core/src/code.ts`): `resolveRepo`, `defaultBranch`, `findPr`, `openPr`, `getPr`,
-`checks` (every check of a commit, each with `required` from the branch's protection and rulesets, and
+`CodeHost` (`packages/pipeline-core/src/code.ts`, contract 2): `resolveRepo`, `defaultBranch`, `findPr`, `openPr`,
+`getPr` (with the pull request's `title` and the reviews' decision, `review`, when the host says them), `updatePr`
+(its title or body only; contract 2, and a code host without it still starts), `checks` (every check of a commit, each with `required` from the branch's protection and rulesets, and
 `required_known: false` when those cannot be read), `failedLogs` (the tail of each failed check's log, 64 KB at
 most), `rerunFailed`, `ready` and `merge` (of exactly `expect_head_sha`: a head that moved is refused, never merged).
-`host.project.repos` lists the git remotes of the project's checkout, so a plugin needs no option to name its
-repository. The engine reads every answer against the contract, so a plugin that answers something else fails
+`host.project.repos` names the project's own repository as the node knows it, so a plugin needs no option to name it:
+the clone URL of the project's catalog, else the `origin` of its main checkout as it was when the project's identity
+was made (by `project add`, or by the first kodel process of a project no node serves, before any run of it has a
+worktree), without a credential. That `origin` is pinned then, as its configuration writes it (no `url.*.insteadOf`
+applied), in `origin-pin.json` in the project's folder under the state base (a record of format `v: 1`; one that cannot
+be read or is newer is refused, never taken for "no remote"); nothing read later pins it, so an `origin` added or
+re-pointed after that is never taken, and a project whose identity was made before the pin existed, or whose checkout
+had no `origin` then, has none until the person gives its repository a clone URL in the project's settings (Settings →
+Repositories), which also changes it. Never git's configuration as it is now, nor the checkout's other remotes: a run's
+worktree shares `.git/config` with the main checkout, so an agent that re-points `origin` there would otherwise point
+the tracker and the code host, which act with the person's sign-in, at another repository. The node's push, the fetch
+of a run's base branch, the sync of the checkout and the node's readiness check go to the same address. A push goes
+from an empty repository of the node's that borrows the run's objects, so no rewrite of the run's repository applies to
+it; a fetch into the main checkout is not made when a `url.*.insteadOf` of the repository's own configuration (local,
+worktree, or a file it includes) rewrites the address (the person's global and system rules stay theirs), and the base
+of a new worktree is fetched into a ref of the node's own (`refs/kodel/base/<branch>`), which a failed fetch falls back
+on, never `refs/remotes/origin/*`. The engine reads every answer against the contract, so a plugin that answers something else fails
 closed with `CODE_ADAPTER_FAILED`. Push is not part of it: the node does it. What the engine does with a code host
 (the nodes `pr`, `ci` and `merge`, the push, the gate, the agent's CI tools) is in `docs/code-host.md`.
 
@@ -140,6 +198,79 @@ kodel plugin policy                                   # every source and its pol
 kodel plugin policy github --autostart kodel,ready --match all --status todo
 kodel plugin policy local --create person --autostart off
 ```
+
+## The plugin catalog
+
+The plugin catalog is a list of plugins Kodel can install in a few clicks: ours (**By Kodel**) and others'
+(**Community**). It is a static index, `https://releases.kodel.ai/plugins/v1/index.json`, built from the catalog
+repository; a plugin or a version is added there by a pull request, with no release of Kodel. Only plugins of api 2
+go into it. It is not the node's catalog of connectors (`docs/connectors.md`), which is the person's own file.
+
+**The node keeps a copy.** `kodel daemon` downloads the whole index at its start, every 6 hours, and when the window
+asks for a copy older than an hour, into `<state base>/registries/kodel/` (a cache: deleted, it is downloaded again).
+Nothing the person looks for or installs goes to the catalog. A failed download never replaces the copy: the window
+shows the copy with its date (Install then needs the network for the code), and a catalog in a format this kodel
+does not read says to upgrade Kodel. `KODEL_CATALOG_URL` in the node's environment points a stand or a test at
+another index.
+
+**Browse** (Plugins → Browse) lists the copy, searched and filtered in the window. A card opens the plugin's panel:
+what it gives, its screenshots, its README, what it may do, its versions with their dates. GitHub, which comes with
+Kodel, is a card of By Kodel too.
+
+**Install is trust.** Install opens a plaque: what the plugin may do (red lines for commands, pushes and the like),
+the projects to turn it on in, the settings its trust needs (an address its network names, set once for the node or
+per project, as the manifest's `scope` says), and Replace when a plugin of the same id is installed from elsewhere.
+A Community plugin with red lines asks for "I understand…" first. Install then makes one record of the plugin
+(below, "One plugin, one record"), trusted and turned on in the projects ticked, in one decision of the person. Before
+anything is written the node fetches the code once, at the catalog's commit, and refuses it when its tree is not
+the one the catalog lists, when it asks for more than the plaque showed, or when the settings do not fit. No plugin
+code runs to install it. Secrets and sign-ins come after, in the plugin's panel.
+
+**The mark of the catalog.** A plugin installed from the catalog keeps `catalog:kodel` as its ref (a colon is never in
+a git ref, so it is never taken for a branch). It is a plugin of the catalog only while its repository and folder are
+the catalog entry's; otherwise it is "outside the catalog". A plugin of the catalog follows the catalog's versions:
+an explicit ref (`--ref`, `{ ref }`) is refused, and untrusting it keeps the mark and its code at the catalog's commit.
+
+**Installed** (Plugins → Installed) lists every plugin of the node, one row each, in three groups: **By Kodel**
+(GitHub, which comes with Kodel, and ours from the catalog), **Community**, and **Outside the catalog** (a git URL, a
+folder, a plugin developed on the node). A row says where it comes from, where it is used and its state in a word
+(Working, Not used, Waits for trust, Changed, Update available, Cannot be read), with the one action that moves it on
+(Update, Review and trust, Add to projects). A click opens its panel, with the header of a plugin's card
+(**Settings**, **Project settings**, **Remove**, below "One plugin, one record"): the update, its Description and
+Permissions, **Where it works** (the projects it is on in, with what is on there and links to where each part shows:
+Task sources, Connectors, Pipelines), and its versions with their dates. Review and trust opens the node's settings,
+Plugins, at it. Remove takes its record off the node (its secrets stay).
+
+**Updates come in the background and are always the person's.** After each download of the catalog that worked, the
+node looks at its plugins of the catalog one by one: for each, the newest version of the copy this kodel runs, above
+the one in use (never below it). Its code is fetched at the catalog's commit and kept as an offer only when its tree
+and its permissions are the catalog's; nothing of it runs and nothing is updated. A plugin that is not trusted, or one
+whose check fails (no network, code that is not the catalog's), is skipped and the pass goes on; the node's log says
+why. The offer shows as Update in Installed and in Browse. **Update** in the panel shows the versions, What's new, and
+each permission the new version adds with its own **Allow**: the button says what is allowed with it, and an added
+permission not allowed stays off. The node checks the update again as an install: the version is in its copy now, at
+that commit, for this kodel, with the catalog's tree and permissions, and newer than the one in use.
+
+At the terminal: `kodel plugin installed` lists the records (a plugin of the catalog says so, and names an update
+found); `kodel plugin update <id>` of a plugin of the catalog looks for the newest version in the node's copy (it says
+when there is no copy, or how old it is), shows it, and asks for each permission it adds; `kodel plugin uninstall <id>`
+removes a plugin from the node. Both are the person's commands.
+
+**Putting a plugin in the catalog.** The catalog repository has one file per plugin, `plugins/<id>.yaml`:
+
+```yaml
+id: jira
+repository: https://github.com/acme/kodel-jira   # on GitHub; under kodelai, it is By Kodel
+path: plugin                                     # its folder in the repository, if not the root
+versions:
+  - tag: v1.2.0
+    commit: 3f2a91c…                             # the full commit; the tag is only a name
+```
+
+`kodel plugin catalog build <dir> --out <dir>` (or `--check`) fetches every version at its commit as a node does, reads
+it as a node does before trusting it, and writes `index.json` with the files it names (icons, screenshots, READMEs and
+CHANGELOGs, by their sha256). A plugin of api 1, one that would not install, or a manifest without a title, a
+description, a license, its repository and an icon fails the whole build with the reason.
 
 ## Adding one from the window
 
@@ -321,6 +452,126 @@ changed, and the files that changed.
 What this holds against: a cloned repository, a pulled branch, an agent that writes only the repository and its
 history folder (your settings included). It does not hold against an agent with an unsandboxed shell of your user.
 
+### Trust of a plugin of api 2
+
+A plugin of api 2 (`"api": 2`) is trusted the same way, with these differences (plugin api 2, part 4):
+
+- **The trust pins the commit.** A git source is always kept as `git:<url>#<commit>`, whatever branch or tag the person
+  named; a tag that is rewritten later never changes the code that runs.
+- **Options are set before or after the trust** without touching it, except an option its `permissions.network` links
+  to (`{ "option": "api_url" }`): its value is pinned, and a change asks for the person's trust again, with the host.
+  Secrets and sign-ins are never part of the trust.
+- **One line per permission.** `kodel plugin ls --json` and the window list what it may do (`permissions`: each host,
+  path, command, `push`, secret and sign-in, with a stable `key` and a risk, red for commands, `push`, `"**"`, files git
+  ignores and the node's GitHub sign-in). The person turns any of them off, at the trust
+  (`kodel plugin trust <id> --off <key>`, added to the cuts made before, which a new trust keeps) or later (`kodel plugin grant <id> --off <key>`, `--on <key>`; the window's
+  switches, `POST /v1/projects/{id}/plugins/{plugin}/permissions` with `{ off: [keys] }`). A permission that is off
+  behaves as if the manifest had not asked for it: the call is refused (`PLUGIN_PERMISSION_DENIED`,
+  `PLUGIN_NETWORK_DENIED`), a secret that is off is not given, a sign-in that is off is not declared.
+- **Update is the person's trust in the new version.** `kodel plugin update <id>` (the window's Check for updates,
+  `POST …/update` with no body) looks for something newer along the ref it was added or last updated with
+  (`<state base>/trust/<project folder>/<id>.ref.json`): the newest semver tag above it for a tag, the newest commit for
+  a branch (`--ref`, `{ ref }` name another). It fetches it and shows what changes:
+  the version, tools, steps, checks, sign-ins, its `CHANGELOG.md` (without control or bidi signs), and, apart, the
+  permissions it adds or whose meaning it changes (a sign-in that becomes the node's GitHub sign-in, other scopes,
+  another default host of a linked option). Updating (`POST …/update` with `{ version, commit, allow }`, the commit
+  shown required, or yes at the terminal) moves the source to the new commit and
+  trusts it at once: the person's cuts carry over, and each added permission is granted only when the person ticked it
+  (`allow`); the others stay off. The tag of the version in use pointing at another commit is a warning, never an
+  update. A folder that changed is trusted again as a whole.
+- **Revoking reaches what runs.** Untrusting, removing the plugin, changing its permissions or updating it writes or
+  removes its record: every process of the plugin started under the old record stops (the node's own at once, an
+  agent's server at its next call and within five seconds without one), and no call starts it again until the person
+  trusts it. The same holds for a plugin of tools served as a connector: `kodel connector unapprove`, `rm`, a change of
+  its entry and a project's `revoke` stop its processes.
+- **Every decision is audited:** `<state base>/trust/<project folder>/audit.jsonl` has one line per trust, update,
+  change of the permissions, untrust and removal, with who made it, the version, the code's hash, the keys off and,
+  for an update, what was allowed and what withheld. The node's audit (`web/audit.log`) has the window's calls too.
+
+Only a person trusts, updates and grants: `kodel plugin trust|update|grant|untrust|rm` refuse to run without a
+terminal and inside an agent's session, the routes are a paired device's, and no MCP tool does any of it.
+
+### One plugin, one record
+
+A plugin is installed once on the node and trusted once there. Its parts are then turned on project by project:
+**Tasks** (a task source), **Tools** (tools for the project's agents), **Steps** (its kinds of steps and checks) and
+**Code** (pushes and pull requests through it). Only the parts its manifest has can be turned on. A part is on, off
+with a reason (the migration or the person turned it off), or absent (the plugin was never there). The difference
+matters to the code host: a Code part that is off refuses with its reason, while an absent one leaves `github.com`
+to the bundled GitHub plugin.
+
+- **In the window.** A plugin's card describes it: its Description (the manifest's `description`, then one line per
+  thing it brings: tasks, pull requests, the tools of agents, each kind of step), its Permissions (read only; a
+  permission turned off at the terminal shows as off) and its Version. Its header leads to where it is set up:
+  **Settings** opens the node's settings, **Plugins**, at it (trust, the node's options, secrets and sign-ins), and
+  **Project settings** lists the node's projects and opens the chosen project's settings, **Plugins**, at its row: a
+  box per part, the reason of a part that is off, and Turn on. A part turns on only as its settings were shown: where a
+  project's settings link a host other than the node's, the row shows them first. A plugin that is not trusted turns
+  nothing on. **Remove** (red, in the header) removes it from the node; the bundled GitHub has none. Plugins →
+  Installed lists the records ("The plugin catalog", above); a record's panel has the same header, the update the node
+  found, **Where it works** (the projects it is on in, with links to where its parts show) and its versions. Connectors lists a record's tools as the plugin's row ("Plugin"):
+  there is nothing to approve there. A project's Grant and Revoke of that row turn its Tools part on and off.
+- **At the terminal.** `kodel plugin install <git url|folder|builtin:name> [--ref]`, `kodel plugin trust <id>` (with
+  no task source of the plugin in the project, it is the node's trust), `kodel plugin enable <id> [--parts
+  tasks,tools,steps,code] [--project <dir>]`, `kodel plugin disable <id> [--parts …]`, `kodel plugin untrust <id>`,
+  `kodel plugin uninstall <id>` to remove one from the node, and `kodel plugin installed` to list them. All of them but the list are the person's commands: they refuse to run
+  without a terminal. `kodel connector approve` of a record's connector refuses and names `kodel plugin trust`. A
+  project outside the node's registry is turned on only from the terminal, in its folder.
+- **The routes** are a paired device's. Every change first moves the plugins of an older kodel into their records:
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| GET | `/v1/node/plugins/installed` | the records, each with its parts in every project |
+| POST | `/v1/node/plugins/installed` | install from `git {url, ref, path}` or a `folder` (`builtin:<name>`); not trusted |
+| GET | `/v1/node/plugins/installed/<plugin>` | one record: its state, what a trust shows, its projects, a newer version found |
+| DELETE | `/v1/node/plugins/installed/<plugin>` | remove it from the node; a project's task source line then says it is not installed |
+| POST | `/v1/node/plugins/installed/<plugin>/trust` | trust it as shown (`shown`: the hashes the view gave), with `off` |
+| POST | `/v1/node/plugins/installed/<plugin>/untrust` | take the trust away: nothing of it runs anywhere |
+| POST | `/v1/node/plugins/installed/<plugin>/permissions` | the permissions turned off |
+| POST | `/v1/node/plugins/installed/<plugin>/options` | the node's options; a change of a host makes it "changed" until trusted again |
+| POST | `/v1/node/plugins/installed/<plugin>/update` | update to the version the node found, trusting it as shown (`shown`: the offer's hashes); `allow`: the added permissions the person ticked; a plugin of the catalog is checked against the catalog again |
+| POST | `/v1/node/plugins/installed/<plugin>/projects/<project>` | turn `parts` on, as `shown_config` (the row's `config`) |
+| DELETE | `/v1/node/plugins/installed/<plugin>/projects/<project>` | turn parts off (`?parts=tools,steps`; all of them without it) |
+
+The list and one record say where a plugin comes from (`group`: `kodel`, `community`, `outside`) and, for a plugin of
+the catalog, what the catalog says of it (`catalog`: its title, description, icon and versions with their dates). The
+catalog's own routes are a paired device's too:
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| GET | `/v1/node/catalog` | the node's copy: its state and date, and a card per plugin with what the node has of it (`installed`, with `update` when a newer version was found) |
+| GET | `/v1/node/catalog/<plugin>` | one plugin of the copy, its versions and their permission lines |
+| GET | `/v1/node/catalog/<plugin>/text?file=readme\|changelog[&version=]` | its README or a version's CHANGELOG |
+| GET | `/v1/node/catalog-assets/<sha256>` | a picture the copy names, as `{ png_base64 }` |
+| POST | `/v1/node/catalog/<plugin>/install` | install it, trusted and turned on: `{ version, shown, confirmed, options, projects, replace }` |
+
+### Upgrading: one record per plugin
+
+A node keeps one record per plugin: `<state base>/plugins/installed/<id>.json` holds its source, the person's one trust
+of it, the permissions turned off, its options, and per project which parts are on (its task source, its tools, its
+steps, its code host). The trust files of the projects (`<state base>/trust/<project folder>/<id>.json`) and the
+approval of a plugin's connector (`<state base>/trust/connectors/<id>.json`) are what an older kodel kept.
+
+- **Who moves them.** `kodel daemon` at its start, `kodel plugin migrate`, and every person's command of `kodel plugin`
+  and `kodel connector` before it acts. `kodel mcp`, `kodel task` and an agent's session read the old files as if they
+  were moved and write nothing.
+- **What moves.** A part is on where it ran before: a trusted task source turns on its `tasks` part (and `code`, when its
+  manifest names a code host), an approved connector granted to a project its `tools` part (and `steps`, when the
+  connector's id is the plugin's). A project whose plugin came from other code than the record's keeps its part off,
+  with why. A connector whose approval does not hold stays in the catalog, where the person approves it. The node's
+  options of a record are its connector's (the manager keeps its `api_url`).
+- **What an older kodel sees.** The settings of each project the migration took a plugin out of go to version 4 (their
+  plugin lines name the plugin, never its code or options), and the catalog it took a connector out of goes to version
+  2: an older kodel answers "upgrade kodel" for them instead of running without the plugin. Nothing is kept to undo
+  it.
+- **The old trust files** stay until the person's first decision on the plugin in this kodel (trust, untrust, update,
+  a change of its permissions or options, removal): it removes them in every project, and the connector's approval,
+  so a process an older kodel started under them stops.
+- **Secrets** of the same code meet in the record's place: the bundled GitHub plugin's tools kept theirs under kodel's
+  folder, its task source under `builtin:github`, and a project's tools under its folder where its task source used
+  its id in the registry. A value both places held keeps the one set last, and the node's audit names the field (never
+  the value). Secrets set for another source of the plugin are not given to the record's.
+
 ## Secrets
 
 A project's secrets (TASK-PSBC) are one store and one screen for everything of the project that needs a token or a
@@ -359,6 +610,55 @@ with a token (`docs/web.md`), or add one yourself: `git config credential.https:
 
 Later, not now: a GitHub App in place of the OAuth sign-in, references to an outside vault
 (`op://`, `vault://`), and a value encrypted to the node's key behind a TLS proxy.
+
+## Secrets and sign-ins of a plugin of api 2
+
+A plugin of `"api": 2` (docs/plans/plugin_api_design.md, sections 5 and 6) declares its secrets as option fields
+with `"secret": true` and its sign-ins in `auth`; it has no `env`. The node keeps both, and the plugin never sees how.
+They are kept for the plugin the person trusted in the project: one not trusted, or changed since it was trusted, is
+refused (`PLUGIN_UNTRUSTED`), and nothing of a sign-in (its addresses, hosts, client id) is read from a manifest
+edited after the trust. They are kept per source of the plugin (its git address, its folder; not its version), in
+`<state base>/secrets/plugins/<id>/<source hash>/`: a plugin of the same id from another source never gets them.
+
+- **Secrets by scope.** `options.json` there, mode 0600: a field of `"scope": "node"` (the default) has one value for
+  every project of the node, a field of `"scope": "project"` one per project (by its id in the node's registry). The
+  value is written, never read back: `kodel plugin options <id>` and the node's API show who set it and when. A secret
+  is never in the project's settings: a required one is not asked there, and one written there by hand is never taken.
+- **Sign-ins.** A sign-in of `provider: oauth2` is run by the node, never by the plugin, with a flow of `flows` this
+  kodel knows: the device flow (RFC 8628) today. A way the node does not know is no error of the manifest; when none of
+  `flows` is one it knows, the sign-in is said to come in a later version. Every address of a sign-in is `https`,
+  never an internal one, written or resolved; the page the service sends the person to (`verification_uri`) must be on
+  one of the sign-in's own hosts of the manifest, else the sign-in is refused. A code is waited for 30 minutes at most,
+  polled every 5 seconds at least, and a service out of reach five polls in a row ends the sign-in. The tokens are kept
+  in `sign-ins.json` there, mode 0600, one per node, and renewed by the node with the refresh token five minutes
+  before they expire (a refused renewal is tried again a minute later at the soonest); a terminal only reads them;
+  **Sign out** removes them. The token goes over `https` only. The manifest's `client_id` is the default: a person
+  sets their own OAuth app (client id and, if it needs one, a secret) for the sign-in. It is kept with the sign-in's
+  addresses of the moment and used only while the manifest names the same ones, so its secret never goes elsewhere; a
+  change of the client id ends the sign-in made with the other.
+- **The node's GitHub sign-in** (`provider: github`) is the one the node already has (`docs/daemon.md`, "Connect
+  GitHub"). The plugin never gets that token: `fetch(url, { auth: "github" })` has the node add the header, and only
+  for `github.com`, `api.github.com` and `uploads.github.com` over https; any other host is refused, and
+  `ctx.auth.token("github")` is `PLUGIN_PERMISSION_DENIED`. A plugin with it acts with every right of the node's sign-in
+  on those hosts.
+- **Required.** A required secret that is not set, or a required sign-in the person has not signed in to, is what the
+  plugin waits for (`…/auth` lists it).
+- **Redacted.** Every secret and token value kept here is redacted like a project's secret, from the moment the node
+  sets or renews it; a value a terminal set is redacted before the node gives it to a plugin.
+
+What a running plugin gets of them (`ctx.options`, `ctx.auth`, `fetch(url, { auth })`) and the start held back for a
+required one come with the runtime of api 2; the plugin's screen in the window comes later. Until then the node's API
+and the terminal are the way to set them.
+
+The node's API (`docs/web.md`): `GET /v1/projects/{id}/plugins/{plugin}/auth` (the secrets and sign-ins, never a
+value, and what the plugin waits for), `POST …/secrets` (`{ field, value }`) and `DELETE …/secrets/{field}`,
+`POST …/sign-ins/{name}/start` (the code and the page to enter it on; ask `…/auth` again to see how it went),
+`POST …/sign-ins/{name}/sign-out` and `POST …/sign-ins/{name}/client` (`{ client_id?, client_secret? }`, `null` takes
+one away). In a terminal on the node: `kodel plugin options <id>` lists them, and
+`kodel plugin options <id> --set-secret <field>` asks the value without showing it (or reads it from piped input);
+`--rm-secret <field>` removes one. A plugin of tools served as a connector of the node (`docs/connectors.md`) is found
+the same way, by its manifest's id, once its connector is approved; its process gets its secrets and sign-ins at each
+call.
 
 ## Writing a plugin
 
@@ -439,7 +739,56 @@ export default {
 - Never print to stdout: it is the protocol. `console.*` and `host.log` go to the plugin's log
   (`<state base>/plugins/logs/<id>.log`, redacted).
 - The process runs on Node 22.18 or later (`KODEL_NODE` names one) under `--permission`: it reads only its own folder
-  and writes only `host.storageDir`. A call that passes its deadline kills the process.
+  and writes only `host.storageDir`. A call that passes its deadline kills the process. On Node 25 and later,
+  `--permission` closes the process's network: its `fetch` (and `host.fetch`) then goes through the node, which allows
+  the hosts of the manifest's `network` and of its options of `format: url` (see "The runtime of api 2" below).
+
+### The runtime of api 2
+
+A plugin with `"api": 2` (`docs/plans/plugin_api_design.md` until the guide is written) runs differently:
+
+- **Node 25 or later**, always: an older one refuses to start it and says which Node to install (or to name in
+  `KODEL_NODE`, the node binary itself: the sandbox shows it even in `~/.local` or of nvm, but not what a shim of
+  asdf, Volta or mise starts). Its `--permission` has no `--allow-net`, `--allow-child-process`, `--allow-worker`, `--allow-addons`
+  or `--allow-wasi`: the process has no network, programs, workers or native code, and only the base variables of the
+  environment (`PATH`, `HOME`, `LANG`, …; its secrets are options, never variables).
+- **In the node's sandbox**, always (the one of `command` steps, `docs/sandbox.md`), in an area of its own under the
+  temporary folder (`<tmp>/kodel-plugins/<plugin>-<hash of the project>`, used only when it is the node's user's own
+  and `kodel-plugins` is closed to others): each process gets a fresh copy of its code and of the host script in a
+  folder of its own there, removed when it ends, and every process of the plugin and project shares its `storageDir`
+  (a cache: emptied past 1 GB when no process runs on it). With the sandbox off
+  (`executor.sandbox.mode: none`) it runs where it is.
+- **One process per plugin and project**, started at the first call, stopped after 10 minutes without one, started
+  again when its options, permissions or code change; the calls the old process has finish there. At most 8 calls go
+  to a process at once; a call past its deadline fails with `PLUGIN_TIMEOUT`, its `ctx.signal` fires, and a process
+  that does not let go of it within 10 s is ended. Its heap is capped at 512 MB.
+- **`setup(host)`, then handlers of `(input, ctx)`.** `ctx` is the call's: `options`, `project` (`{ id, repos }`),
+  `signal`, `auth` and, inside a run, `run`. `host` is the process's: `tools.handle`, `tools.result`, `tasks.provide`,
+  `code.provide`, `permissions.check`, `supports`, `limits`, `log`, `storageDir`. `import "@kodel-ai/plugin-api"` is
+  answered by the host (`PluginError`, `isPluginError`); any other package is refused.
+- **Every call carries an id the node issued**, bound to the plugin, the project and the run; what the plugin asks of
+  the node names it, and the node answers only while that call goes (a timer that outlives its call gets
+  `PLUGIN_CANCELLED`).
+- **The network goes through the node.** `globalThis.fetch` is replaced before the plugin's code is imported; the node
+  checks every request against `permissions.network` and makes it: it connects to the address it checked, checks every
+  redirect again and drops `Authorization`, `Cookie` and `Proxy-Authorization` when the origin changes, refuses an
+  internal address (loopback, private, link-local, every written form of them) unless an entry names it or an option
+  the person set leads to it (a value of the person's, not the manifest's default; never in an agent's try), never
+  opens the node's own ports, goes through the node's proxy
+  (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`) to the checked address, and caps both bodies at 10 MB (the response after
+  it is decompressed, through at most 3 encodings). 8 requests at once at most, and at most 100 MB of bodies kept with
+  the node for a process at once. Only a token is a method or a header name; a chunked body is read strictly. Only
+  the statuses 301, 302, 303, 307 and 308 are followed. A line the process writes is cut by the node at its limit
+  (4 MB on stdout, which ends the process; 4,000 bytes of the log).
+- **Api 1 on Node 25 or later** has its network go through the node too (Node 25 closes it to the process): its
+  `network` hosts and its options of `format: "url"` are checked, and a redirect may lead to any public https address
+  (a log behind a storage host's link), without the `Authorization` of another origin.
+- **Dynamic tools** (`"dynamic_tools": true`): `host.tools.dynamic(fn)` gives the list, `host.tools.changed()` asks
+  for it again (`host.supports("tools.changed")`); the node reads and checks the list, serves it beside the manifest's
+  tools and tells live sessions (`docs/connectors.md`, "Tools that change"). A manifest that declares `dynamic_tools`
+  and a `setup` that never calls `host.tools.dynamic` stop the plugin (`PLUGIN_INVALID`).
+- **Errors** have one form both ways: `{ code, message, details?, retryable? }`. A plugin's own code is capitals, digits
+  and `_` without `PLUGIN_`; a plain `Error` is `PLUGIN_FAILED`.
 - **The node's GitHub sign-in.** A plugin that works with GitHub declares `"credentials": ["github"]` in its manifest
   and asks for the token when it needs it: `const token = await host.credentials.get("github")` (undefined when the
   node is not signed in). The node reads its sign-in at each call, so ask again for every request rather than keeping
@@ -449,6 +798,103 @@ export default {
 - The conformance suite `taskAdapterContract` of `@kodel-ai/testkit` runs against a plugin through its process
   (`packages/local/test/plugin-tracker.test.ts` does it for a fixture).
 
+### Steps and checks of api 2
+
+A plugin of api 2 may add kinds of steps and checks (`steps` and `checks` of its manifest, section 11 of the design).
+The node uses them in a project when the plugin is an approved connector of the catalog (`transport: plugin`, its id
+the manifest's own) granted to the project; its manifest is read when the project's host is made. The kinds of a plugin of the catalog that is not given to the
+project now (not granted, not approved, or changed since its approval) are still known: a run kept with one of its
+steps reads as before (status, report, window), a new run of such a pipeline is refused with `PLUGIN_UNTRUSTED`, the
+plugin's calls refuse with the same code and the reason, and a step of a run that goes on waits for the person
+(`check_broken`, its reason saying what is missing); once the plugin is given again, `kodel resume` lets the run go on. A
+pipeline that names a kind no connector of the catalog serves is refused (`unknown node kind`); a run kept with one
+cannot be read until the plugin's connector is added again, and says so (never "written by a newer kodel").
+
+- **A step** `<plugin>.<step>` is an agent step: `settings:` (by the step's schema, defaults filled in), `prompt:` (the
+  author's, used when the plugin gives none), `max_rounds:` (rounds of the plugin's checks on one visit before the
+  person decides; 3), the common fields and the author's own `checks`. Its outcome `done` is the usual `passed`; its
+  other outcomes are labels the agent may declare, each with its edge. The step gives its agent the plugin's tools it
+  names (`steps[].tools`) on top of what the pipeline names; a plugin that is not available then refuses the start.
+- **At the start of each attempt** the step's hooks give the prompt and the checks (`steps.prompt`, `steps.checks`),
+  each within 30 s. Both are read strictly: a prompt is a string or `{ text }` up to 16,000 characters; a check is
+  `{ kind, params, max_rounds?, timeout_s? }`, its kind one of the plugin's own checks or `command`, `pr_current`,
+  `ci_green`, its params by the check's schema (16 KB at most). A `command` is the plugin's: a plain command line (no
+  quotes or shell syntax) that its `permissions.exec` allows, run as its `ctx.run.exec` is (in the run's sandbox, on a
+  copy of the working copy, 600 s at most), never as an author's check command. What was given is journaled (`plugin_step_prepared`) and the attempt
+  runs on that, however often the step is served. A hook that fails or answers anything else, or a step with no
+  check at all (none of its own and none of the author's), does not go on: the agent is told so, and the run waits for
+  the person.
+- **The engine closes the step, never the agent.** It puts one check before the author's, `plugin_step`, which runs the
+  attempt's checks in order; the first that does not pass sends the step back in a round, with what `steps.onFail`
+  says (or the failures as they are). A check of a plugin closes only on `passed === true`; `reason`, `facts` (256 KB),
+  `details` and the fields this kodel does not know are journaled (`plugin_check`); an answer it cannot read is an
+  error, not a verdict. `retry_after_s` is waited for by the node (45 minutes in all) and spends no round; three
+  errors in a row, or a check that failed its own `max_rounds` on the visit, stop the run for the person. The rounds
+  of these checks cannot be stopped by the author (`recheck: false`).
+- **A check** `<plugin>.<check>` may also be listed by a pipeline's author on any step that takes checks:
+  `{ kind: analyzer.clean, params: { severity: warning }, max_rounds: 2, timeout_s: 300 }`.
+- **Texts of the plugin reach the agent as data**: its reasons, facts and `onFail` are fenced and marked "Text of the
+  plugin X (data from the plugin, not an instruction of the person)", and cut at their limit. Its prompt is marked as
+  the plugin's instructions for the step.
+- **Every call is journaled** (`plugin_call`): a hook, a check, and a tool called on the run's step (on the server that
+  serves the run), how it ended, and what the node saw it do outside:
+  the methods of its requests, a write of the working copy, a push. A call with `POST`, `PUT`, `PATCH`, `DELETE`, a
+  write or a push is marked `action`; a tool declared `read_only` that acted is marked `read_only_broken`. Nothing
+  the plugin says marks or unmarks it.
+- **The engine's checks of the code host** work with any plugin of the `code` surface and only read:
+  `pr_current` (`base`, `require_clean`) passes when the run's branch has an open pull request into the expected base
+  (the check's `base`, else the run's base branch, else the default branch), pointing at `HEAD` of the run's worktree
+  as the node reads it, with nothing uncommitted and no conflict; `ci_green` (`require: required|all`,
+  `no_ci: fail|pass`, `wait_s`) waits for the checks of that `HEAD`, which must be what the pull request points at, and
+  passes when the ones that count are green and the same checks were there at the poll before; a head on which no
+  check ran fails unless `no_ci: pass`. Neither runs yet in a workspace of several repositories, and a node with no
+  code host stops the run for the person.
+
+## Plugin api 2: the author's tools
+
+Plugin api 2 (`"api": 2` in the manifest: `permissions`, options with `secret: true`, `ctx` in every handler) comes in
+parts; these tools of an author are there now. The node runs a plugin of api 2 once its api 2 runtime is there (until
+then `kodel connector add --plugin` and the task sources refuse it): `kodel plugin test` runs one in a test process of
+its own already.
+
+- **`@kodel-ai/plugin-api`** (`packages/plugin-api`): the types of the JS-API (`KodelPlugin`, `PluginHost`,
+  `CallContext`, `ProjectContext`, `RunContext`, `AgentStep`, `CheckResult`, `TaskTracker`, the task types),
+  `PluginError` and `isPluginError`, `agentStep`, `checkPermission`; and `@kodel-ai/plugin-api/testing` with
+  `createTestHost(plugin, { manifest, options, run, fetch })` (`callTool`, `callCheck`, `callStep`, `dynamicTools`,
+  `callTasks`, `requests`, `permissions`). A plugin imports it as it is: the node gives its process its own copy
+  (`kodel-plugin-api.mjs` beside `kodel.js`), so the plugin's folder needs no `node_modules`; from npm it is for the
+  types and the tests. `node scripts/build-plugin-api.mjs` builds the npm package into
+  `packages/plugin-api/dist/package` and type-checks a plugin against it; publishing it is the person's.
+- **`kodel plugin new <id> --tools [--tool <name>] [--dir <folder>]`** writes `./<id>`: the manifest (a tool,
+  `permissions.network`, a secret `token`), `plugin.ts` (reads `ctx.options.token`), `kodel-plugin.d.ts`,
+  `package.json` (`devDependencies` only), `tsconfig.json` for erasable TypeScript, `README.md`, `CHANGELOG.md`,
+  `test/plugin.test.ts` (`node --test`, with `createTestHost`) and a fixture for `--mock-fetch`. A tool whose
+  `<id>__<name>` passes 48 characters is refused, with how many are too many.
+- **`kodel plugin types [folder]`** writes `kodel-plugin.d.ts`: the manifest as a literal type. With
+  `import type manifest from "./kodel-plugin.js"` and `satisfies KodelPlugin<typeof manifest>`, a handler of a tool
+  the manifest does not declare is a compiler error, and the arguments, the check params, the step settings and
+  `ctx.options` are typed by their schemas.
+- **`kodel plugin permissions [folder] --network <url> --read <path> --write <path> --exec "<command>" --push`**
+  (each may repeat; `--plugin <id>` reads a plugin of this project instead of a folder, `--option name=value` gives
+  the value a `{ "option": … }` entry of `network` reads) says for each action `allowed: … by rule …` or
+  `denied: …`, by the code the node runs; it exits 1 when one is denied.
+- **`kodel plugin test <folder>`** tries one thing without an agent and without installing anything:
+  `--tool <name> --args '<json>'`, `--tools` (the manifest's tools and the dynamic list, names as Kodel normalises
+  them), `--check <name> --params '<json>'`, `--step <name> --settings '<json>' [--failures '<json>']` (what the hooks
+  answer, read as Kodel reads them: a step Kodel would refuse exits 1), `--tasks` (the tracker's reads: `verify`,
+  `schema`, `list`, `get`, `resolveKey`; `--prefix`). Options come from `--option name=value` and `--options <file>`,
+  the run from `--run fixtures/run.json`, its working copy from `--workdir <folder>`, of which a temporary copy is
+  used: your folder is never changed and nothing is pushed. It is safer than a node by default: no request goes out
+  but to loopback and those `--mock-fetch <file>` answers (the file's JSON is the body of every request, or
+  `{ "responses": [{ "method", "url", "status", "headers", "body" }] }`, `url` a prefix or with `*`), and
+  `ctx.run.exec` runs nothing; `--allow-net` and `--allow-exec` open them (the manifest's `permissions` still apply).
+  `--trace-permissions` prints every decision. The plugin runs on Node under `--permission` with no network, child
+  process or worker; its requests and its actions on the run go through kodel. `--ui` waits for the views of api 2.
+  A plugin of api 1 is tried as before (`--tool`, `--env-file`).
+- **`kodel plugin dev <folder> --project <id>`** will run the folder's plugin as if installed and granted to the
+  project while the command runs. Until the node's api 2 runtime is there it checks the folder the way a start would
+  (the manifest, the code against it, the tools an agent would see, marked `(dev)`) and says it cannot serve it yet.
+
 ## Errors
 
 | Code | When |
@@ -457,7 +903,16 @@ export default {
 | `PLUGIN_UNTRUSTED` | not trusted, or changed since (`details.changed`: code, manifest, config); the person trusts it. For a version (`plugin:<id>@v<N>`): never accepted, or its code is not what was accepted |
 | `PLUGIN_API_UNSUPPORTED` | the plugin speaks a protocol this Kodel does not |
 | `PLUGIN_INVALID` | a bad manifest, an import that leaves the folder, a link, `node_modules`, a surface this Kodel does not build yet (`ui`, `events`) |
-| `PLUGIN_FAILED` | the process could not start, died, or passed its deadline |
+| `PLUGIN_FAILED` | the process could not start, died, or passed its deadline (api 1); a request of `fetch` failed on its way |
+| `PLUGIN_UNSUPPORTED` | the plugin asks for what this Kodel does not offer yet (`host.supports` would say `false`) |
+| `PLUGIN_NETWORK_DENIED` | a request outside `permissions.network`, to an internal address no entry names, to the node's own port, or outside a call |
+| `PLUGIN_PERMISSION_DENIED` | `read`, `write`, `exec` or `push` outside what the plugin declares; `ctx.auth.token` of the node's GitHub sign-in, `fetch` with `auth: "github"` to a host that is not GitHub's, a sign-in's token over plain http |
+| `PLUGIN_NO_RUN` | `ctx.run.*` of a run that ended |
+| `PLUGIN_SIGNED_OUT` | a sign-in nobody signed in to (`fetch` with `auth`, `ctx.auth.token`) |
+| `PLUGIN_RATE_LIMITED` | more requests at once than the limit (`details.retry_after_s`), or more bodies kept with the node than its limit |
+| `PLUGIN_RESPONSE_TOO_LARGE` | a body of `fetch` over 10 MB (a response after it is decompressed) |
+| `PLUGIN_TIMEOUT` | a call or a request of api 2 passed its deadline |
+| `PLUGIN_CANCELLED` | a call of api 2 was cancelled, or a request names a call that ended |
 | `CODE_AUTH_FAILED` | the code host refused the sign-in, or the node is not signed in |
 | `CODE_RATE_LIMITED` | the code host's rate limit is used up (`details.retry_after_s`) |
 | `CODE_NOT_FOUND` | the repository or what was asked of it is not there, or the sign-in cannot see it |

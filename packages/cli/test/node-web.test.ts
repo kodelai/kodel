@@ -27,6 +27,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { runCli } from "../src/cli";
 import type { ManagerNodeToken } from "../src/manager-node-server";
+import { nodeSettingsService } from "../src/settings-node";
 import type { GateDetail, Session } from "../src/tui/session";
 import type { CardSlot, TasksLoad } from "../src/tui/tasks-load";
 import type { AgentStream } from "../src/web/agent";
@@ -167,6 +168,35 @@ async function wordyApi(project: string, text: string, done: string[] = []): Pro
     sessions: async () => ({ sessions: [session("r_1", `run ${text}`)], proposals: 0 }),
     detail: async () => detail,
     diff: async () => ({ kind: "text", text: `@@ -1,1 +1,1 @@\n-a\n+${text}\n`, truncated: false }),
+    // The pull requests of the run (plugin api part 10): a title came from outside, and is redacted like the rest.
+    runViews: async () => [
+      {
+        plugin: "github",
+        id: "pr",
+        placement: "run.section",
+        title: "Pull requests",
+        block: "pull_request",
+        data: {
+          pull_requests: [
+            {
+              repo: "acme/app",
+              host: "github.com",
+              number: 7,
+              url: "https://github.com/acme/app/pull/7",
+              title: `pr ${text}`,
+              state: "open",
+              ci: {
+                state: "failing",
+                total: 1,
+                failing: [{ name: "test", required: true }],
+                pending: 0,
+              },
+              live: true,
+            },
+          ],
+        },
+      },
+    ],
     tasks: async () => tasks,
     task: async () => card,
     addTaskComment: async (key) => {
@@ -276,6 +306,7 @@ describe("jegn the node's /v1 API", () => {
         "/runs",
         "/runs/r_1",
         "/runs/r_1/diff?path=a.ts",
+        "/runs/r_1/views",
         "/tasks",
         "/tasks/T-1",
         "/runs/r_1/agent",
@@ -449,14 +480,11 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/managers/{manager}/interrupt device",
       "POST /v1/managers/{manager}/options device",
       "GET /v1/node/manager device",
-      "POST /v1/node/manager device",
       "POST /v1/managers/{manager}/stop device",
       "GET /v1/managers/{manager}/voice device",
       "GET /v1/voice device",
       "GET /v1/managers/{manager}/voice/talks device",
       "GET /v1/node/voice device",
-      "POST /v1/node/voice device",
-      "POST /v1/node/voice/{provider} device",
       "DELETE /v1/node/voice/{provider} device",
       "POST /v1/node/voice/{provider}/sample device",
       "POST /v1/node/voice/{provider}/models device",
@@ -469,11 +497,17 @@ describe("jegn the node's /v1 API", () => {
       "DELETE /v1/dictation/{recording} device",
       "GET /v1/engines device",
       "GET /v1/node/settings device",
-      "POST /v1/node/settings device",
       "GET /v1/node/github device",
       "POST /v1/node/github/connect device",
       "POST /v1/node/github/disconnect device",
       "GET /v1/node/github/repos device",
+      "GET /v1/node/sandbox device",
+      "GET /v1/node/registries device",
+      "POST /v1/node/registries device",
+      "DELETE /v1/node/registries/{host} device",
+      "GET /v1/node/engines/{engine}/login device",
+      "POST /v1/node/engines/{engine}/login device",
+      "DELETE /v1/node/engines/{engine}/login device",
       "GET /v1/node/update device",
       "POST /v1/node/update device",
       "POST /v1/projects/check device",
@@ -481,7 +515,8 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/projects device",
       "DELETE /v1/projects/{id} device",
       "GET /v1/projects/{id}/settings device",
-      "POST /v1/projects/{id}/settings device",
+      "POST /v1/projects/{id}/task-sources device",
+      "POST /v1/projects/{id}/serve-start device",
       "GET /v1/projects/{id}/plugins device",
       "POST /v1/projects/{id}/plugins device",
       "DELETE /v1/projects/{id}/plugins/{plugin} device",
@@ -489,6 +524,13 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/projects/{id}/plugins/{plugin}/options device",
       "POST /v1/projects/{id}/plugins/{plugin}/trust device",
       "POST /v1/projects/{id}/plugins/{plugin}/untrust device",
+      "POST /v1/projects/{id}/plugins/{plugin}/permissions device",
+      "GET /v1/projects/{id}/plugins/{plugin}/auth device",
+      "POST /v1/projects/{id}/plugins/{plugin}/secrets device",
+      "DELETE /v1/projects/{id}/plugins/{plugin}/secrets/{field} device",
+      "POST /v1/projects/{id}/plugins/{plugin}/sign-ins/{name}/start device",
+      "POST /v1/projects/{id}/plugins/{plugin}/sign-ins/{name}/sign-out device",
+      "POST /v1/projects/{id}/plugins/{plugin}/sign-ins/{name}/client device",
       "GET /v1/node/connectors device",
       "POST /v1/node/connectors device",
       "DELETE /v1/node/connectors/{connector} device",
@@ -497,6 +539,17 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/node/connectors/{connector}/unapprove device",
       "POST /v1/node/connectors/{connector}/manager device",
       "DELETE /v1/node/connectors/{connector}/manager device",
+      "GET /v1/node/plugins/installed device",
+      "POST /v1/node/plugins/installed device",
+      "GET /v1/node/plugins/installed/{plugin} device",
+      "DELETE /v1/node/plugins/installed/{plugin} device",
+      "POST /v1/node/plugins/installed/{plugin}/trust device",
+      "POST /v1/node/plugins/installed/{plugin}/untrust device",
+      "POST /v1/node/plugins/installed/{plugin}/permissions device",
+      "POST /v1/node/plugins/installed/{plugin}/options device",
+      "POST /v1/node/plugins/installed/{plugin}/update device",
+      "POST /v1/node/plugins/installed/{plugin}/projects/{project} device",
+      "DELETE /v1/node/plugins/installed/{plugin}/projects/{project} device",
       "GET /v1/node/plugins/proposals device",
       "DELETE /v1/node/plugins/proposals/{proposal} device",
       "GET /v1/node/plugins/dev device",
@@ -512,6 +565,11 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/node/plugins/dev/{plugin}/sessions/{session}/send device",
       "POST /v1/node/plugins/dev/{plugin}/sessions/{session}/interrupt device",
       "POST /v1/node/plugins/dev/{plugin}/sessions/{session}/stop device",
+      "GET /v1/node/catalog device",
+      "GET /v1/node/catalog/{plugin} device",
+      "GET /v1/node/catalog/{plugin}/text device",
+      "GET /v1/node/catalog-assets/{sha256} device",
+      "POST /v1/node/catalog/{plugin}/install device",
       "GET /v1/node/secrets device",
       "POST /v1/node/secrets device",
       "DELETE /v1/node/secrets/{name} device",
@@ -531,8 +589,10 @@ describe("jegn the node's /v1 API", () => {
       "GET /v1/projects/{id}/runs device",
       "GET /v1/projects/{id}/runs/{run} device",
       "GET /v1/projects/{id}/runs/{run}/diff device",
+      "GET /v1/projects/{id}/runs/{run}/views device",
       "GET /v1/projects/{id}/runs/{run}/feed device",
       "GET /v1/projects/{id}/runs/{run}/feed/events device",
+      "GET /v1/projects/{id}/runs/{run}/checks/{node}/{attempt}/{index}/output device",
       "GET /v1/projects/{id}/runs/{run}/ask device",
       "POST /v1/projects/{id}/runs/{run}/ask device",
       "POST /v1/projects/{id}/runs/{run}/comments device",
@@ -546,6 +606,13 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/projects/{id}/runs/{run}/cancel/check device",
       "POST /v1/projects/{id}/runs/{run}/cancel/decide device",
       "POST /v1/projects/{id}/runs/{run}/stop device",
+      "POST /v1/projects/{id}/runs/{run}/intervene device",
+      "POST /v1/projects/{id}/runs/{run}/override/check device",
+      "POST /v1/projects/{id}/runs/{run}/override device",
+      "POST /v1/projects/{id}/runs/{run}/rerun/check device",
+      "POST /v1/projects/{id}/runs/{run}/rerun device",
+      "POST /v1/projects/{id}/runs/{run}/skip/check device",
+      "POST /v1/projects/{id}/runs/{run}/skip device",
       "GET /v1/projects/{id}/runs/{run}/task/draft device",
       "POST /v1/projects/{id}/runs/{run}/task device",
       "GET /v1/projects/{id}/runs/{run}/agent device",
@@ -565,6 +632,14 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/projects/{id}/forwards/{forward}/share device",
       "POST /v1/projects/{id}/forwards/{forward}/unshare device",
       "GET /v1/projects/{id}/forwards/{forward}/tunnel device",
+      "GET /v1/projects/{id}/workspace-setups device",
+      "POST /v1/projects/{id}/workspace-setups device",
+      "POST /v1/projects/{id}/workspace-setups/try device",
+      "GET /v1/projects/{id}/workspace-setups/try/{try} device",
+      "DELETE /v1/projects/{id}/workspace-setups/try/{try} device",
+      "POST /v1/projects/{id}/workspace-setups/{setup} device",
+      "DELETE /v1/projects/{id}/workspace-setups/{setup} device",
+      "GET /v1/projects/{id}/workspaces/{ws}/setup-log device",
       "GET /v1/projects/{id}/workspaces device",
       "DELETE /v1/projects/{id}/workspaces/{ws} device",
       "GET /v1/projects/{id}/workspaces/{ws} device",
@@ -606,10 +681,15 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/projects/{id}/tasks/{key}/approve device",
       "POST /v1/projects/{id}/tasks/{key}/start device",
       "GET /v1/node/mcp-access device",
-      "POST /v1/node/mcp-access device",
       "POST /v1/node/mcp-tokens device",
       "POST /v1/node/mcp-tokens/{token} device",
       "DELETE /v1/node/mcp-tokens/{token} device",
+      "GET /v1/settings device",
+      "POST /v1/settings device",
+      "GET /v1/settings/proposals device",
+      "GET /v1/settings/proposals/{proposal} device",
+      "POST /v1/settings/proposals/{proposal}/accept device",
+      "POST /v1/settings/proposals/{proposal}/discard device",
       "POST /v1/node/mcp token",
       "GET /v1/node/mcp token",
       "DELETE /v1/node/mcp token",
@@ -834,6 +914,7 @@ async function node(
     port: 0,
     mcp,
     ...(managerMcp === undefined ? {} : { managerMcp }),
+    settings: nodeSettingsService({ base: dir, mcpFlag: mcp }),
     pollMs: 30,
     keepAliveMs: 60_000,
     assets: ASSETS,
@@ -1253,15 +1334,19 @@ describe("jegn the node's web server on a socket", () => {
         const endpoint = `${base}/v1/node/mcp`;
         // Off (no --mcp, never switched): not found, a token or not.
         expect((await post(endpoint, { authorization: `Bearer ${full}` })).status).toBe(404);
-        // The person switches it on from the window.
-        const on = await fetch(`${base}/v1/node/mcp-access`, {
+        // The person switches it on from the window (TASK-9W9E: a setting of the node like any other).
+        const on = await fetch(`${base}/v1/settings`, {
           method: "POST",
           headers: { cookie: n.cookie, "content-type": "application/json", origin: base },
-          body: JSON.stringify({ enabled: true }),
+          body: JSON.stringify({
+            scope: "node",
+            values: [{ setting: "node.mcp.enabled", from: false, to: true }],
+          }),
         });
         expect(on.status).toBe(200);
+        const access = await fetch(`${base}/v1/node/mcp-access`, { headers: { cookie: n.cookie } });
         expect(
-          ((await on.json()) as { access: { enabled: boolean; url: string } }).access,
+          ((await access.json()) as { access: { enabled: boolean; url: string } }).access,
         ).toMatchObject({
           enabled: true,
           url: endpoint,
@@ -1297,10 +1382,13 @@ describe("jegn the node's web server on a socket", () => {
           ).toBe(401);
         }
         // Off again: the endpoint is gone at the next call.
-        await fetch(`${base}/v1/node/mcp-access`, {
+        await fetch(`${base}/v1/settings`, {
           method: "POST",
           headers: { cookie: n.cookie, "content-type": "application/json", origin: base },
-          body: JSON.stringify({ enabled: false }),
+          body: JSON.stringify({
+            scope: "node",
+            values: [{ setting: "node.mcp.enabled", from: true, to: false }],
+          }),
         });
         expect((await post(endpoint, { authorization: `Bearer ${full}` })).status).toBe(404);
       } finally {

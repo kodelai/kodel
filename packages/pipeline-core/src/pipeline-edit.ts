@@ -271,7 +271,7 @@ function applyOne(
     const last = itemEnd(text, item, r);
     const block =
       edit.op === "add_step"
-        ? newStep(text, r, slug, edit.kind)
+        ? newStep(text, r, slug, edit.kind, isMap(item) ? field(item, "stage") : undefined)
         : copiedStep(text, item, r[0], last, slug);
     const end = last;
     const spaced = text.slice(end).startsWith("\n") || text.slice(end).startsWith("\r\n");
@@ -346,11 +346,19 @@ function freeSlug(base: string, taken: Set<string | undefined>): string {
 }
 
 /** A new step's lines, at the indentation of the step at `r`. */
-function newStep(text: string, r: [number, number, number], slug: string, kind: string): string {
+/** A new step's lines; in a pipeline with stages it is in the stage of the step it comes after (F2). */
+function newStep(
+  text: string,
+  r: [number, number, number],
+  slug: string,
+  kind: string,
+  stage: string | undefined,
+): string {
   const dash = " ".repeat(Math.max(0, columnOf(text, r[0]) - 2));
-  return stepOf(slug, kind)
-    .map(([k, v], i) => `${dash}${i === 0 ? "- " : "  "}${k}: ${inline(v)}\n`)
-    .join("");
+  const pairs = stepOf(slug, kind);
+  const lines: [string, string][] =
+    stage === undefined ? pairs : [...pairs.slice(0, 1), ["stage", stage], ...pairs.slice(1)];
+  return lines.map(([k, v], i) => `${dash}${i === 0 ? "- " : "  "}${k}: ${inline(v)}\n`).join("");
 }
 
 /**
@@ -364,6 +372,42 @@ function itemEnd(text: string, item: unknown, r: [number, number, number]): numb
     if (at !== undefined) return endOfLine(text, at);
   }
   return endOfLine(text, r[1]);
+}
+
+/** A step of a pipeline as the text has it: what `pipeline_resolve` lists, and the lines of the step itself. */
+export interface PipelineStepText {
+  slug: string;
+  kind?: string;
+  name?: string;
+  /** The step's lines as written, comments included; the step laid out anew when it is in a flow list. */
+  text: string;
+}
+
+/** The steps of a pipeline's text, each with its own lines. Throws `INVALID_ARGUMENTS` for text that is not a pipeline. */
+export function pipelineStepTexts(text: string): PipelineStepText[] {
+  const doc = parsed(text);
+  const nodes = doc.get("nodes", true);
+  if (!isSeq(nodes)) return [];
+  const steps: PipelineStepText[] = [];
+  for (const item of nodes.items) {
+    if (!isMap(item)) continue;
+    const slug = item.get("slug");
+    if (typeof slug !== "string") continue;
+    const kind = item.get("kind");
+    const name = item.get("name");
+    const r = range(item);
+    const own =
+      nodes.flow || !r
+        ? stringify(item.toJSON(), { lineWidth: 0 })
+        : text.slice(lineStart(text, r[0]), itemEnd(text, item, r));
+    steps.push({
+      slug,
+      ...(typeof kind === "string" ? { kind } : {}),
+      ...(typeof name === "string" ? { name } : {}),
+      text: own.endsWith("\n") ? own : `${own}\n`,
+    });
+  }
+  return steps;
 }
 
 /** The lines of the step from `start` to `end` as they are written, its slug changed. */

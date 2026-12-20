@@ -4,10 +4,16 @@
  * channel for the calls. A connector is served only when it is in the catalog, approved as it stands, granted to the
  * scope, and its secrets are set; then only the tools the person approved whose definition the server still gives
  * the same way (a changed tool is not served until the person approves it again).
+ *
+ * The tools of a plugin with one record (TASK-Y5R7, task 6) are served under the record's connector name: trusted
+ * with the plugin (no approval of their own), turned on in a project by its `tools` part with the part's masks, for
+ * the manager by its grant of that name; the record's masks hold everywhere. Its code is read again and checked
+ * against the record before it is served.
  */
 import {
   type CallOptions,
   type CatalogEntry,
+  CONNECTOR_APPROVAL_VERSION,
   type ConnectorApproval,
   type ConnectorChannel,
   type ConnectorFacts,
@@ -18,14 +24,34 @@ import {
   type ConnectorTool,
   DEFAULT_CONNECTOR_TIMEOUT_S,
   diffTools,
-  engineToolNameProblem,
   filterTools,
   KodelError,
   type ProcessSandbox,
+  servedToolNameProblem,
+  toolSourceKindOf,
 } from "@kodel-ai/pipeline-core";
+import { effectiveOptions, type PluginRecord } from "@kodel-ai/pipeline-core/plugins";
+import { type DynamicToolsKeeper, dynamicTools } from "../plugins/dynamic-tools";
+import { InstalledPlugins } from "../plugins/installed-store";
+import {
+  type RecordCode,
+  recordCode,
+  recordFolder,
+  recordProjectKey,
+  recordSourceKey,
+  recordStamp,
+} from "../plugins/record-code";
+import type { PluginRunResolver } from "../plugins/run-context";
 import type { ProjectSecrets } from "../project-secrets";
 import { connectMcp, type McpConnection, scrubSecrets } from "./client";
-import { connectToolsPlugin, inspectToolsPlugin, pluginTools } from "./plugin";
+import {
+  connectToolsPlugin,
+  dynamicConnectorTools,
+  inspectToolsPlugin,
+  pluginConfigHash,
+  pluginTools,
+} from "./plugin";
+import { recordConnectors } from "./records";
 import type { ConnectorStore } from "./store";
 
 export interface LocalConnectorSourceInput {
@@ -40,7 +66,18 @@ export interface LocalConnectorSourceInput {
   connect?: typeof connectMcp;
   /** The node's sandbox a stdio connector starts in (TASK-M4CA); absent: none. */
   sandbox?: () => ProcessSandbox;
+  /** The dynamic tool lists of the plugins' processes (part 8); the module's own by default. */
+  dynamic?: DynamicToolsKeeper;
+  /** The run of a plugin's call made on a run's step (its `ctx.run`); absent where no run is served. */
+  pluginRuns?: PluginRunResolver;
 }
+
+/** How long a plugin that could not give its first dynamic list is left before it is started again to ask. */
+const DYNAMIC_RETRY_MS = 60_000;
+
+/** The process key of a scope: a project's id, or `@manager` (no project id starts with `@`). */
+const processProject = (scope: ConnectorScope): string =>
+  scope.kind === "project" ? scope.project : "@manager";
 
 /** The tools of an approval the entry's own masks let through and an engine can name. */
 export function servedTools(
@@ -54,15 +91,178 @@ export function servedTools(
       entry.tools?.allow,
     ),
   );
+  const kind = toolSourceKindOf(entry.transport.kind);
   return approval.tools.filter(
-    (t) => allowed.has(t.name) && engineToolNameProblem(id, t.name) === undefined,
+    (t) => allowed.has(t.name) && servedToolNameProblem(kind, id, t.name) === undefined,
   );
+}
+
+/** A connector as one scope has it now. */
+interface Item {
+  entry: CatalogEntry;
+  /** What the person trusted of it: the approval, or the trust of its plugin's record; undefined for none. */
+  approval: ConnectorApproval | undefined;
+  /** Whether that holds for the entry and its code as they are now. */
+  fits: boolean;
+  /** Served from a plugin's record: its code as checked, or why it does not hold in this scope. */
+  record?: { record: PluginRecord; code: RecordCode };
 }
 
 export class LocalConnectorSource implements ConnectorSource {
   readonly kind = "local";
+  /** Whether the plugin an approval pins declares `dynamic_tools`, by the approval's config hash (it pins the manifest). */
+  private readonly dynamicByConfig = new Map<string, boolean>();
+  /** When a plugin last failed to give a first list, by process key: it is not started again for every call. */
+  private readonly dynamicFailedAt = new Map<string, number>();
 
   constructor(private readonly input: LocalConnectorSourceInput) {}
+
+  private get keeper(): DynamicToolsKeeper {
+    return this.input.dynamic ?? dynamicTools;
+  }
+
+  private get base(): string {
+    return this.input.store.base;
+  }
+
+  /** The connectors of the catalog and of the records, by name: a record's name hides a catalog entry of it. */
+  private async names(): Promise<{
+    catalog: Record<string, CatalogEntry>;
+    records: Map<string, PluginRecord>;
+  }> {
+    const catalog = { ...(await this.input.store.readCatalog()).connectors };
+    const records = await recordConnectors(this.base);
+    for (const name of records.keys()) delete catalog[name];
+    return { catalog, records };
+  }
+
+  private async itemOf(
+    id: string,
+    scope: ConnectorScope,
+    names?: Awaited<ReturnType<LocalConnectorSource["names"]>>,
+  ): Promise<Item | undefined> {
+    const { catalog, records } = names ?? (await this.names());
+    const record = records.get(id);
+    if (record !== undefined) return this.recordItem(id, record, scope);
+    const entry = catalog[id];
+    if (entry === undefined) return undefined;
+    const approval = await this.input.store.readApproval(id).catch(() => undefined);
+    return { entry, approval, fits: await this.input.store.fits(id, entry, approval) };
+  }
+
+  /** A record's tools as the scope has them: its part in the project (none for the manager), its code checked. */
+  private async recordItem(id: string, record: PluginRecord, scope: ConnectorScope): Promise<Item> {
+    const at =
+      scope.kind === "project" ? { project: scope.project, part: "tools" as const } : undefined;
+    const code = await recordCode(this.base, record, at);
+    const source = record.source.from;
+    const transportFrom =
+      source.startsWith("builtin:") || source.startsWith("plugin:")
+        ? source
+        : recordFolder(this.base, record);
+    const c = record.connector;
+    const entry: CatalogEntry = {
+      transport: {
+        kind: "plugin",
+        from: transportFrom,
+        options: at === undefined ? (record.options ?? {}) : effectiveOptions(record, at.project),
+      },
+      ...(c?.title === undefined ? {} : { title: c.title }),
+      ...(c?.timeout_s === undefined ? {} : { timeout_s: c.timeout_s }),
+      ...(c?.log === undefined ? {} : { log: c.log }),
+      ...(c?.allow === undefined ? {} : { tools: { allow: c.allow } }),
+    };
+    if (!code.ok) return { entry, approval: undefined, fits: false, record: { record, code } };
+    const approval: ConnectorApproval = {
+      v: CONNECTOR_APPROVAL_VERSION,
+      connector: id,
+      config: pluginConfigHash(entry, code.inspected),
+      transport: entry.transport,
+      tools: pluginTools(code.inspected.manifest),
+      approved_at: record.trust?.trusted_at ?? new Date(0).toISOString(),
+      via: record.trust?.via ?? { kind: "local" },
+    };
+    return { entry, approval, fits: true, record: { record, code } };
+  }
+
+  /** The grants of a scope: a record's name is turned on in a project by its `tools` part, never by a grant. */
+  private async grantsOf(
+    scope: ConnectorScope,
+    records: Map<string, PluginRecord>,
+  ): Promise<Readonly<Record<string, ConnectorGrant>>> {
+    const grants = { ...(await this.input.grants(scope)) };
+    if (scope.kind !== "project") return grants;
+    for (const [name, record] of records) {
+      delete grants[name];
+      const part = record.projects[scope.project]?.parts.tools;
+      if (part?.on === true) grants[name] = part.allow === undefined ? {} : { tools: part.allow };
+    }
+    return grants;
+  }
+
+  /** Whether a plugin connector, as approved, gives dynamic tools. */
+  private async isDynamic(id: string, item: Item, approval: ConnectorApproval): Promise<boolean> {
+    if (item.entry.transport.kind !== "plugin") return false;
+    const code = item.record?.code;
+    if (code?.ok === true) {
+      return code.inspected.manifest.api === 2 && code.inspected.manifest.dynamic_tools === true;
+    }
+    const known = this.dynamicByConfig.get(approval.config);
+    if (known !== undefined) return known;
+    const inspected = await inspectToolsPlugin(id, item.entry.transport, this.base).catch(
+      () => undefined,
+    );
+    // A plugin that cannot be read is taken as not dynamic for this approval (not read again at every call).
+    if (inspected === undefined) {
+      this.dynamicByConfig.set(approval.config, false);
+      return false;
+    }
+    const dynamic = inspected.manifest.api === 2 && inspected.manifest.dynamic_tools === true;
+    this.dynamicByConfig.set(approval.config, dynamic);
+    return dynamic;
+  }
+
+  /** The secrets an item reads, by name: a record's plugin's variables, else the entry's. */
+  private async secretNames(id: string, item: Item): Promise<string[]> {
+    const code = item.record?.code;
+    if (code?.ok === true) return [...code.inspected.manifest.env].sort();
+    return this.input.store.secretNames(id, item.entry);
+  }
+
+  /**
+   * The dynamic tools of a ready plugin connector for a scope, as the entry's own masks let them through: the list the
+   * node keeps, or, when it has none yet and `start` (never for the facts, which every call reads), the list its
+   * process gives now, which starts it. None when it cannot start.
+   */
+  private async dynamicToolsOf(
+    id: string,
+    item: Item,
+    scope: ConnectorScope,
+    values: Record<string, string>,
+    start: boolean,
+  ): Promise<ConnectorTool[]> {
+    const key = { plugin: id, project: processProject(scope) };
+    let list = this.keeper.current(key);
+    if (list === undefined && !start) return [];
+    const failedKey = `${key.plugin}\u0000${key.project}`;
+    const failed = this.dynamicFailedAt.get(failedKey);
+    if (list === undefined && (failed === undefined || Date.now() - failed > DYNAMIC_RETRY_MS)) {
+      const connection = await this.connection(id, item, scope, values).catch(() => undefined);
+      await connection?.listTools().catch(() => undefined);
+      await connection?.close().catch(() => undefined);
+      list = this.keeper.current(key);
+      if (list === undefined) this.dynamicFailedAt.set(failedKey, Date.now());
+      else this.dynamicFailedAt.delete(failedKey);
+    }
+    const tools = dynamicConnectorTools(list?.tools ?? []);
+    const allowed = new Set(
+      filterTools(
+        tools.map((t) => t.name),
+        item.entry.tools?.allow,
+      ),
+    );
+    return tools.filter((t) => allowed.has(t.name));
+  }
 
   private async secretValues(
     scope: ConnectorScope,
@@ -80,24 +280,32 @@ export class LocalConnectorSource implements ConnectorSource {
 
   private async factsOf(
     id: string,
-    entry: CatalogEntry,
+    item: Item,
     scope: ConnectorScope,
     grants: Readonly<Record<string, ConnectorGrant>>,
   ): Promise<ConnectorFacts> {
     const grant = grants[id];
     const granted = grant === undefined ? undefined : (grant.tools ?? "all");
-    const approval = await this.input.store.readApproval(id).catch(() => undefined);
-    if (!(await this.input.store.fits(id, entry, approval)) || approval === undefined) {
+    const approval = item.approval;
+    if (!item.fits || approval === undefined) {
+      const code = item.record?.code;
       return {
         id,
         state: "untrusted",
         tools: [],
         grant: granted,
-        detail: `the person approves it: kodel connector approve ${id}`,
+        detail:
+          code !== undefined && !code.ok
+            ? code.reason
+            : `the person approves it: kodel connector approve ${id}`,
       };
     }
-    const tools = servedTools(id, entry, approval).map((t) => t.name);
-    const names = await this.input.store.secretNames(id, entry);
+    const served = servedTools(id, item.entry, approval);
+    const tools = served.map((t) => t.name);
+    const kind = toolSourceKindOf(item.entry.transport.kind);
+    const explicit = served.filter((t) => t.explicit === true).map((t) => t.name);
+    const more = { kind, ...(explicit.length === 0 ? {} : { explicit }) };
+    const names = await this.secretNames(id, item);
     const values = await this.secretValues(scope, names);
     const missing = names.filter((n) => values[n] === undefined);
     if (missing.length > 0) {
@@ -107,22 +315,34 @@ export class LocalConnectorSource implements ConnectorSource {
         tools,
         grant: granted,
         detail: `not set: ${missing.join(", ")} (kodel secret set ${missing[0]})`,
+        ...more,
       };
     }
-    return { id, state: "ready", tools, grant: granted };
+    // Dynamic tools (part 8) are not approved one by one: trusting the plugin agreed to them. A scope it is not granted
+    // to never starts it to list them.
+    if (await this.isDynamic(id, item, approval)) {
+      if (granted !== undefined) {
+        for (const t of await this.dynamicToolsOf(id, item, scope, values, false))
+          if (!tools.includes(t.name)) tools.push(t.name);
+      }
+      return { id, state: "ready", tools, grant: granted, ...more, dynamic: true };
+    }
+    return { id, state: "ready", tools, grant: granted, ...more };
   }
 
   async list(scope: ConnectorScope, _o: CallOptions): Promise<ConnectorInfo[]> {
-    const catalog = await this.input.store.readCatalog();
-    const grants = await this.input.grants(scope);
+    const names = await this.names();
+    const grants = await this.grantsOf(scope, names.records);
     const out: ConnectorInfo[] = [];
-    for (const [id, entry] of Object.entries(catalog.connectors)) {
+    for (const id of [...Object.keys(names.catalog), ...names.records.keys()]) {
+      const item = await this.itemOf(id, scope, names);
+      if (item === undefined) continue;
       out.push({
         id,
-        ...(entry.title === undefined ? {} : { title: entry.title }),
-        transport: entry.transport.kind,
+        ...(item.entry.title === undefined ? {} : { title: item.entry.title }),
+        transport: item.entry.transport.kind,
         source: this.kind,
-        facts: await this.factsOf(id, entry, scope, grants),
+        facts: await this.factsOf(id, item, scope, grants),
       });
     }
     return out;
@@ -133,35 +353,42 @@ export class LocalConnectorSource implements ConnectorSource {
     scope: ConnectorScope,
     _o: CallOptions,
   ): Promise<ConnectorFacts[]> {
-    const catalog = await this.input.store.readCatalog();
-    const grants = await this.input.grants(scope);
+    const names = await this.names();
+    const grants = await this.grantsOf(scope, names.records);
     const out: ConnectorFacts[] = [];
     for (const id of ids) {
-      const entry = catalog.connectors[id];
-      if (entry !== undefined) out.push(await this.factsOf(id, entry, scope, grants));
+      const item = await this.itemOf(id, scope, names);
+      if (item !== undefined) out.push(await this.factsOf(id, item, scope, grants));
     }
     return out;
   }
 
-  async tools(id: string, scope: ConnectorScope, _o: CallOptions): Promise<ConnectorTool[]> {
-    const entry = (await this.input.store.readCatalog()).connectors[id];
-    const approval = await this.input.store.readApproval(id).catch(() => undefined);
-    if (
-      entry === undefined ||
-      approval === undefined ||
-      !(await this.input.store.fits(id, entry, approval))
-    ) {
-      return [];
-    }
-    const grant = (await this.input.grants(scope))[id];
+  async tools(id: string, scope: ConnectorScope, o: CallOptions): Promise<ConnectorTool[]> {
+    const names = await this.names();
+    const item = await this.itemOf(id, scope, names);
+    const approval = item?.approval;
+    if (item === undefined || approval === undefined || !item.fits) return [];
+    const grant = (await this.grantsOf(scope, names.records))[id];
     if (grant === undefined) return [];
-    const names = new Set(
+    const names2 = new Set(
       filterTools(
-        servedTools(id, entry, approval).map((t) => t.name),
+        servedTools(id, item.entry, approval).map((t) => t.name),
         grant.tools,
       ),
     );
-    return approval.tools.filter((t) => names.has(t.name));
+    const approved = approval.tools.filter((t) => names2.has(t.name));
+    if (!(await this.isDynamic(id, item, approval))) return approved;
+    const [facts] = await this.facts([id], scope, o);
+    if (facts?.state !== "ready") return approved;
+    const values = await this.secretValues(scope, await this.secretNames(id, item));
+    const dynamic = await this.dynamicToolsOf(id, item, scope, values, true);
+    const granted = new Set(
+      filterTools(
+        dynamic.map((t) => t.name),
+        grant.tools,
+      ),
+    );
+    return [...approved, ...dynamic.filter((t) => granted.has(t.name) && !names2.has(t.name))];
   }
 
   /**
@@ -169,9 +396,9 @@ export class LocalConnectorSource implements ConnectorSource {
    * tools it serves are those of `tools` whose definition the server gives now as it did at the approval.
    */
   async open(id: string, scope: ConnectorScope, o: CallOptions): Promise<ConnectorChannel> {
-    const entry = (await this.input.store.readCatalog()).connectors[id];
+    const item = await this.itemOf(id, scope);
     const [facts] = await this.facts([id], scope, o);
-    if (entry === undefined || facts === undefined) {
+    if (item === undefined || facts === undefined) {
       throw new KodelError(
         "CONNECTOR_UNAVAILABLE",
         `connector "${id}" is not in the node's catalog`,
@@ -185,9 +412,23 @@ export class LocalConnectorSource implements ConnectorSource {
         `connector "${id}" ${why}${facts.detail === undefined ? "" : ` (${facts.detail})`}`,
       );
     }
+    const entry = item.entry;
+    const approval = item.approval;
     const allowed = await this.tools(id, scope, o);
-    const values = await this.secretValues(scope, await this.input.store.secretNames(id, entry));
-    const connection = await this.connection(id, entry, scope, values);
+    const values = await this.secretValues(scope, await this.secretNames(id, item));
+    const connection = await this.connection(id, item, scope, values);
+    // A dynamic tool is served while the plugin's current list has it and the entry's masks and the grant let it
+    // through; which of the approved tools are served is settled here, once.
+    const grant = facts.grant;
+    const dynamicNow =
+      approval !== undefined &&
+      connection.servesNow !== undefined &&
+      (await this.isDynamic(id, item, approval))
+        ? (tool: string) =>
+            connection.servesNow?.(tool) === true &&
+            filterTools([tool], entry.tools?.allow).length === 1 &&
+            filterTools([tool], grant === "all" ? undefined : grant).length === 1
+        : undefined;
     let served: Set<string>;
     try {
       const live = await connection.listTools(o.signal);
@@ -205,7 +446,9 @@ export class LocalConnectorSource implements ConnectorSource {
     return channelOf(
       id,
       connection,
-      served,
+      dynamicNow === undefined
+        ? served
+        : { has: (tool: string) => served.has(tool) || dynamicNow(tool) },
       (entry.timeout_s ?? DEFAULT_CONNECTOR_TIMEOUT_S) * 1000,
       values,
     );
@@ -214,22 +457,63 @@ export class LocalConnectorSource implements ConnectorSource {
   /** A connection to the connector: a plugin's process, or an MCP server reached over HTTP or started over stdio. */
   private async connection(
     id: string,
-    entry: CatalogEntry,
+    item: Item,
     scope: ConnectorScope,
     values: Record<string, string>,
   ): Promise<McpConnection> {
+    const entry = item.entry;
     if (entry.transport.kind === "plugin") {
+      const shared = {
+        id,
+        entry,
+        dynamic: this.keeper,
+        base: this.base,
+        secrets: async (names: readonly string[]) => this.secretValues(scope, names),
+        // No project id starts with "@": the manager never shares a project's process.
+        project: processProject(scope),
+        ...(this.input.sandbox === undefined ? {} : { sandbox: this.input.sandbox }),
+        ...(this.input.env === undefined ? {} : { env: this.input.env }),
+        ...(this.input.pluginRuns === undefined ? {} : { runs: this.input.pluginRuns }),
+      };
+      const code = item.record?.code;
+      if (code !== undefined) {
+        if (!code.ok || item.approval === undefined) {
+          throw new KodelError(
+            "CONNECTOR_UNAVAILABLE",
+            `connector "${id}": ${code.ok ? "not trusted" : code.reason}`,
+          );
+        }
+        const record = code.record;
+        const at =
+          scope.kind === "project" ? { project: scope.project, part: "tools" as const } : undefined;
+        const stamp = recordStamp(record, at);
+        const installed = new InstalledPlugins(this.base);
+        return connectToolsPlugin({
+          ...shared,
+          approved: item.approval.config,
+          // Taking the trust away, turning the part off or changing the record stops its process at once.
+          stillApproved: async () => {
+            const now = await installed.read(record.plugin).catch(() => undefined);
+            return now !== undefined && recordStamp(now, at) === stamp;
+          },
+          record: {
+            plugin: record.plugin,
+            off: code.off,
+            source: recordSourceKey(record),
+            project: at === undefined ? "@manager" : await recordProjectKey(this.base, at.project),
+          },
+        });
+      }
       const approval = await this.input.store.readApproval(id).catch(() => undefined);
       if (approval === undefined) {
         throw new KodelError("CONNECTOR_UNAVAILABLE", `connector "${id}" is not approved`);
       }
       return connectToolsPlugin({
-        id,
-        entry,
-        base: this.input.store.base,
+        ...shared,
         approved: approval.config,
-        secrets: async (names) => this.secretValues(scope, names),
-        ...(this.input.env === undefined ? {} : { env: this.input.env }),
+        // Taking the approval away (or removing the connector) stops its process at once (part 4).
+        stillApproved: async () =>
+          (await this.input.store.readApproval(id))?.config === approval.config,
       });
     }
     return (this.input.connect ?? connectMcp)({
@@ -244,20 +528,25 @@ export class LocalConnectorSource implements ConnectorSource {
 
   /** For the person's `approve` and `doctor`: connect with the scope's secrets (granted or not) and list the tools as they are. */
   async probe(id: string, scope: ConnectorScope, o: CallOptions): Promise<ConnectorTool[]> {
-    const entry = (await this.input.store.readCatalog()).connectors[id];
-    if (entry === undefined) {
+    const item = await this.itemOf(id, scope);
+    if (item === undefined) {
       throw new KodelError(
         "INVALID_ARGUMENTS",
         `no connector "${id}" in the catalog (kodel connector ls)`,
       );
     }
+    const entry = item.entry;
     // A plugin's tools are its manifest's: nothing of it runs to list them.
     if (entry.transport.kind === "plugin") {
-      return pluginTools(
-        (await inspectToolsPlugin(id, entry.transport, this.input.store.base)).manifest,
-      );
+      const code = item.record?.code;
+      if (code !== undefined) {
+        if (!code.ok)
+          throw new KodelError("CONNECTOR_UNAVAILABLE", `connector "${id}": ${code.reason}`);
+        return pluginTools(code.inspected.manifest);
+      }
+      return pluginTools((await inspectToolsPlugin(id, entry.transport, this.base)).manifest);
     }
-    const names = await this.input.store.secretNames(id, entry);
+    const names = await this.secretNames(id, item);
     const values = await this.secretValues(scope, names);
     const missing = names.filter((n) => values[n] === undefined);
     if (missing.length > 0) {
@@ -266,7 +555,7 @@ export class LocalConnectorSource implements ConnectorSource {
         `connector "${id}" needs secrets that are not set: ${missing.join(", ")} (kodel secret set ${missing[0]})`,
       );
     }
-    const connection = await this.connection(id, entry, scope, values);
+    const connection = await this.connection(id, item, scope, values);
     try {
       return await connection.listTools(o.signal);
     } finally {
@@ -278,7 +567,7 @@ export class LocalConnectorSource implements ConnectorSource {
 function channelOf(
   id: string,
   connection: McpConnection,
-  served: ReadonlySet<string>,
+  served: { has(tool: string): boolean },
   timeoutMs: number,
   secrets: Readonly<Record<string, string>>,
 ): ConnectorChannel {
@@ -292,7 +581,11 @@ function channelOf(
           { connector: id, tool },
         );
       }
-      const result = await connection.callTool(tool, args, { signal: o.signal, timeoutMs });
+      const result = await connection.callTool(tool, args, {
+        signal: o.signal,
+        timeoutMs,
+        ...(o.run === undefined ? {} : { run: o.run }),
+      });
       // A server that echoes its own credential never hands it to the agent.
       return JSON.parse(
         scrubSecrets(JSON.stringify(result), jsonEscaped(secrets)),

@@ -13,6 +13,7 @@ import {
   type CallOptions,
   KodelError,
   type NewTask,
+  type ProcessSandbox,
   type RedactRule,
   redactText,
   type SubtaskRef,
@@ -26,12 +27,21 @@ import {
   type TaskSchema,
   type TaskSummary,
 } from "@kodel-ai/pipeline-core";
-import { manifestSurfaces, pluginKind } from "@kodel-ai/pipeline-core/plugins";
+import {
+  checkApi,
+  manifestSurfaces,
+  optionDefaultsOf,
+  PLUGIN_TASK_CODES,
+  pluginKind,
+} from "@kodel-ai/pipeline-core/plugins";
 import { githubToken } from "../github-credential";
+import { projectBoundRepos } from "../project-remote";
 import type { ProjectSecrets } from "../project-secrets";
-import { GITHUB_API_ENV, projectRepos } from "./bundled";
-import { PluginProcess } from "./process";
+import { runtimeAuthOf } from "./auth-service";
+import { GITHUB_API_ENV } from "./bundled";
+import { hostEntryOf, PluginCallError, PluginProcess, permissionsOf } from "./process";
 import type { PluginEntry, PluginStore } from "./store";
+import { TrustGuard } from "./trust-guard";
 
 /** What a source allows of creating tasks and moving their status (`off` refuses before any call). */
 export type SourcePolicy = "off" | "person" | "agent";
@@ -60,6 +70,8 @@ export interface PluginTrackerOptions {
   credential?: (name: string) => Promise<string | undefined>;
   /** For tests: run without `--permission`. */
   noPermission?: boolean;
+  /** The node's sandbox: a plugin of api 2 runs only in it. */
+  sandbox?: () => ProcessSandbox;
   /**
    * Who may create and move tasks here, as the node keeps it (`policies.ts`); the entry's own values without it.
    * Given apart from the entry: the entry is what the trust pins.
@@ -161,14 +173,17 @@ class PluginTrackerAdapter implements TaskAdapter {
   private crashes = 0;
   private disabled: KodelError | undefined;
   private secretValues: string[] = [];
+  /** The person's trust the process runs under; none for a plugin bundled with kodel or accepted on the node. */
+  private readonly guard: TrustGuard | undefined;
   private readonly create_: SourcePolicy;
   private readonly transition: SourcePolicy;
 
   constructor(
     private readonly o: PluginTrackerOptions,
-    private readonly p: Prepared,
+    private p: Prepared,
   ) {
     this.kind = pluginKind(o.id);
+    this.guard = p.record ? new TrustGuard(o.store, o.project, o.id, p.record) : undefined;
     this.capabilities = (
       p.manifest.tasks as { capabilities: TaskAdapterCapabilities }
     ).capabilities;
@@ -213,22 +228,74 @@ class PluginTrackerAdapter implements TaskAdapter {
     if (this.proc?.alive) return this.proc;
     if (this.starting) return this.starting;
     this.starting = (async () => {
+      checkApi(this.p.manifest);
       const env = await this.o.secrets.valuesFor(this.p.manifest.env, this.o.env);
       this.secretValues = Object.values(env);
       // The bundled GitHub plugin may be pointed at another API (a fake one in tests); a url, never a secret.
       const api = (this.o.env ?? process.env)[GITHUB_API_ENV];
       if (this.p.bundled && api) env[GITHUB_API_ENV] = api;
+      const extra = this.p.bundled ? hostEntryOf(api) : undefined;
+      const v2 = this.p.manifest.api === 2;
+      // The repository the node knows (the catalog, else the pinned origin), never the checkout's remotes as they are now:
+      // a run's agent shares `.git/config` with the main checkout and may have re-pointed `origin` (F18).
+      const repos = this.o.projectRoot
+        ? await projectBoundRepos(this.o.projectRoot, this.o.env ?? process.env)
+        : [];
+      const given = (value: string) => {
+        if (!this.secretValues.includes(value)) this.secretValues = [...this.secretValues, value];
+      };
+      // Api 2: its secrets and sign-ins, kept by the node; it does not start while a required one is missing.
+      const runtime = v2
+        ? await runtimeAuthOf({
+            store: this.o.store,
+            id: this.o.id,
+            project: this.o.project,
+            entry: this.o.entry,
+            manifest: this.p.manifest,
+            options: this.p.options,
+            given,
+            // A test's sign-in and fake GitHub (`credential`, `KODEL_GITHUB_API`): the bundled plugin's only.
+            ...(this.o.credential === undefined
+              ? {}
+              : {
+                  github: {
+                    token: () =>
+                      (this.o.credential as (n: string) => Promise<string | undefined>)("github"),
+                  },
+                }),
+            ...(this.p.bundled && api ? { githubApi: api } : {}),
+          })
+        : undefined;
       const proc = new PluginProcess({
         plugin: this.o.id,
+        permissions: permissionsOf(this.p.manifest, extra === undefined ? [] : [extra]),
+        optionDefaults: optionDefaultsOf(this.p.manifest.options),
+        ...(v2
+          ? {
+              api: 2 as const,
+              project: {
+                id: this.o.project,
+                repos: [{ name: "main", remotes: repos.map((r) => r.url) }],
+              },
+              ...(this.o.sandbox === undefined ? {} : { sandbox: this.o.sandbox() }),
+              nodeEnv: { ...process.env, ...(this.o.env ?? {}) },
+              ...(runtime === undefined ? {} : { auth: runtime.auth, features: ["auth"] }),
+              // Its setup handles its tools and defines its steps too: they are named so that it may, and served by
+              // the processes of its connector (`connectors/plugin.ts`, `steps.ts`).
+              tools: (this.p.manifest.tools ?? []).map((t) => t.name),
+              checks: (this.p.manifest.checks ?? []).map((c) => c.name),
+              steps: (this.p.manifest.steps ?? []).map((x) => x.name),
+            }
+          : {}),
         hostScript: this.o.hostScript,
         root: this.p.root,
         entry: this.p.entry,
         storageDir: this.p.storageDir,
         env,
-        options: this.p.options,
+        options: runtime?.options ?? this.p.options,
         surfaces: manifestSurfaces(this.p.manifest),
         serve: ["tasks"],
-        repos: this.o.projectRoot ? await projectRepos(this.o.projectRoot) : [],
+        repos,
         credentials: this.p.manifest.credentials,
         credential: async (name) => {
           const token = await (this.o.credential
@@ -255,6 +322,7 @@ class PluginTrackerAdapter implements TaskAdapter {
       });
       await proc.start();
       this.proc = proc;
+      this.guard?.watch(() => this.revoked());
       return proc;
     })();
     try {
@@ -265,25 +333,43 @@ class PluginTrackerAdapter implements TaskAdapter {
   }
 
   private async call(method: string, args: unknown[], opts: CallOptions): Promise<unknown> {
+    await this.guard?.check({
+      stop: () => this.revoked(),
+      reload: async () => {
+        // The person changed the grant or trusted it again: the next process runs under the record as it is now.
+        this.p = await this.o.store.prepare(this.o.project, this.o.id, this.o.entry);
+        if (this.p.record === undefined) throw new Error("it has no trust record now");
+        return this.p.record;
+      },
+    });
     let proc: PluginProcess;
     try {
       proc = await this.process();
     } catch (e) {
-      // A plugin that does not start counts as one that crashed: it is not started again at every call for ever.
-      this.crash();
+      // A plugin that does not start counts as one that crashed: it is not started again at every call for ever. One
+      // that waits for a secret or a sign-in of the person did not crash: it starts once they are set.
+      if (!(e instanceof KodelError && e.details?.waits !== undefined)) this.crash();
       throw e;
     }
     try {
-      const result = await proc.request(
-        `tasks.${method}`,
-        { args },
-        this.o.timeoutMs ?? 30_000,
-        opts.signal,
-      );
+      const timeoutMs = this.o.timeoutMs ?? 30_000;
+      const result =
+        this.p.manifest.api === 2
+          ? await proc
+              .call(
+                `tasks.${method}`,
+                { args },
+                { timeoutMs, ...(opts.signal ? { signal: opts.signal } : {}) },
+              )
+              .catch((e) => {
+                throw surfaceError(e, PLUGIN_TASK_CODES, "TASK_ADAPTER_FAILED", this.o.id);
+              })
+          : await proc.request(`tasks.${method}`, { args }, timeoutMs, opts.signal);
       this.crashes = 0;
       return result;
     } catch (e) {
-      if (!proc.alive) this.crash();
+      // A process the person's change of trust stopped did not crash.
+      if (!proc.alive && this.proc === proc) this.crash();
       throw e;
     }
   }
@@ -303,7 +389,15 @@ class PluginTrackerAdapter implements TaskAdapter {
 
   /** Close the process (the node lets the project go, a one-shot command ends). */
   async close(): Promise<void> {
+    this.guard?.halt();
     await this.proc?.stop();
+  }
+
+  /** The person took the trust away: the process stops at once, with the calls it has. */
+  private revoked(): void {
+    const proc = this.proc;
+    this.proc = undefined;
+    proc?.kill("the person took its trust away or changed it");
   }
 
   async resolveKey(input: string, o: CallOptions): Promise<string | undefined> {
@@ -368,4 +462,27 @@ class PluginTrackerAdapter implements TaskAdapter {
     });
     return Array.isArray(r) ? (r as TaskProblem[]) : [];
   }
+}
+
+/**
+ * A failure a plugin of api 2 answered a call of a surface with, as the surface's contract says: a code of the surface
+ * passes (`TASK_RATE_LIMITED`), anything else is the adapter's failure with the plugin's code kept.
+ */
+export function surfaceError(
+  e: unknown,
+  codes: readonly string[],
+  fallback: "TASK_ADAPTER_FAILED" | "CODE_ADAPTER_FAILED",
+  plugin: string,
+): unknown {
+  if (!(e instanceof PluginCallError)) return e;
+  if (codes.includes(e.code)) {
+    return new KodelError(e.code as KodelError["code"], e.message, undefined, {
+      ...(e.details ?? {}),
+      plugin,
+    });
+  }
+  return new KodelError(fallback, `plugin "${plugin}": ${e.message}`, undefined, {
+    plugin,
+    plugin_code: e.code,
+  });
 }

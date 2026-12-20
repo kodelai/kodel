@@ -57,7 +57,6 @@ export const SCOPE = [
   { method: "POST", path: "/v1/managers/{manager}/interrupt", auth: "device" },
   { method: "POST", path: "/v1/managers/{manager}/options", auth: "device" },
   { method: "GET", path: "/v1/node/manager", auth: "device" },
-  { method: "POST", path: "/v1/node/manager", auth: "device" },
   { method: "POST", path: "/v1/managers/{manager}/stop", auth: "device" },
   // The voice of a conversation (`docs/voice.md`): a WebSocket, the node's only one; its Origin is checked as a write's.
   { method: "GET", path: "/v1/managers/{manager}/voice", auth: "device" },
@@ -66,8 +65,6 @@ export const SCOPE = [
   { method: "GET", path: "/v1/managers/{manager}/voice/talks", auth: "device" },
   // The node's voice providers (`docs/voice.md`): the person's, like the node's settings; a key never goes back.
   { method: "GET", path: "/v1/node/voice", auth: "device" },
-  { method: "POST", path: "/v1/node/voice", auth: "device" },
-  { method: "POST", path: "/v1/node/voice/{provider}", auth: "device" },
   { method: "DELETE", path: "/v1/node/voice/{provider}", auth: "device" },
   { method: "POST", path: "/v1/node/voice/{provider}/sample", auth: "device" },
   { method: "POST", path: "/v1/node/voice/{provider}/models", auth: "device" },
@@ -84,11 +81,19 @@ export const SCOPE = [
   // The node's own settings and its sign-in to GitHub (`docs/daemon.md`, "Connect GitHub"): a person's, like the
   // calls below; the token never goes back.
   { method: "GET", path: "/v1/node/settings", auth: "device" },
-  { method: "POST", path: "/v1/node/settings", auth: "device" },
   { method: "GET", path: "/v1/node/github", auth: "device" },
   { method: "POST", path: "/v1/node/github/connect", auth: "device" },
   { method: "POST", path: "/v1/node/github/disconnect", auth: "device" },
   { method: "GET", path: "/v1/node/github/repos", auth: "device" },
+  // The node's sandbox as it stands (its mode and folders change through the settings, `/v1/settings`), its sign-ins
+  // to image registries and the projects' workspace setups (TASK-8K3T): a person's.
+  { method: "GET", path: "/v1/node/sandbox", auth: "device" },
+  { method: "GET", path: "/v1/node/registries", auth: "device" },
+  { method: "POST", path: "/v1/node/registries", auth: "device" },
+  { method: "DELETE", path: "/v1/node/registries/{host}", auth: "device" },
+  { method: "GET", path: "/v1/node/engines/{engine}/login", auth: "device" },
+  { method: "POST", path: "/v1/node/engines/{engine}/login", auth: "device" },
+  { method: "DELETE", path: "/v1/node/engines/{engine}/login", auth: "device" },
   // The node's update of its own kodel (`node/self-update.ts`): only when its person started it with --self-update.
   { method: "GET", path: "/v1/node/update", auth: "device" },
   { method: "POST", path: "/v1/node/update", auth: "device" },
@@ -97,7 +102,8 @@ export const SCOPE = [
   { method: "POST", path: "/v1/projects", auth: "device" },
   { method: "DELETE", path: P, auth: "device" },
   { method: "GET", path: `${P}/settings`, auth: "device" },
-  { method: "POST", path: `${P}/settings`, auth: "device" },
+  { method: "POST", path: `${P}/task-sources`, auth: "device" },
+  { method: "POST", path: `${P}/serve-start`, auth: "device" },
   // The plugins of a project (TASK-PC62): data on the node until trust, which the node checks itself.
   { method: "GET", path: `${P}/plugins`, auth: "device" },
   { method: "POST", path: `${P}/plugins`, auth: "device" },
@@ -106,6 +112,14 @@ export const SCOPE = [
   { method: "POST", path: `${P}/plugins/{plugin}/options`, auth: "device" },
   { method: "POST", path: `${P}/plugins/{plugin}/trust`, auth: "device" },
   { method: "POST", path: `${P}/plugins/{plugin}/untrust`, auth: "device" },
+  { method: "POST", path: `${P}/plugins/{plugin}/permissions`, auth: "device" },
+  // The secrets and sign-ins of a plugin of api 2: set and signed in by the person, never shown back.
+  { method: "GET", path: `${P}/plugins/{plugin}/auth`, auth: "device" },
+  { method: "POST", path: `${P}/plugins/{plugin}/secrets`, auth: "device" },
+  { method: "DELETE", path: `${P}/plugins/{plugin}/secrets/{field}`, auth: "device" },
+  { method: "POST", path: `${P}/plugins/{plugin}/sign-ins/{name}/start`, auth: "device" },
+  { method: "POST", path: `${P}/plugins/{plugin}/sign-ins/{name}/sign-out`, auth: "device" },
+  { method: "POST", path: `${P}/plugins/{plugin}/sign-ins/{name}/client`, auth: "device" },
   // The node's MCP connectors (TASK-YX58): its catalog, the person's approvals, its secrets, a project's grants.
   { method: "GET", path: "/v1/node/connectors", auth: "device" },
   { method: "POST", path: "/v1/node/connectors", auth: "device" },
@@ -117,6 +131,21 @@ export const SCOPE = [
   { method: "DELETE", path: "/v1/node/connectors/{connector}/manager", auth: "device" },
   // The plugins developed on the node (TASK-YX58): their working folders, the versions a person accepts, and the
   // conversations with the agent that develops one.
+  // The plugins installed on the node, one record each (TASK-Y5R7): installed, trusted and turned on in a project
+  // by a person only. `installed` is a literal and comes before `{plugin}` of the routes below it.
+  { method: "GET", path: "/v1/node/plugins/installed", auth: "device" },
+  { method: "POST", path: "/v1/node/plugins/installed", auth: "device" },
+  { method: "GET", path: "/v1/node/plugins/installed/{plugin}", auth: "device" },
+  { method: "DELETE", path: "/v1/node/plugins/installed/{plugin}", auth: "device" },
+  { method: "POST", path: "/v1/node/plugins/installed/{plugin}/trust", auth: "device" },
+  { method: "POST", path: "/v1/node/plugins/installed/{plugin}/untrust", auth: "device" },
+  { method: "POST", path: "/v1/node/plugins/installed/{plugin}/permissions", auth: "device" },
+  { method: "POST", path: "/v1/node/plugins/installed/{plugin}/options", auth: "device" },
+  { method: "POST", path: "/v1/node/plugins/installed/{plugin}/update", auth: "device" },
+  // biome-ignore format: one route a line, as the desktop's route table reads them (routes.rs)
+  { method: "POST", path: "/v1/node/plugins/installed/{plugin}/projects/{project}", auth: "device" },
+  // biome-ignore format: one route a line, as the desktop's route table reads them (routes.rs)
+  { method: "DELETE", path: "/v1/node/plugins/installed/{plugin}/projects/{project}", auth: "device" },
   { method: "GET", path: "/v1/node/plugins/proposals", auth: "device" },
   { method: "DELETE", path: "/v1/node/plugins/proposals/{proposal}", auth: "device" },
   { method: "GET", path: "/v1/node/plugins/dev", auth: "device" },
@@ -134,6 +163,13 @@ export const SCOPE = [
   // biome-ignore format: one route a line, as the desktop's route table reads them (routes.rs)
   { method: "POST", path: "/v1/node/plugins/dev/{plugin}/sessions/{session}/interrupt", auth: "device" },
   { method: "POST", path: "/v1/node/plugins/dev/{plugin}/sessions/{session}/stop", auth: "device" },
+  // The plugin catalog (TASK-Y5R7): the node's copy, read by the window; its pictures as JSON, by their sha256 only.
+  { method: "GET", path: "/v1/node/catalog", auth: "device" },
+  { method: "GET", path: "/v1/node/catalog/{plugin}", auth: "device" },
+  { method: "GET", path: "/v1/node/catalog/{plugin}/text", auth: "device" },
+  { method: "GET", path: "/v1/node/catalog-assets/{sha256}", auth: "device" },
+  // Install from the catalog (TASK-Y5R7, task 4): the person's trust, from a paired device only, as one record.
+  { method: "POST", path: "/v1/node/catalog/{plugin}/install", auth: "device" },
   { method: "GET", path: "/v1/node/secrets", auth: "device" },
   { method: "POST", path: "/v1/node/secrets", auth: "device" },
   { method: "DELETE", path: "/v1/node/secrets/{name}", auth: "device" },
@@ -158,9 +194,13 @@ export const SCOPE = [
   { method: "GET", path: `${P}/runs`, auth: "device" },
   { method: "GET", path: R, auth: "device" },
   { method: "GET", path: `${R}/diff`, auth: "device" },
+  // The views plugins add to the run's card (plugin api part 10): the pull requests of the run. Reading only.
+  { method: "GET", path: `${R}/views`, auth: "device" },
   // The run's feed (`@kodel-ai/run-feed`): its rail and every agent session of it, and its stream. Reading only.
   { method: "GET", path: `${R}/feed`, auth: "device" },
   { method: "GET", path: `${R}/feed/events`, auth: "device" },
+  // All one check of a step printed: the card of the check shows its tail. Reading only.
+  { method: "GET", path: `${R}/checks/{node}/{attempt}/{index}/output`, auth: "device" },
   { method: "GET", path: `${R}/ask`, auth: "device" },
   { method: "POST", path: `${R}/ask`, auth: "device" },
   { method: "POST", path: `${R}/comments`, auth: "device" },
@@ -176,6 +216,17 @@ export const SCOPE = [
   { method: "POST", path: `${R}/cancel/check`, auth: "device" },
   { method: "POST", path: `${R}/cancel/decide`, auth: "device" },
   { method: "POST", path: `${R}/stop`, auth: "device" },
+  // A person intervenes in an agent step, or ends it (TASK-S8RK): checked and confirmed, then written.
+  { method: "POST", path: `${R}/intervene`, auth: "device" },
+  // A check overridden at a pause or a gate (TASK-S8RK, step 4): what it would do, then the override with a reason.
+  { method: "POST", path: `${R}/override/check`, auth: "device" },
+  { method: "POST", path: `${R}/override`, auth: "device" },
+  // Results run again at the gate that waits (TASK-S8RK, step 3): checked, then run; a person's action.
+  { method: "POST", path: `${R}/rerun/check`, auth: "device" },
+  { method: "POST", path: `${R}/rerun`, auth: "device" },
+  // A step skipped at a pause (TASK-S8RK): what it would do and what stands on it, then the skip with a reason.
+  { method: "POST", path: `${R}/skip/check`, auth: "device" },
+  { method: "POST", path: `${R}/skip`, auth: "device" },
   // A run made without a task tied to one afterwards (TS5), and the task drafted from its history.
   { method: "GET", path: `${R}/task/draft`, auth: "device" },
   { method: "POST", path: `${R}/task`, auth: "device" },
@@ -202,6 +253,15 @@ export const SCOPE = [
   { method: "POST", path: `${P}/forwards/{forward}/unshare`, auth: "device" },
   // Two-way bytes to one forward (an upgrade, a client's only): the desktop's tunnel to a node on another machine.
   { method: "GET", path: `${P}/forwards/{forward}/tunnel`, auth: "device" },
+  { method: "GET", path: `${P}/workspace-setups`, auth: "device" },
+  { method: "POST", path: `${P}/workspace-setups`, auth: "device" },
+  // Try it of a setup: literal before `{setup}`, which would take `try` as a slug.
+  { method: "POST", path: `${P}/workspace-setups/try`, auth: "device" },
+  { method: "GET", path: `${P}/workspace-setups/try/{try}`, auth: "device" },
+  { method: "DELETE", path: `${P}/workspace-setups/try/{try}`, auth: "device" },
+  { method: "POST", path: `${P}/workspace-setups/{setup}`, auth: "device" },
+  { method: "DELETE", path: `${P}/workspace-setups/{setup}`, auth: "device" },
+  { method: "GET", path: `${P}/workspaces/{ws}/setup-log`, auth: "device" },
   { method: "GET", path: `${P}/workspaces`, auth: "device" },
   { method: "DELETE", path: `${P}/workspaces/{ws}`, auth: "device" },
   { method: "GET", path: `${P}/workspaces/{ws}`, auth: "device" },
@@ -250,10 +310,17 @@ export const SCOPE = [
   // The node's MCP access (`web/mcp-access.ts`): the person's, from the window, like `kodel web token`; a token never
   // reaches it. `mcp-access` and `mcp-tokens` are literals of their own, not under `/v1/node/mcp`.
   { method: "GET", path: "/v1/node/mcp-access", auth: "device" },
-  { method: "POST", path: "/v1/node/mcp-access", auth: "device" },
   { method: "POST", path: "/v1/node/mcp-tokens", auth: "device" },
   { method: "POST", path: "/v1/node/mcp-tokens/{token}", auth: "device" },
   { method: "DELETE", path: "/v1/node/mcp-tokens/{token}", auth: "device" },
+  // The settings of the node and its projects (TASK-9W9E, `docs/settings.md`): the person's, from the window; a
+  // manager only proposes, through its own tools.
+  { method: "GET", path: "/v1/settings", auth: "device" },
+  { method: "POST", path: "/v1/settings", auth: "device" },
+  { method: "GET", path: "/v1/settings/proposals", auth: "device" },
+  { method: "GET", path: "/v1/settings/proposals/{proposal}", auth: "device" },
+  { method: "POST", path: "/v1/settings/proposals/{proposal}/accept", auth: "device" },
+  { method: "POST", path: "/v1/settings/proposals/{proposal}/discard", auth: "device" },
   // The node's manager over MCP: a token and nothing else, served while MCP access is on.
   { method: "POST", path: "/v1/node/mcp", auth: "token" },
   { method: "GET", path: "/v1/node/mcp", auth: "token" },
@@ -287,8 +354,6 @@ export const UPGRADE_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
 export const VOICE_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/managers/{manager}/voice/talks",
   "GET /v1/node/voice",
-  "POST /v1/node/voice",
-  "POST /v1/node/voice/{provider}",
   "DELETE /v1/node/voice/{provider}",
   "POST /v1/node/voice/{provider}/sample",
   "POST /v1/node/voice/{provider}/models",
@@ -311,7 +376,6 @@ export const TUNNEL_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
 export const ADMIN_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/engines",
   "GET /v1/node/settings",
-  "POST /v1/node/settings",
   "GET /v1/node/github",
   "POST /v1/node/github/connect",
   "POST /v1/node/github/disconnect",
@@ -321,7 +385,8 @@ export const ADMIN_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "POST /v1/projects",
   `DELETE ${P}`,
   `GET ${P}/settings`,
-  `POST ${P}/settings`,
+  `POST ${P}/task-sources`,
+  `POST ${P}/serve-start`,
 ]);
 /** The routes of a project's plugins and its secrets: answered by the node's plugins port, `web/plugins.ts`. */
 export const PLUGIN_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
@@ -332,6 +397,13 @@ export const PLUGIN_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   `POST ${P}/plugins/{plugin}/options`,
   `POST ${P}/plugins/{plugin}/trust`,
   `POST ${P}/plugins/{plugin}/untrust`,
+  `POST ${P}/plugins/{plugin}/permissions`,
+  `GET ${P}/plugins/{plugin}/auth`,
+  `POST ${P}/plugins/{plugin}/secrets`,
+  `DELETE ${P}/plugins/{plugin}/secrets/{field}`,
+  `POST ${P}/plugins/{plugin}/sign-ins/{name}/start`,
+  `POST ${P}/plugins/{plugin}/sign-ins/{name}/sign-out`,
+  `POST ${P}/plugins/{plugin}/sign-ins/{name}/client`,
   `GET ${P}/plugins/doctor`,
   `POST ${P}/sources/{source}/policies`,
   `POST ${P}/source-query/fields`,
@@ -359,6 +431,39 @@ export const CONNECTOR_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   `POST ${P}/connectors/{connector}/grant`,
   `DELETE ${P}/connectors/{connector}/grant`,
 ]);
+/** The routes of the node's sandbox and the workspace setups: answered by `web/sandbox.ts` (TASK-8K3T). */
+export const SANDBOX_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  "GET /v1/node/sandbox",
+  "GET /v1/node/registries",
+  "POST /v1/node/registries",
+  "DELETE /v1/node/registries/{host}",
+  "GET /v1/node/engines/{engine}/login",
+  "POST /v1/node/engines/{engine}/login",
+  "DELETE /v1/node/engines/{engine}/login",
+  `GET ${P}/workspace-setups`,
+  `POST ${P}/workspace-setups`,
+  `POST ${P}/workspace-setups/try`,
+  `GET ${P}/workspace-setups/try/{try}`,
+  `DELETE ${P}/workspace-setups/try/{try}`,
+  `POST ${P}/workspace-setups/{setup}`,
+  `DELETE ${P}/workspace-setups/{setup}`,
+  `GET ${P}/workspaces/{ws}/setup-log`,
+]);
+/** The routes of the plugins installed on the node: answered by `web/installed.ts` (TASK-Y5R7). */
+export const INSTALLED_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  "GET /v1/node/plugins/installed",
+  "POST /v1/node/plugins/installed",
+  "GET /v1/node/plugins/installed/{plugin}",
+  "DELETE /v1/node/plugins/installed/{plugin}",
+  "POST /v1/node/plugins/installed/{plugin}/trust",
+  "POST /v1/node/plugins/installed/{plugin}/untrust",
+  "POST /v1/node/plugins/installed/{plugin}/permissions",
+  "POST /v1/node/plugins/installed/{plugin}/options",
+  "POST /v1/node/plugins/installed/{plugin}/update",
+  "POST /v1/node/plugins/installed/{plugin}/projects/{project}",
+  "DELETE /v1/node/plugins/installed/{plugin}/projects/{project}",
+  "POST /v1/node/catalog/{plugin}/install",
+]);
 /** The routes of the plugins developed on the node: answered by `web/plugin-dev.ts` (TASK-YX58). */
 export const PLUGIN_DEV_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/node/plugins/proposals",
@@ -383,6 +488,13 @@ export const ANALYSIS_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   `POST ${P}/analysis/stop`,
   `GET ${P}/analysis/{key}`,
 ]);
+/** The routes of the plugin catalog (TASK-Y5R7): answered from the node's copy (`web/catalog.ts`). */
+export const CATALOG_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  "GET /v1/node/catalog",
+  "GET /v1/node/catalog/{plugin}",
+  "GET /v1/node/catalog/{plugin}/text",
+  "GET /v1/node/catalog-assets/{sha256}",
+]);
 /** The routes of a project's Queue: answered by the node's Queue service (`node/queue-service.ts`, TASK-NBWQ). */
 export const QUEUE_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   `GET ${P}/queue`,
@@ -392,10 +504,19 @@ export const isMcpRoute = (key: RouteKey): boolean => key.endsWith(" /v1/node/mc
 /** The routes of the node's MCP access: answered by `web/mcp-access.ts`. */
 export const MCP_ACCESS_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/node/mcp-access",
-  "POST /v1/node/mcp-access",
   "POST /v1/node/mcp-tokens",
   "POST /v1/node/mcp-tokens/{token}",
   "DELETE /v1/node/mcp-tokens/{token}",
+]);
+
+/** The routes of the settings (TASK-9W9E): answered by the node's settings service. */
+export const SETTINGS_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  "GET /v1/settings",
+  "POST /v1/settings",
+  "GET /v1/settings/proposals",
+  "GET /v1/settings/proposals/{proposal}",
+  "POST /v1/settings/proposals/{proposal}/accept",
+  "POST /v1/settings/proposals/{proposal}/discard",
 ]);
 
 /**

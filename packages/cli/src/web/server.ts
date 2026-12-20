@@ -59,6 +59,11 @@ export interface WebServerOptions {
   keepAliveMs?: number;
   /** The node's MCP endpoint (`/v1/node/mcp`); without it that path is not found. */
   mcp?: WebServerMcp;
+  /**
+   * The proposals of settings that wait (TASK-9W9E): a manager's server writes them from its own process, so the node
+   * reads them at each tick and says `event: settings` when they changed; the pages read their inbox and cards again.
+   */
+  settings?: { waiting(): Promise<readonly string[]> };
   /** The proxy of the ports of workspaces (`ws-<id>.localhost`); without it such a host is not found. */
   forwards?: ForwardProxy;
   /**
@@ -144,6 +149,20 @@ const watchLeave = (req: IncomingMessage, res: ServerResponse): (() => boolean) 
   return () => left || req.destroyed || res.destroyed;
 };
 
+/**
+ * What decides whether a project's list of runs changed for its pages: the list as sent, without `quietMs`, which
+ * grows at every tick while an agent is quiet. The words a page shows for it (`step`: "quiet 4d") stay in.
+ */
+export function runsChangeKey<S extends { quietMs?: number }>(
+  sessions: readonly S[],
+  proposals: unknown,
+): string {
+  return JSON.stringify({
+    sessions: sessions.map(({ quietMs: _quiet, ...rest }) => rest),
+    proposals,
+  });
+}
+
 export function startWebServer(options: WebServerOptions): WebServer {
   const { handler, source } = options;
   const pollMs = options.pollMs ?? 2_000;
@@ -160,8 +179,11 @@ export function startWebServer(options: WebServerOptions): WebServer {
   >();
   /** The voices of manager conversations that are open, with what opened them: a stop or a revoke ends them. */
   const voices = new Map<WsConnection, { headers: WebRequest["headers"]; local: boolean }>();
-  /** The last list of runs each project's pages were sent, as sent. */
-  const last = new Map<string, string>();
+  /**
+   * The last list of runs each project's pages were sent: what is compared (`runsChangeKey`) and the text as sent. How
+   * long a quiet agent has been quiet is not a change: it grows at every tick and would send the list every 2 s.
+   */
+  const last = new Map<string, { key: string; text: string }>();
   /**
    * The sessions started by hand, by project: what was last sent, and the text of what changed last. A change is the
    * list or the state of a session; its output and the time of its last message are not (they would be a change every
@@ -173,6 +195,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
   let lastNode: string | undefined;
   /** The last list of manager conversations the pages were sent, compared by what changes it for them (last word to 5 s). */
   let lastManagersKey: string | undefined;
+  let lastSettings: string | undefined;
   let lastManagers: string | undefined;
   let polling = false;
   /** The calls being answered: a stop waits for them. */
@@ -225,14 +248,15 @@ export function startWebServer(options: WebServerOptions): WebServer {
         listed.add(view.id);
         try {
           const loaded = await project.api.sessions();
-          const text = JSON.stringify(
-            redactAll(
-              { project: view.id, sessions: loaded.sessions, proposals: loaded.proposals },
-              project.redact,
-            ),
-          );
-          if (text !== last.get(view.id)) {
-            last.set(view.id, text);
+          const key = runsChangeKey(loaded.sessions, loaded.proposals);
+          if (key !== last.get(view.id)?.key) {
+            const text = JSON.stringify(
+              redactAll(
+                { project: view.id, sessions: loaded.sessions, proposals: loaded.proposals },
+                project.redact,
+              ),
+            );
+            last.set(view.id, { key, text });
             broadcast("runs", text);
           }
         } catch {
@@ -273,12 +297,26 @@ export function startWebServer(options: WebServerOptions): WebServer {
       }
       for (const id of [...last.keys()]) if (!listed.has(id)) last.delete(id);
       await pollManagers();
+      await pollSettings();
       for (const id of [...lastWorkers.keys()]) if (!listed.has(id)) lastWorkers.delete(id);
       for (const id of [...lastProposals.keys()]) if (!listed.has(id)) lastProposals.delete(id);
     } catch {
       // The same: the next tick tries again.
     } finally {
       polling = false;
+    }
+  };
+  /** `event: settings` when the proposals of settings that wait changed: one proposed, replaced or decided. */
+  const pollSettings = async () => {
+    if (options.settings === undefined) return;
+    try {
+      const text = JSON.stringify({ waiting: await options.settings.waiting() });
+      if (text === lastSettings) return;
+      const first = lastSettings === undefined;
+      lastSettings = text;
+      if (!first) broadcast("settings", text);
+    } catch {
+      // tried again at the next tick
     }
   };
   /** `event: managers` when the list of conversations changed: state, title or the last word (to 5 s), once. */
@@ -354,7 +392,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
     req.on("close", () => streams.delete(res));
     lastNode ??= nodeText();
     send(res, "node", lastNode);
-    for (const text of last.values()) send(res, "runs", text);
+    for (const { text } of last.values()) send(res, "runs", text);
     if (lastManagers !== undefined) send(res, "managers", lastManagers);
     for (const { text } of lastWorkers.values()) send(res, "workers", text);
     for (const text of lastProposals.values()) send(res, "pipeline_proposals", text);
@@ -594,6 +632,8 @@ export function startWebServer(options: WebServerOptions): WebServer {
 
   /** A call of the node's MCP endpoint: not found while MCP access is off; the endpoint checks the token. */
   const mcpCall = async (req: IncomingMessage, res: ServerResponse) => {
+    // The endpoint is of `/v1` like every other path: its answers name the version too (`writeHead` keeps it).
+    for (const [name, value] of Object.entries(API_VERSION)) res.setHeader(name, value);
     if (endpoint === undefined || !(await options.mcp?.enabled().catch(() => false))) {
       refuse(res, 404, "not_found", "No such thing.");
       return;

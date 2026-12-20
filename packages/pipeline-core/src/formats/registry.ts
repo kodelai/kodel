@@ -58,6 +58,14 @@ export function readRunState(text: string, runId: string): RunState {
       `the state of run ${runId} is not valid JSON; it was changed outside kodel`,
     );
   }
+  return decodeRunState(parsed, runId);
+}
+
+/**
+ * The model from a parsed `state.json`, for a host that keeps the state as a value and not as text (a JSON column of a
+ * database): the same checks as `readRunState`, without the parse.
+ */
+export function decodeRunState(parsed: unknown, runId: string): RunState {
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     throw new KodelError(
       "STATE_MODIFIED_EXTERNALLY",

@@ -204,33 +204,9 @@ describe("jegn the managers API of the node (stage 4)", () => {
       ok: true,
       settings: saved,
     });
-    const set = await handler.handle(
-      request("POST", "/v1/node/manager", cookie, {
-        instructions: "Answer in Russian, secret-word",
-        idle_stop_s: 3600,
-        wake: false,
-      }),
-    );
-    expect(bodyOf(set)).toEqual({
-      ok: true,
-      settings: { instructions: "Answer in Russian, secret-word", idle_stop_s: 3600, wake: false },
-    });
-    expect(audit.join("\n")).not.toContain("secret-word");
-    expect(audit.some((line) => /set the manager's instructions \(\d+ bytes\)/.test(line))).toBe(
-      true,
-    );
-    for (const bad of [
-      { idle_stop_s: 5 },
-      { wake: "no" },
-      { extra: 1 },
-      { instructions: "x".repeat(9000) },
-    ]) {
-      const answer = await handler.handle(request("POST", "/v1/node/manager", cookie, bad));
-      expect([JSON.stringify(bad).slice(0, 40), answer.status]).toEqual([
-        JSON.stringify(bad).slice(0, 40),
-        400,
-      ]);
-    }
+    // Changed through the settings of the node (TASK-9W9E, `POST /v1/settings`): this route only reads them.
+    const old = await handler.handle(request("POST", "/v1/node/manager", cookie, { wake: false }));
+    expect(old.status).toBe(405);
   });
 
   test("jegn_managers_api_codes", async () => {

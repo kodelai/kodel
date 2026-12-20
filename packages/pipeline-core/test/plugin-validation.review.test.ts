@@ -367,7 +367,6 @@ describe("manifest: the tools surface", () => {
           ...base,
           tools: [tool()],
           events: {},
-          ui: {},
           fs: ["src"],
           env: ["KODEL_TOKEN", "lower"],
           network: ["bad host"],
@@ -378,7 +377,6 @@ describe("manifest: the tools surface", () => {
     expect(all).toEqual(
       expect.arrayContaining([
         'the surface "events" is not supported by this kodel yet',
-        'the surface "ui" is not supported by this kodel yet',
         "fs (reading a run's working copy from a tool) is not supported by this kodel yet",
         "env: KODEL_TOKEN is Kodel's own; a plugin cannot read it",
         'env: "lower" is not a variable name',

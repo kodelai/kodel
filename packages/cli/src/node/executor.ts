@@ -19,6 +19,7 @@ import type {
 } from "@kodel-ai/pipeline-core/node";
 import type {
   ContinueSessionInput,
+  RestartInput,
   StartSessionInput,
   WorkerLauncher,
   WorkerStatus,
@@ -84,6 +85,10 @@ export class InProcessExecutor implements AgentExecutor<SessionInput, WorkerStat
     if (launcher.turn !== undefined) {
       facade.turn = (runId, text) => this.turn(project, { runId, text });
     }
+    // A person's Restart agent (task ZDXQ, F8 of the GitHub e2e): without it the node offered no restart at all.
+    if (launcher.restart !== undefined) {
+      facade.restart = (input) => this.restart(project, input);
+    }
     if (launcher.startSession !== undefined) {
       facade.startSession = async (input) => {
         const started = await this.start({ kind: "session", project, input });
@@ -97,6 +102,39 @@ export class InProcessExecutor implements AgentExecutor<SessionInput, WorkerStat
       };
     }
     return facade;
+  }
+
+  /**
+   * A person starts the agent of a run again where the run stands (`manual-restart.ts`): through the executor like
+   * any start of a run's agent, so it takes its place in the host's queue at once and is said to whoever watches.
+   */
+  async restart(project: string, input: RestartInput): Promise<{ name: string }> {
+    const launcher = this.launcherOf(project);
+    if (launcher.restart === undefined) {
+      throw new Error("this build cannot start the agent of a run again");
+    }
+    try {
+      const started = await launcher.restart(input);
+      this.deps.queue?.claim(project);
+      this.emit({
+        kind: "started",
+        project,
+        start: "run",
+        agent: started.name,
+        runId: input.runId,
+        at: this.now(),
+      });
+      return started;
+    } catch (error) {
+      this.emit({
+        kind: "start_failed",
+        project,
+        start: "run",
+        runId: input.runId,
+        at: this.now(),
+      });
+      throw error;
+    }
   }
 
   /** What a start of a run's agent carries when the host drives it. */

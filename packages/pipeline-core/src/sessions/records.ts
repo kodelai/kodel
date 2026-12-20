@@ -6,7 +6,7 @@
  * of the session by uuid and stamped the records that change a session's state (its start, a stop) with the epoch
  * of the host; records of version 1 are not read. No record may carry a credential (`secret-fields.ts`).
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { FIRST_EPOCH, UUID_PATTERN } from "../project";
 import { assertNoSecrets } from "../secret-fields";
 import {

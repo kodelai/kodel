@@ -13,14 +13,22 @@ executor:
   max_agents: 4
   sandbox:
     mode: disk                  # none | disk | docker; disk when the block is absent
+    available: [disk, docker]   # optional: the modes the window may choose; all when absent
     read_paths: [~/tools]       # optional: opened read-only to every sandboxed process
     write_paths: [~/.cache/go]  # optional: opened read-write (a shared cache)
+    workspace_paths: [~/caches] # optional: where a workspace setup may open folders of its own (volumes)
     docker:                     # required with mode: docker
-      image: kodel/agent:1      # the image every area runs in
+      image: kodel/agent:1      # the default image: where no workspace setup names one
       memory: 4g                # optional, default 4g (swap equal to it)
       pids: 1024                # optional, default 1024
       cpus: 2                   # optional, default 2
 ```
+
+`available` is only the window's: a mode taken off it refuses new starts in it (`SANDBOX_MODE_UNAVAILABLE`), while
+what runs in it goes on; it never makes the registry unreadable. A workspace setup (`docs/workspaces.md`, "Workspace
+setups") gives its workspaces their own image, pull, limits and volumes; the node's `docker` block is what the rest
+starts with: a connector, a plugin developed on the node, a command in the main checkout, a setup with no docker
+block.
 
 `KODEL_SANDBOX=none|disk|docker` in the node's environment overrides the mode for that process (a test, a person trying a
 mode once); `kodel agent doctor` says when it does.
@@ -38,6 +46,26 @@ docker build -t kodel/agent:1 images/agent
 The container of an area lives as long as the last session that works in it (a run's agent and a session started in
 its worktree share one): each session's holder takes a lease of the area (`<state base>/sandbox/leases/`), and the
 container is removed with the last live lease. Its files are the mounted folders and stay.
+
+## The images of workspace setups
+
+A workspace setup (`docs/workspaces.md`) names the image of its workspaces; before the first container of a new
+workspace the node makes sure of it (TASK-8K3T):
+
+- **Pull.** `pull: missing` (the default) pulls the image only when the node lacks it; `pull: always` pulls it for every
+  new workspace, and a pull that fails refuses the start: a copy already on the node is not used instead. The pull goes
+  through the `docker` client with the person's own config, so their `docker login` works as for any pull of theirs.
+- **Registries.** When the node has a sign-in for the registry the image names (`<state base>/secrets/node/registries.json`,
+  set from the window, the person's), that pull gets a client config of its own that signs in to that host only and is
+  removed when the pull ends. The host is taken from the image's name and from nowhere else, so a password is never sent
+  to another host; it never reaches a container and is redacted from every log of the node.
+- **`before_clone`.** Its commands run as root in a container of their own made from the image: a root that can be
+  written, the setup's limits, no gain of privileges, no folder of the node mounted, at most two hours in all. The
+  result is kept with `docker commit` as `kodel-ws/<workspace id>:prepared`, and the workspace's containers start
+  from it with the hardening of every area (read-only root, the host's user, no capability): the commands never run in
+  them as root. It runs for every new workspace; commands that rarely change are better in an image of your own.
+- The workspace's image is removed with the workspace; the sweep removes one whose workspace is gone or failed, and
+  a container of a preparation older than two and a half hours.
 
 ## Leftovers
 
@@ -74,6 +102,7 @@ bubblewrap or without user namespaces, Docker that does not answer, an image tha
 | `.git/hooks`, `.git/config`, `.git/commondir` and `.git/config.worktree` of a main checkout that is the area, and the same of the git folders of its submodules (`.git/modules/…`) | yes | no (on Linux a missing `commondir` or `config.worktree` stays open, below) |
 | A workspace of clones (`docs/workspaces.md`): its own folder | yes | no; each clone of its record is written, but for the `config`, `hooks`, `info`, `objects/info`, `commondir` and `config.worktree` of the clone's `.git` |
 | The folders of the programs on `PATH` that lie in the home folder, and what their links point to (`~/.local/bin/claude` → `~/.local/share/claude/versions/…`) | yes | no |
+| A program the person configured outside those folders, the Node of the plugins (`KODEL_NODE`, or `node` of `PATH`), a connector's command, and kodel's own Node. The program's real file is opened, and a link to it in a hidden folder is started from there; a Node also gets its global packages (`<prefix>/lib/node_modules`), never its whole prefix (a Node installed into `~/.local` would open `~/.local/share`). A shim or a launcher script (asdf, Volta, mise) does not bring what it starts, and the start says so | yes | no |
 | `read_paths`, `write_paths` | yes | `write_paths` |
 | The engine's own sign-in folder in the state base (below), for its engine only | yes | yes |
 | **The person's home folder** | no | no |
@@ -188,6 +217,22 @@ A provider's key in the node's environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY
 launcher refuses a sandboxed start of claude or codex that has neither, and names the command. `kodel agent login` is a
 person's command: it refuses inside an agent's session.
 
+### The Sandbox section of the window
+
+Settings › Node › Sandbox shows the mode, the default image and the shared folders as settings of the node
+(`node.sandbox.mode`, `node.sandbox.docker.image`, `node.sandbox.read_paths`, `write_paths`, `workspace_paths`,
+`docs/settings.md`): a change that widens what an agent may do is said before it is saved, and a mode the node does not
+allow (`executor.sandbox.available`) is locked, with why behind its (i). Below them, folded, what each mode isolates and
+whether it works on this machine; then each engine and whether it is signed in for the sandbox.
+
+### From the window
+
+The window signs an engine in without a terminal (TASK-8K3T, `docs/web.md`): codex and opencode with OpenAI by a
+device code (`codex login --device-auth`, `opencode auth login --method chatgpt-headless`, run by the node and shown
+as a link and a code), claude by a pasted token of `claude setup-token` (which needs a terminal of its own, on any
+computer), another provider of opencode by its key, which kodel writes into opencode's sign-in file. Each lands where
+`kodel agent login` puts it.
+
 ## What the sandbox does not hold
 
 - **The network.** `disk` and `docker` leave it open: an agent reaches the internet and every port of the loopback,
@@ -229,6 +274,12 @@ worktree with that hardening, and so still takes `core.sshCommand` or a credenti
 the sandbox. A start that the sandbox refuses says why in the agent's failure, as any failed start does.
 
 ## Tests
+
+`tests/agents/sandbox-setups.test.ts` (TASK-8K3T) runs the workspace setups against the real programs, outside any
+sandbox: Docker pulls an image and makes a workspace's own image from `before_clone`, which the hardened container of a
+workspace then runs; a docker workspace is made by its setup end to end (before and after the clone, the check of git);
+and codex and opencode print a device code without a terminal (nobody signs in). Each is skipped, with the reason
+printed, where its program is not here.
 
 `m4ca_*` tests (decision TASK-M4CA): the policy, the Seatbelt profile and the bubblewrap argv, the registry block
 (`packages/local/test/sandbox-policy.test.ts`); the attack suite of Kodel Server on the real backend, each attack with a

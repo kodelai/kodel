@@ -15,7 +15,13 @@ import {
   type UnattendedEngines,
   unattendedEngines,
 } from "@kodel-ai/local";
-import { connectorToolName, KodelError, redactText, resolveToolSet } from "@kodel-ai/pipeline-core";
+import {
+  KodelError,
+  redactText,
+  resolveToolSet,
+  servedToolName,
+  toolSourceKindOf,
+} from "@kodel-ai/pipeline-core";
 import { limitInFeed, type ServeWorkerView } from "@kodel-ai/pipeline-core/serve";
 import { pipesAdapter } from "./agent-commands";
 import { terminalSizeOf } from "./attach-client";
@@ -127,6 +133,7 @@ export function serveWorkerOf(status: WorkerStatus): ServeWorkerView {
     ...(status.endedBy === undefined ? {} : { endedBy: status.endedBy }),
     ...(status.idleWrites === true ? { idleWrites: true } : {}),
     ...(status.groupUnread === true ? { groupUnread: true } : {}),
+    ...(status.build === undefined ? {} : { build: status.build }),
   };
 }
 
@@ -199,7 +206,10 @@ export function serveLauncherOf(
   };
 }
 
-/** The connectors' tools a project's agents may be served (`<connector>__<tool>`): approved and granted now. */
+/**
+ * The tools of plugins and connectors a project's agents may be served (`<plugin>__<tool>`, `mcp_<id>__<tool>`):
+ * approved and granted now. What one session is served is narrower (its steps' `tools`); this is the allow list.
+ */
 export async function projectConnectorTools(
   root: string,
   environment: Record<string, string | undefined>,
@@ -210,8 +220,13 @@ export async function projectConnectorTools(
   const names: string[] = [];
   for (const c of await place.source.list(place.scope, o)) {
     if (c.facts.grant === undefined) continue;
+    // A plugin of dynamic tools (part 8) is named whole: its tools change while the session goes.
+    if (c.facts.dynamic === true) {
+      names.push(servedToolName("plugin", c.id, "*"));
+      continue;
+    }
     for (const t of await place.source.tools(c.id, place.scope, o))
-      names.push(connectorToolName(c.id, t.name));
+      names.push(servedToolName(toolSourceKindOf(c.transport), c.id, t.name));
   }
   return names;
 }
