@@ -6,6 +6,7 @@
  * caller gets the next answer and asks again later. If the process dies, a later `tick` finds the
  * work without a heartbeat and restarts it; the state on disk is all that is needed for that.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -225,6 +226,7 @@ import {
 } from "./forwards";
 import {
   checkTreeId,
+  type Deadline,
   DeadlineError,
   deadlineIn,
   type FileStat,
@@ -1873,6 +1875,24 @@ export interface PendingFound {
   spec: PipelineSpec;
 }
 
+/**
+ * The reads one load of a run's card shares (`LocalRun.shareReads`, TASK-PGNM): the files are taken once for the
+ * changes since the start, since the gate and the freshness of the results, and the state and the journal are read
+ * once. It holds only while the load runs (`open`): a timer or a job started inside it sees nothing of it later.
+ */
+interface SharedReads {
+  runId: string;
+  open: boolean;
+  state?: Promise<RunState>;
+  journal?: Promise<JournalRecord[]>;
+  location?: Promise<{ path: string; branch?: string } | undefined>;
+  cwd?: Promise<string>;
+  /** The tree of the files as they are now, by the folder a snapshotter takes them in. */
+  trees: Map<string, Promise<string>>;
+}
+
+const sharedReads = new AsyncLocalStorage<SharedReads>();
+
 export class LocalRun {
   /** The loop of the core this run is driven by: the same for every host. */
   readonly loop: RunLoop;
@@ -1981,6 +2001,13 @@ export class LocalRun {
    * the hint at the end) comes from `meta.json`.
    */
   async location(): Promise<{ path: string; branch?: string } | undefined> {
+    const shared = this.shared();
+    if (shared === undefined) return this.readLocation();
+    shared.location ??= this.readLocation();
+    return shared.location;
+  }
+
+  private async readLocation(): Promise<{ path: string; branch?: string } | undefined> {
     const raw = await this.host.store.readStateRaw(this.runId);
     if (raw && (await this.host.integrity.trusts(this.runId, raw.hash)) === false) {
       throw new KodelError(
@@ -2005,6 +2032,13 @@ export class LocalRun {
    * `WORKDIR_INVALID`), never replaced by the root.
    */
   private async cwd(): Promise<string> {
+    const shared = this.shared();
+    if (shared === undefined) return this.readCwd();
+    shared.cwd ??= this.readCwd();
+    return shared.cwd;
+  }
+
+  private async readCwd(): Promise<string> {
     const where = await this.location();
     if (!where) return this.host.options.root;
     await this.host.verifyWorkdir(where.path);
@@ -2038,7 +2072,7 @@ export class LocalRun {
   private async rebased(inner: Snapshotter, cwd: string): Promise<Snapshotter> {
     const state = await this.state();
     const baseBranch = state.baseBranch;
-    const journal = await this.host.store.readJournal(this.runId).catch(() => []);
+    const journal = await this.readJournal().catch(() => []);
     const started = journal.find((r) => r.event === "run_started");
     const base = started?.base_commit;
     // A run that goes on with an earlier run's work asks the remote each time: that work may have been merged since.
@@ -2079,9 +2113,72 @@ export class LocalRun {
   }
 
   async state(): Promise<RunState> {
+    const shared = this.shared();
+    if (shared === undefined) return this.readState();
+    shared.state ??= this.readState();
+    // A copy for each reader: one that changed what it was given would change it for the others.
+    return structuredClone(await shared.state);
+  }
+
+  private async readState(): Promise<RunState> {
     const state = await this.host.store.readState(this.runId);
     if (!state) throw new Error(`run ${this.runId} has no state`);
     return state;
+  }
+
+  /**
+   * Runs `read` as one load of what the run's card shows (TASK-PGNM): inside it the files are taken once and the
+   * state, the journal and the run's folder are read once, whoever asks. Only reads belong in it: what it shares is
+   * what the run was when the load began, and it is forgotten when `read` ends.
+   */
+  async shareReads<T>(read: () => Promise<T>): Promise<T> {
+    if (this.shared() !== undefined) return read();
+    const shared: SharedReads = { runId: this.runId, open: true, trees: new Map() };
+    try {
+      return await sharedReads.run(shared, read);
+    } finally {
+      shared.open = false;
+    }
+  }
+
+  private shared(): SharedReads | undefined {
+    const shared = sharedReads.getStore();
+    return shared?.open === true && shared.runId === this.runId ? shared : undefined;
+  }
+
+  /** The journal as it is on disk, read once in a load that shares its reads. */
+  private readJournal(): Promise<JournalRecord[]> {
+    const shared = this.shared();
+    if (shared === undefined) return this.host.store.readJournal(this.runId);
+    shared.journal ??= this.host.store.readJournal(this.runId);
+    return shared.journal.then((records) => [...records]);
+  }
+
+  /**
+   * The files as they are now. In a load that shares its reads they are taken once, under the limit of the caller
+   * that takes them first (`currentTree` has one, `changesSince` none); a take that failed (its limit passed) is not
+   * shared, so a later caller takes the files under its own.
+   */
+  private takeTree(snapshotter: Snapshotter, deadline?: Deadline): Promise<string> {
+    const shared = this.shared();
+    if (shared === undefined) return snapshotter.snapshot(deadline);
+    const trees = shared.trees;
+    let tree = trees.get(snapshotter.root);
+    if (tree === undefined) {
+      const taken = snapshotter.snapshot(deadline);
+      tree = taken;
+      taken.catch(() => {
+        if (trees.get(snapshotter.root) === taken) trees.delete(snapshotter.root);
+      });
+      trees.set(snapshotter.root, taken);
+    }
+    return tree;
+  }
+
+  /** What changed in the files since `baseline`: `changesSince`, on the tree the load shares when it shares one. */
+  private async changesNow(snapshotter: Snapshotter, baseline: string): Promise<ChangeSet> {
+    if (this.shared() === undefined) return snapshotter.changesSince(baseline);
+    return snapshotter.changes(baseline, await this.takeTree(snapshotter));
   }
 
   /**
@@ -2148,7 +2245,7 @@ export class LocalRun {
 
   /** The run's journal, as it is on disk; read-only. */
   journal(): Promise<JournalRecord[]> {
-    return this.host.store.readJournal(this.runId);
+    return this.readJournal();
   }
 
   private readonly versions = new Map<string, PipelineSpec>();
@@ -3331,7 +3428,7 @@ export class LocalRun {
       };
     }
     try {
-      const files = await (await this.snapshotter()).changesSince(tree);
+      const files = await this.changesNow(await this.snapshotter(), tree);
       const shared = await this.otherBranchesActiveSince(state, node, visit.attempt);
       return { kind: "changes", files, ...(shared ? { note: SHARED_TREE_NOTE } : {}) };
     } catch (error) {
@@ -3357,7 +3454,7 @@ export class LocalRun {
       const late = () => new Error(`taking the files took longer than ${Math.round(ms / 1000)} s`);
       if (!(await within(snapshotter.isRepo(ms), ms, late, signal))) return { kind: "no_repo" };
       const tree = checkTreeId(
-        await within(snapshotter.snapshot(deadlineIn(ms)), ms, late, signal),
+        await within(this.takeTree(snapshotter, deadlineIn(ms)), ms, late, signal),
         "the snapshot",
       );
       return { kind: "tree", tree };
@@ -3388,7 +3485,7 @@ export class LocalRun {
   async freshness(options: { verified?: boolean } = {}): Promise<RunFreshness> {
     const [now, read, hashes, mark] = await Promise.all([
       this.currentTree(),
-      options.verified ? this.verifiedJournal() : this.host.store.readJournal(this.runId),
+      options.verified ? this.verifiedJournal() : this.readJournal(),
       this.checkHashes().catch(() => undefined),
       this.rerunnableMarker(),
     ]);
@@ -3490,10 +3587,7 @@ export class LocalRun {
    * item came out. `node` names the gate when more than one waits.
    */
   async rerunProgress(node?: string): Promise<RerunProgress | undefined> {
-    const [state, journal] = await Promise.all([
-      this.state(),
-      this.host.store.readJournal(this.runId),
-    ]);
+    const [state, journal] = await Promise.all([this.state(), this.readJournal()]);
     const gate = state.active.find(
       (v) => v.phase === "human" && (node === undefined || v.node === node),
     );
@@ -3671,7 +3765,7 @@ export class LocalRun {
     attempt: number,
   ): Promise<boolean> {
     if (writingElsewhere(state, node)) return true;
-    const journal = await this.host.store.readJournal(this.runId).catch(() => []);
+    const journal = await this.readJournal().catch(() => []);
     const reached = journal.find(
       (r) => r.event === "gate_waiting" && r.node === node && r.attempt === attempt,
     );
@@ -5400,7 +5494,7 @@ export class LocalRun {
 
   /** Where the time went and what was redone, from the run's own state and journal. */
   async report(): Promise<RunReport> {
-    const journal = await this.host.store.readJournal(this.runId);
+    const journal = await this.readJournal();
     const state = await this.state();
     const report = await this.withModelMarks(
       await this.withFindings(summarizeRun(state, journal)),
@@ -5594,7 +5688,7 @@ export class LocalRun {
     }
     try {
       const snapshotter = await this.snapshotter();
-      const files = await snapshotter.changesSince(tree);
+      const files = await this.changesNow(snapshotter, tree);
       const note = await this.earlierWorkNote(snapshotter);
       return { kind: "changes", files, ...(note === undefined ? {} : { note }) };
     } catch (error) {
@@ -5611,7 +5705,7 @@ export class LocalRun {
    * base branch holds them as the run has them.
    */
   private async earlierWorkNote(snapshotter: Snapshotter): Promise<string | undefined> {
-    const journal = await this.host.store.readJournal(this.runId).catch(() => []);
+    const journal = await this.readJournal().catch(() => []);
     const started = journal.find((r) => r.event === "run_started");
     const parts: string[] = [];
     if (

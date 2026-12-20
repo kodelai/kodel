@@ -3140,6 +3140,17 @@ function whatOf(key: RouteKey, id: string | undefined): string {
   }
 }
 
+/** The routes that write a task (its text, status, links or approval) through the node. */
+const TASK_WRITES: ReadonlySet<string> = new Set([
+  "POST /v1/projects/{id}/tasks",
+  "POST /v1/projects/{id}/tasks/{key}/comments",
+  "POST /v1/projects/{id}/tasks/{key}/publish",
+  "POST /v1/projects/{id}/tasks/{key}/approve",
+  "POST /v1/projects/{id}/tasks/{key}/start",
+  "POST /v1/projects/{id}/runs/{run}/task",
+  "POST /v1/projects/{id}/workers/{wid}/task",
+]);
+
 export function createHandler(options: HandlerOptions): Handler {
   const { source, devices, assets } = options;
   const clock = options.clock ?? Date.now;
@@ -3410,25 +3421,29 @@ export function createHandler(options: HandlerOptions): Handler {
   };
 
   const inbox = async (): Promise<WebResponse> => {
-    const entries: Record<string, unknown>[] = [];
-    for (const view of source.projects()) {
-      // AC-27: that the node starts and resumes agents in a project is in the list as long as it does.
-      if (view.serving_since !== undefined) {
-        entries.push({
-          project: view.id,
-          kind: "node_serving",
-          since: view.serving_since,
-          title: `the node starts tasks here on its own since ${new Date(view.serving_since).toISOString()}`,
-        });
-      }
-      const project = source.project(view.id);
-      if (!project) continue;
-      const found = await project.inbox().catch(() => []);
-      for (const entry of found) {
-        entries.push({ project: view.id, ...redactAll(entry, project.redact) });
-      }
-    }
-    return json(200, { ok: true, entries });
+    // The projects are asked side by side (each may ask a remote tracker); the list keeps their order.
+    const perProject = await Promise.all(
+      source.projects().map(async (view) => {
+        const entries: Record<string, unknown>[] = [];
+        // AC-27: that the node starts and resumes agents in a project is in the list as long as it does.
+        if (view.serving_since !== undefined) {
+          entries.push({
+            project: view.id,
+            kind: "node_serving",
+            since: view.serving_since,
+            title: `the node starts tasks here on its own since ${new Date(view.serving_since).toISOString()}`,
+          });
+        }
+        const project = source.project(view.id);
+        if (!project) return entries;
+        const found = await project.inbox().catch(() => []);
+        for (const entry of found) {
+          entries.push({ project: view.id, ...redactAll(entry, project.redact) });
+        }
+        return entries;
+      }),
+    );
+    return json(200, { ok: true, entries: perProject.flat() });
   };
 
   const gate = async (request: WebRequest): Promise<Gate> => {
@@ -4849,12 +4864,23 @@ export function createHandler(options: HandlerOptions): Handler {
   };
 
   const handle = async (request: WebRequest): Promise<WebResponse> => {
+    const wrote: { project?: string } = {};
+    const response = await answer(request, wrote);
+    // A task written here is seen by the next inbox at once, not after the tracker's short keep.
+    if (wrote.project !== undefined && response.status < 300) {
+      source.project(wrote.project)?.tasksChanged?.();
+    }
+    return response;
+  };
+
+  const answer = async (request: WebRequest, wrote: { project?: string }): Promise<WebResponse> => {
     // The project the request is for, once known: an error of its routes is redacted by its own rules too.
     let own: ((text: string) => string) | undefined;
     try {
       const passed = await gate(request);
       if (!passed.ok) return passed.response;
       const { key, params, device, project } = passed;
+      if (TASK_WRITES.has(key) && params.id !== undefined) wrote.project = params.id;
       const found = statics(key);
       if (found) return found;
       if (key === "POST /v1/pair") return await pair(request);

@@ -15,6 +15,7 @@
  * program. The price is that files are read again for every snapshot.
  */
 
+import type { Stats } from "node:fs";
 import { lstat, mkdtemp, readlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -175,6 +176,9 @@ export interface SnapshotterOptions {
 /** A path that `hash-object --stdin-paths` could misread: it takes one path a line, and unquotes. */
 const awkwardPath = (path: string) => /[\n\r]/.test(path) || path.startsWith('"');
 
+/** How many files a snapshot looks at together. */
+const LSTAT_BATCH = 64;
+
 /**
  * What a run's changes are read with (TASK-WS): one repository (`GitSnapshotter`) or the repositories of a workspace of
  * several (`MultiSnapshotter`, whose paths start with the repository's folder). A snapshot is an id the store keeps.
@@ -274,9 +278,20 @@ export class GitSnapshotter implements Snapshotter {
 
     const regular: { path: string; mode: string }[] = [];
     const entries: { mode: string; sha: string; path: string }[] = [];
-    for (const path of paths) {
+    // The files are looked at a batch at a time: one at a time, a tree of thousands waits on each in turn.
+    const infos: (Stats | undefined)[] = [];
+    for (let at = 0; at < paths.length; at += LSTAT_BATCH) {
       if (deadline !== undefined && deadline.remainingMs() <= 0) throw new DeadlineError();
-      const info = await lstat(join(this.root, path)).catch(() => undefined);
+      const batch = paths.slice(at, at + LSTAT_BATCH);
+      infos.push(
+        ...(await Promise.all(
+          batch.map((path) => lstat(join(this.root, path)).catch(() => undefined)),
+        )),
+      );
+    }
+    for (const [i, path] of paths.entries()) {
+      if (deadline !== undefined && deadline.remainingMs() <= 0) throw new DeadlineError();
+      const info = infos[i];
       if (!info) continue; // tracked, but deleted from the working tree
       if (info.isSymbolicLink()) {
         const target = await readlink(join(this.root, path));

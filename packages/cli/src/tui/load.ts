@@ -100,6 +100,31 @@ const PIPELINES_EVERY_MS = 10_000;
 const pipelinesKept = new WeakMap<object, { at: number; key: string; entries: PipeEntry[] }>();
 
 /**
+ * How long the card of an ended run is kept while its state stays as it was (TASK-PGNM). Every write of a run, a
+ * note after its end too, rewrites its state, so the state as listed says when to build the card again; this bound
+ * is for what changes beside it (files edited by hand, which the seal shows, and the dates of its log lines).
+ */
+export const ENDED_KEPT_MS = 60_000;
+
+interface RunsKept {
+  /** The cards of ended runs, by run: built from the state they were built with (`key`). */
+  ended: Map<string, { key: string; at: number; session: Session }>;
+  /** The journals of open runs, by run: the journal as it was when the state's `seq` was its last record's. */
+  journals: Map<string, { seq: number; journal: JournalRecord[] }>;
+}
+
+const runsKept = new WeakMap<object, RunsKept>();
+
+const keptOf = (source: SessionSource): RunsKept => {
+  let kept = runsKept.get(source);
+  if (kept === undefined) {
+    kept = { ended: new Map(), journals: new Map() };
+    runsKept.set(source, kept);
+  }
+  return kept;
+};
+
+/**
  * The runs of a project. With `agents`, a running run whose background agent ended outside a wait carries
  * `agentExited`: the records are listed once for every open run, and only when one is open.
  */
@@ -120,7 +145,14 @@ export async function loadSessions(
       ? new Map<string, WorkerStatus>()
       : await agents.statuses(open).catch(() => new Map<string, WorkerStatus>());
   const exited = agents === undefined ? undefined : { agents, workers };
-  const sessions = await Promise.all(summaries.map((s) => buildSession(source, s, now, exited)));
+  const runs = keptOf(source);
+  const listed = new Set(summaries.map((s) => s.meta.runId));
+  for (const map of [runs.ended, runs.journals]) {
+    for (const runId of map.keys()) if (!listed.has(runId)) map.delete(runId);
+  }
+  const sessions = await Promise.all(
+    summaries.map((s) => keptSession(source, runs, s, now, exited)),
+  );
   if (!canReadPipelines(source)) return { sessions, proposals: proposals.length, pipelines: [] };
   // What is read again at once is what a person is waiting to see: a proposal, or a change of a run's
   // pipeline, that appeared or went. The rest can be a few seconds old.
@@ -141,11 +173,66 @@ type Summary = Awaited<ReturnType<SessionSource["runSummaries"]>>[number];
 
 const ENDED: readonly string[] = ["completed", "failed", "canceled"];
 
+type Exited = { agents: RunAgents; workers: ReadonlyMap<string, WorkerStatus> };
+
+/**
+ * The card of a run. An ended run whose state is as it was is not opened again (its pipeline, journal and seal
+ * are what cost a tick of the list): its card is the one kept, for `ENDED_KEPT_MS` at most.
+ */
+async function keptSession(
+  source: SessionSource,
+  runs: RunsKept,
+  summary: Summary,
+  now: number,
+  exited?: Exited,
+): Promise<Session> {
+  const { meta, state } = summary;
+  if (state === undefined || !ENDED.includes(state.status)) {
+    runs.ended.delete(meta.runId);
+    return buildSession(source, summary, now, exited, runs);
+  }
+  runs.journals.delete(meta.runId);
+  const key = JSON.stringify([meta, state, source.foreignRootOf?.(meta) ?? null]);
+  const found = runs.ended.get(meta.runId);
+  if (found !== undefined && found.key === key && now - found.at < ENDED_KEPT_MS) {
+    return found.session;
+  }
+  const seen = { settled: false };
+  const session = await buildSession(source, summary, now, exited, runs, seen);
+  if (seen.settled) runs.ended.set(meta.runId, { key, at: now, session });
+  else runs.ended.delete(meta.runId);
+  return session;
+}
+
+/**
+ * The run's journal; an open run's is read again only when its state names a newer last record. A journal is kept
+ * only when its last record is the one the state names: the state is written before the journal's lines are.
+ */
+async function journalOf(
+  run: RunHandle,
+  state: RunState,
+  runs: RunsKept | undefined,
+  ended: boolean,
+): Promise<JournalRecord[]> {
+  const found = ended ? undefined : runs?.journals.get(state.runId);
+  if (found !== undefined && found.seq === state.seq) return found.journal;
+  const journal = await run.journal().catch(() => [] as JournalRecord[]);
+  if (runs !== undefined && !ended) {
+    if (journal.at(-1)?.seq === state.seq) {
+      runs.journals.set(state.runId, { seq: state.seq, journal });
+    } else runs.journals.delete(state.runId);
+  }
+  return journal;
+}
+
 async function buildSession(
   source: SessionSource,
   { meta, state }: Summary,
   now: number,
-  exited?: { agents: RunAgents; workers: ReadonlyMap<string, WorkerStatus> },
+  exited?: Exited,
+  runs?: RunsKept,
+  /** Set when the card is of an ended run whose files are as kodel wrote them: it may be kept. */
+  seen?: { settled: boolean },
 ): Promise<Session> {
   const foreignRoot = source.foreignRootOf?.(meta);
   const base = {
@@ -188,7 +275,9 @@ async function buildSession(
       "Its pipeline is not available.",
     );
   }
-  const journal = await run.journal().catch(() => [] as JournalRecord[]);
+  const ended =
+    state.status === "completed" || state.status === "failed" || state.status === "canceled";
+  const journal = await journalOf(run, state, runs, ended);
   const agentSession = agentSessionOf(journal);
   const decided = decisionOf(journal);
   const gone = workerNotesOf(journal).at(-1);
@@ -203,11 +292,9 @@ async function buildSession(
     ...(state.stopAfterStep === undefined ? {} : { stopAfterStep: "marked" as const }),
     ...interventionOf(state),
   };
-  const ended =
-    state.status === "completed" || state.status === "failed" || state.status === "canceled";
 
   const trust = ended
-    ? await run.sealStatus().catch(() => "sealed")
+    ? await run.sealStatus().catch(() => "unread" as const)
     : await run.integrityStatus().catch(() => "ok");
   if (trust === "modified") {
     return waiting(
@@ -221,7 +308,12 @@ async function buildSession(
       },
     );
   }
-  if (ended) return finished(full, state, journal);
+  if (ended) {
+    if (seen !== undefined && trust !== "unread" && journal.at(-1)?.seq === state.seq) {
+      seen.settled = true;
+    }
+    return finished(full, state, journal);
+  }
 
   let next: NextStep;
   try {
