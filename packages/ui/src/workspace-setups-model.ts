@@ -3,7 +3,12 @@
  * draft the three steps edit, the setup it becomes, and a check's stages in the person's words. Pure: a test reads it
  * without a browser.
  */
-import type { SandboxModeName, SetupTryView, WorkspaceSetupView } from "@kodel-ai/node-client";
+import type {
+  SandboxModeName,
+  SetupTryView,
+  WorkspaceItemView,
+  WorkspaceSetupView,
+} from "@kodel-ai/node-client";
 import type { SetupVolume, WorkspaceSetup, WorkspaceSetupStage } from "@kodel-ai/pipeline-core";
 
 export const DEFAULT_SLUG = "default";
@@ -251,4 +256,37 @@ export function tryWords(t: SetupTryView): string {
   return engines.length === 0
     ? "The workspace was made. No engine answers in it: install one with a command before the clone, or in the image."
     : `The workspace was made; git and ${engines.join(", ")} answer in it.`;
+}
+
+/** The workspace a run works in: the one made for it, or the task's one it joined. */
+export function workspaceOfRun(
+  list: readonly WorkspaceItemView[],
+  runId: string,
+): WorkspaceItemView | undefined {
+  const label = `run:${runId}`;
+  return list.find((w) => w.owner === label) ?? list.find((w) => w.in_use_by.includes(label));
+}
+
+const msOf = (s: WorkspaceSetupStage): number | undefined =>
+  s.started_at !== undefined && s.ended_at !== undefined
+    ? Date.parse(s.ended_at) - Date.parse(s.started_at)
+    : undefined;
+
+/** How long the whole preparation took, from its first stage's start to its last stage's end. */
+export function prepTotal(stages: readonly WorkspaceSetupStage[]): number | undefined {
+  const starts = stages.map((s) => s.started_at).filter((x): x is string => x !== undefined);
+  const ends = stages.map((s) => s.ended_at).filter((x): x is string => x !== undefined);
+  if (starts.length === 0 || ends.length === 0) return undefined;
+  const from = Math.min(...starts.map(Date.parse));
+  const to = Math.max(...ends.map(Date.parse));
+  return to >= from ? to - from : undefined;
+}
+
+/** How long `before_clone` took, when it was long enough (20 s) to be worth an image of one's own. */
+export function slowBeforeClone(stages: readonly WorkspaceSetupStage[]): number | undefined {
+  const ms = stages
+    .filter((s) => s.stage === "before_clone")
+    .map(msOf)
+    .reduce<number>((sum, x) => sum + (x ?? 0), 0);
+  return ms >= 20_000 ? ms : undefined;
 }

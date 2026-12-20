@@ -263,24 +263,29 @@ export function webWorkspaces(input: Omit<WorkspacePortsInput, "dataDir" | "now"
       const base = resolveBase(input.environment);
       const project = realOr(input.root);
       const occupants = await workspaceOccupants(input, { lenient: true })();
-      return listWorkspaceRecords(base, project)
-        .filter((r) => r.status !== "deleted")
-        .map((r): WorkspaceItemView => {
-          const repo = r.repos[0];
-          return {
-            id: r.id,
-            status: r.status as WorkspaceItemView["status"],
-            path: r.path,
-            owner: workspaceUserLabel(r.owner),
-            ...(r.task === undefined ? {} : { task: r.task }),
-            ...(r.template === undefined ? {} : { template: r.template }),
-            ...(repo === undefined ? {} : { branch: repo.branch.replace(/^refs\/heads\//, "") }),
-            created_at: r.created_at,
-            last_activity_at: r.last_activity_at,
-            in_use_by: liveUsersAmong(r, occupants).map(workspaceUserLabel),
-            ...(r.error_message === undefined ? {} : { error_message: r.error_message }),
-          };
-        });
+      return (
+        listWorkspaceRecords(base, project)
+          // A check of a setup from the window (TASK-8K3T) is no workspace of a task.
+          .filter((r) => r.status !== "deleted" && r.trial !== true)
+          .map((r): WorkspaceItemView => {
+            const repo = r.repos[0];
+            return {
+              id: r.id,
+              status: r.status as WorkspaceItemView["status"],
+              path: r.path,
+              owner: workspaceUserLabel(r.owner),
+              ...(r.task === undefined ? {} : { task: r.task }),
+              ...(r.template === undefined ? {} : { template: r.template }),
+              ...(repo === undefined ? {} : { branch: repo.branch.replace(/^refs\/heads\//, "") }),
+              created_at: r.created_at,
+              last_activity_at: r.last_activity_at,
+              in_use_by: liveUsersAmong(r, occupants).map(workspaceUserLabel),
+              ...(r.error_message === undefined ? {} : { error_message: r.error_message }),
+              ...(r.setup === undefined ? {} : { setup: r.setup }),
+              ...(r.setup_mode === undefined ? {} : { setup_mode: r.setup_mode }),
+            };
+          })
+      );
     },
     async remove(id, options) {
       const base = resolveBase(input.environment);

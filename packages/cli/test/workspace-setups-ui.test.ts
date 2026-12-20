@@ -5,12 +5,15 @@ import {
   chosenBy,
   draftOf,
   emptyDraft,
+  prepTotal,
   registryOf,
   sandboxLines,
   setupOf,
+  slowBeforeClone,
   stageLine,
   stepProblem,
   tryWords,
+  workspaceOfRun,
 } from "../../ui/src/workspace-setups-model";
 
 const mobile: WorkspaceSetup = {
@@ -102,5 +105,48 @@ describe("TASK-8K3T Project › Workspaces", () => {
         check: { git: true, engines: ["claude"] },
       }),
     ).toContain("git and claude answer");
+  });
+});
+
+describe("TASK-8K3T the Workspace card of a run's feed", () => {
+  const w = (id: string, owner: string, in_use_by: string[] = []) => ({
+    id,
+    owner,
+    status: "ready" as const,
+    path: "/w",
+    created_at: "",
+    last_activity_at: "",
+    in_use_by,
+  });
+
+  test("t8k3t_feed_workspace_of_the_run", () => {
+    expect(workspaceOfRun([w("a", "run:r0", ["run:r1"]), w("b", "run:r1")], "r1")?.id).toBe("b");
+    expect(workspaceOfRun([w("a", "run:r0", ["run:r1"])], "r1")?.id).toBe("a");
+    expect(workspaceOfRun([w("a", "run:r0")], "r1")).toBeUndefined();
+  });
+
+  test("t8k3t_own_image_hint_threshold", () => {
+    const at = (s: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, s)).toISOString();
+    const quick = [
+      {
+        stage: "before_clone" as const,
+        state: "done" as const,
+        started_at: at(0),
+        ended_at: at(19),
+      },
+    ];
+    const slow = [
+      {
+        stage: "before_clone" as const,
+        state: "done" as const,
+        started_at: at(0),
+        ended_at: at(25),
+      },
+    ];
+    expect(slowBeforeClone(quick)).toBeUndefined();
+    expect(slowBeforeClone(slow)).toBe(25_000);
+    expect(
+      prepTotal([{ stage: "clone", state: "done", started_at: at(0), ended_at: at(5) }, ...slow]),
+    ).toBe(25_000);
   });
 });
