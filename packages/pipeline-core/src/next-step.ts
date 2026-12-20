@@ -777,8 +777,20 @@ function nextStepBase(
   const step = baseStep(spec, state, now, registry, wait, options);
   const pending = options.pending;
   if (!pending || "done" in step) return step;
-  if ("stopped" in step) return step;
   const { blocking, ...change } = pending;
+  // A run that rests at its stop mark still has a change that waits for the person: it is shown like one behind a
+  // pause, so that a window offers the decision there too.
+  if ("stopped" in step) {
+    return changedWaiting(
+      wait,
+      options.howToDecide ?? cliHowToDecide,
+      state.runId,
+      change,
+      step.stopped.node_slug ?? "",
+      "paused",
+      undefined,
+    );
+  }
   if ("waiting" in step) {
     if (!blocking) return { waiting: { ...step.waiting, pipeline_change: change } };
     // A question waits behind the change as well: it is listed beside it, so nobody loses it until the change is

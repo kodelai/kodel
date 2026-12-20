@@ -104,7 +104,14 @@ describe("the change of a run's pipeline as a window shows and decides it", () =
     await run.waitForRest(10_000);
     const state = await run.state();
     expect(state.active.some((v) => v.node === "approve")).toBe(false);
+    expect("stopped" in (await run.inspect())).toBe(true);
     const found = await proposed(run);
+    // the window shows a change only for a run that says it waits for it: a stopped run says so too
+    const looked = await run.inspect();
+    expect("waiting" in looked && looked.waiting).toMatchObject({
+      reason: "pipeline_changed",
+      behind: "paused",
+    });
     const context = await run.changeContext(found);
     expect(context.summary).toBe("a different check");
     const done = await run.decideChange({
