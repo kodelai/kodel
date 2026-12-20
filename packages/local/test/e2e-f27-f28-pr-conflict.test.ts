@@ -471,7 +471,7 @@ describe("e2e F28 an agent's tool call on the step reaches the base", () => {
     if (entry.transport.kind !== "plugin") throw new Error("not a plugin");
     const inspected = await inspectToolsPlugin("hub", entry.transport, stateBase);
     const answers: unknown[] = [];
-    // The process is never started (api 2 needs Node 25): a stand-in answers the tool by calling the node's method as
+    // The process is never started (api 2 needs Node 26): a stand-in answers the tool by calling the node's method as
     // the plugin's process would, with the call's binding.
     const pool = {
       use: async <T>(

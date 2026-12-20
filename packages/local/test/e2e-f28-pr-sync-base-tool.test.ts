@@ -1,6 +1,6 @@
 /**
  * The bundled GitHub plugin's `pr_sync_base` as an agent calls it on a run's step (third GitHub e2e, F28 live): the
- * real plugin process on Node 25, the connector's tool call with the run the server's resolver gives it, the node's
+ * real plugin process on Node 26, the connector's tool call with the run the server's resolver gives it, the node's
  * `ctx.run.fetchBase` against a remote served over HTTP, and the plugin's `ctx.tool` naming the tool to push with.
  */
 import { afterAll, beforeAll, expect } from "bun:test";
@@ -21,7 +21,7 @@ import type { CatalogEntry, PipelineSpec, RunStatus } from "@kodel-ai/pipeline-c
 import { connectToolsPlugin, inspectToolsPlugin, pluginConfigHash } from "../src";
 import { localPluginRuns } from "../src/plugins/run-context";
 import { commandSandbox } from "../src/sandbox";
-import { describe25, test25 } from "./helpers/node25";
+import { describe26, test26 } from "./helpers/node26";
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", args, {
@@ -96,8 +96,8 @@ afterAll(() => {
   if (top !== undefined) rmSync(top, { recursive: true, force: true });
 });
 
-describe25("e2e F28 pr_sync_base called by the agent on the step", () => {
-  test25(
+describe26("e2e F28 pr_sync_base called by the agent on the step", () => {
+  test26(
     "e2e_f28_pr_sync_base_answers_the_tip_and_names_the_served_pr_push",
     async () => {
       const entry: CatalogEntry = {
