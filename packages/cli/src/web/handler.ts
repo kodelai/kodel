@@ -84,6 +84,7 @@ import type { ManualRestartResult } from "../manual-restart";
 import type { ManualCheck, ManualStartResult } from "../manual-start";
 import type { ManualStopResult } from "../manual-stop";
 import { type AnalyzerService, NoSuchProject } from "../node/analyzer";
+import type { EngineSignIn } from "../node/engine-sign-in";
 import { NoSuchQueueProject, QueueChanged, type QueueService } from "../node/queue-service";
 import type { SelfUpdate } from "../node/self-update";
 import type { OverrideAsk } from "../override-run";
@@ -431,6 +432,8 @@ export interface HandlerOptions {
   connectors?: NodeConnectors;
   /** The node's sandbox and the workspace setups (TASK-8K3T); without it those routes answer 404. */
   sandbox?: NodeSandbox;
+  /** The window's sign-in of an engine for the sandbox (TASK-8K3T); without it those routes answer 404. */
+  engineSignIn?: EngineSignIn;
   /** The plugins installed on the node, one record each (TASK-Y5R7); without it those routes answer 404. */
   installed?: NodeInstalled;
   /** The node's MCP access (`web/mcp-access.ts`): its switch and its tokens; without it those routes answer 404. */
@@ -1052,6 +1055,17 @@ const registrySignInBody = z
   })
   .strict();
 const setupBody = z.object({ setup: z.record(z.unknown()) }).strict();
+const engineSignInBody = z.discriminatedUnion("method", [
+  z.object({ method: z.literal("device") }).strict(),
+  z.object({ method: z.literal("token"), token: z.string().min(1).max(8192) }).strict(),
+  z
+    .object({
+      method: z.literal("key"),
+      provider: z.string().min(1).max(64),
+      key: z.string().min(1).max(8192),
+    })
+    .strict(),
+]);
 const connectorApproveBody = z
   .object({ config: hash64, tools_hash: hash64, project: z.string().min(1).max(64).optional() })
   .strict();
@@ -4634,6 +4648,30 @@ export function createHandler(options: HandlerOptions): Handler {
       return json(200, { ok: true, ...view });
     };
     const setupSlug = params.setup ?? "";
+    const engine = params.engine ?? "";
+    if (
+      key.startsWith("GET /v1/node/engines/") ||
+      key.startsWith("POST /v1/node/engines/") ||
+      key.startsWith("DELETE /v1/node/engines/")
+    ) {
+      const signIn = options.engineSignIn;
+      if (!signIn)
+        return fail(404, "not_found", "This node does not sign engines in from the window.");
+      if (key === "GET /v1/node/engines/{engine}/login") return answer(await signIn.view(engine));
+      if (key === "DELETE /v1/node/engines/{engine}/login") {
+        return answer(
+          await signIn.cancel(engine),
+          `stopped the sign-in of ${engine} for the sandbox`,
+        );
+      }
+      const body = parseStrict(engineSignInBody, request.body);
+      if (!body) return bad();
+      // The line says how, never what was pasted.
+      return answer(
+        await signIn.start(engine, body),
+        `signed ${engine} in for the sandbox (${body.method === "key" ? `a key of ${body.provider}` : body.method})`,
+      );
+    }
     switch (key) {
       case "GET /v1/node/sandbox":
         return answer(await sandbox.view());

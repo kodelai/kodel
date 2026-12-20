@@ -1368,6 +1368,21 @@ export interface NodeSandboxView {
   engines: { engine: string; signed_in: boolean }[];
 }
 
+/**
+ * A sign-in of an engine for the sandbox from the window (`/v1/node/engines/{engine}/login`, TASK-8K3T): a device code
+ * to type at the engine's site while it waits, or where it ended.
+ */
+export interface EngineSignInView {
+  engine: string;
+  /** `none`: no flow and not signed in; `done`: signed in for the sandbox. */
+  state: "none" | "starting" | "waiting" | "done" | "failed" | "expired" | "cancelled";
+  url?: string;
+  code?: string;
+  /** When the code stops working (ms since the epoch). */
+  expires_at?: number;
+  message?: string;
+}
+
 /** A sign-in of the node to an image registry, without its password (`/v1/node/registries`). */
 export interface RegistryView {
   host: string;

@@ -217,6 +217,14 @@ A provider's key in the node's environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY
 launcher refuses a sandboxed start of claude or codex that has neither, and names the command. `kodel agent login` is a
 person's command: it refuses inside an agent's session.
 
+### From the window
+
+The window signs an engine in without a terminal (TASK-8K3T, `docs/web.md`): codex and opencode with OpenAI by a
+device code (`codex login --device-auth`, `opencode auth login --method chatgpt-headless`, run by the node and shown
+as a link and a code), claude by a pasted token of `claude setup-token` (which needs a terminal of its own, on any
+computer), another provider of opencode by its key, which kodel writes into opencode's sign-in file. Each lands where
+`kodel agent login` puts it.
+
 ## What the sandbox does not hold
 
 - **The network.** `disk` and `docker` leave it open: an agent reaches the internet and every port of the loopback,

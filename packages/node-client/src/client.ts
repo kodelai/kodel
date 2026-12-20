@@ -40,6 +40,7 @@ import type {
   DevPluginCheckView,
   DevPluginVersionView,
   DevPluginView,
+  EngineSignInView,
   EngineView,
   ForwardItemView,
   GateDetail,
@@ -486,6 +487,31 @@ export function createNodeClient(options: NodeClientOptions) {
     /** The node's sandbox: its mode, the modes it allows, its default image, shared folders, backends, engines. */
     sandbox: () =>
       call<{ sandbox: NodeSandboxView }>("GET", "/v1/node/sandbox").then((r) => r.sandbox),
+    /** Where an engine's sign-in for the sandbox stands, a device code under way included. */
+    engineSignIn: (engine: string) =>
+      call<{ flow: EngineSignInView }>(
+        "GET",
+        `/v1/node/engines/${encodeURIComponent(engine)}/login`,
+      ).then((r) => r.flow),
+    /** Sign an engine in for the sandbox: a device code (codex, opencode), a pasted token (claude), a key (opencode). */
+    startEngineSignIn: (
+      engine: string,
+      input:
+        | { method: "device" }
+        | { method: "token"; token: string }
+        | { method: "key"; provider: string; key: string },
+    ) =>
+      call<{ flow: EngineSignInView }>(
+        "POST",
+        `/v1/node/engines/${encodeURIComponent(engine)}/login`,
+        input,
+        30_000,
+      ).then((r) => r.flow),
+    cancelEngineSignIn: (engine: string) =>
+      call<{ flow: EngineSignInView }>(
+        "DELETE",
+        `/v1/node/engines/${encodeURIComponent(engine)}/login`,
+      ).then((r) => r.flow),
     /** The node's sign-ins to image registries, never a password. */
     registries: () =>
       call<{ registries: RegistryView[] }>("GET", "/v1/node/registries").then((r) => r.registries),

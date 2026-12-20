@@ -3497,6 +3497,12 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 secretsChanged: async () =>
                   (await import("./web/plugins")).refreshWithheldVariables(base, environment),
               }),
+              // The window's sign-in of an engine for the sandbox (TASK-8K3T).
+              engineSignIn: (await import("./node/engine-sign-in")).engineSignIn({
+                base,
+                env: environment,
+                secretsChanged: () => refreshWithheldVariables(base, environment),
+              }),
               // The node's sandbox, its registry sign-ins and the workspace setups (TASK-8K3T).
               sandbox: (await import("./web/sandbox")).nodeSandbox({
                 base,
