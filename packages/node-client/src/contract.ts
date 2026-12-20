@@ -12,6 +12,7 @@ import type {
   SessionState,
   TaskState,
   WorkspaceSetup,
+  WorkspaceSetupStage,
 } from "@kodel-ai/pipeline-core";
 import type { CatalogCan, CatalogPlugin } from "@kodel-ai/pipeline-core/registry";
 import type { DecisionMark, WaitMark } from "@kodel-ai/pipeline-core/serve";
@@ -1399,6 +1400,21 @@ export interface WorkspaceSetupView {
   workspaces: number;
   /** How long `before_clone` took, on average, in the last workspaces made with it. */
   before_clone_s?: number;
+}
+
+/**
+ * The window's Try it of a setup (`/v1/projects/{id}/workspace-setups/try`, TASK-8K3T): a real workspace made with it,
+ * its stages as they go, the end of its log, and at the end what answered inside its sandbox.
+ */
+export interface SetupTryView {
+  id: string;
+  state: "running" | "done" | "failed" | "stopped";
+  started_at: number;
+  message?: string;
+  workspace?: { id: string; status: string; setup: WorkspaceSetupStage[] };
+  check?: { git: boolean; engines: string[] };
+  /** The end of its log, redacted. */
+  log: string;
 }
 
 /** The output of a workspace's preparation, redacted (`GET /v1/projects/{id}/workspaces/{ws}/setup-log`). */

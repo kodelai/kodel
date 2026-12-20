@@ -4708,6 +4708,21 @@ export function createHandler(options: HandlerOptions): Handler {
           `changed the workspace setup ${setupSlug}`,
         );
       }
+      case "POST /v1/projects/{id}/workspace-setups/try": {
+        const body = parseStrict(setupBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await sandbox.startTry(id ?? "", body.setup),
+          `started a check of the workspace setup ${String(body.setup.slug ?? "")}`,
+        );
+      }
+      case "GET /v1/projects/{id}/workspace-setups/try/{try}":
+        return answer(await sandbox.tryView(id ?? "", params.try ?? ""));
+      case "DELETE /v1/projects/{id}/workspace-setups/try/{try}":
+        return answer(
+          await sandbox.stopTry(id ?? "", params.try ?? ""),
+          "stopped a check of a workspace setup",
+        );
       case "DELETE /v1/projects/{id}/workspace-setups/{setup}":
         return answer(
           await sandbox.removeSetup(id ?? "", setupSlug),

@@ -143,7 +143,7 @@ export async function markStage(
     setup[index] = {
       ...current,
       state,
-      ...(state === "running" ? { started_at: at } : {}),
+      ...(state === "running" && current.started_at === undefined ? { started_at: at } : {}),
       ...(state === "done" || state === "failed" || state === "skipped" ? { ended_at: at } : {}),
       ...(extra.exit === undefined ? {} : { exit: extra.exit }),
       ...(extra.note === undefined ? {} : { note: extra.note.slice(0, 200) }),

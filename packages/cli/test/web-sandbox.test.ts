@@ -25,6 +25,13 @@ function world(
   const sandbox = nodeSandbox({
     base,
     env: { PATH: process.env.PATH },
+    makeTrial: async () => {
+      await new Promise((r) => setTimeout(r, 50));
+      return {
+        workspace: "0b7f3c1e-9a3f-4c1e-8f7a-2b6d5e4c3a21",
+        check: { git: true, engines: ["claude"] },
+      };
+    },
     docker: (args, opts) => {
       calls.push({ args, ...(opts.input === undefined ? {} : { input: opts.input }) });
       if (args[0] === "version") return { code: 0, stdout: "27.0.1\n", stderr: "" };
@@ -114,5 +121,36 @@ describe("TASK-8K3T the node's sandbox from the window", () => {
     const w = world();
     const r = await w.sandbox.setupLog(ID, "0b7f3c1e-9a3f-4c1e-8f7a-2b6d5e4c3a21");
     expect(r.ok ? 200 : r.status).toBe(404);
+  });
+});
+
+describe("TASK-8K3T Try it", () => {
+  test("t8k3t_one_try_per_project_and_its_end", async () => {
+    const w = world();
+    const setup = {
+      version: 2,
+      slug: "mobile",
+      name: "Mobile",
+      sandbox: { docker: { image: "x:1" } },
+    };
+    const first = await w.sandbox.startTry(ID, setup);
+    if (!first.ok) throw new Error(first.message);
+    expect(first.try.state).toBe("running");
+    const second = await w.sandbox.startTry(ID, setup);
+    expect(second.ok ? "" : second.code).toBe("try_running");
+    await new Promise((r) => setTimeout(r, 120));
+    const done = await w.sandbox.tryView(ID, first.try.id);
+    expect(done.ok ? done.try : undefined).toMatchObject({
+      state: "done",
+      check: { git: true, engines: ["claude"] },
+    });
+    expect((await w.sandbox.tryView("other", first.try.id)).ok).toBe(false);
+    const stopped = await w.sandbox.stopTry(ID, first.try.id);
+    expect(stopped.ok ? stopped.try.state : "").toBe("stopped");
+    expect((await w.sandbox.tryView(ID, first.try.id)).ok).toBe(false);
+    // A setup called try would be shadowed by the route of Try it.
+    expect((await w.sandbox.putSetup(ID, { ...setup, slug: "try" }, { create: true })).ok).toBe(
+      false,
+    );
   });
 });

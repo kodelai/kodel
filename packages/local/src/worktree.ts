@@ -873,6 +873,7 @@ export class GitWorktreeProvider implements WorkdirProvider {
       const docker = settings.docker;
       if (settings.mode !== "docker" || docker === undefined) return;
       progress.mark(planned.image, "running");
+      let lastNote = "";
       const pulled = await pullImage(
         {
           stateBase: records.stateBase,
@@ -880,6 +881,13 @@ export class GitWorktreeProvider implements WorkdirProvider {
           policy: docker.pull ?? "missing",
           redact,
           onLine: (line) => progress.log.line(line),
+          // The layers of the pull on the stage, as the window shows them ("4 of 7 layers").
+          onProgress: (layers) => {
+            const note = `${layers.done} of ${layers.total} layers`;
+            if (note === lastNote) return;
+            lastNote = note;
+            progress.mark(planned.image, "running", { note });
+          },
         },
         { env },
       );

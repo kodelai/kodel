@@ -687,6 +687,9 @@ audited without a password (TASK-8K3T, `docs/sandbox.md`, `docs/workspaces.md`):
 | `POST /v1/projects/<project>/workspace-setups` | `{"setup"}`: adds one (`setup_exists` 409 for a slug that is taken) |
 | `POST /v1/projects/<project>/workspace-setups/<slug>` | `{"setup"}`: replaces it (its slug does not change) |
 | `DELETE /v1/projects/<project>/workspace-setups/<slug>` | removes it, the Default too |
+| `POST /v1/projects/<project>/workspace-setups/try` | `{"setup"}`: Try it. A real workspace is made with the setup as given (saved or not), the way a session's is, marked `trial`; it takes no place among the node's agents; one at a time per project, two per node (`try_running` 409). Answers `{"try":{"id","state","started_at"}}` |
+| `GET /v1/projects/<project>/workspace-setups/try/<id>` | how it goes: `state` (`running`, `done`, `failed`, `stopped`), the workspace's stages, the end of its log, the failure's message, and at the end `check` (git and the engines that answer inside its sandbox); the window asks every two seconds |
+| `DELETE /v1/projects/<project>/workspace-setups/try/<id>` | ends it and takes the workspace away (at once, or when the command under way ends); the node's sweep takes away a trial older than an hour |
 | `GET /v1/projects/<project>/workspaces/<id>/setup-log` | `{"log"}`: the output of the workspace's preparation, redacted; `?tail=<lines>` for its end |
 
 A setup is checked as a start would check it: its format, and its volumes against the node's shared folders now (a
