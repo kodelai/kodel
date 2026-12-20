@@ -284,6 +284,7 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
       state: entry.status.state,
       label: stateLabel(entry),
       ...(entry.agent?.engine === undefined ? {} : { engine: entry.agent.engine }),
+      ...(entry.status.build === undefined ? {} : { build: entry.status.build }),
     };
   };
 

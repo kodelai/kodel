@@ -34,6 +34,7 @@ import { parse, stringify } from "yaml";
 import { withDirLock } from "../dir-lock";
 import { ProjectSecrets } from "../project-secrets";
 import { inspectToolsPlugin, keepVerifiedCopy, pluginConfigHash } from "./plugin";
+import { recordNamed, recordNameRefusal } from "./records";
 
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 
@@ -126,6 +127,16 @@ export class ConnectorStore {
     }
   }
 
+  /** Write the catalog while its lock is held (`withCatalogLock`). */
+  async writeCatalogHeld(catalog: ConnectorCatalog): Promise<void> {
+    await this.writeCatalog(catalog);
+  }
+
+  /** `f` under the lock of the catalog: the migration of the plugins takes it within the lock of their records. */
+  withCatalogLock<T>(f: (catalog: ConnectorCatalog) => Promise<T>): Promise<T> {
+    return this.changeCatalog(f);
+  }
+
   private async writeCatalog(catalog: ConnectorCatalog): Promise<void> {
     const checked = parseConnectorCatalog(JSON.parse(JSON.stringify(catalog)));
     const sorted = Object.fromEntries(
@@ -141,6 +152,9 @@ export class ConnectorStore {
   async put(id: string, entry: CatalogEntry): Promise<void> {
     const problem = connectorIdProblem(id);
     if (problem !== undefined) throw new KodelError("INVALID_ARGUMENTS", problem);
+    // A name is unique among the catalog and the plugins' records (TASK-Y5R7): agents call tools by it.
+    const record = await recordNamed(this.base, id);
+    if (record !== undefined) throw recordNameRefusal(id, record, "the name is taken");
     const parsed = catalogEntrySchema.safeParse(entry);
     if (!parsed.success) {
       const first = parsed.error.issues[0];
@@ -157,6 +171,8 @@ export class ConnectorStore {
 
   /** Remove an entry and its approval; whether there was one. Grants in projects' settings name a missing connector after it. */
   async remove(id: string): Promise<boolean> {
+    const record = await recordNamed(this.base, id);
+    if (record !== undefined) throw recordNameRefusal(id, record, "remove the plugin");
     return this.changeCatalog(async (catalog) => {
       const had = catalog.connectors[id] !== undefined;
       delete catalog.connectors[id];
@@ -196,6 +212,13 @@ export class ConnectorStore {
     via: TrustVia,
     now: Date,
   ): Promise<ConnectorApproval> {
+    const held = await recordNamed(this.base, id);
+    if (held !== undefined)
+      throw recordNameRefusal(
+        id,
+        held,
+        `trusted with the plugin, kodel plugin trust ${held.plugin}`,
+      );
     const entry = (await this.readCatalog()).connectors[id];
     if (entry === undefined) {
       throw new KodelError(
@@ -272,6 +295,13 @@ export class ConnectorStore {
 
   /** Withdraw the approval: the connector stays in the catalog and serves nothing. */
   async unapprove(id: string): Promise<boolean> {
+    const record = await recordNamed(this.base, id);
+    if (record !== undefined)
+      throw recordNameRefusal(
+        id,
+        record,
+        `trusted with the plugin, kodel plugin untrust ${record.plugin}`,
+      );
     try {
       await rm(this.approvalFile(id));
       return true;

@@ -414,4 +414,53 @@ describe("agent facts", () => {
     ].map((key) => factId("worker_not_moving", key, { sha256 }));
     expect(new Set(ids).size).toBe(ids.length);
   });
+
+  const OLD = "0.1.0-beta.2+dev.0ab12cd34ef5";
+  const NEW = "0.1.0-beta.2+dev.9f8e7d6c5b4a";
+  const outdated = (list: MonitorFact[]) => list.filter((f) => f.kind === "worker_outdated");
+
+  test("f35_a_live_agent_started_by_another_build_is_outdated", () => {
+    const answer = facts([live({ taskKey: "GH-7" }, { build: OLD })], { build: NEW });
+    const id = factId("worker_outdated", monitorKey.worker_outdated(R, SESSION, OLD), { sha256 });
+    expect(outdated(answer)).toEqual([
+      {
+        kind: "worker_outdated",
+        id,
+        run_id: R,
+        pipeline: "dev",
+        task_key: "GH-7",
+        worker: `kw-${R}`,
+        build: OLD,
+        current: NEW,
+        command: `kodel agent stop ${SESSION}`,
+        note: "the agent runs the kodel it was started with, not this one: stop it and press Restart agent in the run's window to go on with this one",
+        at: new Date(0).toISOString(),
+        part: "agents",
+      },
+    ]);
+    expect(monitorLine(outdated(answer)[0] as MonitorFact, (t) => redactText(t))).toBe(
+      `worker_outdated ${R} GH-7 build ${OLD} id=${id}`,
+    );
+    // Starting counts as live too; the agent started again is a new session, so a new wait.
+    expect(
+      outdated(facts([live({}, { build: OLD, state: "starting" })], { build: NEW })),
+    ).toHaveLength(1);
+    const again = outdated(facts([live({}, { build: OLD, id: AGAIN })], { build: NEW }));
+    expect(again[0]?.id).not.toBe(id);
+  });
+
+  test("f35_no_outdated_agent_on_the_same_build_an_unnamed_build_or_an_ended_session", () => {
+    // The same build, a reader that does not know its own, a record that names none: nothing to say.
+    expect(outdated(facts([live({}, { build: NEW })], { build: NEW }))).toEqual([]);
+    expect(outdated(facts([live({}, { build: OLD })]))).toEqual([]);
+    expect(outdated(facts([live()], { build: NEW }))).toEqual([]);
+    // An agent that no longer runs runs nothing old: what is said of it is that it is gone.
+    const ended = facts([view({ worker: dead({ build: OLD }) })], { build: NEW });
+    expect(outdated(ended)).toEqual([]);
+    expect(ended.map((f) => f.kind)).toEqual(["worker_gone"]);
+    // A record that cannot be read is not judged.
+    expect(
+      outdated(facts([view({ worker: worker({ state: "unknown", build: OLD }) })], { build: NEW })),
+    ).toEqual([]);
+  });
 });

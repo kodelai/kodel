@@ -17,22 +17,34 @@ import type {
   WorkerView,
 } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { agentChanged } from "./agent-events";
+import { type ConnectorNeed, needsLink, needsLong, needsShort } from "./connector-needs";
 import { useClient } from "./context";
+import { startId, startsInHand } from "./start-model";
 import { type StartAsk, StartSheet } from "./tasks";
 import { Modal } from "./ui";
 
 type Notify = (text: string, ok: boolean) => void;
 
+/** The open run of a start refused because the task has one already; undefined for any other answer. */
+export function alreadyRun(r: StartResultView): string | undefined {
+  return r.status === "refused" && r.why === "has_run" ? r.run_id : undefined;
+}
+
 /** What a start answered, in a few words. */
 export function startText(taskKey: string, r: StartResultView): { text: string; ok: boolean } {
   if (r.status === "started") return { text: `Started ${taskKey}: run ${r.run_id}`, ok: true };
+  // The run the person asked for is there (autostart was first, F34): nothing went wrong.
+  const run = alreadyRun(r);
+  if (run !== undefined) return { text: `${taskKey} is already running: run ${run}`, ok: true };
   return { text: r.hint === undefined ? r.reason : `${r.reason}. ${r.hint}`, ok: false };
 }
 
 /**
  * A start of `taskKey` in `project`: `start()` asks the node, `sheet` is the confirmation to show while one is open,
- * `busy` while a call is out. `onDone` hears every answer that ended it.
+ * `busy` from the click until it is answered (on every Start of the task on the page). `onDone` hears every answer
+ * that ended it.
  */
 export function useStart(
   taskKey: string,
@@ -41,29 +53,102 @@ export function useStart(
   onDone?: (r: StartResultView) => void,
 ): { start: () => void; busy: boolean; sheet: ComponentChildren } {
   const api = useClient();
+  const id = startId(taskKey, project);
   const [ask, setAsk] = useState<StartAsk | undefined>();
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(() => startsInHand.has(id));
+  /** Whether the start in hand is this hook's: only its owner ends it, and a hook that goes ends its own. */
+  const mine = useRef(false);
+  /** Whether the node has not answered yet: a hook that goes then keeps the start, and the answer ends it. */
+  const asking = useRef(false);
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    const stop = startsInHand.listen(() => setBusy(startsInHand.has(id)));
+    setBusy(startsInHand.has(id));
+    return () => {
+      stop();
+      gone.current = true;
+      if (mine.current && !asking.current) {
+        mine.current = false;
+        startsInHand.end(id);
+      }
+    };
+  }, [id]);
+  const release = () => {
+    if (!mine.current) return;
+    mine.current = false;
+    startsInHand.end(id);
+  };
+  const [needs, setNeeds] = useState<ConnectorNeed[] | undefined>();
   const answered = (r: StartResultView) => {
     setAsk(undefined);
-    const said = startText(taskKey, r);
-    notify(said.text, said.ok);
+    release();
+    // A connector to approve is said where it stays, with the way to the place that fixes it (F33), not in a toast.
+    // A sheet nobody can see any more says nothing: then it is a toast, as any other refusal.
+    if (
+      r.status === "refused" &&
+      r.connectors !== undefined &&
+      r.connectors.length > 0 &&
+      !gone.current
+    ) {
+      setNeeds(r.connectors);
+    } else {
+      const said = startText(taskKey, r);
+      notify(said.text, said.ok);
+    }
     onDone?.(r);
   };
   const start = () => {
-    if (busy) return;
-    setBusy(true);
+    // Taken in the shared gate, not read from this render: two clicks in one frame see the first.
+    if (!startsInHand.begin(id)) return;
+    mine.current = true;
+    asking.current = true;
     api
       .startTask(taskKey, {}, project)
-      .then((r) => (r.step === "confirm" ? setAsk(r) : answered(r.result)))
-      .catch((e: Error) => notify(e.message, false))
-      .finally(() => setBusy(false));
+      .then((r) => {
+        asking.current = false;
+        // A sheet nobody can see any more asks nothing: the start ends with the hook that would have shown it.
+        if (r.step === "confirm") gone.current ? release() : setAsk(r);
+        else answered(r.result);
+      })
+      .catch((e: Error) => {
+        asking.current = false;
+        release();
+        notify(e.message, false);
+      });
   };
-  const sheet = ask ? (
+  const link = needs === undefined ? undefined : needsLink(needs, project);
+  const sheet = needs ? (
+    <Modal
+      title={`${taskKey} cannot start: ${needsShort(needs)}`}
+      onClose={() => setNeeds(undefined)}
+      actions={
+        <>
+          <button type="button" class="btn" onClick={() => setNeeds(undefined)}>
+            Close
+          </button>
+          <a
+            class="btn primary"
+            id="ws-start-connectors"
+            href={link?.href}
+            onClick={() => setNeeds(undefined)}
+          >
+            {link?.label}
+          </a>
+        </>
+      }
+    >
+      <p>{needsLong(needs)}</p>
+    </Modal>
+  ) : ask ? (
     <StartSheet
       taskKey={taskKey}
       {...(project === undefined ? {} : { project })}
       ask={ask}
-      onClose={() => setAsk(undefined)}
+      onClose={() => {
+        setAsk(undefined);
+        release();
+      }}
       onAnswer={answered}
       notify={notify}
     />
@@ -89,13 +174,15 @@ export function StartButton(props: {
         class={props.class ?? "ws-btn"}
         data-start={props.taskKey}
         disabled={busy}
+        aria-busy={busy}
+        title={busy ? "The node checks the start; it answers in a few seconds" : undefined}
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
           start();
         }}
       >
-        {props.label ?? "Start"}
+        {busy ? "Starting…" : (props.label ?? "Start")}
       </button>
       {sheet}
     </>
@@ -232,6 +319,9 @@ export function SessionButton(props: {
   );
 }
 
+/** How long a Restart agent stays off after the node restarted the agent, if the page still shows the old one. */
+export const RESTART_HELD_MS = 20_000;
+
 /** What a restart of a run's agent answered, in a few words. */
 export function restartText(r: RestartResultView): { text: string; ok: boolean } {
   return r.status === "restarted"
@@ -252,8 +342,16 @@ export function useRestart(
   const api = useClient();
   const [flow, setFlow] = useState<number | undefined>();
   const [busy, setBusy] = useState(false);
+  // A restart the node made is not offered again while the page has not seen the new agent yet (F36): the button stays
+  // off until the view that drew it goes, or `RESTART_HELD_MS` passes with the old agent still shown.
+  const [held, setHeld] = useState(false);
+  useEffect(() => {
+    if (!held) return;
+    const t = setTimeout(() => setHeld(false), RESTART_HELD_MS);
+    return () => clearTimeout(t);
+  }, [held]);
   const call = (asked?: number) => {
-    if (busy) return;
+    if (busy || held) return;
     setBusy(true);
     api
       .restartAgent(runId, asked, project)
@@ -263,6 +361,10 @@ export function useRestart(
           return;
         }
         setFlow(undefined);
+        if (r.result.status === "restarted") {
+          setHeld(true);
+          agentChanged(runId);
+        }
         const said = restartText(r.result);
         notify(said.text, said.ok);
       })
@@ -294,7 +396,7 @@ export function useRestart(
         </p>
       </Modal>
     );
-  return { restart: () => call(), busy, sheet };
+  return { restart: () => call(), busy: busy || held, sheet };
 }
 
 /** The Restart agent button of a run whose agent ended outside a wait (a card of the board, the run's screen). */
@@ -318,7 +420,7 @@ export function RestartButton(props: {
           restart();
         }}
       >
-        Restart agent
+        {busy ? "Restarting…" : "Restart agent"}
       </button>
       {sheet}
     </>

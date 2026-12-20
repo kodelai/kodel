@@ -238,13 +238,19 @@ describe("an agent node's other outcomes: the run", () => {
   test("a person confirming ends the run, and rejecting sends the plan back with the reason", () => {
     const approved = drive([
       finish(1, "nothing_to_change"),
-      { type: "human_decided", node: "confirm", decision: "approved" },
+      { type: "human_decided", node: "confirm", attempt: 1, decision: "approved" },
     ]);
     expect(approved.state.status).toBe("completed");
 
     const rejected = drive([
       finish(1, "nothing_to_change"),
-      { type: "human_decided", node: "confirm", decision: "rejected", reason: "it is not done" },
+      {
+        type: "human_decided",
+        node: "confirm",
+        attempt: 1,
+        decision: "rejected",
+        reason: "it is not done",
+      },
     ]);
     expect(rejected.state.status).toBe("running");
     const step = nextStep(spec, rejected.state, 0);

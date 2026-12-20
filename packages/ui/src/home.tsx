@@ -33,8 +33,12 @@ import {
   queueHead,
   type StopProblem,
   taskOfCard,
+  tasksAfterRead,
+  tasksReader,
+  tasksReadKey,
 } from "./board-model";
 import { BoardStart } from "./board-start";
+import { needsLink } from "./connector-needs";
 import { useClient } from "./context";
 import { useDraft } from "./draft";
 import { Icon } from "./icons";
@@ -72,6 +76,7 @@ import { RestartButton, useOpenSession } from "./start";
 import { MicButton, VOICE_NEW, VoicePanel } from "./voice";
 import { useWide } from "./wide";
 import {
+  hashOf,
   type ProjectFilter,
   runWindowHash,
   settingsHash,
@@ -92,31 +97,38 @@ export function useTasks(
   const [tasks, setTasks] = useState<ReadonlyMap<string, TaskRow[] | undefined>>(new Map());
   const [asked, setAsked] = useState(0);
   const read = useRef(false);
+  // One read of a project at a time, and its answer is kept even when the runs changed while it was on its way.
+  const shown = useRef(projects);
+  shown.current = projects;
+  const mounted = useRef(true);
+  useEffect(
+    () => () => {
+      mounted.current = false;
+    },
+    [],
+  );
+  const readProject = useMemo(
+    () =>
+      tasksReader(
+        (id) => api.tasks(id).then((load) => (load.status === "ready" ? load.rows : undefined)),
+        (id, rows) => setTasks((old) => tasksAfterRead(old, id, rows)),
+        (id) => mounted.current && shown.current.includes(id),
+      ),
+    [api],
+  );
   const key = projects.join("\n");
+  const said = tasksReadKey(data.projects, projects);
   useEffect(() => {
-    let live = true;
     const t = setTimeout(
       () => {
-        for (const id of projects) {
-          api
-            .tasks(id)
-            .then((load) => {
-              if (!live) return;
-              const rows = load.status === "ready" ? load.rows : undefined;
-              setTasks((old) => new Map(old).set(id, rows));
-            })
-            .catch(() => undefined);
-        }
+        for (const id of projects) readProject(id);
       },
       // The first read at once; after that a burst of run events is read once, when it settles.
       read.current ? TASKS_SETTLE_MS : 0,
     );
     read.current = true;
-    return () => {
-      live = false;
-      clearTimeout(t);
-    };
-  }, [key, data.runs, asked]);
+    return () => clearTimeout(t);
+  }, [key, data.runs, said, asked]);
   // A task changed here (an approval): read at once.
   useEffect(() => {
     const again = () => {
@@ -319,6 +331,30 @@ function CardView(props: {
         >
           Approve…
         </a>
+      </span>
+    ) : card.kind === "task" &&
+      (card.canceled === true || card.prClosed === true) &&
+      (card.column === "backlog" || card.column === "queue") ? (
+      // Its last run was canceled, or its pull request turned down: a person starts it again, so Start is in sight (F10
+      // and F25 of the GitHub e2e).
+      <span class="ws-cacts start">
+        <button
+          type="button"
+          class="ws-btn"
+          data-start={card.task.key}
+          title={
+            card.prClosed === true
+              ? "The pull request of its last run was closed unmerged, so Autostart leaves it: start it again by hand, or let go of the hold (⏸)"
+              : "Its last run was canceled: start the task again now"
+          }
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            cardAct(cardActId(card.project, card.task.key), "start");
+          }}
+        >
+          Start
+        </button>
       </span>
     ) : card.kind === "run" &&
       props.restartable === true &&
@@ -614,13 +650,20 @@ function Board(props: {
   const template = COLUMNS.map(() => BOARD_COLUMN).join(" ");
   return (
     <div class="ws-boardwrap">
-      {board.head.problem === undefined || board.head.target?.scope !== "project" ? null : (
+      {board.head.problem === undefined ? null : board.head.target?.scope === "project" ? (
         <StopBanner
           problem={board.head.problem}
           project={board.head.target.project}
           notify={data.notify}
         />
-      )}
+      ) : board.head.problem_project !== undefined ? (
+        <StopBanner
+          problem={board.head.problem}
+          project={board.head.problem_project}
+          named
+          notify={data.notify}
+        />
+      ) : null}
       <div class="ws-lanes" id="ws-lanes" style={{ gridTemplateColumns: template }}>
         {lanes}
       </div>
@@ -768,6 +811,8 @@ function QueueSwitch(props: { head: QueueHead; notify: (text: string, ok: boolea
 function StopBanner(props: {
   problem: StopProblem;
   project: string;
+  /** On the board of every project: the banner names the project it is about. */
+  named?: boolean;
   notify: (text: string, ok: boolean) => void;
 }) {
   const api = useClient();
@@ -776,7 +821,44 @@ function StopBanner(props: {
   return (
     <div class="ws-stopban" id="ws-stop-banner" role="status">
       <span class="ws-stopban-t">
-        <b>{props.problem.short}.</b> {props.problem.long}
+        <b>
+          {props.named ? `${props.project}: ` : ""}
+          {props.problem.short}.
+        </b>{" "}
+        {props.problem.long}
+        {/[.!?]$/.test(props.problem.long) ? "" : "."}
+        {props.problem.readiness ? (
+          <>
+            {" "}
+            <a class="ws-stopban-a" id="ws-stop-readiness" href={hashOf({ kind: "readiness" })}>
+              Open Readiness
+            </a>
+          </>
+        ) : null}
+        {props.problem.connectors === undefined ? null : (
+          <>
+            {" "}
+            <a
+              class="ws-stopban-a"
+              id="ws-stop-connectors"
+              href={needsLink(props.problem.connectors, props.project).href}
+            >
+              {needsLink(props.problem.connectors, props.project).label}
+            </a>
+          </>
+        )}
+        {props.problem.rules ? (
+          <>
+            {" "}
+            <a
+              class="ws-stopban-a"
+              id="ws-stop-rules"
+              href={hashOf({ kind: "settings", project: props.project, section: "pipelines" })}
+            >
+              Set which pipeline takes a task
+            </a>
+          </>
+        ) : null}
       </span>
       {action?.kind === "resume" ? (
         <button

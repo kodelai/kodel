@@ -3,11 +3,15 @@
  * accepted now, and what the run does about it. Pure; the host and the machine both use it, so what
  * the person is shown is what the engine does.
  */
-import { canonicalNode } from "./canonical";
+import { canonicalNode, stableJson } from "./canonical";
 import { branchRegions, type PipelineSpec } from "./pipeline";
 import { type ForkState, type RunState, routeEntersBranch } from "./run";
 
-export type NodeChange = "added" | "removed" | "work" | "checks" | "routing";
+/**
+ * `owner`: the step's stage or its own owner changed (F2). It redoes no work and is taken by a run wherever it
+ * stands, a finished step included: who decides from now on is not part of what already happened.
+ */
+export type NodeChange = "added" | "removed" | "work" | "checks" | "routing" | "owner";
 
 export interface NodeDiff {
   slug: string;
@@ -70,6 +74,12 @@ export function diffNodes(before: PipelineSpec, after: PipelineSpec): NodeDiff[]
     if (a.work !== b.work) changes.push("work");
     if (a.checks !== b.checks) changes.push("checks");
     if (a.routing !== b.routing) changes.push("routing");
+    if (
+      prev.stage !== node.stage ||
+      stableJson(prev.owner ?? null) !== stableJson(node.owner ?? null)
+    ) {
+      changes.push("owner");
+    }
     if (changes.length > 0) out.push({ slug: node.slug, changes });
   }
   const kept = new Set(after.nodes.map((n) => n.slug));
@@ -377,8 +387,10 @@ export function diffPipelines(
       if (slug !== fork.join) ahead.add(slug);
     }
   }
-  for (const { slug, changes } of nodes) {
-    if (changes.includes("added") || changes.includes("removed")) continue;
+  for (const { slug, changes: all } of nodes) {
+    if (all.includes("added") || all.includes("removed")) continue;
+    const changes = all.filter((change) => change !== "owner");
+    if (changes.length === 0) continue;
     const run = state.nodes[slug];
     if (!run || run.attempt === 0 || ahead.has(slug)) continue;
     return refuse(

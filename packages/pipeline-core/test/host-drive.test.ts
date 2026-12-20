@@ -6,6 +6,8 @@
 import { describe, expect, test } from "bun:test";
 import type { NextStep } from "../src";
 import {
+  FINISH_QUIET_MS,
+  FINISH_WAIT_MAX_MS,
   HOST_TURNS_PER_ATTEMPT,
   hostTurnOver,
   planHostTurn,
@@ -80,6 +82,25 @@ describe("planHostTurn", () => {
     expect(planHostTurn({ runId: "r", step: done, agent: live, given: () => 0 })).toEqual({
       kind: "finish",
     });
+  });
+
+  test("f14_the_agent_of_a_run_that_is_over_ends_its_turn_before_its_session", () => {
+    // The engine closed the run while the agent was still in its turn: its session is ended once it went quiet, or
+    // after the longest wait, never in the middle of what it says.
+    const done = { done: true, run_status: "completed" } as NextStep;
+    const plan = (quietMs: number | undefined, overForMs: number) =>
+      planHostTurn({
+        runId: "r",
+        step: done,
+        agent: { ...live, ...(quietMs === undefined ? {} : { quietMs }) },
+        given: () => 0,
+        overForMs,
+      }).kind;
+    expect(plan(1_000, 5_000)).toBe("none");
+    expect(plan(FINISH_QUIET_MS, 5_000)).toBe("finish");
+    expect(plan(1_000, FINISH_WAIT_MAX_MS)).toBe("finish");
+    // A record that does not say when the agent last spoke: ended as before.
+    expect(plan(undefined, 0)).toBe("finish");
   });
 
   test("v13_an_agent_the_host_does_not_drive_or_that_is_gone_is_left_alone", () => {

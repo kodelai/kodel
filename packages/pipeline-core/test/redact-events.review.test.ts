@@ -34,7 +34,7 @@ describe("review_redact every free-text field of an event", () => {
   for (const field of free) {
     test(`review_redact_event_field_${field}`, () => {
       const out = redactRunEvent(
-        event({ type: "human_decided", node: "look", [field]: `see ${SECRET} here` }),
+        event({ type: "human_decided", node: "look", attempt: 1, [field]: `see ${SECRET} here` }),
         rules,
       ) as unknown as Record<string, unknown>;
       expect(out[field]).toBe(`see ${REDACTED} here`);

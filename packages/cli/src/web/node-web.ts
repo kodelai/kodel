@@ -59,6 +59,8 @@ export interface NodeWebProject {
   redact: (text: string) => string;
   /** What waits for a person in this project. */
   inbox(): Promise<NodeInboxEntry[]>;
+  /** A task was written through the node: the next inbox reads the tracker again. */
+  tasksChanged?(): void;
 }
 
 export interface NodeProjectView {
@@ -93,6 +95,8 @@ export interface NodeWebSource {
   talks?(): import("../voice/talks").VoiceTalks | undefined;
   /** The plugins developed on the node and their sessions (TASK-YX58); absent where the node has none. */
   pluginDev?(): import("./plugin-dev").NodePluginDev | undefined;
+  /** The node's copy of the plugin catalog (TASK-Y5R7); absent where the node keeps none (`--demo`, a fixed source). */
+  catalog?(): import("./catalog").NodeCatalogApi | undefined;
   /**
    * Has the node look at its registry now and waits, a bounded time, until the project is open or cannot be opened
    * (`open`), or is no longer served (`gone`): what an add and a remove answer after. Absent in a fixed source.
@@ -175,6 +179,8 @@ export interface NodeWebOptions {
   sandbox?: NodeSandbox;
   /** The window's sign-in of an engine for the sandbox (TASK-8K3T). */
   engineSignIn?: EngineSignIn;
+  /** The plugins installed on the node (TASK-Y5R7). Absent for `--demo`: those routes are then not found. */
+  installed?: import("./installed").NodeInstalled;
   /** The node's voice providers (`docs/voice.md`). Absent for `--demo`: those routes are then not found. */
   voice?: import("../voice/node-voice").NodeVoice;
   talks?: import("../voice/talks").VoiceTalks;
@@ -331,6 +337,7 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     ...(options.connectors === undefined ? {} : { connectors: options.connectors }),
     ...(options.sandbox === undefined ? {} : { sandbox: options.sandbox }),
     ...(options.engineSignIn === undefined ? {} : { engineSignIn: options.engineSignIn }),
+    ...(options.installed === undefined ? {} : { installed: options.installed }),
     ...(options.voice === undefined ? {} : { voice: options.voice }),
     ...(options.settings === undefined ? {} : { settings: options.settings }),
     ...(options.talks === undefined ? {} : { talks: options.talks }),

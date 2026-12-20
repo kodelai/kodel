@@ -55,6 +55,78 @@ export interface StepCheck {
   where?: string;
 }
 
+/**
+ * Where a check of a step stands. `next`: not reached yet; `not_run`: the attempt ended before it (a check before it
+ * failed, the step timed out, the run stopped); `overridden`: a person accepted it as it is. `outdated` (its result
+ * was taken on files that changed since) and `gate_rerun` checks are declared for the person's actions to come and
+ * not set yet.
+ */
+export type CheckStatus =
+  | "next"
+  | "running"
+  | "passed"
+  | "failed"
+  | "not_run"
+  | "overridden"
+  | "outdated";
+
+/** One row a reviewer reported: its id (`F<round>.<n>`), and the columns a person reads first. */
+export interface CheckFinding {
+  id?: string;
+  severity?: string;
+  location?: string;
+  description: string;
+}
+
+/** One round of a check judged in rounds (a review): how it ended and how many findings it had. */
+export interface CheckRound {
+  round: number;
+  passed: boolean;
+  findings: number;
+}
+
+/**
+ * One check of one attempt of a step, as a person reads it on its card: the checks the pipeline lists for the step
+ * (the ones its kind adds first), and for a command step its own command as the first. A check run again in the same
+ * attempt shows its last result.
+ */
+export interface CheckItem {
+  /** The check's id in the run (`<step>/<kind>#<n>`); `<step>/command` for the command of a command step. */
+  id: string;
+  /** Its place among the step's checks; -1 for the command of a command step. */
+  index: number;
+  /** The check's kind (`diff`, `command`, `agent`, ...); `step` for the command of a command step. */
+  kind: string;
+  /** What it is, in a word or two. */
+  label: string;
+  /** What exactly it looks at: the command, the files, the reviewer. */
+  what?: string;
+  status: CheckStatus;
+  startedAt?: string;
+  durationMs?: number;
+  /** Why it failed, or why it did not run, in the engine's words. */
+  reason?: string;
+  command?: string;
+  exitCode?: number;
+  /** The last part of what it printed. */
+  outputTail?: string;
+  /** The node keeps all it printed: the card offers the full log. */
+  output?: { bytes: number; truncated: boolean };
+  /** For a check judged in rounds: the round it is at, the most it gets, and how the rounds so far ended. */
+  rounds?: { current: number; max: number; history: CheckRound[] };
+  /** What a reviewer used. */
+  usage?: { tokens?: number; costUsd?: number };
+  /**
+   * What a reviewer reported in the last round of this attempt (TASK-S8RK): every row, the ones that did not fail the
+   * check included, so a person reads the remarks of a review that passed too.
+   */
+  findings?: CheckFinding[];
+  /** The files it ran on (a tree), once the engine records it. */
+  ranOn?: string;
+  /** A check of the step's own attempt, or one a person ran again at a gate. */
+  for?: "step" | "gate_rerun";
+}
+
 /** One attempt of one step. */
 export interface RunStep {
   slug: string;
@@ -93,10 +165,29 @@ export interface RunStep {
   params?: Array<{ key: string; value: string }>;
   error?: { code?: string; message?: string; limitMs?: number; exit?: number };
   check?: StepCheck;
+  /** The checks of this attempt, in their order; for a command step, its command first. */
+  checks?: CheckItem[];
+  /** F2: the stage of the step, where the pipeline declares stages. */
+  stage?: string;
   /** A `control` node that changed the task's status (names, not ids). */
   statusChange?: { from?: string; to?: string; noop?: boolean };
   /** The instruction of the step for the agent. */
   taskPrompt?: string;
+  /**
+   * A person marked the step to be skipped when the run comes to it (TASK-S8RK): it will not start, and the run goes
+   * on by its edge. Only on a step that has not started, and only from a source that keeps such marks.
+   */
+  skipMark?: { reason: string };
+  /**
+   * The last attempt of a step that already ran and that the run's plain route comes to again from where it stands
+   * now (after a rework edge): a person may mark it to be skipped on that entry (TASK-S8RK).
+   */
+  ahead?: boolean;
+  /**
+   * The step cannot be skipped however the run goes: a gate, a join, or no plain edge to go on by. The rail does not
+   * offer it; the node refuses it anyway.
+   */
+  noSkip?: boolean;
   /** The step failed with no route for that, so the run did not fail: it stands here and waits for a person. */
   stopped?: boolean;
   /**
@@ -134,6 +225,8 @@ export interface RunView {
    * last, in the order of the spec. So a step that ran twice, with a gate sending it back between, shows twice.
    */
   steps: RunStep[];
+  /** F2: the stages of the pipeline, in their order, where it declares them; a step names its own (`stage`). */
+  stages?: { id: string; name?: string; owner: string[] }[];
 }
 
 /** A gate that waits for a person's decision. */

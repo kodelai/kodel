@@ -1025,7 +1025,8 @@ describe("task_dxn6 keys during a decision", () => {
 });
 
 describe("task_dxn6 the record", () => {
-  test("task_dxn6_tui_decision_is_not_told_from_command", async () => {
+  // Who decided is kept now (`decided_via`): the screen's decision is the command's but for its way.
+  test("task_dxn6_tui_decision_differs_from_command_only_by_its_way", async () => {
     const h = host();
     const viaCommand = await atGate(h, "command");
     const viaTui = await atGate(h, "tui");
@@ -1033,8 +1034,16 @@ describe("task_dxn6 the record", () => {
     const tools = createDecisionTools(h);
     await press(await modelOf(h, viaTui.runId), tools, "a", "y");
     const norm = async (run: LocalRun) =>
-      (await record(run, "gate_decided")).map((r) => ({ ...r, id: "", ts: 0, seq: 0 }));
+      (await record(run, "gate_decided")).map((r) => ({
+        ...r,
+        id: "",
+        ts: 0,
+        seq: 0,
+        decided_via: "",
+      }));
     expect(await norm(viaTui)).toEqual(await norm(viaCommand));
+    expect((await record(viaTui, "gate_decided"))[0]?.decided_via).toBe("tui");
+    expect((await record(viaCommand, "gate_decided"))[0]?.decided_via).toBe("cli");
     // and a rejection with a reason
     const c2 = await atGate(h, "command 2");
     const t2 = await atGate(h, "tui 2");
@@ -1051,7 +1060,13 @@ describe("task_dxn6 the record", () => {
     expect((await cli("resume", p1.runId)).code).toBe(0);
     await press(await modelOf(h, p2.runId), tools, "a", "y");
     const resumed = async (run: LocalRun) =>
-      (await record(run, "run_resumed")).map((r) => ({ ...r, id: "", ts: 0, seq: 0 }));
+      (await record(run, "run_resumed")).map((r) => ({
+        ...r,
+        id: "",
+        ts: 0,
+        seq: 0,
+        decided_via: "",
+      }));
     expect(await resumed(p2)).toEqual(await resumed(p1));
   }, 15_000);
 });

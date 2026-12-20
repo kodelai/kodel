@@ -221,6 +221,6 @@ const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 export function stateOf(github: GitHubView): string {
   if (!github.available) return "unavailable";
-  if (github.connected) return "connected";
+  if (github.connected) return github.problem ?? "connected";
   return github.flow?.state ?? "none";
 }
