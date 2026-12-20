@@ -4922,23 +4922,23 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       await mustConfirm(
         `${await describePendingChange(run, found)}\n\nAccept it for run ${plain(runId)}?`,
       );
-      // What is accepted is what was shown: if the text moved while the person read, nothing is taken.
-      const again = await run.pendingChange(undefined, found.info.source);
-      if (!again || again.hash !== found.hash) {
+      // What is accepted is what was shown, the same check the window makes: if the change, where the run stands
+      // or the pipeline file moved while the person read, nothing is taken.
+      const shown = await run.changeContext(found);
+      const done = await run.decideChange({
+        action: "accept",
+        source: found.info.source,
+        hash: found.hash,
+        standing: found.info.standing,
+        ...(shown.fileHash === undefined ? {} : { fileHash: shown.fileHash }),
+        ...(opts.reason === undefined ? {} : { reason: opts.reason }),
+        decider: { via: "cli" },
+      });
+      if (!done.ok) {
         throw new UserError(
-          `the change was modified while you were looking at it; nothing was accepted. Look at it again: kodel pipeline changes ${runId}`,
+          `${done.engineCode === undefined ? "" : `${done.engineCode}: `}${plain(done.message)} Nothing was accepted. Look at it again: kodel pipeline changes ${runId}`,
         );
       }
-      // And what was shown is what the run was doing then: if it moved on while the person read, the
-      // engine refuses and says to look again.
-      failIfRefused(
-        await run.acceptChange({
-          source: found.info.source,
-          text: found.text,
-          standing: found.info.standing,
-          ...(opts.reason === undefined ? {} : { reason: opts.reason }),
-        }),
-      );
       // Only the steps the change redid: the branches it left alone go on without this command.
       await afterDecision(
         run,
@@ -4962,17 +4962,31 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         env.out(`${runId}: no change of the pipeline waits\n`);
         return;
       }
+      // What is dropped is what was shown: the same check the window makes, so a proposal taken back or a
+      // file edited again while the person read is never written over.
+      const dropped = async () => {
+        const done = await run.decideChange({
+          action: "discard",
+          source: found.info.source,
+          hash: found.hash,
+        });
+        if (!done.ok) {
+          throw new UserError(
+            `${plain(done.message)} Nothing was dropped. Look at it again: kodel pipeline changes ${runId}`,
+          );
+        }
+      };
       if (found.info.source === "proposal") {
         await mustConfirm(`Drop the agent's proposal for run ${plain(runId)}?`);
-        await run.discardProposal();
+        await dropped();
         env.out(`${runId}: the proposal is dropped\n`);
         return;
       }
       await mustConfirm(
         `The change is in ${plain(found.info.watched ?? "the pipeline file")}. Put the file back as run ${plain(runId)} has it?`,
       );
-      const restored = await run.restoreFile();
-      env.out(`${runId}: ${plain(restored.path)} is back as it was\n`);
+      await dropped();
+      env.out(`${runId}: ${plain(found.info.watched ?? "the pipeline file")} is back as it was\n`);
     });
 
   changes

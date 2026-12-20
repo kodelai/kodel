@@ -64,6 +64,7 @@ import { OverrideFlow, OverridesBlock } from "./override-flow";
 const RERUN_POLL_MS = 1500;
 
 import { CheckTitles, checkTitlesOf } from "./check-titles";
+import { PipelineChangePin } from "./pipeline-change";
 import { PLAIN_TEXT } from "./prompt";
 import { PromptBox } from "./prompt-box";
 import { QuestionPin } from "./question-answer";
@@ -3115,7 +3116,25 @@ export function TaskFeedScreen(props: {
             {taskClosed === true && closedKey !== undefined ? (
               <TaskClosedNote taskKey={closedKey} />
             ) : null}
-            {session?.need === "hand_edit" ? (
+            {session?.pipelineChange === true && session.need !== "pipeline_edit" ? (
+              <PipelineChangePin
+                project={project}
+                runId={runId}
+                canDecide={me.canDecide}
+                notify={data.notify}
+                onDecided={reload}
+              />
+            ) : null}
+            {session?.need === "pipeline_edit" ? (
+              <PipelineChangePin
+                project={project}
+                runId={runId}
+                prompt={session.prompt}
+                canDecide={me.canDecide}
+                notify={data.notify}
+                onDecided={reload}
+              />
+            ) : session?.need === "hand_edit" ? (
               <HandEditPin
                 project={project}
                 runId={runId}

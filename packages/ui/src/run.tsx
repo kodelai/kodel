@@ -29,6 +29,7 @@ import { CheckList } from "./check-card";
 import { useClient } from "./context";
 import { Icon } from "./icons";
 import { BlockView, blocksOf, Markdown } from "./md";
+import { PipelineChangePin } from "./pipeline-change";
 import { QuestionPin } from "./question-answer";
 import { commentsQuestion } from "./review-model";
 import { RunPluginSections } from "./run-views";
@@ -138,7 +139,7 @@ function Lead(props: { s: Session | undefined; d: GateDetail; picked: DecisionRe
         ))}
       </div>
       <StepStrip steps={s?.steps ?? []} />
-      {atComputer && s?.command ? (
+      {atComputer && s?.command && s.need !== "pipeline_edit" ? (
         <div class="at-computer">
           Decide at the computer:
           <code>{s.command}</code>
@@ -1091,6 +1092,10 @@ export function RunScreen(props: {
     (waiting || session?.status === "running");
   const cancelable = me.canCancel && (waiting || session?.status === "running");
   const decidable = waiting && picked !== undefined && me.canDecide;
+  const changeWaits =
+    session?.need === "pipeline_edit"
+      ? session.status === "waiting"
+      : session?.pipelineChange === true;
   const changes = detail?.changes;
   const report = detail?.report;
 
@@ -1502,6 +1507,18 @@ export function RunScreen(props: {
               Ask
             </button>
           ) : null}
+        </div>
+      ) : null}
+      {!chosen && changeWaits ? (
+        <div class="actionbar">
+          <PipelineChangePin
+            project={props.project}
+            runId={id}
+            prompt={session?.need === "pipeline_edit" ? session.prompt : undefined}
+            canDecide={me.canDecide}
+            notify={props.notify}
+            onDecided={() => void load()}
+          />
         </div>
       ) : null}
       {!chosen && waiting && picked && !me.canDecide ? (

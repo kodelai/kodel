@@ -204,6 +204,10 @@ export const SCOPE = [
   // A state changed outside kodel, shown and accepted by the person as `kodel ack` does.
   { method: "POST", path: `${R}/ack/check`, auth: "device" },
   { method: "POST", path: `${R}/ack`, auth: "device" },
+  // A change of the run's pipeline that waits (the agent's proposal, or an edit of the file): shown, accepted or dropped.
+  { method: "GET", path: `${R}/pipeline-change`, auth: "device" },
+  { method: "POST", path: `${R}/pipeline-change/accept`, auth: "device" },
+  { method: "POST", path: `${R}/pipeline-change/discard`, auth: "device" },
   { method: "POST", path: `${R}/cancel/check`, auth: "device" },
   { method: "POST", path: `${R}/cancel/decide`, auth: "device" },
   { method: "POST", path: `${R}/stop`, auth: "device" },

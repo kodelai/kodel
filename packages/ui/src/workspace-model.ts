@@ -453,6 +453,8 @@ export interface WinRef {
     | "plugin"
     /** A plugin of the catalog (TASK-Y5R7), by its id: the node's, no project. */
     | "catalog-plugin"
+    /** The change of a run's pipeline that waits for the person, by the run's id. */
+    | "pipeline-change"
     /** A plugin installed on the node (TASK-Y5R7, task 5), by its id: its one record, no project. */
     | "installed-plugin";
   id: string;

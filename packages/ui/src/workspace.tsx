@@ -39,6 +39,11 @@ import {
   usedWidth,
 } from "./panels-model";
 import {
+  PIPELINE_CHANGE_WINDOW_EVENT,
+  PipelineChangePanel,
+  type PipelineChangeWindowDetail,
+} from "./pipeline-change";
+import {
   NewPipelineScreen,
   PipelineScreen,
   PipelinesScreen,
@@ -816,6 +821,7 @@ const KIND_WORDS: Record<WinRef["kind"], string> = {
   wfile: "File",
   plugin: "Plugin",
   "catalog-plugin": "Plugin",
+  "pipeline-change": "Pipeline change",
   "installed-plugin": "Plugin",
 };
 
@@ -868,6 +874,8 @@ function refWords(data: NodeData, ref: WinRef): RefWords {
       return { kind, title: ref.id, tip: `The plugin ${ref.id} of ${project}` };
     case "catalog-plugin":
       return { kind, title: ref.id, tip: `The plugin ${ref.id} of the plugin catalog` };
+    case "pipeline-change":
+      return { kind, title: "Pipeline change", tip: `The change of the pipeline of run ${ref.id}` };
     case "installed-plugin":
       return { kind, title: ref.id, tip: `The plugin ${ref.id} installed on this node` };
   }
@@ -913,6 +921,8 @@ function PanelBody(props: {
       <PluginPanel key={`${project}:${at.id}`} project={project} plugin={at.id} />
     ) : at.kind === "catalog-plugin" ? (
       <CatalogPluginPanel key={at.id} id={at.id} {...(project === "" ? {} : { project })} />
+    ) : at.kind === "pipeline-change" ? (
+      <ProjectPipelineChange runId={at.id} project={project} data={data} />
     ) : at.kind === "installed-plugin" ? (
       <InstalledPluginPanel key={at.id} id={at.id} />
     ) : step ? (
@@ -937,6 +947,20 @@ function PanelBody(props: {
       {head}
       <div class={`ws-wbody${wfile ? " ws-wfile-body" : ""}`}>{body}</div>
     </>
+  );
+}
+
+/** The change of a run's pipeline, with what this device may do in the run's project (whether it may decide it). */
+function ProjectPipelineChange(props: { runId: string; project: string; data: NodeData }) {
+  const me = useProjectMe(props.project, props.data);
+  return (
+    <PipelineChangePanel
+      key={`${props.project}\n${props.runId}`}
+      project={props.project}
+      runId={props.runId}
+      canDecide={me?.canDecide === true}
+      notify={props.data.notify}
+    />
   );
 }
 
@@ -1221,6 +1245,17 @@ export function Workspace(props: {
     };
     window.addEventListener(PLUGIN_WINDOW_EVENT, onPlugin);
     return () => window.removeEventListener(PLUGIN_WINDOW_EVENT, onPlugin);
+  }, []);
+
+  // The change of a run's pipeline opens in a panel, by where it was clicked.
+  useEffect(() => {
+    const onChange = (e: Event) => {
+      const d = (e as CustomEvent<PipelineChangeWindowDetail>).detail;
+      if (!d) return;
+      openRef({ kind: "pipeline-change", id: d.id, project: d.project });
+    };
+    window.addEventListener(PIPELINE_CHANGE_WINDOW_EVENT, onChange);
+    return () => window.removeEventListener(PIPELINE_CHANGE_WINDOW_EVENT, onChange);
   }, []);
 
   // A plugin of the catalog opens in a panel, by where it was clicked (TASK-Y5R7).

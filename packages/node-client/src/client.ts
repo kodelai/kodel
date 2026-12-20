@@ -69,6 +69,7 @@ import type {
   NodeSelfUpdateView,
   NodeSettingsView,
   NodeView,
+  PipelineChangeView,
   PipelineCheckView,
   PipelineEdit,
   PipelineListView,
@@ -714,6 +715,48 @@ export function createNodeClient(options: NodeClientOptions) {
         "POST",
         `${projectApi(project)}/proposals/${encodeURIComponent(name)}/discard`,
         {},
+      ),
+    /** The change of a run's pipeline that waits for the person, or `undefined` when none does (`404`). */
+    pipelineChange: (runId: string, project?: string) =>
+      call<{ change: PipelineChangeView }>(
+        "GET",
+        `${projectApi(project)}/runs/${encodeURIComponent(runId)}/pipeline-change`,
+      ).then(
+        (r) => r.change,
+        (e: unknown) => {
+          if (e instanceof ApiError && e.status === 404) return undefined;
+          throw e;
+        },
+      ),
+    /**
+     * The person accepts what they were shown: the change's `hash` and `standing` and, for a proposal, the `file_hash`.
+     * A refusal of the node (`modified`: look again, `refused`) is an `ApiError` with its code.
+     */
+    acceptPipelineChange: (
+      runId: string,
+      input: {
+        source: "proposal" | "file";
+        hash: string;
+        standing: string;
+        file_hash?: string;
+      },
+      project?: string,
+    ) =>
+      call<{ ok: true }>(
+        "POST",
+        `${projectApi(project)}/runs/${encodeURIComponent(runId)}/pipeline-change/accept`,
+        input,
+      ),
+    /** The person drops what they were shown: the proposal, or (for an edit of the file) puts the file back. */
+    discardPipelineChange: (
+      runId: string,
+      input: { source: "proposal" | "file"; hash: string },
+      project?: string,
+    ) =>
+      call<{ ok: true }>(
+        "POST",
+        `${projectApi(project)}/runs/${encodeURIComponent(runId)}/pipeline-change/discard`,
+        input,
       ),
     /** The settings of the node or a project, as the catalog names them (TASK-9W9E). */
     settings: (query: { scope: "node" | "project"; project?: string; section?: string }) => {

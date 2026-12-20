@@ -321,7 +321,14 @@ async function buildSession(
   } catch (error) {
     return problem(full, error, state.startedAt, "This run cannot be read");
   }
-  if ("waiting" in next) return fromWaiting(full, state, journal, next.waiting);
+  // A change of the pipeline waits besides whatever the run does or waits for: the window shows it by this mark.
+  const changeWaits =
+    ("waiting" in next && next.waiting.pipeline_change !== undefined) ||
+    ("node" in next && next.node.pipeline_change !== undefined) ||
+    ("running" in next && next.running.pipeline_change !== undefined) ||
+    ("stopped" in next && next.stopped.pipeline_change !== undefined);
+  const marked = (s: Session): Session => (changeWaits ? { ...s, pipelineChange: true } : s);
+  if ("waiting" in next) return marked(fromWaiting(full, state, journal, next.waiting));
   // Stopped after its step and standing: it waits for the person's resume like a pause.
   if ("stopped" in next && next.stopped.standing && next.stopped.node_slug !== undefined) {
     const stood = fromWaiting(full, state, journal, {
@@ -331,7 +338,7 @@ async function buildSession(
       how_to_decide: next.stopped.how_to_resume,
       tell_the_person: "",
     });
-    return { ...stood, stopAfterStep: "stopped" };
+    return marked({ ...stood, stopAfterStep: "stopped" });
   }
   const ran = running(full, state, journal, "running" in next, now);
   const worker = exited?.workers.get(meta.runId);
@@ -387,9 +394,11 @@ async function buildSession(
   const questions = besides.some((b) => b.kind === "question")
     ? openQuestionsOf(state, journal)
     : [];
-  return besides.length > 0
-    ? { ...session, besides, ...(questions.length === 0 ? {} : { questions }) }
-    : session;
+  return marked(
+    besides.length > 0
+      ? { ...session, besides, ...(questions.length === 0 ? {} : { questions }) }
+      : session,
+  );
 }
 
 /** A run that refuses to open: changed by hand (a person can accept it) or unreadable (nothing to decide). */

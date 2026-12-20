@@ -341,6 +341,8 @@ export type NextStep =
         reason?: string;
         how_to_resume: HowToDecide;
         tell_the_person: string;
+        /** A change of the pipeline that waits for the person; the run stays stopped. */
+        pipeline_change?: PipelineChange;
       };
     }
   | {
@@ -777,8 +779,9 @@ function nextStepBase(
   const step = baseStep(spec, state, now, registry, wait, options);
   const pending = options.pending;
   if (!pending || "done" in step) return step;
-  if ("stopped" in step) return step;
   const { blocking, ...change } = pending;
+  // A stopped run stays stopped: the change is only named, for a window that shows it beside the stop.
+  if ("stopped" in step) return { stopped: { ...step.stopped, pipeline_change: change } };
   if ("waiting" in step) {
     if (!blocking) return { waiting: { ...step.waiting, pipeline_change: change } };
     // A question waits behind the change as well: it is listed beside it, so nobody loses it until the change is

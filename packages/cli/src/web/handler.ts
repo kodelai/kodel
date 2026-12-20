@@ -31,6 +31,7 @@ import {
   NODE_API_HEADER,
   NODE_API_VERSION,
   type NodeReadiness,
+  type PipelineChangeView,
   type ProjectSettingsPatch,
   type ReadinessGroup,
   type RerunCheckView,
@@ -265,6 +266,30 @@ export interface WebApi {
       note: string | undefined,
       source: Decider | undefined,
       seen: string,
+    ): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
+  };
+  /**
+   * The change of a run's pipeline that waits for the person (the agent's proposal, or an edit of the run's pipeline
+   * file), shown and decided as `kodel pipeline changes` does. `decide` writes only what was shown: the source, the
+   * hash and, for an accept, `standing` and `file_hash` must still be those of the change (`modified`). Absent where
+   * nothing can be written.
+   */
+  pipelineChange?: {
+    look(
+      runId: string,
+    ): Promise<
+      { kind: "found"; change: PipelineChangeView } | { kind: "none" } | { kind: "missing" }
+    >;
+    decide(
+      runId: string,
+      input: {
+        action: "accept" | "discard";
+        source: "proposal" | "file";
+        hash: string;
+        standing?: string;
+        fileHash?: string;
+        decider: Decider;
+      },
     ): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
   };
   /** Cancels a run (NE3N) with the person's reason; absent where nothing can be written. */
@@ -754,6 +779,18 @@ const answerBody = z.object({ flow: z.number().int().min(1) });
 const ackBody = z.object({
   flow: z.number().int().min(1),
   note: z.string().trim().max(1_000).optional(),
+});
+
+/** The person's decision on the change of a run's pipeline they were shown (`GET …/pipeline-change`). */
+const pipelineChangeAcceptBody = z.object({
+  source: z.enum(["proposal", "file"]),
+  hash: z.string().min(1).max(200),
+  standing: z.string().min(1).max(2_000),
+  file_hash: z.string().min(1).max(200).optional(),
+});
+const pipelineChangeDiscardBody = z.object({
+  source: z.enum(["proposal", "file"]),
+  hash: z.string().min(1).max(200),
 });
 
 /** Longer than a cancel takes, so that the length is refused with `checkReason`'s own words. */
@@ -3003,6 +3040,80 @@ function projectRoutes(
           `${whoOf(device, true)}: ack ${runId}${note === undefined ? "" : ` (note: ${cleanLine(redact(note))})`}: ${outcome.ok ? "written" : `refused (${cleanLine(redact(outcome.message))})`}`,
         );
         if (!outcome.ok) return fail(409, outcome.code, redact(outcome.message));
+        return json(200, { ok: true });
+      }
+      case "GET /v1/projects/{id}/runs/{run}/pipeline-change": {
+        if (!api.pipelineChange)
+          return fail(403, "read_only", "Pipeline changes cannot be shown here.");
+        const found = await api.pipelineChange.look(runId);
+        if (found.kind === "missing") return fail(404, "unknown_run", "There is no such run.");
+        if (found.kind === "none") {
+          return fail(404, "not_found", "No change of this run's pipeline waits.");
+        }
+        // Part of the text hidden by redaction is not what would be written: such a change is read here and
+        // accepted where its text is seen whole.
+        const shown = redactDeep(found.change, redact);
+        const hidden =
+          shown.yaml !== found.change.yaml || shown.base_yaml !== found.change.base_yaml;
+        return json(200, { ok: true, change: hidden ? { ...shown, redacted: true } : shown });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/pipeline-change/accept": {
+        if (!api.pipelineChange)
+          return fail(403, "read_only", "Pipeline changes cannot be accepted here.");
+        const body = parse(pipelineChangeAcceptBody, request.body);
+        if (!body) return fail(400, "bad_request", "Say which change you accept.");
+        const found = await api.pipelineChange.look(runId);
+        if (found.kind === "found") {
+          const shown = redactDeep(found.change, redact);
+          if (shown.yaml !== found.change.yaml || shown.base_yaml !== found.change.base_yaml) {
+            return fail(
+              409,
+              "redacted",
+              `This change holds text that is shown redacted here: look at it and accept it at the node's machine with "kodel pipeline changes apply ${runId}".`,
+            );
+          }
+        }
+        const outcome = await api.pipelineChange.decide(runId, {
+          action: "accept",
+          source: body.source,
+          hash: body.hash,
+          standing: body.standing,
+          ...(body.file_hash === undefined ? {} : { fileHash: body.file_hash }),
+          decider: deciderOf(device),
+        });
+        audit(
+          `${whoOf(device, true)}: accepted the change of the pipeline of ${runId} (${body.source}): ${outcome.ok ? "written" : `refused (${cleanLine(redact(outcome.message))})`}`,
+        );
+        if (!outcome.ok) {
+          return fail(
+            outcome.code === "not_found" ? 404 : 409,
+            outcome.code,
+            redact(outcome.message),
+          );
+        }
+        return json(200, { ok: true });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/pipeline-change/discard": {
+        if (!api.pipelineChange)
+          return fail(403, "read_only", "Pipeline changes cannot be dropped here.");
+        const body = parse(pipelineChangeDiscardBody, request.body);
+        if (!body) return fail(400, "bad_request", "Say which change you drop.");
+        const outcome = await api.pipelineChange.decide(runId, {
+          action: "discard",
+          source: body.source,
+          hash: body.hash,
+          decider: deciderOf(device),
+        });
+        audit(
+          `${whoOf(device, true)}: ${body.source === "file" ? "put back the pipeline file of" : "dropped the proposed change of the pipeline of"} ${runId}: ${outcome.ok ? "written" : `refused (${cleanLine(redact(outcome.message))})`}`,
+        );
+        if (!outcome.ok) {
+          return fail(
+            outcome.code === "not_found" ? 404 : 409,
+            outcome.code,
+            redact(outcome.message),
+          );
+        }
         return json(200, { ok: true });
       }
       case "POST /v1/projects/{id}/runs/{run}/cancel/check": {

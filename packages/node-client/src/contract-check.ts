@@ -20,6 +20,7 @@ import type {
   ManagerView,
   Me,
   NodeView,
+  PipelineChangeView,
   PipelineListView,
   PipelineProposalView,
   PipelineView,
@@ -294,6 +295,7 @@ const runCardSchema = z.object({
   moved: z.boolean().optional(),
   // TASK-S8RK: a stop after the current step, and an intervention in an agent step.
   stopAfterStep: z.enum(["marked", "stopped"]).optional(),
+  pipelineChange: z.boolean().optional(),
   intervention: interventionSchema.optional(),
 });
 fits<Session, typeof runCardSchema>(runCardSchema, true);
@@ -857,6 +859,31 @@ export const pipelineProposalSchema = z.object({
   refused: z.string().optional(),
 });
 fits<PipelineProposalView, typeof pipelineProposalSchema>(pipelineProposalSchema, true);
+
+/** A change of a run's pipeline that waits (`GET /v1/projects/{id}/runs/{run}/pipeline-change`). */
+export const pipelineChangeSchema = z.object({
+  source: z.enum(["proposal", "file"]),
+  watched: z.string().optional(),
+  summary: z.string().optional(),
+  pipeline: z.string().min(1),
+  changes: z.array(
+    z.object({
+      slug: z.string().min(1),
+      changes: z.array(z.enum(["added", "removed", "work", "checks", "routing", "owner"])),
+    }),
+  ),
+  total: z.number(),
+  redo: z.array(z.string()),
+  refused: z.string().optional(),
+  hash: z.string().min(1),
+  standing: z.string(),
+  yaml: z.string(),
+  base_yaml: z.string(),
+  file_edited: z.boolean(),
+  redacted: z.boolean().optional(),
+  file_hash: z.string().optional(),
+});
+fits<PipelineChangeView, typeof pipelineChangeSchema>(pipelineChangeSchema, true);
 
 /**
  * The answer of the node's MCP endpoint to `initialize` (`POST /v1/node/mcp`): a JSON-RPC result of the MCP protocol,

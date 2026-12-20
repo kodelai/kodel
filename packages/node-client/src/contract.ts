@@ -283,6 +283,8 @@ export interface Session {
    * runs to its end, `stopped` once it stands and waits for `kodel resume`.
    */
   stopAfterStep?: "marked" | "stopped";
+  /** A change of the run's pipeline waits for the person, whatever else the run waits for (`pipeline-change`). */
+  pipelineChange?: boolean;
   /**
    * A person intervenes in an agent step of the run (TASK-S8RK, `kodel run intervene`): the agent works on what they
    * asked instead of the step's instruction, until they end it ("Resume step").
@@ -2761,6 +2763,41 @@ export interface PipelineProposalView {
   /** Why it cannot be accepted. */
   refused?: string;
   redacted?: boolean;
+}
+
+/**
+ * A change of the pipeline of a run that waits for the person (`GET /v1/projects/{id}/runs/{run}/pipeline-change`):
+ * the agent's proposal, or an edit of the run's own pipeline file. `hash`, `standing` and `file_hash` are sent back
+ * with a decision: only what was shown is accepted or dropped.
+ */
+export interface PipelineChangeView {
+  source: "proposal" | "file";
+  /** The pipeline file the change was found in, for an edit made in the file. */
+  watched?: string;
+  /** The agent's words about its proposal. */
+  summary?: string;
+  /** The name of the pipeline. */
+  pipeline: string;
+  /** What differs per step. */
+  changes: PipelineNodeChange[];
+  /** How many steps the new version has. */
+  total: number;
+  /** What runs again once the change is accepted, in words. */
+  redo: string[];
+  /** Why it cannot be accepted. */
+  refused?: string;
+  hash: string;
+  /** Where the run stood when this was worked out: sent back with an accept. */
+  standing: string;
+  /** The text of the new version, and of the one the run stands on. */
+  yaml: string;
+  base_yaml: string;
+  /** A proposal waits and the run's pipeline file was also edited by hand: accepting writes the proposal over it. */
+  file_edited: boolean;
+  /** The text holds what the node redacts for this device: it is shown redacted and cannot be accepted here. */
+  redacted?: boolean;
+  /** The hash of the run's pipeline file as it is: sent back with an accept, which refuses a file changed since. */
+  file_hash?: string;
 }
 
 // ── settings (TASK-9W9E) ──────────────────────────────────────────────────────

@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
+import type { LocalRun, PendingFound } from "@kodel-ai/local";
 import { claudeConfigDir, findSessionLog, firstCwd } from "@kodel-ai/local/history";
 import type { Decider, Decision, RunState } from "@kodel-ai/pipeline-core";
 import { renderUnicodeCompact } from "uqr";
@@ -99,9 +100,69 @@ export function handEditApi(host: AckSource): NonNullable<WebApi["handEdit"]> {
   };
 }
 
+/** What a run of this host can show of a change of its pipeline and decide about it (`LocalRun`). */
+export interface PipelineChangeSource {
+  open(runId: string): Promise<
+    | {
+        pendingChange(): Promise<PendingFound | undefined>;
+        changeContext(found: PendingFound): ReturnType<LocalRun["changeContext"]>;
+        decideChange: LocalRun["decideChange"];
+      }
+    | undefined
+  >;
+}
+
+/** A change of a run's pipeline, as the page shows it and decides it (`kodel pipeline changes`). */
+export function pipelineChangeApi(
+  host: PipelineChangeSource,
+): NonNullable<WebApi["pipelineChange"]> {
+  return {
+    async look(runId) {
+      const run = await host.open(runId).catch(() => undefined);
+      if (!run) return { kind: "missing" };
+      const found = await run.pendingChange();
+      if (!found) return { kind: "none" };
+      const context = await run.changeContext(found);
+      const { info } = found;
+      return {
+        kind: "found",
+        change: {
+          source: info.source,
+          ...(info.watched === undefined ? {} : { watched: info.watched }),
+          ...(context.summary === undefined ? {} : { summary: context.summary }),
+          pipeline: context.pipeline,
+          changes: info.changes,
+          total: context.total,
+          redo: info.redo,
+          ...(info.refused === undefined ? {} : { refused: info.refused }),
+          hash: found.hash,
+          standing: info.standing,
+          yaml: found.text,
+          base_yaml: context.baseYaml,
+          file_edited: context.fileEdited,
+          ...(context.fileHash === undefined ? {} : { file_hash: context.fileHash }),
+        },
+      };
+    },
+    async decide(runId, input) {
+      const run = await host.open(runId).catch(() => undefined);
+      if (!run) return { ok: false, code: "unknown_run", message: "There is no such run." };
+      const done = await run.decideChange({
+        action: input.action,
+        source: input.source,
+        hash: input.hash,
+        ...(input.standing === undefined ? {} : { standing: input.standing }),
+        ...(input.fileHash === undefined ? {} : { fileHash: input.fileHash }),
+        decider: input.decider,
+      });
+      return done.ok ? { ok: true } : done;
+    },
+  };
+}
+
 /** What a project's server reads and does: the same functions the terminal UI is given. */
 export function projectApi(
-  host: SessionSource & GateSource & DecisionSource & AckSource,
+  host: SessionSource & GateSource & DecisionSource & AckSource & PipelineChangeSource,
   root: string,
   tools: Pick<DecisionTools, "check" | "decide">,
   asker?: Asker,
@@ -132,6 +193,7 @@ export function projectApi(
         }
       : {}),
     handEdit: handEditApi(host),
+    pipelineChange: pipelineChangeApi(host),
     source: "project",
     project: root.split(/[\\/]/).filter(Boolean).pop() ?? root,
     sessions: () => loadSessions(host, Date.now()),

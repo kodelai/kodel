@@ -119,6 +119,33 @@ describe("tui loading sessions", () => {
     expect(session.steps[1]?.note).toBe("attempt 2");
   });
 
+  test("a change that waits beside a gate, a step or a stop is marked on the session", async () => {
+    const change = { source: "proposal", hash: "h", refused: "the name changed" };
+    const gate = await one({
+      next: waitingNext({ reason: "gate", pipeline_change: change }),
+      journal: [record("gate_waiting", 21)],
+    });
+    expect(gate.session.need).toBe("approve");
+    expect(gate.session.pipelineChange).toBe(true);
+    const step = await one({
+      next: { node: { slug: "write", pipeline_change: change } } as unknown as NextStep,
+    });
+    expect(step.session.pipelineChange).toBe(true);
+    const stopped = await one({
+      next: {
+        stopped: {
+          node_slug: "review",
+          standing: true,
+          how_to_resume: { cli: "kodel resume r_1" },
+          pipeline_change: change,
+        },
+      } as unknown as NextStep,
+    });
+    expect(stopped.session).toMatchObject({ stopAfterStep: "stopped", pipelineChange: true });
+    const none = await one({ next: waitingNext({ reason: "gate" }), journal: [] });
+    expect(none.session.pipelineChange).toBeUndefined();
+  });
+
   test("a pipeline change that holds an approval is one row, `pipeline edit`, with the approval after it", async () => {
     const { session } = await one({
       next: waitingNext({
