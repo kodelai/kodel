@@ -39,7 +39,7 @@ function answers(): Record<string, unknown> {
       ok: true,
       queue: {
         record: { v: 1, entries: [], pins: [], hold: [], released: [], hold_new: false },
-        autostart: { enabled: true, size: 3, min: 1, readable: true },
+        autostart: { enabled: false, size: 0, min: 0, readable: true },
         dispatcher: {
           enabled: false,
           n: 3,

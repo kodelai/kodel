@@ -1,11 +1,11 @@
 /** TASK-Y5R7, task 6: the node's side of `/v1/node/plugins/installed…` (`web/installed.ts`), on a real state base. */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AdminResult } from "../src/web/admin";
 import { nodeConnectors } from "../src/web/connectors";
-import { nodeInstalled } from "../src/web/installed";
+import { dressInstalled, nodeInstalled } from "../src/web/installed";
 
 const FIXTURE = join(import.meta.dir, "../../local/test/fixtures/connector/tools-plugin");
 
@@ -106,5 +106,102 @@ describe("y5r7 the installed plugins routes of the node", () => {
       .map((l) => JSON.parse(l) as { action: string; by: string });
     expect(audit.map((l) => l.action)).toEqual(["install", "trust", "enable", "disable", "remove"]);
     expect(new Set(audit.map((l) => l.by))).toEqual(new Set(["device d1"]));
+  });
+
+  test("y5r7_window_actions_go_on_with_a_linked_project_folder", async () => {
+    // As on a node that kept an older id of a project as a link to its folder: the plugin line of an older kodel is
+    // moved once, and the window's actions, which move first, are not refused for a lock they took themselves.
+    const folder = join(base, "projects", "shop");
+    await mkdir(folder, { recursive: true });
+    await writeFile(
+      join(folder, "settings.yaml"),
+      "version: 3\ntasks:\n  sources:\n    - kind: local\n    - kind: plugin:github\n      prefix: GH\n      from: builtin:github\n",
+    );
+    await symlink("shop", join(base, "projects", "shop-old"));
+    const p = port();
+    const installed = ok(await p.install({ folder: tools }, device)).plugin;
+    const shown = installed.shown;
+    if (shown === undefined) throw new Error("not read");
+    expect(ok(await p.trust("mytools", { shown }, device)).plugin.state).toBe("trusted");
+    const github = ok(await p.one("github")).plugin;
+    expect(github.projects.map((x) => x.project)).toEqual(["projects/shop"]);
+    expect(await readFile(join(folder, "settings.yaml"), "utf8")).toStartWith("version: 4\n");
+  });
+});
+
+describe("y5r7 the Installed tab's groups", () => {
+  const view = (plugin: string, from: string, ref?: string) =>
+    ({
+      plugin,
+      from,
+      ...(ref === undefined ? {} : { ref }),
+      state: "trusted",
+      parts: [],
+      off: [],
+      options: {},
+      projects: [],
+    }) as Parameters<typeof dressInstalled>[0];
+  const entry = (id: string, repository: string, official: boolean) => ({
+    id,
+    repository,
+    official,
+    title: id,
+    description: `${id} of the catalog`,
+    icon: "a/icon.png",
+    versions: [{ version: "1.0.0", published_at: "2026-12-01T00:00:00Z" }],
+  });
+  const index = {
+    plugins: [
+      entry("jira", "https://github.com/kodelai/kodel-jira", true),
+      entry("linter", "https://github.com/someone/linter", false),
+    ],
+  } as unknown as Parameters<typeof dressInstalled>[1];
+
+  test("y5r7_installed_groups_by_source", () => {
+    expect(dressInstalled(view("github", "builtin:github"), index).group).toBe("kodel");
+    const jira = dressInstalled(
+      view(
+        "jira",
+        "git:https://github.com/kodelai/kodel-jira#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "catalog:kodel",
+      ),
+      index,
+    );
+    expect(jira.group).toBe("kodel");
+    expect(jira.catalog?.versions).toEqual([
+      { version: "1.0.0", published_at: "2026-12-01T00:00:00Z" },
+    ]);
+    expect(
+      dressInstalled(
+        view(
+          "linter",
+          "git:https://github.com/someone/linter#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "catalog:kodel",
+        ),
+        index,
+      ).group,
+    ).toBe("community");
+    // The same id from elsewhere, or the catalog's repository without the mark: outside the catalog.
+    const fork = dressInstalled(
+      view(
+        "jira",
+        "git:https://github.com/acme/jira#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "catalog:kodel",
+      ),
+      index,
+    );
+    expect(fork.group).toBe("outside");
+    expect(fork.catalog).toBeUndefined();
+    expect(
+      dressInstalled(
+        view(
+          "jira",
+          "git:https://github.com/kodelai/kodel-jira#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "main",
+        ),
+        index,
+      ).group,
+    ).toBe("outside");
+    expect(dressInstalled(view("mytools", "/src/mytools"), undefined).group).toBe("outside");
   });
 });

@@ -9,6 +9,7 @@ import { useEffect, useState } from "preact/hooks";
 import { ProjectConnectorsSection } from "./connectors";
 import { useClient } from "./context";
 import { Picker } from "./picker";
+import { ProjectPluginsSection } from "./plugin-settings";
 import { PluginsSection } from "./plugins";
 import { PLAIN_TEXT } from "./prompt";
 import { QueueSection } from "./queue-ui";
@@ -145,6 +146,7 @@ export function ProjectSettingsScreen(props: {
   const lead: Record<ProjectSection, string> = {
     tasks: "Where the project's tasks are kept and what their keys look like.",
     sources: "",
+    plugins: "",
     pipelines: "Where the project's pipelines are kept.",
     agents: "How many agents of this project work at once.",
     runs: CATALOG_SECTIONS.runs ?? "",
@@ -327,6 +329,7 @@ export function ProjectSettingsScreen(props: {
         ) : null}
         {section === "analyzer" || section === "queue" ? <QueueSection project={project} /> : null}
         {section === "sources" ? <PluginsSection project={project} /> : null}
+        {section === "plugins" ? <ProjectPluginsSection project={project} /> : null}
         {section === "secrets" ? <SecretsSection project={project} /> : null}
         {section === "repositories" ? <RepositoriesSection project={project} /> : null}
         {section === "workspaces" ? <WorkspacesSection project={project} /> : null}

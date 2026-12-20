@@ -476,6 +476,14 @@ const attempt = z
   .positive()
   .describe("The attempt number of the step you were given.");
 
+const RESOLVE_BASE =
+  "Read a pipeline as text: its `yaml`, its `version` (the hash of that text), `source` (a file on the node's " +
+  "machine (`store: home`) or in the repository (`store: project`) with its path, or the snapshot a run keeps) " +
+  "and `nodes` (each step's slug, kind and name). With run_id you get the version that run is on; the file may " +
+  "be another version. Without run_id you get the file the engine reads now, which may be kept on the node " +
+  "and not in the repository; start from it when you propose a change outside a run. With `node` (a step's " +
+  "slug) you get only that step's lines";
+
 export const TOOLS: ToolDescriptor[] = [
   {
     name: "pipeline_list",
@@ -514,19 +522,16 @@ export const TOOLS: ToolDescriptor[] = [
   {
     name: "pipeline_resolve",
     title: "Read a pipeline",
-    description:
-      "Read the full definition of a pipeline: its nodes, checks and edges. With run_id you get the version " +
-      "that run is on, with its YAML text (`yaml`); start from that text when you propose a change of the run's " +
-      "pipeline with pipeline_propose_change, because the file in the project may be another version. " +
-      "Without run_id you get the file's YAML (`yaml`) and its hash (`version`); start from that when you " +
-      "propose a change of a pipeline outside a run.",
+    description: `${RESOLVE_BASE}; start from the text when you propose a change with pipeline_propose_change.`,
     shape: {
       pipeline: z.string().min(1).max(LIMITS.name),
       run_id: runId.optional(),
+      node: z.string().min(1).max(LIMITS.name).optional(),
     },
     readOnly: true,
     idempotent: true,
-    run: (service, input) => service.resolve(input as { pipeline: string; run_id?: string }),
+    run: (service, input) =>
+      service.resolve(input as { pipeline: string; run_id?: string; node?: string }),
   },
   {
     name: "pipeline_plan",
@@ -955,10 +960,6 @@ export const TOOLS: ToolDescriptor[] = [
   },
 ];
 
-const RESOLVE_BASE =
-  "Read the full definition of a pipeline: its nodes, checks and edges. With run_id you get the version " +
-  "that run is on, with its YAML text (`yaml`); the file in the project may be another version. Without " +
-  "run_id you get the file's YAML (`yaml`) and its hash (`version`)";
 const attachmentName = z
   .string()
   .min(1)

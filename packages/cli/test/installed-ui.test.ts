@@ -6,11 +6,17 @@ import { describe, expect, test } from "bun:test";
 import type { InstalledPluginView, NodeConnectorView } from "@kodel-ai/node-client";
 import { catalogBadge, projectBadge, reachLine } from "../../ui/src/connectors-model";
 import {
-  installedBadge,
+  installedGroups,
   installedSource,
+  installedState,
   mayTurnOn,
   ownSettingsText,
   projectRows,
+  rowLine,
+  sourceText,
+  updateButton,
+  updateModel,
+  versionsNewestFirst,
 } from "../../ui/src/installed-model";
 
 const view = (over: Partial<InstalledPluginView> = {}): InstalledPluginView => ({
@@ -76,9 +82,6 @@ describe("y5r7 the Projects section", () => {
     expect(mayTurnOn(view({ state: "untrusted" }))).toBe(false);
     expect(mayTurnOn(view({ state: "changed" }))).toBe(false);
     expect(mayTurnOn(view({ state: "bundled" }))).toBe(true);
-    expect(installedBadge(view())).toEqual({ tone: "done", text: "2 projects" });
-    expect(installedBadge(view({ state: "untrusted" })).text).toBe("Not trusted");
-    expect(installedBadge(view({ projects: [] })).text).toBe("Unused");
     expect(installedSource(view())).toBe("https://github.com/acme/kodel-jira · v1.2.0");
     expect(installedSource(view({ from: "builtin:github", ref: undefined }))).toBe(
       "Built into Kodel",
@@ -106,5 +109,113 @@ describe("y5r7 the Projects section", () => {
       projectBadge({ ...untrusted, facts: { ...untrusted.facts, grant: "all" } }, "jira").text,
     ).toBe("Not trusted");
     expect(projectBadge(untrusted).text).toBe("Not approved on the node");
+  });
+});
+
+describe("y5r7 the Installed tab", () => {
+  const offer = {
+    version: "1.3.0",
+    from: "git:https://github.com/acme/kodel-jira#4a0b",
+    ref: "catalog:kodel",
+    shown: { tree: "t", manifest: "m", config: "c" },
+    permissions: [
+      {
+        key: "network:url",
+        kind: "network" as const,
+        text: "Talks to the Jira address",
+        risk: "normal" as const,
+      },
+      {
+        key: "exec:make sync",
+        kind: "exec" as const,
+        text: "Runs make sync",
+        risk: "high" as const,
+        need: "the sync step",
+        off: true,
+      },
+      { key: "tool:sync", kind: "tools" as const, text: "A tool: sync", risk: "normal" as const },
+    ],
+  };
+  const withPerms = (over: Partial<InstalledPluginView> = {}) =>
+    view({
+      permissions: [
+        { key: "network:url", kind: "network", text: "Talks to the Jira address", risk: "normal" },
+      ],
+      ...over,
+    });
+
+  test("y5r7_installed_rows_state_and_one_action", () => {
+    expect(installedState(view())).toEqual({ tone: "done", word: "Working" });
+    expect(installedState(view({ state: "untrusted" })).action?.kind).toBe("trust");
+    expect(installedState(view({ state: "changed" })).action?.label).toBe("Review and trust");
+    expect(installedState(view({ projects: [] }))).toMatchObject({
+      word: "Not used",
+      action: { kind: "projects", label: "Add to projects" },
+    });
+    expect(installedState(withPerms({ offer }))).toMatchObject({
+      tone: "run",
+      word: "Update available",
+      action: { kind: "update", label: "Update" },
+    });
+    // An offer that cannot be read is no update to press.
+    expect(installedState(withPerms({ offer: { ...offer, problem: "gone" } })).word).toBe(
+      "Working",
+    );
+    expect(rowLine(view({ group: "kodel" }))).toBe(
+      "From the Kodel catalog · used in checkouts/k2, web",
+    );
+    expect(rowLine(view({ from: "builtin:github", projects: [] }))).toBe(
+      "Comes with Kodel · not used in any project",
+    );
+    expect(rowLine(view({ group: "outside" }))).toBe(
+      "https://github.com/acme/kodel-jira · v1.2.0 · used in checkouts/k2, web",
+    );
+  });
+
+  test("y5r7_installed_tab_groups_github_by_kodel", () => {
+    const groups = installedGroups([
+      view({ plugin: "weather", title: "Weather", group: "community" }),
+      view({ plugin: "github", title: "GitHub", from: "builtin:github" }),
+      view({ plugin: "docs", title: "Docs", from: "git:https://example.com/docs#1" }),
+      view({ plugin: "jira", title: "Jira", group: "kodel" }),
+    ]);
+    expect(groups.map((g) => [g.label, g.plugins.map((p) => p.plugin)])).toEqual([
+      ["By Kodel", ["github", "jira"]],
+      ["Community", ["weather"]],
+      ["Outside the catalog", ["docs"]],
+    ]);
+  });
+
+  test("y5r7_update_asks_for_each_added_permission", () => {
+    const u = updateModel(withPerms({ offer }));
+    expect(u?.from).toBe("1.2.0");
+    expect(u?.added.map((l) => l.key)).toEqual(["exec:make sync"]);
+    // A tool comes with the update: nothing to allow, and no box that would do nothing.
+    expect(u?.comes.map((l) => l.key)).toEqual(["tool:sync"]);
+    if (u === undefined) throw new Error("no update");
+    expect(updateButton(u, 0)).toBe("Update to 1.3.0 without it");
+    expect(updateButton(u, 1)).toBe("Update to 1.3.0 and allow it");
+    expect(updateButton({ ...u, added: [] }, 0)).toBe("Update to 1.3.0");
+  });
+
+  test("y5r7_installed_panel_versions_newest_first_and_source", () => {
+    expect(
+      versionsNewestFirst([
+        { version: "1.2.0" },
+        { version: "1.10.0" },
+        { version: "1.10.0-rc.1" },
+        { version: "1.9.3" },
+      ]).map((v) => v.version),
+    ).toEqual(["1.10.0", "1.10.0-rc.1", "1.9.3", "1.2.0"]);
+    expect(
+      sourceText(
+        view({
+          group: "kodel",
+          from: "git:https://github.com/kodelai/kodel-jira#3f9c",
+          ref: "catalog:kodel",
+        }),
+      ),
+    ).toBe("https://github.com/kodelai/kodel-jira");
+    expect(sourceText(view({ from: "builtin:github" }))).toBe("Comes with Kodel");
   });
 });

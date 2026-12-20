@@ -46,6 +46,11 @@ type Written = { ok: true } | { ok: false; code: string; message: string };
 
 /** The part of a run the card reads and writes; `LocalRun` fits it. */
 export interface GateRun {
+  /**
+   * Runs one load of the card so that its reads are shared: the files taken once, the state and the journal read once
+   * (`LocalRun.shareReads`, TASK-PGNM). A run without it reads each time.
+   */
+  shareReads?<T>(read: () => Promise<T>): Promise<T>;
   state(): Promise<RunState>;
   currentSpec(state?: RunState): Promise<PipelineSpec>;
   inspect(): Promise<NextStep>;
@@ -177,6 +182,19 @@ export async function loadRunDetail(
 ): Promise<GateDetail | undefined> {
   const run = await source.open(runId);
   if (!run) return undefined;
+  return oneLoad(run, () => detailOf(run, now, pick));
+}
+
+/** One load of the card: its reads are shared where the run can share them. */
+function oneLoad<T>(run: GateRun, read: () => Promise<T>): Promise<T> {
+  return run.shareReads ? run.shareReads(read) : read();
+}
+
+async function detailOf(
+  run: GateRun,
+  now: number,
+  pick: DecisionRef | undefined,
+): Promise<GateDetail | undefined> {
   // A paused step has no card of this kind.
   if (pick?.kind === "pause" || pick?.kind === "question") return undefined;
   const [state, journal, next] = await Promise.all([run.state(), run.journal(), run.inspect()]);
@@ -206,12 +224,15 @@ export async function loadRunCard(
   now: number = Date.now(),
   pick?: DecisionRef,
 ): Promise<GateDetail | undefined> {
-  const card = await loadRunDetail(source, runId, now, pick);
-  if (card) return card;
   const run = await source.open(runId);
   if (!run) return undefined;
-  const [state, journal] = await Promise.all([run.state(), run.journal()]);
-  return build(run, state, journal, now, undefined);
+  return oneLoad(run, async () => {
+    const card = await detailOf(run, now, pick);
+    if (card) return card;
+    // Within the one load the state and the journal are not read again.
+    const [state, journal] = await Promise.all([run.state(), run.journal()]);
+    return build(run, state, journal, now, undefined);
+  });
 }
 
 /** What a card needs of what the engine said the run waits for. */
@@ -443,36 +464,39 @@ async function readAttachments(run: GateRun, node: string): Promise<AttachmentVi
   if (!run.gateAttachments || !run.listAttachments) return undefined;
   const { list, newSince } = await run.gateAttachments(node);
   const fresh = new Set(newSince);
-  const out: AttachmentView[] = [];
-  for (const latest of list) {
-    const history = await run.listAttachments({ name: latest.name });
-    const versions = await Promise.all(
-      history.map(async (info) => {
-        const path =
-          info.type !== "text" && info.state === "ok"
-            ? await run
-                .readAttachment?.({ name: info.name, version: info.version })
-                .then((found) => (found.attachment.state === "ok" ? found.path : undefined))
-                .catch(() => undefined)
-            : undefined;
-        return {
-          version: info.version,
-          type: info.type,
-          bytes: info.bytes,
-          ...(info.lines === undefined ? {} : { lines: info.lines }),
-          node: info.node,
-          attempt: info.attempt,
-          at: info.at,
-          scanned: info.scanned,
-          state: info.state,
-          ...(path === undefined ? {} : { path }),
-        };
-      }),
-    );
-    if (versions.length === 0) continue;
-    out.push({ name: latest.name, versions, ...(fresh.has(latest.name) ? { fresh: true } : {}) });
-  }
-  return out;
+  const listAttachments = run.listAttachments.bind(run);
+  const named: (AttachmentView | undefined)[] = await Promise.all(
+    list.map(async (latest) => {
+      const history = await listAttachments({ name: latest.name });
+      const versions = await Promise.all(
+        history.map(async (info) => {
+          const path =
+            info.type !== "text" && info.state === "ok"
+              ? await run
+                  .readAttachment?.({ name: info.name, version: info.version })
+                  .then((found) => (found.attachment.state === "ok" ? found.path : undefined))
+                  .catch(() => undefined)
+              : undefined;
+          return {
+            version: info.version,
+            type: info.type,
+            bytes: info.bytes,
+            ...(info.lines === undefined ? {} : { lines: info.lines }),
+            node: info.node,
+            attempt: info.attempt,
+            at: info.at,
+            scanned: info.scanned,
+            state: info.state,
+            ...(path === undefined ? {} : { path }),
+          };
+        }),
+      );
+      return versions.length === 0
+        ? undefined
+        : { name: latest.name, versions, ...(fresh.has(latest.name) ? { fresh: true } : {}) };
+    }),
+  );
+  return named.filter((one) => one !== undefined);
 }
 
 function unavailable(error: unknown): Changes {

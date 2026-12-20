@@ -39,6 +39,7 @@ import {
 } from "./next-step";
 import type { PipelineSpec } from "./pipeline";
 import type { NodeDiff } from "./pipeline-diff";
+import { pipelineStepTexts } from "./pipeline-edit";
 import { type Question, validateMessage, validateQuestions } from "./questions";
 import { defaultRegistry, Registry } from "./registry";
 import { renderTemplate } from "./render";
@@ -325,6 +326,15 @@ export interface StartOutcome {
   task?: { key: string; restarted?: true; warning?: string };
 }
 
+/** Where a pipeline's file was read from: on the node (`home`) or in the repository (`project`). */
+export interface PipelineFileSource {
+  kind: "file";
+  store: "home" | "project";
+  path: string;
+  /** Whether the person chose the place (`pipelines.store`), or it was found. */
+  chosen: boolean;
+}
+
 /**
  * What a host offers to the agent of a run beyond the steps themselves. A tool of a capability the host does not offer
  * is not served, so an agent never sees a tool the host would refuse. Each is offered unless the host says `false`.
@@ -368,9 +378,16 @@ export interface PipelineHost extends HistoryHost {
   list(): Promise<{ pipelines: PipelineInfo[]; problems: PipelineProblem[] }>;
   resolve(name: string): Promise<PipelineSpec | undefined>;
   /** The pipeline as its file has it: the text a change starts from, and the hash of that text. */
-  resolveSource?(
-    name: string,
-  ): Promise<{ spec: PipelineSpec; yaml: string; hash: string } | undefined>;
+  resolveSource?(name: string): Promise<
+    | {
+        spec: PipelineSpec;
+        yaml: string;
+        hash: string;
+        /** Where the file was read from, when the host knows. */
+        source?: PipelineFileSource;
+      }
+    | undefined
+  >;
   /**
    * The agent proposes a pipeline outside a run: a new one, or another version of one that exists.
    * Nothing is put in place; a person accepts it. A host that does not take these leaves it out.
@@ -726,15 +743,65 @@ export class PipelineService {
    * proposal to change it starts from (the file in the project may be another version). Without one, the
    * file's text and its hash, which is what a change outside a run starts from.
    */
-  resolve(input: { pipeline: string; run_id?: string }): Promise<ToolResult> {
+  resolve(input: { pipeline: string; run_id?: string; node?: string }): Promise<ToolResult> {
     return guarded(async () => {
+      let found: { yaml: string; version: string; source: object };
       if (input.run_id !== undefined) {
         const pinned = await (await this.run(input.run_id)).pinnedPipeline();
-        return { ok: true, spec: pinned.spec, yaml: pinned.yaml, version: pinned.hash };
+        found = { yaml: pinned.yaml, version: pinned.hash, source: { kind: "run_snapshot" } };
+      } else {
+        const source = await this.host.resolveSource?.(input.pipeline);
+        if (!source) {
+          // a host that cannot give the text still gives the steps (and refuses an unknown name)
+          const spec = await this.spec(input.pipeline);
+          if (input.node !== undefined) {
+            return failure(
+              "INVALID_ARGUMENTS",
+              "this host keeps no text of its pipelines to cut a step from",
+            );
+          }
+          return {
+            ok: true,
+            nodes: spec.nodes.map(({ slug, kind, name }) => ({
+              slug,
+              kind,
+              ...(name === undefined ? {} : { name }),
+            })),
+          };
+        }
+        found = {
+          yaml: source.yaml,
+          version: source.hash,
+          source: source.source ?? { kind: "file" },
+        };
       }
-      const source = await this.host.resolveSource?.(input.pipeline);
-      if (source) return { ok: true, spec: source.spec, yaml: source.yaml, version: source.hash };
-      return { ok: true, spec: await this.spec(input.pipeline) };
+      const steps = pipelineStepTexts(found.yaml);
+      if (input.node !== undefined) {
+        const step = steps.find((s) => s.slug === input.node);
+        if (!step) {
+          return failure(
+            "INVALID_ARGUMENTS",
+            `there is no step "${input.node}"; the steps are: ${steps.map((s) => s.slug).join(", ")}`,
+          );
+        }
+        return {
+          ok: true,
+          version: found.version,
+          source: found.source,
+          node: { slug: step.slug, yaml: step.text },
+        };
+      }
+      return {
+        ok: true,
+        version: found.version,
+        source: found.source,
+        nodes: steps.map(({ slug, kind, name }) => ({
+          slug,
+          ...(kind === undefined ? {} : { kind }),
+          ...(name === undefined ? {} : { name }),
+        })),
+        yaml: found.yaml,
+      };
     });
   }
 

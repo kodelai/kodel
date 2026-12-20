@@ -19,6 +19,7 @@ import {
   queueHead,
   taskOfCard,
   tasksAfterRead,
+  tasksReader,
   tasksReadKey,
   whenText,
 } from "@kodel-ai/ui/board-model";
@@ -678,5 +679,84 @@ describe("f25 the board reads the tasks again when the node says something new o
     expect(tasksAfterRead(new Map(), "p", undefined).has("p")).toBe(true);
     const newer = [task("GH-7", "progress")];
     expect(tasksAfterRead(read, "p", newer).get("p")).toEqual(newer);
+  });
+});
+
+describe("the board reads tasks that take longer than the runs take to change", () => {
+  /** A read of the tasks that answers when the test says. */
+  function slowReads() {
+    const pending: {
+      project: string;
+      answer: (rows: string[] | undefined) => void;
+      fail: () => void;
+    }[] = [];
+    const read = (project: string) =>
+      new Promise<string[] | undefined>((resolve, reject) => {
+        pending.push({ project, answer: resolve, fail: () => reject(new Error("down")) });
+      });
+    return { pending, read };
+  }
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+
+  test("quiet_board_keeps_a_slow_tasks_answer_while_runs_change", async () => {
+    const { pending, read } = slowReads();
+    const shown: [string, string[] | undefined][] = [];
+    const ask = tasksReader(
+      read,
+      (p, rows) => shown.push([p, rows]),
+      () => true,
+    );
+    ask("kodel");
+    // the runs change three times while the read is on its way: no second read starts, and nothing is dropped
+    ask("kodel");
+    ask("kodel");
+    ask("kodel");
+    expect(pending.length).toBe(1);
+    pending[0]?.answer(["TASK-1"]);
+    await settle();
+    expect(shown).toEqual([["kodel", ["TASK-1"]]]);
+    // the reads asked meanwhile are one more read, after the first answered
+    expect(pending.length).toBe(2);
+    pending[1]?.answer(["TASK-1", "TASK-2"]);
+    await settle();
+    expect(shown.at(-1)).toEqual(["kodel", ["TASK-1", "TASK-2"]]);
+    expect(pending.length).toBe(2);
+  });
+
+  test("quiet_board_drops_an_answer_only_for_a_project_no_longer_shown", async () => {
+    const { pending, read } = slowReads();
+    const shown: string[] = [];
+    let wanted = new Set(["kodel", "app"]);
+    const ask = tasksReader(
+      read,
+      (p) => shown.push(p),
+      (p) => wanted.has(p),
+    );
+    ask("kodel");
+    ask("app");
+    wanted = new Set(["kodel"]);
+    pending[1]?.answer(["A-1"]);
+    pending[0]?.answer(["K-1"]);
+    await settle();
+    expect(shown).toEqual(["kodel"]);
+  });
+
+  test("quiet_board_a_failed_read_shows_nothing_and_the_next_one_is_made", async () => {
+    const { pending, read } = slowReads();
+    const shown: string[][] = [];
+    const ask = tasksReader(
+      read,
+      (_p, rows) => shown.push(rows ?? []),
+      () => true,
+    );
+    ask("kodel");
+    pending[0]?.fail();
+    await settle();
+    expect(shown).toEqual([]);
+    ask("kodel");
+    expect(pending.length).toBe(2);
+    pending[1]?.answer(["TASK-1"]);
+    await settle();
+    expect(shown).toEqual([["TASK-1"]]);
   });
 });

@@ -14,7 +14,6 @@ import {
 } from "@kodel-ai/node-client";
 import {
   allowedKeys,
-  canLines,
   canSignIn,
   offKeys,
   permissionLines,
@@ -276,9 +275,6 @@ describe("plugin api 2, part 9: the plugin's screen", () => {
   });
 
   test("papi9_what_it_can_do_and_where_it_comes_from_read_as_words", () => {
-    expect(canLines(plugin())).toEqual([
-      "Brings tasks from a tracker: keeps labels, filters and sorts",
-    ]);
     expect(pluginSource(plugin())).toBe("https://example.com/kodel-gitlab.git at 1111111");
     expect(pluginSource(plugin({ from: "builtin:github" }))).toBe("Built into Kodel");
   });

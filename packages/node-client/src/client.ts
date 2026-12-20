@@ -930,6 +930,11 @@ export function createNodeClient(options: NodeClientOptions) {
         shown,
         ...(off === undefined ? {} : { off }),
       }).then((r) => r.plugin),
+    /** The node's options of the plugin; a project keeps only its values that differ. A changed host asks trust again. */
+    setInstalledOptions: (id: string, options: Record<string, unknown>) =>
+      call<{ plugin: InstalledPluginView }>("POST", `${installedApi(id)}/options`, {
+        options,
+      }).then((r) => r.plugin),
     untrustInstalled: (id: string) =>
       call<{ plugin: InstalledPluginView }>("POST", `${installedApi(id)}/untrust`, {}).then(
         (r) => r.plugin,
@@ -952,6 +957,19 @@ export function createNodeClient(options: NodeClientOptions) {
       ).then((r) => r.plugin),
     removeInstalled: (id: string) =>
       call<{ removed: true }>("DELETE", installedApi(id)).then((r) => r.removed),
+    /**
+     * Update to the version the node found (`offer` of the view), trusting it as shown (`offer.shown`). A permission it
+     * adds stays off unless named in `allow`; a plugin of the catalog is checked against the catalog again.
+     */
+    updateInstalled: (
+      id: string,
+      shown: { tree: string; manifest: string; config: string },
+      allow?: string[],
+    ) =>
+      call<{ plugin: InstalledPluginView }>("POST", `${installedApi(id)}/update`, {
+        shown,
+        ...(allow === undefined ? {} : { allow }),
+      }).then((r) => r.plugin),
     /** The plugins agents proposed to develop, the oldest first. */
     pluginProposals: () =>
       call<{ proposals: PluginProposalView[] }>("GET", "/v1/node/plugins/proposals").then(
