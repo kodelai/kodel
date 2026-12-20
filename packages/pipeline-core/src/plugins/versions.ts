@@ -7,7 +7,7 @@
  * and going back is naming an older one. This module only says what a record of acceptance holds; the host keeps it
  * where no agent writes (`<base>/trust/plugins/<id>/v<N>.json`).
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { KodelError } from "../errors";
 import { PLUGIN_ID } from "./manifest";
 import { trustViaSchema } from "./trust";

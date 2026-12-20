@@ -9,7 +9,7 @@
  * commands; `manager_exec`, a command line of the manager's own, is served only under `decisions.agent.exec`.
  */
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { KodelError } from "../errors";
 import {
   agentsAnswer,

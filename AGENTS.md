@@ -301,6 +301,10 @@ Bun workspace (TypeScript, ESM). Runtime target: Node >= 22.19; Bun is the devel
 - `adapters/`: per-agent pieces (MCP config writers, deny rules, driver prompts). `skills/`: agent-facing skills.
 - `tests/e2e`, `tests/agents`: end-to-end and real-agent scenarios. `tests/pty`: terminal sessions against the built artifact on a real PTY; they skip, with a printed reason, where none can be opened (`KODEL_REQUIRE_PTY=1` makes a skip a failure). `fixtures/formats/`: golden fixtures per format version.
 
+`pipeline-core`, `run-feed`, `node-client` and `ui` are also built as npm packages for Kodel Server
+(`scripts/build-packages.mjs`, checked from their packed tarballs by `scripts/check-packages.mjs`, `docs/packages.md`):
+they take `zod` (`^3.25 || ^4`) as a peer, so the code imports `zod/v3`, never plain `zod`.
+
 The engine is meant to be shared with Kodel Server: the server implements the same adapter interfaces
 (state store on Postgres, runners as executors) and registers its own node and check kinds.
 
@@ -364,6 +368,7 @@ bun run typecheck
 bun run lint
 bun test
 bun run build && node scripts/check-artifact.mjs
+node scripts/check-packages.mjs   # the npm packages; needs the npm registry
 ```
 
 The desktop app adds a Rust toolchain (pinned in `apps/desktop/rust-toolchain.toml`) and its own

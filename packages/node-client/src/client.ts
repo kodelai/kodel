@@ -153,8 +153,12 @@ import { DEFAULT_RETRY_MS, type EventHandlers, type EventStream, fetchEvents } f
 
 /** How a client proves the device to the node. */
 export type NodeAuth =
-  /** The browser sends the device's cookie itself: only for a page served by the node, on its own origin. */
-  | { kind: "cookie" }
+  /**
+   * The browser sends the sign-in cookie itself: a page served by the host of `/v1`, on its own origin, or with
+   * `crossOrigin` a page of another origin of the same site whose host lets it send credentials (CORS with
+   * `Access-Control-Allow-Credentials`): a web app embedding the screens beside its own API (`docs/packages.md`).
+   */
+  | { kind: "cookie"; crossOrigin?: boolean }
   /**
    * A paired device's credential (the cookie value a pairing of `kodel web pair` sets), sent as `Authorization:
    * Bearer` with every call and every stream: a client the node does not serve. An MCP token is no device.
@@ -169,6 +173,7 @@ export type NodeAuth =
 /** The browser's `EventSource`, or a stand-in with the same surface (tests). */
 export type EventSourceLike = new (
   url: string,
+  init?: { withCredentials?: boolean },
 ) => {
   addEventListener(type: string, listener: (e: Event) => void): void;
   close(): void;
@@ -262,6 +267,8 @@ export function createNodeClient(options: NodeClientOptions) {
   const installedApi = (id: string) => `/v1/node/plugins/installed/${encodeURIComponent(id)}`;
   const pluginSessionApi = (id: string, session: string) =>
     `${devPluginApi(id)}/sessions/${encodeURIComponent(session)}`;
+  const credentials = (): RequestCredentials =>
+    auth.kind !== "cookie" ? "omit" : auth.crossOrigin === true ? "include" : "same-origin";
   const authHeaders = (): Record<string, string> =>
     auth.kind === "bearer" ? { authorization: `Bearer ${auth.token}` } : {};
 
@@ -297,8 +304,8 @@ export function createNodeClient(options: NodeClientOptions) {
   ): Promise<T> {
     const res = await doFetch(url(path), {
       method,
-      // The cookie goes along only to the page's own origin; a token needs no cookie at all.
-      credentials: auth.kind === "cookie" ? "same-origin" : "omit",
+      // The cookie goes along only to the page's own origin, or to the host it names; a token needs no cookie at all.
+      credentials: credentials(),
       headers: {
         ...authHeaders(),
         ...(body === undefined ? {} : { "content-type": "application/json" }),
@@ -338,7 +345,9 @@ export function createNodeClient(options: NodeClientOptions) {
     /** The id of the last event read: a stream opened again goes on from it, not from the cursor it first had. */
     let lastId: string | undefined;
     const open = () => {
-      const current = new Source(lastId === undefined ? url(path) : withFrom(url(path), lastId));
+      const at = lastId === undefined ? url(path) : withFrom(url(path), lastId);
+      const current =
+        auth.crossOrigin === true ? new Source(at, { withCredentials: true }) : new Source(at);
       source = current;
       current.addEventListener("open", () => {
         delay = DEFAULT_RETRY_MS;

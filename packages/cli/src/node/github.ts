@@ -18,7 +18,7 @@ import {
 } from "@kodel-ai/local";
 import type { GitHubFlowView, GitHubRepo, GitHubView } from "@kodel-ai/node-client";
 import { GITHUB_CLIENT_ID } from "@kodel-ai/pipeline-core/node";
-import { z } from "zod";
+import { z } from "zod/v3";
 import type { AdminFailure, AdminResult } from "../web/admin";
 
 export const GITHUB_WEB = "https://github.com";

@@ -23,7 +23,7 @@ import {
   type RunEvent,
   type RunTaskLink,
 } from "@kodel-ai/pipeline-core";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { GitSnapshotter, LocalHost, type LocalRun, loadConfig } from "../src";
 
 // git is slow to start on some systems, and these tests start it many times

@@ -4,7 +4,7 @@
  * the value of a credential: a line about one says only whether it is stored now, and both go through
  * `assertNoSecrets` when they are encoded, so a value shaped like a token is refused before anything is written.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { KodelError } from "../errors";
 import { assertNoSecrets } from "../secret-fields";
 import { SETTING_SCOPES } from "./catalog";

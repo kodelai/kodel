@@ -3,7 +3,7 @@
  * kind: it asks the registry for the parameter schema and for the outcome labels a node can emit.
  * The built-in kinds below are registered the same way a plugin kind would be.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { attachmentNameProblem, attachmentTypeOfName } from "./attachments";
 import { ciGreenCheck, prCurrentCheck } from "./code-checks";
 import type { EngineLaunchRequest } from "./engine-launch";

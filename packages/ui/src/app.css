@@ -1659,7 +1659,8 @@ input.field {
 /* ── The workspace of a wide screen (workspace.tsx): three columns, as in the desktop mockup ──────────── */
 
 .ws,
-.ws-solo {
+.ws-solo,
+.ws-hosted {
   --ws-bg: #ffffff;
   --ws-side: #f7f7f8;
   --ws-sunk: #f2f3f5;
@@ -1686,7 +1687,8 @@ input.field {
   position: relative;
 }
 :root[data-theme="dark"] .ws,
-:root[data-theme="dark"] .ws-solo {
+:root[data-theme="dark"] .ws-solo,
+:root[data-theme="dark"] .ws-hosted {
   --ws-bg: #1a1b1e;
   --ws-side: #151618;
   --ws-sunk: #222327;
@@ -4142,6 +4144,18 @@ body:has(.ws) {
 .ws-broken-rm:disabled {
   opacity: 0.5;
   cursor: default;
+}
+/* A screen a page of another host embeds (embed.tsx): as tall as the box the page gives it. */
+.ws-hosted {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+}
+.ws-hosted > .ws-center {
+  flex: 1;
 }
 .ws-solo-foot {
   margin-top: 18px;

@@ -8,7 +8,7 @@
  * another command) turns the connector off until the person approves it again, and a tool whose definition changed
  * is not served until then.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { stableJson } from "./canonical";
 import { CONNECTOR_ID, RESERVED_CONNECTOR_IDS, TOOL_MASK } from "./connectors";
 import { KodelError } from "./errors";

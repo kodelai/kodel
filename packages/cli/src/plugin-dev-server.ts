@@ -15,7 +15,7 @@
 import { createSandbox, sandboxSettingsOf } from "@kodel-ai/local";
 import { KodelError, type ProcessSandbox } from "@kodel-ai/pipeline-core";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { z } from "zod";
+import { z } from "zod/v3";
 
 export const PLUGIN_DEV_TOOL_NAMES = [
   "plugin_check",

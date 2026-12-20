@@ -5,6 +5,8 @@ that waits, the step cards of the feed, and the feed of the agent's session that
 functions: no rendering, no framework, no I/O and no dependency, so a Preact client (`packages/ui`) and Kodel
 Server's React web can both use it. The one side effect is the timer of `createFeedBatcher`.
 
+    npm install @kodel-ai/run-feed
+
 ## What is in it
 
 | File | What |

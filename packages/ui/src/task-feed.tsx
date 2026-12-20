@@ -2679,7 +2679,8 @@ export function TaskFeedScreen(props: {
   project: string;
   runId: string;
   data: NodeData & { me: Me };
-  runWindow: RunWindowToggle;
+  /** The run's window beside the feed; a page without one (a hosted screen) shows no button for it. */
+  runWindow?: RunWindowToggle;
 }) {
   const api = useClient();
   const { project, runId, data } = props;
@@ -2965,21 +2966,23 @@ export function TaskFeedScreen(props: {
       >
         <Icon name="code" size={15} />
       </button>
-      <button
-        type="button"
-        class="ws-chip tf-hbtn"
-        id="tf-run-toggle"
-        aria-pressed={props.runWindow.state === "open"}
-        title={
-          props.runWindow.state === "open"
-            ? "Fold the run's window"
-            : "Show the run: its steps, changes, time and actions"
-        }
-        onClick={props.runWindow.flip}
-      >
-        <Icon name="pane" size={15} />
-        Run
-      </button>
+      {props.runWindow ? (
+        <button
+          type="button"
+          class="ws-chip tf-hbtn"
+          id="tf-run-toggle"
+          aria-pressed={props.runWindow.state === "open"}
+          title={
+            props.runWindow.state === "open"
+              ? "Fold the run's window"
+              : "Show the run: its steps, changes, time and actions"
+          }
+          onClick={props.runWindow.flip}
+        >
+          <Icon name="pane" size={15} />
+          Run
+        </button>
+      ) : null}
     </header>
   );
   // Under the header: where the run works (RWSP), a press opens its Workspace window.

@@ -7,7 +7,7 @@
  *
  * Pure: the shapes, the codec, the choice of a setup for a task and the sandbox of one start.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { KodelError } from "./errors";
 import {
   availableModesOf,

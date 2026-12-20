@@ -8,7 +8,7 @@ import type { GatewayTool } from "@kodel-ai/local";
 import { KodelError } from "@kodel-ai/pipeline-core";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { z } from "zod";
+import { z } from "zod/v3";
 
 export interface ConnectorGatewayPort {
   call(

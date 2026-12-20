@@ -8,7 +8,7 @@
  * The run is never a parameter: the node binds every call to (plugin, project, run, attempt) when it makes the call,
  * and a method finds the run there. A parameter named `run` is refused like any unknown key.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import {
   checkPermission,
   normalizePath,

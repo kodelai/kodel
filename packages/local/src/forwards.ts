@@ -20,7 +20,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, sep } from "node:path";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { withDirLock } from "./dir-lock";
 import { sameProcess } from "./process-table";
 import { dockerClientEnv } from "./sandbox/docker";

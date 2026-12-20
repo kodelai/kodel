@@ -241,6 +241,29 @@ describe("the way in", () => {
     expect(client.auth).toBe("cookie");
   });
 
+  test("s1_cross_origin_cookie_goes_to_the_named_host_and_its_streams", () => {
+    const { seen, fetch } = recorder();
+    const inits: ({ withCredentials?: boolean } | undefined)[] = [];
+    class FakeSource {
+      constructor(_url: string, init?: { withCredentials?: boolean }) {
+        inits.push(init);
+      }
+      addEventListener() {}
+      close() {}
+    }
+    const client = createNodeClient({
+      baseUrl: "https://api.server.test",
+      auth: { kind: "cookie", crossOrigin: true },
+      fetch,
+      EventSource: FakeSource satisfies EventSourceLike,
+    });
+    void client.me();
+    client.events("/v1/events", { events: {} }).close();
+    expect(seen[0]?.init?.credentials).toBe("include");
+    expect(headersOf(seen[0]).has("authorization")).toBe(false);
+    expect(inits).toEqual([{ withCredentials: true }]);
+  });
+
   test("with a token, every call carries it and sends no cookie", async () => {
     const { seen, fetch } = recorder();
     const client = createNodeClient({

@@ -6,7 +6,7 @@
  * pure functions of what the host gathered; the host asks the code host and waits.
  */
 
-import { z } from "zod";
+import { z } from "zod/v3";
 import type { CheckVerdict } from "./checks";
 import type { CheckRun, PullRequest } from "./code";
 import type { CheckHandler } from "./registry";

@@ -74,7 +74,7 @@ import { AUTH_NAME } from "@kodel-ai/pipeline-core/plugins";
 import { QUEUE_OPS } from "@kodel-ai/pipeline-core/queue";
 import { resolveSetting } from "@kodel-ai/pipeline-core/settings";
 import type { RunFeedAnswer } from "@kodel-ai/run-feed";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { type CancelAnswer, checkReason } from "../cancel-run";
 import { type CheckOutput, checkIndexOf } from "../check-items";
 import type { GateQuestionResult } from "../gate-question";
