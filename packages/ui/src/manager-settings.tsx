@@ -100,17 +100,45 @@ export function ManagerSettingsSection() {
     setBusy(true);
     setError(undefined);
     try {
-      take(
-        await api.setManagerSettings({
-          ...(draft.instructions !== saved.instructions
-            ? { instructions: draft.instructions }
-            : {}),
-          ...(draft.idle !== saved.idle_stop_s ? { idle_stop_s: draft.idle } : {}),
-          ...(draft.wake !== saved.wake ? { wake: draft.wake } : {}),
-        }),
+      // What is stored now (the window's view says what is in force, the environment's value too).
+      const stored = new Map(
+        (await api.settings({ scope: "node", section: "manager" })).settings.map((v) => [
+          v.id,
+          v.source === "file" ? (v.value ?? null) : null,
+        ]),
       );
+      const was = (id: string) => (stored.get(id) as string | number | boolean | null) ?? null;
+      await api.changeSettings({
+        scope: "node",
+        values: [
+          ...(draft.instructions !== saved.instructions
+            ? [
+                {
+                  setting: "node.manager.instructions",
+                  from: was("node.manager.instructions"),
+                  to: draft.instructions.trim() === "" ? null : draft.instructions,
+                },
+              ]
+            : []),
+          ...(draft.idle !== saved.idle_stop_s
+            ? [
+                {
+                  setting: "node.manager.idle_stop_s",
+                  from: was("node.manager.idle_stop_s"),
+                  to: draft.idle,
+                },
+              ]
+            : []),
+          ...(draft.wake !== saved.wake
+            ? [{ setting: "node.manager.wake", from: was("node.manager.wake"), to: draft.wake }]
+            : []),
+        ],
+      });
+      take(await api.managerSettings());
     } catch (e) {
       setError(messageOf(e));
+      const now = await api.managerSettings().catch(() => undefined);
+      if (now !== undefined) take(now);
     } finally {
       setBusy(false);
     }

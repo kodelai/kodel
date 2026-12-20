@@ -1,6 +1,31 @@
 /** TASK-PC62: the plugins section of a project's settings works out its form without drawing (`packages/ui`). */
 import { describe, expect, test } from "bun:test";
-import type { PluginOptionsSchema, PluginView, ProjectSettings } from "@kodel-ai/node-client";
+import type {
+  CatalogCardView,
+  PluginOptionsSchema,
+  PluginView,
+  ProjectSettings,
+} from "@kodel-ai/node-client";
+import type { CatalogPlugin, CatalogVersion } from "@kodel-ai/pipeline-core/registry";
+import { shownKey } from "@kodel-ai/pipeline-core/registry";
+import {
+  appearsIn,
+  authorOf,
+  BUILTIN_GITHUB_CARD,
+  browseList,
+  canLines,
+  cardAction,
+  catalogBanner,
+  installBlocker,
+  installBodyOf,
+  needsKodel,
+  needsRiskTick,
+  offlineReason,
+  type PlaqueState,
+  permissionRows,
+  plaqueOptions,
+  versionDate,
+} from "../../ui/src/catalog-model";
 import {
   agentMay,
   agentPolicy,
@@ -14,7 +39,8 @@ import {
   sourceTitle,
   summaryLines,
 } from "../../ui/src/plugins-model";
-import { draftOf, patchOf } from "../../ui/src/settings-model";
+import { changeOf, draftOf } from "../../ui/src/settings-model";
+import { hashOf, pluginsHash, targetOf } from "../../ui/src/workspace-model";
 
 const schema: PluginOptionsSchema = {
   type: "object",
@@ -84,8 +110,8 @@ describe("plugins in the window", () => {
       agents: { max_open: 1, max_parallel: 8 },
       pipelines: { store: "home" as const, chosen: false },
     };
-    const patch = patchOf(saved, { ...draftOf(saved), prefix: "KDL" });
-    expect(patch.tasks?.sources?.[1]).toMatchObject({ from: "git:x#y" });
+    const change = changeOf(saved, { ...draftOf(saved), prefix: "KDL" });
+    expect(change.sources?.[1]).toMatchObject({ from: "git:x#y" });
   });
 });
 
@@ -150,5 +176,243 @@ describe("ui_rules task source cards", () => {
     expect(agentPolicy(false)).toBe("person");
     expect(readOnly("off", "off")).toBe(true);
     expect(readOnly("off", "person")).toBe(false);
+  });
+});
+
+// ── the plugin catalog's Browse (TASK-Y5R7, task 3) ─────────────────────────────────────────────────────────────────
+
+const card = (over: Partial<CatalogCardView> = {}): CatalogCardView => ({
+  id: "jira",
+  title: "Jira",
+  description: "Tasks from Jira next to your local ones.",
+  author: "Kodel",
+  official: true,
+  repository: "https://github.com/kodelai/kodel-jira",
+  license: "Apache-2.0",
+  categories: ["tasks"],
+  keywords: ["atlassian"],
+  icon: `a/${"1".repeat(64)}.png`,
+  latest: "1.2.0",
+  requires_kodel: "0.4",
+  can: { tasks: true },
+  published_at: "2026-12-09",
+  ...over,
+});
+const NOW = Date.parse("2026-12-18T10:00:00Z");
+const ctx = { kodel: "0.4.2", state: "fresh" as const, now: NOW };
+
+describe("y5r7 browse", () => {
+  test("y5r7_card_action_by_state", () => {
+    expect(cardAction(card(), ctx)).toEqual({ kind: "install", text: "Install" });
+    expect(cardAction(card(), { ...ctx, installed: {} })).toEqual({
+      kind: "installed",
+      text: "Installed",
+    });
+    expect(cardAction(card(), { ...ctx, installed: { update: true } }).kind).toBe("update");
+    // GitHub comes with Kodel: it is added to the open project's Task sources.
+    expect(cardAction(BUILTIN_GITHUB_CARD, { ...ctx, project: "etude" })).toEqual({
+      kind: "add",
+      text: "Add to project",
+    });
+    expect(cardAction(BUILTIN_GITHUB_CARD, ctx)).toMatchObject({
+      disabled: "Open a project first",
+    });
+    expect(cardAction(BUILTIN_GITHUB_CARD, { ...ctx, installed: {} }).kind).toBe("installed");
+  });
+
+  test("y5r7_needs_newer_kodel_by_compare", () => {
+    expect(cardAction(card({ requires_kodel: "0.5" }), ctx)).toEqual({
+      kind: "needs",
+      text: "Needs Kodel 0.5",
+    });
+    // A beta counts as its release, as compareKodelVersions reads it; an older or equal one installs.
+    expect(needsKodel(card({ requires_kodel: "0.5" }), "0.5.0-beta.2")).toBeUndefined();
+    expect(needsKodel(card({ requires_kodel: "0.4" }), "0.4.0")).toBeUndefined();
+    expect(needsKodel(card({ requires_kodel: "1.0.1" }), "1.0.0")).toBe("1.0.1");
+    expect(needsKodel(card({ requires_kodel: undefined }), "0.1.0")).toBeUndefined();
+  });
+
+  test("y5r7_offline_disables_install_with_reason", () => {
+    const stale = { ...ctx, state: "stale" as const, copyAt: "2026-12-15T09:00:00Z" };
+    expect(cardAction(card(), stale)).toEqual({
+      kind: "install",
+      text: "Install",
+      disabled: "No connection: this is the catalog from 3 days ago",
+    });
+    expect(catalogBanner({ state: "stale", copy_at: "2026-12-15T09:00:00Z" }, NOW)?.text).toBe(
+      "No connection: this is the catalog from 3 days ago. You can read it; installing needs the network.",
+    );
+    expect(catalogBanner({ state: "none" }, NOW)).toEqual({
+      tone: "bad",
+      text: "Kodel cannot reach the plugin catalog. You can still add a plugin by its git URL.",
+    });
+    expect(catalogBanner({ state: "fresh", copy_at: "2026-12-18T09:00:00Z" }, NOW)).toBeUndefined();
+    expect(offlineReason("needs_upgrade", undefined, NOW)).toBe(
+      "The plugin catalog needs a newer Kodel",
+    );
+  });
+
+  test("y5r7_author_only_for_community", () => {
+    expect(authorOf(card())).toBeUndefined();
+    expect(authorOf(card({ official: false, author: "Jane Doe" }))).toBe("Jane Doe");
+    expect(authorOf(card({ official: false, author: undefined }))).toBeUndefined();
+  });
+
+  test("y5r7_filter_by_text_and_group", () => {
+    const cards = [
+      card(),
+      card({
+        id: "semgrep",
+        title: "Semgrep checks",
+        description: "Runs semgrep on a run's changes.",
+        official: false,
+        author: "Jane Doe",
+        keywords: ["security"],
+      }),
+      card({ id: "sentry", title: "Sentry", description: "Errors for agents.", keywords: [] }),
+    ];
+    const all = browseList(cards, { query: "", group: "all" });
+    expect(all.grouped).toBe(true);
+    // GitHub comes first among By Kodel, the rest by title.
+    expect(all.kodel.map((c) => c.id)).toEqual(["github", "jira", "sentry"]);
+    expect(all.community.map((c) => c.id)).toEqual(["semgrep"]);
+    expect(browseList(cards, { query: "", group: "community" }).all.map((c) => c.id)).toEqual([
+      "semgrep",
+    ]);
+    expect(browseList(cards, { query: "", group: "kodel" }).grouped).toBe(false);
+    // The title, the description, the keywords and the author are searched, case aside.
+    const found = (query: string) =>
+      browseList(cards, { query, group: "all" }).all.map((c) => c.id);
+    expect(found("SECURITY")).toEqual(["semgrep"]);
+    expect(found("jane")).toEqual(["semgrep"]);
+    expect(found("atlassian")).toEqual(["jira"]);
+    expect(found("pull requests")).toEqual(["github"]);
+    expect(found("nothing like it")).toEqual([]);
+    expect(browseList(cards, { query: "errors", group: "all" }).grouped).toBe(false);
+  });
+
+  test("y5r7_what_it_can_do_and_permissions_in_words", () => {
+    expect(canLines("sentry", { tools: ["issues", "events"] })).toEqual([
+      "2 tools for agents: sentry__issues, sentry__events",
+    ]);
+    expect(canLines("semgrep", { steps: ["fix"], checks: ["scan"] })).toEqual([
+      "Pipeline step: semgrep.fix",
+      "Check: semgrep.scan",
+    ]);
+    const rows = permissionRows([
+      { key: "read:**", kind: "read", text: "Reads the code of runs", risk: "normal" },
+      { key: "exec:x", kind: "exec", text: "Runs code of the repository: x", risk: "high" },
+    ]);
+    expect(rows.map((r) => r.risky)).toEqual([true, false]);
+    expect(versionDate("2026-12-09")).toBe("Dec 9, 2026");
+  });
+
+  test("y5r7_plugins_tabs_have_addresses", () => {
+    expect(targetOf("#/plugins")).toEqual({ route: { kind: "plugins" } });
+    expect(targetOf("#/plugins/browse")).toEqual({ route: { kind: "plugins", tab: "browse" } });
+    expect(targetOf("#/plugins/develop")).toEqual({ route: { kind: "plugins", tab: "develop" } });
+    expect(targetOf("#/plugins/installed")).toEqual({
+      route: { kind: "plugins", tab: "installed" },
+    });
+    expect(hashOf({ kind: "plugins", tab: "develop" })).toBe("#/plugins/develop");
+    expect(pluginsHash()).toBe("#/plugins");
+  });
+});
+
+describe("y5r7 the plaque of Install", () => {
+  const version = (over: Partial<CatalogVersion> = {}): CatalogVersion => ({
+    version: "1.2.0",
+    commit: "a".repeat(40),
+    tree: "b".repeat(64),
+    published_at: "2026-12-09",
+    permissions: [
+      { key: "network:{url}", kind: "network", text: "Talks to the Jira address", risk: "normal" },
+    ],
+    secrets: ["token"],
+    options: [
+      { name: "url", title: "Jira address", required: true, network: true, scope: "node" },
+      { name: "space", scope: "project" },
+    ],
+    can: { tasks: true, tools: ["search"] },
+    ...over,
+  });
+  const plugin = (over: Partial<CatalogPlugin> = {}): CatalogPlugin => ({
+    id: "jira",
+    title: "Jira",
+    description: "Jira issues as tasks.",
+    official: true,
+    repository: "https://github.com/kodelai/kodel-jira",
+    license: "Apache-2.0",
+    categories: [],
+    keywords: [],
+    icon: `a/${"1".repeat(64)}.png`,
+    screenshots: [],
+    latest: "1.2.0",
+    versions: [version()],
+    ...over,
+  });
+  const empty: PlaqueState = { projects: [], node: {}, project: {}, replace: false, risk: false };
+
+  test("y5r7_install_blocked_until_project_and_required_option", () => {
+    const p = plugin();
+    const v = version();
+    const ctx = { hasProjects: true };
+    expect(installBlocker(p, v, ctx, empty)).toBe("Pick a project");
+    const picked = { ...empty, projects: ["etude"] };
+    expect(installBlocker(p, v, ctx, picked)).toBe("Fill in Jira address");
+    expect(installBlocker(p, v, ctx, { ...picked, node: { url: "  " } })).toBe(
+      "Fill in Jira address",
+    );
+    expect(installBlocker(p, v, ctx, { ...picked, node: { url: "https://acme" } })).toBeUndefined();
+    // A node with no project yet installs on the node alone.
+    expect(installBlocker(p, v, { hasProjects: false }, { ...empty, node: { url: "x" } })).toBe(
+      undefined,
+    );
+  });
+
+  test("y5r7_install_replace_has_its_own_tick", () => {
+    const ready = { ...empty, projects: ["etude"], node: { url: "https://acme" } };
+    const ctx = { hasProjects: true, installed: { from: "git:https://x#c", catalog: false } };
+    expect(installBlocker(plugin(), version(), ctx, ready)).toBe("Tick Replace first");
+    expect(installBlocker(plugin(), version(), ctx, { ...ready, replace: true })).toBeUndefined();
+  });
+
+  test("y5r7_risk_tick_only_for_community_in_red", () => {
+    const red = version({
+      permissions: [{ key: "exec:make", kind: "exec", text: "Runs make", risk: "high" }],
+      options: [],
+    });
+    const ready = { ...empty, projects: ["etude"] };
+    const ctx = { hasProjects: true };
+    expect(needsRiskTick(plugin(), red)).toBe(false);
+    expect(installBlocker(plugin(), red, ctx, ready)).toBeUndefined();
+    const community = plugin({ official: false, author: "Jane" });
+    expect(needsRiskTick(community, red)).toBe(true);
+    expect(installBlocker(community, red, ctx, ready)).toBe("Tick the box above first");
+    expect(installBlocker(community, red, ctx, { ...ready, risk: true })).toBeUndefined();
+    expect(needsRiskTick(community, version())).toBe(false);
+    // Marked ours but hosted elsewhere: the node asks for the tick, so the window does too.
+    expect(needsRiskTick(plugin({ repository: "https://github.com/acme/jira" }), red)).toBe(true);
+  });
+
+  test("y5r7_install_body_sends_what_was_shown", () => {
+    const v = version();
+    const body = installBodyOf(plugin(), v, {
+      projects: ["etude", "billing"],
+      node: { url: " https://acme.atlassian.net ", space: "ignored at the node" },
+      project: { etude: { space: "ENG" }, billing: { space: "" } },
+      replace: true,
+      risk: true,
+    });
+    expect(body).toEqual({
+      version: "1.2.0",
+      shown: shownKey(v.permissions),
+      confirmed: false,
+      options: { url: "https://acme.atlassian.net" },
+      projects: [{ project: "etude", options: { space: "ENG" } }, { project: "billing" }],
+      replace: true,
+    });
+    expect(plaqueOptions(v).project.map((o) => o.name)).toEqual(["space"]);
+    expect(appearsIn(v.can)).toEqual(["Task sources", "Connectors"]);
   });
 });

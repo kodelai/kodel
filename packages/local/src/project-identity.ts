@@ -2,18 +2,20 @@
  * Who a project is on this machine (`project.ts` of the core): made once, the first time a reader needs it, and
  * kept in the project's settings under the state base (`project-settings.ts`), so every process that finds the
  * settings from the project root finds the same uuid. The one repository of today is the checkout: its `origin`
- * (without a credential in it) and its default branch.
+ * (without a credential in it) and its default branch. The same moment pins that `origin` as written (`pinOrigin`):
+ * the remote the node goes on using when the catalog names no clone URL.
  */
 import { randomBytes } from "node:crypto";
-import { lstat, mkdir, unlink, writeFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { KodelError, newProjectIdentity, type ProjectIdentity } from "@kodel-ai/pipeline-core";
 import type { ProjectSettings } from "@kodel-ai/pipeline-core/node";
 import { git } from "./git";
+import { pinOrigin } from "./project-remote";
 import {
   type ProjectHome,
   projectHome,
   readProjectSettings,
+  withSettingsLock,
   writeProjectSettings,
 } from "./project-settings";
 
@@ -52,7 +54,8 @@ export async function checkoutFacts(
       return undefined;
     }
   };
-  const cloneUrl = await run(["remote", "get-url", "origin"]);
+  // As the configuration writes it: `remote get-url` would apply a `url.*.insteadOf` of the moment.
+  const cloneUrl = await run(["config", "--get", "remote.origin.url"]);
   const remoteHead = await run(["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"]);
   const defaultBranch =
     remoteHead?.replace(/^origin\//, "") ?? (await run(["symbolic-ref", "--short", "-q", "HEAD"]));
@@ -60,55 +63,6 @@ export async function checkoutFacts(
     ...(cloneUrl === undefined ? {} : { cloneUrl }),
     ...(defaultBranch === undefined ? {} : { defaultBranch }),
   };
-}
-
-const LOCK_WAIT_MS = 3_000;
-const LOCK_STALE_MS = 15_000;
-
-/** One maker of the identity at a time: two first readers at once must not make two uuids. */
-export async function withSettingsLock<T>(home: ProjectHome, work: () => Promise<T>): Promise<T> {
-  await mkdir(home.folder, { recursive: true, mode: 0o700 });
-  const lock = `${home.file}.lock`;
-  const deadline = Date.now() + LOCK_WAIT_MS;
-  for (;;) {
-    try {
-      await writeFile(lock, String(process.pid), { flag: "wx", mode: 0o600 });
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      const held = await lstat(lock).catch(() => undefined);
-      if (!held) continue;
-      if (Date.now() - held.mtimeMs > LOCK_STALE_MS) {
-        await unlink(lock).catch(() => undefined);
-        continue;
-      }
-      if (Date.now() > deadline) {
-        throw new KodelError(
-          "STATE_LOCKED",
-          `${home.file} is being changed by another process; try again in a moment`,
-        );
-      }
-      await new Promise((resolve) => setTimeout(resolve, 10 + Math.random() * 20));
-    }
-  }
-  try {
-    return await work();
-  } finally {
-    await unlink(lock).catch(() => undefined);
-  }
-}
-
-/**
- * Reads, changes and writes the settings of a project as one step under the settings' lock (`withSettingsLock`): what
- * another writer changed in between is never written over. Every read-change-write of the settings goes through it.
- */
-export async function updateProjectSettings(
-  home: ProjectHome,
-  change: (current: ProjectSettings) => ProjectSettings | Promise<ProjectSettings>,
-): Promise<ProjectSettings> {
-  return withSettingsLock(home, async () =>
-    writeProjectSettings(home, await change(await readProjectSettings(home))),
-  );
 }
 
 /** The identity of a project when its settings hold one; never makes it. */
@@ -141,6 +95,7 @@ export async function ensureProjectIdentity(
       folderName: basename(home.root),
       ...facts,
     });
+    await pinOrigin(home.root, home.folder);
     const written = await writeProjectSettings(home, { ...settings, project });
     return written.project ?? project;
   });

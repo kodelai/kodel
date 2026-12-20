@@ -17,6 +17,8 @@ import {
   autostartAdmits,
   type Caller,
   ChoiceNeeded,
+  type ConnectorAccess,
+  connectorsUnavailableError,
   type JournalRecord,
   KodelError,
   type NextStep,
@@ -81,6 +83,7 @@ import {
   type ServeUnreadableRun,
   type ServeWorkerView,
   START_ATTEMPTS,
+  START_EMPTY,
   servePlaces,
   type WorkSource,
   whyNot,
@@ -93,6 +96,7 @@ import { DEFAULT_WORKER_ENGINE } from "../engines";
 import { readRegistry } from "../node/registry-file";
 import { nodeProjectOf } from "../node-roots";
 import type { RunSummary } from "../pipeline-host";
+import { pluginStamp, projectKeyOf } from "../plugins/record-view";
 import { projectHome, readAgentLimits, settingsStamp } from "../project-settings";
 import { resolveBase } from "../storage-paths";
 import type { RunMeta } from "../store";
@@ -166,6 +170,8 @@ export interface ServeHostPort {
   withWorkerStartLock<T>(fn: () => Promise<T>): Promise<T>;
   /** The root of another checkout that made the run, when it is not this one. */
   foreignRootOf?(meta: RunMeta): string | undefined;
+  /** The connectors a new run of `pipeline` needs and cannot have now (F33); absent where none are kept. */
+  blockingConnectors?(pipeline: string): Promise<ConnectorAccess[]>;
 }
 
 /** What the daemon asks of the launcher of background workers; the CLI's `WorkerLauncher` is adapted to it. */
@@ -407,6 +413,11 @@ export interface ServeDaemonDeps {
   log: (line: string) => void;
   /** This build's version, for the caller of a start. */
   version: string;
+  /**
+   * This build as one text (`<version>+<commit>`): a live agent of a run that another build started is said once in
+   * the log (F35). Without it nothing is said.
+   */
+  build?: string;
   /** The project's redaction rules, for log lines and comments. */
   rules?: RedactRule[];
   /**
@@ -490,6 +501,11 @@ export interface ServeQueueView {
   members?: ServeQueueMember[];
   /** With a Queue: why Autostart does not take a task of the Backlog, by key (none for a task it may take). */
   why_not?: Record<string, string>;
+  /**
+   * With a Queue: the kind of the hold of each held task of the Backlog (`pr_closed`, `person`, ...), so the window
+   * matches a kind, never the words of `why_not` (F25 of the GitHub e2e).
+   */
+  holds?: Record<string, string>;
   /** With a Queue: the place of each open task in the Backlog's order. */
   places?: Record<string, number>;
   /** The agents at work and the runs that wait for the person, against their limits, as the last cycle counted. */
@@ -515,9 +531,21 @@ export interface ServeQueueView {
   };
 }
 
+/** Why the project's rules start no task on their own, or nothing when a rule may. */
+function noRuleOf(serve: ServeConfig): string | undefined {
+  if (serve.no_rule !== undefined) return serve.no_rule;
+  return serve.start.length === 0 ? START_EMPTY : undefined;
+}
+
+/** A card's mark when the project has no `serve.start` rule: a source's autostart alone starts nothing. */
+const NO_RULE_CARD = "no serve.start rule: start it by hand";
+
 export type ServeCycleResult =
-  /** `blocked`: why no start can be made in this environment (the last preflight), when one cannot. */
-  | { kind: "active"; blocked?: string; queue?: ServeQueueView }
+  /**
+   * `blocked`: why no start can be made in this environment (the last preflight), when one cannot. `no_rule`: why the
+   * project's rules start no task on their own (no `serve.start` rule, or `start: []`): then only a person starts one.
+   */
+  | { kind: "active"; blocked?: string; no_rule?: string; queue?: ServeQueueView }
   | { kind: "idle"; reason: string }
   | { kind: "restart"; reason: string }
   /** The record is no longer this daemon's: it stops, and a restart does not fix that. */
@@ -575,6 +603,7 @@ const messageOf = (error: unknown): string =>
 
 /** Errors of the environment: the start is not the task's fault, so it uses no attempt. */
 const ENVIRONMENT_CODES = [
+  "CONNECTOR_UNAVAILABLE",
   "UNKNOWN_PIPELINE",
   "CONFIG_INVALID",
   "GIT_REQUIRED",
@@ -693,7 +722,7 @@ export async function projectStamp(root: string, base: string): Promise<string |
   const config = await configStamp(node?.folder ?? join(root, ".kodel"));
   if (config === undefined) return undefined;
   const env = { ...process.env, KODEL_STATE_DIR: base };
-  return `${config}:${await settingsStamp(root, env)}:${await trustStamp(root, base, env)}`;
+  return `${config}:${await settingsStamp(root, env)}:${await trustStamp(root, base, env)}:${await recordStamp(root, base, env)}`;
 }
 
 /**
@@ -714,7 +743,10 @@ async function trustStamp(
   }
   let names: string[];
   try {
-    names = (await readdir(dir)).filter((n) => n.endsWith(".json")).sort();
+    // An update the node found (`.offer.json`) and the ref a plugin follows (`.ref.json`) change nothing it runs.
+    names = (await readdir(dir))
+      .filter((n) => n.endsWith(".json") && !n.endsWith(".offer.json") && !n.endsWith(".ref.json"))
+      .sort();
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT" ? "none" : "unreadable";
   }
@@ -727,6 +759,40 @@ async function trustStamp(
   return hash.digest("hex").slice(0, 16);
 }
 
+/** What the plugins' records say the project runs (TASK-Y5R7, `pluginStamp`). */
+async function recordStamp(
+  root: string,
+  base: string,
+  env: Record<string, string | undefined>,
+): Promise<string> {
+  try {
+    return await pluginStamp(base, projectKeyOf(base, await projectHome(root, env)));
+  } catch {
+    return "unplaced";
+  }
+}
+
+/**
+ * Lines that stay true for as long as the config does (a key that is no longer read), said once for each project's
+ * config and text in this process: the node builds a project's serve again on every change of its settings, and a
+ * new serve that said them again filled the log with one line.
+ */
+const saidInProcess = new Set<string>();
+function sayOncePerProcessWith(say: (line: string) => void, storeRoot: string, line: string): void {
+  const key = `${storeRoot}\0${line}`;
+  if (saidInProcess.has(key)) return;
+  saidInProcess.add(key);
+  say(line);
+}
+/** Forget what a project was told once: its config no longer has the keys, so their return is said again. */
+function unsayInProcess(storeRoot: string): void {
+  for (const key of saidInProcess) if (key.startsWith(`${storeRoot}\0`)) saidInProcess.delete(key);
+}
+/** For tests: what was said once in this process is said again. */
+export function resetSaidOncePerProcess(): void {
+  saidInProcess.clear();
+}
+
 export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
   const now = deps.now ?? Date.now;
   const load = deps.loadConfig ?? loadConfig;
@@ -737,7 +803,33 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     return deps.redact === undefined ? once : deps.redact(once);
   };
   const say = (line: string) => deps.log(clean(line));
+  const sayOncePerProcess = (storeRoot: string, line: string) =>
+    sayOncePerProcessWith(say, storeRoot, line);
   const caller: Caller = { name: CALLER, version: deps.version };
+  /**
+   * A live agent that another build started keeps running that build, kodel's tools included (F35): said once per
+   * session by this daemon, never acted on. The person restarts it when it suits the run.
+   */
+  const saidOutdated = new Set<string>();
+  const sayOutdated = (runs: readonly ServeRunView[]) => {
+    if (deps.build === undefined) return;
+    for (const run of runs) {
+      const worker = run.worker;
+      if (
+        worker === undefined ||
+        worker.build === undefined ||
+        worker.build === deps.build ||
+        (worker.state !== "running" && worker.state !== "starting")
+      ) {
+        continue;
+      }
+      if (saidOutdated.has(worker.id)) continue;
+      saidOutdated.add(worker.id);
+      say(
+        `agent ${worker.name} of run ${run.runId} runs kodel ${worker.build}, not this node's ${deps.build}: it goes on with the program it was started with until a person stops it and restarts it (Stop agent, then Restart agent in the run's window)`,
+      );
+    }
+  };
   const started = now();
   const slots =
     deps.slots ??
@@ -792,6 +884,18 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         result: { ok: true; note?: string } | { ok: false; reason: string; command?: string };
       }
     | undefined;
+  /**
+   * The cycle whose plan asked the environment, by its number: a refusal of an earlier one is not this cycle's reason.
+   * A cycle that starts nothing (a pause, no rule, no task) does not ask, and a refusal it kept would stay on the board
+   * after its cause was gone.
+   */
+  let checkedIn: number | undefined;
+  let cycleNo = 0;
+  /** The environment's refusal, when this cycle asked for it. */
+  const refusalNow = () =>
+    preflight !== undefined && !preflight.result.ok && checkedIn === cycleNo
+      ? preflight.result
+      : undefined;
   /** Lines said once per change of a condition outside the plan (idle, a failed write, a start's environment). */
   const said = new Map<string, string>();
   const sayOnChange = (topic: string, line: string | undefined) => {
@@ -832,6 +936,33 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     sayOnChange,
   });
 
+  let connectorsCheck: { at: number; key: string; reason: string | undefined } | undefined;
+  /** Why the pipelines cannot start for their connectors, in the engine's words; undefined when they can. */
+  const connectorsOf = async (pipelines: readonly string[]): Promise<string | undefined> => {
+    const ask = deps.host.blockingConnectors?.bind(deps.host);
+    if (ask === undefined) return undefined;
+    const key = JSON.stringify(pipelines);
+    const at = now();
+    if (
+      connectorsCheck !== undefined &&
+      connectorsCheck.key === key &&
+      at - connectorsCheck.at < PREFLIGHT_TTL_MS
+    ) {
+      return connectorsCheck.reason;
+    }
+    const blocking = new Map<string, ConnectorAccess>();
+    for (const pipeline of pipelines) {
+      // A check that cannot be made now is not a refusal: the start makes it again.
+      for (const a of await ask(pipeline).catch(() => [])) {
+        if (!blocking.has(a.name)) blocking.set(a.name, a);
+      }
+    }
+    const reason =
+      blocking.size === 0 ? undefined : connectorsUnavailableError([...blocking.values()]).message;
+    connectorsCheck = { at, key, reason };
+    return reason;
+  };
+
   /** Whether a start can happen at all, and why not. */
   const environment = async (
     config: ProjectConfig,
@@ -863,6 +994,10 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         reason: `the pipeline ${missing.pipeline} does not load; nothing is started`,
       };
     }
+    // A connector a rule's pipeline needs and cannot have (a plugin whose code changed since it was approved) holds
+    // every start back, and the board says so before a start fails (F33). Asked as often as the engines are.
+    const blocked = await connectorsOf([...new Set(start.map((rule) => rule.pipeline))]);
+    if (blocked !== undefined) return { ok: false, reason: `${blocked}; nothing is started` };
     // Every engine the rules start, each with its rules: one that cannot start holds every start back, as a
     // pipeline that does not load does.
     const engines = new Map<string, number[]>();
@@ -896,6 +1031,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       if (result.ok && notes.length > 0) result = { ok: true, note: notes.join("; ") };
       preflight = { at, key, result };
     }
+    checkedIn = cycleNo;
     // What the launcher only remarks on (a config git does not track, a trust it cannot tell): said once.
     sayOnChange("preflight-note", preflight.result.ok ? preflight.result.note : undefined);
     return preflight.result.ok
@@ -1680,6 +1816,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     signal?: AbortSignal,
     options: { hold?: () => string | undefined } = {},
   ): Promise<ServeCycleResult> => {
+    cycleNo += 1;
     const at = now();
     if (lastCycleAt !== undefined && at - lastCycleAt > GAP_MS) quietFrom = at;
     lastCycleAt = at;
@@ -1707,7 +1844,8 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     const hold = options.hold?.() ?? launchHoldNow(at);
     sayOnChange("hold", hold === undefined ? undefined : `no task is started: ${hold}`);
     sayOnChange("no_rule", config.serve.no_rule);
-    sayOnChange("moved", config.moved === undefined ? undefined : movedWords(config.moved));
+    if (config.moved !== undefined) sayOncePerProcess(deps.storeRoot, movedWords(config.moved));
+    else unsayInProcess(deps.storeRoot);
     let input: Awaited<ReturnType<typeof gather>>;
     let placed: Awaited<ReturnType<typeof placedPlan>>;
     try {
@@ -1729,6 +1867,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       );
     }
     sayOnChange("records", undefined);
+    sayOutdated(input.runs);
     const { plan, rules: placedRules, grant } = placed;
     memory = plan.memory;
     runPlaces = placedRules.max_workers;
@@ -1808,12 +1947,13 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         max_open: plan.counts.max_open,
       },
     });
-    const blocked =
-      preflight !== undefined && !preflight.result.ok ? preflight.result.reason : undefined;
+    const blocked = refusalNow()?.reason;
+    const noRule = noRuleOf(config.serve);
     return (
       refusedBy(refused) ?? {
         kind: "active",
         ...(blocked === undefined ? {} : { blocked }),
+        ...(noRule === undefined ? {} : { no_rule: noRule }),
         queue: queueView(plan, config.serve),
       }
     );
@@ -2003,15 +2143,10 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
             max_open: plan.counts.max_open,
           }
         : undefined;
-    const why =
-      plan.blocked ??
-      serve.no_rule ??
-      (serve.start.length === 0
-        ? "serve.start is [] in .kodel/config.yaml: tasks are started by hand"
-        : undefined);
+    const why = plan.blocked ?? noRuleOf(serve);
     const queue = lastQueue === undefined ? undefined : queueBoard(lastQueue, plan);
     // The command that fixes a start the environment refuses, only in the one shape the launcher may give it.
-    const refusal = preflight !== undefined && !preflight.result.ok ? preflight.result : undefined;
+    const refusal = refusalNow();
     const command =
       refusal?.command !== undefined && FIX_COMMAND.test(refusal.command)
         ? { command: refusal.command }
@@ -2050,7 +2185,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
   const queueBoard = (
     q: NonNullable<typeof lastQueue>,
     plan: ServePlan,
-  ): Required<Pick<ServeQueueView, "members" | "why_not" | "places" | "autostart">> => {
+  ): Required<Pick<ServeQueueView, "members" | "why_not" | "holds" | "places" | "autostart">> => {
     const held = new Map(plan.blocked_tasks.map((b) => [b.key, b.reason] as const));
     const waitsForPlace = new Set(plan.waiting.starts);
     const members = queueMembers(q.record, q.tasks, q.runs).map((m) => {
@@ -2064,15 +2199,23 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       };
     });
     const queued = new Set(members.map((m) => m.key));
+    const rulesNone = q.context.start.length === 0 ? NO_RULE_CARD : undefined;
     const whyNotOf: Record<string, string> = {};
+    const holdsOf: Record<string, string> = {};
     for (const task of q.tasks) {
       if (queued.has(task.key) || openRunOf(q.runs, task.key) !== undefined) continue;
       const why = whyNot(task, q.record, q.context);
-      if (why !== undefined) whyNotOf[task.key] = whyNotWords(why);
+      // With no rule at all the card names the block to write, not only that none takes it (F2 of the GitHub e2e).
+      if (why?.why === "held") holdsOf[task.key] = why.kind;
+      if (why !== undefined) {
+        whyNotOf[task.key] =
+          why.why === "no_rule" && rulesNone !== undefined ? rulesNone : whyNotWords(why);
+      }
     }
     return {
       members,
       why_not: whyNotOf,
+      holds: holdsOf,
       places: Object.fromEntries(q.places),
       autostart: {
         enabled: q.settings.enabled,

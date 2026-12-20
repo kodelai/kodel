@@ -7,7 +7,7 @@
  * `decode` ignores unknown optional fields of a known `v` and refuses a newer `v` with "upgrade kodel"; `encode`
  * writes every field or refuses.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 
 export const QUEUE_RECORD_VERSION = 1;
 
@@ -26,13 +26,18 @@ export const QUEUE_LIMITS = {
 export const QUEUE_BY = ["person", "manager", "autostart", "dispatcher"] as const;
 export type QueueBy = (typeof QUEUE_BY)[number];
 
-/** Why a task is held: put by a person or a manager, or by the node after a run that left the task open. */
+/**
+ * Why a task is held: put by a person or a manager, or by the node after a run that left the task open. `pr_closed`:
+ * the pull request of its last run was closed without a merge and the task is open again (F25 of the GitHub e2e): the
+ * work was turned down, so Autostart does not do it again until a person starts it or lets go of the hold.
+ */
 export const HOLD_WHY = [
   "person",
   "manager",
   "run_failed",
   "run_cancelled",
   "run_ended_open",
+  "pr_closed",
 ] as const;
 export type HoldWhy = (typeof HOLD_WHY)[number];
 
@@ -52,10 +57,25 @@ const entrySchema = z
   })
   .passthrough();
 
+/**
+ * A hold's reason this kodel does not know (written by a newer one, that added a kind) is read as a hold after a run:
+ * the task stays held, and the rest of the Queue is read, instead of refusing the whole record and stopping the
+ * project's Queue and Autostart.
+ */
+const holdWhy = z.preprocess(
+  (value) =>
+    typeof value === "string" &&
+    value.length > 0 &&
+    !(HOLD_WHY as readonly string[]).includes(value)
+      ? "run_ended_open"
+      : value,
+  z.enum(HOLD_WHY),
+);
+
 const holdSchema = z
   .object({
     key,
-    why: z.enum(HOLD_WHY),
+    why: holdWhy,
     run: z.string().min(1).max(100).optional(),
     who: who.optional(),
     at,

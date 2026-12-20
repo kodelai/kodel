@@ -24,6 +24,7 @@
  */
 
 import { createHash } from "node:crypto";
+import type { OverrideCheck, SettingsService, SkipCheck, SkipMarkCheck } from "@kodel-ai/local";
 import {
   type AnswerCheck,
   type HandEditLook,
@@ -32,7 +33,12 @@ import {
   type NodeReadiness,
   type ProjectSettingsPatch,
   type ReadinessGroup,
+  type RerunCheckView,
+  type RerunView,
+  type RunInterveneView,
   type RunLinkView,
+  type RunOverrideView,
+  type RunSkipView,
   type RunStopView,
   type TaskDraftView,
   type WebDiff,
@@ -43,13 +49,16 @@ import {
   type CardNote,
   cardOfVia,
   checkCardNote,
-  type DecidedVia,
+  type Decider,
   effortSchema,
   type ForcedWarning,
   isRightName,
   KodelError,
   LOG_PAGE,
+  MAX_INTERVENTION_REASON,
+  MAX_SKIP_REASON,
   MODEL_NAME,
+  type OverridePin,
   QUESTION_LIMITS,
   redactText,
 } from "@kodel-ai/pipeline-core";
@@ -60,10 +69,14 @@ import {
   PROJECT_ID_PATTERN,
   type StoredSelection,
 } from "@kodel-ai/pipeline-core/node";
+import type { RunPluginView } from "@kodel-ai/pipeline-core/plugins";
+import { AUTH_NAME } from "@kodel-ai/pipeline-core/plugins";
 import { QUEUE_OPS } from "@kodel-ai/pipeline-core/queue";
+import { resolveSetting } from "@kodel-ai/pipeline-core/settings";
 import type { RunFeedAnswer } from "@kodel-ai/run-feed";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { type CancelAnswer, checkReason } from "../cancel-run";
+import { type CheckOutput, checkIndexOf } from "../check-items";
 import type { GateQuestionResult } from "../gate-question";
 import { ManagerError, type ManagerService } from "../manager-service";
 import type { WebWorkspaces } from "../manager-workspaces";
@@ -71,9 +84,12 @@ import type { ManualRestartResult } from "../manual-restart";
 import type { ManualCheck, ManualStartResult } from "../manual-start";
 import type { ManualStopResult } from "../manual-stop";
 import { type AnalyzerService, NoSuchProject } from "../node/analyzer";
+import type { EngineSignIn } from "../node/engine-sign-in";
 import { NoSuchQueueProject, QueueChanged, type QueueService } from "../node/queue-service";
 import type { SelfUpdate } from "../node/self-update";
+import type { OverrideAsk } from "../override-run";
 import { plain } from "../plain";
+import type { SkipAsk } from "../skip-run";
 import type { DecisionRequest } from "../tui/decide";
 import { highlight, languageOf, parseDiff, placeOf } from "../tui/diffview";
 import type {
@@ -102,19 +118,32 @@ import {
   REF_CODE_CHARS,
   REF_NOTE_CHARS,
 } from "./ask";
-import type { NodeConnectors } from "./connectors";
+import { connectorPutBody, entryOfPutBody, type NodeConnectors } from "./connectors";
 import type { Device, DeviceStore } from "./devices";
 import { ForwardRefusal, type WebForwards } from "./forwards-api";
+import {
+  catalogInstallBody,
+  installBody,
+  installedEnableBody,
+  installedOffBody,
+  installedOptionsBody,
+  installedTrustBody,
+  installedUpdateBody,
+  type NodeInstalled,
+} from "./installed";
 import type { NodeMcpAccess } from "./mcp-access";
 import type { NodeWebSource, SettleStatus } from "./node-web";
 import { redactDeep, type WebPipelines } from "./pipelines";
 import type { AddPluginBody, NodePlugins, PolicyBody, SourceQueryTarget } from "./plugins";
 import type { WebRepositories } from "./repositories";
 import type { RunFeedStream } from "./run-feed";
+import type { NodeSandbox } from "./sandbox";
 import {
   ADMIN_ROUTES,
   ANALYSIS_ROUTES,
+  CATALOG_ROUTES,
   CONNECTOR_ROUTES,
+  INSTALLED_ROUTES,
   isMcpRoute,
   MCP_ACCESS_ROUTES,
   matchRoute,
@@ -123,7 +152,9 @@ import {
   QUEUE_ROUTES,
   type RouteKey,
   routeKey,
+  SANDBOX_ROUTES,
   SCOPE,
+  SETTINGS_ROUTES,
   STREAM_ROUTES,
   TUNNEL_ROUTES,
   UPGRADE_ROUTES,
@@ -147,6 +178,10 @@ export const MAX_BODY = 64 * 1024;
 export const LOCAL_DEVICE: Device = Object.freeze({ id: "local", name: "local", createdAt: 0 });
 /** Compared by identity: the id of a paired device is made by the store and can never be this object. */
 export const isLocal = (device: Device): boolean => device === LOCAL_DEVICE;
+
+/** Who decided, as the journal keeps it: the local socket, or a paired device by its id (never its token). */
+export const deciderOf = (device: Device): Decider =>
+  isLocal(device) ? { via: "local" } : { via: "web", by: device.id };
 
 /** Who a line of the audit names: the local socket, or a device with its id (and name where the line has always had it). */
 const whoOf = (device: Device, named = false): string =>
@@ -186,6 +221,11 @@ export interface WebApi {
   detail(runId: string, pick?: DecisionRef): Promise<GateDetail | undefined>;
   /** One file's diff from the run's start, or from where it reached the gate `since`; `full`: the whole file. */
   diff(runId: string, path: string, options?: DiffOptions): Promise<DiffState>;
+  /**
+   * The views plugins add to the run's card (`ui.views`, plugin api part 10), each with its data; absent where no
+   * plugin is read (the demo).
+   */
+  runViews?(runId: string): Promise<RunPluginView[]>;
   addComment?(runId: string, node: string, attempt: number, comment: Comment): Promise<void>;
   deleteComment?(runId: string, node: string, attempt: number, index: number): Promise<void>;
   check?(runId: string, request: DecisionRequest): Promise<CheckResult>;
@@ -223,12 +263,12 @@ export interface WebApi {
     accept(
       runId: string,
       note: string | undefined,
-      source: DecidedVia | undefined,
+      source: Decider | undefined,
       seen: string,
     ): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
   };
   /** Cancels a run (NE3N) with the person's reason; absent where nothing can be written. */
-  cancel?(runId: string, reason: string, source?: DecidedVia): Promise<WebCancelOutcome>;
+  cancel?(runId: string, reason: string, source?: Decider): Promise<WebCancelOutcome>;
   /**
    * Start a task by request, as the terminal's `s` does. Absent in the demo, on Windows and when tasks
    * are off: that is all the page's button depends on (the keys of `decisions.agent` are for agents).
@@ -247,12 +287,59 @@ export interface WebApi {
     }): Promise<ManualStartResult>;
   };
   /** Stop a run after its current step (`kodel run stop`); absent where nothing can be written. */
-  stopRun?(runId: string, source?: DecidedVia): Promise<RunStopView>;
+  stopRun?(runId: string, source?: Decider): Promise<RunStopView>;
+  /**
+   * Intervene in an agent step, or end the open intervention (`kodel run intervene`, TASK-S8RK): `check` only says
+   * what would be done, before the person confirms. Absent where nothing can be written.
+   */
+  interveneRun?(
+    runId: string,
+    ask: { node?: string; reason: string } | { node?: string; end: true },
+    options: { check?: true; source?: Decider },
+  ): Promise<RunInterveneView>;
+  /**
+   * What an override of a check would do (`kodel run override`, TASK-S8RK step 4); undefined for no such run. Absent with
+   * `override`, where nothing can be written.
+   */
+  overrideCheck?(runId: string, ask: OverrideAsk): Promise<OverrideCheck | undefined>;
+  /**
+   * Override a check with the person's reason, of what they were shown (`expect`, the check's `pin`): a run that moved
+   * on since refuses it (`OVERRIDE_STALE`).
+   */
+  override?(
+    runId: string,
+    check: string,
+    reason: string,
+    source?: Decider,
+    expect?: OverridePin,
+  ): Promise<RunOverrideView>;
+  /**
+   * A re-run at the run's gate (`kodel gate rerun`, TASK-S8RK step 3): what it would run, then the run of it, which
+   * goes on in this process. Absent where nothing can be written.
+   */
+  checkRerun?(runId: string, ask: RerunAsk): Promise<RerunCheckView>;
+  rerun?(runId: string, ask: RerunAsk & { node: string }, source?: Decider): Promise<RerunView>;
+  /**
+   * What a skip of a step at a pause would do (`kodel run skip`, TASK-S8RK); undefined for no such run. Absent with
+   * `skip`, where nothing can be written.
+   */
+  skipCheck?(runId: string, ask: SkipAsk): Promise<SkipCheck | undefined>;
+  /** Skip a step at a pause with the person's reason. */
+  skip?(runId: string, node: string, reason: string, source?: Decider): Promise<RunSkipView>;
+  /** What a mark to skip a step on its next entry would do (`kodel run skip --mark`); undefined for no such run. */
+  skipMarkCheck?(runId: string, node: string): Promise<SkipMarkCheck | undefined>;
+  /** Marks a step to be skipped on its next entry with the person's reason, or lifts the mark (`clear`). */
+  skipMark?(
+    runId: string,
+    node: string,
+    change: { mark: string } | { clear: true },
+    source?: Decider,
+  ): Promise<RunSkipView>;
   /**
    * Ties a run started without a task to one afterwards (TS5, `kodel run link`); absent where nothing can be written
    * or tasks cannot be read.
    */
-  linkTask?(runId: string, key: string, source?: DecidedVia): Promise<RunLinkView>;
+  linkTask?(runId: string, key: string, source?: Decider): Promise<RunLinkView>;
   /** A task drafted from a run's history (its goal, the files it changed, how it ended); absent with `linkTask`. */
   runTaskDraft?(runId: string): Promise<TaskDraftView | undefined>;
   /** Stop the agent of a run (the run stays open); absent in the demo and on Windows. */
@@ -281,6 +368,16 @@ export interface WebApi {
    * (served by `server.ts`). Absent where the server reads no run (the demo).
    */
   runFeed?(runId: string): Promise<RunFeedAnswer | undefined>;
+  /**
+   * All one check of a run printed (`GET R/checks/{node}/{attempt}/{index}/output`), as the node kept it: the card of
+   * a check shows a tail and offers this. Undefined when that check kept nothing. Absent where no run is read.
+   */
+  checkOutput?(
+    runId: string,
+    node: string,
+    attempt: number,
+    index: number | "command",
+  ): Promise<CheckOutput | undefined>;
   runFeedEvents?(runId: string, from: string | undefined): Promise<RunFeedStream | undefined>;
   /**
    * The sessions a person starts by hand, with no run (the Worker mode): their list, start, stream and stop. Absent in
@@ -333,10 +430,18 @@ export interface HandlerOptions {
   plugins?: NodePlugins;
   /** The node's MCP connectors (TASK-YX58); without it the connector routes answer 404. */
   connectors?: NodeConnectors;
+  /** The node's sandbox and the workspace setups (TASK-8K3T); without it those routes answer 404. */
+  sandbox?: NodeSandbox;
+  /** The window's sign-in of an engine for the sandbox (TASK-8K3T); without it those routes answer 404. */
+  engineSignIn?: EngineSignIn;
+  /** The plugins installed on the node, one record each (TASK-Y5R7); without it those routes answer 404. */
+  installed?: NodeInstalled;
   /** The node's MCP access (`web/mcp-access.ts`): its switch and its tokens; without it those routes answer 404. */
   mcpAccess?: NodeMcpAccess;
   /** The node's voice providers (`docs/voice.md`); without it the voice routes answer 404. */
   voice?: NodeVoice;
+  /** The settings of the node and its projects (TASK-9W9E); without it the settings routes answer 404. */
+  settings?: SettingsService;
   /** What was said with the voice of each conversation. */
   talks?: VoiceTalks;
   /** The node runs with `--url`: opened from outside, so no TCP call to it is written as one from this machine. */
@@ -363,6 +468,59 @@ export interface HandlerOptions {
 }
 
 // ── request bodies ──────────────────────────────────────────────────────────
+
+/** The parts of a plugin a project turns on one by one (`installed.ts` of pipeline-core). */
+const PART_NAMES = ["tasks", "tools", "steps", "code"] as const;
+
+const settingValueBody = z.union([
+  z.boolean(),
+  z.number(),
+  z.string().max(8_192),
+  z.null(),
+  // A list of folders (TASK-8K3T, the `paths` control).
+  z.array(z.string().max(4_096)).max(64),
+]);
+const settingIdBody = z.string().min(1).max(200);
+/** A credential typed in the window: one line, at most what a secret of a project holds. */
+const credentialBody = z.string().min(1).max(16_384);
+const settingsChangeBody = z
+  .object({
+    scope: z.enum(["node", "project"]),
+    project: z.string().min(1).max(64).optional(),
+    follow: z.object({ bring_pipelines: z.boolean().optional() }).strict().optional(),
+    values: z
+      .array(
+        z.object({ setting: settingIdBody, from: settingValueBody, to: settingValueBody }).strict(),
+      )
+      .max(80)
+      .optional(),
+    credentials: z
+      .array(
+        z
+          .object({
+            setting: settingIdBody,
+            action: z.enum(["set", "remove"]),
+            value: credentialBody.optional(),
+          })
+          .strict(),
+      )
+      .max(3)
+      .optional(),
+  })
+  .strict();
+const settingsAcceptBody = z
+  .object({
+    overrides: z.record(settingIdBody, settingValueBody).optional(),
+    dropped: z.array(settingIdBody).max(40).optional(),
+    credentials: z.record(settingIdBody, credentialBody).optional(),
+    seen: z.record(settingIdBody, settingValueBody).optional(),
+    via: z.string().max(64).optional(),
+  })
+  .strict()
+  .refine((body) => Object.keys(body.credentials ?? {}).length <= 3, {
+    message: "at most three credentials at once",
+  });
+const settingsDiscardBody = z.object({ via: z.string().max(64).optional() }).strict();
 
 const refSchema = z.object({
   kind: z.enum(["gate", "pause"]),
@@ -569,6 +727,7 @@ const checkBody = z.object({
   comments: z.enum(["carry", "drop"]).optional(),
   via: viaSchema,
   head: headSchema,
+  outdated_reason: z.string().trim().max(2_000).optional(),
 });
 
 const decideBody = z.object({ flow: z.number().int().min(1), via: viaSchema, head: headSchema });
@@ -599,6 +758,35 @@ const ackBody = z.object({
 
 /** Longer than a cancel takes, so that the length is refused with `checkReason`'s own words. */
 const cancelCheckBody = z.object({ reason: z.string().max(20_000) });
+/** The check to override, or the pause whose failed check it is (the window knows the pause, not the check). */
+const overrideCheckBody = z
+  .object({
+    check: z.string().min(1).max(300).optional(),
+    pause: z.string().min(1).max(200).optional(),
+  })
+  .refine((b) => (b.check === undefined) !== (b.pause === undefined));
+const overrideBody = z.object({ flow: z.number().int(), reason: z.string().max(20_000) });
+/** The step to skip, or the pause whose step it is (the window knows the pause, not the step it names). */
+const skipCheckBody = z
+  .object({
+    node: z.string().min(1).max(200).optional(),
+    pause: z.string().min(1).max(200).optional(),
+    /** A mark to skip `node` on its next entry (step 6), not a skip at a pause. */
+    mark: z.literal(true).optional(),
+  })
+  .refine(
+    (b) =>
+      (b.node === undefined) !== (b.pause === undefined) &&
+      (b.mark !== true || b.node !== undefined),
+  );
+/** The skip (or the mark) a check named with the person's reason, or a mark lifted. */
+const skipBody = z.union([
+  z.object({ flow: z.number().int(), reason: z.string().max(20_000) }),
+  z.object({ node: z.string().min(1).max(200), clear: z.literal(true) }),
+]);
+
+/** How long the cancel check waits for the tracker to say whether the run's task is closed (F21). */
+export const CANCEL_TASK_READ_MS = 2_000;
 
 /** How long a checked cancel may wait for its second tap. */
 const CANCEL_FLOW_MS = 10 * 60_000;
@@ -609,6 +797,38 @@ const startBody = z.object({
   flow: z.number().int().min(1).optional(),
 });
 const stopBody = z.object({ flow: z.number().int().min(1).optional() });
+/** An intervention asked for (TASK-S8RK): what the agent is to do outside its step, or the end of the open one. */
+const interveneBody = z
+  .object({
+    flow: z.number().int().min(1).optional(),
+    node: z.string().min(1).max(200).optional(),
+    reason: z.string().max(MAX_INTERVENTION_REASON).optional(),
+    end: z.literal(true).optional(),
+  })
+  .strict();
+
+/** What a person asks to run again at a gate (TASK-S8RK, step 3): checks by id, command steps by slug. */
+const rerunCheckBody = z.object({
+  node: z.string().trim().min(1).max(200).optional(),
+  items: z
+    .array(
+      z
+        .object({
+          node: z.string().trim().min(1).max(200),
+          check_id: z.string().trim().min(1).max(300).optional(),
+        })
+        .strict(),
+    )
+    .min(1)
+    .max(64),
+});
+const rerunBody = z.object({ flow: z.number().int().min(1) });
+
+/** What a person asks to run again at a gate. */
+export interface RerunAsk {
+  node?: string;
+  items: { node: string; check_id?: string }[];
+}
 /** A link of a run or a session to a task (TS5): an existing key, or a task made from the draft the person edited. */
 const linkBody = z.union([
   z.object({ key: z.string().trim().min(1).max(300) }).strict(),
@@ -677,7 +897,6 @@ const cloneBody = z
     github: z.boolean().optional(),
   })
   .strict();
-const nodeSettingsBody = z.object({ projects_folder: z.string().max(4096).nullable() }).strict();
 const mcpSwitchBody = z.object({ enabled: z.boolean() }).strict();
 const mcpRights = z.union([
   z.literal("all"),
@@ -767,6 +986,19 @@ const selectionBody = z
   })
   .strict();
 const updatePluginBody = z.object({ ref: z.string().min(1).max(200).optional() }).strict();
+/** A permission key of a plugin (`grants.ts`): what the person turns off or allows. */
+const permissionKey = z.string().min(1).max(600);
+/** The person's update of a plugin to the version the node offers (plugin api 2, part 4). */
+const updateToBody = z
+  .object({
+    version: z.string().min(1).max(64),
+    /** The commit the person was shown: required, so a newer commit of the same version is never taken unseen. */
+    commit: z.string().regex(/^([0-9a-f]{40}|[0-9a-f]{64})$/),
+    allow: z.array(permissionKey).max(512),
+  })
+  .strict();
+/** Which permissions of a plugin are off now (plugin api 2, part 4). */
+const permissionsBody = z.object({ off: z.array(permissionKey).max(512) }).strict();
 const optionsBody = z.object({ options: z.record(z.unknown()) }).strict();
 /** A secret of a project (TASK-PSBC): a new value, or what is known about it; the value is never sent back. */
 const secretBody = z
@@ -779,9 +1011,27 @@ const secretBody = z
   })
   .strict();
 const SECRET_NAME = /^[A-Z_][A-Z0-9_]{0,127}$/;
+/** A secret field of a plugin of api 2 (docs/plans/plugin_api_design.md, section 5): its value is never sent back. */
+const pluginSecretBody = z
+  .object({
+    field: z.string().regex(AUTH_NAME),
+    value: z.string().min(1).max(16_384),
+  })
+  .strict();
+/** The person's own OAuth app for a sign-in of a plugin; `null` takes a key away. */
+const signInClientBody = z
+  .object({
+    client_id: z.string().min(1).max(4096).nullable().optional(),
+    client_secret: z.string().min(1).max(4096).nullable().optional(),
+  })
+  .strict();
 const hash64 = z.string().regex(/^[0-9a-f]{64}$/);
 const trustBody = z
-  .object({ hashes: z.object({ tree: hash64, manifest: hash64, config: hash64 }).strict() })
+  .object({
+    hashes: z.object({ tree: hash64, manifest: hash64, config: hash64 }).strict(),
+    /** Api 2: the permissions the person turns off as they trust it. */
+    off: z.array(z.string().min(1).max(600)).max(512).optional(),
+  })
   .strict();
 const PLUGIN_ID_PATTERN = /^[a-z][a-z0-9-]{1,30}$/;
 /** A repository the person adds to a project (TASK-WS); the catalog checks the name and the URL again. */
@@ -799,10 +1049,30 @@ const repositoryChangeBody = z
   .object({ lazy: z.boolean().optional(), add: z.enum(["ask", "agent"]).optional() })
   .strict();
 /** A catalog entry as the window sends it; the store checks it whole (`catalogEntrySchema`). */
-const connectorPutBody = z
-  .object({ id: z.string().min(1).max(64), entry: z.record(z.unknown()) })
-  .strict();
 const connectorProbeBody = z.object({ project: z.string().min(1).max(64).optional() }).strict();
+
+const registrySignInBody = z
+  .object({
+    host: z.string().min(1).max(260),
+    username: z.string().min(1).max(256),
+    password: z
+      .string()
+      .min(1)
+      .max(16 * 1024),
+  })
+  .strict();
+const setupBody = z.object({ setup: z.record(z.unknown()) }).strict();
+const engineSignInBody = z.discriminatedUnion("method", [
+  z.object({ method: z.literal("device") }).strict(),
+  z.object({ method: z.literal("token"), token: z.string().min(1).max(8192) }).strict(),
+  z
+    .object({
+      method: z.literal("key"),
+      provider: z.string().min(1).max(64),
+      key: z.string().min(1).max(8192),
+    })
+    .strict(),
+]);
 const connectorApproveBody = z
   .object({ config: hash64, tools_hash: hash64, project: z.string().min(1).max(64).optional() })
   .strict();
@@ -872,23 +1142,18 @@ const policyBody = z
   })
   .strict()
   .refine((b) => Object.values(b).some((v) => v !== undefined));
-/** Only the keys the window may change, and at least one; the admin checks the values. */
-const settingsBody = z
+/** The task sources of a project, a list; the admin checks each source as the tracker reads it. */
+const taskSourcesBody = z
+  .object({ sources: z.array(z.record(z.unknown())).min(1).max(16) })
+  .strict();
+
+/** The `serve.start` rules of a project, or `null` for none; the admin checks each rule. */
+const serveStartBody = z
   .object({
-    tasks: z.record(z.unknown()).optional(),
-    agents: z.record(z.unknown()).optional(),
-    pipelines: z.record(z.unknown()).optional(),
-    repositories: z.array(z.record(z.unknown())).optional(),
-    sync: z.record(z.unknown()).optional(),
-    // Of the `serve` block only its `start` rules: the rest is the config's (`docs/serve.md`).
-    serve: z
-      .object({ start: z.unknown() })
-      .strict()
-      .refine((serve) => serve.start !== undefined)
-      .optional(),
+    start: z.array(z.record(z.unknown())).max(64).nullable(),
+    base: z.string().max(128).optional(),
   })
-  .strict()
-  .refine((b) => Object.keys(b).length > 0);
+  .strict();
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 
@@ -1148,6 +1413,25 @@ function projectRoutes(
     | { kind: "stop"; device: string; runId: string; at: number }
     | { kind: "restart"; device: string; runId: string; at: number }
     | { kind: "run_stop"; device: string; runId: string; at: number }
+    | { kind: "rerun"; device: string; runId: string; ask: RerunAsk & { node: string }; at: number }
+    | { kind: "run_skip"; device: string; runId: string; node: string; at: number }
+    | { kind: "run_skip_mark"; device: string; runId: string; node: string; at: number }
+    | {
+        kind: "run_override";
+        device: string;
+        runId: string;
+        check: string;
+        /** Where the run waited and for which attempt, as the person was shown it. */
+        pin: OverridePin;
+        at: number;
+      }
+    | {
+        kind: "run_intervene";
+        device: string;
+        runId: string;
+        at: number;
+        ask: { node?: string; reason: string } | { node?: string; end: true };
+      }
     | {
         /** The settings of a session started by hand that the person was shown: only that very block is started. */
         kind: "worker";
@@ -1510,6 +1794,10 @@ function projectRoutes(
           canStopAgent: api.stopAgent !== undefined,
           canRestartAgent: api.restartAgent !== undefined,
           canStopRun: api.stopRun !== undefined,
+          canIntervene: api.interveneRun !== undefined,
+          canOverride: api.override !== undefined && api.overrideCheck !== undefined,
+          canSkip: api.skip !== undefined && api.skipCheck !== undefined,
+          canMarkSkip: api.skipMark !== undefined && api.skipMarkCheck !== undefined,
           canLinkTask: api.linkTask !== undefined,
           canAck: api.handEdit !== undefined,
           canChat: api.agentSend !== undefined && api.agentInterrupt !== undefined,
@@ -1647,6 +1935,11 @@ function projectRoutes(
           diff: diffRows(path, await api.diff(runId, path, options), redact),
         });
       }
+      case "GET /v1/projects/{id}/runs/{run}/views": {
+        // Read only, and redacted like the rest of the run: a title or a check's name came from outside.
+        const views = api.runViews === undefined ? [] : await api.runViews(runId);
+        return json(200, { ok: true, views: redactAll(views, redact) });
+      }
       case "POST /v1/projects/{id}/runs/{run}/comments": {
         if (!api.addComment) return fail(403, "read_only", "Comments cannot be written here.");
         const body = parse(commentBody, request.body);
@@ -1670,6 +1963,10 @@ function projectRoutes(
         if (!api.check) return fail(403, "read_only", "Decisions cannot be made here.");
         const body = parse(checkBody, request.body);
         if (!body) return fail(400, "bad_request", "The decision is not understood.");
+        // A gate is decided at the attempt the page showed, never at whatever it waits at now.
+        if (body.ref.kind === "gate" && body.ref.attempt === undefined) {
+          return fail(400, "bad_request", "The decision names no attempt of the gate; look again.");
+        }
         const flow = nextFlow++;
         const decision: DecisionRequest = {
           flow,
@@ -1678,9 +1975,12 @@ function projectRoutes(
           ...(body.reason === undefined || body.reason === "" ? {} : { reason: body.reason }),
           ...(body.comments === undefined ? {} : { comments: body.comments }),
           ...(body.head === undefined ? {} : { head: body.head }),
+          ...(body.outdated_reason === undefined || body.outdated_reason === ""
+            ? {}
+            : { outdatedReason: body.outdated_reason }),
           // A page approves the commit it showed: a gate a merge stands on is not approved without it.
           headRequired: true,
-          ...(isLocal(device) ? { source: "local" as const } : {}),
+          source: deciderOf(device),
         };
         const result = await api.check(runId, decision);
         if (result.ok) {
@@ -1772,7 +2072,7 @@ function projectRoutes(
               ? {}
               : { other: cleanText(a.other) }),
           })),
-          ...(isLocal(device) ? { source: "local" as const } : {}),
+          source: deciderOf(device),
         };
         const result = await api.checkAnswer(runId, answer);
         if (result.ok) {
@@ -1859,7 +2159,7 @@ function projectRoutes(
         if (asked?.kind !== "run_stop" || asked.device !== device.id || asked.runId !== runId) {
           return fail(409, "not_checked", "Nothing was asked for this stop; look again.");
         }
-        const result = await stopRun(runId, isLocal(device) ? "local" : undefined);
+        const result = await stopRun(runId, deciderOf(device));
         audit(
           result.status === "refused"
             ? `${whoOf(device)} tried to stop ${runId} after its step: refused (${result.code})`
@@ -1874,6 +2174,354 @@ function projectRoutes(
               : { ...result, at: result.at.map(redact) },
         });
       }
+      case "POST /v1/projects/{id}/runs/{run}/intervene": {
+        const intervene = api.interveneRun;
+        if (!intervene) return fail(403, "read_only", "Runs cannot be intervened in here.");
+        const body = parse(interveneBody, request.body);
+        if (!body) return fail(400, "bad_request", "The request is not understood.");
+        const source = deciderOf(device);
+        const answer = (result: RunInterveneView) =>
+          json(200, {
+            ok: true,
+            step: "done",
+            result:
+              result.status === "refused"
+                ? { ...result, reason: redact(result.reason) }
+                : { ...result, node: redact(result.node) },
+          });
+        if (body.flow === undefined) {
+          if (body.end === true && body.reason !== undefined) {
+            return fail(400, "bad_request", "An end takes no reason.");
+          }
+          const ask =
+            body.end === true
+              ? { end: true as const, ...(body.node === undefined ? {} : { node: body.node }) }
+              : {
+                  reason: body.reason ?? "",
+                  ...(body.node === undefined ? {} : { node: body.node }),
+                };
+          const seen = await intervene(runId, ask, { check: true });
+          if (seen.status === "refused" || seen.status === "already") return answer(seen);
+          const flow = nextFlow++;
+          remember(flow, { kind: "run_intervene", device: device.id, runId, at: clock(), ask });
+          return json(200, { ok: true, step: "confirm", flow });
+        }
+        const asked = actions.get(body.flow);
+        actions.delete(body.flow);
+        if (
+          asked?.kind !== "run_intervene" ||
+          asked.device !== device.id ||
+          asked.runId !== runId
+        ) {
+          return fail(409, "not_checked", "Nothing was asked for this intervention; look again.");
+        }
+        const result = await intervene(runId, asked.ask, { source });
+        const what = "end" in asked.ask ? "ended an intervention in" : "intervened in";
+        audit(
+          result.status === "refused"
+            ? `${whoOf(device)} tried to intervene in ${runId}: refused (${result.code})`
+            : `${whoOf(device)} ${what} ${runId} at ${result.node} (${result.status})`,
+        );
+        return answer(result);
+      }
+      case "POST /v1/projects/{id}/runs/{run}/rerun/check": {
+        const check = api.checkRerun;
+        if (!check || !api.rerun) return fail(403, "read_only", "Checks cannot be run again here.");
+        const body = parse(rerunCheckBody, request.body);
+        if (!body) return fail(400, "bad_request", "The request is not understood.");
+        const ask: RerunAsk = {
+          ...(body.node === undefined ? {} : { node: body.node }),
+          items: body.items.map((i) => ({
+            node: i.node,
+            ...(i.check_id === undefined ? {} : { check_id: i.check_id }),
+          })),
+        };
+        const result = await check(runId, ask);
+        const flow = nextFlow++;
+        if (result.ok) {
+          remember(flow, {
+            kind: "rerun",
+            device: device.id,
+            runId,
+            ask: { ...ask, node: result.gate },
+            at: clock(),
+          });
+        }
+        return json(200, {
+          ok: true,
+          flow,
+          result: result.ok ? result : { ...result, message: redact(result.message) },
+        });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/rerun": {
+        const rerun = api.rerun;
+        if (!rerun) return fail(403, "read_only", "Checks cannot be run again here.");
+        const body = parse(rerunBody, request.body);
+        if (!body) return fail(400, "bad_request", "The request is not understood.");
+        const asked = actions.get(body.flow);
+        actions.delete(body.flow);
+        if (
+          asked?.kind !== "rerun" ||
+          asked.device !== device.id ||
+          asked.runId !== runId ||
+          clock() - asked.at > 30 * 60_000
+        ) {
+          return fail(409, "not_checked", "Nothing was checked for this re-run; look again.");
+        }
+        const result = await rerun(runId, asked.ask, deciderOf(device));
+        const names = asked.ask.items.map((i) => i.check_id ?? i.node).join(", ");
+        audit(
+          result.ok
+            ? `${whoOf(device)}: ran again at ${asked.ask.node} of ${runId}: ${cleanLine(redact(names))}`
+            : `${whoOf(device)}: tried to run again at ${asked.ask.node} of ${runId}: refused (${cleanLine(redact(result.message))})`,
+        );
+        return json(200, {
+          ok: true,
+          result: result.ok ? result : { ...result, message: redact(result.message) },
+        });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/override/check": {
+        const { overrideCheck } = api;
+        if (!overrideCheck || !api.override)
+          return fail(403, "read_only", "Checks cannot be overridden here.");
+        const body = parse(overrideCheckBody, request.body);
+        if (!body) return fail(400, "bad_request", "The override is not understood.");
+        const found = await overrideCheck(
+          runId,
+          body.check !== undefined ? { check: body.check } : { pause: body.pause ?? "" },
+        );
+        if (found === undefined) return fail(404, "unknown_run", "There is no such run.");
+        if (!found.ok) {
+          return json(200, {
+            ok: true,
+            check: {
+              ok: false,
+              check: redact(found.check),
+              code: found.error.code,
+              reason: redact(found.error.message),
+              targets: found.targets.map(redact),
+            },
+          });
+        }
+        const flow = nextFlow++;
+        remember(flow, {
+          kind: "run_override",
+          device: device.id,
+          runId,
+          check: found.check,
+          pin: found.pin,
+          at: clock(),
+        });
+        return json(200, {
+          ok: true,
+          check: {
+            ok: true,
+            check: redact(found.check),
+            node: redact(found.node),
+            attempt: found.attempt,
+            at: found.at,
+            ...(found.pause === undefined ? {} : { pause: found.pause }),
+            ...(found.gate === undefined ? {} : { gate: redact(found.gate) }),
+            flow,
+          },
+        });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/override": {
+        const override = api.override;
+        if (!override) return fail(403, "read_only", "Checks cannot be overridden here.");
+        const body = parse(overrideBody, request.body);
+        if (!body) return fail(400, "bad_request", "The override is not understood.");
+        const asked = actions.get(body.flow);
+        if (asked?.kind !== "run_override" || asked.device !== device.id || asked.runId !== runId) {
+          actions.delete(body.flow);
+          return fail(409, "not_checked", "Nothing was checked for this override; look again.");
+        }
+        // A reason the engine refuses leaves the check standing, so the person can say it again.
+        const reason = cleanText(body.reason);
+        if (reason.trim() === "")
+          return fail(400, "bad_reason", "Say why the check is overridden.");
+        const result = await override(runId, asked.check, reason, deciderOf(device), asked.pin);
+        if (result.status === "overridden" || result.code !== "SECRET_IN_RECORD") {
+          actions.delete(body.flow);
+        }
+        audit(
+          result.status === "refused"
+            ? `${whoOf(device)} tried to override ${asked.check} in ${runId}: refused (${result.code})`
+            : `${whoOf(device)} overrode ${asked.check} in ${runId} at the ${result.at} (reason: ${cleanLine(redact(reason))})`,
+        );
+        return json(200, {
+          ok: true,
+          result:
+            result.status === "refused"
+              ? { ...result, reason: redact(result.reason) }
+              : { ...result, check: redact(result.check) },
+        });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/skip/check": {
+        const { skipCheck } = api;
+        if (!skipCheck || !api.skip) return fail(403, "read_only", "Steps cannot be skipped here.");
+        const body = parse(skipCheckBody, request.body);
+        if (!body) return fail(400, "bad_request", "The skip is not understood.");
+        if (body.mark === true) {
+          const { skipMarkCheck } = api;
+          if (!skipMarkCheck || !api.skipMark) {
+            return fail(403, "read_only", "Steps cannot be marked to skip here.");
+          }
+          const marking = await skipMarkCheck(runId, body.node ?? "");
+          if (marking === undefined) return fail(404, "unknown_run", "There is no such run.");
+          if (!marking.ok) {
+            return json(200, {
+              ok: true,
+              check: {
+                ok: false,
+                node: redact(marking.node),
+                code: marking.error.code,
+                reason: redact(marking.error.message),
+              },
+            });
+          }
+          const markFlow = nextFlow++;
+          remember(markFlow, {
+            kind: "run_skip_mark",
+            device: device.id,
+            runId,
+            node: marking.node,
+            at: clock(),
+          });
+          return json(200, {
+            ok: true,
+            check: {
+              ok: true,
+              node: redact(marking.node),
+              label: redact(marking.label),
+              next: redact(marking.next),
+              attachments: marking.dependents.attachments.map(redact),
+              readers: marking.dependents.readers.map((r) => ({
+                node: redact(r.node),
+                reads: r.reads.map(redact),
+              })),
+              flow: markFlow,
+            },
+          });
+        }
+        const check = await skipCheck(
+          runId,
+          body.node !== undefined ? { node: body.node } : { pause: body.pause ?? "" },
+        );
+        if (check === undefined) return fail(404, "unknown_run", "There is no such run.");
+        if (!check.ok) {
+          return json(200, {
+            ok: true,
+            check: {
+              ok: false,
+              node: redact(check.node),
+              code: check.error.code,
+              reason: redact(check.error.message),
+              targets: check.targets.map(redact),
+            },
+          });
+        }
+        const flow = nextFlow++;
+        remember(flow, {
+          kind: "run_skip",
+          device: device.id,
+          runId,
+          node: check.node,
+          at: clock(),
+        });
+        return json(200, {
+          ok: true,
+          check: {
+            ok: true,
+            node: redact(check.node),
+            pause: check.pause,
+            ...(check.attempt === undefined ? {} : { attempt: check.attempt }),
+            label: redact(check.label),
+            next: redact(check.next),
+            attachments: check.dependents.attachments.map(redact),
+            readers: check.dependents.readers.map((r) => ({
+              node: redact(r.node),
+              reads: r.reads.map(redact),
+            })),
+            flow,
+          },
+        });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/skip": {
+        const skip = api.skip;
+        if (!skip) return fail(403, "read_only", "Steps cannot be skipped here.");
+        const body = parse(skipBody, request.body);
+        if (!body) return fail(400, "bad_request", "The skip is not understood.");
+        const via = deciderOf(device);
+        if ("clear" in body) {
+          const { skipMark } = api;
+          if (!skipMark) return fail(403, "read_only", "Steps cannot be marked to skip here.");
+          const cleared = await skipMark(runId, body.node, { clear: true }, via);
+          if (cleared.status === "cleared" && cleared.noop !== true) {
+            audit(`${whoOf(device)} lifted the mark to skip ${body.node} in ${runId}`);
+          }
+          return json(200, {
+            ok: true,
+            result:
+              cleared.status === "refused"
+                ? { ...cleared, reason: redact(cleared.reason) }
+                : { ...cleared, node: redact(cleared.node) },
+          });
+        }
+        const asked = actions.get(body.flow);
+        if (
+          (asked?.kind !== "run_skip" && asked?.kind !== "run_skip_mark") ||
+          asked.device !== device.id ||
+          asked.runId !== runId
+        ) {
+          actions.delete(body.flow);
+          return fail(409, "not_checked", "Nothing was checked for this skip; look again.");
+        }
+        // A reason that is refused (empty, too long, a credential in it) leaves the check standing, so the
+        // person can say it again: the first two are refused here, a credential by the engine.
+        const reason = cleanText(body.reason);
+        const said = reason.trim();
+        if (said === "") return fail(400, "bad_reason", "Say why the step is skipped.");
+        if (said.length > MAX_SKIP_REASON) {
+          return fail(400, "bad_reason", `Say it in at most ${MAX_SKIP_REASON} characters.`);
+        }
+        if (asked.kind === "run_skip_mark") {
+          const { skipMark } = api;
+          if (!skipMark) return fail(403, "read_only", "Steps cannot be marked to skip here.");
+          const marked = await skipMark(runId, asked.node, { mark: reason }, via);
+          if (marked.status !== "refused" || marked.code !== "SECRET_IN_RECORD") {
+            actions.delete(body.flow);
+          }
+          audit(
+            marked.status === "refused"
+              ? `${whoOf(device)} tried to mark ${asked.node} to skip in ${runId}: refused (${marked.code})`
+              : `${whoOf(device)} marked ${asked.node} to skip in ${runId} (reason: ${cleanLine(redact(reason))})`,
+          );
+          return json(200, {
+            ok: true,
+            result:
+              marked.status === "refused"
+                ? { ...marked, reason: redact(marked.reason) }
+                : { ...marked, node: redact(marked.node) },
+          });
+        }
+        const result = await skip(runId, asked.node, reason, via);
+        if (result.status !== "refused" || result.code !== "SECRET_IN_RECORD") {
+          actions.delete(body.flow);
+        }
+        audit(
+          result.status === "refused"
+            ? `${whoOf(device)} tried to skip ${asked.node} in ${runId}: refused (${result.code})`
+            : `${whoOf(device)} skipped ${asked.node} in ${runId} (reason: ${cleanLine(redact(reason))})`,
+        );
+        return json(200, {
+          ok: true,
+          result:
+            result.status === "refused"
+              ? { ...result, reason: redact(result.reason) }
+              : { ...result, node: redact(result.node) },
+        });
+      }
       case "GET /v1/projects/{id}/runs/{run}/task/draft": {
         if (!api.runTaskDraft)
           return fail(403, "read_only", "Runs cannot be linked to tasks here.");
@@ -1886,7 +2534,7 @@ function projectRoutes(
         const linkTask = api.linkTask;
         if (!linkTask) return fail(403, "read_only", "Runs cannot be linked to tasks here.");
         return await linked(request, device, `run ${runId}`, (key) =>
-          linkTask(runId, key, isLocal(device) ? "local" : undefined),
+          linkTask(runId, key, deciderOf(device)),
         );
       }
       case "GET /v1/projects/{id}/workers/{wid}/task/draft": {
@@ -1909,6 +2557,19 @@ function projectRoutes(
               }
             : { status: "refused", code: done.code, reason: done.reason };
         });
+      }
+      case "GET /v1/projects/{id}/runs/{run}/checks/{node}/{attempt}/{index}/output": {
+        const attempt = Number(params.attempt);
+        const index = checkIndexOf(params.index ?? "");
+        if (!Number.isSafeInteger(attempt) || attempt < 1 || index === undefined) {
+          return fail(400, "bad_request", "Which check?");
+        }
+        const output = api.checkOutput
+          ? await api.checkOutput(runId, params.node ?? "", attempt, index)
+          : undefined;
+        return output
+          ? json(200, { ok: true, output: { ...output, text: redact(output.text) } })
+          : fail(404, "not_found", "This check kept no output.");
       }
       case "GET /v1/projects/{id}/runs/{run}/feed": {
         const feed = api.runFeed ? await api.runFeed(runId) : undefined;
@@ -2337,12 +2998,7 @@ function projectRoutes(
           return fail(409, "not_checked", "Nothing was shown for this acceptance; look again.");
         }
         const note = body.note === undefined || body.note === "" ? undefined : cleanText(body.note);
-        const outcome = await api.handEdit.accept(
-          runId,
-          note,
-          isLocal(device) ? "local" : undefined,
-          looked.seen,
-        );
+        const outcome = await api.handEdit.accept(runId, note, deciderOf(device), looked.seen);
         audit(
           `${whoOf(device, true)}: ack ${runId}${note === undefined ? "" : ` (note: ${cleanLine(redact(note))})`}: ${outcome.ok ? "written" : `refused (${cleanLine(redact(outcome.message))})`}`,
         );
@@ -2375,7 +3031,25 @@ function projectRoutes(
         for (const [k, f] of cancelFlows) if (now - f.at > CANCEL_FLOW_MS) cancelFlows.delete(k);
         const flow = nextFlow++;
         cancelFlows.set(flow, { device: device.id, runId, reason, at: now });
-        return json(200, { ok: true, flow, task: run.taskKey ?? null });
+        // The dialog says what becomes of the task as it stands in its tracker now: one closed there while the run
+        // waited stays closed (F21 of the GitHub e2e). Unknown when the tracker cannot be asked.
+        let taskClosed: boolean | undefined;
+        if (run.taskKey !== undefined && api.task) {
+          // A tracker slow to answer does not hold the dialog: past about two seconds it says nothing either way.
+          const slot = await Promise.race([
+            api.task(run.taskKey).catch(() => undefined),
+            new Promise<undefined>((done) => {
+              setTimeout(done, CANCEL_TASK_READ_MS);
+            }),
+          ]);
+          if (slot?.status === "ready") taskClosed = slot.card.state === "done";
+        }
+        return json(200, {
+          ok: true,
+          flow,
+          task: run.taskKey ?? null,
+          ...(taskClosed === undefined ? {} : { task_closed: taskClosed }),
+        });
       }
       case "POST /v1/projects/{id}/runs/{run}/cancel/decide": {
         if (!api.cancel) return fail(403, "read_only", "Runs cannot be canceled here.");
@@ -2391,11 +3065,7 @@ function projectRoutes(
         ) {
           return fail(409, "not_checked", "Nothing was checked for this cancel; start again.");
         }
-        const outcome = await api.cancel(
-          runId,
-          checked.reason,
-          isLocal(device) ? "local" : undefined,
-        );
+        const outcome = await api.cancel(runId, checked.reason, deciderOf(device));
         audit(
           `${whoOf(device, true)}: cancel ${runId} (reason: ${cleanLine(redact(checked.reason))}): ${outcome.ok ? (outcome.noop ? "already canceled" : "written") : `refused (${cleanLine(redact(outcome.message))})`}`,
         );
@@ -2480,8 +3150,6 @@ function whatOf(key: RouteKey, id: string | undefined): string {
       return "list engines";
     case "GET /v1/node/settings":
       return "read the node's settings";
-    case "POST /v1/node/settings":
-      return "change the node's settings";
     case "GET /v1/node/github":
       return "read the node's GitHub sign-in";
     case "POST /v1/node/github/connect":
@@ -2500,10 +3168,25 @@ function whatOf(key: RouteKey, id: string | undefined): string {
       return `remove project ${auditId(id)}`;
     case "GET /v1/projects/{id}/settings":
       return `read the settings of ${auditId(id)}`;
+    case "POST /v1/projects/{id}/task-sources":
+      return `change the task sources of ${auditId(id)}`;
+    case "POST /v1/projects/{id}/serve-start":
+      return `change the serve.start rules of ${auditId(id)}`;
     default:
       return `change the settings of ${auditId(id)}`;
   }
 }
+
+/** The routes that write a task (its text, status, links or approval) through the node. */
+const TASK_WRITES: ReadonlySet<string> = new Set([
+  "POST /v1/projects/{id}/tasks",
+  "POST /v1/projects/{id}/tasks/{key}/comments",
+  "POST /v1/projects/{id}/tasks/{key}/publish",
+  "POST /v1/projects/{id}/tasks/{key}/approve",
+  "POST /v1/projects/{id}/tasks/{key}/start",
+  "POST /v1/projects/{id}/runs/{run}/task",
+  "POST /v1/projects/{id}/workers/{wid}/task",
+]);
 
 export function createHandler(options: HandlerOptions): Handler {
   const { source, devices, assets } = options;
@@ -2664,7 +3347,7 @@ export function createHandler(options: HandlerOptions): Handler {
         const told = await source.managers?.()?.note(note);
         if (told === "told" || told === "kept") {
           options.audit(
-            `told the manager that showed card ${note.card} of ${note.outcome} ${note.run} ${note.node} (${told})`,
+            `told the manager that showed card ${note.card} of ${note.outcome} ${note.kind === "settings" ? note.proposal : `${note.run} ${note.node}`} (${told})`,
             project.id,
           );
         }
@@ -2707,24 +3390,6 @@ export function createHandler(options: HandlerOptions): Handler {
         case "GET /v1/node/manager": {
           if (service.settings === undefined) return fail(404, "not_found", "No settings here.");
           return json(200, { ok: true, settings: await service.settings() });
-        }
-        case "POST /v1/node/manager": {
-          if (service.setSettings === undefined) return fail(404, "not_found", "No settings here.");
-          const body = parse(managerSettingsBody, request.body);
-          if (!body) return fail(400, "bad_request", "Those are not the manager's settings.");
-          const settings = await service.setSettings(body);
-          // who changed what, never the words of the instructions
-          const said =
-            body.instructions === undefined
-              ? []
-              : [`instructions (${Buffer.byteLength(body.instructions)} bytes)`];
-          const what = [
-            ...said,
-            ...(body.idle_stop_s === undefined ? [] : ["the sleep after idle"]),
-            ...(body.wake === undefined ? [] : [`the wake-up (${body.wake ? "on" : "off"})`]),
-          ].join(", ");
-          options.audit(`device ${device.id} set the manager's ${what || "settings"}`);
-          return json(200, { ok: true, settings });
         }
         case "GET /v1/managers":
           return json(200, { ok: true, managers: clean(await service.list()) });
@@ -2793,25 +3458,29 @@ export function createHandler(options: HandlerOptions): Handler {
   };
 
   const inbox = async (): Promise<WebResponse> => {
-    const entries: Record<string, unknown>[] = [];
-    for (const view of source.projects()) {
-      // AC-27: that the node starts and resumes agents in a project is in the list as long as it does.
-      if (view.serving_since !== undefined) {
-        entries.push({
-          project: view.id,
-          kind: "node_serving",
-          since: view.serving_since,
-          title: `the node starts tasks here on its own since ${new Date(view.serving_since).toISOString()}`,
-        });
-      }
-      const project = source.project(view.id);
-      if (!project) continue;
-      const found = await project.inbox().catch(() => []);
-      for (const entry of found) {
-        entries.push({ project: view.id, ...redactAll(entry, project.redact) });
-      }
-    }
-    return json(200, { ok: true, entries });
+    // The projects are asked side by side (each may ask a remote tracker); the list keeps their order.
+    const perProject = await Promise.all(
+      source.projects().map(async (view) => {
+        const entries: Record<string, unknown>[] = [];
+        // AC-27: that the node starts and resumes agents in a project is in the list as long as it does.
+        if (view.serving_since !== undefined) {
+          entries.push({
+            project: view.id,
+            kind: "node_serving",
+            since: view.serving_since,
+            title: `the node starts tasks here on its own since ${new Date(view.serving_since).toISOString()}`,
+          });
+        }
+        const project = source.project(view.id);
+        if (!project) return entries;
+        const found = await project.inbox().catch(() => []);
+        for (const entry of found) {
+          entries.push({ project: view.id, ...redactAll(entry, project.redact) });
+        }
+        return entries;
+      }),
+    );
+    return json(200, { ok: true, entries: perProject.flat() });
   };
 
   const gate = async (request: WebRequest): Promise<Gate> => {
@@ -2887,7 +3556,7 @@ export function createHandler(options: HandlerOptions): Handler {
     if (params.id === undefined) return { ok: true, key, params, device };
     // A project's plugins, secrets and connector grants are answered by the node's ports from its registry, not by the
     // project's runtime: they are what a person fixes when the project does not open, so they are served all the same.
-    if (PLUGIN_ROUTES.has(key) || CONNECTOR_ROUTES.has(key))
+    if (PLUGIN_ROUTES.has(key) || CONNECTOR_ROUTES.has(key) || SANDBOX_ROUTES.has(key))
       return { ok: true, key, params, device };
     const found = source.project(params.id);
     if (!found) {
@@ -3006,14 +3675,6 @@ export function createHandler(options: HandlerOptions): Handler {
           const r = await admin.nodeSettings();
           return r.ok ? json(200, { ok: true, settings: r.settings }) : refused(r);
         }
-        case "POST /v1/node/settings": {
-          const body = parseStrict(nodeSettingsBody, request.body);
-          if (!body) return bad();
-          const r = await admin.setNodeSettings(body);
-          return r.ok
-            ? done("changed the node's folder for clones", { settings: r.settings })
-            : refused(r);
-        }
         case "GET /v1/node/github": {
           const r = await admin.github();
           return r.ok ? json(200, { ok: true, github: r.github }) : refused(r);
@@ -3092,13 +3753,22 @@ export function createHandler(options: HandlerOptions): Handler {
           const { ok: _ok, ...view } = r;
           return json(200, { ok: true, ...view });
         }
-        case "POST /v1/projects/{id}/settings": {
-          const body = parseStrict(settingsBody, request.body);
+        case "POST /v1/projects/{id}/task-sources": {
+          const body = parseStrict(taskSourcesBody, request.body);
           if (!body) return bad();
-          const r = await admin.setSettings(id, body as ProjectSettingsPatch);
+          const r = await admin.setTaskSources(id, body);
           if (!r.ok) return refused(r);
           const { ok: _ok, ...view } = r;
-          return done(`changed the settings of ${auditId(id)}`, view);
+          return done(`changed the task sources of ${auditId(id)}`, view);
+        }
+        case "POST /v1/projects/{id}/serve-start": {
+          // The rules are checked by the admin, as the parser of the config reads them.
+          const body = parseStrict(serveStartBody, request.body);
+          if (!body) return bad();
+          const r = await admin.setServeStart(id, body);
+          if (!r.ok) return refused(r);
+          const { ok: _ok, ...view } = r;
+          return done(`changed the serve.start rules of ${auditId(id)}`, view);
         }
         default:
           return fail(404, "not_found", "No such thing.");
@@ -3129,6 +3799,10 @@ export function createHandler(options: HandlerOptions): Handler {
       return fail(404, "plugin_not_found", "No such plugin.");
     }
     const who = callerOf(device, request);
+    const caller = () => ({
+      local: isLocalCall(request),
+      device: isLocal(device) ? "local" : device.id,
+    });
     const bad = () =>
       fail(
         400,
@@ -3161,12 +3835,40 @@ export function createHandler(options: HandlerOptions): Handler {
         );
       }
       case "DELETE /v1/projects/{id}/plugins/{plugin}":
-        return answer(await plugins.remove(id, plugin), `removed plugin ${plugin}`);
+        return answer(await plugins.remove(id, plugin, caller()), `removed plugin ${plugin}`);
       case "POST /v1/projects/{id}/plugins/{plugin}/update": {
+        // With a version: the person updates to what the node offers (part 4); without: look for something newer.
+        const to = parseStrict(updateToBody, request.body ?? "{}");
+        if (to) {
+          const r = await plugins.updateTo(id, plugin, to, caller());
+          return answer(
+            r,
+            r.ok
+              ? `updated plugin ${plugin} to ${to.version} (${r.plugin.from}); allowed ${to.allow.length === 0 ? "no added permission" : to.allow.join(", ")}`
+              : undefined,
+          );
+        }
         const body = parseStrict(updatePluginBody, request.body ?? "{}");
         if (!body) return bad();
         const r = await plugins.update(id, plugin, body.ref);
-        return answer(r, r.ok ? `updated plugin ${plugin} to ${r.plugin.from}` : undefined);
+        return answer(
+          r,
+          r.ok
+            ? r.plugin.update !== undefined
+              ? `found ${r.plugin.update.version} of plugin ${plugin}; not updated`
+              : r.plugin.api === 2 && r.plugin.state === "trusted"
+                ? `looked for an update of plugin ${plugin}: none`
+                : `updated plugin ${plugin} to ${r.plugin.from}`
+            : undefined,
+        );
+      }
+      case "POST /v1/projects/{id}/plugins/{plugin}/permissions": {
+        const body = parseStrict(permissionsBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await plugins.permissions(id, plugin, body.off, caller()),
+          `set the permissions of plugin ${plugin}: ${body.off.length === 0 ? "all granted" : `off ${body.off.join(", ")}`}`,
+        );
       }
       case "POST /v1/projects/{id}/plugins/{plugin}/options": {
         const body = parseStrict(optionsBody, request.body);
@@ -3207,16 +3909,65 @@ export function createHandler(options: HandlerOptions): Handler {
       case "POST /v1/projects/{id}/plugins/{plugin}/trust": {
         const body = parseStrict(trustBody, request.body);
         if (!body) return bad();
-        const r = await plugins.trust(id, plugin, body.hashes, {
-          local: isLocalCall(request),
-          device: isLocal(device) ? "local" : device.id,
-        });
-        return answer(r, `trusted plugin ${plugin} (code ${body.hashes.tree.slice(0, 12)})`);
+        const r = await plugins.trust(id, plugin, body.hashes, caller(), body.off);
+        return answer(
+          r,
+          `trusted plugin ${plugin} (code ${body.hashes.tree.slice(0, 12)})${body.off?.length ? `; off ${body.off.join(", ")}` : ""}`,
+        );
       }
       case "POST /v1/projects/{id}/plugins/{plugin}/untrust":
-        return answer(await plugins.untrust(id, plugin), `untrusted plugin ${plugin}`);
+        return answer(await plugins.untrust(id, plugin, caller()), `untrusted plugin ${plugin}`);
       case "GET /v1/projects/{id}/plugins/doctor":
         return answer(await plugins.doctor(id));
+      case "GET /v1/projects/{id}/plugins/{plugin}/auth":
+        return answer(await plugins.auth.view(plugin, id));
+      case "POST /v1/projects/{id}/plugins/{plugin}/secrets": {
+        const body = parseStrict(pluginSecretBody, request.body);
+        if (!body) return bad();
+        const by = isLocal(device) ? "local" : `device ${device.id}`;
+        return answer(
+          await plugins.auth.setSecret(plugin, id, body.field, body.value, by),
+          `set the secret ${body.field} of plugin ${plugin}`,
+        );
+      }
+      case "DELETE /v1/projects/{id}/plugins/{plugin}/secrets/{field}": {
+        const field = params.field ?? "";
+        if (!AUTH_NAME.test(field)) return fail(404, "not_found", "No such secret.");
+        const r = await plugins.auth.removeSecret(plugin, id, field);
+        return answer(
+          r,
+          r.ok && r.removed ? `removed the secret ${field} of plugin ${plugin}` : undefined,
+        );
+      }
+      case "POST /v1/projects/{id}/plugins/{plugin}/sign-ins/{name}/start": {
+        const name = params.name ?? "";
+        if (!AUTH_NAME.test(name)) return fail(404, "not_found", "No such sign-in.");
+        const by = isLocal(device) ? "local" : `device ${device.id}`;
+        return answer(
+          await plugins.auth.signIn(plugin, id, name, by),
+          `started the sign-in ${name} of plugin ${plugin}`,
+        );
+      }
+      case "POST /v1/projects/{id}/plugins/{plugin}/sign-ins/{name}/sign-out": {
+        const name = params.name ?? "";
+        if (!AUTH_NAME.test(name)) return fail(404, "not_found", "No such sign-in.");
+        const r = await plugins.auth.signOut(plugin, id, name);
+        return answer(
+          r,
+          r.ok && r.removed ? `signed out of ${name} of plugin ${plugin}` : undefined,
+        );
+      }
+      case "POST /v1/projects/{id}/plugins/{plugin}/sign-ins/{name}/client": {
+        const name = params.name ?? "";
+        if (!AUTH_NAME.test(name)) return fail(404, "not_found", "No such sign-in.");
+        const body = parseStrict(signInClientBody, request.body);
+        if (!body) return bad();
+        const by = isLocal(device) ? "local" : `device ${device.id}`;
+        return answer(
+          await plugins.auth.setClient(plugin, id, name, body, by),
+          `changed the OAuth app of the sign-in ${name} of plugin ${plugin}`,
+        );
+      }
       case "POST /v1/projects/{id}/sources/{source}/policies": {
         const source = params.source ?? "";
         if (!SOURCE_NAME_PATTERN.test(source))
@@ -3282,6 +4033,167 @@ export function createHandler(options: HandlerOptions): Handler {
    * Listing a stdio connector's tools starts its program; the approval records the device and only what was shown.
    * A secret's value is never echoed and never in the audit.
    */
+  /** The plugin catalog (TASK-Y5R7): the node's copy, read only; a picture only by a hash the copy names. */
+  const catalogRoute = async (
+    key: RouteKey,
+    request: WebRequest,
+    params: Record<string, string>,
+  ): Promise<WebResponse> => {
+    const api = source.catalog?.();
+    if (!api) return fail(404, "not_found", "This node has no plugin catalog.");
+    const plugin = params.plugin ?? "";
+    if (params.plugin !== undefined && !PLUGIN_ID_PATTERN.test(plugin)) {
+      return fail(404, "not_found", "No such plugin in the plugin catalog.");
+    }
+    const answer = <T extends object>(r: AdminResult<T>) => {
+      if (!r.ok) return fail(r.status, r.code, redactText(r.message));
+      const { ok: _ok, ...view } = r;
+      return json(200, { ok: true, ...view });
+    };
+    switch (key) {
+      case "GET /v1/node/catalog":
+        return answer(await api.list());
+      case "GET /v1/node/catalog/{plugin}":
+        return answer(await api.plugin(plugin));
+      case "GET /v1/node/catalog/{plugin}/text":
+        return answer(
+          await api.text(plugin, request.query.get("file"), request.query.get("version")),
+        );
+      case "GET /v1/node/catalog-assets/{sha256}":
+        return answer(await api.image(params.sha256 ?? ""));
+    }
+    return fail(404, "not_found", "No such route.");
+  };
+
+  /** The plugins installed on the node (TASK-Y5R7): what `kodel plugin install|trust|enable|disable` do. */
+  const installedRoute = async (
+    key: RouteKey,
+    request: WebRequest,
+    device: Device,
+    params: Record<string, string>,
+  ): Promise<WebResponse> => {
+    const installed = options.installed;
+    if (!installed) return fail(404, "not_found", "This node does not manage plugins.");
+    const plugin = params.plugin ?? "";
+    const project = params.project ?? "";
+    if (params.plugin !== undefined && !PLUGIN_ID_PATTERN.test(plugin)) {
+      return fail(404, "plugin_not_found", "No such plugin.");
+    }
+    if (params.project !== undefined && !PROJECT_ID_PATTERN.test(project)) {
+      return fail(404, "unknown_project", NO_PROJECT);
+    }
+    const who = callerOf(device, request);
+    const caller = { local: isLocalCall(request), device: isLocal(device) ? "local" : device.id };
+    const bad = () =>
+      fail(
+        400,
+        "bad_request",
+        "The request does not say what to do, or not as this node reads it.",
+      );
+    const answer = <T extends object>(r: AdminResult<T>, line?: string, at?: string) => {
+      if (!r.ok) {
+        options.audit(
+          `${who} was refused: ${r.code} (${plugin ? `plugin ${plugin}` : "the installed plugins"})`,
+        );
+        return fail(r.status, r.code, redactText(r.message));
+      }
+      if (line) options.audit(`${who} ${line}`, at);
+      const { ok: _ok, ...view } = r;
+      return json(200, { ok: true, ...view });
+    };
+    switch (key) {
+      case "GET /v1/node/plugins/installed":
+        return answer(await installed.list());
+      case "GET /v1/node/plugins/installed/{plugin}":
+        return answer(await installed.one(plugin));
+      case "POST /v1/node/plugins/installed": {
+        const body = parseStrict(installBody, request.body);
+        if (!body) return bad();
+        const r = await installed.install(body, caller);
+        return answer(
+          r,
+          r.ok ? `installed plugin ${r.plugin.plugin} (${r.plugin.from}); not trusted` : undefined,
+        );
+      }
+      case "POST /v1/node/catalog/{plugin}/install": {
+        const body = parseStrict(catalogInstallBody, request.body);
+        if (!body) return bad();
+        const r = await installed.fromCatalog(plugin, body, caller);
+        return answer(
+          r,
+          r.ok
+            ? `installed plugin ${plugin} ${r.plugin.version ?? ""} from the plugin catalog, trusted (code ${r.plugin.shown?.tree.slice(0, 12) ?? "?"})${body.projects.length === 0 ? "" : `; on in ${body.projects.map((p) => p.project).join(", ")}`}`
+            : undefined,
+        );
+      }
+      case "DELETE /v1/node/plugins/installed/{plugin}":
+        return answer(
+          await installed.remove(plugin, caller),
+          `removed plugin ${plugin} from the node`,
+        );
+      case "POST /v1/node/plugins/installed/{plugin}/trust": {
+        const body = parseStrict(installedTrustBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await installed.trust(plugin, body, caller),
+          `trusted plugin ${plugin} on the node (code ${body.shown.tree.slice(0, 12)})${body.off?.length ? `; off ${body.off.join(", ")}` : ""}`,
+        );
+      }
+      case "POST /v1/node/plugins/installed/{plugin}/untrust":
+        return answer(await installed.untrust(plugin, caller), `untrusted plugin ${plugin}`);
+      case "POST /v1/node/plugins/installed/{plugin}/permissions": {
+        const body = parseStrict(installedOffBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await installed.permissions(plugin, body.off, caller),
+          `set the permissions of plugin ${plugin}: ${body.off.length === 0 ? "all granted" : `off ${body.off.join(", ")}`}`,
+        );
+      }
+      case "POST /v1/node/plugins/installed/{plugin}/options": {
+        const body = parseStrict(installedOptionsBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await installed.options(plugin, body.options, caller),
+          `changed the node's options of plugin ${plugin}`,
+        );
+      }
+      case "POST /v1/node/plugins/installed/{plugin}/update": {
+        const body = parseStrict(installedUpdateBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await installed.update(plugin, body, caller),
+          `updated plugin ${plugin} (code ${body.shown.tree.slice(0, 12)})`,
+        );
+      }
+      case "POST /v1/node/plugins/installed/{plugin}/projects/{project}": {
+        const body = parseStrict(installedEnableBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await installed.enable(plugin, project, body, caller),
+          `turned on ${body.parts.join(", ")} of plugin ${plugin}`,
+          project,
+        );
+      }
+      case "DELETE /v1/node/plugins/installed/{plugin}/projects/{project}": {
+        const named = request.query.get("parts");
+        const parts = named === null ? undefined : named.split(",").filter((p) => p !== "");
+        if (parts?.some((p) => !(PART_NAMES as readonly string[]).includes(p))) return bad();
+        return answer(
+          await installed.disable(
+            plugin,
+            project,
+            parts as (typeof PART_NAMES)[number][] | undefined,
+            caller,
+          ),
+          `turned off ${parts?.join(", ") ?? "every part"} of plugin ${plugin}`,
+          project,
+        );
+      }
+      default:
+        return fail(404, "not_found", "No such thing.");
+    }
+  };
+
   /**
    * The plugins developed on the node (TASK-YX58): what `kodel plugin dev|diff|accept|versions` do, and the
    * conversations with the agent that develops one. The person's: an acceptance names the device.
@@ -3458,31 +4370,6 @@ export function createHandler(options: HandlerOptions): Handler {
     switch (key) {
       case "GET /v1/node/voice":
         return answer(await voice.settings());
-      case "POST /v1/node/voice": {
-        const body = parseStrict(voiceDefaultBody, request.body);
-        if (!body) return bad();
-        return answer(
-          await voice.setDefault(body.default),
-          body.default === null
-            ? "cleared the default voice provider"
-            : `made ${body.default} the default voice provider`,
-        );
-      }
-      case "POST /v1/node/voice/{provider}": {
-        const body = parseStrict(voiceProviderBody, request.body);
-        if (!body) return bad();
-        const { key: newKey, ...rest } = body;
-        const by = isLocal(device) ? "local" : `device ${device.id}`;
-        const patch = Object.fromEntries(
-          Object.entries({ ...rest, ...(newKey === undefined ? {} : { key: newKey }) }).filter(
-            ([, v]) => v !== undefined,
-          ),
-        );
-        return answer(
-          await voice.save(provider, patch, by),
-          `changed the voice provider ${provider}${newKey === undefined ? "" : " and its key"}`,
-        );
-      }
       case "DELETE /v1/node/voice/{provider}":
         return answer(await voice.remove(provider), `removed the voice provider ${provider}`);
       case "POST /v1/node/voice/{provider}/sample": {
@@ -3530,14 +4417,6 @@ export function createHandler(options: HandlerOptions): Handler {
     switch (key) {
       case "GET /v1/node/mcp-access":
         return answer(await access.view());
-      case "POST /v1/node/mcp-access": {
-        const body = parseStrict(mcpSwitchBody, request.body);
-        if (!body) return bad();
-        return answer(
-          await access.setEnabled(body.enabled),
-          `turned MCP access ${body.enabled ? "on" : "off"}`,
-        );
-      }
       case "POST /v1/node/mcp-tokens": {
         const body = parseStrict(mcpTokenBody, request.body);
         if (!body) return bad();
@@ -3565,6 +4444,307 @@ export function createHandler(options: HandlerOptions): Handler {
       }
       case "DELETE /v1/node/mcp-tokens/{token}":
         return answer(await access.revoke(id), `revoked MCP token ${id}`);
+      default:
+        return fail(404, "not_found", "No such thing.");
+    }
+  };
+
+  /**
+   * The settings of the node and its projects (TASK-9W9E): read, changed from a settings screen, and a manager's
+   * proposal accepted (with the person's edits) or discarded from its card. A credential's value comes in a body and
+   * goes to its store; no audit line, answer or note carries it.
+   */
+  const settingsRoute = async (
+    key: RouteKey,
+    request: WebRequest,
+    device: Device,
+    params: Record<string, string>,
+  ): Promise<WebResponse> => {
+    const settings = options.settings;
+    if (!settings) return fail(404, "not_found", "This node serves no settings.");
+    const who = callerOf(device, request);
+    const bad = (why = "The request does not say what to change, or not as this node reads it.") =>
+      fail(400, "bad_request", why);
+    const refusal = (error: unknown): WebResponse => {
+      if (!(error instanceof KodelError)) throw error;
+      const status =
+        error.code === "SETTINGS_CHANGED"
+          ? 409
+          : error.code === "SETTINGS_INVALID"
+            ? 422
+            : error.code === "SETTINGS_NOT_ON_NODE"
+              ? 404
+              : error.code === "SETTINGS_WRITE_FAILED"
+                ? 500
+                : 400;
+      options.audit(`${who} was refused: ${error.code} (settings)`);
+      return json(status, {
+        ok: false,
+        code: error.code.toLowerCase(),
+        message: redactText(error.message),
+        ...(error.code === "SETTINGS_CHANGED" ? { changed: error.details?.changed ?? [] } : {}),
+        ...(typeof error.details?.reason === "string" ? { reason: error.details.reason } : {}),
+      });
+    };
+    const names = (list: readonly { setting: string }[]) => list.map((c) => c.setting).join(", ");
+    /** The card's note: ids, whether each line was changed or left out, and a value only of a switch, a choice or a number. */
+    const noteOf = (
+      via: string | undefined,
+      proposal: import("@kodel-ai/pipeline-core/settings").SettingsProposal,
+    ) => {
+      const card = cardOfVia(via);
+      if (card === undefined) return;
+      const decision = proposal.decision;
+      if (decision === undefined || decision.outcome === "replaced") return;
+      const applied = new Map(decision.applied.map((a) => [a.setting, a]));
+      const rows = proposal.lines
+        .filter((line) => line.kind !== "plate")
+        .map((line) => {
+          const def = resolveSetting(line.setting)?.def;
+          const value = applied.get(line.setting)?.to;
+          const plainValue =
+            def !== undefined &&
+            ["switch", "choice", "number"].includes(def.control.kind) &&
+            (typeof value === "boolean" || typeof value === "number" || typeof value === "string")
+              ? { to: typeof value === "string" ? value.slice(0, 100) : value }
+              : {};
+          return {
+            setting: line.setting,
+            edited: decision.edited.includes(line.setting),
+            dropped: decision.dropped.includes(line.setting),
+            ...plainValue,
+          };
+        });
+      const note = checkCardNote({
+        card,
+        kind: "settings",
+        outcome: decision.outcome,
+        proposal: proposal.id,
+        ...(proposal.project === undefined ? {} : { project: proposal.project }),
+        rows,
+        at: decision.at,
+      });
+      if (!note.ok) return;
+      void (async () => {
+        const told = await source.managers?.()?.note(note.value);
+        if (told === "told" || told === "kept") {
+          options.audit(
+            `told the manager that showed card ${card} of ${decision.outcome} ${proposal.id} (${told})`,
+          );
+        }
+      })().catch(() => undefined);
+    };
+    try {
+      switch (key) {
+        case "GET /v1/settings": {
+          const scope = request.query.get("scope");
+          if (scope !== "node" && scope !== "project")
+            return bad("Say the scope: node or project.");
+          const project = request.query.get("project") ?? undefined;
+          const section = request.query.get("section") ?? undefined;
+          const views = await settings.view({
+            scope,
+            ...(project === undefined ? {} : { project }),
+            ...(section === undefined ? {} : { section }),
+          });
+          const interrupted = await settings.interrupted({
+            scope,
+            ...(project === undefined ? {} : { project }),
+          });
+          return json(200, {
+            ok: true,
+            settings: views,
+            ...(interrupted === undefined ? {} : { interrupted }),
+          });
+        }
+        case "POST /v1/settings": {
+          const body = parseStrict(settingsChangeBody, request.body);
+          if (!body) return bad();
+          const applied = await settings.change({
+            scope: body.scope,
+            ...(body.project === undefined ? {} : { project: body.project }),
+            ...(body.values === undefined ? {} : { values: body.values }),
+            ...(body.credentials === undefined ? {} : { credentials: body.credentials }),
+            ...(body.follow?.bring_pipelines === undefined
+              ? {}
+              : { follow: { bring_pipelines: body.follow.bring_pipelines } }),
+            by: who,
+            via: "settings",
+          });
+          options.audit(`${who} changed settings in Settings: ${names(applied)}`, body.project);
+          return json(200, { ok: true, applied });
+        }
+        case "GET /v1/settings/proposals":
+          return json(200, { ok: true, proposals: await settings.proposals() });
+        case "GET /v1/settings/proposals/{proposal}": {
+          const view = await settings.proposal(params.proposal ?? "");
+          if (view === undefined)
+            return fail(404, "not_found", "There is no such settings proposal.");
+          return json(200, { ok: true, proposal: view });
+        }
+        case "POST /v1/settings/proposals/{proposal}/accept": {
+          const body = parseStrict(settingsAcceptBody, request.body);
+          if (!body) return bad();
+          const { proposal, applied } = await settings.accept(params.proposal ?? "", {
+            ...(body.overrides === undefined ? {} : { overrides: body.overrides }),
+            ...(body.dropped === undefined ? {} : { dropped: body.dropped }),
+            ...(body.credentials === undefined ? {} : { credentials: body.credentials }),
+            ...(body.seen === undefined ? {} : { seen: body.seen }),
+            by: who,
+            ...(cardOfVia(body.via) === undefined
+              ? { via: "settings" }
+              : { via: body.via as string }),
+          });
+          options.audit(
+            `${who} accepted settings ${proposal.id}${cardOfVia(body.via) === undefined ? " in Settings" : " from a card"}: ${names(applied) || "nothing applied"}`,
+            proposal.project,
+          );
+          noteOf(body.via, proposal);
+          return json(200, { ok: true, applied, proposal: await settings.proposal(proposal.id) });
+        }
+        case "POST /v1/settings/proposals/{proposal}/discard": {
+          const body = parseStrict(settingsDiscardBody, request.body ?? "{}");
+          if (!body) return bad();
+          const proposal = await settings.discard(params.proposal ?? "", who);
+          options.audit(
+            `${who} discarded settings ${proposal.id}${cardOfVia(body.via) === undefined ? "" : " from a card"}`,
+            proposal.project,
+          );
+          noteOf(body.via, proposal);
+          return json(200, { ok: true, proposal: await settings.proposal(proposal.id) });
+        }
+        default:
+          return fail(404, "not_found", "No such thing.");
+      }
+    } catch (error) {
+      return refusal(error);
+    }
+  };
+
+  /**
+   * The node's sandbox, its registry sign-ins and the workspace setups (TASK-8K3T). The audit names what changed and
+   * never a password: the body of a sign-in is not written anywhere but the node's secrets.
+   */
+  const sandboxRoute = async (
+    key: RouteKey,
+    request: WebRequest,
+    device: Device,
+    params: Record<string, string>,
+  ): Promise<WebResponse> => {
+    const sandbox = options.sandbox;
+    if (!sandbox) return fail(404, "not_found", "This node does not manage its sandbox here.");
+    const id = params.id;
+    if (id !== undefined && !PROJECT_ID_PATTERN.test(id))
+      return fail(404, "unknown_project", NO_PROJECT);
+    const who = callerOf(device, request);
+    const bad = () =>
+      fail(
+        400,
+        "bad_request",
+        "The request does not say what to do, or not as this node reads it.",
+      );
+    const answer = <T extends object>(r: AdminResult<T>, line?: string) => {
+      if (!r.ok) {
+        options.audit(
+          `${who} was refused: ${r.code} (the sandbox${id ? ` of ${auditId(id)}` : ""})`,
+        );
+        return fail(r.status, r.code, redactText(r.message));
+      }
+      if (line) options.audit(`${who} ${line}`, id);
+      const { ok: _ok, ...view } = r;
+      return json(200, { ok: true, ...view });
+    };
+    const setupSlug = params.setup ?? "";
+    const engine = params.engine ?? "";
+    if (
+      key.startsWith("GET /v1/node/engines/") ||
+      key.startsWith("POST /v1/node/engines/") ||
+      key.startsWith("DELETE /v1/node/engines/")
+    ) {
+      const signIn = options.engineSignIn;
+      if (!signIn)
+        return fail(404, "not_found", "This node does not sign engines in from the window.");
+      if (key === "GET /v1/node/engines/{engine}/login") return answer(await signIn.view(engine));
+      if (key === "DELETE /v1/node/engines/{engine}/login") {
+        return answer(
+          await signIn.cancel(engine),
+          `stopped the sign-in of ${engine} for the sandbox`,
+        );
+      }
+      const body = parseStrict(engineSignInBody, request.body);
+      if (!body) return bad();
+      // The line says how, never what was pasted.
+      return answer(
+        await signIn.start(engine, body),
+        `signed ${engine} in for the sandbox (${body.method === "key" ? `a key of ${body.provider}` : body.method})`,
+      );
+    }
+    switch (key) {
+      case "GET /v1/node/sandbox":
+        return answer(await sandbox.view());
+      case "GET /v1/node/registries":
+        return answer(await sandbox.registries());
+      case "POST /v1/node/registries": {
+        const body = parseStrict(registrySignInBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await sandbox.signIn(body.host, body.username, body.password, who),
+          `signed the node in to the registry ${body.host} as ${body.username}`,
+        );
+      }
+      case "DELETE /v1/node/registries/{host}":
+        return answer(
+          await sandbox.signOut(params.host ?? ""),
+          `removed the node's sign-in to the registry ${params.host ?? ""}`,
+        );
+      case "GET /v1/projects/{id}/workspace-setups":
+        return answer(await sandbox.setups(id ?? ""));
+      case "POST /v1/projects/{id}/workspace-setups": {
+        const body = parseStrict(setupBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await sandbox.putSetup(id ?? "", body.setup, { create: true }),
+          `added a workspace setup ${String(body.setup.slug ?? "")}`,
+        );
+      }
+      case "POST /v1/projects/{id}/workspace-setups/{setup}": {
+        const body = parseStrict(setupBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await sandbox.putSetup(id ?? "", body.setup, { slug: setupSlug }),
+          `changed the workspace setup ${setupSlug}`,
+        );
+      }
+      case "POST /v1/projects/{id}/workspace-setups/try": {
+        const body = parseStrict(setupBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await sandbox.startTry(id ?? "", body.setup),
+          `started a check of the workspace setup ${String(body.setup.slug ?? "")}`,
+        );
+      }
+      case "GET /v1/projects/{id}/workspace-setups/try/{try}":
+        return answer(await sandbox.tryView(id ?? "", params.try ?? ""));
+      case "DELETE /v1/projects/{id}/workspace-setups/try/{try}":
+        return answer(
+          await sandbox.stopTry(id ?? "", params.try ?? ""),
+          "stopped a check of a workspace setup",
+        );
+      case "DELETE /v1/projects/{id}/workspace-setups/{setup}":
+        return answer(
+          await sandbox.removeSetup(id ?? "", setupSlug),
+          `removed the workspace setup ${setupSlug}`,
+        );
+      case "GET /v1/projects/{id}/workspaces/{ws}/setup-log": {
+        const tail = Number(request.query.get("tail") ?? "");
+        return answer(
+          await sandbox.setupLog(
+            id ?? "",
+            params.ws ?? "",
+            Number.isInteger(tail) && tail > 0 ? Math.min(tail, 10_000) : undefined,
+          ),
+        );
+      }
       default:
         return fail(404, "not_found", "No such thing.");
     }
@@ -3610,7 +4790,7 @@ export function createHandler(options: HandlerOptions): Handler {
         const body = parseStrict(connectorPutBody, request.body);
         if (!body) return bad();
         return answer(
-          await connectors.put(body.id, body.entry as never),
+          await connectors.put(body.id, entryOfPutBody(body) as never),
           `put connector ${body.id} in the node's catalog; not approved`,
         );
       }
@@ -3684,13 +4864,22 @@ export function createHandler(options: HandlerOptions): Handler {
         const body = parseStrict(connectorGrantBody, request.body ?? "{}");
         if (!body) return bad();
         return answer(
-          await connectors.grant(id ?? "", connector, body.tools),
+          await connectors.grant(
+            id ?? "",
+            connector,
+            body.tools,
+            isLocalCall(request) || isLocal(device) ? "local" : `device ${device.id}`,
+          ),
           `granted connector ${connector}${body.tools?.length ? ` (${body.tools.join(", ")})` : ""}`,
         );
       }
       case "DELETE /v1/projects/{id}/connectors/{connector}/grant":
         return answer(
-          await connectors.revoke(id ?? "", connector),
+          await connectors.revoke(
+            id ?? "",
+            connector,
+            isLocalCall(request) || isLocal(device) ? "local" : `device ${device.id}`,
+          ),
           `revoked connector ${connector}`,
         );
       default:
@@ -3841,12 +5030,23 @@ export function createHandler(options: HandlerOptions): Handler {
   };
 
   const handle = async (request: WebRequest): Promise<WebResponse> => {
+    const wrote: { project?: string } = {};
+    const response = await answer(request, wrote);
+    // A task written here is seen by the next inbox at once, not after the tracker's short keep.
+    if (wrote.project !== undefined && response.status < 300) {
+      source.project(wrote.project)?.tasksChanged?.();
+    }
+    return response;
+  };
+
+  const answer = async (request: WebRequest, wrote: { project?: string }): Promise<WebResponse> => {
     // The project the request is for, once known: an error of its routes is redacted by its own rules too.
     let own: ((text: string) => string) | undefined;
     try {
       const passed = await gate(request);
       if (!passed.ok) return passed.response;
       const { key, params, device, project } = passed;
+      if (TASK_WRITES.has(key) && params.id !== undefined) wrote.project = params.id;
       const found = statics(key);
       if (found) return found;
       if (key === "POST /v1/pair") return await pair(request);
@@ -3882,8 +5082,12 @@ export function createHandler(options: HandlerOptions): Handler {
       if (ADMIN_ROUTES.has(key)) return await command(key, request, device, params);
       if (PLUGIN_ROUTES.has(key)) return await pluginRoute(key, request, device, params);
       if (CONNECTOR_ROUTES.has(key)) return await connectorRoute(key, request, device, params);
+      if (SANDBOX_ROUTES.has(key)) return await sandboxRoute(key, request, device, params);
       if (MCP_ACCESS_ROUTES.has(key)) return await mcpAccessRoute(key, request, device, params);
+      if (SETTINGS_ROUTES.has(key)) return await settingsRoute(key, request, device, params);
+      if (INSTALLED_ROUTES.has(key)) return await installedRoute(key, request, device, params);
       if (PLUGIN_DEV_ROUTES.has(key)) return await pluginDevRoute(key, request, device, params);
+      if (CATALOG_ROUTES.has(key)) return await catalogRoute(key, request, params);
       if (!project) return fail(404, "unknown_project", "No project is served under this id.");
       own = project.redact;
       if (ANALYSIS_ROUTES.has(key)) {

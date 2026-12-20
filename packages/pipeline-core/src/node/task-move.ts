@@ -4,7 +4,7 @@
  * the history reads a run's task key through it, so an agent must not be able to write one.
  */
 import { parse, stringify } from "yaml";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { KodelError } from "../errors";
 import { TASK_LIMITS, type TaskMove } from "../tasks";
 

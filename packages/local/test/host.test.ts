@@ -203,7 +203,7 @@ describe("starting and finding runs", () => {
     const second = await h.start("same task");
     expect(second.reused).toBe(true);
     expect(second.run.runId).toBe(first.run.runId);
-    await first.run.decideHuman("ask", "approved");
+    await first.run.decideHuman({ node: "ask", attempt: 1 }, "approved");
     const third = await h.start("same task");
     expect(third).toMatchObject({ reused: false, terminal: true });
     expect(third.run.runId).toBe(first.run.runId);
@@ -235,6 +235,36 @@ describe("starting and finding runs", () => {
     const [a, b] = await Promise.all([h.start("t"), h.start("t")]);
     expect(b.run.runId).toBe(a.run.runId);
     expect((await h.store.listRuns()).length).toBe(1);
+  });
+
+  test("t8k3t_workspace_prepared_outside_the_start_lock_and_a_second_start_waits", async () => {
+    // A workspace whose preparation is slow (a pull, a setup's commands): the start lock is not held meanwhile, so
+    // another task starts at once; a second start of the same task waits for the first and gets its run.
+    const prepared: string[] = [];
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const h = host(COMMANDS, {
+      workdirs: {
+        prepare: async ({ runId }: { runId: string }) => {
+          prepared.push(runId);
+          if (prepared.length === 1) await gate;
+          return { path: dir, created: false };
+        },
+        verify: async () => {},
+        discard: async () => {},
+      },
+    });
+    const slow = h.start("t");
+    const again = h.start("t");
+    // Another task is not held up by the preparation.
+    const other = await h.start("u");
+    expect(other.reused).toBe(false);
+    release();
+    const [a, b] = await Promise.all([slow, again]);
+    expect(b.run.runId).toBe(a.run.runId);
+    expect((await h.store.listRuns()).length).toBe(2);
   });
 
   const DIFF_SPEC = parsePipeline(
@@ -462,7 +492,11 @@ describe("result reports", () => {
 
 describe("extending the host", () => {
   test("a check kind from a plugin brings its own runner", async () => {
-    const registry = defaultRegistry().registerCheck({ kind: "always-no", shape: {} });
+    const registry = defaultRegistry().registerCheck({
+      kind: "always-no",
+      boundTo: "tree",
+      shape: {},
+    });
     const spec = parsePipeline(
       [
         "name: plug",
@@ -493,7 +527,11 @@ describe("extending the host", () => {
   });
 
   test("hp9r_the_journal_of_a_real_run_carries_check_id_and_params_hash", async () => {
-    const registry = defaultRegistry().registerCheck({ kind: "always-no", shape: {} });
+    const registry = defaultRegistry().registerCheck({
+      kind: "always-no",
+      boundTo: "tree",
+      shape: {},
+    });
     const spec = parsePipeline(
       [
         "name: plug",
@@ -531,7 +569,11 @@ describe("extending the host", () => {
   });
 
   test("a check kind with no runner fails clearly instead of hanging", async () => {
-    const registry = defaultRegistry().registerCheck({ kind: "mystery", shape: {} });
+    const registry = defaultRegistry().registerCheck({
+      kind: "mystery",
+      boundTo: "tree",
+      shape: {},
+    });
     const spec = parsePipeline(
       [
         "name: plug",

@@ -5,7 +5,7 @@
  * waits for a person's approval, so an agent must not be able to edit it.
  */
 import { parse, stringify } from "yaml";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { KodelError } from "../errors";
 import type { TaskProvenanceRecord } from "../tasks";
 

@@ -7,7 +7,7 @@
  * opens: the prompt is an instruction to an agent, and the engine and model decide what a call costs. Machine-local
  * state with one codec; settings that cannot be read mean the Dispatcher is off with an error (fail closed).
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { effortProblem } from "../engine-efforts";
 import { EFFORTS } from "../sessions/events";
 import { DISPATCH_PROMPT_MAX, DISPATCHER_SETTINGS_VERSION } from "./dispatch";

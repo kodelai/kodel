@@ -9,10 +9,10 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { withFileLock } from "@kodel-ai/local";
 import { isRightName, type TokenRights } from "@kodel-ai/pipeline-core";
 import { PROJECT_ID_PATTERN } from "@kodel-ai/pipeline-core/node";
 import { cleanName } from "./devices";
-import { withFileLock } from "./file-lock";
 
 /** A token's `lastUsedAt` is written at most this often, so that calls do not turn into writes. */
 const USED_EVERY_MS = 60 * 60_000;

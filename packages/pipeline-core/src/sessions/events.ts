@@ -7,7 +7,7 @@
  * `id`; a line of version 1 is skipped. No event may carry a credential (`secret-fields.ts`). Pure: no file is read
  * or written here.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import {
   CARD_TOOLS,
   CARD_URI_LIST,

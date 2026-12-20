@@ -100,7 +100,7 @@ describe("noticing changes made behind kodel's back", () => {
     });
     for (const result of [
       await run.completeStep("work", 1),
-      await run.decideHuman("ask", "approved"),
+      await run.decideHuman({ node: "ask", attempt: 1 }, "approved"),
       await run.resume(),
       await run.cancel(),
       await run.tick(),
@@ -159,9 +159,10 @@ describe("where the hash lives", () => {
     const repoKeys = await readdir(stateDir);
     expect(repoKeys).toHaveLength(1);
     const files = await readdir(join(stateDir, repoKeys[0] as string));
-    expect(files).toEqual([`${run.runId}.sha256`]);
+    // The state's hash, and the chain of its journal (TASK-S8RK, D-21).
+    expect(files.sort()).toEqual([`${run.runId}.journal.sha256`, `${run.runId}.sha256`]);
     const stored = (
-      await readFile(join(stateDir, repoKeys[0] as string, files[0] as string), "utf8")
+      await readFile(join(stateDir, repoKeys[0] as string, `${run.runId}.sha256`), "utf8")
     ).trim();
     expect(stored).toBe(sha256(await readFile(statePath(h, run.runId))));
     expect(stateDir.startsWith(dir)).toBe(false);
@@ -216,7 +217,7 @@ describe("sealing a finished run", () => {
   const finishRun = async (h: LocalHost) => {
     const { run } = await h.start("t");
     await run.completeStep("work", 1);
-    await run.decideHuman("ask", "approved");
+    await run.decideHuman({ node: "ask", attempt: 1 }, "approved");
     expect((await run.state()).status).toBe("completed");
     return run;
   };
@@ -249,7 +250,7 @@ describe("sealing a finished run", () => {
     const first = await finishRun(h);
     const { run: second } = await h.start("another task");
     await second.completeStep("work", 1);
-    await second.decideHuman("ask", "approved");
+    await second.decideHuman({ node: "ask", attempt: 1 }, "approved");
     await edit(h, first.runId, (s) => {
       s.nextVisitId = 5;
     });

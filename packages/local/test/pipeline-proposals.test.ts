@@ -71,6 +71,20 @@ describe("a pipeline proposed outside a run", () => {
     expect(record).toMatchObject({ v: 1, name: "fresh", kind: "new", yaml: fresh });
   });
 
+  test("f2_3_a_proposal_has_an_id_new_each_time", async () => {
+    const first = await propose(pipeline("fresh"));
+    const again = await propose(pipeline("fresh", "node -e 2"));
+    if (!first.ok || first.status !== "proposed") throw new Error("not proposed");
+    if (!again.ok || again.status !== "proposed") throw new Error("not proposed");
+    expect(first.proposal.id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(again.proposal.id).not.toBe(first.proposal.id);
+    const record = JSON.parse(
+      await readFile(join(dir, ".kodel", "proposals", "fresh.json"), "utf8"),
+    );
+    expect(record.id).toBe(again.proposal.id);
+    expect((await host().pipelineProposal("fresh"))?.record.id).toBe(again.proposal.id);
+  });
+
   test("tNN_a_name_in_use_is_a_change_not_a_refusal", async () => {
     const out = await propose(V2);
     expect(out).toMatchObject({
@@ -292,6 +306,7 @@ describe("a record that cannot be trusted", () => {
 
   const whole = {
     v: 1,
+    id: "p-1",
     name: "fresh",
     kind: "new",
     yaml: pipeline("fresh"),

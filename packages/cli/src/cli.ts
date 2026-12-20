@@ -35,6 +35,7 @@ import {
   loadAgentHints,
   loadConfig,
   loadMcpRoles,
+  loadPluginSteps,
   makeLoginToken,
   managerPlaceInput,
   nodePlace,
@@ -68,7 +69,7 @@ import {
 import { MAX_PAYLOAD_BYTES, runHook } from "@kodel-ai/local/hooks";
 import {
   connectorRight,
-  connectorsOfStep,
+  type Decider,
   type Decision,
   deadBranchNote,
   HostQueue,
@@ -101,6 +102,7 @@ import {
   type TaskService,
   type TaskSummary,
   type ToolResult,
+  toolsOfStep,
   type WorkspaceRecord,
   workspaceUserLabel,
 } from "@kodel-ai/pipeline-core";
@@ -113,7 +115,7 @@ import {
   pipesAdapter,
   registerAgentCommands,
 } from "./agent-commands";
-import { BUILD } from "./build-info";
+import { BUILD, BUILD_TEXT } from "./build-info";
 import {
   type CancelInput,
   type CancelPorts,
@@ -144,8 +146,10 @@ import {
   prepareResume,
   WORK_WAIT_MS,
 } from "./gate-decision";
+import { RerunRefused, rerunGate, rerunItemName, rerunItems, rerunLines } from "./gate-rerun";
 import { INSIDE_SESSION_REFUSAL } from "./human-only";
 import { type Choice, InitError, runInit } from "./init";
+import { interveneCheck, interveneRun } from "./intervene-run";
 import { firstProblem } from "./manual-start";
 import {
   dialogTimeoutFrom,
@@ -169,9 +173,11 @@ import {
 } from "./monitor-command";
 import { NODE_DRAIN_MS, NODE_EXIT_REFUSED } from "./node/daemon";
 import type { InProcessExecutor } from "./node/executor";
+import { checkOverride, overrideCheckOf, overrideLine } from "./override-run";
 import { plain, UNSAFE_CODES } from "./plain";
 import { registerPluginCommands } from "./plugin-commands";
 import { registerQueueCommands } from "./queue-command";
+import { checkSkip, checkSkipMark, dependentLines, markSkipStep, skipStep } from "./skip-run";
 import { stopRefusal, stopRunAfterStep } from "./stop-run";
 import { formatTable } from "./table";
 import {
@@ -287,6 +293,8 @@ async function refusing<T>(work: () => Promise<T>): Promise<T> {
     return await work();
   } catch (error) {
     if (error instanceof DecisionRefused) throw new UserError(error.message);
+    // The engine's refusal (a run changed outside kodel, say) is said with its code, as a decision's own is.
+    if (error instanceof KodelError) throw new UserError(`${error.code}: ${plain(error.message)}`);
     throw error;
   }
 }
@@ -300,6 +308,9 @@ export { plain };
 export const WAIT_TIMEOUT_S = 28_800;
 
 /** What a server that decides and acts for nobody is given of `decisions.agent`. */
+/** A person's command at a terminal: how the journal says a decision came. */
+const BY_CLI: Decider = { via: "cli" };
+
 const NO_AGENT_DECISIONS = {
   gate: false,
   pipelineChange: false,
@@ -426,7 +437,26 @@ const DECISION_EVENTS: readonly string[] = [
   "run_resumed",
   "pipeline_accepted",
   "question_answered",
+  "intervention_started",
+  "intervention_ended",
+  // TASK-S8RK: a check a person overrode at a pause; the run goes on. One at a gate leaves the gate waiting (`isDecisionRecord`).
+  "check_overridden",
+  // The end of a re-run at a gate the person asked for (TASK-S8RK, step 3): the gate still waits, with new results.
+  "rerun_finished",
+  // TASK-S8RK: a step a person skipped at a pause; the run goes on.
+  "node_skipped",
 ];
+
+/**
+ * Whether a record is a person's decision `kodel wait` reports. An override at a gate decides nothing, and a step skipped
+ * because it was marked in advance is not one: the run came to it on its own (the decision was the mark, or what let the
+ * run go on). Nor is an intervention the engine closed with its visit (`why`).
+ */
+const isDecisionRecord = (r: JournalRecord) =>
+  DECISION_EVENTS.includes(r.event) &&
+  !(r.event === "check_overridden" && r.at === "gate") &&
+  !(r.event === "node_skipped" && r.when === "marked") &&
+  !(r.event === "intervention_ended" && r.why !== undefined);
 
 /** A decision record in the words `kodel wait` prints: `approved at "plan"`, `resumed`, `change accepted`. */
 function decisionWords(record: JournalRecord): string {
@@ -435,6 +465,15 @@ function decisionWords(record: JournalRecord): string {
     return `${record.decision === "approved" ? "approved" : "rejected"} at "${node}"`;
   }
   if (record.event === "question_answered") return `question answered at "${node}"`;
+  if (record.event === "intervention_started") return `the person intervenes in "${node}"`;
+  if (record.event === "intervention_ended")
+    return `the person ended the intervention in "${node}"`;
+  if (record.event === "check_overridden") {
+    return `check ${plain(String(record.check_id ?? ""))} overridden at the ${record.at === "gate" ? "gate" : "pause"}`;
+  }
+  if (record.event === "rerun_finished")
+    return `checks ran again at "${plain(String(record.gate ?? ""))}"`;
+  if (record.event === "node_skipped") return `skipped "${node}"`;
   return record.event === "run_resumed" ? "resumed" : "change accepted";
 }
 
@@ -482,6 +521,11 @@ async function watchRun(
     pollMs: number;
     pause: () => Promise<void>;
     onWatching?: () => void;
+    /**
+     * An open intervention is a wait too (TASK-S8RK): an agent that watches its run itself waits for its end. The
+     * holder of an sdk agent (`--json`) is not told so: it hears of the start and the end from the last decision.
+     */
+    interventionWaits?: boolean;
   },
 ): Promise<WaitResult> {
   const { limitS, pollMs, pause } = opts;
@@ -489,7 +533,7 @@ async function watchRun(
   /** The last decision and whether the run is over, read when the answer is ready. */
   const closing = async (): Promise<Pick<WaitResult, "runOver" | "stopped" | "lastDecision">> => {
     const journal = await run.journal();
-    const last = journal.filter((r) => DECISION_EVENTS.includes(r.event)).at(-1);
+    const last = journal.filter(isDecisionRecord).at(-1);
     const state = await run.state();
     return {
       runOver: state.status !== "running" && state.status !== "paused",
@@ -513,13 +557,29 @@ async function watchRun(
    * attempt of its own: a branch resumed and paused again at the same step between two looks
    * is told apart by the last `run_resumed` of the journal.
    */
+  let rerunEnded = 0;
   const look = async () => {
-    const resumed = (await run.journal()).reduce(
-      (last, r) => (r.event === "run_resumed" ? Math.max(last, r.seq) : last),
+    const journal = await run.journal();
+    const resumed = journal.reduce(
+      // An override at a pause or a skip lifts it as a resume does; the step may pause again (another check, a stop
+      // mark). A step skipped by its mark when the run came to it lifted no pause: it decides nothing.
+      (last, r) =>
+        r.event === "run_resumed" ||
+        (r.event === "node_skipped" && r.when !== "marked") ||
+        (r.event === "check_overridden" && r.at === "pause")
+          ? Math.max(last, r.seq)
+          : last,
       0,
     );
     const step = await run.inspect();
     const state = await run.state();
+    // A re-run at a gate counts once it has ended (TASK-S8RK, step 3): its start, and each item, wake nobody.
+    if (!state.active.some((v) => v.rerun !== undefined)) {
+      rerunEnded = journal.reduce(
+        (last, r) => (r.event === "rerun_finished" ? Math.max(last, r.seq) : last),
+        rerunEnded,
+      );
+    }
     const attemptOf = (node: string) => state.active.find((v) => v.node === node)?.attempt;
     const parts: string[] = [];
     if ("waiting" in step) {
@@ -537,7 +597,26 @@ async function watchRun(
     for (const other of also ?? []) {
       parts.push([other.reason, other.node_slug, attemptOf(other.node_slug)].join("|"));
     }
-    const key = parts.length === 0 ? undefined : `${parts.sort().join(";")};resumed|${resumed}`;
+    if (opts.interventionWaits === true) {
+      for (const v of state.active) {
+        if (v.intervention !== undefined) {
+          parts.push(["intervention", v.node, v.attempt, v.intervention.at].join("|"));
+        }
+      }
+    }
+    // An intervention begun or ended while something else waits for the person is news to whoever waits (TASK-S8RK).
+    // One open with nothing else waiting is not a wait: the watcher of an agent hears of it from the last decision.
+    const intervened = (await run.journal()).reduce(
+      (last, r) =>
+        r.event === "intervention_started" || r.event === "intervention_ended"
+          ? Math.max(last, r.seq)
+          : last,
+      0,
+    );
+    const key =
+      parts.length === 0
+        ? undefined
+        : `${parts.sort().join(";")};resumed|${resumed};rerun|${rerunEnded};intervened|${intervened}`;
     return { step, state, key };
   };
   /** The step a `waiting` answer is about, or the first other decision an answer names. */
@@ -552,7 +631,9 @@ async function watchRun(
                 ? now.step.running.also_waiting
                 : undefined;
           const first = also?.[0];
-          return first ? { node: first.node_slug, reason: first.reason } : undefined;
+          if (first) return { node: first.node_slug, reason: first.reason };
+          const open = now.state.active.find((v) => v.intervention !== undefined);
+          return open ? { node: open.node, reason: "intervention" } : undefined;
         })();
   const first = await look();
   if (first.key === undefined) {
@@ -581,11 +662,12 @@ async function watchRun(
   // What the person did is in the journal, and the journal is written just after the state, so
   // the record may come a moment after the change was seen. The first thing they did after we
   // began is the answer.
-  const decisive = [...DECISION_EVENTS, "run_finished"];
   let done: JournalRecord | undefined;
   for (let rounds = 0; !done && rounds <= Math.ceil(JOURNAL_GRACE_MS / pollMs); rounds++) {
     if (rounds > 0) await pause();
-    done = (await run.journal()).find((r) => r.seq > seen && decisive.includes(r.event));
+    done = (await run.journal()).find(
+      (r) => r.seq > seen && (isDecisionRecord(r) || r.event === "run_finished"),
+    );
   }
   const at = where(now);
   const where_ = at
@@ -603,6 +685,13 @@ async function watchRun(
 /** The run's slug: the one it was started with, or the name its task text would have given an older run. */
 function slugOf(meta: { slug?: string; task: string }, state: RunState | undefined): string {
   return meta.slug ?? state?.slug ?? runSlug(undefined, meta.task);
+}
+
+/** An error as the node's answer carries it: kodel's own as it is, anything else as a refusal with its words. */
+function asKodelError(error: unknown): KodelError {
+  return error instanceof KodelError
+    ? error
+    : new KodelError("INVALID_ARGUMENTS", error instanceof Error ? error.message : String(error));
 }
 
 function failIfRefused(decision: Decision): void {
@@ -724,10 +813,15 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     };
     const host = async () => {
       const { root, dataDir } = await project();
+      const pluginSteps = await loadPluginSteps({
+        root,
+        ...(env.environment === undefined ? {} : { env: env.environment }),
+      }).catch(() => undefined);
       return new LocalPipelineHost({
         root,
         storeRoot: dataDir,
         storage: await storagePlace(),
+        ...(pluginSteps === undefined ? {} : { pluginSteps }),
         ...engineHostOptions("human", {
           root,
           ...(env.environment === undefined ? {} : { environment: env.environment }),
@@ -985,6 +1079,84 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     env.out(`${run.runId}: ${describeRun(state)}\n`);
   }
 
+  /**
+   * `kodel gate rerun`: runs checks of steps and command steps again at the gate that waits, on the files as they are
+   * now, and says how each came out (TASK-S8RK, step 3). The route of the run does not change.
+   */
+  async function gateRerun(
+    runId: string,
+    opts: { node?: string; check?: string[]; step?: string[] },
+  ): Promise<void> {
+    const run = await openRun(await host(), runId);
+    await warnIfForeign(run);
+    const refused = (fn: () => void) => {
+      try {
+        fn();
+      } catch (error) {
+        throw error instanceof RerunRefused ? new UserError(error.message) : error;
+      }
+    };
+    let items: ReturnType<typeof rerunItems> = [];
+    let at = "";
+    const state = await run.state();
+    refused(() => {
+      items = rerunItems({
+        ...(opts.check === undefined ? {} : { checks: opts.check }),
+        ...(opts.step === undefined ? {} : { steps: opts.step }),
+      });
+      at = rerunGate(state, opts.node);
+    });
+    if (items.length === 0) {
+      // Nothing named: what is outdated is offered as the flags that name it.
+      const found = await run.freshness().catch(() => undefined);
+      const offered =
+        found === undefined || found.state === "no_repo"
+          ? []
+          : found.outdated
+              .filter((r) => r.rerunnable === true)
+              .map((r) =>
+                r.index === undefined ? `--step ${r.node}` : `--check ${r.check_id ?? ""}`,
+              );
+      throw new UserError(
+        offered.length === 0
+          ? "name what to run again: --check <step>/<kind>#<n> or --step <command step>"
+          : `name what to run again; outdated now: ${offered.map(plain).join(" ")}`,
+      );
+    }
+    await mustConfirm(
+      `Run again at "${plain(at)}", on the files as they are now: ${items.map((i) => plain(rerunItemName(i))).join(", ")}?`,
+    );
+    failIfRefused(await run.rerun({ node: at, items, source: BY_CLI }));
+    // Ctrl+C stops the re-run cleanly: its work here is stopped and what it did not finish is marked failed, so the
+    // gate is not held by work nobody runs any more.
+    let interrupt = () => {};
+    const interrupted = new Promise<"stopped">((resolve) => {
+      interrupt = () => resolve("stopped");
+    });
+    process.once("SIGINT", interrupt);
+    process.once("SIGTERM", interrupt);
+    try {
+      const until = Date.now() + WORK_WAIT_MS;
+      const done = (async () => {
+        await run.waitForRest(until - Date.now(), at);
+        await run.settle(() => 0, until);
+        return "done" as const;
+      })();
+      if ((await Promise.race([done, interrupted])) === "stopped") {
+        await run.stopRerun(at);
+        throw new UserError(
+          `the re-run at "${plain(at)}" was stopped; what it did not finish is marked failed`,
+        );
+      }
+    } finally {
+      process.off("SIGINT", interrupt);
+      process.off("SIGTERM", interrupt);
+    }
+    const progress = await run.rerunProgress(at);
+    if (progress !== undefined) env.out(`${rerunLines(progress).join("\n")}\n`);
+    env.out(`${run.runId}: ${describeRun(await run.state())}\n`);
+  }
+
   /** How to carry on a run that is still paused: with `--node` when more than one step is paused. */
   function resumeHint(runId: string, state: RunState): string {
     if (state.pauses.length <= 1) return `kodel resume ${runId}`;
@@ -1153,50 +1325,92 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     runId: string | undefined,
   ): Promise<ServedConnectors | undefined> {
     try {
-      const { connectorPlace, ConnectorGateway } = await import("@kodel-ai/local");
+      const { connectorPlace, ConnectorGateway, LocalRun, localPluginRuns } = await import(
+        "@kodel-ai/local"
+      );
       const environment = env.environment ?? process.env;
-      const place = await connectorPlace(resolved.root, environment);
       const opened = runId === undefined ? undefined : await host.open(runId);
       if (runId !== undefined && opened === undefined) {
         env.err(`kodel: no run ${plain(runId)}: no connector is served\n`);
         return undefined;
       }
       const registry = host.registry;
+      const run =
+        opened === undefined
+          ? undefined
+          : {
+              id: opened.runId,
+              steps: async () => {
+                const { spec } = await opened.pinnedPipeline();
+                return spec.nodes.map((n) => ({
+                  slug: n.slug,
+                  tools: toolsOfStep(spec, n.slug, registry),
+                }));
+              },
+              open: async () => {
+                const [{ spec }, state] = await Promise.all([
+                  opened.pinnedPipeline(),
+                  opened.state(),
+                ]);
+                return openAgentSteps(spec, state.nodes, registry).map((slug) => ({
+                  slug,
+                  attempt: state.nodes[slug]?.attempt ?? 0,
+                }));
+              },
+            };
+      // A plugin's tool called on the run's open step reaches the run's working copy (`ctx.run`, plugin api 2).
+      const local = opened instanceof LocalRun ? opened : undefined;
+      const place = await connectorPlace(
+        resolved.root,
+        environment,
+        local === undefined || run === undefined
+          ? {}
+          : {
+              pluginRuns: (base) =>
+                localPluginRuns({
+                  run: local,
+                  open: run.open,
+                  base,
+                  env: environment,
+                  // Each call of a plugin's tool on the step, with what it did outside (part 7).
+                  onToolCall: (ref, call) =>
+                    local.notePluginToolCall({
+                      node: ref.step,
+                      attempt: ref.attempt,
+                      plugin: call.plugin,
+                      tool: call.tool,
+                      ok: call.ok,
+                      ...(call.code === undefined ? {} : { code: call.code }),
+                      durationMs: call.durationMs,
+                      effects: call.effects,
+                      readOnly: call.readOnly,
+                      ...(call.result === undefined ? {} : { result: call.result }),
+                    }),
+                }),
+            },
+      );
       const gateway = new ConnectorGateway({
         source: place.source,
         scope: place.scope,
-        ...(opened === undefined
-          ? {}
-          : {
-              run: {
-                id: opened.runId,
-                steps: async () => {
-                  const { spec } = await opened.pinnedPipeline();
-                  return spec.nodes.map((n) => ({
-                    slug: n.slug,
-                    refs: connectorsOfStep(spec, n.slug, registry),
-                  }));
-                },
-                open: async () => {
-                  const [{ spec }, state] = await Promise.all([
-                    opened.pinnedPipeline(),
-                    opened.state(),
-                  ]);
-                  return openAgentSteps(spec, state.nodes, registry).map((slug) => ({
-                    slug,
-                    attempt: state.nodes[slug]?.attempt ?? 0,
-                  }));
-                },
-              },
-            }),
-        granted: async () =>
-          (await place.source.list(place.scope, { signal: AbortSignal.timeout(30_000) }))
-            .filter((c) => c.facts.grant !== undefined)
-            .map((c) => c.id),
+        ...(run === undefined ? {} : { run }),
         journalDir: join(place.home.folder, "connector-calls"),
+        // The project's own rules too: a tool's answer (a CI log) may hold what the project keeps secret.
+        ...("historyRedact" in host
+          ? {
+              redact: (text: string) =>
+                (host as { historyRedact(t: string): string }).historyRedact(text),
+            }
+          : {}),
       });
       const tools = await gateway.tools(AbortSignal.timeout(30_000));
-      return { gateway, tools };
+      return {
+        gateway,
+        tools,
+        changes: {
+          on: (fn) => gateway.onToolsChanged(fn),
+          tools: () => gateway.tools(AbortSignal.timeout(30_000)),
+        },
+      };
     } catch (error) {
       env.err(
         `kodel: the connectors are not served: ${plain(error instanceof Error ? error.message : String(error))}\n`,
@@ -1379,9 +1593,16 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       ...(runLink === undefined ? {} : { runLink }),
       agentDecisions: settings.agentDecisions,
     });
+    // The kinds of steps and checks of the plugins given to the project, and the calls of their code (part 7).
+    const pluginSteps = await loadPluginSteps({
+      root: resolved.root,
+      env: env.environment ?? process.env,
+      onProblem: (message) => env.err(`kodel: ${plain(message)}\n`),
+    }).catch(() => undefined);
     const local = new LocalPipelineHost({
       root: resolved.root,
       storeRoot: resolved.dataDir,
+      ...(pluginSteps === undefined ? {} : { pluginSteps }),
       // The node's proposals of plugins (TASK-YX58), named by the project the node registered at this root.
       proposePlugin: async (ask) => {
         const base = resolveBase(env.environment ?? process.env);
@@ -1400,6 +1621,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       servedTools: only,
       ...(input.waitHint === false ? { agentHints: { wait: false } } : {}),
       build: BUILD,
+      // stderr: stdout is the protocol. The agent's log keeps it, where a person looks for what went wrong.
+      warn: (line) => env.err(`kodel: ${plain(line)}\n`),
       // A read-only server writes nothing: no timer that copies the agent's log, and no engine
       // step is started from it. A server that serves no agent working a run (`kodel web --mcp`)
       // decides like a person at a terminal: it starts no engine step and copies no log.
@@ -1578,16 +1801,37 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       });
     }
     const { openTasksForTui, tuiTaskOptions } = await import("./tui/tasks-open");
+    // One task service for the build of the project: the node's serve loop and inbox take the same one.
+    const { sharedTaskService } = await import("./node/shared-tasks");
+    const openTasks = () =>
+      sharedTaskService(scope, { storeRoot: dataDir, root, env: env.environment ?? process.env });
     const taskReaders = tuiTaskOptions(
-      await openTasksForTui(dataDir, undefined, env.environment ?? process.env),
+      await openTasksForTui(dataDir, openTasks, env.environment ?? process.env),
     );
     let api = projectApi(h, root, tools, asker, taskReaders, scope.cancelPorts);
+    // The views plugins add to a run's card (plugin api part 10): the pull requests the GitHub plugin's tools opened.
+    api.runViews = async (runId) => {
+      const { loadPluginSteps, runPluginViews } = await import("@kodel-ai/local");
+      const run = await h.open(runId);
+      if (run === undefined) return [];
+      const environment = env.environment ?? process.env;
+      const [journal, pinned, steps] = await Promise.all([
+        run.journal(),
+        run.pinnedPipeline().catch(() => undefined),
+        loadPluginSteps({ root, env: environment }),
+      ]);
+      return runPluginViews({
+        root,
+        base: opts.base,
+        env: environment,
+        manifests: steps?.manifests ?? [],
+        kinds: (pinned?.spec.nodes ?? []).map((n) => n.kind),
+        journal,
+      });
+    };
     // Start and Stop agent: through the same functions as the terminal's `s`; no key is read.
     const { webActing } = await import("./web/acting");
-    const opened = await openTaskService({
-      storeRoot: dataDir,
-      env: env.environment ?? process.env,
-    }).catch(() => undefined);
+    const opened = await openTasks().catch(() => undefined);
     let launcher: ReturnType<typeof scope.openWorkerLauncher> | undefined;
     api = {
       ...api,
@@ -1651,6 +1895,74 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           return { status: "refused", code: "unknown_run", reason: "There is no such run." };
         return stopRunAfterStep(run, source === undefined ? {} : { source });
       },
+      // An intervention in an agent step: the same engine calls as `kodel run intervene` (TASK-S8RK).
+      interveneRun: async (runId, ask, options) => {
+        const run = await h.open(runId).catch(() => undefined);
+        if (!run)
+          return { status: "refused", code: "unknown_run", reason: "There is no such run." };
+        if (options.check === true) return interveneCheck(run, await run.state(), ask);
+        return interveneRun(
+          run,
+          ask,
+          options.source === undefined ? {} : { source: options.source },
+        );
+      },
+      // Override a check at a pause or a gate (TASK-S8RK): the same engine call as `kodel run override`.
+      overrideCheck: async (runId, ask) => {
+        const run = await h.open(runId).catch(() => undefined);
+        return run === undefined ? undefined : checkOverride(run, ask);
+      },
+      override: async (runId, check, reason, source, expect) => {
+        const run = await h.open(runId).catch(() => undefined);
+        if (!run)
+          return { status: "refused", code: "unknown_run", reason: "There is no such run." };
+        return overrideCheckOf(run, check, reason, source, expect);
+      },
+      // A re-run at a gate: the same engine call as `kodel gate rerun` (TASK-S8RK, step 3). It goes on in this process.
+      checkRerun: async (runId, ask) => {
+        const run = await h.open(runId).catch(() => undefined);
+        if (!run) return { ok: false, code: "UNKNOWN_RUN", message: "There is no such run." };
+        const found = await run.checkRerun(ask).catch((error: unknown) => ({
+          ok: false as const,
+          error: asKodelError(error),
+        }));
+        return found.ok
+          ? found
+          : { ok: false, code: found.error.code, message: found.error.message };
+      },
+      rerun: async (runId, ask, source) => {
+        const run = await h.open(runId).catch(() => undefined);
+        if (!run) return { ok: false, code: "UNKNOWN_RUN", message: "There is no such run." };
+        const done = await run
+          .rerun({ ...ask, ...(source === undefined ? {} : { source }) })
+          .catch((error: unknown) => ({ ok: false as const, error: asKodelError(error) }));
+        return done.ok
+          ? { ok: true, gate: ask.node }
+          : { ok: false, code: done.error.code, message: done.error.message };
+      },
+      // Skip a step at a pause (TASK-S8RK): the same engine call as `kodel run skip`.
+      skipCheck: async (runId, ask) => {
+        const run = await h.open(runId).catch(() => undefined);
+        return run === undefined ? undefined : checkSkip(run, ask);
+      },
+      skip: async (runId, node, reason, source) => {
+        const run = await h.open(runId).catch(() => undefined);
+        if (!run)
+          return { status: "refused", code: "unknown_run", reason: "There is no such run." };
+        const { warning: _warning, ...view } = await skipStep(run, node, reason, source);
+        return view;
+      },
+      // Mark a step to be skipped on its next entry, or lift the mark (step 6): as `kodel run skip --mark | --clear`.
+      skipMarkCheck: async (runId, node) => {
+        const run = await h.open(runId).catch(() => undefined);
+        return run === undefined ? undefined : checkSkipMark(run, node);
+      },
+      skipMark: async (runId, node, change, source) => {
+        const run = await h.open(runId).catch(() => undefined);
+        if (!run)
+          return { status: "refused", code: "unknown_run", reason: "There is no such run." };
+        return markSkipStep(run, node, change, source);
+      },
     };
     // A run made without a task, tied to one afterwards: the same engine call as `kodel run link` (TS5).
     if (opened !== undefined) {
@@ -1707,6 +2019,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     if ((env.platform ?? process.platform) !== "win32") {
       const { webAgent } = await import("./web/agent");
       const { adapterSessions, loadRunFeed, openRunFeedStream } = await import("./web/run-feed");
+      const { readCheckOutput } = await import("./check-items");
       const { runAgentsOver } = await import("./agent-exited");
       const { loadSessions } = await import("./tui/load");
       const environment = env.environment ?? process.env;
@@ -1754,11 +2067,38 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
               ...(ready.ask === undefined ? {} : { ask: ready.ask.bind(ready) }),
               withWorkerStartLock: (fn) => h.withWorkerStartLock(fn),
               root,
+              // The turn the message begins is recorded with the files before and after it (TASK-S8RK).
+              ...(adapter.subscribe === undefined
+                ? {}
+                : {
+                    turn: async (input) => {
+                      const run = await h.open(input.runId);
+                      const subscribe = adapter.subscribe?.bind(adapter);
+                      if (run === undefined || subscribe === undefined) return undefined;
+                      const { openGateTurn } = await import("./gate-turn");
+                      return openGateTurn(
+                        {
+                          subscribe: (id, from) => subscribe(id, { from }),
+                          latest: async (id) => (await ready.statuses([id])).get(id)?.id,
+                          onError: (error) =>
+                            process.stderr.write(
+                              `kodel: the agent's turn at a gate of run ${input.runId} was not recorded: ${error instanceof Error ? error.message : String(error)}\n`,
+                            ),
+                        },
+                        run,
+                        input,
+                      );
+                    },
+                  }),
             },
             { runId, question, via },
           );
         },
         runFeed: async (runId) => (await loadRunFeed(feedDeps, runId))?.answer,
+        checkOutput: async (runId, node, attempt, index) => {
+          const run = await h.open(runId).catch(() => undefined);
+          return run ? readCheckOutput(run, node, attempt, index) : undefined;
+        },
         runFeedEvents: (runId, from) => openRunFeedStream(feedDeps, runId, from),
       };
     }
@@ -1963,18 +2303,19 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       const gateway = new ConnectorGateway({
         source: manager.source,
         scope: manager.scope,
-        granted: async () =>
-          (await manager.source.list(manager.scope, { signal: AbortSignal.timeout(30_000) }))
-            .filter((c) => c.facts.grant !== undefined)
-            .map((c) => c.id),
         journalDir: join(base, "connectors", "calls", "manager"),
         ...(input.session === undefined ? {} : { session: input.session }),
       });
-      connectors = { gateway, tools: await gateway.tools(AbortSignal.timeout(30_000)) };
+      const changes = {
+        on: (fn: () => void) => gateway.onToolsChanged(fn),
+        tools: () => gateway.tools(AbortSignal.timeout(30_000)),
+      };
+      connectors = { gateway, tools: await gateway.tools(AbortSignal.timeout(30_000)), changes };
       const kept = connectors;
       connectorsNow = async () => ({
         gateway,
         tools: await gateway.tools(AbortSignal.timeout(30_000)).catch(() => kept.tools),
+        changes,
       });
     } catch (error) {
       env.err(
@@ -2022,6 +2363,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             ...(input.session === undefined ? {} : { session: input.session }),
           },
         }),
+      // Read and proposed here; only the node's own process writes a setting (TASK-9W9E).
+      settings: (await import("./settings-node")).nodeSettingsService({ base }),
     };
   }
 
@@ -2052,6 +2395,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       ...(testSleepS === undefined ? {} : { testSleepS }),
       refusal,
       session: () => (own?.ok ? own.session.id : undefined),
+      conversation: () => (own?.ok ? own.session.chain[own.session.chain.length - 1] : undefined),
       // The holder above this server keeps the card in its feed; it is reached on its socket, as `kodel agent` does.
       showCard: async (card) => {
         const why = refusal();
@@ -2671,8 +3015,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           root,
           worktreesDir,
           preflight: async () => {
-            const launcher = await scope.openWorkerLauncher();
-            const found = await (await scope.host()).list();
+            const [launcher, found] = await Promise.all([
+              scope.openWorkerLauncher(),
+              scope.host().then((host) => host.list()),
+            ]);
             const problem = firstProblem(found.problems);
             return await launcher.preflight({
               dialog: config.decisions.dialog,
@@ -2822,7 +3168,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           void appendAudit(`${new Date().toISOString()} ${plain(line)}`);
         };
         const started = Date.now();
-        const build = `${BUILD.version}+${BUILD.commit}`;
+        const build = BUILD_TEXT;
         let url = "";
         // The host and its executor in this process: the queue shares the executor's places out to the projects,
         // and every start and stop of an agent of a project goes through the executor.
@@ -2939,6 +3285,39 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 }),
               });
             }
+            // The node's copy of the plugin catalog (TASK-Y5R7): downloaded now and every 6 hours. After each download
+            // the plugins of the catalog are looked at for a newer version: one is offered, never put in place.
+            const { CatalogStore, NodeCatalog, checkInstalledUpdates } = await import(
+              "@kodel-ai/local"
+            );
+            const { nodeCatalogApi } = await import("./web/catalog");
+            const nodeCatalog = new NodeCatalog(
+              new CatalogStore({ base, environment }),
+              async (view) => {
+                if (view.index === undefined) return;
+                const found = await checkInstalledUpdates(base, {
+                  index: view.index,
+                  kodel: BUILD.version,
+                });
+                for (const r of found) {
+                  if (r.offered !== undefined) {
+                    process.stderr.write(
+                      `kodel: plugin ${r.plugin} ${r.offered} is in the catalog: update it in Plugins › Installed\n`,
+                    );
+                  } else if (r.error !== undefined) {
+                    process.stderr.write(
+                      `kodel: plugin ${r.plugin}: no update looked for (${plain(r.error)})\n`,
+                    );
+                  }
+                }
+              },
+            );
+            nodeCatalog.start();
+            const catalogApi = nodeCatalogApi({
+              catalog: nodeCatalog,
+              kodel: BUILD.version,
+              base,
+            });
             const { agentsAtWorkOf, createNodeAdmin } = await import("./node/project-admin");
             /** The agents of a project at work, as `kodel agent ls` lists them: a delete of its files waits for none. */
             const agentsAtWork = async (root: string) =>
@@ -2954,9 +3333,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                       },
                     }).list(),
                   );
-            const { createReadiness } = await import("./node/readiness");
+            const { boundRemote, createReadiness } = await import("./node/readiness");
             const { nodePlugins, refreshWithheldVariables } = await import("./web/plugins");
             const { nodeConnectors } = await import("./web/connectors");
+            const { nodeInstalled } = await import("./web/installed");
             // The node withholds the variables of trusted plugins from every agent it starts (TASK-PC62).
             await refreshWithheldVariables(base, environment);
             const { createGitHubAccount, githubClientId } = await import("./node/github");
@@ -2969,6 +3349,17 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             });
             // A token renewed before it expires is redacted from then on, like the one it replaces.
             (await import("@kodel-ai/local")).onGitHubTokenRenewed(() =>
+              refreshWithheldVariables(base, environment),
+            );
+            // GitHub refusing the sign-in is logged once, when it is found: it is then kept, and nothing asks again (F26).
+            {
+              const { onGitHubSignInRefused, githubRefusedLine } = await import("@kodel-ai/local");
+              onGitHubSignInRefused((why) =>
+                io.out(`${new Date().toISOString()} ${plain(githubRefusedLine(why))}\n`),
+              );
+            }
+            // And so is a plugin's secret or token written by a process of a plugin of api 2 (a renewal).
+            (await import("@kodel-ai/local")).onPluginAuthChanged(() =>
               refreshWithheldVariables(base, environment),
             );
             let selfUpdate: import("./node/self-update").SelfUpdate | undefined;
@@ -3079,6 +3470,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 platform,
                 environment,
                 projects: () => readinessProjects(base),
+                remoteOf: (root) => boundRemote(root, { ...environment, KODEL_STATE_DIR: base }),
                 voice: async () => {
                   const r = await voice.settings();
                   const { voiceReadiness } = await import("./voice/node-voice");
@@ -3092,9 +3484,42 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                   (await readRegistry(base).catch(() => undefined))?.projects.find(
                     (p) => p.id === id,
                   )?.path,
+                kodel: BUILD.version,
               }),
               voice,
               talks,
+              // The settings of the node and its projects (TASK-9W9E): this process is the one that writes them.
+              settings: (await import("./settings-node")).nodeSettingsService({
+                base,
+                voice,
+                mcpFlag: opts.mcp === true,
+                github: async () => await github.view(),
+                secretsChanged: async () =>
+                  (await import("./web/plugins")).refreshWithheldVariables(base, environment),
+              }),
+              // The window's sign-in of an engine for the sandbox (TASK-8K3T).
+              engineSignIn: (await import("./node/engine-sign-in")).engineSignIn({
+                base,
+                env: environment,
+                secretsChanged: () => refreshWithheldVariables(base, environment),
+              }),
+              // The node's sandbox, its registry sign-ins and the workspace setups (TASK-8K3T).
+              sandbox: (await import("./web/sandbox")).nodeSandbox({
+                base,
+                env: environment,
+                secretsChanged: () => refreshWithheldVariables(base, environment),
+              }),
+              installed: nodeInstalled({
+                base,
+                env: environment,
+                kodel: BUILD.version,
+                catalog: async () => (await nodeCatalog.store.read()).index,
+                rootOf: async (id) =>
+                  (await readRegistry(base).catch(() => undefined))?.projects.find(
+                    (p) => p.id === id,
+                  )?.path,
+                changed: () => refreshWithheldVariables(base, environment),
+              }),
               connectors: nodeConnectors({
                 base,
                 env: environment,
@@ -3109,10 +3534,16 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 type Shared = Awaited<ReturnType<typeof managerNodeDeps>>;
                 let shared: Promise<Shared> | undefined;
                 const deps = (): Promise<Shared> =>
-                  (shared ??= managerNodeDeps({ base, environment }).catch((error: unknown) => {
-                    shared = undefined;
-                    throw error;
-                  }));
+                  (shared ??= managerNodeDeps({ base, environment })
+                    .then((made) => ({
+                      ...made,
+                      tasksChanged: (project: { id: string }) =>
+                        webs.get(project.id)?.tasksChanged?.(),
+                    }))
+                    .catch((error: unknown) => {
+                      shared = undefined;
+                      throw error;
+                    }));
                 return {
                   serverFor: async (token) => {
                     const { createManagerNodeServer } = await import("./manager-node-server");
@@ -3188,6 +3619,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 voice: () => voice,
                 talks: () => talks,
                 pluginDev: () => pluginDev,
+                catalog: () => catalogApi,
                 // The add and the remove are refused until the node is made (`adminOnceReady`).
                 settle: (id, want) =>
                   node()?.settle(id, want) ??
@@ -4000,6 +4432,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         pause:
           env.betweenLooks ?? (() => new Promise<void>((resolve) => setTimeout(resolve, pollMs))),
         ...(env.onWatching === undefined ? {} : { onWatching: env.onWatching }),
+        interventionWaits: opts.json !== true,
       });
       env.out(
         opts.json === true
@@ -4083,11 +4516,27 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
 
   program
     .command("gate <decision> <run>")
-    .description("Approve or reject the human step a run is waiting at")
+    .description(
+      "Approve or reject the human step a run is waiting at, or run results again there (rerun)",
+    )
     .option("--node <slug>", "the step, if more than one is waiting")
     .option(
+      "--attempt <n>",
+      "the attempt of the step you were shown: refused if the step waits at another one",
+    )
+    .option(
+      "--check <id>",
+      "rerun: a check of a step to run again, as <step>/<kind>#<n>; repeat for more",
+      (value: string, previous: string[] = []) => [...previous, value],
+    )
+    .option(
+      "--step <slug>",
+      "rerun: a command step to run again; repeat for more",
+      (value: string, previous: string[] = []) => [...previous, value],
+    )
+    .option(
       "--reason <text>",
-      "why (required when rejecting, unless comments were recorded at the step)",
+      "why (required when rejecting, unless comments were recorded at the step, and when approving with outdated checks)",
     )
     .option(
       "--with-comments",
@@ -4104,15 +4553,31 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         runId: string,
         opts: {
           node?: string;
+          attempt?: string;
           reason?: string;
           ignorePendingChange?: boolean;
           withComments?: boolean;
           dropComments?: boolean;
+          check?: string[];
+          step?: string[];
         },
       ) => {
         requireHuman();
+        const attempt = opts.attempt === undefined ? undefined : Number(opts.attempt);
+        if (attempt !== undefined && (!Number.isInteger(attempt) || attempt < 1)) {
+          throw new UserError(`--attempt is a number from 1, not "${plain(opts.attempt ?? "")}"`);
+        }
+        if (decision === "rerun") {
+          await gateRerun(runId, opts);
+          return;
+        }
         if (decision !== "approve" && decision !== "reject") {
-          throw new UserError(`the decision is "approve" or "reject", not "${decision}"`);
+          throw new UserError(
+            `the decision is "approve", "reject" or "rerun", not "${plain(decision)}"`,
+          );
+        }
+        if (opts.check !== undefined || opts.step !== undefined) {
+          throw new UserError("--check and --step are for `kodel gate rerun`");
         }
         if (opts.withComments && opts.dropComments) {
           throw new UserError("--with-comments and --drop-comments do not go together");
@@ -4128,7 +4593,12 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           prepareGateDecision(run, {
             decision,
             ...(opts.node === undefined ? {} : { node: opts.node }),
+            ...(attempt === undefined ? {} : { expectAttempt: attempt }),
             ...(opts.reason === undefined ? {} : { reason: opts.reason }),
+            // An approval past outdated results takes its reason from --reason (TASK-S8RK).
+            ...(opts.reason === undefined || decision !== "approve"
+              ? {}
+              : { outdatedReason: opts.reason }),
             ...(opts.ignorePendingChange === undefined
               ? {}
               : { ignorePendingChange: opts.ignorePendingChange }),
@@ -4162,7 +4632,9 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           }
         });
         for (const question of prepared.questions) await mustConfirm(question);
-        failIfRefused(await refusing(() => commitGateDecision(run, prepared, opts.reason)));
+        failIfRefused(
+          await refusing(() => commitGateDecision(run, prepared, opts.reason, { source: BY_CLI })),
+        );
         const node = prepared.node;
         // What the decision led into is in the decided node's branch (a rejection sends the branch
         // back, an approval goes on in it or into the join): a sibling branch is not waited for,
@@ -4312,6 +4784,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           question: visit.question.id,
           ...(reply === undefined ? {} : { reply }),
           answers,
+          source: BY_CLI,
         });
         failIfRefused(decision);
         env.out("Answer sent. The agent goes on from it.\n");
@@ -4341,7 +4814,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         }),
       );
       await mustConfirm(prepared.question);
-      const resumed = await commitResume(run, prepared);
+      const resumed = await commitResume(run, prepared, { source: BY_CLI });
       failIfRefused(resumed);
       // The session of an engine step whose outcome was unknown could not be judged: the person is told.
       if (resumed.warning !== undefined) env.err(`kodel: ${plain(resumed.warning)}\n`);
@@ -4396,7 +4869,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       const run = await openRun(await host(), runId);
       await warnIfForeign(run);
       await mustConfirm(`Accept the state of run ${runId} as it is now?`);
-      failIfRefused(await run.acknowledge(opts.note));
+      failIfRefused(await run.acknowledge(opts.note, BY_CLI));
       env.out(`${runId}: accepted\n`);
     });
 
@@ -4745,7 +5218,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
   // ── run cancel (NE3N) ───────────────────────────────────────────────────────
 
   const runGroup = withPlural(program.command("run")).description(
-    "A run as a whole (stop holds one after its current step, cancel ends one that will not go on, link ties one to a task)",
+    "A run as a whole (stop holds one after its current step, override waives a check, skip passes a step at a pause, cancel ends one that will not go on, intervene sets a step's instruction aside, link ties one to a task)",
   );
 
   runGroup
@@ -4773,7 +5246,170 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       await mustConfirm(
         `Stop run ${plain(runId)}${named} after its current step? The agent finishes the step it is on and stops; a gate or a pause that waits stays. kodel resume ${plain(runId)} lets it go on.`,
       );
-      await said(await stopRunAfterStep(run));
+      await said(await stopRunAfterStep(run, { source: BY_CLI }));
+    });
+
+  runGroup
+    .command("intervene <run>")
+    .description(
+      "Intervene in an agent step when its instruction forbids what you ask: the agent does it outside the step and goes back to the step when you end it (--end); a person's command",
+    )
+    .option("--node <slug>", "the step, when several are active")
+    .option("--reason <text>", "what the agent is to do outside the step")
+    .option("--end", "end the open intervention: the agent goes back to its step")
+    .action(async (runId: string, opts: { node?: string; reason?: string; end?: boolean }) => {
+      requireHuman();
+      if (opts.end === true && opts.reason !== undefined) {
+        throw new UserError("--end takes no --reason");
+      }
+      if (opts.end !== true && opts.reason === undefined) {
+        throw new UserError('say what the agent is to do outside the step: --reason "..."');
+      }
+      const run = await openRun(await host(), runId);
+      const ask =
+        opts.end === true
+          ? { end: true as const, ...(opts.node === undefined ? {} : { node: opts.node }) }
+          : { reason: opts.reason ?? "", ...(opts.node === undefined ? {} : { node: opts.node }) };
+      const said = (view: Awaited<ReturnType<typeof interveneRun>>): void => {
+        if (view.status === "refused") {
+          throw new UserError(`run ${plain(runId)}: ${plain(view.reason)} (${plain(view.code)})`);
+        }
+        const where = `"${plain(view.node)}" (attempt ${view.attempt})`;
+        env.out(
+          view.status === "already"
+            ? `${runId}: this intervention is already open on ${where}\n`
+            : view.status === "started"
+              ? `${runId}: intervening in ${where}; the agent works on what you asked. kodel run intervene ${plain(runId)} --end gives it the step back.\n`
+              : `${runId}: the intervention on ${where} ended; the agent goes back to its step.\n`,
+        );
+      };
+      const seen = await interveneCheck(run, await run.state(), ask);
+      if (seen.status === "refused" || seen.status === "already") return said(seen);
+      await mustConfirm(
+        seen.status === "started"
+          ? `Intervene in step "${plain(seen.node)}" of run ${plain(runId)}? Its instruction is set aside: the agent does what you asked, outside the step, until you end the intervention. The engine still checks the step when it is handed in.`
+          : `End the intervention on "${plain(seen.node)}" of run ${plain(runId)}? The agent goes back to the step's instruction; what it changed stays in the files.`,
+      );
+      said(await interveneRun(run, ask, { source: BY_CLI }));
+    });
+
+  runGroup
+    .command("skip <run>")
+    .description(
+      "Skip a step at a pause, or mark one to be skipped when the run comes to it (--mark; --clear lifts the mark): it closes as skipped and the run goes on by its edge without a condition (a person's command)",
+    )
+    .requiredOption(
+      "--node <slug>",
+      "the step to skip: the one the pause names, or with --mark any step that has not started",
+    )
+    .option("--reason <text>", "why the step is skipped (kept in the run's history)")
+    .option("--mark", "skip the step when the run next comes to it, not now (once)")
+    .option("--clear", "lift a mark set with --mark")
+    .action(
+      async (
+        runId: string,
+        opts: { node: string; reason?: string; mark?: boolean; clear?: boolean },
+      ) => {
+        requireHuman();
+        if (opts.mark === true && opts.clear === true) {
+          throw new UserError("--mark and --clear do not go together");
+        }
+        if (opts.clear !== true && (opts.reason === undefined || opts.reason.trim() === "")) {
+          throw new UserError("say why the step is skipped (--reason <text>)");
+        }
+        const reason = opts.reason ?? "";
+        const run = await openRun(await host(), runId);
+        const seenRun = await run.state();
+        const namedRun = seenRun.slug === undefined ? "" : ` (${plain(seenRun.slug)})`;
+        if (opts.clear === true) {
+          if (!(seenRun.skipMarks ?? []).some((m) => m.node === opts.node)) {
+            env.out(`${runId}: "${plain(opts.node)}" is not marked to skip\n`);
+            return;
+          }
+          await mustConfirm(
+            `Lift the mark to skip "${plain(opts.node)}" in run ${plain(runId)}${namedRun}? The step will run when the run comes to it.`,
+          );
+          const cleared = await markSkipStep(run, opts.node, { clear: true }, BY_CLI);
+          if (cleared.status === "refused") {
+            throw new UserError(
+              `run ${plain(runId)}: ${plain(cleared.reason)} (${plain(cleared.code)})`,
+            );
+          }
+          env.out(`${runId}: "${plain(opts.node)}" will run\n`);
+          return;
+        }
+        if (opts.mark === true) {
+          const marking = await checkSkipMark(run, opts.node);
+          if (!marking.ok) {
+            throw new UserError(
+              `run ${plain(runId)}: ${plain(marking.error.message)} (${plain(marking.error.code)})`,
+            );
+          }
+          if (marking.already) {
+            env.out(`${runId}: "${plain(opts.node)}" is marked to skip already\n`);
+            return;
+          }
+          const lines = dependentLines(marking).map(plain);
+          await mustConfirm(
+            `Skip "${plain(opts.node)}" when run ${plain(runId)}${namedRun} comes to it? It will not start: it closes as skipped and the run goes to "${plain(marking.next)}"; once, and kept in the run's history.${lines.length === 0 ? "" : `\n${lines.join("\n")}`}`,
+          );
+          const marked = await markSkipStep(run, opts.node, { mark: reason }, BY_CLI);
+          if (marked.status === "refused") {
+            throw new UserError(
+              `run ${plain(runId)}: ${plain(marked.reason)} (${plain(marked.code)})`,
+            );
+          }
+          env.out(`${runId}: "${plain(opts.node)}" will be skipped when the run comes to it\n`);
+          return;
+        }
+        const check = await checkSkip(run, { node: opts.node });
+        if (!check.ok) {
+          throw new UserError(
+            `run ${plain(runId)}: ${plain(check.error.message)} (${plain(check.error.code)})`,
+          );
+        }
+        const lines = dependentLines(check).map(plain);
+        await mustConfirm(
+          `Skip "${plain(opts.node)}" in run ${plain(runId)}${namedRun}? It closes as skipped and the run goes on by its edge; this is kept in the run's history.${lines.length === 0 ? "" : `\n${lines.join("\n")}`}`,
+        );
+        const result = await skipStep(run, opts.node, reason, BY_CLI);
+        if (result.status === "refused") {
+          throw new UserError(
+            `run ${plain(runId)}: ${plain(result.reason)} (${plain(result.code)})`,
+          );
+        }
+        env.out(`${runId}: skipped "${plain(opts.node)}"; ${describeRun(await run.state())}\n`);
+        if (result.warning !== undefined) env.out(`warning: ${plain(result.warning)}\n`);
+      },
+    );
+
+  runGroup
+    .command("override <run>")
+    .description(
+      "Override a check (a person's command): at a pause the step goes on as if it passed and the run goes by its other checks; at a gate an approval no longer counts its result as outdated",
+    )
+    .requiredOption("--check <check_id>", "the check, by its id (<step>/<kind>#<n>)")
+    .requiredOption("--reason <text>", "why the check is overridden (kept in the run's history)")
+    .action(async (runId: string, opts: { check: string; reason: string }) => {
+      requireHuman();
+      const run = await openRun(await host(), runId);
+      const found = await checkOverride(run, { check: opts.check });
+      if (!found.ok) {
+        throw new UserError(
+          `run ${plain(runId)}: ${plain(found.error.message)} (${plain(found.error.code)})`,
+        );
+      }
+      const seen = await run.state();
+      const named = seen.slug === undefined ? "" : ` (${plain(seen.slug)})`;
+      await mustConfirm(
+        `Override ${plain(opts.check)} in run ${plain(runId)}${named} at the ${found.at}? ${plain(overrideLine(found))} This is kept in the run's history and shown at the final approval.`,
+      );
+      // Of what the person confirmed: a run that moved on while they read is refused, not overridden unseen.
+      const result = await overrideCheckOf(run, opts.check, opts.reason, BY_CLI, found.pin);
+      if (result.status === "refused") {
+        throw new UserError(`run ${plain(runId)}: ${plain(result.reason)} (${plain(result.code)})`);
+      }
+      env.out(`${runId}: overrode ${plain(opts.check)}; ${describeRun(await run.state())}\n`);
     });
 
   runGroup
@@ -4804,7 +5440,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       await mustConfirm(
         `Link run ${plain(runId)}${named} to task ${plain(typed)}? From now on its history and reports go by the task, and the task lists the run; a run belongs to one task, so this is not undone.`,
       );
-      const out = await run.linkTask(typed, { by: "person" });
+      const out = await run.linkTask(typed, { by: "person", source: BY_CLI });
       if (!out.decision.ok) {
         throw new UserError(`${out.decision.error.code}: ${plain(out.decision.error.message)}`);
       }
@@ -4837,7 +5473,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           ? "its task, branch and worktree stay as they are"
           : `task ${plain(seen.taskKey)} stays open, and the branch and worktree stay`;
       await mustConfirm(`Cancel run ${plain(runId)}${named}? It ends for good; ${keeps}.`);
-      const answer = await cancelRun(await cancelPorts(), { runId, reason: opts.reason });
+      const answer = await cancelRun(await cancelPorts(), {
+        runId,
+        reason: opts.reason,
+        source: BY_CLI,
+      });
       if (!answer.ok) {
         throw new UserError(`${answer.error.code}: ${plain(answer.error.message)}`);
       }
@@ -5012,12 +5652,14 @@ Examples:
   registerPluginCommands(program, {
     out: env.out,
     environment: env.environment ?? {},
+    cwd: env.cwd,
     root: async () => (await project()).root,
     fail: (message: string): never => {
       throw new UserError(message);
     },
     requireHuman,
     mustConfirm,
+    confirm: (question: string) => env.confirm(question),
     ...(env.readStdin ? { readStdin: env.readStdin } : {}),
     ...(env.readSecretLine ? { readSecretLine: env.readSecretLine } : {}),
   });
@@ -5237,10 +5879,10 @@ Examples:
         );
         where =
           chosen === undefined
-            ? "no workspace template"
-            : `workspace template ${plain(chosen.slug)}${chosen.post_setup.length > 0 ? ` (post_setup: ${chosen.post_setup.length} command(s))` : ""}${chosen.layer?.mode === undefined ? "" : `, sandbox ${chosen.layer.mode}`}${chosen.layer?.docker?.image === undefined ? "" : `, image ${plain(chosen.layer.docker.image)}`}`;
+            ? "no workspace setup"
+            : `workspace setup ${plain(chosen.slug)}${chosen.post_setup.length > 0 ? ` (after the clone: ${chosen.post_setup.length} command(s))` : ""}, sandbox ${chosen.mode}${chosen.mode === "docker" && chosen.pinned.docker?.image !== undefined ? `, image ${plain(chosen.pinned.docker.image)}` : ""}`;
       } catch (error) {
-        where = `the workspace template cannot be chosen: ${plain(error instanceof Error ? error.message : String(error))}`;
+        where = `the workspace setup cannot be chosen: ${plain(error instanceof Error ? error.message : String(error))}`;
       }
       env.out(`${where}\n`);
       await mustConfirm(`Approve ${plain(shown.key)} as shown, so that kodel daemon may start it?`);

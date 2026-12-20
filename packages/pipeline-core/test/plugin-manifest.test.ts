@@ -3,7 +3,6 @@ import { KodelError } from "../src";
 import {
   canonicalConfig,
   changedParts,
-  checkApi,
   checkOptionsSchema,
   parseFrom,
   parseManifest,
@@ -70,10 +69,12 @@ describe("plugin manifest", () => {
   });
 
   test("pc62_unbuilt_surface_refused_naming_it", () => {
-    for (const surface of ["ui", "events"]) {
-      const issues = issuesOf(() => parseManifest(JSON.stringify({ ...tracker, [surface]: {} })));
-      expect(issues.some((i) => i.includes(`"${surface}" is not supported`))).toBe(true);
-    }
+    const issues = issuesOf(() => parseManifest(JSON.stringify({ ...tracker, events: {} })));
+    expect(issues.some((i) => i.includes('"events" is not supported'))).toBe(true);
+    // `ui` is a key of api 2 now: an api 1 manifest that uses it is told to say so.
+    expect(issuesOf(() => parseManifest(JSON.stringify({ ...tracker, ui: {} })))).toEqual([
+      'this manifest uses "api": 2 keys (ui): set "api": 2',
+    ]);
   });
 
   test("pc62_unknown_key_refused", () => {
@@ -97,14 +98,13 @@ describe("plugin manifest", () => {
   });
 
   test("pc62_api_outside_range_refused_with_both_versions", () => {
-    const m = parseManifest(JSON.stringify({ ...tracker, api: 2 }));
     try {
-      checkApi(m);
+      parseManifest(JSON.stringify({ ...tracker, api: 3 }));
       throw new Error("not refused");
     } catch (e) {
       expect((e as KodelError).code).toBe("PLUGIN_API_UNSUPPORTED");
-      expect((e as KodelError).message).toContain("api 2");
-      expect((e as KodelError).message).toContain("supports 1");
+      expect((e as KodelError).message).toContain("api 3");
+      expect((e as KodelError).message).toContain("supports 1-2");
     }
   });
 

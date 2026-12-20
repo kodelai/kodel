@@ -6,7 +6,7 @@
  * daemon's `trustStamp` (the `.json` files at the top of the trust folder) does not rebuild the project on a change.
  * Machine-local state with one codec; settings that cannot be read mean Autostart is off (fail closed).
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 
 export const AUTOSTART_SETTINGS_VERSION = 1;
 export const AUTOSTART_SIZE_MAX = 50;

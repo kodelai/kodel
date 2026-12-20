@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { z } from "zod";
+import { z } from "zod/v3";
 import {
   commonNodeShape,
   defaultRegistry,
@@ -110,8 +110,10 @@ describe("the generated reference", () => {
       }
     }
     const generic = [...Object.keys(topSchema.shape), ...Object.keys(commonNodeShape)];
+    // Stages and owners have a topic of their own (F2), to keep the spec small.
+    const spec = `${text("pipeline-spec")}\n${text("stages")}`;
     for (const field of [...generic, ...Object.keys(edgeSchema.shape), "checks"]) {
-      expect(text("pipeline-spec"), field).toContain(`\`${field}\``);
+      expect(spec, field).toContain(`\`${field}\``);
     }
     expect(text("checks")).toContain("`on_fail`");
   });
@@ -119,6 +121,7 @@ describe("the generated reference", () => {
   test("tNN_a_kind_registered_later_shows_up_with_no_change_to_the_docs", () => {
     const plugin = new Registry().registerCheck({
       kind: "coverage",
+      boundTo: "tree",
       shape: { floor: z.number().describe("The lowest coverage that passes.") },
     });
     const checks = docTopics(plugin).find((t) => t.topic === "checks")?.text ?? "";
@@ -130,6 +133,7 @@ describe("the generated reference", () => {
       allowsChecks: false,
       requiresRoutes: true,
       automaticFailures: true,
+      skippable: true,
       labels: () => ({ success: ["passed"], failure: ["failed"] }),
       begin: () => ({ needs: "engine", command: "true", expect: { exit: 0 } }),
     });
@@ -176,7 +180,11 @@ describe("the generated reference", () => {
   });
 
   test("tNN_a_type_the_docs_cannot_describe_stops_instead_of_vanishing", () => {
-    const odd = new Registry().registerCheck({ kind: "odd", shape: { x: z.date() } });
+    const odd = new Registry().registerCheck({
+      kind: "odd",
+      boundTo: "tree",
+      shape: { x: z.date() },
+    });
     expect(() => docTopics(odd)).toThrow("cannot describe");
   });
 

@@ -12,11 +12,20 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve, sep } from "node:path";
-import { KodelError, type WorkspaceRecord, type WorkspaceUser } from "@kodel-ai/pipeline-core";
+import {
+  KodelError,
+  type SetupStageState,
+  type WorkspaceRecord,
+  type WorkspaceUser,
+} from "@kodel-ai/pipeline-core";
+import { sandboxOf } from "@kodel-ai/pipeline-core/node";
 import { DEFAULT_WORKTREE, type WorktreeConfig } from "./config";
 import { git, readHead } from "./git";
+import { readRegistrySync } from "./node/registry-file";
+import { projectRemote, repositoryRewrite } from "./project-remote";
 import type { ProjectClones } from "./project-repositories";
 import { realPath } from "./real-path";
+import { prepareWorkspaceImage, pullImage, workspaceSandboxSettings } from "./sandbox";
 import { checkoutInSandbox, makeCloneWorkspace } from "./workspace-clones";
 import {
   createWorkspaceRecord,
@@ -26,6 +35,7 @@ import {
   updateWorkspaceRecord,
   workspaceOfFolder,
 } from "./workspace-records";
+import { markStage, plannedSetup, SetupLog, skipWaiting } from "./workspace-setup-log";
 import { type ChosenTemplate, runPostSetup } from "./workspace-templates";
 import { worktreesDirOf } from "./worktree-dir";
 
@@ -44,6 +54,10 @@ export interface Workdir {
   baseBranch?: string;
   /** The node's record of the folder (TASK-WS), when the provider keeps records. */
   workspace?: string;
+  /** The folder already holds work of an earlier run of the task, from `base` on: it counts as the new run's. */
+  earlierWork?: boolean;
+  /** The task's workspace held an earlier run's work that the base branch already holds: this folder is a new one. */
+  earlierMerged?: boolean;
 }
 
 /** Where a provider keeps the node's records of the folders it makes (TASK-WS). */
@@ -86,7 +100,23 @@ export interface WorkdirProvider {
 export interface TaskReuse {
   /** Whether a run that has not ended works in it. */
   busy(record: WorkspaceRecord): Promise<boolean>;
+  /**
+   * Whether the base branch, as the remote has it, already holds the commits of `head` since `base` (merged, squashed
+   * or not); `undefined` when that cannot be told. Read by the host, which knows the remote and its sign-in.
+   */
+  merged?(work: {
+    path: string;
+    base: string;
+    baseBranch: string;
+    head: string;
+    /** How long it may take: the start waits for it. */
+    timeoutMs: number;
+  }): Promise<boolean | undefined>;
 }
+
+/** A docker workspace prepares its image; any workspace runs its commands after the clone (TASK-8K3T). */
+const needsSetUp = (template: ChosenTemplate | undefined): boolean =>
+  template !== undefined && (template.post_setup.length > 0 || template.mode === "docker");
 
 class SetupFailed extends Error {
   constructor(
@@ -96,6 +126,9 @@ class SetupFailed extends Error {
     super(message);
   }
 }
+
+/** How long the start of a task's run waits, in all, to learn whether its earlier work was merged. */
+const MERGED_CHECK_MS = 30_000;
 
 /** A branch name as the catalog keeps it (`project-repositories.ts`). */
 const BASE_BRANCH = /^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$/;
@@ -199,11 +232,19 @@ export class GitWorktreeProvider implements WorkdirProvider {
       const inReused = reused === undefined ? undefined : await this.joined(reused, user);
       if (inReused !== undefined) return inReused;
     }
+    let merged: string | undefined;
     if (input.task !== undefined && input.reuse !== undefined) {
-      const reused = await this.ofTask(input.task, input.reuse, user);
-      if (reused !== undefined) return reused;
+      const found = await this.ofTask(input.task, input.reuse, user);
+      if (found.workdir !== undefined) return found.workdir;
+      merged = found.merged;
     }
-    return this.create(input.runId, user, input.task, input.template);
+    const made = await this.create(input.runId, user, input.task, input.template);
+    if (merged === undefined) return made;
+    return {
+      ...made,
+      note: made.note === undefined ? merged : `${merged} ${made.note}`,
+      earlierMerged: true,
+    };
   }
 
   /**
@@ -216,12 +257,16 @@ export class GitWorktreeProvider implements WorkdirProvider {
     task: string,
     reuse: TaskReuse,
     user: WorkspaceUser,
-  ): Promise<Workdir | undefined> {
-    if (this.records === undefined) return undefined;
+  ): Promise<{ workdir?: Workdir; merged?: string }> {
+    if (this.records === undefined) return {};
     const project = await realPath(this.root);
     const found = listWorkspaceRecords(this.records.stateBase, project)
       .filter((r) => r.task === task && r.status === "ready" && r.repos.length >= 1)
       .sort((a, b) => b.last_activity_at.localeCompare(a.last_activity_at));
+    let merged: string | undefined;
+    // One wait for the whole search: with the remote down, a task with many old workspaces does not wait for each.
+    const asksUntil = Date.now() + MERGED_CHECK_MS;
+    let ask = reuse.merged !== undefined;
     for (const record of found) {
       if (await reuse.busy(record)) continue;
       try {
@@ -231,19 +276,95 @@ export class GitWorktreeProvider implements WorkdirProvider {
       }
       const repo = record.repos[0];
       if (repo === undefined) continue;
+      const branch = repo.branch.replace(/^refs\/heads\//, "");
+      const head = await readHead(record.path);
+      // The run goes on with the work of the task's earlier runs: its changes count from where the workspace began,
+      // so what they did is this run's too (a `diff` check, the files at a gate), and the run says so.
+      const began = await this.workBegan(record.path, repo.base_commit, head);
+      const baseBranch = this.records.baseBranch;
+      // Unless that work is already in the base branch (its pull request was merged): going on with it would show it
+      // as this run's again, a change of nothing to approve. The run starts from the base in a new workspace.
+      const left = asksUntil - Date.now();
+      const isMerged =
+        ask &&
+        left > 0 &&
+        began !== undefined &&
+        !began.dirty &&
+        head !== undefined &&
+        baseBranch !== undefined &&
+        reuse.merged !== undefined
+          ? await reuse.merged({
+              path: record.path,
+              base: began.base,
+              baseBranch,
+              head,
+              timeoutMs: left,
+            })
+          : false;
+      // The remote could not tell: this workspace is reused as before, and no other is asked about.
+      if (isMerged === undefined) ask = false;
+      if (isMerged === true) {
+        merged ??= `the earlier run of task ${task} left its work on branch ${branch} (workspace ${record.id}), and ${baseBranch} already holds it (merged): this run does not go on with it and starts from ${baseBranch} in a new workspace.`;
+        continue;
+      }
       const taken = await joinWorkspace(this.records.stateBase, record.id, user, undefined, record);
       if (taken === undefined) continue;
-      const base = await readHead(record.path);
+      const base = began?.base ?? head;
       return {
-        path: record.path,
-        created: false,
-        branch: repo.branch.replace(/^refs\/heads\//, ""),
-        workspace: record.id,
-        note: `the run works in the workspace of task ${task} (${record.id}), on its branch`,
-        ...(base === undefined ? {} : { base }),
+        workdir: {
+          path: record.path,
+          created: false,
+          branch,
+          workspace: record.id,
+          note:
+            began === undefined
+              ? `the run works in the workspace of task ${task} (${record.id}), on its branch`
+              : `the run goes on with the work of an earlier run of task ${task}: it works in the task's workspace (${record.id}) on its branch ${branch}, which holds ${began.what} since ${began.base.slice(0, 12)}. That work is this run's too: the run's changes count from ${began.base.slice(0, 12)}, except what ${baseBranch ?? "the base branch"} already holds. Read it before you change anything.`,
+          ...(base === undefined ? {} : { base }),
+          ...(began === undefined || baseBranch === undefined ? {} : { baseBranch }),
+          ...(began === undefined ? {} : { earlierWork: true }),
+        },
       };
     }
-    return undefined;
+    return merged === undefined ? {} : { merged };
+  }
+
+  /**
+   * The work a task's workspace already holds: the commits on its branch since the commit it was made from, and the
+   * changes not committed. `undefined` when it holds none, or the commit it was made from is not under its head.
+   */
+  private async workBegan(
+    path: string,
+    base: string | undefined,
+    head: string | undefined,
+  ): Promise<{ base: string; what: string; dirty: boolean } | undefined> {
+    if (base === undefined || head === undefined || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(base))
+      return undefined;
+    const onIt = await git(["merge-base", "--is-ancestor", base, head], path).then(
+      () => true,
+      () => false,
+    );
+    if (!onIt) return undefined;
+    const commits =
+      base === head
+        ? 0
+        : Number(
+            (
+              await git(["rev-list", "--count", `${base}..${head}`], path).catch(() => ({
+                stdout: "0",
+              }))
+            ).stdout.trim(),
+          ) || 0;
+    const dirty = await git(["status", "--porcelain", "--untracked-files=normal"], path).then(
+      (r) => r.stdout.trim() !== "",
+      () => false,
+    );
+    if (commits === 0 && !dirty) return undefined;
+    const parts = [
+      ...(commits === 0 ? [] : [`${commits} commit${commits === 1 ? "" : "s"}`]),
+      ...(dirty ? ["changes not committed"] : []),
+    ];
+    return { base, what: parts.join(" and "), dirty };
   }
 
   /** The workspace of clones of this project a folder lies in, as a folder to reuse. */
@@ -263,7 +384,8 @@ export class GitWorktreeProvider implements WorkdirProvider {
 
   /**
    * Where a new worktree starts. A project of the node names its main branch: that branch as `origin` has it now,
-   * fetched first with no hook and no prompt; when `origin` cannot be reached, as it was last fetched, and said so.
+   * fetched first with no hook and no prompt; when `origin` cannot be reached, as the node last fetched it
+   * (`refs/kodel/base/<branch>`), and said so.
    * Otherwise, and for a branch never fetched, the checkout's HEAD and the branch it is on.
    */
   private async startPoint(
@@ -285,32 +407,50 @@ export class GitWorktreeProvider implements WorkdirProvider {
     const wanted = this.records?.baseBranch;
     if (wanted === undefined || !BASE_BRANCH.test(wanted) || wanted.includes(".."))
       return fromHead();
-    const ref = `refs/remotes/origin/${wanted}`;
-    // git's own words are not passed on: they may hold an address with a credential.
-    let unreachable = false;
+    // A ref of the node's own, never `refs/remotes/origin/*`: an agent's `git fetch` (or `update-ref`) moves those, and
+    // a fetch that fails would then start the next run from whatever they name.
+    const ref = `refs/kodel/base/${wanted}`;
+    // From the remote the node knows (the catalog, else the origin pinned with the project's identity), never `origin`
+    // as git's configuration says it now: an earlier run's agent may have re-pointed it from its worktree (F18), and
+    // the next run would start from that repository's code.
+    let why: string | undefined;
     try {
-      await git(
-        [
-          "fetch",
-          "--quiet",
-          "--no-tags",
-          "--end-of-options",
-          "origin",
-          `+refs/heads/${wanted}:${ref}`,
-        ],
-        this.root,
-        {
-          GIT_TERMINAL_PROMPT: "0",
-          GIT_ASKPASS: "/bin/false",
-          GIT_CONFIG_COUNT: "1",
-          GIT_CONFIG_KEY_0: "core.hooksPath",
-          GIT_CONFIG_VALUE_0: hooks,
-        },
-        undefined,
-        FETCH_TIMEOUT_MS,
-      );
-    } catch {
-      unreachable = true;
+      const from = await projectRemote(this.root, {
+        ...(this.records?.env ?? process.env),
+        KODEL_STATE_DIR: this.records?.stateBase,
+      });
+      if (from === undefined) {
+        why = "the node knows no remote of the project";
+      } else {
+        why = await repositoryRewrite(this.root, from, false);
+        if (why === undefined) {
+          // git's own words are not passed on: they may hold an address with a credential.
+          await git(
+            [
+              "fetch",
+              "--quiet",
+              "--no-tags",
+              "--end-of-options",
+              from,
+              `+refs/heads/${wanted}:${ref}`,
+            ],
+            this.root,
+            {
+              GIT_TERMINAL_PROMPT: "0",
+              GIT_ASKPASS: "/bin/false",
+              GIT_CONFIG_COUNT: "1",
+              GIT_CONFIG_KEY_0: "core.hooksPath",
+              GIT_CONFIG_VALUE_0: hooks,
+            },
+            undefined,
+            FETCH_TIMEOUT_MS,
+          ).catch(() => {
+            why = "origin could not be fetched";
+          });
+        }
+      }
+    } catch (error) {
+      why = (error as Error).message;
     }
     const base = await git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], this.root).then(
       (r) => r.stdout.trim() || undefined,
@@ -320,17 +460,17 @@ export class GitWorktreeProvider implements WorkdirProvider {
       const head = await fromHead();
       return {
         ...head,
-        note: `origin/${wanted} could not be ${unreachable ? "fetched" : "read"}; the worktree starts from the checkout's HEAD instead`,
+        note: `origin/${wanted} could not be ${why === undefined ? "read" : `fetched (${why})`}; the worktree starts from the checkout's HEAD instead`,
       };
     }
     return {
       base,
       baseBranch: wanted,
-      ...(unreachable
-        ? {
-            note: `origin could not be fetched; the worktree starts from origin/${wanted} as it was last fetched`,
-          }
-        : {}),
+      ...(why === undefined
+        ? {}
+        : {
+            note: `${why}; the worktree starts from origin/${wanted} as the node last fetched it`,
+          }),
       fromHead: false,
     };
   }
@@ -367,9 +507,11 @@ export class GitWorktreeProvider implements WorkdirProvider {
         ? {}
         : {
             template: template.slug,
-            ...(template.layer === undefined ? {} : { sandbox_layer: template.layer }),
+            setup_pinned: template.pinned,
+            setup_mode: template.mode,
+            setup: plannedSetup(template, this.records.redact).stages,
           }),
-      status: template !== undefined && template.post_setup.length > 0 ? "preparing" : "ready",
+      status: needsSetUp(template) ? "preparing" : "ready",
       repos: [
         {
           clone_path: ".",
@@ -467,8 +609,8 @@ export class GitWorktreeProvider implements WorkdirProvider {
       made = true;
       const real = await realPath(path);
       const workspace = await this.record(real, branch, owner, task, base, template);
-      if (workspace !== undefined && template !== undefined && template.post_setup.length > 0) {
-        await this.setUp(workspace, real, template);
+      if (workspace !== undefined && template !== undefined && needsSetUp(template)) {
+        await this.setUp(workspace, real, template, { image: true });
       }
       const workdir: Workdir = {
         path: real,
@@ -618,12 +760,22 @@ export class GitWorktreeProvider implements WorkdirProvider {
           ? {}
           : {
               template: template.slug,
-              ...(template.layer === undefined ? {} : { sandbox_layer: template.layer }),
+              setup_pinned: template.pinned,
+              setup_mode: template.mode,
+              setup: plannedSetup(template, records.redact).stages,
             }),
         stayPreparing: template !== undefined && template.post_setup.length > 0,
+        ...(template?.mode === "docker"
+          ? { beforeCheckout: (record) => this.imageStage(record.id, record.path, template) }
+          : {}),
         checkout: (dir) => checkoutInSandbox(records.stateBase, path, dir, env),
       });
     } catch (error) {
+      if (error instanceof SetupFailed) {
+        throw new KodelError("WORKSPACE_SETUP_FAILED", error.message, undefined, {
+          workspace: error.workspace,
+        });
+      }
       throw new KodelError(
         "WORKDIR_CREATE_FAILED",
         `could not make a workspace of the project's repositories for ${branch}: ${error instanceof Error ? error.message : String(error)}`,
@@ -631,7 +783,7 @@ export class GitWorktreeProvider implements WorkdirProvider {
     }
     if (template !== undefined && template.post_setup.length > 0) {
       try {
-        await this.setUp(made.id, made.path, template);
+        await this.setUp(made.id, made.path, template, { image: false });
       } catch (error) {
         await rm(made.path, { recursive: true, force: true });
         if (error instanceof SetupFailed) {
@@ -655,9 +807,21 @@ export class GitWorktreeProvider implements WorkdirProvider {
    * `post_setup` of the template, in the workspace's sandbox. A failure leaves the record `failed` with the end of the
    * output and takes the folder away; the start is refused (`WORKSPACE_SETUP_FAILED`).
    */
-  private async setUp(id: string, path: string, template: ChosenTemplate): Promise<void> {
+  private async setUp(
+    id: string,
+    path: string,
+    template: ChosenTemplate,
+    stages: { image: boolean },
+  ): Promise<void> {
     const records = this.records;
     if (records === undefined) return;
+    if (stages.image && template.mode === "docker") await this.imageStage(id, path, template);
+    if (template.post_setup.length === 0) {
+      await updateWorkspaceRecord(records.stateBase, id, (r) => ({ ...r, status: "ready" }));
+      return;
+    }
+    const planned = plannedSetup(template);
+    const progress = this.progressOf(id);
     let failure: string | undefined;
     try {
       failure = await runPostSetup({
@@ -666,20 +830,133 @@ export class GitWorktreeProvider implements WorkdirProvider {
         stateBase: records.stateBase,
         env: records.env ?? process.env,
         ...(records.redact === undefined ? {} : { redact: records.redact }),
+        onCommand: (index, state, exit) =>
+          progress.mark(planned.afterClone[index], state, exit === undefined ? {} : { exit }),
+        onLine: (line) => progress.log.line(line),
       });
     } catch (error) {
       failure = `post_setup could not run: ${error instanceof Error ? error.message : String(error)}`;
     }
+    await progress.settled();
     if (failure === undefined) {
       await updateWorkspaceRecord(records.stateBase, id, (r) => ({ ...r, status: "ready" }));
       return;
     }
+    await skipWaiting(records.stateBase, id);
     await updateWorkspaceRecord(records.stateBase, id, (r) => ({
       ...r,
       status: "failed",
       error_message: failure,
     }));
     throw new SetupFailed(`workspace ${id} (template ${template.slug}): ${failure}`, id);
+  }
+
+  /**
+   * The image of a docker workspace (TASK-8K3T), before its first container: pulled as the setup says, then its own
+   * image made by `before_clone`. A failure leaves the record `failed` with why, redacted (`SetupFailed`).
+   */
+  private async imageStage(id: string, path: string, template: ChosenTemplate): Promise<void> {
+    const records = this.records;
+    if (records === undefined) return;
+    const env = records.env ?? process.env;
+    const redact = records.redact ?? ((t: string) => t);
+    const planned = plannedSetup(template);
+    const progress = this.progressOf(id);
+    let failure: string | undefined;
+    try {
+      const settings = workspaceSandboxSettings(
+        records.stateBase,
+        path,
+        sandboxOf(readRegistrySync(records.stateBase)),
+        env,
+      );
+      const docker = settings.docker;
+      if (settings.mode !== "docker" || docker === undefined) return;
+      progress.mark(planned.image, "running");
+      let lastNote = "";
+      const pulled = await pullImage(
+        {
+          stateBase: records.stateBase,
+          image: docker.image,
+          policy: docker.pull ?? "missing",
+          redact,
+          onLine: (line) => progress.log.line(line),
+          // The layers of the pull on the stage, as the window shows them ("4 of 7 layers").
+          onProgress: (layers) => {
+            const note = `${layers.done} of ${layers.total} layers`;
+            if (note === lastNote) return;
+            lastNote = note;
+            progress.mark(planned.image, "running", { note });
+          },
+        },
+        { env },
+      );
+      progress.mark(planned.image, "done", { note: pulled.pulled ? "pulled" : "on the node" });
+      const commands = docker.before_clone ?? [];
+      if (commands.length > 0) {
+        const image = await prepareWorkspaceImage(
+          {
+            stateBase: records.stateBase,
+            workspaceId: id,
+            docker,
+            commands,
+            redact,
+            onCommand: (index, state, exit) =>
+              progress.mark(planned.beforeClone[index], state, exit === undefined ? {} : { exit }),
+            onLine: (line) => progress.log.line(line),
+          },
+          { env },
+        );
+        await updateWorkspaceRecord(records.stateBase, id, (r) => ({
+          ...r,
+          prepared_image: image,
+        }));
+      }
+    } catch (error) {
+      const tail = (error as { tail?: unknown }).tail;
+      failure = redact(
+        `${error instanceof Error ? error.message : String(error)}${typeof tail === "string" && tail !== "" ? `: ${tail}` : ""}`,
+      );
+      // A pull that failed has no command of its own to mark: its stage is the one still running.
+      progress.mark(planned.image, "failed", {}, true);
+    }
+    await progress.settled();
+    if (failure === undefined) return;
+    await skipWaiting(records.stateBase, id);
+    await updateWorkspaceRecord(records.stateBase, id, (r) => ({
+      ...r,
+      status: "failed",
+      error_message: failure.slice(0, 4_000),
+    }));
+    throw new SetupFailed(`workspace ${id} (setup ${template.slug}): ${failure}`, id);
+  }
+
+  /**
+   * The stages and the log of one workspace's preparation (TASK-8K3T): the marks are written in the order they were
+   * made. `onlyIfRunning` marks a stage only when it is still running (a failure that names no stage of its own).
+   */
+  private progressOf(id: string) {
+    const records = this.records as WorkspaceRecordsPlace;
+    const log = new SetupLog(records.stateBase, id, records.redact);
+    let chain: Promise<void> = Promise.resolve();
+    return {
+      log,
+      mark: (
+        index: number | undefined,
+        state: SetupStageState,
+        extra: { exit?: number; note?: string } = {},
+        onlyIfRunning = false,
+      ) => {
+        chain = chain.then(async () => {
+          if (onlyIfRunning && index !== undefined) {
+            const current = readWorkspaceRecord(records.stateBase, id)?.setup?.[index];
+            if (current?.state !== "running") return;
+          }
+          await markStage(records.stateBase, id, index, state, extra);
+        });
+      },
+      settled: () => chain,
+    };
   }
 
   /** The record of a workspace of clones whose folder is exactly `path`, by the node's records. */

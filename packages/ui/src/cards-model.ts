@@ -380,6 +380,7 @@ const KINDS: Record<string, { label: string; mark: string; tone: string }> = {
   paused: { label: "Paused", mark: "‖", tone: "waiting" },
   pipeline_change: { label: "Pipeline change", mark: "~", tone: "" },
   proposal: { label: "Pipeline proposal", mark: "~", tone: "" },
+  settings_proposal: { label: "Settings proposal", mark: "~", tone: "" },
   task_approval: { label: "Task approval", mark: "?", tone: "" },
   task_open: { label: "Task still open", mark: "○", tone: "" },
   run_failed: { label: "Run failed", mark: "✕", tone: "failed" },
@@ -387,6 +388,7 @@ const KINDS: Record<string, { label: string; mark: string; tone: string }> = {
   worker_gone: { label: "Agent gone", mark: "✕", tone: "failed" },
   worker_stalled: { label: "Agent stalled", mark: "⋯", tone: "" },
   worker_not_moving: { label: "Agent not moving", mark: "⋯", tone: "" },
+  worker_outdated: { label: "Agent on another kodel", mark: "↻", tone: "" },
   unreadable: { label: "Can't be read", mark: "?", tone: "failed" },
 };
 

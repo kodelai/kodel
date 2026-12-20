@@ -37,6 +37,8 @@ export type TaskMethod = (typeof TASK_METHODS)[number];
 
 /** What a plugin may ask of Kodel while it works. */
 export const HOST_METHODS = ["host.credential"] as const;
+/** What a plugin of api 1 may ask of Kodel on a Node that closes its net (Node 25+): its `fetch`, through the node. */
+export const HOST_METHODS_V1_NET = ["host.fetch", "host.blob.put", "host.blob.get"] as const;
 export type HostMethod = (typeof HOST_METHODS)[number];
 
 /** The most calls back a plugin may have waiting at once; one more ends the process. */
@@ -67,12 +69,18 @@ export interface RpcError {
   code: number;
   message: string;
   /** `code` here is a Kodel error code the plugin chose (`TASK_AUTH_FAILED`, …), if any. */
-  data?: { code?: string; details?: Record<string, unknown> };
+  data?: { code?: string; details?: Record<string, unknown>; retryable?: boolean };
 }
 
 export type RpcResponse =
   | { jsonrpc: "2.0"; id: number; result: unknown }
   | { jsonrpc: "2.0"; id: number; error: RpcError };
+
+/**
+ * The versions of the private protocol between kodel and a plugin process: its own, not the manifest's `api` (a
+ * plugin author never sees it). `initialize` sends the newest; the process answers the one it speaks.
+ */
+export const PLUGIN_PROTOCOL_SUPPORTED = [1, 2] as const;
 
 export interface InitializeParams {
   api: number;
@@ -96,7 +104,13 @@ export interface ProjectRepo {
 export interface InitializeResult {
   api: number;
   /** What the plugin registered in `setup`: each surface with its methods (for `tools`, the tools' names). */
-  provides: { tasks?: string[]; code?: string[]; tools?: string[] };
+  provides: {
+    tasks?: string[];
+    code?: string[];
+    tools?: string[];
+    checks?: string[];
+    steps?: string[];
+  };
 }
 
 /** JSON-RPC's own codes; the plugin's failures use -32000. */
@@ -136,6 +150,7 @@ export function parsePluginLine(
         const data: RpcError["data"] = {};
         if (typeof v.error.data.code === "string") data.code = v.error.data.code;
         if (isRecord(v.error.data.details)) data.details = v.error.data.details;
+        if (typeof v.error.data.retryable === "boolean") data.retryable = v.error.data.retryable;
         error.data = data;
       }
       return { jsonrpc: "2.0", id: v.id, error };

@@ -24,6 +24,7 @@ import {
   SANDBOX_CAPABILITIES,
   type SandboxedSpawn,
   type SandboxSpawn,
+  type SandboxVolume,
 } from "@kodel-ai/pipeline-core";
 import type { BackendMissing } from "./detect";
 import { makeRealDir } from "./disk";
@@ -223,6 +224,8 @@ export interface DockerSandboxOptions {
   stateBase: string;
   settings: DockerSandboxSettings;
   homeDir?: string;
+  /** The folders of the node a workspace's setup opens to it (TASK-8K3T): mounted where it says. */
+  volumes?: readonly SandboxVolume[];
 }
 
 class DockerSandbox implements ProcessSandbox {
@@ -268,9 +271,10 @@ class DockerSandbox implements ProcessSandbox {
     });
   }
 
-  private mounts(policy: DiskPolicy): Mount[] {
+  private mounts(policy: DiskPolicy, area?: string): Mount[] {
     const opened = new Set([...policy.allowRead, ...policy.allowReadWrite]);
     return [
+      ...this.volumeMounts(area),
       ...policy.allowRead.map((path) => ({ path, readOnly: true })),
       ...policy.allowReadWrite.map((path) => ({ path, readOnly: false })),
       // On itself, as bubblewrap does: a mount point cannot be renamed, so `.git` stays where its config is read-only.
@@ -279,6 +283,42 @@ class DockerSandbox implements ProcessSandbox {
         .map((path) => ({ path, readOnly: false })),
       ...policy.readOnly.map((path) => ({ path, readOnly: true })),
     ].sort((a, b) => a.path.split("/").length - b.path.split("/").length);
+  }
+
+  /**
+   * A setup's volumes: checked again here, where the area and the home are known. A target over the area or inside
+   * it, or a folder that is not there (docker would make it as root), is refused rather than mounted.
+   */
+  private volumeMounts(area: string | undefined): Mount[] {
+    const out: Mount[] = [];
+    for (const v of this.opts.volumes ?? []) {
+      const path = canonicalPath(
+        assertSafePath(
+          v.path === "~"
+            ? this.homeDir
+            : v.path.startsWith("~/")
+              ? join(this.homeDir, v.path.slice(2))
+              : v.path,
+          "sandbox volume",
+        ),
+      );
+      if (!existsSync(path)) {
+        throw new Error(`sandbox docker: the volume ${v.path} is not there; make the folder first`);
+      }
+      const target = v.to ?? path;
+      const inside = (a: string, b: string) => a === b || a.startsWith(`${b}/`);
+      if (area !== undefined && (inside(target, area) || inside(area, target))) {
+        throw new Error(
+          `sandbox docker: the volume's place ${target} would cover the workspace ${area}`,
+        );
+      }
+      out.push({
+        path,
+        readOnly: v.access === "read",
+        ...(v.to === undefined ? {} : { target: v.to }),
+      });
+    }
+    return out;
   }
 
   private ids(): { uid: number; gid: number } {
@@ -293,10 +333,12 @@ class DockerSandbox implements ProcessSandbox {
    * folders of the area's branch. Those change with every run that starts; a container made before keeps working (the
    * branch made after it stays open to it, as it would to a bubblewrap started before).
    */
-  private cfgOf(policy: DiskPolicy, git: GitAccess): string {
+  private cfgOf(policy: DiskPolicy, git: GitAccess, area: string): string {
     const folders = new Set(git.branch?.folders ?? []);
     const { uid, gid } = this.ids();
-    const stable = this.mounts(policy).filter((m) => !(m.readOnly && folders.has(dirname(m.path))));
+    const stable = this.mounts(policy, area).filter(
+      (m) => !(m.readOnly && folders.has(dirname(m.path))),
+    );
     return configHash(this.opts.settings, uid, gid, stable);
   }
 
@@ -380,13 +422,13 @@ class DockerSandbox implements ProcessSandbox {
     // anyway, and replacing the container would stop the engine.
     const alsoAccepted =
       spec.engine === undefined
-        ? SANDBOX_ENGINES.map((engine) => this.cfgOf(this.policyOf(area, git, engine), git))
+        ? SANDBOX_ENGINES.map((engine) => this.cfgOf(this.policyOf(area, git, engine), git, area))
         : [];
     const name = this.ensureContainer(
       area,
       policy,
-      this.mounts(policy),
-      this.cfgOf(policy, git),
+      this.mounts(policy, area),
+      this.cfgOf(policy, git, area),
       alsoAccepted,
     );
     const execId = randomUUID();

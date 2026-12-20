@@ -241,6 +241,29 @@ describe("the way in", () => {
     expect(client.auth).toBe("cookie");
   });
 
+  test("s1_cross_origin_cookie_goes_to_the_named_host_and_its_streams", () => {
+    const { seen, fetch } = recorder();
+    const inits: ({ withCredentials?: boolean } | undefined)[] = [];
+    class FakeSource {
+      constructor(_url: string, init?: { withCredentials?: boolean }) {
+        inits.push(init);
+      }
+      addEventListener() {}
+      close() {}
+    }
+    const client = createNodeClient({
+      baseUrl: "https://api.server.test",
+      auth: { kind: "cookie", crossOrigin: true },
+      fetch,
+      EventSource: FakeSource satisfies EventSourceLike,
+    });
+    void client.me();
+    client.events("/v1/events", { events: {} }).close();
+    expect(seen[0]?.init?.credentials).toBe("include");
+    expect(headersOf(seen[0]).has("authorization")).toBe(false);
+    expect(inits).toEqual([{ withCredentials: true }]);
+  });
+
   test("with a token, every call carries it and sends no cookie", async () => {
     const { seen, fetch } = recorder();
     const client = createNodeClient({
@@ -719,7 +742,7 @@ describe("onboard the projects of the node's machine", () => {
     expect(await client.pauseQueue(false)).toBeUndefined();
     // TASK-SCVH: the settings are read and changed; the answer is the view without `ok`.
     expect((await client.projectSettings("my app")).settings.tasks.store).toBe("home");
-    expect(await client.setProjectSettings("my app", { tasks: { store: "project" } })).toEqual({
+    expect(await client.setTaskSources("my app", [{ kind: "local" }])).toEqual({
       settings: {
         tasks: {
           store: "project",
@@ -746,7 +769,11 @@ describe("onboard the projects of the node's machine", () => {
       ["POST", "/v1/projects/my%20app/autostart", JSON.stringify({ paused: true })],
       ["POST", "/v1/node/autostart", JSON.stringify({ paused: false })],
       ["GET", "/v1/projects/my%20app/settings", undefined],
-      ["POST", "/v1/projects/my%20app/settings", JSON.stringify({ tasks: { store: "project" } })],
+      [
+        "POST",
+        "/v1/projects/my%20app/task-sources",
+        JSON.stringify({ sources: [{ kind: "local" }] }),
+      ],
     ]);
     // A call with no body says no type: the removal is its address alone.
     expect(headersOf(seen[3]).get("content-type")).toBeNull();
@@ -800,7 +827,7 @@ describe("onboard the projects of the node's machine", () => {
       () => remote.addProject("/p"),
       () => remote.removeProject("a"),
       () => remote.projectSettings("a"),
-      () => remote.setProjectSettings("a", { tasks: { store: "home" } }),
+      () => remote.setTaskSources("a", [{ kind: "local" }]),
     ]) {
       const error = await call().catch((e: unknown) => e);
       expect(error).toBeInstanceOf(ApiError);

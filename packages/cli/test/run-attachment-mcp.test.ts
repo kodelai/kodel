@@ -219,7 +219,7 @@ describe("t45 a plan kept with the run, end to end", () => {
 
     // the person approves; the next step reads what the gate showed
     const run = await host.open(run_id);
-    expect((await run?.decideHuman("approval", "approved"))?.ok).toBe(true);
+    expect((await run?.decideHuman({ node: "approval", attempt: 1 }, "approved"))?.ok).toBe(true);
     await run?.settle();
     const next = await call("pipeline_next_step", { run_id });
     expect(next.node).toMatchObject({ slug: "impl", attempt: 1 });
