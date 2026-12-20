@@ -43,6 +43,7 @@ import { type Assets, createHandler, type HandlerOptions, sameSite, type WebApi 
 import { McpSwitch, nodeMcpAccess } from "./mcp-access";
 import { NODE_MCP_PATH } from "./mcp-http";
 import type { NodePlugins } from "./plugins";
+import type { NodeSandbox } from "./sandbox";
 import { startWebServer } from "./server";
 import { type McpToken, TokenStore } from "./tokens";
 
@@ -173,6 +174,8 @@ export interface NodeWebOptions {
   plugins?: NodePlugins;
   /** The node's MCP connectors (TASK-YX58). Absent for `--demo`: those routes are then not found. */
   connectors?: NodeConnectors;
+  /** The node's sandbox and the workspace setups (TASK-8K3T). */
+  sandbox?: NodeSandbox;
   /** The plugins installed on the node (TASK-Y5R7). Absent for `--demo`: those routes are then not found. */
   installed?: import("./installed").NodeInstalled;
   /** The node's voice providers (`docs/voice.md`). Absent for `--demo`: those routes are then not found. */
@@ -329,6 +332,7 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     ...(options.admin === undefined ? {} : { admin: options.admin }),
     ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
     ...(options.connectors === undefined ? {} : { connectors: options.connectors }),
+    ...(options.sandbox === undefined ? {} : { sandbox: options.sandbox }),
     ...(options.installed === undefined ? {} : { installed: options.installed }),
     ...(options.voice === undefined ? {} : { voice: options.voice }),
     ...(options.settings === undefined ? {} : { settings: options.settings }),

@@ -11,6 +11,7 @@ import type {
   SdkCapabilities,
   SessionState,
   TaskState,
+  WorkspaceSetup,
 } from "@kodel-ai/pipeline-core";
 import type { CatalogCan, CatalogPlugin } from "@kodel-ai/pipeline-core/registry";
 import type { DecisionMark, WaitMark } from "@kodel-ai/pipeline-core/serve";
@@ -1332,6 +1333,62 @@ export interface CloneResult {
   url: string;
   /** The variable the checkout's git signs in with: keep the token as the project's secret of that name. */
   secret?: string;
+}
+
+/** A sandbox mode of a node (`docs/sandbox.md`). */
+export type SandboxModeName = "none" | "disk" | "docker";
+
+/** Whether one mode works on the node's machine now, and what to do when it does not. */
+export interface SandboxBackendView {
+  mode: SandboxModeName;
+  ok: boolean;
+  /** `seatbelt`, `bwrap`, `docker`. */
+  backend?: string;
+  /** Docker's server version. */
+  version?: string;
+  reason?: string;
+  hint?: string;
+}
+
+/** The node's sandbox as the window shows it (`GET /v1/node/sandbox`, TASK-8K3T); it changes through the settings. */
+export interface NodeSandboxView {
+  mode: SandboxModeName;
+  /** The modes the window may choose (`executor.sandbox.available`): set only on the node's machine. */
+  available: SandboxModeName[];
+  /** The mode `KODEL_SANDBOX` of the node's process sets over the settings, when it does. */
+  overridden?: SandboxModeName;
+  /** The default image: where no workspace setup names one. */
+  docker_image?: string;
+  /** The shared folders: read, read and write, and the ones a setup may open (volumes). */
+  read_paths: string[];
+  write_paths: string[];
+  workspace_paths: string[];
+  backends: SandboxBackendView[];
+  /** Whether each engine is signed in for the sandbox. */
+  engines: { engine: string; signed_in: boolean }[];
+}
+
+/** A sign-in of the node to an image registry, without its password (`/v1/node/registries`). */
+export interface RegistryView {
+  host: string;
+  username: string;
+  set_by: string;
+  set_at: number;
+}
+
+/** A workspace setup of a project (`/v1/projects/{id}/workspace-setups`): the file, and how it is used. */
+export interface WorkspaceSetupView {
+  /** The setup as its file has it (format 2). */
+  setup: WorkspaceSetup;
+  /** The live workspaces made with it. */
+  workspaces: number;
+  /** How long `before_clone` took, on average, in the last workspaces made with it. */
+  before_clone_s?: number;
+}
+
+/** The output of a workspace's preparation, redacted (`GET /v1/projects/{id}/workspaces/{ws}/setup-log`). */
+export interface WorkspaceSetupLogView {
+  log: string;
 }
 
 /** The node's own settings (`GET` and `POST /v1/node/settings`, `docs/daemon.md`). */

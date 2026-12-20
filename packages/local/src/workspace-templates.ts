@@ -3,7 +3,7 @@
  * `<state base>/projects/<id>/workspace-templates/<slug>.yaml`. Only a project of the node has setups: its folder lies
  * under the state base, which no sandbox opens, so no agent writes a setup (and its commands, which the node runs).
  */
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import {
   chooseTemplate,
@@ -20,7 +20,7 @@ import {
   type WorkspaceSetup,
 } from "@kodel-ai/pipeline-core";
 import { sandboxOf } from "@kodel-ai/pipeline-core/node";
-import { parse } from "yaml";
+import { parse, stringify } from "yaml";
 import { runCommand } from "./command";
 import { readRegistrySync } from "./node/registry-file";
 import { createSandbox, effectiveMode, workspaceSandboxSettings } from "./sandbox";
@@ -157,4 +157,39 @@ export async function runPostSetup(input: {
   } finally {
     await sandbox.release(input.path).catch(() => undefined);
   }
+}
+
+/**
+ * Writes a setup of a project of the node (TASK-8K3T): the window's, a person's; written whole and put in place, so a
+ * start never reads half a file. Only a folder of the node's projects is written.
+ */
+export function writeWorkspaceSetup(
+  stateBase: string,
+  dataDir: string,
+  setup: WorkspaceSetup,
+): void {
+  if (!isNodeFolder(stateBase, dataDir)) {
+    throw new KodelError("CONFIG_INVALID", "only a project of the node has workspace setups");
+  }
+  if (!TEMPLATE_SLUG.test(setup.slug))
+    throw new KodelError("CONFIG_INVALID", "the setup's slug is not a slug");
+  const dir = join(dataDir, TEMPLATES_FOLDER);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = join(dir, `${setup.slug}.yaml`);
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tmp, stringify(setup), { mode: 0o600, flag: "wx" });
+  renameSync(tmp, file);
+}
+
+/** Removes a setup of a project of the node; `false` when there was none. */
+export function removeWorkspaceSetup(stateBase: string, dataDir: string, slug: string): boolean {
+  if (!isNodeFolder(stateBase, dataDir) || !TEMPLATE_SLUG.test(slug)) return false;
+  const file = join(dataDir, TEMPLATES_FOLDER, `${slug}.yaml`);
+  try {
+    readFileSync(file);
+  } catch {
+    return false;
+  }
+  rmSync(file, { force: true });
+  return true;
 }

@@ -76,6 +76,12 @@ export const SCOPE = [
   { method: "POST", path: "/v1/node/github/connect", auth: "device" },
   { method: "POST", path: "/v1/node/github/disconnect", auth: "device" },
   { method: "GET", path: "/v1/node/github/repos", auth: "device" },
+  // The node's sandbox as it stands (its mode and folders change through the settings, `/v1/settings`), its sign-ins
+  // to image registries and the projects' workspace setups (TASK-8K3T): a person's.
+  { method: "GET", path: "/v1/node/sandbox", auth: "device" },
+  { method: "GET", path: "/v1/node/registries", auth: "device" },
+  { method: "POST", path: "/v1/node/registries", auth: "device" },
+  { method: "DELETE", path: "/v1/node/registries/{host}", auth: "device" },
   // The node's update of its own kodel (`node/self-update.ts`): only when its person started it with --self-update.
   { method: "GET", path: "/v1/node/update", auth: "device" },
   { method: "POST", path: "/v1/node/update", auth: "device" },
@@ -235,6 +241,11 @@ export const SCOPE = [
   { method: "POST", path: `${P}/forwards/{forward}/unshare`, auth: "device" },
   // Two-way bytes to one forward (an upgrade, a client's only): the desktop's tunnel to a node on another machine.
   { method: "GET", path: `${P}/forwards/{forward}/tunnel`, auth: "device" },
+  { method: "GET", path: `${P}/workspace-setups`, auth: "device" },
+  { method: "POST", path: `${P}/workspace-setups`, auth: "device" },
+  { method: "POST", path: `${P}/workspace-setups/{setup}`, auth: "device" },
+  { method: "DELETE", path: `${P}/workspace-setups/{setup}`, auth: "device" },
+  { method: "GET", path: `${P}/workspaces/{ws}/setup-log`, auth: "device" },
   { method: "GET", path: `${P}/workspaces`, auth: "device" },
   { method: "DELETE", path: `${P}/workspaces/{ws}`, auth: "device" },
   { method: "GET", path: `${P}/workspaces/{ws}`, auth: "device" },
@@ -393,6 +404,18 @@ export const CONNECTOR_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   `GET ${P}/connectors`,
   `POST ${P}/connectors/{connector}/grant`,
   `DELETE ${P}/connectors/{connector}/grant`,
+]);
+/** The routes of the node's sandbox and the workspace setups: answered by `web/sandbox.ts` (TASK-8K3T). */
+export const SANDBOX_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  "GET /v1/node/sandbox",
+  "GET /v1/node/registries",
+  "POST /v1/node/registries",
+  "DELETE /v1/node/registries/{host}",
+  `GET ${P}/workspace-setups`,
+  `POST ${P}/workspace-setups`,
+  `POST ${P}/workspace-setups/{setup}`,
+  `DELETE ${P}/workspace-setups/{setup}`,
+  `GET ${P}/workspaces/{ws}/setup-log`,
 ]);
 /** The routes of the plugins installed on the node: answered by `web/installed.ts` (TASK-Y5R7). */
 export const INSTALLED_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([

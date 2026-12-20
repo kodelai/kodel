@@ -7,7 +7,7 @@
  * but the node's own is about that one.
  */
 
-import type { Effort } from "@kodel-ai/pipeline-core";
+import type { Effort, WorkspaceSetup } from "@kodel-ai/pipeline-core";
 import type { RunFeedAnswer, RunFeedCursor } from "@kodel-ai/run-feed";
 import type {
   ActionAnswer,
@@ -63,6 +63,7 @@ import type {
   NewTaskInput,
   NodeConnectorView,
   NodeReadiness,
+  NodeSandboxView,
   NodeSecretView,
   NodeSelfUpdateView,
   NodeSettingsView,
@@ -100,6 +101,7 @@ import type {
   QueueChangeInput,
   QueueView,
   ReadinessGroup,
+  RegistryView,
   RepositoryView,
   RerunCheckView,
   RerunView,
@@ -142,6 +144,8 @@ import type {
   WorkerView,
   WorkspaceItemView,
   WorkspacePlace,
+  WorkspaceSetupLogView,
+  WorkspaceSetupView,
 } from "./contract";
 import { DEFAULT_RETRY_MS, type EventHandlers, type EventStream, fetchEvents } from "./events";
 
@@ -479,6 +483,47 @@ export function createNodeClient(options: NodeClientOptions) {
         url: r.url,
         ...(r.secret === undefined ? {} : { secret: r.secret }),
       })),
+    /** The node's sandbox: its mode, the modes it allows, its default image, shared folders, backends, engines. */
+    sandbox: () =>
+      call<{ sandbox: NodeSandboxView }>("GET", "/v1/node/sandbox").then((r) => r.sandbox),
+    /** The node's sign-ins to image registries, never a password. */
+    registries: () =>
+      call<{ registries: RegistryView[] }>("GET", "/v1/node/registries").then((r) => r.registries),
+    /** Sign the node in to a registry: docker tries it first, and only a sign-in that works is kept. */
+    signInRegistry: (host: string, username: string, password: string) =>
+      call<{ registry: RegistryView }>("POST", "/v1/node/registries", {
+        host,
+        username,
+        password,
+      }).then((r) => r.registry),
+    signOutRegistry: (host: string) =>
+      call<{ removed: boolean }>("DELETE", `/v1/node/registries/${encodeURIComponent(host)}`).then(
+        (r) => r.removed,
+      ),
+    /** The workspace setups of a project. */
+    workspaceSetups: (project: string) =>
+      call<{ setups: WorkspaceSetupView[] }>(
+        "GET",
+        `/v1/projects/${encodeURIComponent(project)}/workspace-setups`,
+      ).then((r) => r.setups),
+    /** Add a setup (`slug` absent) or replace the setup of `slug`. */
+    putWorkspaceSetup: (project: string, setup: WorkspaceSetup, slug?: string) =>
+      call<{ setup: WorkspaceSetupView }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(project)}/workspace-setups${slug === undefined ? "" : `/${encodeURIComponent(slug)}`}`,
+        { setup },
+      ).then((r) => r.setup),
+    removeWorkspaceSetup: (project: string, slug: string) =>
+      call<{ removed: boolean }>(
+        "DELETE",
+        `/v1/projects/${encodeURIComponent(project)}/workspace-setups/${encodeURIComponent(slug)}`,
+      ).then((r) => r.removed),
+    /** The output of a workspace's preparation, redacted: whole, or its last `tail` lines. */
+    workspaceSetupLog: (project: string, workspace: string, tail?: number) =>
+      call<WorkspaceSetupLogView>(
+        "GET",
+        `/v1/projects/${encodeURIComponent(project)}/workspaces/${encodeURIComponent(workspace)}/setup-log${tail === undefined ? "" : `?tail=${tail}`}`,
+      ).then((r) => r.log),
     /** The node's own settings: where clones go, and its GitHub sign-in (never the token). */
     nodeSettings: () =>
       call<{ settings: NodeSettingsView }>("GET", "/v1/node/settings").then((r) => r.settings),
