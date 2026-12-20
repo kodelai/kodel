@@ -795,7 +795,7 @@ function Header(props: {
 }
 
 /** What the plugin is for: the manifest's one line, then what it brings, one feature a line. */
-function Description(props: { id: string; summary: PluginView["summary"] }) {
+export function Description(props: { id: string; summary: PluginView["summary"] }) {
   const list = features(props.id, props.summary);
   const line = props.summary?.description;
   return (
@@ -1008,7 +1008,7 @@ function UpdateBlock(props: {
 
 // ── what it may do ───────────────────────────────────────────────────────────────
 
-function Permissions(props: { p: Parameters<typeof permissionGroups>[0] }) {
+export function Permissions(props: { p: Parameters<typeof permissionGroups>[0] }) {
   const groups = permissionGroups(props.p);
   return (
     <Section title="Permissions" id="pp-perms">

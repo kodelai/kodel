@@ -1,7 +1,8 @@
 /**
  * `kodel plugin …` (TASK-PC62, docs/plans/plugin_design.md, "Commands"). `ls` and `doctor` only read
  * and run only trusted code; everything that changes what runs or what a plugin may do is the
- * person's (`requireHuman`): `add`, `update`, `rm`, `secret`, `trust`, `untrust`, `grant`.
+ * person's (`requireHuman`): `add`, `update`, `rm`, `install`, `enable`, `disable`, `uninstall`, `secret`, `trust`,
+ * `untrust`, `grant`.
  */
 
 import { resolve } from "node:path";
@@ -10,6 +11,8 @@ import {
   acceptDevPlugin,
   addPluginSource,
   applyPluginUpdate,
+  CatalogStore,
+  checkInstalledUpdate,
   checkPluginUpdate,
   connectorPluginOf,
   createDevPlugin,
@@ -36,6 +39,7 @@ import {
   pluginStatuses,
   readProjectSettings,
   refuseCatalogRefetch,
+  removeInstalled,
   removePluginSource,
   resolveBase,
   restoreDevPlugin,
@@ -49,6 +53,7 @@ import {
   trustPluginSource,
   untrustInstalled,
   untrustPluginSource,
+  updateInstalled,
   writeMigration,
 } from "@kodel-ai/local";
 import { autostartText, KodelError, type SourceAutostart } from "@kodel-ai/pipeline-core";
@@ -59,8 +64,10 @@ import {
   parseFrom,
   type TrustSummary,
 } from "@kodel-ai/pipeline-core/plugins";
+import { isCatalogRef } from "@kodel-ai/pipeline-core/registry";
 import type { Command } from "commander";
 import { BUILD } from "./build-info";
+import { plain } from "./plain";
 import { registerAuthorCommands, registerDevRun } from "./plugin-author-commands";
 import { registerCatalogCommands } from "./plugin-catalog-commands";
 
@@ -81,6 +88,7 @@ export const PLUGIN_HUMAN_COMMANDS = [
   "plugin install",
   "plugin enable",
   "plugin disable",
+  "plugin uninstall",
   "plugin dev new",
   "plugin dev restore",
 ] as const;
@@ -268,8 +276,17 @@ export function installedText(v: InstalledView): string {
   const state = v.state === "changed" ? `changed (${(v.changed ?? []).join(", ")})` : v.state;
   const lines = [
     `${v.plugin}  ${v.version ?? "?"}  ${state}${v.problem === undefined ? "" : `: ${v.problem}`}`,
-    `  from ${v.from}${v.ref === undefined ? "" : ` (${v.ref})`}`,
+    isCatalogRef(v.ref)
+      ? `  from the plugin catalog (${v.from})`
+      : `  from ${v.from}${v.ref === undefined ? "" : ` (${v.ref})`}`,
   ];
+  if (v.offer !== undefined) {
+    lines.push(
+      v.offer.problem === undefined
+        ? `  update: ${plain(v.offer.version)} (kodel plugin update ${v.plugin})`
+        : `  update: ${plain(v.offer.version)} cannot be read: ${plain(v.offer.problem)}`,
+    );
+  }
   for (const p of v.projects) {
     const on = Object.entries(p.parts)
       .map(([part, x]) =>
@@ -361,6 +378,83 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
     folder === undefined
       ? place()
       : pluginPlace(resolve(ctx.cwd ?? process.cwd(), folder), ctx.environment);
+
+  /**
+   * The update of a plugin of the catalog: the newest version of the node's copy of the catalog, checked as an install
+   * is (its tree and permissions are the catalog's), never an older one; each permission it adds is asked for.
+   */
+  const updateFromCatalog = async (id: string, ref: string | undefined) => {
+    if (ref !== undefined) {
+      ctx.fail(
+        `plugin "${id}" comes from the plugin catalog: it follows the catalog's versions, not a git ref`,
+      );
+    }
+    const base = resolveBase(ctx.environment);
+    const copy = await new CatalogStore({ base, environment: ctx.environment }).read();
+    if (copy.index === undefined) {
+      ctx.fail(
+        "No copy of the plugin catalog on this node: the node downloads it while it runs (kodel daemon run)",
+      );
+    }
+    if (copy.state !== "fresh" && copy.copy_at !== undefined) {
+      ctx.out(`the copy of the plugin catalog is from ${copy.copy_at.slice(0, 10)}\n`);
+    }
+    const index = copy.index;
+    const now = ctx.now?.() ?? new Date();
+    const offered = await guard(() =>
+      checkInstalledUpdate(base, id, { index, kodel: BUILD.version, now }),
+    );
+    const v = await guard(() => oneInstalled(base, id));
+    if (offered === undefined || v.offer?.shown === undefined) {
+      ctx.out(
+        `${id} ${v.version ?? ""} is the newest the plugin catalog lists; nothing to update\n`,
+      );
+      return;
+    }
+    const offer = v.offer;
+    const shown = offer.shown as NonNullable<typeof offer.shown>;
+    ctx.out(`${id} ${v.version ?? "?"} → ${offer.version} (from the plugin catalog)\n`);
+    if (offer.summary !== undefined) ctx.out(summaryText(offer.summary));
+    const before = new Set((v.permissions ?? []).map((l) => l.key));
+    const fresh = (offer.permissions ?? []).filter((l) => !before.has(l.key));
+    // Asked for one by one only where it can be withheld: the node starts exactly those off.
+    const added = v.permissions === undefined ? [] : fresh.filter((l) => l.off === true);
+    for (const l of fresh.filter((x) => !added.includes(x))) ctx.out(`  new: ${plain(l.text)}\n`);
+    await ctx.mustConfirm(`Update ${id} to ${offer.version}?`);
+    const allow: string[] = [];
+    if (added.length > 0) {
+      ctx.out("It asks for more than the version in use. Each is granted only if you say yes:\n");
+      const ask =
+        ctx.confirm ??
+        (async (q: string) => {
+          await ctx.mustConfirm(q);
+          return true;
+        });
+      for (const g of added) {
+        if (
+          await ask(
+            `  ${g.risk === "high" ? "! " : ""}${g.text}${g.need ? ` (${g.need})` : ""}: allow it?`,
+          )
+        )
+          allow.push(g.key);
+      }
+    }
+    const updated = await guard(() =>
+      updateInstalled(base, id, {
+        shown,
+        allow,
+        catalog: { index, kodel: BUILD.version },
+        via: { kind: "terminal" },
+        by: "terminal",
+        now,
+      }),
+    );
+    await pluginPool.close(id, undefined, { revoked: true }).catch(() => undefined);
+    const off = updated.off;
+    ctx.out(
+      `${id} is at ${updated.version ?? offer.version} and trusted${off.length > 0 ? `; off: ${off.join(", ")}` : ""}\n`,
+    );
+  };
 
   const plugin = program
     .command("plugin")
@@ -530,6 +624,33 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
       );
       await pluginPool.close(id, undefined, { revoked: true }).catch(() => undefined);
       ctx.out(`turned off: ${named?.join(", ") ?? "every part"}\n`);
+    });
+
+  plugin
+    .command("uninstall <id>")
+    .description(
+      "Remove an installed plugin from this node: it stops in every project (its secrets stay; the task sources' lines say it is not installed)",
+    )
+    .action(async (id: string) => {
+      await human(true);
+      const base = resolveBase(ctx.environment);
+      const v = await guard(() => oneInstalled(base, id));
+      const on = v.projects
+        .filter((p) => Object.values(p.parts).some((x) => x?.on === true))
+        .map((p) => p.id ?? p.project);
+      await ctx.mustConfirm(
+        `Remove plugin "${id}" from this node${on.length > 0 ? `? It stops in ${on.join(", ")}` : ""}?`,
+      );
+      await pluginPool.close(id, undefined, { revoked: true }).catch(() => undefined);
+      if (v.connector !== undefined && v.connector.name !== id) {
+        await pluginPool
+          .close(v.connector.name, undefined, { revoked: true })
+          .catch(() => undefined);
+      }
+      await guard(() =>
+        removeInstalled(base, id, { by: "terminal", now: ctx.now?.() ?? new Date() }),
+      );
+      ctx.out(`removed ${id} from this node\n`);
     });
 
   plugin
@@ -723,7 +844,7 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
   plugin
     .command("update <id>")
     .description(
-      "Update a git plugin source: for a trusted plugin of api 2, show what the newer version changes and update to it (your trust in it), asking for each permission it adds; else fetch another commit to trust again",
+      "Update a plugin: one of the plugin catalog to the newest version the catalog lists (asking for each permission it adds); a git plugin source: for a trusted plugin of api 2, show what the newer version changes and update to it (your trust in it), asking for each permission it adds; else fetch another commit to trust again",
     )
     .option(
       "--ref <ref>",
@@ -731,6 +852,12 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
     )
     .action(async (id: string, opts: { ref?: string }) => {
       await human();
+      // A plugin of the catalog installed on the node follows the catalog's versions (TASK-Y5R7, task 5).
+      const record = await installedRecordOf(resolveBase(ctx.environment), id);
+      if (record !== undefined && isCatalogRef(record.source.ref)) {
+        await updateFromCatalog(id, opts.ref);
+        return;
+      }
       const p = await place();
       const s = await find(p, id);
       const from = parseFrom(s.from);

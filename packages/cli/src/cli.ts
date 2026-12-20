@@ -3285,10 +3285,33 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 }),
               });
             }
-            // The node's copy of the plugin catalog (TASK-Y5R7): downloaded now and every 6 hours.
-            const { CatalogStore, NodeCatalog } = await import("@kodel-ai/local");
+            // The node's copy of the plugin catalog (TASK-Y5R7): downloaded now and every 6 hours. After each download
+            // the plugins of the catalog are looked at for a newer version: one is offered, never put in place.
+            const { CatalogStore, NodeCatalog, checkInstalledUpdates } = await import(
+              "@kodel-ai/local"
+            );
             const { nodeCatalogApi } = await import("./web/catalog");
-            const nodeCatalog = new NodeCatalog(new CatalogStore({ base, environment }));
+            const nodeCatalog = new NodeCatalog(
+              new CatalogStore({ base, environment }),
+              async (view) => {
+                if (view.index === undefined) return;
+                const found = await checkInstalledUpdates(base, {
+                  index: view.index,
+                  kodel: BUILD.version,
+                });
+                for (const r of found) {
+                  if (r.offered !== undefined) {
+                    process.stderr.write(
+                      `kodel: plugin ${r.plugin} ${r.offered} is in the catalog: update it in Plugins › Installed\n`,
+                    );
+                  } else if (r.error !== undefined) {
+                    process.stderr.write(
+                      `kodel: plugin ${r.plugin}: no update looked for (${plain(r.error)})\n`,
+                    );
+                  }
+                }
+              },
+            );
             nodeCatalog.start();
             const catalogApi = nodeCatalogApi({
               catalog: nodeCatalog,

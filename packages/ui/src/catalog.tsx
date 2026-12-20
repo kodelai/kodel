@@ -39,7 +39,7 @@ import {
   versionDate,
 } from "./catalog-model";
 import { useClient } from "./context";
-import { INSTALLED_CHANGED_EVENT } from "./installed";
+import { INSTALLED_CHANGED_EVENT, openInstalledWindow } from "./installed";
 import { Markdown } from "./md";
 import { openPluginWindow } from "./plugin-screen";
 import { BUILTIN_GITHUB } from "./plugins-model";
@@ -217,6 +217,7 @@ export function BrowseTab(props: { project?: string; selected?: string }) {
   };
   const act = (card: BrowseCard, action: CardAction) => {
     if (action.kind === "add" && props.project !== undefined) addSource(props.project, "github");
+    else if (action.kind === "update") openInstalledWindow(card.id, "update");
     else open(card);
   };
   const Card = (c: BrowseCard) => {
@@ -225,7 +226,9 @@ export function BrowseTab(props: { project?: string; selected?: string }) {
       state: list?.state ?? "none",
       ...(list?.copy_at === undefined ? {} : { copyAt: list.copy_at }),
       now,
-      ...((c.builtin && github) || installedFromCatalog(c.installed) ? { installed: {} } : {}),
+      ...((c.builtin && github) || installedFromCatalog(c.installed)
+        ? { installed: c.installed?.update === undefined ? {} : { update: true } }
+        : {}),
       ...(props.project === undefined ? {} : { project: props.project }),
     });
     const author = authorOf(c);
@@ -738,7 +741,16 @@ export function CatalogPluginPanel(props: { id: string; project?: string }) {
           </div>
         </div>
         <div class="ct-act">
-          {done ? (
+          {done && view.installed?.update !== undefined ? (
+            <button
+              type="button"
+              class="ws-btn primary"
+              id="ct-install"
+              onClick={() => openInstalledWindow(p.id, "update")}
+            >
+              Update to {view.installed.update}
+            </button>
+          ) : done ? (
             <span class="ct-installed" id="ct-install">
               Installed{view.installed?.version ? ` ${view.installed.version}` : ""}
             </span>
@@ -764,11 +776,9 @@ export function CatalogPluginPanel(props: { id: string; project?: string }) {
       {done ? (
         <div class="ct-note ct-done" id="ct-install-why">
           <span>Installed from the catalog and trusted.</span>
-          {props.project === undefined ? null : (
-            <button type="button" class="ws-btn" onClick={() => openInstalled(props.project)}>
-              Open in {props.project}
-            </button>
-          )}
+          <button type="button" class="ws-btn" onClick={() => openInstalledWindow(p.id)}>
+            Open in Installed
+          </button>
         </div>
       ) : null}
       {plaque && latest !== undefined && why === undefined && !done ? (

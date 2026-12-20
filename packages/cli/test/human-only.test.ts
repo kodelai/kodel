@@ -79,6 +79,7 @@ const ARGS: Record<string, string[]> = {
   "plugin install": ["plugin", "install", "/nowhere"],
   "plugin enable": ["plugin", "enable", "none"],
   "plugin disable": ["plugin", "disable", "none"],
+  "plugin uninstall": ["plugin", "uninstall", "none"],
   "plugin dev new": ["plugin", "dev", "new", "none"],
   "plugin dev restore": ["plugin", "dev", "restore", "none", "--to", "v1"],
   "workspace rm": ["workspace", "rm", "ws_none"],

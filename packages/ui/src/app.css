@@ -11988,12 +11988,166 @@ body:has(.ws.phone) {
   color: var(--ws-muted);
   font-size: 12px;
 }
-.pd-installed {
+/* The Installed panel: the card's actions on a line of their own under its head, and where it works. */
+.pp-acts.ip-acts {
+  justify-content: flex-start;
+  max-width: none;
+  margin: 10px 0 4px;
+}
+.ip-wlist {
+  display: grid;
+  gap: 6px;
+}
+.ip-wrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  font-size: 12.5px;
+}
+.ip-wrow .ip-wname {
+  font-weight: 600;
+}
+.ip-wlinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin-left: auto;
+}
+/* The Installed tab of Plugins (TASK-Y5R7, task 5): a row per plugin, its state in a word, one action. */
+.ip-list {
+  display: grid;
+  gap: 4px;
+}
+.ip-group {
+  display: grid;
+  gap: 6px;
+}
+.ip-empty {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  border: 1px dashed var(--ws-line-2);
+  border-radius: 10px;
+}
+.ip-empty p {
+  margin: 0;
+}
+.ip-item {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 12px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-bg);
+  cursor: pointer;
+}
+.ip-item:hover {
+  background: var(--ws-sunk);
+}
+.ip-item:focus-visible {
+  outline: 2px solid var(--ws-accent);
+  outline-offset: 1px;
+}
+.ip-item.sel {
+  border-color: var(--ws-ink);
+  box-shadow: 0 0 0 3px var(--ws-sunk);
+}
+.ip-mid {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.ip-l1 {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+.ip-l2 {
+  font-size: 12.5px;
+  color: var(--ws-muted);
+  overflow-wrap: anywhere;
+}
+.ip-st {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: 12.5px;
+  white-space: nowrap;
+  color: var(--ws-muted);
+}
+.ip-st::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.ip-st.t-done {
+  color: var(--ws-done);
+}
+.ip-st.t-wait {
+  color: var(--ws-wait);
+}
+.ip-st.t-run {
+  color: var(--ws-run);
+}
+.ip-pproj {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px;
+  align-items: center;
+  margin: 0 0 12px;
+  font-size: 13px;
+}
+.ip-gear {
+  padding: 6px 8px;
+}
+.ip-wait {
+  color: var(--ws-wait);
+}
+.ip-upd {
   display: grid;
   gap: 8px;
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--ws-run) 45%, var(--ws-line-2));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ws-run) 6%, var(--ws-bg));
 }
-.pd-installed .pd-h {
+.ip-upd h3 {
   margin: 0;
+  font-size: 14px;
+}
+.ip-sub {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+}
+.ip-new {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--ws-bg);
+  font-size: 13px;
+}
+.ip-new.red .ip-new-t {
+  color: var(--ws-fail);
+}
+.ip-new-t {
+  flex: 1;
+  min-width: 0;
+}
+.ip-cl {
+  font-size: 13px;
+}
+.ip-ask {
+  margin: 10px 0 0;
 }
 .pp-warn {
   color: var(--ws-wait);

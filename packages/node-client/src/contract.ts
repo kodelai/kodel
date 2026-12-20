@@ -1597,6 +1597,19 @@ export interface InstalledPluginView {
   };
   /** It was made from what an older kodel kept. */
   migrated?: boolean;
+  /**
+   * Where it comes from, as Installed groups it: `kodel` (built in, or ours in the catalog), `community` (the
+   * catalog's, by others), `outside` (a git URL, a folder, a plugin developed on the node). Absent from an older node.
+   */
+  group?: "kodel" | "community" | "outside";
+  /** What the catalog says of a plugin of the catalog: its icon (a file of the catalog), text and versions. */
+  catalog?: {
+    title: string;
+    description: string;
+    icon: string;
+    official: boolean;
+    versions: { version: string; published_at: string }[];
+  };
 }
 
 /** One permission of a plugin as the person reads it (docs/plans/plugin_api_design.md, section 13). */
@@ -2006,6 +2019,8 @@ export interface CatalogInstalledView {
   from: string;
   catalog: boolean;
   version?: string;
+  /** A newer version of the catalog the node found for it: Update, in Installed (TASK-Y5R7, task 5). */
+  update?: string;
 }
 
 /** What Install sends (`POST /v1/node/catalog/{plugin}/install`): what the person saw and ticked. */

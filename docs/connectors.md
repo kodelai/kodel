@@ -83,7 +83,8 @@ nodes:
 
 ## The node's catalog
 
-The connectors a node knows are the person's file `<state base>/connectors/catalog.yaml`. A person changes it with
+Not to be confused with the plugin catalog of `docs/plugins.md`, the list of plugins Kodel installs. The connectors
+a node knows are the person's file `<state base>/connectors/catalog.yaml`. A person changes it with
 `kodel connector add|rm` in a terminal on the node, or from the window (below); an agent never writes it.
 
 ```yaml
@@ -120,6 +121,20 @@ connectors:
   program on `PATH`, or a script in its folder.
 
 ## Your own tools: a plugin
+
+A plugin's tools come to a project in one of two ways:
+
+- **A plugin installed on the node** (`docs/plugins.md`, "One plugin, one record", and the plugins of the plugin
+  catalog, "The plugin catalog"): its one record serves its tools as a connector named after the plugin. It is not in
+  `catalog.yaml` and has nothing to approve here: the person trusted it once, when installing it. Connectors lists it
+  as the plugin's row with **Plugin**, which opens its panel; a project's **Grant** and **Revoke** of that row turn its
+  Tools part on and off, and `kodel connector approve` of it refuses and names `kodel plugin trust`. Its Tools part is not
+  turned on while a connector of `catalog.yaml` holds the same name.
+  A connector of a plugin that an older kodel kept in the catalog and that the move into records left there (a
+  second connector of the same plugin, or one whose approval did not hold) stays a connector of the catalog,
+  approved as below.
+- **A connector of the catalog** (`kodel connector add <id> --plugin …`), below: the way of a plugin developed on the
+  node (`plugin:<id>@v<N>`) and of a folder the person points at.
 
 A connector may be a **plugin** of yours (`docs/plugins.md`) whose `tools` surface is its tools: a folder with a
 manifest that declares each tool and its input, and the code that handles them. Nothing is installed and no MCP
