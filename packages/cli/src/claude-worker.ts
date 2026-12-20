@@ -59,7 +59,10 @@ export const WORKER_DENIED_COMMANDS: readonly string[] = [
   "resume*",
   "migrate*",
   "run stop*",
+  "run override*",
+  "run skip*",
   "run cancel*",
+  "run intervene*",
   "run link*",
   // Not a person's command: a `-p` worker's turn ends at a wait, so it has nothing to watch.
   WAIT_COMMAND_PATTERN,
@@ -667,6 +670,7 @@ const KIND_WORDS: Record<WorkerDecision["kind"], string> = {
   pause: "pause",
   pipeline_change: "pipeline change",
   question: "question",
+  intervention: "intervention in",
 };
 
 /** The reason of a decision as the question and the prompt show it: redacted, plain, cut. */

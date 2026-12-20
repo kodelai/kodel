@@ -403,6 +403,8 @@ export function CardActions(props: {
       return true;
     }
     if (act === "start") {
+      // A start in hand is not asked again: its answer, or its sheet, is on the way.
+      if (starting.busy) return true;
       if (via === "key") setConfirm(true);
       else starting.start();
       return true;
@@ -439,6 +441,16 @@ export function CardActions(props: {
   };
   return (
     <span class={`ws-cico${open ? " open" : ""}`}>
+      {starting.busy ? (
+        <span
+          class="ws-cstarting"
+          data-starting={card.task.key}
+          role="status"
+          title="The node checks the start; it answers in a few seconds"
+        >
+          Starting…
+        </span>
+      ) : null}
       {holdable ? (
         <button
           type="button"

@@ -13,8 +13,10 @@ import {
   type SessionAdapter,
   SessionError,
   type SessionEvent,
+  type SessionEventOf,
   sdkCapabilities,
 } from "@kodel-ai/pipeline-core";
+import { BUILD_TEXT } from "../build-info";
 import type { WorkerStatus } from "../worker-launcher";
 
 export type { AgentView } from "@kodel-ai/node-client";
@@ -42,7 +44,10 @@ export type AgentAct = { ok: true } | { ok: false; reason: string };
 export interface AgentLink {
   /** The launcher's reading of the records (`WorkerLauncher.statuses`): the latest record of a run. */
   statuses(runIds: readonly string[]): Promise<Map<string, WorkerStatus>>;
-  adapter: Pick<SessionAdapter, "subscribe" | "interrupt" | "send" | "feed">;
+  adapter: Pick<SessionAdapter, "subscribe" | "interrupt" | "send" | "feed"> & {
+    /** The feed's `session.started` event alone, read without the rest of the feed; `feed` is read without it. */
+    started?(id: string): Promise<SessionEventOf<"session.started"> | undefined>;
+  };
   /** The project's redaction (its own rules included). */
   redact: (text: string) => string;
 }
@@ -87,7 +92,10 @@ const notRunning = (error: unknown): boolean =>
  * The session an agent call is about, as the stream and the actions need it: the record and what a person reads of its
  * state. A run's agent is its latest `kw-` record; a session started by hand is its `kx-` record.
  */
-export type AgentTarget = Pick<WorkerStatus, "id" | "name" | "state" | "label" | "engine">;
+export type AgentTarget = Pick<
+  WorkerStatus,
+  "id" | "name" | "state" | "label" | "engine" | "build"
+>;
 
 export interface WebAgent {
   agentSession(runId: string): Promise<AgentView | undefined>;
@@ -127,6 +135,19 @@ export function agentOver(
     }
   };
 
+  /** What the session said it can do when it started, as `capabilitiesOf` finds it in the whole feed. */
+  const startedCapabilities = async (id: string): Promise<SdkCapabilities | undefined> => {
+    const started = link.adapter.started;
+    if (started === undefined || link.adapter.feed === undefined) {
+      return capabilitiesOf(await feedOf(id));
+    }
+    try {
+      return (await started.call(link.adapter, id))?.capabilities;
+    } catch {
+      return undefined;
+    }
+  };
+
   const viewOf = (s: AgentTarget, capabilities: SdkCapabilities | undefined): AgentView => ({
     id: s.id,
     name: s.name,
@@ -135,6 +156,12 @@ export function agentOver(
     state: s.state,
     // A session that names none shows no control: what is not declared is off.
     capabilities: capabilities ?? sdkCapabilities(),
+    // A live agent started by another kodel runs that one, kodel's tools included, until it is restarted (F35).
+    ...(s.build !== undefined &&
+    s.build !== BUILD_TEXT &&
+    (s.state === "running" || s.state === "starting")
+      ? { outdated: s.build }
+      : {}),
   });
 
   const clean = (event: SessionEvent): SessionEvent =>
@@ -157,7 +184,7 @@ export function agentOver(
     async agentSession(runId) {
       const s = await latest(runId);
       if (s === undefined) return undefined;
-      return viewOf(s, capabilitiesOf(await feedOf(s.id)));
+      return viewOf(s, await startedCapabilities(s.id));
     },
 
     async agentEvents(runId, opts) {

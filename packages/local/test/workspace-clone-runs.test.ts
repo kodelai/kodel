@@ -203,7 +203,7 @@ describe("TASK-WS runs of a project of several repositories", () => {
     const head = (await run.head()) as string;
     expect(head).toMatch(/^[0-9a-f]{64}$/);
     const done = await run.decideHuman(
-      "approve",
+      { node: "approve", attempt: 1 },
       "approved",
       undefined,
       undefined,

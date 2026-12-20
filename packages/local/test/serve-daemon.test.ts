@@ -16,11 +16,14 @@ import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  CONNECTORS_UNAVAILABLE,
+  type ConnectorAccess,
   type JournalRecord,
   KodelError,
   type RedactRule,
   type RunState,
   type SlotReport,
+  type SourceAutostart,
   type Task,
   type TaskService,
 } from "@kodel-ai/pipeline-core";
@@ -29,6 +32,7 @@ import {
   applyQueueOp,
   DEFAULT_AUTOSTART_SETTINGS,
   emptyQueueRecord,
+  holdTurnedDown,
   type QueueRecord,
 } from "@kodel-ai/pipeline-core/queue";
 import type { ServeWorkerView } from "@kodel-ai/pipeline-core/serve";
@@ -43,6 +47,7 @@ import {
   RELAUNCH_ATTEMPTS,
   type RunSummary,
   readProjectSettings,
+  resetSaidOncePerProcess,
   type ServeDaemonDeps,
   type ServeHostPort,
   type ServeQueuePort,
@@ -145,6 +150,7 @@ const writeConfig = async (setup: Setup) => {
 };
 
 beforeEach(async () => {
+  resetSaidOncePerProcess();
   tmp = await mkdtemp(join(tmpdir(), "kodel-serve-"));
   dir = join(tmp, "repo");
   await mkdir(dir);
@@ -179,7 +185,7 @@ interface World {
   launcher: ScriptedLauncher;
   lines: string[];
   daemon: ReturnType<typeof createServeDaemon>;
-  make: (title: string, more?: { priority?: string }) => Promise<string>;
+  make: (title: string, more?: { priority?: string; labels?: string[] }) => Promise<string>;
   task: (key: string) => Promise<Task>;
   runOf: (key: string) => Promise<string>;
   journal: (runId: string) => Promise<JournalRecord[]>;
@@ -248,7 +254,7 @@ async function world(
     },
     approve: async (runId, reason) => {
       const run = await host.open(runId);
-      const decided = await run?.decideHuman("review", "approved", reason);
+      const decided = await run?.decideHuman({ node: "review", attempt: 1 }, "approved", reason);
       expect(decided?.ok).toBe(true);
     },
   };
@@ -326,6 +332,47 @@ describe("kodel serve on the local host (T-44)", () => {
     expect(starts(w.launcher)).toHaveLength(1);
     expect(w.lines.some((l) => l.startsWith("started:"))).toBe(true);
     expect(w.lines.some((l) => l.startsWith("resumed:"))).toBe(true);
+  });
+
+  test("t44_f35_a_live_agent_of_another_build_is_said_once_and_left_running", async () => {
+    await project();
+    // The records of a kodel started before the node's: the agent goes on with its program.
+    class OlderBuild extends ScriptedLauncher {
+      override async statuses(runIds: readonly string[]): Promise<Map<string, ServeWorkerView>> {
+        const out = await super.statuses(runIds);
+        return new Map(
+          [...out].map(([runId, worker]) => [runId, { ...worker, build: "0.1.0+0ab12cd34ef5" }]),
+        );
+      }
+    }
+    const host = newHost();
+    const launcher = new OlderBuild({ host, now: () => t });
+    const w = await world({ host, launcher, deps: { build: "0.1.1+9f8e7d6c5b4a" } });
+    const key = await w.make("Task A");
+    w.launcher.next.push("silent");
+    await w.daemon.cycle();
+    const runId = await w.runOf(key);
+    tick();
+    await w.daemon.cycle();
+    tick();
+    await w.daemon.cycle();
+    const said = w.lines.filter((l) => l.includes("runs kodel"));
+    expect(said).toEqual([
+      `agent kw-${runId} of run ${runId} runs kodel 0.1.0+0ab12cd34ef5, not this node's 0.1.1+9f8e7d6c5b4a: it goes on with the program it was started with until a person stops it and restarts it (Stop agent, then Restart agent in the run's window)`,
+    ]);
+    // Nothing is stopped or started again for the person.
+    expect(
+      w.launcher.calls.map((c) => c.kind).filter((k) => k !== "preflight" && k !== "statuses"),
+    ).toEqual(["start"]);
+    // A node of the same build, or one that names none, says nothing.
+    resetSaidOncePerProcess();
+    const same = w.newDaemon({ build: "0.1.0+0ab12cd34ef5" });
+    tick();
+    await same.cycle();
+    const none = w.newDaemon({ build: undefined });
+    tick();
+    await none.cycle();
+    expect(w.lines.filter((l) => l.includes("runs kodel"))).toHaveLength(1);
   });
 
   test("t44_mstart_daemon_start_writes_no_origin", async () => {
@@ -1164,6 +1211,39 @@ describe("kodel serve on the local host (T-44)", () => {
     expect(starts(w.launcher)).toHaveLength(1);
   });
 
+  test("t44_zdxq_a_key_no_longer_read_is_said_once_however_often_the_serve_is_built", async () => {
+    // The node builds a project's serve again on every change of its settings (the e2e of the GitHub plugin, F4).
+    await project({ serve: ["serve:", "  enabled: true", "  start:", "    - pipeline: gated"] });
+    const first = await world();
+    await first.daemon.cycle();
+    tick();
+    await first.daemon.cycle();
+    const second = await world();
+    await second.daemon.cycle();
+    const said = [...first.lines, ...second.lines].filter((l) =>
+      l.includes("serve.enabled in .kodel/config.yaml is no longer read"),
+    );
+    expect(said).toHaveLength(1);
+  });
+
+  test("t44_zdxq_a_key_no_longer_read_is_said_again_when_it_comes_back", async () => {
+    const enabled = ["serve:", "  enabled: true", "  start:", "    - pipeline: gated"];
+    const said = (lines: string[]) =>
+      lines.filter((l) => l.includes("serve.enabled in .kodel/config.yaml is no longer read"));
+    await project({ serve: enabled });
+    const first = await world();
+    await first.daemon.cycle();
+    await writeConfig({ serve: ["serve:", "  start:", "    - pipeline: gated"] });
+    const second = await world();
+    await second.daemon.cycle();
+    await writeConfig({ serve: enabled });
+    const third = await world();
+    await third.daemon.cycle();
+    expect(said(first.lines)).toHaveLength(1);
+    expect(said(second.lines)).toHaveLength(0);
+    expect(said(third.lines)).toHaveLength(1);
+  });
+
   test("t44_zdxq_no_rule_starts_with_the_one_pipeline_and_names_why_with_several", async () => {
     // No `serve` block at all: the project's one pipeline starts its ready tasks.
     await project({ serve: [] });
@@ -1366,6 +1446,52 @@ describe("kodel serve on the local host (T-44)", () => {
       await w.daemon.cycle();
       expect(w.launcher.calls.filter((c) => c.kind === "preflight")).toHaveLength(2);
       w.launcher.preflightResult = { ok: true };
+      tick(60_000);
+      await w.daemon.cycle();
+      expect(starts(w.launcher)).toHaveLength(1);
+    });
+
+    test("t44_e2e_github_f33_a_connector_the_pipeline_cannot_have_stops_the_starts_first", async () => {
+      // The e2e of the GitHub plugin (F33): after an update changed the plugin's code its approval no longer fit, and
+      // the start failed only after the person's yes. The cycle asks first, as often as it asks the engines.
+      await project();
+      const host = newHost();
+      let blocking: ConnectorAccess[] = [
+        {
+          name: "github",
+          status: "untrusted",
+          required: true,
+          tools: [],
+          detail: "the person approves it: kodel connector approve github",
+        },
+      ];
+      let asked = 0;
+      const port: ServeHostPort = {
+        open: (id) => host.open(id),
+        runSummaries: () => host.runSummaries(),
+        list: () => host.list(),
+        taskLink: () => host.taskLink(),
+        start: (input) => host.start(input),
+        withWorkerStartLock: (fn) => host.withWorkerStartLock(fn),
+        blockingConnectors: async () => {
+          asked += 1;
+          return blocking;
+        },
+      };
+      const w = await world({ host, deps: { host: port } });
+      const key = await w.make("Task A");
+      const first = await w.daemon.cycle();
+      noAttempt(w);
+      await noComment(w, key);
+      const view = first.kind === "active" ? first.queue : undefined;
+      expect(view?.why).toContain(CONNECTORS_UNAVAILABLE);
+      expect(view?.why).toContain("github is not trusted");
+      tick();
+      await w.daemon.cycle();
+      // Asked at most once a minute, said once.
+      expect(asked).toBe(1);
+      expect(w.lines.filter((l) => l.includes(CONNECTORS_UNAVAILABLE))).toHaveLength(1);
+      blocking = [];
       tick(60_000);
       await w.daemon.cycle();
       expect(starts(w.launcher)).toHaveLength(1);
@@ -2993,6 +3119,75 @@ describe("nbwq the daemon with a Queue (TASK-NBWQ)", () => {
     expect((await w.task(c)).runs).toHaveLength(0);
   });
 
+  /**
+   * A tracker like GitHub's (F2 of the GitHub e2e): its source is not `local`, so nothing of it starts unless the
+   * node's policy says so, and the policy names a label the person put on the issue, in another case.
+   */
+  const githubLike = (real: ServeTasksPort, autostart: Record<string, SourceAutostart>) => {
+    const named = <T extends { source?: string }>(task: T): T => ({ ...task, source: "github" });
+    const port: ServeTasksPort = {
+      capabilities: real.capabilities,
+      capabilitiesOf: (source) => (source === "github" ? real.capabilities : undefined),
+      list: async (filter) => {
+        const { source: _s, ...rest } = filter;
+        const page = await real.list(rest);
+        return { ...page, tasks: page.tasks.map(named) };
+      },
+      get: async (key) => {
+        const task = await real.get(key);
+        return task === undefined ? undefined : named(task);
+      },
+      comment: real.comment.bind(real),
+      priorities: real.priorities.bind(real),
+      autostart: () => autostart,
+    };
+    return port;
+  };
+
+  test("t44_ghpol_a_label_policy_starts_the_labelled_issue_through_the_queue", async () => {
+    // No `serve` block: the one pipeline starts what the source's autostart lets into the Queue.
+    await project({ serve: [] });
+    const service = await openTasks();
+    const queue = memoryQueue({ size: 2, min: 1 });
+    const w = await world({
+      deps: {
+        queue,
+        tasks: githubLike(serveTasksOf(service), {
+          github: { labels: ["kodel"], match: "any" },
+        }),
+      },
+    });
+    const labelled = await w.make("Issue with the label", { labels: ["Kodel"] });
+    const other = await w.make("Issue without it");
+    const result = await w.daemon.cycle();
+    expect(queue.record().entries.map((e) => e.key)).toEqual([labelled]);
+    expect((await w.task(labelled)).runs).toHaveLength(1);
+    expect((await w.task(other)).runs).toHaveLength(0);
+    const view = result.kind === "active" ? result.queue : undefined;
+    expect(view?.why).toBeUndefined();
+    expect(view?.why_not?.[other]).toBe("source off");
+  });
+
+  test("t44_ghpol_an_empty_serve_start_says_why_the_labelled_issue_does_not_start", async () => {
+    await project({ serve: ["serve:", "  start: []"] });
+    const service = await openTasks();
+    const queue = memoryQueue({ size: 2, min: 1 });
+    const w = await world({
+      deps: {
+        queue,
+        tasks: githubLike(serveTasksOf(service), {
+          github: { labels: ["kodel"], match: "any" },
+        }),
+      },
+    });
+    const labelled = await w.make("Issue with the label", { labels: ["kodel"] });
+    const result = await w.daemon.cycle();
+    expect((await w.task(labelled)).runs).toHaveLength(0);
+    const view = result.kind === "active" ? result.queue : undefined;
+    expect(view?.why).toContain("serve.start is []");
+    expect(view?.why_not?.[labelled]).toBe("no serve.start rule: start it by hand");
+  });
+
   test("t44_nbwq_daemon_starts_nothing_off_the_queue_when_autostart_is_off", async () => {
     await project({
       serve: ["serve:", "  max_workers: 2", "  max_runs: 2", "  start:", "    - pipeline: gated"],
@@ -3009,6 +3204,23 @@ describe("nbwq the daemon with a Queue (TASK-NBWQ)", () => {
     await w.daemon.cycle();
     expect((await w.task(b)).runs).toHaveLength(1);
     expect((await w.task(a)).runs).toHaveLength(0);
+  });
+
+  test("t44_f25_the_queue_view_names_the_kind_of_each_hold_beside_its_words", async () => {
+    await project({
+      serve: ["serve:", "  max_workers: 2", "  max_runs: 2", "  start:", "    - pipeline: gated"],
+    });
+    const queue = memoryQueue({ size: 2, min: 1 });
+    const w = await world({ deps: { queue } });
+    const turned = await w.make("Task turned down");
+    const mine = await w.make("Task I hold");
+    queue.set(holdTurnedDown(queue.record(), turned, { run: "r_000000001_0001", at: t }));
+    queue.set(applyQueueOp(queue.record(), "hold", [mine], { by: "person", at: t }));
+    const result = await w.daemon.cycle();
+    const view = result.kind === "active" ? result.queue : undefined;
+    expect(view?.why_not?.[turned]).toBe("held: its pull request was closed unmerged");
+    expect(view?.holds).toEqual({ [turned]: "pr_closed", [mine]: "person" });
+    expect((await w.task(turned)).runs).toHaveLength(0);
   });
 
   test("t44_nbwq_daemon_unreadable_queue_starts_nothing", async () => {
@@ -3358,6 +3570,28 @@ describe("nbwq the daemon and an agent that does not start (TASK-NBWQ)", () => {
     tick(61_000);
     await w.daemon.cycle();
     expect(starts(w.launcher).filter((c) => c.runId === runId)).toHaveLength(1);
+  });
+
+  test("t44_nbwq_a_refusal_of_the_environment_goes_when_no_cycle_asks_it_again", async () => {
+    // The e2e of the GitHub plugin (F3): a refusal kept from an earlier cycle stayed on the board after its cause.
+    await project();
+    const w = await world();
+    await w.make("Task A");
+    w.launcher.preflightResult = {
+      ok: false,
+      reason: "claude is not signed in for the agents' sandbox",
+      command: "kodel agent login claude",
+    };
+    const blocked = await w.daemon.cycle();
+    expect(blocked.kind === "active" && blocked.queue?.stop?.kind).toBe("blocked");
+    expect(blocked.kind === "active" && blocked.blocked).toContain("not signed in");
+    // Nothing is to start any more: no cycle asks the environment, and its old refusal is not shown.
+    await writeConfig({ serve: ["serve:", "  start: []"] });
+    tick();
+    const after = await w.daemon.cycle();
+    expect(after.kind).toBe("active");
+    expect(after.kind === "active" && after.queue?.stop).toBeUndefined();
+    expect(after.kind === "active" && after.blocked).toBeUndefined();
   });
 
   test("t44_nbwq_stop_carries_the_command_as_its_own_field_and_redacts_the_launch_error", async () => {

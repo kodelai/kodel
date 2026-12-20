@@ -10,10 +10,16 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { AddProject, BrokenProject } from "./add-project";
 import { useProjectMe } from "./card-gate";
+import { CATALOG_WINDOW_EVENT, CatalogPluginPanel, type CatalogWindowDetail } from "./catalog";
 import { usePlatform } from "./context";
 import { FileWindow } from "./file-window";
 import { useTasks } from "./home";
 import { Icon } from "./icons";
+import {
+  INSTALLED_WINDOW_EVENT,
+  InstalledPluginPanel,
+  type InstalledWindowDetail,
+} from "./installed";
 import type { NodeData } from "./node-data";
 import type { NodeMenu } from "./node-menu";
 import { NodeSwitchTop } from "./node-switch-top";
@@ -743,6 +749,8 @@ function Center(props: {
         <PluginsScreen
           key={route.proposal ?? ""}
           {...(route.proposal === undefined ? {} : { proposal: route.proposal })}
+          {...(route.tab === undefined ? {} : { tab: route.tab })}
+          {...(data.project === undefined ? {} : { project: data.project })}
         />
       );
     case "plugin":
@@ -807,6 +815,8 @@ const KIND_WORDS: Record<WinRef["kind"], string> = {
   history: "History",
   wfile: "File",
   plugin: "Plugin",
+  "catalog-plugin": "Plugin",
+  "installed-plugin": "Plugin",
 };
 
 /** The words of what a panel shows: for its tab, the switcher and the ‹ back. */
@@ -856,6 +866,10 @@ function refWords(data: NodeData, ref: WinRef): RefWords {
       return { kind, title: ref.id, tip: `Task ${ref.id}` };
     case "plugin":
       return { kind, title: ref.id, tip: `The plugin ${ref.id} of ${project}` };
+    case "catalog-plugin":
+      return { kind, title: ref.id, tip: `The plugin ${ref.id} of the plugin catalog` };
+    case "installed-plugin":
+      return { kind, title: ref.id, tip: `The plugin ${ref.id} installed on this node` };
   }
 }
 
@@ -897,6 +911,10 @@ function PanelBody(props: {
       <WorkspaceFileView project={project} file={wfile} />
     ) : at.kind === "plugin" ? (
       <PluginPanel key={`${project}:${at.id}`} project={project} plugin={at.id} />
+    ) : at.kind === "catalog-plugin" ? (
+      <CatalogPluginPanel key={at.id} id={at.id} {...(project === "" ? {} : { project })} />
+    ) : at.kind === "installed-plugin" ? (
+      <InstalledPluginPanel key={at.id} id={at.id} />
     ) : step ? (
       <StepWindow project={project} pipeline={step.pipeline} slug={step.slug} />
     ) : at.kind === "run" ? (
@@ -933,6 +951,7 @@ function ProjectTaskPanel(props: {
   const me = useProjectMe(project, data);
   return (
     <TaskPanel
+      key={`${project}\n${props.taskKey}`}
       taskKey={props.taskKey}
       project={project}
       sessions={data.runs.get(project)?.sessions}
@@ -1202,6 +1221,28 @@ export function Workspace(props: {
     };
     window.addEventListener(PLUGIN_WINDOW_EVENT, onPlugin);
     return () => window.removeEventListener(PLUGIN_WINDOW_EVENT, onPlugin);
+  }, []);
+
+  // A plugin of the catalog opens in a panel, by where it was clicked (TASK-Y5R7).
+  useEffect(() => {
+    const onCatalog = (e: Event) => {
+      const d = (e as CustomEvent<CatalogWindowDetail>).detail;
+      if (!d) return;
+      openRef({ kind: "catalog-plugin", id: d.plugin });
+    };
+    window.addEventListener(CATALOG_WINDOW_EVENT, onCatalog);
+    return () => window.removeEventListener(CATALOG_WINDOW_EVENT, onCatalog);
+  }, []);
+
+  // A plugin of Installed opens in a panel the same way: its record, all its projects (TASK-Y5R7, task 5).
+  useEffect(() => {
+    const onInstalled = (e: Event) => {
+      const d = (e as CustomEvent<InstalledWindowDetail>).detail;
+      if (!d) return;
+      openRef({ kind: "installed-plugin", id: d.plugin });
+    };
+    window.addEventListener(INSTALLED_WINDOW_EVENT, onInstalled);
+    return () => window.removeEventListener(INSTALLED_WINDOW_EVENT, onInstalled);
   }, []);
 
   // A step of a pipeline opens in a panel, by where it was clicked: the view panel takes the next step in its place.

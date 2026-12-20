@@ -31,7 +31,11 @@ describe("the app starts the node", () => {
   it("starts kodel daemon when nothing answers, says so, then shows the node", async () => {
     await expect($("#node-state")).toHaveAttribute("data-state", "starting");
     await expect($("#node-state")).toHaveText(expect.stringContaining("Starting the Kodel node"));
-    expect(starts()).toBe(1);
+    // The window says it starts before the fake kodel, a Bun process, is up to count its call.
+    await browser.waitUntil(() => starts() === 1, {
+      timeout: 10_000,
+      timeoutMsg: "kodel daemon run was not called",
+    });
     writeFileSync(join(base(), "fake-kodel.go"), "");
     await expect($("#node-state")).toHaveAttribute("data-state", "ready");
     await expect($("#ws-project")).toHaveText(expect.stringContaining("3 projects"));

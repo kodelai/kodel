@@ -86,7 +86,9 @@ describe("the repository's own pipeline, on a real agent", () => {
 
       // The person approves the plan.
       const run = await host.open(runId);
-      expect((await run?.decideHuman("plan-approval", "approved"))?.ok).toBe(true);
+      expect((await run?.decideHuman({ node: "plan-approval", attempt: 1 }, "approved"))?.ok).toBe(
+        true,
+      );
       await run?.waitForRest(30_000);
 
       // Turn 2: implement, then verify, test, build and review, up to the final gate.
@@ -130,7 +132,9 @@ describe("the repository's own pipeline, on a real agent", () => {
       expect(callsTo(second, "pipeline_report_result").length, detail).toBeGreaterThanOrEqual(1);
 
       // The person approves the result.
-      expect((await run?.decideHuman("final-approval", "approved"))?.ok).toBe(true);
+      expect((await run?.decideHuman({ node: "final-approval", attempt: 1 }, "approved"))?.ok).toBe(
+        true,
+      );
       await run?.waitForRest(30_000);
 
       // Turn 3: the agent learns it is done.
@@ -242,7 +246,9 @@ describe("the repository's own pipeline, on a real agent", () => {
 
       // The person confirms; the run ends.
       const run = await host.open(runId);
-      expect((await run?.decideHuman("confirm-nothing-to-do", "approved"))?.ok).toBe(true);
+      expect(
+        (await run?.decideHuman({ node: "confirm-nothing-to-do", attempt: 1 }, "approved"))?.ok,
+      ).toBe(true);
       expect((await run?.state())?.status).toBe("completed");
     },
     2 * TURN_MS,

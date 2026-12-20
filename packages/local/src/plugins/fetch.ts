@@ -382,6 +382,9 @@ export async function nodeFetch(
     headers.push(["Accept-Encoding", "gzip, deflate, br"]);
   }
   let redirected = false;
+  // A sign-in's header goes to the origin the plugin asked for, never to where it redirects elsewhere (a log's
+  // storage): there the request goes on without it.
+  let authOrigin: string | undefined;
   for (let hop = 0; ; hop++) {
     if (signal.aborted) throw aborted(plugin, timeout.aborted);
     const checked = checkFetchUrl(
@@ -411,7 +414,8 @@ export async function nodeFetch(
     }
     const address = (addresses[0] as { address: string }).address;
     const hopHeaders = [...headers];
-    if (request.auth !== undefined) {
+    if (hop === 0) authOrigin = target.url.origin;
+    if (request.auth !== undefined && target.url.origin === authOrigin) {
       if (deps.auth === undefined) {
         throw new KodelError(
           "PLUGIN_UNSUPPORTED",

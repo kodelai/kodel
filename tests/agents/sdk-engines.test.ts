@@ -605,7 +605,7 @@ async function say(w: World, runId: string, id: string, text: string): Promise<S
 
 /** The person's decision, and the run going on to its end. */
 async function decideAndFinish(w: World, run: LocalRun): Promise<void> {
-  expect((await run.decideHuman("approve", "approved")).ok).toBe(true);
+  expect((await run.decideHuman({ node: "approve", attempt: 1 }, "approved")).ok).toBe(true);
   await until(w, run.runId, "the run is done", async () =>
     (await run.state()).status === "completed" ? true : undefined,
   );
@@ -951,7 +951,9 @@ for (const engine of ENGINES) {
     scenario(engine, `fhxb_eval_${engine}_sdk_rejection_with_a_reason_is_redone`, async (w) => {
       const { run, first } = await atGate(w, "Create notes.txt with the word hello");
       const reason = "Put the word goodbye in notes.txt instead of hello.";
-      expect((await run.decideHuman("approve", "rejected", reason)).ok).toBe(true);
+      expect((await run.decideHuman({ node: "approve", attempt: 1 }, "rejected", reason)).ok).toBe(
+        true,
+      );
       // The holder tells the agent once; the reason comes from pipeline_next_step; the agent redoes the step.
       await until(w, run.runId, "the gate waits again after the step was redone", async () => {
         const state = await run.state();
@@ -1071,7 +1073,7 @@ for (const engine of ENGINES) {
       );
       expect(await statusOf(w, run.runId)).toMatchObject({ state: "killed", stopped: true });
       // The person decides; the run's agent is continued as the daemon continues it: the same conversation.
-      expect((await run.decideHuman("approve", "approved")).ok).toBe(true);
+      expect((await run.decideHuman({ node: "approve", attempt: 1 }, "approved")).ok).toBe(true);
       const decision = decisionOf(await run.journal()).decision;
       if (decision === undefined) throw new Error("no decision in the journal");
       const { name } = await w.launcher.resume({

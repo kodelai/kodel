@@ -22,6 +22,7 @@ import {
   servePlace,
   sweepSandbox,
   syncRoots,
+  writeMigration,
 } from "@kodel-ai/local";
 import { type HostQueue, redactText } from "@kodel-ai/pipeline-core";
 import {
@@ -187,6 +188,20 @@ export async function runNode(input: RunNodeInput): Promise<number> {
     return NODE_EXIT_REFUSED;
   }
   const log = (line: string) => input.out(`${iso(Date.now())} ${plain(line)}\n`);
+  // The node is the one process that moves the plugins of an older kodel into their records (TASK-Y5R7): before it
+  // opens a project, so every project reads them as moved.
+  try {
+    const moved = await writeMigration(input.base, { by: "local" });
+    if (moved.records.length > 0) {
+      log(
+        `plugins moved into their records: ${moved.records.join(", ")}${moved.settings.length > 0 ? ` (settings of ${moved.settings.length} project${moved.settings.length === 1 ? "" : "s"})` : ""}`,
+      );
+    }
+  } catch (error) {
+    input.err(
+      `kodel: the plugins could not be moved into their records (${plain(error instanceof Error ? error.message : String(error))}); they are read as before\n`,
+    );
+  }
   const removeGuard = installCrashGuard({
     err: input.err,
     audit: input.audit,

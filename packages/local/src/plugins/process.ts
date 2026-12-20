@@ -46,7 +46,9 @@ import {
   RUNTIME_HOST_METHODS,
 } from "@kodel-ai/pipeline-core/plugins";
 import { killTree } from "../command";
+import { resolveProgram } from "../sandbox/programs";
 import type { PluginAuth } from "./auth";
+import { GITHUB_API_ENV } from "./bundled";
 import { type NodeFetchDeps, nodeFetch } from "./fetch";
 
 /** The oldest Node that runs a plugin: it strips the types of a `.ts` entry and has a stable `--permission`. */
@@ -67,7 +69,12 @@ export function permissionsOf(
   manifest: PluginManifest,
   extraHosts: readonly string[] = [],
 ): PluginPermissions {
-  if (manifest.api === 2) return manifest.permissions ?? {};
+  if (manifest.api === 2) {
+    // The entries the node adds itself (the fake GitHub of kodel's own tests, for the bundled plugin only).
+    if (extraHosts.length === 0) return manifest.permissions ?? {};
+    const own = manifest.permissions ?? {};
+    return { ...own, network: [...(own.network ?? []), ...extraHosts.map((host) => ({ host }))] };
+  }
   const p = apiOneNetwork(manifest.network, manifest.options);
   return { network: [...(p.network ?? []), ...extraHosts.map((host) => ({ host }))] };
 }
@@ -280,7 +287,13 @@ export interface PluginProcessOptions {
    * What to start in place of the process (the node's sandbox around an untried plugin, TASK-M4CA); the process as it
    * is when absent. `--permission` stays inside it as a second fence.
    */
-  wrap?: (spawn: { argv: string[]; cwd: string; env: Record<string, string> }) => {
+  wrap?: (spawn: {
+    argv: string[];
+    cwd: string;
+    env: Record<string, string>;
+    /** The Node it runs, for the sandbox to show (`SandboxSpawn.programs`). */
+    programs: readonly string[];
+  }) => {
     argv: string[];
     cwd: string;
     env: Record<string, string>;
@@ -380,8 +393,10 @@ export class PluginProcess {
       const v = process.env[name];
       if (v !== undefined) env[name] = v;
     }
-    // A plugin of api 2 gets no variable of its own: its secrets are options (part 2), never the environment.
+    // A plugin of api 2 gets no variable of its own: its secrets are options (part 2), never the environment. The one
+    // exception is the fake GitHub of kodel's own tests, which only the bundled plugin is given (`code-host.ts`).
     if (!this.v2) Object.assign(env, o.env);
+    else if (o.env[GITHUB_API_ENV] !== undefined) env[GITHUB_API_ENV] = o.env[GITHUB_API_ENV];
     // The permission model compares real paths (a temporary folder on macOS is behind a symlink).
     const real = (path: string): string => {
       try {
@@ -390,6 +405,9 @@ export class PluginProcess {
         return path;
       }
     };
+    // The Node a sandbox is asked to show (`programs`): a Node in ~/.local or of nvm is hidden on Linux. The argv keeps
+    // `node.path`: the docker sandbox finds `node` in its image, and `disk` starts a hidden one where it shows it.
+    const program = resolveProgram(node.path, (o.nodeEnv ?? process.env).PATH) ?? node.path;
     let root = real(o.root);
     let hostScript = real(o.hostScript);
     let storage = real(o.storageDir);
@@ -422,7 +440,9 @@ export class PluginProcess {
         ];
     if (this.v2) args.push(`--max-old-space-size=${PLUGIN_RUNTIME_LIMITS.memoryMb}`);
     args.push("--disable-warning=ExperimentalWarning", hostScript, entry, storage);
-    const plain = { argv: [node.path, ...args], cwd: root, env };
+    const plain = { argv: [node.path, ...args], cwd: root, env, programs: [program] };
+    const boxed = (sandbox !== undefined && this.area !== undefined) || o.wrap !== undefined;
+    let initialized = false;
     let started: { argv: string[]; cwd: string; env: Record<string, string> };
     try {
       started =
@@ -448,7 +468,13 @@ export class PluginProcess {
     this.release();
     child.on("error", (e) => this.end(`it cannot be started: ${e.message}`));
     child.on("exit", (code, signal) =>
-      this.end(signal ? `it was ended by ${signal}` : `it exited with code ${code}`),
+      this.end(
+        signal
+          ? `it was ended by ${signal}`
+          : boxed && !initialized && (code === 126 || code === 127)
+            ? `it exited with code ${code} before it answered: the node's sandbox may not have been able to run "${program}" (it, or a file it loads, is not visible there; the node binary itself is shown, but not what a shim or a launcher script such as asdf's, Volta's or mise's starts: set KODEL_NODE to the node binary itself)`
+            : `it exited with code ${code}`,
+      ),
     );
     child.stdin?.on("error", () => {});
     // Lines are cut by the node itself: a plugin that writes without a newline must not fill the node's memory.
@@ -503,6 +529,7 @@ export class PluginProcess {
             ? PLUGIN_RUNTIME_LIMITS.setupMs + PROTOCOL_LIMITS.startMs
             : PROTOCOL_LIMITS.startMs),
       )) as InitializeResult | undefined;
+      initialized = true;
     } catch (error) {
       // A plugin that refused to start is ended here: its caller keeps no handle on it, and a process left
       // running would be started again by the next call, one more each time.
