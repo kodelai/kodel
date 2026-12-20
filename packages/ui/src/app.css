@@ -12514,6 +12514,8 @@ body:has(.ws.phone) {
   font-size: 11.5px;
   max-height: 220px;
   overflow: auto;
+  white-space: pre-wrap;
+}
 /* sections plugins add to a run's card (ui.views, plugin api part 10): the pull_request block */
 .pv-section {
   border-bottom: 1px solid var(--line);
