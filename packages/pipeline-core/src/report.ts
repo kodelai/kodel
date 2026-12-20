@@ -3,7 +3,7 @@
  * each node took, what failed and why. Pure, so a host (a CLI, a server) only has to print it.
  */
 import type { ModelMarksReport } from "./model-match";
-import type { JournalRecord, RunState } from "./run";
+import { deciderWords, type JournalRecord, type RunState } from "./run";
 import { runSlug } from "./slug";
 import type { TaskSize } from "./task-size";
 import { type ToolCallsReport, toolCallsReport } from "./tool-calls";
@@ -32,8 +32,12 @@ export interface AttemptReport {
   definition_changed?: ("work" | "checks" | "routing")[];
   /** What the agent used in this attempt, when the run recorded it (from `RunReport.usage`). */
   usage?: AttemptUsage;
-  /** At a gate: what the person decided, and the words they gave with it. */
-  decision?: { outcome: string; reason?: string };
+  /** At a gate: what was decided, the words given with it, and who decided (`deciderWords`). */
+  decision?: { outcome: string; reason?: string; by: string };
+  /** The checks of this attempt a person overrode (TASK-S8RK), with their reasons. */
+  overridden?: { check_id: string; reason: string }[];
+  /** A person skipped the step at a pause after this attempt (TASK-S8RK), with their reason. */
+  skipped?: { reason: string };
   /**
    * The findings of the attempt's reports, counted by severity. Added by a host that can read the
    * reports; the journal only knows how many rows there were.
@@ -251,6 +255,18 @@ export interface RunReport {
   tracker_task?: { key: string; restarted: boolean };
   restarts: number;
   pauses: number;
+  /** The checks a person overrode (TASK-S8RK), in order. Absent when none was. */
+  overrides?: OverrideReport[];
+  /**
+   * The steps a person skipped (TASK-S8RK), in order: neither a failure nor a pass. `attempt` is absent for a step
+   * skipped before it was entered. Absent when none was.
+   */
+  skips?: SkipReport[];
+  /**
+   * The turns of the agent at a gate on the person's message (TASK-S8RK): when, whether it changed the files, and
+   * what it used. Absent when there was none.
+   */
+  gate_turns?: GateTurnReport[];
   feedback: number;
   /** Calls of the agent the engine refused (journaled up to a limit). */
   refused: number;
@@ -282,6 +298,8 @@ export interface RunReport {
   models?: ModelMarksReport;
   /** Background workers of the run that a daemon saw gone (`worker_note`), in order; absent when none. */
   workers_gone?: WorkerGoneReport[];
+  /** The interventions of a person in its agent steps, in order; absent when none. */
+  interventions?: InterventionReport[];
   /**
    * The roles of the servers behind the run (5M9D), from its records: the one that started it, and
    * those that served or completed its steps. Absent for a run whose records carry no role.
@@ -313,6 +331,55 @@ function serverRoles(journal: readonly JournalRecord[]): RunReport["server_roles
   };
 }
 
+/**
+ * A person's intervention in an agent step (TASK-S8RK, step 7). Its time is not the step's work: it is left out of
+ * `work_s` and of the attempt's seconds. `usage` sums what the agent's use recorded for the step while it was open
+ * (absent when nothing was recorded then).
+ */
+export interface InterventionReport {
+  node: string;
+  attempt: number;
+  reason: string;
+  seconds: number;
+  /** Still open at the last record of the journal. */
+  open?: true;
+  usage?: { input: number; output: number; cache_read: number; cache_write: number; usd: number };
+}
+
+/** A check a person overrode (`check_overridden`): at a pause, or at a gate. */
+export interface OverrideReport {
+  ts: number;
+  node: string;
+  attempt?: number;
+  check_id: string;
+  reason: string;
+  at: "pause" | "gate";
+  /** At a pause: the pause's reason; at a gate: the gate. */
+  pause?: string;
+  gate?: string;
+}
+
+/** A turn of the agent at a gate on the person's message (`gate_turn`). */
+export interface GateTurnReport {
+  ts: number;
+  node: string;
+  attempt?: number;
+  /** The turn changed the files (its trees before and after differ). */
+  edited: boolean;
+  usage?: { input: number; output: number; usd?: number };
+}
+
+/** A step a person skipped (`node_skipped`). */
+export interface SkipReport {
+  at: number;
+  node: string;
+  attempt?: number;
+  reason: string;
+  /** `pause`: at a pause, with the pause's reason. */
+  when: string;
+  pause?: string;
+}
+
 /** A worker of the run that is gone, as its `worker_note` says. */
 export interface WorkerGoneReport {
   at: number;
@@ -340,6 +407,9 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
   const gates = new Set<string>();
   let restarts = 0;
   let pauses = 0;
+  const overrides: OverrideReport[] = [];
+  const skips: SkipReport[] = [];
+  const gateTurns: GateTurnReport[] = [];
   let feedback = 0;
   let taskRestarted = false;
   const first = journal[0]?.ts ?? state.startedAt;
@@ -395,6 +465,7 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
   const pipelineChanges: PipelineChangeReport[] = [];
   const agentDecisions: AgentDecisionReport[] = [];
   const workersGone: WorkerGoneReport[] = [];
+  const interventions: (InterventionReport & { from: number; to?: number; reopen?: Span })[] = [];
   const attemptOf = (name: string, attempt: number) =>
     nodes.get(name)?.attempts.find((a) => a.attempt === attempt);
   /** Every attempt as an interval, with the branch it ran in; `to` is filled when it ends. */
@@ -490,6 +561,29 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
         if (Array.isArray(record.failed) && record.failed.length > 0) failedBranches = true;
         break;
       }
+      case "node_skipped":
+        if (name) {
+          const reason = typeof record.reason === "string" ? record.reason : "";
+          skips.push({
+            at: record.ts,
+            node: name,
+            ...(attempt === undefined ? {} : { attempt }),
+            reason,
+            when: typeof record.when === "string" ? record.when : "pause",
+            ...(typeof record.pause === "string" ? { pause: record.pause } : {}),
+          });
+          const found = attempt === undefined ? undefined : attemptOf(name, attempt);
+          if (found && attempt !== undefined) {
+            found.skipped = { reason };
+            // An attempt still open (a step set aside, or one that restarted too often) ends here, with no verdict.
+            const span = spanOf(name, attempt);
+            if (span && span.to === undefined) {
+              span.to = record.ts;
+              found.seconds = attemptSeconds(name, attempt, record.ts);
+            }
+          }
+        }
+        break;
       case "node_superseded":
         // closed without a verdict because the pipeline changed under it
         if (name && attempt !== undefined) {
@@ -536,13 +630,18 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
         break;
       case "gate_decided":
         if (name) {
-          const found = nodes.get(name)?.attempts.at(-1);
+          const attempts = nodes.get(name)?.attempts;
+          const found =
+            typeof record.attempt === "number"
+              ? attempts?.find((a) => a.attempt === record.attempt)
+              : attempts?.at(-1);
           if (found) {
             found.decision = {
               outcome: String(record.decision),
               ...(typeof record.reason === "string" && record.reason.trim() !== ""
                 ? { reason: record.reason }
                 : {}),
+              by: deciderWords(record),
             };
           }
         }
@@ -624,6 +723,55 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
             if (record.passed !== true) rounds.failed += 1;
             if (typeof record.findings === "number") rounds.findings += record.findings;
           }
+        }
+        break;
+      }
+      case "intervention_started": {
+        // The step's time stops while a person intervenes: it is theirs, not the step's work.
+        const span = name && attempt !== undefined ? spanOf(name, attempt) : undefined;
+        if (span !== undefined && span.to === undefined) span.to = record.ts;
+        if (name && attempt !== undefined) {
+          interventions.push({
+            node: name,
+            attempt,
+            reason: typeof record.reason === "string" ? record.reason : "",
+            seconds: 0,
+            from: record.ts,
+            ...(span !== undefined && span.to === record.ts ? { reopen: span } : {}),
+          });
+        }
+        break;
+      }
+      case "intervention_ended": {
+        const open = interventions.findLast(
+          (i) => i.node === name && i.attempt === attempt && i.to === undefined,
+        );
+        if (open !== undefined) {
+          open.to = record.ts;
+          if (open.reopen !== undefined) {
+            const { to: _held, ...rest } = open.reopen;
+            spans.push({ ...rest, from: record.ts });
+          }
+        }
+        break;
+      }
+      case "usage_recorded": {
+        const open = interventions.findLast(
+          (i) => i.node === name && i.attempt === attempt && i.to === undefined,
+        );
+        const models = (record.delta as { models?: Record<string, Record<string, unknown>> })
+          ?.models;
+        if (open !== undefined && typeof models === "object" && models !== null) {
+          const sum = open.usage ?? { input: 0, output: 0, cache_read: 0, cache_write: 0, usd: 0 };
+          for (const used of Object.values(models)) {
+            const n = (key: string) => (typeof used[key] === "number" ? (used[key] as number) : 0);
+            sum.input += n("input");
+            sum.output += n("output");
+            sum.cache_read += n("cache_read");
+            sum.cache_write += n("cache_write");
+            sum.usd = Math.round((sum.usd + (n("reported_usd") || n("computed_usd"))) * 1e6) / 1e6;
+          }
+          open.usage = sum;
         }
         break;
       }
@@ -744,6 +892,51 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
       case "node_restarted":
         restarts += 1;
         break;
+      case "gate_turn":
+        if (name) {
+          const u =
+            typeof record.usage === "object" && record.usage !== null
+              ? (record.usage as Record<string, unknown>)
+              : undefined;
+          const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+          gateTurns.push({
+            ts: record.ts,
+            node: name,
+            ...(attempt === undefined ? {} : { attempt }),
+            edited:
+              typeof record.tree_before === "string" &&
+              typeof record.tree_after === "string" &&
+              record.tree_before !== record.tree_after,
+            ...(u === undefined
+              ? {}
+              : {
+                  usage: {
+                    input: n(u.input_tokens ?? u.input),
+                    output: n(u.output_tokens ?? u.output),
+                    ...(typeof u.usd === "number" ? { usd: u.usd } : {}),
+                  },
+                }),
+          });
+        }
+        break;
+      case "check_overridden":
+        if (name && typeof record.check_id === "string") {
+          const reason = typeof record.reason === "string" ? record.reason : "";
+          overrides.push({
+            ts: record.ts,
+            node: name,
+            ...(attempt === undefined ? {} : { attempt }),
+            check_id: record.check_id,
+            reason,
+            at: record.at === "gate" ? "gate" : "pause",
+            ...(typeof record.pause === "string" ? { pause: record.pause } : {}),
+            ...(typeof record.gate === "string" ? { gate: record.gate } : {}),
+          });
+          const found = attempt === undefined ? undefined : attemptOf(name, attempt);
+          if (found)
+            found.overridden = [...(found.overridden ?? []), { check_id: record.check_id, reason }];
+        }
+        break;
       case "run_paused":
         pauses += 1;
         break;
@@ -843,6 +1036,9 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
     failed_branches: failedBranches,
     restarts,
     pauses,
+    ...(overrides.length === 0 ? {} : { overrides }),
+    ...(skips.length === 0 ? {} : { skips }),
+    ...(gateTurns.length === 0 ? {} : { gate_turns: gateTurns }),
     feedback,
     // the number counted by the engine can be higher than the list: only the first are journaled
     refused: Math.max(state.refusals ?? 0, refusals.length),
@@ -857,6 +1053,15 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
     usage,
     tool_calls: toolCallsReport(state, journal),
     ...(workersGone.length === 0 ? {} : { workers_gone: workersGone }),
+    ...(interventions.length === 0
+      ? {}
+      : {
+          interventions: interventions.map(({ from, to, reopen: _span, ...rest }) => ({
+            ...rest,
+            seconds: seconds(from, to ?? last),
+            ...(to === undefined ? { open: true as const } : {}),
+          })),
+        }),
     ...(roles === undefined ? {} : { server_roles: roles }),
   };
 }

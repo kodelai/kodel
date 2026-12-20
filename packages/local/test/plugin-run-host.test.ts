@@ -138,6 +138,9 @@ describe("papi6 the runtime's host methods", () => {
       },
       "/work/my-app",
     );
-    expect(clones).toEqual([{ name: "web", dir: "/ws/web", branch: "kodel/r-1", clone: true }]);
+    // The catalog's URL of the clone is its remote: the node's record, never the clone's configuration.
+    expect(clones).toEqual([
+      { name: "web", dir: "/ws/web", branch: "kodel/r-1", clone: true, remote: "u" },
+    ]);
   });
 });

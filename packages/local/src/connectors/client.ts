@@ -24,6 +24,7 @@ import {
   StreamableHTTPError,
 } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { resolveProgram } from "../sandbox/programs";
 
 /** How long a connection may take to open (a stdio server that installs itself with `npx` takes a while). */
 export const CONNECT_TIMEOUT_MS = 60_000;
@@ -164,7 +165,13 @@ export async function connectMcp(input: ConnectInput): Promise<McpConnection> {
         } catch (error) {
           throw new Error(`the node's sandbox cannot start it: ${reason(error)}`);
         }
-        spawn = sandbox.wrap({ ...spawn, area: cwd });
+        // The command is the person's (an approved connector): shown to the sandbox where a folder off PATH would hide it.
+        const program = resolveProgram(spawn.argv[0] ?? "", env.PATH ?? base.PATH);
+        spawn = sandbox.wrap({
+          ...spawn,
+          area: cwd,
+          ...(program === undefined ? {} : { programs: [program] }),
+        });
         release = () => sandbox.release(cwd);
       }
       const [command = "", ...args] = spawn.argv;

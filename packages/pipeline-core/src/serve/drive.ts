@@ -10,12 +10,23 @@ import type { NextStep } from "../next-step";
 /** How many turns the host gives for one attempt of a step: the first, and one more when the agent ended its turn without handing it in. */
 export const HOST_TURNS_PER_ATTEMPT = 2;
 
+/**
+ * How long the agent of a run that is over must have said nothing before its session is ended. The engine may close
+ * the run while the agent is still in its turn (its last step closed on the engine's own checks): ended at once, that
+ * turn would read as an error. A turn that ends goes quiet; one that does not is ended after `FINISH_WAIT_MAX_MS`.
+ */
+export const FINISH_QUIET_MS = 20_000;
+/** The longest the host lets the agent of a run that is over finish its turn. */
+export const FINISH_WAIT_MAX_MS = 180_000;
+
 /** What the host knows of the agent of a run it drives. */
 export interface DrivenAgent {
   /** The latest session of the run's agent lives (`running`). */
   live: boolean;
   /** That session was started for the host to drive (its `agent` record says `driver: host`). */
   hostDriven: boolean;
+  /** How long ago the agent last said anything, when its record tells. */
+  quietMs?: number;
 }
 
 export interface DriveInput {
@@ -25,6 +36,8 @@ export interface DriveInput {
   agent: DrivenAgent;
   /** How many turns this host gave for an attempt of a step, by `turnKey`. */
   given(key: string): number;
+  /** How long the host has seen the run over, when it has. */
+  overForMs?: number;
 }
 
 export type DriveAction =
@@ -42,7 +55,11 @@ export type DriveIdle =
   | "running"
   | "stopped"
   | "taken"
-  | "given";
+  | "given"
+  /** A person intervenes in the step and the agent was given that turn: the step waits for the person to end it. */
+  | "intervening"
+  /** The run is over and its agent still talks: its turn ends before its session does. */
+  | "finishing";
 
 /** The key of one attempt of one step, for the memory of the turns given. */
 export const turnKey = (runId: string, node: string, attempt: number, answered?: string): string =>
@@ -79,16 +96,54 @@ export function planHostTurn(input: DriveInput): DriveAction {
   const { step, agent, runId } = input;
   if (!agent.hostDriven) return { kind: "none", why: "not_driven" };
   if (!agent.live) return { kind: "none", why: "not_live" };
-  if ("done" in step) return { kind: "finish" };
+  if ("done" in step) {
+    const talking = agent.quietMs !== undefined && agent.quietMs < FINISH_QUIET_MS;
+    if (talking && (input.overForMs ?? 0) < FINISH_WAIT_MAX_MS) {
+      return { kind: "none", why: "finishing" };
+    }
+    return { kind: "finish" };
+  }
   // A run that stands after its step keeps its agent, idle: after a person's resume the host gives it the next step.
   if ("stopped" in step) return { kind: "none", why: "stopped" };
   if ("waiting" in step) return { kind: "none", why: "waiting" };
   if ("running" in step) return { kind: "none", why: "running" };
-  const { slug, attempt, taken_by, answered_question } = step.node;
+  const { slug, attempt, taken_by, answered_question, intervention, interventions } = step.node;
   // A step a worker of a fork holds is that worker's: the host gives it to nobody.
   if (taken_by !== undefined) return { kind: "none", why: "taken" };
   // A step handed back after the person answered its question is a new turn of the same attempt (TASK-F8Y4).
-  const key = turnKey(runId, slug, attempt, answered_question);
+  // An intervention (TASK-S8RK) is a turn of its own, given once; after its end the step is a new turn again.
+  const base = turnKey(runId, slug, attempt, answered_question);
+  if (intervention !== undefined) {
+    const key = `${base}!i${interventions ?? 1}`;
+    if (input.given(key) > 0) return { kind: "none", why: "intervening" };
+    return {
+      kind: "turn",
+      key,
+      node: slug,
+      attempt,
+      text:
+        `Kodel run ${runId}: the person intervenes in step "${slug}" (attempt ${attempt}). Call pipeline_next_step ` +
+        `with run_id ${runId} and node_slug ${slug}: it says what they ask. Do it, say what you changed, and end ` +
+        "your turn without handing the step in: kodel gives you the step again when the person ends the intervention. " +
+        "Never call pipeline_start.",
+    };
+  }
+  // The end of an intervention gives back one turn of its own, once: a person's act, never the agent's. Any turn after
+  // it counts against the attempt's own budget, so interventions never renew `HOST_TURNS_PER_ATTEMPT`.
+  if (interventions !== undefined && input.given(`${base}!r${interventions}`) === 0) {
+    return {
+      kind: "turn",
+      key: `${base}!r${interventions}`,
+      node: slug,
+      attempt,
+      text:
+        `Kodel run ${runId}: the person ended the intervention in step "${slug}" (attempt ${attempt}). Call ` +
+        `pipeline_next_step with run_id ${runId} and node_slug ${slug} to read the step again, do what is left of ` +
+        "it on the files as they are now, and hand it in with pipeline_complete_step. Then end your turn. " +
+        "Never call pipeline_start.",
+    };
+  }
+  const key = base;
   const count = input.given(key);
   if (count >= HOST_TURNS_PER_ATTEMPT) return { kind: "none", why: "given" };
   return {

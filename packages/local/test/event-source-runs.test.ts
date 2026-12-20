@@ -564,7 +564,7 @@ describe("vakc the event source over real runs", () => {
 
     // A gate at a new attempt.
     const gate = await host.open(states.runs.gate);
-    await gate?.decideHuman("approve", "rejected", "not yet");
+    await gate?.decideHuman({ node: "approve", attempt: 1 }, "rejected", "not yet");
     await gate?.completeStep("write", 2, "written again");
     // A change of the pipeline dropped and proposed again with the very same text.
     const changed = await host.open(states.runs.change);

@@ -836,12 +836,20 @@ describe("5m9d the texts", () => {
         to: "pipeline_accept_change (accept the change of a run's pipeline that waits); pipeline_answer_question (answer the question a step asks the person, with the options they chose; never `accept` when the engine asks after a check's last round). Use one only after they have said, in their own words, to approve, reject, accept or answer;",
         file: "instructions-no-role-decisions-dialog.txt",
       },
+      {
+        // How to decide is the host's (`how_to_decide` may be a page, not a command).
+        from: "do what `tell_the_person` says, the command in `how_to_decide` still works.",
+        to: "do what `tell_the_person` says, `how_to_decide` still works.",
+        file: "instructions-no-role-decisions-dialog.txt",
+      },
     ];
     const ADDED = [
       /^9e\. To look after the runs for the person: manager_inbox lists /,
       // TASK-F8Y4: questions to the person and the rounds of a check of kind agent.
       /^9f\. When you cannot go on well without the person /,
       /^9g\. A step that failed a check judged in rounds /,
+      // TASK-S8RK: the agent names the person's Intervene, and never starts one.
+      /^9h\. When the instruction of the step you work forbids /,
     ];
     // TASK-FGVA: where runs can be tied to tasks, the rule of task_link_run is added after the task rules.
     const ADDED_WITH_TASKS = [/^9\. A run you work that was started without a task can be tied /];

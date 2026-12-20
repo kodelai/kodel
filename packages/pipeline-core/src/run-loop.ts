@@ -23,6 +23,7 @@ import { type CheckVerdict, evaluateCommand, evaluateDiff } from "./checks";
 import { GATE_COMMENTS_HEADING } from "./engine-launch";
 import { KodelError } from "./errors";
 import type { ExecutorRecord } from "./executor";
+import type { OutdatedMark } from "./outdated";
 import type { PipelineSpec } from "./pipeline";
 import { type RedactRule, redactDeep, redactText } from "./redact";
 import { defaultRegistry, type Registry } from "./registry";
@@ -30,7 +31,7 @@ import { evaluateResult, evaluateReview, rowsToCsv, validateReport } from "./res
 import {
   type AgentDecision,
   claimedStepsOpen,
-  type DecidedVia,
+  type Decider,
   type Decision,
   decide,
   type Effect,
@@ -38,6 +39,7 @@ import {
   inOwnBranch,
   isSessionVisit,
   liveClaim,
+  type RerunTag,
   type RunEvent,
   type RunFacts,
   type RunState,
@@ -53,6 +55,8 @@ const KEPT_TEXT_MAX = 2_000;
 const ARTIFACT_REF = /^artifacts\/[A-Za-z0-9._-]+\.txt$/;
 /** How often a wait for work another process owns looks at the run again, at most. */
 const WAIT_POLL_MS = 300;
+/** How often `settle` looks again at the jobs a test parked on purpose. */
+const PARKED_POLL_MS = 20;
 /** Every this many looks, the wait also ticks, so work that went silent is started again meanwhile. */
 const WAIT_TICK_EVERY = 4;
 
@@ -104,6 +108,10 @@ export function redactRunEvent(event: RunEvent, rules: RedactRule[]): RunEvent {
   }
   // What a code host reported (a pull request, its checks) is the host's text from outside, field by field.
   if (copy.type === "work_finished" && typeof copy.result === "object" && copy.result !== null) {
+    copy.result = redactDeep(copy.result, rules);
+  }
+  // What a plugin's tool answered (the pull request its view shows) came from outside too.
+  if (copy.type === "plugin_call" && copy.result !== undefined) {
     copy.result = redactDeep(copy.result, rules);
   }
   // The words the agent says the person gave it are the agent's input like any other text.
@@ -317,6 +325,43 @@ interface Running {
 }
 
 /** The loop of one run in one process. */
+/** Where a re-run's item keeps what it printed: apart from the step's own output (`<part>-g<visit>r<round>i<item>`). */
+function partOf(part: string, rerun: RerunTag | undefined): string {
+  return rerun === undefined ? part : `${part}-g${rerun.visitId}r${rerun.round}i${rerun.item}`;
+}
+
+const rerunAt = (tag: RerunTag) => ({
+  gate: tag.gate,
+  attempt: tag.attempt,
+  item: tag.item,
+  round: tag.round,
+  visitId: tag.visitId,
+});
+
+/**
+ * What an item of a re-run at a gate came to (TASK-S8RK, step 3): the result the step's own work would have given,
+ * as a `rerun_finished` of the gate, so it never counts among the checks of the step's attempt (D-17).
+ */
+function rerunResult(tag: RerunTag, event: RunEvent): RunEvent {
+  if (event.type !== "work_finished" && event.type !== "check_finished") return event;
+  return {
+    type: "rerun_finished",
+    ...rerunAt(tag),
+    passed: event.passed,
+    ...(event.passed ? {} : { reason: event.reason }),
+    ...(event.exit === undefined ? {} : { exit: event.exit }),
+    ...(event.duration_ms === undefined ? {} : { duration_ms: event.duration_ms }),
+    ...("command" in event && event.command !== undefined ? { command: event.command } : {}),
+    ...(event.output === undefined ? {} : { output: event.output }),
+    ...(event.output_error === undefined ? {} : { output_error: event.output_error }),
+    ...(event.tree === undefined ? {} : { tree: event.tree }),
+    ...(event.treeAfter === undefined ? {} : { treeAfter: event.treeAfter }),
+    ...(event.type === "check_finished" && event.attachment !== undefined
+      ? { attachment: event.attachment }
+      : {}),
+  };
+}
+
 export class RunLoop {
   readonly runId: string;
   private queue: Promise<unknown> = Promise.resolve();
@@ -467,23 +512,31 @@ export class RunLoop {
   private spawn(effect: WorkEffect) {
     // One piece of work per key: the node's command, or one numbered check. The work after this piece
     // (the next check) is started while this one is still being wound up.
+    // An item of a re-run at a gate is the gate's work: its life is the gate visit's heartbeat.
+    const rerun = effect.type === "run_host" ? undefined : effect.rerun;
     const key =
-      effect.type === "run_check"
-        ? `${effect.node}#${effect.attempt}#check${effect.index}`
-        : `${effect.node}#${effect.attempt}#command`;
+      rerun !== undefined
+        ? `${rerun.gate}#${rerun.attempt}#rerun${rerun.round}.${rerun.item}`
+        : effect.type === "run_check"
+          ? `${effect.node}#${effect.attempt}#check${effect.index}`
+          : `${effect.node}#${effect.attempt}#command`;
     if (this.running.has(key)) return;
     const controller = new AbortController();
     const heartbeat = () =>
       this.apply({
         type: "heartbeat",
-        node: effect.node,
-        attempt: effect.attempt,
+        node: rerun?.gate ?? effect.node,
+        attempt: rerun?.attempt ?? effect.attempt,
         owner: this.o.owners.self,
       }).catch(() => undefined);
     const heartbeatMs = this.o.heartbeatMs ?? 0;
     const stopBeat =
       heartbeatMs > 0 ? this.o.clock.every(heartbeatMs, () => void heartbeat()) : undefined;
-    this.running.set(key, { controller, node: effect.node, attempt: effect.attempt });
+    this.running.set(key, {
+      controller,
+      node: rerun?.gate ?? effect.node,
+      attempt: rerun?.attempt ?? effect.attempt,
+    });
     // Say who is running it right away: if this process goes, the next one sees at once that the
     // owner is gone and starts the work again, without waiting for the heartbeat to go stale.
     void heartbeat();
@@ -496,22 +549,24 @@ export class RunLoop {
           if (controller.signal.aborted) return;
           const reason = `the host could not finish this: ${(this.o.describeError ?? describeError)(error)}`;
           event =
-            effect.type !== "run_check"
-              ? {
-                  type: "work_finished",
-                  node: effect.node,
-                  attempt: effect.attempt,
-                  passed: false,
-                  reason,
-                }
-              : {
-                  type: "check_finished",
-                  node: effect.node,
-                  attempt: effect.attempt,
-                  index: effect.index,
-                  passed: false,
-                  reason,
-                };
+            rerun !== undefined
+              ? { type: "rerun_finished", ...rerunAt(rerun), passed: false, reason }
+              : effect.type !== "run_check"
+                ? {
+                    type: "work_finished",
+                    node: effect.node,
+                    attempt: effect.attempt,
+                    passed: false,
+                    reason,
+                  }
+                : {
+                    type: "check_finished",
+                    node: effect.node,
+                    attempt: effect.attempt,
+                    index: effect.index,
+                    passed: false,
+                    reason,
+                  };
         }
         if (event !== undefined && !controller.signal.aborted) await this.applyWithRetry(event);
       } catch {
@@ -573,10 +628,22 @@ export class RunLoop {
 
   /** Do one piece of work and say what came of it; `undefined`: no result to give. */
   private async perform(effect: WorkEffect, context: WorkContext): Promise<RunEvent | undefined> {
+    const event = await this.performWork(effect, context);
+    return effect.type === "run_host" || effect.rerun === undefined || event === undefined
+      ? event
+      : rerunResult(effect.rerun, event);
+  }
+
+  /** Do one piece of work and say what came of it, as the step's own work would. */
+  private async performWork(
+    effect: WorkEffect,
+    context: WorkContext,
+  ): Promise<RunEvent | undefined> {
     const { executor } = this.o;
     switch (effect.type) {
       case "run_command": {
         if (executor.command === undefined) throw new Error("this host runs no commands");
+        const before = effect.tree ? await this.treeOf(effect, "before", context) : undefined;
         const output = await executor.command(effect, context);
         if (output === undefined) return undefined;
         const specHash = await this.issuedUnder(effect.spec);
@@ -586,9 +653,13 @@ export class RunLoop {
           effect.timeout ?? DEFAULT_COMMAND_TIMEOUT_S,
         );
         const kept = await this.keep(
-          { node: effect.node, attempt: effect.attempt, part: "command" },
+          { node: effect.node, attempt: effect.attempt, part: partOf("command", effect.rerun) },
           output,
         );
+        const after =
+          before !== undefined && (effect.tree?.after === true || !verdict.passed)
+            ? await this.treeOf(effect, "after", context)
+            : undefined;
         return {
           type: "work_finished",
           node: effect.node,
@@ -599,20 +670,32 @@ export class RunLoop {
           duration_ms: output.durationMs,
           ...kept,
           ...(specHash === undefined ? {} : { specHash }),
+          ...(before === undefined ? {} : { tree: before }),
+          ...(after === undefined ? {} : { treeAfter: after }),
         };
       }
       case "run_check": {
         if (executor.check === undefined) throw new Error("this host runs no checks");
+        const before = effect.tree ? await this.treeOf(effect, "before", context) : undefined;
         const elapsed = this.o.clock.stopwatch();
         const facts = await executor.check(effect, context);
         if (facts === undefined) return undefined;
         const specHash = await this.issuedUnder(effect.spec);
         const verdict = judgeCheck(effect, facts, this.rules);
+        // The tree the check leaves, when it may be the one the phase ends on (TASK-S8RK).
+        const after =
+          before !== undefined && (effect.tree?.after === true || !verdict.passed)
+            ? await this.treeOf(effect, "after", context)
+            : undefined;
         // Only a failed check keeps its output: a passing one has nothing to explain.
         const kept =
           facts.kind === "command" && !verdict.passed
             ? await this.keep(
-                { node: effect.node, attempt: effect.attempt, part: `check${effect.index}` },
+                {
+                  node: effect.node,
+                  attempt: effect.attempt,
+                  part: partOf(`check${effect.index}`, effect.rerun),
+                },
                 facts.output,
               )
             : {};
@@ -630,6 +713,9 @@ export class RunLoop {
           ...(verdict.findings === undefined ? {} : { findings: verdict.findings }),
           ...(verdict.broken === true ? { broken: true } : {}),
           ...(verdict.usage === undefined ? {} : { usage: verdict.usage }),
+          ...(before === undefined ? {} : { tree: before }),
+          ...(after === undefined ? {} : { treeAfter: after }),
+          ...(verdict.attachment === undefined ? {} : { attachment: verdict.attachment }),
         };
       }
       case "run_host": {
@@ -649,6 +735,31 @@ export class RunLoop {
           ),
         };
       }
+    }
+  }
+
+  /** The tree a piece of work runs on or leaves, as the host takes it; `null` when it could not. */
+  private async treeOf(
+    effect: { node: string; attempt: number; index?: number; rerun?: RerunTag },
+    when: "before" | "after",
+    context: WorkContext,
+  ): Promise<string | null | undefined> {
+    const tree = this.o.executor.tree;
+    if (tree === undefined) return undefined;
+    try {
+      return await tree.call(
+        this.o.executor,
+        {
+          node: effect.node,
+          attempt: effect.attempt,
+          ...(effect.index === undefined ? {} : { index: effect.index }),
+          when,
+          ...(effect.rerun === undefined ? {} : { rerun: true }),
+        },
+        context,
+      );
+    } catch {
+      return null;
     }
   }
 
@@ -748,7 +859,9 @@ export class RunLoop {
       }
       const left = remaining();
       if (left <= 0) return;
-      await this.race(jobs, left);
+      // A job may park itself after the wait began (a command that hangs on purpose starts only after the tree
+      // before it is taken): look at `parked` again now and then, or the wait would last until that job ends.
+      await this.race(jobs, options.parked === undefined ? left : Math.min(left, PARKED_POLL_MS));
     }
   }
 
@@ -797,7 +910,12 @@ export class RunLoop {
           (scope === "chain" ? inOwnBranch(state, node, v.node) : v.node === node)),
     );
     return (
-      own.some((v) => v.phase === "engine" || v.phase === "checks") ||
+      own.some(
+        (v) =>
+          v.phase === "engine" ||
+          v.phase === "checks" ||
+          (v.phase === "human" && v.rerun !== undefined),
+      ) ||
       (node === undefined && claimedStepsOpen(state, this.o.clock.now()))
     );
   }
@@ -831,6 +949,29 @@ export class RunLoop {
       ...(deadOwners.length > 0 ? { deadOwners } : {}),
       ...(nodes === undefined ? {} : { nodes }),
     });
+  }
+
+  /**
+   * A re-run at `gate` whose process is gone (a `kodel gate rerun` stopped, a node restarted) or silent is ended, its
+   * unfinished items failed, so a person acting at the gate is not refused for good by work nobody runs. A re-run whose
+   * process is alive is left alone. Says whether one was ended. `stopped`: this process stopped its own work (`stop`)
+   * and counts as gone too (`kodel gate rerun` interrupted by the person).
+   */
+  async endInterruptedRerun(gate: string, stopped = false): Promise<boolean> {
+    const state = await this.o.store.read().catch(() => undefined);
+    const held = state?.active.find((v) => v.node === gate && v.phase === "human");
+    if (held?.rerun === undefined) return false;
+    const deadOwners = await this.deadOwners(state);
+    if (stopped) deadOwners.push(this.o.owners.self);
+    const decision = await this.apply({
+      type: "tick",
+      ...(deadOwners.length > 0 ? { deadOwners } : {}),
+      nodes: [gate],
+      endReruns: [gate],
+    });
+    if (!decision.ok) return false;
+    const after = decision.state.active.find((v) => v.node === gate && v.phase === "human");
+    return after !== undefined && after.rerun === undefined;
   }
 
   // ── answers ─────────────────────────────────────────────────────────────
@@ -1014,16 +1155,34 @@ export class RunLoop {
    */
   async decideGate(input: {
     node: string;
+    /** The attempt of the gate the decider was shown; another one refuses the decision (`ATTEMPT_MISMATCH`). */
+    attempt: number;
     decision: "approved" | "rejected";
     reason?: string;
     byAgent?: AgentDecision;
-    source?: DecidedVia;
+    source?: Decider;
     comments?: "carry" | "drop";
     /** The commit the person was shown; an approval keeps it for a `merge` that names the gate. */
     head?: string;
+    /** The working tree the decision is made on (TASK-S8RK). */
+    tree?: string;
+    /** The results that were outdated as the person was shown them, and whether that could be told (TASK-S8RK). */
+    outdated?: OutdatedMark[];
+    freshness?: "known" | "unknown";
     guard?: () => Promise<KodelError | undefined>;
   }): Promise<Decision> {
     const { node } = input;
+    // A re-run nobody runs any more is ended first; what it left unfinished failed, and an approval was decided on a
+    // view that did not show that, so it is refused with what to do. A send-back needs no such look.
+    if ((await this.endInterruptedRerun(node)) && input.decision === "approved") {
+      return {
+        ok: false,
+        error: new KodelError(
+          "GATE_RERUN_RUNNING",
+          `the re-run at "${node}" was interrupted (its process is gone or stopped answering); what it did not finish is marked failed: look at the results again, then decide`,
+        ),
+      };
+    }
     const recorded = await this.gateComments(node);
     const approved = input.decision === "approved";
     if (approved && recorded !== undefined && input.comments === undefined) {
@@ -1053,11 +1212,15 @@ export class RunLoop {
       {
         type: "human_decided",
         node,
+        attempt: input.attempt,
         decision: input.decision,
         ...(full === undefined ? {} : { reason: full }),
         ...(input.byAgent === undefined ? {} : { byAgent: input.byAgent }),
         ...(input.source === undefined ? {} : { source: input.source }),
         ...(input.head === undefined ? {} : { head: input.head }),
+        ...(input.tree === undefined ? {} : { tree: input.tree }),
+        ...(input.outdated === undefined ? {} : { outdated: input.outdated }),
+        ...(input.freshness === undefined ? {} : { freshness: input.freshness }),
         ...(choice === undefined || recorded === undefined
           ? {}
           : {

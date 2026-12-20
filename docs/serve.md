@@ -24,7 +24,9 @@ and a run at a gate resumes after your decision.
 Each task source has an `autostart` of its own besides (`docs/plugins.md`, "Policies"): `off`, `all`, or a condition on
 the task's labels and status, kept by the node and changed only by you. A task its source's `autostart` does not take
 is not started, whatever this block says, and stays in the backlog for you to start by hand. The local tracker starts
-every task by default, a plugin's tracker none. It adds to the approval rule below; it never replaces it.
+every task by default, a plugin's tracker none. It adds to the approval rule below; it never replaces it. A source's
+`autostart` alone starts nothing: a `serve.start` rule must take the task too. With `start: []` the node says once that
+no task starts on its own, and a card of the Backlog says `no serve.start rule: start it by hand`.
 
 The node prints one plain, redacted line per event, prefixed with the project's id, and is meant to be run by a
 service manager (`docs/daemon.md`). The serve work needs tasks (`docs/tasks.md`) and the same things a worker started from the
@@ -114,8 +116,10 @@ settings of the pipelines: which pipeline takes a task, and in which order): the
 makes, never an agent or an MCP token. The node writes only the `start` list of the config in its folder
 (`~/.kodel/projects/<id>/config.yaml`), keeps the rest of the file and its comments, refuses a rule that names a
 pipeline or a task source the project does not have (and a save that also moves where the pipelines are kept), and keeps a rule's `engine` as it was sent back. `start: []`
-is written as it is; `null` takes the key away. A project whose config is in its checkout is refused
-(`config_in_checkout`): change that file. It is strict at every level (a misspelled key is an error that names it, so a typo
+is written as it is; `null` takes the key away. The settings it reads name the rules as read (`serve.hash`); the
+window sends that back as `base`, and a save from rules that changed since (in another window, or in the file) is
+refused (409 `serve_changed`): read them again. A project whose config is in its checkout is refused
+(`config_in_checkout`), and its settings say so before a save (`serve.in_checkout`, the file): change that file. It is strict at every level (a misspelled key is an error that names it, so a typo
 cannot widen what starts) and read again every cycle.
 
 ```yaml
@@ -227,8 +231,17 @@ may be wrong): it starts, and the node says `started past its links (pinned)` an
 - by a person (⏸ on a card, `H`, a card of the Queue dragged back to the Backlog, `kodel queue hold|rm`);
 - after a run: a run of kodel that ended (failed, canceled, or completed) with its task still open holds the task once,
   with the reason and the run; ⏸ on its card again (`Unhold`, or `kodel queue release`) lets Autostart take it again;
+- after a pull request was turned down: when the node's watch of merges (`docs/tasks.md`) finds every pull request a
+  completed run left open closed without a merge, it gives the task back to the Backlog and holds it ("its pull
+  request was closed unmerged"). The finished run stays in Done; the task's card in the Backlog says "PR closed
+  unmerged" and shows Start: the work was turned down, so only a person starts it again, or lets go of the hold. The
+  node holds the task before it gives it back, and not at all when a person or a manager put it in the Queue, pinned
+  it or held it themselves;
 - "Hold new tasks" (`kodel queue hold-new on`): every task of the Backlog and every new one is held, but those a person
   released; turning it off takes these holds away and keeps the others.
+
+A hold whose kind this kodel does not know (written by a newer one) is read as a hold after a run: the task stays held
+and the rest of the Queue is read (`fixtures/queue-formats/`).
 
 **Why a task is not in the Queue** is the node's word on its card: `held …`, `after <key>`, `needs approval`, `no rule
 starts it`, `source off`, `in progress outside kodel`, `its source cannot start runs`, `its source cannot be read now`.
