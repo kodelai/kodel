@@ -11988,12 +11988,31 @@ body:has(.ws.phone) {
   color: var(--ws-muted);
   font-size: 12px;
 }
-.ip-where {
-  flex-basis: 100%;
+/* The Installed panel: the card's actions on a line of their own under its head, and where it works. */
+.pp-acts.ip-acts {
+  justify-content: flex-start;
+  max-width: none;
+  margin: 10px 0 4px;
+}
+.ip-wlist {
+  display: grid;
+  gap: 6px;
+}
+.ip-wrow {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px 14px;
+  align-items: baseline;
+  gap: 2px 12px;
   font-size: 12.5px;
+}
+.ip-wrow .ip-wname {
+  font-weight: 600;
+}
+.ip-wlinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin-left: auto;
 }
 /* The Installed tab of Plugins (TASK-Y5R7, task 5): a row per plugin, its state in a word, one action. */
 .ip-list {

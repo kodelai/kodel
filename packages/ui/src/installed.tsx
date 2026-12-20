@@ -602,7 +602,7 @@ export function InstalledPluginPanel(props: { id: string }) {
               : "Not on in any project: pick one in Project settings to turn its parts on there."}
           </p>
         ) : (
-          <div class="ip-where">
+          <div class="ip-wlist">
             {where.map((r) => (
               <div class="ip-wrow" key={r.key} data-project={r.id}>
                 <button
