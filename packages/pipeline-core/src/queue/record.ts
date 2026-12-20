@@ -7,7 +7,7 @@
  * `decode` ignores unknown optional fields of a known `v` and refuses a newer `v` with "upgrade kodel"; `encode`
  * writes every field or refuses.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 
 export const QUEUE_RECORD_VERSION = 1;
 

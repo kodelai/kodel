@@ -25,6 +25,7 @@ import {
   slotsOf,
   slotsSummary,
 } from "./readiness-model";
+import { SandboxSection } from "./sandbox-settings";
 import { useServerNode } from "./server-node";
 import { SettingsForm } from "./settings-form";
 import { SectionHead, SettingsFrame } from "./settings-frame";
@@ -71,7 +72,8 @@ export function ReadinessScreen(props: { section?: string; project?: string; pro
       <div id="ws-readiness" data-section={section}>
         {section === "readiness" ? <ReadinessSection /> : null}
         {section === "proposals" ? <ProposalsSection /> : null}
-        {Object.hasOwn(CATALOG_SECTIONS, section) ? (
+        {section === "sandbox" ? <SandboxSection /> : null}
+        {Object.hasOwn(CATALOG_SECTIONS, section) && section !== "sandbox" ? (
           <SettingsForm
             scope="node"
             section={section}

@@ -3,7 +3,7 @@
  * may give per model (`history.usage.prices`). Pure: the entry for an event is chosen by the event's own time, never
  * by a clock. A cost computed from this is an estimate and is stored with the table's `revision`.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import shipped from "./price-table.json" with { type: "json" };
 import { MODEL_ID } from "./usage-record";
 

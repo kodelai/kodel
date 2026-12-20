@@ -6,7 +6,7 @@
  * optional fields of a known `v` (builds of different age read one file) and refuses a newer `v`;
  * `encode` is strict and writes every field or refuses.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 
 export const NODE_RECORD_VERSION = 1;
 

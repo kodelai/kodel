@@ -669,6 +669,32 @@ the secret to the node's GitHub sign-in, read each time it is used and shown as 
 names the device and the secret, never the value (`device <id> (remote) set the secret GITHUB_TOKEN`). What a secret
 is used for: `docs/plugins.md`, "Secrets" (TASK-PSBC).
 
+### The sandbox of the node and the workspace setups
+
+These calls are the person's (any paired device and the node's socket; an MCP token may not), and every change is
+audited without a password (TASK-8K3T, `docs/sandbox.md`, `docs/workspaces.md`):
+
+| Call | What it does |
+|---|---|
+| `GET /v1/node/sandbox` | `{"sandbox":{"mode","available","overridden"?,"docker_image"?,"read_paths","write_paths","workspace_paths","backends","engines"}}`: whether each mode works here (and what to do when not), whether each engine is signed in for the sandbox. The mode, the default image and the shared folders change through the settings (`node.sandbox.*`, `docs/settings.md`), which ask to confirm what widens an agent's reach; `available` only on the node's machine |
+| `GET /v1/node/registries` | the node's sign-ins to image registries, `{host, username, set_by, set_at}`, never a password |
+| `POST /v1/node/registries` | `{"host","username","password"}`: `docker login` tries it first with a client config of its own, thrown away after; only a sign-in that works is kept (`secrets/node/registries.json`), and its password joins the node's redaction. A refusal is `registry_sign_in_refused` 422 |
+| `DELETE /v1/node/registries/<host>` | removes it |
+| `GET /v1/node/engines/{engine}/login` | where the engine's sign-in for the sandbox stands: `{"flow":{"engine","state","url"?,"code"?,"expires_at"?,"message"?}}` (`none`, `waiting` for a device code, `done`, `failed`, `expired`, `cancelled`) |
+| `POST /v1/node/engines/{engine}/login` | `{"method":"device"}` for codex and opencode (OpenAI): the engine's own login runs on the node and answers its link and one-time code, valid 15 minutes; `{"method":"token","token"}` for claude (a token of `claude setup-token`, made on any computer); `{"method":"key","provider","key"}` for another provider of opencode. The audit line says how, never what was pasted |
+| `DELETE /v1/node/engines/{engine}/login` | stops a device code under way |
+| `GET /v1/projects/<project>/workspace-setups` | `{"setups":[{"setup","workspaces","before_clone_s"?}]}`: each setup as its file has it, its live workspaces, how long its `before_clone` took on average |
+| `POST /v1/projects/<project>/workspace-setups` | `{"setup"}`: adds one (`setup_exists` 409 for a slug that is taken) |
+| `POST /v1/projects/<project>/workspace-setups/<slug>` | `{"setup"}`: replaces it (its slug does not change) |
+| `DELETE /v1/projects/<project>/workspace-setups/<slug>` | removes it, the Default too |
+| `POST /v1/projects/<project>/workspace-setups/try` | `{"setup"}`: Try it. A real workspace is made with the setup as given (saved or not), the way a session's is, marked `trial`; it takes no place among the node's agents; one at a time per project, two per node (`try_running` 409). Answers `{"try":{"id","state","started_at"}}` |
+| `GET /v1/projects/<project>/workspace-setups/try/<id>` | how it goes: `state` (`running`, `done`, `failed`, `stopped`), the workspace's stages, the end of its log, the failure's message, and at the end `check` (git and the engines that answer inside its sandbox); the window asks every two seconds |
+| `DELETE /v1/projects/<project>/workspace-setups/try/<id>` | ends it and takes the workspace away (at once, or when the command under way ends); the node's sweep takes away a trial older than an hour |
+| `GET /v1/projects/<project>/workspaces/<id>/setup-log` | `{"log"}`: the output of the workspace's preparation, redacted; `?tail=<lines>` for its end |
+
+A setup is checked as a start would check it: its format, and its volumes against the node's shared folders now (a
+folder outside `workspace_paths` is `config_invalid` 422).
+
 ### Projects of this machine
 
 The desktop app's first start walks from the node to its engines, to a project, to its settings. The calls below are for it,

@@ -54,6 +54,7 @@ export function configHash(
       settings.memory,
       settings.pids,
       settings.cpus,
+      settings.limits ?? "on",
       uid,
       gid,
       mounts,
@@ -76,6 +77,8 @@ export function assertMountablePath(path: string): void {
 export interface Mount {
   path: string;
   readOnly: boolean;
+  /** Where it appears inside the container; the same path by default (a setup's volume may name another). */
+  target?: string;
 }
 
 /** PID 1 (under `--init`) lives while the area is needed and ends on a stop. */
@@ -88,7 +91,7 @@ export interface RunArgsInput {
   gid: number;
   owner: string;
   settings: DockerSandboxSettings;
-  /** Every folder is mounted at the same path: a path the node names is the path inside. */
+  /** A folder is mounted at the same path, but a setup's volume that names its own place inside (`target`). */
   mounts: readonly Mount[];
   /** The label of the settings (`LABEL_CFG`); the hash of the settings and every mount by default. */
   cfg?: string;
@@ -102,7 +105,8 @@ export interface RunArgsInput {
  */
 export function buildRunArgs(i: RunArgsInput): string[] {
   assertImageName(i.settings.image);
-  assertMemory(i.settings.memory);
+  const limited = i.settings.limits !== "off";
+  if (limited) assertMemory(i.settings.memory);
   const args = [
     "run",
     "-d",
@@ -118,18 +122,24 @@ export function buildRunArgs(i: RunArgsInput): string[] {
     `${i.uid}:${i.gid}`,
     "--pids-limit",
     String(i.settings.pids),
-    "--memory",
-    i.settings.memory,
-    "--memory-swap",
-    i.settings.memory,
-    "--cpus",
-    String(i.settings.cpus),
+    // A setup may turn the limits of memory and CPU off (TASK-8K3T); the limit of processes always stays.
+    ...(limited
+      ? [
+          "--memory",
+          i.settings.memory,
+          "--memory-swap",
+          i.settings.memory,
+          "--cpus",
+          String(i.settings.cpus),
+        ]
+      : []),
   ];
   for (const m of i.mounts) {
     assertMountablePath(m.path);
+    if (m.target !== undefined) assertMountablePath(m.target);
     args.push(
       "--mount",
-      `type=bind,source=${m.path},target=${m.path}${m.readOnly ? ",readonly" : ""}`,
+      `type=bind,source=${m.path},target=${m.target ?? m.path}${m.readOnly ? ",readonly" : ""}`,
     );
   }
   args.push(

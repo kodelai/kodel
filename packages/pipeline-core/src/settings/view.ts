@@ -36,6 +36,11 @@ export interface SettingValueView {
   source: "file" | "default" | "flag" | "device";
   /** A live hint the node worked out for this line (whether Docker answers). */
   hint?: { ok: boolean; text: string };
+  /**
+   * Values of its choice the node does not allow now (TASK-8K3T: a sandbox mode outside `executor.sandbox.available`),
+   * and why, in the person's words: the window shows them locked, and a change to one is refused.
+   */
+  unavailable?: { values: readonly unknown[]; why: string };
 }
 
 /** The view of a setting, given its concrete id and what the store says. */

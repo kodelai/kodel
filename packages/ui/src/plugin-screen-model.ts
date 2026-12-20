@@ -9,6 +9,7 @@
 import type {
   BuiltinConnectorBody,
   ConnectorProbeView,
+  InstalledPluginView,
   NodeConnectorView,
   PluginAuthView,
   PluginDoctorEntryView,
@@ -21,6 +22,22 @@ import type {
   ProjectConnectorView,
 } from "@kodel-ai/node-client";
 import { BUILTIN_GITHUB, optionLabel } from "./plugins-model";
+
+/** The mark of a plugin installed from the plugin catalog (`docs/plugins.md`, "The mark of the catalog"). */
+const CATALOG_MARK = "catalog:kodel";
+
+/**
+ * How the card finds newer code of a plugin: a plugin of the catalog follows the catalog's versions, which the node
+ * looks for on its own and Installed updates to (it has no git path); one from git is fetched again on request;
+ * a folder or a bundled plugin has neither.
+ */
+export function versionsWay(
+  from: string,
+  record: InstalledPluginView | null | undefined,
+): "catalog" | "git" | "none" {
+  if (record?.ref === CATALOG_MARK) return "catalog";
+  return from.startsWith("git:") ? "git" : "none";
+}
 
 export type Tone = "ok" | "wait" | "bad" | "update";
 

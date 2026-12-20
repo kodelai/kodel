@@ -31,7 +31,7 @@ import {
 } from "@kodel-ai/pipeline-core";
 import { NO_START_RULE, type ServeConfig } from "@kodel-ai/pipeline-core/serve";
 import { parse } from "yaml";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { canBeWorkerEngine, type EngineProfile, enginesSchema } from "./engines";
 import { MAX_PATCH_KB } from "./patch-text";
 import { CONFIG_FILE } from "./project-locate";

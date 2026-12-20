@@ -11,6 +11,8 @@ import type {
   SdkCapabilities,
   SessionState,
   TaskState,
+  WorkspaceSetup,
+  WorkspaceSetupStage,
 } from "@kodel-ai/pipeline-core";
 import type { CatalogCan, CatalogPlugin } from "@kodel-ai/pipeline-core/registry";
 import type { DecisionMark, WaitMark } from "@kodel-ai/pipeline-core/serve";
@@ -56,6 +58,9 @@ export interface WorkspaceItemView {
   in_use_by: string[];
   /** Why it failed (a `post_setup`), redacted. */
   error_message?: string;
+  /** How its preparation went, stage by stage (TASK-8K3T), and the sandbox mode it was prepared in. */
+  setup?: WorkspaceSetupStage[];
+  setup_mode?: SandboxModeName;
 }
 
 // The runs: the list and the card of a run.
@@ -1332,6 +1337,92 @@ export interface CloneResult {
   url: string;
   /** The variable the checkout's git signs in with: keep the token as the project's secret of that name. */
   secret?: string;
+}
+
+/** A sandbox mode of a node (`docs/sandbox.md`). */
+export type SandboxModeName = "none" | "disk" | "docker";
+
+/** Whether one mode works on the node's machine now, and what to do when it does not. */
+export interface SandboxBackendView {
+  mode: SandboxModeName;
+  ok: boolean;
+  /** `seatbelt`, `bwrap`, `docker`. */
+  backend?: string;
+  /** Docker's server version. */
+  version?: string;
+  reason?: string;
+  hint?: string;
+}
+
+/** The node's sandbox as the window shows it (`GET /v1/node/sandbox`, TASK-8K3T); it changes through the settings. */
+export interface NodeSandboxView {
+  mode: SandboxModeName;
+  /** The modes the window may choose (`executor.sandbox.available`): set only on the node's machine. */
+  available: SandboxModeName[];
+  /** The mode `KODEL_SANDBOX` of the node's process sets over the settings, when it does. */
+  overridden?: SandboxModeName;
+  /** The default image: where no workspace setup names one. */
+  docker_image?: string;
+  /** The shared folders: read, read and write, and the ones a setup may open (volumes). */
+  read_paths: string[];
+  write_paths: string[];
+  workspace_paths: string[];
+  backends: SandboxBackendView[];
+  /** Whether each engine is signed in for the sandbox. */
+  engines: { engine: string; signed_in: boolean }[];
+}
+
+/**
+ * A sign-in of an engine for the sandbox from the window (`/v1/node/engines/{engine}/login`, TASK-8K3T): a device code
+ * to type at the engine's site while it waits, or where it ended.
+ */
+export interface EngineSignInView {
+  engine: string;
+  /** `none`: no flow and not signed in; `done`: signed in for the sandbox. */
+  state: "none" | "starting" | "waiting" | "done" | "failed" | "expired" | "cancelled";
+  url?: string;
+  code?: string;
+  /** When the code stops working (ms since the epoch). */
+  expires_at?: number;
+  message?: string;
+}
+
+/** A sign-in of the node to an image registry, without its password (`/v1/node/registries`). */
+export interface RegistryView {
+  host: string;
+  username: string;
+  set_by: string;
+  set_at: number;
+}
+
+/** A workspace setup of a project (`/v1/projects/{id}/workspace-setups`): the file, and how it is used. */
+export interface WorkspaceSetupView {
+  /** The setup as its file has it (format 2). */
+  setup: WorkspaceSetup;
+  /** The live workspaces made with it. */
+  workspaces: number;
+  /** How long `before_clone` took, on average, in the last workspaces made with it. */
+  before_clone_s?: number;
+}
+
+/**
+ * The window's Try it of a setup (`/v1/projects/{id}/workspace-setups/try`, TASK-8K3T): a real workspace made with it,
+ * its stages as they go, the end of its log, and at the end what answered inside its sandbox.
+ */
+export interface SetupTryView {
+  id: string;
+  state: "running" | "done" | "failed" | "stopped";
+  started_at: number;
+  message?: string;
+  workspace?: { id: string; status: string; setup: WorkspaceSetupStage[] };
+  check?: { git: boolean; engines: string[] };
+  /** The end of its log, redacted. */
+  log: string;
+}
+
+/** The output of a workspace's preparation, redacted (`GET /v1/projects/{id}/workspaces/{ws}/setup-log`). */
+export interface WorkspaceSetupLogView {
+  log: string;
 }
 
 /** The node's own settings (`GET` and `POST /v1/node/settings`, `docs/daemon.md`). */
@@ -2691,7 +2782,7 @@ export type {
 } from "@kodel-ai/pipeline-core/settings";
 
 /** A value of a setting as the API carries it: `null` is "not set". */
-export type SettingValue = boolean | number | string | null;
+export type SettingValue = boolean | number | string | null | string[];
 
 export interface SettingsAnswer {
   settings: import("@kodel-ai/pipeline-core/settings").SettingValueView[];

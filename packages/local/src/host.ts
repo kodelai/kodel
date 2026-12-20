@@ -274,6 +274,7 @@ import {
 import { readAgentLimits } from "./project-settings";
 import { realPath } from "./real-path";
 import { RebasedSnapshotter } from "./rebased-snapshotter";
+import { registryPasswords } from "./registry-credentials";
 import {
   builtinReviewerCommand,
   copyOfTree,
@@ -1129,6 +1130,19 @@ export function extraChecksOf(registry: Registry): CheckHandler[] {
     .flatMap((kind) => registry.check(kind) ?? []);
 }
 
+/** Redaction that also cuts known secret values (a registry's password) wherever they appear. */
+const withKnownSecrets =
+  (redact: (text: string) => string, secrets: readonly string[]) =>
+  (text: string): string => {
+    let out = redact(text);
+    for (const secret of secrets)
+      if (secret.length >= 4) out = out.split(secret).join("[REDACTED]");
+    return out;
+  };
+
+/** How long a start waits for another start of the same task that prepares its workspace (TASK-8K3T). */
+const START_PREPARE_WAIT_MS = 3 * 60 * 60_000;
+
 export class LocalHost {
   readonly store: FileStore;
   readonly snapshotter: Snapshotter;
@@ -1494,41 +1508,79 @@ export class LocalHost {
     await this.recordStamp().catch(() => undefined);
     const refusal = this.engineRefusal(this.spec) ?? this.pluginRefusal(this.spec);
     if (refusal) throw refusal;
-    const started = await this.store.withStartLock(async () => {
-      const existing = await this.store.findActive(this.spec.name, redactedTask);
-      if (existing) {
-        return { run: new LocalRun(this, existing.meta.runId), reused: true, terminal: false };
-      }
-      if (options.restart !== true) {
-        const latest = await this.store.findLatest(this.spec.name, redactedTask);
-        if (latest) {
-          return { run: new LocalRun(this, latest.meta.runId), reused: false, terminal: true };
+    // Under the start lock: the checks, the run's id and a mark that this task is being started. The workspace is
+    // prepared outside it (TASK-8K3T: a pull or the commands of a setup take far longer than the lock may be held),
+    // and the run is made under it again.
+    const attempt = () =>
+      this.store.withStartLock(async () => {
+        const existing = await this.store.findActive(this.spec.name, redactedTask);
+        if (existing) {
+          return {
+            done: { run: new LocalRun(this, existing.meta.runId), reused: true, terminal: false },
+          };
         }
-      }
+        if (options.restart !== true) {
+          const latest = await this.store.findLatest(this.spec.name, redactedTask);
+          if (latest) {
+            return {
+              done: { run: new LocalRun(this, latest.meta.runId), reused: false, terminal: true },
+            };
+          }
+        }
 
-      await requireGit();
-      const now = this.clock();
-      // The folder is taken now, so an id a clone has already taken is never used twice.
-      const runId = await this.store.reserveRunId(now);
-      // Of the text the pipeline was read from, when it is known: that is what a copy is checked
-      // against, and it does not change when the parser learns a new field.
-      const specHash = this.specHash;
-      // The directory first, then the run: a failure after this point takes the directory away
-      // again, so no half-made run is left behind.
-      const provider =
-        this.options.workdirs ??
-        (options.worktree
-          ? new GitWorktreeProvider(this.options.root, options.worktree, {
-              stateBase: this.nodeStateBase(),
-              ...(await this.projectClones()),
-              ...(await this.projectBaseBranch()),
-              env: {
-                KODEL_SANDBOX: process.env.KODEL_SANDBOX,
-                ...(this.options.environment ?? process.env),
-              },
-              redact: (text) => redactText(text, this.rules),
-            })
-          : undefined);
+        await requireGit();
+        const now = this.clock();
+        // The folder is taken now, so an id a clone has already taken is never used twice.
+        const runId = await this.store.reserveRunId(now);
+        // Of the text the pipeline was read from, when it is known: that is what a copy is checked
+        // against, and it does not change when the parser learns a new field.
+        const specHash = this.specHash;
+        // The directory first, then the run: a failure after this point takes the directory away
+        // again, so no half-made run is left behind.
+        const provider =
+          this.options.workdirs ??
+          (options.worktree
+            ? new GitWorktreeProvider(this.options.root, options.worktree, {
+                stateBase: this.nodeStateBase(),
+                ...(await this.projectClones()),
+                ...(await this.projectBaseBranch()),
+                env: {
+                  KODEL_SANDBOX: process.env.KODEL_SANDBOX,
+                  ...(this.options.environment ?? process.env),
+                },
+                // The node's registry passwords too (TASK-8K3T): this process may be a worker's.
+                redact: withKnownSecrets(
+                  (text) => redactText(text, this.rules),
+                  await registryPasswords(this.nodeStateBase()),
+                ),
+              })
+            : undefined);
+        if (!(await this.store.markPreparing(this.spec.name, redactedTask, runId))) {
+          // Another start of this task is preparing its workspace: this one waits for it and then finds its run.
+          await this.store.removeRun(runId).catch(() => undefined);
+          return { wait: true as const };
+        }
+        return { go: { now, runId, specHash, provider } };
+      });
+    let first = await attempt();
+    const waitedFrom = Date.now();
+    while (first.wait === true) {
+      if (Date.now() - waitedFrom > START_PREPARE_WAIT_MS) {
+        throw new KodelError(
+          "STATE_LOCKED",
+          "another start of this task has been preparing its workspace for too long: try again later",
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      first = await attempt();
+    }
+    let started: { run: LocalRun; reused: boolean; terminal: boolean; workdir?: Workdir };
+    if (first.done !== undefined) {
+      started = first.done;
+    } else {
+      const go = first.go;
+      if (go === undefined) throw new Error("unreachable: a start neither done nor begun");
+      const { now, runId, specHash, provider } = go;
       let workdir: Workdir | undefined;
       try {
         // The template of a new workspace: chosen by the task and the pipeline; a project of the node only.
@@ -1557,91 +1609,98 @@ export class LocalHost {
         });
       } catch (error) {
         await this.store.removeRun(runId).catch(() => undefined);
+        await this.store.clearPreparing(this.spec.name, redactedTask, runId);
         throw error;
       }
-      try {
-        // The copy is part of the start: if it cannot be made the directory is taken away again.
-        if (workdir && options.pipelineCopy) {
-          const target = join(workdir.path, await this.projectRel(), options.pipelineCopy.path);
-          await mkdir(dirname(target), { recursive: true });
-          const copy = options.pipelineCopy;
-          await this.withPipelineFileLock(this.spec.name, () =>
-            this.store.replaceFile(target, copy.text),
-          );
+      started = await this.store.withStartLock(async () => {
+        try {
+          // The copy is part of the start: if it cannot be made the directory is taken away again.
+          if (workdir && options.pipelineCopy) {
+            const target = join(workdir.path, await this.projectRel(), options.pipelineCopy.path);
+            await mkdir(dirname(target), { recursive: true });
+            const copy = options.pipelineCopy;
+            await this.withPipelineFileLock(this.spec.name, () =>
+              this.store.replaceFile(target, copy.text),
+            );
+          }
+          const meta: RunMeta = {
+            v: META_VERSION,
+            runId,
+            pipeline: this.spec.name,
+            task: redactedTask,
+            slug,
+            ...(options.taskKey === undefined || options.taskTitle === undefined
+              ? {}
+              : { taskTitle: normalizeTask(options.taskTitle, this.rules).slice(0, 200) }),
+            specHash,
+            createdAt: now,
+            ...(workdir ? { workdir: workdir.path } : {}),
+            // The branch only when kodel made it: it is what the hint at the end offers to delete.
+            ...(workdir?.branch === undefined ? {} : { branch: workdir.branch }),
+          };
+          await this.store.createRun(meta);
+          if (this.options.source !== undefined)
+            await this.store.writeSpec(runId, specHash, this.options.source);
+          const run = new LocalRun(this, runId);
+          const recordsExecutor = history?.executor.enabled === true;
+          const executor = recordsExecutor
+            ? await observeExecutor(options.caller, {
+                root: this.options.root,
+                ...(this.options.storage === undefined
+                  ? {}
+                  : { indexPath: this.options.storage.sessionsPath }),
+                dirs: [...(workdir ? [workdir.path] : []), this.options.root],
+                rules: this.rules,
+                // A new run starts in the current format.
+                withRole: capabilitiesOf(CURRENT_RECORD_VERSION).executorRole,
+                ...(this.options.environment === undefined
+                  ? {}
+                  : { env: this.options.environment }),
+              })
+            : undefined;
+          // None without a repository or before the first commit.
+          const baseCommit = workdir
+            ? (workdir.base ?? (await readHead(workdir.path)))
+            : await readHead(this.options.root);
+          const baseBranch = workdir?.baseBranch;
+          const result = await run.apply({
+            type: "start",
+            runId,
+            task: redactedTask,
+            slug,
+            specHash,
+            ...(workdir ? { workdir: workdir.path } : {}),
+            ...(workdir?.branch === undefined ? {} : { branch: workdir.branch }),
+            ...(this.options.pipelineFile === undefined
+              ? {}
+              : { pipelineFile: this.options.pipelineFile }),
+            ...(options.taskKey === undefined ? {} : { taskKey: options.taskKey }),
+            ...(driverEngine === undefined ? {} : { driverEngine }),
+            ...(history === undefined ? {} : { history }),
+            ...(executor === undefined
+              ? {}
+              : {
+                  executor,
+                  engine: engineRecord(this.options.build ?? UNKNOWN_BUILD, options.surface),
+                }),
+            ...(options.origin === undefined ? {} : { origin: options.origin }),
+            ...(baseCommit === undefined ? {} : { baseCommit }),
+            ...(baseBranch === undefined ? {} : { baseBranch }),
+            ...(workdir?.note === undefined ? {} : { workdirNote: workdir.note }),
+            ...(workdir?.earlierWork === true ? { earlierWork: true } : {}),
+            ...(workdir?.earlierMerged === true ? { earlierMerged: true } : {}),
+          });
+          if (!result.ok) throw result.error;
+          return { run, reused: false, terminal: false, ...(workdir ? { workdir } : {}) };
+        } catch (error) {
+          await this.store.removeRun(runId).catch(() => undefined);
+          if (workdir) await provider?.discard(workdir).catch(() => undefined);
+          throw error;
+        } finally {
+          await this.store.clearPreparing(this.spec.name, redactedTask, runId);
         }
-        const meta: RunMeta = {
-          v: META_VERSION,
-          runId,
-          pipeline: this.spec.name,
-          task: redactedTask,
-          slug,
-          ...(options.taskKey === undefined || options.taskTitle === undefined
-            ? {}
-            : { taskTitle: normalizeTask(options.taskTitle, this.rules).slice(0, 200) }),
-          specHash,
-          createdAt: now,
-          ...(workdir ? { workdir: workdir.path } : {}),
-          // The branch only when kodel made it: it is what the hint at the end offers to delete.
-          ...(workdir?.branch === undefined ? {} : { branch: workdir.branch }),
-        };
-        await this.store.createRun(meta);
-        if (this.options.source !== undefined)
-          await this.store.writeSpec(runId, specHash, this.options.source);
-        const run = new LocalRun(this, runId);
-        const recordsExecutor = history?.executor.enabled === true;
-        const executor = recordsExecutor
-          ? await observeExecutor(options.caller, {
-              root: this.options.root,
-              ...(this.options.storage === undefined
-                ? {}
-                : { indexPath: this.options.storage.sessionsPath }),
-              dirs: [...(workdir ? [workdir.path] : []), this.options.root],
-              rules: this.rules,
-              // A new run starts in the current format.
-              withRole: capabilitiesOf(CURRENT_RECORD_VERSION).executorRole,
-              ...(this.options.environment === undefined ? {} : { env: this.options.environment }),
-            })
-          : undefined;
-        // None without a repository or before the first commit.
-        const baseCommit = workdir
-          ? (workdir.base ?? (await readHead(workdir.path)))
-          : await readHead(this.options.root);
-        const baseBranch = workdir?.baseBranch;
-        const result = await run.apply({
-          type: "start",
-          runId,
-          task: redactedTask,
-          slug,
-          specHash,
-          ...(workdir ? { workdir: workdir.path } : {}),
-          ...(workdir?.branch === undefined ? {} : { branch: workdir.branch }),
-          ...(this.options.pipelineFile === undefined
-            ? {}
-            : { pipelineFile: this.options.pipelineFile }),
-          ...(options.taskKey === undefined ? {} : { taskKey: options.taskKey }),
-          ...(driverEngine === undefined ? {} : { driverEngine }),
-          ...(history === undefined ? {} : { history }),
-          ...(executor === undefined
-            ? {}
-            : {
-                executor,
-                engine: engineRecord(this.options.build ?? UNKNOWN_BUILD, options.surface),
-              }),
-          ...(options.origin === undefined ? {} : { origin: options.origin }),
-          ...(baseCommit === undefined ? {} : { baseCommit }),
-          ...(baseBranch === undefined ? {} : { baseBranch }),
-          ...(workdir?.note === undefined ? {} : { workdirNote: workdir.note }),
-          ...(workdir?.earlierWork === true ? { earlierWork: true } : {}),
-          ...(workdir?.earlierMerged === true ? { earlierMerged: true } : {}),
-        });
-        if (!result.ok) throw result.error;
-        return { run, reused: false, terminal: false, ...(workdir ? { workdir } : {}) };
-      } catch (error) {
-        await this.store.removeRun(runId).catch(() => undefined);
-        if (workdir) await provider?.discard(workdir).catch(() => undefined);
-        throw error;
-      }
-    });
+      });
+    }
     // Where the files stood when the run began, so a person at a gate can be shown what changed.
     // Taken once the run exists and the start lock is let go (it reads the whole working tree), and
     // only if a check did not already take it. It may fail without failing the start; what is then

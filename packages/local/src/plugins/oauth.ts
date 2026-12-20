@@ -15,7 +15,7 @@ import {
   type PluginAuthDecl,
   TOKEN_WORD,
 } from "@kodel-ai/pipeline-core/plugins";
-import { z } from "zod";
+import { z } from "zod/v3";
 
 export const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 const CALL_TIMEOUT_MS = 15_000;

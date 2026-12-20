@@ -34,6 +34,7 @@ import {
   readGitHubCredential,
   readRegistry,
   refuseCatalogRefetch,
+  registryPasswords,
   removePluginSource,
   type SecretView,
   type SourcePolicyView,
@@ -317,6 +318,8 @@ export async function refreshWithheldVariables(
     ...node,
     ...voice,
     ...(github === undefined ? [] : [github.token]),
+    // And the passwords of the node's sign-ins to image registries (TASK-8K3T).
+    ...(await registryPasswords(base)),
     // And the secrets and tokens of the plugins of api 2.
     ...(await pluginAuthValues(base)),
   ]);

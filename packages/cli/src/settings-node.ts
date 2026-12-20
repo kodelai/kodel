@@ -21,7 +21,14 @@ import {
   type ValueStore,
   VoiceSecrets,
 } from "@kodel-ai/local";
-import { decodeVoiceSettings, KodelError, type VoiceSettings } from "@kodel-ai/pipeline-core";
+import {
+  availableModesOf,
+  decodeVoiceSettings,
+  KodelError,
+  SANDBOX_MODES,
+  type VoiceSettings,
+} from "@kodel-ai/pipeline-core";
+import { sandboxOf } from "@kodel-ai/pipeline-core/node";
 import type { NodeVoice } from "./voice/node-voice";
 import { VOICE_PROVIDERS, voiceKeyName } from "./voice/providers";
 import { McpSwitch } from "./web/mcp-access";
@@ -252,6 +259,16 @@ export function nodeSettingsService(options: NodeSettingsOptions): SettingsServi
             ok: false,
             text: "Docker does not answer on this machine: start it before you choose it.",
           };
+    },
+    async unavailable(id) {
+      if (id !== "node.sandbox.mode") return undefined;
+      const sandbox = sandboxOf(await readRegistry(base));
+      const allowed = availableModesOf(sandbox);
+      const values = SANDBOX_MODES.filter((m) => !allowed.includes(m));
+      return {
+        values,
+        why: "not among the modes this node allows: add it to executor.sandbox.available in the registry on the node's machine",
+      };
     },
     async changed(stores) {
       // A task source added or taken away changes which plugins run, and so which variables are withheld.

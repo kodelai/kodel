@@ -58,6 +58,8 @@ const valuesOf = (def: SettingDef): string => {
       return "typed by the person in the card";
     case "plate":
       return "a button to a screen";
+    case "paths":
+      return "folders, absolute or under `~/`";
   }
 };
 

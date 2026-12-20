@@ -3497,6 +3497,18 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 secretsChanged: async () =>
                   (await import("./web/plugins")).refreshWithheldVariables(base, environment),
               }),
+              // The window's sign-in of an engine for the sandbox (TASK-8K3T).
+              engineSignIn: (await import("./node/engine-sign-in")).engineSignIn({
+                base,
+                env: environment,
+                secretsChanged: () => refreshWithheldVariables(base, environment),
+              }),
+              // The node's sandbox, its registry sign-ins and the workspace setups (TASK-8K3T).
+              sandbox: (await import("./web/sandbox")).nodeSandbox({
+                base,
+                env: environment,
+                secretsChanged: () => refreshWithheldVariables(base, environment),
+              }),
               installed: nodeInstalled({
                 base,
                 env: environment,
@@ -5867,10 +5879,10 @@ Examples:
         );
         where =
           chosen === undefined
-            ? "no workspace template"
-            : `workspace template ${plain(chosen.slug)}${chosen.post_setup.length > 0 ? ` (post_setup: ${chosen.post_setup.length} command(s))` : ""}${chosen.layer?.mode === undefined ? "" : `, sandbox ${chosen.layer.mode}`}${chosen.layer?.docker?.image === undefined ? "" : `, image ${plain(chosen.layer.docker.image)}`}`;
+            ? "no workspace setup"
+            : `workspace setup ${plain(chosen.slug)}${chosen.post_setup.length > 0 ? ` (after the clone: ${chosen.post_setup.length} command(s))` : ""}, sandbox ${chosen.mode}${chosen.mode === "docker" && chosen.pinned.docker?.image !== undefined ? `, image ${plain(chosen.pinned.docker.image)}` : ""}`;
       } catch (error) {
-        where = `the workspace template cannot be chosen: ${plain(error instanceof Error ? error.message : String(error))}`;
+        where = `the workspace setup cannot be chosen: ${plain(error instanceof Error ? error.message : String(error))}`;
       }
       env.out(`${where}\n`);
       await mustConfirm(`Approve ${plain(shown.key)} as shown, so that kodel daemon may start it?`);

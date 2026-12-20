@@ -8,7 +8,12 @@ import { join } from "node:path";
 import type { InstalledPluginView, PluginSummaryView, PluginView } from "@kodel-ai/node-client";
 import { parseManifest, trustSummary } from "@kodel-ai/pipeline-core/plugins";
 import { projectMenu, projectRowOf } from "../../ui/src/installed-model";
-import { features, permissionGroups, signInWords } from "../../ui/src/plugin-screen-model";
+import {
+  features,
+  permissionGroups,
+  signInWords,
+  versionsWay,
+} from "../../ui/src/plugin-screen-model";
 import { NODE_SECTIONS, PROJECT_SECTIONS } from "../../ui/src/settings-menu";
 
 const hashes = { tree: "a".repeat(64), manifest: "b".repeat(64), config: "c".repeat(64) };
@@ -139,5 +144,21 @@ describe("y5r7 the plugin's card", () => {
   test("y5r7_card_settings_have_a_plugins_section_for_the_node_and_each_project", () => {
     expect(NODE_SECTIONS.some((s) => s.id === "plugins")).toBe(true);
     expect(PROJECT_SECTIONS.some((s) => s.id === "plugins")).toBe(true);
+  });
+
+  test("y5r7_card_catalog_plugin_has_no_git_fetch", () => {
+    const git =
+      "git:https://github.com/kodelai/kodel-jira#56cdbfde95cfe7f390768c61e228049b7c9dce77";
+    const jira = record({ plugin: "jira", from: git, state: "trusted", ref: "catalog:kodel" });
+    // A plugin of the catalog follows the catalog's versions: Installed, never Fetch the latest.
+    expect(versionsWay(git, jira)).toBe("catalog");
+    // One added from git, by a branch or with no ref, keeps Fetch the latest.
+    expect(versionsWay(git, record({ plugin: "jira", from: git, ref: "main" }))).toBe("git");
+    expect(versionsWay(git, record({ plugin: "jira", from: git }))).toBe("git");
+    // A project's own git plugin, which the node keeps no record of, too.
+    expect(versionsWay(git, null)).toBe("git");
+    // Bundled and folder plugins have neither.
+    expect(versionsWay("builtin:github", record())).toBe("none");
+    expect(versionsWay("path:/x/plugin", null)).toBe("none");
   });
 });

@@ -15,7 +15,7 @@
  * Pure: hashing needs `node:crypto`, which the core does not import, so the adapter passes a sha256.
  */
 import { parse as parseYaml } from "yaml";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { KodelError } from "./errors";
 import { readRunState } from "./formats/registry";
 import { parseProjectSettings } from "./node/project-settings";

@@ -4,7 +4,7 @@
  */
 import type { Document } from "yaml";
 import { isMap, isScalar, isSeq, LineCounter, parseDocument } from "yaml";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { type ErrorCode, KodelError } from "./errors";
 import { hiddenCharacterProblem } from "./new-pipeline";
 import {

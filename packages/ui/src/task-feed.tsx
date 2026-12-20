@@ -126,6 +126,7 @@ import {
 import { WhereLine } from "./where";
 import { runWorkspace } from "./where-model";
 import { type FileRef, fileWinId, pipelineHash, runTitleOf, workHash } from "./workspace-model";
+import { WorkspacePrepCard } from "./workspace-prep";
 
 type Notify = (text: string, ok: boolean) => void;
 
@@ -2678,7 +2679,8 @@ export function TaskFeedScreen(props: {
   project: string;
   runId: string;
   data: NodeData & { me: Me };
-  runWindow: RunWindowToggle;
+  /** The run's window beside the feed; a page without one (a hosted screen) shows no button for it. */
+  runWindow?: RunWindowToggle;
 }) {
   const api = useClient();
   const { project, runId, data } = props;
@@ -2964,21 +2966,23 @@ export function TaskFeedScreen(props: {
       >
         <Icon name="code" size={15} />
       </button>
-      <button
-        type="button"
-        class="ws-chip tf-hbtn"
-        id="tf-run-toggle"
-        aria-pressed={props.runWindow.state === "open"}
-        title={
-          props.runWindow.state === "open"
-            ? "Fold the run's window"
-            : "Show the run: its steps, changes, time and actions"
-        }
-        onClick={props.runWindow.flip}
-      >
-        <Icon name="pane" size={15} />
-        Run
-      </button>
+      {props.runWindow ? (
+        <button
+          type="button"
+          class="ws-chip tf-hbtn"
+          id="tf-run-toggle"
+          aria-pressed={props.runWindow.state === "open"}
+          title={
+            props.runWindow.state === "open"
+              ? "Fold the run's window"
+              : "Show the run: its steps, changes, time and actions"
+          }
+          onClick={props.runWindow.flip}
+        >
+          <Icon name="pane" size={15} />
+          Run
+        </button>
+      ) : null}
     </header>
   );
   // Under the header: where the run works (RWSP), a press opens its Workspace window.
@@ -3020,6 +3024,8 @@ export function TaskFeedScreen(props: {
           }}
         >
           <div class="tf-col" ref={column}>
+            {/* How the run's workspace was prepared (TASK-8K3T): the first card. */}
+            <WorkspacePrepCard project={project} runId={runId} />
             {items.length === 0 ? <p class="ws-faint">Nothing yet.</p> : null}
             {items.map((item) => {
               if (item.kind === "system") {
