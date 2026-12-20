@@ -1801,8 +1801,12 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       });
     }
     const { openTasksForTui, tuiTaskOptions } = await import("./tui/tasks-open");
+    // One task service for the build of the project: the node's serve loop and inbox take the same one.
+    const { sharedTaskService } = await import("./node/shared-tasks");
+    const openTasks = () =>
+      sharedTaskService(scope, { storeRoot: dataDir, root, env: env.environment ?? process.env });
     const taskReaders = tuiTaskOptions(
-      await openTasksForTui(dataDir, undefined, env.environment ?? process.env),
+      await openTasksForTui(dataDir, openTasks, env.environment ?? process.env),
     );
     let api = projectApi(h, root, tools, asker, taskReaders, scope.cancelPorts);
     // The views plugins add to a run's card (plugin api part 10): the pull requests the GitHub plugin's tools opened.
@@ -1827,10 +1831,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     };
     // Start and Stop agent: through the same functions as the terminal's `s`; no key is read.
     const { webActing } = await import("./web/acting");
-    const opened = await openTaskService({
-      storeRoot: dataDir,
-      env: env.environment ?? process.env,
-    }).catch(() => undefined);
+    const opened = await openTasks().catch(() => undefined);
     let launcher: ReturnType<typeof scope.openWorkerLauncher> | undefined;
     api = {
       ...api,
@@ -3014,8 +3015,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           root,
           worktreesDir,
           preflight: async () => {
-            const launcher = await scope.openWorkerLauncher();
-            const found = await (await scope.host()).list();
+            const [launcher, found] = await Promise.all([
+              scope.openWorkerLauncher(),
+              scope.host().then((host) => host.list()),
+            ]);
             const problem = firstProblem(found.problems);
             return await launcher.preflight({
               dialog: config.decisions.dialog,
@@ -3282,10 +3285,33 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 }),
               });
             }
-            // The node's copy of the plugin catalog (TASK-Y5R7): downloaded now and every 6 hours.
-            const { CatalogStore, NodeCatalog } = await import("@kodel-ai/local");
+            // The node's copy of the plugin catalog (TASK-Y5R7): downloaded now and every 6 hours. After each download
+            // the plugins of the catalog are looked at for a newer version: one is offered, never put in place.
+            const { CatalogStore, NodeCatalog, checkInstalledUpdates } = await import(
+              "@kodel-ai/local"
+            );
             const { nodeCatalogApi } = await import("./web/catalog");
-            const nodeCatalog = new NodeCatalog(new CatalogStore({ base, environment }));
+            const nodeCatalog = new NodeCatalog(
+              new CatalogStore({ base, environment }),
+              async (view) => {
+                if (view.index === undefined) return;
+                const found = await checkInstalledUpdates(base, {
+                  index: view.index,
+                  kodel: BUILD.version,
+                });
+                for (const r of found) {
+                  if (r.offered !== undefined) {
+                    process.stderr.write(
+                      `kodel: plugin ${r.plugin} ${r.offered} is in the catalog: update it in Plugins › Installed\n`,
+                    );
+                  } else if (r.error !== undefined) {
+                    process.stderr.write(
+                      `kodel: plugin ${r.plugin}: no update looked for (${plain(r.error)})\n`,
+                    );
+                  }
+                }
+              },
+            );
             nodeCatalog.start();
             const catalogApi = nodeCatalogApi({
               catalog: nodeCatalog,
@@ -3471,6 +3497,18 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 secretsChanged: async () =>
                   (await import("./web/plugins")).refreshWithheldVariables(base, environment),
               }),
+              // The window's sign-in of an engine for the sandbox (TASK-8K3T).
+              engineSignIn: (await import("./node/engine-sign-in")).engineSignIn({
+                base,
+                env: environment,
+                secretsChanged: () => refreshWithheldVariables(base, environment),
+              }),
+              // The node's sandbox, its registry sign-ins and the workspace setups (TASK-8K3T).
+              sandbox: (await import("./web/sandbox")).nodeSandbox({
+                base,
+                env: environment,
+                secretsChanged: () => refreshWithheldVariables(base, environment),
+              }),
               installed: nodeInstalled({
                 base,
                 env: environment,
@@ -3496,10 +3534,16 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 type Shared = Awaited<ReturnType<typeof managerNodeDeps>>;
                 let shared: Promise<Shared> | undefined;
                 const deps = (): Promise<Shared> =>
-                  (shared ??= managerNodeDeps({ base, environment }).catch((error: unknown) => {
-                    shared = undefined;
-                    throw error;
-                  }));
+                  (shared ??= managerNodeDeps({ base, environment })
+                    .then((made) => ({
+                      ...made,
+                      tasksChanged: (project: { id: string }) =>
+                        webs.get(project.id)?.tasksChanged?.(),
+                    }))
+                    .catch((error: unknown) => {
+                      shared = undefined;
+                      throw error;
+                    }));
                 return {
                   serverFor: async (token) => {
                     const { createManagerNodeServer } = await import("./manager-node-server");
@@ -5849,10 +5893,10 @@ Examples:
         );
         where =
           chosen === undefined
-            ? "no workspace template"
-            : `workspace template ${plain(chosen.slug)}${chosen.post_setup.length > 0 ? ` (post_setup: ${chosen.post_setup.length} command(s))` : ""}${chosen.layer?.mode === undefined ? "" : `, sandbox ${chosen.layer.mode}`}${chosen.layer?.docker?.image === undefined ? "" : `, image ${plain(chosen.layer.docker.image)}`}`;
+            ? "no workspace setup"
+            : `workspace setup ${plain(chosen.slug)}${chosen.post_setup.length > 0 ? ` (after the clone: ${chosen.post_setup.length} command(s))` : ""}, sandbox ${chosen.mode}${chosen.mode === "docker" && chosen.pinned.docker?.image !== undefined ? `, image ${plain(chosen.pinned.docker.image)}` : ""}`;
       } catch (error) {
-        where = `the workspace template cannot be chosen: ${plain(error instanceof Error ? error.message : String(error))}`;
+        where = `the workspace setup cannot be chosen: ${plain(error instanceof Error ? error.message : String(error))}`;
       }
       env.out(`${where}\n`);
       await mustConfirm(`Approve ${plain(shown.key)} as shown, so that kodel daemon may start it?`);

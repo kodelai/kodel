@@ -11,7 +11,7 @@
  * saying so. A subpath of its own (`@kodel-ai/node-client/contract-check`): the page's bundle does not carry zod.
  */
 import type { CheckItem, RunFeedAnswer } from "@kodel-ai/run-feed";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { NODE_API_HEADER, NODE_API_VERSION } from "./api-version";
 import type { Fetch } from "./client";
 import type {

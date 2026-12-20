@@ -1569,6 +1569,42 @@ export class FileStore {
     return this.queued(runId, join(this.runDir(runId), "lock"), fn, false);
   }
 
+  /**
+   * A start of one task whose workspace is being prepared outside the start lock (TASK-8K3T: a pull, `before_clone`,
+   * the commands after the clone may take far longer than the lock is held). Called under the start lock: `false` when
+   * a live process prepares a start of the same pipeline and task, so the second start is refused rather than made
+   * twice. The mark of a process that died is taken over.
+   */
+  async markPreparing(pipeline: string, task: string, runId: string): Promise<boolean> {
+    const file = this.preparingFile(pipeline, task);
+    try {
+      const held = JSON.parse(await readFile(file, "utf8")) as { pid?: unknown; runId?: unknown };
+      if (typeof held.pid === "number" && this.isAlive(held.pid) && held.runId !== runId)
+        return false;
+    } catch {
+      // none, or unreadable: taken
+    }
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, `${JSON.stringify({ pid: process.pid, since: this.clock(), runId })}\n`);
+    return true;
+  }
+
+  /** Ends the mark of `markPreparing`, only when it is still this start's. */
+  async clearPreparing(pipeline: string, task: string, runId: string): Promise<void> {
+    const file = this.preparingFile(pipeline, task);
+    try {
+      const held = JSON.parse(await readFile(file, "utf8")) as { runId?: unknown };
+      if (held.runId === runId) await rm(file, { force: true });
+    } catch {
+      // gone already
+    }
+  }
+
+  private preparingFile(pipeline: string, task: string): string {
+    const key = createHash("sha256").update(`${pipeline}\u0000${task}`).digest("hex").slice(0, 32);
+    return join(this.lockRoot, "preparing", `${key}.json`);
+  }
+
   /** Held while a run is looked for and created, so two starts of one task cannot make two runs. */
   async withStartLock<T>(fn: () => Promise<T>): Promise<T> {
     return this.queued("start", join(this.lockRoot, "start.lock"), fn, true);

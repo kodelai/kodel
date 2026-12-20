@@ -75,7 +75,7 @@ import { AUTH_NAME } from "@kodel-ai/pipeline-core/plugins";
 import { QUEUE_OPS } from "@kodel-ai/pipeline-core/queue";
 import { resolveSetting } from "@kodel-ai/pipeline-core/settings";
 import type { RunFeedAnswer } from "@kodel-ai/run-feed";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { type CancelAnswer, checkReason } from "../cancel-run";
 import { type CheckOutput, checkIndexOf } from "../check-items";
 import type { GateQuestionResult } from "../gate-question";
@@ -85,6 +85,7 @@ import type { ManualRestartResult } from "../manual-restart";
 import type { ManualCheck, ManualStartResult } from "../manual-start";
 import type { ManualStopResult } from "../manual-stop";
 import { type AnalyzerService, NoSuchProject } from "../node/analyzer";
+import type { EngineSignIn } from "../node/engine-sign-in";
 import { NoSuchQueueProject, QueueChanged, type QueueService } from "../node/queue-service";
 import type { SelfUpdate } from "../node/self-update";
 import type { OverrideAsk } from "../override-run";
@@ -137,6 +138,7 @@ import { redactDeep, type WebPipelines } from "./pipelines";
 import type { AddPluginBody, NodePlugins, PolicyBody, SourceQueryTarget } from "./plugins";
 import type { WebRepositories } from "./repositories";
 import type { RunFeedStream } from "./run-feed";
+import type { NodeSandbox } from "./sandbox";
 import {
   ADMIN_ROUTES,
   ANALYSIS_ROUTES,
@@ -151,6 +153,7 @@ import {
   QUEUE_ROUTES,
   type RouteKey,
   routeKey,
+  SANDBOX_ROUTES,
   SCOPE,
   SETTINGS_ROUTES,
   STREAM_ROUTES,
@@ -452,6 +455,10 @@ export interface HandlerOptions {
   plugins?: NodePlugins;
   /** The node's MCP connectors (TASK-YX58); without it the connector routes answer 404. */
   connectors?: NodeConnectors;
+  /** The node's sandbox and the workspace setups (TASK-8K3T); without it those routes answer 404. */
+  sandbox?: NodeSandbox;
+  /** The window's sign-in of an engine for the sandbox (TASK-8K3T); without it those routes answer 404. */
+  engineSignIn?: EngineSignIn;
   /** The plugins installed on the node, one record each (TASK-Y5R7); without it those routes answer 404. */
   installed?: NodeInstalled;
   /** The node's MCP access (`web/mcp-access.ts`): its switch and its tokens; without it those routes answer 404. */
@@ -490,7 +497,14 @@ export interface HandlerOptions {
 /** The parts of a plugin a project turns on one by one (`installed.ts` of pipeline-core). */
 const PART_NAMES = ["tasks", "tools", "steps", "code"] as const;
 
-const settingValueBody = z.union([z.boolean(), z.number(), z.string().max(8_192), z.null()]);
+const settingValueBody = z.union([
+  z.boolean(),
+  z.number(),
+  z.string().max(8_192),
+  z.null(),
+  // A list of folders (TASK-8K3T, the `paths` control).
+  z.array(z.string().max(4_096)).max(64),
+]);
 const settingIdBody = z.string().min(1).max(200);
 /** A credential typed in the window: one line, at most what a secret of a project holds. */
 const credentialBody = z.string().min(1).max(16_384);
@@ -1073,6 +1087,29 @@ const repositoryChangeBody = z
   .strict();
 /** A catalog entry as the window sends it; the store checks it whole (`catalogEntrySchema`). */
 const connectorProbeBody = z.object({ project: z.string().min(1).max(64).optional() }).strict();
+
+const registrySignInBody = z
+  .object({
+    host: z.string().min(1).max(260),
+    username: z.string().min(1).max(256),
+    password: z
+      .string()
+      .min(1)
+      .max(16 * 1024),
+  })
+  .strict();
+const setupBody = z.object({ setup: z.record(z.unknown()) }).strict();
+const engineSignInBody = z.discriminatedUnion("method", [
+  z.object({ method: z.literal("device") }).strict(),
+  z.object({ method: z.literal("token"), token: z.string().min(1).max(8192) }).strict(),
+  z
+    .object({
+      method: z.literal("key"),
+      provider: z.string().min(1).max(64),
+      key: z.string().min(1).max(8192),
+    })
+    .strict(),
+]);
 const connectorApproveBody = z
   .object({ config: hash64, tools_hash: hash64, project: z.string().min(1).max(64).optional() })
   .strict();
@@ -3251,6 +3288,17 @@ function whatOf(key: RouteKey, id: string | undefined): string {
   }
 }
 
+/** The routes that write a task (its text, status, links or approval) through the node. */
+const TASK_WRITES: ReadonlySet<string> = new Set([
+  "POST /v1/projects/{id}/tasks",
+  "POST /v1/projects/{id}/tasks/{key}/comments",
+  "POST /v1/projects/{id}/tasks/{key}/publish",
+  "POST /v1/projects/{id}/tasks/{key}/approve",
+  "POST /v1/projects/{id}/tasks/{key}/start",
+  "POST /v1/projects/{id}/runs/{run}/task",
+  "POST /v1/projects/{id}/workers/{wid}/task",
+]);
+
 export function createHandler(options: HandlerOptions): Handler {
   const { source, devices, assets } = options;
   const clock = options.clock ?? Date.now;
@@ -3521,25 +3569,29 @@ export function createHandler(options: HandlerOptions): Handler {
   };
 
   const inbox = async (): Promise<WebResponse> => {
-    const entries: Record<string, unknown>[] = [];
-    for (const view of source.projects()) {
-      // AC-27: that the node starts and resumes agents in a project is in the list as long as it does.
-      if (view.serving_since !== undefined) {
-        entries.push({
-          project: view.id,
-          kind: "node_serving",
-          since: view.serving_since,
-          title: `the node starts tasks here on its own since ${new Date(view.serving_since).toISOString()}`,
-        });
-      }
-      const project = source.project(view.id);
-      if (!project) continue;
-      const found = await project.inbox().catch(() => []);
-      for (const entry of found) {
-        entries.push({ project: view.id, ...redactAll(entry, project.redact) });
-      }
-    }
-    return json(200, { ok: true, entries });
+    // The projects are asked side by side (each may ask a remote tracker); the list keeps their order.
+    const perProject = await Promise.all(
+      source.projects().map(async (view) => {
+        const entries: Record<string, unknown>[] = [];
+        // AC-27: that the node starts and resumes agents in a project is in the list as long as it does.
+        if (view.serving_since !== undefined) {
+          entries.push({
+            project: view.id,
+            kind: "node_serving",
+            since: view.serving_since,
+            title: `the node starts tasks here on its own since ${new Date(view.serving_since).toISOString()}`,
+          });
+        }
+        const project = source.project(view.id);
+        if (!project) return entries;
+        const found = await project.inbox().catch(() => []);
+        for (const entry of found) {
+          entries.push({ project: view.id, ...redactAll(entry, project.redact) });
+        }
+        return entries;
+      }),
+    );
+    return json(200, { ok: true, entries: perProject.flat() });
   };
 
   const gate = async (request: WebRequest): Promise<Gate> => {
@@ -3615,7 +3667,7 @@ export function createHandler(options: HandlerOptions): Handler {
     if (params.id === undefined) return { ok: true, key, params, device };
     // A project's plugins, secrets and connector grants are answered by the node's ports from its registry, not by the
     // project's runtime: they are what a person fixes when the project does not open, so they are served all the same.
-    if (PLUGIN_ROUTES.has(key) || CONNECTOR_ROUTES.has(key))
+    if (PLUGIN_ROUTES.has(key) || CONNECTOR_ROUTES.has(key) || SANDBOX_ROUTES.has(key))
       return { ok: true, key, params, device };
     const found = source.project(params.id);
     if (!found) {
@@ -4680,6 +4732,135 @@ export function createHandler(options: HandlerOptions): Handler {
     }
   };
 
+  /**
+   * The node's sandbox, its registry sign-ins and the workspace setups (TASK-8K3T). The audit names what changed and
+   * never a password: the body of a sign-in is not written anywhere but the node's secrets.
+   */
+  const sandboxRoute = async (
+    key: RouteKey,
+    request: WebRequest,
+    device: Device,
+    params: Record<string, string>,
+  ): Promise<WebResponse> => {
+    const sandbox = options.sandbox;
+    if (!sandbox) return fail(404, "not_found", "This node does not manage its sandbox here.");
+    const id = params.id;
+    if (id !== undefined && !PROJECT_ID_PATTERN.test(id))
+      return fail(404, "unknown_project", NO_PROJECT);
+    const who = callerOf(device, request);
+    const bad = () =>
+      fail(
+        400,
+        "bad_request",
+        "The request does not say what to do, or not as this node reads it.",
+      );
+    const answer = <T extends object>(r: AdminResult<T>, line?: string) => {
+      if (!r.ok) {
+        options.audit(
+          `${who} was refused: ${r.code} (the sandbox${id ? ` of ${auditId(id)}` : ""})`,
+        );
+        return fail(r.status, r.code, redactText(r.message));
+      }
+      if (line) options.audit(`${who} ${line}`, id);
+      const { ok: _ok, ...view } = r;
+      return json(200, { ok: true, ...view });
+    };
+    const setupSlug = params.setup ?? "";
+    const engine = params.engine ?? "";
+    if (
+      key.startsWith("GET /v1/node/engines/") ||
+      key.startsWith("POST /v1/node/engines/") ||
+      key.startsWith("DELETE /v1/node/engines/")
+    ) {
+      const signIn = options.engineSignIn;
+      if (!signIn)
+        return fail(404, "not_found", "This node does not sign engines in from the window.");
+      if (key === "GET /v1/node/engines/{engine}/login") return answer(await signIn.view(engine));
+      if (key === "DELETE /v1/node/engines/{engine}/login") {
+        return answer(
+          await signIn.cancel(engine),
+          `stopped the sign-in of ${engine} for the sandbox`,
+        );
+      }
+      const body = parseStrict(engineSignInBody, request.body);
+      if (!body) return bad();
+      // The line says how, never what was pasted.
+      return answer(
+        await signIn.start(engine, body),
+        `signed ${engine} in for the sandbox (${body.method === "key" ? `a key of ${body.provider}` : body.method})`,
+      );
+    }
+    switch (key) {
+      case "GET /v1/node/sandbox":
+        return answer(await sandbox.view());
+      case "GET /v1/node/registries":
+        return answer(await sandbox.registries());
+      case "POST /v1/node/registries": {
+        const body = parseStrict(registrySignInBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await sandbox.signIn(body.host, body.username, body.password, who),
+          `signed the node in to the registry ${body.host} as ${body.username}`,
+        );
+      }
+      case "DELETE /v1/node/registries/{host}":
+        return answer(
+          await sandbox.signOut(params.host ?? ""),
+          `removed the node's sign-in to the registry ${params.host ?? ""}`,
+        );
+      case "GET /v1/projects/{id}/workspace-setups":
+        return answer(await sandbox.setups(id ?? ""));
+      case "POST /v1/projects/{id}/workspace-setups": {
+        const body = parseStrict(setupBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await sandbox.putSetup(id ?? "", body.setup, { create: true }),
+          `added a workspace setup ${String(body.setup.slug ?? "")}`,
+        );
+      }
+      case "POST /v1/projects/{id}/workspace-setups/{setup}": {
+        const body = parseStrict(setupBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await sandbox.putSetup(id ?? "", body.setup, { slug: setupSlug }),
+          `changed the workspace setup ${setupSlug}`,
+        );
+      }
+      case "POST /v1/projects/{id}/workspace-setups/try": {
+        const body = parseStrict(setupBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await sandbox.startTry(id ?? "", body.setup),
+          `started a check of the workspace setup ${String(body.setup.slug ?? "")}`,
+        );
+      }
+      case "GET /v1/projects/{id}/workspace-setups/try/{try}":
+        return answer(await sandbox.tryView(id ?? "", params.try ?? ""));
+      case "DELETE /v1/projects/{id}/workspace-setups/try/{try}":
+        return answer(
+          await sandbox.stopTry(id ?? "", params.try ?? ""),
+          "stopped a check of a workspace setup",
+        );
+      case "DELETE /v1/projects/{id}/workspace-setups/{setup}":
+        return answer(
+          await sandbox.removeSetup(id ?? "", setupSlug),
+          `removed the workspace setup ${setupSlug}`,
+        );
+      case "GET /v1/projects/{id}/workspaces/{ws}/setup-log": {
+        const tail = Number(request.query.get("tail") ?? "");
+        return answer(
+          await sandbox.setupLog(
+            id ?? "",
+            params.ws ?? "",
+            Number.isInteger(tail) && tail > 0 ? Math.min(tail, 10_000) : undefined,
+          ),
+        );
+      }
+      default:
+        return fail(404, "not_found", "No such thing.");
+    }
+  };
+
   const connectorRoute = async (
     key: RouteKey,
     request: WebRequest,
@@ -4960,12 +5141,23 @@ export function createHandler(options: HandlerOptions): Handler {
   };
 
   const handle = async (request: WebRequest): Promise<WebResponse> => {
+    const wrote: { project?: string } = {};
+    const response = await answer(request, wrote);
+    // A task written here is seen by the next inbox at once, not after the tracker's short keep.
+    if (wrote.project !== undefined && response.status < 300) {
+      source.project(wrote.project)?.tasksChanged?.();
+    }
+    return response;
+  };
+
+  const answer = async (request: WebRequest, wrote: { project?: string }): Promise<WebResponse> => {
     // The project the request is for, once known: an error of its routes is redacted by its own rules too.
     let own: ((text: string) => string) | undefined;
     try {
       const passed = await gate(request);
       if (!passed.ok) return passed.response;
       const { key, params, device, project } = passed;
+      if (TASK_WRITES.has(key) && params.id !== undefined) wrote.project = params.id;
       const found = statics(key);
       if (found) return found;
       if (key === "POST /v1/pair") return await pair(request);
@@ -5001,6 +5193,7 @@ export function createHandler(options: HandlerOptions): Handler {
       if (ADMIN_ROUTES.has(key)) return await command(key, request, device, params);
       if (PLUGIN_ROUTES.has(key)) return await pluginRoute(key, request, device, params);
       if (CONNECTOR_ROUTES.has(key)) return await connectorRoute(key, request, device, params);
+      if (SANDBOX_ROUTES.has(key)) return await sandboxRoute(key, request, device, params);
       if (MCP_ACCESS_ROUTES.has(key)) return await mcpAccessRoute(key, request, device, params);
       if (SETTINGS_ROUTES.has(key)) return await settingsRoute(key, request, device, params);
       if (INSTALLED_ROUTES.has(key)) return await installedRoute(key, request, device, params);

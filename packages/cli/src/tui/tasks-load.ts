@@ -271,19 +271,28 @@ export function messageOf(error: unknown): string {
 export async function loadTasks(handle: TasksHandle): Promise<TasksLoad> {
   if (handle.status === "error") return { status: "error", message: plain(handle.message) };
   try {
-    const screen = await page(handle.source, {
+    // The screen and the Backlog's first page are read at once; the Backlog's later pages follow its cursor.
+    const screenRead = page(handle.source, {
       state: ["todo", "progress", "done"],
       limit: SCREEN_LIMIT,
     });
+    const todoRead = page(handle.source, { state: ["todo"], limit: SCREEN_LIMIT });
+    // The screen's failure is the one said, as when the Backlog was read after it.
+    todoRead.catch(() => undefined);
+    const screen = await screenRead;
+    const firstTodo = await todoRead;
     const todo: TaskRow[] = [];
     let cursor: string | undefined;
     let todoCut = false;
     for (let pages = 0; pages < BACKLOG_PAGES; pages += 1) {
-      const got = await page(handle.source, {
-        state: ["todo"],
-        limit: SCREEN_LIMIT,
-        ...(cursor === undefined ? {} : { cursor }),
-      });
+      const got =
+        pages === 0
+          ? firstTodo
+          : await page(handle.source, {
+              state: ["todo"],
+              limit: SCREEN_LIMIT,
+              ...(cursor === undefined ? {} : { cursor }),
+            });
       todo.push(...got.rows);
       cursor = got.next;
       if (cursor === undefined) break;

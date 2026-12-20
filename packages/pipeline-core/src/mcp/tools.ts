@@ -4,7 +4,7 @@
  * service. Hosts register these on their own MCP server, so every host shows the agent the same
  * tools. Anything extra in a call (a made-up `status`, say) is ignored, never trusted.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import {
   ATTACHMENT_IMAGE_EXTENSIONS,
   ATTACHMENT_LIMITS,

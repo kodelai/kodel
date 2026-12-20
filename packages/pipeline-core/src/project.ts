@@ -6,7 +6,7 @@
  * another host as an archive and the old host's writes are refused (`STALE_EPOCH`). Pure: the uuid and the record
  * ids are made by the adapter.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { KodelError } from "./errors";
 
 /** An RFC 9562 uuid as the adapters write it: lowercase, any version. */

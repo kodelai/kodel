@@ -554,6 +554,30 @@ export function runFailedFact(run: EndedRun, task: Task, deps: FactsDeps): Monit
 
 const APPROVAL_PAGES = 5;
 
+/** How many records of the tracker are asked for at once: each may be a request to a remote tracker. */
+export const TASK_READS_AT_ONCE = 8;
+
+/**
+ * `work` over every item, at most `limit` at a time, the answers in the order of the items. The first
+ * failure is the answer, as a loop of awaits would give it.
+ */
+export async function mapBounded<T, R>(
+  items: readonly T[],
+  limit: number,
+  work: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const lane = async () => {
+    while (next < items.length) {
+      const index = next++;
+      out[index] = await work(items[index] as T);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, lane));
+  return out;
+}
+
 /** What `approvalFacts` needs besides the hash: what the reader said of a task before, and when it first saw a fact. */
 export interface ApprovalDeps extends MonitorHash {
   /** The fact of a task as the last read that succeeded gave it: kept while the record cannot be read. */
@@ -595,18 +619,23 @@ export async function approvalFacts(
       select: false,
       ...(cursor === undefined ? {} : { cursor }),
     });
-    for (const summary of answer.tasks) {
-      if (summary.needs_approval !== true) continue;
-      let task: Task | undefined;
-      try {
-        task = await tasks.get(summary.key);
-      } catch {
+    const waiting = answer.tasks.filter((summary) => summary.needs_approval === true);
+    const records = await mapBounded(waiting, TASK_READS_AT_ONCE, (summary) =>
+      tasks.get(summary.key).then(
+        (task) => ({ read: true as const, task }),
+        () => ({ read: false as const }),
+      ),
+    );
+    for (const [index, summary] of waiting.entries()) {
+      const record = records[index];
+      if (record?.read !== true) {
         // The time of the edit is in the record alone: an id made without it would be a second id of this wait.
         unread.push(summary.key);
         const kept = deps.previous?.(summary.key);
         if (kept !== undefined) facts.push(kept);
         continue;
       }
+      const { task } = record;
       const edited = timeOf(task?.agent_edited_at) ?? timeOf(task?.created_at);
       const id = factId("task_approval", monitorKey.task_approval(summary.key, edited ?? 0), deps);
       const stored = edited ?? timeOf(task?.updated_at);

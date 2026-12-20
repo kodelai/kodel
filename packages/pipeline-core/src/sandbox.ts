@@ -13,8 +13,6 @@
  * - `docker`: one container per working copy, with limits on memory, processes and CPU.
  */
 
-import type { TemplateSandboxLayer } from "./workspace-template";
-
 export const SANDBOX_MODES = ["none", "disk", "docker"] as const;
 export type SandboxMode = (typeof SANDBOX_MODES)[number];
 
@@ -95,18 +93,31 @@ export interface ProcessSandbox {
 /** The person's settings of the sandbox, as the registry keeps them (`executor.sandbox`). */
 export interface SandboxSettings {
   mode: SandboxMode;
+  /** The modes the person allows on this node (`executor.sandbox.available`, TASK-8K3T); absent: all. */
+  available?: SandboxMode[];
   /** Folders opened read-only to every sandboxed process (a toolchain outside the system folders). */
   read_paths: string[];
   /** Folders opened read-write (a shared cache); never the home folder or the state base. */
   write_paths: string[];
   docker?: DockerSandboxSettings;
   /**
-   * Folders inside which a workspace template's sandbox may open folders of its own (TASK-WS,
+   * Folders inside which a workspace setup may open folders of its own, its volumes (TASK-WS, TASK-8K3T,
    * `executor.sandbox.workspace_paths`): the person's caches, never the home folder or the state base.
    */
   workspace_paths?: string[];
-  /** The node's part of each workspace template, by slug (`executor.sandbox.templates`): it only narrows this one. */
-  templates?: Record<string, TemplateSandboxLayer>;
+  /**
+   * Folders of the node opened to one workspace by its setup (TASK-8K3T): inside `workspace_paths`, checked when the
+   * workspace starts (`resolveWorkspaceSandbox`).
+   */
+  volumes?: SandboxVolume[];
+}
+
+/** A folder of the node opened to a workspace: at the same path (disk) or at `to` inside its container (docker). */
+export interface SandboxVolume {
+  path: string;
+  /** Where it appears inside a container; absent: the same path. */
+  to?: string;
+  access: "read" | "write";
 }
 
 export interface DockerSandboxSettings {
@@ -118,6 +129,14 @@ export interface DockerSandboxSettings {
   pids: number;
   /** `--cpus`. */
   cpus: number;
+  /** `off`: no `--memory` and no `--cpus` (the processes limit stays). Absent: the limits above. */
+  limits?: "off";
+  /** When the image is pulled: before each new workspace, or only when the node lacks it (the default). */
+  pull?: "always" | "missing";
+  /** Run as root in a copy of the image before the clone; the result is the workspace's own image (TASK-8K3T). */
+  before_clone?: string[];
+  /** The workspace's own image, made from `image` by `before_clone`: used in its place once it exists. */
+  prepared_image?: string;
 }
 
 export const DOCKER_SANDBOX_DEFAULTS: Omit<DockerSandboxSettings, "image"> = {
@@ -131,6 +150,19 @@ export const defaultSandboxSettings = (): SandboxSettings => ({
   read_paths: [],
   write_paths: [],
 });
+
+/** The modes the person allows on a node: `executor.sandbox.available`, else all of them. */
+export const availableModesOf = (settings: Pick<SandboxSettings, "available">): SandboxMode[] =>
+  settings.available === undefined ? [...SANDBOX_MODES] : [...settings.available];
+
+/**
+ * Whether a start may use the node's mode: a mode the person took off `available` refuses new starts, while what
+ * runs in it goes on. A mode set by `KODEL_SANDBOX` is the machine owner's own and is always allowed.
+ */
+export const modeAllowed = (
+  settings: Pick<SandboxSettings, "mode" | "available">,
+  envMode?: SandboxMode,
+): boolean => envMode !== undefined || availableModesOf(settings).includes(settings.mode);
 
 /** The environment variable that overrides the mode for one process (tests, a person trying `none` once). */
 export const SANDBOX_ENV = "KODEL_SANDBOX";

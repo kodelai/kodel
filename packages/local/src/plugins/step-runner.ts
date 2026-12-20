@@ -3,7 +3,8 @@
  * rules can be tested without one:
  *
  * - `prepareStep`: at the start of an attempt the step's hooks give its prompt and its checks; both are read strictly
- *   and journaled (`plugin_step_prepared`), and the attempt runs on what the journal says, whoever asks again.
+ *   and journaled (`plugin_step_prepared`), and the attempt runs on what the journal says, whoever asks again. An
+ *   error is journaled too but binds nothing: the hooks are asked again the next time (after the person resumed).
  * - `runStepChecks`: the engine's check of the step (`plugin_step`) runs the attempt's checks in order, a plugin's
  *   through its process, a built-in one through the host; the first that does not pass fails the round, and the
  *   step's `onFail` says what the agent is told. Only checks close the step.
@@ -93,15 +94,20 @@ export function toolNamesOf(
   );
 }
 
-/** The record an attempt of a step was prepared with, if the journal has one. */
+/**
+ * The record an attempt of a step was prepared with, if the journal has one: the first that gave a prompt and checks,
+ * else the latest error. An error does not bind the attempt (`prepareStep` asks again), so a step refused for what the
+ * node lacked (an older Node, say) goes on once the person fixed it and resumed the run.
+ */
 export function preparedOf(
   journal: readonly JournalRecord[],
   node: string,
   attempt: number,
 ): Prepared | undefined {
-  const r = journal.find(
+  const records = journal.filter(
     (x) => x.event === "plugin_step_prepared" && x.node === node && x.attempt === attempt,
   );
+  const r = records.find((x) => typeof x.error !== "string") ?? records.at(-1);
   if (r === undefined) return undefined;
   if (typeof r.error === "string") return { error: r.error };
   return {
@@ -227,7 +233,7 @@ export async function prepareStep(
   },
 ): Promise<Prepared> {
   const kept = preparedOf(await deps.journal(), c.node, c.attempt);
-  if (kept !== undefined) return kept;
+  if (kept !== undefined && kept.error === undefined) return kept;
   const plugin = pluginOfKind(c.kind) ?? "";
   const manifest = deps.steps.manifest(plugin);
   const decl = manifest?.steps?.find((s) => stepKindOf(plugin, s.name) === c.kind);
@@ -292,6 +298,8 @@ export async function prepareStep(
       }
     }
   }
+  // The same error again is not written again: a run that stays refused does not grow its journal at every resume.
+  if (kept?.error !== undefined && kept.error === prepared.error) return kept;
   await deps.note({
     type: "plugin_step_prepared",
     node: c.node,

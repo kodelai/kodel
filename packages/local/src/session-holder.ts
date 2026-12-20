@@ -22,7 +22,7 @@ import {
   SANDBOX_MODES,
   SESSION_FORMAT_VERSION,
 } from "@kodel-ai/pipeline-core";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { killTree } from "./command";
 import { processIdentity } from "./process-table";
 import { type PtyHolderParts, type PtyLoader, runPtyHolder } from "./session-pty";
@@ -100,14 +100,32 @@ const holderInputSchema = z.object({
       settings: z
         .object({
           mode: z.enum(SANDBOX_MODES),
+          available: z.array(z.enum(SANDBOX_MODES)).optional(),
           read_paths: z.array(z.string()),
           write_paths: z.array(z.string()),
+          workspace_paths: z.array(z.string()).optional(),
+          // A setup's volumes and its docker block (TASK-8K3T), resolved by the launcher.
+          volumes: z
+            .array(
+              z
+                .object({
+                  path: z.string(),
+                  to: z.string().optional(),
+                  access: z.enum(["read", "write"]),
+                })
+                .strict(),
+            )
+            .optional(),
           docker: z
             .object({
               image: z.string(),
               memory: z.string(),
               pids: z.number().int(),
               cpus: z.number(),
+              limits: z.literal("off").optional(),
+              pull: z.enum(["always", "missing"]).optional(),
+              before_clone: z.array(z.string()).optional(),
+              prepared_image: z.string().optional(),
             })
             .strict()
             .optional(),

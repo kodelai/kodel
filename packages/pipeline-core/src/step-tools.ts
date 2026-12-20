@@ -12,7 +12,7 @@
  * gets only what is named. A tool marked `explicit` in its plugin's manifest is never given implicitly, nor by the bare
  * `*`: only by a reference that names its plugin (exactly or by a mask).
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import {
   CONNECTOR_ID,
   type ConnectorAccess,

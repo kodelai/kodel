@@ -6,6 +6,7 @@
  * caller gets the next answer and asks again later. If the process dies, a later `tick` finds the
  * work without a heartbeat and restarts it; the state on disk is all that is needed for that.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -225,6 +226,7 @@ import {
 } from "./forwards";
 import {
   checkTreeId,
+  type Deadline,
   DeadlineError,
   deadlineIn,
   type FileStat,
@@ -272,6 +274,7 @@ import {
 import { readAgentLimits } from "./project-settings";
 import { realPath } from "./real-path";
 import { RebasedSnapshotter } from "./rebased-snapshotter";
+import { registryPasswords } from "./registry-credentials";
 import {
   builtinReviewerCommand,
   copyOfTree,
@@ -1127,6 +1130,19 @@ export function extraChecksOf(registry: Registry): CheckHandler[] {
     .flatMap((kind) => registry.check(kind) ?? []);
 }
 
+/** Redaction that also cuts known secret values (a registry's password) wherever they appear. */
+const withKnownSecrets =
+  (redact: (text: string) => string, secrets: readonly string[]) =>
+  (text: string): string => {
+    let out = redact(text);
+    for (const secret of secrets)
+      if (secret.length >= 4) out = out.split(secret).join("[REDACTED]");
+    return out;
+  };
+
+/** How long a start waits for another start of the same task that prepares its workspace (TASK-8K3T). */
+const START_PREPARE_WAIT_MS = 3 * 60 * 60_000;
+
 export class LocalHost {
   readonly store: FileStore;
   readonly snapshotter: Snapshotter;
@@ -1492,41 +1508,79 @@ export class LocalHost {
     await this.recordStamp().catch(() => undefined);
     const refusal = this.engineRefusal(this.spec) ?? this.pluginRefusal(this.spec);
     if (refusal) throw refusal;
-    const started = await this.store.withStartLock(async () => {
-      const existing = await this.store.findActive(this.spec.name, redactedTask);
-      if (existing) {
-        return { run: new LocalRun(this, existing.meta.runId), reused: true, terminal: false };
-      }
-      if (options.restart !== true) {
-        const latest = await this.store.findLatest(this.spec.name, redactedTask);
-        if (latest) {
-          return { run: new LocalRun(this, latest.meta.runId), reused: false, terminal: true };
+    // Under the start lock: the checks, the run's id and a mark that this task is being started. The workspace is
+    // prepared outside it (TASK-8K3T: a pull or the commands of a setup take far longer than the lock may be held),
+    // and the run is made under it again.
+    const attempt = () =>
+      this.store.withStartLock(async () => {
+        const existing = await this.store.findActive(this.spec.name, redactedTask);
+        if (existing) {
+          return {
+            done: { run: new LocalRun(this, existing.meta.runId), reused: true, terminal: false },
+          };
         }
-      }
+        if (options.restart !== true) {
+          const latest = await this.store.findLatest(this.spec.name, redactedTask);
+          if (latest) {
+            return {
+              done: { run: new LocalRun(this, latest.meta.runId), reused: false, terminal: true },
+            };
+          }
+        }
 
-      await requireGit();
-      const now = this.clock();
-      // The folder is taken now, so an id a clone has already taken is never used twice.
-      const runId = await this.store.reserveRunId(now);
-      // Of the text the pipeline was read from, when it is known: that is what a copy is checked
-      // against, and it does not change when the parser learns a new field.
-      const specHash = this.specHash;
-      // The directory first, then the run: a failure after this point takes the directory away
-      // again, so no half-made run is left behind.
-      const provider =
-        this.options.workdirs ??
-        (options.worktree
-          ? new GitWorktreeProvider(this.options.root, options.worktree, {
-              stateBase: this.nodeStateBase(),
-              ...(await this.projectClones()),
-              ...(await this.projectBaseBranch()),
-              env: {
-                KODEL_SANDBOX: process.env.KODEL_SANDBOX,
-                ...(this.options.environment ?? process.env),
-              },
-              redact: (text) => redactText(text, this.rules),
-            })
-          : undefined);
+        await requireGit();
+        const now = this.clock();
+        // The folder is taken now, so an id a clone has already taken is never used twice.
+        const runId = await this.store.reserveRunId(now);
+        // Of the text the pipeline was read from, when it is known: that is what a copy is checked
+        // against, and it does not change when the parser learns a new field.
+        const specHash = this.specHash;
+        // The directory first, then the run: a failure after this point takes the directory away
+        // again, so no half-made run is left behind.
+        const provider =
+          this.options.workdirs ??
+          (options.worktree
+            ? new GitWorktreeProvider(this.options.root, options.worktree, {
+                stateBase: this.nodeStateBase(),
+                ...(await this.projectClones()),
+                ...(await this.projectBaseBranch()),
+                env: {
+                  KODEL_SANDBOX: process.env.KODEL_SANDBOX,
+                  ...(this.options.environment ?? process.env),
+                },
+                // The node's registry passwords too (TASK-8K3T): this process may be a worker's.
+                redact: withKnownSecrets(
+                  (text) => redactText(text, this.rules),
+                  await registryPasswords(this.nodeStateBase()),
+                ),
+              })
+            : undefined);
+        if (!(await this.store.markPreparing(this.spec.name, redactedTask, runId))) {
+          // Another start of this task is preparing its workspace: this one waits for it and then finds its run.
+          await this.store.removeRun(runId).catch(() => undefined);
+          return { wait: true as const };
+        }
+        return { go: { now, runId, specHash, provider } };
+      });
+    let first = await attempt();
+    const waitedFrom = Date.now();
+    while (first.wait === true) {
+      if (Date.now() - waitedFrom > START_PREPARE_WAIT_MS) {
+        throw new KodelError(
+          "STATE_LOCKED",
+          "another start of this task has been preparing its workspace for too long: try again later",
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      first = await attempt();
+    }
+    let started: { run: LocalRun; reused: boolean; terminal: boolean; workdir?: Workdir };
+    if (first.done !== undefined) {
+      started = first.done;
+    } else {
+      const go = first.go;
+      if (go === undefined) throw new Error("unreachable: a start neither done nor begun");
+      const { now, runId, specHash, provider } = go;
       let workdir: Workdir | undefined;
       try {
         // The template of a new workspace: chosen by the task and the pipeline; a project of the node only.
@@ -1555,91 +1609,98 @@ export class LocalHost {
         });
       } catch (error) {
         await this.store.removeRun(runId).catch(() => undefined);
+        await this.store.clearPreparing(this.spec.name, redactedTask, runId);
         throw error;
       }
-      try {
-        // The copy is part of the start: if it cannot be made the directory is taken away again.
-        if (workdir && options.pipelineCopy) {
-          const target = join(workdir.path, await this.projectRel(), options.pipelineCopy.path);
-          await mkdir(dirname(target), { recursive: true });
-          const copy = options.pipelineCopy;
-          await this.withPipelineFileLock(this.spec.name, () =>
-            this.store.replaceFile(target, copy.text),
-          );
+      started = await this.store.withStartLock(async () => {
+        try {
+          // The copy is part of the start: if it cannot be made the directory is taken away again.
+          if (workdir && options.pipelineCopy) {
+            const target = join(workdir.path, await this.projectRel(), options.pipelineCopy.path);
+            await mkdir(dirname(target), { recursive: true });
+            const copy = options.pipelineCopy;
+            await this.withPipelineFileLock(this.spec.name, () =>
+              this.store.replaceFile(target, copy.text),
+            );
+          }
+          const meta: RunMeta = {
+            v: META_VERSION,
+            runId,
+            pipeline: this.spec.name,
+            task: redactedTask,
+            slug,
+            ...(options.taskKey === undefined || options.taskTitle === undefined
+              ? {}
+              : { taskTitle: normalizeTask(options.taskTitle, this.rules).slice(0, 200) }),
+            specHash,
+            createdAt: now,
+            ...(workdir ? { workdir: workdir.path } : {}),
+            // The branch only when kodel made it: it is what the hint at the end offers to delete.
+            ...(workdir?.branch === undefined ? {} : { branch: workdir.branch }),
+          };
+          await this.store.createRun(meta);
+          if (this.options.source !== undefined)
+            await this.store.writeSpec(runId, specHash, this.options.source);
+          const run = new LocalRun(this, runId);
+          const recordsExecutor = history?.executor.enabled === true;
+          const executor = recordsExecutor
+            ? await observeExecutor(options.caller, {
+                root: this.options.root,
+                ...(this.options.storage === undefined
+                  ? {}
+                  : { indexPath: this.options.storage.sessionsPath }),
+                dirs: [...(workdir ? [workdir.path] : []), this.options.root],
+                rules: this.rules,
+                // A new run starts in the current format.
+                withRole: capabilitiesOf(CURRENT_RECORD_VERSION).executorRole,
+                ...(this.options.environment === undefined
+                  ? {}
+                  : { env: this.options.environment }),
+              })
+            : undefined;
+          // None without a repository or before the first commit.
+          const baseCommit = workdir
+            ? (workdir.base ?? (await readHead(workdir.path)))
+            : await readHead(this.options.root);
+          const baseBranch = workdir?.baseBranch;
+          const result = await run.apply({
+            type: "start",
+            runId,
+            task: redactedTask,
+            slug,
+            specHash,
+            ...(workdir ? { workdir: workdir.path } : {}),
+            ...(workdir?.branch === undefined ? {} : { branch: workdir.branch }),
+            ...(this.options.pipelineFile === undefined
+              ? {}
+              : { pipelineFile: this.options.pipelineFile }),
+            ...(options.taskKey === undefined ? {} : { taskKey: options.taskKey }),
+            ...(driverEngine === undefined ? {} : { driverEngine }),
+            ...(history === undefined ? {} : { history }),
+            ...(executor === undefined
+              ? {}
+              : {
+                  executor,
+                  engine: engineRecord(this.options.build ?? UNKNOWN_BUILD, options.surface),
+                }),
+            ...(options.origin === undefined ? {} : { origin: options.origin }),
+            ...(baseCommit === undefined ? {} : { baseCommit }),
+            ...(baseBranch === undefined ? {} : { baseBranch }),
+            ...(workdir?.note === undefined ? {} : { workdirNote: workdir.note }),
+            ...(workdir?.earlierWork === true ? { earlierWork: true } : {}),
+            ...(workdir?.earlierMerged === true ? { earlierMerged: true } : {}),
+          });
+          if (!result.ok) throw result.error;
+          return { run, reused: false, terminal: false, ...(workdir ? { workdir } : {}) };
+        } catch (error) {
+          await this.store.removeRun(runId).catch(() => undefined);
+          if (workdir) await provider?.discard(workdir).catch(() => undefined);
+          throw error;
+        } finally {
+          await this.store.clearPreparing(this.spec.name, redactedTask, runId);
         }
-        const meta: RunMeta = {
-          v: META_VERSION,
-          runId,
-          pipeline: this.spec.name,
-          task: redactedTask,
-          slug,
-          ...(options.taskKey === undefined || options.taskTitle === undefined
-            ? {}
-            : { taskTitle: normalizeTask(options.taskTitle, this.rules).slice(0, 200) }),
-          specHash,
-          createdAt: now,
-          ...(workdir ? { workdir: workdir.path } : {}),
-          // The branch only when kodel made it: it is what the hint at the end offers to delete.
-          ...(workdir?.branch === undefined ? {} : { branch: workdir.branch }),
-        };
-        await this.store.createRun(meta);
-        if (this.options.source !== undefined)
-          await this.store.writeSpec(runId, specHash, this.options.source);
-        const run = new LocalRun(this, runId);
-        const recordsExecutor = history?.executor.enabled === true;
-        const executor = recordsExecutor
-          ? await observeExecutor(options.caller, {
-              root: this.options.root,
-              ...(this.options.storage === undefined
-                ? {}
-                : { indexPath: this.options.storage.sessionsPath }),
-              dirs: [...(workdir ? [workdir.path] : []), this.options.root],
-              rules: this.rules,
-              // A new run starts in the current format.
-              withRole: capabilitiesOf(CURRENT_RECORD_VERSION).executorRole,
-              ...(this.options.environment === undefined ? {} : { env: this.options.environment }),
-            })
-          : undefined;
-        // None without a repository or before the first commit.
-        const baseCommit = workdir
-          ? (workdir.base ?? (await readHead(workdir.path)))
-          : await readHead(this.options.root);
-        const baseBranch = workdir?.baseBranch;
-        const result = await run.apply({
-          type: "start",
-          runId,
-          task: redactedTask,
-          slug,
-          specHash,
-          ...(workdir ? { workdir: workdir.path } : {}),
-          ...(workdir?.branch === undefined ? {} : { branch: workdir.branch }),
-          ...(this.options.pipelineFile === undefined
-            ? {}
-            : { pipelineFile: this.options.pipelineFile }),
-          ...(options.taskKey === undefined ? {} : { taskKey: options.taskKey }),
-          ...(driverEngine === undefined ? {} : { driverEngine }),
-          ...(history === undefined ? {} : { history }),
-          ...(executor === undefined
-            ? {}
-            : {
-                executor,
-                engine: engineRecord(this.options.build ?? UNKNOWN_BUILD, options.surface),
-              }),
-          ...(options.origin === undefined ? {} : { origin: options.origin }),
-          ...(baseCommit === undefined ? {} : { baseCommit }),
-          ...(baseBranch === undefined ? {} : { baseBranch }),
-          ...(workdir?.note === undefined ? {} : { workdirNote: workdir.note }),
-          ...(workdir?.earlierWork === true ? { earlierWork: true } : {}),
-          ...(workdir?.earlierMerged === true ? { earlierMerged: true } : {}),
-        });
-        if (!result.ok) throw result.error;
-        return { run, reused: false, terminal: false, ...(workdir ? { workdir } : {}) };
-      } catch (error) {
-        await this.store.removeRun(runId).catch(() => undefined);
-        if (workdir) await provider?.discard(workdir).catch(() => undefined);
-        throw error;
-      }
-    });
+      });
+    }
     // Where the files stood when the run began, so a person at a gate can be shown what changed.
     // Taken once the run exists and the start lock is let go (it reads the whole working tree), and
     // only if a check did not already take it. It may fail without failing the start; what is then
@@ -1873,6 +1934,24 @@ export interface PendingFound {
   spec: PipelineSpec;
 }
 
+/**
+ * The reads one load of a run's card shares (`LocalRun.shareReads`, TASK-PGNM): the files are taken once for the
+ * changes since the start, since the gate and the freshness of the results, and the state and the journal are read
+ * once. It holds only while the load runs (`open`): a timer or a job started inside it sees nothing of it later.
+ */
+interface SharedReads {
+  runId: string;
+  open: boolean;
+  state?: Promise<RunState>;
+  journal?: Promise<JournalRecord[]>;
+  location?: Promise<{ path: string; branch?: string } | undefined>;
+  cwd?: Promise<string>;
+  /** The tree of the files as they are now, by the folder a snapshotter takes them in. */
+  trees: Map<string, Promise<string>>;
+}
+
+const sharedReads = new AsyncLocalStorage<SharedReads>();
+
 export class LocalRun {
   /** The loop of the core this run is driven by: the same for every host. */
   readonly loop: RunLoop;
@@ -1981,6 +2060,13 @@ export class LocalRun {
    * the hint at the end) comes from `meta.json`.
    */
   async location(): Promise<{ path: string; branch?: string } | undefined> {
+    const shared = this.shared();
+    if (shared === undefined) return this.readLocation();
+    shared.location ??= this.readLocation();
+    return shared.location;
+  }
+
+  private async readLocation(): Promise<{ path: string; branch?: string } | undefined> {
     const raw = await this.host.store.readStateRaw(this.runId);
     if (raw && (await this.host.integrity.trusts(this.runId, raw.hash)) === false) {
       throw new KodelError(
@@ -2005,6 +2091,13 @@ export class LocalRun {
    * `WORKDIR_INVALID`), never replaced by the root.
    */
   private async cwd(): Promise<string> {
+    const shared = this.shared();
+    if (shared === undefined) return this.readCwd();
+    shared.cwd ??= this.readCwd();
+    return shared.cwd;
+  }
+
+  private async readCwd(): Promise<string> {
     const where = await this.location();
     if (!where) return this.host.options.root;
     await this.host.verifyWorkdir(where.path);
@@ -2038,7 +2131,7 @@ export class LocalRun {
   private async rebased(inner: Snapshotter, cwd: string): Promise<Snapshotter> {
     const state = await this.state();
     const baseBranch = state.baseBranch;
-    const journal = await this.host.store.readJournal(this.runId).catch(() => []);
+    const journal = await this.readJournal().catch(() => []);
     const started = journal.find((r) => r.event === "run_started");
     const base = started?.base_commit;
     // A run that goes on with an earlier run's work asks the remote each time: that work may have been merged since.
@@ -2079,9 +2172,72 @@ export class LocalRun {
   }
 
   async state(): Promise<RunState> {
+    const shared = this.shared();
+    if (shared === undefined) return this.readState();
+    shared.state ??= this.readState();
+    // A copy for each reader: one that changed what it was given would change it for the others.
+    return structuredClone(await shared.state);
+  }
+
+  private async readState(): Promise<RunState> {
     const state = await this.host.store.readState(this.runId);
     if (!state) throw new Error(`run ${this.runId} has no state`);
     return state;
+  }
+
+  /**
+   * Runs `read` as one load of what the run's card shows (TASK-PGNM): inside it the files are taken once and the
+   * state, the journal and the run's folder are read once, whoever asks. Only reads belong in it: what it shares is
+   * what the run was when the load began, and it is forgotten when `read` ends.
+   */
+  async shareReads<T>(read: () => Promise<T>): Promise<T> {
+    if (this.shared() !== undefined) return read();
+    const shared: SharedReads = { runId: this.runId, open: true, trees: new Map() };
+    try {
+      return await sharedReads.run(shared, read);
+    } finally {
+      shared.open = false;
+    }
+  }
+
+  private shared(): SharedReads | undefined {
+    const shared = sharedReads.getStore();
+    return shared?.open === true && shared.runId === this.runId ? shared : undefined;
+  }
+
+  /** The journal as it is on disk, read once in a load that shares its reads. */
+  private readJournal(): Promise<JournalRecord[]> {
+    const shared = this.shared();
+    if (shared === undefined) return this.host.store.readJournal(this.runId);
+    shared.journal ??= this.host.store.readJournal(this.runId);
+    return shared.journal.then((records) => [...records]);
+  }
+
+  /**
+   * The files as they are now. In a load that shares its reads they are taken once, under the limit of the caller
+   * that takes them first (`currentTree` has one, `changesSince` none); a take that failed (its limit passed) is not
+   * shared, so a later caller takes the files under its own.
+   */
+  private takeTree(snapshotter: Snapshotter, deadline?: Deadline): Promise<string> {
+    const shared = this.shared();
+    if (shared === undefined) return snapshotter.snapshot(deadline);
+    const trees = shared.trees;
+    let tree = trees.get(snapshotter.root);
+    if (tree === undefined) {
+      const taken = snapshotter.snapshot(deadline);
+      tree = taken;
+      taken.catch(() => {
+        if (trees.get(snapshotter.root) === taken) trees.delete(snapshotter.root);
+      });
+      trees.set(snapshotter.root, taken);
+    }
+    return tree;
+  }
+
+  /** What changed in the files since `baseline`: `changesSince`, on the tree the load shares when it shares one. */
+  private async changesNow(snapshotter: Snapshotter, baseline: string): Promise<ChangeSet> {
+    if (this.shared() === undefined) return snapshotter.changesSince(baseline);
+    return snapshotter.changes(baseline, await this.takeTree(snapshotter));
   }
 
   /**
@@ -2148,7 +2304,7 @@ export class LocalRun {
 
   /** The run's journal, as it is on disk; read-only. */
   journal(): Promise<JournalRecord[]> {
-    return this.host.store.readJournal(this.runId);
+    return this.readJournal();
   }
 
   private readonly versions = new Map<string, PipelineSpec>();
@@ -3465,7 +3621,7 @@ export class LocalRun {
       };
     }
     try {
-      const files = await (await this.snapshotter()).changesSince(tree);
+      const files = await this.changesNow(await this.snapshotter(), tree);
       const shared = await this.otherBranchesActiveSince(state, node, visit.attempt);
       return { kind: "changes", files, ...(shared ? { note: SHARED_TREE_NOTE } : {}) };
     } catch (error) {
@@ -3491,7 +3647,7 @@ export class LocalRun {
       const late = () => new Error(`taking the files took longer than ${Math.round(ms / 1000)} s`);
       if (!(await within(snapshotter.isRepo(ms), ms, late, signal))) return { kind: "no_repo" };
       const tree = checkTreeId(
-        await within(snapshotter.snapshot(deadlineIn(ms)), ms, late, signal),
+        await within(this.takeTree(snapshotter, deadlineIn(ms)), ms, late, signal),
         "the snapshot",
       );
       return { kind: "tree", tree };
@@ -3522,7 +3678,7 @@ export class LocalRun {
   async freshness(options: { verified?: boolean } = {}): Promise<RunFreshness> {
     const [now, read, hashes, mark] = await Promise.all([
       this.currentTree(),
-      options.verified ? this.verifiedJournal() : this.host.store.readJournal(this.runId),
+      options.verified ? this.verifiedJournal() : this.readJournal(),
       this.checkHashes().catch(() => undefined),
       this.rerunnableMarker(),
     ]);
@@ -3624,10 +3780,7 @@ export class LocalRun {
    * item came out. `node` names the gate when more than one waits.
    */
   async rerunProgress(node?: string): Promise<RerunProgress | undefined> {
-    const [state, journal] = await Promise.all([
-      this.state(),
-      this.host.store.readJournal(this.runId),
-    ]);
+    const [state, journal] = await Promise.all([this.state(), this.readJournal()]);
     const gate = state.active.find(
       (v) => v.phase === "human" && (node === undefined || v.node === node),
     );
@@ -3805,7 +3958,7 @@ export class LocalRun {
     attempt: number,
   ): Promise<boolean> {
     if (writingElsewhere(state, node)) return true;
-    const journal = await this.host.store.readJournal(this.runId).catch(() => []);
+    const journal = await this.readJournal().catch(() => []);
     const reached = journal.find(
       (r) => r.event === "gate_waiting" && r.node === node && r.attempt === attempt,
     );
@@ -4904,12 +5057,16 @@ export class LocalRun {
     }
   }
 
-  /** Journal what a plugin did on the run (`plugin_*`); a prepared step is written once per attempt. */
+  /**
+   * Journal what a plugin did on the run (`plugin_*`); a prepared step is written once per attempt, and an error again
+   * only when it differs (an error binds nothing: the attempt is prepared again).
+   */
   private async notePlugin(event: RunEvent): Promise<void> {
     await this.loop.serial(async () => {
       if (event.type === "plugin_step_prepared") {
         const journal = await this.host.store.readJournal(this.runId);
-        if (preparedOf(journal, event.node, event.attempt) !== undefined) return;
+        const kept = preparedOf(journal, event.node, event.attempt);
+        if (kept !== undefined && (kept.error === undefined || kept.error === event.error)) return;
       }
       const decision = await this.loop.decideHeld(event, false);
       if (!decision.ok) throw decision.error;
@@ -5534,7 +5691,7 @@ export class LocalRun {
 
   /** Where the time went and what was redone, from the run's own state and journal. */
   async report(): Promise<RunReport> {
-    const journal = await this.host.store.readJournal(this.runId);
+    const journal = await this.readJournal();
     const state = await this.state();
     const report = await this.withModelMarks(
       await this.withFindings(summarizeRun(state, journal)),
@@ -5728,7 +5885,7 @@ export class LocalRun {
     }
     try {
       const snapshotter = await this.snapshotter();
-      const files = await snapshotter.changesSince(tree);
+      const files = await this.changesNow(snapshotter, tree);
       const note = await this.earlierWorkNote(snapshotter);
       return { kind: "changes", files, ...(note === undefined ? {} : { note }) };
     } catch (error) {
@@ -5745,7 +5902,7 @@ export class LocalRun {
    * base branch holds them as the run has them.
    */
   private async earlierWorkNote(snapshotter: Snapshotter): Promise<string | undefined> {
-    const journal = await this.host.store.readJournal(this.runId).catch(() => []);
+    const journal = await this.readJournal().catch(() => []);
     const started = journal.find((r) => r.event === "run_started");
     const parts: string[] = [];
     if (

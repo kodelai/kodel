@@ -15,6 +15,11 @@ import { usePlatform } from "./context";
 import { FileWindow } from "./file-window";
 import { useTasks } from "./home";
 import { Icon } from "./icons";
+import {
+  INSTALLED_WINDOW_EVENT,
+  InstalledPluginPanel,
+  type InstalledWindowDetail,
+} from "./installed";
 import type { NodeData } from "./node-data";
 import type { NodeMenu } from "./node-menu";
 import { NodeSwitchTop } from "./node-switch-top";
@@ -817,6 +822,7 @@ const KIND_WORDS: Record<WinRef["kind"], string> = {
   plugin: "Plugin",
   "catalog-plugin": "Plugin",
   "pipeline-change": "Pipeline change",
+  "installed-plugin": "Plugin",
 };
 
 /** The words of what a panel shows: for its tab, the switcher and the ‹ back. */
@@ -870,6 +876,8 @@ function refWords(data: NodeData, ref: WinRef): RefWords {
       return { kind, title: ref.id, tip: `The plugin ${ref.id} of the plugin catalog` };
     case "pipeline-change":
       return { kind, title: "Pipeline change", tip: `The change of the pipeline of run ${ref.id}` };
+    case "installed-plugin":
+      return { kind, title: ref.id, tip: `The plugin ${ref.id} installed on this node` };
   }
 }
 
@@ -915,6 +923,8 @@ function PanelBody(props: {
       <CatalogPluginPanel key={at.id} id={at.id} {...(project === "" ? {} : { project })} />
     ) : at.kind === "pipeline-change" ? (
       <ProjectPipelineChange runId={at.id} project={project} data={data} />
+    ) : at.kind === "installed-plugin" ? (
+      <InstalledPluginPanel key={at.id} id={at.id} />
     ) : step ? (
       <StepWindow project={project} pipeline={step.pipeline} slug={step.slug} />
     ) : at.kind === "run" ? (
@@ -1257,6 +1267,17 @@ export function Workspace(props: {
     };
     window.addEventListener(CATALOG_WINDOW_EVENT, onCatalog);
     return () => window.removeEventListener(CATALOG_WINDOW_EVENT, onCatalog);
+  }, []);
+
+  // A plugin of Installed opens in a panel the same way: its record, all its projects (TASK-Y5R7, task 5).
+  useEffect(() => {
+    const onInstalled = (e: Event) => {
+      const d = (e as CustomEvent<InstalledWindowDetail>).detail;
+      if (!d) return;
+      openRef({ kind: "installed-plugin", id: d.plugin });
+    };
+    window.addEventListener(INSTALLED_WINDOW_EVENT, onInstalled);
+    return () => window.removeEventListener(INSTALLED_WINDOW_EVENT, onInstalled);
   }, []);
 
   // A step of a pipeline opens in a panel, by where it was clicked: the view panel takes the next step in its place.

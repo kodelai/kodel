@@ -4,10 +4,12 @@
  * says `--force`. The sweep keeps the branch (the commits of the work stay in the repository); a person may delete it
  * with the folder.
  */
+
 import { rm } from "node:fs/promises";
 import { dirname, sep } from "node:path";
 import type { WorkspaceRecord, WorkspaceUser } from "@kodel-ai/pipeline-core";
 import { git } from "./git";
+import { removeWorkspaceImage } from "./sandbox/docker-prepare";
 import {
   listWorkspaceRecords,
   readWorkspaceRecord,
@@ -167,6 +169,10 @@ export async function removeWorkspace(
       code: "failed",
       message: `workspace ${id} could not be removed: ${message}`,
     };
+  }
+  // The workspace's own image (TASK-8K3T) goes with it; one that cannot be removed now is left to the sweep.
+  if (record.prepared_image !== undefined) {
+    await removeWorkspaceImage(record.prepared_image).catch(() => undefined);
   }
   const done = await updateWorkspaceRecord(stateBase, id, (r) => {
     const { error_message: _, ...rest } = r;

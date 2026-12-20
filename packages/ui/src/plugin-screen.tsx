@@ -30,7 +30,12 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { PENDING_SOURCE_KEY } from "./board-model";
 import { pluginMayDo } from "./connectors-model";
 import { useClient } from "./context";
-import { focusPlugin, INSTALLED_CHANGED_EVENT, changed as installedChanged } from "./installed";
+import {
+  focusPlugin,
+  INSTALLED_CHANGED_EVENT,
+  changed as installedChanged,
+  openInstalledWindow,
+} from "./installed";
 import { installedSource, projectMenu } from "./installed-model";
 import { Picker } from "./picker";
 import {
@@ -61,6 +66,7 @@ import {
   turnOffTools,
   updateLabel,
   verificationLink,
+  versionsWay,
   type WhereAction,
   whereItWorks,
   whoWords,
@@ -322,8 +328,11 @@ export function PluginPanel(props: { project: string; plugin: string }) {
 
   const state = pluginState(p, auth, doctor);
   const builtin = p.from === BUILTIN_GITHUB;
+  const way = versionsWay(p.from, record);
   const onMain = (a: MainAction) => {
     if (a.kind === "trust") setReview(true);
+    // A plugin of the catalog is updated in Installed, where the catalog's update is checked again.
+    else if (a.kind === "update" && way === "catalog") openInstalledWindow(p.id, "update");
     else if (a.kind === "update") focusById("pp-update");
     // Without a record its settings are the project's, on this card.
     else if (record === null)
@@ -426,7 +435,19 @@ export function PluginPanel(props: { project: string; plugin: string }) {
         />
       ) : null}
 
-      {p.update ? (
+      {p.update && way === "catalog" ? (
+        <Note tone="wait" id="pp-update">
+          {p.update.version} is in the plugin catalog.{" "}
+          <button
+            type="button"
+            class="pp-link"
+            id="pp-update-installed"
+            onClick={() => openInstalledWindow(p.id, "update")}
+          >
+            Update in Installed
+          </button>
+        </Note>
+      ) : p.update ? (
         <UpdateBlock
           p={p}
           update={p.update}
@@ -463,6 +484,7 @@ export function PluginPanel(props: { project: string; plugin: string }) {
 
       <Versions
         p={p}
+        way={way}
         busy={busy}
         onCheck={() =>
           act(() => api.updatePlugin(project, p.id), "Fetched the latest: review it to turn it on.")
@@ -795,7 +817,7 @@ function Header(props: {
 }
 
 /** What the plugin is for: the manifest's one line, then what it brings, one feature a line. */
-function Description(props: { id: string; summary: PluginView["summary"] }) {
+export function Description(props: { id: string; summary: PluginView["summary"] }) {
   const list = features(props.id, props.summary);
   const line = props.summary?.description;
   return (
@@ -1008,7 +1030,7 @@ function UpdateBlock(props: {
 
 // ── what it may do ───────────────────────────────────────────────────────────────
 
-function Permissions(props: { p: Parameters<typeof permissionGroups>[0] }) {
+export function Permissions(props: { p: Parameters<typeof permissionGroups>[0] }) {
   const groups = permissionGroups(props.p);
   return (
     <Section title="Permissions" id="pp-perms">
@@ -1466,7 +1488,12 @@ function ClientForm(props: {
 
 // ── version, trust, removal ──────────────────────────────────────────────────────
 
-function Versions(props: { p: PluginView; busy: boolean; onCheck(): Promise<string | undefined> }) {
+function Versions(props: {
+  p: PluginView;
+  way: ReturnType<typeof versionsWay>;
+  busy: boolean;
+  onCheck(): Promise<string | undefined>;
+}) {
   const { p } = props;
   const [error, setError] = useState<string | undefined>(undefined);
   const r = p.record;
@@ -1495,7 +1522,22 @@ function Versions(props: { p: PluginView; busy: boolean; onCheck(): Promise<stri
           </>
         ) : null}
       </div>
-      {p.from.startsWith("git:") && p.update === undefined ? (
+      {props.way === "catalog" && p.update === undefined ? (
+        <div class="pp-actrow" id="pp-versions-catalog">
+          <button
+            type="button"
+            class="ws-btn"
+            id="pp-versions-installed"
+            onClick={() => openInstalledWindow(p.id)}
+          >
+            Open in Installed
+          </button>
+          <span class="pp-sub">
+            Updates come from the plugin catalog: Kodel looks for them itself.
+          </span>
+        </div>
+      ) : null}
+      {props.way === "git" && p.update === undefined ? (
         <div class="pp-actrow">
           <button
             type="button"

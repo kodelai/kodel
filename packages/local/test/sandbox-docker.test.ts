@@ -83,6 +83,44 @@ describe("TASK-M4CA docker sandbox: the argv", () => {
     expect(envFileContent({ PATH: "/host", A: "1" })).toBe("A=1\n");
   });
 
+  test("t8k3t_docker_volumes_mounted_and_limits_off", () => {
+    const args = buildRunArgs({
+      name: "kodel-area-x",
+      area: "/w/a",
+      uid: 501,
+      gid: 20,
+      owner: "o",
+      settings: { image: "img:1", memory: "1g", pids: 64, cpus: 1, limits: "off" },
+      mounts: [
+        { path: "/w/a", readOnly: false },
+        { path: "/home/me/caches/gradle", readOnly: false, target: "/root/.gradle" },
+        { path: "/home/me/caches/sdk", readOnly: true },
+      ],
+    });
+    const line = args.join(" ");
+    // Limits off: no memory and no CPU limit, the processes limit and the hardening stay.
+    expect(line).not.toContain("--memory");
+    expect(line).not.toContain("--cpus");
+    expect(line).toContain("--pids-limit 64");
+    expect(args).toContain("--read-only");
+    expect(args).toContain("--cap-drop=ALL");
+    expect(args).toContain("type=bind,source=/home/me/caches/gradle,target=/root/.gradle");
+    expect(args).toContain(
+      "type=bind,source=/home/me/caches/sdk,target=/home/me/caches/sdk,readonly",
+    );
+    expect(() =>
+      buildRunArgs({
+        name: "n",
+        area: "/w/a",
+        uid: 1,
+        gid: 1,
+        owner: "o",
+        settings: { image: "ok:1", memory: "1g", pids: 64, cpus: 1 },
+        mounts: [{ path: "/c", readOnly: true, target: "/x,source=/" }],
+      }),
+    ).toThrow(/cannot be mounted/);
+  });
+
   test("m4ca_docker_backend_fails_closed_without_a_daemon", () => {
     const state = detectDockerBackend(settings, {
       run: () => ({ code: 1, stdout: "", stderr: "Cannot connect to the Docker daemon" }),

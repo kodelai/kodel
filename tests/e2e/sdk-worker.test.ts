@@ -502,6 +502,9 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
         await until("the run waits at its gate", async () =>
           "waiting" in (await run.inspect()) ? true : undefined,
         );
+        // The agent ends its turn at the gate first: a decision made while the turn still runs is read by the agent
+        // itself at its next call, and then nothing is left for the holder to tell.
+        await idle(w, runId, 1);
         // At its gate the live worker holds no worker place, and the daemon starts or resumes nothing.
         const atWait = await daemon.plan();
         if (atWait.config !== "ok") throw new Error(atWait.reason);

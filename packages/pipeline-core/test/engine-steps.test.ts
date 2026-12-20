@@ -696,6 +696,9 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       "INTERVENTION_OPEN",
       "OVERRIDE_STALE",
       "ROLE_REQUIRED",
+      "WORKSPACE_SETUP_MISSING",
+      "SANDBOX_MODE_UNAVAILABLE",
+      "WORKSPACE_MODE_CHANGED",
     ]);
   });
 });

@@ -3,9 +3,10 @@
  * (`agent-profiles.ts`), started the way the profile's `worker:` key says (in a terminal of its own, or
  * as a print process), held by a kodel session record named `kw-<run>` (`kw-<run>-d<seq>` after a
  * decision). Nothing switches between the two by itself: where the chosen one cannot run the start is
- * refused. The records are read
- * through this binary as a child (`kodel agent ls --json`, `kodel agent logs`), because the adapter's
- * `list()` is synchronous and asks the process table; starting and stopping go through the adapter.
+ * refused. The records of one run are read in this process (the adapter's `listNamedFrom`, TASK-PGNM);
+ * the records of several runs and the logs through this binary as a child (`kodel agent ls --json`,
+ * `kodel agent logs`), because the adapter's `list()` is synchronous and asks the process table;
+ * starting and stopping go through the adapter.
  * Everything with a side effect is injected, so the tests run it with fakes.
  */
 
@@ -475,11 +476,13 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
   const defaultOwn = profile;
   const ptyProbe = deps.ptyProbe ?? probePty;
   const stateDir = deps.environment.KODEL_STATE_DIR;
+  const node = deps.environment.KODEL_NODE;
   const server = {
     exec: deps.self.exec,
     args: deps.self.args,
     root: deps.root,
     ...(stateDir === undefined || stateDir === "" ? {} : { stateDir }),
+    ...(node === undefined || node === "" ? {} : { node }),
   };
   const served = async (): Promise<readonly string[]> =>
     typeof deps.servedTools === "function" ? deps.servedTools() : deps.servedTools;
@@ -536,10 +539,27 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     return parsed.map(parseEntry).filter((e): e is SessionListEntry => e !== undefined);
   };
 
+  /**
+   * The records of one run, read in this process when the adapter can list by a name's beginning: only that run's
+   * few records are judged (the process table at most once, and only for a holder that is gone), where a child would
+   * start a whole kodel to list every session. Read as the child's output is, so the answer is the same.
+   */
+  const listOfRun = (runId: string): Promise<SessionListEntry[]> | undefined => {
+    const adapter: SessionAdapter & {
+      listNamedFrom?: (prefix: string) => Promise<SessionListEntry[]>;
+    } = deps.adapter;
+    if (typeof adapter.listNamedFrom !== "function") return undefined;
+    return adapter
+      .listNamedFrom(workerNameOf(runId))
+      .then((rows) => rows.map(parseEntry).filter((e): e is SessionListEntry => e !== undefined));
+  };
+
   const statuses = async (runIds: readonly string[]): Promise<Map<string, WorkerStatus>> => {
     const wanted = new Set(runIds);
     const byRun = new Map<string, SessionListEntry[]>();
-    for (const entry of await listAll()) {
+    const [only] = wanted;
+    const ofRun = wanted.size === 1 && only !== undefined ? listOfRun(only) : undefined;
+    for (const entry of await (ofRun ?? listAll())) {
       const run = entry.name === undefined ? undefined : workerRunOf(entry.name)?.runId;
       if (run === undefined || !wanted.has(run)) continue;
       byRun.set(run, [...(byRun.get(run) ?? []), entry]);
@@ -725,11 +745,11 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     if (problem !== undefined) throw new Error(`the agent's command was not started: ${problem}`);
     // The environment of the moment: a PATH or an auth changed since the start is the resume's.
     const nodeSandbox = deps.sandbox === undefined ? undefined : await deps.sandbox();
-    // A workspace the node made keeps the sandbox of its template (TASK-WS).
+    // A workspace the node made keeps the blocks of its setup (TASK-WS, TASK-8K3T); the mode is the node's.
     const sandbox =
       nodeSandbox === undefined
         ? undefined
-        : workspaceSandboxSettings(deps.stateBase, input.workdir, nodeSandbox);
+        : workspaceSandboxSettings(deps.stateBase, input.workdir, nodeSandbox, deps.environment);
     const boxed = sandbox !== undefined && sandbox.mode !== "none";
     if (boxed && !sdk) {
       throw new Error(
@@ -1145,9 +1165,14 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     if (!program.includes("/") && (await deps.which(program)) === undefined) {
       return refuse(`${program} was not found on PATH`);
     }
-    const tooOld = await sdkVersionProblem(profile, mechanism, program, deps.exec);
+    // Nobody waits on an unattended start's answer to a probe made a moment ago (the node's readiness has just
+    // asked the same): it is taken as it was. A start a person watches asks again.
+    const probeWith = input.unattended === true ? keptProbes(deps.exec) : deps.exec;
+    const [tooOld, auth] = await Promise.all([
+      sdkVersionProblem(profile, mechanism, program, probeWith),
+      profile.authProbe(probeWith, deps.clock, deps.probeTimeoutMs),
+    ]);
     if (tooOld !== undefined) return refuse(tooOld);
-    const auth = await profile.authProbe(deps.exec, deps.clock, deps.probeTimeoutMs);
     if (auth.known && !auth.loggedIn) {
       return refuse(
         `${profile.name} is not signed in (${profile.auth.status}): run ${profile.auth.login}`,
@@ -1378,6 +1403,39 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       const answer = await deps.adapter.attachable(latest.id);
       return answer.ok ? { ok: true, id: latest.id } : answer;
     },
+  };
+}
+
+/** How long an answer of an engine's own probe (`--version`, its sign-in status) is shared (`keptProbes`). */
+export const PROBE_KEPT_MS = 10_000;
+
+const probeAnswers = new WeakMap<Exec, Map<string, { at: number; answer: ReturnType<Exec> }>>();
+
+/**
+ * `exec` for the engines' read-only probes, with an answer shared for `PROBE_KEPT_MS` by every caller that runs the
+ * same command through the same `exec` (TASK-PGNM): the node's readiness asks each engine once for the machine and
+ * again in every project's preflight. A call with its own environment or folder, an answer that failed, came late
+ * or did not exit 0, is never shared. `now` is for a test of it alone: the callers that share answers all read the real clock.
+ */
+export function keptProbes(exec: Exec, now: () => number = Date.now): Exec {
+  return (file, args, options) => {
+    if (options.env !== undefined || options.cwd !== undefined) return exec(file, args, options);
+    const kept = probeAnswers.get(exec) ?? new Map();
+    probeAnswers.set(exec, kept);
+    const key = JSON.stringify([file, args]);
+    const found = kept.get(key);
+    if (found !== undefined && now() - found.at < PROBE_KEPT_MS) return found.answer;
+    const answer = exec(file, args, options);
+    const entry = { at: now(), answer };
+    kept.set(key, entry);
+    const forget = () => {
+      if (kept.get(key) === entry) kept.delete(key);
+    };
+    // Only a clean answer is shared: a refusal (not signed in, an error) is asked again, so a fix is seen at once.
+    answer.then((result) => {
+      if (result.code !== 0) forget();
+    }, forget);
+    return answer;
   };
 }
 

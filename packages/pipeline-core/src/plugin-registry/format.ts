@@ -7,7 +7,7 @@
  * know are passed over, so a catalog that grows does not break an older node.
  */
 import { parse as parseYaml } from "yaml";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { KodelError } from "../errors";
 import { compareSemver } from "../plugins/grants";
 import { compareKodelVersions } from "../plugins/manifest";

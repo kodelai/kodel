@@ -1659,7 +1659,8 @@ input.field {
 /* ── The workspace of a wide screen (workspace.tsx): three columns, as in the desktop mockup ──────────── */
 
 .ws,
-.ws-solo {
+.ws-solo,
+.ws-hosted {
   --ws-bg: #ffffff;
   --ws-side: #f7f7f8;
   --ws-sunk: #f2f3f5;
@@ -1686,7 +1687,8 @@ input.field {
   position: relative;
 }
 :root[data-theme="dark"] .ws,
-:root[data-theme="dark"] .ws-solo {
+:root[data-theme="dark"] .ws-solo,
+:root[data-theme="dark"] .ws-hosted {
   --ws-bg: #1a1b1e;
   --ws-side: #151618;
   --ws-sunk: #222327;
@@ -4143,6 +4145,18 @@ body:has(.ws) {
   opacity: 0.5;
   cursor: default;
 }
+/* A screen a page of another host embeds (embed.tsx): as tall as the box the page gives it. */
+.ws-hosted {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+}
+.ws-hosted > .ws-center {
+  flex: 1;
+}
 .ws-solo-foot {
   margin-top: 18px;
   text-align: center;
@@ -4697,6 +4711,18 @@ body:has(.ws) {
   background: var(--ws-sunk);
   color: var(--ws-ink);
   font-weight: 500;
+}
+/* A choice the node does not allow now (TASK-8K3T): locked, why behind its (i). */
+.ws-seg button.ws-seg-locked,
+.ws-seg button:disabled {
+  color: var(--ws-faint);
+  cursor: default;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.ws-seg button.ws-seg-locked .ws-info {
+  pointer-events: auto;
 }
 
 /* The drop-down of the screens (picker.tsx). */
@@ -11988,12 +12014,166 @@ body:has(.ws.phone) {
   color: var(--ws-muted);
   font-size: 12px;
 }
-.pd-installed {
+/* The Installed panel: the card's actions on a line of their own under its head, and where it works. */
+.pp-acts.ip-acts {
+  justify-content: flex-start;
+  max-width: none;
+  margin: 10px 0 4px;
+}
+.ip-wlist {
+  display: grid;
+  gap: 6px;
+}
+.ip-wrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  font-size: 12.5px;
+}
+.ip-wrow .ip-wname {
+  font-weight: 600;
+}
+.ip-wlinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin-left: auto;
+}
+/* The Installed tab of Plugins (TASK-Y5R7, task 5): a row per plugin, its state in a word, one action. */
+.ip-list {
+  display: grid;
+  gap: 4px;
+}
+.ip-group {
+  display: grid;
+  gap: 6px;
+}
+.ip-empty {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  border: 1px dashed var(--ws-line-2);
+  border-radius: 10px;
+}
+.ip-empty p {
+  margin: 0;
+}
+.ip-item {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 12px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-bg);
+  cursor: pointer;
+}
+.ip-item:hover {
+  background: var(--ws-sunk);
+}
+.ip-item:focus-visible {
+  outline: 2px solid var(--ws-accent);
+  outline-offset: 1px;
+}
+.ip-item.sel {
+  border-color: var(--ws-ink);
+  box-shadow: 0 0 0 3px var(--ws-sunk);
+}
+.ip-mid {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.ip-l1 {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+.ip-l2 {
+  font-size: 12.5px;
+  color: var(--ws-muted);
+  overflow-wrap: anywhere;
+}
+.ip-st {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: 12.5px;
+  white-space: nowrap;
+  color: var(--ws-muted);
+}
+.ip-st::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.ip-st.t-done {
+  color: var(--ws-done);
+}
+.ip-st.t-wait {
+  color: var(--ws-wait);
+}
+.ip-st.t-run {
+  color: var(--ws-run);
+}
+.ip-pproj {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px;
+  align-items: center;
+  margin: 0 0 12px;
+  font-size: 13px;
+}
+.ip-gear {
+  padding: 6px 8px;
+}
+.ip-wait {
+  color: var(--ws-wait);
+}
+.ip-upd {
   display: grid;
   gap: 8px;
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--ws-run) 45%, var(--ws-line-2));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ws-run) 6%, var(--ws-bg));
 }
-.pd-installed .pd-h {
+.ip-upd h3 {
   margin: 0;
+  font-size: 14px;
+}
+.ip-sub {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+}
+.ip-new {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--ws-bg);
+  font-size: 13px;
+}
+.ip-new.red .ip-new-t {
+  color: var(--ws-fail);
+}
+.ip-new-t {
+  flex: 1;
+  min-width: 0;
+}
+.ip-cl {
+  font-size: 13px;
+}
+.ip-ask {
+  margin: 10px 0 0;
 }
 .pp-warn {
   color: var(--ws-wait);
@@ -12224,6 +12404,132 @@ body:has(.ws.phone) {
   font-size: 12px;
 }
 
+/* The node's sandbox (sandbox-settings.tsx, TASK-8K3T): the shared folders, the comparison of the modes. */
+.ws-set-paths {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.ws-set-path {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+.ws-set-path > .ws-mono {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 5px 8px;
+  background: var(--ws-sunk);
+  border-radius: 6px;
+  font-size: 12.5px;
+}
+.ws-set-path > .ws-ap-input {
+  flex: 1;
+  min-width: 0;
+}
+.ws-set-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 18px 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.ws-sandbox-compare {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  margin: 4px 0 12px;
+}
+.ws-sandbox-compare th,
+.ws-sandbox-compare td {
+  text-align: left;
+  vertical-align: top;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--ws-line);
+}
+.ws-sandbox-compare thead th.on {
+  color: var(--ws-ink);
+}
+.ws-sandbox-compare tbody th {
+  font-weight: 500;
+  color: var(--ws-muted);
+  white-space: nowrap;
+}
+
+/* The workspace setups of a project (workspace-setups.tsx, TASK-8K3T). */
+.ws-setup-cmd {
+  display: block;
+  padding: 3px 8px;
+  margin: 0 0 3px;
+  background: var(--ws-sunk);
+  border-radius: 6px;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-setup-mode {
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 10px;
+}
+.ws-setup-mode.on {
+  border-color: var(--ws-ink);
+  border-width: 1.5px;
+}
+.ws-setup-mode h4 {
+  margin: 0;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ws-setup-stages {
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  font-size: 12.5px;
+}
+.ws-setup-stages li {
+  display: grid;
+  grid-template-columns: 16px 1fr auto;
+  gap: 8px;
+  color: var(--ws-faint);
+}
+.ws-setup-stages li.done,
+.ws-setup-stages li.running,
+.ws-setup-stages li.failed {
+  color: var(--ws-ink);
+}
+.ws-setup-stages li.done b {
+  color: var(--ws-ok, #2f8a4c);
+}
+.ws-setup-stages li.running b {
+  color: var(--ws-wait, #b7791f);
+}
+.ws-setup-stages li.failed b,
+.ws-setup-stages li.failed span:nth-child(2) {
+  color: var(--ws-bad, #c0392b);
+}
+.ws-setup-log {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  background: var(--ws-sunk);
+  border-radius: 8px;
+  font-size: 11.5px;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
 /* sections plugins add to a run's card (ui.views, plugin api part 10): the pull_request block */
 .pv-section {
   border-bottom: 1px solid var(--line);

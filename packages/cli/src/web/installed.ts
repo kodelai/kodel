@@ -12,6 +12,7 @@ import {
   type InstalledView,
   installFromCatalog,
   installPlugin,
+  isCatalogRecord,
   listInstalled,
   oneInstalled,
   pluginPlace,
@@ -28,7 +29,7 @@ import { KodelError } from "@kodel-ai/pipeline-core";
 import { PROJECT_ID_PATTERN } from "@kodel-ai/pipeline-core/node";
 import type { PluginPart, TrustVia } from "@kodel-ai/pipeline-core/plugins";
 import type { CatalogIndex } from "@kodel-ai/pipeline-core/registry";
-import { z } from "zod";
+import { z } from "zod/v3";
 import type { AdminResult } from "./admin";
 import type { Caller } from "./plugins";
 
@@ -75,7 +76,13 @@ export const catalogInstallBody = z
 export const installedTrustBody = z
   .object({ shown: shownBody, off: z.array(z.string().min(1).max(600)).max(200).optional() })
   .strict();
-export const installedUpdateBody = z.object({ shown: shownBody }).strict();
+export const installedUpdateBody = z
+  .object({
+    shown: shownBody,
+    /** The permissions the update adds that the person ticked Allow for; every other one stays off. */
+    allow: z.array(z.string().min(1).max(600)).max(200).optional(),
+  })
+  .strict();
 export const installedOffBody = z
   .object({ off: z.array(z.string().min(1).max(600)).max(200) })
   .strict();
@@ -90,8 +97,8 @@ export const installedEnableBody = z
   .strict();
 
 export interface NodeInstalled {
-  list(): Promise<AdminResult<{ plugins: InstalledView[] }>>;
-  one(id: string): Promise<AdminResult<{ plugin: InstalledView }>>;
+  list(): Promise<AdminResult<{ plugins: DressedView[] }>>;
+  one(id: string): Promise<AdminResult<{ plugin: DressedView }>>;
   install(
     body: z.infer<typeof installBody>,
     caller: Caller,
@@ -116,7 +123,7 @@ export interface NodeInstalled {
     id: string,
     body: z.infer<typeof installedUpdateBody>,
     caller: Caller,
-  ): Promise<AdminResult<{ plugin: InstalledView }>>;
+  ): Promise<AdminResult<{ plugin: DressedView }>>;
   enable(
     id: string,
     project: string,
@@ -173,6 +180,54 @@ const failure = (e: unknown) => {
   throw e;
 };
 
+/** Where a plugin comes from, as Installed groups it: kodel's own, a plugin of the catalog, or one from elsewhere. */
+export type InstalledGroup = "kodel" | "community" | "outside";
+
+/**
+ * A record as the window lists it: its group, and for a plugin of the catalog what the catalog says of it (its icon,
+ * its description, its versions with their dates). A plugin that only shares an id with an entry is outside it.
+ */
+export type DressedView = InstalledView & {
+  group: InstalledGroup;
+  catalog?: {
+    title: string;
+    description: string;
+    icon: string;
+    official: boolean;
+    versions: { version: string; published_at: string }[];
+  };
+};
+
+export function dressInstalled(view: InstalledView, index: CatalogIndex | undefined): DressedView {
+  if (view.from.startsWith("builtin:")) return { ...view, group: "kodel" };
+  const entry = index?.plugins.find((p) => p.id === view.plugin);
+  if (
+    entry === undefined ||
+    !isCatalogRecord(
+      {
+        v: 1,
+        plugin: view.plugin,
+        source: { from: view.from, ...(view.ref === undefined ? {} : { ref: view.ref }) },
+        projects: {},
+      },
+      entry,
+    )
+  ) {
+    return { ...view, group: "outside" };
+  }
+  return {
+    ...view,
+    group: entry.official ? "kodel" : "community",
+    catalog: {
+      title: entry.title,
+      description: entry.description,
+      icon: entry.icon,
+      official: entry.official,
+      versions: entry.versions.map((v) => ({ version: v.version, published_at: v.published_at })),
+    },
+  };
+}
+
 const viaOf = (caller: Caller): TrustVia =>
   caller.local ? { kind: "local" } : { kind: "device", device: caller.device };
 
@@ -224,8 +279,19 @@ export function nodeInstalled(o: NodeInstalledOptions): NodeInstalled {
   };
 
   return {
-    list: () => guarded(async () => ({ ok: true, plugins: await listInstalled(o.base) })),
-    one: (id) => guarded(async () => ({ ok: true, plugin: await oneInstalled(o.base, id) })),
+    list: () =>
+      guarded(async () => {
+        const index = await o.catalog?.().catch(() => undefined);
+        return {
+          ok: true,
+          plugins: (await listInstalled(o.base)).map((v) => dressInstalled(v, index)),
+        };
+      }),
+    one: (id) =>
+      guarded(async () => {
+        const index = await o.catalog?.().catch(() => undefined);
+        return { ok: true, plugin: dressInstalled(await oneInstalled(o.base, id), index) };
+      }),
     install: (body, caller) =>
       changing(caller, async (by) => ({
         ok: true,
@@ -279,14 +345,18 @@ export function nodeInstalled(o: NodeInstalledOptions): NodeInstalled {
       }),
     update: (id, body, caller) =>
       changing(caller, async (by) => {
+        // A plugin of the catalog is checked against the node's copy again, as at its install.
+        const index = await o.catalog?.().catch(() => undefined);
         const plugin = await updateInstalled(o.base, id, {
           shown: body.shown,
+          ...(body.allow === undefined ? {} : { allow: body.allow }),
+          ...(index === undefined ? {} : { catalog: { index, kodel: o.kodel ?? "0.0.0" } }),
           via: viaOf(caller),
           by,
           now: now(),
         });
         await stop(id);
-        return { ok: true, plugin };
+        return { ok: true, plugin: dressInstalled(plugin, index) };
       }),
     enable: (id, project, body, caller) =>
       changing(caller, async (by) => {
