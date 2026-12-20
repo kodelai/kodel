@@ -494,7 +494,8 @@ export class GitWorktreeProvider implements WorkdirProvider {
         ? {}
         : {
             template: template.slug,
-            ...(template.layer === undefined ? {} : { sandbox_layer: template.layer }),
+            setup_pinned: template.pinned,
+            setup_mode: template.mode,
           }),
       status: template !== undefined && template.post_setup.length > 0 ? "preparing" : "ready",
       repos: [
@@ -745,7 +746,8 @@ export class GitWorktreeProvider implements WorkdirProvider {
           ? {}
           : {
               template: template.slug,
-              ...(template.layer === undefined ? {} : { sandbox_layer: template.layer }),
+              setup_pinned: template.pinned,
+              setup_mode: template.mode,
             }),
         stayPreparing: template !== undefined && template.post_setup.length > 0,
         checkout: (dir) => checkoutInSandbox(records.stateBase, path, dir, env),

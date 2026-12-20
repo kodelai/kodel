@@ -137,7 +137,10 @@ describe("review the node's record of a workspace", () => {
     isolation: "worktree",
     owner: { kind: "run", runId: "r_abcdefghi_abcd" },
     template: "default",
-    sandbox_layer: { mode: "docker", read_paths: ["/opt/cache"] },
+    setup_pinned: {
+      docker: { image: "kodel/agent:1", volumes: [{ path: "/opt/cache", access: "read" }] },
+    },
+    setup_mode: "docker",
     repos: [
       {
         clone_path: ".",
@@ -169,7 +172,7 @@ describe("review the node's record of a workspace", () => {
       record({ id: "not-a-uuid" }),
       record({ owner: { kind: "run", runId: "r_bad" } }),
       { ...record(), extra: true } as WorkspaceRecord,
-      record({ sandbox_layer: { mode: "docker", read_paths: ["relative"] } }),
+      record({ setup_pinned: { disk: { volumes: [{ path: "relative", access: "read" }] } } }),
     ]) {
       expect(() => encodeWorkspaceRecord(bad)).toThrow();
     }
@@ -184,7 +187,8 @@ describe("review the node's record of a workspace", () => {
       { ...raw, isolation: "copy" },
       { ...raw, repos: [{ ...(raw.repos as object[])[0], branch: "main" }] },
       { ...raw, repos: [{ ...(raw.repos as object[])[0], gitdir: "relative" }] },
-      { ...raw, sandbox_layer: { mode: "root" } },
+      { ...raw, setup_mode: "root" },
+      { ...raw, sandbox_layer: { mode: "docker" } },
       { ...raw, created_at: "yesterday" },
       { ...raw, v: undefined },
     ];

@@ -19,8 +19,9 @@ import {
   encodeWorkspaceRecord,
   isWorkspaceId,
   KodelError,
+  type SandboxMode,
+  type SetupSandbox,
   sameWorkspaceUser,
-  type TemplateSandboxLayer,
   WORKSPACE_RECORD_VERSION,
   type WorkspaceRecord,
   type WorkspaceRecordRepo,
@@ -178,7 +179,9 @@ export interface NewWorkspace {
   owner: WorkspaceUser;
   task?: string;
   template?: string;
-  sandbox_layer?: TemplateSandboxLayer;
+  /** The blocks of its setup, kept for every later start (TASK-8K3T), and the mode it is prepared in. */
+  setup_pinned?: SetupSandbox;
+  setup_mode?: SandboxMode;
   /** `worktree` by default. */
   isolation?: WorkspaceRecord["isolation"];
   /** `preparing` while `post_setup` runs; `ready` by default. */
@@ -202,7 +205,8 @@ export function createWorkspaceRecord(
     owner: input.owner,
     ...(input.task === undefined ? {} : { task: input.task }),
     ...(input.template === undefined ? {} : { template: input.template }),
-    ...(input.sandbox_layer === undefined ? {} : { sandbox_layer: input.sandbox_layer }),
+    ...(input.setup_pinned === undefined ? {} : { setup_pinned: input.setup_pinned }),
+    ...(input.setup_mode === undefined ? {} : { setup_mode: input.setup_mode }),
     repos: input.repos,
     users: [input.owner],
     created_at: at,

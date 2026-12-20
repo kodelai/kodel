@@ -106,8 +106,8 @@ This repository adds these rules:
   and never write the node's proposals (`plugins/proposals/`) yourself. In such
   a session (`kp-<n>`, `kodel mcp --role plugin-dev`) check it with `plugin_check` and try it with `plugin_try_tool`.
 - The node's records of workspaces (`workspaces/` in the state base, `docs/workspaces.md`) are the node's, and the
-  workspace templates (`workspace-templates/` in a project's folder under the state base, and `executor.sandbox` of
-  the registry with its `templates` and `workspace_paths`) are the person's: never write one, and never edit or move a workspace's `.git` file or the worktree's own folder in `.git/worktrees/` (a pointer
+  workspace setups (`workspace-templates/` in a project's folder under the state base, and `executor.sandbox` of
+  the registry with its `available`, `docker` and `workspace_paths`) are the person's: never write one, and never edit or move a workspace's `.git` file or the worktree's own folder in `.git/worktrees/` (a pointer
   that does not match the record refuses the next start). `kodel workspace ls` and `kodel project repo ls` only read and are yours.
 - A project's Queue and its Autostart (`docs/serve.md`, "The Queue") are the person's: never write the record
   (`queue/` in the state base) or the settings (`trust/<project>/autostart/`, `trust/<project>/dispatcher/`), never

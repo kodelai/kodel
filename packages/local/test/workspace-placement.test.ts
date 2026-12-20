@@ -86,7 +86,7 @@ describe("TASK-WS a workspace for each task", () => {
     expect(fresh.workdir?.created).toBe(true);
     expect(fresh.workdir?.path).not.toBe(first.workdir?.path);
 
-    const p = world("version: 1\nslug: default\nname: D\nworkspace: per_run\n");
+    const p = world("version: 2\nslug: default\nname: D\nworkspace: per_run\n");
     const a = await p.start("one");
     await a.run.cancel({ reason: "over" });
     const b = await p.start("two");
