@@ -151,6 +151,12 @@
   font-size: 12.5px;
 }
 
+.server-sign-in-wait {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+}
+
 /* The pairing form in the middle of the workspace. */
 .node-pair-place {
   display: flex;
@@ -241,7 +247,8 @@
 .add-node.ws-ap-place {
   justify-content: flex-start;
 }
-.add-node[data-way="pair"] > :last-child {
+.add-node[data-way="pair"] > :last-child,
+.add-node[data-way="server"] > :last-child {
   align-self: stretch;
 }
 .add-node-ways {

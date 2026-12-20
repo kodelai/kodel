@@ -103,20 +103,41 @@ const failure = (
 /**
  * Checks the node: `GET /healthz` says it is there and speaks this API, then `GET /v1/projects` that it lets the
  * window in. A 401 there is, on this machine, a node that does not take its socket as the way in (older than
- * TASK-E63M); on a remote node, a device that was revoked there.
+ * TASK-E63M); on a remote node, a device that was revoked there; on a Kodel Server (`server`, which has no
+ * `/healthz`), a sign-in that ended there: `signed_out`, and the person signs in again.
  */
 export async function probeNode(
   where: string,
   doFetch: Fetch,
   timeoutMs = PROBE_TIMEOUT_MS,
   remote = false,
+  server = false,
 ): Promise<Exclude<NodeState, { kind: "connecting" }>> {
-  const health = await get(where, "/healthz", doFetch, timeoutMs);
-  if (health.kind !== "answer") return health;
-  if (!health.res.ok) return failure(where, "/healthz", health.res, health.body);
+  const signedOut = (message: string): Extract<NodeState, { kind: "error" }> => ({
+    kind: "error",
+    where,
+    code: "signed_out",
+    message,
+  });
+  // A server has no `/healthz` of a node: its `/v1` answers for it, with its version.
+  if (!server) {
+    const health = await get(where, "/healthz", doFetch, timeoutMs);
+    if (health.kind !== "answer") return health;
+    if (!health.res.ok) return failure(where, "/healthz", health.res, health.body);
+  }
   const listed = await get(where, "/v1/projects", doFetch, timeoutMs);
+  if (listed.kind === "error" && listed.code === "SERVER_SIGNED_OUT") {
+    return signedOut(listed.message);
+  }
   if (listed.kind !== "answer") return listed;
   const { res, body } = listed;
+  if (res.status === 401 && server) {
+    return signedOut(
+      typeof body?.message === "string"
+        ? `The server no longer lets this app in: ${body.message}`
+        : "The server no longer lets this app in: the sign-in was ended there.",
+    );
+  }
   if (res.status === 401) {
     return remote
       ? {

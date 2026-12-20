@@ -1,4 +1,5 @@
-//! `node_forget`: takes a remote node out of the app, and its credential out of the keychain. The app's device stays
+//! `node_forget`: takes a remote node out of the app, and its credential out of the keychain; of a Kodel Server it
+//! also ends the sign-in there (the refresh token is revoked). The app's device stays
 //! paired on that node until a person there runs `kodel web revoke <device>` (the answer names it). This machine's
 //! node cannot be forgotten.
 
@@ -41,6 +42,13 @@ pub async fn node_forget<R: Runtime>(
         .node_of(crate::node::windows::MAIN, node.remotes())
         .as_deref()
         == Some(id.as_str());
+    // Signing out of a server ends the sign-in there too, as far as the server answers; its tokens are forgotten here
+    // in any case.
+    if let Some((address, place, refresh)) = node.remotes().sign_out_of(&id).await
+        && let Err(e) = crate::node::server::revoke(&address, &place, &refresh).await
+    {
+        eprintln!("kodel-desktop: {}", e.message);
+    }
     let forgotten = node.remotes().forget(&id).await?;
     end_connections(&node, &tunnels, &voices, &forgotten.id, &forgotten.address);
     node.ssh_tunnels().stop(&id).await;

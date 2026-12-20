@@ -289,17 +289,20 @@ function ProjectSwitch(props: {
       </button>
       {open ? (
         <div class="ws-projmenu" id="ws-project-menu">
-          <button
-            type="button"
-            class="ws-projadd"
-            id="ws-project-add"
-            onClick={() => {
-              setOpen(false);
-              location.hash = "#/onboarding";
-            }}
-          >
-            <span class="ws-lbl">+ Add project</span>
-          </button>
+          {/* A server's projects are added by its admin, in its own web. */}
+          {data.server ? null : (
+            <button
+              type="button"
+              class="ws-projadd"
+              id="ws-project-add"
+              onClick={() => {
+                setOpen(false);
+                location.hash = "#/onboarding";
+              }}
+            >
+              <span class="ws-lbl">+ Add project</span>
+            </button>
+          )}
           <button type="button" aria-current={filter.all} onClick={() => pick({ all: true })}>
             <span class="ws-lbl">All projects</span>
           </button>
@@ -316,19 +319,21 @@ function ProjectSwitch(props: {
                   <span class="ws-faint">{p.state}</span>
                 ) : null}
               </button>
-              <button
-                type="button"
-                class="ws-projgear"
-                data-settings={p.id}
-                title={`Settings of ${p.id}`}
-                aria-label={`Settings of ${p.id}`}
-                onClick={() => {
-                  setOpen(false);
-                  location.hash = settingsHash(p.id);
-                }}
-              >
-                <Icon name="gear" size={15} />
-              </button>
+              {props.data.server ? null : (
+                <button
+                  type="button"
+                  class="ws-projgear"
+                  data-settings={p.id}
+                  title={`Settings of ${p.id}`}
+                  aria-label={`Settings of ${p.id}`}
+                  onClick={() => {
+                    setOpen(false);
+                    location.hash = settingsHash(p.id);
+                  }}
+                >
+                  <Icon name="gear" size={15} />
+                </button>
+              )}
             </div>
           ))}
         </div>
@@ -461,14 +466,17 @@ function Left(props: {
         >
           Pipelines
         </NavLink>
-        <NavLink
-          id="ws-plugins"
-          href="#/plugins"
-          on={route.kind === "plugins" || route.kind === "plugin"}
-          count={proposals}
-        >
-          Plugins
-        </NavLink>
+        {/* A server's plugins are its admin's, set up in its own web: none are a node's here. */}
+        {data?.server ? null : (
+          <NavLink
+            id="ws-plugins"
+            href="#/plugins"
+            on={route.kind === "plugins" || route.kind === "plugin"}
+            count={proposals}
+          >
+            Plugins
+          </NavLink>
+        )}
       </nav>
       <div class="ws-hist" id="ws-sessions" aria-busy={data === undefined}>
         {data ? (
@@ -577,14 +585,17 @@ function Sessions(props: {
           </a>
         );
       })}
-      <GroupHead
-        id="ws-group-sessions"
-        label="Sessions"
-        folded={isFolded("sessions")}
-        count={sessionCount}
-        onToggle={() => toggle("sessions")}
-      />
-      {column.sessions.length === 0 && !isFolded("sessions") ? (
+      {/* Kodel Server has no sessions started by hand: the group is left out there. */}
+      {data.server ? null : (
+        <GroupHead
+          id="ws-group-sessions"
+          label="Sessions"
+          folded={isFolded("sessions")}
+          count={sessionCount}
+          onToggle={() => toggle("sessions")}
+        />
+      )}
+      {column.sessions.length === 0 && !isFolded("sessions") && !data.server ? (
         <p class="ws-faint ws-pad">No sessions yet.</p>
       ) : null}
       {(isFolded("sessions") ? [] : column.sessions).map((group) => (

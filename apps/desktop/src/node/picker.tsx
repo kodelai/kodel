@@ -16,7 +16,12 @@ export function NodeForget(props: { node: NodeEntry; onForget(id: string): Promi
     <section class="ws-set-sec node-forget-sec">
       {asking ? (
         <div class="node-forget" id="node-forget">
-          {node.kind === "ssh" ? (
+          {node.kind === "server" ? (
+            <p>
+              Sign out of <b>{node.name}</b> ({node.address})? The app ends this sign-in on the
+              server and forgets it here. Signing in again brings it back.
+            </p>
+          ) : node.kind === "ssh" ? (
             <p>
               Forget <b>{node.name}</b> ({node.address.replace(/^ssh:\/\//, "")})? This app stops
               its SSH connection to it. The node goes on running on the server.
@@ -46,14 +51,14 @@ export function NodeForget(props: { node: NodeEntry; onForget(id: string): Promi
                   .catch((e: unknown) => setError(messageOf(e)));
               }}
             >
-              Forget it
+              {node.kind === "server" ? "Sign out" : "Forget it"}
             </button>
           </div>
         </div>
       ) : (
         <div class="ws-srow">
           <div class="ws-srow-name">
-            <span>Forget this node</span>
+            <span>{node.kind === "server" ? "Sign out of this server" : "Forget this node"}</span>
           </div>
           <button
             type="button"
@@ -64,7 +69,7 @@ export function NodeForget(props: { node: NodeEntry; onForget(id: string): Promi
               setAsking(true);
             }}
           >
-            Forget…
+            {node.kind === "server" ? "Sign out…" : "Forget…"}
           </button>
         </div>
       )}

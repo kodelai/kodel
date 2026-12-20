@@ -62,6 +62,15 @@ pub const NODE_UNKNOWN: &str = "NODE_UNKNOWN";
 pub const NODE_PAIR_REFUSED: &str = "NODE_PAIR_REFUSED";
 /// The app has no credential for a remote node it knows (the keychain lost it): pair it again.
 pub const NODE_NOT_PAIRED: &str = "NODE_NOT_PAIRED";
+/// The sign-in to a Kodel Server failed: not a server, its registration or the exchange of the code failed, or the
+/// browser did not come back in time.
+pub const SERVER_SIGN_IN_FAILED: &str = "SERVER_SIGN_IN_FAILED";
+/// The server did not let the app in (the person declined on its consent page).
+pub const SERVER_SIGN_IN_REFUSED: &str = "SERVER_SIGN_IN_REFUSED";
+/// The sign-in to a server ended (revoked there, or the app holds no tokens for it any more): sign in again.
+pub const SERVER_SIGNED_OUT: &str = "SERVER_SIGNED_OUT";
+/// The server speaks another version of the Kodel API than this app.
+pub const SERVER_API_MISMATCH: &str = "SERVER_API_MISMATCH";
 /// The list of nodes could not be read or written in the app's data folder.
 pub const NODES_STORE_FAILED: &str = "NODES_STORE_FAILED";
 pub const NOTIFY_INVALID: &str = "NOTIFY_INVALID";

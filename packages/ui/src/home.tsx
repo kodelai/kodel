@@ -1374,24 +1374,29 @@ export function Home(props: {
             filter={filter}
             tasks={tasks}
             view={shown}
-            {...(mode === "manager" && data.managers !== null ? { pick: { refs, toggle } } : {})}
+            {...(mode === "manager" && data.managers !== null && !data.server
+              ? { pick: { refs, toggle } }
+              : {})}
           />
         )}
       </div>
-      {mode === "manager" ? <VoicePanel manager={VOICE_NEW} /> : null}
-      <Composer
-        data={data}
-        filter={filter}
-        mode={mode}
-        setMode={setMode}
-        refs={refs}
-        onUnpick={toggle}
-        engines={engines}
-        choice={choice}
-        setChoice={setChoice}
-        onStartManager={props.onStartManager}
-        onWorkerOpened={props.onWorkerOpened}
-      />
+      {mode === "manager" && !data.server ? <VoicePanel manager={VOICE_NEW} /> : null}
+      {/* Kodel Server starts no manager or worker session for a window (yet): the board is all there is. */}
+      {data.server ? null : (
+        <Composer
+          data={data}
+          filter={filter}
+          mode={mode}
+          setMode={setMode}
+          refs={refs}
+          onUnpick={toggle}
+          engines={engines}
+          choice={choice}
+          setChoice={setChoice}
+          onStartManager={props.onStartManager}
+          onWorkerOpened={props.onWorkerOpened}
+        />
+      )}
     </div>
   );
 }

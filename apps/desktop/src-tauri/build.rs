@@ -35,6 +35,8 @@ fn main() {
             "node_select",
             "node_setup",
             "node_pair",
+            "server_sign_in",
+            "server_sign_in_cancel",
             "node_forget",
             "cli_command_status",
             "install_cli_command",

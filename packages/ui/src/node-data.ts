@@ -13,6 +13,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { type InboxView, type ProjectView, projectToOpen } from "./projects";
+import { isServer } from "./server-node";
 
 /** The project this device opened last; a page that cannot keep it opens the first one. */
 const PROJECT_KEY = "kodel.project";
@@ -49,6 +50,12 @@ export interface NodeData {
   workers: WorkersByProject;
   /** Reads the sessions started by hand in `project` again (after a start, a stop). */
   refreshWorkers(project: string): void;
+  /**
+   * Kodel Server answers rather than a kodel node (`product: "server"` of `GET /v1/node`): it serves the projects, their
+   * tasks, runs and gates, and not what is a node's own (its plugins, sessions, managers, settings), which the screens
+   * then leave out instead of showing a 404.
+   */
+  server: boolean;
   /** Whether the node's event stream is open. */
   live: boolean;
   now: number;
@@ -83,6 +90,17 @@ export function useNodeData(): NodeData {
   const [toast, setToast] = useState<NodeData["toast"]>();
   const [unreachable, setUnreachable] = useState(false);
   const [noProject, setNoProject] = useState(false);
+  const [server, setServer] = useState(false);
+
+  useEffect(() => {
+    let gone = false;
+    void isServer(api).then((s) => {
+      if (!gone) setServer(s);
+    });
+    return () => {
+      gone = true;
+    };
+  }, [api]);
 
   const notify = useCallback((text: string, ok: boolean) => {
     setToast({ text, ok, at: Date.now() });
@@ -275,6 +293,7 @@ export function useNodeData(): NodeData {
     managers,
     workers,
     refreshWorkers,
+    server,
     live,
     now,
     unreachable,

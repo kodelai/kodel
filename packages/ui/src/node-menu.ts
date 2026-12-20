@@ -4,7 +4,7 @@
  */
 
 /** How a node of the switch is reached. */
-export type NodeKind = "local" | "remote" | "ssh";
+export type NodeKind = "local" | "remote" | "ssh" | "server";
 
 /**
  * What the window knows of a node: `live` (it answers), `down` (it does not), `error` (it answers, but not so that the

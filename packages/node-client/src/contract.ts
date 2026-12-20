@@ -2301,6 +2301,14 @@ export interface NodeView {
    * up on this node.
    */
   voice?: { provider: string; model: string; recording?: true };
+  /**
+   * `server` when Kodel Server answers rather than a kodel node: its `build` is then the server's own version, not a
+   * release of kodel, and it serves part of this API (what it does not serve answers 404, and `me` says what the
+   * person may do there).
+   */
+  product?: "server";
+  /** The organisation of Kodel Server the person signed in to; only a server says. */
+  org?: { id: string; name: string };
 }
 
 /** Where a voice provider of the node stands (`GET /v1/node/voice`). */

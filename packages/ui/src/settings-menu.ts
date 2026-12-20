@@ -99,16 +99,27 @@ export function projectSection(section: string | undefined): ProjectSection {
  * The node's sections the menu lists: `app` only where the platform adds settings of its own, `kodel` (the node's
  * update of its own kodel) only on a node started with `--self-update`.
  */
-export function nodeSections(hasApp: boolean, selfUpdate = false): MenuItem<NodeSection>[] {
+export function nodeSections(
+  hasApp: boolean,
+  selfUpdate = false,
+  server = false,
+): MenuItem<NodeSection>[] {
+  // Kodel Server keeps its settings in its own web, for its admin: only the app's own section is left.
+  if (server) return NODE_SECTIONS.filter((s) => s.id === "app" && hasApp);
   return NODE_SECTIONS.filter(
     (s) => (s.id !== "app" || hasApp) && (s.id !== "kodel" || selfUpdate),
   );
 }
 
 /**
- * The node's section an address names, else readiness. `kodel` opens on any node: the section itself says when the
+ * The node's section an address names, else readiness; on Kodel Server always the app's own. `kodel` opens on any node: the section itself says when the
  * node does not update itself, and the menu does not list it there.
  */
-export function nodeSection(section: string | undefined, hasApp: boolean): NodeSection {
+export function nodeSection(
+  section: string | undefined,
+  hasApp: boolean,
+  server = false,
+): NodeSection {
+  if (server) return "app";
   return nodeSections(hasApp, true).find((s) => s.id === section)?.id ?? "readiness";
 }

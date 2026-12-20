@@ -10,8 +10,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::{CommandError, NODE_NOT_PAIRED, NODE_UNKNOWN, NODES_STORE_FAILED};
+use crate::error::{
+    CommandError, NODE_NOT_PAIRED, NODE_UNKNOWN, NODES_STORE_FAILED, SERVER_SIGNED_OUT,
+};
 use crate::node::remote::{Address, Paired};
+use crate::node::server::{self, ServerPlace, Tokens};
 use crate::node::windows::{Bounds, StoredWindow};
 use crate::secrets::{self, NodeId, SECRET_NOT_FOUND, Secrets};
 
@@ -40,6 +43,10 @@ pub struct RemoteNode {
     /// A node reached through SSH rather than at an address (`ssh_tunnel.rs`): it has no credential.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh: Option<SshPlace>,
+    /// A Kodel Server the person signed in to (`server.rs`): its credential is a pair of OAuth tokens, renewed by the
+    /// app, rather than the credential of a paired device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<ServerPlace>,
 }
 
 /// Where a node reached through SSH is: the server as the person named it, and the node's socket there.
@@ -86,6 +93,8 @@ struct Inner {
     secrets: Secrets,
     /// The credentials read from the keychain once, so a call does not ask it again.
     credentials: HashMap<String, String>,
+    /// The same for the servers: their tokens, renewed here when the access token ends.
+    tokens: HashMap<String, Tokens>,
     /// The pairings being kept (their credential on its way to the keychain): the id each took and its address, so
     /// two pairings at once never take one id.
     pending: Vec<(String, String)>,
@@ -98,6 +107,9 @@ struct Inner {
 /// once the app knows it.
 pub struct Remotes {
     inner: Mutex<Inner>,
+    /// Held while the tokens of a server are read or renewed: a refresh token works once, so two calls never renew
+    /// it at the same time.
+    renewing: tokio::sync::Mutex<()>,
 }
 
 impl Default for Remotes {
@@ -195,6 +207,7 @@ impl Remotes {
     /// A list kept in memory, with secrets in `secrets`.
     pub fn in_memory(secrets: Secrets) -> Self {
         Self {
+            renewing: tokio::sync::Mutex::new(()),
             inner: Mutex::new(Inner {
                 file: None,
                 stored: Stored {
@@ -203,6 +216,7 @@ impl Remotes {
                 },
                 secrets,
                 credentials: HashMap::new(),
+                tokens: HashMap::new(),
                 pending: Vec::new(),
                 unreadable: None,
             }),
@@ -231,6 +245,7 @@ impl Remotes {
             stored,
             secrets,
             credentials: HashMap::new(),
+            tokens: HashMap::new(),
             pending,
             unreadable: unreadable.clone(),
         };
@@ -379,6 +394,10 @@ impl Remotes {
             )
         };
         let address = Address::parse(&node.address)?;
+        if let Some(place) = &node.server {
+            let access = self.server_access(&node, place, &address, false).await?;
+            return Ok((address, access));
+        }
         if let Some(credential) = cached {
             return Ok((address, credential));
         }
@@ -405,6 +424,186 @@ impl Remotes {
         Ok((address, credential))
     }
 
+    /// The tokens of the server `node`, read from the keychain once. None kept is [`SERVER_SIGNED_OUT`].
+    async fn server_tokens(
+        &self,
+        node: &RemoteNode,
+        address: &Address,
+    ) -> Result<Tokens, CommandError> {
+        let (cached, secrets) = {
+            let inner = self.lock();
+            (inner.tokens.get(&node.id).cloned(), inner.secrets.clone())
+        };
+        if let Some(tokens) = cached {
+            return Ok(tokens);
+        }
+        let key = NodeId::parse(&node.id)?;
+        let secret = secrets::blocking(&secrets, move |store| store.get(&key))
+            .await
+            .map_err(|e| {
+                if e.code == SECRET_NOT_FOUND {
+                    server::signed_out(address, "the app keeps no sign-in for it")
+                } else {
+                    e
+                }
+            })?;
+        let tokens = Tokens::from_secret(&secret)?;
+        self.lock().tokens.insert(node.id.clone(), tokens.clone());
+        Ok(tokens)
+    }
+
+    /// The access token of the server `node`, renewed first when it ends within a minute, or always with `force` (the
+    /// server answered 401 to the one the app had). A renewal the server refuses ends the sign-in here: the tokens are
+    /// taken out of the keychain, so the app asks the person to sign in again rather than trying again by itself.
+    async fn server_access(
+        &self,
+        node: &RemoteNode,
+        place: &ServerPlace,
+        address: &Address,
+        force: bool,
+    ) -> Result<String, CommandError> {
+        let _renewing = self.renewing.lock().await;
+        let tokens = self.server_tokens(node, address).await?;
+        if !force && tokens.fresh(server::now_ms()) {
+            return Ok(tokens.access);
+        }
+        let secrets = self.lock().secrets.clone();
+        let key = NodeId::parse(&node.id)?;
+        match server::refresh(address, place, &tokens.refresh).await {
+            Ok(renewed) => {
+                let secret = renewed.to_secret();
+                let kept = key.clone();
+                secrets::blocking(&secrets, move |store| store.set(&kept, &secret)).await?;
+                self.lock().tokens.insert(node.id.clone(), renewed.clone());
+                Ok(renewed.access)
+            }
+            Err(e) if e.code == SERVER_SIGNED_OUT => {
+                self.lock().tokens.remove(&node.id);
+                let _ = secrets::blocking(&secrets, move |store| store.delete(&key)).await;
+                Err(e)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// After a 401 of the server `id` to the access token the app sent: renews it now, and answers the new one.
+    /// Not a server: `None`, the 401 stands.
+    pub async fn renew(&self, id: &str) -> Option<Result<(Address, String), CommandError>> {
+        let node = self.get(id).ok()?;
+        let place = node.server.clone()?;
+        Some(match Address::parse(&node.address) {
+            Ok(address) => self
+                .server_access(&node, &place, &address, true)
+                .await
+                .map(|access| (address, access)),
+            Err(e) => Err(e),
+        })
+    }
+
+    /// The server's place and its refresh token, for the sign-out (`None`: not a server, or no tokens are kept).
+    pub async fn sign_out_of(&self, id: &str) -> Option<(Address, ServerPlace, String)> {
+        let node = self.get(id).ok()?;
+        let place = node.server.clone()?;
+        let address = Address::parse(&node.address).ok()?;
+        let tokens = self.server_tokens(&node, &address).await.ok()?;
+        Some((address, place, tokens.refresh))
+    }
+
+    /// Keeps a server the person has just signed in to: its tokens in the keychain first, then the node in the list.
+    /// A server already known at the same address is the same node signed in again: it keeps its id and name.
+    pub async fn add_server(
+        &self,
+        address: &Address,
+        name: Option<&str>,
+        place: ServerPlace,
+        tokens: Tokens,
+    ) -> Result<RemoteNode, CommandError> {
+        let secret = tokens.to_secret();
+        secrets::check_secret(&secret)?;
+        let fallback = place.org.clone().unwrap_or_else(|| address.host());
+        let node = self.reserve(address, name, &fallback, String::new(), Some(place))?;
+        let _pending = Pending {
+            remotes: self,
+            id: node.id.clone(),
+        };
+        let secrets = self.lock().secrets.clone();
+        let key = NodeId::parse(&node.id)?;
+        secrets::blocking(&secrets, move |store| store.set(&key, &secret)).await?;
+        let mut inner = self.lock();
+        let before = inner.stored.clone();
+        inner.stored.remotes.retain(|r| r.id != node.id);
+        inner.stored.remotes.push(node.clone());
+        if let Err(e) = Self::save(&inner) {
+            inner.stored = before;
+            return Err(e);
+        }
+        inner.credentials.remove(&node.id);
+        inner.tokens.insert(node.id.clone(), tokens);
+        Ok(node)
+    }
+
+    /// The node a pairing or a sign-in at `address` keeps, its id held in [`Inner::pending`] until it is kept.
+    fn reserve(
+        &self,
+        address: &Address,
+        name: Option<&str>,
+        fallback: &str,
+        device: String,
+        server: Option<ServerPlace>,
+    ) -> Result<RemoteNode, CommandError> {
+        let mut inner = self.lock();
+        if let Some(e) = &inner.unreadable {
+            return Err(CommandError::new(
+                e.code,
+                format!(
+                    "{}; the app adds no node until that file is fixed or moved away",
+                    e.message
+                ),
+            ));
+        }
+        let origin = address.origin().to_owned();
+        let known = inner
+            .stored
+            .remotes
+            .iter()
+            .find(|r| r.address == origin)
+            .map(|r| (r.id.clone(), Some(r.name.clone())))
+            .or_else(|| {
+                inner
+                    .pending
+                    .iter()
+                    .find(|(_, at)| *at == origin)
+                    .map(|(id, _)| (id.clone(), None))
+            });
+        let taken: Vec<String> = inner
+            .stored
+            .remotes
+            .iter()
+            .map(|r| r.id.clone())
+            .chain(inner.pending.iter().map(|(id, _)| id.clone()))
+            .collect();
+        let name = name
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(|n| n.chars().take(80).collect::<String>())
+            .or_else(|| known.as_ref().and_then(|(_, name)| name.clone()))
+            .unwrap_or_else(|| fallback.chars().take(80).collect());
+        let node = RemoteNode {
+            id: known
+                .map(|(id, _)| id)
+                .unwrap_or_else(|| id_for(&address.host(), &taken)),
+            name,
+            address: origin.clone(),
+            device,
+            paired_at: now_ms(),
+            ssh: None,
+            server,
+        };
+        // Held under the lock until this node is kept or fails.
+        inner.pending.push((node.id.clone(), origin));
+        Ok(node)
+    }
+
     /// Keeps a node the app has just paired: its credential in the keychain first, then the node in the list. The window
     /// that paired it opens it (`node_pair`).
     /// A node already known at the same address is the same node paired again: it keeps its id, and its new
@@ -416,58 +615,8 @@ impl Remotes {
         paired: Paired,
     ) -> Result<RemoteNode, CommandError> {
         secrets::check_secret(&paired.credential)?;
-        let (node, secrets) = {
-            let mut inner = self.lock();
-            if let Some(e) = &inner.unreadable {
-                return Err(CommandError::new(
-                    e.code,
-                    format!(
-                        "{}; the app pairs no node until that file is fixed or moved away",
-                        e.message
-                    ),
-                ));
-            }
-            let origin = address.origin().to_owned();
-            let known = inner
-                .stored
-                .remotes
-                .iter()
-                .find(|r| r.address == origin)
-                .map(|r| (r.id.clone(), Some(r.name.clone())))
-                .or_else(|| {
-                    inner
-                        .pending
-                        .iter()
-                        .find(|(_, at)| *at == origin)
-                        .map(|(id, _)| (id.clone(), None))
-                });
-            let taken: Vec<String> = inner
-                .stored
-                .remotes
-                .iter()
-                .map(|r| r.id.clone())
-                .chain(inner.pending.iter().map(|(id, _)| id.clone()))
-                .collect();
-            let name = name
-                .map(str::trim)
-                .filter(|n| !n.is_empty())
-                .map(|n| n.chars().take(80).collect::<String>())
-                .or_else(|| known.as_ref().and_then(|(_, name)| name.clone()))
-                .unwrap_or_else(|| address.host());
-            let node = RemoteNode {
-                id: known
-                    .map(|(id, _)| id)
-                    .unwrap_or_else(|| id_for(&address.host(), &taken)),
-                name,
-                address: origin.clone(),
-                device: paired.device.clone(),
-                paired_at: now_ms(),
-                ssh: None,
-            };
-            // Held under the lock until this pairing is kept or fails.
-            inner.pending.push((node.id.clone(), origin));
-            (node, inner.secrets.clone())
-        };
+        let node = self.reserve(address, name, &address.host(), paired.device.clone(), None)?;
+        let secrets = self.lock().secrets.clone();
         let _pending = Pending {
             remotes: self,
             id: node.id.clone(),
@@ -483,6 +632,7 @@ impl Remotes {
             inner.stored = before;
             return Err(e);
         }
+        inner.tokens.remove(&node.id);
         inner.credentials.insert(node.id.clone(), paired.credential);
         Ok(node)
     }
@@ -527,6 +677,7 @@ impl Remotes {
                 server: server.to_owned(),
                 socket: socket.to_owned(),
             }),
+            server: None,
         };
         let before = inner.stored.clone();
         inner.stored.remotes.retain(|r| r.id != node.id);
@@ -558,6 +709,7 @@ impl Remotes {
             inner.stored.local = None;
         }
         inner.credentials.remove(id);
+        inner.tokens.remove(id);
         if let Err(e) = Self::save(&inner) {
             inner.stored = before;
             return Err(e);
@@ -840,5 +992,167 @@ mod tests {
         assert!(!store.has(&NodeId::parse(&node.id).unwrap()).unwrap());
         block(remotes.forget(&node.id)).unwrap();
         assert!(remotes.list().is_empty());
+    }
+
+    /// A token endpoint on a loopback port that answers each request with the next of `answers` (status, body).
+    async fn token_endpoint(
+        answers: Vec<(u16, String)>,
+    ) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for (status, body) in answers {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 16 * 1024];
+                let mut got = Vec::new();
+                loop {
+                    let n = s.read(&mut buf).await.unwrap();
+                    got.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&got).to_string();
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        let len = text[..end]
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length: ")
+                                    .map(str::to_owned)
+                            })
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if got.len() >= end + 4 + len || n == 0 {
+                            seen.push(text[end + 4..].to_owned());
+                            break;
+                        }
+                    }
+                }
+                let head = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                s.write_all(head.as_bytes()).await.unwrap();
+                s.write_all(body.as_bytes()).await.unwrap();
+            }
+            seen
+        });
+        (origin, task)
+    }
+
+    fn place(origin: &str) -> ServerPlace {
+        ServerPlace {
+            client_id: "client-1".into(),
+            token_endpoint: format!("{origin}/api/mcp-oauth/token"),
+            revocation_endpoint: None,
+            org: Some("Acme".into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_s_token_is_renewed_before_it_ends_and_the_rotated_pair_is_kept() {
+        let store = Arc::new(MemoryStore::default());
+        let remotes = Remotes::in_memory(Secrets::new(Arc::clone(&store)));
+        let renewed = serde_json::json!({
+            "access_token": "access-2", "refresh_token": "refresh-2", "expires_in": 3600, "token_type": "Bearer"
+        })
+        .to_string();
+        let (origin, server) = token_endpoint(vec![(200, renewed)]).await;
+        let address = Address::parse(&origin).unwrap();
+        let now = server::now_ms();
+        let fresh = Tokens {
+            access: "access-1".into(),
+            refresh: "refresh-1".into(),
+            expires: now + 3_600_000,
+        };
+        let node = remotes
+            .add_server(&address, None, place(&origin), fresh)
+            .await
+            .unwrap();
+        assert_eq!(node.name, "Acme", "named after the organisation");
+        assert_eq!(remotes.credential(&node.id).await.unwrap().1, "access-1");
+        // Ending in less than a minute: renewed first.
+        remotes.lock().tokens.get_mut(&node.id).unwrap().expires = now + 30_000;
+        assert_eq!(remotes.credential(&node.id).await.unwrap().1, "access-2");
+        let seen = server.await.unwrap();
+        assert!(
+            seen[0].contains("\"refresh_token\":\"refresh-1\""),
+            "{seen:?}"
+        );
+        assert!(seen[0].contains("\"client_id\":\"client-1\""), "{seen:?}");
+        let kept =
+            Tokens::from_secret(&store.get(&NodeId::parse(&node.id).unwrap()).unwrap()).unwrap();
+        assert_eq!(
+            kept.refresh, "refresh-2",
+            "the rotated refresh token is kept"
+        );
+        // A fresh list reads the renewed pair from the keychain.
+        remotes.lock().tokens.clear();
+        assert_eq!(remotes.credential(&node.id).await.unwrap().1, "access-2");
+    }
+
+    #[tokio::test]
+    async fn a_refused_renewal_signs_the_app_out_and_is_not_tried_again() {
+        let store = Arc::new(MemoryStore::default());
+        let remotes = Remotes::in_memory(Secrets::new(Arc::clone(&store)));
+        let refused =
+            serde_json::json!({ "error": "invalid_grant", "error_description": "revoked" })
+                .to_string();
+        let (origin, server) = token_endpoint(vec![(400, refused)]).await;
+        let address = Address::parse(&origin).unwrap();
+        let old = Tokens {
+            access: "a".into(),
+            refresh: "r".into(),
+            expires: 0,
+        };
+        let node = remotes
+            .add_server(&address, Some("Box"), place(&origin), old)
+            .await
+            .unwrap();
+        let err = remotes.credential(&node.id).await.unwrap_err();
+        assert_eq!(err.code, SERVER_SIGNED_OUT, "{err}");
+        assert!(err.message.contains("invalid_grant"), "{err}");
+        server.await.unwrap();
+        assert!(
+            !store.has(&NodeId::parse(&node.id).unwrap()).unwrap(),
+            "the tokens are gone"
+        );
+        // No second call reaches the server (it answers no more): signed out at once.
+        let again = remotes.credential(&node.id).await.unwrap_err();
+        assert_eq!(again.code, SERVER_SIGNED_OUT);
+        assert_eq!(
+            remotes.list().len(),
+            1,
+            "the server stays in the list, to sign in again"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_401_renews_the_token_of_a_server_only() {
+        let remotes = Remotes::default();
+        let renewed =
+            serde_json::json!({ "access_token": "a2", "refresh_token": "r2", "expires_in": 60 })
+                .to_string();
+        let (origin, server) = token_endpoint(vec![(200, renewed)]).await;
+        let address = Address::parse(&origin).unwrap();
+        let tokens = Tokens {
+            access: "a1".into(),
+            refresh: "r1".into(),
+            expires: server::now_ms() + 3_600_000,
+        };
+        let node = remotes
+            .add_server(&address, None, place(&origin), tokens)
+            .await
+            .unwrap();
+        assert_eq!(remotes.renew(&node.id).await.unwrap().unwrap().1, "a2");
+        server.await.unwrap();
+        let paired = remotes
+            .add(
+                &Address::parse("https://node.example.com").unwrap(),
+                None,
+                paired("d1", "cred"),
+            )
+            .await
+            .unwrap();
+        assert!(remotes.renew(&paired.id).await.is_none());
     }
 }

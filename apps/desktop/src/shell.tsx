@@ -35,6 +35,8 @@ import {
   nodesWatchListen,
   notifyListen,
   openExternal,
+  serverSignIn,
+  serverSignInCancel,
   type UpdateProgress,
   updateCheck,
   updateInstall,
@@ -52,6 +54,7 @@ import { type NodeCounts, nodeMenu, openStateOf } from "./node/menu.ts";
 import { Onboarding } from "./node/onboarding.tsx";
 import { openTarget } from "./node/open.ts";
 import { NodeForget } from "./node/picker.tsx";
+import { signInError } from "./node/server-sign-in.tsx";
 import { startFailedText } from "./node/start-failed.ts";
 import { type NodeWatch, watchedClient, watchedFetch } from "./node/watch.ts";
 import { DESKTOP_PLATFORM } from "./platform.ts";
@@ -286,15 +289,68 @@ function Notice(props: {
 }
 
 /** What a version mismatch asks the person to update. */
-function mismatchText(got: string | null): string {
+function mismatchText(got: string | null, server = false): string {
   if (got === null) {
-    return "It does not say which version of the Kodel API it speaks: it may be an older kodel, or not kodel at all. Update kodel there.";
+    return server
+      ? "It does not say which version of the Kodel API it speaks: it may be a Kodel Server too old for this app, or not Kodel Server at all."
+      : "It does not say which version of the Kodel API it speaks: it may be an older kodel, or not kodel at all. Update kodel there.";
   }
   const theirs = Number(got);
   const newer = Number.isFinite(theirs) && theirs > Number(API_VERSION);
   return `It speaks version ${got} of the Kodel API, and this app speaks ${API_VERSION}. ${
-    newer ? "Update this app." : "Update kodel on the node."
+    newer
+      ? "Update this app."
+      : server
+        ? "The server needs an update."
+        : "Update kodel on the node."
   }`;
+}
+
+/** Signs in to the server at `address` again, from the notice of a sign-in that ended. */
+function SignInAgain(props: {
+  address: string;
+  onSignedIn?: ((list: NodesAnswer) => void) | undefined;
+}) {
+  const [waiting, setWaiting] = useState(false);
+  const [error, setError] = useState<string | undefined>();
+  useEffect(() => () => void serverSignInCancel().catch(() => undefined), []);
+  return (
+    <>
+      {waiting ? (
+        <p class="muted" id="sign-in-again-wait">
+          Finish signing in in your browser.
+        </p>
+      ) : null}
+      {error ? (
+        <p class="bad" id="sign-in-again-error">
+          {error}
+        </p>
+      ) : null}
+      <p>
+        <button
+          type="button"
+          class="btn primary"
+          id="sign-in-again"
+          disabled={waiting}
+          onClick={() => {
+            setWaiting(true);
+            setError(undefined);
+            serverSignIn(props.address)
+              .then((list) => props.onSignedIn?.(list))
+              .catch((e: unknown) => setError(signInError(e)))
+              .finally(() => setWaiting(false));
+          }}
+        >
+          {waiting ? "Waiting for the browser…" : "Sign in again"}
+        </button>
+        {waiting ? (
+          <button type="button" class="btn" onClick={() => void serverSignInCancel()}>
+            Stop
+          </button>
+        ) : null}
+      </p>
+    </>
+  );
 }
 
 function NodeNotice(props: {
@@ -304,6 +360,9 @@ function NodeNotice(props: {
   onRetry: () => void;
   /** Starts the node; absent where the app does not start one (a socket it was pointed at, a remote node). */
   onStart?: () => void;
+  /** The open node is a Kodel Server at this address: a sign-in that ended there is made again here. */
+  server?: string;
+  onSignedIn?: (list: NodesAnswer) => void;
 }) {
   const { node, remote, onRetry, onStart } = props;
   const where = <code>{node.where}</code>;
@@ -369,10 +428,25 @@ function NodeNotice(props: {
       return (
         <Notice state="api_mismatch" title="This node speaks another API version" onRetry={onRetry}>
           <p>The node {at} answers, but not in a way this app understands.</p>
-          <p id="node-api-detail">{mismatchText(node.got)}</p>
+          <p id="node-api-detail">{mismatchText(node.got, props.server !== undefined)}</p>
         </Notice>
       );
     case "error":
+      if (node.code === "signed_out" && props.server !== undefined) {
+        return (
+          <Notice state="error" title="Signed out of the server">
+            <p>
+              This app's sign-in to <code>{props.server}</code> has ended: it was revoked on the
+              server, or it ran out. Sign in again to open it.
+            </p>
+            <SignInAgain address={props.server} onSignedIn={props.onSignedIn} />
+            <details class="node-notice-details">
+              <summary>Details</summary>
+              <p id="node-error-detail">{node.message}</p>
+            </details>
+          </Notice>
+        );
+      }
       return (
         <Notice
           state="error"
@@ -438,6 +512,8 @@ export function Shell() {
   const currentId = current?.id;
   // A node on another machine: paired at an address, or reached through SSH.
   const remote = current !== undefined && current.kind !== "local";
+  // A Kodel Server the person signed in to: no `/healthz`, no update of its kodel from here, and a sign-in that ends.
+  const server = current?.kind === "server";
   // The app starts this machine's node on its own only when the person set it up (`node_setup`).
   const localOn = list === undefined || list.setup.local === "on";
   /** Where the open node is: this machine's socket, or a remote node's address. */
@@ -475,7 +551,7 @@ export function Shell() {
   const check = useCallback(async () => {
     if (where === undefined || fetchNode === undefined) return;
     const id = currentId;
-    const probed = await probeNode(where, fetchNode, undefined, remote);
+    const probed = await probeNode(where, fetchNode, undefined, remote, server);
     // Only this machine's node is started by the app.
     if (!remote && id === openId.current) {
       const asked = startAsked.current && probed.kind === "unreachable" && canStart;
@@ -492,7 +568,7 @@ export function Shell() {
         ? shown
         : probed,
     );
-  }, [where, fetchNode, currentId, remote, canStart, localOn, start, show]);
+  }, [where, fetchNode, currentId, remote, server, canStart, localOn, start, show]);
 
   // Which kodel the app runs: the foot of the left column says it, and a node that runs another release is told.
   const [kodel, setKodel] = useState<Status>({ kind: "loading" });
@@ -586,7 +662,8 @@ export function Shell() {
     clientOf(currentId)
       .node()
       .then((info) => {
-        if (!gone && typeof info.build === "string")
+        // A server's build is the server's own version, not a release of kodel: nothing to compare.
+        if (!gone && typeof info.build === "string" && info.product !== "server")
           setNodeBuild({ node: currentId, build: info.build });
       })
       .catch((e: unknown) => console.warn("node build:", e));
@@ -780,6 +857,16 @@ export function Shell() {
                   remote={remote}
                   onRetry={() => void check()}
                   {...(canStart && !remote ? { onStart: () => void start() } : {})}
+                  {...(server && current
+                    ? {
+                        server: current.address,
+                        // The same node signed in again: its list is unchanged, so it is checked anew here.
+                        onSignedIn: (next: NodesAnswer) => {
+                          paired(next);
+                          void check();
+                        },
+                      }
+                    : {})}
                 />
               )
             }

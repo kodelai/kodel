@@ -170,9 +170,9 @@ export interface NodeEntry {
   id: string;
   /**
    * `local`: this machine's, over its socket; `remote`: a node on another machine the app paired with; `ssh`: a node on
-   * a server the app reaches through SSH.
+   * a server the app reaches through SSH; `server`: a Kodel Server the person signed in to.
    */
-  kind: "local" | "remote" | "ssh";
+  kind: "local" | "remote" | "ssh" | "server";
   name: string;
   /** The socket of this machine's node, or the address of a remote one. */
   address: string;
@@ -226,6 +226,25 @@ export function nodePair(address: string, code: string, name?: string): Promise<
     code,
     ...(name === undefined || name.trim() === "" ? {} : { name }),
   });
+}
+
+/**
+ * Signs in to a Kodel Server at `address` and opens it: Rust opens the server's sign-in page in the person's browser,
+ * waits for it to come back to a loopback port, and keeps the tokens in the keychain; the window never gets them.
+ * Rejects with `BAD_NODE_ADDRESS`, `SERVER_SIGN_IN_FAILED` (not a server, or the sign-in did not finish),
+ * `SERVER_SIGN_IN_REFUSED` (declined in the browser), `SERVER_API_MISMATCH`, `DECLINED` (stopped by
+ * `serverSignInCancel`), `NODE_UNREACHABLE`, `NODE_TIMEOUT` or a `SECRET_*` code of the keychain.
+ */
+export function serverSignIn(address: string, name?: string): Promise<NodesAnswer> {
+  return call<NodesAnswer>("server_sign_in", {
+    address,
+    ...(name === undefined || name.trim() === "" ? {} : { name }),
+  });
+}
+
+/** Stops the sign-in this window started. */
+export function serverSignInCancel(): Promise<void> {
+  return call<void>("server_sign_in_cancel");
 }
 
 /** Forgets a remote node and its credential; its device stays paired there until `kodel web revoke`. */

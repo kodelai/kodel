@@ -76,17 +76,27 @@ pub async fn node_fetch(
     let target = node.target(request.node.as_deref()).await?;
     allowed(&request.method, &request.path, Kind::Json)?;
     let within = timeout_of(request.timeout_ms);
-    let (head, body) = client::fetch_from(
-        &target,
-        client::Outgoing {
-            method: &request.method,
-            target: &request.path,
-            headers: &request.headers,
-            body: request.body,
-        },
-        within,
-    )
-    .await?;
+    let outgoing = |body: Option<String>| client::Outgoing {
+        method: &request.method,
+        target: &request.path,
+        headers: &request.headers,
+        body,
+    };
+    let (mut head, mut body) =
+        client::fetch_from(&target, outgoing(request.body.clone()), within).await?;
+    // A server refused the access token the app held (it ended early, or the sign-in was revoked there): renewed
+    // once and asked again; a renewal the server refuses is the answer (`SERVER_SIGNED_OUT`).
+    if head.status == 401
+        && let Some(id) = request.node.as_deref()
+        && let Some(renewed) = node.remotes().renew(id).await
+    {
+        let (address, credential) = renewed?;
+        let again = crate::node::Target::Remote {
+            address,
+            credential,
+        };
+        (head, body) = client::fetch_from(&again, outgoing(request.body.clone()), within).await?;
+    }
     Ok(FetchAnswer {
         status: head.status,
         headers: head.headers,
