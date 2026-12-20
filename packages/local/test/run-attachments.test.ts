@@ -110,7 +110,12 @@ async function decide(run: LocalRun, decision: "approved" | "rejected"): Promise
   const attempt = state.nodes.plan?.attempt ?? 1;
   await run.completeStep("plan", attempt);
   await run.settle();
-  await run.decideHuman("approval", decision, decision === "rejected" ? "again" : undefined);
+  const gate = (await run.state()).active.find((v) => v.node === "approval");
+  await run.decideHuman(
+    { node: "approval", attempt: gate?.attempt ?? 0 },
+    decision,
+    decision === "rejected" ? "again" : undefined,
+  );
   await run.settle();
 }
 

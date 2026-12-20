@@ -1469,7 +1469,7 @@ export class TaskService {
    */
   async advanceForRun(
     task: Task,
-    state: "progress" | "done" | undefined,
+    state: "todo" | "progress" | "done" | undefined,
     note: { comment: string; add_run?: string },
   ): Promise<Task> {
     const source = await this.ownerOf(task);

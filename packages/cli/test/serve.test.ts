@@ -1053,7 +1053,7 @@ describe("t44 the real session adapter", () => {
       const run = (await h.open(runId)) as LocalRun;
       expect(await run.inspect()).toMatchObject({ waiting: { node_slug: "approve" } });
       // The person approves (`kodel gate approved`); the next cycle resumes the worker after it.
-      await run.decideHuman("approve", "approved");
+      await run.decideHuman({ node: "approve", attempt: 1 }, "approved");
       await run.waitForRest(5_000);
       expect(await daemon.cycle()).toMatchObject({ kind: "active" });
       const seq = (await run.journal()).findLast((r) => r.event === "gate_decided")?.seq;

@@ -1317,7 +1317,7 @@ describe("usage pass: edges of the log and of the run", () => {
     const log = sessionLog(run.runId);
     const path = await install(log);
     await run.completeStep("write", 1);
-    await run.decideHuman("approve", "rejected", "again");
+    await run.decideHuman({ node: "approve", attempt: 1 }, "rejected", "again");
     log.say("msg_2", "second try", { input: 40, output: 4 });
     await writeFile(path, log.text());
     await run.completeStep("write", 2);

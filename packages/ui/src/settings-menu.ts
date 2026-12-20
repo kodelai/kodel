@@ -11,6 +11,7 @@ export interface MenuItem<T extends string> {
 export type ProjectSection =
   | "tasks"
   | "sources"
+  | "plugins"
   | "pipelines"
   | "agents"
   | "runs"
@@ -27,6 +28,7 @@ export type ProjectSection =
 export const PROJECT_SECTIONS: MenuItem<ProjectSection>[] = [
   { id: "tasks", label: "Tasks" },
   { id: "sources", label: "Task sources" },
+  { id: "plugins", label: "Plugins" },
   { id: "pipelines", label: "Pipelines" },
   { id: "agents", label: "Agents" },
   { id: "runs", label: "Runs" },
@@ -46,6 +48,7 @@ export type NodeSection =
   | "sandbox"
   | "agents"
   | "github"
+  | "plugins"
   | "folder"
   | "devices"
   | "mcp"
@@ -61,6 +64,7 @@ export const NODE_SECTIONS: MenuItem<NodeSection>[] = [
   { id: "sandbox", label: "Sandbox" },
   { id: "agents", label: "Agents" },
   { id: "github", label: "GitHub" },
+  { id: "plugins", label: "Plugins" },
   { id: "folder", label: "Projects folder" },
   { id: "devices", label: "Devices" },
   { id: "mcp", label: "MCP access" },

@@ -8,6 +8,7 @@
  * run's fields as `ctx.run`. A host method then finds the binding by the call the node issued, never by an argument of
  * the plugin: a call with no run, or one whose run has no binding held, answers `PLUGIN_NO_RUN`.
  */
+
 import { basename } from "node:path";
 import { KodelError } from "@kodel-ai/pipeline-core";
 import {
@@ -20,6 +21,7 @@ import {
   runParamsFromArgs,
 } from "@kodel-ai/pipeline-core/plugins";
 import type { RunHostContext } from "../host";
+import { projectRemote } from "../project-remote";
 import type { CallBinding, HostMethodHandler } from "./process";
 import { callRun, type RunBinding, type RunRepoBinding } from "./run-access";
 import { gitIn } from "./run-git";
@@ -144,6 +146,7 @@ export const runWireOf = (info: RunInfo): RunWire => ({
     branch: r.branch ?? "",
     base: r.base ?? "",
     head: r.head ?? "",
+    ...(r.remote === undefined ? {} : { remote: r.remote }),
   })),
 });
 
@@ -155,6 +158,7 @@ export const runWireOf = (info: RunInfo): RunWire => ({
 export async function runReposOf(
   ctx: RunHostContext,
   projectRoot: string,
+  env: Record<string, string | undefined> = process.env,
 ): Promise<RunRepoBinding[]> {
   if (ctx.repos !== undefined && ctx.repos.length > 0) {
     return ctx.repos.map((r) => ({
@@ -163,8 +167,12 @@ export async function runReposOf(
       branch: r.branch,
       ...(r.baseCommit === undefined ? {} : { base: r.baseCommit }),
       clone: true,
+      // The catalog's URL of the clone: the node's record, never the clone's own configuration.
+      ...(r.url === undefined || r.url === "" ? {} : { remote: r.url }),
     }));
   }
+  const remote = await projectRemote(projectRoot, env);
+  const pushUrl = await projectRemote(projectRoot, env, undefined, { push: true });
   const top = await gitIn(ctx.cwd, ["rev-parse", "--show-toplevel"]).catch(() => undefined);
   const dir = top?.code === 0 ? top.stdout.toString("utf8").trim() : ctx.cwd;
   return [
@@ -173,6 +181,8 @@ export async function runReposOf(
       dir,
       ...(ctx.branch === undefined ? {} : { branch: ctx.branch }),
       ...(ctx.baseCommit === undefined ? {} : { base: ctx.baseCommit }),
+      ...(remote === undefined ? {} : { remote }),
+      ...(pushUrl === undefined || pushUrl === remote ? {} : { pushUrl }),
     },
   ];
 }

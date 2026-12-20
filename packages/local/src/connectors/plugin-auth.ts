@@ -6,6 +6,8 @@
 import { KodelError } from "@kodel-ai/pipeline-core";
 import { PLUGIN_VERSION_REF, parseFrom, pluginSourceKey } from "@kodel-ai/pipeline-core/plugins";
 import type { AuthPlugin } from "../plugins/auth-service";
+import { InstalledPlugins } from "../plugins/installed-store";
+import { recordCode, recordSourceKey } from "../plugins/record-code";
 import { inspectToolsPlugin, pluginConfigHash, pluginFolderOf } from "./plugin";
 import { ConnectorStore } from "./store";
 
@@ -17,6 +19,17 @@ export async function connectorPluginOf(
   base: string,
   plugin: string,
 ): Promise<AuthPlugin | undefined> {
+  // A plugin with one record keeps its secrets by the record's source, whatever served its tools before.
+  const record = await new InstalledPlugins(base).read(plugin).catch(() => undefined);
+  if (record !== undefined) {
+    const code = await recordCode(base, record);
+    if (!code.ok) {
+      throw new KodelError("PLUGIN_UNTRUSTED", `plugin "${plugin}": ${code.reason}`, undefined, {
+        plugin,
+      });
+    }
+    return { manifest: code.inspected.manifest, source: recordSourceKey(record) };
+  }
   const store = new ConnectorStore(base);
   const catalog = await store.readCatalog().catch(() => undefined);
   if (catalog === undefined) return undefined;

@@ -51,15 +51,17 @@ import {
   errorOf,
   type FactsDeps,
   type FactsHost,
+  mapBounded,
   openRunFacts,
   proposalFacts,
   type RunExam,
   runFailedFact,
+  TASK_READS_AT_ONCE,
   taskOpenFact,
   unreadableFact,
 } from "./inbox-facts";
 import type { LocalPipelineHost, RunSummary } from "./pipeline-host";
-import { type ProcessView, systemProcesses } from "./process-table";
+import { type ProcessView, systemProcessRows } from "./process-table";
 import type { ServeTasksPort } from "./serve/daemon";
 import { readServeStatus, type ServePlace } from "./serve/files";
 import { createRunGatherer } from "./serve/gather";
@@ -90,12 +92,15 @@ export interface EventAgentsPort {
     runIds: readonly string[],
   ): Promise<{ workers: Map<string, EventWorkerView>; blind?: string }>;
   /** Whether the processes of other sessions can be seen from here; a sandbox hides them. */
-  processesVisible(): boolean;
+  processesVisible(): boolean | Promise<boolean>;
 }
 
-/** Whether the process table shows more than this process's own: its parent, or the first process. */
-export function processesVisible(view: Pick<ProcessView, "rows"> = systemProcesses): boolean {
-  const rows = view.rows();
+/**
+ * Whether the process table shows more than this process's own: its parent, or the first process. The
+ * system's table is read without blocking: a node answers other requests meanwhile.
+ */
+export async function processesVisible(view?: Pick<ProcessView, "rows">): Promise<boolean> {
+  const rows = view === undefined ? await systemProcessRows() : view.rows();
   return rows?.some((row) => row.pid === 1 || row.pid === process.ppid) === true;
 }
 
@@ -196,6 +201,11 @@ export interface EventSourceDeps {
    * consumer is told so once (`not_watching config`).
    */
   stalledOff?: string;
+  /**
+   * The build of kodel that serves the project, asked at each look: a live agent started by another one is
+   * `worker_outdated` (F35). Nothing, or `undefined`, compares nothing.
+   */
+  build?: () => Promise<string | undefined>;
   now?: () => number;
   /** The pause before a confirming read. */
   sleep?: (ms: number) => Promise<void>;
@@ -227,14 +237,19 @@ export interface EventSource {
   /**
    * Look at the disk. Without an argument everything; with runs named, those runs (and any run not
    * seen before); `"tasks"`, the tracker. `quietFrom` is the earliest moment the caller vouches for
-   * (`agentFacts`). `tracker: "ask"` asks the tracker whatever its kind and however lately it was asked
-   * (the inbox: a person reads the answer now). It does not throw: a list of runs that cannot be read
-   * is a look with `runs.read: false`.
+   * (`agentFacts`). `tracker: "ask"` asks the tracker whatever its kind unless it answered within
+   * `TRACKER_ASK_FRESH_MS` (the inbox: a person reads the answer now). It does not throw: a list of runs
+   * that cannot be read is a look with `runs.read: false`.
    */
   look(
     part?: { runs?: readonly string[] } | "tasks",
     options?: { quietFrom?: number; tracker?: "ask" },
   ): Promise<EventLook>;
+  /**
+   * The tasks were changed through this process (an approval, a status): the next whole look asks the
+   * tracker again, whatever it answered lately, and reads every task again.
+   */
+  trackerChanged?(): void;
   /** Read a cursor of this project. The runs it knows as open are read by the next look, whatever their age. */
   open(cursor: string): CursorDecoded;
   /** Start taking file-system hints; the answer stops it. Nothing is watched before, and nothing after. */
@@ -252,6 +267,13 @@ const isLost = (fact: MonitorFact) => fact.kind === "worker_gone" && fact.reason
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 const NO_AGENTS = "the agent sessions are not read here";
+/**
+ * How old an answer of the tracker may be for a look that asks it (`tracker: "ask"`). A page asks the
+ * inbox again and again, and each ask of a remote tracker is a request to it: one answer serves every
+ * ask within this time. A change made through this node is told with `trackerChanged()` and is seen at once;
+ * one made outside it (`kodel task approve` in a terminal, the tracker itself) within this time.
+ */
+export const TRACKER_ASK_FRESH_MS = 15_000;
 const MANY_TASKS =
   "the tracker has more tasks than one look reads: a task that waits for approval may be missed";
 
@@ -285,6 +307,8 @@ export function createEventSource(deps: EventSourceDeps): EventSource {
   let lookAt = 0;
   let link: { asks: boolean; linked: boolean; manual: readonly string[] } | undefined;
   let proposals: { facts: MonitorFact[]; off?: string } = { facts: [] };
+  /** Set by `trackerChanged()`; cleared by the read of the tracker that follows. */
+  let trackerStale = false;
   let tracker: { state: MonitorPartState; off?: string; readAt?: number } = {
     state: { read: tasks === undefined ? "full" : "none", facts: [] },
   };
@@ -455,10 +479,20 @@ export function createEventSource(deps: EventSourceDeps): EventSource {
           now,
         });
 
+  /** Whether processes can be seen, asked once per look: the second read of a look asks nothing new. */
+  let visibility: { at: number; visible: Promise<boolean> } | undefined;
   const readAgents = async (at: number, quietFrom: number) => {
     if (gatherer === undefined || deps.agents === undefined) {
       return { state: { read: "none" as const, facts: [] }, off: NO_AGENTS };
     }
+    const port = deps.agents;
+    if (visibility?.at !== at) {
+      const visible = (async () => port.processesVisible())();
+      // Read beside the records; a table that cannot be read is said by the gather that awaits it.
+      visible.catch(() => undefined);
+      visibility = { at, visible };
+    }
+    const { visible } = visibility;
     try {
       blind = undefined;
       const gathered = await gatherer.gather();
@@ -476,13 +510,15 @@ export function createEventSource(deps: EventSourceDeps): EventSource {
         });
       }
       const daemon = await deps.daemon?.(at).catch(() => undefined);
+      const build = await deps.build?.().catch(() => undefined);
       const found = agentFacts(views, {
         sha256: hash.sha256,
         now: at,
         stalledAfterS: deps.stalledAfterS ?? 0,
         ...(daemon === undefined ? {} : { daemon }),
         quietFrom,
-        processesVisible: deps.agents.processesVisible(),
+        processesVisible: await visible,
+        ...(build === undefined ? {} : { build }),
       });
       const off = found.off?.detail ?? blind;
       return {
@@ -560,11 +596,12 @@ export function createEventSource(deps: EventSourceDeps): EventSource {
         taskCache.set(key, { task, at, fact: false });
         return task;
       };
+      const manual = link?.manual ?? [];
+      const asked: { run: EndedRun; key: string; failed: boolean; time: number }[] = [];
       for (const run of ended.values()) {
         const key = run.taskKey;
         if (key === undefined) continue;
         const failed = run.status === "failed";
-        const manual = link?.manual ?? [];
         if (
           !failed &&
           !(run.status === "completed" && (link?.asks === true || manual.length > 0))
@@ -573,7 +610,15 @@ export function createEventSource(deps: EventSourceDeps): EventSource {
         }
         const time = runIdTime(run.runId) ?? 0;
         if (failed && (newest.get(key) ?? 0) > time) continue;
-        const task = await taskOf(key);
+        asked.push({ run, key, failed, time });
+      }
+      // The records are read side by side, each task once however many runs name it; the facts keep the order of
+      // the runs.
+      const keys = [...new Set(asked.map(({ key }) => key))];
+      const records = await mapBounded(keys, TASK_READS_AT_ONCE, (key) => taskOf(key));
+      const byKey = new Map(keys.map((key, index) => [key, records[index]]));
+      for (const { run, key, failed, time } of asked) {
+        const task = byKey.get(key);
         if (task === undefined || task.state === "done") continue;
         if (
           !failed &&
@@ -738,15 +783,24 @@ export function createEventSource(deps: EventSourceDeps): EventSource {
       }
     }
 
+    const stale = trackerStale && (full || askTracker);
+    // The project's own files are cheap to read: an ask reads them at once, as before.
+    const asksNow =
+      askTracker &&
+      (localTracker || tracker.readAt === undefined || at - tracker.readAt >= TRACKER_ASK_FRESH_MS);
     const trackerDue =
       part === "tasks" ||
-      askTracker ||
+      stale ||
+      asksNow ||
       sawEnd ||
       (full &&
         (localTracker ||
           tracker.readAt === undefined ||
           at - tracker.readAt >= MONITOR_LIMITS.trackerGapMs));
-    if (trackerDue) await readTracker(at, part === "tasks" || askTracker);
+    if (trackerDue) {
+      if (stale) trackerStale = false;
+      await readTracker(at, part === "tasks" || stale || asksNow);
+    }
 
     const runFacts: MonitorFact[] = [];
     const unconfirmed: UnconfirmedFact[] = [];
@@ -857,6 +911,9 @@ export function createEventSource(deps: EventSourceDeps): EventSource {
       );
       chain = next.catch(() => undefined);
       return next;
+    },
+    trackerChanged() {
+      trackerStale = true;
     },
     open(cursor) {
       const decoded = decodeMonitorCursor(cursor, { ...monitorDeps, project: deps.project });

@@ -333,6 +333,11 @@ export interface ParseManifestOptions {
    * every caller that installs or starts a plugin passes it.
    */
   kodel?: string;
+  /**
+   * The plugin ships inside kodel (`from: builtin:<name>`): its id may be one kodel keeps for itself (`github`). Only
+   * the node passes it, for a folder of the plugins it ships; an author's plugin never is.
+   */
+  bundled?: boolean;
 }
 
 /**
@@ -407,7 +412,7 @@ export function parseManifest(text: string, opts: ParseManifestOptions = {}): Pl
     return readManifestV1(raw, id, issues);
   }
   const warnings: string[] = [];
-  const body = readManifestV2(raw, id, issues, warnings);
+  const body = readManifestV2(raw, id, issues, warnings, opts.bundled === true);
   if (issues.length > 0) throw invalid(id, issues, warnings);
   const manifest: PluginManifest = { id: id as string, api, ...body };
   if (requires) manifest.requires = requires;

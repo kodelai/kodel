@@ -85,6 +85,16 @@ function contentOf(f: Flow, inner: number): string[] {
     case "asking":
       return ["Checking…"];
     case "reason":
+      if (f.outdated !== undefined) {
+        return [
+          ...hardWrap("Approve with outdated checks? They ran on files that changed since:", inner),
+          ...f.outdated.slice(0, 8).flatMap((name) => hardWrap(`  ${name}`, inner)),
+          ...(f.outdated.length > 8 ? [`  and ${f.outdated.length - 8} more`] : []),
+          "",
+          "Reason (saved to history):",
+          ...hardWrap(`${f.text}▏`, inner),
+        ];
+      }
       return [
         "Why is it rejected? The agent gets this back with the rejection.",
         "",

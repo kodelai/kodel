@@ -133,6 +133,7 @@ export function serveWorkerOf(status: WorkerStatus): ServeWorkerView {
     ...(status.endedBy === undefined ? {} : { endedBy: status.endedBy }),
     ...(status.idleWrites === true ? { idleWrites: true } : {}),
     ...(status.groupUnread === true ? { groupUnread: true } : {}),
+    ...(status.build === undefined ? {} : { build: status.build }),
   };
 }
 
