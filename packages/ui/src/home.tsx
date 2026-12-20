@@ -969,6 +969,8 @@ function Composer(props: {
   onUnpick: (ref: ManagerRef) => void;
   /** The engines the node starts a manager with (empty: none; absent: not read yet), and what is picked. */
   engines: readonly ManagerEngine[] | undefined;
+  /** Why no engine is ready, when the node says. */
+  enginesWhy?: string;
   choice: ManagerChoice;
   setChoice: (choice: ManagerChoice) => void;
   /** Starts the manager where this screen stands (`session-place.tsx`): the words, the tasks picked, the choice. */
@@ -1021,7 +1023,7 @@ function Composer(props: {
     : data.managers === null
       ? "This node has no manager sessions yet: update kodel, or write to a worker."
       : noEngine
-        ? "This node has no engine to start a manager with."
+        ? (props.enginesWhy ?? "This node has no engine to start a manager with.")
         : modelMissing
           ? (engines?.find((e) => e.name === choice.engine)?.models ?? []).length > 0
             ? `Pick a model for ${choice.engine}: it starts with none of its own.`
@@ -1210,16 +1212,27 @@ function useWorkerEngines(
  */
 function useManagerChoice(
   supported: boolean,
-): [readonly ManagerEngine[] | undefined, ManagerChoice, (choice: ManagerChoice) => void] {
+): [
+  readonly ManagerEngine[] | undefined,
+  ManagerChoice,
+  (choice: ManagerChoice) => void,
+  string | undefined,
+] {
   const api = useClient();
   const [engines, setEngines] = useState<readonly ManagerEngine[] | undefined>();
+  // Why none is ready, in the node's words (Kodel Server: no LLM provider set up in the organisation).
+  const [why, setWhy] = useState<string | undefined>();
   const [saved, setSaved] = useState<ManagerChoice>(readChoice);
   useEffect(() => {
     if (!supported) return;
     // the node lists every engine kodel knows; only a ready one starts a conversation
     api
       .managerEngines()
-      .then((all) => setEngines(all.filter((e) => e.ready)))
+      .then((all) => {
+        const ready = all.filter((e) => e.ready);
+        setEngines(ready);
+        setWhy(ready.length === 0 ? all.find((e) => e.why)?.why : undefined);
+      })
       .catch(() => setEngines([]));
   }, [supported]);
   const choice = resolveChoice(engines ?? [], saved);
@@ -1227,7 +1240,7 @@ function useManagerChoice(
     setSaved(next);
     keepChoice(next);
   };
-  return [engines, choice, pick];
+  return [engines, choice, pick, why];
 }
 
 /** How often the board asks the node's doctor again: it starts each trusted plugin to ask its tracker. */
@@ -1322,7 +1335,7 @@ export function Home(props: {
   // A phone reads the board as a list, the same order the terminal UI keeps.
   const wide = useWide();
   const shown: BoardView = wide ? view : "list";
-  const [engines, choice, setChoice] = useManagerChoice(data.managers !== null);
+  const [engines, choice, setChoice, enginesWhy] = useManagerChoice(data.managers !== null);
   const toggle = (ref: ManagerRef) =>
     setRefs((old) =>
       hasRef(old, ref.project, ref.task)
@@ -1374,29 +1387,25 @@ export function Home(props: {
             filter={filter}
             tasks={tasks}
             view={shown}
-            {...(mode === "manager" && data.managers !== null && !data.server
-              ? { pick: { refs, toggle } }
-              : {})}
+            {...(mode === "manager" && data.managers !== null ? { pick: { refs, toggle } } : {})}
           />
         )}
       </div>
-      {mode === "manager" && !data.server ? <VoicePanel manager={VOICE_NEW} /> : null}
-      {/* Kodel Server starts no manager or worker session for a window (yet): the board is all there is. */}
-      {data.server ? null : (
-        <Composer
-          data={data}
-          filter={filter}
-          mode={mode}
-          setMode={setMode}
-          refs={refs}
-          onUnpick={toggle}
-          engines={engines}
-          choice={choice}
-          setChoice={setChoice}
-          onStartManager={props.onStartManager}
-          onWorkerOpened={props.onWorkerOpened}
-        />
-      )}
+      {mode === "manager" ? <VoicePanel manager={VOICE_NEW} /> : null}
+      <Composer
+        data={data}
+        filter={filter}
+        mode={mode}
+        setMode={setMode}
+        refs={refs}
+        onUnpick={toggle}
+        engines={engines}
+        {...(enginesWhy === undefined ? {} : { enginesWhy })}
+        choice={choice}
+        setChoice={setChoice}
+        onStartManager={props.onStartManager}
+        onWorkerOpened={props.onWorkerOpened}
+      />
     </div>
   );
 }

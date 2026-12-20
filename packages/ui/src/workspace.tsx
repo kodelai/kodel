@@ -585,8 +585,8 @@ function Sessions(props: {
           </a>
         );
       })}
-      {/* Kodel Server has no sessions started by hand: the group is left out there. */}
-      {data.server ? null : (
+      {/* A Kodel Server that serves no sessions started by hand (`canWorkers` off) leaves the group out. */}
+      {data.server && data.me?.canWorkers !== true ? null : (
         <GroupHead
           id="ws-group-sessions"
           label="Sessions"
@@ -595,7 +595,9 @@ function Sessions(props: {
           onToggle={() => toggle("sessions")}
         />
       )}
-      {column.sessions.length === 0 && !isFolded("sessions") && !data.server ? (
+      {column.sessions.length === 0 &&
+      !isFolded("sessions") &&
+      !(data.server && data.me?.canWorkers !== true) ? (
         <p class="ws-faint ws-pad">No sessions yet.</p>
       ) : null}
       {(isFolded("sessions") ? [] : column.sessions).map((group) => (

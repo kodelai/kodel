@@ -342,7 +342,9 @@ signed in again replaces the sign-in before it.
 
 What the server does not serve, the window leaves out rather than showing its 404 (`product: "server"` of `GET
 /v1/node`, read by `@kodel-ai/ui`, `server-node.ts`): the node's sections of the settings but the app's own, a
-project's settings, plugins, sessions started by hand, the manager's input, adding a project. A server has no
+project's settings, plugins, adding a project, and the sessions started by hand where its `me` has no
+`canWorkers`. Its managers' conversations and its sessions (workers and their workspaces) are the shared screens as
+on a node; what its engine cannot start yet (no LLM provider, no runner) is said in the manager's input. A server has no
 `/healthz`: its `/v1/projects` is the check. Its `build` is the server's own version, so no update hint compares it
 with the app's kodel. The gates, the run's feed, the tasks and the pipelines are the shared screens as on a node,
 limited by the rights its `GET /v1/projects/{id}/me` gives.
