@@ -133,18 +133,24 @@ describe("TASK-WS choosing a setup", () => {
   });
 });
 
-describe("TASK-8K3T steps this kodel does not run yet", () => {
-  test("t8k3t_before_clone_and_pull_always_refused_until_run", () => {
-    const top = realpathSync(mkdtempSync(join(tmpdir(), "t8k3t-later-")));
+describe("TASK-8K3T before_clone is kept with the workspace", () => {
+  test("t8k3t_before_clone_pinned_for_the_image_stage", () => {
+    const top = realpathSync(mkdtempSync(join(tmpdir(), "t8k3t-bc-")));
     const base = join(top, "state");
     const folder = join(base, "projects", "app-1");
     mkdirSync(join(folder, "workspace-templates"), { recursive: true });
     writeFileSync(join(base, "projects.yaml"), "version: 3\nprojects: []\n");
     writeFileSync(
       join(folder, "workspace-templates", "default.yaml"),
-      "version: 2\nslug: default\nname: D\nsandbox: { docker: { image: x:1, before_clone: [apt-get install -y y] } }\n",
+      "version: 2\nslug: default\nname: D\nsandbox: { docker: { image: x:1, pull: always, before_clone: [apt-get install -y y] } }\n",
     );
-    expect(() => chooseWorkspaceTemplate(base, folder, {})).toThrow(/does not run yet/);
+    const chosen = chooseWorkspaceTemplate(base, folder, {}, { KODEL_SANDBOX: "docker" });
+    expect(chosen?.mode).toBe("docker");
+    expect(chosen?.pinned.docker).toEqual({
+      image: "x:1",
+      pull: "always",
+      before_clone: ["apt-get install -y y"],
+    });
   });
 });
 

@@ -23,11 +23,16 @@ export function workspaceSandboxSettings(
 ): SandboxSettings {
   const record = area === undefined ? undefined : workspaceOfFolder(stateBase, area);
   const envMode = sandboxModeFromEnv(env[SANDBOX_ENV]);
-  return resolveWorkspaceSandbox({
+  const resolved = resolveWorkspaceSandbox({
     node,
     ...(record?.setup_pinned === undefined ? {} : { pinned: record.setup_pinned }),
     ...(envMode === undefined ? {} : { envMode }),
     ...(record?.setup_mode === undefined ? {} : { preparedIn: record.setup_mode }),
     ...(record?.template === undefined ? {} : { slug: record.template }),
   });
+  // The workspace's own image, made by `before_clone` (TASK-8K3T), stands in for the setup's from then on.
+  if (resolved.docker !== undefined && record?.prepared_image !== undefined) {
+    resolved.docker = { ...resolved.docker, image: record.prepared_image };
+  }
+  return resolved;
 }

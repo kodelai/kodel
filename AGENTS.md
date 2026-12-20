@@ -88,8 +88,8 @@ This repository adds these rules:
   plugins developed on the node and proposed, `/v1/node/plugins/dev…`, `/v1/node/plugins/proposals…`): they are the person's, like the
   commands. A pipeline's `mcp` block only asks for connectors; a step gets only what the person granted the project.
 - The sandbox of the agents (`docs/sandbox.md`) is the person's: the `executor` block of the node's registry, the
-  engines' sign-in folders (`engines/` in the state base, written by `kodel agent login`) and the private homes
-  (`sandbox/`). Never write them, and never ask for a looser mode to get a task done: say what the sandbox refused.
+  engines' sign-in folders (`engines/` in the state base, written by `kodel agent login`), the private homes
+  (`sandbox/`) and the node's sign-ins to image registries (`secrets/node/registries.json`). Never write them, and never ask for a looser mode to get a task done: say what the sandbox refused.
 - A plugin (`docs/plugins.md`) runs only after the person trusted it; never write its trust records, its verified
   copies or the projects' secrets (`trust/`, `verified/`, `secrets/` in the state base; `kodel secret ls` only
   names them and is yours), and never put a plugin's

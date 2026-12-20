@@ -188,6 +188,12 @@ export interface NewCloneWorkspace {
   stayPreparing?: boolean;
   /** Checks out the files of each clone, in the workspace's sandbox; the node never writes them itself. */
   checkout(dir: string): Promise<void>;
+  /**
+   * What the workspace's sandbox needs before its first container (TASK-8K3T: the image pulled, the workspace's own
+   * image made), once the record exists and before the checkout. It records its own failure; a throw takes the
+   * folder away.
+   */
+  beforeCheckout?(record: WorkspaceRecord): Promise<void>;
 }
 
 /**
@@ -240,6 +246,14 @@ export async function makeCloneWorkspace(input: NewCloneWorkspace): Promise<Work
     status: "preparing",
     repos: made,
   });
+  if (input.beforeCheckout !== undefined) {
+    try {
+      await input.beforeCheckout(record);
+    } catch (error) {
+      await rm(path, { recursive: true, force: true });
+      throw error;
+    }
+  }
   try {
     for (const repo of made) await input.checkout(join(path, repo.clone_path));
   } catch (error) {

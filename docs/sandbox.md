@@ -47,6 +47,26 @@ The container of an area lives as long as the last session that works in it (a r
 its worktree share one): each session's holder takes a lease of the area (`<state base>/sandbox/leases/`), and the
 container is removed with the last live lease. Its files are the mounted folders and stay.
 
+## The images of workspace setups
+
+A workspace setup (`docs/workspaces.md`) names the image of its workspaces; before the first container of a new
+workspace the node makes sure of it (TASK-8K3T):
+
+- **Pull.** `pull: missing` (the default) pulls the image only when the node lacks it; `pull: always` pulls it for every
+  new workspace, and a pull that fails refuses the start: a copy already on the node is not used instead. The pull goes
+  through the `docker` client with the person's own config, so their `docker login` works as for any pull of theirs.
+- **Registries.** When the node has a sign-in for the registry the image names (`<state base>/secrets/node/registries.json`,
+  set from the window, the person's), that pull gets a client config of its own that signs in to that host only and is
+  removed when the pull ends. The host is taken from the image's name and from nowhere else, so a password is never sent
+  to another host; it never reaches a container and is redacted from every log of the node.
+- **`before_clone`.** Its commands run as root in a container of their own made from the image: a root that can be
+  written, the setup's limits, no gain of privileges, no folder of the node mounted, at most two hours in all. The
+  result is kept with `docker commit` as `kodel-ws/<workspace id>:prepared`, and the workspace's containers start
+  from it with the hardening of every area (read-only root, the host's user, no capability): the commands never run in
+  them as root. It runs for every new workspace; commands that rarely change are better in an image of your own.
+- The workspace's image is removed with the workspace; the sweep removes one whose workspace is gone or failed, and
+  a container of a preparation older than two and a half hours.
+
 ## Leftovers
 
 A holder or a node that dies leaves things behind. The node sweeps them every ten minutes, whatever the mode is now,

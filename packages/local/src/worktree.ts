@@ -13,11 +13,14 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { KodelError, type WorkspaceRecord, type WorkspaceUser } from "@kodel-ai/pipeline-core";
+import { sandboxOf } from "@kodel-ai/pipeline-core/node";
 import { DEFAULT_WORKTREE, type WorktreeConfig } from "./config";
 import { git, readHead } from "./git";
+import { readRegistrySync } from "./node/registry-file";
 import { projectRemote, repositoryRewrite } from "./project-remote";
 import type { ProjectClones } from "./project-repositories";
 import { realPath } from "./real-path";
+import { prepareWorkspaceImage, pullImage, workspaceSandboxSettings } from "./sandbox";
 import { checkoutInSandbox, makeCloneWorkspace } from "./workspace-clones";
 import {
   createWorkspaceRecord,
@@ -104,6 +107,10 @@ export interface TaskReuse {
     timeoutMs: number;
   }): Promise<boolean | undefined>;
 }
+
+/** A docker workspace prepares its image; any workspace runs its commands after the clone (TASK-8K3T). */
+const needsSetUp = (template: ChosenTemplate | undefined): boolean =>
+  template !== undefined && (template.post_setup.length > 0 || template.mode === "docker");
 
 class SetupFailed extends Error {
   constructor(
@@ -497,7 +504,7 @@ export class GitWorktreeProvider implements WorkdirProvider {
             setup_pinned: template.pinned,
             setup_mode: template.mode,
           }),
-      status: template !== undefined && template.post_setup.length > 0 ? "preparing" : "ready",
+      status: needsSetUp(template) ? "preparing" : "ready",
       repos: [
         {
           clone_path: ".",
@@ -595,8 +602,8 @@ export class GitWorktreeProvider implements WorkdirProvider {
       made = true;
       const real = await realPath(path);
       const workspace = await this.record(real, branch, owner, task, base, template);
-      if (workspace !== undefined && template !== undefined && template.post_setup.length > 0) {
-        await this.setUp(workspace, real, template);
+      if (workspace !== undefined && template !== undefined && needsSetUp(template)) {
+        await this.setUp(workspace, real, template, { image: true });
       }
       const workdir: Workdir = {
         path: real,
@@ -750,9 +757,17 @@ export class GitWorktreeProvider implements WorkdirProvider {
               setup_mode: template.mode,
             }),
         stayPreparing: template !== undefined && template.post_setup.length > 0,
+        ...(template?.mode === "docker"
+          ? { beforeCheckout: (record) => this.imageStage(record.id, record.path, template) }
+          : {}),
         checkout: (dir) => checkoutInSandbox(records.stateBase, path, dir, env),
       });
     } catch (error) {
+      if (error instanceof SetupFailed) {
+        throw new KodelError("WORKSPACE_SETUP_FAILED", error.message, undefined, {
+          workspace: error.workspace,
+        });
+      }
       throw new KodelError(
         "WORKDIR_CREATE_FAILED",
         `could not make a workspace of the project's repositories for ${branch}: ${error instanceof Error ? error.message : String(error)}`,
@@ -760,7 +775,7 @@ export class GitWorktreeProvider implements WorkdirProvider {
     }
     if (template !== undefined && template.post_setup.length > 0) {
       try {
-        await this.setUp(made.id, made.path, template);
+        await this.setUp(made.id, made.path, template, { image: false });
       } catch (error) {
         await rm(made.path, { recursive: true, force: true });
         if (error instanceof SetupFailed) {
@@ -784,9 +799,19 @@ export class GitWorktreeProvider implements WorkdirProvider {
    * `post_setup` of the template, in the workspace's sandbox. A failure leaves the record `failed` with the end of the
    * output and takes the folder away; the start is refused (`WORKSPACE_SETUP_FAILED`).
    */
-  private async setUp(id: string, path: string, template: ChosenTemplate): Promise<void> {
+  private async setUp(
+    id: string,
+    path: string,
+    template: ChosenTemplate,
+    stages: { image: boolean },
+  ): Promise<void> {
     const records = this.records;
     if (records === undefined) return;
+    if (stages.image && template.mode === "docker") await this.imageStage(id, path, template);
+    if (template.post_setup.length === 0) {
+      await updateWorkspaceRecord(records.stateBase, id, (r) => ({ ...r, status: "ready" }));
+      return;
+    }
     let failure: string | undefined;
     try {
       failure = await runPostSetup({
@@ -809,6 +834,60 @@ export class GitWorktreeProvider implements WorkdirProvider {
       error_message: failure,
     }));
     throw new SetupFailed(`workspace ${id} (template ${template.slug}): ${failure}`, id);
+  }
+
+  /**
+   * The image of a docker workspace (TASK-8K3T), before its first container: pulled as the setup says, then its own
+   * image made by `before_clone`. A failure leaves the record `failed` with why, redacted (`SetupFailed`).
+   */
+  private async imageStage(id: string, path: string, template: ChosenTemplate): Promise<void> {
+    const records = this.records;
+    if (records === undefined) return;
+    const env = records.env ?? process.env;
+    const redact = records.redact ?? ((t: string) => t);
+    let failure: string | undefined;
+    try {
+      const settings = workspaceSandboxSettings(
+        records.stateBase,
+        path,
+        sandboxOf(readRegistrySync(records.stateBase)),
+        env,
+      );
+      const docker = settings.docker;
+      if (settings.mode !== "docker" || docker === undefined) return;
+      await pullImage(
+        {
+          stateBase: records.stateBase,
+          image: docker.image,
+          policy: docker.pull ?? "missing",
+          redact,
+        },
+        { env },
+      );
+      const commands = docker.before_clone ?? [];
+      if (commands.length > 0) {
+        const image = await prepareWorkspaceImage(
+          { stateBase: records.stateBase, workspaceId: id, docker, commands, redact },
+          { env },
+        );
+        await updateWorkspaceRecord(records.stateBase, id, (r) => ({
+          ...r,
+          prepared_image: image,
+        }));
+      }
+    } catch (error) {
+      const tail = (error as { tail?: unknown }).tail;
+      failure = redact(
+        `${error instanceof Error ? error.message : String(error)}${typeof tail === "string" && tail !== "" ? `: ${tail}` : ""}`,
+      );
+    }
+    if (failure === undefined) return;
+    await updateWorkspaceRecord(records.stateBase, id, (r) => ({
+      ...r,
+      status: "failed",
+      error_message: failure.slice(0, 4_000),
+    }));
+    throw new SetupFailed(`workspace ${id} (setup ${template.slug}): ${failure}`, id);
   }
 
   /** The record of a workspace of clones whose folder is exactly `path`, by the node's records. */
