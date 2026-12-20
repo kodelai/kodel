@@ -11,6 +11,7 @@ import { readFile } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { KodelError } from "@kodel-ai/pipeline-core";
 import {
+  PROJECT_SETTINGS_RECORD_VERSION,
   parseProjectSettings,
   parseRegistry,
   projectSettingsText,
@@ -290,7 +291,11 @@ async function nextSettings(
   if (changes.some((c) => c.path.join(".") === "tasks.store")) {
     const kinds = createTaskRegistry(taskStoreRoot(home, next));
     for (const source of next.tasks.sources) {
-      if (source.kind.startsWith("plugin:") && source.from !== undefined) continue;
+      if (
+        source.kind.startsWith("plugin:") &&
+        (source.from !== undefined || next.version >= PROJECT_SETTINGS_RECORD_VERSION)
+      )
+        continue;
       try {
         await kinds.create(source.kind, {
           options: source.options,

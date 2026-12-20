@@ -404,6 +404,52 @@ describe("t42 resume after an unknown outcome", () => {
     expect((await run.state()).engineSession).toEqual(before.engineSession);
   });
 
+  test("s8rk_skip_after_unknown_looks_the_session_up_first", async () => {
+    // As a resume: a person's skip of a step whose session may still run clears it only once it is looked up.
+    const spec = parsePipeline(
+      [
+        "name: eng",
+        "nodes:",
+        "  - { slug: review, kind: agent, engine: reviewer, prompt: review }",
+        "  - { slug: ship, kind: agent, prompt: ship }",
+        "edges:",
+        "  - { from: review, to: ship }",
+        "",
+      ].join("\n"),
+    );
+    const adapter = new ScriptedSessionAdapter();
+    const { run } = await host(adapter, { engine: MCP, spec }).start("task");
+    await started(run);
+    adapter.failWait = undefined;
+    adapter.finish(adapter.only().id, { state: "lost", reason: "holder_gone" });
+    await until(async () => (await run.state()).status === "paused");
+    const before = await run.state();
+    const why = "done by hand";
+    // A kodel that cannot look sessions up refuses, and writes nothing (fail closed).
+    const blind = await host(undefined, { engine: HUMAN, spec })
+      .open(run.runId)
+      .skip("review", why);
+    expect(blind.ok).toBe(false);
+    if (!blind.ok) expect(blind.error.message).toContain("cannot look its session");
+    expect((await run.state()).engineSession).toEqual(before.engineSession);
+    // Still running (its child is alive): refused.
+    const session = adapter.only();
+    session.status = { state: "exited", exitCode: 0, childAlive: true };
+    const person = host(adapter, { engine: HUMAN, spec }).open(run.runId);
+    const refused = await person.skip("review", why);
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.error.message).toContain("kodel agent stop");
+    expect((await person.state()).nodes.review?.status).not.toBe("skipped");
+    // Over: cleared, and the step is skipped.
+    session.status = { state: "exited", exitCode: 0 };
+    const skipped = await person.skip("review", why);
+    expect(skipped.ok).toBe(true);
+    const after = await person.state();
+    expect(after.engineSession).toBeUndefined();
+    expect(after.nodes.review?.status).toBe("skipped");
+    expect(adapter.starts).toBe(1);
+  });
+
   test("t42_accept_refused_on_unknown_pause", async () => {
     const adapter = new ScriptedSessionAdapter();
     const { run } = await unknownRun(adapter);

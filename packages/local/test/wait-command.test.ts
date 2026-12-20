@@ -170,7 +170,7 @@ describe("t47 the wait command and what is kept of an answer", () => {
     // The person sends it back, the step is done again: the second gate says the same.
     const run = await host.open(runId);
     if (!run) throw new Error("no run");
-    const decided = await run.decideHuman("ask", "rejected", "once more");
+    const decided = await run.decideHuman({ node: "ask", attempt: 1 }, "rejected", "once more");
     expect(decided.ok).toBe(true);
     ok(await service.completeStep({ run_id: runId, node_slug: "work", attempt: 2 }));
     const second = ok(await service.nextStep({ run_id: runId }));

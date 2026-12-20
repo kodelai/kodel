@@ -29,6 +29,7 @@ export const RUN_METHODS = [
   "host.run.apply",
   "host.run.exec",
   "host.run.push",
+  "host.run.fetchBase",
 ] as const;
 export type RunMethod = (typeof RUN_METHODS)[number];
 
@@ -60,6 +61,8 @@ export interface RunRepoInfo {
   base?: string;
   /** `HEAD` of the working copy when the call was bound. */
   head?: string;
+  /** The url of its `origin` remote, without a credential: which repository of a code host it is. */
+  remote?: string;
 }
 
 /** What `ctx.run` holds besides its methods. */
@@ -99,6 +102,7 @@ const SCHEMAS = {
     })
     .strict(),
   "host.run.push": z.object({ repo }).strict(),
+  "host.run.fetchBase": z.object({ repo }).strict(),
 } as const;
 
 export type RunParams = { [M in RunMethod]: z.infer<(typeof SCHEMAS)[M]> };
@@ -658,6 +662,7 @@ const POSITIONAL: Record<RunMethod, readonly string[]> = {
   "host.run.apply": ["patch"],
   "host.run.exec": ["command"],
   "host.run.push": [],
+  "host.run.fetchBase": [],
 };
 
 /** The options of each method a plugin may pass besides `signal` (which stays in the process) and `repo`. */
@@ -670,6 +675,7 @@ const OPTIONS: Record<RunMethod, readonly string[]> = {
   "host.run.apply": [],
   "host.run.exec": ["timeout_s"],
   "host.run.push": [],
+  "host.run.fetchBase": [],
 };
 
 /**

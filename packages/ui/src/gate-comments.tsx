@@ -107,8 +107,11 @@ export function GateDecisionPanel(props: {
   onAdd?: (text: string) => void;
   /** Ends every id of the panel, where several can be open on one page (the cards of a conversation). */
   idSuffix?: string;
+  /** Checks outdated at the gate (TASK-S8RK): an Approve asks for a reason next. */
+  outdated?: number;
 }) {
   const { decision, comments } = props;
+  const outdated = decision === "approve" ? (props.outdated ?? 0) : 0;
   const id = gateIds(props.idSuffix);
   const field = useRef<HTMLTextAreaElement>(null);
   useEffect(() => field.current?.focus(), []);
@@ -203,6 +206,12 @@ export function GateDecisionPanel(props: {
           if (e.key === "Escape") props.onCancel();
         }}
       />
+      {outdated > 0 ? (
+        <div class="tf-pin-why" id={id("tf-gate-confirm-outdated")}>
+          {outdated === 1 ? "1 check is" : `${outdated} checks are`} outdated: you give a reason
+          next.
+        </div>
+      ) : null}
       <div class="tf-pin-acts">
         <span class="tf-pin-sure">Are you sure?</span>
         <button

@@ -234,10 +234,16 @@ const fails =
           reason,
         }
       : answer(effect);
-const approve = (node: string): RunEvent => ({ type: "human_decided", node, decision: "approved" });
+const approve = (node: string): RunEvent => ({
+  type: "human_decided",
+  node,
+  attempt: 1,
+  decision: "approved",
+});
 const reject = (node: string, reason: string): RunEvent => ({
   type: "human_decided",
   node,
+  attempt: 1,
   decision: "rejected",
   reason,
 });
@@ -2653,6 +2659,7 @@ function simulate(
         send({
           type: "human_decided",
           node: effect.node,
+          attempt: 1,
           decision: random() < 0.6 ? "approved" : "rejected",
           reason: "x",
         });

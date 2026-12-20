@@ -5,5 +5,6 @@ export * from "./client";
 export * from "./gateway";
 export * from "./plugin";
 export * from "./plugin-auth";
+export * from "./records";
 export * from "./source";
 export * from "./store";

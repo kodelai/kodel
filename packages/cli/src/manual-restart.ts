@@ -1,6 +1,6 @@
 /**
  * The restart of a run's agent by a person (task ZDXQ): the page's Restart agent button on a run whose background
- * agent ended outside a wait. It takes the start lock (a restart and a start, a resume or a stop of the same agent
+ * agent ended outside a wait, or that the person (or a manager, for them) stopped while the run works a step. It takes the start lock (a restart and a start, a resume or a stop of the same agent
  * never run together), reads the run and the records again inside it, asks the launcher's preflight about the
  * run's own engine (so a refusal, an engine too old or not signed in, comes back in its words) and starts the agent
  * again under the name of its latest record, in a new conversation that is told to go on with the run. The run is
@@ -140,9 +140,11 @@ async function restartLocked(
     return refuse("alive", `${latest.name} is ${latest.label}`);
   }
   // The daemon's own rule: only an agent that ended outside a wait. One that ended at a wait is resumed after the
-  // person's decision, and one the person stopped stays stopped.
+  // person's decision. One the person stopped, or a manager with `stop_agent` stopped for them, stays stopped for the
+  // daemon, but this is the person asking: it starts again on the run's current step (F8 of the GitHub e2e: nothing
+  // else brought it back).
   const gone = agentExitedOf(runId, await run.journal(), latest);
-  if (gone === undefined) {
+  if (gone === undefined && latest.stopped !== true) {
     return refuse(
       "not_gone",
       `${latest.name} is ${latest.label}, and did not end outside a wait: nothing to restart`,
