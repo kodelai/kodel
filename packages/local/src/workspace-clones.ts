@@ -17,6 +17,7 @@ import type {
   SandboxMode,
   SetupSandbox,
   WorkspaceRecord,
+  WorkspaceSetupStage,
   WorkspaceUser,
 } from "@kodel-ai/pipeline-core";
 import { runCommand } from "./command";
@@ -184,6 +185,7 @@ export interface NewCloneWorkspace {
   template?: string;
   setup_pinned?: SetupSandbox;
   setup_mode?: SandboxMode;
+  setup?: WorkspaceSetupStage[];
   /** Leaves the record `preparing` after the checkout: `post_setup` comes next and says when it is ready. */
   stayPreparing?: boolean;
   /** Checks out the files of each clone, in the workspace's sandbox; the node never writes them itself. */
@@ -242,6 +244,7 @@ export async function makeCloneWorkspace(input: NewCloneWorkspace): Promise<Work
     ...(input.template === undefined ? {} : { template: input.template }),
     ...(input.setup_pinned === undefined ? {} : { setup_pinned: input.setup_pinned }),
     ...(input.setup_mode === undefined ? {} : { setup_mode: input.setup_mode }),
+    ...(input.setup === undefined ? {} : { setup: input.setup }),
     isolation: "clone",
     status: "preparing",
     repos: made,

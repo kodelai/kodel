@@ -237,6 +237,36 @@ describe("starting and finding runs", () => {
     expect((await h.store.listRuns()).length).toBe(1);
   });
 
+  test("t8k3t_workspace_prepared_outside_the_start_lock_and_a_second_start_waits", async () => {
+    // A workspace whose preparation is slow (a pull, a setup's commands): the start lock is not held meanwhile, so
+    // another task starts at once; a second start of the same task waits for the first and gets its run.
+    const prepared: string[] = [];
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const h = host(COMMANDS, {
+      workdirs: {
+        prepare: async ({ runId }: { runId: string }) => {
+          prepared.push(runId);
+          if (prepared.length === 1) await gate;
+          return { path: dir, created: false };
+        },
+        verify: async () => {},
+        discard: async () => {},
+      },
+    });
+    const slow = h.start("t");
+    const again = h.start("t");
+    // Another task is not held up by the preparation.
+    const other = await h.start("u");
+    expect(other.reused).toBe(false);
+    release();
+    const [a, b] = await Promise.all([slow, again]);
+    expect(b.run.runId).toBe(a.run.runId);
+    expect((await h.store.listRuns()).length).toBe(2);
+  });
+
   const DIFF_SPEC = parsePipeline(
     [
       "name: snap",
