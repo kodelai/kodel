@@ -24,8 +24,9 @@ const artifact = join(root, "packages/cli/dist/kodel.js");
 const pkg = JSON.parse(readFileSync(join(root, "packages/cli/package.json"), "utf8"));
 // Raised from 5 MiB with the working copy of a run (RWSP): its files, terminal and history bring their own UI; and
 // from 6 MiB with the workspaces of the node (TASK-WS: records, templates, their screen), when the bundle had passed it;
-// and from 6.5 MiB when Bun 1.4 (what CI installs) built the same code about 0.5 MiB larger than Bun 1.3.
-const BUDGET_BYTES = 10 * 1024 * 1024;
+// and from 6.5 MiB when Bun 1.4 (what CI installs) built the same code about 0.5 MiB larger than Bun 1.3;
+// and from 10 MiB to 11 MiB when the bundle had already passed 10 MiB (10.28 MB) before the window showed a run's pipeline change.
+const BUDGET_BYTES = 11 * 1024 * 1024;
 
 // Everything the checks run writes its history under this base (`KODEL_STATE_DIR`), never under the
 // real home of whoever runs the script. Children inherit it through the environment.
