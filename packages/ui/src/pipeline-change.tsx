@@ -161,8 +161,8 @@ function Decide(props: {
 
 /** The one line on the run that says a change of its pipeline waits. */
 export function PipelineChangePin(props: {
-  /** The run's project; none on the page of a single project, where the client knows it. */
-  project?: string;
+  /** The run's project; the client's open project when absent. */
+  project?: string | undefined;
   /** Opens the change where the screen has room for it; by default in a panel beside the run. */
   onOpen?: () => void;
   runId: string;
@@ -230,7 +230,8 @@ export function PipelineChangePin(props: {
 
 /** The change in the panel beside the run: what it says and changes, as a diff, with the decision under it. */
 export function PipelineChangePanel(props: {
-  project?: string;
+  /** The run's project; the client's open project when absent. */
+  project?: string | undefined;
   runId: string;
   canDecide: boolean;
   notify: (text: string, ok: boolean) => void;

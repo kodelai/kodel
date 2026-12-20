@@ -1298,7 +1298,12 @@ export function RunScreen(props: {
         <>
           <Lead s={session} d={detail} picked={picked} />
           {changeWaits && showChange ? (
-            <PipelineChangePanel runId={id} canDecide={me.canDecide} notify={props.notify} />
+            <PipelineChangePanel
+              project={props.project}
+              runId={id}
+              canDecide={me.canDecide}
+              notify={props.notify}
+            />
           ) : null}
 
           <RunPluginSections
@@ -1513,6 +1518,7 @@ export function RunScreen(props: {
       {!chosen && changeWaits ? (
         <div class="actionbar">
           <PipelineChangePin
+            project={props.project}
             runId={id}
             prompt={session?.prompt}
             canDecide={me.canDecide}
