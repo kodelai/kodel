@@ -7,7 +7,7 @@
  * What the agent passes is ids, enums and names only: no free text, no titles, no labels, no actions. Every string a
  * card shows comes from the snapshot, which the server builds from the node's own reads, redacted.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { PROJECT_ID_PATTERN } from "./node/project-id";
 import { UUID_PATTERN } from "./project";
 import { RUN_ID_PATTERN } from "./run-id";
@@ -60,8 +60,10 @@ export const INBOX_KINDS = [
   "worker_gone",
   "worker_stalled",
   "worker_not_moving",
+  "worker_outdated",
   "unreadable",
   "settings_proposal",
+  "intervention",
 ] as const;
 
 /** The id of a plugin an agent proposed (`manager_propose_plugin`, TASK-YX58). */

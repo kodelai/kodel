@@ -13,7 +13,7 @@
  * Left out on purpose, with why: the pause of a queue (an action with who and when), `storage` and `project_id` (they
  * move the history), `engines`, `serve.start`, `mcp` and `commands` (structured blocks edited in the file).
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import {
   AGENT_LIMIT_MAX,
   DEFAULT_AGENT_LIMITS,
@@ -69,6 +69,8 @@ export type SettingControl =
   | { kind: "number"; min?: number; max?: number; empty?: string }
   | { kind: "text"; multiline?: boolean; empty?: string }
   | { kind: "stored" }
+  /** A list of folders of the node's machine, absolute or under `~/` (TASK-8K3T: the sandbox's shared folders). */
+  | { kind: "paths"; empty?: string }
   /** A button to a section of the settings (of the line's project, or of the node), with what the person does there. */
   | { kind: "plate"; opens: string; label: string; note?: string };
 
@@ -681,6 +683,19 @@ const nodeSecrets: SettingDef[] = [
   },
 ];
 
+/** Folders of the node's machine, as the registry takes them: absolute or under `~/`, no control character. */
+const folders = z
+  .array(
+    z
+      .string()
+      .min(1)
+      .max(4096)
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is refused
+      .refine((p) => !/[\u0000-\u001f\u007f]/.test(p), "has a control character in it")
+      .refine((p) => p.startsWith("/") || p.startsWith("~/"), "must be absolute or start with ~/"),
+  )
+  .max(64);
+
 /** The node's registry (`projects.yaml`). */
 const registry: SettingDef[] = [
   {
@@ -717,6 +732,57 @@ const registry: SettingDef[] = [
     kind: "value",
     control: { kind: "text" },
     topics: ["sandbox"],
+  },
+  {
+    id: "node.sandbox.read_paths",
+    scope: "node",
+    section: "sandbox",
+    store: "registry",
+    path: ["executor", "sandbox", "read_paths"],
+    schema: folders,
+    optional: true,
+    label: "Shared folders: read",
+    help: "Folders of this machine every sandboxed agent may read: a toolchain outside the system's folders.",
+    warning: "Every agent of every project on this node may read these folders.",
+    widens: true,
+    effect: "next_agent",
+    kind: "value",
+    control: { kind: "paths", empty: "No folder" },
+    topics: ["sandbox", "isolation"],
+  },
+  {
+    id: "node.sandbox.write_paths",
+    scope: "node",
+    section: "sandbox",
+    store: "registry",
+    path: ["executor", "sandbox", "write_paths"],
+    schema: folders,
+    optional: true,
+    label: "Shared folders: read and write",
+    help: "Folders every sandboxed agent may read and write: a cache shared by all of them. Never your home folder.",
+    warning: "Every agent of every project on this node may change what is in these folders.",
+    widens: true,
+    effect: "next_agent",
+    kind: "value",
+    control: { kind: "paths", empty: "No folder" },
+    topics: ["sandbox", "isolation"],
+  },
+  {
+    id: "node.sandbox.workspace_paths",
+    scope: "node",
+    section: "sandbox",
+    store: "registry",
+    path: ["executor", "sandbox", "workspace_paths"],
+    schema: folders,
+    optional: true,
+    label: "Shared folders: for workspaces",
+    help: "Folders inside which a workspace setup may open folders of its own to its workspaces (volumes).",
+    warning: "A workspace setup may open any folder inside these to its agents.",
+    widens: true,
+    effect: "next_agent",
+    kind: "value",
+    control: { kind: "paths", empty: "No folder" },
+    topics: ["sandbox", "isolation"],
   },
   {
     id: "node.agents.max",

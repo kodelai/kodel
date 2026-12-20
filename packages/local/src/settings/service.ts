@@ -86,6 +86,11 @@ export interface SettingsServiceDeps {
   ): Promise<{ valid: readonly string[] | "any"; listed: readonly string[] } | undefined>;
   /** A live hint for a line (whether Docker answers). */
   hint?(check: SettingCheck): Promise<{ ok: boolean; text: string } | undefined>;
+  /**
+   * Values of a setting the node does not allow now, and why (TASK-8K3T: a sandbox mode the person took off
+   * `executor.sandbox.available` on the node's machine): shown locked, and a change to one is refused.
+   */
+  unavailable?(id: string): Promise<{ values: readonly unknown[]; why: string } | undefined>;
   /** After stores were written: the node reads what changed again (its redaction after a credential). */
   changed?(stores: readonly SettingStore[], ctx: StoreContext): Promise<void>;
 }
@@ -381,6 +386,8 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
               });
       const check = def.check === undefined ? undefined : await deps.hint?.(def.check);
       if (check !== undefined) view.hint = check;
+      const locked = await deps.unavailable?.(item.id);
+      if (locked !== undefined && locked.values.length > 0) view.unavailable = locked;
       views.push(view);
     }
     return views;
@@ -467,6 +474,14 @@ export function createSettingsService(deps: SettingsServiceDeps): SettingsServic
         throw new KodelError("SETTINGS_INVALID", `${change.item.def.label}: ${checked.problem}`);
       return { ...change, to: absent(checked.value) };
     });
+    // A value the node does not allow now (a sandbox mode taken off `available`) is refused, whatever asks for it.
+    for (const change of changes) {
+      const locked = await deps.unavailable?.(change.item.id);
+      const to = nullable(change.to);
+      if (locked !== undefined && locked.values.some((v) => sameValue(v, to))) {
+        throw new KodelError("SETTINGS_INVALID", `${change.item.def.label}: ${locked.why}`);
+      }
+    }
     for (const s of stored) {
       if (s.action !== "set") continue;
       if (s.value === undefined || s.value === "") {

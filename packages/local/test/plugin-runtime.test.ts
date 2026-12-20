@@ -12,7 +12,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type { KodelError } from "@kodel-ai/pipeline-core";
 import type { PluginPermissions } from "@kodel-ai/pipeline-core/plugins";
 import { PluginProcessPool } from "../src/plugins/pool";
@@ -500,7 +500,6 @@ describe("plugin api 2: in the node's sandbox", () => {
       stateBase: state,
       homeDir: home,
       backend: disk.ok ? disk : (undefined as never),
-      readPaths: [dirname(dirname((NODE as NodeInfo).path))],
     });
     const p = make({ dir, sandbox, tools: ["look"] });
     await p.start();

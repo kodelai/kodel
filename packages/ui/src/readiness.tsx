@@ -5,6 +5,7 @@
  * agents work in trusted, and whether it can start an agent in each project. One compact row a thing, with what to
  * do about it on the node's machine. It only reads, so a remote node answers it too.
  */
+
 import type { ReadinessGroup, ReadinessItem, ReadinessState } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { useClient, usePlatform } from "./context";
@@ -12,6 +13,7 @@ import { ManagerSettingsSection } from "./manager-settings";
 import { McpAccessSection } from "./mcp-access";
 import { NodeSettingsSection } from "./node-settings";
 import { NodeUpdateSection } from "./node-update";
+import { NodePluginsSection } from "./plugin-settings";
 import {
   checkingText,
   GaveUp,
@@ -23,6 +25,7 @@ import {
   slotsOf,
   slotsSummary,
 } from "./readiness-model";
+import { SandboxSection } from "./sandbox-settings";
 import { SettingsForm } from "./settings-form";
 import { SectionHead, SettingsFrame } from "./settings-frame";
 import { CATALOG_SECTIONS, NODE_SECTIONS, type NodeSection, nodeSection } from "./settings-menu";
@@ -49,6 +52,8 @@ const SAID: Record<ReadinessState, string> = {
 export function ReadinessScreen(props: { section?: string; project?: string; projects: string[] }) {
   const platform = usePlatform();
   const section: NodeSection = nodeSection(props.section, platform.nodeSettings !== undefined);
+  // The project a connector's "Plugin" opens its panel in: only the one at hand, never one picked for the person.
+  const plugins = props.project;
   return (
     <SettingsFrame
       scope="node"
@@ -59,7 +64,8 @@ export function ReadinessScreen(props: { section?: string; project?: string; pro
       <div id="ws-readiness" data-section={section}>
         {section === "readiness" ? <ReadinessSection /> : null}
         {section === "proposals" ? <ProposalsSection /> : null}
-        {Object.hasOwn(CATALOG_SECTIONS, section) ? (
+        {section === "sandbox" ? <SandboxSection /> : null}
+        {Object.hasOwn(CATALOG_SECTIONS, section) && section !== "sandbox" ? (
           <SettingsForm
             scope="node"
             section={section}
@@ -68,10 +74,16 @@ export function ReadinessScreen(props: { section?: string; project?: string; pro
           />
         ) : null}
         {section === "github" ? <NodeSettingsSection part="github" /> : null}
+        {section === "plugins" ? <NodePluginsSection /> : null}
         {section === "folder" ? <NodeSettingsSection part="folder" /> : null}
         {section === "devices" ? <PairDevice /> : null}
         {section === "mcp" ? <McpAccessSection /> : null}
-        {section === "connectors" ? <NodeSettingsSection part="connectors" /> : null}
+        {section === "connectors" ? (
+          <NodeSettingsSection
+            part="connectors"
+            {...(plugins === undefined ? {} : { project: plugins })}
+          />
+        ) : null}
         {section === "manager" ? <ManagerSettingsSection /> : null}
         {section === "voice" ? <VoiceSettingsSection /> : null}
         {section === "kodel" ? <NodeUpdateSection /> : null}

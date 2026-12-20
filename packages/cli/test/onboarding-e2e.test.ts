@@ -216,7 +216,7 @@ describe("onboard the desktop's first steps against a real node", () => {
           },
           agents: { max_open: 2, max_parallel: 8 },
           pipelines: { store: "home", chosen: false },
-          serve: {},
+          serve: { hash: expect.any(String) },
           sync: { enabled: false, interval_s: 60 },
         },
       ]);

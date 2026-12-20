@@ -18,6 +18,7 @@ import {
 } from "@kodel-ai/pipeline-core";
 import { MemoryTaskAdapter } from "../../testkit/src";
 import { BUNDLED_GITHUB_ENTRY, PluginStore, pluginTracker, serveTasksOf } from "../src";
+import { ensureProjectIdentity } from "../src/project-identity";
 import { ProjectSecrets } from "../src/project-secrets";
 import { type FakeGitHub, setIssueField, startFakeGitHub } from "./helpers/fake-github";
 import { describe26 } from "./helpers/node26";
@@ -30,7 +31,7 @@ let root: string;
 let store: PluginStore;
 const o = () => ({ signal: new AbortController().signal });
 
-beforeAll(() => {
+beforeAll(async () => {
   fake = startFakeGitHub();
   base = mkdtempSync(join(tmpdir(), "kodel-nxkz-state-"));
   root = mkdtempSync(join(tmpdir(), "kodel-nxkz-root-"));
@@ -39,6 +40,8 @@ beforeAll(() => {
   execFileSync("git", ["remote", "add", "origin", "https://github.com/acme/app.git"], {
     cwd: root,
   });
+  // The node knows the project, as `project add` makes it: its origin is recorded then.
+  await ensureProjectIdentity(root, { ...process.env, KODEL_STATE_DIR: base });
   store = new PluginStore(base);
 });
 afterAll(() => {

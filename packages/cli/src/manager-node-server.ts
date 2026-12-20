@@ -63,7 +63,7 @@ import {
   toolsFor,
 } from "@kodel-ai/pipeline-core/mcp";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { z } from "zod";
+import { z } from "zod/v3";
 import {
   connectorInstructions,
   registerConnectorTools,
@@ -105,6 +105,8 @@ export interface ManagerNodeDeps {
   hostFor(project: NodeProjectRef): Promise<ManagerHost>;
   /** The task service of one project, as its own manager server has it; nothing when its tasks are off. */
   tasksFor?(project: NodeProjectRef): Promise<TaskService | undefined>;
+  /** A task tool wrote a project's task: the node's next inbox reads its tracker again. */
+  tasksChanged?(project: NodeProjectRef): void;
   /** The one place that says what the manager may do in a project. */
   rights: RightsCheck;
   /** Why this server must serve nothing now (its holder is gone, no session is found); nothing when it may. */
@@ -595,7 +597,11 @@ async function callTaskTool(
       MANAGER_NODE_TOOL_NAMES,
       service.sources.map((source) => source.name),
     );
-    return invokeTaskTool(service, tools, name, input);
+    const answer = await invokeTaskTool(service, tools, name, input);
+    if (answer.ok && tools.find((tool) => tool.name === name)?.readOnly === false) {
+      deps.tasksChanged?.(project);
+    }
+    return answer;
   };
   if (named === undefined && TASK_FAN_OUT.has(name) && projects.length > 1) {
     const by: Record<string, ToolResult> = {};

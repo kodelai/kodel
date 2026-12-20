@@ -13,14 +13,19 @@ import {
   connectorPlace,
   connectorStatuses,
   grantConnector,
+  inspectToolsPlugin,
   LocalConnectorSource,
   NodeSecrets,
+  pluginConfigHash,
   pluginPool,
   readRegistry,
+  recordConnectors,
+  recordNamed,
   revokeConnector,
   secretNameProblem,
   servedTools,
   setManagerConnectorGrant,
+  writeMigration,
 } from "@kodel-ai/local";
 import {
   type CatalogEntry,
@@ -34,8 +39,39 @@ import {
   type ToolsDiff,
   toolSourceKindOf,
 } from "@kodel-ai/pipeline-core";
-import type { TrustVia } from "@kodel-ai/pipeline-core/plugins";
+import {
+  networkHosts,
+  type PermissionLine,
+  permissionLines,
+  type TrustVia,
+} from "@kodel-ai/pipeline-core/plugins";
+import { z } from "zod/v3";
 import type { AdminResult } from "./admin";
+
+/**
+ * What `POST /v1/node/connectors` takes: an entry as written, or a plugin kodel ships by its name (`{id: "github",
+ * plugin: "builtin:github"}`), as `kodel connector add <id> --plugin builtin:<name>` (F38). Only a bundled plugin is
+ * named this way: its code comes with kodel, so nothing on the node's disk is pointed at from afar.
+ */
+export const connectorPutBody = z.union([
+  z.object({ id: z.string().min(1).max(64), entry: z.record(z.unknown()) }).strict(),
+  z
+    .object({
+      id: z.string().min(1).max(64),
+      plugin: z.string().regex(/^builtin:[a-z0-9-]{1,64}$/),
+      title: z.string().min(1).max(200).optional(),
+    })
+    .strict(),
+]);
+
+/** The entry a put names: the one written, or that of `kodel connector add <id> --plugin builtin:<name>`. */
+export const entryOfPutBody = (body: z.infer<typeof connectorPutBody>): Record<string, unknown> =>
+  "entry" in body
+    ? body.entry
+    : {
+        ...(body.title === undefined ? {} : { title: body.title }),
+        transport: { kind: "plugin", from: body.plugin },
+      };
 
 /** A connector of the node's catalog as the window shows it: its entry (secrets by name only) and its approval. */
 export interface NodeConnectorView {
@@ -56,6 +92,8 @@ export interface NodeConnectorView {
   config: string;
   /** The grant to the node's manager sessions: masks, or `all`; absent when it has none. */
   manager?: string[] | "all";
+  /** The tools of a plugin's one record (TASK-Y5R7): trusted and turned on in its panel, never approved here. */
+  plugin?: string;
 }
 
 /** What `probe` found: the tools as the server lists them now, against the last approval. */
@@ -65,6 +103,8 @@ export interface ConnectorProbeView {
   /** The hash the window sends back with the approval: what the person saw. */
   tools_hash: string;
   diff?: ToolsDiff;
+  /** A plugin's: where it talks, and with api 2 what else it may do, as `kodel connector approve` shows them. */
+  plugin?: { talks_to: string[]; permissions?: PermissionLine[] };
 }
 
 export interface NodeSecretView {
@@ -100,12 +140,18 @@ export interface NodeConnectors {
   ): Promise<AdminResult<{ connector: NodeConnectorView }>>;
   /** The connectors as one project sees them: each with its facts there, its grant included. */
   ofProject(project: string): Promise<AdminResult<{ connectors: ConnectorInfo[] }>>;
+  /** `by`: who grants it, as a plugin's record names them (`local`, `device <id>`). */
   grant(
     project: string,
     id: string,
     tools?: string[],
+    by?: string,
   ): Promise<AdminResult<{ connectors: ConnectorInfo[] }>>;
-  revoke(project: string, id: string): Promise<AdminResult<{ connectors: ConnectorInfo[] }>>;
+  revoke(
+    project: string,
+    id: string,
+    by?: string,
+  ): Promise<AdminResult<{ connectors: ConnectorInfo[] }>>;
 }
 
 export interface NodeConnectorsOptions {
@@ -145,6 +191,17 @@ export const toolsHash = (tools: readonly ConnectorTool[]): string =>
 const byOf = (via: TrustVia): string => (via.kind === "device" ? `device ${via.device}` : via.kind);
 
 export function nodeConnectors(o: NodeConnectorsOptions): NodeConnectors {
+  /**
+   * A person's change of a connector moves the plugins of an older kodel into their records first (TASK-Y5R7), so a
+   * name a record took in is the record's. One that takes access away goes on when the move fails.
+   */
+  const moved = async (reducing: boolean) => {
+    try {
+      await writeMigration(o.base, { by: "local" });
+    } catch (error) {
+      if (!reducing) throw error;
+    }
+  };
   const store = new ConnectorStore(o.base);
   const nodeSecrets = new NodeSecrets(o.base);
   // The node's own: its secrets only, granted nothing; a probe needs no grant.
@@ -218,8 +275,25 @@ export function nodeConnectors(o: NodeConnectorsOptions): NodeConnectors {
     if (at === undefined) return undefined;
     const tools = await at.source.probe(id, at.scope, timeout());
     const before = await store.readApproval(id).catch(() => undefined);
+    const t = entry.transport;
+    // One reading of a plugin gives both the hash an approval pins and what the person is shown of its code.
+    const inspected = t.kind === "plugin" ? await inspectToolsPlugin(id, t, store.base) : undefined;
+    const manifest = inspected?.manifest;
     return {
-      config: await store.configHash(id, entry),
+      config:
+        inspected === undefined
+          ? await store.configHash(id, entry)
+          : pluginConfigHash(entry, inspected),
+      ...(manifest === undefined
+        ? {}
+        : {
+            plugin: {
+              talks_to: networkHosts(manifest),
+              ...(manifest.permissions === undefined
+                ? {}
+                : { permissions: permissionLines(manifest) }),
+            },
+          }),
       tools: tools.map((t) => {
         const problem = servedToolNameProblem(toolSourceKindOf(entry.transport.kind), id, t.name);
         return problem === undefined ? t : { ...t, problem };
@@ -260,10 +334,27 @@ export function nodeConnectors(o: NodeConnectorsOptions): NodeConnectors {
         const connectors: NodeConnectorView[] = [];
         for (const [id, entry] of Object.entries(catalog.connectors))
           connectors.push(await viewOf(id, entry));
+        const managers = (await readRegistry(o.base).catch(() => undefined))?.manager?.connectors;
+        for (const [name, record] of await recordConnectors(o.base)) {
+          if (catalog.connectors[name] !== undefined) continue;
+          const grant = managers?.[name];
+          connectors.push({
+            id: name,
+            entry: {
+              ...(record.connector?.title === undefined ? {} : { title: record.connector.title }),
+              transport: { kind: "plugin", from: record.source.from },
+            } as CatalogEntry,
+            secrets: [],
+            config: "",
+            plugin: record.plugin,
+            ...(grant === undefined ? {} : { manager: grant.tools ?? "all" }),
+          });
+        }
         return { ok: true, connectors };
       }),
     put: (id, entry) =>
       guarded(async () => {
+        await moved(false);
         await store.put(id, entry);
         // A changed entry is no longer the one approved: what runs of it stops (part 4).
         await pluginPool.close(id, undefined, { revoked: true });
@@ -271,6 +362,7 @@ export function nodeConnectors(o: NodeConnectorsOptions): NodeConnectors {
       }),
     remove: (id) =>
       guarded(async () => {
+        await moved(true);
         const removed = await store.remove(id);
         await pluginPool.close(id, undefined, { revoked: true });
         return { ok: true, removed };
@@ -282,6 +374,7 @@ export function nodeConnectors(o: NodeConnectorsOptions): NodeConnectors {
       }),
     approve: (id, shown, caller, project) =>
       guarded(async () => {
+        await moved(false);
         // The node lists the tools again: what it records is what the person was shown, or nothing.
         const probe = await probeOf(id, project);
         if (probe === undefined) return unknownProject;
@@ -306,6 +399,7 @@ export function nodeConnectors(o: NodeConnectorsOptions): NodeConnectors {
       }),
     unapprove: (id) =>
       guarded(async () => {
+        await moved(true);
         const removed = await store.unapprove(id);
         // Its processes stop now, with the calls they have; no call starts them again (part 4).
         await pluginPool.close(id, undefined, { revoked: true });
@@ -342,27 +436,48 @@ export function nodeConnectors(o: NodeConnectorsOptions): NodeConnectors {
       }),
     setManager: (id, tools) =>
       guarded(async () => {
-        await one(id);
+        await moved(false);
+        // A plugin's tools go by its record's connector name (TASK-Y5R7): the manager is granted them by it too.
+        const record = await recordNamed(o.base, id);
+        if (record === undefined) await one(id);
         await setManagerConnectorGrant(
           o.base,
           id,
           tools === null ? undefined : tools === undefined || tools.length === 0 ? {} : { tools },
         );
-        return { ok: true, connector: await one(id) };
+        return {
+          ok: true,
+          connector:
+            record === undefined
+              ? await one(id)
+              : {
+                  id,
+                  entry: {
+                    transport: { kind: "plugin", from: record.source.from },
+                  } as CatalogEntry,
+                  secrets: [],
+                  config: "",
+                  ...(tools === null
+                    ? {}
+                    : { manager: tools === undefined || tools.length === 0 ? "all" : tools }),
+                },
+        };
       }),
     ofProject: (project) => guarded(() => ofProject(project)),
-    grant: (project, id, tools) =>
+    grant: (project, id, tools, by) =>
       guarded(async () => {
+        await moved(false);
         const p = await placeOf(project);
         if (p === undefined) return unknownProject;
-        await grantConnector(p, id, tools === undefined || tools.length === 0 ? {} : { tools });
+        await grantConnector(p, id, tools === undefined || tools.length === 0 ? {} : { tools }, by);
         return ofProject(project);
       }),
-    revoke: (project, id) =>
+    revoke: (project, id, by) =>
       guarded(async () => {
+        await moved(true);
         const p = await placeOf(project);
         if (p === undefined) return unknownProject;
-        await revokeConnector(p, id);
+        await revokeConnector(p, id, by);
         // The project's process of it stops now (part 4); the grant is read again at its next call.
         await pluginPool.close(id, project, { revoked: true });
         return ofProject(project);

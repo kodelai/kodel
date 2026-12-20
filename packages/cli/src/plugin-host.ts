@@ -368,7 +368,17 @@ let processOptions: Readonly<Record<string, unknown>> = Object.freeze({});
 let processProject: Readonly<Record<string, unknown>> = Object.freeze({ id: "", repos: [] });
 let processPrefix: string | undefined;
 
-const RUN_METHODS = ["read", "files", "diff", "exec", "write", "apply", "push", "head"] as const;
+const RUN_METHODS = [
+  "read",
+  "files",
+  "diff",
+  "exec",
+  "write",
+  "apply",
+  "push",
+  "head",
+  "fetchBase",
+] as const;
 
 /** The `ctx` of one call: the process's options and project, the call's signal, and what asks the node for it. */
 function contextOf(call: string, wire: unknown, signal: AbortSignal): Record<string, unknown> {
@@ -401,6 +411,8 @@ function contextOf(call: string, wire: unknown, signal: AbortSignal): Record<str
       return n;
     },
     ...(processPrefix === undefined ? {} : { prefix: processPrefix }),
+    // `code.getPr` asked for the review summary as well (`CallOptions.reviews`).
+    ...((wire as { reviews?: unknown } | undefined)?.reviews === true ? { reviews: true } : {}),
   };
   const run = (wire as { run?: Record<string, unknown> } | undefined)?.run;
   if (run && typeof run === "object") {

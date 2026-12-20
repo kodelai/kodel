@@ -227,6 +227,35 @@ describe("redactText: entropy", () => {
     expect(redactText(`secret blob ${blob}`)).toContain("[REDACTED:high-entropy]");
   });
 
+  test("a path of ordinary names with run ids is kept, its dots and slashes included", () => {
+    const path =
+      "/private/tmp/kodel-try/kodel-workspaces/e2e-project/r_0mxrewip3_wecj/CHANGELOG.md";
+    expect(redactText(`Edit ${path}`)).toBe(`Edit ${path}`);
+    const relative = "kodel-workspaces/e2e-project/r_0mxrewip3_wecj/README/notes_2026";
+    expect(redactText(relative)).toBe(relative);
+  });
+
+  test("base64 with slashes and a random name in a path are still removed", () => {
+    const blob = "Zk3Pq9XvT2mW/8nL5aR7cY1b/H4dF6gJ0sQeUiOyVu";
+    expect(redactText(`key ${blob}`)).toBe("key [REDACTED:high-entropy]");
+    const plus = "zk3pq9xvt2mw/8nl5ar7cy1b+H4DF6GJ0SQEUIOYVU";
+    expect(redactText(plus)).toBe("[REDACTED:high-entropy]");
+    const token = "/var/run/Zk3Pq9XvT2mW8nL5aR7cY1bH4dF6gJ0s";
+    expect(redactText(token)).toBe("[REDACTED:high-entropy]");
+  });
+
+  test("a webhook or a key whose random parts lack digits is still removed", () => {
+    const webhook = join(
+      "https://hooks.slack",
+      ".com/services/T04QX7ZKM/B05RJ2WNP/qWzRtYxUvKpLmNbHgFdSaJcE",
+    );
+    const out = redactText(`post to ${webhook}`);
+    expect(out).toContain("[REDACTED:high-entropy]");
+    expect(out).not.toContain("qWzRtYxUvKpLmNbHgFdSaJcE");
+    const awsExample = join("wJalrXUtnFEMI/K7MDENG/", "bPxRfiCYEXAMPLEKEY");
+    expect(redactText(awsExample)).toBe("[REDACTED:high-entropy]");
+  });
+
   test("a long word with low entropy is kept", () => {
     const word = "aaaaaaaaaabbbbbbbbbbccccccccccAAAA1111";
     expect(redactText(word)).toBe(word);

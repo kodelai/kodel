@@ -22,6 +22,7 @@ import type {
   PullRequestPatch,
   RepoRef,
   ReviewDecision,
+  ReviewSummary,
 } from "../../packages/pipeline-core/src/code";
 import type {
   CallOptions,
@@ -59,6 +60,36 @@ const RUN_MARK = /^<!-- kodel:run ([A-Za-z0-9_-]{1,64}) -->/;
 /** How long a read set of issues serves the pages of a list, and how long the fields of an organization are kept. */
 const READ_TTL_MS = 60_000;
 const FIELDS_TTL_MS = 5 * 60_000;
+/** How long the login of the node's sign-in is kept; a sign-in GitHub refuses forgets it at once. */
+const LOGIN_TTL_MS = 60_000;
+/** How long a read shared by several callers may take: no one caller's signal ends it for the others. */
+const SHARED_READ_MS = 60_000;
+/** The pages of one listing asked for at a time: GitHub answers a burst of requests with a secondary rate limit. */
+const PAGES_AT_ONCE = 3;
+
+/** The options of work several callers wait for: its own time limit instead of the first caller's signal. */
+function sharedCall(o: CallOptions): CallOptions {
+  return { ...o, signal: AbortSignal.timeout(SHARED_READ_MS) };
+}
+
+/** `work`, or the caller's own abort as soon as its signal ends: the shared work goes on for the others. */
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
 const ME = "@me";
 const NONE = "@none";
 const READ_ONLY = "GitHub issue fields and types are read only in kodel for now";
@@ -118,6 +149,16 @@ function originOf(url: string): string | undefined {
   }
 }
 
+/** The number of the last page a listing's `link` header names (`<...&page=7>; rel="last"`). */
+function lastPageOf(link: string | null): number | undefined {
+  for (const part of (link ?? "").split(",")) {
+    if (!/;\s*rel="?last"?/.test(part)) continue;
+    const m = /[?&]page=(\d{1,6})(?:[&>])/.exec(part);
+    return m ? Number(m[1]) : undefined;
+  }
+  return undefined;
+}
+
 interface Reply {
   status: number;
   headers: Headers;
@@ -132,6 +173,7 @@ class GitHub {
   api = DEFAULT_API;
   webHost = "github.com";
   private given: string | undefined;
+  private known: { at: number; login: Promise<string> } | undefined;
 
   /** Read the options of a call: the same for every call of a process (a change of them starts a new one). */
   configure(options: unknown): void {
@@ -149,6 +191,7 @@ class GitHub {
     this.api = (o.api_url || process.env.KODEL_GITHUB_API || DEFAULT_API).replace(/\/+$/, "");
     this.webHost = (o.web_host || "github.com").toLowerCase();
     this.given = key;
+    this.known = undefined;
   }
 
   get graphqlUrl(): string {
@@ -228,6 +271,7 @@ class GitHub {
     const said = isRecord(r.body) && typeof r.body.message === "string" ? r.body.message : "";
     const what = `GitHub answered ${r.status} to ${method} ${path.split("?")[0]}${said ? `: ${said}` : ""}`;
     if (r.status === 401) {
+      this.known = undefined;
       return new PluginError(
         `${surface}_AUTH_FAILED`,
         `${what}; the node's GitHub sign-in is not accepted: connect GitHub again`,
@@ -249,28 +293,59 @@ class GitHub {
     return new PluginError(undefined, what);
   }
 
-  /** The login of the node's sign-in (asked at each use, like the token). */
+  /** The login of the node's sign-in, kept a minute: every list with a selection by "me" needs it. */
   async login(surface: Surface, o: CallOptions): Promise<string> {
-    const r = await this.call(surface, "GET", "/user", o);
-    const login = isRecord(r.body) ? str(r.body.login) : undefined;
-    if (!login) throw new PluginError(undefined, "GitHub did not say whose the sign-in is");
-    return login;
+    const now = Date.now();
+    if (this.known !== undefined && now - this.known.at < LOGIN_TTL_MS) {
+      return untilAborted(this.known.login, o.signal);
+    }
+    const shared = sharedCall(o);
+    const asked = (async () => {
+      const r = await this.call(surface, "GET", "/user", shared);
+      const login = isRecord(r.body) ? str(r.body.login) : undefined;
+      if (!login) throw new PluginError(undefined, "GitHub did not say whose the sign-in is");
+      return login;
+    })();
+    const kept = { at: now, login: asked };
+    this.known = kept;
+    // A failed answer is not kept: the next call asks again.
+    asked.catch(() => {
+      if (this.known === kept) this.known = undefined;
+    });
+    return untilAborted(asked, o.signal);
   }
 
-  /** Every item of a listing, page by page (100 each), at most `MAX_PAGES` pages. */
+  /**
+   * Every item of a listing, page by page (100 each), at most `MAX_PAGES` pages. When the first page says which page
+   * is the last (its `link` header), the others are asked for a few at a time; the items are joined in the order of the pages
+   * and end at the first page that is not full, as when they are read one after another.
+   */
   async pages(
     surface: Surface,
     path: string,
     o: CallOptions,
     pick: (body: unknown) => unknown[] = (b) => (Array.isArray(b) ? b : []),
   ): Promise<{ items: unknown[]; truncated: boolean }> {
-    const items: unknown[] = [];
     const join = path.includes("?") ? "&" : "?";
+    const ask = (page: number) =>
+      this.call(surface, "GET", `${path}${join}per_page=100&page=${page}`, o);
+    const first = await ask(1);
+    const got = [pick(first.body)];
+    const last = lastPageOf(first.headers.get("link"));
+    if ((got[0] as unknown[]).length === 100 && last !== undefined && last > 1) {
+      const rest: number[] = [];
+      for (let page = 2; page <= Math.min(last, MAX_PAGES); page += 1) rest.push(page);
+      for (let i = 0; i < rest.length; i += PAGES_AT_ONCE) {
+        const replies = await Promise.all(rest.slice(i, i + PAGES_AT_ONCE).map(ask));
+        got.push(...replies.map((r) => pick(r.body)));
+      }
+    }
+    const items: unknown[] = [];
     for (let page = 1; page <= MAX_PAGES; page += 1) {
-      const r = await this.call(surface, "GET", `${path}${join}per_page=100&page=${page}`, o);
-      const got = pick(r.body);
-      items.push(...got);
-      if (got.length < 100) return { items, truncated: false };
+      let list = got[page - 1];
+      if (list === undefined) list = pick((await ask(page)).body);
+      items.push(...list);
+      if (list.length < 100) return { items, truncated: false };
     }
     return { items, truncated: true };
   }
@@ -542,7 +617,7 @@ class IssueTracker {
       ...(assignee === undefined ? {} : { assignees: [assignee] }),
     });
     const n = (r.body as Json).number as number;
-    this.readCache.clear();
+    this.forgetReads();
     if (input.comment !== undefined) await this.comment(n, input.comment, o);
     if (input.run !== undefined) await this.addRun(n, input.run, [], o);
     const issue = await this.issue(n, o);
@@ -564,6 +639,13 @@ class IssueTracker {
    * while: each page would read them all again otherwise.
    */
   private readCache = new Map<string, { at: number; items: Json[]; truncated: boolean }>();
+  /**
+   * The reads under way: a list of a set that is being read waits for that read instead of starting another (the
+   * board's lists, the inbox and the serve loop of a node often ask at the same moment).
+   */
+  private reading = new Map<string, Promise<{ at: number; items: Json[]; truncated: boolean }>>();
+  /** Counts the writes: a read that started before one is not kept. */
+  private generation = 0;
 
   private async read(
     state: "open" | "closed" | "all",
@@ -574,16 +656,37 @@ class IssueTracker {
     const path = `${this.base()}/issues?state=${state}&sort=created&direction=desc${narrow}`;
     const hit = this.readCache.get(path);
     if (!fresh && hit !== undefined && Date.now() - hit.at < READ_TTL_MS) return hit;
-    const { items, truncated } = await this.gh.pages("TASK", path, o);
-    const issues = items.filter(
-      (i): i is Json => isRecord(i) && i.pull_request === undefined && typeof i.number === "number",
-    );
-    for (const [key, entry] of this.readCache) {
-      if (Date.now() - entry.at >= READ_TTL_MS) this.readCache.delete(key);
-    }
-    const kept = { at: Date.now(), items: issues, truncated };
-    this.readCache.set(path, kept);
-    return kept;
+    const under = this.reading.get(path);
+    if (under !== undefined) return untilAborted(under, o.signal);
+    const generation = this.generation;
+    const shared = sharedCall(o);
+    const reading = (async () => {
+      const { items, truncated } = await this.gh.pages("TASK", path, shared);
+      const issues = items.filter(
+        (i): i is Json =>
+          isRecord(i) && i.pull_request === undefined && typeof i.number === "number",
+      );
+      for (const [key, entry] of this.readCache) {
+        if (Date.now() - entry.at >= READ_TTL_MS) this.readCache.delete(key);
+      }
+      const kept = { at: Date.now(), items: issues, truncated };
+      // A read that a write overtook may hold the issue as it was: it answers its own list, and is not kept.
+      if (generation === this.generation) this.readCache.set(path, kept);
+      return kept;
+    })();
+    this.reading.set(path, reading);
+    const done = () => {
+      if (this.reading.get(path) === reading) this.reading.delete(path);
+    };
+    reading.then(done, done);
+    return untilAborted(reading, o.signal);
+  }
+
+  /** After a write: what was read before it is not served again, and no read under way is shared. */
+  private forgetReads(): void {
+    this.generation += 1;
+    this.readCache.clear();
+    this.reading.clear();
   }
 
   /** What GitHub filters itself (`/issues` takes one value of each): a narrowing only, every condition is checked again. */
@@ -647,8 +750,13 @@ class IssueTracker {
     if (where.length === 0) {
       reads.push(await this.read(open && closed ? "all" : open ? "open" : "closed", "", o, fresh));
     } else {
-      if (open) reads.push(await this.read("open", this.narrowing(where, me), o, fresh));
-      if (closed) reads.push(await this.read("closed", "", o, fresh));
+      // Both sets at once, kept in this order.
+      reads.push(
+        ...(await Promise.all([
+          ...(open ? [this.read("open", this.narrowing(where, me), o, fresh)] : []),
+          ...(closed ? [this.read("closed", "", o, fresh)] : []),
+        ])),
+      );
     }
     const truncated = reads.some((r) => r.truncated);
     // The issues first, then what their fields mean (kept a while): a list with no selection needs it only to order
@@ -911,7 +1019,7 @@ class IssueTracker {
     if (Object.keys(change).length > 0) {
       await this.gh.call("TASK", "PATCH", `${this.base()}/issues/${n}`, o, change);
       // What kodel changed is listed at once, not after the read set of a list has aged.
-      this.readCache.clear();
+      this.forgetReads();
     }
     if (patch.comment !== undefined) await this.comment(n, patch.comment, o);
     if (patch.add_run !== undefined) {
@@ -1300,21 +1408,62 @@ class CodeHost {
     );
     if (r.status === 404) return undefined;
     const pr = this.pr(r.body as Json);
-    const review = await this.review(repo, number, r.body as Json, o).catch(() => undefined);
-    if (review !== undefined) pr.review = review;
+    // The summary is asked for by the run's card only (`o.reviews`): the threads cost a GraphQL query, which a merge,
+    // a push or a watch of merges does not wait for. They change only while the pull request is open.
+    const summarize = o.reviews === true;
+    const [review, threads] = await Promise.all([
+      this.review(repo, number, r.body as Json, o).catch(() => undefined),
+      summarize && pr.state === "open"
+        ? this.threads(repo, number, o).catch(() => undefined)
+        : Promise.resolve(undefined),
+    ]);
+    if (review?.decision !== undefined) pr.review = review.decision;
+    if (!summarize) return pr;
+    const summary: ReviewSummary = { ...threads };
+    if (review !== undefined && review.asking.length > 0)
+      summary.changes_requested_by = review.asking;
+    if (Object.keys(summary).length > 0 && pr.url !== "") {
+      summary.url = `${pr.url}/files`;
+      pr.reviews = summary;
+    }
     return pr;
+  }
+
+  /** How many review threads of a pull request are resolved, from GraphQL (REST does not say), of up to 100. */
+  private async threads(
+    repo: RepoRef,
+    number: number,
+    o: CallOptions,
+  ): Promise<{ unresolved?: number; threads: number } | undefined> {
+    const g = await this.gh.call("CODE", "POST", this.gh.graphqlUrl, o, {
+      query:
+        "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100) { totalCount nodes { isResolved } } } } }",
+      variables: { owner: repo.owner, name: repo.name, number },
+    });
+    const body = isRecord(g.body) ? g.body : {};
+    const data = isRecord(body.data) ? body.data : {};
+    const repository = isRecord(data.repository) ? data.repository : {};
+    const pull = isRecord(repository.pullRequest) ? repository.pullRequest : {};
+    const t = isRecord(pull.reviewThreads) ? pull.reviewThreads : undefined;
+    if (t === undefined || typeof t.totalCount !== "number" || !Array.isArray(t.nodes))
+      return undefined;
+    // Past the first 100 the rest are not read: how many are resolved is then not said, only how many there are.
+    if (t.totalCount > t.nodes.length) return { threads: t.totalCount };
+    const open = t.nodes.filter((n) => isRecord(n) && n.isResolved === false).length;
+    return { unresolved: open, threads: t.totalCount };
   }
 
   /**
    * What the reviews of a pull request decided: changes asked by someone whose latest review asks them, else an
-   * approval, else a review asked of someone; undefined when nobody was asked and nobody reviewed.
+   * approval, else a review asked of someone; undefined when nobody was asked and nobody reviewed. With it, who asks
+   * for changes now.
    */
   private async review(
     repo: RepoRef,
     number: number,
     pr: Json,
     o: CallOptions,
-  ): Promise<ReviewDecision | undefined> {
+  ): Promise<{ decision: ReviewDecision | undefined; asking: string[] }> {
     const { items } = await this.gh.pages("CODE", `${this.base(repo)}/pulls/${number}/reviews`, o);
     const latest = new Map<string, string>();
     for (const r of items) {
@@ -1325,12 +1474,13 @@ class CodeHost {
         continue;
       latest.set(who, state);
     }
+    const asking = [...latest].filter(([, s]) => s === "CHANGES_REQUESTED").map(([who]) => who);
     const states = [...latest.values()];
-    if (states.includes("CHANGES_REQUESTED")) return "changes_requested";
-    if (states.includes("APPROVED")) return "approved";
+    if (asking.length > 0) return { decision: "changes_requested", asking };
+    if (states.includes("APPROVED")) return { decision: "approved", asking };
     const asked = Array.isArray(pr.requested_reviewers) ? pr.requested_reviewers.length : 0;
     const teams = Array.isArray(pr.requested_teams) ? pr.requested_teams.length : 0;
-    return asked + teams > 0 ? "review_required" : undefined;
+    return { decision: asked + teams > 0 ? "review_required" : undefined, asking };
   }
 
   async updatePr(
@@ -1678,6 +1828,7 @@ function prView(pr: PullRequest, repo: RepoRef, head?: string): Json {
     head_sha: pr.head_sha,
     mergeable: pr.mergeable,
     ...(pr.review === undefined ? {} : { review: pr.review }),
+    ...(pr.reviews === undefined ? {} : { reviews: { ...pr.reviews } }),
     ...(head === undefined ? {} : { head_is_yours: pr.head_sha === head }),
   };
 }
@@ -1834,6 +1985,36 @@ class RunPullRequests {
     return head;
   }
 
+  /**
+   * The base branch as GitHub has it now, fetched by the node into the run's objects (`ctx.run.fetchBase`): the agent's
+   * sandbox has no sign-in, and a pull request that conflicts with its base gets no CI until the agent merges it.
+   */
+  async syncBase(ctx: CallContext): Promise<Json> {
+    const p = this.place(ctx);
+    const f = await p.run.fetchBase({ repo: p.repoName, signal: ctx.signal });
+    if (f.merged) {
+      return {
+        base: f.branch,
+        tip: f.tip,
+        behind: 0,
+        next: `Your branch already holds ${f.branch} as GitHub has it: there is nothing to merge.`,
+      };
+    }
+    const conflicts = f.conflicts ?? [];
+    return {
+      base: f.branch,
+      tip: f.tip,
+      behind: f.behind,
+      ...(f.conflicts === undefined ? {} : { conflicts }),
+      next:
+        `Merge it in your working copy: git merge --signoff --no-edit ${f.tip}` +
+        (conflicts.length > 0
+          ? `. It conflicts in ${conflicts.join(", ")}: resolve them so that both changes hold, run the checks, then git add and git commit -s --no-edit.`
+          : ".") +
+        ` Then push with ${ctx.tool("pr_push")}.`,
+    };
+  }
+
   async ciStatus(ctx: CallContext): Promise<Json> {
     const p = this.place(ctx);
     const { head } = await this.head(p, ctx);
@@ -1943,6 +2124,9 @@ function prPrompt(ctx: StepContext<PrSettings>): string {
     "1. Commit everything the run changed that belongs to the task (git commit -s). A file that does not belong (a stray file, local settings, a secret) is not committed: name it in your final message.",
     `2. Call ${t("pr_get")}. If there is no pull request, call ${t("pr_open")}${s.base ? ` with base "${s.base}"` : ""}${s.draft === false ? " and draft false" : ""}, a title and a description in ${s.language ?? "en"}: what changed and why, how it was tested, what is left out. If there is one, call ${t("pr_push")}, and ${t("pr_update")} when its description no longer says what the branch does.`,
   ];
+  lines.push(
+    `If the pull request does not merge into its base (${t("pr_get")} says mergeable: false), bring the base in first: call ${t("pr_sync_base")}, merge the commit it names, resolve the conflicts, commit and ${t("pr_push")}. You cannot fetch from GitHub yourself; that tool does it for you.`,
+  );
   if (s.wait_ci !== false) {
     lines.push(
       `3. The engine waits for CI on your commit after you complete the step. If it is red you get the step back with the failed checks: read them with ${t("ci_logs")}, fix the cause, commit, ${t("pr_push")}, and complete the step again. Use ${t("ci_rerun")} only for a failure your code does not cause.`,
@@ -1969,14 +2153,33 @@ function prChecks(ctx: StepContext<PrSettings>): CheckSpec[] {
   return checks;
 }
 
-/** What the agent is told after a check failed: the reasons, and which tool to read the failure with. */
+/** Whether a check failed on a pull request that does not merge into its base (its facts say `mergeable: false`). */
+const conflicted = (facts: unknown): boolean => {
+  if (typeof facts !== "object" || facts === null) return false;
+  const pr = (facts as { pr?: unknown }).pr;
+  return (
+    typeof pr === "object" && pr !== null && (pr as { mergeable?: unknown }).mergeable === false
+  );
+};
+
+/**
+ * What the agent is told after a check failed: the reasons, and what to do. A pull request that does not merge into
+ * its base comes first: the code host runs no CI on it, so there are no logs to read (e2e F27).
+ */
 function prOnFail(ctx: StepFailContext<PrSettings>): string {
-  const lines = ctx.failures.map((f) => `- ${f.kind}: ${f.reason}`);
+  const conflict = ctx.failures.some((f) => conflicted(f.facts));
+  const ordered = [
+    ...ctx.failures.filter((f) => conflicted(f.facts)),
+    ...ctx.failures.filter((f) => !conflicted(f.facts)),
+  ];
+  const lines = ordered.map((f) => `- ${f.kind}: ${f.reason}`);
   const ci = ctx.failures.some((f) => f.kind === "ci_green");
   lines.push(
-    ci
-      ? `Read the failed checks with ${ctx.tool("ci_logs")}, fix the cause, commit, push with ${ctx.tool("pr_push")} and complete the step again.`
-      : `Bring the pull request in line (${ctx.tool("pr_get")} says where it stands), push with ${ctx.tool("pr_push")} and complete the step again.`,
+    conflict
+      ? `The pull request conflicts with its base, and no CI runs on it until it merges: there are no CI logs to read. Call ${ctx.tool("pr_sync_base")} (it fetches the base for you), merge the commit it names, resolve the conflicts, commit, push with ${ctx.tool("pr_push")} and complete the step again.`
+      : ci
+        ? `Read the failed checks with ${ctx.tool("ci_logs")}, fix the cause, commit, push with ${ctx.tool("pr_push")} and complete the step again.`
+        : `Bring the pull request in line (${ctx.tool("pr_get")} says where it stands), push with ${ctx.tool("pr_push")} and complete the step again.`,
   );
   return lines.join("\n");
 }
@@ -2049,6 +2252,7 @@ export default {
     host.tools.handle("pr_open", (input, ctx) => prs.open(input as never, ctx));
     host.tools.handle("pr_update", (input, ctx) => prs.update(input as never, ctx));
     host.tools.handle("pr_push", (_input, ctx) => prs.pushHead(ctx));
+    host.tools.handle("pr_sync_base", (_input, ctx) => prs.syncBase(ctx));
     host.tools.handle("ci_status", (_input, ctx) => prs.ciStatus(ctx));
     host.tools.handle("ci_logs", (input, ctx) => prs.ciLogs(input as never, ctx));
     host.tools.handle("ci_rerun", (_input, ctx) => prs.ciRerun(ctx));

@@ -28,6 +28,7 @@ import type {
   CheckSpec,
   DynamicTool,
   ExecResult,
+  FetchedBase,
   KodelPlugin,
   Limits,
   ProjectContext,
@@ -84,6 +85,7 @@ export const TEST_HOST_FEATURES = [
   "run.apply",
   "run.push",
   "run.head",
+  "run.fetchBase",
 ] as const;
 
 /** The tracker's methods, the contract's names. */
@@ -112,6 +114,7 @@ export interface RunOps {
   apply(patch: string, paths: string[], o: RunCallOptions): Promise<void>;
   push(o: RunCallOptions): Promise<{ pushed: string }>;
   head(o: RunCallOptions): Promise<{ head: string; clean: boolean }>;
+  fetchBase(o: RunCallOptions): Promise<FetchedBase>;
 }
 
 /** The run of a test (`fixtures/run.json` of `kodel plugin test --run`, plus what the test gives). */
@@ -363,6 +366,16 @@ export async function createTestHost(
   }
   const checked = validateOptions(manifest.options, o.options ?? {});
   if (!checked.ok) throw invalid("the options do not fit the manifest", checked.issues);
+  // A node keeps a required secret and waits for the person; a test host has no one to wait for, so it is given here.
+  const missing = (manifest.options?.required ?? []).filter(
+    (name) => checked.options[name] === undefined,
+  );
+  if (missing.length > 0) {
+    throw invalid(
+      "the options do not fit the manifest",
+      missing.map((name) => `options.${name} is required`),
+    );
+  }
   const options = Object.freeze({ ...checked.options });
   const id = manifest.id;
   const project = Object.freeze({
@@ -566,6 +579,11 @@ export async function createTestHost(
           clean: Object.keys(writes).length === 0 && patches.length === 0,
         };
       },
+      async fetchBase(opts) {
+        const repo = repos.find((r) => r.name === (opts.repo ?? repos[0]?.name));
+        const tip = repo?.base ?? "0000000000000000000000000000000000000000";
+        return { branch: "main", tip, merged: true, behind: 0 };
+      },
       ...run.ops,
     };
     const withRepo = (path: string, opts?: RunCallOptions) => {
@@ -664,6 +682,11 @@ export async function createTestHost(
       async head(opts?: RunCallOptions) {
         repoOf(opts);
         return await ops.head(opts ?? {});
+      },
+      async fetchBase(opts?: RunCallOptions) {
+        repoOf(opts);
+        must({ push: true }, "fetchBase");
+        return await ops.fetchBase(opts ?? {});
       },
     });
   };

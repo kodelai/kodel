@@ -58,7 +58,8 @@ import {
   startDeviceFlow,
   type TokenGranted,
 } from "./oauth";
-import { type PluginEntry, type PluginStore, pluginEntriesOf } from "./store";
+import { pluginPartsOf } from "./record-view";
+import type { PluginEntry, PluginStore } from "./store";
 
 /** A token is renewed this long before it expires, so a call made with it has time to end. */
 export const PLUGIN_TOKEN_REFRESH_MARGIN_MS = 5 * 60_000;
@@ -1012,10 +1013,19 @@ export async function trustedManifestOf(
   place: PluginPlace,
   plugin: string,
 ): Promise<AuthPlugin | undefined> {
-  const source = pluginEntriesOf(await readProjectSettings(place.home)).find(
-    (e) => e.id === plugin,
-  )?.entry;
-  if (source === undefined) return undefined;
+  const view = (await pluginPartsOf(place.base, place.home, { store: place.store })).find(
+    (v) => v.plugin === plugin && v.part === "tasks",
+  );
+  if (view === undefined) return undefined;
+  if (!view.state.on && !view.fromLine) {
+    throw new KodelError(
+      "PLUGIN_UNTRUSTED",
+      `plugin "${plugin}" is off in this project: ${view.state.reason ?? "turned off"}`,
+      undefined,
+      { plugin },
+    );
+  }
+  const source = view.entry;
   const c = await place.store.inspect(place.project, plugin, source, {
     api: "any",
   });

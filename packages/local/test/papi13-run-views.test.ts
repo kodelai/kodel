@@ -10,6 +10,7 @@ import { parseManifest } from "@kodel-ai/pipeline-core/plugins";
 import type { OpenedCodeHost } from "../src";
 import {
   keptAnswers,
+  pullRequestReader,
   RUN_VIEW_KEPT_MAX,
   RUN_VIEW_TTL_MS,
   runPluginViews,
@@ -59,6 +60,8 @@ function fakeHost(state: {
   checks: CheckRun[];
   asked: string[];
   fail?: string;
+  /** Whether each `getPr` asked for the review summary. */
+  reviews?: boolean[];
 }) {
   return async (remote: string): Promise<OpenedCodeHost | undefined> => {
     state.asked.push(remote);
@@ -66,7 +69,8 @@ function fakeHost(state: {
       contract: 2,
       plugin: "github",
       close: async () => {},
-      getPr: async () => {
+      getPr: async (_repo: unknown, _n: number, o: { reviews?: boolean }) => {
+        state.reviews?.push(o.reviews === true);
         if (state.fail) throw new Error(state.fail);
         return state.pr;
       },
@@ -102,6 +106,7 @@ describe("papi13 the run card's pull requests", () => {
         { id: "2", name: "lint", status: "completed", conclusion: "success", required: false },
       ] as CheckRun[],
       asked: [] as string[],
+      reviews: [] as boolean[],
     };
     let now = 1_000;
     const input = {
@@ -115,6 +120,8 @@ describe("papi13 the run card's pull requests", () => {
       now: () => now,
     };
     const [view] = await runPluginViews(input);
+    // The card asks the host how the review stands as well.
+    expect(state.reviews).toEqual([true]);
     expect(view).toMatchObject({
       plugin: "github",
       id: "pr",
@@ -131,6 +138,7 @@ describe("papi13 the run card's pull requests", () => {
         title: "Add X",
         state: "open",
         review: "changes_requested",
+        mergeable: true,
         base: "main",
         branch: "kodel/r-1",
         head_sha: SHA,
@@ -297,5 +305,46 @@ describe("papi13 the run card's pull requests", () => {
       });
     }
     expect(keptAnswers()).toBeLessThanOrEqual(RUN_VIEW_KEPT_MAX);
+  });
+});
+
+describe("the node's watch of merges reads pull requests (F13 of the GitHub e2e)", () => {
+  test("f13_one_reader_opens_one_code_host_per_remote_and_never_asks_about_another_repository", async () => {
+    let opened = 0;
+    let closed = 0;
+    let asked = 0;
+    const reader = pullRequestReader({
+      root: "/nowhere",
+      base: "/nowhere",
+      repositories: OURS,
+      openHost: async () => {
+        opened += 1;
+        return {
+          contract: 2,
+          plugin: "github",
+          close: async () => {
+            closed += 1;
+          },
+          getPr: async (_repo: unknown, n: number, o: { reviews?: boolean }) => {
+            asked += 1;
+            // The watch of merges does not pay for the review summary.
+            expect(o.reviews).toBeUndefined();
+            return { state: n === 7 ? "merged" : "open" } as PullRequest;
+          },
+        } as unknown as OpenedCodeHost;
+      },
+    });
+    const pr = (number: number, repo = "acme/app") => ({
+      host: "github.com",
+      repo,
+      number,
+      url: `https://github.com/${repo}/pull/${number}`,
+    });
+    expect(await reader.read(pr(7))).toBe("merged");
+    expect(await reader.read(pr(8))).toBe("open");
+    expect(await reader.read(pr(9, "someone/else"))).toBeUndefined();
+    expect({ opened, asked }).toEqual({ opened: 1, asked: 2 });
+    await reader.close();
+    expect(closed).toBe(1);
   });
 });

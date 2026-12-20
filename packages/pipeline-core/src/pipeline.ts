@@ -4,7 +4,7 @@
  */
 import type { Document } from "yaml";
 import { isMap, isScalar, isSeq, LineCounter, parseDocument } from "yaml";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { type ErrorCode, KodelError } from "./errors";
 import { hiddenCharacterProblem } from "./new-pipeline";
 import {
@@ -73,6 +73,22 @@ export interface NodeSpec {
   tools?: ToolList;
   /** The pipeline's author lets a plugin push the run's branch from this step (`push: true`); never elsewhere. */
   push?: true;
+  /** The `id` of the stage the step belongs to (`stages`); set on every node when the pipeline has stages. */
+  stage?: string;
+  /**
+   * The roles that own this one step instead of its stage's owner: any one of them decides its gate, answers its
+   * questions, deals with its problems and approves a change of it (`docs/pipelines.md`, "Stages and owners").
+   * Opaque to the engine; the host knows the people who hold a role.
+   */
+  owner?: string[];
+}
+
+/** A part of a pipeline owned by a role (`stages` in the file). */
+export interface StageSpec {
+  id: string;
+  name?: string;
+  /** Any one of these roles owns the stage; absent: the pipeline's owner. */
+  owner?: string[];
 }
 
 export interface EdgeSpec {
@@ -92,6 +108,10 @@ export interface PipelineSpec {
   edges: EdgeSpec[];
   /** The tools every agent step is given, before its own (`docs/connectors.md`). */
   tools?: ToolList;
+  /** The roles that own the pipeline: its structure, and every step no stage or node owner names. */
+  owner?: string[];
+  /** The stages, in the order they are shown; absent: the whole pipeline is one stage (`main`). */
+  stages?: StageSpec[];
   /**
    * Set on a snapshot written before forks: of two edges for one `(from, when)` the first is taken
    * and the other is never (a run of run-state format 1 ran them so). Absent on every other spec,
@@ -144,11 +164,42 @@ const GENERIC_NODE_FIELDS = new Set([
   "join",
   "tools",
   "push",
+  "stage",
+  "owner",
 ]);
 
 const nonEmpty = z.string().min(1);
 export const MAX_NODE_DESCRIPTION = 200;
 const positiveInt = z.number().int().positive();
+
+/** The id of the one stage of a pipeline that declares none; a declared stage may not take it. */
+export const IMPLICIT_STAGE = "main";
+const SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
+/** A role's slug as its host names it (Kodel Server: the slug of a project role). */
+const ROLE = /^[a-z0-9][a-z0-9_.-]{0,62}$/;
+const roleName = z
+  .string()
+  .regex(ROLE, "a role is lowercase letters, digits, dots, dashes and underscores");
+export const ownerSchema = z
+  .union([roleName, z.array(roleName).min(1)])
+  .describe("A role, or a list of roles of which any one will do (topic stages).");
+const stageSchema = z
+  .object({
+    id: z
+      .string()
+      .regex(SLUG, "a stage id is lowercase letters, digits and dashes")
+      .describe("The stage's id: nodes name it in `stage`."),
+    name: nonEmpty.optional().describe("A title for people; the id is used if absent."),
+    owner: ownerSchema
+      .optional()
+      .describe("The roles that own the stage; the pipeline's owner if absent."),
+  })
+  .strict();
+
+/** A role or a list of roles as the list the engine keeps: in order, each once. */
+const rolesOf = (value: string | string[]): string[] => [
+  ...new Set(typeof value === "string" ? [value] : value),
+];
 
 export const topSchema = z
   .object({
@@ -177,6 +228,12 @@ export const topSchema = z
       .describe(
         'Tools of plugins and MCP connectors every agent step asks for: "<plugin>.<tool>", "mcp.<connector>.<tool>", masks with *, "!" takes out, { use, optional }. With no tools anywhere a step gets every granted tool not marked explicit.',
       ),
+    owner: ownerSchema.optional().describe("The roles that own the pipeline (topic stages)."),
+    stages: z
+      .array(stageSchema)
+      .min(1)
+      .optional()
+      .describe("Parts owned by roles: { id, name, owner } (topic stages)."),
     nodes: z.array(z.unknown()).min(1).describe("The steps; the first one is where a run starts."),
     // `edges:` with nothing under it reads as null; that means no edges.
     edges: z
@@ -189,7 +246,7 @@ export const topSchema = z
 export const commonNodeShape = {
   slug: z
     .string()
-    .regex(/^[a-z0-9][a-z0-9-]{0,62}$/, "slug must be lowercase letters, digits and dashes")
+    .regex(SLUG, "slug must be lowercase letters, digits and dashes")
     .describe("The step's id: lowercase letters, digits and dashes. Edges and reports use it."),
   name: nonEmpty.optional().describe("A title for people; the slug is used if absent."),
   description: z
@@ -231,6 +288,8 @@ export const commonNodeShape = {
       'Agent steps only. Added to the pipeline\'s tools in order; "!*" first: only its own.',
     ),
   push: z.boolean().optional().describe("true: a plugin may push the run's branch from this step."),
+  stage: nonEmpty.optional().describe("The step's stage; on every node when there are stages."),
+  owner: ownerSchema.optional().describe("The roles that own this step instead of its stage's."),
 };
 
 export const edgeSchema = z
@@ -450,7 +509,33 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
     c.fromZod(top.error, []);
     return failure(c);
   }
-  const { name, description, defaults, tools: pipelineTools, nodes: rawNodes } = top.data;
+  const {
+    name,
+    description,
+    defaults,
+    tools: pipelineTools,
+    owner: pipelineOwner,
+    stages: rawStages,
+    nodes: rawNodes,
+  } = top.data;
+  const stages: StageSpec[] | undefined = rawStages?.map((raw) => ({
+    id: raw.id,
+    ...(raw.name === undefined ? {} : { name: raw.name }),
+    ...(raw.owner === undefined ? {} : { owner: rolesOf(raw.owner) }),
+  }));
+  const stageIndex = new Map<string, number>();
+  stages?.forEach((stage, i) => {
+    if (stage.id === IMPLICIT_STAGE) {
+      c.add(
+        ["stages", i, "id"],
+        `stage id "${IMPLICIT_STAGE}" is the one stage of a pipeline that declares none; give this stage another id`,
+      );
+    } else if (stageIndex.has(stage.id)) {
+      c.add(["stages", i, "id"], `duplicate stage id "${stage.id}"`);
+    } else {
+      stageIndex.set(stage.id, i);
+    }
+  });
   for (const problem of toolListProblems(pipelineTools, undefined)) {
     c.add(["tools", ...problem.path], problem.message);
   }
@@ -623,6 +708,28 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
     if (expected !== undefined) node.expected_duration = expected;
     if (data.join !== undefined) node.join = data.join as "all";
     if (data.push === true) node.push = true;
+    if (data.owner !== undefined) node.owner = rolesOf(data.owner as string | string[]);
+    if (data.stage !== undefined) {
+      const stage = data.stage as string;
+      if (stages === undefined) {
+        c.add(
+          [...base, "stage"],
+          `node "${node.slug}" names stage "${stage}", but the pipeline declares no stages; list them under stages`,
+        );
+      } else if (!stageIndex.has(stage)) {
+        c.add(
+          [...base, "stage"],
+          `node "${node.slug}": unknown stage "${stage}" (declared: ${[...stageIndex.keys()].join(", ")})`,
+        );
+      }
+      node.stage = stage;
+    } else if (stages !== undefined) {
+      // No stage by position in the file: moving a step must never quietly change who owns it.
+      c.add(
+        [...base, "slug"],
+        `node "${node.slug}" has no stage; with stages declared every node names its stage`,
+      );
+    }
     if (data.tools !== undefined) {
       const tools = data.tools as ToolList;
       let needs: string | undefined;
@@ -672,6 +779,13 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
     nodes.push(node);
   });
 
+  if (stages !== undefined && nodes.length === rawNodes.length) {
+    const used = new Set(nodes.map((n) => n.stage));
+    stages.forEach((stage, i) => {
+      if (!used.has(stage.id)) c.add(["stages", i, "id"], `stage "${stage.id}" has no node`);
+    });
+  }
+
   const edges = validateEdges(c, rawEdges, declared, nodes, registry);
   if (nodes.length === rawNodes.length) {
     // Over the valid edges, so one pass reports a bad edge and what the graph lacks besides. The
@@ -692,6 +806,8 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
   const spec: PipelineSpec = { version, name, entry: first.slug, nodes, edges };
   if (description !== undefined) spec.description = description;
   if (pipelineTools !== undefined) spec.tools = pipelineTools;
+  if (pipelineOwner !== undefined) spec.owner = rolesOf(pipelineOwner);
+  if (stages !== undefined) spec.stages = stages;
   if (options.firstDuplicateEdgeWins) spec.firstDuplicateEdgeWins = true;
   return { ok: true, spec };
 }

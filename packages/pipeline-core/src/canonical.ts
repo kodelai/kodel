@@ -7,7 +7,7 @@
  * The forms are text, not hashes: hashing needs `node:crypto`, which the core does not import. The
  * host hashes them (see `EngineOptions.fingerprint`).
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { KodelError } from "./errors";
 import { type NodeSpec, type PipelineSpec, parsePipeline } from "./pipeline";
 import { type CheckHandler, defaultRegistry, type NodeHandler, type Registry } from "./registry";
@@ -86,7 +86,16 @@ export function canonicalPipeline(spec: PipelineSpec): string {
       work: workOf(node),
       checks: node.checks,
       routing: routingOf(spec, node),
+      // Who owns a step and what it is given change no work of it, so they are not in its forms (a result keeps
+      // its definition), but they are a change of the pipeline all the same.
+      ...(node.stage === undefined ? {} : { stage: node.stage }),
+      ...(node.owner === undefined ? {} : { owner: node.owner }),
+      ...(node.tools === undefined ? {} : { tools: node.tools }),
+      ...(node.push === undefined ? {} : { push: node.push }),
     })),
+    ...(spec.owner === undefined ? {} : { owner: spec.owner }),
+    ...(spec.stages === undefined ? {} : { stages: spec.stages }),
+    ...(spec.tools === undefined ? {} : { tools: spec.tools }),
   });
 }
 

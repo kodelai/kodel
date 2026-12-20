@@ -443,6 +443,12 @@ export async function runPluginTest(input: PluginTestInput): Promise<PluginTestR
         event("run", `push ${branch}  -> not pushed: plugin test never pushes`);
         return { pushed: branch };
       },
+      async "run.fetchBase"(p) {
+        const w = repoOf(p.repo);
+        const head = isGit() ? git(w, ["rev-parse", "HEAD"]).stdout.trim() : "";
+        event("run", "fetchBase -> not fetched: plugin test never reaches the remote");
+        return { branch: "main", tip: head, merged: true, behind: 0 };
+      },
       async "run.head"(p) {
         const w = repoOf(p.repo);
         if (!isGit()) return { head: "", clean: true };

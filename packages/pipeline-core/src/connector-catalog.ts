@@ -8,13 +8,19 @@
  * another command) turns the connector off until the person approves it again, and a tool whose definition changed
  * is not served until then.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { stableJson } from "./canonical";
 import { CONNECTOR_ID, RESERVED_CONNECTOR_IDS, TOOL_MASK } from "./connectors";
 import { KodelError } from "./errors";
 import { PLUGIN_VERSION_REF, trustViaSchema } from "./plugins/trust";
 
 export const CONNECTOR_CATALOG_VERSION = 1;
+/**
+ * The version of a catalog the migration of the plugins (TASK-Y5R7, task 6) took a connector of a plugin out of: its
+ * tools are served from the plugin's record now. An older kodel refuses it with "upgrade kodel" instead of losing the
+ * tools of the manager and of the projects without a word. Only a catalog the migration changed is of this version.
+ */
+export const CONNECTOR_CATALOG_RECORD_VERSION = 2;
 export const CONNECTOR_APPROVAL_VERSION = 1;
 export const CONNECTOR_CATALOG_FILE = "catalog.yaml";
 export const MAX_CATALOG_CONNECTORS = 100;
@@ -123,7 +129,10 @@ export type CatalogEntry = z.infer<typeof catalogEntrySchema>;
 
 const catalogSchema = z
   .object({
-    version: z.literal(CONNECTOR_CATALOG_VERSION),
+    version: z.union([
+      z.literal(CONNECTOR_CATALOG_VERSION),
+      z.literal(CONNECTOR_CATALOG_RECORD_VERSION),
+    ]),
     connectors: z.record(z.string(), catalogEntrySchema).nullish(),
   })
   .strict();
@@ -160,7 +169,7 @@ export function parseConnectorCatalog(raw: unknown): ConnectorCatalog {
     throw new KodelError("CONFIG_INVALID", "the catalog of connectors is not a mapping");
   }
   const version = (raw as { version?: unknown }).version;
-  if (typeof version === "number" && version > CONNECTOR_CATALOG_VERSION) {
+  if (typeof version === "number" && version > CONNECTOR_CATALOG_RECORD_VERSION) {
     throw new KodelError(
       "CONFIG_INVALID",
       `version ${version}: written by a newer kodel, upgrade kodel`,

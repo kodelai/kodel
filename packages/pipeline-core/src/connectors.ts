@@ -8,7 +8,7 @@
  * tools the person approved in the catalog. A pipeline lives in the repository and an agent can propose one, so it
  * can never grant anything itself.
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import type { ErrorCode } from "./errors";
 import { KodelError } from "./errors";
 import type { CallOptions } from "./tasks";
@@ -137,12 +137,40 @@ export function describeAccess(a: ConnectorAccess): string {
   return `${a.name} ${STATUS_WORDS[a.status]}${a.detail === undefined ? "" : ` (${a.detail})`}`;
 }
 
+/** How a refusal for connectors begins: the board knows it by these words (F33 of the GitHub e2e). */
+export const CONNECTORS_UNAVAILABLE = "the pipeline needs connectors that are not available";
+
+/** The connectors a refusal names, each with its status; undefined for words that are not such a refusal. */
+export function connectorsOfRefusal(
+  text: string,
+): { name: string; status: Exclude<ConnectorStatus, "available"> }[] | undefined {
+  const at = text.indexOf(`${CONNECTORS_UNAVAILABLE}: `);
+  if (at === -1) return undefined;
+  const rest = text
+    .slice(at + CONNECTORS_UNAVAILABLE.length + 2)
+    .replace(/; nothing is started$/, "");
+  const statuses = Object.entries(STATUS_WORDS) as [
+    Exclude<ConnectorStatus, "available">,
+    string,
+  ][];
+  // Each part is `<id> <words>`: an id has no space, so the words follow its first space; a part that does not
+  // read so (a piece of a detail) is left out.
+  const found = rest.split("; ").flatMap((part) => {
+    const space = part.indexOf(" ");
+    if (space <= 0) return [];
+    const after = part.slice(space + 1);
+    const hit = statuses.find(([, words]) => after.startsWith(words));
+    return hit === undefined ? [] : [{ name: part.slice(0, space), status: hit[0] }];
+  });
+  return found.length === 0 ? undefined : found;
+}
+
 /** The refusal of a start (or the reason of a pause) when required connectors are not available. */
 export function connectorsUnavailableError(blocking: readonly ConnectorAccess[]): KodelError {
   const code: ErrorCode = "CONNECTOR_UNAVAILABLE";
   return new KodelError(
     code,
-    `the pipeline needs connectors that are not available: ${blocking.map(describeAccess).join("; ")}`,
+    `${CONNECTORS_UNAVAILABLE}: ${blocking.map(describeAccess).join("; ")}`,
     undefined,
     {
       connectors: blocking.map((a) => ({

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { KodelError } from "@kodel-ai/pipeline-core";
 import { NOT_A_SIGN_OF_LIFE, type ServeConfig } from "@kodel-ai/pipeline-core/serve";
-import type { z } from "zod";
+import type { z } from "zod/v3";
 import {
   CONFIG_FILE,
   DEFAULT_AGENTS,
@@ -155,6 +155,9 @@ describe("the serve block of the config (T-44)", () => {
       "manager_command",
       "repo_added",
       "repo_requested",
+      "plugin_step_prepared",
+      "plugin_call",
+      "plugin_check",
     ]);
   });
 });

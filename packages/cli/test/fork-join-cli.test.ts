@@ -881,7 +881,7 @@ describe("t40 a decision that ends the run", () => {
 describe("t40 wait on a run with a fork", () => {
   test("t40_wait_ends_on_any_decision", async () => {
     const { run } = await atBothGates();
-    const decide = () => run.decideHuman("b-gate", "approved");
+    const decide = () => run.decideHuman({ node: "b-gate", attempt: 1 }, "approved");
     const result = await cliAs(
       {
         pollMs: 20,
@@ -906,7 +906,7 @@ describe("t40 wait on a run with a fork", () => {
       {
         pollMs: 20,
         onWatching: () => {
-          void run.decideHuman("b-gate", "rejected", "not yet");
+          void run.decideHuman({ node: "b-gate", attempt: 1 }, "rejected", "not yet");
         },
       },
       "wait",

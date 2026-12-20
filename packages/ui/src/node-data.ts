@@ -62,8 +62,17 @@ export interface NodeData {
   notify(text: string, ok: boolean): void;
 }
 
-export function useNodeData(): NodeData {
+export interface NodeDataOptions {
+  /**
+   * The one project the screens show (a page that embeds a screen of one run): it is opened whatever this device
+   * opened last, and not remembered as the device's choice.
+   */
+  project?: string;
+}
+
+export function useNodeData(options: NodeDataOptions = {}): NodeData {
   const api = useClient();
+  const pinned = options.project;
   const [me, setMe] = useState<Me | null | undefined>(undefined);
   // When the node last stopped answering: an empty answer soon after is the node coming back up (its projects not
   // read yet), not a node with none (a person removed the last one).
@@ -103,13 +112,14 @@ export function useNodeData(): NodeData {
     (id: string) => {
       api.setProject(id);
       setCurrent(id);
+      if (pinned !== undefined) return;
       try {
         localStorage.setItem(PROJECT_KEY, id);
       } catch {
         // Remembered for this page only.
       }
     },
-    [api],
+    [api, pinned],
   );
 
   const whoami = useCallback(() => {
@@ -130,7 +140,10 @@ export function useNodeData(): NodeData {
         setProjects(list);
         // A node whose every project is broken still answers: the window shows them and why, and lets the person
         // add another, instead of saying the node cannot be reached.
-        const id = projectToOpen(list, project ?? rememberedProject());
+        const id =
+          pinned === undefined
+            ? projectToOpen(list, project ?? rememberedProject())
+            : list.find((p) => p.id === pinned)?.id;
         if (id === undefined) return nothingToOpen();
         setNoProject(false);
         choose(id);

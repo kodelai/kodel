@@ -1,8 +1,17 @@
 {
   "name": "@kodel-ai/pipeline-core",
-  "version": "0.0.0",
+  "version": "0.1.0",
+  "description": "The engine of Kodel: pipeline specs, result checks, the run state machine and the loop of a run behind adapters",
   "license": "Apache-2.0",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kodelai/kodel.git",
+    "directory": "packages/pipeline-core"
+  },
+  "engines": {
+    "node": ">=22.19"
+  },
   "exports": {
     ".": "./src/index.ts",
     "./analysis": "./src/analysis/index.ts",
@@ -12,15 +21,30 @@
     "./node": "./src/node/index.ts",
     "./plugins": "./src/plugins/index.ts",
     "./plugins/author": "./src/plugins/author-index.ts",
+    "./registry": "./src/plugin-registry/index.ts",
     "./serve": "./src/serve/index.ts",
     "./settings": "./src/settings/index.ts",
     "./settings/topics": "./src/settings/topics.ts",
     "./queue": "./src/queue/index.ts"
   },
+  "scripts": {
+    "pack:npm": "node ../../scripts/build-packages.mjs pipeline-core"
+  },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.31.0",
     "minimatch": "^10",
-    "yaml": "^2.6.0",
-    "zod": "^3.24.0"
+    "yaml": "^2.6.0"
+  },
+  "peerDependencies": {
+    "@modelcontextprotocol/sdk": "^1.31.0",
+    "zod": "^3.25.0 || ^4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@modelcontextprotocol/sdk": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.31.0",
+    "zod": "^3.25.0"
   }
 }

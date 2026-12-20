@@ -33,13 +33,14 @@ import {
   runPath,
   splitCommand,
 } from "@kodel-ai/pipeline-core/plugins";
-import { pushRunHead } from "../code-runner";
+import { pushRunHead, tokenRemote } from "../code-runner";
 import { withoutCredential } from "../project-remote";
+import { fetchBaseInto, readUpstream } from "../upstream";
 import { BASE_ENV } from "./process";
 import { execInCopy } from "./run-exec";
 import { inspectRunPath, PathRefused } from "./run-fs";
 import { gitIn, gitText, isObjectId, nulPaths } from "./run-git";
-import { boxedIo, directIo, type RunIo } from "./run-io";
+import { boxedIo, directIo, type RunIo, runInBox } from "./run-io";
 
 /** One working copy of the run. */
 export interface RunRepoBinding {
@@ -616,16 +617,31 @@ async function push(
     .toString()
     .trim();
   if (!isObjectId(sha)) throw denied(binding.plugin, "push: the run's branch has no commit");
+  const credential = binding.credential ?? (async () => undefined);
   if (repo.base !== undefined && isObjectId(repo.base)) {
-    const paths = nulPaths(
-      await gitText(repo.dir, ["diff", "--name-only", "-z", "--no-renames", repo.base, sha]),
-    );
+    const since = async (from: string) =>
+      nulPaths(await gitText(repo.dir, ["diff", "--name-only", "-z", "--no-renames", from, sha]));
+    let paths = await since(repo.base);
+    if (paths.some(isWorkflowPath) && repo.baseBranch !== undefined && repo.remote !== undefined) {
+      // The base may have moved on, and the agent brought the branch up to date with it: what the base branch changed
+      // meanwhile (a workflow of its own) is not the run's. Its fork is read against the base as the remote has it.
+      const upstream = await readUpstream({
+        cwd: repo.dir,
+        base: repo.base,
+        baseBranch: repo.baseBranch,
+        head: sha,
+        url: repo.remote,
+        ...(tokenRemote(repo.remote) ? { token: await credential("github") } : {}),
+      });
+      // The run's own commits are those read in the node's repository: in this one the agent's refs (replace refs, a
+      // commit-graph) could make the fork another commit.
+      if (upstream !== undefined && upstream.fork !== repo.base) paths = upstream.workflowsOwn;
+    }
     if (paths.some(isWorkflowPath)) grant(binding, { push: { workflows: true } });
   } else {
     // Without a base the commits of the push cannot be read for workflows: only a plugin allowed them pushes.
     grant(binding, { push: { workflows: true } });
   }
-  const credential = binding.credential ?? (async () => undefined);
   // The checks above take time: a step that closed or a call given up on meanwhile pushes nothing.
   if (signal?.aborted || !(await binding.live())) {
     throw new KodelError(
@@ -646,6 +662,8 @@ async function push(
       credential,
       head: sha,
       pushUrl: repo.pushUrl ?? repo.remote,
+      ...(repo.baseBranch === undefined ? {} : { baseBranch: repo.baseBranch }),
+      ...(repo.base === undefined ? {} : { base: repo.base }),
     });
   } catch (error) {
     throw new KodelError(
@@ -659,6 +677,89 @@ async function push(
   }
   await record(binding, { kind: "push", repo: repo.name, paths: [], detail: pushed });
   return { pushed };
+}
+
+/**
+ * Bring the base branch of the run's work into the working copy's objects (`ctx.run.fetchBase`, e2e F28): the agent's
+ * sandbox has no sign-in, so a pull request that conflicts with its base could never be brought up to date. The node
+ * fetches it with its own sign-in into a repository of its own and copies the objects over (`fetchBaseInto`); the
+ * agent merges the tip it is told. The `push` permission: the plugin reaches the code host with the node's sign-in, as
+ * a push does. Nothing of the working copy changes, so no step needs `push: true`.
+ */
+async function fetchBase(
+  binding: RunBinding,
+  p: RunParams["host.run.fetchBase"],
+  signal?: AbortSignal,
+): Promise<{
+  branch: string;
+  tip: string;
+  merged: boolean;
+  behind: number;
+  conflicts?: string[];
+}> {
+  const repo = repoOf(binding, p.repo);
+  grant(binding, { push: true });
+  if (repo.clone) {
+    throw new KodelError(
+      "PLUGIN_FAILED",
+      `plugin "${binding.plugin}": fetchBase in a workspace of several repositories is not supported yet`,
+    );
+  }
+  const branch = repo.baseBranch;
+  if (branch === undefined || branch === "") {
+    throw denied(binding.plugin, "fetchBase: the node knows no base branch of the run's work");
+  }
+  if (repo.remote === undefined) {
+    throw denied(binding.plugin, "fetchBase: the node knows no remote of this repository");
+  }
+  const head = (await gitIn(repo.dir, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])).stdout
+    .toString()
+    .trim();
+  if (!isObjectId(head)) throw denied(binding.plugin, "fetchBase: the run's branch has no commit");
+  const credential = binding.credential ?? (async () => undefined);
+  try {
+    const fetched = await fetchBaseInto({
+      cwd: repo.dir,
+      head,
+      baseBranch: branch,
+      url: repo.remote,
+      ...(tokenRemote(repo.remote) ? { token: await credential("github") } : {}),
+    });
+    const { pack, ...answer } = fetched;
+    if (pack !== undefined && pack.length > 0) {
+      // A call given up on, or a step that closed meanwhile, puts nothing into the run's objects.
+      if (signal?.aborted || !(await binding.live())) {
+        throw new KodelError(
+          "PLUGIN_NO_RUN",
+          `fetchBase: the step of run ${binding.run.id} ended before the base was brought in`,
+          undefined,
+          { plugin: binding.plugin, run: binding.run.id },
+        );
+      }
+      // Taken in by git inside the run's sandbox, the agent's own: its repository (a link it planted in place of
+      // `objects/pack`, a `commondir` pointing elsewhere) reaches only what the agent may write anyway.
+      const r = await runInBox(
+        binding.sandbox(),
+        repo.dir,
+        ["git", "index-pack", "--stdin", "--fix-thin"],
+        {
+          input: pack,
+          env: binding.env ?? process.env,
+          maxBytes: 64 * 1024,
+        },
+      );
+      if (r.code !== 0) throw new Error(`${branch} could not be put into the run's repository`);
+    }
+    return { branch, ...answer };
+  } catch (error) {
+    if (error instanceof KodelError) throw error;
+    throw new KodelError(
+      "PLUGIN_FAILED",
+      `plugin "${binding.plugin}": ${(error as Error).message}`,
+      undefined,
+      { plugin: binding.plugin },
+    );
+  }
 }
 
 /**
@@ -707,5 +808,7 @@ export async function callRun(
       return exec(binding, parsed.params as RunParams["host.run.exec"], signal);
     case "host.run.push":
       return push(binding, parsed.params as RunParams["host.run.push"], signal);
+    case "host.run.fetchBase":
+      return fetchBase(binding, parsed.params as RunParams["host.run.fetchBase"], signal);
   }
 }

@@ -110,6 +110,18 @@ jobs:
 
   # The sandbox of the agents (TASK-M4CA, docs/sandbox.md) on its real backends: Seatbelt on macOS, bubblewrap on
   # Linux, and a real Docker daemon on Linux. A test that cannot run its backend here fails instead of skipping.
+  # The libraries Kodel Server installs from npm (docs/packages.md): built, packed, installed with zod 4 and checked.
+  packages:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: bun install --frozen-lockfile
+      - run: node scripts/check-packages.mjs
+
   sandbox:
     strategy:
       fail-fast: false

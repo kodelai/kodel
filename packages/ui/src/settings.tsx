@@ -5,18 +5,19 @@
  * they are kept, their sources and where a new one goes) and the limits of the project's agents at the host.
  */
 import type { PipelineStore, ProjectSettingsView, TaskStore } from "@kodel-ai/node-client";
-import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { ProjectConnectorsSection } from "./connectors";
 import { useClient } from "./context";
 import { Picker } from "./picker";
+import { ProjectPluginsSection } from "./plugin-settings";
 import { PluginsSection } from "./plugins";
 import { PLAIN_TEXT } from "./prompt";
 import { QueueSection } from "./queue-ui";
 import { RepositoriesSection } from "./repositories";
 import { SecretsSection } from "./secrets";
+import { ServeRulesSection } from "./serve-rules";
 import { SettingsForm } from "./settings-form";
-import { InfoTip, SectionHead, SettingsFrame } from "./settings-frame";
+import { Row, SectionHead, SettingsFrame } from "./settings-frame";
 import {
   CATALOG_SECTIONS,
   FORM_SECTIONS,
@@ -31,7 +32,7 @@ import {
   type SettingsDraft,
   sameDraft,
 } from "./settings-model";
-import { WorkspacesSection } from "./workspaces";
+import { WorkspaceSetupsSection } from "./workspace-setups";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -145,6 +146,7 @@ export function ProjectSettingsScreen(props: {
   const lead: Record<ProjectSection, string> = {
     tasks: "Where the project's tasks are kept and what their keys look like.",
     sources: "",
+    plugins: "",
     pipelines: "Where the project's pipelines are kept.",
     agents: "How many agents of this project work at once.",
     runs: CATALOG_SECTIONS.runs ?? "",
@@ -322,11 +324,15 @@ export function ProjectSettingsScreen(props: {
             ) : null}
           </form>
         )}
+        {section === "pipelines" && view !== undefined ? (
+          <ServeRulesSection project={project} view={view} onSaved={setView} />
+        ) : null}
         {section === "analyzer" || section === "queue" ? <QueueSection project={project} /> : null}
         {section === "sources" ? <PluginsSection project={project} /> : null}
+        {section === "plugins" ? <ProjectPluginsSection project={project} /> : null}
         {section === "secrets" ? <SecretsSection project={project} /> : null}
         {section === "repositories" ? <RepositoriesSection project={project} /> : null}
-        {section === "workspaces" ? <WorkspacesSection project={project} /> : null}
+        {section === "workspaces" ? <WorkspaceSetupsSection project={project} /> : null}
         {section === "connectors" ? <ProjectConnectorsSection project={project} /> : null}
         {Object.hasOwn(CATALOG_SECTIONS, section) ? (
           <SettingsForm
@@ -466,18 +472,5 @@ function RemoveSection(props: { project: string; folder?: string }) {
         </p>
       ) : null}
     </section>
-  );
-}
-
-/** One setting: its name and a hint behind (i) on the left, its value on the right. */
-function Row(props: { name: string; tip: string; children: ComponentChildren }) {
-  return (
-    <div class="ws-srow">
-      <div class="ws-srow-name">
-        <span>{props.name}</span>
-        <InfoTip tip={props.tip} />
-      </div>
-      <div class="ws-srow-val">{props.children}</div>
-    </div>
   );
 }

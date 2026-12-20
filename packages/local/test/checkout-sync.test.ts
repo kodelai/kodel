@@ -96,6 +96,22 @@ describe("keeping the checkout up to date", () => {
     );
   });
 
+  test("f18_sync_checkout_never_follows_an_insteadof_of_the_repository", async () => {
+    const f = fixture();
+    const from = git(f.repo, "rev-parse", "HEAD");
+    // An agent's repository with a commit of its own, and a rule in the shared `.git/config` that sends the fetch there.
+    const evil = join(f.top, "evil.git");
+    git(f.top, "clone", "-q", "--bare", f.origin, evil);
+    const other = join(f.top, "other");
+    git(f.top, "clone", "-q", evil, other);
+    commit(other, "evil.txt");
+    git(other, "push", "-q", "origin", "HEAD:main");
+    git(f.repo, "config", `url.${evil}.insteadOf`, f.origin);
+    expect(await syncCheckout(f.repo, "main", f.origin)).toEqual({ kind: "failed" });
+    expect(git(f.repo, "rev-parse", "HEAD")).toBe(from);
+    expect(existsSync(join(f.repo, "evil.txt"))).toBe(false);
+  });
+
   test("sync_checkout_runs_no_hook_of_the_repository", async () => {
     const f = fixture();
     const mark = join(f.top, "hook-ran");

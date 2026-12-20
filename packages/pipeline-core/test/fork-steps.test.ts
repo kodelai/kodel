@@ -219,7 +219,12 @@ const claim = (node: string, token: string, ttlMs = DEFAULT_CLAIM_TTL_S * 1000):
   token,
   ttlMs,
 });
-const approve = (node: string): RunEvent => ({ type: "human_decided", node, decision: "approved" });
+const approve = (node: string): RunEvent => ({
+  type: "human_decided",
+  node,
+  attempt: 1,
+  decision: "approved",
+});
 
 /** The fork with both branches' agent steps open. */
 function openFork(spec = FORK, reply = answer) {
@@ -1058,7 +1063,10 @@ describe("t40 what waits besides", () => {
         reason: "gate",
         node_slug: "b-gate",
         prompt: "b fine?",
-        how_to_decide: { cli: 'kodel gate approve|reject r1 --reason "..."' },
+        how_to_decide: {
+          cli: 'kodel gate approve|reject r1 --attempt 1 --reason "..."',
+          text: 'run `kodel gate approve|reject r1 --attempt 1 --reason "..."`',
+        },
       },
     ]);
     expect(node.note).toContain('gate "b-gate"');
@@ -1075,14 +1083,17 @@ describe("t40 what waits besides", () => {
     const waiting = waitingOf(h.next());
     expect(waiting.node_slug).toBe("a-gate");
     expect(waiting.how_to_decide.cli).toBe(
-      'kodel gate approve|reject r1 --node a-gate --reason "..."',
+      'kodel gate approve|reject r1 --node a-gate --attempt 1 --reason "..."',
     );
     expect(waiting.also_waiting).toEqual([
       {
         reason: "gate",
         node_slug: "b-gate",
         prompt: "b?",
-        how_to_decide: { cli: 'kodel gate approve|reject r1 --node b-gate --reason "..."' },
+        how_to_decide: {
+          cli: 'kodel gate approve|reject r1 --node b-gate --attempt 1 --reason "..."',
+          text: 'run `kodel gate approve|reject r1 --node b-gate --attempt 1 --reason "..."`',
+        },
       },
     ]);
     expect(waiting.tell_the_person).toContain('gate "b-gate"');
@@ -1090,7 +1101,7 @@ describe("t40 what waits besides", () => {
     // with one gate left the command needs no node
     must(h.send(approve("a-gate")));
     const one = waitingOf(h.next());
-    expect(one.how_to_decide.cli).toBe('kodel gate approve|reject r1 --reason "..."');
+    expect(one.how_to_decide.cli).toBe('kodel gate approve|reject r1 --attempt 1 --reason "..."');
     expect(one.also_waiting).toBeUndefined();
   });
 
@@ -1127,7 +1138,7 @@ describe("t40 what waits besides", () => {
         reason: "paused",
         node_slug: "b-test",
         prompt: expect.stringContaining("The run is paused: a node failed too many times in a row"),
-        how_to_decide: { cli: "kodel resume r1" },
+        how_to_decide: { cli: "kodel resume r1", text: "run `kodel resume r1`" },
       },
     ]);
     expect(node.note).toContain('pause "b-test"');

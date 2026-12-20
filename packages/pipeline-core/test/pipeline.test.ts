@@ -600,10 +600,11 @@ describe("extensibility", () => {
         allowsChecks: true,
         requiresRoutes: false,
         automaticFailures: true,
+        skippable: true,
         labels: () => ({ success: ["passed"], failure: ["failed"] }),
         begin: () => ({ needs: "agent", prompt: "do nothing" }),
       })
-      .registerCheck({ kind: "always", shape: {} });
+      .registerCheck({ kind: "always", boundTo: "tree", shape: {} });
     const spec = parsePipeline(text, { registry });
     expect(spec.nodes[0]?.kind).toBe("noop");
     expect(spec.nodes[0]?.checks[0]?.kind).toBe("always");

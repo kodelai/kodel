@@ -4,7 +4,7 @@
  * no history it can read answers `HISTORY_UNAVAILABLE`.
  */
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { z } from "zod";
+import { z } from "zod/v3";
 import {
   EVENT_FIELDS,
   EVENT_KINDS,

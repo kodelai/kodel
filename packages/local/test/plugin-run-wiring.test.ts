@@ -367,6 +367,8 @@ describe("papi6 a plugin's tool on a run's step gets its run", () => {
     await connection.callTool("go", {}, { ...o, run: { id: "r-1", attempt: 1, step: "impl" } });
     const [onStep, noRun, closed] = seen;
     expect(onStep?.opts.run).toEqual({ id: "r-1", attempt: 2, step: "impl" });
+    // `ctx.tool` of a call on the step: the names the run's agent sees (e2e F28 live).
+    expect(onStep?.opts.ctx?.tools).toEqual({ go: "lint__go" });
     expect(onStep?.opts.ctx?.run).toMatchObject({
       id: "r-1",
       attempt: 2,
@@ -375,7 +377,8 @@ describe("papi6 a plugin's tool on a run's step gets its run", () => {
     });
     expect(onStep?.read).toEqual("one\n");
     expect(noRun?.opts.run).toBeUndefined();
-    expect(noRun?.opts.ctx).toBeUndefined();
+    // A call with no run is told only the names of the plugin's tools (`ctx.tool`), as the server serves them.
+    expect(noRun?.opts.ctx).toEqual({ tools: { go: "lint__go" } });
     // An attempt that is not open now: no run is given.
     expect(closed?.opts.run).toBeUndefined();
     // Nothing is held once the calls are over.

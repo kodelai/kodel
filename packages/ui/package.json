@@ -1,8 +1,14 @@
 {
   "name": "@kodel-ai/ui",
-  "version": "0.0.0",
+  "version": "0.1.0",
+  "description": "The screens of Kodel (Preact), for a page that gives them a /v1 client and a platform",
   "license": "Apache-2.0",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kodelai/kodel.git",
+    "directory": "packages/ui"
+  },
   "exports": {
     ".": "./src/index.ts",
     "./web": "./src/web.tsx",
@@ -23,10 +29,18 @@
     "./where-model": "./src/where-model.ts",
     "./question-model": "./src/question-model.ts"
   },
+  "scripts": {
+    "pack:npm": "node ../../scripts/build-packages.mjs ui"
+  },
   "dependencies": {
     "@kodel-ai/node-client": "workspace:*",
     "@kodel-ai/pipeline-core": "workspace:*",
-    "@kodel-ai/run-feed": "workspace:*",
+    "@kodel-ai/run-feed": "workspace:*"
+  },
+  "peerDependencies": {
+    "preact": "^10.0.0"
+  },
+  "devDependencies": {
     "preact": "10"
   }
 }

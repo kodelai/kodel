@@ -23,6 +23,7 @@ import {
 import { readProjectIdentity } from "../project-identity";
 import { projectRemote } from "../project-remote";
 import { type OpenedCodeHost, openCodeHost } from "./code-host";
+import type { PullRequestReader } from "./merge-watch";
 
 /** How long the code host's answer about a pull request is kept: a card read every few seconds asks it less. */
 export const RUN_VIEW_TTL_MS = 30_000;
@@ -188,7 +189,56 @@ async function ask(
   }
   const call = { signal: AbortSignal.timeout(o.timeoutMs ?? 15_000) };
   const repo = repoRefOf(card);
-  const pr = await host.getPr(repo, card.number, call);
+  // The card alone asks how the review stands: its answer is kept a while (`RUN_VIEW_TTL_MS`).
+  const pr = await host.getPr(repo, card.number, { ...call, reviews: true });
   if (pr === undefined) return { at: 0, pr: undefined, checks: undefined };
   return { at: 0, pr, checks: await host.checks(repo, pr.head_sha, call) };
+}
+
+/**
+ * Reads where the pull requests a run left open stand now, for one look of the node's watch of merges
+ * (`merge-watch.ts`): the project's repositories are read once and one code host is opened per remote, all closed by
+ * `close`. A pull request of a repository that is not the project's is never asked about (never with the person's
+ * sign-in): it reads `undefined`, as does one the code host cannot be asked about.
+ */
+export function pullRequestReader(
+  o: Pick<RunViewsInput, "root" | "base" | "env" | "openHost" | "timeoutMs" | "repositories">,
+): PullRequestReader {
+  let ours: Promise<Set<string>> | undefined;
+  const hosts = new Map<string, Promise<OpenedCodeHost | undefined>>();
+  const open =
+    o.openHost ??
+    ((remoteUrl: string) =>
+      openCodeHost({
+        base: o.base,
+        projectRoot: o.root,
+        remoteUrl,
+        ...(o.env === undefined ? {} : { env: o.env }),
+      }));
+  return {
+    async read(pr) {
+      ours ??=
+        o.repositories === undefined
+          ? projectRepositories(o as RunViewsInput)
+          : Promise.resolve(o.repositories);
+      if (!(await ours).has(`${pr.host}/${pr.repo}`.toLowerCase())) return undefined;
+      const url = `https://${pr.host}/${pr.repo}.git`;
+      let opening = hosts.get(url);
+      if (opening === undefined) {
+        opening = open(url).catch(() => undefined);
+        hosts.set(url, opening);
+      }
+      const host = await opening;
+      if (host === undefined) return undefined;
+      const [owner, name] = pr.repo.split("/") as [string, string];
+      const got = await host.getPr({ host: pr.host, owner, name }, pr.number, {
+        signal: AbortSignal.timeout(o.timeoutMs ?? 15_000),
+      });
+      return got?.state;
+    },
+    async close() {
+      for (const opening of hosts.values()) await (await opening)?.close().catch(() => undefined);
+      hosts.clear();
+    },
+  };
 }

@@ -141,7 +141,7 @@ describe("t42 a host without engine steps", () => {
       { type: "cancel" },
       { type: "acknowledge" },
       { type: "feedback", category: "x", message: "y" },
-      { type: "human_decided", node: "gate", decision: "approved" },
+      { type: "human_decided", node: "gate", attempt: 1, decision: "approved" },
       { type: "agent_completed", node: "plan", attempt: 1 },
       { type: "step_claimed", token: "t", ttlMs: 1000 },
       { type: "run_migrated" },
@@ -589,7 +589,8 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
     // `task_link_run` on a server whose runs can be tied to tasks (contract 11, TASK-FGVA), and `workspace` of
     // `pipeline_start` where runs are tied to tasks (contract 13, TASK-WS), and `pipeline_propose_plugin` (contract 14,
     // TASK-YX58), and `pipeline_ask` with the rounds of `pipeline_complete_step` (contract 17, TASK-F8Y4), whose answers
-    // may be the person's own words (`other`, still contract 17: not released yet).
+    // may be the person's own words (`other`), and `pipeline_resolve` answering with the text, its `source` and an
+    // optional `node` instead of the parsed spec (TASK-D5SR); both still contract 17: not released yet.
     const { createHash } = await import("node:crypto");
     const { CONTRACT_VERSION, HISTORY_TOOLS, toolsFor } = await import("../src/mcp");
     const { toolsFingerprint } = await import("../src");
@@ -598,8 +599,8 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       createHash("sha256")
         .update(toolsFingerprint([...toolsFor({ taskLink }), ...HISTORY_TOOLS]))
         .digest("hex");
-    expect(hash(false)).toBe("2b047ccd4f325d37ce5aa6de8f9b18e2d3184e4fae62a94d5bb4889eee8c3243");
-    expect(hash(true)).toBe("af65c7e7f5ff166b3cdd05fd0539eb3a19f2f79938bedaa0ddf7ad02063c6b2d");
+    expect(hash(false)).toBe("2dfdb1e8183746195df89c85e6425e6227c2ff2a2ad7e0b875fb8b2f3d34bd94");
+    expect(hash(true)).toBe("6c7941a4437d253032f6b571ca81f56d18dd7095c04275796f9ed8c67e083a8b");
   });
 
   test("t42_error_codes_unchanged", async () => {
@@ -670,6 +671,8 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       "PLUGIN_TIMEOUT",
       "PLUGIN_CANCELLED",
       "GATE_COMMENTS_UNDECIDED",
+      "GATE_OUTDATED",
+      "GATE_RERUN_RUNNING",
       "NOT_AT_GATE",
       "CONNECTOR_UNAVAILABLE",
       "CONNECTOR_NOT_IN_STEP",
@@ -690,6 +693,12 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       "SETTINGS_WRITE_FAILED",
       "SETTINGS_NOT_ON_NODE",
       "NOTHING_TO_CHANGE",
+      "INTERVENTION_OPEN",
+      "OVERRIDE_STALE",
+      "ROLE_REQUIRED",
+      "WORKSPACE_SETUP_MISSING",
+      "SANDBOX_MODE_UNAVAILABLE",
+      "WORKSPACE_MODE_CHANGED",
     ]);
   });
 });
