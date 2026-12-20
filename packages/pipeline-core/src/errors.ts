@@ -91,6 +91,9 @@ export const ERROR_CODES = [
   "INTERVENTION_OPEN",
   "OVERRIDE_STALE",
   "ROLE_REQUIRED",
+  "WORKSPACE_SETUP_MISSING",
+  "SANDBOX_MODE_UNAVAILABLE",
+  "WORKSPACE_MODE_CHANGED",
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];
