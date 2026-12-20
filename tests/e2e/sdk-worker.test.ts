@@ -512,11 +512,28 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
         // The person decides: the holder tells the agent, and the daemon continues nothing beside it.
         await run.decideHuman({ node: "approve", attempt: 1 }, "approved");
         expect(await daemon.cycle()).toMatchObject({ kind: "active" });
-        await until(
-          "the approval is told",
-          () => (wakes(w.fake, runId).length === 1 ? true : undefined),
-          WAKE_MS,
-        );
+        try {
+          await until(
+            "the approval is told",
+            () => (wakes(w.fake, runId).length === 1 ? true : undefined),
+            WAKE_MS,
+          );
+        } catch (error) {
+          // DEBUG TASK-PGNM: what the daemon and the holder did, for the CI log
+          console.log("DEBUG wakes", JSON.stringify(wakes(w.fake, runId)));
+          console.log("DEBUG starts", JSON.stringify(w.fake.starts()));
+          console.log("DEBUG daemon", JSON.stringify(lines));
+          console.log("DEBUG sessions", JSON.stringify(await w.adapter.list()));
+          for (const row of await w.adapter.list()) {
+            const dir = join(w.state, "run", String(process.getuid?.() ?? 0));
+            console.log("DEBUG row", row.id, row.name, JSON.stringify(row.status));
+            for (const file of ["tail.txt", "status.json"]) {
+              const at = join(dir, row.id, file);
+              if (existsSync(at)) console.log("DEBUG", file, readFileSync(at, "utf8").slice(-3000));
+            }
+          }
+          throw error;
+        }
         await until("the run is done", async () =>
           (await run.state()).status === "completed" ? true : undefined,
         );
