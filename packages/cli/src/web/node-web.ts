@@ -57,6 +57,8 @@ export interface NodeWebProject {
   redact: (text: string) => string;
   /** What waits for a person in this project. */
   inbox(): Promise<NodeInboxEntry[]>;
+  /** A task was written through the node: the next inbox reads the tracker again. */
+  tasksChanged?(): void;
 }
 
 export interface NodeProjectView {

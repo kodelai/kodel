@@ -226,6 +226,13 @@ export interface TrustSummary {
   version: string;
   from: string;
   surfaces: string[];
+  /** The manifest's own words: its title and the one line that says what it is for. */
+  title?: string;
+  description?: string;
+  /** The names of its tools (api 2), for the window's description; the connector's grant says which a project gets. */
+  tools?: string[];
+  /** Its kinds of steps (api 2), with the manifest's title and description of each. */
+  steps?: { name: string; title?: string; description?: string }[];
   /** What the tracker can do, as a person reads it. */
   capabilities?: string[];
   /** The hosts of the remotes its code host serves (`github.com`). */
@@ -271,6 +278,15 @@ export function trustSummary(input: {
     files: input.files,
     bytes: input.bytes,
   };
+  if (m.title !== undefined) summary.title = m.title;
+  if (m.description !== undefined) summary.description = m.description;
+  if (m.tools !== undefined && m.tools.length > 0) summary.tools = m.tools.map((t) => t.name);
+  if (m.steps !== undefined && m.steps.length > 0)
+    summary.steps = m.steps.map((s) => ({
+      name: s.name,
+      ...(s.title === undefined ? {} : { title: s.title }),
+      ...(s.description === undefined ? {} : { description: s.description }),
+    }));
   if (m.tasks) {
     const c = m.tasks.capabilities;
     summary.capabilities = [

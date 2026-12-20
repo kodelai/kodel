@@ -1801,8 +1801,12 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       });
     }
     const { openTasksForTui, tuiTaskOptions } = await import("./tui/tasks-open");
+    // One task service for the build of the project: the node's serve loop and inbox take the same one.
+    const { sharedTaskService } = await import("./node/shared-tasks");
+    const openTasks = () =>
+      sharedTaskService(scope, { storeRoot: dataDir, root, env: env.environment ?? process.env });
     const taskReaders = tuiTaskOptions(
-      await openTasksForTui(dataDir, undefined, env.environment ?? process.env),
+      await openTasksForTui(dataDir, openTasks, env.environment ?? process.env),
     );
     let api = projectApi(h, root, tools, asker, taskReaders, scope.cancelPorts);
     // The views plugins add to a run's card (plugin api part 10): the pull requests the GitHub plugin's tools opened.
@@ -1827,10 +1831,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     };
     // Start and Stop agent: through the same functions as the terminal's `s`; no key is read.
     const { webActing } = await import("./web/acting");
-    const opened = await openTaskService({
-      storeRoot: dataDir,
-      env: env.environment ?? process.env,
-    }).catch(() => undefined);
+    const opened = await openTasks().catch(() => undefined);
     let launcher: ReturnType<typeof scope.openWorkerLauncher> | undefined;
     api = {
       ...api,
@@ -3014,8 +3015,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           root,
           worktreesDir,
           preflight: async () => {
-            const launcher = await scope.openWorkerLauncher();
-            const found = await (await scope.host()).list();
+            const [launcher, found] = await Promise.all([
+              scope.openWorkerLauncher(),
+              scope.host().then((host) => host.list()),
+            ]);
             const problem = firstProblem(found.problems);
             return await launcher.preflight({
               dialog: config.decisions.dialog,
@@ -3519,10 +3522,16 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 type Shared = Awaited<ReturnType<typeof managerNodeDeps>>;
                 let shared: Promise<Shared> | undefined;
                 const deps = (): Promise<Shared> =>
-                  (shared ??= managerNodeDeps({ base, environment }).catch((error: unknown) => {
-                    shared = undefined;
-                    throw error;
-                  }));
+                  (shared ??= managerNodeDeps({ base, environment })
+                    .then((made) => ({
+                      ...made,
+                      tasksChanged: (project: { id: string }) =>
+                        webs.get(project.id)?.tasksChanged?.(),
+                    }))
+                    .catch((error: unknown) => {
+                      shared = undefined;
+                      throw error;
+                    }));
                 return {
                   serverFor: async (token) => {
                     const { createManagerNodeServer } = await import("./manager-node-server");

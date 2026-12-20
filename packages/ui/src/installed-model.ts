@@ -141,6 +141,17 @@ export function updateButton(u: UpdateModel, allowed: number): string {
   return `Update to ${u.to}, allowing ${allowed} of ${n}`;
 }
 
+/** A plugin's badge in the node's settings (Plugins): its trust, and how many projects it is on in. */
+export function installedBadge(v: InstalledPluginView): { tone: InstalledTone; text: string } {
+  if (v.state === "broken") return { tone: "wait", text: "Cannot be read" };
+  if (v.state === "untrusted") return { tone: "off", text: "Not trusted" };
+  if (v.state === "changed") return { tone: "wait", text: "Changed · trust again" };
+  const on = v.projects.filter((p) => Object.values(p.parts).some((x) => x?.on === true)).length;
+  if (on === 0)
+    return { tone: "off", text: v.state === "bundled" ? "Built in · unused" : "Unused" };
+  return { tone: "done", text: `${on} project${on === 1 ? "" : "s"}` };
+}
+
 /** Whether a person may turn its parts on now: it is trusted, or kodel ships it as it is. */
 export const mayTurnOn = (v: InstalledPluginView): boolean =>
   v.state === "trusted" || v.state === "bundled";
@@ -202,6 +213,33 @@ export function projectRows(v: InstalledPluginView): ProjectRow[] {
   const others = rows.filter((r) => r.id === undefined && r.cells.some((c) => c.state !== "none"));
   return [...known, ...others];
 }
+
+/** One project of the plugin's Project settings menu: its name and what of the plugin is on there, in words. */
+export interface ProjectMenuItem {
+  id: string;
+  name: string;
+  on: string;
+}
+
+/**
+ * The projects the plugin's Project settings menu lists: every project of the node's registry, with its parts on
+ * there ("Tasks, Code") or "off". Without a record of the plugin (an older node), only the project at hand.
+ */
+export function projectMenu(
+  v: InstalledPluginView | null | undefined,
+  current: string,
+): ProjectMenuItem[] {
+  if (v === null || v === undefined) return [{ id: current, name: current, on: "" }];
+  return projectRows(v).flatMap((r) => {
+    if (r.id === undefined) return [];
+    const on = r.cells.filter((c) => c.state === "on").map((c) => c.label);
+    return [{ id: r.id, name: r.name, on: on.length === 0 ? "off" : on.join(", ") }];
+  });
+}
+
+/** The row of one project of the node, as its settings' Plugins section shows it; undefined outside the record. */
+export const projectRowOf = (v: InstalledPluginView, project: string): ProjectRow | undefined =>
+  projectRows(v).find((r) => r.id === project);
 
 /** What a person reads before turning a part on where its settings are the project's own. */
 export function ownSettingsText(row: ProjectRow): string {

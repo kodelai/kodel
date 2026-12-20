@@ -19,7 +19,6 @@ import {
   liveUsersAmong,
   MERGE_WATCH_MS,
   newMergeWatchMemory,
-  openTaskService,
   type ProjectRoot,
   projectHome,
   projectRemote,
@@ -53,6 +52,7 @@ import type { NodeWebProject } from "../web/node-web";
 import { serveLauncherOf } from "../worker-factory";
 import type { WorkerLauncher } from "../worker-launcher";
 import type { ProjectRuntime } from "./daemon";
+import { sharedTaskService } from "./shared-tasks";
 
 const realOr = (path: string): string => {
   try {
@@ -144,12 +144,15 @@ export async function openProjectRuntime<S extends RuntimeScope>(
   const place = await scope.storagePlace().catch(() => undefined);
   const launcher = input.platform === "win32" ? undefined : await scope.openWorkerLauncher();
   let tasks: ServeTasksPort | undefined;
-  try {
-    const opened = await openTaskService({
+  // One service for the build: the page's routes, the serve loop and the inbox share its adapters and what they keep.
+  const openTasks = () =>
+    sharedTaskService(scope, {
       storeRoot: dataDir,
       root,
       env: { ...input.environment, KODEL_STATE_DIR: input.base },
     });
+  try {
+    const opened = await openTasks();
     tasks = serveTasksOf(opened.service);
   } catch (error) {
     input.log(
@@ -173,6 +176,7 @@ export async function openProjectRuntime<S extends RuntimeScope>(
               environment: input.environment,
               launcher: input.launcher,
               nodeBuild: BUILD_TEXT,
+              openTasks,
             }),
         }),
   });
@@ -180,6 +184,7 @@ export async function openProjectRuntime<S extends RuntimeScope>(
     id: entry.id,
     api: built.api,
     redact: built.redact,
+    tasksChanged: () => reads.tasksChanged?.(),
     inbox: async (): Promise<InboxItem[]> => {
       const data = await reads.inbox?.();
       return redactDeep(

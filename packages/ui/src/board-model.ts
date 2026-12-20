@@ -561,6 +561,41 @@ export function tasksReadKey(
 }
 
 /**
+ * Reads the tasks of a project one at a time, and shows every answer while the project is still wanted: an answer is
+ * never dropped because the runs changed while it was on its way (a tracker that takes longer to answer than the runs
+ * take to change would leave the board without tasks). A read asked while one is on its way is made once, after it.
+ * A read that fails shows nothing; the next one is asked as usual.
+ */
+export function tasksReader<R>(
+  read: (project: string) => Promise<R[] | undefined>,
+  show: (project: string, rows: R[] | undefined) => void,
+  wanted: (project: string) => boolean,
+): (project: string) => void {
+  const reads = new Map<string, { again: boolean }>();
+  const ask = (project: string): void => {
+    const busy = reads.get(project);
+    if (busy !== undefined) {
+      busy.again = true;
+      return;
+    }
+    const mine = { again: false };
+    reads.set(project, mine);
+    read(project)
+      .then(
+        (rows) => {
+          if (wanted(project)) show(project, rows);
+        },
+        () => undefined,
+      )
+      .finally(() => {
+        reads.delete(project);
+        if (mine.again && wanted(project)) ask(project);
+      });
+  };
+  return ask;
+}
+
+/**
  * The tasks of the board after one read of a project's: a read that failed keeps the rows shown (one bad answer does
  * not empty the Backlog), and `undefined` (tasks off) stays only where nothing was read yet.
  */

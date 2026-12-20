@@ -14,6 +14,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -204,6 +205,35 @@ describe("y5r7 the migration written", () => {
     expect(moved.records.sort()).toEqual(["rp", "rq"]);
     expect(await inputStamp(state)).not.toBe(stamp);
     expect((await readProjectSettings(pp.home)).version).toBe(PROJECT_SETTINGS_RECORD_VERSION);
+  });
+
+  test("y5r7_migrate_project_folder_links_seen_once", async () => {
+    // A node kept links in its project folders: one to a project folder of its own (an older id of the same project),
+    // one to a folder outside the base. One settings file is moved and locked once, and nothing outside is written.
+    const pp = await oldTracker();
+    const [kind, key] = pp.project.split("/") as [string, string];
+    symlinkSync(key, join(state, kind, `${key}-old`));
+    const outside = join(dir, "outside");
+    mkdirSync(outside);
+    const outsideText = readFileSync(pp.home.file, "utf8");
+    writeFileSync(join(outside, "settings.yaml"), outsideText);
+    mkdirSync(join(state, "projects"), { recursive: true });
+    symlinkSync(outside, join(state, "projects", "elsewhere"));
+    const moved = await writeMigration(state, { by: "local" });
+    expect(moved.records).toEqual(["rp"]);
+    expect(moved.settings).toEqual([pp.project]);
+    expect(Object.keys((await new InstalledPlugins(state).read("rp"))?.projects ?? {})).toEqual([
+      pp.project,
+    ]);
+    expect((await readProjectSettings(pp.home)).version).toBe(PROJECT_SETTINGS_RECORD_VERSION);
+    expect(readFileSync(join(outside, "settings.yaml"), "utf8")).toBe(outsideText);
+    // a person's later action migrates first, and finds nothing left to move
+    expect(await writeMigration(state)).toEqual({
+      records: [],
+      settings: [],
+      catalog: false,
+      secrets: [],
+    });
   });
 
   test("y5r7_migrate_without_node_from_checkout_writes_nothing", async () => {

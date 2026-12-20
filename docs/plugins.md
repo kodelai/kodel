@@ -235,11 +235,11 @@ an explicit ref (`--ref`, `{ ref }`) is refused, and untrusting it keeps the mar
 (GitHub, which comes with Kodel, and ours from the catalog), **Community**, and **Outside the catalog** (a git URL, a
 folder, a plugin developed on the node). A row says where it comes from, where it is used and its state in a word
 (Working, Not used, Waits for trust, Changed, Update available, Cannot be read), with the one action that moves it on
-(Update, Review and trust, Add to projects). A click opens its panel: the update, the trust, what it may do, its
-**Projects** (a box per part in every project, and where each part shows: Task sources, Connectors, Pipelines), its
-versions with their dates, and Remove. When it is used in several projects, the project picked under the head is the
-one the gear (its settings, secrets and sign-ins there) and Remove from the project act on. Remove from this node
-removes its record (its secrets stay).
+(Update, Review and trust, Add to projects). A click opens its panel, with the header of a plugin's card
+(**Settings**, **Project settings**, **Remove**, below "One plugin, one record"): the update, its Description and
+Permissions, **Where it works** (the projects it is on in, with what is on there and links to where each part shows:
+Task sources, Connectors, Pipelines), and its versions with their dates. Review and trust opens the node's settings,
+Plugins, at it. Remove takes its record off the node (its secrets stay).
 
 **Updates come in the background and are always the person's.** After each download of the catalog that worked, the
 node looks at its plugins of the catalog one by one: for each, the newest version of the copy this kodel runs, above
@@ -500,11 +500,16 @@ with a reason (the migration or the person turned it off), or absent (the plugin
 matters to the code host: a Code part that is off refuses with its reason, while an absent one leaves `github.com`
 to the bundled GitHub plugin.
 
-- **In the window.** Plugins → Installed lists the records ("The plugin catalog", above). A plugin's panel has a
-  **Projects** section: one row per project of the node, a box per part, the reason of a part that is off, Turn on,
-  and links to where its parts show in the project. A part turns on only as its
-  settings were shown: where a project's settings link a host other than the node's, the panel shows them first. A
-  plugin that is not trusted turns nothing on. Connectors lists a record's tools as the plugin's row ("Plugin"):
+- **In the window.** A plugin's card describes it: its Description (the manifest's `description`, then one line per
+  thing it brings: tasks, pull requests, the tools of agents, each kind of step), its Permissions (read only; a
+  permission turned off at the terminal shows as off) and its Version. Its header leads to where it is set up:
+  **Settings** opens the node's settings, **Plugins**, at it (trust, the node's options, secrets and sign-ins), and
+  **Project settings** lists the node's projects and opens the chosen project's settings, **Plugins**, at its row: a
+  box per part, the reason of a part that is off, and Turn on. A part turns on only as its settings were shown: where a
+  project's settings link a host other than the node's, the row shows them first. A plugin that is not trusted turns
+  nothing on. **Remove** (red, in the header) removes it from the node; the bundled GitHub has none. Plugins →
+  Installed lists the records ("The plugin catalog", above); a record's panel has the same header, the update the node
+  found, **Where it works** (the projects it is on in, with links to where its parts show) and its versions. Connectors lists a record's tools as the plugin's row ("Plugin"):
   there is nothing to approve there. A project's Grant and Revoke of that row turn its Tools part on and off.
 - **At the terminal.** `kodel plugin install <git url|folder|builtin:name> [--ref]`, `kodel plugin trust <id>` (with
   no task source of the plugin in the project, it is the node's trust), `kodel plugin enable <id> [--parts

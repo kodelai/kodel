@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 
 /** A process identity: the same pid with another start time is another process. Compared only within one method. */
@@ -25,6 +25,27 @@ const ps = (args: string[]): string | undefined => {
   if (result.status !== 0 || result.error) return undefined;
   return result.stdout;
 };
+
+/** `ps` without blocking the event loop: a server reads the table while it answers other requests. */
+const psAsync = (args: string[]): Promise<string | undefined> =>
+  new Promise((resolve) => {
+    try {
+      execFile(
+        "ps",
+        args,
+        {
+          encoding: "utf8",
+          timeout: 2_000,
+          maxBuffer: 16 * 1024 * 1024,
+          env: { ...process.env, LC_ALL: "C", TZ: "UTC0" },
+        },
+        (error, stdout) => resolve(error ? undefined : stdout),
+      );
+    } catch {
+      // A spawn the system refuses (a sandbox) may throw at once rather than call back.
+      resolve(undefined);
+    }
+  });
 
 /** Fields of `/proc/<pid>/stat` after the command name (which may hold spaces and parentheses). */
 const procStat = (pid: number): string[] | undefined => {
@@ -212,14 +233,21 @@ const readBootTime = (): number | undefined => {
   return found;
 };
 
+const TABLE_COLUMNS = ["-A", "-o", "pid=,pgid=,stat=,lstart="];
+
+const tableRows = (table: string | undefined): ProcessRow[] | undefined => {
+  if (table === undefined) return undefined;
+  const rows = parseProcessRows(table);
+  // A table without this very process was not read in full (a `ps` that prints nothing it may not see).
+  return rows.some((row) => row.pid === process.pid) ? rows : undefined;
+};
+
+/** `systemProcesses.rows()` for a caller that may wait: the same table, read without blocking the event loop. */
+export const systemProcessRows = async (): Promise<ProcessRow[] | undefined> =>
+  tableRows(await psAsync(TABLE_COLUMNS));
+
 export const systemProcesses: ProcessView = {
-  rows() {
-    const table = ps(["-A", "-o", "pid=,pgid=,stat=,lstart="]);
-    if (table === undefined) return undefined;
-    const rows = parseProcessRows(table);
-    // A table without this very process was not read in full (a `ps` that prints nothing it may not see).
-    return rows.some((row) => row.pid === process.pid) ? rows : undefined;
-  },
+  rows: () => tableRows(ps(TABLE_COLUMNS)),
   bootTime: readBootTime,
   identity: (pid) => processIdentity(pid),
   command(pid) {

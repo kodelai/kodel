@@ -27,7 +27,7 @@ person to commit.
 
 The engine reads the place at every call (`LocalPipelineHost`, `pipeline-store.ts`): a run, `pipeline_list`,
 `pipeline_resolve` and an accepted proposal all use it. A run keeps a copy of the pipeline it started with, wherever the
-file is, so a change never reaches a run in flight. A pipeline kept on the machine is not in the run's worktree, so the
+file is, so a change never reaches a run in flight. `pipeline_resolve` says where it read the file (`source`: `store` and path, or the run's snapshot), so an agent knows whether the pipeline it reads is on the node or in the repository; its answer is the text (`yaml`, `version`, the list `nodes`), and `node` gives the lines of one step, which keeps it short. A pipeline kept on the machine is not in the run's worktree, so the
 question "the working version or the committed one" (`pipeline.uncommitted`) is never asked for it.
 
 ## Versions

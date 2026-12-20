@@ -125,7 +125,7 @@ nothing would be left to check, or the project has no commands to check with.
 
 ## 6. Changing a pipeline that exists
 
-Read it with `pipeline_resolve` (the pipeline's name, no `run_id`): `yaml` is the file as it is. Change
+Read it with `pipeline_resolve` (the pipeline's name, no `run_id`): `yaml` is the file as it is (`source` says where it is kept; `node` gives one step's lines). Change
 only what the person asked for, keep the `name`, and send the whole YAML with
 `pipeline_propose_change` (no `run_id`). The answer says `kind: change` and what differs per step.
 In `summary` say what you changed and why. To judge the pipeline first, use the checklist of

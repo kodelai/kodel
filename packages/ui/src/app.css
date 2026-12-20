@@ -11804,6 +11804,60 @@ body:has(.ws.phone) {
 .pp-src {
   overflow-wrap: anywhere;
 }
+/* The card's actions: the one that fixes it, where its settings are, and Remove, in red. */
+.pp-acts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  max-width: 60%;
+}
+.pp-acts .pp-projpick {
+  min-width: 0;
+}
+.pp-desc {
+  margin: 0 0 8px;
+  line-height: 1.5;
+}
+.pp-features {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.pp-features li {
+  display: grid;
+  grid-template-columns: minmax(110px, max-content) 1fr;
+  gap: 4px 12px;
+  line-height: 1.45;
+}
+.pp-features b {
+  font-weight: 500;
+}
+.pp-features span {
+  color: var(--ws-muted);
+}
+.pp-features code {
+  font-size: 12px;
+}
+.pp-pgroup + .pp-pgroup {
+  margin-top: 8px;
+}
+.pn-open {
+  margin-top: 10px;
+  display: grid;
+  gap: 10px;
+}
+.ws-cn-card.is-here {
+  border-color: var(--ws-accent, var(--ws-line-2));
+}
+.ip-open {
+  font-weight: 500;
+  color: inherit;
+}
 .pp-btnlg {
   padding: 5px 14px;
   font-size: 13px;

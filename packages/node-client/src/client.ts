@@ -921,6 +921,11 @@ export function createNodeClient(options: NodeClientOptions) {
         shown,
         ...(off === undefined ? {} : { off }),
       }).then((r) => r.plugin),
+    /** The node's options of the plugin; a project keeps only its values that differ. A changed host asks trust again. */
+    setInstalledOptions: (id: string, options: Record<string, unknown>) =>
+      call<{ plugin: InstalledPluginView }>("POST", `${installedApi(id)}/options`, {
+        options,
+      }).then((r) => r.plugin),
     untrustInstalled: (id: string) =>
       call<{ plugin: InstalledPluginView }>("POST", `${installedApi(id)}/untrust`, {}).then(
         (r) => r.plugin,

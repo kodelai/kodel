@@ -1,13 +1,15 @@
 /** @jsxImportSource preact */
 /**
  * The plugins installed on the node, one record each (TASK-Y5R7, tasks 5 and 6): the Installed tab of the Plugins
- * window, grouped by where each comes from, and a plugin's panel beside it: its update, its trust, what it may do, its
- * projects (the Projects section, where its parts are turned on and off project by project, and where they show), its
- * versions, and its removal. A part turns on only as its settings were shown: the node refuses one whose settings
- * changed since. An update is the person's: the node finds it in the background and never puts it in place itself.
+ * window, grouped by where each comes from, a plugin's panel beside it (its update, what it is and may do, where it
+ * works, its versions, its removal), and the row of a plugin in a project's settings (Plugins), where its parts (Tasks,
+ * Tools, Steps, Code) are turned on and off there. A part turns on only as its settings were shown: the node refuses
+ * one whose settings changed since. A plugin not trusted turns nothing on; its trust is read and given in the node's
+ * settings (Plugins). An update is the person's: the node finds it in the background and never puts it in place itself.
  */
 import type { InstalledPluginView, PluginPartName } from "@kodel-ai/node-client";
 import { ApiError } from "@kodel-ai/node-client";
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { CATALOG_CHANGED_EVENT, CatalogIcon } from "./catalog";
 import { iconLetter, versionDate } from "./catalog-model";
@@ -23,6 +25,8 @@ import {
   ownSettingsText,
   type PartCell,
   type ProjectRow,
+  projectMenu,
+  projectRowOf,
   projectRows,
   rowLine,
   sourceText,
@@ -34,7 +38,12 @@ import {
 } from "./installed-model";
 import { Markdown } from "./md";
 import { Picker } from "./picker";
-import { openPluginWindow } from "./plugin-screen";
+import {
+  Description,
+  openNodePluginSettings,
+  openProjectPluginSettings,
+  Permissions,
+} from "./plugin-screen";
 import { CONNECTORS_CHANGED_EVENT } from "./plugin-screen-model";
 import { summaryLines } from "./plugins-model";
 import { pluginsHash, settingsHash } from "./workspace-model";
@@ -44,10 +53,157 @@ const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** Tells the screens that show a plugin's parts that they changed (Task sources, Connectors, the panel). */
 export const INSTALLED_CHANGED_EVENT = "kodel:installed-changed";
 
-function changed(plugin: string) {
+export function changed(plugin: string) {
   window.dispatchEvent(new CustomEvent(INSTALLED_CHANGED_EVENT, { detail: { plugin } }));
   // Browse says Installed, or Update, from the same record.
   window.dispatchEvent(new CustomEvent(CATALOG_CHANGED_EVENT));
+}
+/** Sent when the card asks a settings screen to open at a plugin: one already showing takes it at once. */
+export const PLUGIN_FOCUS_EVENT = "kodel:plugin-focus";
+
+/** A plugin to open a settings screen at, and the project the person came from. */
+export interface PluginFocus {
+  plugin: string;
+  project?: string;
+}
+
+/** How long a screen that opens after the click still takes the focus: the hash change that opens it is quick. */
+const FOCUS_MS = 3000;
+let pending: { focus: PluginFocus; until: number } | undefined;
+
+/** Asks the settings screen the card opens next to open at this plugin. Kept in the page: nothing is stored. */
+export function focusPlugin(plugin: string, project?: string) {
+  pending = {
+    focus: { plugin, ...(project === undefined ? {} : { project }) },
+    until: Date.now() + FOCUS_MS,
+  };
+  setTimeout(() => window.dispatchEvent(new CustomEvent(PLUGIN_FOCUS_EVENT)), 0);
+}
+
+/** The plugin a settings screen opens at, if the card asked for one a moment ago. */
+export function takeFocus(): PluginFocus | undefined {
+  if (pending === undefined || pending.until < Date.now()) return undefined;
+  return pending.focus;
+}
+
+/**
+ * One plugin in one project's settings (Plugins): a box per part its manifest has, the reason of a part that is off,
+ * and Turn on. A part whose settings here pin hosts other than the node's asks first. A plugin not trusted turns
+ * nothing on: the row says where it is trusted.
+ */
+export function PartsRow(props: {
+  view: InstalledPluginView;
+  project: string;
+  onView(view: InstalledPluginView): void;
+  focus?: boolean;
+  title?: ComponentChildren;
+  trustLink?: ComponentChildren;
+}) {
+  const api = useClient();
+  const v = props.view;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [ask, setAsk] = useState<PluginPartName[] | undefined>(undefined);
+  const row = projectRowOf(v, props.project);
+  if (row === undefined) return null;
+  const run = async (work: () => Promise<InstalledPluginView>) => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      props.onView(await work());
+      changed(v.plugin);
+      window.dispatchEvent(new CustomEvent(CONNECTORS_CHANGED_EVENT));
+    } catch (e) {
+      setError(messageOf(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const turnOn = (parts: PluginPartName[]) =>
+    void run(() =>
+      api.enableInstalled(v.plugin, props.project, { parts, shown_config: row.config }),
+    );
+  const toggle = (cell: PartCell) => {
+    if (cell.state === "on")
+      void run(() => api.disableInstalled(v.plugin, props.project, [cell.part]));
+    else if (row.ownNetwork) setAsk([cell.part]);
+    else turnOn([cell.part]);
+  };
+  const may = mayTurnOn(v);
+  return (
+    <div
+      class={`ip-row${props.focus === true ? " is-here" : ""}`}
+      data-plugin={v.plugin}
+      data-project={props.project}
+    >
+      <span class="ip-name">{props.title ?? v.title ?? v.plugin}</span>
+      <span class="ip-parts">
+        {row.cells.map((cell) => (
+          <label class={`ip-part is-${cell.state}`} key={cell.part} title={cell.reason}>
+            <input
+              type="checkbox"
+              data-part={cell.part}
+              checked={cell.state === "on"}
+              disabled={busy || (!may && cell.state !== "on")}
+              onChange={() => toggle(cell)}
+            />
+            {cell.label}
+          </label>
+        ))}
+      </span>
+      <span class="ip-word" data-word={row.word}>
+        {row.word}
+      </span>
+      {!may ? <div class="ip-why">Not trusted: nothing of it runs. {props.trustLink}</div> : null}
+      {may && row.cells.some((c) => c.state === "off") ? (
+        <div class="ip-why">
+          {row.cells
+            .filter((c) => c.state === "off")
+            .map((c) => (
+              <span key={c.part}>
+                {c.label}: {c.reason ?? "off"}{" "}
+                <button type="button" class="pp-link" disabled={busy} onClick={() => toggle(c)}>
+                  Turn on
+                </button>
+              </span>
+            ))}
+        </div>
+      ) : null}
+      {ask !== undefined ? (
+        <section
+          class="pp-box"
+          id="pp-projects-ask"
+          aria-label="Turn on with this project's settings"
+        >
+          <h3>Turn on in {row.name}?</h3>
+          <p class="pp-lead">{ownSettingsText(row)}</p>
+          <div class="pp-actrow">
+            <button
+              type="button"
+              class="ws-btn primary"
+              id="pp-projects-ask-go"
+              disabled={busy}
+              onClick={() => {
+                const parts = ask;
+                setAsk(undefined);
+                turnOn(parts);
+              }}
+            >
+              Turn on
+            </button>
+            <button type="button" class="ws-btn" disabled={busy} onClick={() => setAsk(undefined)}>
+              Cancel
+            </button>
+          </div>
+        </section>
+      ) : null}
+      {error !== undefined ? (
+        <p class="ws-bad" id="pp-projects-error">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
 }
 
 /** A plugin of Installed opens in the view panel, by where it was clicked. */
@@ -73,7 +229,7 @@ export function openInstalledWindow(plugin: string, focus?: InstalledAction["kin
 const FOCUS_IDS: Record<InstalledAction["kind"], string> = {
   update: "ip-update",
   trust: "ip-trust",
-  projects: "pp-projects",
+  projects: "ip-where",
 };
 
 /** Reads one record; undefined while reading, `null` when the node has none (or no such routes). */
@@ -102,169 +258,6 @@ function useInstalled(plugin: string) {
     return () => window.removeEventListener(INSTALLED_CHANGED_EVENT, onChanged);
   }, [plugin]);
   return { view, setView, error, setError, load };
-}
-
-/**
- * The Projects section of a plugin's panel: one row per project of the node, a box per part its manifest has. With
- * `focus`, that project's row comes first. Nothing when the node keeps no record of the plugin.
- */
-export function InstalledProjects(props: { plugin: string; focus?: string }) {
-  const api = useClient();
-  const { view, setView, error, setError } = useInstalled(props.plugin);
-  const [busy, setBusy] = useState(false);
-  const [ask, setAsk] = useState<{ row: ProjectRow; parts: PluginPartName[] } | undefined>(
-    undefined,
-  );
-  if (view === null) return null;
-  if (view === undefined)
-    return (
-      <section class="pp-sec" id="pp-projects">
-        <h3>Projects</h3>
-        <p class="ws-faint">{error ?? "Reading…"}</p>
-      </section>
-    );
-  const run = async (work: () => Promise<InstalledPluginView>) => {
-    setBusy(true);
-    setError(undefined);
-    try {
-      setView(await work());
-      changed(props.plugin);
-      window.dispatchEvent(new CustomEvent(CONNECTORS_CHANGED_EVENT));
-    } catch (e) {
-      setError(messageOf(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const turnOn = (row: ProjectRow, parts: PluginPartName[]) => {
-    if (row.id === undefined) return;
-    const id = row.id;
-    void run(() => api.enableInstalled(view.plugin, id, { parts, shown_config: row.config }));
-  };
-  const toggle = (row: ProjectRow, cell: PartCell) => {
-    if (row.id === undefined) return;
-    const id = row.id;
-    if (cell.state === "on") {
-      void run(() => api.disableInstalled(view.plugin, id, [cell.part]));
-    } else if (row.ownNetwork) setAsk({ row, parts: [cell.part] });
-    else turnOn(row, [cell.part]);
-  };
-  const rows = projectRows(view);
-  const ordered =
-    props.focus === undefined
-      ? rows
-      : [...rows.filter((r) => r.id === props.focus), ...rows.filter((r) => r.id !== props.focus)];
-  const may = mayTurnOn(view);
-  return (
-    <section class="pp-sec" id="pp-projects">
-      <h3>Projects</h3>
-      {may ? null : (
-        <p class="pp-lead" id="pp-projects-trust-first">
-          Trust it first: nothing of it runs until then.
-        </p>
-      )}
-      {ordered.length === 0 ? (
-        <p class="ws-faint">The node has no project yet.</p>
-      ) : (
-        <div class="ip-rows" id="pp-projects-rows">
-          {ordered.map((row) => (
-            <div
-              class={`ip-row${row.id === props.focus ? " is-here" : ""}`}
-              key={row.key}
-              data-project={row.id ?? row.key}
-            >
-              <span class="ip-name" title={row.key}>
-                {row.name}
-              </span>
-              <span class="ip-parts">
-                {row.cells.map((cell) => (
-                  <label class={`ip-part is-${cell.state}`} key={cell.part} title={cell.reason}>
-                    <input
-                      type="checkbox"
-                      data-part={cell.part}
-                      checked={cell.state === "on"}
-                      disabled={busy || row.id === undefined || (!may && cell.state !== "on")}
-                      onChange={() => toggle(row, cell)}
-                    />
-                    {cell.label}
-                  </label>
-                ))}
-              </span>
-              <span class="ip-word" data-word={row.word}>
-                {row.word}
-              </span>
-              {row.id !== undefined && row.cells.some((c) => c.state === "on") ? (
-                <div class="ip-where" data-where={row.id}>
-                  {whereLinks(row).map(([text, href]) => (
-                    <a key={href} href={href} class="pp-link">
-                      {text}
-                    </a>
-                  ))}
-                </div>
-              ) : null}
-              {row.cells.some((c) => c.state === "off") ? (
-                <div class="ip-why">
-                  {row.cells
-                    .filter((c) => c.state === "off")
-                    .map((c) => (
-                      <span key={c.part}>
-                        {c.label}: {c.reason ?? "off"}{" "}
-                        {may && row.id !== undefined ? (
-                          <button
-                            type="button"
-                            class="pp-link"
-                            disabled={busy}
-                            onClick={() => toggle(row, c)}
-                          >
-                            Turn on
-                          </button>
-                        ) : null}
-                      </span>
-                    ))}
-                </div>
-              ) : null}
-              {row.id === undefined ? (
-                <div class="ip-why">Not in this node's projects: kodel plugin enable there.</div>
-              ) : null}
-            </div>
-          ))}
-        </div>
-      )}
-      {ask !== undefined ? (
-        <section
-          class="pp-box"
-          id="pp-projects-ask"
-          aria-label="Turn on with this project's settings"
-        >
-          <h3>Turn on in {ask.row.name}?</h3>
-          <p class="pp-lead">{ownSettingsText(ask.row)}</p>
-          <div class="pp-actrow">
-            <button
-              type="button"
-              class="ws-btn primary"
-              id="pp-projects-ask-go"
-              disabled={busy}
-              onClick={() => {
-                const { row, parts } = ask;
-                setAsk(undefined);
-                turnOn(row, parts);
-              }}
-            >
-              Turn on
-            </button>
-            <button type="button" class="ws-btn" disabled={busy} onClick={() => setAsk(undefined)}>
-              Cancel
-            </button>
-          </div>
-        </section>
-      ) : null}
-      {error !== undefined ? (
-        <p class="ws-bad" id="pp-projects-error">
-          {error}
-        </p>
-      ) : null}
-    </section>
-  );
 }
 
 /** Where a project's parts show: its Task sources, its Connectors, its Pipelines (decision 12 of the plan). */
@@ -325,6 +318,8 @@ export function InstalledTab(props: { selected?: string }) {
     return () => window.removeEventListener(INSTALLED_CHANGED_EVENT, load);
   }, []);
   const show = (id: string, focus?: InstalledAction["kind"]) => {
+    // Trust is given in the node's settings, where the plugin's options and secrets are too.
+    if (focus === "trust") return openNodePluginSettings(id);
     setOpen(id);
     openInstalledWindow(id, focus);
   };
@@ -405,26 +400,25 @@ export function InstalledTab(props: { selected?: string }) {
 }
 
 /**
- * One installed plugin, all its projects: what the person reads and decides about it on this node. Its settings,
- * secrets and sign-ins are per project: the project picked under the head opens them (the gear), or takes it out.
+ * One installed plugin, all its projects: what the person reads and decides about it on this node. Like the card of a
+ * plugin, its head leads to its settings (the node's, and each project's) and removes it; its parts are turned on in
+ * a project's settings, its trust in the node's. What is its own here: the update the node found, and its versions.
  */
 export function InstalledPluginPanel(props: { id: string }) {
   const api = useClient();
   const { view, error, setError, load } = useInstalled(props.id);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<string | undefined>(undefined);
-  const [project, setProject] = useState<string | undefined>(undefined);
-  const [ask, setAsk] = useState<"project" | "node" | undefined>(undefined);
+  const [ask, setAsk] = useState(false);
   const [removed, setRemoved] = useState(false);
   useEffect(() => {
     setDone(undefined);
-    setAsk(undefined);
+    setAsk(false);
     setRemoved(false);
   }, [props.id]);
-  // The question of Remove opens below the details: it is brought into sight.
+  // The question of Remove opens below the head: it is brought into sight.
   useEffect(() => {
-    if (ask !== undefined)
-      document.getElementById(`ip-ask-${ask}`)?.scrollIntoView({ block: "nearest" });
+    if (ask) document.getElementById("ip-ask-node")?.scrollIntoView({ block: "nearest" });
   }, [ask]);
   if (removed)
     return (
@@ -466,13 +460,10 @@ export function InstalledPluginPanel(props: { id: string }) {
       setBusy(false);
     }
   };
-  // The projects it is used in, with an id the window can change; the picked one, else the first.
-  const used = v.projects.filter(
-    (p) => p.id !== undefined && Object.values(p.parts).some((x) => x?.on === true),
+  const menu = projectMenu(v, "");
+  const where = projectRows(v).filter(
+    (r) => r.id !== undefined && r.cells.some((c) => c.state === "on"),
   );
-  const here = used.find((p) => p.id === project) ?? used[0];
-  const hereName = here === undefined ? undefined : (here.name ?? here.id ?? here.project);
-  const rest = usedIn(v).filter((n) => n !== hereName);
   return (
     <div class="ct-pbody" id="ip-panel" data-plugin={v.plugin} data-state={st.tone}>
       <div class="ct-hd">
@@ -487,50 +478,78 @@ export function InstalledPluginPanel(props: { id: string }) {
             </span>
           </div>
         </div>
-        {here?.id !== undefined && !builtin ? (
-          <div class="ct-act">
+      </div>
+      <div class="pp-acts ip-acts" id="pp-acts">
+        <button
+          type="button"
+          class="ws-btn"
+          id="pp-node-settings"
+          onClick={() => openNodePluginSettings(v.plugin)}
+        >
+          Settings
+        </button>
+        {menu.length > 0 ? (
+          <Picker
+            id="pp-project-settings"
+            class="pp-projpick"
+            label="Project settings"
+            value={undefined}
+            placeholder="Project settings"
+            options={menu.map((m) => ({
+              value: m.id,
+              label: m.name,
+              ...(m.on === "" ? {} : { note: m.on }),
+            }))}
+            onChange={(id) => openProjectPluginSettings(id, v.plugin)}
+          />
+        ) : null}
+        {builtin ? null : (
+          <button
+            type="button"
+            class="ws-btn danger solid"
+            id="pp-remove"
+            disabled={busy}
+            onClick={() => setAsk(true)}
+          >
+            Remove
+          </button>
+        )}
+      </div>
+      {ask ? (
+        <section class="pp-box ip-ask" id="ip-ask-node" aria-label="Remove from this node">
+          <h3>Remove {titleOf(v)} from Kodel?</h3>
+          <p class="pp-lead">
+            {usedIn(v).length > 0 ? `It stops in ${usedIn(v).join(", ")}. ` : ""}
+            Their tasks stay in the tracker, and its secrets stay: installing it again finds them.
+          </p>
+          <div class="pp-actrow">
             <button
               type="button"
-              class="ws-btn ip-gear"
-              id="ip-gear"
-              title={`Settings, secrets and sign-ins in ${hereName}`}
-              aria-label={`Settings in ${hereName}`}
-              onClick={() => openPluginWindow(here.id as string, v.plugin)}
+              class="ws-btn danger"
+              id="ip-ask-node-go"
+              disabled={busy}
+              onClick={async () => {
+                setAsk(false);
+                setBusy(true);
+                try {
+                  await api.removeInstalled(v.plugin);
+                  setRemoved(true);
+                  changed(v.plugin);
+                  window.dispatchEvent(new CustomEvent(CONNECTORS_CHANGED_EVENT));
+                } catch (e) {
+                  setError(messageOf(e));
+                } finally {
+                  setBusy(false);
+                }
+              }}
             >
-              <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-                <circle
-                  cx="8"
-                  cy="8"
-                  r="2.2"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.4"
-                />
-                <path
-                  d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"
-                  stroke="currentColor"
-                  stroke-width="1.4"
-                  stroke-linecap="round"
-                />
-              </svg>
+              Remove
+            </button>
+            <button type="button" class="ws-btn" disabled={busy} onClick={() => setAsk(false)}>
+              Cancel
             </button>
           </div>
-        ) : null}
-      </div>
-      {used.length > 1 ? (
-        <div class="ip-pproj">
-          <span>Project</span>
-          <Picker
-            id="ip-pproj"
-            label="Project"
-            value={here?.id}
-            options={used.map((p) => ({
-              value: p.id as string,
-              label: p.name ?? (p.id as string),
-            }))}
-            onChange={setProject}
-          />
-        </div>
+        </section>
       ) : null}
       {done !== undefined ? (
         <p class="ct-note ct-done" id="ip-done" role="status">
@@ -543,10 +562,21 @@ export function InstalledPluginPanel(props: { id: string }) {
         </p>
       ) : null}
       {v.problem !== undefined ? <p class="ct-note ip-wait">{v.problem}</p> : null}
-      {v.state === "untrusted" && group === "outside" ? (
-        <p class="ct-note ip-wait">
-          Added from {installedSource(v)}: nobody but its author has looked at this code. Read what
-          it can do and trust it to turn it on.
+      {v.state === "untrusted" || v.state === "changed" ? (
+        <p class="ct-note ip-wait" id="ip-trust">
+          {v.state === "changed"
+            ? "Its code changed since it was trusted: nothing of it runs until it is trusted again."
+            : group === "outside"
+              ? `Added from ${installedSource(v)}: nobody but its author has looked at this code. Nothing of it runs until it is trusted.`
+              : "Nothing of it runs until it is trusted."}{" "}
+          <button
+            type="button"
+            class="pp-link"
+            id="ip-trust-go"
+            onClick={() => openNodePluginSettings(v.plugin)}
+          >
+            Review and trust in Settings
+          </button>
         </p>
       ) : null}
       <UpdateBlock
@@ -561,36 +591,45 @@ export function InstalledPluginPanel(props: { id: string }) {
               )
         }
       />
-      {v.state === "untrusted" || v.state === "changed" ? (
-        <div id="ip-trust">
-          <InstalledTrust view={v} onDone={() => void load()} />
-        </div>
-      ) : null}
-      {v.catalog?.description ? <p class="ct-pdesc">{v.catalog.description}</p> : null}
-      <section class="ct-sec" id="ip-perms">
-        <h3>What it may do</h3>
-        {(v.permissions ?? []).length === 0 ? (
-          <div class="ct-line">
-            <i />
-            <span>
-              {v.permissions === undefined
-                ? "Its trust covers it as a whole"
-                : "No network, no secrets, no commands"}
-            </span>
-          </div>
+      <Description id={v.plugin} summary={v.summary} />
+      <Permissions p={v} />
+      <section class="pp-sec" id="ip-where">
+        <h3>Where it works</h3>
+        {where.length === 0 ? (
+          <p class="ws-faint">
+            {menu.length === 0
+              ? "The node has no project yet."
+              : "Not on in any project: pick one in Project settings to turn its parts on there."}
+          </p>
         ) : (
-          (v.permissions ?? []).map((l) => (
-            <div key={l.key} class={`ct-line${l.risk === "high" ? " red" : ""}`}>
-              <i />
-              <span>
-                {l.text}
-                {l.off ? <span class="ws-faint"> (turned off by you)</span> : null}
-              </span>
-            </div>
-          ))
+          <div class="ip-where">
+            {where.map((r) => (
+              <div class="ip-wrow" key={r.key} data-project={r.id}>
+                <button
+                  type="button"
+                  class="pp-link ip-wname"
+                  onClick={() => openProjectPluginSettings(r.id as string, v.plugin)}
+                >
+                  {r.name}
+                </button>
+                <span class="ws-faint">
+                  {r.cells
+                    .filter((c) => c.state === "on")
+                    .map((c) => c.label)
+                    .join(", ")}
+                </span>
+                <span class="ip-wlinks">
+                  {whereLinks(r).map(([label, href]) => (
+                    <a key={href} class="pp-link" href={href}>
+                      {label}
+                    </a>
+                  ))}
+                </span>
+              </div>
+            ))}
+          </div>
         )}
       </section>
-      <InstalledProjects plugin={v.plugin} />
       {v.catalog !== undefined && v.catalog.versions.length > 0 ? (
         <section class="ct-sec" id="ip-versions">
           <h3>Versions</h3>
@@ -614,105 +653,8 @@ export function InstalledPluginPanel(props: { id: string }) {
           </span>
           <span>Id</span>
           <span class="ct-code">{v.plugin}</span>
-          {here?.id !== undefined ? (
-            <>
-              <span>Remove</span>
-              <span>
-                <button
-                  type="button"
-                  class="pp-link"
-                  id="ip-remove-project"
-                  disabled={busy}
-                  onClick={() => setAsk("project")}
-                >
-                  Remove from {hereName}…
-                </button>
-              </span>
-            </>
-          ) : null}
-          {builtin ? null : (
-            <>
-              <span>Node</span>
-              <span>
-                <button
-                  type="button"
-                  class="pp-link"
-                  id="ip-remove-node"
-                  disabled={busy}
-                  onClick={() => setAsk("node")}
-                >
-                  Remove from this node…
-                </button>
-              </span>
-            </>
-          )}
         </div>
       </section>
-      {ask === "project" && here?.id !== undefined ? (
-        <section class="pp-box ip-ask" id="ip-ask-project" aria-label="Remove from the project">
-          <h3>
-            Remove {titleOf(v)} from {hereName}?
-          </h3>
-          <p class="pp-lead">
-            It stops working in <b>{hereName}</b>.
-            {rest.length > 0 ? ` It keeps working in ${rest.join(", ")}.` : ""}
-          </p>
-          <div class="pp-actrow">
-            <button
-              type="button"
-              class="ws-btn danger"
-              id="ip-ask-project-go"
-              disabled={busy}
-              onClick={() => {
-                const id = here.id as string;
-                setAsk(undefined);
-                void run(() => api.disableInstalled(v.plugin, id), `Removed from ${hereName}.`);
-              }}
-            >
-              Remove
-            </button>
-            <button type="button" class="ws-btn" disabled={busy} onClick={() => setAsk(undefined)}>
-              Cancel
-            </button>
-          </div>
-        </section>
-      ) : null}
-      {ask === "node" ? (
-        <section class="pp-box ip-ask" id="ip-ask-node" aria-label="Remove from this node">
-          <h3>Remove {titleOf(v)} from this node?</h3>
-          <p class="pp-lead">
-            {usedIn(v).length > 0 ? `It stops working in ${usedIn(v).join(", ")}. ` : ""}
-            Its secrets stay; installing it again finds them.
-          </p>
-          <div class="pp-actrow">
-            <button
-              type="button"
-              class="ws-btn danger"
-              id="ip-ask-node-go"
-              disabled={busy}
-              onClick={async () => {
-                setAsk(undefined);
-                setBusy(true);
-                try {
-                  await api.removeInstalled(v.plugin);
-                  setRemoved(true);
-                  changed(v.plugin);
-                  window.dispatchEvent(new CustomEvent(CONNECTORS_CHANGED_EVENT));
-                } catch (e) {
-                  setError(messageOf(e));
-                } finally {
-                  setBusy(false);
-                }
-              }}
-            >
-              Remove
-            </button>
-            <button type="button" class="ws-btn" disabled={busy} onClick={() => setAsk(undefined)}>
-              Cancel
-            </button>
-          </div>
-        </section>
-      ) : null}
     </div>
   );
 }
@@ -827,7 +769,7 @@ function UpdateBlock(props: {
 }
 
 /** What a person reads before trusting an installed plugin, and the trust of what was shown. */
-function InstalledTrust(props: { view: InstalledPluginView; onDone(): void }) {
+export function InstalledTrust(props: { view: InstalledPluginView; onDone(): void }) {
   const api = useClient();
   const v = props.view;
   const [busy, setBusy] = useState(false);
