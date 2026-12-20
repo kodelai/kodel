@@ -19,10 +19,10 @@ import type {
 } from "@kodel-ai/node-client";
 import { redactText } from "@kodel-ai/pipeline-core";
 import { agentProfile, versionOlder } from "../agent-profiles";
-import type { Exec } from "../claude-worker";
+import type { AuthProbe, Exec } from "../claude-worker";
 import { type ProbeOptions, probeEngines } from "../engine-probe";
 import type { PreflightResult } from "../worker-launcher";
-import { execChild } from "../worker-launcher-session";
+import { execChild, keptProbes } from "../worker-launcher-session";
 import { cloneFailure, type GitRun, gitRunner } from "./project-admin";
 
 /** What the checks of one project need; `open` throws, with the reason, when the project cannot be read. */
@@ -82,6 +82,33 @@ export async function boundRemote(
 const GIT_TIMEOUT_MS = 15_000;
 /** An answer is kept this long: a screen opened twice, or by two devices, runs the probes once. */
 const KEEP_MS = 10_000;
+/**
+ * How long git's reach of a repository is taken as it was once it answered (TASK-PGNM): it goes over the network. A
+ * problem is never kept, so the person who fixed one sees it at their next check.
+ */
+export const REACH_KEPT_MS = 60_000;
+
+/** What one `createReadiness` keeps between its checks; a check made on its own keeps nothing. */
+interface Kept {
+  reached: Map<string, { at: number; item: ReadinessItem }>;
+  /** The files read for the trust of a folder (claude's own, the same for every project), for `KEEP_MS`. */
+  texts: Map<string, { at: number; text: Promise<string | undefined> }>;
+}
+
+const keptText = (
+  readText: (path: string) => Promise<string | undefined>,
+  now: () => number,
+  kept: Kept | undefined,
+) =>
+  kept === undefined
+    ? readText
+    : (path: string): Promise<string | undefined> => {
+        const found = kept.texts.get(path);
+        if (found !== undefined && now() - found.at < KEEP_MS) return found.text;
+        const text = readText(path);
+        kept.texts.set(path, { at: now(), text });
+        return text;
+      };
 
 /** The environment git reaches a remote in: the node has no terminal, so nothing may wait for a password. */
 export function noPromptGit(
@@ -109,8 +136,9 @@ const item = (fields: ReadinessItem): ReadinessItem => fields;
 /** The machine and its engines: the two groups that do not depend on a project. */
 async function machineGroups(options: ReadinessOptions, git: GitRun): Promise<ReadinessGroup[]> {
   const { platform, environment } = options;
-  const exec = options.exec ?? execChild;
   const now = options.now ?? Date.now;
+  // Shared with the preflight of each project, which asks the engines the same a moment later.
+  const exec = keptProbes(options.exec ?? execChild);
   const machine: ReadinessItem[] = [
     item({
       id: "platform",
@@ -120,7 +148,12 @@ async function machineGroups(options: ReadinessOptions, git: GitRun): Promise<Re
       fix: "agents run on Linux and macOS: run the node there (WSL on Windows)",
     }),
   ];
-  const version = await git(["--version"], process.cwd(), GIT_TIMEOUT_MS);
+  const [version, found] = await Promise.all([
+    git(["--version"], process.cwd(), GIT_TIMEOUT_MS),
+    platform === "win32"
+      ? Promise.resolve([] as EngineView[])
+      : (options.probe ?? probeEngines)({ environment, platform }),
+  ]);
   const gitVersion =
     version.kind === "exit" && version.code === 0
       ? /\d+\.\d+(\.\d+)?/.exec(version.stdout)?.[0]
@@ -139,9 +172,17 @@ async function machineGroups(options: ReadinessOptions, git: GitRun): Promise<Re
 
   const engines: ReadinessItem[] = [];
   if (platform !== "win32") {
-    const found = await (options.probe ?? probeEngines)({ environment, platform });
+    // Every engine's sign-in is asked at once; the rows keep the order of the engines.
+    const auths = await Promise.all(
+      found.map((engine) => {
+        const profile = agentProfile(engine.name);
+        return engine.found && profile !== undefined && profile.signIn === undefined
+          ? profile.authProbe(exec, now).catch((): AuthProbe => ({ known: false }))
+          : undefined;
+      }),
+    );
     let usable = 0;
-    for (const engine of found) {
+    for (const [at, engine] of found.entries()) {
       const profile = agentProfile(engine.name);
       const program = profile?.program ?? engine.name;
       if (!engine.found) {
@@ -189,7 +230,7 @@ async function machineGroups(options: ReadinessOptions, git: GitRun): Promise<Re
         usable++;
         continue;
       }
-      const auth = await profile.authProbe(exec, now).catch(() => ({ known: false }) as const);
+      const auth = auths[at] ?? { known: false };
       const signedIn = auth.known && auth.loggedIn;
       if (!auth.known || signedIn) usable++;
       engines.push(
@@ -228,6 +269,7 @@ async function repositoryItem(
   root: string,
   git: GitRun,
   options: ReadinessOptions,
+  kept?: Kept,
 ): Promise<ReadinessItem> {
   const timeoutMs = options.gitTimeoutMs ?? GIT_TIMEOUT_MS;
   const base = { id: `repo:${id}`, label: "Git reaches origin" };
@@ -249,8 +291,27 @@ async function repositoryItem(
       fix: `remove the rule from the repository's configuration (\`git -C ${root} config --show-scope --get-regexp '^url\\.'\`)`,
     });
   }
+  const now = options.now ?? Date.now;
+  const key = JSON.stringify([id, root, remote.url]);
+  const known = kept?.reached.get(key);
+  if (known !== undefined && now() - known.at < REACH_KEPT_MS) return known.item;
+  kept?.reached.delete(key);
+  const answer = await reachItem(base, root, remote.url, address, git, options, timeoutMs);
+  if (answer.state === "ok") kept?.reached.set(key, { at: now(), item: answer });
+  return answer;
+}
+
+async function reachItem(
+  base: { id: string; label: string },
+  root: string,
+  url: string,
+  address: string,
+  git: GitRun,
+  options: ReadinessOptions,
+  timeoutMs: number,
+): Promise<ReadinessItem> {
   const reached = await git(
-    ["ls-remote", "--exit-code", remote.url, "HEAD"],
+    ["ls-remote", "--exit-code", url, "HEAD"],
     root,
     timeoutMs,
     noPromptGit(options.environment),
@@ -336,6 +397,7 @@ async function projectGroup(
   git: GitRun,
   engines: readonly string[],
   options: ReadinessOptions,
+  kept?: Kept,
 ): Promise<ReadinessGroup> {
   const group = (items: ReadinessItem[]): ReadinessGroup => ({
     title: project.id,
@@ -356,16 +418,19 @@ async function projectGroup(
       }),
     ]);
   }
-  const items: ReadinessItem[] = [await repositoryItem(project.id, facts.root, git, options)];
-  const readText =
-    options.readText ?? ((path: string) => readFile(path, "utf8").catch(() => undefined));
-  for (const name of engines) {
+  const readText = keptText(
+    options.readText ?? ((path: string) => readFile(path, "utf8").catch(() => undefined)),
+    options.now ?? Date.now,
+    kept,
+  );
+  // Each check only reads, so they are asked side by side; the rows keep their order.
+  const trustItem = async (name: string): Promise<ReadinessItem[]> => {
     const profile = agentProfile(name);
-    if (profile === undefined) continue;
+    if (profile === undefined) return [];
     const trust = await profile
       .trustProbe(facts.worktreesDir, options.environment, readText)
       .catch(() => "unknown" as const);
-    items.push(
+    return [
       item({
         id: `trust:${project.id}:${name}`,
         label: `Folder trusted by ${name}`,
@@ -377,14 +442,14 @@ async function projectGroup(
             : facts.worktreesDir,
         fix: `only for agents in a terminal (worker: terminal): on the node, start \`${profile.program}\` in ${facts.root} once and accept; kodel never accepts it for you`,
       }),
-    );
-  }
-  items.push(...(await secretItems(project.id, facts.root, options)));
-  if (options.platform !== "win32") {
+    ];
+  };
+  const startItem = async (): Promise<ReadinessItem[]> => {
+    if (options.platform === "win32") return [];
     const verdict = await facts
       .preflight()
       .catch((error: unknown): PreflightResult => ({ ok: false, reason: reasonOf(error) }));
-    items.push(
+    return [
       item({
         id: `start:${project.id}`,
         label: "The node can start an agent",
@@ -396,9 +461,15 @@ async function projectGroup(
           : { value: redactText(verdict.reason) }),
         fix: `on the node: \`kodel --root ${facts.root} agent doctor\` says each thing that stops it`,
       }),
-    );
-  }
-  return group(items);
+    ];
+  };
+  const parts = await Promise.all([
+    repositoryItem(project.id, facts.root, git, options, kept).then((one) => [one]),
+    ...engines.map(trustItem),
+    secretItems(project.id, facts.root, options),
+    startItem(),
+  ]);
+  return group(parts.flat());
 }
 
 /** The machine's part of a check: its groups, the engines found there, and the projects to check after it. */
@@ -441,16 +512,28 @@ export function checkProject(
   project: ReadinessProject,
   engines: readonly string[],
   options: ReadinessOptions,
+  kept?: Kept,
 ): Promise<ReadinessGroup> {
-  return projectGroup(project, options.git ?? gitRunner(options.environment), engines, options);
+  return projectGroup(
+    project,
+    options.git ?? gitRunner(options.environment),
+    engines,
+    options,
+    kept,
+  );
 }
 
 /** One check of the whole node. */
-export async function checkReadiness(options: ReadinessOptions): Promise<NodeReadiness> {
+export async function checkReadiness(
+  options: ReadinessOptions,
+  kept?: Kept,
+): Promise<NodeReadiness> {
   const machine = await checkMachine(options);
   const groups = [
     ...machine.groups,
-    ...(await Promise.all(machine.projects.map((p) => checkProject(p, machine.engines, options)))),
+    ...(await Promise.all(
+      machine.projects.map((p) => checkProject(p, machine.engines, options, kept)),
+    )),
   ];
   return {
     ready: groups.every((g) => g.items.every((i) => i.state !== "problem")),
@@ -474,6 +557,7 @@ export interface Readiness {
  */
 export function createReadiness(options: ReadinessOptions): Readiness {
   const now = options.now ?? Date.now;
+  const between: Kept = { reached: new Map(), texts: new Map() };
   const kept = <T>(run: () => Promise<T>, at: (value: T) => number) => {
     let running: Promise<T> | undefined;
     let last: T | undefined;
@@ -491,7 +575,7 @@ export function createReadiness(options: ReadinessOptions): Readiness {
     };
   };
   const whole = kept(
-    () => checkReadiness(options),
+    () => checkReadiness(options, between),
     (r) => r.checked_at,
   );
   const machine = kept(
@@ -512,7 +596,10 @@ export function createReadiness(options: ReadinessOptions): Readiness {
       let one = projects.get(id);
       if (one === undefined) {
         one = kept(
-          async () => ({ at: now(), group: await checkProject(found, m.engines, options) }),
+          async () => ({
+            at: now(),
+            group: await checkProject(found, m.engines, options, between),
+          }),
           (r) => r.at,
         );
         projects.set(id, one);

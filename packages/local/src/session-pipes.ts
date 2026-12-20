@@ -6,11 +6,13 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readSync,
   renameSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import {
   type Attachable,
   type AttachStream,
@@ -59,6 +61,7 @@ import {
   type SessionCapabilities,
   SessionError,
   type SessionEvent,
+  type SessionEventOf,
   type SessionListEntry,
   type SessionSpec,
   type SessionStatus,
@@ -84,6 +87,7 @@ import {
   sameIdentity,
   sameProcess,
   systemProcesses,
+  systemProcessRows,
 } from "./process-table";
 import { ensureProjectIdentity } from "./project-identity";
 import { sessionEnv, suppliedIn } from "./session-env";
@@ -193,6 +197,8 @@ export interface StartOptions {
 const TAKE_SUFFIX = ".take";
 /** A claim whose session folder has not appeared after this long was left by a process that died. */
 const TAKE_PUBLISH_MS = 15_000;
+/** How much of a feed `started` reads at a time while it looks for the `session.started` line. */
+const STARTED_READ_CHUNK = 64 * 1024;
 
 /** The command a person typed, for `ls`: a shell command, or the argv joined (already redacted in the record). */
 const commandOf = (record: SessionRecord): string =>
@@ -1270,6 +1276,42 @@ export class PipesSessionAdapter implements SessionAdapter {
     return read.events.filter((event) => event.seq > from);
   }
 
+  /**
+   * The `session.started` event of an sdk session's feed (its engine and capabilities), or nothing when the feed has
+   * none (yet, or a cap dropped it). A holder writes it once, near the head, so the file is read in pieces until it
+   * comes and only that line is decoded: the whole feed of a long session is neither read nor parsed.
+   */
+  async started(id: string): Promise<SessionEventOf<"session.started"> | undefined> {
+    const dir = this.sdkRecord(id);
+    let fd: number;
+    try {
+      fd = openSync(join(dir, FEED_FILE), "r");
+    } catch {
+      return undefined;
+    }
+    try {
+      const chunk = Buffer.alloc(STARTED_READ_CHUNK);
+      const decoder = new StringDecoder("utf8");
+      let pending = "";
+      for (;;) {
+        const n = readSync(fd, chunk, 0, chunk.length, null);
+        if (n === 0) return undefined;
+        const lines = (pending + decoder.write(chunk.subarray(0, n))).split("\n");
+        // The piece after the last line end is not a whole line yet (as `decodeEvents` leaves it).
+        pending = lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line.includes('"session.started"')) continue;
+          const read = decodeEvents(`${line}\n`);
+          if (!read.ok) throw new SessionError("NEWER_FORMAT", `session ${id}: ${read.why}`);
+          const event = read.events[0];
+          if (event?.type === "session.started") return event;
+        }
+      }
+    } finally {
+      closeSync(fd);
+    }
+  }
+
   async linkTask(id: string, task: string, by: "person" | "agent"): Promise<SessionWorker> {
     const dir = sessionDirOf(this.place, id);
     if (!isLocalSessionId(id) || !existsSync(dir)) {
@@ -1524,16 +1566,35 @@ export class PipesSessionAdapter implements SessionAdapter {
   }
 
   async list(filter?: { name?: string }): Promise<SessionListEntry[]> {
+    const wanted = filter?.name === undefined ? undefined : foldSessionName(filter.name);
+    return this.listWhere(wanted === undefined ? undefined : (name) => name === wanted);
+  }
+
+  /**
+   * The sessions whose name starts with `prefix` (`kw-<run>` finds the run's first record and its resumes): only
+   * their records are judged, so one run's agent is looked up without reading the state of every other session.
+   */
+  async listNamedFrom(prefix: string): Promise<SessionListEntry[]> {
+    const folded = foldSessionName(prefix);
+    // This answers a page's request in the node: the system's table is read without blocking the event loop.
+    const once = readOnce(this.processes);
+    const rows = this.processes === systemProcesses ? await systemProcessRows() : undefined;
+    const view: ProcessView = rows === undefined ? once : { ...once, rows: () => rows };
+    return this.listWhere((name) => name.startsWith(folded), view);
+  }
+
+  private listWhere(
+    match?: (name: string) => boolean,
+    // One read of the process table for the whole listing, and none when no record needs it.
+    view: ProcessView = readOnce(this.processes),
+  ): SessionListEntry[] {
     if (!existsSync(this.place.dir)) return [];
     const entries: SessionListEntry[] = [];
-    // One read of the process table for the whole listing, and none when no record needs it.
-    const view = readOnce(this.processes);
-    const wanted = filter?.name === undefined ? undefined : foldSessionName(filter.name);
     for (const entry of readdirSync(this.place.dir)) {
       if (!isLocalSessionId(entry)) continue;
       const record = readSession(join(this.place.dir, entry));
       if (typeof record === "string") {
-        if (wanted === undefined && record !== "missing") {
+        if (match === undefined && record !== "missing") {
           entries.push({
             id: entry,
             status: { state: "lost" },
@@ -1542,7 +1603,7 @@ export class PipesSessionAdapter implements SessionAdapter {
         }
         continue;
       }
-      if (wanted !== undefined && record.name !== wanted) continue;
+      if (match !== undefined && (record.name === undefined || !match(record.name))) continue;
       if (this.isForeign(join(this.place.dir, entry))) {
         // listed, never judged: the holder pid of another machine means nothing here
         entries.push({

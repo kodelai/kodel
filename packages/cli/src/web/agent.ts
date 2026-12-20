@@ -13,6 +13,7 @@ import {
   type SessionAdapter,
   SessionError,
   type SessionEvent,
+  type SessionEventOf,
   sdkCapabilities,
 } from "@kodel-ai/pipeline-core";
 import { BUILD_TEXT } from "../build-info";
@@ -43,7 +44,10 @@ export type AgentAct = { ok: true } | { ok: false; reason: string };
 export interface AgentLink {
   /** The launcher's reading of the records (`WorkerLauncher.statuses`): the latest record of a run. */
   statuses(runIds: readonly string[]): Promise<Map<string, WorkerStatus>>;
-  adapter: Pick<SessionAdapter, "subscribe" | "interrupt" | "send" | "feed">;
+  adapter: Pick<SessionAdapter, "subscribe" | "interrupt" | "send" | "feed"> & {
+    /** The feed's `session.started` event alone, read without the rest of the feed; `feed` is read without it. */
+    started?(id: string): Promise<SessionEventOf<"session.started"> | undefined>;
+  };
   /** The project's redaction (its own rules included). */
   redact: (text: string) => string;
 }
@@ -131,6 +135,19 @@ export function agentOver(
     }
   };
 
+  /** What the session said it can do when it started, as `capabilitiesOf` finds it in the whole feed. */
+  const startedCapabilities = async (id: string): Promise<SdkCapabilities | undefined> => {
+    const started = link.adapter.started;
+    if (started === undefined || link.adapter.feed === undefined) {
+      return capabilitiesOf(await feedOf(id));
+    }
+    try {
+      return (await started.call(link.adapter, id))?.capabilities;
+    } catch {
+      return undefined;
+    }
+  };
+
   const viewOf = (s: AgentTarget, capabilities: SdkCapabilities | undefined): AgentView => ({
     id: s.id,
     name: s.name,
@@ -167,7 +184,7 @@ export function agentOver(
     async agentSession(runId) {
       const s = await latest(runId);
       if (s === undefined) return undefined;
-      return viewOf(s, capabilitiesOf(await feedOf(s.id)));
+      return viewOf(s, await startedCapabilities(s.id));
     },
 
     async agentEvents(runId, opts) {
