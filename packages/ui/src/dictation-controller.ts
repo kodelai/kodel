@@ -62,6 +62,8 @@ export interface DictationState {
   recording: boolean;
   working: boolean;
   problem: string | undefined;
+  /** Something to know that is not a failure: the recording reached its limit and was ended, its text still comes. */
+  notice?: string | undefined;
 }
 
 export interface DictationDeps {
@@ -146,7 +148,7 @@ export function createDictation(deps: DictationDeps): Dictation {
   };
 
   const begin = async () => {
-    set({ problem: undefined });
+    set({ problem: undefined, notice: undefined });
     if (!deps.isSetUp()) {
       press = IDLE;
       set({ problem: NOT_SET_UP });
@@ -167,7 +169,7 @@ export function createDictation(deps: DictationDeps): Dictation {
         if (!over && bytes >= limit) {
           over = true;
           set({
-            problem: `The recording reached the limit of ${deps.maxSeconds()} seconds: it was ended.`,
+            notice: `Recordings last ${deps.maxSeconds()} seconds at most: this one was ended there and its text put in the field.`,
           });
           void stopAndSend();
         }
@@ -236,6 +238,6 @@ export function createDictation(deps: DictationDeps): Dictation {
       if (state.working) set({ working: false });
       apply(pressCancel(press));
     },
-    dismiss: () => set({ problem: undefined }),
+    dismiss: () => set({ problem: undefined, notice: undefined }),
   };
 }

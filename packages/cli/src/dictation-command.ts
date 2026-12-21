@@ -42,8 +42,14 @@ export function registerDictationCommands(program: Command, ctx: DictationContex
     .description("Show the program, if one is set")
     .action(async () => {
       const text = await readFile(file(), "utf8").catch(() => undefined);
-      const parsed =
-        text === undefined ? undefined : dictationCustomSchema.safeParse(JSON.parse(text));
+      let raw: unknown;
+      try {
+        raw = text === undefined ? undefined : JSON.parse(text);
+      } catch {
+        // The node reads a file it cannot parse as no program at all: say what the node does.
+        raw = undefined;
+      }
+      const parsed = raw === undefined ? undefined : dictationCustomSchema.safeParse(raw);
       if (parsed === undefined || !parsed.success) {
         ctx.out("no program of your own is set: the local engine uses a preset\n");
         return;

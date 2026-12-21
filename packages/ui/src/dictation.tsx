@@ -42,6 +42,8 @@ export interface Dictation {
   working: boolean;
   /** What went wrong, in words that say what to do. */
   problem: string | undefined;
+  /** Something to know that is not a failure (the recording reached its limit). */
+  notice: string | undefined;
   level: { current: number };
   pushKey: string;
   down(): void;
@@ -162,26 +164,40 @@ export function useDictation(
   useEffect(() => () => ctl.cancel(), [ctl, scope]);
 
   // The push-to-talk key starts a recording in the field itself: it works where the person writes and nowhere else.
+  // Its release is heard on the whole page from that press on: the field folds away while it records, and the key may
+  // be let go while the microphone is still opening (the browser's prompt), before the recording has begun.
+  const keyHeld = useRef(false);
   useEffect(() => {
     const el = field.current;
     if (el === null) return;
-    const onDown = (e: KeyboardEvent) => {
-      if (comboOf(e) !== pushKey || ctl.state().recording) return;
-      e.preventDefault();
-      if (!e.repeat) ctl.down();
-    };
-    el.addEventListener("keydown", onDown);
-    return () => el.removeEventListener("keydown", onDown);
-  }, [ctl, field, pushKey]);
-
-  // While it records the field is folded away under the wave, so the keys that end it are heard on the whole page:
-  // letting go of the push-to-talk key ends it, Esc stops it and puts the text in, a second press toggles it off.
-  const recording = state.recording;
-  useEffect(() => {
-    if (!recording) return;
     const lastOf = (combo: string) => combo.split("+").pop() ?? "";
     const keyName = (e: KeyboardEvent) =>
       e.key === " " ? "Space" : e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    const onDown = (e: KeyboardEvent) => {
+      if (comboOf(e) !== pushKey || ctl.state().recording) return;
+      e.preventDefault();
+      if (e.repeat) return;
+      keyHeld.current = true;
+      ctl.down();
+    };
+    const onUp = (e: KeyboardEvent) => {
+      if (!keyHeld.current || keyName(e) !== lastOf(pushKey)) return;
+      keyHeld.current = false;
+      ctl.up({ key: true });
+    };
+    el.addEventListener("keydown", onDown);
+    window.addEventListener("keyup", onUp, true);
+    return () => {
+      el.removeEventListener("keydown", onDown);
+      window.removeEventListener("keyup", onUp, true);
+    };
+  }, [ctl, field, pushKey]);
+
+  // While it records the field is folded away under the wave, so the keys that end it are heard on the whole page:
+  // Esc stops it and puts the text in, a press of the push-to-talk key ends a recording a click left on.
+  const recording = state.recording;
+  useEffect(() => {
+    if (!recording) return;
     const onDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -190,17 +206,12 @@ export function useDictation(
       }
       if (comboOf(e) !== pushKey) return;
       e.preventDefault();
-      if (!e.repeat) ctl.down();
-    };
-    const onUp = (e: KeyboardEvent) => {
-      if (keyName(e) === lastOf(pushKey)) ctl.up({ key: true });
+      if (e.repeat) return;
+      keyHeld.current = true;
+      ctl.down();
     };
     window.addEventListener("keydown", onDown, true);
-    window.addEventListener("keyup", onUp, true);
-    return () => {
-      window.removeEventListener("keydown", onDown, true);
-      window.removeEventListener("keyup", onUp, true);
-    };
+    return () => window.removeEventListener("keydown", onDown, true);
   }, [ctl, recording, pushKey]);
 
   return {
@@ -209,6 +220,7 @@ export function useDictation(
     recording: state.recording,
     working: state.working,
     problem: state.problem,
+    notice: state.notice,
     level: ctl.level,
     pushKey,
     down: ctl.down,
@@ -294,7 +306,7 @@ function StopIcon() {
 export function DictationButton(props: { id: string; dictation: Dictation; disabled?: boolean }) {
   const d = props.dictation;
   const box = useRef<HTMLSpanElement>(null);
-  const pop = d.problem !== undefined && !d.recording && !d.working;
+  const pop = (d.problem !== undefined || d.notice !== undefined) && !d.recording && !d.working;
   useEffect(() => {
     if (!pop) return;
     const outside = (e: PointerEvent) => {
@@ -372,6 +384,17 @@ export function DictationButton(props: { id: string; dictation: Dictation; disab
                   }}
                 >
                   Hide button
+                </button>
+              </div>
+            </>
+          ) : d.problem === undefined ? (
+            <>
+              <b>Recording ended at the limit</b>
+              <p>{d.notice}</p>
+              <div class="ws-mic-pop-acts">
+                <span />
+                <button type="button" class="ws-btn" onClick={d.dismiss}>
+                  Dismiss
                 </button>
               </div>
             </>

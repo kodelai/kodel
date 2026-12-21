@@ -270,7 +270,7 @@ export function VoiceSettingsSection() {
               open={shownOpen === p.id}
               recordings={view.recordings}
               caps={{
-                voice: view.default === p.id,
+                voice: view.default === p.id && p.enabled,
                 ...(dictates(p.id) ? { dictation: dview?.engine === p.id } : {}),
               }}
               {...(dview !== undefined && dictates(p.id)

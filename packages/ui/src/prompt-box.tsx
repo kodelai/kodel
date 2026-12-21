@@ -50,6 +50,8 @@ export function PromptBox(props: {
   const recording = dictation.recording;
   const [sendAfter, setSendAfter] = useState(false);
   const send = () => {
+    // The text of a recording is still with the node: a send now would go without it.
+    if (dictation.working) return;
     if (recording) {
       void dictation.end().then((put) => {
         if (put) setSendAfter(true);
@@ -126,7 +128,7 @@ export function PromptBox(props: {
           class="ws-send"
           aria-label={recording ? "Send now" : (props.sendLabel ?? "Send")}
           title={recording ? "Stop dictation and send" : SEND_KEYS}
-          disabled={!props.canSend && !recording}
+          disabled={dictation.working || (!props.canSend && !recording)}
           onClick={send}
         >
           ↑

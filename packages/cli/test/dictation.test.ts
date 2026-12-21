@@ -669,7 +669,9 @@ describe("from the recording to the field", () => {
     w.speak(8, 0.2);
     await w.settle();
     expect(w.control.state().recording).toBe(false);
-    expect(w.control.state().problem).toMatch(/limit of 5 seconds/);
+    // Reaching the limit is not a failure: it is a notice, and the text still lands.
+    expect(w.control.state().problem).toBeUndefined();
+    expect(w.control.state().notice).toMatch(/5 seconds at most/);
     // What it sent fits the limit: the node did not refuse it as too long.
     expect(w.draft()).toBe("said");
     expect(w.mic.stopped).toBe(1);
@@ -781,6 +783,14 @@ describe("the terminal-only command at a terminal", () => {
         () => false,
       ),
     ).toBe(false);
+  });
+
+  test("dictation_command_show_reads_a_broken_file_as_none", async () => {
+    await mkdir(join(base, "dictation"), { recursive: true });
+    await writeFile(join(base, "dictation", "custom.json"), '{"v":1,"program":');
+    const shown = await run(["dictation", "command", "show"], false);
+    expect(shown.code).toBe(0);
+    expect(shown.out).toContain("no program of your own is set");
   });
 });
 

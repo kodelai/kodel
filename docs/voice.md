@@ -96,7 +96,9 @@ the message goes when they press Send (or Enter); the dictation itself never sen
   said; the window computes it from the samples it records and asks nothing of the node.
 - **Nothing set up, or a failure** (a microphone that does not open, an engine that failed, nothing heard) opens a small
   window over the microphone, as the voice's does: "Set up dictation" and "Hide button" when nothing is set up, the
-  reason and a way to the settings otherwise.
+  reason and a way to the settings otherwise. A recording that reaches its limit is ended there, its text still goes in
+  the field, and the same window says so. Send is off while a recording is with the node, so a message never goes
+  without the text being dictated into it.
 - **How it travels.** The window records at 16 kHz and, when the recording ends, sends it to the node in chunks of at
   most 32 KiB (`POST /v1/dictation`, `…/{recording}/audio`, `…/{recording}/finish`; a body holds at most 64 KiB, and the routes are
   plain JSON, so they work under Bun and in the desktop app alike). The node runs the engine on the whole recording and answers
