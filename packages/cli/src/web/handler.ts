@@ -1161,6 +1161,14 @@ const dictationStartBody = z
       .optional(),
   })
   .strict();
+const dictationCheckBody = z
+  .object({
+    engine: z
+      .string()
+      .regex(/^[a-z][a-z0-9-]{0,31}$/)
+      .optional(),
+  })
+  .strict();
 const dictationAudioBody = z.object({ pcm: z.string().max(60_000) }).strict();
 const DICTATION_ID = /^[0-9a-f]{24}$/;
 
@@ -4473,8 +4481,11 @@ export function createHandler(options: HandlerOptions): Handler {
           "changed the dictation settings",
         );
       }
-      case "POST /v1/node/dictation/check":
-        return answer(await dictation.check());
+      case "POST /v1/node/dictation/check": {
+        const body = parseStrict(dictationCheckBody, request.body ?? "{}");
+        if (!body) return bad();
+        return answer(await dictation.check(body.engine));
+      }
       case "POST /v1/dictation": {
         const body = parseStrict(dictationStartBody, request.body ?? "{}");
         if (!body) return bad();

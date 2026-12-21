@@ -49,7 +49,7 @@ export interface LocalPreset {
 export const LOCAL_PRESETS: readonly LocalPreset[] = [
   {
     id: "whisper-cpp",
-    title: "whisper.cpp (whisper-cli)",
+    title: "whisper.cpp",
     program: "whisper-cli",
     needsModel: true,
     args: ({ model, language }) => [
@@ -264,7 +264,7 @@ export const DICTATION_ENGINES: readonly DictationEngineEntry[] = [
         return {
           ok: false,
           message:
-            "The local engine has no program: choose one in Settings → Voice → Dictation, or run `kodel dictation command set` in a terminal.",
+            "The local engine has no program: add one in Settings → Voice, or run `kodel dictation command set` in a terminal.",
         };
       }
       const modelPath = settings.local.model_path;
@@ -299,7 +299,8 @@ export interface DictationView {
   /** Whether what is chosen can be used now, and what to do when it cannot. */
   ready: boolean;
   problem?: string;
-  engines: { id: string; title: string }[];
+  /** Every engine kodel has, and whether it could run with these settings: a card of the window says so. */
+  engines: { id: string; title: string; ready: boolean; problem?: string }[];
   presets: { id: string; title: string; program: string; needs_model: boolean }[];
 }
 
@@ -328,8 +329,8 @@ export interface NodeDictation {
   summary(): { engine: string; max_seconds: number } | undefined;
   settings(): Promise<DictationResult<{ settings: DictationView }>>;
   save(patch: DictationPatch): Promise<DictationResult<{ settings: DictationView }>>;
-  /** Runs the engine on a second of silence: whether it starts and answers. */
-  check(): Promise<DictationResult<{ text: string }>>;
+  /** Runs the engine (the chosen one, or `engine` of the list) on a second of silence: whether it starts and answers. */
+  check(engine?: string): Promise<DictationResult<{ text: string }>>;
   start(language?: string): Promise<DictationResult<{ id: string }>>;
   audio(id: string, pcm: Uint8Array): DictationResult<object>;
   finish(id: string): Promise<DictationResult<{ text: string }>>;
@@ -414,7 +415,7 @@ export async function createNodeDictation(options: NodeDictationOptions): Promis
     if (entry === undefined) {
       return {
         ok: false,
-        message: "Dictation isn't set up: choose an engine in Settings → Voice → Dictation.",
+        message: "Dictation isn't set up: add a dictation provider in Settings → Voice.",
       };
     }
     return entry.build({
@@ -429,6 +430,17 @@ export async function createNodeDictation(options: NodeDictationOptions): Promis
   const view = async (settings: DictationSettings): Promise<DictationView> => {
     const found = await engineOf(settings);
     const custom = await readCustom();
+    const engines = await Promise.all(
+      DICTATION_ENGINES.map(async (e) => {
+        const built = await engineOf({ ...settings, engine: e.id });
+        return {
+          id: e.id,
+          title: e.title,
+          ready: built.ok,
+          ...(built.ok ? {} : { problem: built.message }),
+        };
+      }),
+    );
     return {
       engine: settings.engine ?? null,
       ...(settings.language === undefined ? {} : { language: settings.language }),
@@ -438,7 +450,7 @@ export async function createNodeDictation(options: NodeDictationOptions): Promis
       ...(custom === undefined ? {} : { custom }),
       ready: found.ok,
       ...(found.ok ? {} : { problem: found.message }),
-      engines: DICTATION_ENGINES.map((e) => ({ id: e.id, title: e.title })),
+      engines,
       presets: LOCAL_PRESETS.map((p) => ({
         id: p.id,
         title: p.title,
@@ -560,9 +572,12 @@ export async function createNodeDictation(options: NodeDictationOptions): Promis
           return { ok: true, settings: await view(parsed) } as const;
         }),
       ),
-    check: () =>
+    check: (engine) =>
       guarded(async () => {
-        const found = await engineOf(await read());
+        const settings = await read();
+        if (engine !== undefined && !DICTATION_ENGINES.some((e) => e.id === engine))
+          return fail(400, "bad_request", `there is no dictation engine "${engine}"`);
+        const found = await engineOf(engine === undefined ? settings : { ...settings, engine });
         if (!found.ok) return fail(409, "dictation_not_set_up", found.message);
         try {
           const text = await found.engine.transcribe(new Uint8Array(BYTES_PER_SECOND), {

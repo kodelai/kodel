@@ -72,9 +72,7 @@ export function registerDictationCommands(program: Command, ctx: DictationContex
       await writeFile(tmp, `${JSON.stringify(parsed.data, null, 2)}\n`, { mode: 0o600 });
       await chmod(tmp, 0o600);
       await rename(tmp, path);
-      ctx.out(
-        'set: choose "A program on this machine" in Settings → Voice → Dictation to use it\n',
-      );
+      ctx.out('set: choose "Your program" for dictation in Settings → Voice to use it\n');
     });
 
   command

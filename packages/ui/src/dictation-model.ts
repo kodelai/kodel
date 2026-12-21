@@ -198,6 +198,25 @@ export function writePushKey(
   return undefined;
 }
 
+const HIDDEN_STORE = "kodel.dictation.hidden";
+export const HIDDEN_EVENT = "kodel:dictation-hidden";
+
+/** Whether this device hides the dictation button. */
+export function readDictationHidden(
+  storage: Pick<Storage, "getItem"> | undefined = safeStorage(),
+): boolean {
+  return storage?.getItem(HIDDEN_STORE) === "1";
+}
+
+export function writeDictationHidden(
+  hidden: boolean,
+  storage: Pick<Storage, "setItem" | "removeItem"> | undefined = safeStorage(),
+): void {
+  if (hidden) storage?.setItem(HIDDEN_STORE, "1");
+  else storage?.removeItem(HIDDEN_STORE);
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(HIDDEN_EVENT));
+}
+
 function safeStorage(): Storage | undefined {
   try {
     return typeof localStorage === "undefined" ? undefined : localStorage;

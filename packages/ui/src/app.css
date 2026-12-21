@@ -3351,9 +3351,8 @@ body:has(.ws) {
   left: 0;
 }
 .ws-vs-menu button {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
+  display: grid;
+  gap: 1px;
   padding: 7px 9px;
   border: 0;
   border-radius: 6px;
@@ -3369,10 +3368,30 @@ body:has(.ws) {
   cursor: default;
   color: var(--ws-muted);
 }
+.ws-vs-menu button > span,
 .ws-vs-menu small {
-  flex: none;
-  color: var(--ws-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+.ws-vs-menu small {
+  font-size: 11.5px;
+  color: var(--ws-faint);
+}
+/* A provider card's parts under its key: what it does for the voice, and for dictation. */
+.ws-vs-sub {
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ws-line);
+}
+.ws-vs-sub-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ws-vs-sub-h .ws-vs-group-h {
+  flex: 1;
 }
 .ws-vs-empty {
   margin: 12px 0;
@@ -3562,6 +3581,65 @@ body:has(.ws) {
 .ws-vs-device {
   border-bottom: 0;
 }
+.ws-vs-device-h {
+  margin: 18px 0 2px;
+}
+/* What a provider can do: Voice, Dictation; the one that is in use now is inked. */
+.ws-vs-caps {
+  display: inline-flex;
+  gap: 4px;
+}
+.ws-vs-cap {
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--ws-line-2);
+  font-size: 11.5px;
+  line-height: 18px;
+  color: var(--ws-muted);
+}
+.ws-vs-cap.on {
+  border-color: var(--ws-ink);
+  color: var(--ws-ink);
+}
+/* The push-to-talk key: a short field with its reset inside. */
+.ws-dict-key {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.ws-dict-key input {
+  width: 150px;
+  height: 30px;
+  padding: 0 28px 0 10px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.ws-dict-key input:focus {
+  outline: none;
+  border-color: var(--ws-ink);
+}
+.ws-dict-key-reset {
+  position: absolute;
+  right: 4px;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ws-muted);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ws-dict-key-reset:hover {
+  background: var(--ws-sunk);
+  color: var(--ws-ink);
+}
 @media (max-width: 640px) {
   .ws-vs-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -3606,54 +3684,60 @@ body:has(.ws) {
   color: var(--ws-ink);
 }
 .ws-mic.dict.on {
-  background: var(--ws-done);
-  border-color: var(--ws-done);
-  color: #fff;
+  background: var(--ws-ink);
+  border-color: var(--ws-ink);
+  color: var(--ws-bg);
 }
 .ws-mic.dict.off {
   color: var(--ws-faint);
 }
 .ws-mic.dict.busy {
-  opacity: 0.6;
   cursor: progress;
 }
-.ws-dict-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 10px 0;
-  font-size: 12px;
-  color: var(--ws-faint);
+.ws-dict-spin {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid var(--ws-line-2);
+  border-top-color: var(--ws-ink);
+  animation: ws-dict-spin 0.8s linear infinite;
 }
-.ws-dict-rec {
-  white-space: nowrap;
+@keyframes ws-dict-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
-.ws-dict-level {
-  flex: 1;
-  height: 6px;
-  border-radius: 3px;
-  background: var(--ws-line-2);
-  overflow: hidden;
+/* While it records the field folds away: one row of ×, the wave, Stop and Send. */
+.ws-cbox.dict-rec > textarea {
+  display: none;
 }
-.ws-dict-fill {
-  display: block;
-  height: 100%;
-  background: var(--ws-done);
-  transform: scaleX(0);
-  transform-origin: left;
+.ws-cbox.dict-rec .ws-cbar {
+  padding-top: 6px;
+  padding-bottom: 6px;
 }
-.ws-dict-clock {
-  font-variant-numeric: tabular-nums;
-}
-.ws-dict-problem {
+.ws-dict-cancel {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid var(--ws-line-2);
+  background: var(--ws-bg);
   color: var(--ws-ink);
-}
-.ws-dict-x {
-  margin-left: auto;
-  border: 0;
-  background: none;
-  color: inherit;
+  font-size: 16px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
   cursor: pointer;
+}
+.ws-dict-cancel:hover {
+  background: var(--ws-line);
+}
+.ws-dict-wave {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  margin: 0 6px;
+  color: var(--ws-muted);
 }
 .ws-mic-pop {
   position: absolute;

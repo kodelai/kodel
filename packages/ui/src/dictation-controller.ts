@@ -89,11 +89,16 @@ export interface Dictation {
   down(): void;
   /** `key`: the push-to-talk key was let go, which ends the recording however short the press was. */
   up(options?: { key?: boolean }): void;
+  /**
+   * Ends the recording and puts its text in the field (the Stop button, Esc, Send while recording): true once a text
+   * was put there, false when there was nothing to put. Never sends: a Send that ends a recording sends the field itself.
+   */
+  end(): Promise<boolean>;
   cancel(): void;
   dismiss(): void;
 }
 
-const NOT_SET_UP = "Dictation isn't set up: choose an engine in Settings → Voice → Dictation.";
+const NOT_SET_UP = "Dictation isn't set up: add a dictation provider in Settings → Voice.";
 
 export function createDictation(deps: DictationDeps): Dictation {
   const level = { current: 0 };
@@ -106,33 +111,38 @@ export function createDictation(deps: DictationDeps): Dictation {
   };
 
   let epoch = 0;
-  const finish = async (pcm: Uint8Array) => {
-    if (deps.api === undefined || pcm.length === 0) return;
+  const finish = async (pcm: Uint8Array): Promise<boolean> => {
+    if (deps.api === undefined || pcm.length === 0) return false;
     const mine = epoch;
     set({ working: true });
     try {
       const text = await dictate(deps.api, pcm);
-      if (mine !== epoch) return;
+      if (mine !== epoch) return false;
       const current = deps.field.value();
       const at = deps.field.selection();
       const start = Math.min(at?.start ?? current.length, current.length);
       const end = Math.min(at?.end ?? current.length, current.length);
       const put = insertText(current, start, end, text);
-      if (put.value !== current) deps.field.put(put.value, put.cursor);
-      else if (text.trim() === "")
+      if (put.value !== current) {
+        deps.field.put(put.value, put.cursor);
+        return true;
+      }
+      if (text.trim() === "")
         set({ problem: "Nothing was heard: speak closer to the microphone and try again." });
+      return false;
     } catch (error) {
       // The draft stays as it was: nothing was put in the field.
       set({ problem: error instanceof Error ? error.message : String(error) });
+      return false;
     } finally {
       if (mine === epoch) set({ working: false });
     }
   };
 
-  const stopAndSend = () => {
+  const stopAndSend = (): Promise<boolean> => {
     press = IDLE;
     const pcm = mic?.stop();
-    if (pcm !== undefined) void finish(pcm);
+    return pcm === undefined ? Promise.resolve(false) : finish(pcm);
   };
 
   const begin = async () => {
@@ -159,7 +169,7 @@ export function createDictation(deps: DictationDeps): Dictation {
           set({
             problem: `The recording reached the limit of ${deps.maxSeconds()} seconds: it was ended.`,
           });
-          stopAndSend();
+          void stopAndSend();
         }
       });
     } catch (error) {
@@ -199,7 +209,7 @@ export function createDictation(deps: DictationDeps): Dictation {
     if (next.effect === "start") void begin();
     else if (next.effect === "stop") {
       if (mic === undefined) press = IDLE;
-      else stopAndSend();
+      else void stopAndSend();
     } else if (next.effect === "cancel") {
       mic?.abort();
       press = IDLE;
@@ -214,6 +224,12 @@ export function createDictation(deps: DictationDeps): Dictation {
       apply(pressDown(press, deps.now()));
     },
     up: (options) => apply(pressUp(press, deps.now(), options?.key === true)),
+    end() {
+      if (mic !== undefined) return stopAndSend();
+      // The microphone is still being asked for: nothing was recorded, so nothing is kept.
+      apply(pressCancel(press));
+      return Promise.resolve(false);
+    },
     cancel() {
       // What is with the node is dropped too: its text must not land in a field that is no longer this one.
       epoch++;

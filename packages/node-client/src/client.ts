@@ -1142,8 +1142,13 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ settings: DictationSettingsView }>("POST", "/v1/node/dictation", patch).then(
         (r) => r.settings,
       ),
-    /** Runs the chosen engine on a second of silence. */
-    checkDictation: () => call<{ text: string }>("POST", "/v1/node/dictation/check", {}),
+    /** Runs an engine (the chosen one, or `engine`) on a second of silence. */
+    checkDictation: (engine?: string) =>
+      call<{ text: string }>(
+        "POST",
+        "/v1/node/dictation/check",
+        engine === undefined ? {} : { engine },
+      ),
     /** Opens a recording; its audio goes in chunks of PCM16 mono at 16 kHz, base64, 32 KiB at most. */
     dictationStart: (language?: string) =>
       call<{ id: string }>("POST", "/v1/dictation", language === undefined ? {} : { language }),

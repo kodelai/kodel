@@ -271,6 +271,33 @@ describe("the settings", () => {
     expect(heard).toBe(1);
   });
 
+  test("dictation_each_engine_says_whether_it_can_run_and_one_is_checked_by_its_id", async () => {
+    const model = join(base, "ggml.bin");
+    await writeFile(model, "x");
+    let heard = 0;
+    const node = await createNodeDictation({
+      base,
+      openAiKey: never,
+      run: async () => {
+        heard += 1;
+        return "";
+      },
+    });
+    // A program on this machine is set up while dictation still goes nowhere: its card says it is ready.
+    const saved = await node.save({ local: { preset: "whisper-cpp", model_path: model } });
+    if (!saved.ok) throw new Error(saved.message);
+    expect(saved.settings.engine).toBeNull();
+    const byId = Object.fromEntries(saved.settings.engines.map((e) => [e.id, e]));
+    expect(byId.local?.ready).toBe(true);
+    expect(byId.openai?.ready).toBe(false);
+    expect(byId.openai?.problem).toMatch(/OpenAI key/);
+    // The card checks its own engine, not the one dictation goes through.
+    expect(await node.check("local")).toEqual({ ok: true, text: "" });
+    expect(heard).toBe(1);
+    expect(await node.check("nope")).toMatchObject({ ok: false, code: "bad_request" });
+    expect(await node.check()).toMatchObject({ ok: false, code: "dictation_not_set_up" });
+  });
+
   test("dictation_a_program_of_the_persons_own_is_read_only_here", async () => {
     await mkdir(join(base, "dictation"), { recursive: true });
     await writeFile(
@@ -584,11 +611,34 @@ describe("from the recording to the field", () => {
     const w = window({ api: undefined, setUp: false });
     w.control.down();
     await w.settle();
-    expect(w.control.state().problem).toMatch(/Settings → Voice → Dictation/);
+    expect(w.control.state().problem).toMatch(/Settings → Voice/);
     expect(w.log).toEqual([]);
   });
 
-  test("dictation_escape_throws_the_recording_away", async () => {
+  test("dictation_stop_puts_the_text_in_and_says_so_without_sending", async () => {
+    const { api } = await routeNode();
+    const w = window({ api, draft: "fix the" });
+    w.control.down();
+    await w.settle();
+    w.speak(1, 0.2);
+    // Stop (or Esc, or Send while recording) ends the recording; it answers once the text is in the field.
+    expect(await w.control.end()).toBe(true);
+    expect(w.draft()).toBe("fix the said");
+    expect(w.control.state().recording).toBe(false);
+    expect(w.log).toEqual(["mic open", "field put"]);
+  });
+
+  test("dictation_stop_before_the_microphone_opens_records_nothing", async () => {
+    const { api } = await routeNode();
+    const w = window({ api, draft: "kept" });
+    w.control.down();
+    expect(await w.control.end()).toBe(false);
+    await w.settle();
+    expect(w.control.state().recording).toBe(false);
+    expect(w.draft()).toBe("kept");
+  });
+
+  test("dictation_cancel_throws_the_recording_away", async () => {
     let calls = 0;
     const api: DictationApi = {
       dictationStart: async () => {

@@ -1,9 +1,9 @@
 /** @jsxImportSource preact */
 /**
  * Dictation into the message field of a manager, a worker or a new session (`docs/voice.md`, "Dictation"): the
- * microphone button, the bar of how loud the person is, and the text that lands in the field. The recording is kept
- * in the window and goes to the node in chunks when the person stops; the text is put where the cursor stands and
- * nothing is sent: the field is the person's, and the send button is theirs.
+ * microphone button, the wave of the person's voice while it records, and the text that lands in the field. The
+ * recording is kept in the window and goes to the node in chunks when the person stops; the text is put where the
+ * cursor stands. Nothing here sends: the field's own Send does, also when it is pressed during a recording.
  */
 import type { NodeClient } from "@kodel-ai/node-client";
 import type { RefObject } from "preact";
@@ -19,9 +19,12 @@ import {
   comboOf,
   comboWords,
   DICTATION_RATE,
+  HIDDEN_EVENT,
   KEY_EVENT,
+  readDictationHidden,
   readPushKey,
   smoothLevel,
+  writeDictationHidden,
 } from "./dictation-model";
 import { micError } from "./voice-model";
 import { hashOf } from "./workspace-model";
@@ -30,7 +33,7 @@ import { hashOf } from "./workspace-model";
 const DEFAULT_MAX_S = 120;
 
 export interface Dictation {
-  /** The node was reached: the button is shown. */
+  /** The node was reached and this device does not hide the button: the button is shown. */
   shown: boolean;
   /** An engine is chosen and can run; without it a press says where to set it up. */
   setUp: boolean;
@@ -43,6 +46,8 @@ export interface Dictation {
   pushKey: string;
   down(): void;
   up(options?: { key?: boolean }): void;
+  /** Stops and puts the text in the field; true once a text was put there. */
+  end(): Promise<boolean>;
   cancel(): void;
   dismiss(): void;
 }
@@ -104,6 +109,7 @@ export function useDictation(
     problem: undefined,
   });
   const [pushKey, setPushKey] = useState(readPushKey);
+  const [hidden, setHidden] = useState(readDictationHidden);
   const latest = useRef({ value, onInput, api, node, platform });
   latest.current = { value, onInput, api, node, platform };
 
@@ -141,8 +147,13 @@ export function useDictation(
 
   useEffect(() => {
     const sync = () => setPushKey(readPushKey());
+    const syncHidden = () => setHidden(readDictationHidden());
     window.addEventListener(KEY_EVENT, sync);
-    return () => window.removeEventListener(KEY_EVENT, sync);
+    window.addEventListener(HIDDEN_EVENT, syncHidden);
+    return () => {
+      window.removeEventListener(KEY_EVENT, sync);
+      window.removeEventListener(HIDDEN_EVENT, syncHidden);
+    };
   }, []);
 
   // A recording ends with the field: nothing keeps the microphone open behind a screen that is gone.
@@ -150,17 +161,31 @@ export function useDictation(
   // biome-ignore lint/correctness/useExhaustiveDependencies: `scope` is the trigger, not a value the effect reads
   useEffect(() => () => ctl.cancel(), [ctl, scope]);
 
-  // The push-to-talk key and Esc, in the field itself: they work where the person writes and nowhere else.
+  // The push-to-talk key starts a recording in the field itself: it works where the person writes and nowhere else.
   useEffect(() => {
     const el = field.current;
     if (el === null) return;
+    const onDown = (e: KeyboardEvent) => {
+      if (comboOf(e) !== pushKey || ctl.state().recording) return;
+      e.preventDefault();
+      if (!e.repeat) ctl.down();
+    };
+    el.addEventListener("keydown", onDown);
+    return () => el.removeEventListener("keydown", onDown);
+  }, [ctl, field, pushKey]);
+
+  // While it records the field is folded away under the wave, so the keys that end it are heard on the whole page:
+  // letting go of the push-to-talk key ends it, Esc stops it and puts the text in, a second press toggles it off.
+  const recording = state.recording;
+  useEffect(() => {
+    if (!recording) return;
     const lastOf = (combo: string) => combo.split("+").pop() ?? "";
     const keyName = (e: KeyboardEvent) =>
       e.key === " " ? "Space" : e.key.length === 1 ? e.key.toLowerCase() : e.key;
     const onDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && ctl.state().recording) {
+      if (e.key === "Escape") {
         e.preventDefault();
-        ctl.cancel();
+        void ctl.end();
         return;
       }
       if (comboOf(e) !== pushKey) return;
@@ -170,16 +195,16 @@ export function useDictation(
     const onUp = (e: KeyboardEvent) => {
       if (keyName(e) === lastOf(pushKey)) ctl.up({ key: true });
     };
-    el.addEventListener("keydown", onDown);
-    el.addEventListener("keyup", onUp);
+    window.addEventListener("keydown", onDown, true);
+    window.addEventListener("keyup", onUp, true);
     return () => {
-      el.removeEventListener("keydown", onDown);
-      el.removeEventListener("keyup", onUp);
+      window.removeEventListener("keydown", onDown, true);
+      window.removeEventListener("keyup", onUp, true);
     };
-  }, [ctl, field, pushKey]);
+  }, [ctl, recording, pushKey]);
 
   return {
-    shown: node.shown,
+    shown: node.shown && !hidden,
     setUp: node.setUp,
     recording: state.recording,
     working: state.working,
@@ -188,6 +213,7 @@ export function useDictation(
     pushKey,
     down: ctl.down,
     up: ctl.up,
+    end: ctl.end,
     cancel: ctl.cancel,
     dismiss: ctl.dismiss,
   };
@@ -250,110 +276,189 @@ function MicIcon() {
   );
 }
 
-/**
- * The button: a click switches the recording on and a second click ends it; held longer than a moment it is
- * push-to-talk and ends when it is let go (`pressUp`). A keyboard press of the button is a click.
- */
-export function DictationButton(props: { id: string; dictation: Dictation; disabled?: boolean }) {
-  const d = props.dictation;
-  if (!d.shown) return null;
-  const title = d.recording
-    ? "End the dictation (or let go)"
-    : d.working
-      ? "Turning the recording into text…"
-      : `Dictate: click to start and stop, or hold (${comboWords(d.pushKey)} in the field)`;
+function StopIcon() {
   return (
-    <button
-      type="button"
-      id={props.id}
-      class={`ws-mic dict${d.recording ? " on" : ""}${d.setUp ? "" : " off"}${d.working ? " busy" : ""}`}
-      aria-pressed={d.recording}
-      aria-label={d.recording ? "End the dictation" : "Dictate"}
-      title={title}
-      disabled={props.disabled === true || d.working}
-      onPointerDown={(e) => {
-        if (e.button !== 0) return;
-        e.preventDefault();
-        (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
-        d.down();
-      }}
-      onPointerUp={() => d.up()}
-      onPointerCancel={() => d.cancel()}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          if (!e.repeat) d.down();
-        }
-      }}
-      onKeyUp={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          d.up();
-        }
-      }}
-    >
-      <MicIcon />
-    </button>
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <rect x="4.5" y="4.5" width="7" height="7" rx="1.5" fill="currentColor" />
+    </svg>
   );
 }
 
-/** The bar over the field while the person records: how loud they are, so they see the microphone hears them. */
-export function LevelBar(props: { dictation: Dictation }) {
+/**
+ * The button: a click switches the recording on and a second click ends it with the text in the field; held longer
+ * than a moment it is push-to-talk and ends when it is let go (`pressUp`). While it records it is the Stop button, in
+ * the same place, so a held press is let go on the button it started on. A keyboard press of the button is a click.
+ * A press that cannot record (nothing set up, a microphone that does not open, an engine that failed) opens a small
+ * window over the button, as the voice's does.
+ */
+export function DictationButton(props: { id: string; dictation: Dictation; disabled?: boolean }) {
   const d = props.dictation;
-  const fill = useRef<HTMLSpanElement>(null);
-  const [seconds, setSeconds] = useState(0);
-  const recording = d.recording;
-  const level = d.level;
+  const box = useRef<HTMLSpanElement>(null);
+  const pop = d.problem !== undefined && !d.recording && !d.working;
   useEffect(() => {
-    if (!recording) {
-      if (fill.current) fill.current.style.transform = "scaleX(0)";
-      return;
-    }
-    const startedAt = Date.now();
-    setSeconds(0);
-    const clock = setInterval(() => setSeconds(Math.floor((Date.now() - startedAt) / 1000)), 500);
+    if (!pop) return;
+    const outside = (e: PointerEvent) => {
+      if (box.current && !box.current.contains(e.target as Node)) d.dismiss();
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") d.dismiss();
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", key);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", key);
+    };
+  }, [pop, d.dismiss]);
+  if (!d.shown) return null;
+  const title = d.recording
+    ? "Stop dictation (Esc)"
+    : d.working
+      ? "Turning the recording into text…"
+      : `Dictate (hold ${comboWords(d.pushKey)})`;
+  return (
+    <span class="ws-mic-box" ref={box}>
+      <button
+        type="button"
+        id={props.id}
+        class={`ws-mic dict${d.recording ? " on" : ""}${d.setUp ? "" : " off"}${d.working ? " busy" : ""}`}
+        aria-pressed={d.recording}
+        aria-label={d.recording ? "Stop dictation" : "Dictate"}
+        title={title}
+        disabled={props.disabled === true || d.working}
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          e.preventDefault();
+          (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+          d.down();
+        }}
+        onPointerUp={() => d.up()}
+        onPointerCancel={() => d.cancel()}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            if (!e.repeat) d.down();
+          }
+        }}
+        onKeyUp={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            d.up();
+          }
+        }}
+      >
+        {d.recording ? <StopIcon /> : d.working ? <span class="ws-dict-spin" /> : <MicIcon />}
+      </button>
+      {pop ? (
+        <div class="ws-mic-pop" role="dialog" aria-label="Dictation">
+          {!d.setUp ? (
+            <>
+              <b>Dictation isn't set up</b>
+              <p>Add a dictation provider in the node's settings to dictate into this field.</p>
+              <div class="ws-mic-pop-acts">
+                <a
+                  class="ws-btn primary"
+                  href={hashOf({ kind: "readiness", section: "voice" })}
+                  onClick={d.dismiss}
+                >
+                  Set up dictation
+                </a>
+                <button
+                  type="button"
+                  class="ws-btn"
+                  onClick={() => {
+                    d.dismiss();
+                    writeDictationHidden(true);
+                  }}
+                >
+                  Hide button
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <b>Dictation didn't work</b>
+              <p>{d.problem}</p>
+              <div class="ws-mic-pop-acts">
+                <a
+                  class="ws-btn"
+                  href={hashOf({ kind: "readiness", section: "voice" })}
+                  onClick={d.dismiss}
+                >
+                  Settings
+                </a>
+                <button type="button" class="ws-btn" onClick={d.dismiss}>
+                  Dismiss
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      ) : null}
+    </span>
+  );
+}
+
+/** How many bars the wave keeps, and how often a new one comes in from the right. */
+const WAVE_BARS = 96;
+const WAVE_STEP_MS = 50;
+
+/**
+ * The wave of the recording, in the place of the field: a bar a moment, coming in from the right, as tall as the
+ * person was loud; where nothing was said yet it is a dotted line.
+ */
+export function DictationWave(props: { dictation: Dictation }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const level = props.dictation.level;
+  const recording = props.dictation.recording;
+  useEffect(() => {
+    if (!recording) return;
+    const bars: number[] = [];
     let shown = 0;
-    let frame = requestAnimationFrame(function step() {
+    let last = 0;
+    let frame = requestAnimationFrame(function step(now) {
       shown = smoothLevel(shown, level.current);
-      if (fill.current) fill.current.style.transform = `scaleX(${shown})`;
+      if (now - last >= WAVE_STEP_MS) {
+        last = now;
+        bars.push(shown);
+        if (bars.length > WAVE_BARS) bars.shift();
+        draw(canvas.current, bars);
+      }
       frame = requestAnimationFrame(step);
     });
-    return () => {
-      clearInterval(clock);
-      cancelAnimationFrame(frame);
-    };
+    draw(canvas.current, bars);
+    return () => cancelAnimationFrame(frame);
   }, [recording, level]);
-  if (!d.recording && !d.working && d.problem === undefined) return null;
-  if (d.problem !== undefined && !d.recording && !d.working) {
-    return (
-      <div class="ws-dict-row ws-dict-problem" role="alert">
-        <span>{d.problem}</span>
-        {!d.setUp ? (
-          <a href={hashOf({ kind: "readiness", section: "voice" })} onClick={d.dismiss}>
-            Set up
-          </a>
-        ) : null}
-        <button type="button" class="ws-dict-x" aria-label="Dismiss" onClick={d.dismiss}>
-          ×
-        </button>
-      </div>
-    );
+  return <canvas class="ws-dict-wave" ref={canvas} role="img" aria-label="Recording" />;
+}
+
+function draw(el: HTMLCanvasElement | null, bars: number[]) {
+  if (el === null) return;
+  const ratio = window.devicePixelRatio || 1;
+  const width = el.clientWidth;
+  const height = el.clientHeight;
+  if (el.width !== Math.round(width * ratio) || el.height !== Math.round(height * ratio)) {
+    el.width = Math.round(width * ratio);
+    el.height = Math.round(height * ratio);
   }
-  return (
-    <div class="ws-dict-row" role="status">
-      {d.recording ? (
-        <>
-          <span class="ws-dict-rec">Recording</span>
-          <span class="ws-dict-level" aria-hidden="true">
-            <span class="ws-dict-fill" ref={fill} />
-          </span>
-          <span class="ws-dict-clock">
-            {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
-          </span>
-        </>
-      ) : (
-        <span class="ws-dict-rec">Turning it into text…</span>
-      )}
-    </div>
-  );
+  const ctx = el.getContext("2d");
+  if (ctx === null) return;
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  ctx.fillStyle = getComputedStyle(el).color;
+  const pitch = 4;
+  const bar = 2;
+  const middle = height / 2;
+  const slots = Math.floor(width / pitch);
+  for (let i = 0; i < slots; i++) {
+    // The newest bar is at the right edge; older ones move left.
+    const value = bars[bars.length - slots + i];
+    const x = i * pitch;
+    if (value === undefined || value < 0.04) {
+      ctx.fillRect(x, middle - 0.5, bar, 1);
+      continue;
+    }
+    const h = Math.max(2, Math.min(height, value * height * 1.6));
+    ctx.fillRect(x, middle - h / 2, bar, h);
+  }
 }

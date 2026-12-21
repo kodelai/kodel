@@ -2409,7 +2409,8 @@ export interface DictationSettingsView {
   custom?: { program: string; args: string[] };
   ready: boolean;
   problem?: string;
-  engines: { id: string; title: string }[];
+  /** Every engine kodel has, and whether it could run with these settings (a provider's card says so). */
+  engines: { id: string; title: string; ready: boolean; problem?: string }[];
   presets: { id: string; title: string; program: string; needs_model: boolean }[];
 }
 
