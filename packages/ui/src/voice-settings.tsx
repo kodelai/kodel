@@ -637,7 +637,10 @@ function ProviderCard(props: {
       ) : (
         <div class="ws-vs-sub" data-part="voice">
           <div class="ws-vs-sub-h">
-            <div class="ws-vs-group-h">Voice</div>
+            <div class="ws-vs-sub-t">
+              <b>Voice</b>
+              <span>Talk to the manager out loud</span>
+            </div>
             {provider ? (
               <Switch
                 id={`ws-vs-on-${entry.id}`}

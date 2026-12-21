@@ -89,7 +89,10 @@ export function DictationBlock(props: {
   return (
     <div class="ws-vs-sub" data-part="dictation">
       <div class="ws-vs-sub-h">
-        <div class="ws-vs-group-h">Dictation</div>
+        <div class="ws-vs-sub-t">
+          <b>Dictation</b>
+          <span>Speech to text in the message field</span>
+        </div>
         <Switch
           id={`ws-dict-on-${props.engine}`}
           label="Use for dictation"

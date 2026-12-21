@@ -3381,17 +3381,33 @@ body:has(.ws) {
 /* A provider card's parts under its key: what it does for the voice, and for dictation. */
 .ws-vs-sub {
   display: grid;
-  gap: 10px;
-  padding-top: 12px;
-  border-top: 1px solid var(--ws-line);
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  background: var(--ws-sunk);
 }
 .ws-vs-sub-h {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
 }
-.ws-vs-sub-h .ws-vs-group-h {
+.ws-vs-sub-t {
   flex: 1;
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.ws-vs-sub-t b {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.ws-vs-sub-t span {
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.ws-vs-sub .ws-vs-more {
+  justify-self: start;
 }
 .ws-vs-empty {
   margin: 12px 0;
