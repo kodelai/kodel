@@ -28,7 +28,6 @@ import {
   type DynamicToolDecl,
   emptyEffects,
   grantedManifest,
-  isAction,
   manifestSurfaces,
   optionDefaultsOf,
   PLUGIN_RUNTIME_LIMITS,
@@ -54,12 +53,10 @@ import { toolNamesOf } from "../plugins/step-runner";
 import { PluginStore } from "../plugins/store";
 import { copyTree, hashTree, type InspectedPlugin, inspectPlugin } from "../plugins/tree";
 import {
+  callViewTool,
   ReadOnlyViolations,
-  VIEWS_LIMITS,
   type ViewCallAnswer,
   ViewsLimiter,
-  viewAnswer,
-  viewAuditLine,
 } from "../plugins/views-lane";
 import { realPath } from "../real-path";
 import { noneSandbox } from "../sandbox";
@@ -538,98 +535,45 @@ async function connectProcess(
       }
     },
     async callView(tool, args, o = {}) {
-      const violations = input.violations ?? new ReadOnlyViolations(input.base);
-      const refuse = (message: string): ViewCallAnswer => {
-        input.onLog?.(viewAuditLine(input.id, tool, args, "PLUGIN_PERMISSION_DENIED"));
-        return { code: "PLUGIN_PERMISSION_DENIED", message: `plugin "${input.id}": ${message}` };
-      };
-      if (role !== "views") return refuse("this connection serves an agent's tools, not views");
-      const decl = manifest.tools?.find((t) => t.name === tool);
-      if (decl === undefined) return refuse(`it declares no tool ${tool}`);
-      // A sidecar's tool acts in a screen a person may hold: never from a view.
-      if (decl.runs_in === "sidecar")
-        return refuse(`${tool} runs beside the agent: a view never calls it`);
-      if (decl.read_only !== true)
-        return refuse(`${tool} is not read_only: a view calls only tools that change nothing`);
-      if (await violations.has(manifest.id, manifest.version, tool)) {
-        return refuse(
-          `${tool} wrote or pushed when a view called it: views call it again once the person trusts the plugin again`,
-        );
-      }
-      const checked = validateOptions(decl.input, args);
-      if (!checked.ok) {
+      if (role !== "views") {
         return {
-          code: "INVALID_ARGUMENTS",
-          message: `the arguments do not fit ${tool}: ${checked.issues.join("; ")}`,
+          code: "PLUGIN_PERMISSION_DENIED",
+          message: `plugin "${input.id}": this connection serves an agent's tools, not views`,
         };
       }
-      let release: (() => void) | undefined;
-      const effects = emptyEffects();
-      try {
-        release = (input.limiter ?? viewsLimiter).enter(input.id, project, o.frame);
-        const start = await startOf();
-        const timeoutMs = Math.min(
-          timeouts.get(tool) ?? VIEWS_LIMITS.timeoutMs,
-          VIEWS_LIMITS.timeoutMs,
-        );
-        const result = (await pool.use(start.key, start.make, (proc) =>
-          proc.call(
-            "tools.call",
-            { name: tool, args: checked.options },
-            {
-              timeoutMs,
-              ...(o.signal === undefined ? {} : { signal: o.signal }),
-              ...(o.run === undefined
-                ? { ctx: { tools: toolNamesOf(manifest, undefined), caller: "view" as const } }
-                : { run: o.run.run, ctx: { ...o.run.ctx, caller: "view" as const } }),
-              effects,
-            },
-          ),
-        )) as ConnectorCallResult & { data?: unknown };
-        if (result?.isError === true) {
-          const text = (result.content?.[0] as { text?: unknown } | undefined)?.text;
-          input.onLog?.(viewAuditLine(input.id, tool, args, "error"));
-          return {
-            code: "PLUGIN_FAILED",
-            message: typeof text === "string" ? text.slice(0, 2_000) : "the tool failed",
-          };
-        }
-        const answer = viewAnswer(
-          input.id,
-          result?.data !== undefined ? result.data : (dataOf(result) ?? textOf(result)),
-        );
-        input.onLog?.(viewAuditLine(input.id, tool, args, "code" in answer ? answer.code : "ok"));
-        return answer;
-      } catch (error) {
-        const code =
-          error instanceof PluginCallError || error instanceof KodelError
-            ? error.code
-            : "PLUGIN_FAILED";
-        input.onLog?.(viewAuditLine(input.id, tool, args, code));
-        return { code, message: error instanceof Error ? error.message : String(error) };
-      } finally {
-        release?.();
-        // What the node saw it do: a write or a change outside turns the tool off for views, kept past a restart.
-        if (isAction(effects)) {
-          await violations.mark(manifest.id, manifest.version, tool).catch(() => undefined);
-          input.onLog?.(
-            `kodel: ${input.id}.${tool} is read_only but acted when a view called it (${effects.methods.join(", ") || "a write"}): views no longer call it`,
-          );
-        }
-      }
+      return callViewTool({
+        plugin: input.id,
+        project,
+        manifest,
+        tool,
+        args,
+        violations: input.violations ?? new ReadOnlyViolations(input.base),
+        limiter: input.limiter ?? viewsLimiter,
+        ...(o.frame === undefined ? {} : { frame: o.frame }),
+        ...(input.onLog === undefined ? {} : { onLog: input.onLog }),
+        invoke: async (checked, timeoutMs, effects) => {
+          const start = await startOf();
+          return (await pool.use(start.key, start.make, (proc) =>
+            proc.call(
+              "tools.call",
+              { name: tool, args: checked },
+              {
+                timeoutMs: Math.min(timeouts.get(tool) ?? timeoutMs, timeoutMs),
+                ...(o.signal === undefined ? {} : { signal: o.signal }),
+                ...(o.run === undefined
+                  ? { ctx: { tools: toolNamesOf(manifest, undefined), caller: "view" as const } }
+                  : { run: o.run.run, ctx: { ...o.run.ctx, caller: "view" as const } }),
+                effects,
+              },
+            ),
+          )) as ConnectorCallResult & { data?: unknown };
+        },
+      });
     },
     async close() {
       // The process is the pool's: it serves the next connection of this project, and stops when it idles.
     },
   } satisfies PluginViewsConnection;
-}
-
-/** The plain text of a tool's answer. */
-function textOf(result: ConnectorCallResult | undefined): string | undefined {
-  const part = (Array.isArray(result?.content) ? result.content : [])[0] as
-    | { text?: unknown }
-    | undefined;
-  return typeof part?.text === "string" ? part.text : undefined;
 }
 
 /** The pages of a plugin: a connection of the role `views` (TASK-RDET part 2). */

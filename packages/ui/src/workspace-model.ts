@@ -456,7 +456,9 @@ export interface WinRef {
     /** The change of a run's pipeline that waits for the person, by the run's id. */
     | "pipeline-change"
     /** A plugin installed on the node (TASK-Y5R7, task 5), by its id: its one record, no project. */
-    | "installed-plugin";
+    | "installed-plugin"
+    /** A panel of a plugin (TASK-RDET part 3): `<run> <plugin> <name> <args as a query>`, by `panelWinId`. */
+    | "plugin-panel";
   id: string;
   project?: string;
 }
@@ -658,4 +660,21 @@ export function leftCurrentOf(route: WsRoute): string | undefined {
     default:
       return undefined;
   }
+}
+
+/** A plugin's panel as a window's id: the run it shows, the plugin, the panel's name and its arguments. */
+export interface PluginPanelRef {
+  run: string;
+  plugin: string;
+  name: string;
+  args: Record<string, string>;
+}
+
+export const panelWinId = (r: PluginPanelRef): string =>
+  `${r.run} ${r.plugin} ${r.name} ${new URLSearchParams(r.args).toString()}`;
+
+export function panelRefOf(id: string): PluginPanelRef | undefined {
+  const [run, plugin, name, query] = id.split(" ");
+  if (!run || !plugin || !name) return undefined;
+  return { run, plugin, name, args: Object.fromEntries(new URLSearchParams(query ?? "")) };
 }

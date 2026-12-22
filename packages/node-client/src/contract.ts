@@ -3041,8 +3041,13 @@ export type QueueChangeInput =
 
 export type {
   CiSummary,
+  PlaceCallBody,
+  PlacePage,
   PullRequestBlockData,
   PullRequestCard,
   PullRequestCardState,
+  RunPlaceView,
   RunPluginView,
+  ViewCallAnswer,
+  ViewData,
 } from "@kodel-ai/pipeline-core/plugins";

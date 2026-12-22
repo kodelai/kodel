@@ -13706,3 +13706,48 @@ span.ct-shot {
   font: inherit;
   cursor: pointer;
 }
+
+/* a plugin's page in a place (plugin-frame.tsx): signed with the plugin's name, held in its height */
+.pf {
+  margin-top: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.pf-hidden {
+  display: none;
+}
+.pf-cap {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 4px 10px;
+  background: var(--band);
+  font-size: 12px;
+}
+.pf-title {
+  font-weight: 600;
+}
+.pf-by {
+  margin-left: auto;
+  color: var(--muted);
+}
+.pf-frame {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+}
+.pf-note,
+.pf-open {
+  padding: 8px 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.pf-open {
+  width: 100%;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}

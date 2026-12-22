@@ -15,6 +15,7 @@ export * from "./migrate";
 export * from "./net";
 export * from "./options-schema";
 export * from "./patterns";
+export * from "./places";
 export * from "./policies";
 export * from "./protocol";
 export * from "./roles";

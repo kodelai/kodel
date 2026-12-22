@@ -218,6 +218,17 @@ pub const ROUTES: &[Route] = &[
     json("GET", "/v1/projects/{id}/runs/{run}"),
     json("GET", "/v1/projects/{id}/runs/{run}/diff"),
     json("GET", "/v1/projects/{id}/runs/{run}/views"),
+    // The places of plugins in a run (TASK-RDET part 3): the pages, their data and their calls of read-only tools.
+    json("GET", "/v1/projects/{id}/runs/{run}/places"),
+    json(
+        "GET",
+        "/v1/projects/{id}/runs/{run}/places/{plugin}/{place}/{name}",
+    ),
+    json(
+        "GET",
+        "/v1/projects/{id}/runs/{run}/places/{plugin}/{place}/{name}/data",
+    ),
+    json("POST", "/v1/projects/{id}/runs/{run}/places/{plugin}/call"),
     // The run's feed (`@kodel-ai/run-feed`), as the task screen follows a run: its rail and agent sessions, and its
     // stream.
     json("GET", "/v1/projects/{id}/runs/{run}/feed"),

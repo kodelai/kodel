@@ -795,6 +795,17 @@ A plugin (`docs/plans/plugin_api_design.md` until the guide is written) runs so:
   and `_` without `PLUGIN_`; a plain `Error` is `PLUGIN_FAILED`. The codes of the environment (`ENV_AUTH_EXPIRED`,
   `ENV_NO_ACCESS`, `ENV_UNAVAILABLE`, `ENV_REJECTED`, `ENV_NOT_FOUND`, `ENV_RATE_LIMITED`) say that the step cannot go on
   without the person; another code starting with `ENV_` reaches Kodel as `PLUGIN_FAILED`.
+- **Pages in the window.** An entry of a place with `html` is the plugin's page in a sandboxed frame
+  (`sandbox="allow-scripts"`, an opaque origin) of the node's frame host (`/frame.html`): the window fetches the page
+  through the API and the host writes it with the kit's styles and the bridge, under a policy of its own (no network,
+  no forms, no `<base>`, framed only by the window). A page is one self-contained HTML file: `const app = await
+  kodel.connect({ kit: 1 })`, then `app.onData`, `app.callTool` (the views lane), `app.openLink` (https by
+  `permissions.links`, after the person confirms the whole address; `kodel://` inside the window), `app.setTitle`
+  (60 signs, beside the plugin's name), `app.hide`/`show`, `app.resize`, `app.args` (a panel's arguments) and
+  `app.theme`. A step's card shows the pages of the plugin that owns the step; a run's side panel its sections; a panel
+  opens from a `kodel://plugins/<id>/panels/<name>?…` link. Frames load when they come into sight (12 at most), on
+  WebKit only when opened; one that floods its messages is unloaded; the person can turn pages off on a device. The
+  desktop app shows no pages yet.
 - **The views lane.** A page of the plugin calls its own tools (`callTool`) in a process of the role `views`, in the
   node, never in the process that does a run's work: a hung or flooding view kills only its own lane. Only tools
   declared `read_only` and served by the plugin's own process (never a sidecar's); 15 s at most whatever the tool's

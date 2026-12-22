@@ -1830,6 +1830,121 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         journal,
       });
     };
+    // The places of plugins in a run (TASK-RDET part 3): pages in frames, their data and their read-only calls.
+    const placesOf = async (runId: string) => {
+      const { loadPluginSteps } = await import("@kodel-ai/local");
+      const { runPlaces } = await import("@kodel-ai/pipeline-core/plugins");
+      const run = await h.open(runId);
+      if (run === undefined) return undefined;
+      const environment = env.environment ?? process.env;
+      const [pinned, steps, state] = await Promise.all([
+        run.pinnedPipeline().catch(() => undefined),
+        loadPluginSteps({ root, env: environment }),
+        run.state().catch(() => undefined),
+      ]);
+      const nodes = (pinned?.spec.nodes ?? []).map((n) => ({ slug: n.slug, kind: n.kind }));
+      const places = runPlaces(steps?.manifests ?? [], nodes);
+      return { run, steps, state, nodes, places };
+    };
+    api.runPlaces = async (runId) => (await placesOf(runId))?.places ?? [];
+    api.placePage = async (runId, plugin, place, name) => {
+      const { placeOf } = await import("@kodel-ai/pipeline-core/plugins");
+      const o = await placesOf(runId);
+      const m = o?.steps?.manifest(plugin);
+      const e = m === undefined ? undefined : placeOf(m, place, name);
+      if (o === undefined || m === undefined || e?.html === undefined) return undefined;
+      // A panel is opened by a link of the plugin's text; a card or a section only where the run shows it.
+      const shown =
+        place === "panels" ||
+        o.places.some((p) => p.plugin === plugin && p.place === place && p.name === name);
+      if (!shown) return undefined;
+      const html = await o.steps?.page?.(plugin, e.html);
+      if (html === undefined) return undefined;
+      const links = m.permissions?.links ?? [];
+      const values = o.steps?.optionsOf?.(plugin) ?? {};
+      const link_options: Record<string, string> = {};
+      for (const r of links) {
+        if ("option" in r && typeof values[r.option] === "string")
+          link_options[r.option] = values[r.option] as string;
+      }
+      return {
+        html,
+        links,
+        link_options,
+        kit: e.kit ?? 1,
+        version: m.version,
+        title: e.title ?? m.title ?? m.id,
+        plugin_title: m.title ?? m.id,
+      };
+    };
+    api.placeData = async (runId, plugin, place, name, stepSlug) => {
+      const { boundViewData, placeOf, secretFields } = await import(
+        "@kodel-ai/pipeline-core/plugins"
+      );
+      const o = await placesOf(runId);
+      const m = o?.steps?.manifest(plugin);
+      if (o === undefined || m === undefined || placeOf(m, place, name) === undefined)
+        return undefined;
+      const step = stepSlug === undefined ? undefined : o.nodes.find((n) => n.slug === stepSlug);
+      if (stepSlug !== undefined && step === undefined) return undefined;
+      const repos = await o.run.pluginRun().then(
+        (r) =>
+          r.repos.map((x) => ({
+            name: x.name,
+            ...(x.branch === undefined ? {} : { branch: x.branch }),
+            ...(x.baseBranch === undefined ? {} : { base: x.baseBranch }),
+          })),
+        () => [],
+      );
+      const secrets = new Set(secretFields(m.options));
+      const options = Object.fromEntries(
+        Object.entries(o.steps?.optionsOf?.(plugin) ?? {}).filter(([k]) => !secrets.has(k)),
+      );
+      return boundViewData({
+        plugin: { id: m.id, version: m.version },
+        run: { id: runId, status: String(o.state?.status ?? "unknown"), repos },
+        // A step of another plugin's kind: only what it is, never that plugin's facts or answers (part 4 fills these).
+        ...(step === undefined ? {} : { step: { slug: step.slug, kind: step.kind } }),
+        facts: {},
+        visit: [],
+        options,
+        tools: [],
+      });
+    };
+    api.placeCall = async (runId, plugin, body) => {
+      const o = await placesOf(runId);
+      if (o?.steps?.callView === undefined) {
+        return {
+          code: "PLUGIN_UNTRUSTED",
+          message: `plugin "${plugin}" is not given to this project`,
+        };
+      }
+      const shown =
+        o.places.some((p) => p.plugin === plugin && p.page !== undefined) ||
+        (o.steps.manifest(plugin)?.panels?.length ?? 0) > 0;
+      if (!shown)
+        return {
+          code: "PLUGIN_PERMISSION_DENIED",
+          message: `the run shows no page of plugin "${plugin}"`,
+        };
+      const repos = await o.run.pluginRun().then(
+        (r) => r.repos,
+        () => [],
+      );
+      return o.steps.callView(plugin, body.tool, body.args, {
+        frame: body.frame,
+        run: {
+          id: runId,
+          attempt: 1,
+          repos: repos.map((x) => ({
+            name: x.name,
+            branch: x.branch ?? "",
+            base: x.baseBranch ?? "",
+            head: "",
+          })),
+        },
+      });
+    };
     // Start and Stop agent: through the same functions as the terminal's `s`; no key is read.
     const { webActing } = await import("./web/acting");
     const opened = await openTasks().catch(() => undefined);

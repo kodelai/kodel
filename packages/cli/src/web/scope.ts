@@ -34,6 +34,9 @@ export const SCOPE = [
   { method: "GET", path: "/manifest.webmanifest", auth: "none" },
   { method: "GET", path: "/icon.svg", auth: "none" },
   { method: "GET", path: "/healthz", auth: "none" },
+  // The host of a plugin's page in a sandboxed frame (TASK-RDET part 3): static, the page itself never by address.
+  { method: "GET", path: "/frame.html", auth: "none" },
+  { method: "GET", path: "/frame-host.js", auth: "none" },
   { method: "POST", path: "/v1/pair", auth: "none" },
   // A paired device brings another one in from the window (TASK-PSBC): a one-time code, shown once.
   { method: "POST", path: "/v1/pair/code", auth: "device" },
@@ -196,6 +199,12 @@ export const SCOPE = [
   { method: "GET", path: `${R}/diff`, auth: "device" },
   // The views plugins add to the run's card (plugin api part 10): the pull requests of the run. Reading only.
   { method: "GET", path: `${R}/views`, auth: "device" },
+  // The places of plugins in a run (TASK-RDET part 3): which pages and components it shows, a page's document, the
+  // data a page gets, and a page's call of its plugin's read-only tools (the views lane). Reading only.
+  { method: "GET", path: `${R}/places`, auth: "device" },
+  { method: "GET", path: `${R}/places/{plugin}/{place}/{name}`, auth: "device" },
+  { method: "GET", path: `${R}/places/{plugin}/{place}/{name}/data`, auth: "device" },
+  { method: "POST", path: `${R}/places/{plugin}/call`, auth: "device" },
   // The run's feed (`@kodel-ai/run-feed`): its rail and every agent session of it, and its stream. Reading only.
   { method: "GET", path: `${R}/feed`, auth: "device" },
   { method: "GET", path: `${R}/feed/events`, auth: "device" },

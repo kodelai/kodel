@@ -8,6 +8,7 @@
  * A call made on a run's step holds the run's binding (part 6) while it goes, so `ctx.run` reaches that run's working
  * copy and nothing else, and passes the run in the call's `ctx`.
  */
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
   type CatalogEntry,
@@ -20,14 +21,17 @@ import {
   type CallEffects,
   checkApi,
   grantedManifest,
+  isInsidePath,
   manifestSurfaces,
   optionDefaultsOf,
+  PLACE_KINDS,
   PLUGIN_VERSION_REF,
   type PluginManifest,
   type PluginRecord,
   parseFrom,
   pluginSourceKey,
   processEntry,
+  type RunWire,
   validateOptions,
 } from "@kodel-ai/pipeline-core/plugins";
 import { connectorPlace } from "../connectors/admin";
@@ -50,6 +54,13 @@ import type { RunBinding } from "./run-access";
 import { runInfoOf } from "./run-access";
 import { RunBindings, runHostMethods, runWireOf } from "./run-host";
 import { PluginStore } from "./store";
+import { callViewTool, ReadOnlyViolations, type ViewCallAnswer, ViewsLimiter } from "./views-lane";
+
+/** A page of a plugin (`html` of a place) is one file of at most this size. */
+export const PAGE_MAX_BYTES = 512 * 1024;
+
+/** The limits of the views lane of this process: one for every project it serves. */
+const viewsLimiterOfNode = new ViewsLimiter();
 
 /** A call of a plugin's process for a step or a check. */
 export interface PluginStepCall {
@@ -61,6 +72,13 @@ export interface PluginStepCall {
   tools?: Record<string, string>;
   /** Filled with what the call did outside. */
   effects?: CallEffects;
+  /**
+   * `views`: the call goes to the plugin's views process (a page's `callTool`, `refresh`), bound read only, apart from
+   * the process of its checks and steps. `steps` when absent.
+   */
+  role?: "steps" | "views";
+  /** What else the call's `ctx` carries (`caller`, the facts, the run as a view sees it). */
+  ctx?: Partial<CallCtxWire>;
 }
 
 /** The plugins with kinds of steps and checks a project's host knows, and the calls of their code. */
@@ -90,6 +108,17 @@ export interface PluginSteps {
   runSandbox(cwd: string): ProcessSandbox;
   /** The node's sign-in of a name, for a push of the plugin. */
   credential?(name: string): Promise<string | undefined>;
+  /** The options the person set for a plugin, secrets included: the caller keeps the secrets to itself. */
+  optionsOf?(plugin: string): Readonly<Record<string, unknown>> | undefined;
+  /** A page of a plugin's places (`html`), read from its verified copy; undefined when it names none. */
+  page?(plugin: string, html: string): Promise<string | undefined>;
+  /** A page's `callTool`: the views lane (TASK-RDET part 2). */
+  callView?(
+    plugin: string,
+    tool: string,
+    args: Record<string, unknown>,
+    o: { frame?: string; signal?: AbortSignal; run?: RunWire },
+  ): Promise<ViewCallAnswer>;
 }
 
 interface Approved {
@@ -405,6 +434,63 @@ class LocalPluginSteps implements PluginSteps {
     return this.sandboxOf(cwd);
   }
 
+  optionsOf(plugin: string): Readonly<Record<string, unknown>> | undefined {
+    return this.plugins.find((x) => x.id === plugin)?.options;
+  }
+
+  async page(plugin: string, html: string): Promise<string | undefined> {
+    const p = this.plugins.find((x) => x.id === plugin);
+    if (p === undefined) return undefined;
+    const named = PLACE_KINDS.some((k) => (p.manifest[k] ?? []).some((e) => e.html === html));
+    if (!named || !isInsidePath(html)) return undefined;
+    const file = join(p.root, ...html.split("/"));
+    const info = await stat(file).catch(() => undefined);
+    if (info === undefined || !info.isFile() || info.size > PAGE_MAX_BYTES) return undefined;
+    return readFile(file, "utf8");
+  }
+
+  async callView(
+    plugin: string,
+    tool: string,
+    args: Record<string, unknown>,
+    o: { frame?: string; signal?: AbortSignal; run?: RunWire },
+  ): Promise<ViewCallAnswer> {
+    const manifest = this.manifest(plugin);
+    if (manifest === undefined) {
+      return {
+        code: "PLUGIN_UNTRUSTED",
+        message: `plugin "${plugin}" is not given to this project`,
+      };
+    }
+    return callViewTool({
+      plugin,
+      project: this.o.place.project,
+      manifest,
+      tool,
+      args,
+      violations: new ReadOnlyViolations(this.o.place.base),
+      limiter: viewsLimiterOfNode,
+      ...(o.frame === undefined ? {} : { frame: o.frame }),
+      invoke: async (checked, timeoutMs, effects) =>
+        (await this.call(
+          plugin,
+          "tools.call",
+          { name: tool, args: checked },
+          {
+            role: "views",
+            timeoutMs,
+            signal: o.signal ?? new AbortController().signal,
+            effects,
+            // The run as a view sees it: who it is, never its working copy.
+            ctx: {
+              caller: "view",
+              ...(o.run === undefined ? {} : { run: { ...o.run, workspace: false } }),
+            },
+          },
+        )) as { content?: unknown[]; isError?: boolean; data?: unknown },
+    });
+  }
+
   async call(
     plugin: string,
     method: string,
@@ -441,9 +527,11 @@ class LocalPluginSteps implements PluginSteps {
       manifest: p.manifest,
       options: p.options,
     });
+    const views = c.role === "views";
     const key = {
       plugin,
       project: this.o.place.project,
+      ...(views ? { role: "views" as const } : {}),
       fingerprint: fingerprintOf({
         root: p.root,
         options: runtime.options,
@@ -463,14 +551,20 @@ class LocalPluginSteps implements PluginSteps {
         storageDir: join(
           store.storageDir(plugin),
           this.o.place.project.replace(/[^A-Za-z0-9._-]/g, "_"),
+          // The views lane has a folder of its own: a view's call never leaves a note a check reads.
+          ...(views ? ["views"] : []),
         ),
         options: runtime.options,
         auth: runtime.auth,
         permissions,
         optionDefaults: optionDefaultsOf(p.manifest.options),
         project: { id: this.o.place.project, repos: [] },
-        surfaces: kindSurfaces(p.manifest),
-        serve: kindSurfaces(p.manifest).filter((s) => s === "checks" || s === "steps"),
+        surfaces: views
+          ? [...new Set([...kindSurfaces(p.manifest), "tools"])]
+          : kindSurfaces(p.manifest),
+        serve: views
+          ? ["tools"]
+          : kindSurfaces(p.manifest).filter((s) => s === "checks" || s === "steps"),
         // Its setup handles its tools too: they are named so that it may, and served by the connector's process.
         tools: (p.manifest.tools ?? []).map((x) => x.name),
         checks: (p.manifest.checks ?? []).map((x) => x.name),
@@ -482,7 +576,7 @@ class LocalPluginSteps implements PluginSteps {
         sandbox,
         nodeEnv: { ...process.env, ...this.o.env },
         hostMethods: runHostMethods((call) => this.bindings.resolve(call)),
-        role: "steps",
+        role: views ? "views" : "steps",
       });
     const release =
       c.run === undefined ? undefined : this.bindings.hold(this.o.place.project, c.run);
@@ -490,6 +584,7 @@ class LocalPluginSteps implements PluginSteps {
       const ctx: CallCtxWire = {
         ...(c.run === undefined ? {} : { run: runWireOf(await runInfoOf(c.run)) }),
         ...(c.tools === undefined ? {} : { tools: c.tools }),
+        ...c.ctx,
       };
       return await this.o.pool.use(key, make, (proc) =>
         proc.call(method, params, {
