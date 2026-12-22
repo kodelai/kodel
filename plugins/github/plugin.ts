@@ -1,5 +1,5 @@
 /**
- * The GitHub plugin bundled with kodel (`from: builtin:github`), plugin api 2. It serves:
+ * The GitHub plugin bundled with kodel (`from: builtin:github`). The plugin api. It serves:
  *
  * - `tasks`: the issues of the project's own repository (the GitHub remote of its checkout, `origin` first) as a
  *   task source. Open, In progress (the label `in progress`), Closed and Not planned; labels are the task's labels;
@@ -2186,7 +2186,7 @@ function prOnFail(ctx: StepFailContext<PrSettings>): string {
 
 /**
  * The methods of a surface with the call's `ctx` read first (it is the last argument of each): the options and the
- * project are the call's in api 2.
+ * project are the call's.
  */
 function withContext<T extends object>(
   impl: T,

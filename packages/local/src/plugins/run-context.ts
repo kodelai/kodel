@@ -1,5 +1,5 @@
 /**
- * The run of a plugin's tool called on a run's step (plugin api 2, part 6): what the server that serves the run gives
+ * The run of a plugin's tool called on a run's step (part 6 of the plugin api): what the server that serves the run gives
  * the call besides the plugin's own facts. The step and its attempt come from the run's state as the gateway reads it,
  * never from the agent's arguments; the step's `push` from the run's pinned pipeline (`stepAllowsPush`).
  */

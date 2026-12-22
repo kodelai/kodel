@@ -1,5 +1,5 @@
 /**
- * What a plugin of api 2 may do, as the person grants it (plugin api 2, part 4: trust; docs/plans/plugin_api_design.md,
+ * What a plugin may do, as the person grants it (part 4 of the plugin api: trust; docs/plans/plugin_api_design.md,
  * sections 7 and 13). Each permission of the manifest is one line with a key that stays the same while the manifest
  * names the same permission. The person turns lines off; a line that is off behaves as if the manifest had not asked
  * for it (`grantedManifest`). An update shows the lines it adds (`grownLines`) and grants only those the person ticks.
@@ -66,17 +66,16 @@ const bareHost = (entry: string): string =>
     .replace(/^\[|\]$/g, "");
 
 /**
- * Where a plugin says it talks, as a person reads it before trusting or approving: the hosts of api 1 (`network`),
- * or those of `permissions.network` in api 2, an option's host named by the option.
+ * Where a plugin says it talks, as a person reads it before trusting or approving: the hosts of
+ * `permissions.network`, an option's host named by the option.
  */
 export function networkHosts(manifest: PluginManifest): string[] {
-  if (manifest.api < 2) return [...manifest.network];
   return (manifest.permissions?.network ?? []).map((rule) =>
     "option" in rule ? `the host the option ${rule.option} names` : rule.host,
   );
 }
 
-/** Every line of a plugin of api 2: its permissions, its secrets and sign-ins, and what is only shown. */
+/** Every line of a plugin: its permissions, its secrets and sign-ins, and what is only shown. */
 export function permissionLines(
   manifest: PluginManifest,
   off: readonly string[] = [],
@@ -251,7 +250,7 @@ export const carriedOff = (manifest: PluginManifest, off: readonly string[]): st
  * not asked for it. A secret that is off is no field of its options; a sign-in that is off is not declared.
  */
 export function grantedManifest(manifest: PluginManifest, off: readonly string[]): PluginManifest {
-  if (manifest.api !== 2 || off.length === 0) return manifest;
+  if (off.length === 0) return manifest;
   const o = new Set(off);
   const p = manifest.permissions;
   let permissions: PluginPermissions | undefined;
@@ -322,7 +321,7 @@ export const networkOptionNames = (manifest: PluginManifest): string[] =>
     .sort();
 
 /**
- * The text whose hash pins the config of a plugin of api 2: the source entry without its options, its policies and its
+ * The text whose hash pins the config of a plugin: the source entry without its options, its policies and its
  * selection, and the values of the options its network links to. Its other options are set before or after the trust
  * without touching it (decision of part 4); a change of a linked one asks for the person's trust again.
  */
@@ -347,7 +346,7 @@ export function canonicalConfigV2(
 }
 
 /**
- * The text whose hash pins the config of a plugin of api 2 in its one record (TASK-Y5R7, task 6): where its code comes
+ * The text whose hash pins the config of a plugin in its one record (TASK-Y5R7, task 6): where its code comes
  * from (the source key, without the commit, which the tree pins) and the values of the options its network links to,
  * defaults counted. The name, the prefix and the kind of a task source give no permission and are left out.
  */

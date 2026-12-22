@@ -1,7 +1,7 @@
 {
   "id": "github",
   "version": "0.1.0",
-  "api": 2,
+  "api": 1,
   "entry": "plugin.ts",
   "title": "GitHub",
   "description": "Connects Kodel to GitHub: issues become tasks, runs end in pull requests, and agents work with pull requests and CI.",

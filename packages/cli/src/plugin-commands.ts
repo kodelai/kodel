@@ -144,20 +144,11 @@ const policy = (v: unknown, fail: (m: string) => never) => {
 };
 
 /** The node's sign-ins a plugin asks for, as a person reads them before trusting. */
-const credentialText = (names: readonly string[]): string =>
-  names
-    .map((n) =>
-      n === "github" ? "the node's GitHub sign-in (every repository that account reaches)" : n,
-    )
-    .join(", ");
-
 /** What a person reads before trusting: the same lines the window shows. */
 export function summaryText(s: TrustSummary): string {
   const lines = [
     `${s.plugin} ${s.version}  from ${s.from}`,
     `  provides   ${s.surfaces.join(", ")}${s.capabilities?.length ? ` (${s.capabilities.join(", ")})` : ""}`,
-    `  reads      ${s.reads.join(", ") || "no variable"}`,
-    ...(s.credentials.length > 0 ? [`  signs in   ${credentialText(s.credentials)}`] : []),
     `  talks to   ${s.talks_to.join(", ") || "no host declared"}`,
     `  receives   ${s.receives.join("; ") || "-"}`,
     `  source     ${Object.entries(s.source)
@@ -173,7 +164,7 @@ export function summaryText(s: TrustSummary): string {
   return `${lines.join("\n")}\n`;
 }
 
-/** The permissions of a plugin of api 2, one per line with its key; red ones marked `!`. */
+/** The permissions of a plugin, one per line with its key; red ones marked `!`. */
 export function permissionText(lines: readonly PermissionLine[]): string {
   return lines
     .map(
@@ -212,10 +203,7 @@ function statusLine(s: PluginStatus): string {
       : s.state === "broken"
         ? `broken: ${s.problem?.message}`
         : s.state;
-  const missing = Object.entries(s.secrets ?? {})
-    .filter(([, set]) => !set)
-    .map(([n]) => n);
-  return `${s.id}  ${s.summary?.version ?? "?"}  ${state}${missing.length ? `  secrets not set: ${missing.join(", ")}` : ""}\n  from ${s.from}\n`;
+  return `${s.id}  ${s.summary?.version ?? "?"}  ${state}\n  from ${s.from}\n`;
 }
 
 /** The files added, removed and changed since the copy the person trusted last. */
@@ -830,21 +818,17 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
       if (status.summary) ctx.out(summaryText(status.summary));
       if (status.permissions !== undefined)
         ctx.out(`  may do\n${permissionText(status.permissions)}`);
-      const missing = Object.entries(status.secrets ?? {})
-        .filter(([, set]) => !set)
-        .map(([n]) => n);
       ctx.out(
         status.state === "untrusted"
           ? `added as a task source; nothing of it runs until you trust it: kodel plugin trust ${status.id}\n`
           : "added as a task source\n",
       );
-      if (missing.length > 0) ctx.out(`set its secrets first: kodel secret set ${missing[0]}\n`);
     });
 
   plugin
     .command("update <id>")
     .description(
-      "Update a plugin: one of the plugin catalog to the newest version the catalog lists (asking for each permission it adds); a git plugin source: for a trusted plugin of api 2, show what the newer version changes and update to it (your trust in it), asking for each permission it adds; else fetch another commit to trust again",
+      "Update a plugin: one of the plugin catalog to the newest version the catalog lists (asking for each permission it adds); a git plugin source: for a trusted plugin, show what the newer version changes and update to it (your trust in it), asking for each permission it adds; else fetch another commit to trust again",
     )
     .option(
       "--ref <ref>",
@@ -864,7 +848,7 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
       if (from.kind !== "git")
         ctx.fail(`plugin "${id}" comes from a folder; change the folder, then trust it again`);
       const now = ctx.now?.() ?? new Date();
-      if (s.api === 2 && s.state === "trusted") {
+      if (s.state === "trusted") {
         let checked: PluginStatus;
         try {
           checked = await checkPluginUpdate(p, id, opts.ref, now, BUILD.version);
@@ -953,7 +937,7 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
   plugin
     .command("grant <id>")
     .description(
-      "What a trusted plugin of api 2 may do, one permission per line; with --off or --on, turn one off or on again (yours alone; it takes effect on runs already going)",
+      "What a trusted plugin may do, one permission per line; with --off or --on, turn one off or on again (yours alone; it takes effect on runs already going)",
     )
     .option("--off <key>", "turn this permission off; repeat for more", collect)
     .option("--on <key>", "grant this permission again; repeat for more", collect)
@@ -964,7 +948,7 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
       const s = await find(p, id);
       if (s.permissions === undefined)
         ctx.fail(
-          `plugin "${id}" is not of plugin api 2: its permissions are granted as a whole by its trust`,
+          `plugin "${id}" cannot be read now: ${s.problem?.message ?? "its permissions are not known"}`,
         );
       const offNow = new Set(s.permissions.filter((l) => l.off).map((l) => l.key));
       if ((opts.off ?? []).length === 0 && (opts.on ?? []).length === 0) {
@@ -1018,7 +1002,7 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
     )
     .option(
       "--off <key>",
-      "api 2: trust it with this permission off (keys: kodel plugin grant <id>); repeat for more",
+      "trust it with this permission off (keys: kodel plugin grant <id>); repeat for more",
       collect,
     )
     .action(async (id: string, opts: { off?: string[] }) => {
@@ -1043,7 +1027,7 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
         );
       } else if ((opts.off ?? []).length > 0) {
         ctx.fail(
-          `plugin "${id}" is not of plugin api 2: its permissions cannot be turned off one by one`,
+          `plugin "${id}" cannot be read now: ${s.problem?.message ?? "its permissions are not known"}`,
         );
       }
       if (s.state === "changed") {
@@ -1072,7 +1056,7 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
   plugin
     .command("options <id>")
     .description(
-      "The secrets and sign-ins of a plugin of api 2: which are set, by whom and when (never a value); with --set-secret, set one",
+      "The secrets and sign-ins of a plugin: which are set, by whom and when (never a value); with --set-secret, set one",
     )
     .option(
       "--set-secret <field>",
@@ -1275,7 +1259,7 @@ function registerDevCommands(plugin: Command, ctx: PluginContext): void {
   const dev = plugin
     .command("dev")
     .description(
-      "Plugins developed on this node (new, ls, diff, versions, restore); or, with a folder, run a plugin of api 2 from that folder for one project's agents while the command runs",
+      "Plugins developed on this node (new, ls, diff, versions, restore); or, with a folder, run a plugin from that folder for one project's agents while the command runs",
     );
   registerDevRun(dev, ctx);
 

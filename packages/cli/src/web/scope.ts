@@ -113,7 +113,7 @@ export const SCOPE = [
   { method: "POST", path: `${P}/plugins/{plugin}/trust`, auth: "device" },
   { method: "POST", path: `${P}/plugins/{plugin}/untrust`, auth: "device" },
   { method: "POST", path: `${P}/plugins/{plugin}/permissions`, auth: "device" },
-  // The secrets and sign-ins of a plugin of api 2: set and signed in by the person, never shown back.
+  // The secrets and sign-ins of a plugin: set and signed in by the person, never shown back.
   { method: "GET", path: `${P}/plugins/{plugin}/auth`, auth: "device" },
   { method: "POST", path: `${P}/plugins/{plugin}/secrets`, auth: "device" },
   { method: "DELETE", path: `${P}/plugins/{plugin}/secrets/{field}`, auth: "device" },

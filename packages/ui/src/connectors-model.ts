@@ -236,8 +236,8 @@ export const missingSecrets = (c: ProjectConnectorView): string[] =>
     : [];
 
 /**
- * What a plugin connector's code may do, as the person approves it: the permission lines of plugin api 2, or for
- * api 1 the hosts it says it talks to; a plugin that talks to no host says so.
+ * What a plugin connector's code may do, as the person approves it: its permission lines, or, from a node that sends
+ * none, the hosts it says it talks to; a plugin that talks to no host says so.
  */
 export function pluginMayDo(
   plugin: NonNullable<ConnectorProbeView["plugin"]>,

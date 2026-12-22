@@ -29,7 +29,6 @@ import { readSourcePolicies } from "../plugins/policies";
 import { pluginPartsOf } from "../plugins/record-view";
 import { type PluginEntry, PluginStore } from "../plugins/store";
 import { pluginTracker } from "../plugins/tracker";
-import { ProjectSecrets } from "../project-secrets";
 import {
   nodeHome,
   type ProjectHome,
@@ -181,10 +180,9 @@ async function openPluginSource(
     entry: await pluginSourceEntry(source, home, base, id),
     policies,
     store: new PluginStore(base),
-    secrets: new ProjectSecrets(base, project),
     hostScript: defaultPluginHost(env),
     projectRoot: home.root,
-    // Made only for a plugin of api 2, which runs only in the node's sandbox.
+    // A plugin runs only in the node's sandbox.
     sandbox: () => commandSandbox({ stateBase: base, env: env ?? process.env })(),
     ...(env === undefined ? {} : { env: env as NodeJS.ProcessEnv }),
   });

@@ -1,5 +1,5 @@
 /**
- * The person's trust of a plugin, held by the process that runs it (plugin api 2, part 4: revocation). Taking the
+ * The person's trust of a plugin, held by the process that runs it (part 4 of the plugin api: revocation). Taking the
  * trust away, removing the plugin, changing its permissions or updating it writes or removes its record; every process
  * started under the old record stops: at its next call, and, while it lives, within `TRUST_WATCH_MS` without one.
  *

@@ -7,7 +7,7 @@
  * - The approval pins the folder's code and manifest with how it is reached: a changed file makes it not approved.
  *   At the approval the code is copied to `<base>/verified/<tree hash>/`, and that copy is what runs.
  * - It runs in a plugin process (`kodel-plugin-host`) under Node's `--permission`: it reads its verified copy and
- *   writes its own storage folder, with only the variables its manifest declares, from the secrets by those names.
+ *   writes its own storage folder; its secrets are options, which the node keeps (`auth-service.ts`).
  */
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -136,27 +136,25 @@ export interface PluginConnectInput {
   base: string;
   /** The hash the person's approval pins (`ConnectorApproval.config`): the code that runs must be of it. */
   approved: string;
-  /** The values of the variables the manifest declares, by name, from the secrets. */
-  secrets(names: readonly string[]): Promise<Record<string, string>>;
   env?: Record<string, string | undefined>;
   onLog?: (line: string) => void;
-  /** The project the connection serves (one process per plugin and project in api 2); `manager` for the manager's. */
+  /** The project the connection serves (one process per plugin and project); `manager` for the manager's. */
   project?: string;
-  /** The node's sandbox: a plugin of api 2 runs only in it. */
+  /** The node's sandbox: a plugin runs only in it. */
   sandbox?: () => ProcessSandbox;
-  /** The processes of api 2 plugins, shared by the connections of a node; the module's own by default. */
+  /** The processes of plugins, shared by the connections of a node; the module's own by default. */
   pool?: PluginProcessPool;
   /** The dynamic lists of those processes (part 8); the module's own by default. */
   dynamic?: DynamicToolsKeeper;
   /**
-   * The run of a call made on a run's step (plugin api 2, part 6): its working copy is the plugin's `ctx.run` while the
+   * The run of a call made on a run's step (part 6 of the plugin api): its working copy is the plugin's `ctx.run` while the
    * call goes. Absent (a manager, a session with no run): no call has a run.
    */
   runs?: PluginRunResolver;
   /** The runs the calls of the pool's processes are made for; the module's own by default (one with the pool). */
   runBindings?: RunBindings;
   /**
-   * Whether the person's approval still holds (plugin api 2, part 4): asked before every call and while the process
+   * Whether the person's approval still holds (part 4 of the plugin api): asked before every call and while the process
    * lives. Once it is a no, the process stops at once and no call starts it again.
    */
   stillApproved?: () => Promise<boolean>;
@@ -168,13 +166,13 @@ export interface PluginConnectInput {
   record?: { plugin: string; off: readonly string[]; source: string; project: string };
 }
 
-/** The processes of plugins of api 2 a node keeps (one per plugin and project). */
+/** The processes of plugins a node keeps (one per plugin and project). */
 export const pluginPool = new PluginProcessPool();
 
 /** The runs the calls of `pluginPool`'s processes are made for: a `host.run.*` method finds its call's run here. */
 export const pluginRunBindings = new RunBindings();
 
-/** A tool's answer for a failure the plugin of api 2 answered: its code and message, as the agent reads them. */
+/** A tool's answer for a failure the plugin answered: its code and message, as the agent reads them. */
 const callFailure = (error: PluginCallError | KodelError) => ({
   content: [{ type: "text", text: `${error.code}: ${error.message}` }],
   isError: true as const,
@@ -224,73 +222,14 @@ export async function connectToolsPlugin(input: PluginConnectInput): Promise<Mcp
       Math.min((tool.timeout_s ?? 60) * 1000, PLUGIN_RUNTIME_LIMITS.toolMaxMs),
     ]),
   );
-  if (manifest.api === 2) return connectApiTwo(input, manifest, root, checked.options, timeouts);
-  const values = await input.secrets(manifest.env);
-  const proc = new PluginProcess({
-    permissions: permissionsOf(manifest),
-    optionDefaults: optionDefaultsOf(manifest.options),
-    plugin: input.id,
-    hostScript: defaultPluginHost(input.env ?? process.env),
-    root,
-    entry: join(root, ...manifest.entry.split("/")),
-    storageDir: store.storageDir(input.id),
-    env: values,
-    options: checked.options,
-    surfaces: ["tools"],
-    serve: ["tools"],
-    tools: (manifest.tools ?? []).map((tool) => tool.name),
-    ...(input.onLog === undefined ? {} : { onLog: input.onLog }),
-  });
-  try {
-    await proc.start();
-  } catch (error) {
-    throw new KodelError(
-      "CONNECTOR_UNAVAILABLE",
-      `connector "${input.id}" did not start: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
-  return {
-    id: input.id,
-    async listTools() {
-      return pluginTools(manifest);
-    },
-    async callTool(tool, args, o) {
-      try {
-        const result = (await proc.request(
-          "tools.call",
-          { name: tool, args },
-          Math.min(o.timeoutMs, timeouts.get(tool) ?? o.timeoutMs),
-          o.signal,
-        )) as ConnectorCallResult;
-        return {
-          content: Array.isArray(result?.content) ? result.content : [],
-          ...(result?.isError === true ? { isError: true } : {}),
-        };
-      } catch (error) {
-        // The tool's own failure is its error answer, with its message; the process going away is the connector's.
-        if (error instanceof KodelError && error.code === "PLUGIN_FAILED") {
-          throw new KodelError(
-            "CONNECTOR_UNAVAILABLE",
-            `connector "${input.id}": ${error.message}`,
-          );
-        }
-        return {
-          content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
-          isError: true,
-        };
-      }
-    },
-    async close() {
-      await proc.stop();
-    },
-  };
+  return connectProcess(input, manifest, root, checked.options, timeouts);
 }
 
 /**
- * The connection of a plugin of api 2: its process is the pool's, one per plugin and project, started at the first call
+ * The connection of a plugin: its process is the pool's, one per plugin and project, started at the first call
  * in the node's sandbox and kept until it idles; a connection that closes leaves it to the next.
  */
-async function connectApiTwo(
+async function connectProcess(
   input: PluginConnectInput,
   manifest: PluginManifest,
   root: string,
@@ -306,7 +245,7 @@ async function connectApiTwo(
   } catch (error) {
     throw new KodelError(
       "CONNECTOR_UNAVAILABLE",
-      `connector "${input.id}": a plugin of api 2 runs only in the node's sandbox: ${error instanceof Error ? error.message : String(error)}`,
+      `connector "${input.id}": a plugin runs only in the node's sandbox: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
   const store = new PluginStore(input.base);
@@ -362,12 +301,10 @@ async function connectApiTwo(
   const make = (runtime: Awaited<ReturnType<typeof runtimeOf>>) => (): PluginProcess =>
     new PluginProcess({
       plugin: input.id,
-      api: 2,
       hostScript: defaultPluginHost(input.env ?? process.env),
       root,
       entry: join(root, ...manifest.entry.split("/")),
       storageDir: join(store.storageDir(input.id), project.replace(/[^A-Za-z0-9._-]/g, "_")),
-      env: {},
       options: runtime.options,
       auth: runtime.auth,
       permissions,
@@ -631,8 +568,6 @@ export interface TryToolInput {
   tool: string;
   args: Record<string, unknown>;
   options?: Record<string, unknown>;
-  /** The values of the variables the manifest declares, as the one who tries it gives them; never the node's secrets. */
-  env?: Record<string, string>;
   /** The variables the host script and Node are found by (`KODEL_PLUGIN_HOST`, `KODEL_NODE`). */
   hostEnv?: Record<string, string | undefined>;
   /** Its scratch folder (`host.storageDir`); one in the try's own folder when absent (always, in a sandbox). */
@@ -660,7 +595,7 @@ export interface TryToolResult {
  * One call of a tool of a plugin folder, untrusted (TASK-YX58, `kodel plugin test --tool`, `plugin_try_tool` of the
  * session that develops a plugin). The folder is read once; a private copy of exactly those bytes runs (a link made in
  * the folder afterwards is never followed), in the given sandbox and under Node's `--permission`, reading that copy and
- * writing a scratch folder, with only the variables given. The arguments are checked against the tool's declared
+ * writing a scratch folder, with no secret. The arguments are checked against the tool's declared
  * input first. Nothing is recorded or approved, and the try's folder is removed after it.
  */
 export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult> {
@@ -689,11 +624,6 @@ export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult>
   const options = validateOptions(manifest.options, input.options ?? {});
   if (!options.ok)
     return done({ ok: false, problem: `the options do not fit: ${options.issues.join("; ")}` });
-  const env: Record<string, string> = {};
-  for (const name of manifest.env) {
-    const v = input.env?.[name];
-    if (v !== undefined) env[name] = v;
-  }
   const area = await realPath(await mkdtemp(join(tmpdir(), `kodel-try-${manifest.id}-`)));
   const sandbox = input.sandbox;
   try {
@@ -718,18 +648,12 @@ export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult>
       hostScript = copied;
     }
     checkApi(manifest);
-    const v2 = manifest.api === 2;
     const proc = new PluginProcess({
       plugin: manifest.id,
-      ...(v2
-        ? {
-            api: 2 as const,
-            project: { id: "try", repos: [] },
-            // The person's own try runs where the person runs it; an agent's always in the node's sandbox (below).
-            sandbox: sandbox ?? noneSandbox,
-            nodeEnv: { ...process.env, ...(input.hostEnv ?? {}) },
-          }
-        : {}),
+      project: { id: "try", repos: [] },
+      // The person's own try runs where the person runs it; an agent's always in the node's sandbox.
+      sandbox: sandbox ?? noneSandbox,
+      nodeEnv: { ...process.env, ...(input.hostEnv ?? {}) },
       permissions: permissionsOf(manifest),
       optionDefaults: optionDefaultsOf(manifest.options),
       // An agent's try names its own options: none of them opens an internal address.
@@ -738,22 +662,11 @@ export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult>
       root,
       entry: join(root, ...manifest.entry.split("/")),
       storageDir,
-      env,
       options: options.options,
       surfaces: ["tools"],
       serve: ["tools"],
       tools: (manifest.tools ?? []).map((t) => t.name),
       onLog: (line) => log.push(line),
-      ...(sandbox === undefined || v2
-        ? {}
-        : {
-            wrap: (spawn: {
-              argv: string[];
-              cwd: string;
-              env: Record<string, string>;
-              programs: readonly string[];
-            }) => sandbox.wrap({ ...spawn, area }),
-          }),
     });
     try {
       await proc.start();
@@ -765,20 +678,11 @@ export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult>
     }
     try {
       const timeoutMs = (decl.timeout_s ?? 60) * 1000;
-      const result = (
-        v2
-          ? await proc.call(
-              "tools.call",
-              { name: input.tool, args: args.options },
-              { timeoutMs, ...(input.signal === undefined ? {} : { signal: input.signal }) },
-            )
-          : await proc.request(
-              "tools.call",
-              { name: input.tool, args: args.options },
-              timeoutMs,
-              input.signal,
-            )
-      ) as ConnectorCallResult;
+      const result = (await proc.call(
+        "tools.call",
+        { name: input.tool, args: args.options },
+        { timeoutMs, ...(input.signal === undefined ? {} : { signal: input.signal }) },
+      )) as ConnectorCallResult;
       return done({
         ok: true,
         result: {

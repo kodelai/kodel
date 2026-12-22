@@ -1236,7 +1236,7 @@ export function Workspace(props: {
     return () => window.removeEventListener(WORKSPACE_WINDOW_EVENT, onWorkspace);
   }, []);
 
-  // A plugin opens in a panel, by where it was clicked (its screen, plugin api 2 part 9).
+  // A plugin opens in a panel, by where it was clicked (its screen, part 9 of the plugin api).
   useEffect(() => {
     const onPlugin = (e: Event) => {
       const d = (e as CustomEvent<PluginWindowDetail>).detail;

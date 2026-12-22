@@ -4,7 +4,7 @@
  * killing the process group. A plugin cannot write on Kodel's own stdout (it has none of it), cannot
  * crash the caller (a dead process only fails its calls) and cannot outlive its deadline.
  *
- * A plugin of api 2 (part 3 of the plugin api) runs on Node 25+ under `--permission` without `--allow-net` (no network,
+ * A plugin (part 3 of the plugin api) runs on Node 25+ under `--permission` without `--allow-net` (no network,
  * no programs, no workers, no addons), always in the node's sandbox, with only `BASE_ENV`. Its network goes through
  * the node (`host.fetch`, `plugins/fetch.ts`). Every call carries an id the node issued and bound to the plugin, the
  * project and the run; a host method names it, and the node answers only for a call that is still going.
@@ -17,26 +17,21 @@ import { tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
 import { KodelError, type ProcessSandbox } from "@kodel-ai/pipeline-core";
 import {
-  apiOneNetwork,
   type CallCtxWire,
   type CallEffects,
   checkPermission,
-  HOST_METHODS,
-  HOST_METHODS_V1_NET,
+  type InitializeParams,
   type InitializeResult,
   MAX_HOST_CALLS,
   type PermissionRequest,
+  PLUGIN_API,
   PLUGIN_BASE_FEATURES,
-  PLUGIN_CODE_CODES,
   PLUGIN_FETCH_LIMITS,
-  PLUGIN_PROTOCOL_SUPPORTED,
-  PLUGIN_PROTOCOL_V2,
+  PLUGIN_PROTOCOL,
   PLUGIN_RUNTIME_LIMITS,
-  PLUGIN_TASK_CODES,
   type PluginManifest,
   type PluginPermissions,
   PROTOCOL_LIMITS,
-  type ProjectRepo,
   type ProjectWire,
   parsePluginLine,
   pluginErrorCode,
@@ -51,32 +46,24 @@ import type { PluginAuth } from "./auth";
 import { GITHUB_API_ENV } from "./bundled";
 import { type NodeFetchDeps, nodeFetch } from "./fetch";
 
-/** The oldest Node that runs a plugin: it strips the types of a `.ts` entry and has a stable `--permission`. */
-export const MIN_NODE = [22, 18] as const;
-
 /**
- * The oldest Node that runs a plugin of api 2: the first whose `--permission` closes the network (without
- * `--allow-net`), so the node's `fetch` is the plugin's only way out (decision 2 of the plugin api).
+ * The oldest Node that runs a plugin: the first whose `--permission` closes the network (without `--allow-net`), so
+ * the node's `fetch` is the plugin's only way out (decision 2 of the plugin api).
  */
-export const MIN_NODE_V2 = [25, 0] as const;
+export const MIN_NODE = [25, 0] as const;
 
 /**
- * What a plugin may reach: the `permissions` of api 2; for api 1, its top-level `network` and the hosts of its url
- * options, enforced where the node makes its requests (Node 25+). `extraHosts` are entries the node itself adds (the
- * API the bundled GitHub plugin is pointed at in tests, `KODEL_GITHUB_API`).
+ * What a plugin may reach: its `permissions`, enforced where the node makes its requests. `extraHosts` are entries the
+ * node itself adds (the API the bundled GitHub plugin is pointed at in tests, `KODEL_GITHUB_API`).
  */
 export function permissionsOf(
   manifest: PluginManifest,
   extraHosts: readonly string[] = [],
 ): PluginPermissions {
-  if (manifest.api === 2) {
-    // The entries the node adds itself (the fake GitHub of kodel's own tests, for the bundled plugin only).
-    if (extraHosts.length === 0) return manifest.permissions ?? {};
-    const own = manifest.permissions ?? {};
-    return { ...own, network: [...(own.network ?? []), ...extraHosts.map((host) => ({ host }))] };
-  }
-  const p = apiOneNetwork(manifest.network, manifest.options);
-  return { network: [...(p.network ?? []), ...extraHosts.map((host) => ({ host }))] };
+  // The entries the node adds itself (the fake GitHub of kodel's own tests, for the bundled plugin only).
+  if (extraHosts.length === 0) return manifest.permissions ?? {};
+  const own = manifest.permissions ?? {};
+  return { ...own, network: [...(own.network ?? []), ...extraHosts.map((host) => ({ host }))] };
 }
 
 /** A url as an entry of `network`: `http://127.0.0.1:8080`, `https://api.example.com`; undefined when not a url. */
@@ -90,11 +77,7 @@ export function hostEntryOf(url: string | undefined): string | undefined {
   }
 }
 
-/** Whether a Node's `--permission` closes the network: 25 and later (22 and 24 do not know `--allow-net`). */
-export const closesNet = (node: NodeInfo): boolean =>
-  Number(/^v(\d+)\./.exec(node.version)?.[1] ?? 0) >= 25;
-
-/** The variables of the caller a plugin process always gets, besides the ones its manifest declares. */
+/** The variables of the caller a plugin process gets: no other (its secrets are options, never the environment). */
 export const BASE_ENV = [
   "PATH",
   "HOME",
@@ -114,17 +97,14 @@ export interface NodeInfo {
 const nodeCache = new Map<string, NodeInfo>();
 
 /**
- * The Node that runs plugins: `KODEL_NODE`, else `node` on `PATH`; refused when missing or older than `min` (a plugin of
- * api 2 needs `MIN_NODE_V2`, and the refusal says which Node to install).
+ * The Node that runs plugins: `KODEL_NODE`, else `node` on `PATH`; refused when missing or older than `MIN_NODE` (the
+ * refusal says which Node to install).
  */
-export function findNode(
-  env: NodeJS.ProcessEnv = process.env,
-  min: readonly [number, number] = MIN_NODE,
-): NodeInfo {
+export function findNode(env: NodeJS.ProcessEnv = process.env): NodeInfo {
   const path = env.KODEL_NODE || "node";
   const cached = nodeCache.get(path);
   if (cached) {
-    checkNodeVersion(cached, min);
+    checkNodeVersion(cached);
     return cached;
   }
   let version: string;
@@ -144,23 +124,20 @@ export function findNode(
     );
   }
   const info = { path, version };
-  checkNodeVersion(info, MIN_NODE);
   nodeCache.set(path, info);
-  checkNodeVersion(info, min);
+  checkNodeVersion(info);
   return info;
 }
 
-function checkNodeVersion(node: NodeInfo, min: readonly [number, number]): void {
+function checkNodeVersion(node: NodeInfo): void {
   const m = /^v(\d+)\.(\d+)\./.exec(node.version);
   const major = Number(m?.[1] ?? 0);
   const minor = Number(m?.[2] ?? 0);
+  const min = MIN_NODE;
   if (major > min[0] || (major === min[0] && minor >= min[1])) return;
-  const v2 = min[0] >= MIN_NODE_V2[0];
   throw new KodelError(
     "PLUGIN_FAILED",
-    v2
-      ? `plugins of api 2 need Node ${min[0]} or later, whose --permission closes their network; "${node.path}" is ${node.version}: install Node ${min[0]}+ and put it on PATH or in KODEL_NODE`
-      : `plugins need Node ${min.join(".")} or later; "${node.path}" is ${node.version}`,
+    `plugins need Node ${min[0]} or later, whose --permission closes their network; "${node.path}" is ${node.version}: install Node ${min[0]}+ and put it on PATH or in KODEL_NODE`,
     undefined,
     { plugin: null, node: node.version, need: min.join(".") },
   );
@@ -194,7 +171,7 @@ export type HostMethodHandler = (
   call: CallBinding,
 ) => Promise<unknown>;
 
-/** An error a plugin of api 2 answered a call with: its own code or a Kodel code it passed on. */
+/** An error a plugin answered a call with: its own code or a Kodel code it passed on. */
 export class PluginCallError extends Error {
   constructor(
     readonly code: string,
@@ -209,14 +186,9 @@ export class PluginCallError extends Error {
 
 export interface PluginProcessOptions {
   plugin: string;
-  /** The plugin api of the manifest: 2 runs the runtime of part 3. 1 when absent. */
-  api?: 1 | 2;
-  /**
-   * What the plugin may reach (`permissions` of api 2, as the person cut them down). For api 1 on a Node that closes
-   * the net, its `network` as `apiOneNetwork` reads it. Nothing is allowed when absent.
-   */
+  /** What the plugin may reach (its `permissions`, as the person cut them down). Nothing is allowed when absent. */
   permissions?: PluginPermissions;
-  /** The project the process serves (one process per plugin and project in api 2). */
+  /** The project the process serves (one process per plugin and project). */
   project?: ProjectWire;
   /** The version of this kodel, given to the plugin in `initialize`. */
   kodel?: string;
@@ -229,7 +201,7 @@ export interface PluginProcessOptions {
   /** For tests of the network: a resolver, the node's ports and addresses, a proxy's environment, a test CA. */
   network?: Partial<Pick<NodeFetchDeps, "lookup" | "nodePorts" | "localAddresses" | "env" | "ca">>;
   /**
-   * The node's sandbox (api 2 always runs in one): the process works in an area of its own under the temporary folder
+   * The node's sandbox (a plugin always runs in one): the process works in an area of its own under the temporary folder
    * (a copy of its code and of the host script, its `storageDir`), since the sandbox opens no folder of the state base.
    * `mode: "none"` (the person turned the sandbox off) runs it as it is.
    */
@@ -248,8 +220,8 @@ export interface PluginProcessOptions {
   optionDefaults?: Readonly<Record<string, unknown>>;
   /** False when the options come from an agent (a try): no option leads to an internal address. */
   internalByOption?: boolean;
-  /** The values of the variables the manifest declares (from the secret store or the node's environment). */
-  env: Record<string, string>;
+  /** Variables the node itself gives the process: only the fake GitHub API of kodel's own tests (`GITHUB_API_ENV`). */
+  env?: Record<string, string>;
   options: Record<string, unknown>;
   /** The surfaces the manifest declares. */
   surfaces: string[];
@@ -257,19 +229,13 @@ export interface PluginProcessOptions {
   serve?: string[];
   /** The tools the manifest declares (`tools` surface): the process serves these and no other (TASK-YX58). */
   tools?: string[];
-  /** Api 2: the checks and the steps the manifest declares, which the plugin must handle and define. */
+  /** The checks and the steps the manifest declares, which the plugin must handle and define. */
   checks?: string[];
   steps?: string[];
   /** Of `steps`, those this kodel turned off: the plugin may define them, nothing calls them. */
   stepsOff?: string[];
-  /** The git remotes of the project's checkout, given to the plugin as `host.project.repos`. */
-  repos?: ProjectRepo[];
   /** The prefix of the task source the plugin serves (`ABC` of `ABC-12`), which its keys must carry. */
   prefix?: string;
-  /** The node's sign-ins the manifest declares; the plugin may ask for these and no other. */
-  credentials?: readonly string[];
-  /** The current token of one of them, read when the plugin asks; undefined when the node is not signed in. */
-  credential?: (name: string) => Promise<string | undefined>;
   node?: NodeInfo;
   /** Each line the plugin writes on stderr, already capped; the caller redacts and keeps it. */
   onLog?: (line: string) => void;
@@ -323,9 +289,6 @@ const BLOBS_MAX_BYTES =
   PLUGIN_FETCH_LIMITS.responseBytes * (PLUGIN_RUNTIME_LIMITS.concurrentFetch + 2);
 const BLOB_TTL_MS = PLUGIN_RUNTIME_LIMITS.toolMaxMs;
 
-/** The binding of a plugin of api 1: its calls carry no id, its requests act for the process. */
-const PROCESS_CALL = "process";
-
 /** How long a plugin may take to answer a call it was told to cancel before its process is ended. */
 const CANCEL_GRACE_MS = 10_000;
 
@@ -348,13 +311,11 @@ export class PluginProcess {
   private readonly hostAborts = new Map<string, AbortController>();
   private readonly blobs = new Map<string, Blob>();
   private fetches = 0;
-  /** Calls of api 2 waiting for one of the `concurrentCalls` places. */
+  /** Calls waiting for one of the `concurrentCalls` places. */
   private readonly queue: (() => void)[] = [];
   private running = 0;
   /** Calls the node gave up on (their deadline) that the plugin has not answered yet. */
   private readonly abandoned = new Map<number, NodeJS.Timeout>();
-  /** Whether the plugin's network goes through the node (api 2, or api 1 on Node 25+). */
-  private netThroughNode = false;
   /** The area of a sandboxed process, released when it ends. */
   private area: string | undefined;
   private releaseArea: ((sandbox: ProcessSandbox) => Promise<void>) | undefined;
@@ -371,32 +332,27 @@ export class PluginProcess {
     return this.pending.size + this.queue.length;
   }
 
-  private get v2(): boolean {
-    return this.o.api === 2;
-  }
-
   async start(): Promise<void> {
     const o = this.o;
-    const node = o.node ?? findNode(o.nodeEnv ?? process.env, this.v2 ? MIN_NODE_V2 : MIN_NODE);
-    if (this.v2 && o.node !== undefined) checkNodeVersion(o.node, MIN_NODE_V2);
-    if (this.v2 && o.sandbox === undefined && !o.noPermission) {
+    const node = o.node ?? findNode(o.nodeEnv ?? process.env);
+    if (o.node !== undefined) checkNodeVersion(o.node);
+    if (o.sandbox === undefined && !o.noPermission) {
       throw new KodelError(
         "PLUGIN_FAILED",
-        `plugin "${o.plugin}" is of api 2, which runs only in the node's sandbox, and none was given`,
+        `plugin "${o.plugin}" runs only in the node's sandbox, and none was given`,
         undefined,
         { plugin: o.plugin },
       );
     }
-    this.netThroughNode = this.v2 || (!o.noPermission && closesNet(node));
     const env: Record<string, string> = {};
     for (const name of BASE_ENV) {
       const v = process.env[name];
       if (v !== undefined) env[name] = v;
     }
-    // A plugin of api 2 gets no variable of its own: its secrets are options (part 2), never the environment. The one
-    // exception is the fake GitHub of kodel's own tests, which only the bundled plugin is given (`code-host.ts`).
-    if (!this.v2) Object.assign(env, o.env);
-    else if (o.env[GITHUB_API_ENV] !== undefined) env[GITHUB_API_ENV] = o.env[GITHUB_API_ENV];
+    // A plugin gets no variable of its own: its secrets are options (part 2), never the environment. The one exception
+    // is the fake GitHub of kodel's own tests, which only the bundled plugin is given (`code-host.ts`).
+    const github = o.env?.[GITHUB_API_ENV];
+    if (github !== undefined) env[GITHUB_API_ENV] = github;
     // The permission model compares real paths (a temporary folder on macOS is behind a symlink).
     const real = (path: string): string => {
       try {
@@ -413,7 +369,7 @@ export class PluginProcess {
     let storage = real(o.storageDir);
     let entry = real(o.entry);
     const sandbox = o.sandbox !== undefined && o.sandbox.mode !== "none" ? o.sandbox : undefined;
-    if (this.v2 && sandbox !== undefined) {
+    if (sandbox !== undefined) {
       const area = await pluginArea({
         plugin: o.plugin,
         project: o.project?.id ?? "",
@@ -426,7 +382,7 @@ export class PluginProcess {
       entry = join(area.root, relative(real(o.root), entry));
       hostScript = area.hostScript;
       storage = area.storageDir;
-    } else if (this.v2) {
+    } else {
       await trimStorage(storage);
     }
     const args = o.noPermission
@@ -438,7 +394,7 @@ export class PluginProcess {
           `--allow-fs-read=${storage}`,
           `--allow-fs-write=${storage}`,
         ];
-    if (this.v2) args.push(`--max-old-space-size=${PLUGIN_RUNTIME_LIMITS.memoryMb}`);
+    args.push(`--max-old-space-size=${PLUGIN_RUNTIME_LIMITS.memoryMb}`);
     args.push("--disable-warning=ExperimentalWarning", hostScript, entry, storage);
     const plain = { argv: [node.path, ...args], cwd: root, env, programs: [program] };
     const boxed = (sandbox !== undefined && this.area !== undefined) || o.wrap !== undefined;
@@ -488,46 +444,28 @@ export class PluginProcess {
       else if (cut !== undefined) o.onLog?.(cut);
     });
     let result: InitializeResult | undefined;
-    const params = this.v2
-      ? {
-          protocol: PLUGIN_PROTOCOL_V2,
-          api: 2,
-          kodel: o.kodel ?? "0.0.0",
-          features: [...new Set([...PLUGIN_BASE_FEATURES, ...(o.features ?? [])])],
-          limits: PLUGIN_RUNTIME_LIMITS,
-          options: o.options,
-          surfaces: o.surfaces,
-          ...(o.serve === undefined ? {} : { serve: o.serve }),
-          ...(o.tools === undefined ? {} : { tools: o.tools }),
-          ...(o.checks === undefined ? {} : { checks: o.checks }),
-          ...(o.steps === undefined ? {} : { steps: o.steps }),
-          ...(o.stepsOff === undefined ? {} : { steps_off: o.stepsOff }),
-          project: o.project ?? { id: "", repos: [] },
-          inline_bytes: PLUGIN_FETCH_LIMITS.inlineBytes,
-          ...(o.prefix === undefined ? {} : { prefix: o.prefix }),
-        }
-      : {
-          api: 1,
-          options: o.options,
-          surfaces: o.surfaces,
-          ...(o.serve === undefined ? {} : { serve: o.serve }),
-          ...(o.tools === undefined ? {} : { tools: o.tools }),
-          project: { repos: o.repos ?? [] },
-          env: Object.keys(o.env),
-          credentials: [...(o.credentials ?? [])],
-          ...(o.prefix === undefined ? {} : { prefix: o.prefix }),
-          ...(this.netThroughNode
-            ? { net: "node", inline_bytes: PLUGIN_FETCH_LIMITS.inlineBytes }
-            : {}),
-        };
+    const params: InitializeParams & { inline_bytes: number } = {
+      protocol: PLUGIN_PROTOCOL,
+      api: PLUGIN_API,
+      kodel: o.kodel ?? "0.0.0",
+      features: [...new Set([...PLUGIN_BASE_FEATURES, ...(o.features ?? [])])],
+      limits: PLUGIN_RUNTIME_LIMITS,
+      options: o.options,
+      surfaces: o.surfaces,
+      ...(o.serve === undefined ? {} : { serve: o.serve }),
+      ...(o.tools === undefined ? {} : { tools: o.tools }),
+      ...(o.checks === undefined ? {} : { checks: o.checks }),
+      ...(o.steps === undefined ? {} : { steps: o.steps }),
+      ...(o.stepsOff === undefined ? {} : { steps_off: o.stepsOff }),
+      project: o.project ?? { id: "", repos: [] },
+      inline_bytes: PLUGIN_FETCH_LIMITS.inlineBytes,
+      ...(o.prefix === undefined ? {} : { prefix: o.prefix }),
+    };
     try {
       result = (await this.request(
         "initialize",
         params,
-        o.startTimeoutMs ??
-          (this.v2
-            ? PLUGIN_RUNTIME_LIMITS.setupMs + PROTOCOL_LIMITS.startMs
-            : PROTOCOL_LIMITS.startMs),
+        o.startTimeoutMs ?? PLUGIN_RUNTIME_LIMITS.setupMs + PROTOCOL_LIMITS.startMs,
       )) as InitializeResult | undefined;
       initialized = true;
     } catch (error) {
@@ -536,27 +474,21 @@ export class PluginProcess {
       this.kill(`it did not start: ${error instanceof Error ? error.message : String(error)}`);
       throw error;
     }
-    const answered = result as { api?: unknown; protocol?: unknown } | undefined;
-    const api = this.v2 ? answered?.protocol : answered?.api;
-    if (
-      typeof api !== "number" ||
-      api < PLUGIN_PROTOCOL_SUPPORTED[0] ||
-      api > PLUGIN_PROTOCOL_SUPPORTED[1] ||
-      (this.v2 && api !== PLUGIN_PROTOCOL_V2)
-    ) {
-      this.kill("it answered initialize with an api this kodel does not speak");
+    const protocol = (result as { protocol?: unknown } | undefined)?.protocol;
+    if (protocol !== PLUGIN_PROTOCOL) {
+      this.kill("it answered initialize with a protocol this kodel does not speak");
       throw new KodelError(
         "PLUGIN_API_UNSUPPORTED",
-        `plugin "${o.plugin}" answered with api ${String(api)}; this kodel supports ${PLUGIN_PROTOCOL_SUPPORTED.join("-")}`,
+        `plugin "${o.plugin}" answered with protocol ${String(protocol)}; this kodel speaks ${PLUGIN_PROTOCOL}`,
         undefined,
-        { plugin: o.plugin, api, supported: [...PLUGIN_PROTOCOL_SUPPORTED] },
+        { plugin: o.plugin, protocol, supported: [PLUGIN_PROTOCOL] },
       );
     }
     this.provides = result?.provides ?? {};
   }
 
   /**
-   * One call of a plugin of api 2 (`tools.call`, `tasks.<m>`, `code.<m>`): the node issues its id and binds it to the
+   * One call of a plugin (`tools.call`, `tasks.<m>`, `code.<m>`): the node issues its id and binds it to the
    * plugin, the project and the run, sends it with the call's `ctx`, and forgets it when the call ends. At most
    * `concurrentCalls` go at once; the rest wait their turn. Past `timeoutMs` the call fails with `PLUGIN_TIMEOUT` and
    * its `ctx.signal` fires; a plugin that does not let go of it soon after loses its process. A failure the plugin
@@ -574,7 +506,6 @@ export class PluginProcess {
       effects?: CallEffects;
     },
   ): Promise<unknown> {
-    if (!this.v2) throw new Error("call() is the api 2 protocol; api 1 uses request()");
     await this.turn(o.signal);
     const id = `c_${randomUUID()}`;
     const abort = new AbortController();
@@ -652,10 +583,10 @@ export class PluginProcess {
   }
 
   /**
-   * One call. Past `timeoutMs` the process is killed and every call in flight fails: a plugin that
+   * One message of the protocol. Past `timeoutMs` the process is killed and every call in flight fails: a plugin that
    * does not answer in time cannot be trusted to answer the next one either.
    */
-  request(
+  private request(
     method: string,
     params: unknown,
     timeoutMs: number,
@@ -683,7 +614,7 @@ export class PluginProcess {
     }
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      // A call of api 2 past its deadline is cancelled, not the whole process: the plugin gets a grace to let go.
+      // A call with a soft deadline past it is cancelled, not the whole process: the plugin gets a grace to let go.
       const timer = setTimeout(() => {
         if (!how.softDeadline) {
           this.kill(`${method} did not answer within ${Math.round(timeoutMs / 1000)} s`);
@@ -786,7 +717,7 @@ export class PluginProcess {
         if (typeof target === "string") this.hostAborts.get(target)?.abort();
       }
       // `host.tools.changed()` may come at any time, outside a call too (a timer of the plugin): a notification.
-      if (msg.method === "host.tools.changed" && this.v2) this.o.onToolsChanged?.();
+      if (msg.method === "host.tools.changed") this.o.onToolsChanged?.();
       return;
     }
     if ("method" in msg) {
@@ -804,13 +735,12 @@ export class PluginProcess {
     if (!p) return;
     clearTimeout(p.timer);
     this.pending.delete(msg.id);
-    if ("error" in msg)
-      p.reject(this.v2 ? this.toCallError(p.method, msg.error) : this.toError(p.method, msg.error));
+    if ("error" in msg) p.reject(this.toCallError(p.method, msg.error));
     else p.resolve(msg.result);
   }
 
   private toCallError(method: string, e: RpcError): Error {
-    if (method === "initialize") return this.toError(method, e);
+    if (method === "initialize") return this.startError(e);
     const data = e.data;
     return new PluginCallError(
       pluginErrorCode(data?.code),
@@ -830,67 +760,18 @@ export class PluginProcess {
       this.kill(`it asked kodel more than ${MAX_HOST_CALLS} things at once`);
       return;
     }
-    if (
-      this.v2 ||
-      (this.netThroughNode && (HOST_METHODS_V1_NET as readonly string[]).includes(req.method))
-    ) {
-      this.hostCalls += 1;
-      try {
-        reply({ result: await this.hostMethod(req) });
-      } catch (e) {
-        reply({ error: errorWire(e) });
-      } finally {
-        this.hostCalls -= 1;
-      }
-      return;
-    }
-    if (!(HOST_METHODS as readonly string[]).includes(req.method)) {
-      reply({ error: { code: -32601, message: `${req.method} is not a method of kodel` } });
-      return;
-    }
-    const name = (req.params as { name?: unknown } | undefined)?.name;
-    if (typeof name !== "string" || !(this.o.credentials ?? []).includes(name)) {
-      reply({
-        error: {
-          code: -32602,
-          message: `the manifest does not declare the credential ${JSON.stringify(name)}`,
-          data: { code: "PLUGIN_INVALID" },
-        },
-      });
-      return;
-    }
     this.hostCalls += 1;
     try {
-      const token = await (this.o.credential?.(name) ?? Promise.resolve(undefined));
-      reply({ result: { token: token ?? null } });
+      reply({ result: await this.hostMethod(req) });
     } catch (e) {
-      reply({
-        error: {
-          code: -32000,
-          message: `kodel could not read its ${name} sign-in: ${(e as Error).message ?? String(e)}`,
-        },
-      });
+      reply({ error: errorWire(e) });
     } finally {
       this.hostCalls -= 1;
     }
   }
 
-  /** The call a host method acts for: one the node issued and that is still going (api 1: the process). */
+  /** The call a host method acts for: one the node issued and that is still going. */
   private bindingOf(params: Record<string, unknown>): CallBinding {
-    if (!this.v2) {
-      const process = this.bindings.get(PROCESS_CALL);
-      if (process) return process;
-      const abort = new AbortController();
-      const binding = {
-        id: PROCESS_CALL,
-        plugin: this.o.plugin,
-        project: this.o.project?.id ?? "",
-        signal: abort.signal,
-        abort,
-      };
-      this.bindings.set(PROCESS_CALL, binding);
-      return binding;
-    }
     const id = params.call;
     const binding = typeof id === "string" ? this.bindings.get(id) : undefined;
     if (binding === undefined) {
@@ -1109,13 +990,6 @@ export class PluginProcess {
           plugin,
           project: call.project,
           permissions: this.o.permissions,
-          ...(this.v2 || this.o.permissions === undefined
-            ? {}
-            : {
-                redirectPermissions: {
-                  network: [...(this.o.permissions.network ?? []), { host: "**" }],
-                },
-              }),
           options: this.o.options,
           ...(this.o.optionDefaults === undefined ? {} : { optionDefaults: this.o.optionDefaults }),
           ...(this.o.internalByOption === undefined
@@ -1165,30 +1039,15 @@ export class PluginProcess {
     }
   }
 
-  private toError(method: string, e: RpcError): KodelError {
-    const code = e.data?.code;
+  /** A refusal of `initialize`: the plugin did not start. */
+  private startError(e: RpcError): KodelError {
     const plugin = this.o.plugin;
-    if (method === "initialize") {
-      return new KodelError(
-        code === "PLUGIN_INVALID" ? "PLUGIN_INVALID" : "PLUGIN_FAILED",
-        `plugin "${plugin}" did not start: ${e.message}`,
-        undefined,
-        { plugin, issues: [e.message] },
-      );
-    }
-    // A code host answers with the code host's codes, a tracker with the task codes; never one of the other's.
-    const surfaceCodes = method.startsWith("code.") ? PLUGIN_CODE_CODES : PLUGIN_TASK_CODES;
-    if (code !== undefined && (surfaceCodes as readonly string[]).includes(code)) {
-      return new KodelError(code as KodelError["code"], e.message, undefined, {
-        ...(e.data?.details ?? {}),
-        plugin,
-      });
-    }
-    const fallback = method.startsWith("code.") ? "CODE_ADAPTER_FAILED" : "TASK_ADAPTER_FAILED";
-    return new KodelError(fallback, `plugin "${plugin}": ${e.message}`, undefined, {
-      plugin,
-      ...(code !== undefined ? { plugin_code: code } : {}),
-    });
+    return new KodelError(
+      e.data?.code === "PLUGIN_INVALID" ? "PLUGIN_INVALID" : "PLUGIN_FAILED",
+      `plugin "${plugin}" did not start: ${e.message}`,
+      undefined,
+      { plugin, issues: [e.message] },
+    );
   }
 
   /** End the process and fail every call in flight. */
@@ -1263,7 +1122,7 @@ const unsupported = (plugin: string, what: string) =>
     },
   );
 
-/** A failure of the node, as a plugin of api 2 reads it: `{ code, message, details?, retryable? }`. */
+/** A failure of the node, as a plugin reads it: `{ code, message, details?, retryable? }`. */
 function errorWire(e: unknown): RpcError {
   if (e instanceof RpcMethodNotFound) return { code: -32601, message: e.message };
   if (e instanceof KodelError) {

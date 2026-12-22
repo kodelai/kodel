@@ -7,7 +7,7 @@
  * notification) asks the plugin to abort a call whose caller gave up; the deadline is Kodel's and is
  * kept by killing the process, not by asking.
  *
- * The plugin calls Kodel back with the methods of `HOST_METHODS` (`host.credential`). Its ids are strings, so
+ * The plugin calls Kodel back with host methods (`runtime.ts`, `RUNTIME_HOST_METHODS`). Its ids are strings, so
  * they never meet Kodel's numeric ones; Kodel answers each on stdin.
  */
 import { ERROR_CODES, type ErrorCode } from "../errors";
@@ -34,12 +34,6 @@ export const TASK_METHODS = [
   "count",
 ] as const;
 export type TaskMethod = (typeof TASK_METHODS)[number];
-
-/** What a plugin may ask of Kodel while it works. */
-export const HOST_METHODS = ["host.credential"] as const;
-/** What a plugin of api 1 may ask of Kodel on a Node that closes its net (Node 25+): its `fetch`, through the node. */
-export const HOST_METHODS_V1_NET = ["host.fetch", "host.blob.put", "host.blob.get"] as const;
-export type HostMethod = (typeof HOST_METHODS)[number];
 
 /** The most calls back a plugin may have waiting at once; one more ends the process. */
 export const MAX_HOST_CALLS = 64;
@@ -76,33 +70,16 @@ export type RpcResponse =
   | { jsonrpc: "2.0"; id: number; result: unknown }
   | { jsonrpc: "2.0"; id: number; error: RpcError };
 
-/**
- * The versions of the private protocol between kodel and a plugin process: its own, not the manifest's `api` (a
- * plugin author never sees it). `initialize` sends the newest; the process answers the one it speaks.
- */
-export const PLUGIN_PROTOCOL_SUPPORTED = [1, 2] as const;
-
-export interface InitializeParams {
-  api: number;
-  options: Record<string, unknown>;
-  /** What the manifest declares, so the plugin cannot serve more. */
-  surfaces: string[];
-  /** The surfaces this process serves, of those; all of them when absent. */
-  serve?: string[];
-  /** The names of the tools the manifest declares (`tools` surface): the process serves these and no other. */
-  tools?: string[];
-  /** The project the plugin works for: its repositories, so a plugin needs no option to name them. */
-  project?: { repos: ProjectRepo[] };
-}
-
 /** A git remote of the project's checkout: its name (`origin`) and its url. */
 export interface ProjectRepo {
   remote: string;
   url: string;
 }
 
+/** What a plugin process answers `initialize` with. */
 export interface InitializeResult {
-  api: number;
+  /** The version of the private protocol the process speaks (`PLUGIN_PROTOCOL`). */
+  protocol: number;
   /** What the plugin registered in `setup`: each surface with its methods (for `tools`, the tools' names). */
   provides: {
     tasks?: string[];

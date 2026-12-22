@@ -1,5 +1,5 @@
 /**
- * The secrets and sign-ins of a plugin of api 2 (docs/plans/plugin_api_design.md, sections 5 and 6): the records the
+ * The secrets and sign-ins of a plugin (docs/plans/plugin_api_design.md, sections 5 and 6): the records the
  * node keeps of them, and the pure rules around them. No I/O: the store is `@kodel-ai/local` (`plugins/auth-store.ts`).
  *
  * - The secrets are the option fields with `"secret": true`, kept by the node, never in the settings: one for the node

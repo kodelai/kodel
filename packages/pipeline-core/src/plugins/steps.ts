@@ -1,5 +1,5 @@
 /**
- * The kinds of steps and checks a plugin of api 2 adds (docs/plans/plugin_api_design.md, section 11), read as data
+ * The kinds of steps and checks a plugin adds (docs/plans/plugin_api_design.md, section 11), read as data
  * from its manifest, and the strict readers of what its code answers. Pure: the node calls the plugin's process.
  *
  * - A kind of step `<plugin>.<step>` is an agent step whose prompt and checks the plugin's hooks give at each attempt
@@ -213,7 +213,6 @@ export function pluginKindsOf(manifest: PluginManifest): {
   nodes: NodeHandler[];
   checks: CheckHandler[];
 } {
-  if (manifest.api !== 2) return { nodes: [], checks: [] };
   return {
     nodes: (manifest.steps ?? [])
       .filter((s) => s.disabled === undefined)

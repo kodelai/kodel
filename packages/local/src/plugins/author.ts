@@ -1,5 +1,5 @@
 /**
- * The tools of a plugin's author (plugin api 2, section 14 of the guide): the folder `kodel plugin new` writes, and
+ * The tools of a plugin's author (section 14 of the guide): the folder `kodel plugin new` writes, and
  * `kodel-plugin.d.ts`, which `kodel plugin types` writes from the manifest so `KodelPlugin<typeof manifest>` knows the
  * plugin's tools, checks, kinds of steps and options. Writing runs nothing and trusts nothing.
  */
@@ -61,11 +61,11 @@ export interface AuthorPluginOptions {
   tool?: string;
 }
 
-/** The manifest of a new plugin of tools, api 2: a tool, a host it may reach, a secret token. */
+/** The manifest of a new plugin of tools: a tool, a host it may reach, a secret token. */
 export const authorManifest = (id: string, o: AuthorPluginOptions = {}) => ({
   id,
   version: "0.1.0",
-  api: 2,
+  api: 1,
   entry: AUTHOR_ENTRY,
   description: o.description ?? "Tools for the agent.",
   permissions: { network: ["api.example.com"] },
@@ -139,7 +139,7 @@ test("${tool} asks the API with the token", async () => {
 
 const readme = (id: string, tool: string) => `# ${id}
 
-A Kodel plugin (api 2): tools an agent may call. The guide: docs/plugins.md of Kodel.
+A Kodel plugin: tools an agent may call. The guide: docs/plugins.md of Kodel.
 
 - \`kodel-plugin.json\` — what the plugin does and what it may do (\`permissions\`), its options and secrets.
 - \`plugin.ts\` — the code. Node runs it as it is (erasable TypeScript only: no enum, namespace or decorators).
@@ -262,7 +262,7 @@ export async function writeAuthorPlugin(
 /**
  * The manifest of a plugin this project has (a task source of the project's settings) and its options, for
  * `kodel plugin permissions --plugin`. Its permissions are as the manifest declares them: the person's cutting down
- * comes with the trust of api 2.
+ * comes with the trust.
  */
 export async function installedPluginManifest(
   root: string,

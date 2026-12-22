@@ -190,7 +190,7 @@ async function seeSource(
 
 /** Whether a manifest adds kinds of steps or checks. */
 export const hasKinds = (m: PluginManifest): boolean =>
-  m.api === 2 && ((m.steps?.length ?? 0) > 0 || (m.checks?.length ?? 0) > 0);
+  (m.steps?.length ?? 0) > 0 || (m.checks?.length ?? 0) > 0;
 
 async function seeCatalog(base: string, seen: SeenNode, plugin?: string): Promise<void> {
   // Loaded when the catalog is read: the connectors' modules start the plugins' processes, which read the records.

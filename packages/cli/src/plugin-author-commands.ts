@@ -1,5 +1,5 @@
 /**
- * The commands of a plugin's author (plugin api 2, section 14 of the plugin guide): `kodel plugin new`, `types`,
+ * The commands of a plugin's author (section 14 of the plugin guide): `kodel plugin new`, `types`,
  * `permissions`, `test` and `dev <folder>`. They read a plugin folder and run it only in a test process of their own;
  * none trusts, installs or records anything, so they are the agent's as much as the person's.
  */
@@ -12,9 +12,7 @@ import {
   pluginTypesText,
   runPluginTest,
   TYPES_FILE,
-  tryPluginTool,
   writeAuthorPlugin,
-  writeToolsPlugin,
 } from "@kodel-ai/local";
 import { KodelError } from "@kodel-ai/pipeline-core";
 import {
@@ -72,36 +70,19 @@ export function registerAuthorCommands(
   plugin
     .command("new <id>")
     .description(
-      "Write a new plugin to start from (api 2: a tool, a host it may reach, a secret token, types, a test) into ./<id>, or --dir; it runs and trusts nothing",
+      "Write a new plugin to start from (a tool, a host it may reach, a secret token, types, a test) into ./<id>, or --dir; it runs and trusts nothing",
     )
     .option("--tools", "a plugin of tools an agent may call (the kind this command writes)")
     .option("--dir <folder>", "where to write it (a folder that does not exist or is empty)")
     .option("--description <text>", "one line on what its tools are for")
     .option("--tool <name>", "the name of its first tool", "hello")
-    .option(
-      "--api <n>",
-      "1: the plugin of tools of plugin api 1, in .kodel/plugins/<id> (what the node runs before api 2)",
-      "2",
-    )
     .action(
       async (
         id: string,
-        opts: { tools?: boolean; dir?: string; description?: string; tool: string; api: string },
+        opts: { tools?: boolean; dir?: string; description?: string; tool: string },
       ) => {
         if (opts.tools !== true)
           ctx.fail("give --tools: a plugin of tools is the kind this command writes");
-        if (opts.api === "1") {
-          const dir =
-            opts.dir === undefined
-              ? join(await ctx.root(), ".kodel", "plugins", id)
-              : here(opts.dir);
-          const files = await guard(() => writeToolsPlugin(dir, id, opts.description));
-          ctx.out(
-            `wrote ${files.join(", ")} in ${dir}\ntry it: kodel plugin test ${dir} --tool hello --args '{"name":"Ann"}'\nturn it on (the person): kodel connector add ${id} --plugin ${dir}, then approve and grant it\n`,
-          );
-          return;
-        }
-        if (opts.api !== "2") ctx.fail(`--api is 1 or 2, not ${opts.api}`);
         const dir = here(opts.dir ?? id);
         const files = await guard(() =>
           writeAuthorPlugin(dir, id, {
@@ -221,7 +202,6 @@ export function registerAuthorCommands(
           );
         }
         const m = await guard(async () => parseManifest(manifestText));
-        if (m.api < 2) ctx.fail(`plugin "${m.id}" is api ${m.api}: permissions are a key of api 2`);
         Object.assign(options, optionsOf(opts.option, ctx.fail) ?? {});
         const decisions = asked.flatMap(
           (r) => checkPermission(m.permissions, r, { options }).decisions,
@@ -263,18 +243,13 @@ export function registerAuthorCommands(
     )
     .option("--allow-exec", "let ctx.run.exec run commands in the temporary copy")
     .option("--trace-permissions", "print each decision on a permission")
-    .option(
-      "--env-file <file>",
-      "api 1 only: NAME=value lines for the variables its manifest declares (test values)",
-    )
     .option("--json", "print the answer as JSON")
     .action(async (folder: string, opts: TestOptions) => {
       const dir = here(folder);
       const text = await readFile(join(dir, MANIFEST_FILE), "utf8").catch(() =>
         ctx.fail(`${dir} has no ${MANIFEST_FILE}`),
       );
-      const m = await guard(async () => parseManifest(text));
-      if (m.api < 2) return await testApi1(ctx, dir, opts, optionsOf);
+      await guard(async () => parseManifest(text));
       const modes = [opts.tool, opts.tools, opts.check, opts.step, opts.tasks, opts.ui].filter(
         (x) => x !== undefined,
       );
@@ -282,7 +257,7 @@ export function registerAuthorCommands(
         ctx.fail("give one of --tool, --tools, --check, --step, --tasks or --ui");
       if (opts.ui !== undefined)
         ctx.fail(
-          "--ui is not there yet: the views of a plugin come with the plugin UI of api 2 (part 10 of the plugin API)",
+          "--ui is not there yet: the views of a plugin come with the plugin UI (part 10 of the plugin API)",
         );
       const options = {
         ...((await jsonFile("--options", opts.options)) ?? {}),
@@ -373,7 +348,6 @@ interface TestOptions {
   allowNet?: boolean;
   allowExec?: boolean;
   tracePermissions?: boolean;
-  envFile?: string;
   json?: boolean;
 }
 
@@ -487,72 +461,15 @@ export function testText(r: PluginTestResult, mode: PluginTestMode, trace: boole
   return `${lines.join("\n")}\n`;
 }
 
-/** `kodel plugin test` of a plugin of api 1: one tool, the variables from this environment or `--env-file`. */
-async function testApi1(
-  ctx: PluginContext,
-  folder: string,
-  opts: TestOptions,
-  optionsOf: OptionsOf,
-): Promise<void> {
-  if (opts.tool === undefined)
-    ctx.fail("a plugin of api 1 is tried one tool at a time: give --tool");
-  let args: unknown;
-  try {
-    args = JSON.parse(opts.args);
-  } catch {
-    ctx.fail("--args takes a JSON object");
-  }
-  if (args === null || typeof args !== "object" || Array.isArray(args))
-    ctx.fail("--args takes a JSON object");
-  const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(ctx.environment)) if (v !== undefined) env[k] = v;
-  if (opts.envFile !== undefined) {
-    for (const line of (await readFile(opts.envFile, "utf8")).split("\n")) {
-      const at = line.indexOf("=");
-      if (at > 0 && !line.trimStart().startsWith("#"))
-        env[line.slice(0, at).trim()] = line.slice(at + 1).trim();
-    }
-  }
-  const options = optionsOf(opts.option, ctx.fail);
-  let tried: Awaited<ReturnType<typeof tryPluginTool>>;
-  try {
-    tried = await tryPluginTool({
-      folder,
-      tool: opts.tool,
-      args: args as Record<string, unknown>,
-      ...(options ? { options } : {}),
-      env,
-      hostEnv: ctx.environment,
-    });
-  } catch (e) {
-    if (e instanceof KodelError) ctx.fail(e.message);
-    throw e;
-  }
-  if (opts.json) {
-    ctx.out(`${JSON.stringify(tried, null, 2)}\n`);
-  } else {
-    for (const line of tried.log) ctx.out(`log  ${line}\n`);
-    if (tried.ok) {
-      const parts = (tried.result?.content ?? []) as { type?: string; text?: string }[];
-      const text = parts.map((p) => (p.type === "text" ? p.text : JSON.stringify(p))).join("\n");
-      ctx.out(`${tried.result?.isError ? "error" : "ok"} in ${tried.ms} ms\n${text}\n`);
-    } else {
-      ctx.out(`failed in ${tried.ms} ms: ${tried.problem}\n`);
-    }
-  }
-  if (!tried.ok) ctx.fail(`the tool did not answer: ${tried.problem ?? "unknown"}`);
-  if (tried.result?.isError === true) ctx.fail("the tool answered with an error");
-}
-
 /**
  * `kodel plugin dev <folder> --project <id>` (section 14): the plugin of the folder as if installed and granted to the
- * project, for as long as the command runs. Serving it to the project's agents needs the api 2 runtime on the node
+ * project, for as long as the command runs. Serving it to the project's agents needs the plugin runtime on the node
  * (part 3 of the plugin API): until it is there, the command checks the folder the way the start would (the manifest,
  * the code against it, the tools an agent would see) and says so.
  */
 export function registerDevRun(dev: Command, ctx: PluginContext): void {
   dev
-    .argument("[folder]", "a plugin folder of api 2 to run for --project")
+    .argument("[folder]", "a plugin folder to run for --project")
     .option("--project <id>", "the project whose agents get the plugin while the command runs")
     .option(
       "--option <name=value>",
@@ -577,10 +494,6 @@ export function registerDevRun(dev: Command, ctx: PluginContext): void {
         if (e instanceof KodelError) ctx.fail(e.message);
         throw e;
       }
-      if (m.api < 2)
-        ctx.fail(
-          `plugin dev runs plugins of api 2; "${m.id}" is api ${m.api} (kodel plugin test tries it)`,
-        );
       const options: Record<string, unknown> = {};
       for (const pair of opts.option ?? []) {
         const at = pair.indexOf("=");
@@ -599,7 +512,7 @@ export function registerDevRun(dev: Command, ctx: PluginContext): void {
       ctx.out(testText(r, { kind: "tools" }, false).replaceAll(`  ${m.id}.`, `  (dev) ${m.id}.`));
       if (!r.ok) ctx.fail(`${r.error?.code}: ${r.error?.message}`);
       ctx.fail(
-        `the folder starts and matches its manifest, but plugin dev cannot serve it to the agents of ${opts.project} yet: that needs the api 2 runtime on the node (part 3 of the plugin API). Until then: kodel plugin test ${folder}`,
+        `the folder starts and matches its manifest, but plugin dev cannot serve it to the agents of ${opts.project} yet: that needs the plugin runtime on the node (part 3 of the plugin API). Until then: kodel plugin test ${folder}`,
       );
     });
 }

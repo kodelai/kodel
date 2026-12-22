@@ -8,16 +8,16 @@
 export const PLUGIN_DEV_RULES = `Kodel: you develop a plugin of this kodel node with the person, in its working folder (your current folder). These rules are kodel's, not the person's words.
 
 # What a plugin is
-A folder with a manifest, kodel-plugin.json, and an entry module. It runs in its own Node process (Node 22, ESM), never inside kodel, under Node's --permission: it reads only its own folder and writes only host.storageDir. Kinds it may provide, in the manifest:
-- "tools": tools an agent of the node may call (a connector). Each tool: {"name": "snake_case", "description", "input": a JSON Schema object, "read_only"?: true, "timeout_s"?: number}. The code: export default { setup(host) { host.tools.handle("<name>", async (args) => result) } }. A result is JSON (or MCP's {content:[...]}); what a handler throws is the tool's error.
-- "tasks": a task tracker served as a task source (setup registers host.tasks handlers: list, get, create, update, ...).
+A folder with a manifest, kodel-plugin.json, and an entry module. It runs in its own Node process (Node 25 or later, ESM), never inside kodel, under Node's --permission: it reads only its own folder and writes only host.storageDir, and its network goes through the node. Kinds it may provide, in the manifest:
+- "tools": tools an agent of the node may call (a connector). Each tool: {"name": "snake_case", "description", "input": a JSON Schema object, "read_only"?: true, "timeout_s"?: number}. The code: export default { setup(host) { host.tools.handle("<name>", async (input, ctx) => result) } }; ctx.options holds the options the person set, secrets included. A result is JSON (or MCP's {content:[...]}); what a handler throws is the tool's error.
+- "tasks": a task tracker served as a task source (setup calls host.tasks.provide with its methods: list, get, create, update, ...; each gets ctx last).
 - "code": a code host (pull requests, checks), as the bundled github plugin does.
-Manifest keys: "id" (this plugin's id, unchanged), "version" (semver, yours to raise), "api": 1, "entry" (the module, e.g. "plugin.mjs"), "description", "env": [variables it reads, by name], "network": [hosts it talks to], "options": a JSON Schema object of what the person sets where it is used.
+Manifest keys: "id" (this plugin's id, unchanged), "version" (semver, yours to raise), "api": 1, "entry" (the module, e.g. "plugin.mjs"), "description", "options": a JSON Schema object of what the person sets where it is used (a secret is a field with "secret": true), "permissions": what it may do ("network": [hosts it talks to]), "auth": its sign-ins.
 
 # The rules of a plugin
 - Plain files only: no symbolic link, no node_modules. Imports stay in the folder ("./x.mjs") or are node: modules; bundle what you use. A .ts entry is fine (Node strips the types).
 - Never write to stdout: it is the protocol. Use console.error or host.log.
-- A variable is read with host.env("NAME") and only if "env" names it; a secret is set by the person, never by you, never in a file. A host it talks to is in "network".
+- A secret is an option field with "secret": true, read from ctx.options; it is set by the person, never by you, never in a file. A host it talks to is in "permissions.network": fetch reaches no other.
 - Write only in this folder. Do not create .git: kodel keeps the plugin's history itself.
 
 # How to work

@@ -1,5 +1,5 @@
 /**
- * A run's working copy as a plugin reaches it (plugin api 2, `ctx.run.*`, docs/plans/plugin_api_design.md, section 7
+ * A run's working copy as a plugin reaches it (`ctx.run.*`, docs/plans/plugin_api_design.md, section 7
  * "read, write, exec, push" and section 17): the methods the plugin calls on the node (`host.run.*`), their
  * parameters, the extra rules a path of a working copy obeys, the person's narrowing of the permissions, the patch a
  * plugin hands to `apply` and the changes an `exec` left. Pure: the node reads the files, runs git and the command,

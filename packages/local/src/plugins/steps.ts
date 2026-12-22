@@ -1,5 +1,5 @@
 /**
- * The plugins of api 2 whose kinds of steps and checks a project's pipelines may use (plugin api 2, part 7), and the
+ * The plugins whose kinds of steps and checks a project's pipelines may use (part 7 of the plugin api), and the
  * calls of their hooks and checks. A plugin comes in the way its tools do: a connector of the node's catalog of
  * transport `plugin`, approved by the person and granted to the project. Its manifest is read once, as data, when the
  * project's host is made (the kinds of the registry); its code runs from the approved copy, and every start checks
@@ -456,7 +456,6 @@ class LocalPluginSteps implements PluginSteps {
     const make = () =>
       new PluginProcess({
         plugin,
-        api: 2,
         hostScript: defaultPluginHost(this.o.env),
         root: p.root,
         entry: join(p.root, ...p.manifest.entry.split("/")),
@@ -464,7 +463,6 @@ class LocalPluginSteps implements PluginSteps {
           store.storageDir(plugin),
           this.o.place.project.replace(/[^A-Za-z0-9._-]/g, "_"),
         ),
-        env: {},
         options: runtime.options,
         auth: runtime.auth,
         permissions,

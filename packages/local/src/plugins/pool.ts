@@ -1,5 +1,5 @@
 /**
- * The processes of plugins of api 2 (part 3): one per plugin and project, so a request never meets the permissions or
+ * The processes of plugins (part 3): one per plugin and project, so a request never meets the permissions or
  * the `storageDir` of another project.
  *
  * - A process starts at its first call and stops after `idleMs` without one; the next call starts it again.

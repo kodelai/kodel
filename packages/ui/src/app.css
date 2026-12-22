@@ -11952,7 +11952,7 @@ body:has(.ws.phone) {
   background: var(--ws-hover);
 }
 
-/* ── the screen of one plugin (plugin api 2, part 9): a panel beside the centre ───────────── */
+/* ── the screen of one plugin (part 9 of the plugin api): a panel beside the centre ───────────── */
 .pp-body {
   padding: 14px 16px 40px;
   font-size: 13px;

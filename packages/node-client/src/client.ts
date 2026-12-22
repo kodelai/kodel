@@ -881,7 +881,7 @@ export function createNodeClient(options: NodeClientOptions) {
         {},
       ),
     /**
-     * The secrets and sign-ins of a plugin of api 2: whether each secret is set (never its value), whether the person
+     * The secrets and sign-ins of a plugin: whether each secret is set (never its value), whether the person
      * signed in, the sign-in under way, and what keeps the plugin from starting.
      */
     pluginAuth: (id: string, plugin: string) =>
@@ -925,7 +925,7 @@ export function createNodeClient(options: NodeClientOptions) {
       ).then((r) => r.sign_in),
     /**
      * Update a plugin to a version the node offers (`PluginView.update`), allowing the added permissions named in
-     * `allow`: the person's trust in that version (plugin api 2, part 4).
+     * `allow`: the person's trust in that version (part 4 of the plugin api).
      */
     updatePluginTo: (id: string, plugin: string, input: PluginUpdateInput) =>
       call<{ plugin: PluginView }>("POST", `${pluginPath(id, plugin)}/update`, input).then(

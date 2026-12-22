@@ -1029,7 +1029,7 @@ const selectionBody = z
 const updatePluginBody = z.object({ ref: z.string().min(1).max(200).optional() }).strict();
 /** A permission key of a plugin (`grants.ts`): what the person turns off or allows. */
 const permissionKey = z.string().min(1).max(600);
-/** The person's update of a plugin to the version the node offers (plugin api 2, part 4). */
+/** The person's update of a plugin to the version the node offers (part 4 of the plugin api). */
 const updateToBody = z
   .object({
     version: z.string().min(1).max(64),
@@ -1038,7 +1038,7 @@ const updateToBody = z
     allow: z.array(permissionKey).max(512),
   })
   .strict();
-/** Which permissions of a plugin are off now (plugin api 2, part 4). */
+/** Which permissions of a plugin are off now (part 4 of the plugin api). */
 const permissionsBody = z.object({ off: z.array(permissionKey).max(512) }).strict();
 const optionsBody = z.object({ options: z.record(z.unknown()) }).strict();
 /** A secret of a project (TASK-PSBC): a new value, or what is known about it; the value is never sent back. */
@@ -1052,7 +1052,7 @@ const secretBody = z
   })
   .strict();
 const SECRET_NAME = /^[A-Z_][A-Z0-9_]{0,127}$/;
-/** A secret field of a plugin of api 2 (docs/plans/plugin_api_design.md, section 5): its value is never sent back. */
+/** A secret field of a plugin (docs/plans/plugin_api_design.md, section 5): its value is never sent back. */
 const pluginSecretBody = z
   .object({
     field: z.string().regex(AUTH_NAME),
@@ -1070,7 +1070,7 @@ const hash64 = z.string().regex(/^[0-9a-f]{64}$/);
 const trustBody = z
   .object({
     hashes: z.object({ tree: hash64, manifest: hash64, config: hash64 }).strict(),
-    /** Api 2: the permissions the person turns off as they trust it. */
+    /** the permissions the person turns off as they trust it. */
     off: z.array(z.string().min(1).max(600)).max(512).optional(),
   })
   .strict();

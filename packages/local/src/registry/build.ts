@@ -172,8 +172,6 @@ async function readVersion(
     return fail(where, `it would not install: ${(e as Error).message}`);
   }
   const m = inspected.manifest;
-  if (m.api !== 2)
-    return fail(where, `the catalog takes plugins of api 2 only, this one is api ${m.api}`);
   const meta = m.meta ?? {};
   const missing = [
     m.title === undefined ? "title" : "",

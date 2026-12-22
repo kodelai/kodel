@@ -1,5 +1,5 @@
 /**
- * The plugins of the node's connectors as their secrets and sign-ins see them (plugin api 2, parts 2 and 4): a plugin
+ * The plugins of the node's connectors as their secrets and sign-ins see them (parts 2 and 4 of the plugin api): a plugin
  * of tools served as a connector is no task source of a project, yet the person sets its secrets and signs it in with
  * `kodel plugin options <id>` and the node's API, which find a plugin by its manifest's id.
  */

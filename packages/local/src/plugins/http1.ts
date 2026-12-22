@@ -1,5 +1,5 @@
 /**
- * One HTTP/1.1 exchange over a socket the node opened itself (plugin api 2, part 3): the plugin's request goes to the
+ * One HTTP/1.1 exchange over a socket the node opened itself (part 3 of the plugin api): the plugin's request goes to the
  * address the node checked, on a connection no client library opens or resolves again. A request is written whole
  * with `Connection: close`; the answer is read as its framing says (`Content-Length`, `chunked`, or until the
  * connection closes) and handed on as a stream, its interim answers (1xx) skipped.

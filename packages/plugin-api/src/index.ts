@@ -1,5 +1,5 @@
 /**
- * `@kodel-ai/plugin-api`: what a Kodel plugin (api 2) imports. On a node the import resolves to the node's own copy;
+ * `@kodel-ai/plugin-api`: what a Kodel plugin imports. On a node the import resolves to the node's own copy;
  * from npm the package is for the types and the tests (`@kodel-ai/plugin-api/testing`). No `node:` module here.
  */
 

@@ -539,7 +539,7 @@ export interface HostOptions {
   workdirs?: WorkdirProvider;
   checkRunners?: Record<string, CheckRunner>;
   /**
-   * The plugins of api 2 given to the project with kinds of steps and checks (plugin api 2, part 7): their hooks and
+   * The plugins given to the project with kinds of steps and checks (part 7 of the plugin api): their hooks and
    * checks run here. Absent: a pipeline cannot name such a kind (the registry has none).
    */
   pluginSteps?: PluginSteps;
@@ -4507,7 +4507,7 @@ export class LocalRun {
   }
 
   /**
-   * The run as a plugin's `ctx.run` reaches it (plugin api 2, part 6): where it works (the area of its sandbox), its
+   * The run as a plugin's `ctx.run` reaches it (part 6 of the plugin api): where it works (the area of its sandbox), its
    * task, and its working copies (the top of each repository, its branch and the commit the run began at).
    */
   async pluginRun(): Promise<{ cwd: string; task?: string; repos: RunRepoBinding[] }> {
@@ -4921,7 +4921,7 @@ export class LocalRun {
     return code(kind, await this.hostContext(signal), params, state.baseBranch);
   }
 
-  /** The runner of plugins' steps and checks for this run (plugin api 2, part 7); none when no plugin is given. */
+  /** The runner of plugins' steps and checks for this run (part 7 of the plugin api); none when no plugin is given. */
   private async pluginRunner(): Promise<StepRunnerDeps | undefined> {
     const steps = this.host.options.pluginSteps;
     if (steps === undefined) return undefined;
@@ -5007,7 +5007,7 @@ export class LocalRun {
   }
 
   /**
-   * Journal one call of a plugin's tool on a step of this run (plugin api 2, part 7): how it ended and what it did
+   * Journal one call of a plugin's tool on a step of this run (part 7 of the plugin api): how it ended and what it did
    * outside, as the node saw it while the call lived (`CallBinding.effects`). The node marks the action; nothing the
    * plugin says does. A tool declared `read_only` that acted is marked so.
    */

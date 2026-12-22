@@ -1,5 +1,5 @@
 /**
- * The body of a plugin manifest of `"api": 2` (docs/plans/plugin_api_design.md, sections 3-12 and 17). The envelope
+ * The body of a plugin manifest (docs/plans/plugin_api_design.md, sections 3-12 and 17). The envelope
  * (`id`, `api`, `requires`) is read before this by `parseManifest`.
  *
  * Two zones. The strict zone is everything that allows or turns something on (`permissions`, `options`, `auth`,
@@ -210,13 +210,13 @@ const TOP_KEYS = new Set([
   "screenshots",
 ]);
 
-/** Keys of api 1 that api 2 replaces, each with what to write instead. */
-const API1_KEYS: Record<string, string> = {
-  env: 'env is plugin api 1: declare each secret as an option field with "secret": true',
-  network: "network is plugin api 1: move the hosts to permissions.network",
+/** Keys a plugin manifest does not have, each with what to write instead. */
+const REPLACED_KEYS: Record<string, string> = {
+  env: 'env is not a key of a plugin manifest: declare each secret as an option field with "secret": true',
+  network: "network is not a key of a plugin manifest: put the hosts in permissions.network",
   credentials:
-    'credentials is plugin api 1: declare the sign-in in auth, e.g. [{ "name": "github", "provider": "github" }]',
-  fs: "fs is plugin api 1: a run's working copy is read with permissions.read",
+    'credentials is not a key of a plugin manifest: declare the sign-in in auth, e.g. [{ "name": "github", "provider": "github" }]',
+  fs: "fs is not a key of a plugin manifest: a run's working copy is read with permissions.read",
 };
 
 const SURFACES_V2 = ["tasks", "code", "tools", "dynamic_tools", "steps", "checks", "ui"] as const;
@@ -319,7 +319,7 @@ function displayKeys(r: Reading, at: string, value: Record<string, unknown>, kno
 
 function schema(r: Reading, at: string, value: unknown, role: "options" | "schema") {
   if (value === undefined) return undefined;
-  const problems = checkOptionsSchema(value, { api: 2, role, at });
+  const problems = checkOptionsSchema(value, { role, at });
   r.issues.push(...problems);
   return problems.length === 0 ? (value as unknown as ObjectSchema) : undefined;
 }
@@ -670,7 +670,7 @@ const CAPABILITY_FLAGS = [
   "query",
 ] as const;
 
-/** Api 2 reads a tracker's capabilities openly: every one is optional, an unknown one is passed over. */
+/** A tracker's capabilities are read openly: every one is optional, an unknown one is passed over. */
 function readCapabilities(r: Reading, value: unknown): TaskAdapterCapabilities | undefined {
   if (value === undefined) value = {};
   if (!isRecord(value)) {
@@ -971,13 +971,13 @@ function readMeta(r: Reading, raw: Record<string, unknown>): PluginMeta {
 
 // ------------------------------------------------------------------------------------------ the body
 
-/** Whether an `id` is taken by Kodel (api 2). */
+/** Whether an `id` is taken by Kodel. */
 export const isReservedPluginId = (id: string): boolean =>
   (RESERVED_PLUGIN_IDS as readonly string[]).includes(id) ||
   RESERVED_PLUGIN_ID_PREFIXES.some((p) => id.startsWith(p));
 
 /**
- * Read the body of an api 2 manifest whose envelope was read. Problems go to `issues` (the caller refuses the manifest
+ * Read the body of a manifest whose envelope was read. Problems go to `issues` (the caller refuses the manifest
  * when there is one), notes for `doctor` to `warnings`.
  */
 export function readManifestV2(
@@ -994,10 +994,10 @@ export function readManifestV2(
     );
   }
   for (const key of Object.keys(raw)) {
-    if (API1_KEYS[key]) issues.push(API1_KEYS[key] as string);
+    if (REPLACED_KEYS[key]) issues.push(REPLACED_KEYS[key] as string);
     else if (!TOP_KEYS.has(key)) {
       issues.push(
-        `"${key}" is not a key of a plugin manifest (api 2); a plugin that needs a later kodel says so in requires.kodel`,
+        `"${key}" is not a key of a plugin manifest; a plugin that needs a later kodel says so in requires.kodel`,
       );
     }
   }
@@ -1024,9 +1024,6 @@ export function readManifestV2(
   const out: Omit<PluginManifest, "id" | "api"> = {
     version: version as string,
     entry: entry as string,
-    env: [],
-    network: [],
-    credentials: [],
   };
   if (title !== undefined) out.title = title;
   if (description !== undefined) out.description = description;

@@ -1359,7 +1359,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 }));
               },
             };
-      // A plugin's tool called on the run's open step reaches the run's working copy (`ctx.run`, plugin api 2).
+      // A plugin's tool called on the run's open step reaches the run's working copy (`ctx.run`).
       const local = opened instanceof LocalRun ? opened : undefined;
       const place = await connectorPlace(
         resolved.root,
@@ -2208,7 +2208,6 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             next: `v${snap.next}`,
             last: snap.last === undefined ? null : `v${snap.last.version}`,
             changes: snap.changes,
-            reads: snap.summary.reads,
             talks_to: snap.summary.talks_to,
             surfaces: snap.summary.surfaces,
             tools: (snap.inspected.manifest.tools ?? []).map((t) => t.name),
@@ -3371,7 +3370,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 io.out(`${new Date().toISOString()} ${plain(githubRefusedLine(why))}\n`),
               );
             }
-            // And so is a plugin's secret or token written by a process of a plugin of api 2 (a renewal).
+            // And so is a plugin's secret or token written by a process of a plugin (a renewal).
             (await import("@kodel-ai/local")).onPluginAuthChanged(() =>
               refreshWithheldVariables(base, environment),
             );

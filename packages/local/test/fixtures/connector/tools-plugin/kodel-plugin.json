@@ -3,8 +3,13 @@
   "version": "0.1.0",
   "api": 1,
   "entry": "plugin.mjs",
-  "env": ["MYTOOLS_TOKEN"],
-  "options": { "type": "object", "properties": { "greeting": { "type": "string" } } },
+  "options": {
+    "type": "object",
+    "properties": {
+      "greeting": { "type": "string" },
+      "token": { "type": "string", "secret": true }
+    }
+  },
   "tools": [
     {
       "name": "add",

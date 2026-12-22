@@ -1,5 +1,5 @@
 /**
- * How the node works a plugin's step and its checks (plugin api 2, part 7), apart from the run's host so that the
+ * How the node works a plugin's step and its checks (part 7 of the plugin api), apart from the run's host so that the
  * rules can be tested without one:
  *
  * - `prepareStep`: at the start of an attempt the step's hooks give its prompt and its checks; both are read strictly

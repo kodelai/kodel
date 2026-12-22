@@ -1,5 +1,5 @@
 /**
- * The JS-API of plugin api 2 (docs/plugins.md; the design: section 17 of the plugin API guide). `host` is what is one
+ * The JS-API of the plugin api (docs/plugins.md; the design: section 17 of the plugin API guide). `host` is what is one
  * for the whole process; `ctx` is what belongs to one call. These are the types the runtime implements and the ones a
  * plugin's author writes against: the runtime of the node imports them from here.
  */

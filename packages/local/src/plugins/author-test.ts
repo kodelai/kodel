@@ -1,5 +1,5 @@
 /**
- * `kodel plugin test` for a plugin of api 2 (section 14 of the plugin guide): one tool, the list of tools, a check, the
+ * `kodel plugin test` for a plugin (section 14 of the plugin guide): one tool, the list of tools, a check, the
  * hooks of a kind of step or the tracker's reads, without an agent and without installing anything.
  *
  * The folder is copied (without `node_modules` and `.git`) into a temporary area with the node's own copy of
@@ -10,7 +10,7 @@
  *   `--allow-net` (after the plugin's `permissions.network` allowed it, as in the runtime);
  * - `ctx.run.*` act on a temporary copy of `--workdir`; a command runs only with `--allow-exec`; nothing is pushed.
  *
- * Nothing is trusted, installed or recorded. The api 2 runtime of the node replaces the runner when it comes.
+ * Nothing is trusted, installed or recorded. The plugin runtime of the node replaces the runner when it comes.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";

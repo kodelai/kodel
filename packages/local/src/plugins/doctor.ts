@@ -11,7 +11,7 @@ import { readProjectSettings } from "../project-settings";
 import { commandSandbox } from "../sandbox";
 import { type PluginPlace, type PluginStatus, pluginStatuses } from "./admin";
 import { defaultPluginHost } from "./host-script";
-import { findNode, MIN_NODE_V2 } from "./process";
+import { findNode } from "./process";
 import { pluginTracker } from "./tracker";
 
 export type PluginProblemKind =
@@ -85,18 +85,7 @@ export async function pluginDoctor(
         command: `kodel plugin trust ${s.id}`,
       });
     }
-    const missing = Object.entries(s.secrets ?? {})
-      .filter(([, set]) => !set)
-      .map(([name]) => name);
-    if (missing.length > 0) {
-      problems.push({
-        kind: "secrets",
-        message: `secrets not set: ${missing.join(", ")}`,
-        command: `kodel secret set ${missing[0]}`,
-      });
-    }
-    const usesGitHub =
-      s.github_sign_in === true || (s.summary?.credentials ?? []).includes("github");
+    const usesGitHub = s.github_sign_in === true;
     if (usesGitHub && !signedIn) {
       problems.push({
         kind: "sign_in",
@@ -112,14 +101,12 @@ export async function pluginDoctor(
       });
     }
     let noNode = false;
-    if (s.api === 2) {
-      try {
-        findNode(env as NodeJS.ProcessEnv, MIN_NODE_V2);
-      } catch (e) {
-        noNode = true;
-        // No Node to run it is a plugin that cannot be used, said with the Node to install.
-        problems.push({ kind: "broken", message: e instanceof Error ? e.message : String(e) });
-      }
+    try {
+      findNode(env as NodeJS.ProcessEnv);
+    } catch (e) {
+      noNode = true;
+      // No Node to run it is a plugin that cannot be used, said with the Node to install.
+      problems.push({ kind: "broken", message: e instanceof Error ? e.message : String(e) });
     }
     let verified: boolean | undefined;
     if (s.state === "trusted" && !noNode) {
@@ -164,11 +151,10 @@ async function verifyOf(
     project: place.project,
     entry: { ...(entry as object), from: s.from } as never,
     store: place.store,
-    secrets: place.secrets,
     hostScript: defaultPluginHost(env),
     projectRoot: place.root,
     env: env as NodeJS.ProcessEnv,
-    // A plugin of api 2 runs only in the node's sandbox, here as where its tasks are read (`tasks/index.ts`).
+    // A plugin runs only in the node's sandbox, here as where its tasks are read (`tasks/index.ts`).
     sandbox: () => commandSandbox({ stateBase: place.base, env })(),
   })) as {
     verify?: (o: { signal: AbortSignal }) => Promise<{ message: string }[]>;

@@ -361,9 +361,6 @@ export async function createTestHost(
     typeof o.manifest === "string" ? o.manifest : JSON.stringify(o.manifest),
     { bundled: o.bundled === true },
   );
-  if (manifest.api !== 2) {
-    throw invalid(`createTestHost runs plugins of api 2; this manifest is api ${manifest.api}`);
-  }
   const checked = validateOptions(manifest.options, o.options ?? {});
   if (!checked.ok) throw invalid("the options do not fit the manifest", checked.issues);
   // A node keeps a required secret and waits for the person; a test host has no one to wait for, so it is given here.
@@ -1016,7 +1013,6 @@ export async function createTestHost(
                     : typeof t.call !== "function"
                       ? "has no call"
                       : checkOptionsSchema(t.input, {
-                          api: 2,
                           role: "schema",
                           at: `${name}.input`,
                         }).join("; ") || undefined;

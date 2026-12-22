@@ -1671,7 +1671,7 @@ export type RunEvent =
    */
   | { type: "repo_requested"; name: string; workspace: string; base_branch?: string }
   /**
-   * What a plugin's step was given at the start of an attempt (plugin api 2): the prompt and the checks its hooks
+   * What a plugin's step was given at the start of an attempt: the prompt and the checks its hooks
    * answered, or why they could not be used (`error`). Only journaled; the node reads it back to run the checks.
    */
   | {

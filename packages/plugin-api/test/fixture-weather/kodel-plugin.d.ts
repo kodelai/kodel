@@ -3,7 +3,7 @@
 declare const manifest: {
   readonly "id": "weather";
   readonly "version": "0.1.0";
-  readonly "api": 2;
+  readonly "api": 1;
   readonly "entry": "plugin.ts";
   readonly "permissions": {
     readonly "network": readonly [

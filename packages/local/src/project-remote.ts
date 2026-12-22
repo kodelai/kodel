@@ -74,7 +74,7 @@ export async function projectRemote(
 }
 
 /**
- * The project's own repository as a plugin is told of it (`host.project.repos`, `repos` of api 1): the remote the node
+ * The project's own repository as a plugin is told of it (`ctx.project.repos`): the remote the node
  * knows (`projectRemote`), without a credential. Never the checkout's other remotes or its `origin` as it is now.
  */
 export async function projectBoundRepos(

@@ -1,5 +1,5 @@
 /**
- * The node's side of `ctx.run.*` (plugin api 2, docs/plans/plugin_api_design.md, sections 7 and 17): the `host.run.*`
+ * The node's side of `ctx.run.*` (docs/plans/plugin_api_design.md, sections 7 and 17): the `host.run.*`
  * calls of a plugin process, answered for the run the call is bound to.
  *
  * The plugin runtime binds every call it makes to a plugin (a tool called on a run's step, a step hook, a check, the

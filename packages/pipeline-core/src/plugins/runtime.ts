@@ -1,5 +1,5 @@
 /**
- * The runtime of plugin api 2 (part 3): the private protocol 2 between the node and a plugin process, its limits and
+ * The runtime of a plugin (part 3 of the plugin api): the private protocol between the node and a plugin process, its limits and
  * the error form. Pure shapes and helpers; the process (`@kodel-ai/local`, `plugins/process.ts`) and the host script
  * (`packages/cli/src/plugin-host.ts`) speak it.
  *
@@ -12,8 +12,8 @@
  */
 import { ERROR_CODES } from "../errors";
 
-/** The protocol of api 2 plugins. Protocol 1 is api 1's (`PLUGIN_PROTOCOL_SUPPORTED` covers both). */
-export const PLUGIN_PROTOCOL_V2 = 2;
+/** The version of the private protocol between the node and a plugin process; the plugin's author never sees it. */
+export const PLUGIN_PROTOCOL = 2;
 
 /** The limits a node keeps for a plugin process; given to the plugin as `host.limits` (they only ever grow). */
 export const PLUGIN_RUNTIME_LIMITS = {
@@ -49,7 +49,7 @@ export type PluginRuntimeLimits = typeof PLUGIN_RUNTIME_LIMITS;
  */
 export const PLUGIN_BASE_FEATURES = ["fetch", "permissions.check"] as const;
 
-/** The host methods of protocol 2 (plugin → node). Others are answered `methodNotFound`. */
+/** The host methods of the protocol (plugin → node). Others are answered `methodNotFound`. */
 export const RUNTIME_HOST_METHODS = [
   "host.fetch",
   "host.blob.put",
@@ -95,9 +95,9 @@ export interface CallCtxWire {
   reviews?: true;
 }
 
-export interface InitializeV2Params {
+export interface InitializeParams {
   protocol: number;
-  api: 2;
+  api: number;
   kodel: string;
   features: string[];
   limits: PluginRuntimeLimits;

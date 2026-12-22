@@ -1575,15 +1575,12 @@ export interface PluginSummaryView {
   /** The manifest's title and its one line about what it is for; absent from an older node. */
   title?: string;
   description?: string;
-  /** The names of its tools and its kinds of steps (api 2); absent from an older node. */
+  /** The names of its tools and its kinds of steps; absent from an older node. */
   tools?: string[];
   steps?: { name: string; title?: string; description?: string }[];
   capabilities?: string[];
   /** The hosts of the remotes its code host serves (`github.com`). */
   code_hosts?: string[];
-  reads: string[];
-  /** The node's sign-ins it gets at run time, read live (`github`); absent from an older node. */
-  credentials?: string[];
   talks_to: string[];
   receives: string[];
   options: Record<string, unknown>;
@@ -1603,8 +1600,6 @@ export interface PluginView {
   problem?: { code: string; message: string };
   summary?: PluginSummaryView;
   record?: { trusted_at: string; via: { kind: string; device?: string }; version: string };
-  /** For each variable the plugin reads: whether the node's secret store holds it. Never the values. */
-  secrets?: Record<string, boolean>;
   /** The schema of its options from the manifest (a subset of JSON Schema), for the form. */
   options_schema?: PluginOptionsSchema;
   /** The options the settings hold now. */
@@ -1615,14 +1610,14 @@ export interface PluginView {
   labels?: boolean;
   /** Its tracker filters and orders: the card has Filters and Order (TASK-NXKZ). */
   query?: boolean;
-  /** The version of the plugin api its manifest declares (1 or 2); absent from an older node. */
+  /** The version of the plugin api its manifest declares; absent from an older node. */
   api?: number;
   /**
-   * What it may do, one line per permission, as the person granted it (plugin api 2, part 4: trust). Absent from a
-   * node without it: the window then reads the lines from `summary`.
+   * What it may do, one line per permission, as the person granted it (part 4 of the plugin api: trust). Absent when
+   * the plugin cannot be read: the window then reads the lines from `summary`.
    */
   permissions?: PluginPermissionView[];
-  /** A newer version the person may update to (plugin api 2, part 4); absent when there is none. */
+  /** A newer version the person may update to (part 4 of the plugin api); absent when there is none. */
   update?: PluginUpdateView;
 }
 
@@ -1721,7 +1716,7 @@ export interface PluginPermissionView {
 }
 
 /**
- * A newer version of a plugin (plugin api 2, part 4): what changed and which permissions it adds. Updating is the
+ * A newer version of a plugin (part 4 of the plugin api): what changed and which permissions it adds. Updating is the
  * person's trust in it; each added permission is granted only when the person ticks it (decision 16).
  */
 export interface PluginUpdateView {
@@ -1745,7 +1740,7 @@ export interface PluginUpdateInput {
   allow: string[];
 }
 
-/** One secret field of a plugin of api 2 (`"secret": true` in its options): whether it is set, never its value. */
+/** One secret field of a plugin (`"secret": true` in its options): whether it is set, never its value. */
 export interface PluginSecretFieldView {
   field: string;
   title?: string;
@@ -1804,7 +1799,7 @@ export interface PluginAuthWaitView {
   reason?: string;
 }
 
-/** The secrets and sign-ins of a plugin of api 2 (`GET /v1/projects/{id}/plugins/{plugin}/auth`). */
+/** The secrets and sign-ins of a plugin (`GET /v1/projects/{id}/plugins/{plugin}/auth`). */
 export interface PluginAuthView {
   plugin: string;
   secrets: PluginSecretFieldView[];
@@ -1934,12 +1929,12 @@ export interface PluginOptionsSchema {
     string,
     {
       type: "string" | "number" | "integer" | "boolean" | "array";
-      /** Api 2: the field's label. */
+      /** the field's label. */
       title?: string;
       description?: string;
-      /** Api 2: the value is kept in the node's store of secrets and never sent back. */
+      /** the value is kept in the node's store of secrets and never sent back. */
       secret?: boolean;
-      /** Api 2: one value for the node, or one per project. */
+      /** one value for the node, or one per project. */
       scope?: "node" | "project";
       enum?: (string | number)[];
       default?: unknown;
@@ -2070,7 +2065,7 @@ export interface ConnectorProbeView {
   tools: ConnectorToolView[];
   tools_hash: string;
   diff?: { added: string[]; removed: string[]; changed: string[]; same: string[] };
-  /** A plugin's: where it talks, and with plugin api 2 what else it may do. */
+  /** A plugin's: where it talks, and what else it may do. */
   plugin?: { talks_to: string[]; permissions?: PluginPermissionView[] };
 }
 

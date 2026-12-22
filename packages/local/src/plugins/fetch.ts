@@ -1,5 +1,5 @@
 /**
- * The node's side of a plugin's `fetch` (plugin api 2, part 3; and api 1 on a Node that closes the net): the plugin
+ * The node's side of a plugin's `fetch` (part 3 of the plugin api): the plugin
  * process has no network, so every request comes here as `host.fetch` and the node makes it, deciding with the pure
  * checks of `@kodel-ai/pipeline-core/plugins` (`net.ts`).
  *
@@ -59,12 +59,6 @@ export interface NodeFetchDeps {
   plugin: string;
   project: string;
   permissions: PluginPermissions | undefined;
-  /**
-   * What a redirect may reach, when it is not `permissions`. Api 1 declares only the hosts it calls, not where they
-   * send it (a log behind a storage host's link), so the node lets it follow to any public https address; its
-   * `Authorization` stays behind all the same.
-   */
-  redirectPermissions?: PluginPermissions;
   options: Record<string, unknown>;
   /** See `FetchCheckContext`: what decides whether an option leads to an internal address. */
   optionDefaults?: Readonly<Record<string, unknown>>;
@@ -387,13 +381,7 @@ export async function nodeFetch(
   let authOrigin: string | undefined;
   for (let hop = 0; ; hop++) {
     if (signal.aborted) throw aborted(plugin, timeout.aborted);
-    const checked = checkFetchUrl(
-      hop > 0 && deps.redirectPermissions !== undefined
-        ? deps.redirectPermissions
-        : deps.permissions,
-      url,
-      context,
-    );
+    const checked = checkFetchUrl(deps.permissions, url, context);
     if (!checked.ok) throw networkDenied(plugin, checked.reason, hostOf(url));
     const target = checked.value;
     let addresses: { address: string }[];

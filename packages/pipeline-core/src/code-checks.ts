@@ -1,5 +1,5 @@
 /**
- * The engine's own checks of the code host (plugin api 2, part 7): "the pull request of the run's branch is open, goes
+ * The engine's own checks of the code host (part 7 of the plugin api): "the pull request of the run's branch is open, goes
  * into the expected base and points at the run's `HEAD`" (`pr_current`) and "the checks of the code host on `HEAD` are
  * green" (`ci_green`). They speak only the code host contract (`code.ts`), so every plugin with a `code` surface gets
  * them, and they read `HEAD` of the run's working copy from the node, never from the agent or a plugin. The rules are

@@ -1,5 +1,5 @@
 /**
- * The one pattern grammar of a plugin's `permissions` (plugin api 2, docs/plans/plugin_api_design.md, section 7) and
+ * The one pattern grammar of a plugin's `permissions` (docs/plans/plugin_api_design.md, section 7) and
  * the pure check of a request against them. The same code answers `kodel plugin permissions`, `host.permissions.check`,
  * `checkPermission` of `@kodel-ai/plugin-api` and every call the node makes for a plugin, so what an author is told
  * is what the node does.
