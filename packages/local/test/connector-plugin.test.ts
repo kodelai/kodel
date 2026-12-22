@@ -1,5 +1,5 @@
 /** TASK-YX58 phase 8: a plugin's tools surface served as a connector: the person's own tools. */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
   cpSync,
   existsSync,

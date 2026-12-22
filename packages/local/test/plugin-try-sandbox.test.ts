@@ -4,7 +4,7 @@
  * opening the node's socket) runs on the real backend; skipped with the reason where it does not work,
  * `KODEL_REQUIRE_SANDBOX=1` makes that a failure.
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,

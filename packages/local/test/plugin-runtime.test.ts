@@ -14,7 +14,6 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { KodelError } from "@kodel-ai/pipeline-core";
-import type { PluginPermissions } from "@kodel-ai/pipeline-core/plugins";
 import { PluginProcessPool } from "../src/plugins/pool";
 import {
   findNode,

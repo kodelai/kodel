@@ -15,7 +15,6 @@ import {
   readSourcePolicies,
   removePluginSource,
   secretValuesOf,
-  setPluginOptions,
   setTaskSourcePolicies,
   sourcePolicyViews,
   suppliedValuesOf,
