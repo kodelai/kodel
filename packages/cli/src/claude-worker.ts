@@ -28,6 +28,7 @@ import { AGENT_HUMAN_COMMANDS } from "./agent-commands";
 import type { AgentProfile, ProfileSessionArgv, ProfileWorkerArgv } from "./agent-profiles";
 import { digest } from "./claude-stream";
 import { CONNECTOR_HUMAN_COMMANDS } from "./connector-commands";
+import { DICTATION_HUMAN_COMMANDS } from "./dictation-command";
 import { plain } from "./plain";
 import { PLUGIN_HUMAN_COMMANDS } from "./plugin-commands";
 import { QUEUE_HUMAN_COMMANDS } from "./queue-command";
@@ -96,6 +97,7 @@ export const WORKER_DENIED_COMMANDS: readonly string[] = [
   ...PLUGIN_HUMAN_COMMANDS.map((command) => `${command}*`),
   ...CONNECTOR_HUMAN_COMMANDS.map((command) => `${command}*`),
   ...AGENT_HUMAN_COMMANDS.map((command) => `${command}*`),
+  ...DICTATION_HUMAN_COMMANDS.map((command) => `${command}*`),
 ];
 
 /**

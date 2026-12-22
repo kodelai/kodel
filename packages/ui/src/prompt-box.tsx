@@ -5,7 +5,8 @@
  * the box, its height, the keys and the send button are the same everywhere.
  */
 import type { ComponentChildren, RefObject } from "preact";
-import { useRef } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { DictationButton, DictationWave, useDictation } from "./dictation";
 import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
 
 export function PromptBox(props: {
@@ -37,16 +38,41 @@ export function PromptBox(props: {
   tools?: ComponentChildren;
   /** What the message goes with, at the left of the bar under the field: a manager's engine, model and effort. */
   options?: ComponentChildren;
+  /** Whose field this is, when the box is reused for another one (a manager, a worker): a dictation ends with it. */
+  scope?: string;
 }) {
   const own = useRef<HTMLTextAreaElement>(null);
   const field = props.field ?? own;
   useAutoGrow(field, props.value);
+  // Dictation: the text goes into this field. Send pressed while it records ends the recording and sends the field
+  // once the text is in it: the send is the person's press, made with the draft the place now holds.
+  const dictation = useDictation(field, props.value, props.onInput, props.scope);
+  const recording = dictation.recording;
+  const [sendAfter, setSendAfter] = useState(false);
   const send = () => {
+    // The text of a recording is still with the node: a send now would go without it.
+    if (dictation.working) return;
+    if (recording) {
+      void dictation.end().then((put) => {
+        if (put) setSendAfter(true);
+        else if (props.canSend) props.onSend();
+      });
+      return;
+    }
     if (props.canSend) props.onSend();
   };
+  // The text was put in through `onInput`: this render's `onSend` is the one that sees it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `sendAfter` is the trigger; `onSend` is read as it is now
+  useEffect(() => {
+    if (!sendAfter) return;
+    setSendAfter(false);
+    if (props.canSend) props.onSend();
+  }, [sendAfter]);
   return (
-    <div class={`ws-cbox${props.boxClass ? ` ${props.boxClass}` : ""}`}>
-      {props.above}
+    <div
+      class={`ws-cbox${props.boxClass ? ` ${props.boxClass}` : ""}${recording ? " dict-rec" : ""}`}
+    >
+      {recording ? null : props.above}
       <textarea
         ref={field}
         id={props.id}
@@ -61,22 +87,48 @@ export function PromptBox(props: {
         onKeyDown={sendOnEnter(send)}
       />
       <div class="ws-cbar">
-        {props.options}
-        {props.hint === undefined ? (
-          <span class="ws-sp" />
+        {recording ? (
+          <>
+            <button
+              key="dict-cancel"
+              type="button"
+              id={`${props.id}-dictate-cancel`}
+              class="ws-dict-cancel"
+              aria-label="Cancel dictation"
+              title="Cancel dictation"
+              onClick={dictation.cancel}
+            >
+              ×
+            </button>
+            <DictationWave key="dict-wave" dictation={dictation} />
+          </>
         ) : (
-          <span class="ws-hint" {...(props.hintId === undefined ? {} : { id: props.hintId })}>
-            {props.hint}
-          </span>
+          <>
+            {props.options}
+            {props.hint === undefined ? (
+              <span class="ws-sp" />
+            ) : (
+              <span class="ws-hint" {...(props.hintId === undefined ? {} : { id: props.hintId })}>
+                {props.hint}
+              </span>
+            )}
+            {props.tools}
+          </>
         )}
-        {props.tools}
+        <DictationButton
+          key="dict"
+          id={`${props.id}-dictate`}
+          dictation={dictation}
+          {...(props.disabled === undefined ? {} : { disabled: props.disabled })}
+        />
         <button
+          key="send"
           type="button"
           id={props.sendId}
           class="ws-send"
-          aria-label={props.sendLabel ?? "Send"}
-          title={SEND_KEYS}
-          disabled={!props.canSend}
+          aria-label={recording ? "Send now" : (props.sendLabel ?? "Send")}
+          title={recording ? "Stop dictation and send" : SEND_KEYS}
+          disabled={dictation.working || (!props.canSend && !recording)}
           onClick={send}
         >
           ↑

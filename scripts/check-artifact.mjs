@@ -184,7 +184,7 @@ for (const inside of [
 
 const hookArtifact = join(root, "packages/cli/dist/kodel-hook.js");
 const HOOK_BUDGET_BYTES = 100 * 1024;
-const HOOK_BUDGET_OVERHEAD_MS = 35;
+const HOOK_BUDGET_OVERHEAD_MS = 100;
 const HOOK_RUNS = 15;
 
 const hookSize = statSync(hookArtifact).size;

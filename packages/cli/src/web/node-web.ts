@@ -183,6 +183,8 @@ export interface NodeWebOptions {
   installed?: import("./installed").NodeInstalled;
   /** The node's voice providers (`docs/voice.md`). Absent for `--demo`: those routes are then not found. */
   voice?: import("../voice/node-voice").NodeVoice;
+  /** Dictation into the message field (`docs/voice.md`). Absent for `--demo`: those routes are then not found. */
+  dictation?: import("../voice/dictation").NodeDictation;
   talks?: import("../voice/talks").VoiceTalks;
   /** The settings of the node and its projects (TASK-9W9E). Absent for `--demo`: those routes are then not found. */
   settings?: import("@kodel-ai/local").SettingsService;
@@ -339,6 +341,7 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     ...(options.engineSignIn === undefined ? {} : { engineSignIn: options.engineSignIn }),
     ...(options.installed === undefined ? {} : { installed: options.installed }),
     ...(options.voice === undefined ? {} : { voice: options.voice }),
+    ...(options.dictation === undefined ? {} : { dictation: options.dictation }),
     ...(options.settings === undefined ? {} : { settings: options.settings }),
     ...(options.talks === undefined ? {} : { talks: options.talks }),
     ...(options.readiness === undefined ? {} : { readiness: options.readiness }),

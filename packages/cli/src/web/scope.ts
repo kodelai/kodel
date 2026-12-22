@@ -68,6 +68,15 @@ export const SCOPE = [
   { method: "DELETE", path: "/v1/node/voice/{provider}", auth: "device" },
   { method: "POST", path: "/v1/node/voice/{provider}/sample", auth: "device" },
   { method: "POST", path: "/v1/node/voice/{provider}/models", auth: "device" },
+  // Dictation (`docs/voice.md`): speech to text for the message field. The settings are the person's; the recording is
+  // sent in chunks, because a body holds at most 64 KiB.
+  { method: "GET", path: "/v1/node/dictation", auth: "device" },
+  { method: "POST", path: "/v1/node/dictation", auth: "device" },
+  { method: "POST", path: "/v1/node/dictation/check", auth: "device" },
+  { method: "POST", path: "/v1/dictation", auth: "device" },
+  { method: "POST", path: "/v1/dictation/{recording}/audio", auth: "device" },
+  { method: "POST", path: "/v1/dictation/{recording}/finish", auth: "device" },
+  { method: "DELETE", path: "/v1/dictation/{recording}", auth: "device" },
   { method: "GET", path: "/v1/engines", auth: "device" },
   // The node's own settings and its sign-in to GitHub (`docs/daemon.md`, "Connect GitHub"): a person's, like the
   // calls below; the token never goes back.
@@ -352,6 +361,16 @@ export const VOICE_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "DELETE /v1/node/voice/{provider}",
   "POST /v1/node/voice/{provider}/sample",
   "POST /v1/node/voice/{provider}/models",
+]);
+/** The routes of dictation: answered by the node's dictation (`voice/dictation.ts`). */
+export const DICTATION_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  "GET /v1/node/dictation",
+  "POST /v1/node/dictation",
+  "POST /v1/node/dictation/check",
+  "POST /v1/dictation",
+  "POST /v1/dictation/{recording}/audio",
+  "POST /v1/dictation/{recording}/finish",
+  "DELETE /v1/dictation/{recording}",
 ]);
 /** The routes taken only as a connection upgrade, by the server (`server.ts`): the tunnel of a forwarded port. */
 export const TUNNEL_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([

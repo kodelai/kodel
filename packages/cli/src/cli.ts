@@ -127,6 +127,7 @@ import { monitorCommand } from "./claude-worker";
 import { registerConnectorCommands } from "./connector-commands";
 import type { ServedConnectors } from "./connector-tools";
 import { attachmentLine, describePendingChange } from "./decide-text";
+import { registerDictationCommands } from "./dictation-command";
 import { engineHostOptions } from "./engine-steps";
 import {
   FEEDBACK_ENDPOINT,
@@ -3262,6 +3263,18 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 (await import("./web/plugins")).refreshWithheldVariables(base, environment),
             });
             const talks = voiceTalks(base, redactText);
+            // Dictation into the message field (`docs/voice.md`): its engine is OpenAI's, with the voice's key, or a local program.
+            const { createNodeDictation } = await import("./voice/dictation");
+            const { VoiceSecrets } = await import("@kodel-ai/local");
+            const { voiceKeyName } = await import("./voice/providers");
+            const voiceSecrets = new VoiceSecrets(base);
+            const dictation = await createNodeDictation({
+              base,
+              openAiKey: async () =>
+                (await voiceSecrets.valuesFor([voiceKeyName("openai")], {}))[
+                  voiceKeyName("openai")
+                ],
+            });
             // The plugins developed on the node and the sessions that develop them (TASK-YX58).
             let pluginDev: import("./web/plugin-dev").NodePluginDev | undefined;
             if (platform !== "win32") {
@@ -3487,6 +3500,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 kodel: BUILD.version,
               }),
               voice,
+              dictation,
               talks,
               // The settings of the node and its projects (TASK-9W9E): this process is the one that writes them.
               settings: (await import("./settings-node")).nodeSettingsService({
@@ -3613,6 +3627,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                   ...(() => {
                     const shown = managers === undefined ? undefined : voice.summary();
                     return shown === undefined ? {} : { voice: shown };
+                  })(),
+                  ...(() => {
+                    const shown = dictation.summary();
+                    return shown === undefined ? {} : { dictation: shown };
                   })(),
                 }),
                 managers: () => managers,
@@ -5633,6 +5651,15 @@ Examples:
     return fields;
   }
 
+  registerDictationCommands(program, {
+    out: env.out,
+    environment: env.environment ?? {},
+    requireHuman: () => requireHuman(),
+    mustConfirm,
+    fail: (message: string): never => {
+      throw new UserError(message);
+    },
+  });
   registerQueueCommands(program, {
     out: env.out,
     environment: env.environment ?? {},

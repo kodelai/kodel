@@ -1,16 +1,25 @@
 /** @jsxImportSource preact */
 /**
- * The voice of the node's managers in its settings (`docs/voice.md`): one card a provider, the default one the talks
- * go through, and whether this device shows the microphone. The keys stay on the node: the window sends a new one and
- * is told only its last four characters.
+ * The voice and the dictation of the node in its settings (`docs/voice.md`): one card a provider, whatever it can do
+ * (the voice of the managers, dictation into the message field, or both), which provider each goes through, and what
+ * this device shows. The keys stay on the node: the window sends a new one and is told only its last four characters.
  */
 import type {
+  DictationSettingsView,
   VoiceCatalogEntry,
   VoiceProviderView,
   VoiceSettingsView,
 } from "@kodel-ai/node-client";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
+import {
+  Capabilities,
+  DictationBlock,
+  DictationButtonRow,
+  LOCAL_ENGINE,
+  LocalDictationCard,
+  PushKeyRow,
+} from "./dictation-settings";
 import { Picker } from "./picker";
 import { PLAIN_TEXT } from "./prompt";
 import { InfoTip, SectionHead } from "./settings-frame";
@@ -54,6 +63,7 @@ export function VoiceSettingsSection() {
   const [menuSide, setMenuSide] = useState<"left" | "right">("right");
   const addBox = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState<string | undefined>(undefined);
+  const [dview, setDview] = useState<DictationSettingsView | undefined>(undefined);
 
   // A click outside the menu, or Esc, closes it.
   useEffect(() => {
@@ -89,6 +99,11 @@ export function VoiceSettingsSection() {
         else setError(messageOf(e));
       },
     );
+    // A node from before dictation has none: the section shows the voice alone.
+    api.dictationSettings().then(
+      (v) => live && setDview(v),
+      () => undefined,
+    );
     return () => {
       live = false;
     };
@@ -105,15 +120,42 @@ export function VoiceSettingsSection() {
 
   const have = new Set(view.providers.map((p) => p.id));
   const usable = view.providers.filter((p) => p.enabled);
-  const shownOpen = open ?? view.default ?? view.providers[0]?.id;
   const catalogOf = (id: string) => view.catalog.find((c) => c.id === id);
   const addingEntry = adding === undefined ? undefined : catalogOf(adding);
+  // A provider dictates when kodel has a dictation engine of its id (OpenAI); a program on this machine only dictates.
+  const dictates = (id: string) => dview?.engines.some((e) => e.id === id) === true;
+  const localPresets = dview?.presets ?? [];
+  const addingLocal = adding?.startsWith("local:") ? adding.slice("local:".length) : undefined;
+  const localShown =
+    dview !== undefined && (dview.local !== undefined || dview.custom !== undefined);
+  const localPreset = dview?.local?.preset ?? localPresets[0]?.id ?? "";
+  const shownOpen =
+    open ?? view.default ?? view.providers[0]?.id ?? (localShown ? LOCAL_ENGINE : undefined);
+  const dictationLanguages = languageChoices(
+    view.catalog.find((c) => dictates(c.id))?.languages ?? ["en", "ru", "de", "fr", "es"],
+    navigator.language || "en",
+  );
+  // A provider added or removed changes what dictation can go through: the first that can dictate takes it, and one
+  // that is gone leaves it off.
+  const afterProviders = (next: VoiceSettingsView, added?: string) => {
+    setView(next);
+    if (dview === undefined) return;
+    const gone =
+      dview.engine !== null &&
+      dview.engine !== LOCAL_ENGINE &&
+      !next.providers.some((p) => p.id === dview.engine);
+    const take = added !== undefined && dview.engine === null && dictates(added);
+    if (!gone && !take) return;
+    void api
+      .saveDictation({ engine: take ? (added ?? null) : null })
+      .then(setDview, (e: unknown) => setError(messageOf(e)));
+  };
 
   return (
     <section class="ws-set-sec ws-vs" id="ws-node-voice">
       <SectionHead
         title="Voice"
-        lead="Talk to the manager out loud. The node connects to a voice provider with your key; what you say goes to that provider."
+        lead="Talk to the manager out loud and dictate into the message field. Each provider says what it can do; what you say goes to that provider."
       >
         <div class="ws-vs-add" ref={addBox}>
           <button
@@ -142,7 +184,33 @@ export function VoiceSettingsSection() {
                     }}
                   >
                     <span>{c.title}</span>
-                    <small>{there ? "Added" : c.available ? "" : "Coming later"}</small>
+                    <small>
+                      {there
+                        ? "Added"
+                        : c.available
+                          ? dictates(c.id)
+                            ? "Voice · Dictation"
+                            : "Voice"
+                          : "Coming later"}
+                    </small>
+                  </button>
+                );
+              })}
+              {localPresets.map((p) => {
+                const there = localShown || addingLocal !== undefined;
+                return (
+                  <button
+                    key={`local-${p.id}`}
+                    type="button"
+                    role="menuitem"
+                    disabled={there}
+                    onClick={() => {
+                      setMenu(false);
+                      setAdding(`local:${p.id}`);
+                    }}
+                  >
+                    <span>{p.title}</span>
+                    <small>{there ? "Added" : "Dictation · on this machine"}</small>
                   </button>
                 );
               })}
@@ -154,13 +222,13 @@ export function VoiceSettingsSection() {
       {view.providers.length > 1 ? (
         <div class="ws-srow ws-vs-default">
           <div class="ws-srow-name">
-            <span>Default provider</span>
+            <span>Voice through</span>
             <InfoTip tip="Talks go through this provider. The others keep their keys and settings, so you can switch back at any time." />
           </div>
           <div class="ws-srow-val">
             <Picker
               id="ws-vs-default"
-              label="Default provider"
+              label="Voice through"
               value={view.default ?? ""}
               placeholder="None"
               options={usable.map((p) => ({ value: p.id, label: p.title }))}
@@ -181,9 +249,10 @@ export function VoiceSettingsSection() {
         </div>
       ) : null}
 
-      {view.providers.length === 0 && addingEntry === undefined ? (
+      {view.providers.length === 0 && !localShown && adding === undefined ? (
         <p class="ws-vs-empty">
-          No voice provider yet: add one with <b>+ Add provider</b> to talk to the manager by voice.
+          No provider yet: add one with <b>+ Add provider</b> to talk to the manager by voice or to
+          dictate.
         </p>
       ) : null}
 
@@ -200,11 +269,29 @@ export function VoiceSettingsSection() {
               many={view.providers.length > 1}
               open={shownOpen === p.id}
               recordings={view.recordings}
+              caps={{
+                voice: view.default === p.id && p.enabled,
+                ...(dictates(p.id) ? { dictation: dview?.engine === p.id } : {}),
+              }}
+              {...(dview !== undefined && dictates(p.id)
+                ? { dictation: { view: dview, languages: dictationLanguages, onView: setDview } }
+                : {})}
               onOpen={() => setOpen(p.id)}
-              onView={setView}
+              onView={(v) => afterProviders(v)}
             />
           );
         })}
+        {localShown && dview ? (
+          <LocalDictationCard
+            key="local"
+            view={dview}
+            preset={localPreset}
+            languages={dictationLanguages}
+            open={shownOpen === LOCAL_ENGINE}
+            onOpen={() => setOpen(LOCAL_ENGINE)}
+            onView={setDview}
+          />
+        ) : null}
         {addingEntry ? (
           <ProviderCard
             key={`new-${addingEntry.id}`}
@@ -213,10 +300,31 @@ export function VoiceSettingsSection() {
             many={false}
             open
             recordings={view.recordings}
+            caps={{ voice: false, ...(dictates(addingEntry.id) ? { dictation: false } : {}) }}
+            {...(dview !== undefined && dictates(addingEntry.id)
+              ? { dictation: { view: dview, languages: dictationLanguages, onView: setDview } }
+              : {})}
             onOpen={() => undefined}
             onView={(v) => {
-              setView(v);
+              afterProviders(v, addingEntry.id);
               setOpen(addingEntry.id);
+              setAdding(undefined);
+            }}
+            onCancel={() => setAdding(undefined)}
+          />
+        ) : null}
+        {addingLocal !== undefined && dview ? (
+          <LocalDictationCard
+            key={`new-local-${addingLocal}`}
+            view={dview}
+            preset={addingLocal}
+            languages={dictationLanguages}
+            adding
+            open
+            onOpen={() => undefined}
+            onView={(v) => {
+              setDview(v);
+              setOpen(LOCAL_ENGINE);
               setAdding(undefined);
             }}
             onCancel={() => setAdding(undefined)}
@@ -224,7 +332,14 @@ export function VoiceSettingsSection() {
         ) : null}
       </div>
       {error ? <p class="ws-bad">{error}</p> : null}
+      <div class="ws-vs-group-h ws-vs-device-h">This device</div>
       <DeviceButtonRow />
+      {dview !== undefined ? (
+        <>
+          <DictationButtonRow />
+          <PushKeyRow />
+        </>
+      ) : null}
     </section>
   );
 }
@@ -241,7 +356,7 @@ function DeviceButtonRow() {
     <div class="ws-srow ws-vs-device">
       <div class="ws-srow-name">
         <span>Show the voice button</span>
-        <InfoTip tip="The microphone in the manager's message field, on this device only." />
+        <InfoTip tip="The button that starts a voice talk in the manager's message field." />
       </div>
       <div class="ws-srow-val">
         <Switch
@@ -250,9 +365,17 @@ function DeviceButtonRow() {
           checked={!hidden}
           onChange={(on) => writePrefs({ hidden: !on })}
         />
-        <span class="ws-faint">On this device</span>
       </div>
     </div>
+  );
+}
+
+function CapsOf(props: { caps: { voice: boolean; dictation?: boolean } }) {
+  return (
+    <Capabilities
+      voice={{ on: props.caps.voice }}
+      {...(props.caps.dictation === undefined ? {} : { dictation: { on: props.caps.dictation } })}
+    />
   );
 }
 
@@ -264,6 +387,14 @@ function ProviderCard(props: {
   many: boolean;
   open: boolean;
   recordings: string;
+  /** What it can do, and what goes through it now. */
+  caps: { voice: boolean; dictation?: boolean };
+  /** The provider can dictate: the Dictation part of its card. */
+  dictation?: {
+    view: DictationSettingsView;
+    languages: { value: string; label: string }[];
+    onView(view: DictationSettingsView): void;
+  };
   onOpen(): void;
   onView(view: VoiceSettingsView): void;
   onCancel?(): void;
@@ -399,6 +530,7 @@ function ProviderCard(props: {
         onClick={props.onOpen}
       >
         <b>{entry.title}</b>
+        <CapsOf caps={props.caps} />
         <span class={`ws-cn-badge t-${badge.tone}`}>
           <span class={`ws-dot d-${badge.tone}`} />
           {badge.text}
@@ -419,27 +551,11 @@ function ProviderCard(props: {
     <article class="ws-vs-card" data-provider={entry.id} data-state={provider?.state ?? "new"}>
       <div class="ws-vs-top">
         <b>{entry.title}</b>
+        <CapsOf caps={props.caps} />
         <span class={`ws-cn-badge t-${badge.tone}`}>
           <span class={`ws-dot d-${badge.tone}`} />
           {badge.text}
         </span>
-        {props.isDefault && props.many ? <span class="ws-vs-tag">Default</span> : null}
-        <span class="ws-sp" />
-        {provider ? (
-          <Switch
-            id={`ws-vs-on-${entry.id}`}
-            label={`${entry.title} on`}
-            title={provider.enabled ? "On: turn it off" : "Off: turn it on"}
-            checked={provider.enabled}
-            disabled={busy}
-            onChange={(enabled) =>
-              void run(async () => {
-                await api.changeSettings(voiceChangeOf(entry.id, { enabled }, provider));
-                return api.voiceSettings();
-              })
-            }
-          />
-        ) : null}
       </div>
       {provider?.problem && provider.state !== "working" ? (
         <p class="ws-bad ws-vs-problem">{provider.problem}</p>
@@ -519,7 +635,28 @@ function ProviderCard(props: {
           Paste the key and check it: the node asks {entry.title} which models the key may use.
         </p>
       ) : (
-        <>
+        <div class="ws-vs-sub" data-part="voice">
+          <div class="ws-vs-sub-h">
+            <div class="ws-vs-sub-t">
+              <b>Voice</b>
+              <span>Talk to the manager out loud</span>
+            </div>
+            {provider ? (
+              <Switch
+                id={`ws-vs-on-${entry.id}`}
+                label="Use for voice"
+                title={provider.enabled ? "Voice is on: turn it off" : "Voice is off: turn it on"}
+                checked={provider.enabled}
+                disabled={busy}
+                onChange={(enabled) =>
+                  void run(async () => {
+                    await api.changeSettings(voiceChangeOf(entry.id, { enabled }, provider));
+                    return api.voiceSettings();
+                  })
+                }
+              />
+            ) : null}
+          </div>
           <div class="ws-vs-grid">
             <div class="ws-vs-field">
               <span class="ws-vs-lab">
@@ -677,8 +814,18 @@ function ProviderCard(props: {
               </div>
             </div>
           ) : null}
-        </>
+        </div>
       )}
+      {props.dictation && (provider !== undefined || checkedKey !== undefined) ? (
+        <DictationBlock
+          view={props.dictation.view}
+          engine={entry.id}
+          languages={props.dictation.languages}
+          onView={props.dictation.onView}
+          pending={provider === undefined}
+          showProblem
+        />
+      ) : null}
       {error ? <p class="ws-bad ws-vs-err">{error}</p> : null}
       <div class="ws-vs-foot">
         <button

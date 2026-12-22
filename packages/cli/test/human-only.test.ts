@@ -19,6 +19,7 @@ import { AGENT_HUMAN_COMMANDS } from "../src/agent-commands";
 import { WORKER_DENIED_COMMANDS } from "../src/claude-worker";
 import { runCli } from "../src/cli";
 import { CONNECTOR_HUMAN_COMMANDS } from "../src/connector-commands";
+import { DICTATION_HUMAN_COMMANDS } from "../src/dictation-command";
 import { HUMAN_ONLY_COMMANDS, INSIDE_SESSION_REFUSAL } from "../src/human-only";
 import { PLUGIN_HUMAN_COMMANDS } from "../src/plugin-commands";
 import { QUEUE_HUMAN_COMMANDS } from "../src/queue-command";
@@ -106,6 +107,8 @@ const ARGS: Record<string, string[]> = {
   "agent start": ["agent", "start", "--resume", "none"],
   "agent prune": ["agent", "prune", "--dry-run"],
   "agent login": ["agent", "login", "no-such-engine"],
+  "dictation command set": ["dictation", "command", "set", "whisper-cli"],
+  "dictation command clear": ["dictation", "command", "clear"],
 };
 
 let dir: string;
@@ -176,7 +179,8 @@ describe("t47 a person's commands inside an agent session", () => {
         AGENT_HUMAN_COMMANDS.length -
         PLUGIN_HUMAN_COMMANDS.length -
         CONNECTOR_HUMAN_COMMANDS.length -
-        QUEUE_HUMAN_COMMANDS.length +
+        QUEUE_HUMAN_COMMANDS.length -
+        DICTATION_HUMAN_COMMANDS.length +
         1,
     );
     // One call per command of `kodel queue` that changes it (TASK-NBWQ); `kodel queue` alone only reads.
@@ -191,6 +195,9 @@ describe("t47 a person's commands inside an agent session", () => {
       (source(file).match(/ctx\.requireHuman\(\);|await human\((?:true)?\);/g)?.length ?? 0) - 1;
     expect(guards("plugin-commands.ts")).toBe(PLUGIN_HUMAN_COMMANDS.length + 1);
     expect(guards("connector-commands.ts")).toBe(CONNECTOR_HUMAN_COMMANDS.length);
+    expect(source("dictation-command.ts").match(/ctx\.requireHuman\(\);/g)?.length).toBe(
+      DICTATION_HUMAN_COMMANDS.length,
+    );
     // `agent login --token-stdin` asks it with `pipedInput`: a call all the same.
     expect(source("agent-commands.ts").match(/ctx\.requireHuman\(/g)?.length).toBe(
       AGENT_HUMAN_COMMANDS.length,

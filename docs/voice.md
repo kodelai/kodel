@@ -22,12 +22,20 @@ manager; it decides nothing.
   first after "Auto"), and **Stop a talk at**: the dollars a talk may cost before it pauses (empty: no limit). **More settings**
   has the quality (the microphone: a laptop's or a headset; how long the voice waits before it answers) and the debug
   record (below). Saving checks the key with the chosen model once more.
-- The switch at the top of a card turns a provider off without forgetting it. **Remove** forgets its key and settings,
+- Under the key a card has a **Voice** part and, for a provider that can dictate, a **Dictation** part, each with its own
+  switch: "Use for voice" turns the provider's voice off without forgetting it (dictation through it goes on), "Use for
+  dictation" makes dictation go through it. **Remove** forgets its key and settings,
   after a confirmation.
-- With two providers or more, **Default provider** above the cards says which one the talks go through: trying
-  another one is choosing it there, with nothing typed again.
-- **Show the voice button** hides the microphone on this device only (a device's own setting, in its browser); "Hide
-  button" in the note a microphone shows when voice is not set up does the same.
+- A card says what its provider can do: **Voice** (a talk with the manager), **Dictation** (text in the message field,
+  below), or both (OpenAI); the one in use is inked. **+ Add provider** lists the programs on this machine as well
+  (whisper.cpp: dictation only).
+- With two voice providers or more, **Voice through** above the cards says which one the talks go through: trying
+  another one is choosing it there, with nothing typed again. Dictation goes through one provider at a time: "Use for
+  dictation" on a card moves it there, and its Dictation part holds the language it is told. The first provider added
+  that can dictate is chosen for it; one removed while dictation goes through it leaves dictation off.
+- **This device**, under the cards: **Show the voice button** and **Show the dictation button** hide a microphone on this
+  device only (a device's own setting, in its browser), as "Hide button" in the note a microphone shows when nothing is
+  set up does; and the push-to-talk key of dictation.
 
 The node keeps the settings in `<state base>/voice/settings.json` and the keys in `<state base>/secrets/voice.json`
 (both 0600; the keys apart from the node's other secrets, so no connector can name one, and redacted from all the node
@@ -71,6 +79,48 @@ manager does stays in sight:
   **Keep talking** allows as much again; End ends it.
 - A question the voice passes to the manager appears in the manager's feed marked "from voice": it is the manager's
   message as any other, and the manager answers it there.
+
+## Dictation
+
+Beside the talk there is dictation: the microphone in the message field of a manager, of a worker and of New session
+turns what the person says into text **in the field**. The text lands where the cursor stands, the person corrects it, and
+the message goes when they press Send (or Enter); the dictation itself never sends.
+
+- **Two ways to record.** A click starts the recording and a second click ends it. Held longer than 0.4 s, the button is
+  push-to-talk: the recording lasts while it is held. In the field, **Ctrl+Space** does the same (hold it to record, let
+  go for the text). The key is the device's own, changed under This device in Settings → Voice (a key that would be
+  typed into the field, or that the system or the browser takes, is refused).
+- **While it records** the field folds into one row: **×** throws the recording away, the wave of the voice, **Stop**
+  (the microphone's place; Esc does the same) puts the text in the field, and **Send** puts it in and sends the message at
+  once. The wave comes in from the right, a bar a moment as tall as the voice was loud, a dotted line where nothing was
+  said; the window computes it from the samples it records and asks nothing of the node.
+- **Nothing set up, or a failure** (a microphone that does not open, an engine that failed, nothing heard) opens a small
+  window over the microphone, as the voice's does: "Set up dictation" and "Hide button" when nothing is set up, the
+  reason and a way to the settings otherwise. A recording that reaches its limit is ended there, its text still goes in
+  the field, and the same window says so. Send is off while a recording is with the node, so a message never goes
+  without the text being dictated into it.
+- **How it travels.** The window records at 16 kHz and, when the recording ends, sends it to the node in chunks of at
+  most 32 KiB (`POST /v1/dictation`, `…/{recording}/audio`, `…/{recording}/finish`; a body holds at most 64 KiB, and the routes are
+  plain JSON, so they work under Bun and in the desktop app alike). The node runs the engine on the whole recording and answers
+  with the text. A recording lasts 120 seconds (`max_seconds` of `voice/dictation.json`, up to 300; the window does not
+  show it). Nothing is kept: no audio, no text; the audit says only that a message was dictated.
+- **Engines.** "Use for dictation" on a card in Settings → Voice chooses one (`voice/dictation.json`); each card says whether its
+  engine could run (`engines[].ready` of `GET /v1/node/dictation`):
+  - **OpenAI**: `gpt-4o-mini-transcribe` with the key of the OpenAI voice provider. The speech goes to OpenAI.
+  - **A program on this machine**: a preset kodel lists (today `whisper-cli` of whisper.cpp, with the path of a model file)
+    runs with no shell; the WAV is its standard input, the text is its output, and nothing is written to disk. The speech does
+    not leave the machine. **Check** on its card runs it on a second of silence (`POST /v1/node/dictation/check` with
+    `{"engine":"local"}`), whatever dictation goes through.
+  - **A program of the person's own**: `kodel dictation command set <program> [args…]` in a terminal (it refuses
+    without one and asks for a confirmation); the recording is its standard input, as a WAV, and its
+    standard output is the text. The window shows it and cannot change it: the node starts it at every
+    dictation, and a call of the node's API (which a paired device or `node.sock` makes) never names a program.
+- **Adding an engine** is one adapter, `DictationEngine` in `@kodel-ai/pipeline-core` (`dictation.ts`: it takes PCM16 mono
+  at 16 kHz and gives text), and one entry of `DICTATION_ENGINES` in `voice/dictation.ts` (its id, its title and how it is built from the settings:
+  the settings, the routes and the window take any id that list has). **Adding a local program** is one
+  entry of `LOCAL_PRESETS` there (its program, and the arguments from the model, the WAV and the language).
+- **Not yet**: text while the person speaks (the engines take a whole recording), and the microphone in the desktop app on
+  Linux (the same WebKitGTK limit as the voice, below).
 
 ## What the voice remembers
 

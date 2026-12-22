@@ -104,6 +104,7 @@ import type {
   Session,
 } from "../tui/session";
 import type { CardSlot, NewTaskInput, PublishedTask, TaskRow, TasksLoad } from "../tui/tasks-load";
+import type { NodeDictation } from "../voice/dictation";
 import type { NodeVoice } from "../voice/node-voice";
 import { TALK_LINES_SHOWN, type VoiceTalks } from "../voice/talks";
 import { LOOPBACK } from "./address";
@@ -144,6 +145,7 @@ import {
   ANALYSIS_ROUTES,
   CATALOG_ROUTES,
   CONNECTOR_ROUTES,
+  DICTATION_ROUTES,
   INSTALLED_ROUTES,
   isMcpRoute,
   MCP_ACCESS_ROUTES,
@@ -465,6 +467,8 @@ export interface HandlerOptions {
   mcpAccess?: NodeMcpAccess;
   /** The node's voice providers (`docs/voice.md`); without it the voice routes answer 404. */
   voice?: NodeVoice;
+  /** Dictation into the message field (`docs/voice.md`); without it its routes answer 404. */
+  dictation?: NodeDictation;
   /** The settings of the node and its projects (TASK-9W9E); without it the settings routes answer 404. */
   settings?: SettingsService;
   /** What was said with the voice of each conversation. */
@@ -1161,6 +1165,49 @@ const voiceSampleBody = z
   .strict();
 const voiceModelsBody = z.object({ key: z.string().max(4096).optional() }).strict();
 const VOICE_PROVIDER = /^[a-z][a-z0-9-]{0,31}$/;
+// What a call may set of dictation: never a program of its own (`docs/voice.md`); only a preset of kodel's list.
+const dictationBody = z
+  .object({
+    engine: z
+      .string()
+      .regex(/^[a-z][a-z0-9-]{0,31}$/)
+      .nullable()
+      .optional(),
+    language: z
+      .string()
+      .regex(/^[a-z]{2,3}$/)
+      .nullable()
+      .optional(),
+    model: z.string().min(1).max(100).nullable().optional(),
+    max_seconds: z.number().int().min(5).max(300).optional(),
+    local: z
+      .object({
+        preset: z.string().min(1).max(64),
+        model_path: z.string().min(1).max(4096).optional(),
+      })
+      .strict()
+      .nullable()
+      .optional(),
+  })
+  .strict();
+const dictationStartBody = z
+  .object({
+    language: z
+      .string()
+      .regex(/^[a-z]{2,3}$/)
+      .optional(),
+  })
+  .strict();
+const dictationCheckBody = z
+  .object({
+    engine: z
+      .string()
+      .regex(/^[a-z][a-z0-9-]{0,31}$/)
+      .optional(),
+  })
+  .strict();
+const dictationAudioBody = z.object({ pcm: z.string().max(60_000) }).strict();
+const DICTATION_ID = /^[0-9a-f]{24}$/;
 
 const nodeSecretBody = z
   .object({
@@ -4498,6 +4545,80 @@ export function createHandler(options: HandlerOptions): Handler {
     }
   };
 
+  const dictationRoute = async (
+    key: RouteKey,
+    request: WebRequest,
+    device: Device,
+    params: Record<string, string>,
+  ): Promise<WebResponse> => {
+    const dictation = options.dictation;
+    if (!dictation) return fail(404, "not_found", "This node has no dictation.");
+    const who = callerOf(device, request);
+    const bad = () =>
+      fail(
+        400,
+        "bad_request",
+        "The request does not say what to do, or not as this node reads it.",
+      );
+    const id = params.recording ?? "";
+    if (params.recording !== undefined && !DICTATION_ID.test(id))
+      return fail(404, "dictation_session_not_found", "No such recording.");
+    const answer = <T extends object>(
+      r: ({ ok: true } & T) | { ok: false; status: number; code: string; message: string },
+      line?: string,
+    ) => {
+      if (!r.ok) {
+        options.audit(`${who} was refused: ${r.code} (dictation)`);
+        return fail(r.status, r.code, redactText(r.message));
+      }
+      if (line) options.audit(`${who} ${line}`);
+      const { ok: _ok, ...view } = r;
+      return json(200, { ok: true, ...view });
+    };
+    switch (key) {
+      case "GET /v1/node/dictation":
+        return answer(await dictation.settings());
+      case "POST /v1/node/dictation": {
+        const body = parseStrict(dictationBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await dictation.save({
+            ...(body.engine === undefined ? {} : { engine: body.engine }),
+            ...(body.language === undefined ? {} : { language: body.language }),
+            ...(body.model === undefined ? {} : { model: body.model }),
+            ...(body.max_seconds === undefined ? {} : { max_seconds: body.max_seconds }),
+            ...(body.local === undefined ? {} : { local: body.local }),
+          }),
+          "changed the dictation settings",
+        );
+      }
+      case "POST /v1/node/dictation/check": {
+        const body = parseStrict(dictationCheckBody, request.body ?? "{}");
+        if (!body) return bad();
+        return answer(await dictation.check(body.engine));
+      }
+      case "POST /v1/dictation": {
+        const body = parseStrict(dictationStartBody, request.body ?? "{}");
+        if (!body) return bad();
+        return answer(await dictation.start(body.language));
+      }
+      case "POST /v1/dictation/{recording}/audio": {
+        const body = parseStrict(dictationAudioBody, request.body);
+        if (!body) return bad();
+        return answer(dictation.audio(id, new Uint8Array(Buffer.from(body.pcm, "base64"))));
+      }
+      case "POST /v1/dictation/{recording}/finish": {
+        // Only that a recording was turned into text goes to the audit: never what it said.
+        const r = await dictation.finish(id);
+        return answer(r, r.ok ? "dictated a message" : undefined);
+      }
+      case "DELETE /v1/dictation/{recording}":
+        return answer(dictation.cancel(id));
+      default:
+        return fail(404, "not_found", "No such thing.");
+    }
+  };
+
   const mcpAccessRoute = async (
     key: RouteKey,
     request: WebRequest,
@@ -5188,6 +5309,7 @@ export function createHandler(options: HandlerOptions): Handler {
         }
       }
       if (VOICE_ROUTES.has(key)) return await voiceRoute(key, request, device, params);
+      if (DICTATION_ROUTES.has(key)) return await dictationRoute(key, request, device, params);
       const ofManager = await managers(key, request, device, params);
       if (ofManager) return ofManager;
       if (ADMIN_ROUTES.has(key)) return await command(key, request, device, params);
