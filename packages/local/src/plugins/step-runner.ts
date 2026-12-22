@@ -17,6 +17,8 @@
 
 import {
   checkRich,
+  type EnvErrorCode,
+  isEnvCode,
   type JournalRecord,
   KodelError,
   type Registry,
@@ -141,6 +143,41 @@ const codeOf = (e: unknown): string =>
     : typeof (e as { code?: unknown })?.code === "string"
       ? String((e as { code: string }).code)
       : "PLUGIN_FAILED";
+
+/** A rate limit that lifts within this long is waited out by the engine; a later one waits for the person. */
+export const ENV_WAIT_MAX_MS = 60 * 60_000;
+
+/** What the person is shown of an error of the environment: its code, the plugin's words, a link, when it lifts. */
+export interface EnvBroken {
+  code: EnvErrorCode;
+  plugin: string;
+  message: string;
+  link?: string;
+  retry_at?: string;
+}
+
+/** An error of the environment a plugin threw (`ENV_*`), or undefined for any other error. */
+export function envOf(e: unknown, plugin: string): EnvBroken | undefined {
+  const code = codeOf(e);
+  if (!isEnvCode(code)) return undefined;
+  const details = (e as { details?: Record<string, unknown> }).details ?? {};
+  const retry = details.retry_at;
+  const at =
+    typeof retry === "string" && Number.isFinite(Date.parse(retry))
+      ? new Date(Date.parse(retry)).toISOString()
+      : undefined;
+  const link =
+    typeof details.link === "string" && /^https:\/\//.test(details.link)
+      ? details.link.slice(0, 2048)
+      : undefined;
+  return {
+    code,
+    plugin,
+    message: (e instanceof Error ? e.message : String(e)).slice(0, MESSAGE_CHARS),
+    ...(link === undefined ? {} : { link }),
+    ...(at === undefined ? {} : { retry_at: at }),
+  };
+}
 
 /** One call of the plugin, journaled with how it ended and what it did outside. */
 async function journaled<T>(
@@ -341,7 +378,7 @@ export async function prepareStep(
 export type PluginCheckOutcome =
   | { passed: true }
   | { passed: false; reason: string; facts?: unknown }
-  | { error: string };
+  | { error: string; env?: EnvBroken };
 
 /** One check of a plugin on an attempt of a step: waited for while it asks to be asked again, retried on errors. */
 export async function runPluginCheck(
@@ -433,6 +470,30 @@ export async function runPluginCheck(
       answer = readCheckAnswer(plugin, raw);
     } catch (error) {
       if (c.signal.aborted) throw error;
+      const env = envOf(error, plugin);
+      if (env !== undefined) {
+        // The environment, not the check: never asked again three times. A rate limit that lifts within the hour is
+        // waited out by the engine; anything else waits for the person, the agent's attempt not spent.
+        const wait = env.retry_at === undefined ? undefined : Date.parse(env.retry_at) - deps.now();
+        await deps.note({
+          type: "plugin_check",
+          node: c.node,
+          attempt: c.attempt,
+          plugin,
+          kind: c.kind,
+          passed: false,
+          error: `${env.code}: ${env.message}`,
+          ...(c.round === undefined ? {} : { round: c.round }),
+        });
+        if (env.code === "ENV_RATE_LIMITED" && wait !== undefined && wait <= ENV_WAIT_MAX_MS) {
+          await deps.sleep(Math.max(wait, 1_000), c.signal);
+          continue;
+        }
+        return {
+          error: `${env.code}: ${pluginText(plugin, env.message, MESSAGE_CHARS)}`,
+          env,
+        };
+      }
       errors += 1;
       await deps.note({
         type: "plugin_check",
@@ -603,7 +664,7 @@ export function notGiven(plugin: string, why: string | undefined): string {
 export type StepChecksOutcome =
   | { passed: true }
   | { passed: false; reason: string }
-  | { broken: string };
+  | { broken: string; env?: EnvBroken };
 
 /**
  * The engine's check of a plugin's step (`plugin_step`) on an attempt: the attempt's checks in order; the first that
@@ -659,7 +720,7 @@ export async function runStepChecks(
         ...(c.round === undefined ? {} : { round: c.round }),
         signal: c.signal,
       });
-      if ("error" in r) return { broken: r.error };
+      if ("error" in r) return { broken: r.error, ...(r.env === undefined ? {} : { env: r.env }) };
       if (r.passed) continue;
       failures.push({
         kind: check.kind,

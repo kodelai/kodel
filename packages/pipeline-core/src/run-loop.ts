@@ -244,7 +244,14 @@ export function judgeCheck(
       return { ...verdict, reason: redactText(verdict.reason, rules), ...usage };
     }
     case "broken":
-      return { passed: false, broken: true, reason: redactText(facts.reason, rules) };
+      return {
+        passed: false,
+        broken: true,
+        reason: redactText(facts.reason, rules),
+        ...(facts.env === undefined
+          ? {}
+          : { env: { ...facts.env, message: redactText(facts.env.message, rules) } }),
+      };
   }
 }
 

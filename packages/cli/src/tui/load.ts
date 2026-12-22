@@ -79,6 +79,7 @@ const PAUSE_TEXT = {
   restarts: "engine work kept getting interrupted",
   stop: "it was asked to stop after its step",
   check_broken: "a check's reviewer could not judge",
+  environment: "a plugin of the step needs you to fix its environment",
 } as const;
 
 const STEP_STATE: Record<string, StepState> = {

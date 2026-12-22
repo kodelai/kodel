@@ -5158,7 +5158,12 @@ export class LocalRun {
       visitAttempts: await this.visitAttempts(effect.node, state),
       signal,
     });
-    if ("broken" in outcome) return { kind: "broken", reason: outcome.broken };
+    if ("broken" in outcome)
+      return {
+        kind: "broken",
+        reason: outcome.broken,
+        ...(outcome.env === undefined ? {} : { env: outcome.env }),
+      };
     return {
       kind: "verdict",
       verdict: outcome.passed

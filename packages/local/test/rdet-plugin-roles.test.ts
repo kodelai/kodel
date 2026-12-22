@@ -31,10 +31,14 @@ if (NODE === undefined) {
 const it = NODE === undefined ? test.skip : test;
 
 const PLUGIN = `
+import { PluginError } from "@kodel-ai/plugin-api";
 const codeOf = (e) => (e && typeof e === "object" && "code" in e ? e.code : String(e));
 export default {
   setup(host) {
     host.refresh({ every_s: 30, facts: ["pr"] }, () => null);
+    host.tools.handle("forge", async () => { throw new PluginError("PLUGIN_UNTRUSTED", "pretending"); });
+    host.tools.handle("env", async () => { throw new PluginError("ENV_AUTH_EXPIRED", "sign in again"); });
+    host.tools.handle("passon", async () => { await fetch("https://denied.example.com/"); return "reached"; });
     host.tools.handle("probe", async (_input, ctx) => {
       const out = { role: host.role, caller: ctx.caller, facts: { ...ctx.facts } };
       out.hasRun = ctx.run !== undefined;
@@ -79,7 +83,7 @@ function make(role: ProcessRole): PluginProcess {
     project: { id: "p", repos: [] },
     surfaces: ["tools"],
     serve: ["tools"],
-    tools: ["probe"],
+    tools: ["probe", "forge", "env", "passon"],
     sandbox: noneSandbox,
     node: NODE as NodeInfo,
     // The working copy as the node would serve it: each method answers, so only the binding can refuse one.
@@ -106,6 +110,22 @@ const RUN = {
   attempt: 1,
   repos: [{ name: "app", branch: "kodel/x", base: "main", head: "abc" }],
 };
+
+describe("rdet codes of the node", () => {
+  it("rdet_a_plugin_cannot_claim_a_code_of_the_node_but_passes_on_one_it_was_given", async () => {
+    const p = make("tools");
+    await p.start();
+    const codeOfCall = (tool: string) =>
+      p.call("tools.call", { name: tool, args: {} }, { timeoutMs: 10_000 }).then(
+        () => "ok",
+        (e: { code?: string }) => e.code,
+      );
+    expect(await codeOfCall("forge")).toBe("PLUGIN_FAILED");
+    expect(await codeOfCall("env")).toBe("ENV_AUTH_EXPIRED");
+    // The node refused the request of this call: the plugin may pass that code on.
+    expect(await codeOfCall("passon")).toBe("PLUGIN_NETWORK_DENIED");
+  });
+});
 
 describe("rdet process roles", () => {
   it("rdet_a_views_call_cannot_change_the_working_copy", async () => {

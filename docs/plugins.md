@@ -960,6 +960,7 @@ with these tools of an author.
 | `PLUGIN_RESPONSE_TOO_LARGE` | a body of `fetch` over 10 MB (a response after it is decompressed) |
 | `PLUGIN_TIMEOUT` | a call or a request passed its deadline |
 | `PLUGIN_CANCELLED` | a call was cancelled, or a request names a call that ended |
+| `ENV_AUTH_EXPIRED`, `ENV_NO_ACCESS`, `ENV_UNAVAILABLE`, `ENV_REJECTED`, `ENV_NOT_FOUND`, `ENV_RATE_LIMITED` | thrown by a plugin: the environment of its step needs the person (`details.link`, `details.retry_at`). A check that throws one is not asked again three times: the step waits for the person (`check_finished.env`), the agent's attempt not spent; a rate limit that lifts within the hour is waited out by the engine. A tool of the plugin that owns the step pauses the run (`run_paused` with `reason: environment`): its step is not handed out until the person resumes it, and the agent is told to end its turn. A tool of another plugin and a view's call never pause a run. A plugin never returns a code of the node (`PLUGIN_*`) unless the node gave it that error in the same call: it reaches Kodel as `PLUGIN_FAILED`. |
 | `CODE_AUTH_FAILED` | the code host refused the sign-in, or the node is not signed in |
 | `CODE_RATE_LIMITED` | the code host's rate limit is used up (`details.retry_after_s`) |
 | `CODE_NOT_FOUND` | the repository or what was asked of it is not there, or the sign-in cannot see it |

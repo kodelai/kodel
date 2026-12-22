@@ -17,7 +17,7 @@
 
 import type { GroupApproval } from "./approvals";
 import { type AttachmentClaim, type AttachmentType, attachmentRecordOf } from "./attachments";
-import type { ReviewUsage } from "./backend";
+import type { CheckEnv, ReviewUsage } from "./backend";
 import { canonicalNode, checkIdOf, type NodeForms, stableJson } from "./canonical";
 import { type ChangesRef, changesField, isTreeId, MAX_CHANGES_ERROR } from "./changes";
 import {
@@ -680,7 +680,7 @@ export interface Pause {
    * `stop`: the run was marked to stop after its current step (`RunState.stopAfterStep`); `blocked` is
    * the route the step would have taken, or absent for an open agent step set aside at the mark.
    */
-  reason: "consecutive" | "total" | "restarts" | "stop" | "check_broken";
+  reason: "consecutive" | "total" | "restarts" | "stop" | "check_broken" | "environment";
   /** The node whose limit was hit (the one `resume` gives a fresh budget). */
   node: string;
   blocked?: BlockedRoute;
@@ -1221,6 +1221,8 @@ export type RunEvent =
       findings?: string[];
       /** The check could not judge (its reviewer is missing, timed out or said nothing usable): no round. */
       broken?: boolean;
+      /** A plugin's check broke on its environment (`ENV_*`): what the person must fix. */
+      env?: CheckEnv;
       /** For a check judged in rounds: what its reviewer used in this round, as far as its engine says. */
       usage?: ReviewUsage;
       /**
@@ -1765,6 +1767,14 @@ export type RunEvent =
       /** The tool or check whose call set them. */
       call?: string;
     }
+  /** A tool of the plugin that owns a step met an environment only the person can fix: the run waits. */
+  | {
+      type: "plugin_env_pause";
+      node: string;
+      attempt: number;
+      plugin: string;
+      env: CheckEnv;
+    }
   /** A check of a plugin answered "too early" (`pending`): what it waits for, how often it was asked. */
   | {
       type: "check_progress";
@@ -1824,6 +1834,23 @@ function factsSet(value: Record<string, unknown>): Record<string, unknown> | und
     out[key] = v;
   }
   return out;
+}
+
+/** The environment of a broken check as the journal keeps it: a code of the set, bounded texts, an https link. */
+function envField(env: CheckEnv | undefined): Record<string, unknown> {
+  if (env === undefined || !/^ENV_[A-Z_]{1,32}$/.test(env.code) || !PLUGIN_NAME.test(env.plugin))
+    return {};
+  return {
+    env: {
+      code: env.code,
+      plugin: env.plugin,
+      message: String(env.message).slice(0, PLUGIN_TEXT_MAX),
+      ...(typeof env.link === "string" && /^https:\/\//.test(env.link)
+        ? { link: env.link.slice(0, 2048) }
+        : {}),
+      ...(typeof env.retry_at === "string" ? { retry_at: env.retry_at.slice(0, 40) } : {}),
+    },
+  };
 }
 
 /** A field of narrow rich text as the journal keeps it: `{ tree?, text }`, or nothing when it is no rich text. */
@@ -2933,13 +2960,44 @@ class Machine {
     this.enter(route.to, route.rework, route.feedback, route.fork, route.feedbacks);
   }
 
-  private pause(pause: Pause) {
+  private pause(pause: Pause, extra: Record<string, unknown> = {}) {
     this.s.pauses.push(pause);
     this.log("run_paused", {
       reason: pause.reason,
       node: pause.node,
       ...this.forkFields(pause.fork),
+      ...extra,
     });
+  }
+
+  /**
+   * A tool of the plugin that owns the step met an environment only the person can fix (`ENV_*`): the run waits for
+   * them, the step's attempt not spent. A tool of another plugin never pauses the run, nor a view's call.
+   */
+  private pluginEnvPause(event: Extract<RunEvent, { type: "plugin_env_pause" }>) {
+    const visit = this.s.active.find((v) => v.node === event.node);
+    const node = this.spec.nodes.find((n) => n.slug === event.node);
+    if (
+      this.ended ||
+      visit === undefined ||
+      visit.attempt !== event.attempt ||
+      node === undefined ||
+      typeof event.plugin !== "string" ||
+      !node.kind.startsWith(`${event.plugin}.`) ||
+      this.s.pauses.some((p) => p.reason === "environment" && p.node === event.node)
+    ) {
+      throw new Repeat();
+    }
+    const env = envField(event.env);
+    if (env.env === undefined) throw new Repeat();
+    this.pause(
+      {
+        reason: "environment",
+        node: event.node,
+        ...(visit.fork === undefined ? {} : { fork: visit.fork }),
+      },
+      env,
+    );
   }
 
   /** Drop the pause a change or a resume takes care of, and say which it was. */
@@ -3363,6 +3421,7 @@ class Machine {
     if (event.type === "plugin_call") return this.pluginCall(event);
     if (event.type === "plugin_check") return this.pluginCheck(event);
     if (event.type === "plugin_status") return this.pluginStatus(event);
+    if (event.type === "plugin_env_pause") return this.pluginEnvPause(event);
     if (event.type === "plugin_facts") return this.pluginFacts(event);
     if (event.type === "check_progress") return this.checkProgress(event);
     if (event.type === "repo_added") return this.repoAdded(event);
@@ -3674,6 +3733,7 @@ class Machine {
           ...(event.output_error === undefined ? {} : { output_error: event.output_error }),
           ...this.reviewerUsage(event),
           ...(event.passed ? {} : { reason: event.reason }),
+          ...envField(event.env),
           ...treeFields(event),
           ...this.attachmentField(check.kind, event.attachment),
         });
@@ -6237,6 +6297,8 @@ class Machine {
       ...sourceMark(source, this.caps),
     });
 
+    // The person fixed the environment: the step goes on where it was, with no budget of attempts touched.
+    if (pause.reason === "environment") return;
     if (pause.reason === "restarts" || pause.reason === "check_broken") {
       const visit = this.s.active.find((v) => v.suspended && v.node === pause.node);
       if (visit) {

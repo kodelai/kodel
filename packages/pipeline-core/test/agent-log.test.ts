@@ -594,6 +594,7 @@ describe("t41 a consumer that has to know every event", () => {
     plugin_check: true,
     plugin_status: true,
     plugin_facts: true,
+    plugin_env_pause: true,
     check_progress: true,
     repo_added: true,
     repo_requested: true,

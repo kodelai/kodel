@@ -617,3 +617,82 @@ describe("rdet the scheduler of pending checks", () => {
     expect(out).toEqual({ broken: expect.stringMatching(/check progress budget/) });
   });
 });
+
+/** TASK-RDET part 6: errors of the environment a plugin's check throws. */
+describe("rdet errors of the environment in checks", () => {
+  const throwing = (e: (n: number) => unknown): Handler =>
+    (() => {
+      let n = 0;
+      return (method: string) => {
+        if (method === "steps.prompt") return { none: true };
+        if (method === "steps.checks") return { value: [{ kind: "analyzer.clean" }] };
+        if (method === "steps.onFail") return { none: true };
+        if (method === "checks.run") {
+          const out = e(++n);
+          if (out instanceof Error) throw out;
+          return out;
+        }
+        throw new Error(method);
+      };
+    })();
+  const envError = (code: string, details: Record<string, unknown> = {}) =>
+    Object.assign(new Error("GitHub sign-in expired."), { code, details });
+
+  test("rdet_env_code_skips_check_retries_and_waits_for_the_person_with_its_code", async () => {
+    const h = harness(
+      throwing(() =>
+        envError("ENV_AUTH_EXPIRED", {
+          link: "https://github.com/settings/connections/applications",
+        }),
+      ),
+    );
+    const out = await runStepChecks(h.deps, { ...at, visitAttempts: [1], signal });
+    expect(out).toMatchObject({
+      broken: expect.stringContaining("ENV_AUTH_EXPIRED"),
+      env: {
+        code: "ENV_AUTH_EXPIRED",
+        plugin: "analyzer",
+        link: "https://github.com/settings/connections/applications",
+      },
+    });
+    // Asked once: never three times, never slept between.
+    expect(h.calls.filter((c) => c.method === "checks.run")).toHaveLength(1);
+    expect(h.slept).toEqual([]);
+  });
+
+  test("rdet_a_rate_limit_within_the_hour_is_waited_out_past_it_waits_for_the_person", async () => {
+    const soon = harness(
+      throwing((n) =>
+        n === 1
+          ? envError("ENV_RATE_LIMITED", { retry_at: new Date(1_000 + 600_000).toISOString() })
+          : { passed: true },
+      ),
+    );
+    expect(await runStepChecks(soon.deps, { ...at, visitAttempts: [1], signal })).toEqual({
+      passed: true,
+    });
+    expect(soon.slept).toEqual([600_000]);
+    const late = harness(
+      throwing(() =>
+        envError("ENV_RATE_LIMITED", { retry_at: new Date(1_000 + 2 * 3_600_000).toISOString() }),
+      ),
+    );
+    expect(await runStepChecks(late.deps, { ...at, visitAttempts: [1], signal })).toMatchObject({
+      env: { code: "ENV_RATE_LIMITED" },
+    });
+    for (const bad of ["9999-01-01", "not a date", 42]) {
+      const b = harness(throwing(() => envError("ENV_RATE_LIMITED", { retry_at: bad })));
+      expect(await runStepChecks(b.deps, { ...at, visitAttempts: [1], signal })).toMatchObject({
+        env: { code: "ENV_RATE_LIMITED" },
+      });
+    }
+  });
+
+  test("rdet_a_lower_case_or_unknown_env_code_is_an_ordinary_error", async () => {
+    const h = harness(throwing((n) => (n < 3 ? envError("env_auth_expired") : { passed: true })));
+    expect(await runStepChecks(h.deps, { ...at, visitAttempts: [1], signal })).toEqual({
+      passed: true,
+    });
+    expect(h.slept.length).toBe(2);
+  });
+});

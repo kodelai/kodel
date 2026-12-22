@@ -20,6 +20,7 @@ import {
   type ConnectorTool,
   checkRich,
   connectorConfigText,
+  isEnvCode,
   KodelError,
   type ProcessSandbox,
   type RichText,
@@ -58,7 +59,7 @@ import {
 import { runInfoOf } from "../plugins/run-access";
 import type { PluginRunContext, PluginRunResolver } from "../plugins/run-context";
 import { RunBindings, runHostMethods, runWireOf } from "../plugins/run-host";
-import { toolNamesOf } from "../plugins/step-runner";
+import { envOf, toolNamesOf } from "../plugins/step-runner";
 import { PluginStore } from "../plugins/store";
 import { copyTree, hashTree, type InspectedPlugin, inspectPlugin } from "../plugins/tree";
 import {
@@ -397,6 +398,8 @@ async function connectProcess(
         onToolCall?: PluginRunContext["onToolCall"];
         onNotice?: PluginRunContext["onNotice"];
         ref: ConnectorCallRun;
+        /** The kind of the step the call is made on. */
+        kind?: string;
       }
     | undefined
   > => {
@@ -424,6 +427,7 @@ async function connectProcess(
         ctx,
         release,
         ref,
+        ...(step?.kind === undefined ? {} : { kind: step.kind }),
         ...(onToolCall === undefined ? {} : { onToolCall }),
         ...(onNotice === undefined ? {} : { onNotice }),
       };
@@ -547,6 +551,35 @@ async function connectProcess(
           error instanceof PluginCallError || error instanceof KodelError
             ? error.code
             : "PLUGIN_FAILED";
+        // The environment of the step (`ENV_*`): only the plugin that owns the step pauses the run; the agent ends its turn.
+        if (error instanceof PluginCallError && isEnvCode(error.code)) {
+          const owner = bound?.kind?.startsWith(`${input.id}.`) === true;
+          const env = envOf(error, input.id);
+          if (owner && env !== undefined && bound?.ref.step !== undefined) {
+            await bound
+              .onNotice?.({
+                type: "plugin_env_pause",
+                node: bound.ref.step,
+                attempt: bound.ref.attempt,
+                plugin: input.id,
+                env,
+              })
+              .catch(() => undefined);
+          }
+          return {
+            content: [
+              {
+                type: "text",
+                text: `${error.code}: ${error.message}${
+                  owner
+                    ? "\nThe step now waits for the person to fix this. Tell them in one sentence what is needed, then end your turn: do not try again."
+                    : "\nThis plugin cannot go on without the person. Tell them; do not call this tool again in this step."
+                }`,
+              },
+            ],
+            isError: true as const,
+          };
+        }
         if (error instanceof PluginCallError) return callFailure(error);
         // What failed the call is the agent's to read; a plugin that cannot start is a connector that is not there.
         if (error instanceof KodelError && !NOT_STARTED.has(error.code)) return callFailure(error);

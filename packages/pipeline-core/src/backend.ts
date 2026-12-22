@@ -124,8 +124,20 @@ export type CheckFacts =
    * round; the run waits for a person.
    */
   | { kind: "review"; report: unknown; usage?: ReviewUsage }
-  | { kind: "broken"; reason: string }
+  | { kind: "broken"; reason: string; env?: CheckEnv }
   | { kind: "verdict"; verdict: CheckVerdict & KeptOutput };
+
+/**
+ * The environment of a plugin's step that broke its check (TASK-RDET part 6): what the person must fix, by its code
+ * (`ENV_*`), the plugin that said it, its words, a link and when it lifts. Kept with the check's record.
+ */
+export interface CheckEnv {
+  code: string;
+  plugin: string;
+  message: string;
+  link?: string;
+  retry_at?: string;
+}
 
 /** What one round of a reviewer used, as far as its engine says (the money in USD, tokens as counted). */
 export interface ReviewUsage {

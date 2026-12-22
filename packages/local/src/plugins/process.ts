@@ -169,6 +169,8 @@ export interface CallBinding {
   readOnly: boolean;
   /** The agent's session the call is made for (a sidecar's). */
   agentSession?: string;
+  /** The codes of Kodel's errors the node answered this call's requests with: only these may come back from it. */
+  given?: Set<string>;
   /**
    * What the call sets while it goes (`ctx.facts.set`, `ctx.step.status`, `ctx.run.status`): told to whoever made the
    * call, who knows its step and journals it. Absent: dropped (a call outside a step).
@@ -562,6 +564,7 @@ export class PluginProcess {
       ...(o.run === undefined ? {} : { run: o.run }),
       ...(o.effects === undefined ? {} : { effects: o.effects }),
       ...(o.onNotice === undefined ? {} : { onNotice: o.onNotice }),
+      given: new Set<string>(),
       signal: abort.signal,
       abort,
     };
@@ -578,6 +581,18 @@ export class PluginProcess {
           softDeadline: true,
         },
       );
+    } catch (e) {
+      // A code of the node (`PLUGIN_*`) comes back from a plugin only when the node gave it that error in this call:
+      // a plugin never claims to be untrusted, signed out or the node's own limit.
+      if (
+        e instanceof PluginCallError &&
+        e.code.startsWith("PLUGIN_") &&
+        e.code !== "PLUGIN_FAILED" &&
+        binding.given?.has(e.code) !== true
+      ) {
+        throw new PluginCallError("PLUGIN_FAILED", e.message, e.details, e.retryable);
+      }
+      throw e;
     } finally {
       o.signal?.removeEventListener("abort", onAbort);
       abort.abort();
@@ -825,7 +840,14 @@ export class PluginProcess {
     try {
       reply({ result: await this.hostMethod(req) });
     } catch (e) {
-      reply({ error: errorWire(e) });
+      const wire = errorWire(e);
+      const call = (req.params as { call?: unknown } | undefined)?.call;
+      const binding = typeof call === "string" ? this.bindings.get(call) : undefined;
+      if (binding !== undefined && typeof wire.data?.code === "string") {
+        binding.given ??= new Set();
+        binding.given.add(wire.data.code);
+      }
+      reply({ error: wire });
     } finally {
       this.hostCalls -= 1;
     }
