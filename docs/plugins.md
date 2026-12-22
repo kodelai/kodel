@@ -823,6 +823,11 @@ A plugin (`docs/plans/plugin_api_design.md` until the guide is written) runs so:
   trusts the plugin again (kept under `plugins/read-only-violations/` of the state base). `read_only` stays a promise
   the person accepts at trust: a `GET` that changes something cannot be told apart. The lane has its own
   `storageDir` (`…/views`).
+- **A step's card** shows what its plugins showed: the owner's status in the header (also folded), its tools' rows
+  (`display`, `icon`), its checks' verdicts between the attempts (the window's ✓/✗ from `passed`, the plugin's `summary`
+  beside it, signed with its name), the line of what a check waits for, and an error of the environment with what the
+  person can do and the plugin's link. Another plugin's status shows in its own row (three at most), never the header;
+  the built-in `agent` step has no owner and no header of a plugin.
 - **The live layer.** `host.refresh({ every_s, facts }, fn)` keeps what a page shows fresh after the work is done (a
   pull request merged after the run): while a page of the run asks for its data, the node asks `fn` for each step that
   has one of `facts`, in the views process (read only, no working copy, `ctx.run` the run's identity, `ctx.facts` the

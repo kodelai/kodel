@@ -13751,3 +13751,68 @@ span.ct-shot {
   text-align: left;
   cursor: pointer;
 }
+
+/* what plugins show of a step in its card (plugin-step-feed.tsx) */
+.tf-pstat {
+  margin-left: 8px;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 50%;
+}
+.pf-feed {
+  margin-top: 6px;
+  font-size: 13px;
+}
+.pf-row,
+.pf-verdict,
+.pf-wait-line,
+.pf-other {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  padding: 2px 0;
+}
+.pf-row--bad {
+  color: var(--bad);
+}
+.pf-icon {
+  width: 14px;
+  color: var(--muted);
+  text-align: center;
+}
+.pf-mark {
+  font-weight: 700;
+}
+.pf-verdict--ok .pf-mark {
+  color: var(--ok);
+}
+.pf-verdict--bad .pf-mark {
+  color: var(--bad);
+}
+.pf-check {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+}
+.pf-wait-line .pf-spin {
+  color: var(--wait);
+}
+.pf-env {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--wait);
+  border-radius: 8px;
+}
+.pf-env-msg {
+  margin: 4px 0;
+}
+.pf-env-do {
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+.pf-other .pf-by {
+  margin-left: 0;
+}

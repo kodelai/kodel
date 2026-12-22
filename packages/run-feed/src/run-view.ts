@@ -3,6 +3,7 @@
  * waits. It is a model of its own, not the shape of an API answer: an adapter (`run-detail.ts`) turns a run's detail
  * into it, so a node and Kodel Server can feed it from different answers.
  */
+import type { PluginStepView } from "./run-detail";
 
 export type RunStepStatus =
   | "pending"
@@ -129,6 +130,8 @@ export interface CheckItem {
 
 /** One attempt of one step. */
 export interface RunStep {
+  /** What plugins showed of the attempt: the owner's header, its rows and verdicts, what it waits for. */
+  plugin?: PluginStepView;
   slug: string;
   /** The author's name of the step, else the slug. */
   name: string;

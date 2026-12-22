@@ -8,7 +8,8 @@ import type { JSX } from "preact";
 import { confirmLinkText, type RichPart, richParts } from "./rich-text-model";
 
 export function RichText(props: {
-  value: Kept | undefined;
+  /** As kept: the tree is checked again here (a source may be older or newer than this window). */
+  value: Kept | { tree?: unknown; text: string } | undefined;
   /** The plugin whose text it is. */
   plugin: string;
   onKodelLink?: (href: string) => void;
