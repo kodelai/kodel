@@ -806,6 +806,13 @@ A plugin (`docs/plans/plugin_api_design.md` until the guide is written) runs so:
   opens from a `kodel://plugins/<id>/panels/<name>?…` link. Frames load when they come into sight (12 at most), on
   WebKit only when opened; one that floods its messages is unloaded; the person can turn pages off on a device. The
   desktop app shows no pages yet.
+- **A check that waits** answers `{ pending: true, retry_after_s?, waiting?, facts? }` ("too early"; `passed` beside it
+  is no answer): the engine asks again in `retry_after_s` (5 to 600 s; 5 when it is no positive number) until the
+  check's `wait_s` (45 minutes, at most 6 hours), and the agent's round is not spent. `ctx.check` gives the check
+  `started_at`, `waited_s`, `poll` and `previous_facts`, kept in the run's journal (`check_progress`: the first record
+  of a wait always, then one when what it waits for changed, at most once in 30 s), so a restart of the run's host goes
+  on from where it was; a new attempt or other params start it again. A wait whose records pass 1 MB stops and waits
+  for the person (never "green on old facts"); one past `wait_s` fails with what it waited for.
 - **The views lane.** A page of the plugin calls its own tools (`callTool`) in a process of the role `views`, in the
   node, never in the process that does a run's work: a hung or flooding view kills only its own lane. Only tools
   declared `read_only` and served by the plugin's own process (never a sidecar's); 15 s at most whatever the tool's

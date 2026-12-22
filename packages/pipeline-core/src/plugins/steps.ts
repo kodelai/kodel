@@ -40,10 +40,16 @@ export const PLUGIN_STEP_LIMITS = {
   checks: MANIFEST_V2_LIMITS.checks,
   /** A check of a plugin: seconds one run may take, by default and at most. */
   checkTimeoutS: { default: 120, max: 1_800 },
-  /** How long a check that asks to be asked again (`retry_after_s`) is waited for in all, by default (seconds). */
+  /** How long a check that answers "too early" (`pending`) is waited for in all, by default and at most (seconds). */
   checkWaitS: 2_700,
-  /** The longest `retry_after_s` taken as it is. */
+  checkWaitMaxS: 21_600,
+  /** `retry_after_s` of a `pending` answer: taken between these; 5 when it is no positive number. */
+  retryAfterMinS: 5,
   retryAfterMaxS: 600,
+  /** A `check_progress` record is written at most once in this long, unless it is the first of the wait. */
+  progressEveryS: 30,
+  /** The bytes of `check_progress` records one attempt's wait may take; past it the check waits for the person. */
+  progressBytes: 1024 * 1024,
   /** Errors of a check in a row before the run waits for the person. */
   errorsInARow: 3,
   /** A `command` check a step gives: seconds it may run, at most (as `ctx.run.exec`). */
@@ -443,6 +449,12 @@ export interface CheckAnswer {
   retry_after_s?: number;
   /** The verdict for the person, as the plugin gave it: narrow rich text the keeper checks. */
   summary?: unknown;
+  /** "Too early" (`{ pending: true }`): no verdict; ask again in `retry_after_s`. */
+  pending?: true;
+  /** What a pending check waits for, as the plugin gave it: narrow rich text the keeper checks. */
+  waiting?: unknown;
+  /** A `retry_after_s` that was no positive number: 5 s was taken (said in the node's log). */
+  retryFixed?: boolean;
   /** Fields this kodel does not know: passed over, named in the journal. */
   ignored: string[];
 }
@@ -455,12 +467,20 @@ export interface CheckAnswer {
 export function readCheckAnswer(plugin: string, raw: unknown): CheckAnswer {
   if (!isRecord(raw)) throw new PluginAnswerError(plugin, ["the check answered no object"]);
   const problems: string[] = [];
-  if (raw.passed !== true && raw.passed !== false) {
+  const pending = raw.pending === true;
+  if (raw.pending !== undefined && raw.pending !== true)
+    problems.push("pending is true or left out");
+  if (pending) {
+    // "Too early" has no verdict: one beside it is an answer that cannot be read.
+    if (raw.passed !== undefined)
+      problems.push("a pending answer has no passed: it is no verdict yet");
+  } else if (raw.passed !== true && raw.passed !== false) {
     problems.push(
-      `passed is ${JSON.stringify(raw.passed) ?? "missing"}: a check answers true or false`,
+      `passed is ${JSON.stringify(raw.passed) ?? "missing"}: a check answers true or false, or pending: true`,
     );
   }
-  const out: CheckAnswer = { passed: raw.passed === true, ignored: [] };
+  const out: CheckAnswer = { passed: raw.passed === true && !pending, ignored: [] };
+  if (pending) out.pending = true;
   if (raw.reason !== undefined) {
     if (typeof raw.reason !== "string") problems.push("reason is not text");
     else out.reason = raw.reason.slice(0, PLUGIN_STEP_LIMITS.reasonChars);
@@ -477,21 +497,25 @@ export function readCheckAnswer(plugin: string, raw: unknown): CheckAnswer {
       problems.push(`details are ${size} bytes; at most ${PLUGIN_STEP_LIMITS.detailsBytes}`);
     } else out.details = raw.details;
   }
-  if (raw.retry_after_s !== undefined) {
-    if (
-      typeof raw.retry_after_s === "number" &&
-      Number.isFinite(raw.retry_after_s) &&
-      raw.retry_after_s > 0
-    ) {
-      out.retry_after_s = Math.min(raw.retry_after_s, PLUGIN_STEP_LIMITS.retryAfterMaxS);
-    } else problems.push("retry_after_s is not a positive number of seconds");
+  if (pending) {
+    const r = raw.retry_after_s;
+    if (typeof r === "number" && Number.isFinite(r) && r > 0) {
+      out.retry_after_s = Math.min(
+        Math.max(r, PLUGIN_STEP_LIMITS.retryAfterMinS),
+        PLUGIN_STEP_LIMITS.retryAfterMaxS,
+      );
+    } else {
+      out.retry_after_s = PLUGIN_STEP_LIMITS.retryAfterMinS;
+      if (r !== undefined) out.retryFixed = true;
+    }
+    if (raw.waiting !== undefined) out.waiting = raw.waiting;
   }
   // The verdict for the person (narrow rich text): checked by the one who keeps it, with the plugin's links.
-  if (raw.summary !== undefined) out.summary = raw.summary;
-  for (const k of Object.keys(raw)) {
-    if (!["passed", "reason", "facts", "details", "retry_after_s", "summary"].includes(k))
-      out.ignored.push(k);
-  }
+  if (raw.summary !== undefined && !pending) out.summary = raw.summary;
+  const known = pending
+    ? ["pending", "retry_after_s", "waiting", "facts", "reason", "details"]
+    : ["passed", "reason", "facts", "details", "summary"];
+  for (const k of Object.keys(raw)) if (!known.includes(k)) out.ignored.push(k);
   if (problems.length > 0) throw new PluginAnswerError(plugin, problems);
   return out;
 }

@@ -21,16 +21,19 @@ import {
   KodelError,
   type Registry,
   type RunEvent,
+  stableJson,
 } from "@kodel-ai/pipeline-core";
 import {
   agentToolName,
   type CallEffects,
   checkParams,
+  checkWaitOf,
   emptyEffects,
   isAction,
   PLUGIN_STEP_LIMITS,
   PluginAnswerError,
   type PluginManifest,
+  paramsHashOf,
   pluginFactsText,
   pluginOfKind,
   pluginText,
@@ -372,9 +375,39 @@ export async function runPluginCheck(
       c.timeout_s ?? decl.timeout_s ?? PLUGIN_STEP_LIMITS.checkTimeoutS.default,
       PLUGIN_STEP_LIMITS.checkTimeoutS.max,
     ) * 1000;
-  const started = deps.now();
+  // The wait of the check (part 5): from the journal, so a restart of this host goes on from where it was; a new
+  // attempt or other params start it again.
+  const paramsHash = paramsHashOf(params);
+  const waitKey = {
+    node: c.node,
+    attempt: c.attempt,
+    plugin,
+    check: decl.name,
+    params_hash: paramsHash,
+  };
+  const kept = checkWaitOf(await deps.journal(), waitKey);
+  let startedAt = kept?.started_at;
+  let poll = kept?.poll ?? 0;
+  let previous = kept?.facts;
+  let lastWritten = kept?.at;
+  let progressBytes = kept?.bytes ?? 0;
+  let lastProgress: string | undefined;
+  const waitS = Math.min(
+    decl.wait_s ?? PLUGIN_STEP_LIMITS.checkWaitS,
+    PLUGIN_STEP_LIMITS.checkWaitMaxS,
+  );
+  const policy = linkPolicyOf(manifest, deps.steps.optionsOf?.(plugin));
   let errors = 0;
   for (;;) {
+    poll += 1;
+    const now = deps.now();
+    const check = {
+      started_at: startedAt ?? new Date(now).toISOString(),
+      waited_s:
+        startedAt === undefined ? 0 : Math.max(0, Math.round((now - Date.parse(startedAt)) / 1000)),
+      poll,
+      ...(previous === undefined ? {} : { previous_facts: previous }),
+    };
     const binding = await deps.binding(plugin, c.attempt);
     let answer: ReturnType<typeof readCheckAnswer>;
     try {
@@ -393,6 +426,7 @@ export async function runPluginCheck(
               tools: toolNamesOf(manifest, deps.engine),
               effects,
               onNotice,
+              ctx: { check },
             },
           ),
       );
@@ -419,14 +453,69 @@ export async function runPluginCheck(
       continue;
     }
     errors = 0;
-    const waited = (deps.now() - started) / 1000;
-    if (
-      !answer.passed &&
-      answer.retry_after_s !== undefined &&
-      waited + answer.retry_after_s <= PLUGIN_STEP_LIMITS.checkWaitS
-    ) {
-      await deps.sleep(answer.retry_after_s * 1000, c.signal);
-      continue;
+    if (answer.pending === true) {
+      // "Too early": the engine asks again; the facts of the answer are the step's, what it waits for is journaled.
+      const factsEvent = checkFactsEvent(answer.facts, {
+        node: c.node,
+        attempt: c.attempt,
+        plugin,
+        call: decl.name,
+      });
+      if (factsEvent !== undefined)
+        await (deps.notice ?? deps.note)(factsEvent).catch(() => undefined);
+      const waiting =
+        answer.waiting === undefined ? undefined : checkRich(answer.waiting, policy).rich;
+      const facts = factsEvent?.type === "plugin_facts" ? factsEvent.set : undefined;
+      startedAt ??= check.started_at;
+      const progress = stableJson({ waiting: waiting ?? null, facts: facts ?? null });
+      const at = deps.now();
+      const first = lastWritten === undefined;
+      const due = at - (lastWritten ?? 0) >= PLUGIN_STEP_LIMITS.progressEveryS * 1000;
+      if (first || (progress !== lastProgress && due)) {
+        const event: RunEvent = {
+          type: "check_progress",
+          node: c.node,
+          attempt: c.attempt,
+          plugin,
+          check: decl.name,
+          params_hash: paramsHash,
+          poll,
+          started_at: startedAt,
+          ...(waiting === undefined ? {} : { waiting }),
+          ...(facts === undefined ? {} : { facts }),
+        };
+        progressBytes += new TextEncoder().encode(JSON.stringify(event)).length;
+        if (progressBytes > PLUGIN_STEP_LIMITS.progressBytes) {
+          // Never green on old facts: the check waits for the person (`check progress budget`).
+          return {
+            error: `the check ${c.kind} waited past its check progress budget (${PLUGIN_STEP_LIMITS.progressBytes / 1024 / 1024} MB of records on this attempt)`,
+          };
+        }
+        await deps.note(event);
+        lastWritten = at;
+        lastProgress = progress;
+      }
+      if (facts !== undefined) previous = facts;
+      const waited = (at - Date.parse(startedAt)) / 1000;
+      const retry = answer.retry_after_s ?? PLUGIN_STEP_LIMITS.retryAfterMinS;
+      if (waited + retry <= waitS) {
+        await deps.sleep(retry * 1000, c.signal);
+        continue;
+      }
+      await deps.note({
+        type: "plugin_check",
+        node: c.node,
+        attempt: c.attempt,
+        plugin,
+        kind: c.kind,
+        passed: false,
+        reason: `still waiting after ${Math.round(waited)} s`,
+        ...(c.round === undefined ? {} : { round: c.round }),
+      });
+      return {
+        passed: false,
+        reason: `the check ${c.kind} still waited after ${Math.round(waited)} s${waiting === undefined ? "" : `: ${waiting.text}`}`,
+      };
     }
     // The facts of the answer are the step's facts by key (part 4); its summary is checked narrow rich text.
     const factsEvent = checkFactsEvent(answer.facts, {
@@ -456,10 +545,7 @@ export async function runPluginCheck(
       ...(c.round === undefined ? {} : { round: c.round }),
     });
     if (answer.passed) return { passed: true };
-    const reason =
-      answer.retry_after_s !== undefined
-        ? `${answer.reason ?? "the check did not pass"} (still not passing after ${Math.round(waited)} s of waiting)`
-        : (answer.reason ?? "the check did not pass");
+    const reason = answer.reason ?? "the check did not pass";
     return {
       passed: false,
       reason,

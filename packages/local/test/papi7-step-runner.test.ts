@@ -266,7 +266,7 @@ describe("papi7 checks of a plugin on a step", () => {
   test("papi7_retry_after_is_waited_by_the_node_and_spends_no_round", async () => {
     const h = harness(
       stepWith((_p, n) =>
-        n < 3 ? { passed: false, reason: "CI running", retry_after_s: 30 } : { passed: true },
+        n < 3 ? { pending: true, waiting: "CI running", retry_after_s: 30 } : { passed: true },
       ),
     );
     expect(await runStepChecks(h.deps, { ...at, visitAttempts: [1], signal })).toEqual({
@@ -274,6 +274,8 @@ describe("papi7 checks of a plugin on a step", () => {
     });
     expect(h.slept).toEqual([30_000, 30_000]);
     expect(h.journal.filter((r) => r.event === "plugin_check")).toHaveLength(1);
+    // The first record of the wait is always written; the second asked nothing new within 30 s.
+    expect(h.journal.filter((r) => r.event === "check_progress").map((r) => r.poll)).toEqual([1]);
   });
 
   test("papi7_a_check_that_failed_its_max_rounds_asks_the_person", async () => {
@@ -515,5 +517,103 @@ describe("an error of a step's hooks binds nothing", () => {
     expect(await check()).toEqual({ broken: expect.stringMatching(/cannot go on:[\s\S]*Node 26/) });
     refuse = false;
     expect(await check()).not.toHaveProperty("broken");
+  });
+});
+
+/** TASK-RDET part 5: the engine's scheduler of a check that answers "too early", and `ctx.check` from the journal. */
+describe("rdet the scheduler of pending checks", () => {
+  const stepWith = (
+    check: (params: Record<string, unknown>, n: number, c: PluginStepCall) => unknown,
+  ): Handler =>
+    (() => {
+      let n = 0;
+      return (method: string, params: Record<string, unknown>, c: PluginStepCall) => {
+        if (method === "steps.prompt") return { none: true };
+        if (method === "steps.checks")
+          return { value: [{ kind: "analyzer.clean", max_rounds: 2 }] };
+        if (method === "steps.onFail") return { none: true };
+        if (method === "checks.run") return check(params, ++n, c);
+        throw new Error(method);
+      };
+    })();
+
+  test("rdet_ctx_check_counts_polls_keeps_previous_facts_and_survives_a_restart", async () => {
+    const seen: unknown[] = [];
+    const h = harness(
+      stepWith((_p, n, c) => {
+        seen.push(c.ctx?.check);
+        return n < 3
+          ? { pending: true, retry_after_s: 40, waiting: "CI 1/3", facts: { ci: { done: n } } }
+          : { passed: true };
+      }),
+    );
+    expect(await runStepChecks(h.deps, { ...at, visitAttempts: [1], signal })).toEqual({
+      passed: true,
+    });
+    const checks = seen as { poll: number; waited_s: number; previous_facts?: unknown }[];
+    expect(checks.map((x) => x.poll)).toEqual([1, 2, 3]);
+    expect(checks.map((x) => x.waited_s)).toEqual([0, 40, 80]);
+    expect(checks[2]?.previous_facts).toEqual({ ci: { done: 2 } });
+    // Each wait past 30 s with new facts left a record; a host that starts again goes on from the last.
+    const progress = h.journal.filter((r) => r.event === "check_progress");
+    expect(progress.map((r) => r.poll)).toEqual([1, 2]);
+    const again: unknown[] = [];
+    const h2 = harness(
+      stepWith((_p, _n, c) => {
+        again.push(c.ctx?.check);
+        return { passed: true };
+      }),
+    );
+    h2.journal.push(...progress);
+    await runStepChecks(h2.deps, { ...at, visitAttempts: [1], signal });
+    expect(again[0]).toMatchObject({
+      poll: 3,
+      started_at: progress[0]?.started_at,
+      previous_facts: { ci: { done: 2 } },
+    });
+  });
+
+  test("rdet_pending_with_passed_is_no_answer_and_a_bad_retry_is_five_seconds", async () => {
+    const h = harness(
+      stepWith((_p, n) => (n === 1 ? { pending: true, passed: true } : { passed: true })),
+    );
+    await runStepChecks(h.deps, { ...at, visitAttempts: [1], signal });
+    expect(
+      h.journal.some((r) => r.event === "plugin_check" && String(r.error).includes("no passed")),
+    ).toBe(true);
+    for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, "10"]) {
+      const b = harness(
+        stepWith((_p, n) => (n === 1 ? { pending: true, retry_after_s: bad } : { passed: true })),
+      );
+      await runStepChecks(b.deps, { ...at, visitAttempts: [1], signal });
+      expect(b.slept[0]).toBe(5_000);
+    }
+    const big = harness(
+      stepWith((_p, n) => (n === 1 ? { pending: true, retry_after_s: 1e9 } : { passed: true })),
+    );
+    await runStepChecks(big.deps, { ...at, visitAttempts: [1], signal });
+    expect(big.slept[0]).toBe(600_000);
+  });
+
+  test("rdet_a_check_pending_past_its_wait_fails_with_what_it_waited_for", async () => {
+    const h = harness(stepWith(() => ({ pending: true, retry_after_s: 600, waiting: "CI 7/10" })));
+    const out = await runStepChecks(h.deps, { ...at, visitAttempts: [1], signal });
+    expect(out).toMatchObject({ passed: false });
+    // 45 minutes by default: the last ask came no later than that.
+    expect(h.slept.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(2_700_000);
+    expect(JSON.stringify(out)).toContain("CI 7/10");
+  });
+
+  test("rdet_a_spent_progress_budget_waits_for_the_person_never_green_on_old_facts", async () => {
+    let n = 0;
+    const h = harness(
+      stepWith(() => ({
+        pending: true,
+        retry_after_s: 31,
+        facts: { log: "x".repeat(15_000) + String(++n) },
+      })),
+    );
+    const out = await runStepChecks(h.deps, { ...at, visitAttempts: [1], signal });
+    expect(out).toEqual({ broken: expect.stringMatching(/check progress budget/) });
   });
 });

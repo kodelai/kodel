@@ -161,7 +161,11 @@ export interface CheckOutcome {
   reason?: string;
   facts?: unknown;
   details?: unknown;
+  /** "Too early": Kodel asks again in `retry_after_s` (5 to 600 s). */
+  pending?: true;
   retry_after_s?: number;
+  waiting?: unknown;
+  summary?: unknown;
   /** Fields Kodel does not read: passed over. */
   ignored: string[];
   /** What makes the answer not count: it is not an object, `facts` too large, ... */
@@ -1180,9 +1184,19 @@ export function readCheckResult(raw: unknown): CheckOutcome {
   if (!isRecord(raw)) {
     return { passed: false, ignored: [], problems: ["the check answered no object"], raw };
   }
-  const out: CheckOutcome = { passed: raw.passed === true, ignored: [], problems, raw };
-  if (raw.passed !== true && raw.passed !== false)
-    problems.push(`passed is ${JSON.stringify(raw.passed)}: only true passes`);
+  const pending = raw.pending === true;
+  const out: CheckOutcome = { passed: raw.passed === true && !pending, ignored: [], problems, raw };
+  if (pending) {
+    out.pending = true;
+    if (raw.passed !== undefined)
+      problems.push("a pending answer has no passed: it is no verdict yet");
+    const r = raw.retry_after_s;
+    out.retry_after_s =
+      typeof r === "number" && Number.isFinite(r) && r > 0 ? Math.min(Math.max(r, 5), 600) : 5;
+    if (raw.waiting !== undefined) out.waiting = raw.waiting;
+  } else if (raw.passed !== true && raw.passed !== false) {
+    problems.push(`passed is ${JSON.stringify(raw.passed)}: only true passes, or pending: true`);
+  }
   if (raw.reason !== undefined) {
     if (typeof raw.reason === "string") out.reason = raw.reason;
     else problems.push("reason is not text");
@@ -1195,13 +1209,11 @@ export function readCheckResult(raw: unknown): CheckOutcome {
     } else out.facts = raw.facts;
   }
   if (raw.details !== undefined) out.details = raw.details;
-  if (raw.retry_after_s !== undefined) {
-    if (typeof raw.retry_after_s === "number" && raw.retry_after_s > 0)
-      out.retry_after_s = raw.retry_after_s;
-    else problems.push("retry_after_s is not a positive number");
-  }
-  for (const k of Object.keys(raw))
-    if (!["passed", "reason", "facts", "details", "retry_after_s"].includes(k)) out.ignored.push(k);
+  if (raw.summary !== undefined && !pending) out.summary = raw.summary;
+  const known = pending
+    ? ["pending", "retry_after_s", "waiting", "facts", "reason", "details"]
+    : ["passed", "reason", "facts", "details", "summary"];
+  for (const k of Object.keys(raw)) if (!known.includes(k)) out.ignored.push(k);
   return out;
 }
 

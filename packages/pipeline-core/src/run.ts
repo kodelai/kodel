@@ -1772,6 +1772,8 @@ export type RunEvent =
       attempt: number;
       plugin: string;
       check: string;
+      /** The check's params, hashed: a change of them starts the wait again. */
+      params_hash: string;
       poll: number;
       started_at: string;
       waiting?: RichText;
@@ -4487,6 +4489,8 @@ class Machine {
       typeof event.plugin !== "string" ||
       !PLUGIN_NAME.test(event.plugin) ||
       typeof event.check !== "string" ||
+      typeof event.params_hash !== "string" ||
+      !/^[0-9a-f]{8,64}$/.test(event.params_hash) ||
       !Number.isInteger(event.poll) ||
       event.poll < 1 ||
       typeof event.started_at !== "string"
@@ -4499,6 +4503,7 @@ class Machine {
       attempt: event.attempt,
       plugin: event.plugin,
       check: event.check.slice(0, 128),
+      params_hash: event.params_hash,
       poll: event.poll,
       started_at: event.started_at.slice(0, 40),
       ...richField("waiting", event.waiting, event.plugin),

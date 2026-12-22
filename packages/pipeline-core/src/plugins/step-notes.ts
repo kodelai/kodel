@@ -147,3 +147,54 @@ export function pluginNotesSpent(
     ...(used("step_facts") >= PLUGIN_NOTE_BUDGET.facts ? ["facts" as const] : []),
   ];
 }
+
+/** A short stable hash of a check's params (FNV-1a, 64 bits): a change of them starts its wait again. */
+export function paramsHashOf(params: unknown): string {
+  let h = 0xcbf29ce484222325n;
+  for (const ch of new TextEncoder().encode(stableJson(params ?? {}))) {
+    h ^= BigInt(ch);
+    h = (h * 0x100000001b3n) & 0xffffffffffffffffn;
+  }
+  return h.toString(16).padStart(16, "0");
+}
+
+/** A check's memory between its asks (`ctx.check`), as the journal keeps it, or undefined before its first wait. */
+export interface CheckWait {
+  started_at: string;
+  /** The poll of the last record written. */
+  poll: number;
+  /** The facts of the last record written. */
+  facts?: Record<string, unknown>;
+  /** The bytes its records take. */
+  bytes: number;
+  /** When the last record was written (ms). */
+  at: number;
+}
+
+/**
+ * The wait of a check on an attempt, from its `check_progress` records: it starts again on a new attempt and when its
+ * params change (a new round is a new attempt).
+ */
+export function checkWaitOf(
+  journal: readonly JournalRecord[],
+  c: { node: string; attempt: number; plugin: string; check: string; params_hash: string },
+): CheckWait | undefined {
+  let wait: CheckWait | undefined;
+  for (const r of journal) {
+    if (r.event !== "check_progress" || r.node !== c.node || r.attempt !== c.attempt) continue;
+    if (r.plugin !== c.plugin || r.check !== c.check || r.params_hash !== c.params_hash) continue;
+    if (typeof r.started_at !== "string" || typeof r.poll !== "number") continue;
+    wait = {
+      started_at: wait?.started_at ?? r.started_at,
+      poll: r.poll,
+      ...(typeof r.facts === "object" && r.facts !== null
+        ? { facts: r.facts as Record<string, unknown> }
+        : wait?.facts === undefined
+          ? {}
+          : { facts: wait.facts }),
+      bytes: (wait?.bytes ?? 0) + size(r),
+      at: r.ts,
+    };
+  }
+  return wait;
+}
