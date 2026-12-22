@@ -795,6 +795,16 @@ A plugin (`docs/plans/plugin_api_design.md` until the guide is written) runs so:
   and `_` without `PLUGIN_`; a plain `Error` is `PLUGIN_FAILED`. The codes of the environment (`ENV_AUTH_EXPIRED`,
   `ENV_NO_ACCESS`, `ENV_UNAVAILABLE`, `ENV_REJECTED`, `ENV_NOT_FOUND`, `ENV_RATE_LIMITED`) say that the step cannot go on
   without the person; another code starting with `ENV_` reaches Kodel as `PLUGIN_FAILED`.
+- **The views lane.** A page of the plugin calls its own tools (`callTool`) in a process of the role `views`, in the
+  node, never in the process that does a run's work: a hung or flooding view kills only its own lane. Only tools
+  declared `read_only` and served by the plugin's own process (never a sidecar's); 15 s at most whatever the tool's
+  `timeout_s`; 4 calls at once per plugin and project, 20 a second per plugin, 5 a second per frame; the answer is
+  `{ data }` (`host.tools.result({ data })`, else the JSON of its text), at most 64 KB once redacted, or
+  `{ code, message }`. A read only call may not change the working copy; a tool that wrote, pushed or sent a request
+  that changes (`POST`, `PUT`, `PATCH`, `DELETE`) when a view called it is turned off for views until the person
+  trusts the plugin again (kept under `plugins/read-only-violations/` of the state base). `read_only` stays a promise
+  the person accepts at trust: a `GET` that changes something cannot be told apart. The lane has its own
+  `storageDir` (`…/views`).
 - **Texts in the window** (a step's status, a tool's row, a check's `summary` and `waiting`) are narrow rich text:
   `html` from `@kodel-ai/plugin-api` builds a tree from a line of HTML — `<b>`, `<i>`, `<code>`, `<a href>` and
   `<span class="k-badge k-badge--ok|bad|wait|run|off">`, `k-muted`, `k-mono`; everything else is taken out, a value in

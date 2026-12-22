@@ -790,6 +790,43 @@ function hostOf(
   });
 }
 
+/**
+ * `refresh.run { call, ctx }`: every `host.refresh` whose facts the step has (`ctx.facts`), one after the other; the
+ * answer is `{ facts }`, what they returned merged (a fact of this plugin's only), or `{ facts: null }` when each said
+ * "do not ask again until the screen is opened again". Only the views process has any.
+ */
+async function callRefresh(id: number, params: unknown): Promise<void> {
+  const p = (params ?? {}) as Record<string, unknown>;
+  const controller = new AbortController();
+  calls.set(id, controller);
+  try {
+    const call = String(p.call ?? "");
+    const ctx = contextOf(call, p.ctx, controller.signal) as { facts: Record<string, unknown> };
+    const have = Object.keys(ctx.facts);
+    let merged: Record<string, unknown> | null = null;
+    let any = false;
+    for (const r of refreshes) {
+      if (!r.facts.some((f) => have.includes(f))) continue;
+      any = true;
+      const out = await currentCall.run({ call }, () => r.fn(ctx));
+      if (out !== null && typeof out === "object" && !Array.isArray(out)) {
+        merged = { ...(merged ?? {}), ...(out as Record<string, unknown>) };
+      }
+    }
+    send({
+      id,
+      result: {
+        facts: any ? merged : null,
+        every_s: Math.min(...refreshes.map((r) => r.every_s), 3600),
+      },
+    });
+  } catch (e) {
+    pluginFailure(id, e);
+  } finally {
+    calls.delete(id);
+  }
+}
+
 async function call(id: number, method: string, params: unknown): Promise<void> {
   if (!initialized) return failure(id, -32600, new Error("not initialized"));
   if (method === "tools.call") return callTool(id, params);
@@ -797,6 +834,7 @@ async function call(id: number, method: string, params: unknown): Promise<void> 
   if (method.startsWith("steps.")) return callStepHook(id, method, params);
   if (method === "tools.dynamic.list") return listDynamic(id, params);
   if (method === "tools.dynamic.call") return callTool(id, params, dynamicCalls);
+  if (method === "refresh.run") return callRefresh(id, params);
   const fn = method.startsWith("tasks.")
     ? tasks.get(method.slice("tasks.".length))
     : method.startsWith("code.")

@@ -25,6 +25,7 @@
  *
  * Nothing here runs plugin code; `prepare` says what may run and from where.
  */
+
 import { createHash, randomBytes } from "node:crypto";
 import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -65,6 +66,7 @@ import { preparedVersion, versionDir } from "./dev";
 import { forgetOldTrust, InstalledPlugins } from "./installed-store";
 import { recordCode, recordConfigHash, recordStamp } from "./record-code";
 import { copyTree, hashTree, type InspectedPlugin, inspectPlugin } from "./tree";
+import { ReadOnlyViolations } from "./views-lane";
 
 const sha256 = (data: string): string => createHash("sha256").update(data).digest("hex");
 
@@ -421,7 +423,14 @@ export class PluginStore {
    * Record a person's trust of exactly what `inspect` showed. `shown` are the hashes the person saw:
    * when the plugin changed in between, nothing is recorded. Writes the verified copy first.
    */
-  async trust(
+  async trust(...args: Parameters<PluginStore["trustOnce"]>): Promise<TrustRecord> {
+    const record = await this.trustOnce(...args);
+    // Trust given again lifts what the views lane marked: the person saw the plugin anew (TASK-RDET part 2).
+    await new ReadOnlyViolations(this.base).clear(args[1]).catch(() => undefined);
+    return record;
+  }
+
+  private async trustOnce(
     project: string,
     id: string,
     entry: PluginEntry,
