@@ -1266,6 +1266,12 @@ const serveStartBody = z
   })
   .strict();
 
+/** The names of a place's address: a plugin's id, a place, an entry's name; never a path. */
+const placeParams = (p: Record<string, string | undefined>): boolean =>
+  /^[a-z][a-z0-9-]{1,30}$/.test(p.plugin ?? "") &&
+  /^(step_cards|run_sections|panels)$/.test(p.place ?? "") &&
+  /^[a-z](?:[a-z0-9]|_(?!_)){0,31}$/.test(p.name ?? "");
+
 /** A page's call: a tool of its plugin, its arguments (at most 64 KB), the frame and the step it shows. */
 const placeCallBody = z
   .object({
@@ -2061,6 +2067,7 @@ function projectRoutes(
         return json(200, { ok: true, places: redactAll(places, redact) });
       }
       case "GET /v1/projects/{id}/runs/{run}/places/{plugin}/{place}/{name}": {
+        if (!placeParams(params)) return fail(404, "not_found", "The run shows no such page.");
         const page =
           api.placePage === undefined
             ? undefined
@@ -2075,6 +2082,7 @@ function projectRoutes(
         return json(200, { ok: true, page });
       }
       case "GET /v1/projects/{id}/runs/{run}/places/{plugin}/{place}/{name}/data": {
+        if (!placeParams(params)) return fail(404, "not_found", "The run shows no such place.");
         const step = request.query.get("step") ?? undefined;
         const data =
           api.placeData === undefined
@@ -2090,6 +2098,9 @@ function projectRoutes(
         return json(200, { ok: true, data: redactAll(data, redact) });
       }
       case "POST /v1/projects/{id}/runs/{run}/places/{plugin}/call": {
+        // A plugin's id only: a name that is a path never reaches the plugins.
+        if (!/^[a-z][a-z0-9-]{1,30}$/.test(params.plugin ?? ""))
+          return fail(404, "not_found", "No such plugin.");
         if (api.placeCall === undefined)
           return fail(403, "read_only", "Plugin pages cannot call here.");
         const body = parse(placeCallBody, request.body);
