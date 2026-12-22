@@ -146,9 +146,9 @@ describe("ghpol doctor", () => {
     const place = await pluginPlace(root, env);
     await addPluginSource(place, { folder: dir, prefix: "JR" });
     const report = await pluginDoctor(place, { env, verify: async () => [] });
-    const node = report.plugins[0]?.problems.find((p) => p.message.includes("Node 25"));
+    const node = report.plugins[0]?.problems.find((p) => p.message.includes("Node 26"));
     expect(node?.kind).toBe("broken");
-    expect(node?.message).toContain("install Node 25+");
+    expect(node?.message).toContain("install Node 26 LTS");
   });
 
   test("ghpol_doctor_names_untrusted_secrets_and_sign_in", async () => {

@@ -1,10 +1,10 @@
 /**
- * The runtime of plugin api 2 (part 3) with a real Node 25+ under `--permission`: what the process cannot do, what
+ * The runtime of plugin api 2 (part 3) with a real Node 26 LTS under `--permission`: what the process cannot do, what
  * `host` and `ctx` give it, the form of its errors, the call ids the node issues, the limits, and the pool (one
  * process per plugin and project, a restart that loses no call).
  *
- * Node 25 is `KODEL_TEST_NODE25`, else `node` on PATH when it is 25 or later; without one these tests print why and
- * pass without running (`KODEL_REQUIRE_NODE25=1` makes that a failure).
+ * Node 26 is `KODEL_TEST_NODE26`, else `node` on PATH when it is 26 or later; without one these tests print why and
+ * pass without running (`KODEL_REQUIRE_NODE26=1` makes that a failure).
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
@@ -27,20 +27,26 @@ import {
 import { DiskSandbox, detectDiskBackend, noneSandbox } from "../src/sandbox";
 import { HOST_SCRIPT } from "./helpers/plugins";
 
-function node25(): NodeInfo | undefined {
-  const path = process.env.KODEL_TEST_NODE25 || "node";
+function node26(): NodeInfo | undefined {
   try {
-    const version = execFileSync(path, ["--version"], { encoding: "utf8" }).trim();
-    return Number(/^v(\d+)/.exec(version)?.[1] ?? 0) >= 25 ? { path, version } : undefined;
+    // Its absolute path, as kodel's own `process.execPath` is: the sandbox test opens the folder it is in.
+    const [path = "", version = ""] = execFileSync(
+      process.env.KODEL_TEST_NODE26 || "node",
+      ["-p", "process.execPath + '\\n' + process.version"],
+      { encoding: "utf8" },
+    )
+      .trim()
+      .split("\n");
+    return Number(/^v(\d+)/.exec(version)?.[1] ?? 0) >= 26 ? { path, version } : undefined;
   } catch {
     return undefined;
   }
 }
 
-const NODE = node25();
+const NODE = node26();
 if (NODE === undefined) {
-  const why = "no Node 25+ (set KODEL_TEST_NODE25): the api 2 runtime tests did not run";
-  if (process.env.KODEL_REQUIRE_NODE25 === "1") throw new Error(why);
+  const why = "no Node 26 LTS (set KODEL_TEST_NODE26): the api 2 runtime tests did not run";
+  if (process.env.KODEL_REQUIRE_NODE26 === "1") throw new Error(why);
   console.log(`skipped: ${why}`);
 }
 const it = NODE === undefined ? test.skip : test;
@@ -218,7 +224,7 @@ const tool = async (
 
 describe("plugin api 2: the runtime", () => {
   test("papi3_old_node_is_refused_with_what_to_install", () => {
-    // the node on PATH: refused for api 2 with what to install when it is older than 25, taken when it is not
+    // the node on PATH: refused for api 2 with what to install when it is older than 26, taken when it is not
     let found: NodeInfo | undefined;
     let error: KodelError | undefined;
     try {
@@ -227,14 +233,14 @@ describe("plugin api 2: the runtime", () => {
       error = e as KodelError;
     }
     if (found !== undefined)
-      expect(Number(/^v(\d+)/.exec(found.version)?.[1])).toBeGreaterThanOrEqual(25);
+      expect(Number(/^v(\d+)/.exec(found.version)?.[1])).toBeGreaterThanOrEqual(26);
     else {
       expect(error?.code).toBe("PLUGIN_FAILED");
-      expect(error?.message).toMatch(/Node 25 or later|cannot be started/);
+      expect(error?.message).toMatch(/install Node 26 LTS/);
     }
   });
 
-  test("papi3_api_2_starts_only_on_node_25_and_in_a_sandbox", async () => {
+  test("papi3_api_2_starts_only_on_node_26_and_in_a_sandbox", async () => {
     const dir = pluginDir();
     const p = new PluginProcess({
       plugin: "w",
@@ -250,7 +256,8 @@ describe("plugin api 2: the runtime", () => {
       sandbox: noneSandbox,
     });
     const old = await p.start().catch((e: KodelError) => e);
-    expect((old as KodelError).message).toContain("need Node 25 or later");
+    expect((old as KodelError).message).toContain("need Node 26 LTS or later");
+    expect((old as KodelError).message).toContain("install Node 26 LTS");
     const bare = new PluginProcess({
       plugin: "w",
       api: 2,
@@ -261,13 +268,13 @@ describe("plugin api 2: the runtime", () => {
       env: {},
       options: {},
       surfaces: ["tools"],
-      node: { path: "node", version: "v25.9.0" },
+      node: { path: "node", version: "v26.15.0" },
     });
     const unboxed = await bare.start().catch((e: KodelError) => e);
     expect((unboxed as KodelError).message).toContain("runs only in the node's sandbox");
   });
 
-  it("papi3_node_25_closes_every_way_out_but_the_node", async () => {
+  it("papi3_node_26_closes_every_way_out_but_the_node", async () => {
     const p = make();
     await p.start();
     const out = await tool(p, "probe");
@@ -459,7 +466,12 @@ const disk = detectDiskBackend();
 
 describe("plugin api 2: in the node's sandbox", () => {
   const boxed = NODE !== undefined && disk.ok ? test : test.skip;
-  if (!disk.ok) console.log(`skipped: the disk sandbox does not work here: ${disk.reason}`);
+  if (!disk.ok) {
+    const why = `the disk sandbox does not work here: ${disk.reason}`;
+    // The `sandbox` job of CI runs these on the real backends: there a skip is a failure.
+    if (process.env.KODEL_REQUIRE_SANDBOX === "1") throw new Error(why);
+    console.log(`skipped: ${why}`);
+  }
   boxed("papi3_the_process_runs_in_the_node_sandbox_in_an_area_of_its_own", async () => {
     const top = mkdtempSync(join(tmpdir(), "kodel-papi3-box-"));
     dirs.push(top);
@@ -499,8 +511,8 @@ describe("plugin api 2: in the node's sandbox", () => {
   });
 });
 
-describe("plugin api 1 on Node 25: the fix of its network", () => {
-  it("papi3_api_1_fetch_goes_through_the_node_on_node_25", async () => {
+describe("plugin api 1 on Node 26: the fix of its network", () => {
+  it("papi3_api_1_fetch_goes_through_the_node_on_node_26", async () => {
     const dir = pluginDir(`
       export default { setup(host) {
         host.tools.handle("get", async ({ url }) => {

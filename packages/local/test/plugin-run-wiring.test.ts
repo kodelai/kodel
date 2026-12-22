@@ -314,7 +314,7 @@ describe("papi6 a plugin's tool on a run's step gets its run", () => {
     const inspected = await inspectToolsPlugin("lint", entry.transport, stateBase);
     const bindings = new RunBindings();
     const seen: { opts: Parameters<PluginProcess["call"]>[2]; read?: unknown }[] = [];
-    // The pool's process is never started here (api 2 needs Node 25): a stand-in takes the call, and answers it by
+    // The pool's process is never started here (api 2 needs Node 26): a stand-in takes the call, and answers it by
     // calling the node's `host.run.read` as the process would, with the call's binding.
     const pool = {
       use: async <T>(

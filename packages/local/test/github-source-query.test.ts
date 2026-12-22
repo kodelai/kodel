@@ -21,7 +21,7 @@ import { BUNDLED_GITHUB_ENTRY, PluginStore, pluginTracker, serveTasksOf } from "
 import { ensureProjectIdentity } from "../src/project-identity";
 import { ProjectSecrets } from "../src/project-secrets";
 import { type FakeGitHub, setIssueField, startFakeGitHub } from "./helpers/fake-github";
-import { describe25 } from "./helpers/node25";
+import { describe26 } from "./helpers/node26";
 import { HOST_SCRIPT } from "./helpers/plugins";
 
 const PROJECT = "projects/ghq";
@@ -116,7 +116,7 @@ async function failure(work: Promise<unknown>): Promise<KodelError> {
   throw new Error("did not fail");
 }
 
-describe25("the GitHub source's selection", () => {
+describe26("the GitHub source's selection", () => {
   test("nxkz_github_query_fields_list_issue_and_org_fields", async () => {
     fake.reset();
     const t = await tracker();
