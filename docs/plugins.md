@@ -795,6 +795,15 @@ A plugin (`docs/plans/plugin_api_design.md` until the guide is written) runs so:
   and `_` without `PLUGIN_`; a plain `Error` is `PLUGIN_FAILED`. The codes of the environment (`ENV_AUTH_EXPIRED`,
   `ENV_NO_ACCESS`, `ENV_UNAVAILABLE`, `ENV_REJECTED`, `ENV_NOT_FOUND`, `ENV_RATE_LIMITED`) say that the step cannot go on
   without the person; another code starting with `ENV_` reaches Kodel as `PLUGIN_FAILED`.
+- **Texts in the window** (a step's status, a tool's row, a check's `summary` and `waiting`) are narrow rich text:
+  `html` from `@kodel-ai/plugin-api` builds a tree from a line of HTML — `<b>`, `<i>`, `<code>`, `<a href>` and
+  `<span class="k-badge k-badge--ok|bad|wait|run|off">`, `k-muted`, `k-mono`; everything else is taken out, a value in
+  text is text (never markup), a value in `href` must be the whole address. The node checks the tree again
+  (`pipeline-core/src/rich-text.ts`): no control, bidi or invisible signs, 300 graphemes, 8 links, 4 KB of tree,
+  https links only to `permissions.links`, `kodel://` only to `changes`, `files/<path>`, `checks/<id>`, `steps/<slug>`
+  and the plugin's own `plugins/<id>/panels/<name>`. Secrets are redacted on the plain text; if that changes it, only
+  the text is kept. The window draws the tree with its own elements and asks the person before it opens a page
+  outside; terminals and agents get the text.
 - **The manifest's places**: `step_cards`, `run_sections` and `panels` are lists of `{ name, title?, when?, html, kit }`
   (a page of the plugin, in a frame) or `{ name, title?, when?, builtin }` (a component of Kodel fed with the plugin's
   data: `pull_request`, `live_screen`). `name` is unique within its list, 16 entries in all; `when` filters by

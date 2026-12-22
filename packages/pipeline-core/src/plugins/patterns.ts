@@ -14,6 +14,8 @@
  */
 
 /** The signs a pattern may not hold yet: each may get a meaning later without a new plugin api. */
+import { checkHttpsLink } from "../rich-text";
+
 export const RESERVED_PATTERN_SIGNS = ["!", "?", "[", "]", "{", "}", "\\"] as const;
 
 export const PERMISSION_LIMITS = { network: 20, read: 50, write: 50, exec: 50, links: 20 } as const;
@@ -367,6 +369,8 @@ export interface PermissionRequest {
   /** argv, or one line split as a shell splits words, without a shell. */
   exec?: string | readonly string[] | { command: string | readonly string[]; repo?: string };
   push?: true | { workflows?: boolean };
+  /** An https address a link of the plugin's text or `openLink` would lead to. */
+  links?: string;
 }
 
 export interface PermissionDecision {
@@ -571,6 +575,18 @@ export function checkPermission(
     decisions.push(checkPathRequest("write", p.write, request.write));
   if (request.exec !== undefined) decisions.push(checkExecRequest(p.exec, request.exec));
   if (request.push !== undefined) decisions.push(checkPushRequest(p.push, request.push));
+  if (request.links !== undefined) {
+    const r = checkHttpsLink(request.links, {
+      plugin: "",
+      ...(p.links === undefined ? {} : { links: p.links }),
+      ...(context.options === undefined ? {} : { options: context.options }),
+    });
+    decisions.push(
+      "problem" in r
+        ? { kind: "links", allowed: false, reason: `links ${request.links}: ${r.problem}` }
+        : { kind: "links", allowed: true, reason: `links ${r.href}: by permissions.links` },
+    );
+  }
   if (decisions.length === 0) {
     return { allowed: false, reason: "the request asks for nothing", decisions };
   }

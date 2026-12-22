@@ -13,6 +13,7 @@ export {
   type PluginErrorShape,
   pluginErrorCodeProblem,
 } from "./errors";
+export { escape, html } from "./html";
 export { TOOL_ICONS } from "./icons";
 export { AGENT_STEP, TOOL_RESULT } from "./markers";
 export {

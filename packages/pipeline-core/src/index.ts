@@ -52,6 +52,7 @@ export * from "./registry";
 export * from "./render";
 export * from "./report";
 export * from "./result";
+export * from "./rich-text";
 export * from "./roles";
 export * from "./run";
 export * from "./run-id";
