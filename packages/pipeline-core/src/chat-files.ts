@@ -135,6 +135,7 @@ export const attachedLine = (names: readonly string[]): string =>
 /**
  * What claude takes of one image: its API refuses an image over 5 MB as base64 (about 3.75 MB of bytes) and
  * scales one larger than about 1568 px on the longer side itself, so 2000 px and 3.5 MB keep it clear of both.
- * It is the one engine that takes a person's files for now (STEP-2 of `docs/attachments.md`).
+ * Its limits are the strictest of the three engines that take a person's files (codex and opencode pass an image on
+ * to an API that takes more), so the window fits every image to them.
  */
 export const CLAUDE_IMAGE_FIT = { maxSide: 2000, maxBytes: 3.5 * 1024 * 1024 } as const;

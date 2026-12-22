@@ -118,7 +118,7 @@ describe("files with a message to a session by hand", () => {
 
   test("attachments_refused_when_record_or_live_holder_lacks_support", async () => {
     // an engine that takes no files: the upload is refused and the send too
-    const { sessions } = live("codex");
+    const { sessions } = live("gemini");
     const refused = await sessions.attach("p1").upload(WID, "a.png", bytes(PNG), {});
     expect(refused).toMatchObject({ ok: false, code: "unsupported" });
     expect(await sessions.send(WID, "x", { project: "p1", ids: ["a".repeat(32)] })).toMatchObject({
@@ -160,7 +160,11 @@ describe("files with a message to a session by hand", () => {
     // the view says what the chat may offer
     const views = await live().sessions.list();
     expect(views[0]?.attachments).toBe(true);
-    expect((await live("codex").sessions.list())[0]?.attachments).toBeUndefined();
+    // claude, codex and opencode take files; any other engine does not
+    for (const engine of ["codex", "opencode"]) {
+      expect((await live(engine).sessions.list())[0]?.attachments).toBe(true);
+    }
+    expect((await live("gemini").sessions.list())[0]?.attachments).toBeUndefined();
   });
 
   test("manager_attachments_per_conversation_folder_naming", async () => {

@@ -17,7 +17,7 @@ import {
 import type { ChatFileDescriptor, SessionAttachment } from "@kodel-ai/pipeline-core";
 
 /** The engines whose holders take a person's files with a message. */
-export const ATTACHMENT_ENGINES: ReadonlySet<string> = new Set(["claude"]);
+export const ATTACHMENT_ENGINES: ReadonlySet<string> = new Set(["claude", "codex", "opencode"]);
 
 export interface PreparedFiles {
   attachments: SessionAttachment[];

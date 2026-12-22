@@ -961,7 +961,7 @@ describe("files with a message to a manager", () => {
     });
     const one = await service.start({ text: "hello" });
     const row = fake.rows.get(one.id);
-    if (row !== undefined) row.agent = { engine: "codex" };
+    if (row !== undefined) row.agent = { engine: "gemini" };
     const up = await service.attach.upload(one.id, "a.png", bytes(), {});
     expect(up).toMatchObject({ ok: false, code: "unsupported" });
     expect((await service.get(one.id)).attachments).toBeUndefined();
