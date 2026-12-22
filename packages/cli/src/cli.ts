@@ -1833,6 +1833,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         journal,
       });
     };
+    // The live layer of the pages of this project's runs (part 7): in memory, never journaled.
+    let liveLayer: import("@kodel-ai/local").LiveLayer | undefined;
     // The places of plugins in a run (TASK-RDET part 3): pages in frames, their data and their read-only calls.
     const placesOf = async (runId: string) => {
       const { loadPluginSteps } = await import("@kodel-ai/local");
@@ -1884,6 +1886,29 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       };
     };
     api.placeData = async (runId, plugin, place, name, stepSlug) => {
+      // The page of a step is open: its plugin's `refresh` keeps the live layer fresh (part 7), in the background.
+      const liveOf = async (step: { slug: string; kind: string }) => {
+        const { LiveLayer } = await import("@kodel-ai/local");
+        liveLayer ??= new LiveLayer();
+        const o = await placesOf(runId);
+        if (o?.steps?.refreshView === undefined) return undefined;
+        const facts = o.facts(step.slug, plugin);
+        if (Object.keys(facts).length === 0) return undefined;
+        const repos = await o.run.pluginRun().then(
+          (r) =>
+            r.repos.map((x) => ({
+              name: x.name,
+              branch: x.branch ?? "",
+              base: x.baseBranch ?? "",
+              head: "",
+            })),
+          () => [],
+        );
+        const refresh = o.steps.refreshView.bind(o.steps);
+        return liveLayer.read(`${runId}\u0000${step.slug}\u0000${plugin}`, () =>
+          refresh(plugin, { run: { id: runId, attempt: 1, repos }, facts }).catch(() => undefined),
+        );
+      };
       const { boundViewData, placeOf, secretFields } = await import(
         "@kodel-ai/pipeline-core/plugins"
       );
@@ -1928,6 +1953,13 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                   ...(r.facts === undefined ? {} : { facts: r.facts }),
                 })),
         options,
+        ...(await (async () => {
+          if (step === undefined) return {};
+          const live = await liveOf(step);
+          return live === undefined
+            ? {}
+            : { live: { facts: live.facts, at: new Date(live.at).toISOString() } };
+        })()),
         tools:
           step === undefined
             ? []

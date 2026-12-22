@@ -114,6 +114,14 @@ export interface PluginSteps {
   optionsOf?(plugin: string): Readonly<Record<string, unknown>> | undefined;
   /** A page of a plugin's places (`html`), read from its verified copy; undefined when it names none. */
   page?(plugin: string, html: string): Promise<string | undefined>;
+  /**
+   * The plugin's `host.refresh` for a step whose page is open (TASK-RDET part 7): in the views process, read only;
+   * its facts (only well-formed ones of this plugin) or `null`, and the pace it asks for.
+   */
+  refreshView?(
+    plugin: string,
+    o: { run: RunWire; facts: Record<string, unknown>; signal?: AbortSignal },
+  ): Promise<{ facts: Record<string, unknown> | null; every_s?: number } | undefined>;
   /** A page's `callTool`: the views lane (TASK-RDET part 2). */
   callView?(
     plugin: string,
@@ -449,6 +457,40 @@ class LocalPluginSteps implements PluginSteps {
     const info = await stat(file).catch(() => undefined);
     if (info === undefined || !info.isFile() || info.size > PAGE_MAX_BYTES) return undefined;
     return readFile(file, "utf8");
+  }
+
+  async refreshView(
+    plugin: string,
+    o: { run: RunWire; facts: Record<string, unknown>; signal?: AbortSignal },
+  ): Promise<{ facts: Record<string, unknown> | null; every_s?: number } | undefined> {
+    const manifest = this.manifest(plugin);
+    if (manifest === undefined) return undefined;
+    const raw = (await this.call(
+      plugin,
+      "refresh.run",
+      {},
+      {
+        role: "views",
+        timeoutMs: 15_000,
+        signal: o.signal ?? new AbortController().signal,
+        ctx: { caller: "refresh", run: { ...o.run, workspace: false }, facts: o.facts },
+      },
+    )) as { facts?: unknown; every_s?: unknown } | undefined;
+    const every =
+      typeof raw?.every_s === "number" && Number.isFinite(raw.every_s) ? raw.every_s : undefined;
+    if (raw?.facts === null)
+      return { facts: null, ...(every === undefined ? {} : { every_s: every }) };
+    const given = raw?.facts;
+    if (typeof given !== "object" || given === null || Array.isArray(given)) return undefined;
+    const facts: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(given)) {
+      if (!/^[a-z][a-z0-9_]{0,31}$/.test(k) || k === "set" || Object.keys(facts).length >= 16)
+        continue;
+      const text = JSON.stringify(v);
+      if (text === undefined || text.length > 16 * 1024) continue;
+      facts[k] = v;
+    }
+    return { facts, ...(every === undefined ? {} : { every_s: every }) };
   }
 
   async callView(

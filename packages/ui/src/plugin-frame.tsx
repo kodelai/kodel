@@ -102,6 +102,13 @@ export function PluginFrame(props: {
     let page: PlacePage | undefined;
     let hiddenAt = 0;
     let asked = false;
+    let poll: ReturnType<typeof setInterval> | undefined;
+    // The page's data again every 30 s while it is shown: the journal's news and the live layer of `refresh`.
+    const sendData = () =>
+      api
+        .placeData(props.runId, place.plugin, place.place, place.name, props.step, props.project)
+        .then((data) => post({ t: "data", data }))
+        .catch(() => undefined);
     const post = (m: unknown) => frame.current?.contentWindow?.postMessage(m, "*");
     const unload = (why: string) => {
       setNote(why);
@@ -129,17 +136,8 @@ export function PluginFrame(props: {
         case "connect":
           if (m.kit > KIT) return unload("This page needs a newer Kodel.");
           post({ t: "hello", kit: KIT, theme: theme(), args: props.args ?? {} });
-          void api
-            .placeData(
-              props.runId,
-              place.plugin,
-              place.place,
-              place.name,
-              props.step,
-              props.project,
-            )
-            .then((data) => post({ t: "data", data }))
-            .catch(() => undefined);
+          void sendData();
+          if (poll === undefined) poll = setInterval(() => void sendData(), 30_000);
           return;
         case "call":
           void api
@@ -200,7 +198,10 @@ export function PluginFrame(props: {
       }
     };
     window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
+    return () => {
+      window.removeEventListener("message", onMessage);
+      if (poll !== undefined) clearInterval(poll);
+    };
   }, [live, api, props.runId, props.project, props.step, props.args, props.onKodelLink, place, id]);
 
   if (platform.pluginFrames !== true) return null;

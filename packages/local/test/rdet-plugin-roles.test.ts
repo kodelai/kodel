@@ -35,7 +35,7 @@ import { PluginError } from "@kodel-ai/plugin-api";
 const codeOf = (e) => (e && typeof e === "object" && "code" in e ? e.code : String(e));
 export default {
   setup(host) {
-    host.refresh({ every_s: 30, facts: ["pr"] }, () => null);
+    host.refresh({ every_s: 45, facts: ["pr"] }, async (ctx) => (ctx.facts.pr.state === "merged" ? null : { pr: { ...ctx.facts.pr, live: ctx.caller, run: ctx.run.id, ws: ctx.run.workspace !== undefined } }));
     host.tools.handle("forge", async () => { throw new PluginError("PLUGIN_UNTRUSTED", "pretending"); });
     host.tools.handle("env", async () => { throw new PluginError("ENV_AUTH_EXPIRED", "sign in again"); });
     host.tools.handle("passon", async () => { await fetch("https://denied.example.com/"); return "reached"; });
@@ -110,6 +110,41 @@ const RUN = {
   attempt: 1,
   repos: [{ name: "app", branch: "kodel/x", base: "main", head: "abc" }],
 };
+
+describe("rdet refresh in the views process", () => {
+  it("rdet_refresh_runs_only_in_the_views_process_with_the_steps_facts_and_no_working_copy", async () => {
+    const views = make("views");
+    await views.start();
+    const run = { id: "r_1", attempt: 1, repos: [], workspace: false as const };
+    const out = (await views.call(
+      "refresh.run",
+      {},
+      { timeoutMs: 10_000, ctx: { caller: "refresh", run, facts: { pr: { n: 1 } } } },
+    )) as { facts: unknown; every_s: number };
+    expect(out).toEqual({
+      facts: { pr: { n: 1, live: "refresh", run: "r_1", ws: false } },
+      every_s: 45,
+    });
+    const merged = (await views.call(
+      "refresh.run",
+      {},
+      { timeoutMs: 10_000, ctx: { caller: "refresh", run, facts: { pr: { state: "merged" } } } },
+    )) as { facts: unknown };
+    expect(merged.facts).toBeNull();
+    // In another role `host.refresh` registered nothing.
+    const tools = make("tools");
+    await tools.start();
+    expect(
+      (
+        (await tools.call(
+          "refresh.run",
+          {},
+          { timeoutMs: 10_000, ctx: { facts: { pr: { n: 1 } } } },
+        )) as { facts: unknown }
+      ).facts,
+    ).toBeNull();
+  });
+});
 
 describe("rdet codes of the node", () => {
   it("rdet_a_plugin_cannot_claim_a_code_of_the_node_but_passes_on_one_it_was_given", async () => {

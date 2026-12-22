@@ -16,6 +16,7 @@ export * from "./git-source";
 export * from "./host-script";
 export * from "./installed-admin";
 export * from "./installed-store";
+export * from "./live-layer";
 export * from "./merge-watch";
 export * from "./migration-writer";
 export * from "./node-migration";

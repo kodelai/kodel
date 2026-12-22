@@ -138,6 +138,11 @@ export interface ViewData {
   options: Record<string, unknown>;
   /** The latest answers of the plugin's tools on the step (part 4). */
   tools: unknown[];
+  /**
+   * What the plugin's `refresh` said of the step now (part 7): kept in the node's memory only, never journaled; the
+   * window marks it live. `facts` are the journal's; these go over them where the page wants them.
+   */
+  live?: { facts: Record<string, unknown>; at: string };
 }
 
 export const VIEW_DATA_MAX_BYTES = 512 * 1024;

@@ -823,6 +823,12 @@ A plugin (`docs/plans/plugin_api_design.md` until the guide is written) runs so:
   trusts the plugin again (kept under `plugins/read-only-violations/` of the state base). `read_only` stays a promise
   the person accepts at trust: a `GET` that changes something cannot be told apart. The lane has its own
   `storageDir` (`…/views`).
+- **The live layer.** `host.refresh({ every_s, facts }, fn)` keeps what a page shows fresh after the work is done (a
+  pull request merged after the run): while a page of the run asks for its data, the node asks `fn` for each step that
+  has one of `facts`, in the views process (read only, no working copy, `ctx.run` the run's identity, `ctx.facts` the
+  step's facts), at most every `every_s` (30 at least), 4 at once on the node. Its answer, `{ key: value }` of the
+  plugin's facts, is kept in the node's memory and given to the page as `live` (marked live, never journaled); `null`
+  stops it for the step until the run's pages are opened again. Registered in another role, it does nothing.
 - **Texts in the window** (a step's status, a tool's row, a check's `summary` and `waiting`) are narrow rich text:
   `html` from `@kodel-ai/plugin-api` builds a tree from a line of HTML — `<b>`, `<i>`, `<code>`, `<a href>` and
   `<span class="k-badge k-badge--ok|bad|wait|run|off">`, `k-muted`, `k-mono`; everything else is taken out, a value in
