@@ -146,7 +146,6 @@ server is written:
   "version": "0.1.0",
   "api": 1,
   "entry": "plugin.mjs",
-  "env": ["MYTOOLS_TOKEN"],
   "tools": [
     {
       "name": "add",
@@ -173,17 +172,16 @@ export default {
 
 - `tools`: at most 32, each with a `name` (lowercase letters, digits and `_`), a `description`, its `input` (an object
   schema of the subset of `options`), and optionally `read_only` and `timeout_s` (60 by default, at most 600).
-- A handler gets the agent's arguments and returns JSON (given to the agent as text) or MCP's `{ content: [...] }`; an
+- A handler gets the agent's arguments and the call's `ctx` (its `options`, secrets included, and its `signal`) and
+  returns JSON (given to the agent as text) or MCP's `{ content: [...] }`; an
   error it throws is the tool's error, its message shown to the agent. A declared tool with no handler, or a handler
   of a tool not declared, stops the plugin.
-- `kodel plugin new <id> --tools --api 1 [--dir <folder>]` writes one to start from (a tool `hello`, its handler, a
-  README) into `.kodel/plugins/<id>` of the project (shared with the team through git) or the folder given; it runs and
-  trusts nothing, so an agent may write one when asked. Without `--api 1` it writes a plugin of api 2
-  (`docs/plugins.md`, "Plugin api 2: the author's tools"), which the node runs once its api 2 runtime is there.
-- `kodel plugin test <folder> --tool <name> --args '<json>' [--option name=value]… [--env-file <file>]` calls one tool
-  of the folder as it is, untrusted: its arguments are checked against its input, it runs in a plugin process under
-  Node's `--permission` with only the variables given (this environment or the file: test values, never the node's
-  secrets), and nothing is approved or recorded. An agent iterates with it; the person turns the plugin on at the end.
+- `kodel plugin new <id> --tools [--dir <folder>]` writes one to start from (`docs/plugins.md`, "The author's
+  tools") into `./<id>` or the folder given; it runs and trusts nothing, so an agent may write one when asked.
+- `kodel plugin test <folder> --tool <name> --args '<json>' [--option name=value]…` calls one tool of the folder as it
+  is, untrusted: its arguments are checked against its input, it runs in a plugin process under Node's
+  `--permission` with only the options given (test values, never the node's secrets), and nothing is approved or
+  recorded. An agent iterates with it; the person turns the plugin on at the end.
 - **In the window**, the node's settings → Connectors → **Write a tool** opens the Plugins window, where an agent
   writes the plugin with the person in a folder of the node and the person accepts its versions; the card of an
   accepted version of a plugin of tools offers **Add to connectors** (`--plugin plugin:<id>@v<N>`), and moving the
@@ -192,13 +190,13 @@ export default {
   are listed from the manifest, without running anything; `approve` pins **the code and the manifest** with the
   rest, and copies the code to `<state base>/verified/`: that copy is what runs. A changed file makes the connector
   not approved until the person approves it again.
-- It runs in a plugin process under Node's `--permission`: it reads its verified copy and writes its own folder
-  `<state base>/plugins/storage/<id>/`, with only the variables its manifest's `env` names, from the project's or the
-  node's secrets by those names. The network is open to it, as to a plugin.
+- It runs in a plugin process under Node's `--permission`, in the node's sandbox (`docs/plugins.md`, "The runtime"):
+  it reads its verified copy and writes its own storage folder; its secrets are its options of `"secret": true`, kept
+  by the node, and its network goes through the node, to the hosts of its `permissions.network`.
 
 ### Tools that change: `dynamic_tools`
 
-A plugin of api 2 may build its tools at run time from its settings (a tool for each method of an OpenAPI description
+A plugin may build its tools at run time from its settings (a tool for each method of an OpenAPI description
 the person names): `"dynamic_tools": true` in its manifest (or `{}`), and in its code one `host.tools.dynamic(fn)`.
 `fn(ctx)` gets the project's context (`options`, `project`, `signal`; no `run`) and returns a list of tools, each with
 its `name`, `description`, `input`, optionally `read_only` and `timeout_s`, and its `call(args, ctx)`.

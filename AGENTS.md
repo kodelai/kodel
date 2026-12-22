@@ -54,7 +54,7 @@ This repository adds these rules:
   `daemon stop`, `project add|rm|pause|resume`, `queue add|rm|pin|unpin|hold|release|hold-new|autostart`, `workspace rm|add-repo`, `port link|close|share|unshare`, `project repo add|rm`, `plugin add|update|rm|trust|untrust|grant|policy|options|accept|migrate|install|enable|disable|uninstall`, `plugin dev new|restore`, `secret set|rm`,
   `connector add|rm|approve|unapprove|grant|revoke`, `dictation command set|clear` or `agent stop|rm|exec|forget-name|attach|start|prune|login`: they
   refuse to run without a terminal; the web UI's pairing and token commands, `project add`, `project pause`,
-  `project resume`, `plugin add|policy|options`, `plugin update` of a plugin of api 1, `plugin grant --off`, `plugin dev new`, `connector add|grant|revoke` and `secret set|rm` ask for no confirmation, and of the
+  `project resume`, `plugin add|policy|options`, `plugin update` of a plugin that is not trusted, `plugin grant --off`, `plugin dev new`, `connector add|grant|revoke` and `secret set|rm` ask for no confirmation, and of the
   others all but three ask for a confirmation before they change anything (`agent
   exec`, which starts a command as an agent, and `agent attach`, which connects a person's terminal to an agent that
   runs in one of its own, ask for none; `agent start`, which starts the coding agent in a terminal of its own, asks

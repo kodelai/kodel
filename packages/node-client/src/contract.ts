@@ -2171,8 +2171,6 @@ export interface DevPluginCheckView {
     surfaces: string[];
     capabilities?: string[];
     code_hosts?: string[];
-    reads: string[];
-    credentials: string[];
     talks_to: string[];
     receives: string[];
     files: number;
@@ -2236,9 +2234,8 @@ export interface ProjectConnectorView {
 }
 
 /**
- * A secret of a project (TASK-PSBC): never its value. A name a plugin reads is listed before it is set (`set:
- * false`). `used_by` names who reads it: `plugin:<id>`, and `agents` when the project's agents and the command
- * steps of its runs get it.
+ * A secret of a project (TASK-PSBC): never its value. `used_by` names who reads it: `agents` when the project's
+ * agents and the command steps of its runs get it.
  */
 export interface ProjectSecretView {
   name: string;
