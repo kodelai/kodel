@@ -21,6 +21,7 @@ export * from "./protocol";
 export * from "./roles";
 export * from "./run-access";
 export * from "./runtime";
+export * from "./step-notes";
 export * from "./steps";
 export * from "./trust";
 export * from "./versions";

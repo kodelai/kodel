@@ -134,6 +134,7 @@ import {
   type RerunProgress,
   type ResultRef,
   type ResultReport,
+  type RichText,
   type RunEvent,
   type RunFacts,
   type RunHostEffect,
@@ -190,6 +191,7 @@ import {
   isAction,
   journaledPullRequests,
   PLUGIN_STEP_CHECK,
+  pluginNoteKept,
   pluginOfKind,
   pluginText,
   withPluginKinds,
@@ -251,6 +253,10 @@ import { MAX_PATCH_KB, PATCH_READ_MARGIN } from "./patch-text";
 import { pipelinePlace, withPipelineLock } from "./pipeline-store";
 import type { RunRepoBinding } from "./plugins/run-access";
 import { callRun, type RunBinding } from "./plugins/run-access";
+
+/** A plugin's status of a step is written at most once in this long (TASK-RDET part 4). */
+const STATUS_EVERY_MS = 5_000;
+
 import { withBaseBranch } from "./plugins/run-context";
 import { runReposOf } from "./plugins/run-host";
 import {
@@ -4933,6 +4939,7 @@ export class LocalRun {
       registry: this.host.engine.registry ?? localRegistry(),
       ...(state.driverEngine === undefined ? {} : { engine: state.driverEngine }),
       note: (event) => this.notePlugin(event),
+      notice: (event) => this.notePluginEvent(event),
       journal: () => this.host.store.readJournal(this.runId),
       binding: (plugin, attempt) => this.pluginBindingFor(steps, state, plugin, attempt),
       builtin: async (kind, params, signal) => {
@@ -5023,6 +5030,8 @@ export class LocalRun {
     readOnly?: boolean;
     /** What the tool answered, as data: kept for the plugin's view of the run. */
     result?: unknown;
+    /** The tool's row in the step's feed (checked narrow rich text, its icon). */
+    display?: RichText & { icon?: string };
   }): Promise<void> {
     const action = isAction(input.effects);
     const event = {
@@ -5041,6 +5050,7 @@ export class LocalRun {
       action,
       ...(input.readOnly === true && action ? { read_only_broken: true } : {}),
       ...(input.result === undefined ? {} : { result: input.result }),
+      ...(input.display === undefined ? {} : { display: input.display }),
     } as const;
     try {
       await this.notePlugin(event);
@@ -5061,8 +5071,46 @@ export class LocalRun {
    * Journal what a plugin did on the run (`plugin_*`); a prepared step is written once per attempt, and an error again
    * only when it differs (an error binds nothing: the attempt is prepared again).
    */
+  /**
+   * Journal what a plugin set while a call of it went (TASK-RDET part 4): a status, facts. A status is kept only when it
+   * differs from the last of its step and plugin, at most once in 5 s (a later one in the window is written when it
+   * closes), within the plugin's budget of the run; facts only by the keys whose value changed in the step's visit.
+   * Called from the process that made the call (the agent's `kodel mcp`, the run's host): the journal decides.
+   */
+  async notePluginEvent(event: RunEvent): Promise<void> {
+    if (event.type !== "plugin_status") return this.notePlugin(event);
+    const key = `${event.node}\u0000${event.plugin}\u0000${event.of}`;
+    const last = this.statusWritten.get(key) ?? 0;
+    const wait = last + STATUS_EVERY_MS - Date.now();
+    if (wait <= 0) {
+      this.statusWritten.set(key, Date.now());
+      return this.notePlugin(event);
+    }
+    // Inside the window: the latest of it is written when it closes.
+    const pending = this.statusPending.get(key);
+    this.statusPending.set(key, event);
+    if (pending !== undefined) return;
+    const timer = setTimeout(() => {
+      const latest = this.statusPending.get(key);
+      this.statusPending.delete(key);
+      if (latest === undefined) return;
+      this.statusWritten.set(key, Date.now());
+      void this.notePlugin(latest).catch(() => undefined);
+    }, wait);
+    timer.unref?.();
+  }
+
+  private readonly statusWritten = new Map<string, number>();
+  private readonly statusPending = new Map<string, RunEvent>();
+
   private async notePlugin(event: RunEvent): Promise<void> {
     await this.loop.serial(async () => {
+      if (event.type === "plugin_status" || event.type === "plugin_facts") {
+        const journal = await this.host.store.readJournal(this.runId);
+        const kept = pluginNoteKept(journal, event);
+        if (kept === undefined) return;
+        event = kept;
+      }
       if (event.type === "plugin_step_prepared") {
         const journal = await this.host.store.readJournal(this.runId);
         const kept = preparedOf(journal, event.node, event.attempt);

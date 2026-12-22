@@ -18,9 +18,11 @@ import {
   type ConnectorCallResult,
   type ConnectorCallRun,
   type ConnectorTool,
+  checkRich,
   connectorConfigText,
   KodelError,
   type ProcessSandbox,
+  type RichText,
 } from "@kodel-ai/pipeline-core";
 import {
   type CallCtxWire,
@@ -44,8 +46,15 @@ import { bundledPluginsDir } from "../plugins/bundled";
 import { preparedVersion } from "../plugins/dev";
 import { type DynamicKey, type DynamicToolsKeeper, dynamicTools } from "../plugins/dynamic-tools";
 import { defaultPluginHost } from "../plugins/host-script";
+import { linkPolicyOf, noticeEvent } from "../plugins/notices";
 import { fingerprintOf, PluginProcessPool } from "../plugins/pool";
-import { type CallRun, PluginCallError, PluginProcess, permissionsOf } from "../plugins/process";
+import {
+  type CallRun,
+  PluginCallError,
+  type PluginNotice,
+  PluginProcess,
+  permissionsOf,
+} from "../plugins/process";
 import { runInfoOf } from "../plugins/run-access";
 import type { PluginRunContext, PluginRunResolver } from "../plugins/run-context";
 import { RunBindings, runHostMethods, runWireOf } from "../plugins/run-host";
@@ -386,6 +395,8 @@ async function connectProcess(
         ctx: CallCtxWire;
         release: () => void;
         onToolCall?: PluginRunContext["onToolCall"];
+        onNotice?: PluginRunContext["onNotice"];
+        ref: ConnectorCallRun;
       }
     | undefined
   > => {
@@ -394,7 +405,7 @@ async function connectProcess(
     try {
       const context = await input.runs(ref);
       if (context === undefined) return undefined;
-      const { onToolCall, engine, ...rest } = context;
+      const { onToolCall, onNotice, engine, ...rest } = context;
       const binding = { ...rest, plugin: input.id, permissions };
       release = bindings.hold(project, binding);
       const wire = runWireOf(await runInfoOf(binding));
@@ -412,7 +423,9 @@ async function connectProcess(
         run: { id: ref.id, attempt: ref.attempt, step: ref.step },
         ctx,
         release,
+        ref,
         ...(onToolCall === undefined ? {} : { onToolCall }),
+        ...(onNotice === undefined ? {} : { onNotice }),
       };
     } catch (error) {
       release?.();
@@ -445,9 +458,30 @@ async function connectProcess(
       let ok = false;
       let code: string | undefined;
       let answered: unknown;
+      let display: (RichText & { icon?: string }) | undefined;
       try {
         bound = await bindRun(o.run);
+        const b = bound;
+        const policy = linkPolicyOf(manifest, options);
+        const notices =
+          b?.onNotice === undefined || b.ref.step === undefined
+            ? {}
+            : {
+                onNotice: (n: PluginNotice) => {
+                  const event = noticeEvent(n, {
+                    node: b.ref.step as string,
+                    attempt: b.ref.attempt,
+                    plugin: input.id,
+                    from: "tool",
+                    call: tool,
+                    policy,
+                    ...(input.onLog === undefined ? {} : { log: input.onLog }),
+                  });
+                  if (event !== undefined) void b.onNotice?.(event).catch(() => undefined);
+                },
+              };
         const runOf = {
+          ...notices,
           // A call with no run is told the names too, as the server serves them (no engine's prefix is known).
           ...(bound === undefined
             ? { ctx: { tools: toolNamesOf(manifest, undefined) } }
@@ -497,6 +531,13 @@ async function connectProcess(
         })) as ConnectorCallResult;
         ok = result?.isError !== true;
         if (ok && showsPullRequests) answered = pullRequestOf(dataOf(result));
+        const shown = (result as { display?: unknown; icon?: unknown } | undefined)?.display;
+        if (shown !== undefined) {
+          const checked = checkRich(shown, linkPolicyOf(manifest, options));
+          const icon = (result as { icon?: unknown }).icon;
+          if (checked.rich !== undefined)
+            display = { ...checked.rich, ...(typeof icon === "string" ? { icon } : {}) };
+        }
         return {
           content: Array.isArray(result?.content) ? result.content : [],
           ...(result?.isError === true ? { isError: true } : {}),
@@ -525,6 +566,7 @@ async function connectProcess(
             effects,
             readOnly: manifest.tools?.find((t) => t.name === tool)?.read_only === true,
             ...(answered === undefined ? {} : { result: answered }),
+            ...(display === undefined ? {} : { display }),
           })
           // The call is the agent's answer either way; a journal that refused it is said in the plugin's log.
           .catch((error: unknown) =>

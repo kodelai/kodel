@@ -7,6 +7,8 @@ import {
   type ConnectorCallRun,
   type PipelineSpec,
   type ProcessSandbox,
+  type RichText,
+  type RunEvent,
   type RunStatus,
   stepAllowsPush,
 } from "@kodel-ai/pipeline-core";
@@ -27,6 +29,8 @@ export interface PluginToolCallRecord {
   readOnly: boolean;
   /** What the tool answered, as data (the JSON of its text part), when it answered one. */
   result?: unknown;
+  /** Its row in the step's feed, checked narrow rich text with its icon. */
+  display?: RichText & { icon?: string };
 }
 
 /**
@@ -35,6 +39,8 @@ export interface PluginToolCallRecord {
  */
 export type PluginRunContext = Omit<RunBinding, "plugin" | "permissions" | "narrowed"> & {
   onToolCall?: (call: PluginToolCallRecord) => Promise<void>;
+  /** What a call set while it went (a status, facts), as the run's event: kept only when it changed. */
+  onNotice?: (event: RunEvent) => Promise<void>;
   /** The engine that drives the run (`claude`, ...): the names its agent sees the plugin's tools by (`ctx.tool`). */
   engine?: string;
 };
@@ -68,6 +74,8 @@ export interface LocalPluginRunsInput {
   onAction?: (ref: ConnectorCallRun, action: RunAction) => void | Promise<void>;
   /** Told of each call of a plugin's tool on the run's step once it ended, with what it did outside (part 7). */
   onToolCall?: (ref: ConnectorCallRun, call: PluginToolCallRecord) => Promise<void>;
+  /** Told what a call set while it went (TASK-RDET part 4). */
+  onNotice?: (ref: ConnectorCallRun, event: RunEvent) => Promise<void>;
 }
 
 /**
@@ -126,6 +134,9 @@ export function localPluginRuns(input: LocalPluginRunsInput): PluginRunResolver 
       ...(input.onAction === undefined
         ? {}
         : { onAction: (action: RunAction) => input.onAction?.(ref, action) }),
+      ...(input.onNotice === undefined
+        ? {}
+        : { onNotice: (event: RunEvent) => input.onNotice?.(ref, event) ?? Promise.resolve() }),
       ...(input.onToolCall === undefined
         ? {}
         : {

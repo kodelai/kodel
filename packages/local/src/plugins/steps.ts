@@ -48,7 +48,7 @@ import { defaultPluginHost } from "./host-script";
 import { InstalledPlugins } from "./installed-store";
 import { hasKinds } from "./node-migration";
 import { fingerprintOf, PluginProcessPool } from "./pool";
-import { PluginProcess, permissionsOf } from "./process";
+import { type PluginNotice, PluginProcess, permissionsOf } from "./process";
 import { recordCode, recordProjectKey, recordSourceKey, recordStamp } from "./record-code";
 import type { RunBinding } from "./run-access";
 import { runInfoOf } from "./run-access";
@@ -79,6 +79,8 @@ export interface PluginStepCall {
   role?: "steps" | "views";
   /** What else the call's `ctx` carries (`caller`, the facts, the run as a view sees it). */
   ctx?: Partial<CallCtxWire>;
+  /** Told what the call sets while it goes (`ctx.facts.set`, `ctx.step.status`). */
+  onNotice?: (notice: PluginNotice) => void;
 }
 
 /** The plugins with kinds of steps and checks a project's host knows, and the calls of their code. */
@@ -593,6 +595,7 @@ class LocalPluginSteps implements PluginSteps {
           ...(c.run === undefined ? {} : { run: { id: c.run.run.id, attempt: c.run.run.attempt } }),
           ctx,
           ...(c.effects === undefined ? {} : { effects: c.effects }),
+          ...(c.onNotice === undefined ? {} : { onNotice: c.onNotice }),
         }),
       );
     } finally {

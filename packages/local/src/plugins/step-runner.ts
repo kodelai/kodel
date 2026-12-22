@@ -14,7 +14,9 @@
  * Every call of the plugin is journaled with what it did outside (`plugin_call`); every answer of a check with its
  * facts and the fields this kodel passed over (`plugin_check`).
  */
+
 import {
+  checkRich,
   type JournalRecord,
   KodelError,
   type Registry,
@@ -39,6 +41,8 @@ import {
   stepKindOf,
   stepSettings,
 } from "@kodel-ai/pipeline-core/plugins";
+import { checkFactsEvent, linkPolicyOf, noticeEvent } from "./notices";
+import type { PluginNotice } from "./process";
 import type { RunBinding } from "./run-access";
 import type { PluginSteps } from "./steps";
 
@@ -49,6 +53,8 @@ export interface StepRunnerDeps {
   engine?: string;
   /** Journal an event that only records (`plugin_*`). */
   note(event: RunEvent): Promise<void>;
+  /** Journal what a plugin set while a call of it went (a status, facts): kept only when it changed. */
+  notice?(event: RunEvent): Promise<void>;
   journal(): Promise<JournalRecord[]>;
   /** The run's binding for a call of `plugin` on the attempt (part 6): what `ctx.run` reaches. */
   binding(plugin: string, attempt: number): Promise<RunBinding>;
@@ -137,8 +143,21 @@ const codeOf = (e: unknown): string =>
 async function journaled<T>(
   deps: StepRunnerDeps,
   c: { plugin: string; call: "check" | "hook"; name: string; node: string; attempt: number },
-  work: (effects: CallEffects) => Promise<T>,
+  work: (effects: CallEffects, onNotice: (n: PluginNotice) => void) => Promise<T>,
 ): Promise<T> {
+  const manifest = deps.steps.manifest(c.plugin);
+  const onNotice = (n: PluginNotice) => {
+    if (manifest === undefined) return;
+    const event = noticeEvent(n, {
+      node: c.node,
+      attempt: c.attempt,
+      plugin: c.plugin,
+      from: c.call,
+      call: c.name,
+      policy: linkPolicyOf(manifest, deps.steps.optionsOf?.(c.plugin)),
+    });
+    if (event !== undefined) void (deps.notice ?? deps.note)(event).catch(() => undefined);
+  };
   const effects = emptyEffects();
   const started = deps.now();
   const record = (ok: boolean, code?: string) =>
@@ -160,7 +179,7 @@ async function journaled<T>(
       })
       .catch(() => undefined);
   try {
-    const out = await work(effects);
+    const out = await work(effects, onNotice);
     await record(true);
     return out;
   } catch (error) {
@@ -192,7 +211,7 @@ async function hook(
       node: c.node,
       attempt: c.attempt,
     },
-    (effects) =>
+    (effects, onNotice) =>
       deps.steps.call(
         manifest.id,
         `steps.${c.hook}`,
@@ -203,6 +222,7 @@ async function hook(
           run: binding,
           tools: toolNamesOf(manifest, deps.engine),
           effects,
+          onNotice,
         },
       ),
   );
@@ -361,7 +381,7 @@ export async function runPluginCheck(
       const raw = await journaled(
         deps,
         { plugin, call: "check", name: decl.name, node: c.node, attempt: c.attempt },
-        (effects) =>
+        (effects, onNotice) =>
           deps.steps.call(
             plugin,
             "checks.run",
@@ -372,6 +392,7 @@ export async function runPluginCheck(
               run: binding,
               tools: toolNamesOf(manifest, deps.engine),
               effects,
+              onNotice,
             },
           ),
       );
@@ -407,6 +428,19 @@ export async function runPluginCheck(
       await deps.sleep(answer.retry_after_s * 1000, c.signal);
       continue;
     }
+    // The facts of the answer are the step's facts by key (part 4); its summary is checked narrow rich text.
+    const factsEvent = checkFactsEvent(answer.facts, {
+      node: c.node,
+      attempt: c.attempt,
+      plugin,
+      call: decl.name,
+    });
+    if (factsEvent !== undefined)
+      await (deps.notice ?? deps.note)(factsEvent).catch(() => undefined);
+    const summary =
+      answer.summary === undefined
+        ? undefined
+        : checkRich(answer.summary, linkPolicyOf(manifest, deps.steps.optionsOf?.(plugin))).rich;
     await deps.note({
       type: "plugin_check",
       node: c.node,
@@ -414,6 +448,7 @@ export async function runPluginCheck(
       plugin,
       kind: c.kind,
       passed: answer.passed,
+      ...(summary === undefined ? {} : { summary }),
       ...(answer.reason === undefined ? {} : { reason: answer.reason }),
       ...(answer.facts === undefined ? {} : { facts: answer.facts }),
       ...(answer.details === undefined ? {} : { details: answer.details }),

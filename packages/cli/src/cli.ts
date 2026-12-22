@@ -1386,7 +1386,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                       effects: call.effects,
                       readOnly: call.readOnly,
                       ...(call.result === undefined ? {} : { result: call.result }),
+                      ...(call.display === undefined ? {} : { display: call.display }),
                     }),
+                  // What a call set while it went: a status, facts (TASK-RDET part 4).
+                  onNotice: (_ref, event) => local.notePluginEvent(event),
                 }),
             },
       );
@@ -1833,18 +1836,21 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     // The places of plugins in a run (TASK-RDET part 3): pages in frames, their data and their read-only calls.
     const placesOf = async (runId: string) => {
       const { loadPluginSteps } = await import("@kodel-ai/local");
-      const { runPlaces } = await import("@kodel-ai/pipeline-core/plugins");
+      const { runPlaces, stepFactsOf } = await import("@kodel-ai/pipeline-core/plugins");
       const run = await h.open(runId);
       if (run === undefined) return undefined;
       const environment = env.environment ?? process.env;
-      const [pinned, steps, state] = await Promise.all([
+      const [pinned, steps, state, journal] = await Promise.all([
         run.pinnedPipeline().catch(() => undefined),
         loadPluginSteps({ root, env: environment }),
         run.state().catch(() => undefined),
+        run.journal().catch(() => []),
       ]);
       const nodes = (pinned?.spec.nodes ?? []).map((n) => ({ slug: n.slug, kind: n.kind }));
-      const places = runPlaces(steps?.manifests ?? [], nodes);
-      return { run, steps, state, nodes, places };
+      // A step's facts are its plugin's, folded over its visit (part 4): `when.facts` and the page's data read them.
+      const facts = (step: string, plugin: string) => stepFactsOf(journal, step, plugin);
+      const places = runPlaces(steps?.manifests ?? [], nodes, facts);
+      return { run, steps, state, nodes, places, journal, facts };
     };
     api.runPlaces = async (runId) => (await placesOf(runId))?.places ?? [];
     api.placePage = async (runId, plugin, place, name) => {
@@ -1903,12 +1909,43 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       return boundViewData({
         plugin: { id: m.id, version: m.version },
         run: { id: runId, status: String(o.state?.status ?? "unknown"), repos },
-        // A step of another plugin's kind: only what it is, never that plugin's facts or answers (part 4 fills these).
+        // A step of another plugin's kind: only what it is, never that plugin's facts or answers.
         ...(step === undefined ? {} : { step: { slug: step.slug, kind: step.kind } }),
-        facts: {},
-        visit: [],
+        facts: step === undefined ? {} : o.facts(step.slug, plugin),
+        visit:
+          step === undefined
+            ? []
+            : o.journal
+                .filter(
+                  (r) => r.event === "plugin_check" && r.node === step.slug && r.plugin === plugin,
+                )
+                .slice(-10)
+                .map((r) => ({
+                  attempt: r.attempt,
+                  check: r.kind,
+                  passed: r.passed,
+                  ...(r.summary === undefined ? {} : { summary: r.summary }),
+                  ...(r.facts === undefined ? {} : { facts: r.facts }),
+                })),
         options,
-        tools: [],
+        tools:
+          step === undefined
+            ? []
+            : o.journal
+                .filter(
+                  (r) =>
+                    r.event === "plugin_call" &&
+                    r.call === "tool" &&
+                    r.node === step.slug &&
+                    r.plugin === plugin,
+                )
+                .slice(-10)
+                .map((r) => ({
+                  tool: r.name,
+                  ok: r.ok,
+                  ...(r.result === undefined ? {} : { result: r.result }),
+                  ...(r.display === undefined ? {} : { display: r.display }),
+                })),
       });
     };
     api.placeCall = async (runId, plugin, body) => {

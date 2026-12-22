@@ -75,6 +75,10 @@ export const NOT_A_SIGN_OF_LIFE: readonly string[] = [
   "plugin_step_prepared",
   "plugin_call",
   "plugin_check",
+  // What a plugin shows of a step (TASK-RDET part 4): a status, facts, a check that waits for CI.
+  "step_status",
+  "step_facts",
+  "check_progress",
 ];
 
 const WAIT_EVENTS: Record<string, RunDecision["kind"]> = {

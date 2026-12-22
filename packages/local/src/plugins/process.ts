@@ -169,6 +169,11 @@ export interface CallBinding {
   readOnly: boolean;
   /** The agent's session the call is made for (a sidecar's). */
   agentSession?: string;
+  /**
+   * What the call sets while it goes (`ctx.facts.set`, `ctx.step.status`, `ctx.run.status`): told to whoever made the
+   * call, who knows its step and journals it. Absent: dropped (a call outside a step).
+   */
+  onNotice?: (notice: PluginNotice) => void;
   /** The run and the step the call is made on (a hook or a check of the run may name no step). */
   run?: CallRun;
   signal: AbortSignal;
@@ -178,6 +183,18 @@ export interface CallBinding {
    */
   effects?: CallEffects;
 }
+
+/** What a call of a plugin sets while it goes, as its notification said it (checked by the one told). */
+export type PluginNotice =
+  | { kind: "facts"; key: unknown; value: unknown }
+  | { kind: "status"; of: "step" | "run"; text: unknown };
+
+/** The notifications of a call, by their method. */
+const NOTICES: Record<string, (p: Record<string, unknown>) => PluginNotice> = {
+  "host.facts.set": (p) => ({ kind: "facts", key: p.key, value: p.value }),
+  "host.step.status": (p) => ({ kind: "status", of: "step", text: p.text }),
+  "host.run.status": (p) => ({ kind: "status", of: "run", text: p.text }),
+};
 
 /** The run a call of the node is made in: its id, the attempt and the step. */
 export interface CallRun {
@@ -528,6 +545,8 @@ export class PluginProcess {
       ctx?: CallCtxWire;
       /** Filled with what the call does outside while it lives (`CallBinding.effects`). */
       effects?: CallEffects;
+      /** Told what the call sets while it goes (`CallBinding.onNotice`). */
+      onNotice?: (notice: PluginNotice) => void;
     },
   ): Promise<unknown> {
     await this.turn(o.signal);
@@ -542,6 +561,7 @@ export class PluginProcess {
       readOnly: roleRights(role).readOnly,
       ...(o.run === undefined ? {} : { run: o.run }),
       ...(o.effects === undefined ? {} : { effects: o.effects }),
+      ...(o.onNotice === undefined ? {} : { onNotice: o.onNotice }),
       signal: abort.signal,
       abort,
     };
@@ -745,6 +765,20 @@ export class PluginProcess {
       }
       // `host.tools.changed()` may come at any time, outside a call too (a timer of the plugin): a notification.
       if (msg.method === "host.tools.changed") this.o.onToolsChanged?.();
+      // What a call sets: only for a call the node made and that still goes.
+      const notice = NOTICES[msg.method];
+      if (notice !== undefined) {
+        const params = (msg.params ?? {}) as Record<string, unknown>;
+        const binding =
+          typeof params.call === "string" ? this.bindings.get(params.call) : undefined;
+        if (binding?.onNotice !== undefined && !binding.readOnly) {
+          try {
+            binding.onNotice(notice(params));
+          } catch {
+            // The one told checks what it is told; a throw there is not the process's.
+          }
+        }
+      }
       return;
     }
     if ("method" in msg) {

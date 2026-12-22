@@ -441,6 +441,8 @@ export interface CheckAnswer {
   facts?: unknown;
   details?: unknown;
   retry_after_s?: number;
+  /** The verdict for the person, as the plugin gave it: narrow rich text the keeper checks. */
+  summary?: unknown;
   /** Fields this kodel does not know: passed over, named in the journal. */
   ignored: string[];
 }
@@ -484,8 +486,11 @@ export function readCheckAnswer(plugin: string, raw: unknown): CheckAnswer {
       out.retry_after_s = Math.min(raw.retry_after_s, PLUGIN_STEP_LIMITS.retryAfterMaxS);
     } else problems.push("retry_after_s is not a positive number of seconds");
   }
+  // The verdict for the person (narrow rich text): checked by the one who keeps it, with the plugin's links.
+  if (raw.summary !== undefined) out.summary = raw.summary;
   for (const k of Object.keys(raw)) {
-    if (!["passed", "reason", "facts", "details", "retry_after_s"].includes(k)) out.ignored.push(k);
+    if (!["passed", "reason", "facts", "details", "retry_after_s", "summary"].includes(k))
+      out.ignored.push(k);
   }
   if (problems.length > 0) throw new PluginAnswerError(plugin, problems);
   return out;
