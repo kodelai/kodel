@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NODE25 } from "../../local/test/helpers/node25";
+import { NODE25, test25 } from "../../local/test/helpers/node25";
 import { trackerSource, writePlugin } from "../../local/test/helpers/plugins";
 import { autostartOf, autostartWords, pluginBanner } from "../../ui/src/plugins-model";
 import { runCli } from "../src/cli";
@@ -202,7 +202,7 @@ describe("ghpol from the window", () => {
     ).toBe(400);
   });
 
-  test("ghpol_doctor_from_window_matches_cli", async () => {
+  test25("ghpol_doctor_from_window_matches_cli", async () => {
     const { call } = await setup();
     await call("POST", "/v1/projects/a/plugins", { folder: plugin, prefix: "ACM" });
     const untrusted = bodyOf(await call("GET", "/v1/projects/a/plugins/doctor"));
