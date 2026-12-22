@@ -11,6 +11,7 @@ import type { AgentView } from "@kodel-ai/node-client";
 import {
   type SdkCapabilities,
   type SessionAdapter,
+  type SessionAttachment,
   SessionError,
   type SessionEvent,
   type SessionEventOf,
@@ -104,7 +105,11 @@ export interface WebAgent {
     opts: { from?: AgentCursor; native: boolean },
   ): Promise<AgentStream | undefined>;
   agentInterrupt(runId: string): Promise<AgentAct>;
-  agentSend(runId: string, text: string): Promise<AgentAct>;
+  agentSend(
+    runId: string,
+    text: string,
+    opts?: { attachments?: SessionAttachment[] },
+  ): Promise<AgentAct>;
 }
 
 /** The chat with the agent of a run (`kw-<run>`): its latest record, found by the run's id. */
@@ -239,12 +244,16 @@ export function agentOver(
         await link.adapter.interrupt(id);
       }),
 
-    agentSend: (runId, text) =>
+    agentSend: (runId, text, opts) =>
       act(runId, async (id) => {
         if (link.adapter.send === undefined) {
           throw new SessionError("NOT_RUNNING", "this build cannot send to the agent");
         }
-        await link.adapter.send(id, text);
+        await link.adapter.send(
+          id,
+          text,
+          opts?.attachments === undefined ? undefined : { attachments: opts.attachments },
+        );
       }),
   };
 }

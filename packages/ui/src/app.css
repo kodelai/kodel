@@ -3024,6 +3024,142 @@ body:has(.ws) {
   cursor: default;
 }
 
+/* Files attached to a message (attachments.tsx). */
+.ws-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ws-fchip {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 260px;
+  padding: 4px 6px 4px 4px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-sunk);
+  font-size: 12.5px;
+  overflow: hidden;
+}
+.ws-fchip.st-error {
+  border-color: var(--ws-bad, #c0392b);
+}
+.ws-fchip-img,
+.ws-fchip-ico {
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+  object-fit: cover;
+  display: grid;
+  place-items: center;
+  background: var(--ws-bg);
+  color: var(--ws-muted);
+  flex: none;
+}
+.ws-fchip-main {
+  display: grid;
+  min-width: 0;
+}
+.ws-fchip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ws-ink);
+}
+.ws-fchip-meta {
+  color: var(--ws-muted);
+  font-size: 12px;
+}
+.ws-fchip.st-error .ws-fchip-meta {
+  color: var(--ws-bad, #c0392b);
+}
+.ws-fchip-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--ws-line-2);
+}
+.ws-fchip-bar i {
+  display: block;
+  height: 100%;
+  background: var(--ws-ink);
+}
+.ws-fchip-btn,
+.ws-fchip-x {
+  border: 0;
+  background: none;
+  color: var(--ws-ink);
+  font: inherit;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+.ws-fchip-x {
+  font-size: 16px;
+  line-height: 1;
+}
+.ws-fchip-btn:hover,
+.ws-fchip-x:hover {
+  background: var(--ws-bg);
+}
+.ws-chips-note {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 12.5px;
+}
+.ws-plus {
+  position: relative;
+}
+.ws-plus-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid var(--ws-line-2);
+  background: none;
+  color: var(--ws-ink);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ws-plus-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.ws-plus-menu {
+  position: absolute;
+  left: 0;
+  bottom: 36px;
+  z-index: 5;
+  min-width: 190px;
+  padding: 4px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-bg);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+}
+.ws-plus-menu button {
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: none;
+  color: var(--ws-ink);
+  font: inherit;
+  padding: 7px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.ws-plus-menu button:hover {
+  background: var(--ws-sunk);
+}
+.ws-drop {
+  outline: 2px dashed var(--ws-muted);
+  outline-offset: -6px;
+}
+
 /* The card of a task in a window (task-panel.tsx). */
 .ws-tp {
   display: grid;

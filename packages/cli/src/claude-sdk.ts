@@ -17,18 +17,24 @@
  *   and is reported the same way, so the watcher's `lastCall` sees it).
  */
 import type { ChildProcess } from "node:child_process";
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
 import {
   type EngineAdapter,
+  type EngineAttachment,
   type EngineEvent,
   type EngineListener,
   type EngineReady,
   type EngineSession,
   type EngineStart,
+  imageSize,
   MCP_TOKEN_ENV,
   type PermissionRequest,
+  sniffImage,
   spawnEngine,
 } from "@kodel-ai/local";
 import {
+  CLAUDE_IMAGE_FIT,
   type Effort,
   type ModelChoice,
   type SdkCapabilities,
@@ -104,6 +110,76 @@ export const claudeUserMessage = (text: string, sessionId: string): Record<strin
   parent_tool_use_id: null,
   session_id: sessionId,
 });
+
+const CLAUDE_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+/** A larger image goes as a line naming its copy: an image the API refuses would stay in the conversation and fail every turn after. */
+const CLAUDE_IMAGE_MAX_BYTES = CLAUDE_IMAGE_FIT.maxBytes;
+/** The API takes up to 8000 px a side; a larger picture goes as a path, though the window shrinks to 2000. */
+const CLAUDE_IMAGE_MAX_SIDE = 8000;
+
+/** An image from the node's original, never from the agent's copy: the agent may have swapped that one. */
+async function readOriginal(path: string, mime: string): Promise<Buffer | undefined> {
+  try {
+    const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const info = await handle.stat();
+      if (!info.isFile() || info.size > CLAUDE_IMAGE_MAX_BYTES) return undefined;
+      const bytes = await handle.readFile();
+      // The type is the content's, not the frame's: a file that is no image of the kind named is no image block.
+      if (`image/${sniffImage(bytes)}` !== mime) return undefined;
+      // The sides too: a picture the API refuses would stay in the conversation and fail every turn after.
+      const size = imageSize(bytes);
+      return size !== undefined &&
+        size.width > 0 &&
+        size.height > 0 &&
+        Math.max(size.width, size.height) <= CLAUDE_IMAGE_MAX_SIDE
+        ? bytes
+        : undefined;
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A turn with a person's files: each image as an image block, other files (and an image claude does not take as one)
+ * as a line naming the copy the agent may read. No empty text block when there are no words.
+ */
+export const claudeUserMessageWithFiles = async (
+  text: string,
+  sessionId: string,
+  files: readonly EngineAttachment[],
+): Promise<Record<string, unknown>> => {
+  const images: Record<string, unknown>[] = [];
+  const lines: string[] = [];
+  for (const file of files) {
+    const bytes =
+      file.kind === "image" && CLAUDE_IMAGE_TYPES.has(file.mime)
+        ? await readOriginal(file.source, file.mime)
+        : undefined;
+    if (bytes === undefined) {
+      lines.push(`Attached: ${file.name} (file: ${file.copy})`);
+      continue;
+    }
+    images.push({
+      type: "image",
+      source: { type: "base64", media_type: file.mime, data: bytes.toString("base64") },
+    });
+    lines.push(`Attached: ${file.name}`);
+  }
+  const words = [text, ...lines].filter((part) => part !== "").join("\n\n");
+  return {
+    type: "user",
+    message: {
+      role: "user",
+      content: [...images, ...(words === "" ? [] : [{ type: "text", text: words }])],
+    },
+    parent_tool_use_id: null,
+    session_id: sessionId,
+  };
+};
 
 export const claudeControlRequest = (
   requestId: string,
@@ -369,6 +445,7 @@ const STDERR_KEEP = 2048;
 export class ClaudeSdkAdapter implements EngineAdapter {
   readonly engine = CLAUDE_ENGINE;
   readonly capabilities = CLAUDE_CAPABILITIES;
+  readonly attachments = true;
 
   constructor(private readonly options: { initializeMs?: number } = {}) {}
 
@@ -397,6 +474,8 @@ export class ClaudeSdkAdapter implements EngineAdapter {
     }
     let gone = false;
     let requests = 0;
+    // The turns are begun one at a time, but a read of an image is not instant: later writes wait behind it.
+    let queueWrite: Promise<void> = Promise.resolve();
     const write = (message: Record<string, unknown>): void => {
       if (gone || stdin.destroyed || stdin.writableEnded) return;
       stdin.write(`${JSON.stringify(message)}\n`);
@@ -471,7 +550,17 @@ export class ClaudeSdkAdapter implements EngineAdapter {
     return {
       pid: child.pid as number,
       ready,
-      send: (text) => write(claudeUserMessage(text, conversation)),
+      send: (text, files) => {
+        if (files === undefined || files.length === 0) {
+          write(claudeUserMessage(text, conversation));
+          return;
+        }
+        // The images are read first; the message is written when they are, in the order they were given.
+        queueWrite = queueWrite
+          .then(async () => write(await claudeUserMessageWithFiles(text, conversation, files)))
+          // A turn that could not be written must not stop the ones after it.
+          .catch(() => undefined);
+      },
       interrupt: () => {
         reader.interrupting();
         write(claudeControlRequest(`kodel-${++requests}`, "interrupt"));

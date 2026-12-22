@@ -90,6 +90,12 @@ This repository adds these rules:
 - The sandbox of the agents (`docs/sandbox.md`) is the person's: the `executor` block of the node's registry, the
   engines' sign-in folders (`engines/` in the state base, written by `kodel agent login`), the private homes
   (`sandbox/`) and the node's sign-ins to image registries (`secrets/node/registries.json`). Never write them, and never ask for a looser mode to get a task done: say what the sandbox refused.
+- The files a person attaches to a message in a chat (`docs/attachments.md`, "Files in a chat") are the person's: the
+  originals are the node's, in `chat-files/` of the state base, and an agent never writes there; the copies the node
+  puts in a working folder, `.kodel/chat-files/`, are the node's too: never write, move or link anything in them. The
+  calls that upload, list and take back such a file (`…/attachments` of a worker session and of a manager) are the
+  person's, like the others of this list: never make one. Like an image of a run's attachment, the content of such a
+  file is not scanned for secrets.
 - A plugin (`docs/plugins.md`) runs only after the person trusted it; never write its trust records, its verified
   copies or the projects' secrets (`trust/`, `verified/`, `secrets/` in the state base; `kodel secret ls` only
   names them and is yours), and never put a plugin's

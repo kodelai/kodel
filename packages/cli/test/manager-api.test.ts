@@ -2,11 +2,13 @@
  * `/v1/managers*` on the handler, with no port (TASK-JEGN stage 4): the routes, the codes, the device-only gate and
  * the redaction of the node. The service behind them is tested on its own (`manager-service.test.ts`).
  */
+
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sdkCapabilities } from "@kodel-ai/pipeline-core";
+import { NO_ATTACH } from "../src/chat-files-send";
 import { ManagerError, type ManagerService, type ManagerViewData } from "../src/manager-service";
 import { DeviceStore } from "../src/web/devices";
 import { COOKIE, createHandler, type WebRequest } from "../src/web/handler";
@@ -96,6 +98,7 @@ const fake = (over: Partial<ManagerService> = {}): { service: ManagerService; ca
       throw new ManagerError("not_running", "not running");
     },
     stop: async (id) => void calls.push(`stop ${id}`),
+    attach: NO_ATTACH,
     note: async () => "unknown",
     events: async () => {
       throw new Error("not used");

@@ -217,6 +217,8 @@ export interface ContinueSessionInput {
   workdir: string;
   /** The person's message: the first turn of the new session. */
   text: string;
+  /** What the feed shows of it when the text holds more than the person's words (the paths of attached files). */
+  shown?: string;
   /** The session it continues: its record (whose name the new one takes) and the engine's conversation. */
   previous: { id: string; conversation: string; engine: string };
   worker: SessionWorker;

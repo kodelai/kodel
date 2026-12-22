@@ -27,6 +27,7 @@ import type {
   CatalogListView,
   CatalogPluginView,
   ChangesData,
+  ChatFileView,
   CheckOutputView,
   CheckResult,
   CloneResult,
@@ -205,6 +206,32 @@ export interface NodeClientOptions {
   fetch?: Fetch;
   /** Defaults to the global `EventSource`; used only with the cookie. */
   EventSource?: EventSourceLike;
+  /** Defaults to the global `XMLHttpRequest`; the upload of a file uses it with the cookie, for its progress. */
+  XMLHttpRequest?: XhrLike;
+}
+
+/** The part of a browser's `XMLHttpRequest` an upload uses. */
+export interface XhrLike {
+  new (): {
+    open(method: string, url: string): void;
+    setRequestHeader(name: string, value: string): void;
+    send(body: Blob): void;
+    abort(): void;
+    withCredentials: boolean;
+    status: number;
+    responseText: string;
+    upload: { onprogress: ((event: { loaded: number; total: number }) => void) | null };
+    onload: (() => void) | null;
+    onerror: (() => void) | null;
+    onabort: (() => void) | null;
+  };
+}
+
+/** What an upload tells while it runs, and how it is stopped. */
+export interface UploadOptions {
+  /** Called with the share sent, 0 to 1, where the transport can tell (a browser's; the desktop's cannot). */
+  onProgress?: (share: number) => void;
+  signal?: AbortSignal;
 }
 
 /**
@@ -335,6 +362,80 @@ export function createNodeClient(options: NodeClientOptions) {
       throw new ApiError(res.status, code ?? "failed", message ?? `Error ${res.status}`, rest);
     }
     return data as T;
+  }
+
+  /**
+   * The bytes of a file to `path` (a route of attached files). The name goes in a header, percent-encoded. A browser
+   * with the cookie sends it through `XMLHttpRequest`, which can tell the progress; every other way is `fetch`.
+   */
+  async function upload(
+    path: string,
+    file: Blob,
+    name: string,
+    opts: UploadOptions,
+  ): Promise<ChatFileView> {
+    const headers = {
+      ...authHeaders(),
+      "content-type": "application/octet-stream",
+      "x-kodel-filename": encodeURIComponent(name),
+    };
+    const Xhr: XhrLike | undefined =
+      options.XMLHttpRequest ?? (globalThis as { XMLHttpRequest?: XhrLike }).XMLHttpRequest;
+    let status: number;
+    let text: string;
+    if (auth.kind === "cookie" && Xhr !== undefined && options.fetch === undefined) {
+      ({ status, text } = await new Promise<{ status: number; text: string }>((resolve, reject) => {
+        const xhr = new Xhr();
+        xhr.open("POST", url(path));
+        xhr.withCredentials = true;
+        for (const [key, value] of Object.entries(headers)) xhr.setRequestHeader(key, value);
+        xhr.upload.onprogress = (event) => {
+          if (event.total > 0) opts.onProgress?.(event.loaded / event.total);
+        };
+        xhr.onload = () => resolve({ status: xhr.status, text: xhr.responseText });
+        xhr.onerror = () =>
+          reject(new ApiError(0, "network", "The upload did not reach the node."));
+        xhr.onabort = () => reject(new ApiError(0, "aborted", "The upload was cancelled."));
+        if (opts.signal?.aborted) {
+          reject(new ApiError(0, "aborted", "The upload was cancelled."));
+          return;
+        }
+        opts.signal?.addEventListener("abort", () => xhr.abort(), { once: true });
+        xhr.send(file);
+      }));
+    } else {
+      let res: Awaited<ReturnType<Fetch>>;
+      try {
+        res = await doFetch(url(path), {
+          method: "POST",
+          credentials: auth.kind === "cookie" ? "same-origin" : "omit",
+          headers,
+          body: file,
+          ...(opts.signal === undefined ? {} : { signal: opts.signal }),
+        });
+      } catch (error) {
+        if (opts.signal?.aborted) throw new ApiError(0, "aborted", "The upload was cancelled.");
+        throw error;
+      }
+      status = res.status;
+      text = await res.text();
+    }
+    let data: { ok?: boolean; code?: string; message?: string; attachment?: ChatFileView };
+    try {
+      data = JSON.parse(text) as typeof data;
+    } catch {
+      // A proxy's own answer (a 413 page) is not the node's JSON: said as what it is.
+      throw new ApiError(
+        status,
+        status === 413 ? "too_large" : "bad_answer",
+        status === 413 ? "The file is too large for the node." : `The server answered ${status}.`,
+      );
+    }
+    if (status < 200 || status >= 300 || data.ok === false || data.attachment === undefined) {
+      throw new ApiError(status, data.code ?? "failed", data.message ?? `Error ${status}`);
+    }
+    opts.onProgress?.(1);
+    return data.attachment;
   }
 
   /**
@@ -1577,8 +1678,22 @@ export function createNodeClient(options: NodeClientOptions) {
     managerEvents: (id: string, handlers: EventHandlers) =>
       events(`${managerApi(id)}/events`, handlers),
     /** A message to the conversation; one that is over is continued by it (`cannot_resume` says why not). */
-    managerSend: (id: string, text: string, refs: ManagerRef[] = []) =>
-      call<{ ok: true }>("POST", `${managerApi(id)}/send`, { text, refs }),
+    managerSend: (id: string, text: string, refs: ManagerRef[] = [], attachments: string[] = []) =>
+      call<{ ok: true }>("POST", `${managerApi(id)}/send`, {
+        text,
+        refs,
+        ...(attachments.length === 0 ? {} : { attachments }),
+      }),
+    /** A file for the next message to the conversation; the answer's `id` goes in `managerSend`. */
+    managerAttach: (id: string, file: Blob, name: string, opts: UploadOptions = {}) =>
+      upload(`${managerApi(id)}/attachments`, file, name, opts),
+    /** The files that wait to be sent (a window that was reloaded takes its chips back from this). */
+    managerAttachments: (id: string) =>
+      call<{ attachments: ChatFileView[] }>("GET", `${managerApi(id)}/attachments`).then(
+        (r) => r.attachments,
+      ),
+    managerAttachmentRemove: (id: string, att: string) =>
+      call<{ ok: true }>("DELETE", `${managerApi(id)}/attachments/${encodeURIComponent(att)}`),
     managerInterrupt: (id: string) => call<{ ok: true }>("POST", `${managerApi(id)}/interrupt`, {}),
     /**
      * The model and the effort of the conversation from its next turn on (one or both); one that sleeps takes them when
@@ -1804,8 +1919,27 @@ export function createNodeClient(options: NodeClientOptions) {
     /** The session's events: `agent` (its view), unnamed messages (one `SessionEvent` each) and `end`. */
     workerEvents: (wid: string, handlers: EventHandlers, native = false, project?: string) =>
       events(`${worker(wid, project)}/events${native ? "?native=1" : ""}`, handlers),
-    workerSend: (wid: string, text: string, project?: string) =>
-      call<{ ok: true }>("POST", `${worker(wid, project)}/send`, { text }),
+    workerSend: (wid: string, text: string, project?: string, attachments: string[] = []) =>
+      call<{ ok: true }>("POST", `${worker(wid, project)}/send`, {
+        text,
+        ...(attachments.length === 0 ? {} : { attachments }),
+      }),
+    workerAttach: (
+      wid: string,
+      file: Blob,
+      name: string,
+      opts: UploadOptions = {},
+      project?: string,
+    ) => upload(`${worker(wid, project)}/attachments`, file, name, opts),
+    workerAttachments: (wid: string, project?: string) =>
+      call<{ attachments: ChatFileView[] }>("GET", `${worker(wid, project)}/attachments`).then(
+        (r) => r.attachments,
+      ),
+    workerAttachmentRemove: (wid: string, att: string, project?: string) =>
+      call<{ ok: true }>(
+        "DELETE",
+        `${worker(wid, project)}/attachments/${encodeURIComponent(att)}`,
+      ),
     /** The model of the session from its next turn on; one that sleeps takes it when it is continued. */
     workerModel: (wid: string, model: string, project?: string) =>
       call<{ ok: true }>("POST", `${worker(wid, project)}/model`, { model }),

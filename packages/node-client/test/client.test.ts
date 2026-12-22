@@ -862,3 +862,65 @@ describe("the node itself", () => {
     expect(NODE_API_HEADER).toBe(NODE_API_HEADER.toLowerCase());
   });
 });
+
+describe("the upload of a file", () => {
+  const view = { id: "a".repeat(32), name: "ф.txt", mime: "text/plain", size: 3, kind: "file" };
+  const make = (answer: (url: string) => Response) => {
+    const { seen, fetch } = recorder(answer);
+    const client = createNodeClient({
+      baseUrl: "http://127.0.0.1:4317",
+      auth: { kind: "cookie" },
+      fetch,
+    });
+    client.setProject("app");
+    return { seen, client };
+  };
+
+  test("tc16_upload_sends_the_bytes_with_the_name_percent_encoded", async () => {
+    const { seen, client } = make(() => Response.json({ ok: true, attachment: view }));
+    const progress: number[] = [];
+    const made = await client.workerAttach("kx-1", new Blob(["abc"]), "ф ./x.txt", {
+      onProgress: (share) => progress.push(share),
+    });
+    expect(made.id).toBe(view.id);
+    const call = seen[0];
+    expect(call?.url).toContain("/workers/kx-1/attachments");
+    expect(call?.init?.method).toBe("POST");
+    const headers = headersOf(call);
+    expect(headers.get("content-type")).toBe("application/octet-stream");
+    expect(decodeURIComponent(headers.get("x-kodel-filename") ?? "")).toBe("ф ./x.txt");
+    expect(headers.get("x-kodel-filename")).not.toContain(" ");
+    expect(call?.init?.body).toBeInstanceOf(Blob);
+    expect(progress.at(-1)).toBe(1);
+  });
+
+  test("tc16_a_413_that_is_not_json_is_said_as_too_large", async () => {
+    const { client } = make(() => new Response("<html>too big</html>", { status: 413 }));
+    const error = await client.managerAttach("km-1", new Blob(["x"]), "a.txt").catch((e) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).code).toBe("too_large");
+    expect((error as ApiError).status).toBe(413);
+  });
+
+  test("tc16_the_nodes_refusal_keeps_its_code_and_a_cancel_stops_the_call", async () => {
+    const { client } = make(() =>
+      Response.json({ ok: false, code: "too_many", message: "too many files" }, { status: 409 }),
+    );
+    const refused = await client.workerAttach("kx-1", new Blob(["x"]), "a.txt").catch((e) => e);
+    expect((refused as ApiError).code).toBe("too_many");
+    const stop = new AbortController();
+    stop.abort();
+    const never = createNodeClient({
+      baseUrl: "http://127.0.0.1:4317",
+      auth: { kind: "cookie" },
+      fetch: async (_url, init) => {
+        if (init?.signal?.aborted) throw new Error("aborted");
+        return Response.json({ ok: true, attachment: view });
+      },
+    });
+    const cancelled = await never
+      .workerAttach("kx-1", new Blob(["x"]), "a.txt", { signal: stop.signal })
+      .catch((e) => e);
+    expect((cancelled as ApiError).code).toBe("aborted");
+  });
+});

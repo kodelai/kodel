@@ -84,6 +84,8 @@ export function desktopPlatform(warn: Warn = (m) => console.warn(m)): Platform {
         "This app cannot use a microphone on this system yet: talk to the manager from the node's web page in a browser.",
     },
     // `openInTerminal` is not offered yet, so the screens show no control for it.
+    // The channel to the node carries text only for now (`docs/attachments.md`, "Files in a chat"): no `+` here yet.
+    fileUpload: false,
   };
 }
 

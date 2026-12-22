@@ -9,7 +9,7 @@
 import { isStarted, type Started } from "./origin";
 import { ENGINE_PROFILE_NAME } from "./registry";
 import type { SandboxSettings } from "./sandbox";
-import type { AttachStream, ByeMessage, SdkWelcome } from "./session-frames";
+import type { AttachStream, ByeMessage, SdkWelcome, SessionAttachment } from "./session-frames";
 import { isTerminalSize } from "./session-frames";
 import { EFFORTS, type Effort, type SessionEvent } from "./sessions/events";
 
@@ -779,7 +779,13 @@ export interface SessionAdapter {
      * `host`: the host's turn to an sdk session it drives (decision V13): taken only when no turn runs and none
      * waits, else `bytes: 0` and nothing is queued. It is begun as a turn of kodel's, not a person's.
      */
-    opts?: { submit?: boolean; host?: boolean; shown?: string },
+    opts?: {
+      submit?: boolean;
+      host?: boolean;
+      shown?: string;
+      /** Files the person attached (an sdk session whose holder takes them; else the send is refused). */
+      attachments?: SessionAttachment[];
+    },
   ): Promise<{ bytes: number }>;
   /**
    * Only with `capabilities().attach`. A byte stream that speaks the attach frames (`session-frames.ts`) with the

@@ -598,6 +598,17 @@ mod tests {
     /// The WebSockets of the node (`UPGRADE_ROUTES` in scope.ts): not the window's HTTP requests, which carry none, but
     /// the voice Rust opens for the window (`voice_open`), whose own check is [`crate::node::voice::voice_path_ok`].
     const UPGRADES: &[&str] = &["GET /v1/managers/{manager}/voice", "GET /v1/voice"];
+    /// The routes of the files a person attaches to a message in a chat (`UPLOAD_ROUTES` in scope.ts): the browser's
+    /// page makes them, and the window reaches them with the desktop's own upload, which comes with stage C
+    /// (`docs/attachments.md`). `fileUpload` is false in the window until then.
+    const ATTACHMENTS_NOT_IN_THE_WINDOW_YET: &[&str] = &[
+        "POST /v1/projects/{id}/workers/{wid}/attachments",
+        "GET /v1/projects/{id}/workers/{wid}/attachments",
+        "DELETE /v1/projects/{id}/workers/{wid}/attachments/{att}",
+        "POST /v1/managers/{manager}/attachments",
+        "GET /v1/managers/{manager}/attachments",
+        "DELETE /v1/managers/{manager}/attachments/{att}",
+    ];
 
     #[test]
     fn psbc_a_remote_node_is_asked_what_this_machine_s_node_is() {
@@ -657,11 +668,18 @@ mod tests {
                 "scope.ts no longer has {upgrade}: drop it from UPGRADES"
             );
         }
+        for route in ATTACHMENTS_NOT_IN_THE_WINDOW_YET {
+            assert!(
+                device.contains(*route),
+                "scope.ts no longer has {route}: drop it from ATTACHMENTS_NOT_IN_THE_WINDOW_YET"
+            );
+        }
         let device: BTreeSet<String> = device
             .into_iter()
             .filter(|r| {
                 !ADMIN_NOT_IN_THE_WINDOW_YET.contains(&r.as_str())
                     && !UPGRADES.contains(&r.as_str())
+                    && !ATTACHMENTS_NOT_IN_THE_WINDOW_YET.contains(&r.as_str())
             })
             .collect();
         let ours: BTreeSet<String> = ROUTES

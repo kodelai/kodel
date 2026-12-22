@@ -1108,6 +1108,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       name: workerSessionNameOf(input.wid),
       workdir: input.workdir,
       prompt: input.text,
+      ...(input.shown === undefined ? {} : { personText: input.shown }),
       mechanism: "sdk",
       settings:
         input.model === undefined ? found.settings : { ...found.settings, model: input.model },

@@ -12,6 +12,7 @@ import {
   addProject,
   addProjectRepository,
   addRepositoryToWorkspace,
+  ChatFileStore,
   canonicalRoot,
   chooseWorkspaceTemplate,
   clonesOf,
@@ -1211,6 +1212,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       });
     };
     return workerSessions({
+      chatFiles: new ChatFileStore({ root: join(resolveBase(environment), "chat-files") }),
       adapter: pipesAdapter({
         root,
         environment,

@@ -7,7 +7,7 @@
  * Nothing here decides anything for the person: a manager acts only through its own tools and the rights of the
  * project (`manager-node-server.ts`). The text of a person is the only thing that starts or continues a conversation.
  */
-import type { StartOptions } from "@kodel-ai/local";
+import type { ChatFileStore, StartOptions } from "@kodel-ai/local";
 import {
   type CardNote,
   cardNamesProposal,
@@ -31,6 +31,14 @@ import {
   type StartResult,
   sdkCapabilities,
 } from "@kodel-ai/pipeline-core";
+import {
+  ATTACHMENT_ENGINES,
+  type AttachFailure,
+  type ChatAttach,
+  chatAttach,
+  type PreparedFiles,
+  prepareFiles,
+} from "./chat-files-send";
 import { VOICE_MARK, VOICE_RULE } from "./manager-voice";
 
 /** The longest message a window may send, in characters (the same as the chat of a run's agent). */
@@ -91,6 +99,8 @@ export interface ManagerViewData {
   model?: string;
   /** How hard it reasons, as the model. */
   effort?: Effort;
+  /** The conversation's chat takes files with a message. */
+  attachments?: boolean;
   title: string;
   started_at: number;
   last_at: number;
@@ -169,6 +179,8 @@ export type ManagerSessions = SessionAdapter & {
 
 export interface ManagerServiceDeps {
   sessions: ManagerSessions;
+  /** Where files attached to messages are kept; absent: this node takes none. */
+  chatFiles?: ChatFileStore;
   /** The folder the sessions run in (empty). */
   home: string;
   /**
@@ -251,7 +263,13 @@ export interface ManagerService {
     model?: string;
     effort?: Effort;
   }): Promise<ManagerViewData>;
-  send(id: string, input: { text: string; refs?: ManagerRef[]; via?: "voice" }): Promise<void>;
+  /** `attachments`: ids of files uploaded for this conversation; the text may then be empty. */
+  send(
+    id: string,
+    input: { text: string; refs?: ManagerRef[]; via?: "voice"; attachments?: string[] },
+  ): Promise<void>;
+  /** The files this conversation's chat takes: upload, list, remove. */
+  attach: ChatAttach;
   /**
    * The model of the conversation from its next turn on: told to its session when one runs, else kept for the session
    * that continues it. `bad_request` for a name that is not a model's, `not_supported` for an engine that cannot.
@@ -608,10 +626,45 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
       capabilities: capabilities ?? sdkCapabilities(),
       ...(modelNow(first.id, feed) === undefined ? {} : { model: modelNow(first.id, feed) }),
       ...(effortNow(first.id, feed) === undefined ? {} : { effort: effortNow(first.id, feed) }),
+      ...(deps.chatFiles !== undefined &&
+      ATTACHMENT_ENGINES.has(head.agent?.engine ?? "") &&
+      head.mode === "sdk"
+        ? { attachments: true }
+        : {}),
       title: await titleOf(first),
       started_at: startedOf(first.id),
       last_at: last ?? startedOf(head.id),
     };
+  };
+
+  /** Whether this conversation's chat takes files: this node keeps them and its engine reads them. */
+  const attachTarget = async (id: string): Promise<{ ok: true } | AttachFailure> => {
+    if (deps.chatFiles === undefined) {
+      return { ok: false, code: "unsupported", reason: "this node keeps no attached files" };
+    }
+    let chain: SessionListEntry[];
+    try {
+      chain = await chainOf(id);
+    } catch {
+      return { ok: false, code: "not_found", reason: `no conversation ${id}` };
+    }
+    const last = chain[chain.length - 1];
+    const engine = last?.agent?.engine;
+    if (engine === undefined || !ATTACHMENT_ENGINES.has(engine)) {
+      return {
+        ok: false,
+        code: "unsupported",
+        reason: `${engine ?? "this engine"} takes no attached files yet`,
+      };
+    }
+    if (last?.mode !== "sdk") {
+      return {
+        ok: false,
+        code: "unsupported",
+        reason: "this conversation is driven in a terminal and takes no attached files",
+      };
+    }
+    return { ok: true };
   };
 
   const chainOf = async (id: string): Promise<SessionListEntry[]> => {
@@ -662,6 +715,8 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
   const launch = async (input: {
     engine: ManagerEngineDef;
     text: string;
+    /** What the feed shows of the person's message when `text` holds more (the paths of attached files). */
+    shown?: string;
     recap?: string;
     resume?: string;
     previous?: SessionListEntry;
@@ -695,7 +750,7 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
       effort = undefined;
     const built = await input.engine.spec({
       prompt: await promptOf(input.text, input.recap, input.kodel),
-      personText: input.text,
+      personText: input.shown ?? input.text,
       ...(input.kodel === undefined ? {} : { kodelText: input.kodel }),
       ...(sessionId === undefined ? {} : { sessionId }),
       ...(input.resume === undefined ? {} : { resume: input.resume }),
@@ -787,8 +842,11 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
     return !hasOutput(await feedOf(row.id));
   };
 
-  const resume = async (id: string, text: string): Promise<void> => {
+  const resume = async (id: string, text: string, prepared?: PreparedFiles): Promise<void> => {
     const person = text;
+    // A session that has to be started takes the files as paths of their copies, and shows names.
+    const promptText = prepared === undefined ? text : prepared.promptOf(text);
+    const shown = prepared === undefined ? undefined : prepared.shownOf(text);
     for (let attempt = 0; attempt < 3; attempt++) {
       const chain = await chainOf(id);
       const firstId = (chain[0] as SessionListEntry).id;
@@ -804,13 +862,50 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
       }
       if (head.status.state === "running") {
         // Woken since by the agents it started: the notes kept go to its holder, which tells them after the person's turn.
+        // A note the holder did not take stays kept, for the session that is started next; one it took is not kept again.
+        const undelivered: CardNote[] = [];
         if (kept !== undefined && sessions.noteCard !== undefined) {
           keptNotes.delete(firstId);
           for (const note of kept) {
-            await sessions.noteCard(head.id, note).catch(() => undefined);
+            const taken = await sessions.noteCard(head.id, note).then(
+              () => true,
+              () => false,
+            );
+            if (!taken) undelivered.push(note);
           }
         }
-        await sessions.send?.(head.id, person);
+        const keepUndelivered = (): void => {
+          if (undelivered.length === 0) return;
+          // newer notes may have been kept meanwhile: the older ones go first
+          keptNotes.set(firstId, [...undelivered, ...(keptNotes.get(firstId) ?? [])]);
+        };
+        try {
+          await sessions.send?.(
+            head.id,
+            person,
+            prepared === undefined ? undefined : { attachments: prepared.attachments },
+          );
+          keepUndelivered();
+        } catch (error) {
+          keepUndelivered();
+          // A holder that refuses the files, or that ended meanwhile, is a refusal the person can read, not a 500.
+          if (error instanceof ManagerError) throw error;
+          // It ended between the look and the send: look again, and the not-running branch below takes it.
+          if (
+            error instanceof SessionError &&
+            (error.code === "NOT_RUNNING" || error.code === "NOT_FOUND") &&
+            attempt < 2
+          ) {
+            continue;
+          }
+          const why =
+            error instanceof SessionError
+              ? `${error.code}: ${error.message}`
+              : error instanceof Error
+                ? error.message
+                : "the session did not take the message";
+          throw new ManagerError("cannot_resume", deps.redact(why));
+        }
         return;
       }
       // not running: whatever the engine left behind goes first
@@ -845,14 +940,16 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
           lost || conversation === undefined
             ? await launch({
                 engine,
-                text: person,
+                text: promptText,
+                ...(shown === undefined ? {} : { shown }),
                 previous: head,
                 ...(recap === undefined ? {} : { recap }),
                 ...(kodel === undefined ? {} : { kodel }),
               })
             : await launch({
                 engine,
-                text: person,
+                text: promptText,
+                ...(shown === undefined ? {} : { shown }),
                 previous: head,
                 resume: conversation,
                 ...(kodel === undefined ? {} : { kodel }),
@@ -890,7 +987,8 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
       try {
         second = await launch({
           engine,
-          text: person,
+          text: promptText,
+          ...(shown === undefined ? {} : { shown }),
           previous: newHead,
           ...((await recapOf(fresh)) === undefined
             ? {}
@@ -998,12 +1096,53 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
       return viewOf(await chainOf(started.id));
     },
 
+    attach: chatAttach(
+      () => deps.chatFiles,
+      async (id) => {
+        const found = await attachTarget(id);
+        return found.ok
+          ? ({ ok: true, owner: { kind: "manager", conversation: id } } as const)
+          : found;
+      },
+    ),
+
     async send(id, input) {
-      const bad = textProblem(input.text);
+      const ids = input.attachments ?? [];
+      // Files may be sent with no words; the words, when there are any, keep their limit.
+      const bad =
+        ids.length > 0 && typeof input.text === "string" && input.text.trim() === ""
+          ? undefined
+          : textProblem(input.text);
       if (bad !== undefined) throw new ManagerError("bad_request", bad);
       const text = markedText(`${input.text}${await refLines(input.refs)}`, input.via);
       await chainOf(id);
-      await resume(id, text);
+      if (ids.length === 0) {
+        await resume(id, text);
+        return;
+      }
+      const target = await attachTarget(id);
+      if (!target.ok) throw new ManagerError("bad_request", target.reason);
+      let prepared: PreparedFiles;
+      try {
+        prepared = await prepareFiles(
+          deps.chatFiles as ChatFileStore,
+          { kind: "manager", conversation: id },
+          deps.home,
+          ids,
+        );
+      } catch (error) {
+        throw new ManagerError(
+          "bad_request",
+          error instanceof Error ? deps.redact(error.message) : String(error),
+        );
+      }
+      try {
+        await resume(id, text, prepared);
+      } catch (error) {
+        await prepared.undo();
+        throw error;
+      }
+      await prepared.done().catch(() => undefined);
     },
 
     async setModel(id, model) {

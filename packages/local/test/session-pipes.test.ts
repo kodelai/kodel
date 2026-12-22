@@ -311,6 +311,35 @@ describe("pipes adapter, real processes", () => {
     expect(text).toContain("got:one");
   });
 
+  test("attachments_are_refused_by_a_session_that_is_not_driven_over_a_protocol", async () => {
+    const id40 = "a".repeat(32);
+    const files = [
+      {
+        id: id40,
+        name: "a.txt",
+        mime: "text/plain",
+        kind: "file" as const,
+        path: `w/${id40}/a.txt`,
+        source: `/state/chat-files/p/w/${id40}.bin`,
+      },
+    ];
+    const { id } = await adapter.start(sh("while read l; do echo got:$l; done", { input: true }));
+    await expect(adapter.send?.(id, "look", { attachments: files })).rejects.toMatchObject({
+      code: "UNSUPPORTED",
+    });
+    // and nothing of it reached the child: the next plain line is the first it reads
+    await adapter.send?.(id, "plain");
+    await eventually(() => {
+      const dir = join(adapter.place.dir, id);
+      return (
+        existsSync(join(dir, "tail.txt")) &&
+        readFileSync(join(dir, "tail.txt"), "utf8").includes("got:plain")
+      );
+    }, 10_000);
+    const { text } = await adapter.tail(id);
+    expect(text).not.toContain("look");
+  });
+
   test("tA_pipes_send_refuses_without_input_and_when_not_running", async () => {
     const quiet = await adapter.start(sh("sleep 30"));
     await expect(adapter.send?.(quiet.id, "x")).rejects.toMatchObject({ code: "UNSUPPORTED" });

@@ -63,6 +63,11 @@ export interface Platform {
   nodeSettings?: ComponentChildren;
   /** The form that pairs a node on another machine, shown in the middle of the workspace (`#/node-add`). */
   pairNode?: ComponentChildren;
+  /**
+   * Whether the window's channel to the node can carry a file's bytes (the page's own fetch can; the desktop app's
+   * channel cannot until it is widened). `false`: the screens show no way to attach a file.
+   */
+  fileUpload?: boolean;
   /** Starts pairing a node on another machine (the desktop): the screen that adds a project offers it beside its own. */
   addRemoteNode?(): void;
   /**

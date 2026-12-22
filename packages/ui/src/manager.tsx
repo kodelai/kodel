@@ -42,7 +42,12 @@ export function ManagerScreen(props: { id: string | undefined; data: NodeData; s
         : {
             events: (handlers) => api.managerEvents(id, handlers),
             get: () => api.manager(id),
-            send: (text) => api.managerSend(id, text),
+            send: (text, attachments) => api.managerSend(id, text, [], attachments),
+            attach: {
+              upload: (file, name, opts) => api.managerAttach(id, file, name, opts),
+              list: () => api.managerAttachments(id),
+              remove: (att) => api.managerAttachmentRemove(id, att),
+            },
             setModel: (model) => api.managerOptions(id, { model }),
             setEffort: (effort) => api.managerOptions(id, { effort }),
             interrupt: () => api.managerInterrupt(id),

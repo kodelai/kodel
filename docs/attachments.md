@@ -219,3 +219,46 @@ removes it.
 A kill on a real disk between the file and its journal line (a hook that fails there stands in), the race
 on a path under a real scheduler (a hook between the open and the check stands in) and on Windows, a secret
 inside an image, and the layout of the TUI on a person's terminal.
+
+## Files in a chat
+
+Not the attachments above: a person attaches files and photos to a message to a worker session or to a manager in
+the window (paste, drag and drop, `+` → "Add files or photos"). The window keeps a chip for each file; a message
+goes only when every chip is ready.
+
+- **Limits.** The window shrinks a large image to the smaller of 2048 px and 4 MB and what the engine takes: for claude, the one
+  engine so far, 2000 px and 3.5 MB (its API refuses an image over 5 MB as base64 and scales one over about 1568 px
+  itself). The claude adapter sends an image over 3.5 MB (one the window did not shrink: a GIF, another client) as a
+  line naming its copy, never as an image block, so a refused image cannot stay in the conversation. The node takes 20 MB a file, 5 files a message, 10 waiting files and 50 MB waiting for a session. A file that
+  is not sent is removed after an hour or when its chip is taken away; one that is sent keeps its original for 7 days.
+- **Where they live.** The node keeps the originals in `<state base>/chat-files/<project>/<wid>/` (a manager's:
+  `<state base>/chat-files/managers/<conversation>/`), each with a small record (`v: 1`) beside it. No agent writes
+  there. When the message is sent the node puts a copy in the agent's working folder, `.kodel/chat-files/<owner>/<id>/<name>`,
+  which has a `.gitignore` of its own (`*`): `git status`, the gate and the snapshot do not see it. For a manager the
+  folder is its own folder (`manager-home`), under the conversation's name.
+- **What the agent gets.** An image goes to claude as an image (read from the node's original, never from the copy
+  the agent could have swapped); any other file as a line `Attached: <name> (file: <path of the copy>)`. A session
+  that is asleep is continued with the paths in its first message. The feed shows the words and `Attached: <name>`,
+  never a path or the bytes. Codex, opencode, a terminal session, a session of a run and a plugin's session take no
+  files yet (`attachments` is false for them and the window shows no `+`).
+- **The agent's folder is the agent's.** The node makes its folders one component at a time without following
+  links, makes the copy with `O_EXCL` under a name it chose, checks after the copy that nothing was swapped, and
+  removes only a regular file at the place it made. A link, a hard link or a swapped folder refuses the copy. Node has
+  no `openat`, so the folders are checked right before and right after each file is made: a swap in the instant
+  between a check and an open is narrowed, not closed, and a file made in it is removed by the check after.
+- **Removal.** A file taken back with its cross is removed at once; a waiting one is removed after an hour, a sent
+  original after 7 days, and the node sweeps both when it starts, every hour after that, and when a session's list of
+  waiting files is read, whether the session is still there or not. `project rm` removes the project's originals too.
+  A file that has no record for a minute (the node stopped between the two writes of an upload) is a leftover and goes.
+  A message that fails to send removes the copies it made and leaves the files waiting. The copies in a working
+  folder go with the folder; removing a project from the registry does not touch them (the node "does nothing more there").
+  `kodel agent rm` and `agent prune` of a worker session remove its originals and its copies at once, unless another
+  record still carries its name (a conversation that was continued keeps the name); a manager conversation's files go
+  by the sweep alone, and the copies in the manager's own folder go with it once they are a week old. Every removal
+  of a copy checks, right before it, that the folders are the same ones (device and inode) the node made.
+- **What the holder reads.** The frame of a message names an original only as `<state>/chat-files/<owner>/<id>.bin`
+  (no `..`), and the holder gives it to the engine as an image only when the bytes are of the type the frame says.
+- **The routes** (`docs/web.md`): `POST`, `GET` and `DELETE` of `…/attachments` for a worker and for a manager.
+  The body of the upload is the file's bytes; the node checks the device, the Origin and the session before it reads a
+  byte. It is the one write that is not JSON, and only on those two routes. Names and text go through redaction; the
+  content of a file is never scanned and is marked so.

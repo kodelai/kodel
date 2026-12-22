@@ -169,6 +169,7 @@ import {
   STREAM_ROUTES,
   TUNNEL_ROUTES,
   UPGRADE_ROUTES,
+  UPLOAD_ROUTES,
   VOICE_ROUTES,
 } from "./scope";
 import { TOKEN_PREFIX } from "./tokens";
@@ -913,9 +914,15 @@ const managerStartBody = z.object({
   model: z.string().min(1).max(128).optional(),
   effort: effortSchema.optional(),
 });
+/** The ids of files uploaded for a message (`docs/attachments.md`): at most five, each an id the node made. */
+const attachmentIds = z
+  .array(z.string().regex(/^[0-9a-f]{32}$/))
+  .max(5)
+  .optional();
 const managerSendBody = z.object({
   text: z.string().max(AGENT_TEXT_LIMIT * 4),
   refs: managerRefs,
+  attachments: attachmentIds,
 });
 const startWorkerBody = z.object({
   text: z.string().max(AGENT_TEXT_LIMIT),
@@ -930,6 +937,10 @@ const startWorkerBody = z.object({
 });
 /** The text goes to the engine as the person wrote it; the stream shows it only through the holder's release. */
 const agentSendBody = z.object({ text: z.string().max(AGENT_TEXT_LIMIT) });
+const workerSendBody = z.object({
+  text: z.string().max(AGENT_TEXT_LIMIT),
+  attachments: attachmentIds,
+});
 const modelBody = z.object({ model: z.string().regex(MODEL_NAME) }).strict();
 /** The person's settings of the node's manager conversations: a key left out stays as it is. */
 const managerSettingsBody = z
@@ -1494,6 +1505,37 @@ type ProjectRoute = (
   device: Device,
   params: Record<string, string>,
 ) => Promise<WebResponse>;
+
+/** The answer of a route of attached files: the codes a client tells apart. */
+function attachAnswer(
+  done: { ok: true; [key: string]: unknown } | { ok: false; code: string; reason: string },
+  redact: (text: string) => string,
+): WebResponse {
+  if (done.ok) {
+    // A name is the person's text: what the window is given has been through the redaction, like an error's.
+    const named = (value: unknown): unknown =>
+      typeof value === "object" &&
+      value !== null &&
+      typeof (value as { name?: unknown }).name === "string"
+        ? { ...value, name: redact((value as { name: string }).name) }
+        : value;
+    const { attachment, attachments, ...rest } = done;
+    return json(200, {
+      ...rest,
+      ...(attachment === undefined ? {} : { attachment: named(attachment) }),
+      ...(Array.isArray(attachments) ? { attachments: attachments.map(named) } : {}),
+    });
+  }
+  const status =
+    done.code === "too_large"
+      ? 413
+      : done.code === "not_found"
+        ? 404
+        : done.code === "bad_name" || done.code === "aborted"
+          ? 400
+          : 409;
+  return fail(status, done.code, redact(done.reason));
+}
 
 /**
  * The routes of one project, with the state a two-step action keeps (a check, then its decision): each
@@ -2940,7 +2982,7 @@ function projectRoutes(
       }
       case "POST /v1/projects/{id}/workers/{wid}/send": {
         if (!api.workers) return fail(403, "read_only", "Messages cannot be sent here.");
-        const body = parse(agentSendBody, request.body);
+        const body = parse(workerSendBody, request.body);
         if (!body) {
           return fail(
             400,
@@ -2948,14 +2990,33 @@ function projectRoutes(
             `The message is not understood (at most ${AGENT_TEXT_LIMIT} characters).`,
           );
         }
-        if (body.text.trim() === "") return fail(400, "bad_request", "The message is empty.");
-        const done = await api.workers.send(wid, body.text);
+        const ids = body.attachments ?? [];
+        // Files may be sent with no words; nothing at all is no message.
+        if (body.text.trim() === "" && ids.length === 0) {
+          return fail(400, "bad_request", "The message is empty.");
+        }
+        const done = await api.workers.send(
+          wid,
+          body.text,
+          ids.length === 0 ? undefined : { project: id, ids },
+        );
         if (!done.ok)
           return fail(done.code === "not_found" ? 404 : 409, done.code, redact(done.reason));
         audit(
-          `device ${device.id} sent a message to the session ${wid} (${body.text.length} characters)`,
+          `device ${device.id} sent a message to the session ${wid} (${body.text.length} characters${ids.length === 0 ? "" : `, ${ids.length} files`})`,
         );
         return json(200, { ok: true });
+      }
+      case "GET /v1/projects/{id}/workers/{wid}/attachments": {
+        if (!api.workers) return fail(403, "read_only", "Files cannot be attached here.");
+        const done = await api.workers.attach(id).list(wid);
+        return attachAnswer(done, redact);
+      }
+      case "DELETE /v1/projects/{id}/workers/{wid}/attachments/{att}": {
+        if (!api.workers) return fail(403, "read_only", "Files cannot be attached here.");
+        const done = await api.workers.attach(id).remove(wid, params.att ?? "");
+        if (done.ok) audit(`device ${device.id} took back a file waiting for the session ${wid}`);
+        return attachAnswer(done, redact);
       }
       case "POST /v1/projects/{id}/workers/{wid}/model": {
         if (!api.workers) return fail(403, "read_only", "The model cannot be changed here.");
@@ -3341,7 +3402,11 @@ function projectRoutes(
 export const HANDLED: ReadonlySet<RouteKey> = new Set(
   SCOPE.map(routeKey).filter(
     (k) =>
-      !STREAM_ROUTES.has(k) && !isMcpRoute(k) && !TUNNEL_ROUTES.has(k) && !UPGRADE_ROUTES.has(k),
+      !STREAM_ROUTES.has(k) &&
+      !isMcpRoute(k) &&
+      !TUNNEL_ROUTES.has(k) &&
+      !UPGRADE_ROUTES.has(k) &&
+      !UPLOAD_ROUTES.has(k),
   ),
 );
 
@@ -3369,6 +3434,15 @@ export interface Handler {
    * JSON of a write, the device, the project. The event streams pass through it too.
    */
   gate(request: WebRequest): Promise<Gate>;
+  /**
+   * A file uploaded for a message. The gate and the session's support are asked first, and `body` is read only after
+   * (it is a stream, never held whole); `signal` ends the upload.
+   */
+  upload(
+    request: WebRequest,
+    body: AsyncIterable<Uint8Array>,
+    opts: { declared?: number; signal?: AbortSignal },
+  ): Promise<WebResponse>;
   /** The device a request comes from, or nothing: what the event stream checks too. */
   authenticate(headers: WebRequest["headers"], local?: boolean): Promise<Device | undefined>;
   /** Drops what a project's routes keep (checks asked for): its runtime was rebuilt or removed. */
@@ -3674,14 +3748,24 @@ export function createHandler(options: HandlerOptions): Handler {
         case "POST /v1/managers/{manager}/send": {
           const body = parse(managerSendBody, request.body);
           if (!body) return fail(400, "bad_request", "The request is not understood.");
+          const ids = body.attachments ?? [];
           await service.send(id, {
             text: body.text,
             ...(body.refs === undefined ? {} : { refs: body.refs }),
+            ...(ids.length === 0 ? {} : { attachments: ids }),
           });
           options.audit(
-            `device ${device.id} sent a message to the manager ${id} (${body.text.length} characters)`,
+            `device ${device.id} sent a message to the manager ${id} (${body.text.length} characters${ids.length === 0 ? "" : `, ${ids.length} files`})`,
           );
           return json(200, { ok: true });
+        }
+        case "GET /v1/managers/{manager}/attachments":
+          return attachAnswer(await service.attach.list(id), redactText);
+        case "DELETE /v1/managers/{manager}/attachments/{att}": {
+          const done = await service.attach.remove(id, params.att ?? "");
+          if (done.ok)
+            options.audit(`device ${device.id} took back a file waiting for the manager ${id}`);
+          return attachAnswer(done, redactText);
         }
         case "POST /v1/managers/{manager}/options": {
           const body = parse(managerOptionsBody, request.body);
@@ -3806,7 +3890,25 @@ export function createHandler(options: HandlerOptions): Handler {
       // A DELETE may say what goes by its address alone (a project, a plugin): with no body there is nothing to be
       // JSON, and no form of another site can send one.
       const bodyless = route.method === "DELETE" && (request.body ?? "") === "";
-      if (!bodyless && !(request.headers["content-type"] ?? "").startsWith("application/json")) {
+      if (UPLOAD_ROUTES.has(key)) {
+        // The one exception: a file's bytes. A form of another site cannot send this type with a header of its own,
+        // and the Origin was checked above, so the exception is no wider than JSON's.
+        if (!(request.headers["content-type"] ?? "").startsWith("application/octet-stream")) {
+          return {
+            ok: false,
+            response: fail(415, "not_binary", "A file is sent as application/octet-stream."),
+          };
+        }
+        if ((request.headers["x-kodel-filename"] ?? "") === "") {
+          return {
+            ok: false,
+            response: fail(400, "bad_name", "A file is sent with its name in X-Kodel-Filename."),
+          };
+        }
+      } else if (
+        !bodyless &&
+        !(request.headers["content-type"] ?? "").startsWith("application/json")
+      ) {
         return { ok: false, response: fail(415, "not_json", "Requests are sent as JSON.") };
       }
     }
@@ -5437,9 +5539,52 @@ export function createHandler(options: HandlerOptions): Handler {
     }
   };
 
+  const upload = async (
+    request: WebRequest,
+    body: AsyncIterable<Uint8Array>,
+    opts: { declared?: number; signal?: AbortSignal },
+  ): Promise<WebResponse> => {
+    let own: ((text: string) => string) | undefined;
+    try {
+      const passed = await gate(request);
+      if (!passed.ok) return passed.response;
+      const { key, params, device, project } = passed;
+      if (!UPLOAD_ROUTES.has(key) || !device) return fail(404, "not_found", "No such thing.");
+      const name = request.headers["x-kodel-filename"] ?? "";
+      const shown = (text: string) => redactText(text).slice(0, 100);
+      if (key === "POST /v1/managers/{manager}/attachments") {
+        const service: ManagerService | undefined = source.managers?.();
+        if (service === undefined) return fail(404, "not_found", "No such thing.");
+        const done = await service.attach.upload(params.manager ?? "", name, body, opts);
+        if (done.ok) {
+          options.audit(
+            `device ${device.id} attached a file to the manager ${params.manager} (${shown(done.attachment.name)}, ${done.attachment.size} bytes)`,
+          );
+        }
+        return attachAnswer(done, redactText);
+      }
+      if (!project) return fail(404, "unknown_project", "No project is served under this id.");
+      own = project.redact;
+      const workers = project.api.workers;
+      if (!workers) return fail(403, "read_only", "Files cannot be attached here.");
+      const done = await workers.attach(project.id).upload(params.wid ?? "", name, body, opts);
+      if (done.ok) {
+        options.audit(
+          `device ${device.id} attached a file to the session ${params.wid} (${shown(done.attachment.name)}, ${done.attachment.size} bytes)`,
+          project.id,
+        );
+      }
+      return attachAnswer(done, own);
+    } catch (error) {
+      const text = messageOf(error);
+      return fail(500, "failed", redactText(own === undefined ? text : own(text)));
+    }
+  };
+
   return {
     handle,
     gate,
+    upload,
     authenticate,
     forget: (projectId) => {
       routes.delete(projectId);

@@ -14,9 +14,11 @@ import {
 import type { Effort, ModelChoice, SessionEvent } from "@kodel-ai/pipeline-core";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { AttachButton, type AttachOps, ChipRow, useAttachments } from "./attachments";
+import { attachAvailable, canSend } from "./attachments-model";
 import { ChatCard } from "./cards";
 import { type ChatState, chatControls, chatReduce, EMPTY_CHAT } from "./chat-model";
-import { useClient } from "./context";
+import { useClient, usePlatform } from "./context";
 import { useDraft } from "./draft";
 import { useIdLinker } from "./id-links";
 import { modelOf } from "./manager-choice";
@@ -81,7 +83,7 @@ function titleOf(
 
 /** What a conversation shows of its session: the agent's view and what the history names it by. */
 export interface ConversationView
-  extends Pick<AgentView, "id" | "engine" | "state" | "capabilities"> {
+  extends Pick<AgentView, "id" | "engine" | "state" | "capabilities" | "attachments"> {
   title: string;
   /** The model and the effort of the next turns, as the node knows them. */
   model?: string;
@@ -93,7 +95,9 @@ export interface ConversationOps<V extends ConversationView> {
   events(handlers: EventHandlers): EventStream;
   get(): Promise<V>;
   /** To a session that is over (asleep after a while without a turn), the node continues it in a new one. */
-  send(text: string): Promise<unknown>;
+  send(text: string, attachments?: string[]): Promise<unknown>;
+  /** The files this chat takes with a message; absent where the screen has no route for them (X-2). */
+  attach?: AttachOps;
   /** The model from the next turn on; a session that sleeps takes it when it is continued. */
   setModel(model: string): Promise<unknown>;
   /** As the model, for the effort; absent where the session's kind has none to set. */
@@ -216,6 +220,14 @@ export function Conversation<V extends ConversationView>(props: {
   const models = chat.models ?? props.models ?? [];
   const model = picked ?? chat.model ?? current?.model;
   const effort = pickedEffort ?? chat.effort ?? current?.effort;
+  const platform = usePlatform();
+  const filesOn = attachAvailable({
+    session: current,
+    wired: ops.attach !== undefined,
+    transport: platform.fileUpload !== false,
+  });
+  const attach = useAttachments(ops.attach, filesOn, id);
+  const [dropping, setDropping] = useState(false);
   const controls = current ? chatControls(current, true) : undefined;
   // Over: asleep (its holder ended it after a while without a turn) or stopped. A message continues it.
   const asleep =
@@ -236,16 +248,37 @@ export function Conversation<V extends ConversationView>(props: {
     ? `${current.engine ?? "agent"} · ${chat.working ? "working" : asleep ? "asleep: a message continues it" : current.state}`
     : "";
   const send = () => {
-    if (text.trim() === "" || busy) return;
+    if (!canSend(text, attach.chips) || busy) return;
     const waking = asleep;
+    const sent = attach.chips.filter((c) => c.id !== undefined);
+    const ids = sent.flatMap((c) => (c.id === undefined ? [] : [c.id]));
     void act(async () => {
-      await ops.send(text.trim());
+      await ops.send(text.trim(), ids.length === 0 ? undefined : ids);
+      attach.clear(sent.map((c) => c.key));
       // The new session's stream: the whole conversation again, from its first session.
       if (waking) setRound((r) => r + 1);
     }, true);
   };
   return (
-    <div class={`ws-view ws-home ws-mgr ws-conv-${kind}`} id={pre} data-session={id}>
+    // biome-ignore lint/a11y/noStaticElementInteractions: a drop target for files; the + button is the keyboard way
+    <div
+      class={`ws-view ws-home ws-mgr ws-conv-${kind}${dropping ? " ws-drop" : ""}`}
+      id={pre}
+      data-session={id}
+      onDragOver={(e) => {
+        if (e.dataTransfer?.types.includes("Files") !== true) return;
+        e.preventDefault();
+        setDropping(true);
+      }}
+      onDragLeave={(e) => {
+        // Leaving a child of the view is not leaving the view.
+        if (e.currentTarget === e.target) setDropping(false);
+      }}
+      onDrop={(e) => {
+        setDropping(false);
+        attach.onDrop(e);
+      }}
+    >
       <header class="ws-head" data-tauri-drag-region>
         <span
           class={`ws-dot ${kind === "manager" ? "d-mgr" : "d-run"}${
@@ -323,7 +356,13 @@ export function Conversation<V extends ConversationView>(props: {
               value={text}
               onInput={setText}
               onSend={send}
-              canSend={!busy && !props.starting && text.trim() !== ""}
+              canSend={!busy && !props.starting && canSend(text, attach.chips)}
+              above={<ChipRow attach={attach} pre={pre} />}
+              lead={
+                filesOn ? <AttachButton attach={attach} pre={pre} disabled={busy} /> : undefined
+              }
+              onPaste={attach.onPaste}
+              {...(attach.blocked === undefined ? {} : { sendTitle: attach.blocked })}
               placeholder={
                 asleep
                   ? `Write to continue with ${props.whom}`

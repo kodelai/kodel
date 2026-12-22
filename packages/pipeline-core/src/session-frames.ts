@@ -11,6 +11,7 @@ import {
   checkCardNote,
   checkCardShow,
 } from "./cards";
+import { isSafeRelativePath } from "./chat-files";
 import {
   type DecodeEventResult,
   decodeEvent,
@@ -261,8 +262,24 @@ export interface ByeMessage {
   signal?: string;
 }
 
+/** A file a person attached to a message, as the session's process gets it (no bytes). */
+export interface SessionAttachment {
+  id: string;
+  /** The name the person and the agent see. */
+  name: string;
+  mime: string;
+  kind: "image" | "file";
+  /** The agent's copy, relative to the session's folder for attachments (`.kodel/chat-files`). */
+  path: string;
+  /** The node's original: the one an image is read from, never shown. Absolute, on the node's machine. */
+  source: string;
+}
+
+export const MAX_SEND_ATTACHMENTS = 5;
+
 export interface SendMessage {
   text: string;
+  attachments?: SessionAttachment[];
   submit?: boolean;
   /** The host's turn to an sdk session it drives: begun only when the session is idle (`SENT` with 0 bytes when not). */
   host?: boolean;
@@ -341,17 +358,51 @@ export const parseBye = (payload: Uint8Array): ByeMessage | undefined => {
 export const parseSend = (payload: Uint8Array): SendMessage | undefined => {
   const value = parse(payload);
   if (typeof value !== "object" || value === null) return undefined;
-  const { text, submit, host, shown } = value as Record<string, unknown>;
+  const { text, submit, host, shown, attachments } = value as Record<string, unknown>;
   if (typeof text !== "string") return undefined;
+  const files = attachments === undefined ? undefined : parseAttachments(attachments);
+  if (attachments !== undefined && files === undefined) return undefined;
   if (submit !== undefined && typeof submit !== "boolean") return undefined;
   if (host !== undefined && host !== true) return undefined;
   if (shown !== undefined && typeof shown !== "string") return undefined;
   return {
     text,
+    ...(files !== undefined && files.length > 0 ? { attachments: files } : {}),
     ...(submit !== undefined ? { submit } : {}),
     ...(host === true ? { host } : {}),
     ...(typeof shown === "string" ? { shown } : {}),
   };
+};
+
+/** An original of the node's store: `<state>/chat-files/<project>/<session>/<id>.bin`, or `…/managers/<conversation>/…`. */
+const CHAT_FILE_SOURCE =
+  /^\/(?:[^/\0]+\/)*chat-files\/[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*\/[0-9a-f]{32}\.bin$/;
+
+/** `undefined` for a list that is not attachments of a message: a path that leaves its folder is one of those. */
+const parseAttachments = (value: unknown): SessionAttachment[] | undefined => {
+  if (!Array.isArray(value) || value.length > MAX_SEND_ATTACHMENTS) return undefined;
+  const out: SessionAttachment[] = [];
+  for (const item of value as unknown[]) {
+    if (typeof item !== "object" || item === null) return undefined;
+    const { id, name, mime, kind, path, source } = item as Record<string, unknown>;
+    if (
+      typeof id !== "string" ||
+      typeof name !== "string" ||
+      typeof mime !== "string" ||
+      (kind !== "image" && kind !== "file") ||
+      typeof path !== "string" ||
+      typeof source !== "string" ||
+      !isSafeRelativePath(path) ||
+      name.includes("/") ||
+      name.includes("\\") ||
+      !CHAT_FILE_SOURCE.test(source) ||
+      source.split("/").includes("..")
+    ) {
+      return undefined;
+    }
+    out.push({ id, name, mime, kind, path, source });
+  }
+  return out;
 };
 
 export const parseSent = (payload: Uint8Array): { bytes: number } | undefined => {
@@ -375,6 +426,8 @@ export const encodeSdkHello = (opts: { from?: number; native?: boolean }): Uint8
 export interface SdkWelcome {
   v: number;
   mode: "sdk";
+  /** This holder takes attachments with a message (an older holder drops them: its welcome says nothing). */
+  attachments?: true;
   /** The last `seq` of the session so far. */
   seq: number;
   capabilities: SdkCapabilities;
@@ -383,6 +436,7 @@ export interface SdkWelcome {
 export const encodeSdkWelcome = (opts: {
   seq: number;
   capabilities: SdkCapabilities;
+  attachments?: boolean;
 }): Uint8Array =>
   encodeFrame(
     FRAME.WELCOME,
@@ -391,6 +445,7 @@ export const encodeSdkWelcome = (opts: {
       mode: "sdk",
       seq: opts.seq,
       capabilities: opts.capabilities,
+      ...(opts.attachments === true ? { attachments: true } : {}),
     }),
   );
 
@@ -401,7 +456,7 @@ const PROBE_ID = "00000000-0000-7000-8000-000000000000";
 export const parseSdkWelcome = (payload: Uint8Array): SdkWelcome | undefined => {
   const value = parse(payload);
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const { v, mode, seq, capabilities } = value as Record<string, unknown>;
+  const { v, mode, seq, capabilities, attachments } = value as Record<string, unknown>;
   if (typeof v !== "number" || !Number.isInteger(v) || mode !== "sdk") return undefined;
   if (typeof seq !== "number" || !Number.isInteger(seq) || seq < 0) return undefined;
   const started = decodeEvent({
@@ -416,7 +471,13 @@ export const parseSdkWelcome = (payload: Uint8Array): SdkWelcome | undefined => 
     capabilities,
   });
   if (!started.ok || started.event.type !== "session.started") return undefined;
-  return { v, mode, seq, capabilities: started.event.capabilities };
+  return {
+    v,
+    mode,
+    seq,
+    capabilities: started.event.capabilities,
+    ...(attachments === true ? { attachments: true as const } : {}),
+  };
 };
 
 export const encodeInterrupt = (): Uint8Array => encodeFrame(FRAME.INTERRUPT, json({}));

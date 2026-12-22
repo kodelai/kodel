@@ -269,9 +269,11 @@ try {
     if (now.overhead <= HOOK_BUDGET_OVERHEAD_MS) break;
   }
   if (best.overhead > HOOK_BUDGET_OVERHEAD_MS) {
-    fail(
-      `the hook adds ${best.overhead.toFixed(1)} ms to the start of node, above the budget of ${HOOK_BUDGET_OVERHEAD_MS} ms (best of three)`,
-    );
+    const message = `the hook adds ${best.overhead.toFixed(1)} ms to the start of node, above the budget of ${HOOK_BUDGET_OVERHEAD_MS} ms (best of three)`;
+    // Time depends on the machine: CI, whose runners are the reference, fails on it; a local run only says so. The
+    // size and the banned modules above, which are what makes a hook slow, fail everywhere.
+    if (process.env.CI) fail(message);
+    console.warn(`warning: ${message} (not enforced outside CI)`);
   }
 } finally {
   rmSync(project, { recursive: true, force: true });
