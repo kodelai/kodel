@@ -36,6 +36,7 @@ import {
   type PluginManifest,
   parseFrom,
   pluginSourceKey,
+  processEntry,
   validateOptions,
 } from "@kodel-ai/pipeline-core/plugins";
 import { runtimeAuthFor } from "../plugins/auth-service";
@@ -255,8 +256,8 @@ async function connectProcess(
   const dynamic = manifest.dynamic_tools === true;
   const fixed = (manifest.tools ?? []).map((tool) => tool.name);
   // A tool's answer is kept in the run's journal only for a plugin whose view of the run shows pull requests.
-  const showsPullRequests = (manifest.ui?.views ?? []).some(
-    (v) => v.block === "pull_request" && v.disabled === undefined,
+  const showsPullRequests = [...(manifest.run_sections ?? []), ...(manifest.step_cards ?? [])].some(
+    (v) => v.builtin === "pull_request" && v.disabled === undefined,
   );
   const bindings = input.runBindings ?? pluginRunBindings;
   const t = input.entry.transport as PluginTransport;
@@ -303,7 +304,7 @@ async function connectProcess(
       plugin: input.id,
       hostScript: defaultPluginHost(input.env ?? process.env),
       root,
-      entry: join(root, ...manifest.entry.split("/")),
+      entry: join(root, ...processEntry(manifest).split("/")),
       storageDir: join(store.storageDir(input.id), project.replace(/[^A-Za-z0-9._-]/g, "_")),
       options: runtime.options,
       auth: runtime.auth,
@@ -649,7 +650,7 @@ export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult>
       internalByOption: sandbox === undefined,
       hostScript,
       root,
-      entry: join(root, ...manifest.entry.split("/")),
+      entry: join(root, ...processEntry(manifest).split("/")),
       storageDir,
       options: options.options,
       surfaces: ["tools"],

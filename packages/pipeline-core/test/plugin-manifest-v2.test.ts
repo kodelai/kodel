@@ -118,19 +118,16 @@ const analyzer = {
       tools: ["self.findings"],
     },
   ],
-  ui: {
-    kit: 1,
-    views: [
-      {
-        id: "analyzer",
-        placement: "run.section",
-        title: "Analyzer",
-        when: { step_kinds: ["analyzer.fix"] },
-        html: "ui/section.html",
-      },
-      { id: "pr", placement: "run.section", title: "Pull request", block: "pull_request" },
-    ],
-  },
+  run_sections: [
+    {
+      name: "analyzer",
+      title: "Analyzer",
+      when: { step_kinds: ["analyzer.fix"] },
+      html: "ui/section.html",
+      kit: 1,
+    },
+    { name: "pr", title: "Pull request", builtin: "pull_request" },
+  ],
   author: { name: "Acme", url: "https://acme.dev" },
   homepage: "https://acme.dev/kodel-analyzer",
   repository: "https://github.com/acme/kodel-analyzer",
@@ -275,7 +272,7 @@ describe("the plugin api: the body", () => {
       tools: ["analyzer.findings"],
     });
     expect(m.checks?.[0]).toMatchObject({ name: "clean", timeout_s: 120 });
-    expect(m.ui?.views.map((v) => [v.id, v.disabled])).toEqual([
+    expect(m.run_sections?.map((v) => [v.name, v.disabled])).toEqual([
       ["analyzer", undefined],
       ["pr", undefined],
     ]);
@@ -345,20 +342,16 @@ describe("the plugin api: the body", () => {
       ...analyzer,
       author: { name: "Acme", avatar: "a.png" },
       tasks: { capabilities: { query: true, sorting: true } },
-      ui: {
-        kit: 1,
-        theme: "dark",
-        views: [{ id: "a", placement: "run.section", html: "ui/a.html", icon: "x" }],
-      },
+      run_sections: [{ name: "a", html: "ui/a.html", kit: 1, icon: "x" }],
     });
     expect(m.warnings).toEqual([
       "tasks.capabilities.sorting is not known to this kodel: passed over",
-      "ui.theme is not known to this kodel: passed over",
-      "ui.views[0].icon is not known to this kodel: passed over",
+      "run_sections[0] is not shown: icon is not known to this kodel",
       "author.avatar is not known to this kodel: passed over",
     ]);
     expect(m.tasks?.capabilities).toMatchObject({ query: true, runs: "none", subtasks: false });
-    expect(m.ui?.views[0]?.disabled).toBeUndefined();
+    // An entry of a place with a key it does not know is turned off: better not shown than shown wrong.
+    expect(m.run_sections?.[0]?.disabled).toContain("icon");
   });
 
   test("papi2_unknown_value_of_an_open_enumeration_turns_off_only_its_element", () => {
@@ -375,14 +368,11 @@ describe("the plugin api: the body", () => {
         },
       ],
       steps: [...analyzer.steps, { name: "script", base: "code", run: "x" }],
-      ui: {
-        views: [
-          { id: "a", placement: "sidebar.top", html: "ui/a.html" },
-          { id: "b", placement: "run.section", block: "deployments" },
-          { id: "c", placement: "run.section", html: "ui/c.html", when: { branch: "main" } },
-          { id: "d", placement: "step.card", html: "ui/d.html" },
-        ],
-      },
+      run_sections: [
+        { name: "b", builtin: "deployments" },
+        { name: "c", html: "ui/c.html", kit: 1, when: { branch: "main" } },
+      ],
+      step_cards: [{ name: "d", html: "ui/d.html", kit: 1 }],
       categories: ["steps", "robots"],
     });
     expect(m.auth?.find((a) => a.name === "lab")?.disabled).toContain(
@@ -392,22 +382,20 @@ describe("the plugin api: the body", () => {
     expect(m.auth?.find((a) => a.name === "magic")?.flows).toEqual(["magic-link"]);
     expect(m.steps?.find((s) => s.name === "script")?.disabled).toContain('"code"');
     expect(m.steps?.find((s) => s.name === "fix")?.disabled).toBeUndefined();
-    expect(m.ui?.views.map((v) => v.disabled === undefined)).toEqual([false, false, false, true]);
-    expect(m.ui?.views[2]?.disabled).toContain("when.branch");
+    expect(m.run_sections?.map((v) => v.disabled === undefined)).toEqual([false, false]);
+    expect(m.step_cards?.[0]?.disabled).toBeUndefined();
+    expect(m.run_sections?.[1]?.disabled).toContain("when.branch");
     expect(m.meta?.categories).toEqual(["steps"]);
     expect(m.warnings?.length).toBeGreaterThanOrEqual(6);
     // An unknown kit turns off the views written in HTML, not the window's own blocks.
     const k = parse({
       ...analyzer,
-      ui: {
-        kit: 2,
-        views: [
-          { id: "a", placement: "run.section", html: "ui/a.html" },
-          { id: "b", placement: "run.section", block: "pull_request" },
-        ],
-      },
+      run_sections: [
+        { name: "a", html: "ui/a.html", kit: 2 },
+        { name: "b", builtin: "pull_request" },
+      ],
     });
-    expect(k.ui?.views.map((v) => v.disabled === undefined)).toEqual([false, true]);
+    expect(k.run_sections?.map((v) => v.disabled === undefined)).toEqual([false, true]);
     // Unknown formats are plain fields.
     expect(
       parse(
@@ -760,7 +748,7 @@ describe("the plugin api: the body", () => {
     );
     has(
       issuesOf(() =>
-        parse(with2({ ui: { views: [{ id: "a", placement: "run.section", html: "../x.html" }] } })),
+        parse(with2({ panels: [{ name: "a", html: "../x.html", kit: 1 }] })),
       ),
       "html must be an .html file inside",
     );
@@ -768,13 +756,11 @@ describe("the plugin api: the body", () => {
       issuesOf(() =>
         parse(
           with2({
-            ui: {
-              views: [{ id: "a", placement: "run.section", html: "a.html", block: "pull_request" }],
-            },
+            panels: [{ name: "a", html: "a.html", kit: 1, builtin: "pull_request" }],
           }),
         ),
       ),
-      "has either html or block",
+      "has either html (a page of the plugin) or builtin",
     );
   });
 });

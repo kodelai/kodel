@@ -1,5 +1,5 @@
 import { AGENT_STEP, TOOL_RESULT } from "./markers";
-import type { AgentStep, AgentStepHooks, McpContent, Options, ToolResult } from "./types";
+import type { AgentStep, AgentStepHooks, Options, ToolResult, ToolResultInput } from "./types";
 
 /**
  * A kind of step built on Kodel's agent step: the hooks you give, Kodel's defaults for the others. A marker with data:
@@ -14,12 +14,15 @@ export function agentStep<S = Options, O = Options, A extends string = string>(
 export const isAgentStep = (v: unknown): v is AgentStep =>
   typeof v === "object" && v !== null && (v as Record<symbol, unknown>)[AGENT_STEP] === true;
 
-/** An answer of a tool given as MCP content. */
-export function toolResult(r: { content: McpContent[]; isError?: boolean }): ToolResult {
+/** An answer of a tool given as MCP content, with its row in the feed and what a view gets. */
+export function toolResult(r: ToolResultInput): ToolResult {
   return {
     [TOOL_RESULT]: true,
     content: r.content,
     ...(r.isError === undefined ? {} : { isError: r.isError }),
+    ...(r.data === undefined ? {} : { data: r.data }),
+    ...(r.display === undefined ? {} : { display: r.display }),
+    ...(r.icon === undefined ? {} : { icon: r.icon }),
   };
 }
 

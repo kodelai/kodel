@@ -12,12 +12,17 @@
  */
 import { createHash } from "node:crypto";
 import { KodelError } from "@kodel-ai/pipeline-core";
-import { PLUGIN_RUNTIME_LIMITS } from "@kodel-ai/pipeline-core/plugins";
+import { PLUGIN_RUNTIME_LIMITS, type ProcessRole } from "@kodel-ai/pipeline-core/plugins";
 import type { PluginProcess } from "./process";
 
 export interface PoolKey {
   plugin: string;
   project: string;
+  /**
+   * The role of the process (`steps`, `tools`, `views`, …): one process per role, so a call of a view never shares a
+   * process, its limits or its call ids with the work of a run. One process for the plugin and project when absent.
+   */
+  role?: ProcessRole;
   /** What the process was started with: a different one starts a new process. */
   fingerprint: string;
   /**
@@ -37,6 +42,10 @@ interface Entry {
   idle?: NodeJS.Timeout;
   watch?: NodeJS.Timeout;
 }
+
+/** The name a key's process is kept under: the plugin, the project and, when given, the role. */
+const entryName = (key: PoolKey): string =>
+  `${key.plugin}\u0000${key.project}${key.role === undefined ? "" : `\u0000${key.role}`}`;
 
 /** How often the pool asks whether a live process may still run (`PoolKey.valid`). */
 export const POOL_WATCH_MS = 5_000;
@@ -82,7 +91,7 @@ export class PluginProcessPool {
     make: () => PluginProcess,
     work: (proc: PluginProcess) => Promise<T>,
   ): Promise<T> {
-    const name = `${key.plugin}\u0000${key.project}`;
+    const name = entryName(key);
     if (key.valid !== undefined && !(await stillValid(key.valid))) {
       await this.close(key.plugin, key.project, { revoked: true });
       throw new KodelError(
@@ -152,7 +161,7 @@ export class PluginProcessPool {
    * process alive or brings back one started with other options or code.
    */
   running(key: PoolKey): PluginProcess | undefined {
-    const entry = this.entries.get(`${key.plugin}\u0000${key.project}`);
+    const entry = this.entries.get(entryName(key));
     if (entry === undefined || entry.retiring || entry.fingerprint !== key.fingerprint)
       return undefined;
     const proc = entry.started;
@@ -201,7 +210,9 @@ export class PluginProcessPool {
     const all: Promise<void>[] = [];
     for (const [name, entry] of this.entries) {
       if (plugin !== undefined && !name.startsWith(`${plugin}\u0000`)) continue;
-      if (project !== undefined && name !== `${plugin}\u0000${project}`) continue;
+      // Every role's process of the plugin and project.
+      if (project !== undefined && !`${name}\u0000`.startsWith(`${plugin}\u0000${project}\u0000`))
+        continue;
       this.entries.delete(name);
       entry.retiring = true;
       if (entry.idle !== undefined) clearTimeout(entry.idle);

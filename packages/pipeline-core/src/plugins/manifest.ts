@@ -13,8 +13,9 @@ import {
   type PluginAuthDecl,
   type PluginCheckDecl,
   type PluginMeta,
+  type PluginPlace,
+  type PluginSidecarDecl,
   type PluginStepDecl,
-  type PluginUi,
   readManifestV2,
 } from "./manifest-v2";
 import type { ObjectSchema } from "./options-schema";
@@ -43,8 +44,11 @@ export interface PluginManifest {
   id: string;
   version: string;
   api: number;
-  /** The module the plugin process imports, relative to the plugin's folder. */
-  entry: string;
+  /**
+   * The module the plugin process imports, relative to the plugin's folder. Absent when the plugin has nothing to run
+   * in the node (all its tools run in its sidecar, no checks, steps, tracker, code host or pages of its own).
+   */
+  entry?: string;
   description?: string;
   /** What the plugin needs of the node; `kodel` is the oldest Kodel it works on. */
   requires?: { kodel: string };
@@ -60,8 +64,14 @@ export interface PluginManifest {
   steps?: PluginStepDecl[];
   /** Kinds of checks. */
   checks?: PluginCheckDecl[];
-  /** Views in the window. */
-  ui?: PluginUi;
+  /** Its blocks at the bottom of a step's card in a run's feed. */
+  step_cards?: PluginPlace[];
+  /** Its sections in a run's side panel. */
+  run_sections?: PluginPlace[];
+  /** Its windows in the side panel (`kodel://plugins/<id>/panels/<name>`). */
+  panels?: PluginPlace[];
+  /** The process it runs beside the agent. */
+  sidecar?: PluginSidecarDecl;
   /** For people and the catalog. */
   meta?: PluginMeta;
   /**
@@ -95,6 +105,13 @@ export interface PluginToolDecl {
   explicit?: boolean;
   /** How many times one attempt of a step may call it; no limit when absent. */
   per_attempt?: number;
+  /** `sidecar`: the process beside the agent serves it; the plugin's own process when absent. */
+  runs_in?: "sidecar";
+  /**
+   * A sidecar's tool: whether it touches or reads the screen (true when absent). While the person holds the screen
+   * such a call is cancelled and refused; one with `screen: false` goes on.
+   */
+  screen?: boolean;
 }
 
 /** A Kodel version as `requires.kodel` writes it: `0.4`, `0.4.1`, `1.0.0-beta.2`. */
@@ -220,6 +237,19 @@ export function checkApi(m: PluginManifest): void {
 
 /** The task source kind of a plugin: `plugin:<id>`. */
 export const pluginKind = (id: string): string => `plugin:${id}`;
+
+/** The module the plugin's own process imports; a plugin with none (only a sidecar) has no such process. */
+export function processEntry(m: PluginManifest): string {
+  if (m.entry === undefined) {
+    throw new KodelError(
+      "PLUGIN_INVALID",
+      `plugin "${m.id}" has no entry: it runs nothing in the node, only beside the agent (sidecar)`,
+      undefined,
+      { plugin: m.id },
+    );
+  }
+  return m.entry;
+}
 
 /** The plugin id of a task source kind, or undefined when the kind is not a plugin's. */
 export function pluginIdOf(kind: string): string | undefined {

@@ -17,6 +17,7 @@ export * from "./options-schema";
 export * from "./patterns";
 export * from "./policies";
 export * from "./protocol";
+export * from "./roles";
 export * from "./run-access";
 export * from "./runtime";
 export * from "./steps";

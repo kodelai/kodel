@@ -42,21 +42,17 @@ const github = parseManifest(
       },
     ],
     steps: [{ name: "pr", base: "agent", tools: ["self.pr_open"] }],
-    ui: {
-      kit: 1,
-      views: [
-        {
-          id: "pr",
-          placement: "run.section",
-          title: "Pull requests",
-          when: { step_kinds: ["github.pr"] },
-          block: "pull_request",
-        },
-        { id: "later", placement: "step.card", block: "pull_request" },
-        { id: "frame", placement: "run.section", title: "Frame", html: "ui/x.html" },
-        { id: "odd", placement: "run.section", title: "Odd", block: "chart" },
-      ],
-    },
+    run_sections: [
+      {
+        name: "pr",
+        title: "Pull requests",
+        when: { step_kinds: ["github.pr"] },
+        builtin: "pull_request",
+      },
+      { name: "frame", title: "Frame", html: "ui/x.html", kit: 1 },
+      { name: "odd", title: "Odd", builtin: "chart" },
+    ],
+    step_cards: [{ name: "later", builtin: "pull_request" }],
   }),
   { bundled: true },
 );
@@ -84,7 +80,7 @@ const check = (name: string, extra: Partial<CheckRun> = {}): CheckRun => ({
 
 describe("papi13 views of a run's card", () => {
   test("papi13_a_section_is_shown_for_a_run_with_the_plugins_step", () => {
-    expect(runSectionViews([github], ["agent", "github.pr"]).map((v) => v.view.id)).toEqual(["pr"]);
+    expect(runSectionViews([github], ["agent", "github.pr"]).map((v) => v.view.name)).toEqual(["pr"]);
     // A step card, an html frame (part 10) and a block this kodel does not draw are not shown.
     expect(runSectionViews([github], ["agent"])).toEqual([]);
   });

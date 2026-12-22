@@ -17,6 +17,7 @@ import type {
   TaskSchema,
   TaskSummary,
 } from "@kodel-ai/pipeline-core";
+import type { TOOL_ICONS } from "./icons";
 import type { AGENT_STEP, TOOL_RESULT } from "./markers";
 import type {
   AuthName,
@@ -103,8 +104,11 @@ export interface ExecResult {
   truncated?: boolean;
 }
 
-/** The run of a call (`ctx.run`): only inside a run. Each action is checked against `permissions`. */
-export interface RunContext {
+/**
+ * Who a run is (`ctx.run` without its working copy): read from the run's journal, so a finished run has it too, and so
+ * do the views and `refresh`. Branch, base and head are fields here; the working copy's own `head()` is in `workspace`.
+ */
+export interface RunIdentity {
   readonly id: string;
   readonly attempt: number;
   readonly round: number;
@@ -117,6 +121,24 @@ export interface RunContext {
     readonly settings: Readonly<Record<string, unknown>>;
   };
   readonly repos: readonly RunRepo[];
+}
+
+/**
+ * The run of a call (`ctx.run`): only inside a run. `workspace` is its working copy, absent when there is none to act on
+ * (a finished run, a view on a step that does not list this plugin's tools or checks).
+ */
+export interface RunContext extends RunIdentity {
+  /** The working copy: each action is checked against `permissions`; absent when the call may not act on it. */
+  readonly workspace?: RunWorkspace;
+  /**
+   * The run's status line (the board, a run's header): the newest status the owner of an open step set wins. Narrow rich
+   * text (`html` template); a plain string is text. Journaled only while a step of this plugin's is open.
+   */
+  status(text: RichInput): void;
+}
+
+/** The working copy of a run (`ctx.run.workspace`). Each action is checked against `permissions`. */
+export interface RunWorkspace {
   /** A file of the working copy (`read`). */
   read(path: string, opts?: RunCallOptions): Promise<string>;
   /** The files that match a glob (`read`). */
@@ -160,12 +182,81 @@ export interface FetchedBase {
   conflicts?: string[];
 }
 
+/**
+ * Who made a call: the agent (a tool), the engine (a check, a hook of a step), a view of the window (`callTool` from a
+ * frame) or the node's `refresh`.
+ */
+export type Caller = "agent" | "engine" | "view" | "refresh";
+
+/**
+ * The processes a plugin runs in, one per role (the host decides): `steps` (checks and hooks, in the run's host),
+ * `tools` (an agent's tools, in its `kodel mcp`), `views` (calls of frames and `refresh`, in the node, read only),
+ * `sidecar` (beside the agent), and the tracker and the code host (`tasks`, `code`).
+ */
+export type ProcessRole = "steps" | "tools" | "views" | "sidecar" | "tasks" | "code";
+
+/**
+ * The facts of the step a call is made on, kept by `(plugin, key)`: data for the step's status and the plugin's views.
+ * A key is `[a-z][a-z0-9_]{0,31}` (not `set`), at most 16 keys of 16 KB JSON each; `set(key, null)` removes one.
+ * Outside a step of a run `set` does nothing (a warning in the plugin's log).
+ */
+export interface StepFacts {
+  set(key: string, value: unknown): void;
+  /** The facts of this plugin on the step, as the call began (`ctx.facts.pr`). */
+  readonly [key: string]: unknown;
+}
+
+/** The step a call is made on. Outside a step of a run `status` does nothing (a warning in the plugin's log). */
+export interface StepHandle {
+  /**
+   * The step's status line: its header and its row on the run's rail and the board. Only the plugin that owns the step
+   * sets the header; another plugin's status shows in its own section. At most one write in 5 s is kept.
+   */
+  status(text: RichInput): void;
+}
+
+/** A file a call keeps with the run (in a run: the step's attachments; in a session without a run: its files). */
+export interface AttachInput {
+  name: string;
+  mime: string;
+  bytes: Uint8Array;
+}
+
 /** What a handler of a tool, a check, a hook of a step or a method of a tracker gets. */
 export interface CallContext<O = Options, A extends string = string> extends ProjectContext<O, A> {
   /** The run; absent outside a run. */
   readonly run?: RunContext;
+  /** Who made this call. */
+  readonly caller: Caller;
+  readonly facts: StepFacts;
+  readonly step: StepHandle;
+  /**
+   * Keep a file with the run: an image as it is, text through redaction, anything else kept as given, marked and shown
+   * to the person only (never handed to an agent).
+   */
+  attach(file: AttachInput): Promise<{ id: string }>;
   /** The name an agent of this call sees one of the plugin's own tools by (`findings` -> `analyzer__findings`). */
   tool(name: string): string;
+}
+
+/**
+ * What the engine keeps of a check between its asks (a check that answered `pending`): from the run's journal, so a
+ * restart of the run's host goes on from where it was. It starts again on a new attempt, a new round and changed params.
+ */
+export interface CheckState {
+  /** When the check first answered `pending` in this round (ISO 8601). */
+  readonly started_at: string;
+  /** Seconds since `started_at`. */
+  readonly waited_s: number;
+  /** How many times the check was asked in this round, this ask included (1 on the first). */
+  readonly poll: number;
+  /** This plugin's facts as the previous ask left them. */
+  readonly previous_facts?: Readonly<Record<string, unknown>>;
+}
+
+/** What a check's handler gets. */
+export interface CheckContext<O = Options, A extends string = string> extends CallContext<O, A> {
+  readonly check: CheckState;
 }
 
 /** A failed check, as `onFail` gets it. */
@@ -201,28 +292,97 @@ export type McpContent =
   | { type: "resource"; resource: Record<string, unknown> }
   | { type: "resource_link"; uri: string; name?: string; mimeType?: string };
 
+/**
+ * Narrow rich text: the tree the `html` template builds (`{ v: 1, nodes }`). Kodel checks it, keeps it in the run's
+ * journal and draws it itself; terminals and agents get its plain text. A tree of a `v` Kodel does not know reads as
+ * its text.
+ */
+export interface Rich {
+  readonly v: 1;
+  readonly nodes: readonly RichNode[];
+}
+
+/** The tones of a badge (`k-badge--<tone>`). */
+export type BadgeTone = "ok" | "bad" | "wait" | "run" | "off";
+
+/** One node of narrow rich text: text, or one of the few marks the window draws. */
+export type RichNode =
+  | string
+  | {
+      readonly k: "b" | "i" | "code" | "muted" | "mono";
+      readonly c: readonly RichNode[];
+      readonly title?: string;
+    }
+  | {
+      readonly k: "badge";
+      readonly tone: BadgeTone;
+      readonly c: readonly RichNode[];
+      readonly title?: string;
+    }
+  | {
+      readonly k: "link";
+      readonly href: string;
+      readonly c: readonly RichNode[];
+      readonly title?: string;
+    };
+
+/** Rich text, or a plain string (text, never markup). */
+export type RichInput = Rich | string;
+
+/** The icons a tool's row may carry (`host.tools.result({ icon })`); another name shows no icon. */
+export type ToolIcon = (typeof TOOL_ICONS)[number];
+
 /** An answer of a tool given as MCP content (`host.tools.result`): without the wrapper an object is just data. */
 export interface ToolResult {
   readonly [TOOL_RESULT]: true;
   content: McpContent[];
   isError?: boolean;
+  /** What a view's `callTool` gets (JSON); absent: the text of `content` read as JSON, or as it is. */
+  data?: unknown;
+  /** The tool's row in the step's feed (narrow rich text). */
+  display?: RichInput;
+  icon?: ToolIcon;
+}
+
+/** What `host.tools.result` takes. */
+export interface ToolResultInput {
+  content: McpContent[];
+  isError?: boolean;
+  data?: unknown;
+  display?: RichInput;
+  icon?: ToolIcon;
 }
 
 /**
- * The answer of a check. Only `passed === true` closes a step; fields this Kodel does not know are passed over (and
+ * A check's verdict. Only `passed === true` closes a step; fields this Kodel does not know are passed over (and
  * written to the run's journal).
  */
-export interface CheckResult {
+export interface CheckVerdict {
   passed: boolean;
-  /** One line for the agent and the person. */
+  /** One line for the agent: why it failed and what to do. */
   reason?: string;
-  /** Data for the agent, the person and the UI; at most 256 KB. */
-  facts?: unknown;
+  /** The verdict for the person, in the step's feed (narrow rich text). */
+  summary?: RichInput;
+  /** This plugin's facts of the step, by key (as `ctx.facts.set` would set them). */
+  facts?: Record<string, unknown>;
   /** For the person only (at a gate, in the report). */
   details?: unknown;
-  /** Ask again in N seconds: the check waits for something outside (CI); the agent's round is not spent. */
-  retry_after_s?: number;
 }
+
+/**
+ * "Too early": the check waits for something outside (CI) and the engine asks again in `retry_after_s` (5 to 600 s,
+ * 5 when absent or not a number) until the check's `wait_s`. The agent's round is not spent. `passed` with it is an
+ * invalid answer.
+ */
+export interface CheckPending {
+  pending: true;
+  retry_after_s?: number;
+  /** What it waits for, for the person (narrow rich text). */
+  waiting?: RichInput;
+  facts?: Record<string, unknown>;
+}
+
+export type CheckResult = CheckVerdict | CheckPending;
 
 /** A check in a step's list: `params` are the check's own, the rest are Kodel's keys. */
 export interface CheckSpec {
@@ -306,6 +466,8 @@ export interface PermissionQuery {
   write?: string | { path: string; repo?: string };
   exec?: string | readonly string[] | { command: string | readonly string[]; repo?: string };
   push?: true | { workflows?: boolean };
+  /** Whether a link may lead there (`permissions.links`): an https address. */
+  links?: string;
 }
 
 export interface PermissionAnswer {
@@ -347,8 +509,32 @@ export type ToolHandler<I, O = Options, A extends string = string> = (
 
 export type CheckHandler<P, O = Options, A extends string = string> = (
   params: P,
-  ctx: CallContext<O, A>,
+  ctx: CheckContext<O, A>,
 ) => CheckResult | Promise<CheckResult>;
+
+/** What `host.refresh` asks for: how often, and the facts of this plugin a step must have to be refreshed. */
+export interface RefreshOptions {
+  /** At least 30. */
+  every_s: number;
+  /** The keys of this plugin's facts; a step that has none of them is not refreshed. */
+  facts: readonly string[];
+}
+
+/** What a `refresh` gets: one step of a run whose screen is open, read only. */
+export interface RefreshContext<O = Options, A extends string = string>
+  extends ProjectContext<O, A> {
+  readonly caller: "refresh";
+  /** The run: who it is (a finished run too), never its working copy. */
+  readonly run: RunIdentity;
+  /** This plugin's facts of the step, as the journal and the live layer have them. */
+  readonly facts: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * The answer of a `refresh`: facts of this plugin for the live layer (kept in the node's memory, shown as live, never
+ * written to the run's journal), or `null`: do not ask again until the run's screen is opened again.
+ */
+export type RefreshResult = Record<string, unknown> | null;
 
 /** The host: what is one for the whole process. `M` is the manifest (`kodel plugin types`). */
 export interface PluginHost<M = ManifestShape> {
@@ -368,8 +554,8 @@ export interface PluginHost<M = ManifestShape> {
     ): void;
     /** Ask Kodel to read the dynamic list again (at most once in 5 seconds). */
     changed(): void;
-    /** An answer of MCP content rather than data. */
-    result(r: { content: McpContent[]; isError?: boolean }): ToolResult;
+    /** An answer of MCP content rather than data, with the tool's row in the feed and what a view gets. */
+    result(r: ToolResultInput): ToolResult;
   };
   checks: {
     handle<N extends CheckName<M>>(
@@ -390,8 +576,16 @@ export interface PluginHost<M = ManifestShape> {
    */
   code: { provide(host: Record<string, unknown>): void };
   permissions: { check(req: PermissionQuery): Promise<PermissionAnswer> };
-  /** Whether this Kodel has something newer: `host.supports("run.exec")`. */
-  supports(feature: string): boolean;
+  /**
+   * Keep the live layer of the run's screen fresh: `fn` runs every `every_s` for each step of an open run screen that has
+   * one of `facts`. Only the `views` process runs it; registering it in another role does nothing.
+   */
+  refresh(
+    opts: RefreshOptions,
+    fn: (ctx: RefreshContext<OptionsOf<M>, AuthName<M>>) => RefreshResult | Promise<RefreshResult>,
+  ): void;
+  /** The role of this process: the same `setup` runs in each. */
+  readonly role: ProcessRole;
   readonly limits: Limits;
   /** To the plugin's log, with the secrets taken out. Never write to `process.stdout`: it is the protocol. */
   log(...args: unknown[]): void;
@@ -402,6 +596,144 @@ export interface PluginHost<M = ManifestShape> {
 /** A plugin: what its entry module exports by default. */
 export interface KodelPlugin<M = ManifestShape> {
   setup(host: PluginHost<M>): void | Promise<void>;
+}
+
+// ---------------------------------------------------------------------------------------------- sidecar
+
+/** Bytes handed to the host beside the protocol (`host.blob`): frames and attachments go by reference. */
+export interface BlobRef {
+  readonly blob: string;
+}
+
+/** Who drives the screen now. */
+export type LeaseHolder = "agent" | "person";
+
+/** The person's input on the screen. Wire names, as the protocol has them. */
+export type ScreenInput =
+  | { kind: "click"; x: number; y: number; button: "left" | "middle" | "right"; count: number }
+  | { kind: "wheel"; x: number; y: number; dy: number }
+  | { kind: "key"; key: string; mods: readonly ("alt" | "ctrl" | "meta" | "shift")[] }
+  | { kind: "text"; text: string }
+  | { kind: "navigate"; url: string }
+  | { kind: "page"; id: string };
+
+/** The screen of a sidecar (only with the permission `screen`): frames out, the person's input in. */
+export interface ScreenHost {
+  /** A frame; answers its `seq`. A frame larger than `limits.frame_bytes` throws. */
+  frame(f: { jpeg: BlobRef; w: number; h: number }): number;
+  pages(list: readonly { id: string; title: string; url?: string }[], active: string): void;
+  dialog(
+    d:
+      | {
+          id: string;
+          kind: "alert" | "confirm" | "prompt" | "other";
+          message: string;
+          default?: string;
+        }
+      | { id: string; closed: true },
+  ): void;
+  /** "The agent now: …" on the screen, while it is open; `null` clears it. */
+  busy(text: RichInput | null): void;
+  /** Someone watches (`null`: nobody does): what to send. Never tell the agent about watchers. */
+  on(
+    event: "cast",
+    fn: (c: { quality: number; max_width: number; max_fps?: number } | null) => void,
+  ): void;
+  /** The window showed the frame: acknowledge it to the source. */
+  on(event: "frame.ack", fn: (seq: number) => void): void;
+  on(event: "input", fn: (e: ScreenInput) => void): void;
+  on(event: "dialog.answer", fn: (a: { id: string; accept: boolean; text?: string }) => void): void;
+  /** `person`: stop everything that records the screen. */
+  on(event: "lease", fn: (holder: LeaseHolder) => void): void;
+  /** The person gave the screen back (their note goes to the agent, not here). */
+  on(event: "handback", fn: () => void): void;
+  /** The person asked to keep the sign-in of the active page: answer its saved state. */
+  on(event: "login.save", fn: (r: { domain: string }) => Promise<Uint8Array>): void;
+}
+
+/** Where a sidecar works. In docker, the paths inside its container. */
+export interface SidecarPlace {
+  readonly agentSession: string;
+  /** The agent's working copy. */
+  readonly workspaceDir: string;
+  /** Private to the sidecar, removed with the session. */
+  readonly tmpDir: string;
+  /** Inside the working copy, seen by the agent; kept out of git (`.git/info/exclude`). */
+  readonly outputDir: string;
+  /** What `sidecar.install` put there; read only. */
+  readonly installDir: string;
+  /** The egress proxy of the agent's holder: the sidecar's only way out. */
+  readonly proxy: { readonly http: string; readonly https: string } | null;
+  /** The plugin's files; read only. */
+  readonly pluginDir: string;
+}
+
+/** The step a sidecar works on, in `onStepStart` and `onStepEnd`. */
+export interface SidecarStepContext {
+  readonly run: RunIdentity;
+  /** The saved sign-ins of the domains the step asks for; only in `onStepStart`. */
+  readonly logins: { get(domain: string): Promise<Uint8Array | null> };
+  attach(file: AttachInput): Promise<{ id: string }>;
+  readonly facts: { set(key: string, value: unknown): void };
+}
+
+/** What a tool's handler gets in a sidecar. */
+export interface SidecarCallContext<O = Options, A extends string = string> {
+  readonly options: Readonly<O>;
+  readonly auth: AuthContext<A>;
+  /** Fires on the deadline, a cancel, and when the person takes the screen (a tool with `screen: true`). */
+  readonly signal: AbortSignal;
+  readonly caller: "agent";
+  readonly run?: RunIdentity;
+  readonly facts: { set(key: string, value: unknown): void };
+  readonly step: StepHandle;
+  attach(file: AttachInput): Promise<{ id: string }>;
+  log(...args: unknown[]): void;
+  readonly screen: {
+    /** Ask the person to do something on the screen: answers at once; the step waits for them. */
+    handoff(r: { reason: string }): ToolResult;
+    /** Before going to `url`: throws `SCREEN_NEEDS_WATCHER` for a watched host nobody looks at. */
+    touch(r: { url: string }): void;
+  };
+}
+
+/** The limits of a sidecar. */
+export interface SidecarLimits extends Limits {
+  frame_bytes: number;
+  frames_in_flight: number;
+  /** The cold start, apart from a call's deadline. */
+  start_s: number;
+  /** How long `onStop` and `onStepEnd` may take before the process group is killed. */
+  stop_s: number;
+  login_bytes: number;
+}
+
+/** The host of a sidecar: the module `sidecar.entry`, one process for an agent's session. */
+export interface SidecarHost<M = ManifestShape> {
+  tools: {
+    handle<N extends ToolName<M>>(
+      name: N,
+      fn: (input: ToolInput<M, N>, ctx: SidecarCallContext<OptionsOf<M>, AuthName<M>>) => unknown,
+    ): void;
+    result(r: ToolResultInput): ToolResult;
+  };
+  readonly place: SidecarPlace;
+  /** Only with the permission `screen`. */
+  readonly screen?: ScreenHost;
+  /** A step of a run begins in the session: start from a clean state. */
+  onStepStart(fn: (step: SidecarStepContext) => Promise<void>): void;
+  /** The step ends (completed, cancelled, paused), before its checks run: `attach` works here. */
+  onStepEnd(fn: (step: SidecarStepContext) => Promise<void>): void;
+  /** The session ends; `limits.stop_s`, then the process group is killed. */
+  onStop(fn: () => Promise<void>): void;
+  blob(bytes: Uint8Array): BlobRef;
+  log(...args: unknown[]): void;
+  readonly limits: SidecarLimits;
+}
+
+/** A sidecar module: what `sidecar.entry` exports by default. */
+export interface KodelSidecar<M = ManifestShape> {
+  setup(host: SidecarHost<M>): void | Promise<void>;
 }
 
 /** `fetch`'s init in a plugin: `auth` names a sign-in of the manifest, whose header Kodel sets. */

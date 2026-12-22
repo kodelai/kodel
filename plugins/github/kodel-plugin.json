@@ -192,16 +192,12 @@
       ]
     }
   ],
-  "ui": {
-    "kit": 1,
-    "views": [
-      {
-        "id": "pr",
-        "placement": "run.section",
-        "title": "Pull requests",
-        "when": { "step_kinds": ["github.pr"] },
-        "block": "pull_request"
-      }
-    ]
-  }
+  "run_sections": [
+    {
+      "name": "pr",
+      "title": "Pull requests",
+      "when": { "step_kinds": ["github.pr"] },
+      "builtin": "pull_request"
+    }
+  ]
 }

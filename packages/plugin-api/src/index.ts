@@ -3,7 +3,17 @@
  * from npm the package is for the types and the tests (`@kodel-ai/plugin-api/testing`). No `node:` module here.
  */
 
-export { isPluginError, KODEL_ERROR_CODES, PluginError, type PluginErrorShape } from "./errors";
+export {
+  ENV_ERROR_CODES,
+  type EnvErrorCode,
+  isEnvErrorCode,
+  isPluginError,
+  KODEL_ERROR_CODES,
+  PluginError,
+  type PluginErrorShape,
+  pluginErrorCodeProblem,
+} from "./errors";
+export { TOOL_ICONS } from "./icons";
 export { AGENT_STEP, TOOL_RESULT } from "./markers";
 export {
   checkPermission,

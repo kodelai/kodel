@@ -20,7 +20,12 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { KodelError } from "@kodel-ai/pipeline-core";
-import { MANIFEST_FILE, normalizePath, parseManifest } from "@kodel-ai/pipeline-core/plugins";
+import {
+  MANIFEST_FILE,
+  normalizePath,
+  parseManifest,
+  processEntry,
+} from "@kodel-ai/pipeline-core/plugins";
 import { realPath } from "../real-path";
 import { BASE_ENV, findNode } from "./process";
 
@@ -550,7 +555,7 @@ export async function runPluginTest(input: PluginTestInput): Promise<PluginTestR
       );
       send({
         testing: join(pkg, "testing.mjs"),
-        entry: join(root, ...manifest.entry.split("/")),
+        entry: join(root, ...processEntry(manifest).split("/")),
         manifest: manifestText,
         options: input.options ?? {},
         storage,

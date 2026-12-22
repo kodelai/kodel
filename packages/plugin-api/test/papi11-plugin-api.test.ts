@@ -197,9 +197,9 @@ const analyzer = {
 
 const analyzerPlugin = {
   setup(host) {
-    host.tools.handle("findings", async (_args, ctx) => ctx.run?.files("src/**") ?? []);
+    host.tools.handle("findings", async (_args, ctx) => ctx.run?.workspace?.files("src/**") ?? []);
     host.checks.handle("clean", async ({ severity }, ctx) => {
-      const diff = (await ctx.run?.diff()) ?? "";
+      const diff = (await ctx.run?.workspace?.diff()) ?? "";
       const issues = diff.includes("TODO") ? [{ severity }] : [];
       return issues.length === 0
         ? { passed: true, reason: "clean" }
@@ -290,7 +290,7 @@ describe("papi11 createTestHost: runs, checks and steps", () => {
     const plugin = {
       setup(host) {
         host.tools.handle("findings", async (_a, ctx) => {
-          const r = ctx.run;
+          const r = ctx.run?.workspace;
           if (!r) return "no run";
           const out: string[] = [];
           for (const f of [
@@ -303,7 +303,7 @@ describe("papi11 createTestHost: runs, checks and steps", () => {
             out.push(
               await f().then(
                 () => "ok",
-                (e) => e.code,
+                (e: { code: string }) => e.code,
               ),
             );
           return out;

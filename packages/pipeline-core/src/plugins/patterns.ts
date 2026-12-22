@@ -16,7 +16,7 @@
 /** The signs a pattern may not hold yet: each may get a meaning later without a new plugin api. */
 export const RESERVED_PATTERN_SIGNS = ["!", "?", "[", "]", "{", "}", "\\"] as const;
 
-export const PERMISSION_LIMITS = { network: 20, read: 50, write: 50, exec: 50 } as const;
+export const PERMISSION_LIMITS = { network: 20, read: 50, write: 50, exec: 50, links: 20 } as const;
 
 /** Never readable or writable by a plugin, by any pattern, at any depth. */
 const NEVER = [".git", ".kodel"] as const;
@@ -43,6 +43,15 @@ export interface ExecRule {
 
 export type NetworkRule = { host: string } | { option: string };
 
+/**
+ * Where the links of a plugin's texts and its views' `openLink` may lead (`permissions.links`): a host and a path prefix,
+ * a whole host said so explicitly, or the host (and path) an option names. https only, an exact host name.
+ */
+export type LinkRule =
+  | { host: string; path: string }
+  | { host: string; any_path: true }
+  | { option: string };
+
 /** `permissions` of a manifest, as parsed: every entry in its object form. */
 export interface PluginPermissions {
   network?: NetworkRule[];
@@ -50,6 +59,11 @@ export interface PluginPermissions {
   write?: PathRule[];
   exec?: ExecRule[];
   push?: { workflows: boolean };
+  links?: LinkRule[];
+  /** It runs a process beside the agent, which starts programs (`sidecar` in the manifest). */
+  sidecar?: true;
+  /** Its sidecar shows a screen in the window and sees the person's input there. */
+  screen?: true;
 }
 
 const reservedIn = (text: string): string | undefined =>

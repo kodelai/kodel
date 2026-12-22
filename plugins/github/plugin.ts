@@ -1836,6 +1836,8 @@ function prView(pr: PullRequest, repo: RepoRef, head?: string): Json {
 /** The run's working copy a tool acts on: the one the call names, else the run's first. */
 interface RunPlace {
   run: NonNullable<CallContext["run"]>;
+  /** The run's working copy: the tools that push and fetch act on it. */
+  workspace: NonNullable<NonNullable<CallContext["run"]>["workspace"]>;
   repoName: string;
   repo: RepoRef;
   branch: string;
@@ -1879,7 +1881,10 @@ class RunPullRequests {
         "the run works in the repository root, not on a branch of its own: there is no pull request to open",
       );
     }
-    return { run, repoName: first.name, repo, branch: first.branch };
+    if (run.workspace === undefined) {
+      throw new PluginError("NO_RUN", "the run has no working copy to act on (it has ended)");
+    }
+    return { run, workspace: run.workspace, repoName: first.name, repo, branch: first.branch };
   }
 
   /** The base the step names (`github.pr` settings), when the call is made on such a step. */
@@ -1890,7 +1895,7 @@ class RunPullRequests {
   }
 
   private async head(p: RunPlace, ctx: CallContext): Promise<{ head: string; clean: boolean }> {
-    return p.run.head({ repo: p.repoName, signal: ctx.signal });
+    return p.workspace.head({ repo: p.repoName, signal: ctx.signal });
   }
 
   private find(p: RunPlace, ctx: CallContext): Promise<PullRequest | undefined> {
@@ -1981,17 +1986,17 @@ class RunPullRequests {
         "the working copy has uncommitted changes: commit what belongs to the task first (git commit -s)",
       );
     }
-    await p.run.push({ repo: p.repoName, signal: ctx.signal });
+    await p.workspace.push({ repo: p.repoName, signal: ctx.signal });
     return head;
   }
 
   /**
-   * The base branch as GitHub has it now, fetched by the node into the run's objects (`ctx.run.fetchBase`): the agent's
+   * The base branch as GitHub has it now, fetched by the node into the run's objects (`ctx.run.workspace.fetchBase`): the agent's
    * sandbox has no sign-in, and a pull request that conflicts with its base gets no CI until the agent merges it.
    */
   async syncBase(ctx: CallContext): Promise<Json> {
     const p = this.place(ctx);
-    const f = await p.run.fetchBase({ repo: p.repoName, signal: ctx.signal });
+    const f = await p.workspace.fetchBase({ repo: p.repoName, signal: ctx.signal });
     if (f.merged) {
       return {
         base: f.branch,

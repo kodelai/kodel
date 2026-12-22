@@ -12,7 +12,7 @@ import { pluginSourceKey } from "./auth-records";
 import type { PluginManifest } from "./manifest";
 import type { ObjectSchema } from "./options-schema";
 import { secretFields } from "./options-schema";
-import { isInternalHost, type PluginPermissions } from "./patterns";
+import { isInternalHost, type LinkRule, type PluginPermissions } from "./patterns";
 import { POLICY_KEYS } from "./policies";
 import type { PluginFrom } from "./trust";
 
@@ -22,6 +22,9 @@ export type PermissionKind =
   | "write"
   | "exec"
   | "push"
+  | "links"
+  | "sidecar"
+  | "screen"
   | "secret"
   | "sign_in"
   | "tools"
@@ -45,9 +48,20 @@ export const GRANTABLE_KINDS: readonly PermissionKind[] = [
   "write",
   "exec",
   "push",
+  "links",
+  "sidecar",
+  "screen",
   "secret",
   "sign_in",
 ];
+
+/** The key of a line of `permissions.links`. */
+const linkKey = (rule: LinkRule): string =>
+  "option" in rule
+    ? `links:option:${rule.option}`
+    : "any_path" in rule
+      ? `links:${rule.host}`
+      : `links:${rule.host}${rule.path}`;
 
 /** At most this many keys are off in one record: a manifest has fewer permissions than this. */
 export const MAX_OFF_KEYS = 512;
@@ -150,6 +164,35 @@ export function permissionLines(
         risk: "high",
       });
     }
+  }
+  for (const rule of p.links ?? []) {
+    lines.push({
+      key: linkKey(rule),
+      kind: "links",
+      text:
+        "option" in rule
+          ? `Its links lead to the address the option ${rule.option} names`
+          : "any_path" in rule
+            ? `Its links lead to any page of ${rule.host}`
+            : `Its links lead to pages of ${rule.host}${rule.path}`,
+      risk: "normal",
+    });
+  }
+  if (p.sidecar === true) {
+    lines.push({
+      key: "sidecar",
+      kind: "sidecar",
+      text: "Works beside the agent and starts programs there",
+      risk: "high",
+    });
+  }
+  if (p.screen === true) {
+    lines.push({
+      key: "screen",
+      kind: "screen",
+      text: "Shows a screen in the window and sees your input in it; it does not tell the agent whether anyone watches",
+      risk: "high",
+    });
   }
   const to = hosts.length === 0 ? "no host" : hosts.join(", ");
   for (const field of secretFields(manifest.options)) {
@@ -271,6 +314,13 @@ export function grantedManifest(manifest: PluginManifest, off: readonly string[]
     if (p.push !== undefined && !o.has("push")) {
       permissions.push = { workflows: p.push.workflows && !o.has("push:workflows") };
     }
+    const links = p.links?.filter((r) => !o.has(linkKey(r)));
+    if (links !== undefined) permissions.links = links;
+    // The screen is the sidecar's: a sidecar that is off shows none.
+    if (p.sidecar === true && !o.has("sidecar")) permissions.sidecar = true;
+    if (p.screen === true && !o.has("screen") && permissions.sidecar === true) {
+      permissions.screen = true;
+    }
   }
   let options: ObjectSchema | undefined = manifest.options;
   const cutSecrets = secretFields(options).filter((f) => o.has(`secret:${f}`));
@@ -321,6 +371,33 @@ export const networkOptionNames = (manifest: PluginManifest): string[] =>
     .sort();
 
 /**
+ * The names of the options `permissions.links` links to: their values are pinned by the trust as the network's are (a
+ * link that leads elsewhere asks the person again).
+ */
+export const linkOptionNames = (manifest: PluginManifest): string[] =>
+  (manifest.permissions?.links ?? [])
+    .filter((r): r is { option: string } => "option" in r)
+    .map((r) => r.option)
+    .sort();
+
+/** The values of the named options, defaults counted. */
+function optionValues(
+  names: readonly string[],
+  manifest: PluginManifest,
+  options: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const name of names) {
+    // A default counts as a value: a new version that moves it moves the host.
+    const prop = manifest.options?.properties[name];
+    const fallback = prop !== undefined && prop.type !== "array" ? prop.default : undefined;
+    const value = options[name] ?? fallback;
+    if (value !== undefined) out[name] = value;
+  }
+  return out;
+}
+
+/**
  * The text whose hash pins the config of a plugin: the source entry without its options, its policies and its
  * selection, and the values of the options its network links to. Its other options are set before or after the trust
  * without touching it (decision of part 4); a change of a linked one asks for the person's trust again.
@@ -342,6 +419,8 @@ export function canonicalConfigV2(
     if (value !== undefined) linked[name] = value;
   }
   pinned.network_options = linked;
+  const links = linkOptionNames(manifest);
+  if (links.length > 0) pinned.link_options = optionValues(links, manifest, options);
   return stableJson(pinned);
 }
 
@@ -362,7 +441,13 @@ export function canonicalConfigV3(
     const value = options[name] ?? fallback;
     if (value !== undefined) linked[name] = value;
   }
-  return stableJson({ from: pluginSourceKey(from), network_options: linked });
+  const links = linkOptionNames(manifest);
+  return stableJson({
+    from: pluginSourceKey(from),
+    network_options: linked,
+    // Absent when the plugin links to no option: the hash of a plugin without one stays as it was.
+    ...(links.length > 0 ? { link_options: optionValues(links, manifest, options) } : {}),
+  });
 }
 
 /** What changed between two manifests besides the permissions, one line each: version, tools, steps, checks, sign-ins. */

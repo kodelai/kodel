@@ -15,6 +15,7 @@ import { KodelError } from "@kodel-ai/pipeline-core";
 import {
   checkApi,
   compareSemver,
+  linkOptionNames,
   networkOptionNames,
   type PluginManifest,
   permissionLines,
@@ -120,16 +121,18 @@ class Assets {
   }
 }
 
-/** The options a person sets before the trust can be written: required ones and those the network names. */
+/** The options a person sets before the trust can be written: required ones and those the network or links name. */
 function trustOptions(manifest: PluginManifest): CatalogOption[] {
   const schema = manifest.options;
   if (schema === undefined) return [];
   const secrets = new Set(secretFields(schema));
   const network = new Set(networkOptionNames(manifest));
+  const links = new Set(linkOptionNames(manifest));
   const required = new Set(schema.required ?? []);
   const out: CatalogOption[] = [];
   for (const [name, prop] of Object.entries(schema.properties)) {
-    if (secrets.has(name) || !(required.has(name) || network.has(name))) continue;
+    if (secrets.has(name) || !(required.has(name) || network.has(name) || links.has(name)))
+      continue;
     out.push({
       name,
       ...(prop.title === undefined ? {} : { title: prop.title }),

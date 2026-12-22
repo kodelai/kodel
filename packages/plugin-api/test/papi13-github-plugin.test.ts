@@ -80,13 +80,12 @@ describe("papi13 manifest", () => {
     expect(m.steps?.map((s) => s.name)).toEqual(["pr"]);
     expect(m.steps?.[0]?.tools).toContain("github.pr_open");
     expect(m.tools?.every((t) => t.explicit === true)).toBe(true);
-    expect(m.ui?.views).toEqual([
+    expect(m.run_sections).toEqual([
       {
-        id: "pr",
-        placement: "run.section",
+        name: "pr",
         title: "Pull requests",
         when: { step_kinds: ["github.pr"] },
-        block: "pull_request",
+        builtin: "pull_request",
       },
     ]);
     expect(m.auth?.[0]).toMatchObject({ name: "github", provider: "github" });

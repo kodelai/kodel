@@ -27,6 +27,7 @@ import {
   type PluginRecord,
   parseFrom,
   pluginSourceKey,
+  processEntry,
   validateOptions,
 } from "@kodel-ai/pipeline-core/plugins";
 import { connectorPlace } from "../connectors/admin";
@@ -458,7 +459,7 @@ class LocalPluginSteps implements PluginSteps {
         plugin,
         hostScript: defaultPluginHost(this.o.env),
         root: p.root,
-        entry: join(p.root, ...p.manifest.entry.split("/")),
+        entry: join(p.root, ...processEntry(p.manifest).split("/")),
         storageDir: join(
           store.storageDir(plugin),
           this.o.place.project.replace(/[^A-Za-z0-9._-]/g, "_"),
