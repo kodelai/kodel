@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import {
-  apiOneNetwork,
   checkFetchUrl,
   checkResolvedAddress,
   type FetchTarget,
@@ -180,21 +179,6 @@ describe("plugin api 2: the checks of fetch", () => {
     expect(redirectMethod(302, "POST")).toEqual({ method: "GET", keepBody: false });
     expect(redirectMethod(307, "POST")).toEqual({ method: "POST", keepBody: true });
     expect(redirectMethod(301, "PUT")).toEqual({ method: "PUT", keepBody: true });
-  });
-
-  test("papi3_api_1_network_is_enforced_on_node_25_with_url_options", () => {
-    const p = apiOneNetwork(["api.github.com"], {
-      type: "object",
-      properties: { api_url: { type: "string", format: "url" }, web_host: { type: "string" } },
-    });
-    expect(p.network).toEqual([{ host: "api.github.com" }, { option: "api_url" }]);
-    expect(allowed(p, "https://api.github.com/repos/a/b").rule).toBe("api.github.com");
-    expect(
-      allowed(p, "https://ghe.example.com/api/v3/x", {
-        options: { api_url: "https://ghe.example.com/api/v3" },
-      }).rule,
-    ).toBe("{ option: api_url }");
-    expect(refused(p, "https://evil.example.com/")).toContain("not in network");
   });
 
   test("papi3_error_codes_of_a_plugin_keep_the_one_form", () => {

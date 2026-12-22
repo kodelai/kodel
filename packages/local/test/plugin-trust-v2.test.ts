@@ -37,7 +37,7 @@ const ID = "weather";
 
 const manifestV2 = (version: string, permissions: Record<string, unknown>) => ({
   version,
-  api: 2,
+  api: 1,
   permissions,
   options: {
     type: "object",
@@ -392,7 +392,7 @@ describe("papi4 a connector's plugin has its secrets", () => {
     const folder = await mkdtemp(join(tmpdir(), "kodel-papi4-conn-"));
     try {
       writePlugin(folder, "radar", "export default {};", {
-        api: 2,
+        api: 1,
         version: "1.0.0",
         tasks: undefined,
         permissions: { network: ["api.radar.example.com"] },

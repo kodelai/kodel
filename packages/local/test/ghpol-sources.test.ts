@@ -130,7 +130,7 @@ describe("ghpol doctor", () => {
       "jira",
       trackerSource("return { tasks: [], truncated: false, problems: [] };"),
       {
-        api: 2,
+        api: 1,
         tasks: {
           capabilities: {
             subtasks: false,

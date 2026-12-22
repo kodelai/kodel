@@ -73,7 +73,7 @@ describe("papi11 kodel plugin new and types", () => {
       expect(existsSync(join(folder, f)), f).toBe(true);
     const text = await readFile(join(folder, "kodel-plugin.json"), "utf8");
     const m = parseManifest(text);
-    expect(m.api).toBe(2);
+    expect(m.api).toBe(1);
     expect(m.permissions?.network).toEqual([{ host: "api.example.com" }]);
     expect(m.options?.properties.token).toMatchObject({ type: "string", secret: true });
     expect(await readFile(join(folder, "plugin.ts"), "utf8")).toContain("ctx.options.token");
@@ -142,7 +142,7 @@ describe("papi11 kodel plugin permissions", () => {
       "kodel-plugin.json": {
         id: "analyzer",
         version: "1.0.0",
-        api: 2,
+        api: 1,
         entry: "plugin.ts",
         permissions: {
           network: ["api.analyzer.example.com", "*.cdn.example.com"],
@@ -186,7 +186,7 @@ describe("papi11 kodel plugin permissions", () => {
 const analyzerManifest = {
   id: "analyzer",
   version: "1.0.0",
-  api: 2,
+  api: 1,
   entry: "plugin.ts",
   permissions: { read: ["**"], write: ["docs/**"], exec: ["git status **", "git --version"] },
   checks: [
@@ -347,7 +347,7 @@ describe("papi11 kodel plugin test", () => {
       "kodel-plugin.json": {
         id: "net",
         version: "0.1.0",
-        api: 2,
+        api: 1,
         entry: "plugin.ts",
         permissions: { network: ["api.example.com"] },
         options: { type: "object", properties: { url: { type: "string" } } },
@@ -402,7 +402,7 @@ describe("papi11 kodel plugin test", () => {
       "kodel-plugin.json": {
         id: "escape",
         version: "0.1.0",
-        api: 2,
+        api: 1,
         entry: "plugin.ts",
         tools: [{ name: "go", description: "Try.", input: { type: "object", properties: {} } }],
       },
@@ -430,7 +430,7 @@ export default { setup(host) { host.tools.handle("go", async () => {
       "kodel-plugin.json": {
         id: "yt",
         version: "0.1.0",
-        api: 2,
+        api: 1,
         entry: "plugin.ts",
         tasks: { capabilities: { subtasks: false } },
         dynamic_tools: true,

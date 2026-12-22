@@ -74,11 +74,11 @@ describe("y5r7 review: update", () => {
     const v1 = join(dir, "src", "net1");
     const v2 = join(dir, "src", "net2");
     writePlugin(v1, "net", "export default { setup() {} };\n", {
-      api: 2,
+      api: 1,
       permissions: { network: ["a.example.com"] },
     });
     writePlugin(v2, "net", "export default { setup() {} };\n", {
-      api: 2,
+      api: 1,
       version: "0.2.0",
       permissions: { network: ["a.example.com", "b.example.com"] },
     });
@@ -133,7 +133,7 @@ describe("y5r7 review: names and parts", () => {
   test("y5r7_disabled_code_part_stays_off_with_the_reason", async () => {
     const folder = join(dir, "src", "hosty");
     writePlugin(folder, "hosty", "export default { setup() {} };\n", {
-      api: 2,
+      api: 1,
       code: { hosts: ["git.example.com"] },
     });
     await installPlugin(state, { folder, by: "terminal" });

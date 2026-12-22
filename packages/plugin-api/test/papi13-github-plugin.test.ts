@@ -1,5 +1,5 @@
 /**
- * The bundled GitHub plugin on plugin api 2 (part 13): its manifest, the tools of a run's pull request, the step
+ * The bundled GitHub plugin on the plugin api (part 13): its manifest, the tools of a run's pull request, the step
  * `github.pr` and its code host, run in this process (`createTestHost`) against the fake GitHub. The node's GitHub
  * sign-in reaches GitHub's hosts only, and the plugin never holds the token.
  */
@@ -75,7 +75,7 @@ const codeOf = async (p: Promise<unknown>): Promise<string | undefined> => {
 describe("papi13 manifest", () => {
   test("papi13_bundled_manifest_keeps_the_reserved_id", () => {
     const m = parseManifest(MANIFEST, { bundled: true });
-    expect(m.api).toBe(2);
+    expect(m.api).toBe(1);
     expect(m.id).toBe("github");
     expect(m.steps?.map((s) => s.name)).toEqual(["pr"]);
     expect(m.steps?.[0]?.tools).toContain("github.pr_open");

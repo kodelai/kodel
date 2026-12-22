@@ -25,7 +25,7 @@ const weather = (auth?: unknown[]): PluginManifest =>
     JSON.stringify({
       id: "weather",
       version: "0.1.0",
-      api: 2,
+      api: 1,
       entry: "plugin.ts",
       permissions: { network: ["api.weather.example.com"] },
       options: {

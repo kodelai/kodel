@@ -178,7 +178,7 @@ function make(o: Partial<PluginProcessOptions> & { dir?: string } = {}): PluginP
   const dir = o.dir ?? pluginDir();
   const p = new PluginProcess({
     plugin: "weather",
-    api: 2,
+    api: 1,
     hostScript: HOST_SCRIPT,
     root: join(dir, "plugin"),
     entry: join(dir, "plugin", "plugin.mjs"),
@@ -238,7 +238,7 @@ describe("plugin api 2: the runtime", () => {
     const dir = pluginDir();
     const p = new PluginProcess({
       plugin: "w",
-      api: 2,
+      api: 1,
       hostScript: HOST_SCRIPT,
       root: join(dir, "plugin"),
       entry: join(dir, "plugin", "plugin.mjs"),
@@ -253,7 +253,7 @@ describe("plugin api 2: the runtime", () => {
     expect((old as KodelError).message).toContain("need Node 25 or later");
     const bare = new PluginProcess({
       plugin: "w",
-      api: 2,
+      api: 1,
       hostScript: HOST_SCRIPT,
       root: join(dir, "plugin"),
       entry: join(dir, "plugin", "plugin.mjs"),

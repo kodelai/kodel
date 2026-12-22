@@ -12,7 +12,7 @@ import { createTestHost, normalizeToolName } from "@kodel-ai/plugin-api/testing"
 const weather = {
   id: "weather",
   version: "0.1.0",
-  api: 2,
+  api: 1,
   entry: "plugin.ts",
   permissions: { network: ["api.weather.example.com"] },
   options: {
@@ -157,7 +157,7 @@ describe("papi11 createTestHost: tools", () => {
 const analyzer = {
   id: "analyzer",
   version: "1.0.0",
-  api: 2,
+  api: 1,
   entry: "plugin.ts",
   permissions: { network: ["api.analyzer.example.com"], read: ["**"], exec: ["semgrep scan **"] },
   tools: [
@@ -341,7 +341,7 @@ describe("papi11 dynamic tools and trackers", () => {
   const dyn = {
     id: "acme-api",
     version: "0.1.0",
-    api: 2,
+    api: 1,
     entry: "plugin.ts",
     options: {
       type: "object",
@@ -411,7 +411,7 @@ describe("papi11 dynamic tools and trackers", () => {
     const tracker = {
       id: "yt",
       version: "0.1.0",
-      api: 2,
+      api: 1,
       entry: "plugin.ts",
       tasks: { capabilities: { subtasks: false } },
     } as const;

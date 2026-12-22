@@ -66,7 +66,7 @@ function start(source: string) {
 
 const init = (extra: Record<string, unknown> = {}) => ({
   protocol: 2,
-  api: 2,
+  api: 1,
   kodel: "0.0.0",
   features: [],
   limits: {},

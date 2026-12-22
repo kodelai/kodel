@@ -81,7 +81,7 @@ const META = {
 function plugin(dir: string, id: string, version: string, extra: Record<string, unknown> = {}) {
   writePlugin(dir, id, trackerSource("return { tasks: [], truncated: false, problems: [] };"), {
     version,
-    api: 2,
+    api: 1,
     permissions: { network: [{ option: "api_url" }] },
     options: {
       type: "object",

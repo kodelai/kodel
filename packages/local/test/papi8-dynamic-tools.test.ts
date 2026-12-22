@@ -72,7 +72,7 @@ export default {
 const MANIFEST = {
   id: "acme",
   version: "0.1.0",
-  api: 2,
+  api: 1,
   entry: "plugin.mjs",
   options: {
     type: "object",
@@ -99,7 +99,7 @@ function processOf(root: string, o: Partial<PluginProcessOptions> = {}): PluginP
   mkdirSync(storage, { recursive: true });
   const p = new PluginProcess({
     plugin: "acme",
-    api: 2,
+    api: 1,
     hostScript: HOST_SCRIPT,
     root,
     entry: join(root, "plugin.mjs"),

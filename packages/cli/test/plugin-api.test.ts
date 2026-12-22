@@ -208,7 +208,7 @@ describe("papi4 trust from the window", () => {
       "wx",
       trackerSource("return { tasks: [], truncated: false, problems: [] };"),
       {
-        api: 2,
+        api: 1,
         version: "1.0.0",
         permissions: { network: ["api.wx.example.com"], exec: ["semgrep scan **"] },
       },

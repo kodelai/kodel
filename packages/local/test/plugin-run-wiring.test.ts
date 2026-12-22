@@ -300,7 +300,7 @@ describe("papi6 a plugin's tool on a run's step gets its run", () => {
       JSON.stringify({
         id: "lint",
         version: "0.1.0",
-        api: 2,
+        api: 1,
         entry: "plugin.mjs",
         permissions: { read: ["docs/**"] },
         tools: [{ name: "go", description: "Go.", input: { type: "object", properties: {} } }],

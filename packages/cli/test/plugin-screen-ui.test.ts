@@ -36,7 +36,7 @@ const plugin = (over: Partial<PluginView> = {}): PluginView => ({
   source: "gitlab",
   from: `git:https://example.com/kodel-gitlab.git#${"1".repeat(40)}`,
   state: "trusted",
-  api: 2,
+  api: 1,
   summary: {
     plugin: "gitlab",
     version: "1.4.2",

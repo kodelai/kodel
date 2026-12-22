@@ -31,7 +31,7 @@ const github = parseManifest(
   JSON.stringify({
     id: "github",
     version: "0.1.0",
-    api: 2,
+    api: 1,
     entry: "plugin.ts",
     tools: [
       {

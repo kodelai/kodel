@@ -152,7 +152,7 @@ describe("y5r7 review: a record is made once the plugin is moved", () => {
   test("y5r7_add_with_options_to_another_host_stays_off_until_shown", async () => {
     const folder = join(dir, "src", "net");
     writePlugin(folder, "net", "export default { setup() {} };\n", {
-      api: 2,
+      api: 1,
       options: {
         type: "object",
         properties: { url: { type: "string", default: "https://a.example.com" } },

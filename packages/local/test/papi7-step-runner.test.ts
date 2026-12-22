@@ -24,7 +24,7 @@ const manifest = parseManifest(
   JSON.stringify({
     id: "analyzer",
     version: "1.0.0",
-    api: 2,
+    api: 1,
     entry: "plugin.mjs",
     permissions: { network: ["api.analyzer.example.com"], exec: ["semgrep scan **"] },
     tools: [

@@ -38,7 +38,7 @@ const analyzer = parseManifest(
   JSON.stringify({
     id: "analyzer",
     version: "1.2.0",
-    api: 2,
+    api: 1,
     entry: "plugin.mjs",
     permissions: { network: ["api.analyzer.example.com"], read: ["**"], exec: ["semgrep scan **"] },
     tools: [
