@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseManifest } from "@kodel-ai/pipeline-core/plugins";
 import { type ConnectorPlace, connectorPlace, grantConnector, hashTree, PluginStore } from "../src";
+import { describe25 } from "./helpers/node25";
 
 const FIXTURE = join(import.meta.dir, "fixtures", "connector", "tools-plugin");
 let state: string;
@@ -46,12 +47,12 @@ const approve = async (id: string) => {
   return tools;
 };
 
-describe("yx58 own tools: a plugin as a connector", () => {
+describe25("yx58 own tools: a plugin as a connector", () => {
   test("yx58_a_manifest_declares_tools_with_their_input", () => {
     const m = parseManifest(
       JSON.stringify({
         id: "t1",
-        version: "1",
+        version: "1.0.0",
         api: 1,
         entry: "p.mjs",
         tools: [{ name: "go", description: "Go.", input: { type: "object", properties: {} } }],
@@ -59,7 +60,7 @@ describe("yx58 own tools: a plugin as a connector", () => {
     );
     expect(m.tools?.[0]?.name).toBe("go");
     const bad = (tools: unknown) => () =>
-      parseManifest(JSON.stringify({ id: "t1", version: "1", api: 1, entry: "p.mjs", tools }));
+      parseManifest(JSON.stringify({ id: "t1", version: "1.0.0", api: 1, entry: "p.mjs", tools }));
     expect(bad([])).toThrow("at least one tool");
     expect(
       bad([{ name: "Go", description: "x", input: { type: "object", properties: {} } }]),
@@ -67,14 +68,13 @@ describe("yx58 own tools: a plugin as a connector", () => {
     expect(bad([{ name: "go", description: "x", input: { type: "string" } }])).toThrow("input");
     expect(
       bad([{ name: "go", description: "x", input: { type: "object", properties: {} }, run: 1 }]),
-    ).toThrow("not a key of a tool");
+    ).toThrow("tools[0].run is not a key");
   });
 
   test("yx58_its_tools_are_listed_from_the_manifest_and_called_in_its_process", async () => {
     await place.store.put("mytools", {
       transport: { kind: "plugin", from: folder, options: { greeting: "Hi" } },
     });
-    await place.projectSecrets.set("MYTOOLS_TOKEN", { value: "abcdefghij", by: "local", at: 1 });
     const tools = await approve("mytools");
     expect(tools.map((t) => [t.name, t.read_only === true])).toEqual([
       ["add", true],
@@ -91,7 +91,7 @@ describe("yx58 own tools: a plugin as a connector", () => {
         { type: "text", text: '{"sum":5}' },
       ]);
       expect((await channel.call("greet", { name: "Ann" }, o())).content).toEqual([
-        { type: "text", text: "Hi, Ann (10)" },
+        { type: "text", text: "Hi, Ann" },
       ]);
       const failed = await channel.call("fail", {}, o());
       expect(failed.isError).toBe(true);
@@ -122,7 +122,7 @@ describe("yx58 own tools: a plugin as a connector", () => {
       join(other, "kodel-plugin.json"),
       JSON.stringify({
         id: "tracker",
-        version: "1",
+        version: "1.0.0",
         api: 1,
         entry: "p.mjs",
         code: { hosts: ["git.example.com"] },

@@ -354,7 +354,6 @@ describe("papi6 a plugin's tool on a run's step gets its run", () => {
       entry,
       base: stateBase,
       approved: pluginConfigHash(entry, inspected),
-      secrets: async () => ({}),
       project: "p",
       sandbox: () => noneSandbox,
       pool,

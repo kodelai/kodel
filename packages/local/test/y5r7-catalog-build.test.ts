@@ -264,17 +264,6 @@ describe("y5r7 catalog build", () => {
     expect(wrongId.message).toContain('the manifest\'s id is "other-id"');
   });
 
-  test("y5r7_build_refuses_api_1", async () => {
-    const commit = repo("kodelai", "old", (d) => {
-      writePlugin(d, "old", trackerSource("return { tasks: [], truncated: false, problems: [] };"));
-    });
-    const dir = await catalogDir({
-      old: entry("old", "https://github.com/kodelai/old", [["v0.1.0", commit]]),
-    });
-    const e = await failure(buildCatalog({ dir, now: NOW }));
-    expect(e.message).toContain("the catalog takes plugins of api 2 only, this one is api 1");
-  });
-
   test("y5r7_build_rejects_non_png_images", async () => {
     const svg = repo("kodelai", "svg", (d) => {
       plugin(d, "svg", "1.0.0", { icon: "icon.svg" });

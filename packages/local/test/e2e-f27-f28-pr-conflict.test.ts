@@ -524,7 +524,6 @@ describe("e2e F28 an agent's tool call on the step reaches the base", () => {
       entry,
       base: stateBase,
       approved: pluginConfigHash(entry, inspected),
-      secrets: async () => ({}),
       project: "p",
       sandbox: () => box,
       pool,

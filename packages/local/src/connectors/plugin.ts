@@ -10,9 +10,9 @@
  *   writes its own storage folder; its secrets are options, which the node keeps (`auth-service.ts`).
  */
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import {
   type CatalogEntry,
   type ConnectorCallResult,
@@ -634,19 +634,8 @@ export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult>
         ? input.storageDir
         : join(area, "storage");
     await mkdir(storageDir, { recursive: true, mode: 0o700 });
-    let hostScript = defaultPluginHost(input.hostEnv ?? process.env);
-    if (sandbox !== undefined) {
-      // kodel's own folder may be closed to the sandbox (a checkout in the home folder): the host goes with the copy,
-      // named as the module it is, since no package.json beside it says so.
-      const copied = join(
-        area,
-        "host",
-        basename(hostScript).replace(/\.js$/, ".mjs").replace(/\.ts$/, ".mts"),
-      );
-      await mkdir(join(area, "host"), { recursive: true });
-      await writeFile(copied, await readFile(hostScript));
-      hostScript = copied;
-    }
+    // In a sandbox the process runs in an area of its own, with copies of this code and of the host (`pluginArea`).
+    const hostScript = defaultPluginHost(input.hostEnv ?? process.env);
     checkApi(manifest);
     const proc = new PluginProcess({
       plugin: manifest.id,
@@ -705,6 +694,5 @@ export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult>
     }
   } finally {
     await rm(area, { recursive: true, force: true });
-    await sandbox?.release(area).catch(() => undefined);
   }
 }

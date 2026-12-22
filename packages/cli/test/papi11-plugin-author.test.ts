@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pluginTypesText } from "@kodel-ai/local";
 import { parseManifest } from "@kodel-ai/pipeline-core/plugins";
+import { describe25, NODE25, test25 } from "../../local/test/helpers/node25";
 import { runCli } from "../src/cli";
 
 let dir: string;
@@ -40,6 +41,7 @@ async function cli(args: string[]) {
       PATH: process.env.PATH ?? "",
       HOME: process.env.HOME ?? "",
       TMPDIR: process.env.TMPDIR ?? "",
+      ...(NODE25 === undefined ? {} : { KODEL_NODE: NODE25 }),
     },
     confirm: async () => true,
     select: async () => [],
@@ -55,7 +57,7 @@ const write = async (folder: string, files: Record<string, string | object>) => 
 };
 
 describe("papi11 kodel plugin new and types", () => {
-  test("papi11_new_writes_an_api2_plugin_that_tests_green", async () => {
+  test25("papi11_new_writes_a_plugin_that_tests_green", async () => {
     const made = await cli(["plugin", "new", "weather", "--tools"]);
     expect(made.code, made.err).toBe(0);
     const folder = join(dir, "weather");
@@ -259,7 +261,7 @@ async function gitRepo(at: string) {
   await writeFile(join(at, "src/a.ts"), "export const a = 1; // TODO\n");
 }
 
-describe("papi11 kodel plugin test", () => {
+describe25("papi11 kodel plugin test", () => {
   test("papi11_test_runs_checks_steps_and_run_actions_on_a_temp_copy", async () => {
     const folder = join(dir, "analyzer");
     await write(folder, { "kodel-plugin.json": analyzerManifest, "plugin.ts": analyzerCode });
@@ -487,6 +489,6 @@ export default { setup(host) {
     ]);
     expect(dev.code).not.toBe(0);
     expect(dev.out).toContain("(dev) weather.hello");
-    expect(dev.err).toContain("needs the api 2 runtime on the node");
+    expect(dev.err).toContain("needs the plugin runtime on the node");
   });
 });

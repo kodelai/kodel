@@ -23,6 +23,7 @@ import {
   trustPluginSource,
   writeGitHubCredential,
 } from "../src";
+import { describe25 } from "./helpers/node25";
 import { trackerSource, writePlugin } from "./helpers/plugins";
 import { writeTaskSettings } from "./helpers/task-settings";
 
@@ -118,8 +119,8 @@ describe("ghpol the node's policies in the task service and the daemon", () => {
   });
 });
 
-describe("ghpol doctor", () => {
-  test("papi3_doctor_says_which_node_a_plugin_of_api_2_needs", async () => {
+describe25("ghpol doctor", () => {
+  test("papi3_doctor_says_which_node_a_plugin_needs", async () => {
     // KODEL_NODE is a Node 22 stand-in: a script that answers --version as Node 22 does
     const fake = join(state, "node22");
     await writeFile(fake, "#!/bin/sh\necho v22.22.3\n", { mode: 0o755 });
@@ -158,20 +159,15 @@ describe("ghpol doctor", () => {
       join(state, "plugins", "local", "gh"),
       "gh",
       trackerSource("return { tasks: [], truncated: false, problems: [] };"),
-      { env: ["GH_EXTRA"], credentials: ["github"] },
+      { auth: [{ name: "github", provider: "github" }] },
     );
     const place = await pluginPlace(root, env);
     await addPluginSource(place, { folder: dir, prefix: "GH" });
     const first = await pluginDoctor(place, { env, verify: async () => [] });
     expect(first.ok).toBe(false);
-    expect(first.plugins[0]?.problems.map((p) => p.kind)).toEqual([
-      "untrusted",
-      "secrets",
-      "sign_in",
-    ]);
+    expect(first.plugins[0]?.problems.map((p) => p.kind)).toEqual(["untrusted", "sign_in"]);
     expect(first.plugins[0]?.problems[0]?.command).toBe("kodel plugin trust gh");
     await trustPluginSource(place, "gh", { kind: "terminal" }, new Date());
-    await place.secrets.set("GH_EXTRA", { value: "v-extra", by: "local", at: 1 });
     await writeGitHubCredential(state, {
       token: "gho_fixture",
       login: "someone",
@@ -221,7 +217,7 @@ describe("ghpol doctor", () => {
       schema: async () => ({ statuses: [], priorities: [], types: [], fields: [] }),
       create: async () => undefined, get: async () => undefined, update: async () => undefined,
       list: async () => ({ tasks: [], truncated: false, problems: [] }),
-      verify: async () => [{ message: "repos: " + host.project.repos.map((r) => r.url).join(",") }],
+      verify: async (ctx) => [{ message: "repos: " + ctx.project.repos.flatMap((r) => r.remotes).join(",") }],
     });
   },
 };

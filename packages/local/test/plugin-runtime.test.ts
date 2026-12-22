@@ -1,5 +1,5 @@
 /**
- * The runtime of plugin api 2 (part 3) with a real Node 25+ under `--permission`: what the process cannot do, what
+ * The runtime of a plugin (part 3 of the plugin api) with a real Node 25+ under `--permission`: what the process cannot do, what
  * `host` and `ctx` give it, the form of its errors, the call ids the node issues, the limits, and the pool (one
  * process per plugin and project, a restart that loses no call).
  *
@@ -18,7 +18,6 @@ import type { PluginPermissions } from "@kodel-ai/pipeline-core/plugins";
 import { PluginProcessPool } from "../src/plugins/pool";
 import {
   findNode,
-  MIN_NODE_V2,
   type NodeInfo,
   PluginCallError,
   PluginProcess,
@@ -39,7 +38,7 @@ function node25(): NodeInfo | undefined {
 
 const NODE = node25();
 if (NODE === undefined) {
-  const why = "no Node 25+ (set KODEL_TEST_NODE25): the api 2 runtime tests did not run";
+  const why = "no Node 25+ (set KODEL_TEST_NODE25): the plugin runtime tests did not run";
   if (process.env.KODEL_REQUIRE_NODE25 === "1") throw new Error(why);
   console.log(`skipped: ${why}`);
 }
@@ -178,7 +177,6 @@ function make(o: Partial<PluginProcessOptions> & { dir?: string } = {}): PluginP
   const dir = o.dir ?? pluginDir();
   const p = new PluginProcess({
     plugin: "weather",
-    api: 1,
     hostScript: HOST_SCRIPT,
     root: join(dir, "plugin"),
     entry: join(dir, "plugin", "plugin.mjs"),
@@ -216,13 +214,13 @@ const tool = async (
   }
 };
 
-describe("plugin api 2: the runtime", () => {
+describe("the plugin runtime", () => {
   test("papi3_old_node_is_refused_with_what_to_install", () => {
-    // the node on PATH: refused for api 2 with what to install when it is older than 25, taken when it is not
+    // the node on PATH: refused with what to install when it is older than 25, taken when it is not
     let found: NodeInfo | undefined;
     let error: KodelError | undefined;
     try {
-      found = findNode({ PATH: process.env.PATH ?? "" }, MIN_NODE_V2);
+      found = findNode({ PATH: process.env.PATH ?? "" });
     } catch (e) {
       error = e as KodelError;
     }
@@ -234,11 +232,10 @@ describe("plugin api 2: the runtime", () => {
     }
   });
 
-  test("papi3_api_2_starts_only_on_node_25_and_in_a_sandbox", async () => {
+  test("papi3_a_plugin_starts_only_on_node_25_and_in_a_sandbox", async () => {
     const dir = pluginDir();
     const p = new PluginProcess({
       plugin: "w",
-      api: 1,
       hostScript: HOST_SCRIPT,
       root: join(dir, "plugin"),
       entry: join(dir, "plugin", "plugin.mjs"),
@@ -253,7 +250,6 @@ describe("plugin api 2: the runtime", () => {
     expect((old as KodelError).message).toContain("need Node 25 or later");
     const bare = new PluginProcess({
       plugin: "w",
-      api: 1,
       hostScript: HOST_SCRIPT,
       root: join(dir, "plugin"),
       entry: join(dir, "plugin", "plugin.mjs"),
@@ -457,7 +453,7 @@ describe("plugin api 2: the runtime", () => {
 
 const disk = detectDiskBackend();
 
-describe("plugin api 2: in the node's sandbox", () => {
+describe("the plugin runtime: in the node's sandbox", () => {
   const boxed = NODE !== undefined && disk.ok ? test : test.skip;
   if (!disk.ok) console.log(`skipped: the disk sandbox does not work here: ${disk.reason}`);
   boxed("papi3_the_process_runs_in_the_node_sandbox_in_an_area_of_its_own", async () => {
@@ -496,40 +492,5 @@ describe("plugin api 2: in the node's sandbox", () => {
     expect(out.fetch).toBe(200);
     expect(out.storage).toContain("kodel-plugins");
     p.kill("test over");
-  });
-});
-
-describe("plugin api 1 on Node 25: the fix of its network", () => {
-  it("papi3_api_1_fetch_goes_through_the_node_on_node_25", async () => {
-    const dir = pluginDir(`
-      export default { setup(host) {
-        host.tools.handle("get", async ({ url }) => {
-          try { const r = await host.fetch(url); return { status: r.status, same: host.fetch === globalThis.fetch }; }
-          catch (e) { return { error: e.code ?? String(e) }; }
-        });
-      } };`);
-    const p = new PluginProcess({
-      plugin: "github",
-      hostScript: HOST_SCRIPT,
-      root: join(dir, "plugin"),
-      entry: join(dir, "plugin", "plugin.mjs"),
-      storageDir: join(dir, "storage"),
-      env: {},
-      options: {},
-      permissions: { network: [{ host: `http://127.0.0.1:${port}` }] } satisfies PluginPermissions,
-      surfaces: ["tools"],
-      tools: ["get"],
-      node: NODE as NodeInfo,
-    });
-    procs.push(p);
-    await p.start();
-    const ask = async (url: string) => {
-      const r = (await p.request("tools.call", { name: "get", args: { url } }, 10_000)) as {
-        content: { text: string }[];
-      };
-      return JSON.parse(r.content[0]?.text ?? "null");
-    };
-    expect(await ask(`http://127.0.0.1:${port}/repos/o/r`)).toEqual({ status: 200, same: true });
-    expect(await ask("https://evil.example.com/")).toEqual({ error: "PLUGIN_NETWORK_DENIED" });
   });
 });

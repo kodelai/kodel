@@ -25,6 +25,7 @@ import {
   trustPluginSource,
   writeGitHubCredential,
 } from "../src";
+import { describe25 } from "./helpers/node25";
 import { trackerSource, writePlugin } from "./helpers/plugins";
 
 let base: string;
@@ -183,7 +184,7 @@ describe("f26 a 401", () => {
   });
 });
 
-describe("f26 the doctor of a source", () => {
+describe25("f26 the doctor of a source", () => {
   async function githubSource() {
     const env = { ...process.env, KODEL_STATE_DIR: base };
     await mkdir(join(root, ".kodel"), { recursive: true });
@@ -191,7 +192,7 @@ describe("f26 the doctor of a source", () => {
       join(base, "plugins", "local", "gh"),
       "gh",
       trackerSource("return { tasks: [], truncated: false, problems: [] };"),
-      { credentials: ["github"] },
+      { auth: [{ name: "github", provider: "github" }] },
     );
     const place = await pluginPlace(root, env);
     await addPluginSource(place, { folder: dir, prefix: "GH" });

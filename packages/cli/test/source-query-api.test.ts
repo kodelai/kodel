@@ -51,7 +51,7 @@ const env = () => ({
   KODEL_GITHUB_API: fake.url,
   PATH: process.env.PATH ?? "",
   HOME: process.env.HOME ?? "",
-  // The Node of plugins of api 2 (the bundled GitHub plugin), when the test found one.
+  // The Node of plugins (the bundled GitHub plugin), when the test found one.
   ...(process.env.KODEL_NODE ? { KODEL_NODE: process.env.KODEL_NODE } : {}),
 });
 

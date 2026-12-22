@@ -467,7 +467,6 @@ export class LocalConnectorSource implements ConnectorSource {
         entry,
         dynamic: this.keeper,
         base: this.base,
-        secrets: async (names: readonly string[]) => this.secretValues(scope, names),
         // No project id starts with "@": the manager never shares a project's process.
         project: processProject(scope),
         ...(this.input.sandbox === undefined ? {} : { sandbox: this.input.sandbox }),

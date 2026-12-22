@@ -24,7 +24,6 @@ import {
 } from "../src";
 import { pullRequestsOf } from "../src/host";
 import { ensureProjectIdentity } from "../src/project-identity";
-import { ProjectSecrets } from "../src/project-secrets";
 import { HARDENED_GIT } from "../src/workspace-clones";
 import { type FakeGitHub, startFakeGitHub } from "./helpers/fake-github";
 import { describe25 } from "./helpers/node25";
@@ -98,7 +97,6 @@ function runner(root: string, onSleep: () => void = () => {}): CodeHostRunner {
         project: PROJECT,
         entry: BUNDLED_GITHUB_ENTRY,
         store: new PluginStore(base),
-        secrets: new ProjectSecrets(base, PROJECT),
         hostScript: HOST_SCRIPT,
         projectRoot: root,
         env: { ...process.env, KODEL_STATE_DIR: base, KODEL_GITHUB_API: fake.url },

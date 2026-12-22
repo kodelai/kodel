@@ -2,12 +2,14 @@
  * Review 2026-12-11: the `tools` surface of `kodel-plugin-host` (TASK-YX58), run as the real process under
  * `--permission`: what a plugin may declare and handle, how a handler's answer is wrapped, and the refusals.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { KodelError } from "@kodel-ai/pipeline-core";
 import { PluginProcess } from "../../local/src/plugins/process";
+import { noneSandbox } from "../../local/src/sandbox";
+import { describe25 } from "../../local/test/helpers/node25";
 import { HOST_SCRIPT, writePlugin } from "../../local/test/helpers/plugins";
 
 const dirs: string[] = [];
@@ -36,8 +38,9 @@ function start(
     root,
     entry: join(root, "plugin.mjs"),
     storageDir: storage,
-    env: {},
     options: {},
+    project: { id: "p", repos: [] },
+    sandbox: noneSandbox,
     surfaces: ["tools"],
     tools: ["echo"],
     ...extra,
@@ -56,19 +59,19 @@ async function failure(work: Promise<unknown>): Promise<KodelError> {
 }
 
 const call = (p: PluginProcess, name: string, args: unknown) =>
-  p.request("tools.call", { name, args }, 5_000) as Promise<{
+  p.call("tools.call", { name, args }, { timeoutMs: 5_000 }) as Promise<{
     content: { type: string; text?: string }[];
     isError?: boolean;
   }>;
 
-describe("review plugin host: the tools surface", () => {
+describe25("review plugin host: the tools surface", () => {
   test("review_plugin_host_wraps_a_handlers_answer_as_mcp_content", async () => {
     const p = start(
       `export default { setup(host) {
         host.tools.handle("plain", async (a) => ({ got: a }));
         host.tools.handle("text", async () => "hello");
         host.tools.handle("none", async () => undefined);
-        host.tools.handle("mcp", async () => ({ content: [{ type: "text", text: "as is" }], isError: true }));
+        host.tools.handle("mcp", async () => host.tools.result({ content: [{ type: "text", text: "as is" }], isError: true }));
       } };`,
       { tools: ["plain", "text", "none", "mcp"] },
     );
@@ -79,7 +82,7 @@ describe("review plugin host: the tools surface", () => {
     ]);
     expect((await call(p, "text", {})).content).toEqual([{ type: "text", text: "hello" }]);
     expect((await call(p, "none", {})).content).toEqual([{ type: "text", text: "null" }]);
-    // An answer that is already MCP content is passed on as it is, its isError included.
+    // An answer made MCP content (`host.tools.result`) is passed on as it is, its isError included.
     const mcp = await call(p, "mcp", {});
     expect(mcp).toEqual({ content: [{ type: "text", text: "as is" }], isError: true });
   });
@@ -144,11 +147,11 @@ describe("review plugin host: the tools surface", () => {
     );
     await p.start();
     const unknown = await failure(call(p, "nope", {}));
-    expect(unknown.code).toBe("TASK_ADAPTER_FAILED");
+    expect(unknown.code).toBe("PLUGIN_FAILED");
     expect(unknown.message).toContain("the tool nope is not provided by this plugin");
-    const method = await failure(p.request("tasks.list", { args: [{}] }, 5_000));
+    const method = await failure(p.call("tasks.list", { args: [{}] }, { timeoutMs: 5_000 }));
     expect(method.message).toContain("tasks.list is not provided by this plugin");
-    const other = await failure(p.request("shell.exec", {}, 5_000));
+    const other = await failure(p.call("shell.exec", {}, { timeoutMs: 5_000 }));
     expect(other.message).toContain("shell.exec is not provided by this plugin");
     // A refusal is an answer: the process stays and serves the next call.
     expect(p.alive).toBe(true);
@@ -178,34 +181,10 @@ describe("review plugin host: the tools surface", () => {
     );
     await p.start();
     const e = await failure(call(p, "echo", {}));
-    expect(e.code).toBe("TASK_ADAPTER_FAILED");
+    // The process passes the plugin's own code on; a surface maps it (`surfaceError`).
+    expect(e.code as string).toBe("MY_CODE");
     expect(e.message).toContain("nope");
-    expect(e.details?.plugin_code).toBe("MY_CODE");
     expect(p.alive).toBe(true);
-  });
-
-  test("review_plugin_host_a_handler_reads_only_declared_variables_and_credentials", async () => {
-    process.env.REVIEW_HOST_OTHER = "leak";
-    try {
-      const p = start(
-        `export default { setup(host) { host.tools.handle("echo", async () => {
-          let cred;
-          try { await host.credentials.get("github"); cred = "given"; } catch (e) { cred = e.code; }
-          return { declared: host.env("GOOD"), other: host.env("REVIEW_HOST_OTHER") ?? null, raw: process.env.REVIEW_HOST_OTHER ?? null, cred };
-        }); } };`,
-        { env: { GOOD: "yes" } },
-      );
-      await p.start();
-      const r = await call(p, "echo", {});
-      expect(JSON.parse(r.content[0]?.text ?? "")).toEqual({
-        declared: "yes",
-        other: null,
-        raw: null,
-        cred: "PLUGIN_INVALID",
-      });
-    } finally {
-      delete process.env.REVIEW_HOST_OTHER;
-    }
   });
 
   test("review_plugin_host_a_handler_gets_the_cancel_of_its_call", async () => {
@@ -219,12 +198,19 @@ describe("review plugin host: the tools surface", () => {
     );
     await p.start();
     const c = new AbortController();
-    const work = p.request("tools.call", { name: "echo", args: {} }, 5_000, c.signal);
+    const work = p.call(
+      "tools.call",
+      { name: "echo", args: {} },
+      { timeoutMs: 5_000, signal: c.signal },
+    );
+    // Once the call reached the plugin: a call cancelled before it goes out never reaches it.
+    await new Promise((r) => setTimeout(r, 100));
     c.abort();
     expect((await failure(work)).message).toContain("cancelled");
     let seen = "no";
     for (let i = 0; i < 50 && seen !== "yes"; i++) {
       seen = (await call(p, "seen", {})).content[0]?.text ?? "";
+      if (seen !== "yes") await new Promise((r) => setTimeout(r, 20));
     }
     expect(seen).toBe("yes");
   });

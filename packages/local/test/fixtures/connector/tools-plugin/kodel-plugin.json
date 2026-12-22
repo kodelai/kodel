@@ -6,8 +6,7 @@
   "options": {
     "type": "object",
     "properties": {
-      "greeting": { "type": "string" },
-      "token": { "type": "string", "secret": true }
+      "greeting": { "type": "string" }
     }
   },
   "tools": [
@@ -23,7 +22,7 @@
     },
     {
       "name": "greet",
-      "description": "Greet someone with the configured greeting and the token's length.",
+      "description": "Greet someone with the configured greeting.",
       "input": {
         "type": "object",
         "properties": { "name": { "type": "string" } },

@@ -122,22 +122,6 @@ describe("y5r7 the person's decisions about a record", () => {
     expect(lines.map((l) => l.action)).toEqual(["install", "trust", "enable"]);
   });
 
-  test("y5r7_project_network_option_change_needs_person", async () => {
-    await install();
-    await trust();
-    // Api 1 pins every option: the project's own greeting is a config the person must have seen.
-    await expect(
-      enableInstalled(state, "mytools", plugins, {
-        parts: ["tools"],
-        options: { greeting: "Hi" },
-        shown_config: await nodeConfig(),
-        by: "terminal",
-      }),
-    ).rejects.toThrow(/changed since they were shown/);
-    const record = await new InstalledPlugins(state).read("mytools");
-    expect(record?.projects[plugins.project]).toBeUndefined();
-  });
-
   test("y5r7_name_taken_by_a_connector_gives_no_tools", async () => {
     await place.store.put("mytools", {
       transport: { kind: "http", url: "https://example.com/mcp" },

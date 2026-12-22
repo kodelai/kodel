@@ -24,7 +24,6 @@ import {
 } from "../src";
 import { ensureProjectIdentity } from "../src/project-identity";
 import { projectBoundRepos } from "../src/project-remote";
-import { ProjectSecrets } from "../src/project-secrets";
 import { type FakeGitHub, startFakeGitHub } from "./helpers/fake-github";
 import { describe25 } from "./helpers/node25";
 import { HOST_SCRIPT, writePlugin } from "./helpers/plugins";
@@ -69,7 +68,6 @@ async function tracker(): Promise<TaskAdapter & { close(): Promise<void> }> {
     project: PROJECT,
     entry: { ...BUNDLED_GITHUB_ENTRY, prefix: "GH", create: "agent", transition: "agent" },
     store,
-    secrets: new ProjectSecrets(base, PROJECT),
     hostScript: HOST_SCRIPT,
     projectRoot: root,
     env: env(),
@@ -84,7 +82,6 @@ async function codeHost(): Promise<OpenedCodeHost> {
     project: PROJECT,
     entry: BUNDLED_GITHUB_ENTRY,
     store,
-    secrets: new ProjectSecrets(base, PROJECT),
     hostScript: HOST_SCRIPT,
     projectRoot: root,
     env: env(),
@@ -388,7 +385,6 @@ describe25("the bundled GitHub code host", () => {
           project: PROJECT,
           entry: BUNDLED_GITHUB_ENTRY,
           store,
-          secrets: new ProjectSecrets(base, PROJECT),
           hostScript: HOST_SCRIPT,
           env: env(),
           credential: async () => wrong,

@@ -99,7 +99,6 @@ function processOf(root: string, o: Partial<PluginProcessOptions> = {}): PluginP
   mkdirSync(storage, { recursive: true });
   const p = new PluginProcess({
     plugin: "acme",
-    api: 1,
     hostScript: HOST_SCRIPT,
     root,
     entry: join(root, "plugin.mjs"),

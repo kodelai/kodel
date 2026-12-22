@@ -27,7 +27,7 @@ beforeEach(async () => {
     "acme",
     trackerSource("return { tasks: [], truncated: false, problems: [] };"),
     {
-      env: ["ACME_TOKEN"],
+      options: { type: "object", properties: { token: { type: "string", secret: true } } },
     },
   );
 });
@@ -156,11 +156,9 @@ describe("plugins from the window", () => {
   test("psbc_project_secrets_screen_lists_sets_and_removes_by_name_never_the_value", async () => {
     const { call, audit, deviceId } = await setup();
     await call("POST", "/v1/projects/a/plugins", { folder: plugin, prefix: "ACM" });
-    // A name the plugin reads is listed before it is set, with who uses it.
+    // A plugin's secrets are its options, kept by the node: none of them is a secret of the project.
     const before = bodyOf(await call("GET", "/v1/projects/a/secrets")).secrets;
-    expect(before).toEqual([
-      { name: "ACME_TOKEN", set: false, agents: false, used_by: ["plugin:acme"] },
-    ]);
+    expect(before).toEqual([]);
     const value = "github_pat_UNIQUE0123456789abcdef";
     const set = await call("POST", "/v1/projects/a/secrets", {
       name: "ACME_TOKEN",
@@ -178,7 +176,7 @@ describe("plugins from the window", () => {
         set_at: expect.any(Number),
         expires_at: 4_102_444_800_000,
         agents: true,
-        used_by: ["plugin:acme", "agents"],
+        used_by: ["agents"],
       },
     ]);
     expect(JSON.stringify(listed)).not.toContain(value);

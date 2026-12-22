@@ -19,7 +19,6 @@ import {
 import { MemoryTaskAdapter } from "../../testkit/src";
 import { BUNDLED_GITHUB_ENTRY, PluginStore, pluginTracker, serveTasksOf } from "../src";
 import { ensureProjectIdentity } from "../src/project-identity";
-import { ProjectSecrets } from "../src/project-secrets";
 import { type FakeGitHub, setIssueField, startFakeGitHub } from "./helpers/fake-github";
 import { describe25 } from "./helpers/node25";
 import { HOST_SCRIPT } from "./helpers/plugins";
@@ -55,7 +54,6 @@ async function tracker(): Promise<TaskAdapter & { close(): Promise<void> }> {
     project: PROJECT,
     entry: { ...BUNDLED_GITHUB_ENTRY, prefix: "GH", create: "agent", transition: "agent" },
     store,
-    secrets: new ProjectSecrets(base, PROJECT),
     hostScript: HOST_SCRIPT,
     projectRoot: root,
     env: { ...process.env, KODEL_STATE_DIR: base, KODEL_GITHUB_API: fake.url },
