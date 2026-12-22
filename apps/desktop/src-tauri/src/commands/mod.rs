@@ -31,6 +31,7 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         forward_tunnel::forward_tunnel,
         node_config::node_config,
         node_fetch::node_fetch,
+        node_fetch::node_fetch_cancel,
         node_start::node_start,
         node_stream::node_stream_open,
         node_stream::node_stream_close,

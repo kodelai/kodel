@@ -249,6 +249,8 @@ const REMOVE_FILES_WAIT_MS = 120_000;
 const GITHUB_WAIT_MS = 60_000;
 /** An update of the node asks npm and downloads its package; the desktop app waits two minutes at most. */
 const NODE_UPDATE_WAIT_MS = 120_000;
+/** A file of 20 MB to a chat, over a slow link to a remote node: the desktop app waits five minutes at most. */
+const UPLOAD_WAIT_MS = 300_000;
 /** The readiness check runs the engines and git on the node; it gives up on each well within this. */
 const READINESS_WAIT_MS = 60_000;
 
@@ -397,6 +399,7 @@ export function createNodeClient(options: NodeClientOptions) {
       ...authHeaders(),
       "content-type": "application/octet-stream",
       "x-kodel-filename": encodeURIComponent(name),
+      [WAIT_HEADER]: String(UPLOAD_WAIT_MS),
     };
     const Xhr: XhrLike | undefined =
       options.XMLHttpRequest ?? (globalThis as { XMLHttpRequest?: XhrLike }).XMLHttpRequest;

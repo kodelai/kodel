@@ -27,6 +27,7 @@ fn main() {
             "kodel_version",
             "node_config",
             "node_fetch",
+            "node_fetch_cancel",
             "node_start",
             "node_stream_open",
             "node_stream_close",

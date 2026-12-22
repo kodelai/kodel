@@ -36,6 +36,8 @@ pub const BAD_NODE_SOCKET: &str = "BAD_NODE_SOCKET";
 pub const NODE_UNREACHABLE: &str = "NODE_UNREACHABLE";
 /// The node did not answer in time.
 pub const NODE_TIMEOUT: &str = "NODE_TIMEOUT";
+/// The window cancelled the call (`node_fetch_cancel`) before the node answered.
+pub const NODE_CANCELLED: &str = "NODE_CANCELLED";
 /// The node's answer was not HTTP, broke off, or was too large.
 pub const NODE_BAD_ANSWER: &str = "NODE_BAD_ANSWER";
 /// The window asked for a path or a method the allow-list does not hold (`src/node/routes.rs`).

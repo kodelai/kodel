@@ -226,21 +226,38 @@ Not the attachments above: a person attaches files and photos to a message to a 
 the window (paste, drag and drop, `+` → "Add files or photos"). The window keeps a chip for each file; a message
 goes only when every chip is ready.
 
-- **Limits.** The window shrinks a large image to the smaller of 2048 px and 4 MB and what the engine takes: for claude, the one
-  engine so far, 2000 px and 3.5 MB (its API refuses an image over 5 MB as base64 and scales one over about 1568 px
-  itself). The claude adapter sends an image over 3.5 MB (one the window did not shrink: a GIF, another client) as a
-  line naming its copy, never as an image block, so a refused image cannot stay in the conversation. The node takes 20 MB a file, 5 files a message, 10 waiting files and 50 MB waiting for a session. A file that
+- **Limits.** The window shrinks a large image to the smaller of 2048 px and 4 MB and what the engines take: claude's
+  2000 px and 3.5 MB, the strictest of the three (its API refuses an image over 5 MB as base64 and scales one over
+  about 1568 px itself). An adapter sends an image over 3.5 MB (one the window did not shrink: a GIF, another client)
+  as a line naming its copy, never as an image, so a refused image cannot stay in the conversation. The node takes 20 MB a file, 5 files a message, 10 waiting files and 50 MB waiting for a session. A file that
   is not sent is removed after an hour or when its chip is taken away; one that is sent keeps its original for 7 days.
 - **Where they live.** The node keeps the originals in `<state base>/chat-files/<project>/<wid>/` (a manager's:
   `<state base>/chat-files/managers/<conversation>/`), each with a small record (`v: 1`) beside it. No agent writes
   there. When the message is sent the node puts a copy in the agent's working folder, `.kodel/chat-files/<owner>/<id>/<name>`,
   which has a `.gitignore` of its own (`*`): `git status`, the gate and the snapshot do not see it. For a manager the
   folder is its own folder (`manager-home`), under the conversation's name.
-- **What the agent gets.** An image goes to claude as an image (read from the node's original, never from the copy
-  the agent could have swapped); any other file as a line `Attached: <name> (file: <path of the copy>)`. A session
-  that is asleep is continued with the paths in its first message. The feed shows the words and `Attached: <name>`,
-  never a path or the bytes. Codex, opencode, a terminal session, a session of a run and a plugin's session take no
-  files yet (`attachments` is false for them and the window shows no `+`).
+- **What the agent gets.** Every file is read from the node's original, never from the copy the agent could have
+  swapped, and what it is comes from its bytes, never its name (`packages/cli/src/engine-files.ts`):
+
+  | | claude | codex | opencode |
+  |---|---|---|---|
+  | an image (PNG, JPEG, GIF, WebP) | an image block | an `image` input (a data URL) | a file of the prompt (a data URI) |
+  | a PDF (up to 16 MB) | a document block | the line with the copy's path | a file of the prompt |
+  | text (UTF-8, no NUL, up to 256 KB) | a text document block | its words in the message, fenced | a file of the prompt |
+  | anything else | the line with the copy's path | the line with the copy's path | the line with the copy's path |
+
+  The words get a line `Attached: <name>` for each file, with `(file: <path of the copy>)` when the engine got nothing
+  else of it. A manager of the node has no tool to read a file, so a path is of no use to it: the first three rows
+  are how it sees a file. A session that is asleep is continued with the files in its first turn, given by its new
+  holder as any message's are (`sdk.files`, an input of the holder that is never stored). A terminal session, a
+  session of a run and a plugin's session take no files yet (`attachments` is false for them and the window shows no
+  `+`).
+- **What the feed and the window show.** The feed (`message.person`) has the words, the line `Attached: <names>` and
+  `files: [{id, name, mime, kind}]`: never a path or the bytes. The window shows a picture as a thumbnail under the
+  words, at full size on a click, from `GET …/attachments/{att}/content` while the node keeps the original (7 days
+  after it was sent); another file, and a picture the node no longer keeps, by its name. The route answers only a
+  picture of that chat (an image by its record and by its bytes), with `nosniff` and a policy that allows nothing,
+  so what it serves cannot run as a page. A feed a build from before `files` wrote shows the line of names.
 - **The agent's folder is the agent's.** The node makes its folders one component at a time without following
   links, makes the copy with `O_EXCL` under a name it chose, checks after the copy that nothing was swapped, and
   removes only a regular file at the place it made. A link, a hard link or a swapped folder refuses the copy. Node has
@@ -258,7 +275,13 @@ goes only when every chip is ready.
   of a copy checks, right before it, that the folders are the same ones (device and inode) the node made.
 - **What the holder reads.** The frame of a message names an original only as `<state>/chat-files/<owner>/<id>.bin`
   (no `..`), and the holder gives it to the engine as an image only when the bytes are of the type the frame says.
-- **The routes** (`docs/web.md`): `POST`, `GET` and `DELETE` of `…/attachments` for a worker and for a manager.
+- **The desktop app.** The window reaches these routes through Rust like every other (`docs/desktop.md`): a file
+  goes as bytes in base64 over the IPC, on the two upload routes only (20 MB, five minutes at most), and a picture
+  comes back the same way. The app leaves a drop to the page (`dragDropEnabled: false`), so paste, drop and `+` work
+  as in a browser; a chip shows no share while it uploads (the IPC tells none), and its cross cancels the upload in
+  Rust (`node_fetch_cancel`).
+- **The routes** (`docs/web.md`): `POST`, `GET` and `DELETE` of `…/attachments`, and `GET …/attachments/{att}/content`,
+  for a worker and for a manager.
   The body of the upload is the file's bytes; the node checks the device, the Origin and the session before it reads a
   byte. It is the one write that is not JSON, and only on those two routes. Names and text go through redaction; the
   content of a file is never scanned and is marked so.
