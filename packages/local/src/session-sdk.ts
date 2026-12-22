@@ -1150,7 +1150,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     if (kodel !== undefined) out({ ...head(), type: "message.kodel", turn, ...done(kodel) });
     if (origin === "person") personSaid(shown ?? text, files);
     // A manager's first turn carries its rules and a recap; what the person said is what the feed shows of it.
-    else if (origin === "start" && sdk.personText !== undefined) personSaid(sdk.personText);
+    else if (origin === "start" && sdk.personText !== undefined) personSaid(sdk.personText, files);
     out({ ...head(), type: "session.status", status: "working" });
     try {
       if (files !== undefined && files.length > 0) engine.send(text, engineFiles(files));
@@ -1781,12 +1781,14 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
             : {}),
         });
         started = true;
-        if (sdk.prompt !== "")
+        // A first turn of files alone (a continued conversation) is a turn all the same.
+        if (sdk.prompt !== "" || (sdk.files?.length ?? 0) > 0)
           beginTurn(
             sdk.prompt,
             sdk.person_first === true ? "person" : "start",
             sdk.person_first === true ? sdk.personText : undefined,
             sdk.kodelText,
+            sdk.files,
           );
         else {
           const next = queue.shift();

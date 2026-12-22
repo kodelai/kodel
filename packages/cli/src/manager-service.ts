@@ -23,6 +23,7 @@ import {
   modelOfFeed,
   type SdkCapabilities,
   type SessionAdapter,
+  type SessionAttachment,
   SessionError,
   type SessionEvent,
   type SessionListEntry,
@@ -715,8 +716,8 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
   const launch = async (input: {
     engine: ManagerEngineDef;
     text: string;
-    /** What the feed shows of the person's message when `text` holds more (the paths of attached files). */
-    shown?: string;
+    /** The person's files of that message: the holder gives them to the engine with the first turn. */
+    files?: SessionAttachment[];
     recap?: string;
     resume?: string;
     previous?: SessionListEntry;
@@ -750,7 +751,7 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
       effort = undefined;
     const built = await input.engine.spec({
       prompt: await promptOf(input.text, input.recap, input.kodel),
-      personText: input.shown ?? input.text,
+      personText: input.text,
       ...(input.kodel === undefined ? {} : { kodelText: input.kodel }),
       ...(sessionId === undefined ? {} : { sessionId }),
       ...(input.resume === undefined ? {} : { resume: input.resume }),
@@ -759,6 +760,9 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
     });
     const spec: Omit<SessionSpec, "name"> = {
       ...built,
+      ...(input.files === undefined || input.files.length === 0 || built.sdk === undefined
+        ? {}
+        : { sdk: { ...built.sdk, files: input.files } }),
       cwd: deps.home,
       mode: "sdk",
       origin: "cli",
@@ -844,9 +848,9 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
 
   const resume = async (id: string, text: string, prepared?: PreparedFiles): Promise<void> => {
     const person = text;
-    // A session that has to be started takes the files as paths of their copies, and shows names.
-    const promptText = prepared === undefined ? text : prepared.promptOf(text);
-    const shown = prepared === undefined ? undefined : prepared.shownOf(text);
+    // A session that has to be started gets the files with its first turn, from its holder, as with any message.
+    const promptText = text;
+    const files = prepared?.attachments;
     for (let attempt = 0; attempt < 3; attempt++) {
       const chain = await chainOf(id);
       const firstId = (chain[0] as SessionListEntry).id;
@@ -941,7 +945,7 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
             ? await launch({
                 engine,
                 text: promptText,
-                ...(shown === undefined ? {} : { shown }),
+                ...(files === undefined ? {} : { files }),
                 previous: head,
                 ...(recap === undefined ? {} : { recap }),
                 ...(kodel === undefined ? {} : { kodel }),
@@ -949,7 +953,7 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
             : await launch({
                 engine,
                 text: promptText,
-                ...(shown === undefined ? {} : { shown }),
+                ...(files === undefined ? {} : { files }),
                 previous: head,
                 resume: conversation,
                 ...(kodel === undefined ? {} : { kodel }),
@@ -988,7 +992,7 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
         second = await launch({
           engine,
           text: promptText,
-          ...(shown === undefined ? {} : { shown }),
+          ...(files === undefined ? {} : { files }),
           previous: newHead,
           ...((await recapOf(fresh)) === undefined
             ? {}

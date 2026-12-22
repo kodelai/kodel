@@ -30,6 +30,7 @@ import type {
   Effort,
   SandboxSettings,
   SessionAdapter,
+  SessionAttachment,
   SessionListEntry,
   SessionState,
   SessionWorker,
@@ -675,6 +676,8 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     personFirst?: boolean;
     /** What the feed shows of that first message, when the prompt wraps the person's words. */
     personText?: string;
+    /** The person's files of that first message (a continued conversation), given as they are with any message. */
+    files?: SessionAttachment[];
     worker?: SessionWorker;
     /** The finished session whose name this one takes (a continued conversation). */
     takeName?: string;
@@ -801,6 +804,9 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
                     : { session: id }),
                 ...(input.personFirst === true ? { person_first: true } : {}),
                 ...(input.personText === undefined ? {} : { personText: input.personText }),
+                ...(input.files === undefined || input.files.length === 0
+                  ? {}
+                  : { files: input.files }),
                 // kodel's server runs in the holder, outside the engine and its sandbox (TASK-M4CA).
                 mcp: workerMcpServerOf(mcpConfig),
                 // A session with no run waits for a person: idle, it frees its process, and a message continues it.
@@ -1109,6 +1115,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       workdir: input.workdir,
       prompt: input.text,
       ...(input.shown === undefined ? {} : { personText: input.shown }),
+      ...(input.files === undefined ? {} : { files: input.files }),
       mechanism: "sdk",
       settings:
         input.model === undefined ? found.settings : { ...found.settings, model: input.model },

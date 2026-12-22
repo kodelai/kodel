@@ -929,7 +929,7 @@ describe("files with a message to a manager", () => {
     });
   });
 
-  test("a sleeping conversation is continued with the paths, and the feed shows the names", async () => {
+  test("send_attachments_sleeping_manager: the files go with the first turn of the new session, not as paths", async () => {
     const fake = new Fake();
     const store = new ChatFileStore({ root: join(dir, "chat-files") });
     const service = make(fake, { chatFiles: store, home });
@@ -941,10 +941,16 @@ describe("files with a message to a manager", () => {
     await service.send(one.id, { text: "look", attachments: [up.attachment.id] });
     const spec = fake.started.at(-1);
     expect(spec?.sdk?.prompt).toContain("look");
-    expect(spec?.sdk?.prompt).toContain(
-      `Attached: notes.txt (file: ${home}/.kodel/chat-files/${one.id}/${up.attachment.id}/notes.txt)`,
-    );
-    expect(spec?.sdk?.personText).toBe("look\nAttached: notes.txt");
+    // A manager has no tool to read a file: a path in its prompt would be of no use to it.
+    expect(spec?.sdk?.prompt).not.toContain("notes.txt");
+    expect(spec?.sdk?.personText).toBe("look");
+    expect(spec?.sdk?.files).toMatchObject([
+      {
+        id: up.attachment.id,
+        name: "notes.txt",
+        path: `${one.id}/${up.attachment.id}/notes.txt`,
+      },
+    ]);
   });
 
   test("a conversation on an engine that takes no files refuses them", async () => {

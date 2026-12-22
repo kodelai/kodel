@@ -8,6 +8,7 @@ import type { WorkerGone } from "@kodel-ai/node-client";
 import type {
   Effort,
   JournalRecord,
+  SessionAttachment,
   SessionEvent,
   SessionMode,
   SessionState,
@@ -217,8 +218,10 @@ export interface ContinueSessionInput {
   workdir: string;
   /** The person's message: the first turn of the new session. */
   text: string;
-  /** What the feed shows of it when the text holds more than the person's words (the paths of attached files). */
+  /** What the feed shows of it when the text holds more than the person's words. */
   shown?: string;
+  /** The person's files of that message: the holder gives them to the engine as with any message. */
+  files?: SessionAttachment[];
   /** The session it continues: its record (whose name the new one takes) and the engine's conversation. */
   previous: { id: string; conversation: string; engine: string };
   worker: SessionWorker;

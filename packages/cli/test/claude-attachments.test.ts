@@ -112,4 +112,47 @@ describe("claude takes a person's files", () => {
     expect(text).toContain("Attached: ok.png");
     expect(text).not.toContain("Attached: ok.png (file:");
   });
+
+  test("send_attachments_documents: a text file and a PDF go as documents, other bytes as a path", async () => {
+    const text = join(dir, "t.bin");
+    writeFileSync(text, "The secret word is PELICAN-7.\n");
+    const pdf = join(dir, "p.bin");
+    writeFileSync(pdf, Buffer.from("%PDF-1.4\n%\xe2\xe3\n1 0 obj\n", "latin1"));
+    const binary = join(dir, "b.bin");
+    writeFileSync(binary, Buffer.from([0x00, 0x01, 0x02, 0xff]));
+    const doc = (name: string, source: string) => ({
+      name,
+      kind: "file" as const,
+      mime: "application/octet-stream",
+      source,
+      copy: `/w/.kodel/chat-files/x/${name}`,
+    });
+    const message = await claudeUserMessageWithFiles("read these", "s1", [
+      doc("notes.txt", text),
+      doc("spec.pdf", pdf),
+      doc("blob.bin", binary),
+    ]);
+    const content = (message.message as { content: Record<string, unknown>[] }).content;
+    expect(content.map((c) => c.type)).toEqual(["document", "document", "text"]);
+    expect(content[0]).toEqual({
+      type: "document",
+      source: { type: "text", media_type: "text/plain", data: "The secret word is PELICAN-7.\n" },
+      title: "notes.txt",
+    });
+    expect(content[1]).toMatchObject({
+      type: "document",
+      source: { type: "base64", media_type: "application/pdf" },
+      title: "spec.pdf",
+    });
+    // the documents are named by their names alone; a file claude cannot read as one keeps its path
+    expect((content[2] as { text: string }).text).toBe(
+      "read these\n\nAttached: notes.txt\n\nAttached: spec.pdf\n\nAttached: blob.bin (file: /w/.kodel/chat-files/x/blob.bin)",
+    );
+    // the original is read, never a link to elsewhere
+    const link = join(dir, "l.bin");
+    symlinkSync(text, link);
+    const linked = await claudeUserMessageWithFiles("", "s1", [doc("notes.txt", link)]);
+    const parts = (linked.message as { content: Record<string, unknown>[] }).content;
+    expect(parts.map((c) => c.type)).toEqual(["text"]);
+  });
 });

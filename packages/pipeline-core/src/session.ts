@@ -10,7 +10,7 @@ import { isStarted, type Started } from "./origin";
 import { ENGINE_PROFILE_NAME } from "./registry";
 import type { SandboxSettings } from "./sandbox";
 import type { AttachStream, ByeMessage, SdkWelcome, SessionAttachment } from "./session-frames";
-import { isTerminalSize } from "./session-frames";
+import { isTerminalSize, parseAttachments } from "./session-frames";
 import { EFFORTS, type Effort, type SessionEvent } from "./sessions/events";
 
 export const SESSION_FORMAT_VERSION = 2;
@@ -197,6 +197,11 @@ export interface SessionSdk {
    * shows them as kodel's (`message.kodel`), before the person's. Never stored beside the spec.
    */
   kodelText?: string;
+  /**
+   * The person's files of the first turn (a conversation continued in a new session): given to the engine with the
+   * prompt as they are with any message, images as images. An input of the holder, never stored.
+   */
+  files?: SessionAttachment[];
   /** A new conversation with this id (the starter chose it), or one to continue; neither for an engine that names its own. */
   session?: string;
   resume?: string;
@@ -258,6 +263,7 @@ const sdkProblem = (sdk: unknown): string | undefined => {
     prompt,
     personText,
     kodelText,
+    files,
     session,
     resume,
     wake,
@@ -285,6 +291,9 @@ const sdkProblem = (sdk: unknown): string | undefined => {
   }
   if (kodelText !== undefined && typeof kodelText !== "string") {
     return "sdk.kodelText is not a string";
+  }
+  if (files !== undefined && parseAttachments(files) === undefined) {
+    return "sdk.files is not a list of a message's files";
   }
   if (person_first !== undefined && typeof person_first !== "boolean") {
     return "sdk.person_first is not a boolean";

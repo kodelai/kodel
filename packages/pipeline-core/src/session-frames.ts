@@ -379,7 +379,7 @@ const CHAT_FILE_SOURCE =
   /^\/(?:[^/\0]+\/)*chat-files\/[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*\/[0-9a-f]{32}\.bin$/;
 
 /** `undefined` for a list that is not attachments of a message: a path that leaves its folder is one of those. */
-const parseAttachments = (value: unknown): SessionAttachment[] | undefined => {
+export const parseAttachments = (value: unknown): SessionAttachment[] | undefined => {
   if (!Array.isArray(value) || value.length > MAX_SEND_ATTACHMENTS) return undefined;
   const out: SessionAttachment[] = [];
   for (const item of value as unknown[]) {

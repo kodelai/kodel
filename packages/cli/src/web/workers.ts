@@ -419,9 +419,9 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
       await deps.continueSession({
         wid,
         workdir: entry.cwd,
-        // Files go as paths of their copies here: the new session has no holder yet to take them as images.
-        text: prepared === undefined ? text : prepared.promptOf(text),
-        ...(prepared === undefined ? {} : { shown: prepared.shownOf(text) }),
+        // The new session's holder gives the files to the engine with its first turn, as with any message.
+        text,
+        ...(prepared === undefined ? {} : { files: prepared.attachments }),
         previous: { id: entry.id, conversation, engine },
         worker: entry.worker,
         ...(entry.parent === undefined ? {} : { parent: entry.parent }),

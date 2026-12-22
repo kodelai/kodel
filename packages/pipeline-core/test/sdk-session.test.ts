@@ -419,6 +419,29 @@ describe("sdk session records and feed (TASK-FHXB)", () => {
     ]);
   });
 
+  test("send_attachments_first_turn_files_are_originals_of_the_store", () => {
+    const sdk = { engine: "claude", permissions: "dontAsk" as const, prompt: "" };
+    const file = {
+      id: "a".repeat(32),
+      name: "notes.txt",
+      mime: "text/plain",
+      kind: "file" as const,
+      path: `a_000000001_0000/${"a".repeat(32)}/notes.txt`,
+      source: `/state/chat-files/managers/a_000000001_0000/${"a".repeat(32)}.bin`,
+    };
+    const spec = (files: unknown) =>
+      validateSpec({ argv: ["claude"], cwd: "/x", mode: "sdk", sdk: { ...sdk, files } as never });
+    expect(spec([file])).toBeUndefined();
+    // an original out of the node's store, or a copy that leaves its folder, is no file of a message
+    expect(spec([{ ...file, source: "/etc/passwd" }])).toBe(
+      "sdk.files is not a list of a message's files",
+    );
+    expect(spec([{ ...file, path: "../../x" }])).toBe(
+      "sdk.files is not a list of a message's files",
+    );
+    expect(spec("notes.txt")).toBe("sdk.files is not a list of a message's files");
+  });
+
   test("fhxb_sdk_mode_in_the_spec_and_the_record", () => {
     const sdk = { engine: "claude", permissions: "dontAsk" as const, prompt: "go" };
     expect(validateSpec({ argv: ["claude"], cwd: "/x", mode: "sdk", sdk })).toBeUndefined();

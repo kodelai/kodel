@@ -90,7 +90,7 @@ describe("files with a message to a session by hand", () => {
     expect(await sessions.send(WID, "x", { project: "p1", ids: [one.id] })).toEqual({ ok: true });
   });
 
-  test("send_attachments_sleeping_worker: the files go as paths, the feed shows names, empty text starts a turn", async () => {
+  test("send_attachments_sleeping_worker: the files go with the first turn of the new session, empty text too", async () => {
     const f = fake({ chatFiles: store });
     const continued: ContinueSessionInput[] = [];
     f.add({
@@ -108,10 +108,12 @@ describe("files with a message to a session by hand", () => {
     const sessions = workerSessions(f.deps);
     const one = await upload(sessions, "notes.txt");
     expect(await sessions.send(WID, "", { project: "p1", ids: [one.id] })).toEqual({ ok: true });
-    expect(continued[0]?.text).toBe(
-      `Attached: notes.txt (file: ${work}/.kodel/chat-files/${WID}/${one.id}/notes.txt)`,
-    );
-    expect(continued[0]?.shown).toBe("Attached: notes.txt");
+    // No path in the words: the new session's holder gives the files to the engine as it does with any message.
+    expect(continued[0]?.text).toBe("");
+    expect(continued[0]?.shown).toBeUndefined();
+    expect(continued[0]?.files).toMatchObject([
+      { id: one.id, name: "notes.txt", path: `${WID}/${one.id}/notes.txt` },
+    ]);
   });
 
   test("attachments_refused_when_record_or_live_holder_lacks_support", async () => {

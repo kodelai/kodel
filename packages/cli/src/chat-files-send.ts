@@ -1,12 +1,12 @@
 /**
  * What a send does with the files a person attached (`docs/attachments.md`): the pending files the message names are
- * copied into the agent's folder, and the session gets their names, kinds and paths. A send that fails removes the
+ * copied into the agent's folder, and the session gets their names, kinds and paths (its holder gives them to the engine,
+ * also with the first turn of a conversation continued in a new session). A send that fails removes the
  * copies it made and leaves the files pending; one that succeeds marks them sent.
  */
 
 import { join } from "node:path";
 import {
-  AGENT_COPY_FOLDER,
   ChatFileError,
   type ChatFileOwner,
   ChatFileStore,
@@ -14,21 +14,13 @@ import {
   removeCopies,
   removeOwnerCopies,
 } from "@kodel-ai/local";
-import {
-  attachedLine,
-  type ChatFileDescriptor,
-  type SessionAttachment,
-} from "@kodel-ai/pipeline-core";
+import type { ChatFileDescriptor, SessionAttachment } from "@kodel-ai/pipeline-core";
 
 /** The engines whose holders take a person's files with a message. */
 export const ATTACHMENT_ENGINES: ReadonlySet<string> = new Set(["claude"]);
 
 export interface PreparedFiles {
   attachments: SessionAttachment[];
-  /** What the person's words become for a session that has to be started or continued (no holder yet): paths. */
-  promptOf(text: string): string;
-  /** What the feed shows of it: the words and the names. */
-  shownOf(text: string): string;
   /** The send did not happen: the copies are removed, the files stay pending. */
   undo(): Promise<void>;
   /** The send happened: the files are sent. */
@@ -68,15 +60,8 @@ export async function prepareFiles(
     await undo();
     throw error;
   }
-  const names = attachments.map((a) => a.name);
-  const where = (a: SessionAttachment): string => `${workdir}/${AGENT_COPY_FOLDER}/${a.path}`;
   return {
     attachments,
-    promptOf: (text) =>
-      [text, ...attachments.map((a) => `Attached: ${a.name} (file: ${where(a)})`)]
-        .filter((part) => part !== "")
-        .join("\n\n"),
-    shownOf: (text) => [text, attachedLine(names)].filter((part) => part !== "").join("\n"),
     undo,
     done: () => store.markSent(owner, ids),
   };

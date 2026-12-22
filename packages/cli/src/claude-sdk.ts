@@ -117,24 +117,19 @@ const CLAUDE_IMAGE_MAX_BYTES = CLAUDE_IMAGE_FIT.maxBytes;
 /** The API takes up to 8000 px a side; a larger picture goes as a path, though the window shrinks to 2000. */
 const CLAUDE_IMAGE_MAX_SIDE = 8000;
 
-/** An image from the node's original, never from the agent's copy: the agent may have swapped that one. */
-async function readOriginal(path: string, mime: string): Promise<Buffer | undefined> {
+/** A text file goes to claude as a text document up to this size; a larger one as a line naming its copy. */
+const CLAUDE_TEXT_MAX_BYTES = 256 * 1024;
+/** A PDF goes as a document up to this size (the API takes 32 MB a request, base64 a third larger). */
+const CLAUDE_PDF_MAX_BYTES = 16 * 1024 * 1024;
+
+/** The node's original, never the agent's copy: the agent may have swapped that one. */
+async function readOriginalBytes(path: string, max: number): Promise<Buffer | undefined> {
   try {
     const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     try {
       const info = await handle.stat();
-      if (!info.isFile() || info.size > CLAUDE_IMAGE_MAX_BYTES) return undefined;
-      const bytes = await handle.readFile();
-      // The type is the content's, not the frame's: a file that is no image of the kind named is no image block.
-      if (`image/${sniffImage(bytes)}` !== mime) return undefined;
-      // The sides too: a picture the API refuses would stay in the conversation and fail every turn after.
-      const size = imageSize(bytes);
-      return size !== undefined &&
-        size.width > 0 &&
-        size.height > 0 &&
-        Math.max(size.width, size.height) <= CLAUDE_IMAGE_MAX_SIDE
-        ? bytes
-        : undefined;
+      if (!info.isFile() || info.size > max) return undefined;
+      return await handle.readFile();
     } finally {
       await handle.close();
     }
@@ -143,9 +138,57 @@ async function readOriginal(path: string, mime: string): Promise<Buffer | undefi
   }
 }
 
+/** An image from the node's original, of the type the frame names and of sides the API takes. */
+async function readOriginal(path: string, mime: string): Promise<Buffer | undefined> {
+  const bytes = await readOriginalBytes(path, CLAUDE_IMAGE_MAX_BYTES);
+  if (bytes === undefined) return undefined;
+  // The type is the content's, not the frame's: a file that is no image of the kind named is no image block.
+  if (`image/${sniffImage(bytes)}` !== mime) return undefined;
+  // The sides too: a picture the API refuses would stay in the conversation and fail every turn after.
+  const size = imageSize(bytes);
+  return size !== undefined &&
+    size.width > 0 &&
+    size.height > 0 &&
+    Math.max(size.width, size.height) <= CLAUDE_IMAGE_MAX_SIDE
+    ? bytes
+    : undefined;
+}
+
+const PDF_MAGIC = Buffer.from("%PDF-");
+const utf8 = new TextDecoder("utf-8", { fatal: true });
+
 /**
- * A turn with a person's files: each image as an image block, other files (and an image claude does not take as one)
- * as a line naming the copy the agent may read. No empty text block when there are no words.
+ * A file other than an image as a document block, judged by its bytes and not by its name: a PDF, or text (UTF-8 with
+ * no NUL). An agent with no tool to read files (a manager of the node) sees it only this way.
+ */
+async function documentOf(file: EngineAttachment): Promise<Record<string, unknown> | undefined> {
+  const bytes = await readOriginalBytes(file.source, CLAUDE_PDF_MAX_BYTES);
+  if (bytes === undefined) return undefined;
+  if (bytes.subarray(0, PDF_MAGIC.length).equals(PDF_MAGIC)) {
+    return {
+      type: "document",
+      source: { type: "base64", media_type: "application/pdf", data: bytes.toString("base64") },
+      title: file.name,
+    };
+  }
+  if (bytes.length > CLAUDE_TEXT_MAX_BYTES || bytes.includes(0)) return undefined;
+  let text: string;
+  try {
+    text = utf8.decode(bytes);
+  } catch {
+    return undefined;
+  }
+  if (text.trim() === "") return undefined;
+  return {
+    type: "document",
+    source: { type: "text", media_type: "text/plain", data: text },
+    title: file.name,
+  };
+}
+
+/**
+ * A turn with a person's files: each image as an image block, a PDF or a text file as a document block, any other file
+ * (and an image claude does not take as one) as a line naming the copy the agent may read. No empty text block when there are no words.
  */
 export const claudeUserMessageWithFiles = async (
   text: string,
@@ -153,8 +196,17 @@ export const claudeUserMessageWithFiles = async (
   files: readonly EngineAttachment[],
 ): Promise<Record<string, unknown>> => {
   const images: Record<string, unknown>[] = [];
+  const documents: Record<string, unknown>[] = [];
   const lines: string[] = [];
   for (const file of files) {
+    if (file.kind === "file") {
+      const document = await documentOf(file);
+      if (document !== undefined) {
+        documents.push(document);
+        lines.push(`Attached: ${file.name}`);
+        continue;
+      }
+    }
     const bytes =
       file.kind === "image" && CLAUDE_IMAGE_TYPES.has(file.mime)
         ? await readOriginal(file.source, file.mime)
@@ -174,7 +226,7 @@ export const claudeUserMessageWithFiles = async (
     type: "user",
     message: {
       role: "user",
-      content: [...images, ...(words === "" ? [] : [{ type: "text", text: words }])],
+      content: [...images, ...documents, ...(words === "" ? [] : [{ type: "text", text: words }])],
     },
     parent_tool_use_id: null,
     session_id: sessionId,

@@ -311,7 +311,7 @@ describe("pipes adapter, real processes", () => {
     expect(text).toContain("got:one");
   });
 
-  test("attachments_are_refused_by_a_session_that_is_not_driven_over_a_protocol", async () => {
+  test("tA_attachments_are_refused_by_a_session_that_is_not_driven_over_a_protocol", async () => {
     const id40 = "a".repeat(32);
     const files = [
       {

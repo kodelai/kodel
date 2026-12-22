@@ -1167,6 +1167,32 @@ if (!fs.existsSync(${JSON.stringify(seen)})) {
       await world.done;
     });
 
+    test("send_attachments_first_turn: a continued conversation gets its files with the first turn, words or none", async () => {
+      const world = start(
+        { attachments: true, turns: [{ steps: [] }] },
+        {
+          prompt: "",
+          sdk: { person_first: true, files: [file("notes.txt", "file")] },
+        },
+      );
+      await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+      const call = sends(world)[0];
+      expect(call).toMatchObject({ kind: "send", text: "" });
+      expect(call?.kind === "send" && call.files?.[0]).toMatchObject({
+        name: "notes.txt",
+        kind: "file",
+        source: file("notes.txt").source,
+        copy: join(base, ".kodel", "chat-files", file("notes.txt", "file").path),
+      });
+      expect(ofType(world.feed(), "turn.started").map((t) => t.origin)).toEqual(["person"]);
+      expect(ofType(world.feed(), "message.person").map((m) => m.text)).toEqual([
+        "Attached: notes.txt",
+      ]);
+      expect(world.feedText()).not.toContain("chat-files");
+      world.signal();
+      await world.done;
+    });
+
     test("send_attachments_queued", async () => {
       const world = start({
         attachments: true,
