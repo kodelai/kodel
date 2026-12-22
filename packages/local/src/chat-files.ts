@@ -16,7 +16,6 @@ import {
   open,
   readdir,
   readFile,
-  realpath,
   rename,
   rm,
   rmdir,
@@ -40,6 +39,7 @@ import {
   isSafeRelativePath,
 } from "@kodel-ai/pipeline-core";
 import { sniffImage } from "./attachments";
+import { realPath } from "./real-path";
 
 /** Whose files these are: a worker session of a project, or a conversation with a manager. */
 export type ChatFileOwner =
@@ -396,7 +396,7 @@ interface Folder {
  * the node made or found, and its identity is kept so that a swap is noticed after.
  */
 async function folderChain(workdir: string, parts: readonly string[]): Promise<Folder[]> {
-  const root = await realpath(workdir);
+  const root = await realPath(workdir);
   const rootInfo = await stat(root);
   const chain: Folder[] = [{ path: root, dev: rootInfo.dev, ino: rootInfo.ino }];
   let at = root;
@@ -417,11 +417,11 @@ async function folderChain(workdir: string, parts: readonly string[]): Promise<F
 }
 
 async function chainHolds(chain: readonly Folder[], workdir: string): Promise<boolean> {
-  const root = await realpath(workdir);
+  const root = await realPath(workdir);
   for (const folder of chain) {
     const info = await lstat(folder.path).catch(() => undefined);
     if (info === undefined || !info.isDirectory() || !identityOk(info, folder)) return false;
-    const real = await realpath(folder.path).catch(() => undefined);
+    const real = await realPath(folder.path).catch(() => undefined);
     if (real !== folder.path || !(real === root || real.startsWith(`${root}${sep}`))) return false;
   }
   return true;
@@ -527,7 +527,7 @@ async function existingChain(
   workdir: string,
   parts: readonly string[],
 ): Promise<Folder[] | undefined> {
-  const root = await realpath(workdir).catch(() => undefined);
+  const root = await realPath(workdir).catch(() => undefined);
   if (root === undefined) return undefined;
   const rootInfo = await stat(root).catch(() => undefined);
   if (rootInfo === undefined) return undefined;
