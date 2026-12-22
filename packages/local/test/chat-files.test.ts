@@ -145,6 +145,28 @@ describe("pending", () => {
   });
 });
 
+describe("the pictures of a chat", () => {
+  test("sent_picture_is_shown_while_kept: an image of its owner, waiting or sent, until its time", async () => {
+    const made = await store.upload(owner, "shot.png", chunks(PNG));
+    expect(await store.image(owner, made.id)).toEqual({ mime: "image/png", bytes: PNG });
+    await store.markSent(owner, [made.id]);
+    expect(await store.image(owner, made.id)).toEqual({ mime: "image/png", bytes: PNG });
+    // another owner, a file that is no image, an id that is no id: none
+    const other: ChatFileOwner = { kind: "worker", project: "p1", wid: "kw-2" };
+    expect(await store.image(other, made.id)).toBeUndefined();
+    const text = await store.upload(owner, "a.png", chunks(Buffer.from("hello")));
+    expect(await store.image(owner, text.id)).toBeUndefined();
+    expect(await store.image(owner, "../../x")).toBeUndefined();
+    // a picture swapped for something else under its record is not served
+    writeFileSync(join(dir, "state", "p1", "kw-1", `${made.id}.bin`), "<html></html>");
+    expect(await store.image(owner, made.id)).toBeUndefined();
+    writeFileSync(join(dir, "state", "p1", "kw-1", `${made.id}.bin`), PNG);
+    // past its week: none, before the sweep takes it
+    clock += CHAT_FILE_SENT_TTL_MS + 1;
+    expect(await store.image(owner, made.id)).toBeUndefined();
+  });
+});
+
 describe("what goes with a session or a project", () => {
   test("session_removal_deletes_attachments", async () => {
     const other: ChatFileOwner = { kind: "worker", project: "p1", wid: "kw-2" };

@@ -247,6 +247,39 @@ describe("the upload routes", () => {
     ).toEqual([]);
   });
 
+  test("sent_picture_route: the device gets the original as an image that cannot run as a page", async () => {
+    const { api, handler, cookie } = await world();
+    const answer = await handler.upload(
+      upload(api, "w00000001", {
+        cookie,
+        "content-type": "application/octet-stream",
+        "x-kodel-filename": "shot.png",
+      }),
+      watched(PNG).body,
+      {},
+    );
+    const made = JSON.parse(String(answer.body)).attachment as { id: string };
+    const get = (id: string, headers: Record<string, string> = { host: HOST, cookie }) =>
+      handler.handle({
+        method: "GET",
+        path: at(api.project, `/workers/w00000001/attachments/${id}/content`),
+        query: new URLSearchParams(),
+        headers,
+        ip: "127.0.0.1",
+      });
+    const shown = await get(made.id);
+    expect(shown.status).toBe(200);
+    expect(shown.headers).toMatchObject({
+      "content-type": "image/png",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; sandbox",
+    });
+    expect(Buffer.from(shown.body as Uint8Array)).toEqual(PNG);
+    // no such picture, and no device
+    expect((await get("a".repeat(32))).status).toBe(404);
+    expect((await get(made.id, { host: HOST })).status).toBe(401);
+  });
+
   test("send_empty_text_with_attachment_both_routes", async () => {
     const { api, handler, cookie, sent } = await world();
     const post = (body: unknown) =>

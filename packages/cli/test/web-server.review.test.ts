@@ -128,7 +128,12 @@ function fakeManagers(events: () => ReturnType<typeof openStream>["stream"]): Ma
     interrupt: unused("interrupt"),
     stop: unused("stop"),
     note: unused("note"),
-    attach: { upload: unused("upload"), list: unused("list"), remove: unused("remove") },
+    attach: {
+      upload: unused("upload"),
+      list: unused("list"),
+      remove: unused("remove"),
+      image: unused("image"),
+    },
     events: async () => events() as unknown as Awaited<ReturnType<ManagerService["events"]>>,
   };
 }

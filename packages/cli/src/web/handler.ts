@@ -1507,6 +1507,27 @@ type ProjectRoute = (
 ) => Promise<WebResponse>;
 
 /** The answer of a route of attached files: the codes a client tells apart. */
+/**
+ * A picture of a chat as the window shows it: the bytes of the node's original, an image by its bytes and its record.
+ * The answer cannot be run as a page (`nosniff`, a policy that allows nothing) and is the device's only.
+ */
+function imageAnswer(
+  done: { ok: true; mime: string; bytes: Buffer } | { ok: false; code: string; reason: string },
+  redact: (text: string) => string,
+): WebResponse {
+  if (!done.ok) return attachAnswer(done, redact);
+  return {
+    status: 200,
+    headers: {
+      "content-type": done.mime,
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; sandbox",
+      "cache-control": "private, max-age=3600",
+    },
+    body: new Uint8Array(done.bytes),
+  };
+}
+
 function attachAnswer(
   done: { ok: true; [key: string]: unknown } | { ok: false; code: string; reason: string },
   redact: (text: string) => string,
@@ -3012,6 +3033,10 @@ function projectRoutes(
         const done = await api.workers.attach(id).list(wid);
         return attachAnswer(done, redact);
       }
+      case "GET /v1/projects/{id}/workers/{wid}/attachments/{att}/content": {
+        if (!api.workers) return fail(403, "read_only", "Files cannot be attached here.");
+        return imageAnswer(await api.workers.attach(id).image(wid, params.att ?? ""), redact);
+      }
       case "DELETE /v1/projects/{id}/workers/{wid}/attachments/{att}": {
         if (!api.workers) return fail(403, "read_only", "Files cannot be attached here.");
         const done = await api.workers.attach(id).remove(wid, params.att ?? "");
@@ -3761,6 +3786,8 @@ export function createHandler(options: HandlerOptions): Handler {
         }
         case "GET /v1/managers/{manager}/attachments":
           return attachAnswer(await service.attach.list(id), redactText);
+        case "GET /v1/managers/{manager}/attachments/{att}/content":
+          return imageAnswer(await service.attach.image(id, params.att ?? ""), redactText);
         case "DELETE /v1/managers/{manager}/attachments/{att}": {
           const done = await service.attach.remove(id, params.att ?? "");
           if (done.ok)

@@ -89,6 +89,11 @@ export interface ChatAttach {
   ): Promise<{ ok: true; attachment: ChatFileView } | AttachFailure>;
   list(id: string): Promise<{ ok: true; attachments: ChatFileView[] } | AttachFailure>;
   remove(id: string, att: string): Promise<{ ok: true } | AttachFailure>;
+  /** A picture this chat was given or will be, while the node keeps it: what the window shows in the feed. */
+  image(
+    id: string,
+    att: string,
+  ): Promise<{ ok: true; mime: string; bytes: Buffer } | AttachFailure>;
 }
 
 /** The three actions over a store; `check` says whose files an id is, or why it has none (no such session, no support). */
@@ -137,6 +142,16 @@ export function chatAttach(
         ? { ok: true }
         : { ok: false, code: "not_found", reason: "there is no such file waiting to be sent" };
     },
+    async image(id, att) {
+      const store = storeOf();
+      if (store === undefined) return none;
+      const found = await check(id);
+      if (!found.ok) return found;
+      const image = await store.image(found.owner, att);
+      return image === undefined
+        ? { ok: false, code: "not_found", reason: "the node keeps no such picture any more" }
+        : { ok: true, ...image };
+    },
   };
 }
 
@@ -145,6 +160,7 @@ export const NO_ATTACH: ChatAttach = {
   upload: async () => ({ ok: false, code: "unsupported", reason: "no files are attached here" }),
   list: async () => ({ ok: false, code: "unsupported", reason: "no files are attached here" }),
   remove: async () => ({ ok: false, code: "unsupported", reason: "no files are attached here" }),
+  image: async () => ({ ok: false, code: "unsupported", reason: "no files are attached here" }),
 };
 
 /**

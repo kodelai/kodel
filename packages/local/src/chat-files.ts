@@ -32,6 +32,7 @@ import {
   CHAT_FILES_PENDING_BYTES,
   CHAT_FILES_PENDING_MAX,
   CHAT_FILES_PER_MESSAGE,
+  CHAT_IMAGE_MIMES,
   type ChatFileDescriptor,
   chatFileName,
   decodeChatFileDescriptor,
@@ -222,6 +223,37 @@ export class ChatFileStore {
       out.push({ descriptor, source: join(dir, `${id}.bin`) });
     }
     return out;
+  }
+
+  /**
+   * The original of an image of this owner's, waiting or sent, for the window to show while the node keeps it: its
+   * bytes and the type they are of. Not an image (by its record and by its bytes), gone or past its time: none.
+   */
+  async image(
+    owner: ChatFileOwner,
+    id: string,
+  ): Promise<{ mime: string; bytes: Buffer } | undefined> {
+    if (!ID.test(id)) return undefined;
+    const dir = ownerDir(this.root, owner);
+    const found = await this.read(dir, id);
+    if (found === undefined || found.kind !== "image") return undefined;
+    const limit = found.sent_at === undefined ? CHAT_FILE_PENDING_TTL_MS : CHAT_FILE_SENT_TTL_MS;
+    if (this.now() - (found.sent_at ?? found.created_at) > limit) return undefined;
+    let handle: FileHandle | undefined;
+    try {
+      handle = await open(join(dir, `${id}.bin`), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      const info = await handle.stat();
+      if (!info.isFile() || info.size > CHAT_FILE_MAX_BYTES) return undefined;
+      const bytes = await handle.readFile();
+      const mime = `image/${sniffImage(bytes)}`;
+      return (CHAT_IMAGE_MIMES as readonly string[]).includes(mime) && mime === found.mime
+        ? { mime, bytes }
+        : undefined;
+    } catch {
+      return undefined;
+    } finally {
+      await handle?.close();
+    }
   }
 
   /** The files are given to the agent: they stop waiting, and their originals are kept for the sent period. */

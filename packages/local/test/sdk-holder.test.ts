@@ -1159,9 +1159,12 @@ if (!fs.existsSync(${JSON.stringify(seen)})) {
         source: file("image.png").source,
         copy: join(base, ".kodel", "chat-files", file("image.png").path),
       });
-      // the feed has the name, never a path or the original
-      const said = ofType(world.feed(), "message.person")[0]?.text ?? "";
-      expect(said).toBe("Attached: image.png");
+      // the feed has the name, never a path or the original; the window gets the file by its id
+      const said = ofType(world.feed(), "message.person")[0];
+      expect(said?.text).toBe("Attached: image.png");
+      expect(said?.files).toEqual([
+        { id: "a".repeat(32), name: "image.png", mime: "image/png", kind: "image" },
+      ]);
       expect(world.feedText()).not.toContain("chat-files");
       world.signal();
       await world.done;

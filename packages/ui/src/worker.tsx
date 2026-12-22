@@ -29,6 +29,7 @@ export function WorkerScreen(props: {
         upload: (file, name, opts) => api.workerAttach(wid, file, name, opts, project),
         list: () => api.workerAttachments(wid, project),
         remove: (att) => api.workerAttachmentRemove(wid, att, project),
+        image: (att) => api.workerAttachmentImage(wid, att, project),
       },
       send: async (text, attachments) => {
         await api.workerSend(wid, text, project, attachments);

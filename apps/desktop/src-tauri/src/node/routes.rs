@@ -608,6 +608,8 @@ mod tests {
         "POST /v1/managers/{manager}/attachments",
         "GET /v1/managers/{manager}/attachments",
         "DELETE /v1/managers/{manager}/attachments/{att}",
+        "GET /v1/projects/{id}/workers/{wid}/attachments/{att}/content",
+        "GET /v1/managers/{manager}/attachments/{att}/content",
     ];
 
     #[test]

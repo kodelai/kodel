@@ -364,6 +364,25 @@ export function createNodeClient(options: NodeClientOptions) {
     return data as T;
   }
 
+  /** A picture the node serves at `path` (a file of a chat): its bytes, or the node's refusal. */
+  async function picture(path: string): Promise<Blob> {
+    const res = await doFetch(url(path), {
+      method: "GET",
+      credentials: credentials(),
+      headers: authHeaders(),
+    });
+    if (res.ok && (res.headers.get("content-type") ?? "").startsWith("image/")) {
+      return await res.blob();
+    }
+    let data: { code?: string; message?: string } = {};
+    try {
+      data = (await res.json()) as typeof data;
+    } catch {
+      // not the node's JSON: said by its status
+    }
+    throw new ApiError(res.status, data.code ?? "failed", data.message ?? `Error ${res.status}`);
+  }
+
   /**
    * The bytes of a file to `path` (a route of attached files). The name goes in a header, percent-encoded. A browser
    * with the cookie sends it through `XMLHttpRequest`, which can tell the progress; every other way is `fetch`.
@@ -1694,6 +1713,9 @@ export function createNodeClient(options: NodeClientOptions) {
       ),
     managerAttachmentRemove: (id: string, att: string) =>
       call<{ ok: true }>("DELETE", `${managerApi(id)}/attachments/${encodeURIComponent(att)}`),
+    /** A picture the conversation was given, while the node keeps it (7 days after it was sent). */
+    managerAttachmentImage: (id: string, att: string) =>
+      picture(`${managerApi(id)}/attachments/${encodeURIComponent(att)}/content`),
     managerInterrupt: (id: string) => call<{ ok: true }>("POST", `${managerApi(id)}/interrupt`, {}),
     /**
      * The model and the effort of the conversation from its next turn on (one or both); one that sleeps takes them when
@@ -1940,6 +1962,9 @@ export function createNodeClient(options: NodeClientOptions) {
         "DELETE",
         `${worker(wid, project)}/attachments/${encodeURIComponent(att)}`,
       ),
+    /** A picture the session was given, while the node keeps it (7 days after it was sent). */
+    workerAttachmentImage: (wid: string, att: string, project?: string) =>
+      picture(`${worker(wid, project)}/attachments/${encodeURIComponent(att)}/content`),
     /** The model of the session from its next turn on; one that sleeps takes it when it is continued. */
     workerModel: (wid: string, model: string, project?: string) =>
       call<{ ok: true }>("POST", `${worker(wid, project)}/model`, { model }),

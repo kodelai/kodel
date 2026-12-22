@@ -1093,6 +1093,17 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       type: "message.person",
       turn,
       ...done(line === "" ? text : text === "" ? line : `${text}\n${line}`),
+      // what the window shows of each file: no path, no bytes; the name through the same redaction as the words
+      ...(files === undefined || files.length === 0
+        ? {}
+        : {
+            files: files.map((f) => ({
+              id: f.id,
+              name: label(f.name),
+              mime: f.mime,
+              kind: f.kind,
+            })),
+          }),
     });
   };
   /** The files as the engine gets them: the copy by its absolute path, the original for an image to be read. */

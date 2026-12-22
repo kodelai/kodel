@@ -14,7 +14,7 @@ import {
 import type { Effort, ModelChoice, SessionEvent } from "@kodel-ai/pipeline-core";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { AttachButton, type AttachOps, ChipRow, useAttachments } from "./attachments";
+import { AttachButton, type AttachOps, ChipRow, SentFiles, useAttachments } from "./attachments";
 import { attachAvailable, canSend } from "./attachments-model";
 import { ChatCard } from "./cards";
 import { type ChatState, chatControls, chatReduce, EMPTY_CHAT } from "./chat-model";
@@ -328,6 +328,9 @@ export function Conversation<V extends ConversationView>(props: {
                 <span class="ws-msg-from">{props.personNote(l.text)}</span>
               ) : null}
               {l.text}
+              {l.files === undefined ? null : (
+                <SentFiles files={l.files} load={ops.attach?.image} scope={`${kind}:${id}`} />
+              )}
             </div>
           ) : l.kind === "turn" && l.ok !== false ? null : (
             <div key={l.key} class={`ws-feedline${l.ok === false ? " ws-bad" : ""}`}>

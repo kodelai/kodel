@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import type { SessionEvent } from "@kodel-ai/pipeline-core";
+import { chatReduce, EMPTY_CHAT, wordsOf } from "@kodel-ai/ui/chat-model";
 import {
   attachAvailable,
   type Chip,
@@ -175,5 +177,37 @@ describe("shrinking an image", () => {
     expect(fitPlan({ width: 9000, height: 9000, bytes: 9_000_000, mime: "image/gif" })).toEqual({
       keep: true,
     });
+  });
+});
+
+describe("the files of a message that was sent", () => {
+  test("sent_files_shown_under_the_words: the line of names gives way to the files", () => {
+    const files = [
+      { id: "a".repeat(32), name: "shot.png", mime: "image/png", kind: "image" as const },
+      { id: "b".repeat(32), name: "notes.txt", mime: "text/plain", kind: "file" as const },
+    ];
+    const said = (text: string, with_?: typeof files) =>
+      chatReduce(EMPTY_CHAT, {
+        v: 2,
+        id: "11111111-1111-4111-8111-111111111111",
+        seq: 1,
+        ts: 1,
+        type: "message.person",
+        turn: 1,
+        text,
+        ...(with_ === undefined ? {} : { files: with_ }),
+      } as SessionEvent).lines[0];
+    expect(said("what is it?\nAttached: shot.png, notes.txt", files)).toMatchObject({
+      kind: "person",
+      text: "what is it?",
+      files,
+    });
+    // files alone: no words left
+    expect(said("Attached: shot.png, notes.txt", files)?.text).toBe("");
+    // a feed from before the files were named keeps its line, as it was
+    const old = said("what is it?\nAttached: shot.png");
+    expect(old?.text).toBe("what is it?\nAttached: shot.png");
+    expect(old && "files" in old ? old.files : undefined).toBeUndefined();
+    expect(wordsOf("a person's own Attached: words", files)).toBe("a person's own Attached: words");
   });
 });
