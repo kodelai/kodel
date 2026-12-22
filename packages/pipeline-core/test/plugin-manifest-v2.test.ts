@@ -747,9 +747,7 @@ describe("the plugin api: the body", () => {
       "without a user",
     );
     has(
-      issuesOf(() =>
-        parse(with2({ panels: [{ name: "a", html: "../x.html", kit: 1 }] })),
-      ),
+      issuesOf(() => parse(with2({ panels: [{ name: "a", html: "../x.html", kit: 1 }] }))),
       "html must be an .html file inside",
     );
     has(

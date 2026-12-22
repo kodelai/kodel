@@ -218,7 +218,7 @@ const analyzerCode = `import { agentStep } from "@kodel-ai/plugin-api";
 export default {
   setup(host) {
     host.tools.handle("act", async (_a, ctx) => {
-      const r = ctx.run;
+      const r = ctx.run.workspace;
       const out = {};
       out.read = await r.read("src/a.ts");
       await r.write("docs/report.md", "written");
@@ -230,7 +230,7 @@ export default {
       return out;
     });
     host.checks.handle("clean", async ({ word }, ctx) => {
-      const diff = await ctx.run.diff();
+      const diff = await ctx.run.workspace.diff();
       return diff.includes(word) ? { passed: false, reason: "found " + word, facts: { word } } : { passed: true, reason: "clean" };
     });
     host.steps.define("fix", agentStep({

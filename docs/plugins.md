@@ -119,13 +119,13 @@ Its policies (who creates tasks there, who moves them, which start on their own)
   only some time after a push. Both checks wait for that answer (60 s at most) and, when it does not merge, fail with
   the conflict, not with "no check ran"; the step's `onFail` puts it first and tells the agent there are no CI logs to
   read. The agent's sandbox has no GitHub sign-in, so it cannot fetch the base itself: `pr_sync_base` asks the node
-  (`ctx.run.fetchBase`, the `push` permission), which fetches the base branch from the remote it knows, with its own
+  (`ctx.run.workspace.fetchBase`, the `push` permission), which fetches the base branch from the remote it knows, with its own
   sign-in, in a repository of its own that borrows the run's objects (never through the run's git config, which the
   agent can write), and copies only the fetched pack into the run's objects. No ref, file or setting of the working
   copy changes. The tool answers the base's tip, how far behind the branch is and the files a merge will conflict in
   (`git merge-tree`); the agent merges that commit (`git merge --signoff --no-edit <tip>`), resolves the conflicts,
   commits and pushes with `pr_push`.
-- **In the run's card**: the plugin's view `pr` (`ui.views`, `placement: run.section`, `block: pull_request`) shows the
+- **In the run's card**: the plugin's section `pr` (`run_sections`, `builtin: pull_request`) shows the
   pull requests its tools opened in the run, each with its state (draft, open, merged, closed), its review and its CI
   (passing, running, failing with the failing checks), and links to GitHub. The node reads them from the run's journal
   (each tool's answer is kept with its call, `plugin_call.result`) and asks the code host for their state now, kept
@@ -752,14 +752,27 @@ A plugin (`docs/plans/plugin_api_design.md` until the guide is written) runs so:
   folder of its own there, removed when it ends, and every process of the plugin and project shares its `storageDir`
   (a cache: emptied past 1 GB when no process runs on it). With the sandbox off
   (`executor.sandbox.mode: none`) it runs where it is.
-- **One process per plugin and project**, started at the first call, stopped after 10 minutes without one, started
+- **One process per plugin, project and role**, started at the first call, stopped after 10 minutes without one, started
   again when its options, permissions or code change; the calls the old process has finish there. At most 8 calls go
   to a process at once; a call past its deadline fails with `PLUGIN_TIMEOUT`, its `ctx.signal` fires, and a process
   that does not let go of it within 10 s is ended. Its heap is capped at 512 MB.
+- **Roles.** The plugin's code is one; the host starts a process for each role it needs and runs the same `setup` in
+  each (`host.role`): `steps` (checks and hooks of a step, in the run's host), `tools` (an agent's tools, in its
+  `kodel mcp`), `views` (calls of the plugin's pages and `host.refresh`, in the node), `sidecar` (beside the agent,
+  `sidecar` of the manifest), and the tracker's and the code host's own. A call of the `views` process is read only:
+  the node refuses whatever would change the run's working copy (`PLUGIN_PERMISSION_DENIED`), whatever the
+  permissions say.
 - **`setup(host)`, then handlers of `(input, ctx)`.** `ctx` is the call's: `options`, `project` (`{ id, repos }`),
-  `signal`, `auth` and, inside a run, `run`. `host` is the process's: `tools.handle`, `tools.result`, `tasks.provide`,
-  `code.provide`, `permissions.check`, `supports`, `limits`, `log`, `storageDir`. `import "@kodel-ai/plugin-api"` is
-  answered by the host (`PluginError`, `isPluginError`); any other package is refused.
+  `signal`, `auth`, `caller` (`agent`, `engine`, `view`, `refresh`), `facts` (this plugin's facts of the step and
+  `facts.set(key, value)`), `step.status(text)` and, inside a run, `run`: who the run is (`id`, `attempt`, `round`,
+  `task`, `step`, `repos` with `branch`, `base` and `head`, also for a finished run), `run.status(text)`, and
+  `run.workspace`, its working copy (`read`, `files`, `diff`, `exec`, `write`, `apply`, `push`, `head`, `fetchBase`),
+  absent when the call may not act on it. A check's `ctx.check` holds what the engine kept between its asks
+  (`started_at`, `waited_s`, `poll`, `previous_facts`). `host` is the process's: `tools.handle`, `tools.result`
+  (`{ content, data?, display?, icon? }`), `tasks.provide`, `code.provide`, `permissions.check`, `refresh`, `role`,
+  `limits`, `log`, `storageDir`; there is no `supports`: a node and its plugins change together. Facts and statuses are
+  taken by the node and journaled from part 4 of TASK-RDET on. `import "@kodel-ai/plugin-api"` is answered by the host
+  (`PluginError`, `isPluginError`); any other package is refused.
 - **Every call carries an id the node issued**, bound to the plugin, the project and the run; what the plugin asks of
   the node names it, and the node answers only while that call goes (a timer that outlives its call gets
   `PLUGIN_CANCELLED`).
@@ -775,11 +788,21 @@ A plugin (`docs/plans/plugin_api_design.md` until the guide is written) runs so:
   the statuses 301, 302, 303, 307 and 308 are followed. A line the process writes is cut by the node at its limit
   (4 MB on stdout, which ends the process; 4,000 bytes of the log).
 - **Dynamic tools** (`"dynamic_tools": true`): `host.tools.dynamic(fn)` gives the list, `host.tools.changed()` asks
-  for it again (`host.supports("tools.changed")`); the node reads and checks the list, serves it beside the manifest's
+  for it again; the node reads and checks the list, serves it beside the manifest's
   tools and tells live sessions (`docs/connectors.md`, "Tools that change"). A manifest that declares `dynamic_tools`
   and a `setup` that never calls `host.tools.dynamic` stop the plugin (`PLUGIN_INVALID`).
 - **Errors** have one form both ways: `{ code, message, details?, retryable? }`. A plugin's own code is capitals, digits
-  and `_` without `PLUGIN_`; a plain `Error` is `PLUGIN_FAILED`.
+  and `_` without `PLUGIN_`; a plain `Error` is `PLUGIN_FAILED`. The codes of the environment (`ENV_AUTH_EXPIRED`,
+  `ENV_NO_ACCESS`, `ENV_UNAVAILABLE`, `ENV_REJECTED`, `ENV_NOT_FOUND`, `ENV_RATE_LIMITED`) say that the step cannot go on
+  without the person; another code starting with `ENV_` reaches Kodel as `PLUGIN_FAILED`.
+- **The manifest's places**: `step_cards`, `run_sections` and `panels` are lists of `{ name, title?, when?, html, kit }`
+  (a page of the plugin, in a frame) or `{ name, title?, when?, builtin }` (a component of Kodel fed with the plugin's
+  data: `pull_request`, `live_screen`). `name` is unique within its list, 16 entries in all; `when` filters by
+  `step_kinds` (`agent` is the built-in one) and `facts` of the plugin. An entry with a key, a component or a kit this
+  kodel does not know is turned off, the manifest stays. `permissions.links` says where its texts may link:
+  `{ "host": "github.com", "any_path": true }`, `{ "host": "github.com", "path": "/kodelai/" }`, `{ "option": "web_host" }`.
+  `permissions.sidecar` and `permissions.screen` go with `sidecar`, the process beside the agent (its tools say
+  `"runs_in": "sidecar"`); a plugin with only such tools needs no `entry`.
 - **The node's GitHub sign-in.** A plugin that works with GitHub declares it in `auth`
   (`{ "name": "github", "provider": "github" }`) and sends `fetch(url, { auth: "github" })`: the node sets its current
   sign-in on the request, to GitHub's hosts only, and the plugin never holds the token ("Secrets and sign-ins of a
@@ -891,10 +914,10 @@ with these tools of an author.
 | `PLUGIN_API_UNSUPPORTED` | the manifest's `api` is not the one this Kodel reads (1), its `requires.kodel` is newer than this Kodel, or the process speaks a protocol this Kodel does not |
 | `PLUGIN_INVALID` | a bad manifest, an import that leaves the folder, a link, `node_modules`, a surface this Kodel does not build yet (`ui`, `events`) |
 | `PLUGIN_FAILED` | the process could not start or died; a request of `fetch` failed on its way |
-| `PLUGIN_UNSUPPORTED` | the plugin asks for what this Kodel does not offer yet (`host.supports` would say `false`) |
+| `PLUGIN_UNSUPPORTED` | the plugin asks for what this Kodel does not offer yet |
 | `PLUGIN_NETWORK_DENIED` | a request outside `permissions.network`, to an internal address no entry names, to the node's own port, or outside a call |
 | `PLUGIN_PERMISSION_DENIED` | `read`, `write`, `exec` or `push` outside what the plugin declares; `ctx.auth.token` of the node's GitHub sign-in, `fetch` with `auth: "github"` to a host that is not GitHub's, a sign-in's token over plain http |
-| `PLUGIN_NO_RUN` | `ctx.run.*` of a run that ended |
+| `PLUGIN_NO_RUN` | `ctx.run.workspace.*` of a run that ended |
 | `PLUGIN_SIGNED_OUT` | a sign-in nobody signed in to (`fetch` with `auth`, `ctx.auth.token`) |
 | `PLUGIN_RATE_LIMITED` | more requests at once than the limit (`details.retry_after_s`), or more bodies kept with the node than its limit |
 | `PLUGIN_RESPONSE_TOO_LARGE` | a body of `fetch` over 10 MB (a response after it is decompressed) |

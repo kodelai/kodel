@@ -48,7 +48,7 @@ import { fingerprintOf, PluginProcessPool } from "../plugins/pool";
 import { type CallRun, PluginCallError, PluginProcess, permissionsOf } from "../plugins/process";
 import { runInfoOf } from "../plugins/run-access";
 import type { PluginRunContext, PluginRunResolver } from "../plugins/run-context";
-import { RUN_HOST_FEATURES, RunBindings, runHostMethods, runWireOf } from "../plugins/run-host";
+import { RunBindings, runHostMethods, runWireOf } from "../plugins/run-host";
 import { toolNamesOf } from "../plugins/step-runner";
 import { PluginStore } from "../plugins/store";
 import { copyTree, hashTree, type InspectedPlugin, inspectPlugin } from "../plugins/tree";
@@ -330,11 +330,7 @@ async function connectProcess(
       nodeEnv: { ...process.env, ...(input.env ?? {}) },
       // `ctx.run.*`: a method finds the run of the call the node made, never one the plugin names.
       hostMethods: runHostMethods((call) => bindings.resolve(call)),
-      features: [
-        ...RUN_HOST_FEATURES,
-        "auth",
-        ...(dynamic ? ["tools.dynamic", "tools.changed"] : []),
-      ],
+      role: "tools",
       ...(input.onLog === undefined ? {} : { onLog: input.onLog }),
     });
   /**
@@ -639,6 +635,7 @@ export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult>
     const hostScript = defaultPluginHost(input.hostEnv ?? process.env);
     checkApi(manifest);
     const proc = new PluginProcess({
+      role: "tools",
       plugin: manifest.id,
       project: { id: "try", repos: [] },
       // The person's own try runs where the person runs it; an agent's always in the node's sandbox.

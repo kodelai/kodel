@@ -57,6 +57,8 @@ const callOf = (run?: { id: string; attempt: number }, plugin = "lint"): CallBin
   id: "c_1",
   plugin,
   project: "p",
+  role: "tools",
+  readOnly: false,
   ...(run === undefined ? {} : { run }),
   signal: new AbortController().signal,
 });

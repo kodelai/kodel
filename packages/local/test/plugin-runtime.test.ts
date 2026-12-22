@@ -116,8 +116,9 @@ export default {
       signal: ctx.signal instanceof AbortSignal,
       run: ctx.run === undefined ? null : { id: ctx.run.id, attempt: ctx.run.attempt },
       frozen: Object.isFrozen(ctx.options),
-      fetch: host.supports("fetch"),
-      runExec: host.supports("run.exec"),
+      role: host.role,
+      supports: typeof host.supports,
+      caller: ctx.caller,
       calls: host.limits.concurrentCalls,
       pid: process.pid,
       input,
@@ -125,7 +126,7 @@ export default {
     host.tools.handle("stubs", async (_input, ctx) => {
       const out = {};
       try { await ctx.auth.status("account"); out.auth = "answered"; } catch (e) { out.auth = codeOf(e); out.authIs = isPluginError(e, "PLUGIN_UNSUPPORTED"); }
-      if (ctx.run) { try { await ctx.run.read("README.md"); out.run = "answered"; } catch (e) { out.run = codeOf(e); } }
+      if (ctx.run) { try { await ctx.run.workspace.read("README.md"); out.run = "answered"; } catch (e) { out.run = codeOf(e); } }
       out.check = await host.permissions.check({ network: "http://127.0.0.1:__PORT__/x" });
       return out;
     });
@@ -322,8 +323,10 @@ describe("the plugin runtime", () => {
     expect(ctx.signal).toBe(true);
     expect(ctx.run).toBe(null);
     expect(ctx.frozen).toBe(true);
-    expect(ctx.fetch).toBe(true);
-    expect(ctx.runExec).toBe(false);
+    // One process per role; nothing to ask of the node about what it supports (one format, no capabilities).
+    expect(ctx.role).toBe("tools");
+    expect(ctx.supports).toBe("undefined");
+    expect(ctx.caller).toBe("agent");
     expect(ctx.calls).toBe(8);
     expect(ctx.input).toEqual({ city: "Berlin" });
     const raw = (await p.call(

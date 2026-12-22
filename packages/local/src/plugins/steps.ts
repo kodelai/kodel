@@ -48,7 +48,7 @@ import { PluginProcess, permissionsOf } from "./process";
 import { recordCode, recordProjectKey, recordSourceKey, recordStamp } from "./record-code";
 import type { RunBinding } from "./run-access";
 import { runInfoOf } from "./run-access";
-import { RUN_HOST_FEATURES, RunBindings, runHostMethods, runWireOf } from "./run-host";
+import { RunBindings, runHostMethods, runWireOf } from "./run-host";
 import { PluginStore } from "./store";
 
 /** A call of a plugin's process for a step or a check. */
@@ -482,7 +482,7 @@ class LocalPluginSteps implements PluginSteps {
         sandbox,
         nodeEnv: { ...process.env, ...this.o.env },
         hostMethods: runHostMethods((call) => this.bindings.resolve(call)),
-        features: [...RUN_HOST_FEATURES, "auth"],
+        role: "steps",
       });
     const release =
       c.run === undefined ? undefined : this.bindings.hold(this.o.place.project, c.run);

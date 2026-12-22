@@ -416,7 +416,14 @@ describe("rdet tools and entry", () => {
       issuesOf(() =>
         parse(
           minimal({
-            tools: [{ name: "t", description: "A tool.", input: { type: "object" }, ...tool }],
+            tools: [
+              {
+                name: "t",
+                description: "A tool.",
+                input: { type: "object", properties: {} },
+                ...tool,
+              },
+            ],
           }),
         ),
       );

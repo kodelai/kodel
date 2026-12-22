@@ -218,7 +218,12 @@ export function parseManifest(text: string, opts: ParseManifestOptions = {}): Pl
 
 /** The surfaces a manifest provides. */
 export const manifestSurfaces = (m: PluginManifest): PluginSurface[] =>
-  PLUGIN_SURFACES.filter((s) => (m as unknown as Record<string, unknown>)[s] !== undefined);
+  PLUGIN_SURFACES.filter((s) =>
+    // The window: any of its places.
+    s === "ui"
+      ? [m.step_cards, m.run_sections, m.panels].some((l) => (l ?? []).length > 0)
+      : (m as unknown as Record<string, unknown>)[s] !== undefined,
+  );
 
 /**
  * Refuse to run a plugin whose `api` this Kodel does not run, naming both: called before a plugin process starts (a

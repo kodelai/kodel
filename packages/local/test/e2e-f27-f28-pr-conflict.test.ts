@@ -490,6 +490,8 @@ describe("e2e F28 an agent's tool call on the step reaches the base", () => {
                   {
                     id: "c_1",
                     plugin: "hub",
+                    role: "tools",
+                    readOnly: false,
                     project: "p",
                     run: opts.run,
                     signal: new AbortController().signal,

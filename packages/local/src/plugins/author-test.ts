@@ -27,7 +27,7 @@ import {
   processEntry,
 } from "@kodel-ai/pipeline-core/plugins";
 import { realPath } from "../real-path";
-import { BASE_ENV, findNode } from "./process";
+import { BASE_ENV, findNode, MIN_NODE_TEST } from "./process";
 
 /** What the test does. */
 export type PluginTestMode =
@@ -463,7 +463,7 @@ export async function runPluginTest(input: PluginTestInput): Promise<PluginTestR
       },
     };
 
-    const node = findNode(env as NodeJS.ProcessEnv);
+    const node = findNode(env as NodeJS.ProcessEnv, MIN_NODE_TEST);
     const childEnv: Record<string, string> = {};
     for (const n of BASE_ENV) if (env[n] !== undefined) childEnv[n] = env[n] as string;
     child = spawn(

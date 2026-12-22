@@ -112,6 +112,8 @@ describe("papi6 a plugin's tool on a run's step gets its run", () => {
     const call = (step?: string): CallBinding => ({
       id: "c_1",
       plugin: "lint",
+      role: "tools",
+      readOnly: false,
       project: "p",
       run: { id: "r-1", attempt: 1, ...(step === undefined ? {} : { step }) },
       signal: new AbortController().signal,
@@ -323,7 +325,7 @@ describe("papi6 a plugin's tool on a run's step gets its run", () => {
         work: (proc: PluginProcess) => Promise<T>,
       ): Promise<T> => {
         const options = (make() as unknown as { o: PluginProcessOptions }).o;
-        expect(options.features).toContain("run.read");
+        expect(options.role).toBe("tools");
         const read = options.hostMethods?.["host.run.read"];
         const proc = {
           call: async (_m: string, _p: unknown, opts: Parameters<PluginProcess["call"]>[2]) => {
@@ -335,6 +337,8 @@ describe("papi6 a plugin's tool on a run's step gets its run", () => {
                 {
                   id: "c_1",
                   plugin: "lint",
+                  role: "tools",
+                  readOnly: false,
                   project: "p",
                   run: opts.run,
                   signal: new AbortController().signal,
@@ -385,6 +389,8 @@ describe("papi6 a plugin's tool on a run's step gets its run", () => {
       bindings.resolve({
         id: "c_1",
         plugin: "lint",
+        role: "tools",
+        readOnly: false,
         project: "p",
         run: { id: "r-1", attempt: 2, step: "impl" },
         signal: new AbortController().signal,

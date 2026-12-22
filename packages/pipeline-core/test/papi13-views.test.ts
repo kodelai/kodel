@@ -80,7 +80,9 @@ const check = (name: string, extra: Partial<CheckRun> = {}): CheckRun => ({
 
 describe("papi13 views of a run's card", () => {
   test("papi13_a_section_is_shown_for_a_run_with_the_plugins_step", () => {
-    expect(runSectionViews([github], ["agent", "github.pr"]).map((v) => v.view.name)).toEqual(["pr"]);
+    expect(runSectionViews([github], ["agent", "github.pr"]).map((v) => v.view.name)).toEqual([
+      "pr",
+    ]);
     // A step card, an html frame (part 10) and a block this kodel does not draw are not shown.
     expect(runSectionViews([github], ["agent"])).toEqual([]);
   });

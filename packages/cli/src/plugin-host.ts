@@ -356,7 +356,11 @@ async function installImports(): Promise<void> {
 /** Marks what `host.tools.result` made: MCP's answer, sent as it is; anything else a tool returns is data. */
 const TOOL_RESULT = Symbol("kodel.tool-result");
 
-let features: string[] = [];
+/** The role of this process (`host.role`): the host decides it, the plugin's one `setup` runs in each. */
+let processRole = "tools";
+/** What `host.refresh` registered; only the `views` process runs them. */
+const refreshes: { every_s: number; facts: string[]; fn: Handler }[] = [];
+const FACT_KEY = /^[a-z][a-z0-9_]{0,31}$/;
 let limits: Record<string, number> = {};
 let processOptions: Readonly<Record<string, unknown>> = Object.freeze({});
 let processProject: Readonly<Record<string, unknown>> = Object.freeze({ id: "", repos: [] });
@@ -408,8 +412,53 @@ function contextOf(call: string, wire: unknown, signal: AbortSignal): Record<str
     // `code.getPr` asked for the review summary as well (`CallOptions.reviews`).
     ...((wire as { reviews?: unknown } | undefined)?.reviews === true ? { reviews: true } : {}),
   };
+  const w = (wire ?? {}) as { caller?: unknown; facts?: unknown; check?: unknown };
+  ctx.caller =
+    typeof w.caller === "string"
+      ? w.caller
+      : processRole === "steps"
+        ? "engine"
+        : processRole === "views"
+          ? "view"
+          : "agent";
+  // What the call sets reaches the node at once, as a notification bound to the call: it journals it (part 4).
+  const tell = (method: string, params: Record<string, unknown>) =>
+    send({ method, params: { call, ...params } });
+  const facts: Record<string, unknown> =
+    w.facts !== null && typeof w.facts === "object" ? { ...(w.facts as object) } : {};
+  Object.defineProperty(facts, "set", {
+    enumerable: false,
+    value(key: unknown, value: unknown): void {
+      if (typeof key !== "string" || !FACT_KEY.test(key) || key === "set") {
+        throw new PluginError(
+          "PLUGIN_INVALID",
+          `facts.set: ${safeJson(key)} is not a key of a fact`,
+        );
+      }
+      let text: string | undefined;
+      try {
+        text = value === null ? "null" : JSON.stringify(value);
+      } catch (e) {
+        // A value that is no JSON (a cycle, a BigInt) is not set; the call goes on.
+        toErr(`facts.set("${key}"): ${(e as Error).message}; not set`);
+        return;
+      }
+      if (text === undefined) {
+        toErr(`facts.set("${key}"): the value is not JSON; not set`);
+        return;
+      }
+      tell("host.facts.set", { key, value: JSON.parse(text) });
+    },
+  });
+  ctx.facts = Object.freeze(facts);
+  ctx.step = Object.freeze({
+    status: (text: unknown) => tell("host.step.status", { text }),
+  });
+  ctx.attach = (file: unknown) => ask("host.attach", { file });
+  if (w.check !== null && typeof w.check === "object") ctx.check = deepFreeze({ ...w.check });
   const run = (wire as { run?: Record<string, unknown> } | undefined)?.run;
   if (run && typeof run === "object") {
+    const { workspace: wireWorkspace, ...identity } = run;
     const methods: Record<string, unknown> = {};
     for (const m of RUN_METHODS) {
       methods[m] = (...args: unknown[]) => {
@@ -421,7 +470,12 @@ function contextOf(call: string, wire: unknown, signal: AbortSignal): Record<str
         return ask(`host.run.${m}`, { args }, opts?.signal);
       };
     }
-    ctx.run = Object.freeze({ ...run, ...methods });
+    ctx.run = Object.freeze({
+      ...identity,
+      // The working copy: absent when the node says the call may not act on it.
+      ...(wireWorkspace === false ? {} : { workspace: Object.freeze(methods) }),
+      status: (text: unknown) => tell("host.run.status", { text }),
+    });
   }
   return Object.freeze(ctx);
 }
@@ -476,9 +530,7 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
       `kodel speaks protocol ${String(params.protocol)} with its plugins; this host speaks ${PROTOCOL}`,
     );
   }
-  features = Array.isArray(params.features)
-    ? (params.features as unknown[]).filter((f): f is string => typeof f === "string")
-    : [];
+  processRole = typeof params.role === "string" ? params.role : "tools";
   limits = Object.freeze({ ...((params.limits ?? {}) as Record<string, number>) });
   if (typeof limits.fetchBytes === "number") fetchLimit = limits.fetchBytes;
   processOptions = deepFreeze({ ...options }) as Readonly<Record<string, unknown>>;
@@ -660,10 +712,14 @@ function hostOf(
         if (!Array.isArray(content)) {
           throw invalid("host.tools.result takes { content: [...] }");
         }
+        const x = r as { isError?: unknown; data?: unknown; display?: unknown; icon?: unknown };
         return Object.freeze({
           [TOOL_RESULT]: true,
           content,
-          ...((r as { isError?: unknown }).isError === true ? { isError: true } : {}),
+          ...(x.isError === true ? { isError: true } : {}),
+          ...(x.data === undefined ? {} : { data: x.data }),
+          ...(x.display === undefined ? {} : { display: x.display }),
+          ...(typeof x.icon === "string" ? { icon: x.icon } : {}),
         });
       },
     }),
@@ -715,7 +771,19 @@ function hostOf(
         }
       },
     }),
-    supports: (feature: string): boolean => features.includes(feature),
+    refresh(opts: unknown, fn: unknown): void {
+      const o = (opts ?? {}) as { every_s?: unknown; facts?: unknown };
+      if (typeof fn !== "function") throw invalid("host.refresh takes a function");
+      if (typeof o.every_s !== "number" || !Number.isFinite(o.every_s) || o.every_s < 30)
+        throw invalid("host.refresh: every_s is at least 30");
+      const facts = Array.isArray(o.facts) ? o.facts : [];
+      if (facts.length === 0 || !facts.every((f) => typeof f === "string" && FACT_KEY.test(f)))
+        throw invalid("host.refresh: facts names the facts of this plugin a step must have");
+      // Registered in every role, run only in the views process (the node asks it).
+      if (processRole === "views")
+        refreshes.push({ every_s: o.every_s, facts: facts as string[], fn: fn as Handler });
+    },
+    role: processRole,
     limits,
     log: (...args: unknown[]) => toErr(...args),
     storageDir,
@@ -852,11 +920,23 @@ async function callTool(
     const result = await currentCall.run({ call }, () => fn(args, ctx));
     const marked =
       result !== null && typeof result === "object" && TOOL_RESULT in (result as object);
-    const r = result as { content: unknown[]; isError?: boolean };
+    const r = result as {
+      content: unknown[];
+      isError?: boolean;
+      data?: unknown;
+      display?: unknown;
+      icon?: unknown;
+    };
     send({
       id,
       result: marked
-        ? { content: r.content, ...(r.isError === true ? { isError: true } : {}) }
+        ? {
+            content: r.content,
+            ...(r.isError === true ? { isError: true } : {}),
+            ...(r.data === undefined ? {} : { data: r.data }),
+            ...(r.display === undefined ? {} : { display: r.display }),
+            ...(r.icon === undefined ? {} : { icon: r.icon }),
+          }
         : {
             content: [
               {

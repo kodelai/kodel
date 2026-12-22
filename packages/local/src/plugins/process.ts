@@ -25,13 +25,13 @@ import {
   MAX_HOST_CALLS,
   type PermissionRequest,
   PLUGIN_API,
-  PLUGIN_BASE_FEATURES,
   PLUGIN_FETCH_LIMITS,
   PLUGIN_PROTOCOL,
   PLUGIN_RUNTIME_LIMITS,
   type PluginManifest,
   type PluginPermissions,
   PROTOCOL_LIMITS,
+  type ProcessRole,
   type ProjectWire,
   parsePluginLine,
   pluginErrorCode,
@@ -39,6 +39,8 @@ import {
   type RpcPluginRequest,
   RUN_HOST_PREFIX,
   RUNTIME_HOST_METHODS,
+  roleRights,
+  runMethodAllowed,
 } from "@kodel-ai/pipeline-core/plugins";
 import { killTree } from "../command";
 import { resolveProgram } from "../sandbox/programs";
@@ -100,11 +102,14 @@ const nodeCache = new Map<string, NodeInfo>();
  * The Node that runs plugins: `KODEL_NODE`, else `node` on `PATH`; refused when missing or older than `MIN_NODE` (the
  * refusal says which Node to install).
  */
-export function findNode(env: NodeJS.ProcessEnv = process.env): NodeInfo {
+export function findNode(
+  env: NodeJS.ProcessEnv = process.env,
+  min: readonly [number, number] = MIN_NODE,
+): NodeInfo {
   const path = env.KODEL_NODE || "node";
   const cached = nodeCache.get(path);
   if (cached) {
-    checkNodeVersion(cached);
+    checkNodeVersion(cached, min);
     return cached;
   }
   let version: string;
@@ -125,19 +130,26 @@ export function findNode(env: NodeJS.ProcessEnv = process.env): NodeInfo {
   }
   const info = { path, version };
   nodeCache.set(path, info);
-  checkNodeVersion(info);
+  checkNodeVersion(info, min);
   return info;
 }
 
-function checkNodeVersion(node: NodeInfo): void {
+/**
+ * The Node `kodel plugin test` runs a plugin on: its requests are answered by the test, never sent, so it does not need
+ * the Node whose `--permission` closes the network.
+ */
+export const MIN_NODE_TEST = [22, 18] as const;
+
+function checkNodeVersion(node: NodeInfo, min: readonly [number, number]): void {
   const m = /^v(\d+)\.(\d+)\./.exec(node.version);
   const major = Number(m?.[1] ?? 0);
   const minor = Number(m?.[2] ?? 0);
-  const min = MIN_NODE;
   if (major > min[0] || (major === min[0] && minor >= min[1])) return;
   throw new KodelError(
     "PLUGIN_FAILED",
-    `plugins need Node ${min[0]} or later, whose --permission closes their network; "${node.path}" is ${node.version}: install Node ${min[0]}+ and put it on PATH or in KODEL_NODE`,
+    min[0] >= MIN_NODE[0]
+      ? `plugins need Node ${min[0]} or later, whose --permission closes their network; "${node.path}" is ${node.version}: install Node ${min[0]}+ and put it on PATH or in KODEL_NODE`
+      : `plugins need Node ${min.join(".")} or later; "${node.path}" is ${node.version}`,
     undefined,
     { plugin: null, node: node.version, need: min.join(".") },
   );
@@ -148,6 +160,15 @@ export interface CallBinding {
   id: string;
   plugin: string;
   project: string;
+  /** The role of the process the call is made in. */
+  role: ProcessRole;
+  /**
+   * The call may change nothing of a run (a view's call, `refresh`): every method that writes the working copy, runs
+   * a command in it or pushes is refused, whatever the plugin's permissions say.
+   */
+  readOnly: boolean;
+  /** The agent's session the call is made for (a sidecar's). */
+  agentSession?: string;
   /** The run and the step the call is made on (a hook or a check of the run may name no step). */
   run?: CallRun;
   signal: AbortSignal;
@@ -192,8 +213,11 @@ export interface PluginProcessOptions {
   project?: ProjectWire;
   /** The version of this kodel, given to the plugin in `initialize`. */
   kodel?: string;
-  /** Features the node turns on besides the base ones (`host.supports`): `auth` (part 2), `run.read` (part 6), … */
-  features?: readonly string[];
+  /**
+   * The role of the process (`host.role`): which calls it serves and what they may do (`roleRights`). Every call it
+   * makes is bound to it; `views` binds them read only. `tools` when absent.
+   */
+  role?: ProcessRole;
   /** The node's sign-ins (part 2); without them a sign-in is refused (`PLUGIN_UNSUPPORTED`). */
   auth?: PluginAuth;
   /** Host methods of later parts, by name (`host.run.read`, `host.tools.changed`). */
@@ -335,7 +359,7 @@ export class PluginProcess {
   async start(): Promise<void> {
     const o = this.o;
     const node = o.node ?? findNode(o.nodeEnv ?? process.env);
-    if (o.node !== undefined) checkNodeVersion(o.node);
+    if (o.node !== undefined) checkNodeVersion(o.node, MIN_NODE);
     if (o.sandbox === undefined && !o.noPermission) {
       throw new KodelError(
         "PLUGIN_FAILED",
@@ -448,7 +472,7 @@ export class PluginProcess {
       protocol: PLUGIN_PROTOCOL,
       api: PLUGIN_API,
       kodel: o.kodel ?? "0.0.0",
-      features: [...new Set([...PLUGIN_BASE_FEATURES, ...(o.features ?? [])])],
+      role: o.role ?? "tools",
       limits: PLUGIN_RUNTIME_LIMITS,
       options: o.options,
       surfaces: o.surfaces,
@@ -509,10 +533,13 @@ export class PluginProcess {
     await this.turn(o.signal);
     const id = `c_${randomUUID()}`;
     const abort = new AbortController();
+    const role = this.o.role ?? "tools";
     const binding = {
       id,
       plugin: this.o.plugin,
       project: this.o.project?.id ?? "",
+      role,
+      readOnly: roleRights(role).readOnly,
       ...(o.run === undefined ? {} : { run: o.run }),
       ...(o.effects === undefined ? {} : { effects: o.effects }),
       signal: abort.signal,
@@ -815,6 +842,14 @@ export class PluginProcess {
       return null;
     }
     const call = this.bindingOf(params);
+    if (req.method.startsWith(RUN_HOST_PREFIX) && !runMethodAllowed(call.role, req.method)) {
+      throw new KodelError(
+        "PLUGIN_PERMISSION_DENIED",
+        `plugin "${plugin}": ${req.method.slice("host.".length)} is not allowed in a call of the ${call.role} process${call.readOnly ? ", which is read only" : ""}`,
+        undefined,
+        { plugin, role: call.role },
+      );
+    }
     if (extra !== undefined) return extra(params, call);
     switch (req.method) {
       case "host.fetch":

@@ -169,7 +169,7 @@ class PluginCodeHostAdapter implements OpenedCodeHost {
         ...(this.o.sandbox === undefined ? {} : { sandbox: this.o.sandbox() }),
         nodeEnv: { ...process.env, ...(this.o.env ?? {}) },
         auth: runtime.auth,
-        features: ["auth"],
+        role: "code",
         // Its setup handles its tools and defines its steps too: they are named so that it may, and served by the
         // processes of its connector (`connectors/plugin.ts`, `steps.ts`).
         tools: (this.p.manifest.tools ?? []).map((t) => t.name),
