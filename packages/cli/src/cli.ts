@@ -2519,13 +2519,19 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     .description(
       "The host of a plugin's sidecar for a workspace (sidecar.scope: workspace): started by a session's server",
     )
-    .requiredOption("--root <path>", "the project's checkout")
+    .requiredOption("--checkout <path>", "the project's checkout")
     .requiredOption("--connector <id>", "the plugin's connector")
     .requiredOption("--workspace <path>", "the workspace's working copy")
     .requiredOption("--key <key>", "the host's key")
-    .action(async (o: { root: string; connector: string; workspace: string; key: string }) => {
+    .action(async (o: { checkout: string; connector: string; workspace: string; key: string }) => {
       const { serveSidecarHost } = await import("./sidecar-host");
-      await serveSidecarHost(o, env.environment ?? process.env, BUILD_TEXT, (line) =>
+      const start = {
+        root: o.checkout,
+        connector: o.connector,
+        workspace: o.workspace,
+        key: o.key,
+      };
+      await serveSidecarHost(start, env.environment ?? process.env, BUILD_TEXT, (line) =>
         env.err(`kodel sidecar-host: ${plain(line)}\n`),
       );
     });

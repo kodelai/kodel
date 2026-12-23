@@ -4,7 +4,9 @@
  * it serves every session of the workspace and the person's window, and stops by the plugin's `lifetime`.
  */
 import { spawn } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { resolveBase } from "@kodel-ai/local";
 
 /** What a session's server starts the host with. */
 export interface SidecarHostStart {
@@ -30,13 +32,28 @@ export function spawnSidecarHost(
     env[k] = v;
   }
   if (start.lifetime !== undefined) env.KODEL_SIDECAR_LIFETIME = JSON.stringify(start.lifetime);
+  // What it says goes to a log beside its record: a host that does not start says why there.
+  const dir = join(
+    resolveBase(environment),
+    "run",
+    String(typeof process.getuid === "function" ? process.getuid() : 0),
+    "sidecars",
+  );
+  let log: number | "ignore" = "ignore";
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    log = openSync(join(dir, `${start.key}.log`), "a", 0o600);
+  } catch {
+    log = "ignore";
+  }
   const child = spawn(
     process.execPath,
     [
       ...process.execArgv,
       script,
       "sidecar-host",
-      "--root",
+      // Not `--root`: the program's own option of that name would take it.
+      "--checkout",
       start.root,
       "--connector",
       start.connector,
@@ -45,9 +62,10 @@ export function spawnSidecarHost(
       "--key",
       start.key,
     ],
-    { detached: true, stdio: "ignore", env, cwd: start.workspace },
+    { detached: true, stdio: ["ignore", log, log], env, cwd: start.workspace },
   );
   child.unref();
+  if (typeof log === "number") closeSync(log);
 }
 
 /** The workspace's working copy as one name: two sessions of it reach one host. */
