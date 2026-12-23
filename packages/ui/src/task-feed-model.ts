@@ -778,7 +778,7 @@ export function idleAgentStep(run: RunView): RunStep | null {
  * is nothing to override; Resume, once it is fixed, or a skip goes on (TASK-RDET part 6).
  */
 export function pausedForEnvironment(run: RunView | undefined, node: string): boolean {
-  return run?.steps.find((s) => s.slug === node)?.plugin?.env !== undefined;
+  return run?.steps.findLast((s) => s.slug === node)?.plugin?.env !== undefined;
 }
 
 /** `Waiting for you · the agent stopped (17:37)`: what an idle agent's step and the run say. */

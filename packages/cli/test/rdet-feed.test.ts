@@ -166,11 +166,31 @@ describe("rdet the feed of a plugin's step", () => {
     const [line] = stepChecks({ spec, journal: j, state }).get("pr:1") ?? [];
     expect(line?.status).toBe("paused");
     expect(line?.reason).toBe("gh needs you (ENV_AUTH_EXPIRED)");
+    // Resumed, it runs again; a step skipped or a run ended there never judged it: never Paused after the pause.
+    const rerun = {
+      status: "running",
+      active: [{ node: "pr", attempt: 1, phase: "checks", checkIndex: 0 }],
+      nodes: {},
+    } as never;
+    const [again] = stepChecks({ spec, journal: j, state: rerun }).get("pr:1") ?? [];
+    expect(again?.status).toBe("running");
+    const ended = { status: "cancelled", active: [], nodes: {} } as never;
+    const [gone] = stepChecks({ spec, journal: j, state: ended }).get("pr:1") ?? [];
+    expect(gone?.status).toBe("not_run");
+    expect(gone?.reason).toBe("gh needs you (ENV_AUTH_EXPIRED)");
     // The pause of the environment offers no override in the window: Resume (or a skip) goes on.
     const run = { steps: [{ slug: "pr", plugin: v }, { slug: "after" }] } as never;
     expect(pausedForEnvironment(run, "pr")).toBe(true);
     expect(pausedForEnvironment(run, "after")).toBe(false);
     expect(pausedForEnvironment(undefined, "pr")).toBe(false);
+    // The attempt that waits is the last one of the step, not an earlier one that failed.
+    const later = {
+      steps: [
+        { slug: "pr", attempt: 1 },
+        { slug: "pr", attempt: 2, plugin: v },
+      ],
+    } as never;
+    expect(pausedForEnvironment(later, "pr")).toBe(true);
   });
 });
 
