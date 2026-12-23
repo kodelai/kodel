@@ -1042,6 +1042,76 @@ pipeline's step asks for (the person's `allowed_hosts`, and every sign-in kept f
 writing `place.outputDir` in the working copy, the screen of a session in a terminal of its own (`worker: terminal`), and keeping the trace of a step whose run is cancelled (the run keeps no attachment once it has
 ended).
 
+### A workspace's sidecar
+
+A sidecar may belong to the workspace instead of one session (`"scope": "workspace"`): one process for the workspace,
+which every session and run of it shares, and which outlives each of them. The bundled browser is one: what a session
+signed in to, the next finds signed in; a person may start it with no session at all.
+
+```json
+"sidecar": {
+  "entry": "sidecar.ts",
+  "scope": "workspace",
+  "lifetime": { "idle_stop_s": 1800, "keep_while": ["session", "watched", "held", "asked"] },
+  "sandbox": { "none": {}, "disk": {} }
+}
+```
+
+- **Its host.** `kodel sidecar-host`, a process of its own per plugin and workspace, started by the first session
+  that calls one of its tools (or by the person's Start in the window). Its record (`<state base>/run/<uid>/sidecars/
+  <key>.json`, 0600) names its socket and a token; the folder is closed to every sandbox, so only kodel's own processes
+  reach it: a session's server (in its holder, outside the sandbox) and the node. What it says goes to `<key>.log`
+  beside it.
+- **Its lifetime.** It stops when nothing in `keep_while` kept it for `idle_stop_s` (`session`: a session connected;
+  `watched`: a window watches its screen; `held`: the person drives it; `asked`: an agent's request waits for the
+  person). `KODEL_SIDECAR_IDLE_MAX_S` in the node's environment caps `idle_stop_s`. A session that ends leaves it.
+- **Several sessions.** Each call carries its session (`ctx.session`, `kx-<wid>` or `kw-<run>`), and so do the hooks
+  (`step.session`); `host.onSessionEnd(fn)` is told when a session left. The steps of different sessions go on at once.
+- **The screen** is the workspace's: each page names its session (`owner`) or nobody's. The person takes one page at a
+  time; a call of a session whose page they hold is refused (`SCREEN_HELD_BY_PERSON`), another session's goes on. A page
+  the person opens while they drive is theirs. A session's windows watch it through the session's server; the window of
+  the workspace (the Workspace panel's Browser row) watches it through the node, with no session.
+- **What it restores.** `host.state.save(bytes)` / `host.state.load()` (inside a hook or a call) keep what it needs
+  after a restart: kodel writes it in the state base's secrets (`secrets/sidecars/…`, 0600, closed to every sandbox), as
+  secret as a sign-in, since it holds cookies.
+- In the `docker` sandbox a sidecar lives in the network of its agent's container, which is the session's: there a
+  workspace's sidecar stays the session's, as before.
+
+The browser in a workspace (`builtin:browser`):
+
+- One browser and one context for the workspace. Each session's Playwright sees the context through a view of its own
+  pages: it never selects, closes or acts on another's. A page a session opens (and a popup of it) is its own; a page of
+  a session that left, or one the person opened, is nobody's, and a session takes it only with `take_tab`.
+- `state` lists every page with whose it is; after a restart it says so once, with the pages that came back (their
+  addresses and sign-ins; not a form that was being filled in).
+- A step that needs a clean browser asks for it: the pipeline's `plugins: { browser: { context: fresh } }` on the step,
+  or the agent's `fresh`. It gets a context of its own, with the project's kept sign-ins only, closed when the step ends.
+- Its trace is cut in parts at every step's start and end; a step keeps the parts of its time (other sessions' actions
+  in that time included). Nothing is traced while the person drives any page, and after them no snapshot is taken; the
+  calls that read or set cookies and storage are blanked in every trace.
+
+### Options on a step
+
+A plugin may take options from a pipeline's step (`step_options` in its manifest, an object schema of plain values,
+no secret). The pipeline sets them in `defaults.plugins` (every step) and a step's `plugins` (over them):
+
+```yaml
+defaults:
+  plugins:
+    browser: { context: shared }
+nodes:
+  - slug: login-from-scratch
+    kind: agent
+    tools: ["browser.*"]
+    plugins:
+      browser: { context: fresh }
+```
+
+They are checked against the schema, with its defaults filled in, when the step calls the plugin: a value that does
+not fit refuses the call (`CONFIG_INVALID`, naming `plugins.<id>.<option>`). The plugin reads them as `ctx.stepOptions`
+in a call and `step.step.options` in its hooks. Whether a step may call the plugin at all is its `tools`, not this
+(`tools: ["*", "!browser.*"]` takes the browser away), and an option of a step widens nothing the person set.
+
 ### The browser plugin bundled with kodel
 
 `builtin:browser` gives the agents a browser: Playwright MCP on a headless Chromium, in the sidecar, so it reaches the
