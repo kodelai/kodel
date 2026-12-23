@@ -52,7 +52,8 @@ interface Page {
   title(): Promise<string>;
   isClosed(): boolean;
   bringToFront(): Promise<void>;
-  goto(url: string): Promise<unknown>;
+  goto(url: string, o?: Json): Promise<unknown>;
+  opener(): Promise<Page | null>;
   goBack(): Promise<unknown>;
   goForward(): Promise<unknown>;
   reload(): Promise<unknown>;
@@ -68,6 +69,8 @@ interface Page {
 interface Tracing {
   start(o: Json): Promise<void>;
   stop(o?: { path?: string }): Promise<void>;
+  startChunk(): Promise<void>;
+  stopChunk(o?: { path?: string }): Promise<void>;
 }
 interface BrowserContext {
   tracing: Tracing;
@@ -78,6 +81,7 @@ interface BrowserContext {
   newCDPSession(page: Page): Promise<CdpSession>;
   route(url: string, fn: (route: Route) => unknown): Promise<void>;
   storageState(): Promise<{ cookies: Json[]; origins: { origin: string }[] }>;
+  addCookies(cookies: Json[]): Promise<void>;
 }
 interface Browser {
   newContext(options: Json): Promise<BrowserContext>;
@@ -96,13 +100,23 @@ interface ScreenHost {
 }
 interface CallCtx {
   signal: AbortSignal;
+  /** The agent's session that calls (a workspace's sidecar). */
+  session?: string;
+  /** The run of the call, when it is made on a step. */
+  run?: unknown;
+  /** What the call's step sets for the plugin (`plugins.browser`). */
+  stepOptions?: Json;
   screen?: {
     handoff(r: { reason: string }): Promise<unknown>;
     touch(r: { url: string }): Promise<unknown>;
   };
 }
 interface Route {
-  request(): { isNavigationRequest(): boolean; url(): string };
+  request(): {
+    isNavigationRequest(): boolean;
+    url(): string;
+    frame(): { page(): Page };
+  };
   continue(): Promise<void>;
   abort(code?: string): Promise<void>;
 }
@@ -123,10 +137,15 @@ interface Host {
   onStepEnd(fn: (step: StepCtx) => Promise<void>): void;
   onStop(fn: () => Promise<void>): void;
   log(...args: unknown[]): void;
+  /** `workspace`: one browser for the workspace, shared by its sessions. */
+  scope?: "session" | "workspace";
+  onSessionEnd?(fn: (session: string) => Promise<void>): void;
+  state?: { load(): Promise<Uint8Array | null>; save(bytes: Uint8Array): Promise<void> };
 }
 
 interface StepCtx {
-  step: { slug: string; attempt: number };
+  session?: string;
+  step: { slug: string; attempt: number; options?: Json };
   attach(file: { name: string; mime: string; bytes: Uint8Array }): Promise<{ id: string }>;
 }
 interface ZipEntry {
@@ -247,6 +266,40 @@ function scrubLine(line: string, dropped: Set<string>): string {
   return JSON.stringify(event);
 }
 
+/** The calls of a context whose arguments or answer hold its sign-ins: cookies and storage. */
+const SIGN_IN_CALLS = new Set([
+  "storageState",
+  "addCookies",
+  "cookies",
+  "clearCookies",
+  "setStorageState",
+  "addInitScript",
+]);
+
+/**
+ * One line of a trace's log of calls with what signs a person in taken out: the arguments and answer of a call that
+ * reads or sets cookies and storage (the browser keeps its state to come back after a restart), and the state a
+ * context was made with.
+ */
+function scrubCall(line: string, signIns: Set<unknown>): string {
+  if (line.trim() === "") return line;
+  let event: Json;
+  try {
+    event = JSON.parse(line) as Json;
+  } catch {
+    return "";
+  }
+  // A call's answer comes in a line of its own that names it by its id only.
+  if (typeof event.method === "string" && SIGN_IN_CALLS.has(event.method)) {
+    signIns.add(event.callId);
+    if (event.params !== undefined) event.params = {};
+  }
+  if (event.result !== undefined && signIns.has(event.callId)) event.result = {};
+  const options = event.options as Json | undefined;
+  if (event.type === "context-options" && options !== undefined) delete options.storageState;
+  return JSON.stringify(event);
+}
+
 /** A trace with what signs a person in taken out: the headers above, cookies, and the bodies of requests (forms). */
 async function scrubTrace(bytes: Buffer, zip: Zip): Promise<Buffer> {
   const entries = await new Promise<Map<string, Buffer>>((done, fail) => {
@@ -273,9 +326,13 @@ async function scrubTrace(bytes: Buffer, zip: Zip): Promise<Buffer> {
   });
   const dropped = new Set<string>();
   for (const [name, body] of entries) {
-    if (!name.endsWith(".network")) continue;
     const lines = body.toString("utf8").split("\n");
-    entries.set(name, Buffer.from(lines.map((l) => scrubLine(l, dropped)).join("\n"), "utf8"));
+    if (name.endsWith(".network")) {
+      entries.set(name, Buffer.from(lines.map((l) => scrubLine(l, dropped)).join("\n"), "utf8"));
+    } else if (name.endsWith(".trace")) {
+      const signIns = new Set<unknown>();
+      entries.set(name, Buffer.from(lines.map((l) => scrubCall(l, signIns)).join("\n"), "utf8"));
+    }
   }
   const file = new zip.yazl.ZipFile();
   for (const [name, body] of entries) {
@@ -325,6 +382,945 @@ function camelKeys(value: unknown): unknown {
   );
 }
 
+/** The browser, on kodel's egress proxy: everything but the loopback (the area's own dev server) goes through it. */
+function launchBrowser(host: Host, load: (name: string) => Promise<Json>): Promise<Browser> {
+  return load("playwright-core").then((pw) =>
+    (pw as { chromium: { launch(o: Json): Promise<Browser> } }).chromium.launch({
+      headless: true,
+      // In docker the proxy's loopback would be the node's: the loopback is the area's own, never through the proxy.
+      ...(host.place.proxy === null ? {} : { proxy: proxyOf(host.place.proxy.http) }),
+      // WebRTC sends no UDP around the proxy.
+      args: [
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+        "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+      ],
+    }),
+  );
+}
+
+/** A Playwright MCP over a pipe in this process, on the context `get` gives, writing its files in `out`. */
+async function playwrightOn(
+  load: (name: string) => Promise<Json>,
+  out: string,
+  get: () => Promise<BrowserContext>,
+): Promise<McpClient> {
+  const [mcp, sdk, memory] = await Promise.all([
+    load("@playwright/mcp"),
+    load("@modelcontextprotocol/sdk/client/index.js"),
+    load("@modelcontextprotocol/sdk/inMemory.js"),
+  ]);
+  const server = await (
+    mcp as {
+      createConnection(
+        c: Json,
+        get: () => Promise<BrowserContext>,
+      ): Promise<{ connect(t: unknown): Promise<void> }>;
+    }
+  ).createConnection(
+    {
+      capabilities: ["core", "core-navigation", "core-tabs", "core-input"],
+      imageResponses: "allow",
+      outputDir: out,
+      filePaths: "absolute",
+    },
+    get,
+  );
+  const [inner, outer] = (
+    memory as { InMemoryTransport: { createLinkedPair(): [unknown, unknown] } }
+  ).InMemoryTransport.createLinkedPair();
+  await server.connect(inner);
+  const client = new (sdk as { Client: new (info: Json) => McpClient }).Client({
+    name: "kodel-browser",
+    version: "1",
+  });
+  await client.connect(outer);
+  return client;
+}
+
+/**
+ * The files of `out` an answer links to (a page's snapshot), put in its text: the agent reads the snapshot, never a
+ * path of the sidecar's own folder.
+ */
+async function inlineFrom(out: string, part: unknown): Promise<unknown> {
+  const t = part as { type?: unknown; text?: unknown };
+  if (t.type !== "text" || typeof t.text !== "string") return part;
+  let text = t.text;
+  for (const m of t.text.matchAll(LINK)) {
+    const [whole, label, path] = m as unknown as [string, string, string];
+    const rel = relative(out, path);
+    if (rel === "" || rel.startsWith(`..${sep}`) || rel === ".." || rel.startsWith(sep)) continue;
+    const size = await stat(path)
+      .then((s) => s.size)
+      .catch(() => -1);
+    const fence = "```";
+    const body =
+      size < 0
+        ? "(gone)"
+        : size > INLINE_BYTES
+          ? `(${size} bytes: too large to give; ask for a part of the page)`
+          : `\n${fence}yaml\n${await readFile(path, "utf8")}\n${fence}`;
+    text = text.replace(whole, `${label}:${body}`);
+  }
+  return { ...t, text };
+}
+
+/** The screencast of a page while someone watches, each frame acknowledged only once the window showed it. */
+function startCast(
+  cdp: CdpSession,
+  page: Page,
+  wish: { quality: number; max_width: number },
+  host: Host,
+  pending: Map<number, { cdp: CdpSession; id: number }>,
+): void {
+  const screen = host.screen;
+  if (screen === undefined) return;
+  cdp.on("Page.screencastFrame", (e) => {
+    const meta = (e.metadata ?? {}) as { deviceWidth?: number; deviceHeight?: number };
+    const view = page.viewportSize();
+    try {
+      const seq = screen.frame({
+        jpeg: host.blob(Buffer.from(String(e.data ?? ""), "base64")),
+        w: Math.round(meta.deviceWidth ?? view?.width ?? 0),
+        h: Math.round(meta.deviceHeight ?? view?.height ?? 0),
+      });
+      pending.set(seq, { cdp, id: Number(e.sessionId) });
+    } catch (err) {
+      host.log("a frame was not sent:", err instanceof Error ? err.message : String(err));
+      void cdp.send("Page.screencastFrameAck", { sessionId: e.sessionId }).catch(() => {});
+    }
+  });
+  const size = page.viewportSize();
+  void cdp
+    .send("Page.startScreencast", {
+      format: "jpeg",
+      quality: wish.quality,
+      maxWidth: wish.max_width,
+      maxHeight: Math.round(
+        (wish.max_width * (size?.height ?? 800)) / Math.max(1, size?.width ?? 1280),
+      ),
+      everyNthFrame: 1,
+    })
+    .catch(() => undefined);
+}
+
+/** The window showed a frame: Chromium may send the next (a preview, which wants few, only after a while). */
+function ackFrame(
+  pending: Map<number, { cdp: CdpSession; id: number }>,
+  cast: { max_fps?: number } | null,
+  seq: number,
+): void {
+  const p = pending.get(seq);
+  if (p === undefined) return;
+  pending.delete(seq);
+  const ack = () => void p.cdp.send("Page.screencastFrameAck", { sessionId: p.id }).catch(() => {});
+  if (cast?.max_fps !== undefined) setTimeout(ack, Math.round(1000 / cast.max_fps));
+  else ack();
+}
+
+/** The person's input on a page they drive: the mouse, keys, text, an address, history. */
+async function personInput(page: Page, e: Json): Promise<void> {
+  switch (e.kind) {
+    case "click":
+      await page.mouse.click(Number(e.x), Number(e.y), {
+        button: e.button === "right" ? "right" : e.button === "middle" ? "middle" : "left",
+        clickCount: Number(e.count) || 1,
+      });
+      return;
+    case "wheel":
+      await page.mouse.move(Number(e.x), Number(e.y));
+      await page.mouse.wheel(0, Number(e.dy) || 0);
+      return;
+    case "key": {
+      const mods = Array.isArray(e.mods) ? (e.mods as string[]) : [];
+      const combo = [...mods.map((m) => MODS[m] ?? ""), String(e.key)].filter((k) => k !== "");
+      await page.keyboard.press(combo.join("+"));
+      return;
+    }
+    case "text":
+      await page.keyboard.insertText(String(e.text));
+      return;
+    case "navigate": {
+      const url = String(e.url);
+      if (/^https?:\/\//i.test(url)) await page.goto(url).catch(() => undefined);
+      return;
+    }
+    case "history":
+      if (e.go === "back") await page.goBack().catch(() => undefined);
+      else if (e.go === "forward") await page.goForward().catch(() => undefined);
+      else await page.reload().catch(() => undefined);
+      return;
+  }
+}
+
+/**
+ * The sign-in of a domain the person keeps: its cookies (of its host, of a parent domain, of a subdomain) and the
+ * storage of its pages, nothing of another domain.
+ */
+function signInOf(
+  state: { cookies: Json[]; origins: { origin: string }[] },
+  domain: string,
+): Uint8Array {
+  const of = (h: string) => h === domain || h.endsWith(`.${domain}`);
+  const sent = (d: string) => of(d) || domain.endsWith(`.${d}`);
+  const kept = {
+    cookies: state.cookies.filter((c) => sent(String(c.domain ?? "").replace(/^\./, ""))),
+    origins: state.origins.filter((o) => {
+      try {
+        return of(new URL(o.origin).hostname);
+      } catch {
+        return false;
+      }
+    }),
+  };
+  return new Uint8Array(Buffer.from(JSON.stringify(kept), "utf8"));
+}
+
+/** The sign-ins the person kept for the project, as a step begins: merged into one state, or none. */
+async function mergedLogins(
+  begun: StepCtx,
+  host: Host,
+): Promise<{ cookies: Json[]; origins: Json[] } | undefined> {
+  const list = (
+    begun as unknown as {
+      logins?: { domains: string[]; get(d: string): Promise<Uint8Array | null> };
+    }
+  ).logins;
+  let merged: { cookies: Json[]; origins: Json[] } | undefined;
+  for (const domain of list?.domains ?? []) {
+    const bytes = await list?.get(domain);
+    if (bytes === null || bytes === undefined) continue;
+    try {
+      const state = JSON.parse(Buffer.from(bytes).toString("utf8")) as {
+        cookies?: Json[];
+        origins?: Json[];
+      };
+      merged ??= { cookies: [], origins: [] };
+      merged.cookies.push(...(state.cookies ?? []));
+      merged.origins.push(...(state.origins ?? []));
+    } catch {
+      host.log(`the sign-in of ${domain} cannot be read`);
+    }
+  }
+  return merged;
+}
+
+// ── a workspace's browser (`sidecar.scope: "workspace"`) ────────────────────────────────────────────────────────────
+//
+// - One browser and one context for the workspace, shared by its sessions and runs: what one signed in to, the next
+//   finds signed in. It outlives a session, and kodel stops it by the plugin's lifetime.
+// - Each session works in pages of its own: its Playwright MCP sees the context through a view that lists only its
+//   pages, so it never selects, closes or acts on another's page. A page it opens (or a popup of its page) is its own;
+//   a page the person opens, or one a session left, is nobody's, and a session takes it only by asking (`take_tab`).
+// - A step may ask for a clean browser (`plugins: { browser: { context: fresh } }`, or the agent's `fresh`): a context
+//   of its own beside the shared one, closed when the step ends.
+// - The shared context is traced in parts cut at every step's start and end; a step keeps the parts of its time.
+// - What it restores after a restart (its pages and their sessions, its cookies and storage) is kept by kodel
+//   (`host.state`), as secret as a sign-in.
+
+interface WsView {
+  session: string;
+  /** Its MCP connection to Playwright, on the shared context or on its step's fresh one. */
+  client: Promise<McpClient>;
+  /** The step's own clean context (`context: fresh`), when it asked for one. */
+  fresh?: BrowserContext;
+  /** The folder its answers' files are written in. */
+  out: string;
+  calls: number;
+  /** It was told the browser was started again (and what came back). */
+  told: boolean;
+}
+
+interface WsStep {
+  session: string;
+  slug: string;
+  attempt: number;
+  attach: StepCtx["attach"];
+  /** Parts of the trace cut while it went. */
+  parts: string[];
+}
+
+function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void {
+  const screen = host.screen;
+  const tmp = host.place.tmpDir;
+  let browser: Promise<Browser> | undefined;
+  let shared: Promise<BrowserContext> | undefined;
+  /** Each page's session; absent: a free page. */
+  const owner = new WeakMap<Page, string>();
+  /** Each page's context (the shared one or a step's fresh one), for its screencast. */
+  const contextOfPage = new WeakMap<Page, BrowserContext>();
+  const ids = new WeakMap<Page, string>();
+  let pageCount = 0;
+  /** The pages of every context, in the order they came. */
+  const pages: Page[] = [];
+  /** A session's view hears of its own pages only. */
+  const listeners = new Map<string, Set<(p: Page) => void>>();
+  /** The session whose view makes a page now (`newPage` of its view, or a page restored for it). */
+  let creating: string | undefined;
+  const views = new Map<string, WsView>();
+  /** The sign-ins kept for the project, merged as the steps begin. */
+  let logins: { cookies: Json[]; origins: Json[] } | undefined;
+  let restored: { at: string; pages: number } | undefined;
+  /** The pages the person drives now; while they drive any, nothing records the browser. */
+  const held = new Set<string>();
+  /** Snapshots of pages are not traced once a sign-in or the person's input may show in them. */
+  let snapshotsOff = false;
+  let tracing = false;
+  let chunk = 0;
+  const steps = new Map<string, WsStep>();
+  /** Parts of the trace by file, with how many steps still keep each. */
+  const partRefs = new Map<string, number>();
+  const dialogs = new Map<string, { dialog: Dialog; page: Page }>();
+  let dialogCount = 0;
+  let stopped = false;
+  /** The watch-mode check of the call each session makes now. */
+  const touches = new Map<string, (r: { url: string }) => Promise<unknown>>();
+
+  const idOf = (page: Page): string => {
+    let id = ids.get(page);
+    if (id === undefined) {
+      id = `p${++pageCount}`;
+      ids.set(page, id);
+    }
+    return id;
+  };
+  const live = (): Page[] => pages.filter((p) => !p.isClosed());
+  const pageById = (id: unknown): Page | undefined => live().find((p) => idOf(p) === id);
+  const stepKey = (session: string, slug: string, attempt: number) =>
+    `${session}\u0000${slug}\u0000${attempt}`;
+
+  // ── the screen
+  let cast: { quality: number; max_width: number; max_fps?: number } | null = null;
+  let active: Page | undefined;
+  let caster: { page: Page; cdp: CdpSession } | undefined;
+  const pending = new Map<number, { cdp: CdpSession; id: number }>();
+
+  const tellPages = async () => {
+    if (screen === undefined) return;
+    const list = live();
+    if (active === undefined || active.isClosed()) active = list[list.length - 1];
+    const shown = await Promise.all(
+      list.map(async (p) => {
+        const by = owner.get(p);
+        return {
+          id: idOf(p),
+          title: await p.title().catch(() => ""),
+          url: p.url(),
+          ...(by === undefined ? {} : { owner: by }),
+        };
+      }),
+    );
+    screen.pages(shown, active === undefined ? "" : idOf(active));
+  };
+  const stopCast = async () => {
+    const c = caster;
+    caster = undefined;
+    pending.clear();
+    if (c === undefined) return;
+    await c.cdp.send("Page.stopScreencast").catch(() => undefined);
+    await c.cdp.detach().catch(() => undefined);
+  };
+  const recast = async () => {
+    if (screen === undefined) return;
+    const page = active;
+    if (cast === null || page === undefined || page.isClosed()) {
+      await stopCast();
+      return;
+    }
+    if (caster?.page === page) return;
+    await stopCast();
+    const ctx = contextOfPage.get(page);
+    const cdp =
+      ctx === undefined ? undefined : await ctx.newCDPSession(page).catch(() => undefined);
+    if (cdp === undefined) return;
+    caster = { page, cdp };
+    startCast(cdp, page, cast, host, pending);
+  };
+
+  // ── what the browser keeps to come back the same after a restart
+  const save = async () => {
+    const ctx = await shared?.catch(() => undefined);
+    if (ctx === undefined || host.state === undefined || stopped) return;
+    const state = {
+      v: 1,
+      storage: await ctx.storageState().catch(() => ({ cookies: [], origins: [] })),
+      pages: live()
+        .filter((p) => contextOfPage.get(p) === ctx && /^https?:\/\//i.test(p.url()))
+        .map((p) => {
+          const by = owner.get(p);
+          return { url: p.url(), ...(by === undefined ? {} : { owner: by }) };
+        }),
+    };
+    await host.state.save(new Uint8Array(Buffer.from(JSON.stringify(state), "utf8")));
+  };
+
+  // ── the trace of the shared context, in parts cut at each step's start and end
+  const traceOptions = () => ({ ...TRACE_OPTIONS, snapshots: !snapshotsOff });
+  const cut = async (ctx: BrowserContext) => {
+    if (!tracing) return;
+    const keepers = [...steps.values()];
+    await mkdir(join(tmp, "trace"), { recursive: true });
+    const path = join(tmp, "trace", `part-${++chunk}.zip`);
+    const done = await ctx.tracing
+      .stopChunk({ path })
+      .then(() => true)
+      .catch(() => false);
+    if (done && keepers.length > 0) {
+      partRefs.set(path, keepers.length);
+      for (const s of keepers) s.parts.push(path);
+    } else if (done) await rm(path, { force: true });
+    await ctx.tracing.startChunk().catch(() => {
+      tracing = false;
+    });
+  };
+  const traceOn = async (ctx: BrowserContext) => {
+    if (tracing || held.size > 0) return;
+    tracing = await ctx.tracing
+      .start(traceOptions())
+      .then(() => true)
+      .catch(() => false);
+  };
+  const traceOff = async (ctx: BrowserContext) => {
+    if (!tracing) return;
+    await cut(ctx);
+    tracing = false;
+    await ctx.tracing.stop().catch(() => undefined);
+  };
+  const keepParts = async (step: WsStep) => {
+    const zip = (await load("playwright-core/lib/utilsBundle")) as unknown as Zip;
+    const stem = step.slug
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]/g, "-")
+      .slice(0, 50);
+    for (const path of step.parts) {
+      try {
+        const clean = await scrubTrace(await readFile(path), zip);
+        if (clean.length <= TRACE_BYTES) {
+          await step.attach({ name: `trace-${stem}.zip`, mime: "application/zip", bytes: clean });
+        } else host.log(`a trace of ${step.slug} is ${clean.length} bytes: too large to keep`);
+      } catch (e) {
+        host.log("keeping a trace:", e instanceof Error ? e.message : String(e));
+      } finally {
+        const left = (partRefs.get(path) ?? 1) - 1;
+        if (left > 0) partRefs.set(path, left);
+        else {
+          partRefs.delete(path);
+          await rm(path, { force: true });
+        }
+      }
+    }
+    step.parts = [];
+  };
+
+  // ── pages: whose, and what they say
+  const watchPage = (page: Page, ctx: BrowserContext, by: string | undefined) => {
+    if (by !== undefined) owner.set(page, by);
+    contextOfPage.set(page, ctx);
+    pages.push(page);
+    page.on("dialog", (dialog) => {
+      const id = `d${++dialogCount}`;
+      dialogs.set(id, { dialog, page });
+      screen?.dialog({
+        id,
+        kind: dialog.type(),
+        message: dialog.message(),
+        ...(dialog.type() === "prompt" ? { default: dialog.defaultValue() } : {}),
+      });
+      // A dialog that holds an agent's call is accepted after a moment, unless the person drives that page.
+      setTimeout(() => {
+        const who = owner.get(page);
+        const busy = who !== undefined && (views.get(who)?.calls ?? 0) > 0;
+        if (busy && !held.has(idOf(page)) && dialogs.has(id)) {
+          dialogs.delete(id);
+          dialog.accept().catch(() => undefined);
+          screen?.dialog({ id, kind: dialog.type(), message: dialog.message(), auto: true });
+        }
+      }, DIALOG_GRACE_MS);
+    });
+    page.on("load", () => void tellPages());
+    page.on("framenavigated", () => void tellPages());
+    page.on("close", () => {
+      if (active === page) active = undefined;
+      void tellPages().then(recast);
+    });
+    void tellPages().then(recast);
+  };
+  /** A page that comes: the session that made it, or the session of the page that opened it; else nobody's. */
+  const onPage = (ctx: BrowserContext, by: string | undefined) => (page: Page) => {
+    const who = by ?? creating;
+    if (who !== undefined) {
+      // At once: the session's Playwright looks for the page it made as soon as `newPage` answers.
+      watchPage(page, ctx, who);
+      for (const fn of listeners.get(who) ?? []) fn(page);
+      return;
+    }
+    void page
+      .opener()
+      .catch(() => null)
+      .then((from) => {
+        const of = from === null ? undefined : owner.get(from);
+        watchPage(page, ctx, of);
+        if (of !== undefined) for (const fn of listeners.get(of) ?? []) fn(page);
+      });
+  };
+
+  /** The shared context as one session's Playwright sees it: its pages only, and nothing it may close. */
+  const viewOf = (real: BrowserContext, session: string): BrowserContext => {
+    const mine = listeners.get(session) ?? new Set<(p: Page) => void>();
+    listeners.set(session, mine);
+    const call = (target: BrowserContext, key: string, args: unknown[]) =>
+      (target as unknown as Record<string, (...a: unknown[]) => unknown>)[key]?.(...args);
+    const proxy: BrowserContext = new Proxy(real, {
+      get(target, key) {
+        if (key === "pages")
+          return () => target.pages().filter((p) => !p.isClosed() && owner.get(p) === session);
+        if (key === "on" || key === "addListener" || key === "once") {
+          return (event: string, fn: (p: Page) => void) => {
+            if (event === "page") mine.add(fn);
+            else call(target, key, [event, fn]);
+            return proxy;
+          };
+        }
+        if (key === "off" || key === "removeListener") {
+          return (event: string, fn: (p: Page) => void) => {
+            if (event === "page") mine.delete(fn);
+            else call(target, key, [event, fn]);
+            return proxy;
+          };
+        }
+        if (key === "newPage") {
+          return async () => {
+            creating = session;
+            try {
+              return await target.newPage();
+            } finally {
+              creating = undefined;
+            }
+          };
+        }
+        // The workspace's context outlives a session's Playwright.
+        if (key === "close") return async () => {};
+        const v = (target as unknown as Record<string | symbol, unknown>)[key];
+        return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+      },
+    });
+    return proxy;
+  };
+
+  const browserOf = (): Promise<Browser> => {
+    browser ??= launchBrowser(host, load);
+    browser.catch(() => {
+      browser = undefined;
+    });
+    return browser;
+  };
+
+  /** A page's navigations go through watch mode, asked of kodel for the session whose page it is. */
+  const guard = async (ctx: BrowserContext) => {
+    await ctx.route("**/*", async (route) => {
+      const req = route.request();
+      if (!req.isNavigationRequest()) return route.continue();
+      let who: string | undefined;
+      try {
+        who = owner.get(req.frame().page());
+      } catch {
+        who = undefined;
+      }
+      const touch = who === undefined ? undefined : touches.get(who);
+      if (touch === undefined) return route.continue();
+      try {
+        await touch({ url: req.url() });
+        await route.continue();
+      } catch {
+        await route.abort("blockedbyclient");
+      }
+    });
+  };
+
+  const sharedOf = (): Promise<BrowserContext> => {
+    shared ??= (async () => {
+      const b = await browserOf();
+      // What it kept before a restart comes back: its cookies and storage, and its pages with their sessions.
+      let saved: {
+        storage?: { cookies?: Json[]; origins?: Json[] };
+        pages?: { url?: unknown; owner?: unknown }[];
+      } = {};
+      const bytes = await host.state?.load().catch(() => null);
+      if (bytes !== null && bytes !== undefined) {
+        try {
+          saved = JSON.parse(Buffer.from(bytes).toString("utf8")) as typeof saved;
+        } catch {
+          host.log("the browser's saved state cannot be read: it starts clean");
+        }
+      }
+      const storage = {
+        cookies: [...(saved.storage?.cookies ?? []), ...(logins?.cookies ?? [])],
+        origins: [...(saved.storage?.origins ?? []), ...(logins?.origins ?? [])],
+      };
+      const ctx = await b.newContext({
+        viewport: { width: 1280, height: 800 },
+        serviceWorkers: "block",
+        ...(storage.cookies.length + storage.origins.length === 0 ? {} : { storageState: storage }),
+      });
+      if (storage.cookies.length > 0) snapshotsOff = true;
+      ctx.on("page", onPage(ctx, undefined));
+      await guard(ctx);
+      await traceOn(ctx);
+      let back = 0;
+      for (const p of (saved.pages ?? []).slice(0, 16)) {
+        if (typeof p.url !== "string" || !/^https?:\/\//i.test(p.url)) continue;
+        creating = typeof p.owner === "string" ? p.owner : undefined;
+        const page = await ctx.newPage().catch(() => undefined);
+        creating = undefined;
+        if (page === undefined) continue;
+        // In the background: a page that hangs (a dialog, a slow site) never holds the step that started the browser.
+        void page
+          .goto(p.url, { waitUntil: "domcontentloaded", timeout: 15_000 })
+          .catch(() => undefined);
+        back += 1;
+      }
+      if (saved.pages !== undefined) restored = { at: new Date().toISOString(), pages: back };
+      return ctx;
+    })();
+    shared.catch(() => {
+      shared = undefined;
+    });
+    return shared;
+  };
+
+  /** A session's Playwright: on its view of the shared context, or on its step's own fresh one. */
+  const connect = async (
+    session: string,
+    ctx: BrowserContext,
+    own: boolean,
+  ): Promise<McpClient> => {
+    const out = join(tmp, "out", session.replace(/[^A-Za-z0-9._-]/g, "_"));
+    return playwrightOn(load, out, async () => (own ? ctx : viewOf(ctx, session)));
+  };
+  const viewFor = async (session: string): Promise<WsView> => {
+    let view = views.get(session);
+    if (view === undefined) {
+      const ctx = await sharedOf();
+      view = {
+        session,
+        client: connect(session, ctx, false),
+        out: join(tmp, "out", session.replace(/[^A-Za-z0-9._-]/g, "_")),
+        calls: 0,
+        told: false,
+      };
+      views.set(session, view);
+      view.client.catch(() => views.delete(session));
+    }
+    return view;
+  };
+  /** The step's own clean browser: a context of its own beside the shared one, gone when the step ends. */
+  const freshFor = async (session: string): Promise<WsView> => {
+    const view = await viewFor(session);
+    if (view.fresh !== undefined) return view;
+    const b = await browserOf();
+    const ctx = await b.newContext({
+      viewport: { width: 1280, height: 800 },
+      serviceWorkers: "block",
+      ...(logins === undefined ? {} : { storageState: logins }),
+    });
+    ctx.on("page", onPage(ctx, session));
+    await guard(ctx);
+    if (held.size === 0) await ctx.tracing.start(traceOptions()).catch(() => undefined);
+    const old = view.client;
+    view.fresh = ctx;
+    view.client = connect(session, ctx, true);
+    void old.then((c) => c.close()).catch(() => undefined);
+    return view;
+  };
+  /** The step's fresh browser goes (its trace kept with the step), and the session is back on the shared one. */
+  const endFresh = async (view: WsView, step: WsStep | undefined) => {
+    const ctx = view.fresh;
+    if (ctx === undefined) return;
+    view.fresh = undefined;
+    const old = view.client;
+    view.client = connect(view.session, await sharedOf(), false);
+    void old.then((c) => c.close()).catch(() => undefined);
+    if (step !== undefined && held.size === 0) {
+      await mkdir(join(tmp, "trace"), { recursive: true });
+      const path = join(tmp, "trace", `fresh-${++chunk}.zip`);
+      const kept = await ctx.tracing.stop({ path }).then(
+        () => true,
+        () => false,
+      );
+      if (kept) {
+        partRefs.set(path, 1);
+        step.parts.push(path);
+      }
+    }
+    await ctx.close().catch(() => undefined);
+    void tellPages().then(recast);
+  };
+
+  // ── the person's input
+  if (screen !== undefined) {
+    screen.on("cast", ((c: typeof cast) => {
+      cast = c;
+      void recast();
+    }) as never);
+    screen.on("frame.ack", ((seq: number) => ackFrame(pending, cast, seq)) as never);
+    screen.on("lease", ((holder: string, page?: string) => {
+      const was = held.size;
+      if (page !== undefined) {
+        if (holder === "person") held.add(page);
+        else held.delete(page);
+      }
+      void (async () => {
+        const ctx = await shared?.catch(() => undefined);
+        if (ctx === undefined) return;
+        // Nothing records the browser while the person drives any of it; after them, no snapshot of what they typed.
+        if (was === 0 && held.size > 0) await traceOff(ctx);
+        if (was > 0 && held.size === 0) {
+          snapshotsOff = true;
+          await traceOn(ctx);
+        }
+      })();
+    }) as never);
+    screen.on("input", ((e: Json) => {
+      void (async () => {
+        if (e.kind === "page") {
+          // Any watcher picks the page shown: no session's own page moves.
+          const found = pageById(e.id);
+          if (found === undefined) return;
+          active = found;
+          await tellPages();
+          await recast();
+          return;
+        }
+        if (e.kind === "new_page") {
+          const ctx = await sharedOf();
+          const fresh = await ctx.newPage().catch(() => undefined);
+          if (fresh === undefined) return;
+          active = fresh;
+          const url = typeof e.url === "string" ? e.url : "";
+          if (/^https?:\/\//i.test(url)) await fresh.goto(url).catch(() => undefined);
+          await tellPages();
+          await recast();
+          return;
+        }
+        if (e.kind === "close_page") {
+          const found = pageById(e.id);
+          // The person closes a page they drive or a free one, never an agent's; the last page stays.
+          if (found === undefined || live().length < 2) return;
+          if (owner.get(found) !== undefined && !held.has(idOf(found))) return;
+          if (active === found) active = live().find((p) => p !== found);
+          await found.close().catch(() => undefined);
+          await tellPages();
+          await recast();
+          return;
+        }
+        const page = active;
+        if (page === undefined || page.isClosed() || !held.has(idOf(page))) return;
+        await personInput(page, e);
+      })().catch((err: unknown) =>
+        host.log("input:", err instanceof Error ? err.message : String(err)),
+      );
+    }) as never);
+    screen.on("dialog.answer", ((a: { id: string; accept: boolean; text?: string }) => {
+      const d = dialogs.get(a.id);
+      if (d === undefined || !held.has(idOf(d.page))) return;
+      dialogs.delete(a.id);
+      void (a.accept ? d.dialog.accept(a.text) : d.dialog.dismiss()).catch(() => undefined);
+      screen.dialog({ id: a.id, closed: true });
+    }) as never);
+    screen.on("login.save", (async (r: { domain: string }) => {
+      const ctx = await sharedOf();
+      return signInOf(await ctx.storageState(), r.domain);
+    }) as never);
+  }
+
+  // ── steps and sessions
+  host.onStepStart(async (begun) => {
+    const session = begun.session ?? "";
+    const merged = await mergedLogins(begun, host);
+    if (merged !== undefined) {
+      logins = merged;
+      snapshotsOff = true;
+      // The shared browser takes a sign-in the person kept since it started.
+      const running = await shared?.catch(() => undefined);
+      await running?.addCookies(merged.cookies).catch(() => undefined);
+    }
+    const ctx = await sharedOf();
+    await cut(ctx);
+    steps.set(stepKey(session, begun.step.slug, begun.step.attempt), {
+      session,
+      slug: begun.step.slug,
+      attempt: begun.step.attempt,
+      attach: begun.attach,
+      parts: [],
+    });
+    if (begun.step.options?.context === "fresh") await freshFor(session);
+    await save().catch(() => undefined);
+  });
+  host.onStepEnd(async (ended) => {
+    const session = ended.session ?? "";
+    const key = stepKey(session, ended.step.slug, ended.step.attempt);
+    const step = steps.get(key);
+    const ctx = await shared?.catch(() => undefined);
+    if (ctx !== undefined) await cut(ctx);
+    steps.delete(key);
+    const view = views.get(session);
+    if (view !== undefined) await endFresh(view, step);
+    if (step !== undefined) {
+      step.attach = ended.attach;
+      await keepParts(step);
+    }
+    await save().catch(() => undefined);
+  });
+  host.onSessionEnd?.(async (session) => {
+    const view = views.get(session);
+    views.delete(session);
+    touches.delete(session);
+    listeners.delete(session);
+    if (view !== undefined) {
+      await endFresh(view, undefined);
+      void view.client.then((c) => c.close()).catch(() => undefined);
+    }
+    // Its pages stay (a sign-in may be open there), nobody's now: they go when the browser goes.
+    for (const p of live()) if (owner.get(p) === session) owner.delete(p);
+    await tellPages();
+  });
+  host.onStop(async () => {
+    stopped = true;
+    for (const view of views.values())
+      await view.client.then((c) => c.close()).catch(() => undefined);
+    const b = browser;
+    browser = undefined;
+    if (b !== undefined) await (await b.catch(() => undefined))?.close().catch(() => undefined);
+  });
+
+  const text = (t: string, isError = false) =>
+    host.tools.result({ content: [{ type: "text", text: t }], ...(isError ? { isError } : {}) });
+
+  // Who drives what, and the pages with their sessions: nothing of a page itself, so it passes while a person drives.
+  host.tools.handle("state", async (_input, ctx) => {
+    const session = ctx.session ?? "";
+    // The browser that comes back after a restart comes back here too: its pages are what the agent asks about.
+    await sharedOf();
+    const view = views.get(session);
+    const lines = await Promise.all(
+      live().map(async (p) => {
+        const by = owner.get(p);
+        const whose = by === session ? "yours" : by === undefined ? "free" : `session ${by}'s`;
+        const driver = held.has(idOf(p)) ? ", the person drives it now" : "";
+        return `- ${idOf(p)} (${whose}${driver}) ${await p.title().catch(() => "")} ${p.url()}`;
+      }),
+    );
+    const back =
+      restored !== undefined && (view === undefined || !view.told)
+        ? `The browser was started again at ${restored.at}: ${restored.pages} page(s) came back, signed in as before. A form that was being filled in did not.`
+        : undefined;
+    if (view !== undefined && back !== undefined) view.told = true;
+    return text(
+      [
+        "One browser serves this workspace: its sessions share sign-ins, and each works in pages of its own.",
+        ...(back === undefined ? [] : [back]),
+        ...(view?.fresh !== undefined ? ["This step works in a clean browser of its own."] : []),
+        live().length === 0 ? "No page is open." : `Pages:\n${lines.join("\n")}`,
+      ].join("\n"),
+    );
+  });
+  host.tools.handle("handoff", async (input, ctx) => {
+    const reason = String((input as { reason?: unknown }).reason ?? "").trim();
+    if (reason === "") return text("Say what the person is to do (`reason`).", true);
+    if (ctx.screen === undefined) {
+      return text("This browser has no screen a person can open: the person turned it off.", true);
+    }
+    return ctx.screen.handoff({ reason });
+  });
+  // A free page (the person's, or one a session left) becomes the caller's, only when it asks.
+  host.tools.handle("take_tab", async (input, ctx) => {
+    const session = ctx.session ?? "";
+    const page = pageById((input as { page?: unknown }).page);
+    if (page === undefined) return text("No such page: see the pages in state.", true);
+    const by = owner.get(page);
+    if (by === session) return text(`${idOf(page)} is yours already.`);
+    if (by !== undefined)
+      return text(`${idOf(page)} is session ${by}'s: open a page of your own.`, true);
+    if (held.has(idOf(page))) return text(`The person drives ${idOf(page)} now.`, true);
+    if (contextOfPage.get(page) !== (await sharedOf()))
+      return text(`${idOf(page)} is not of the workspace's browser.`, true);
+    const view = await viewFor(session);
+    if (view.fresh !== undefined)
+      return text("This step works in a clean browser of its own.", true);
+    owner.set(page, session);
+    for (const fn of listeners.get(session) ?? []) fn(page);
+    const client = await view.client;
+    const mine = live().filter((p) => owner.get(p) === session);
+    await client
+      .callTool({
+        name: "browser_tabs",
+        arguments: { action: "select", index: mine.indexOf(page) },
+      })
+      .catch(() => undefined);
+    await tellPages();
+    return text(`${idOf(page)} is yours now: ${page.url()}`);
+  });
+  host.tools.handle("fresh", async (_input, ctx) => {
+    const session = ctx.session ?? "";
+    // The clean browser goes with the step: a session that works no step has nothing to tie it to.
+    if (![...steps.values()].some((s) => s.session === session))
+      return text("A clean browser is for a step of a run.", true);
+    await freshFor(session);
+    return text(
+      "This step now works in a clean browser of its own: no sign-in, no page of the workspace. It goes when the step ends.",
+    );
+  });
+
+  for (const name of TOOLS) {
+    host.tools.handle(name, async (input, ctx) => {
+      const session = ctx.session ?? "";
+      const url = (input as { url?: unknown }).url;
+      if (url !== undefined && (typeof url !== "string" || !PAGE_URL.test(url))) {
+        return text(
+          `Only http and https pages can be opened here, not ${String(url).slice(0, 200)}`,
+          true,
+        );
+      }
+      if (typeof url === "string" && ctx.screen !== undefined) {
+        try {
+          await ctx.screen.touch({ url });
+        } catch (e) {
+          return text(e instanceof Error ? e.message : String(e), true);
+        }
+      }
+      if (stopped) return text("The browser is stopping.", true);
+      const view = await viewFor(session);
+      const watch = ctx.screen;
+      if (watch !== undefined) touches.set(session, (r) => watch.touch(r));
+      const client = await view.client;
+      view.calls += 1;
+      const what =
+        typeof url === "string"
+          ? `${name} ${url}`
+          : String((input as { element?: unknown }).element ?? name);
+      screen?.busy(what.slice(0, 200));
+      try {
+        const r = await client.callTool(
+          { name: `browser_${name}`, arguments: camelKeys(input) as Json },
+          undefined,
+          { signal: ctx.signal, timeout: 600_000 },
+        );
+        return host.tools.result({
+          content: Array.isArray(r.content)
+            ? await Promise.all(r.content.map((part) => inlineFrom(view.out, part)))
+            : [],
+          ...(r.isError === true ? { isError: true } : {}),
+        });
+      } finally {
+        view.calls -= 1;
+        if ([...views.values()].every((v) => v.calls === 0)) screen?.busy(null);
+        void tellPages();
+        // Inside the call, which kodel binds the save to.
+        await save().catch(() => undefined);
+      }
+    });
+  }
+}
+
 export default {
   setup(host: Host) {
     const install = host.place.installDir;
@@ -339,6 +1335,12 @@ export default {
       return new Proxy(m, { get: (t, k) => (k in t ? t[k as string] : t.default?.[k as string]) });
     };
 
+    // A workspace's browser is one for all the workspace's sessions: its own way of keeping pages and steps.
+    if (host.scope === "workspace") {
+      setupWorkspace(host, load);
+      return;
+    }
+
     // Each step writes its own folder, removed when it ends: an answer never gives a file of a step before.
     let steps = 0;
     let out = join(host.place.tmpDir, "out", "0");
@@ -346,28 +1348,7 @@ export default {
      * The files of `out` an answer links to (a page's snapshot), put in its text: the agent reads the snapshot, never a
      * path of the sidecar's own folder.
      */
-    const inline = async (part: unknown): Promise<unknown> => {
-      const t = part as { type?: unknown; text?: unknown };
-      if (t.type !== "text" || typeof t.text !== "string") return part;
-      let text = t.text;
-      for (const m of t.text.matchAll(LINK)) {
-        const [whole, label, path] = m as unknown as [string, string, string];
-        const rel = relative(out, path);
-        if (rel === "" || rel.startsWith(`..${sep}`) || rel === ".." || rel.startsWith(sep))
-          continue;
-        const size = await stat(path)
-          .then((s) => s.size)
-          .catch(() => -1);
-        const body =
-          size < 0
-            ? "(gone)"
-            : size > INLINE_BYTES
-              ? `(${size} bytes: too large to give; ask for a part of the page)`
-              : `\n\`\`\`yaml\n${await readFile(path, "utf8")}\n\`\`\``;
-        text = text.replace(whole, `${label}:${body}`);
-      }
-      return { ...t, text };
-    };
+    const inline = (part: unknown): Promise<unknown> => inlineFrom(out, part);
 
     interface Step {
       context: BrowserContext;
@@ -449,36 +1430,7 @@ export default {
       const cdp = await current.context.newCDPSession(page).catch(() => undefined);
       if (cdp === undefined) return;
       caster = { page, cdp };
-      const wish = cast;
-      cdp.on("Page.screencastFrame", (e) => {
-        const meta = (e.metadata ?? {}) as { deviceWidth?: number; deviceHeight?: number };
-        const view = page.viewportSize();
-        const w = Math.round(meta.deviceWidth ?? view?.width ?? 0);
-        const h = Math.round(meta.deviceHeight ?? view?.height ?? 0);
-        try {
-          const seq = screen.frame({
-            jpeg: host.blob(Buffer.from(String(e.data ?? ""), "base64")),
-            w,
-            h,
-          });
-          pending.set(seq, { cdp, id: Number(e.sessionId) });
-        } catch (err) {
-          host.log("a frame was not sent:", err instanceof Error ? err.message : String(err));
-          void cdp.send("Page.screencastFrameAck", { sessionId: e.sessionId }).catch(() => {});
-        }
-      });
-      const size = page.viewportSize();
-      await cdp
-        .send("Page.startScreencast", {
-          format: "jpeg",
-          quality: wish.quality,
-          maxWidth: wish.max_width,
-          maxHeight: Math.round(
-            (wish.max_width * (size?.height ?? 800)) / Math.max(1, size?.width ?? 1280),
-          ),
-          everyNthFrame: 1,
-        })
-        .catch(() => undefined);
+      startCast(cdp, page, cast, host, pending);
     };
 
     /** The person's input on the active page (only while they drive). */
@@ -487,30 +1439,6 @@ export default {
       const page = active;
       if (page === undefined || page.isClosed()) return;
       switch (e.kind) {
-        case "click":
-          await page.mouse.click(Number(e.x), Number(e.y), {
-            button: e.button === "right" ? "right" : e.button === "middle" ? "middle" : "left",
-            clickCount: Number(e.count) || 1,
-          });
-          return;
-        case "wheel":
-          await page.mouse.move(Number(e.x), Number(e.y));
-          await page.mouse.wheel(0, Number(e.dy) || 0);
-          return;
-        case "key": {
-          const mods = Array.isArray(e.mods) ? (e.mods as string[]) : [];
-          const combo = [...mods.map((m) => MODS[m] ?? ""), String(e.key)].filter((k) => k !== "");
-          await page.keyboard.press(combo.join("+"));
-          return;
-        }
-        case "text":
-          await page.keyboard.insertText(String(e.text));
-          return;
-        case "navigate": {
-          const url = String(e.url);
-          if (/^https?:\/\//i.test(url)) await page.goto(url).catch(() => undefined);
-          return;
-        }
         case "page": {
           const found = (await live()).find((p) => idOf(p) === e.id);
           if (found === undefined) return;
@@ -518,12 +1446,6 @@ export default {
           await found.bringToFront().catch(() => undefined);
           await tellPages();
           await recast();
-          return;
-        }
-        case "history": {
-          if (e.go === "back") await page.goBack().catch(() => undefined);
-          else if (e.go === "forward") await page.goForward().catch(() => undefined);
-          else await page.reload().catch(() => undefined);
           return;
         }
         case "new_page": {
@@ -549,6 +1471,8 @@ export default {
           await recast();
           return;
         }
+        default:
+          await personInput(page, e);
       }
     };
 
@@ -578,36 +1502,13 @@ export default {
       screen.on("login.save", (async (r: { domain: string }) => {
         const s = await step?.catch(() => undefined);
         if (s === undefined) throw new Error("no page is open");
-        const state = await s.context.storageState();
-        const of = (host: string) => host === r.domain || host.endsWith(`.${r.domain}`);
-        // A cookie the page sends: of its host, of a parent domain (`.example.com`), or of a subdomain of it.
-        const sent = (domain: string) => of(domain) || r.domain.endsWith(`.${domain}`);
-        const kept = {
-          cookies: state.cookies.filter((c) => sent(String(c.domain ?? "").replace(/^\./, ""))),
-          origins: state.origins.filter((o) => {
-            try {
-              return of(new URL(o.origin).hostname);
-            } catch {
-              return false;
-            }
-          }),
-        };
-        return new Uint8Array(Buffer.from(JSON.stringify(kept), "utf8"));
+        return signInOf(await s.context.storageState(), r.domain);
       }) as never);
       screen.on("cast", ((c: typeof cast) => {
         cast = c;
         void recast();
       }) as never);
-      screen.on("frame.ack", ((seq: number) => {
-        const p = pending.get(seq);
-        if (p === undefined) return;
-        pending.delete(seq);
-        const ack = () =>
-          void p.cdp.send("Page.screencastFrameAck", { sessionId: p.id }).catch(() => {});
-        // A preview wants few frames: Chromium sends the next only after this one is acknowledged.
-        if (cast?.max_fps !== undefined) setTimeout(ack, Math.round(1000 / cast.max_fps));
-        else ack();
-      }) as never);
+      screen.on("frame.ack", ((seq: number) => ackFrame(pending, cast, seq)) as never);
       screen.on("input", ((e: Json) => {
         void onInput(e).catch((err: unknown) =>
           host.log("input:", err instanceof Error ? err.message : String(err)),
@@ -632,19 +1533,7 @@ export default {
     }
 
     const browserOf = (): Promise<Browser> => {
-      browser ??= load("playwright-core").then((pw) =>
-        (pw as { chromium: { launch(o: Json): Promise<Browser> } }).chromium.launch({
-          headless: true,
-          // Everything but the loopback (the workspace's dev server) goes through kodel's proxy; WebRTC sends no UDP
-          // around it.
-          // The loopback is the area's own: never through the proxy (in docker the proxy's would be the node's).
-          ...(host.place.proxy === null ? {} : { proxy: proxyOf(host.place.proxy.http) }),
-          args: [
-            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-            "--webrtc-ip-handling-policy=disable_non_proxied_udp",
-          ],
-        }),
-      );
+      browser ??= launchBrowser(host, load);
       return browser;
     };
 
@@ -652,12 +1541,7 @@ export default {
       step ??= (async () => {
         steps += 1;
         out = join(host.place.tmpDir, "out", String(steps));
-        const [b, mcp, sdk, memory] = await Promise.all([
-          browserOf(),
-          load("@playwright/mcp"),
-          load("@modelcontextprotocol/sdk/client/index.js"),
-          load("@modelcontextprotocol/sdk/inMemory.js"),
-        ]);
+        const b = await browserOf();
         const context = await b.newContext({
           viewport: { width: 1280, height: 800 },
           serviceWorkers: "block",
@@ -721,31 +1605,7 @@ export default {
         };
         context.on("page", watch);
         for (const page of context.pages()) watch(page);
-        const server = await (
-          mcp as {
-            createConnection(
-              c: Json,
-              get: () => Promise<BrowserContext>,
-            ): Promise<{ connect(t: unknown): Promise<void> }>;
-          }
-        ).createConnection(
-          {
-            capabilities: ["core", "core-navigation", "core-tabs", "core-input"],
-            imageResponses: "allow",
-            outputDir: out,
-            filePaths: "absolute",
-          },
-          async () => context,
-        );
-        const [inner, outer] = (
-          memory as { InMemoryTransport: { createLinkedPair(): [unknown, unknown] } }
-        ).InMemoryTransport.createLinkedPair();
-        await server.connect(inner);
-        const client = new (sdk as { Client: new (info: Json) => McpClient }).Client({
-          name: "kodel-browser",
-          version: "1",
-        });
-        await client.connect(outer);
+        const client = await playwrightOn(load, out, async () => context);
         return { context, client, tracing, parts: [] };
       })();
       // A step whose browser did not start is made again at its next call.
@@ -804,27 +1664,7 @@ export default {
     host.onStepStart(async (begun) => {
       await endStep();
       // The sign-ins of the domains kept for the project, merged: the step's first context starts with them.
-      logins = undefined;
-      const list = (
-        begun as unknown as {
-          logins?: { domains: string[]; get(d: string): Promise<Uint8Array | null> };
-        }
-      ).logins;
-      for (const domain of list?.domains ?? []) {
-        const bytes = await list?.get(domain);
-        if (bytes === null || bytes === undefined) continue;
-        try {
-          const state = JSON.parse(Buffer.from(bytes).toString("utf8")) as {
-            cookies?: Json[];
-            origins?: Json[];
-          };
-          logins ??= { cookies: [], origins: [] };
-          logins.cookies.push(...(state.cookies ?? []));
-          logins.origins.push(...(state.origins ?? []));
-        } catch {
-          host.log(`the sign-in of ${domain} cannot be read`);
-        }
-      }
+      logins = await mergedLogins(begun, host);
     });
     host.onStepEnd((ended) => endStep(ended));
     host.onStop(async () => {

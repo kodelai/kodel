@@ -3,7 +3,7 @@
  * a headless Chromium, from the network), then driven by an agent's calls against a local site, in the `none` and the
  * `disk` sandbox. Slow and online: runs only with KODEL_TEST_BROWSER=1 (and a Node 25+), skipped otherwise.
  */
-import { afterAll, beforeAll, expect } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -20,6 +20,8 @@ import {
   keepVerifiedCopy,
   listSidecarLogins,
   pluginConfigHash,
+  Screen,
+  SidecarHostServer,
   type SidecarSession,
   screenHub,
   setEgressJournal,
@@ -75,6 +77,7 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   await stopSidecars();
+  await stopHosts();
   site?.close();
   rmSync(top, { recursive: true, force: true });
 });
@@ -89,25 +92,98 @@ const text = (r: Answer) =>
     .map((c) => (c as { text?: string }).text ?? `[${(c as { type: string }).type}]`)
     .join("\n");
 
+/** The hosts of the workspace's browser the tests started, in this process (`kodel sidecar-host` in a node). */
+const hosts = new Map<string, SidecarHostServer>();
+async function stopHosts(): Promise<void> {
+  await Promise.all([...hosts.values()].map((h) => h.stop("the test ended")));
+  hosts.clear();
+}
+
+/** The host of the workspace's browser, as `kodel sidecar-host` runs it, in this process. */
+async function startHost(
+  key: string,
+  sandbox: () => ProcessSandbox,
+  e: CatalogEntry,
+  lifetime = { idle_stop_s: 1800, keep_while: ["session", "watched", "held", "asked"] as const },
+): Promise<void> {
+  if (hosts.has(key) || e.transport.kind !== "plugin") return;
+  let server: SidecarHostServer | undefined;
+  const screen = new Screen("browser", {
+    shared: true,
+    sink: (_p, msg, to) => server?.screenSink(msg, to),
+  });
+  const inspected = await inspectToolsPlugin("browser", e.transport, base);
+  const conn = (await connectToolsPlugin({
+    id: "browser",
+    entry: e,
+    base,
+    approved: pluginConfigHash(e, inspected),
+    project: "p",
+    sandbox,
+    pool: new PluginProcessPool(),
+    sidecar: {
+      session: `ws-${key}`,
+      workspace: work,
+      inRun: false,
+      host: { screen, key },
+      attach: async (run, file, from) =>
+        (await server?.askSession(from, "attach", {
+          run,
+          file: {
+            name: file.name,
+            mime: file.mime,
+            bytes: Buffer.from(file.bytes).toString("base64"),
+          },
+        })) as { id: string },
+      ask: async (run, request, from) => {
+        await server?.askSession(from, "ask", { run, request });
+      },
+    },
+  })) as unknown as { workspaceSidecar(): ReturnType<SidecarHostServer["askSession"]> };
+  server = new SidecarHostServer({
+    base,
+    key,
+    connector: "browser",
+    project: "p",
+    workspace: work,
+    build: "test",
+    screen,
+    lifetime: { idle_stop_s: lifetime.idle_stop_s, keep_while: [...lifetime.keep_while] },
+    sidecar: () => conn.workspaceSidecar() as never,
+  });
+  hosts.set(key, server);
+  await server.start();
+}
+
+// Each test begins with no browser of the workspace running (a host of another sandbox's would serve it).
+beforeEach(async () => {
+  await stopSidecars();
+  await stopHosts();
+  rmSync(join(base, "secrets", "sidecars"), { recursive: true, force: true });
+});
+
 async function connect(
   session: string,
   sandbox: () => ProcessSandbox,
   attach?: SidecarSession["attach"],
+  e: CatalogEntry = entry,
+  inRun = attach !== undefined,
 ) {
-  if (entry.transport.kind !== "plugin") throw new Error("not a plugin");
-  const inspected = await inspectToolsPlugin("browser", entry.transport, base);
+  if (e.transport.kind !== "plugin") throw new Error("not a plugin");
+  const inspected = await inspectToolsPlugin("browser", e.transport, base);
+  const spawnHost = (_connector: string, key: string) => void startHost(key, sandbox, e);
   return connectToolsPlugin({
     id: "browser",
-    entry,
+    entry: e,
     base,
-    approved: pluginConfigHash(entry, inspected),
+    approved: pluginConfigHash(e, inspected),
     project: "p",
     sandbox,
     pool: new PluginProcessPool(),
     sidecar:
       attach === undefined
-        ? { session, workspace: work, inRun: false }
-        : { session, workspace: work, inRun: true, attach },
+        ? { session, workspace: work, inRun, spawnHost }
+        : { session, workspace: work, inRun, attach, spawnHost },
   });
 }
 
@@ -208,7 +284,10 @@ describe25("the bundled browser plugin", () => {
         expect(running.some((a) => a.includes("--remote-debugging-pipe"))).toBe(true);
         expect(running.some((a) => /--remote-debugging-port(?!=0\b)/.test(a))).toBe(false);
         await stopSidecars();
-        // Stopped with the session.
+        // The workspace's browser outlives the session, and goes with its host.
+        await new Promise((r) => setTimeout(r, 500));
+        expect(chromiums().length).toBeGreaterThan(0);
+        await stopHosts();
         await new Promise((r) => setTimeout(r, 1_000));
         expect(chromiums()).toEqual([]);
       },
@@ -288,15 +367,14 @@ describe25("the bundled browser plugin", () => {
       );
       expect(frame.w).toBe(1280);
       screenHub.fromWindow("browser", "w1", { t: "ack", seq: frame.seq });
-      expect(await until((m) => m.t === "pages")).toBe(true);
+      // A window is told the pages as it begins to watch (the state), then each change.
+      expect(await until((m) => m.t === "state" || m.t === "pages")).toBe(true);
       // The person takes it: the agent's calls that touch it are refused, the rest pass.
       screenHub.fromWindow("browser", "w1", { t: "take" });
       const refused = await c.callTool("navigate", { url }, call);
       expect(refused.isError).toBe(true);
       expect(text(refused)).toContain("SCREEN_HELD_BY_PERSON");
-      expect(text(await c.callTool("state", {}, call))).toContain(
-        "The person is using the browser",
-      );
+      expect(text(await c.callTool("state", {}, call))).toContain("the person drives it now");
       screenHub.fromWindow("browser", "w1", {
         t: "input",
         e: { kind: "navigate", url: `${url}#by-person` },
@@ -344,7 +422,8 @@ describe25("the bundled browser plugin", () => {
       expect(pagesNow()?.list.length).toBe(1);
       screenHub.fromWindow("browser", "w1", { t: "give", note: "done" });
       const state = text(await c.callTool("state", {}, call));
-      expect(state).toContain("You use the browser");
+      expect(state).toContain("(yours)");
+      expect(state).not.toContain("the person drives");
       expect(state).toContain("#by-person");
       expect(text(await c.callTool("snapshot", {}, call))).toContain("Hello from the dev server");
       screenHub.fromWindow("browser", "w1", { t: "watch", profile: "off" });
@@ -364,16 +443,8 @@ describe25("the bundled browser plugin", () => {
       };
       if (limited.transport.kind !== "plugin") throw new Error("not a plugin");
       const inspected = await inspectToolsPlugin("browser", limited.transport, base);
-      const c = await connectToolsPlugin({
-        id: "browser",
-        entry: limited,
-        base,
-        approved: pluginConfigHash(limited, inspected),
-        project: "p",
-        sandbox: () => noneSandbox,
-        pool: new PluginProcessPool(),
-        sidecar: { session: "kx-egress", workspace: work, inRun: false },
-      });
+      void inspected;
+      const c = await connect("kx-egress", () => noneSandbox, undefined, limited);
       // The workspace's own dev server, on the loopback, goes directly.
       expect(text(await c.callTool("navigate", { url }, call))).toContain(
         "Hello from the dev server",
@@ -407,16 +478,8 @@ describe25("the bundled browser plugin", () => {
       const inspected = await inspectToolsPlugin("browser", watching.transport, base);
       const seen: { t: string; [k: string]: unknown }[] = [];
       screenHub.connect({ sink: (_p, msg) => seen.push(msg as never) });
-      const c = await connectToolsPlugin({
-        id: "browser",
-        entry: watching,
-        base,
-        approved: pluginConfigHash(watching, inspected),
-        project: "p",
-        sandbox: () => disk,
-        pool: new PluginProcessPool(),
-        sidecar: { session: "kw-login", workspace: work, inRun: true },
-      });
+      void inspected;
+      const c = await connect("kw-login", () => disk, undefined, watching, true);
       const step = (slug: string) => ({ ...call, run: { id: "r_login", attempt: 1, step: slug } });
       // The page signs the browser in (a cookie of its host).
       expect(text(await c.callTool("navigate", { url: `${url}signed` }, step("one")))).toContain(
@@ -449,10 +512,89 @@ describe25("the bundled browser plugin", () => {
       const watched = `http://localhost:${new URL(url).port}/whoami`;
       expect(text(await c.callTool("navigate", { url: watched }, step("two")))).toContain("Who");
       screenHub.fromWindow("browser", "w9", { t: "watch", profile: "off" });
+      // The window leaves the workspace's host over its link: a moment later nobody watches.
+      await new Promise((r) => setTimeout(r, 300));
       const refused = await c.callTool("navigate", { url: watched }, step("two"));
       expect(refused.isError).toBe(true);
       expect(text(refused)).toContain("only while the person watches");
       await stopSidecars();
+    },
+    300_000,
+  );
+
+  maybe(
+    "wsbr_two_sessions_share_the_workspace_browser_and_its_sign_in_each_in_pages_of_its_own",
+    async () => {
+      const a = await connect("kx-wa", () => noneSandbox);
+      const b = await connect("kx-wb", () => noneSandbox);
+      expect(text(await a.callTool("navigate", { url: `${url}signed` }, call))).toContain("ready");
+      // B finds the browser signed in by A, in a page of its own.
+      expect(text(await b.callTool("navigate", { url: `${url}whoami` }, call))).toContain(
+        "signed in",
+      );
+      const tabsOfB = text(await b.callTool("tabs", { action: "list" }, call));
+      expect(tabsOfB).toContain("whoami");
+      expect(tabsOfB).not.toContain("signed");
+      const state = text(await b.callTool("state", {}, call));
+      expect(state).toMatch(/\(yours\).*whoami/);
+      expect(state).toMatch(/\(session kx-wa's\).*signed/);
+      // A goes: its page stays, nobody's, and B takes it only by asking.
+      await stopSidecars();
+      const b2 = await connect("kx-wb", () => noneSandbox);
+      await new Promise((r) => setTimeout(r, 300));
+      const after = text(await b2.callTool("state", {}, call));
+      const free = /- (p\d+) \(free\)/.exec(after)?.[1];
+      expect(free).toBeDefined();
+      expect(text(await b2.callTool("take_tab", { page: free }, call))).toContain("is yours now");
+      expect(text(await b2.callTool("snapshot", {}, call))).toContain("Signed in");
+      // The browser outlived the sessions: its host still runs.
+      expect(hosts.size).toBe(1);
+    },
+    300_000,
+  );
+
+  maybe(
+    "wsbr_a_step_that_asks_for_a_clean_browser_gets_one_and_the_shared_one_stays_signed_in",
+    async () => {
+      const kept: string[] = [];
+      const attach: SidecarSession["attach"] = async (_run, file) => {
+        kept.push(file.name);
+        return { id: file.name };
+      };
+      const c = await connect("kw-fresh", () => noneSandbox, attach);
+      const step = (slug: string) => ({ ...call, run: { id: "r_fresh", attempt: 1, step: slug } });
+      expect(text(await c.callTool("navigate", { url: `${url}signed` }, step("one")))).toContain(
+        "ready",
+      );
+      // The agent asks for a clean browser: signed out there.
+      expect(text(await c.callTool("fresh", {}, step("one")))).toContain("clean browser");
+      expect(text(await c.callTool("navigate", { url: `${url}whoami` }, step("one")))).toContain(
+        "signed out",
+      );
+      await endSidecarSteps({ run_id: "r_fresh", node_slug: "one", attempt: 1 });
+      // The next step is back in the workspace's browser, signed in.
+      expect(text(await c.callTool("navigate", { url: `${url}whoami` }, step("two")))).toContain(
+        "signed in",
+      );
+      expect(kept.some((n) => n.startsWith("trace-one"))).toBe(true);
+    },
+    300_000,
+  );
+
+  maybe(
+    "wsbr_the_browser_comes_back_signed_in_with_its_pages_after_a_restart",
+    async () => {
+      const c = await connect("kx-back", () => noneSandbox);
+      expect(text(await c.callTool("navigate", { url: `${url}signed` }, call))).toContain("ready");
+      await c.callTool("navigate", { url: `${url}whoami` }, call);
+      // The host goes (a machine's restart); the next call starts it again.
+      await stopSidecars();
+      await stopHosts();
+      const again = await connect("kx-back", () => noneSandbox);
+      const state = text(await again.callTool("state", {}, call));
+      expect(state).toContain("started again");
+      expect(state).toContain("whoami");
+      expect(text(await again.callTool("snapshot", {}, call))).toContain("signed in");
     },
     300_000,
   );

@@ -148,6 +148,28 @@ const OWN = [
       required: ["reason"],
     },
   },
+  {
+    name: "take_tab",
+    description:
+      "Take a free page of the workspace's browser (one the person opened, or one another session left) to work in it. Pages are listed by state with their id and whose they are; by default open a page of your own instead.",
+    runs_in: "sidecar",
+    screen: true,
+    input: {
+      type: "object",
+      properties: {
+        page: { type: "string", description: "The page's id, as state lists it (p3)." },
+      },
+      required: ["page"],
+    },
+  },
+  {
+    name: "fresh",
+    description:
+      "Work the rest of this step in a clean browser of your own: no sign-in, no cookie and no page of the workspace's browser. It goes when the step ends.",
+    runs_in: "sidecar",
+    screen: true,
+    input: { type: "object", properties: {} },
+  },
 ];
 
 const file = new URL("../plugins/browser/kodel-plugin.json", import.meta.url);

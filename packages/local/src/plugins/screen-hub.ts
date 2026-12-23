@@ -69,6 +69,8 @@ export class Screen {
    * when they took it, which gets it back.
    */
   private readonly held = new Map<string, string | undefined>();
+  /** The person opened a page while driving: the next new page shown is theirs. */
+  private takeNew = false;
   private readonly frames = new Map<number, Frame>();
   /**
    * The last frame, in memory only, for a viewer that comes: a still page sends no new one. Dropped when the screen
@@ -158,8 +160,15 @@ export class Screen {
         return;
       }
       case "host.screen.pages": {
+        const before = new Set(this.pages.map((p) => p.id));
         this.pages = screenPagesOf(params.list);
         this.active = typeof params.active === "string" ? params.active.slice(0, 64) : "";
+        const opened = this.pages.find((p) => p.id === this.active && !before.has(p.id));
+        if (this.takeNew && opened !== undefined && opened.owner === undefined) {
+          this.takeNew = false;
+          this.held.set(opened.id, undefined);
+          this.source?.notify("screen.lease", { holder: "person", page: opened.id });
+        }
         // A page that went away is no longer held; one the person holds keeps the session it goes back to.
         for (const page of [...this.held.keys()]) {
           if (page !== ALL && !this.pages.some((p) => p.id === page)) this.release(page, "given");
@@ -234,6 +243,8 @@ export class Screen {
           return;
         }
         if (this.activeHolder() !== "person") return;
+        // A page the person opens while they drive is theirs to drive at once.
+        if (msg.e.kind === "new_page" && this.o.shared === true) this.takeNew = true;
         this.touch();
         this.source?.notify("screen.input", msg.e);
         return;

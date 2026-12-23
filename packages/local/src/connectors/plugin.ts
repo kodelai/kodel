@@ -547,6 +547,7 @@ async function connectProcess(
    * The sidecar of this plugin for the agent's session: one per session, started at its first call in the session's
    * area of the node's sandbox. Unavailable, with the reason, where it cannot run.
    */
+  let hostSidecar: Sidecar | undefined;
   const sidecarFor = async (runtime: typeof runtimeOf): Promise<SidecarLike> => {
     const decl = manifest.sidecar;
     // Its install is the plugin's (`kodel plugin sidecar install <plugin>`), whatever the connector is named.
@@ -634,178 +635,179 @@ async function connectProcess(
         : shared
           ? session.host?.screen
           : screenHub.of(input.id);
-    return sidecarOf(
-      family,
-      sidecarKey,
-      () =>
-        new Sidecar({
-          plugin: input.id,
-          session,
-          ...(shared ? { shared: true } : {}),
-          ...(screen === undefined ? {} : { screen }),
-          // Kept sign-ins, but not in `none`, where nothing is fenced from the agent.
-          ...(screen === undefined || sandbox.mode === "none"
-            ? {}
-            : {
-                logins: {
-                  save: (domain: string, bytes: Uint8Array) =>
-                    saveSidecarLogin({
-                      base: input.base,
-                      project,
-                      plugin: pluginId,
-                      domain,
-                      bytes,
-                      limit: SIDECAR_LIMITS.login_bytes,
-                    }),
-                  all: () => readSidecarLogins({ base: input.base, project, plugin: pluginId }),
-                },
-              }),
-          ...(input.onLog === undefined ? {} : { onLog: input.onLog }),
-          // Each process has its egress proxy, its one way out (the browser is started with it), closed with it.
-          proxy: async () => {
-            const endpoint = sandbox.endpoint?.(session.workspace);
-            // In docker the proxy listens where other containers reach it too: it takes only its process's credential.
-            const credential =
-              sandbox.mode === "docker"
-                ? { user: "kodel", password: randomBytes(24).toString("base64url") }
-                : undefined;
-            const proxy = await startEgressProxy({
-              rules: egressRulesOf(auth.options.allowed_hosts),
-              // Watch mode for everything the browser opens; with no screen nobody can watch, and a watched host stays shut.
-              watch: {
-                hosts: watchRulesOf(auth.options.watch_hosts),
-                watched: () => screen?.watched() ?? false,
-              },
-              ...(credential === undefined ? {} : { credential }),
-              loopback: sandbox.mode !== "docker",
-              listen: sandbox.mode === "docker" ? (endpoint?.listen ?? "127.0.0.1") : "127.0.0.1",
-              onRefused: (r) => journalEgress(input.id, r),
-            });
-            const host =
-              sandbox.mode === "docker" ? (endpoint?.connect ?? "127.0.0.1") : "127.0.0.1";
-            const url =
-              credential === undefined
-                ? `http://${host}:${proxy.port}`
-                : `http://${credential.user}:${credential.password}@${host}:${proxy.port}`;
-            return { place: { http: url, https: url }, close: () => proxy.close() };
-          },
-          make: (proxy) =>
-            new PluginProcess({
-              ...(screen === undefined
-                ? {}
-                : {
-                    onScreen: (method: string, params: Record<string, unknown>) =>
-                      screen.fromSource(method, params),
-                    // A window that watches is told the screen is gone; a new process gets its viewers.
-                    onExit: () => screen.attach(undefined),
+    const make = () =>
+      new Sidecar({
+        plugin: input.id,
+        session,
+        ...(shared ? { shared: true } : {}),
+        ...(screen === undefined ? {} : { screen }),
+        // Kept sign-ins, but not in `none`, where nothing is fenced from the agent.
+        ...(screen === undefined || sandbox.mode === "none"
+          ? {}
+          : {
+              logins: {
+                save: (domain: string, bytes: Uint8Array) =>
+                  saveSidecarLogin({
+                    base: input.base,
+                    project,
+                    plugin: pluginId,
+                    domain,
+                    bytes,
+                    limit: SIDECAR_LIMITS.login_bytes,
                   }),
-              plugin: input.id,
-              hostScript: defaultPluginHost(input.env ?? process.env),
-              root,
-              entry: join(root, ...decl.entry.split("/")),
-              // Its session's own (in `none`; a sandbox gives it the area's): never another session's.
-              storageDir: join(
-                store.storageDir(input.id),
-                project.replace(/[^A-Za-z0-9._-]/g, "_"),
-                "sidecar",
-                session.session.replace(/[^A-Za-z0-9._-]/g, "_"),
-              ),
-              options: auth.options,
-              auth: auth.auth,
-              permissions,
-              optionDefaults: optionDefaultsOf(manifest.options),
-              project: { id: project, repos: [] },
-              surfaces: ["tools"],
-              serve: ["tools"],
-              tools,
-              sandbox,
-              nodeEnv: { ...process.env, ...(input.env ?? {}) },
-              role: "sidecar",
-              hostMethods: {
-                "host.attach": (params, call) => {
-                  // While a person drives the screen nothing of it is kept: a file then could hold what they typed.
-                  if (screen?.driver === "person") {
-                    throw new KodelError(
-                      "SCREEN_HELD_BY_PERSON",
-                      `plugin "${input.id}": nothing is kept while a person uses the screen`,
-                    );
-                  }
-                  return sidecarAttach(input.id, session, params, call);
-                },
-                "host.screen.handoff": async (params, call) => {
-                  if (screen === undefined) throw new KodelError("PLUGIN_UNSUPPORTED", "no screen");
-                  return screenHandoff(input.id, session, screen, params, call);
-                },
-                // A workspace's sidecar keeps what it restores after a restart, as secret as a sign-in.
-                ...(shared && session.host !== undefined
-                  ? {
-                      "host.sidecar.state.save": async (params: Record<string, unknown>) => {
-                        const bytes =
-                          typeof params.bytes === "string"
-                            ? Buffer.from(params.bytes, "base64")
-                            : undefined;
-                        if (bytes === undefined)
-                          throw new KodelError("INVALID_ARGUMENTS", "state.save takes bytes");
-                        await saveSidecarState({
-                          base: input.base,
-                          project,
-                          plugin: pluginId,
-                          key: session.host?.key ?? "",
-                          bytes,
-                        });
-                        return null;
-                      },
-                      "host.sidecar.state.load": async () => {
-                        const bytes = await readSidecarState({
-                          base: input.base,
-                          project,
-                          plugin: pluginId,
-                          key: session.host?.key ?? "",
-                        });
-                        return bytes === undefined
-                          ? null
-                          : { bytes: Buffer.from(bytes).toString("base64") };
-                      },
-                    }
-                  : {}),
-                // Watch mode: a host the person marked sensitive is opened only while someone watches the screen.
-                "host.screen.touch": async (params) => {
-                  const watched = watchRulesOf(auth.options.watch_hosts);
-                  if (watched !== "*" && watched.length === 0) return null;
-                  let host: string;
-                  try {
-                    host = new URL(String(params.url ?? "")).hostname.toLowerCase();
-                  } catch {
-                    return null;
-                  }
-                  if (!egressAllows(watched, host) || screen?.watched() === true) return null;
-                  throw new KodelError(
-                    "SCREEN_NEEDS_WATCHER",
-                    `${host} is opened only while the person watches this browser; ask them (handoff) or do without it`,
-                    undefined,
-                    { plugin: input.id },
-                  );
-                },
+                all: () => readSidecarLogins({ base: input.base, project, plugin: pluginId }),
               },
-              sidecar: {
-                session: session.session,
-                stateBase: input.base,
-                ...(installDir === undefined ? {} : { install: installDir }),
-                ...(image === undefined ? {} : { image }),
-                place: {
-                  agentSession: session.session,
-                  workspaceDir: session.workspace,
-                  outputDir: join(session.workspace, ".kodel-sidecar", input.id),
-                  // In its own image the install is the image's, by a fixed place (`SIDECAR_IMAGE_INSTALL`).
-                  installDir: image !== undefined ? SIDECAR_IMAGE_INSTALL : (installDir ?? ""),
-                  proxy,
-                  ...(shared ? { scope: "workspace" as const } : {}),
-                },
-              },
-              ...(input.onLog === undefined ? {} : { onLog: input.onLog }),
             }),
-        }),
-    );
+        ...(input.onLog === undefined ? {} : { onLog: input.onLog }),
+        // Each process has its egress proxy, its one way out (the browser is started with it), closed with it.
+        proxy: async () => {
+          const endpoint = sandbox.endpoint?.(session.workspace);
+          // In docker the proxy listens where other containers reach it too: it takes only its process's credential.
+          const credential =
+            sandbox.mode === "docker"
+              ? { user: "kodel", password: randomBytes(24).toString("base64url") }
+              : undefined;
+          const proxy = await startEgressProxy({
+            rules: egressRulesOf(auth.options.allowed_hosts),
+            // Watch mode for everything the browser opens; with no screen nobody can watch, and a watched host stays shut.
+            watch: {
+              hosts: watchRulesOf(auth.options.watch_hosts),
+              watched: () => screen?.watched() ?? false,
+            },
+            ...(credential === undefined ? {} : { credential }),
+            loopback: sandbox.mode !== "docker",
+            listen: sandbox.mode === "docker" ? (endpoint?.listen ?? "127.0.0.1") : "127.0.0.1",
+            onRefused: (r) => journalEgress(input.id, r),
+          });
+          const host = sandbox.mode === "docker" ? (endpoint?.connect ?? "127.0.0.1") : "127.0.0.1";
+          const url =
+            credential === undefined
+              ? `http://${host}:${proxy.port}`
+              : `http://${credential.user}:${credential.password}@${host}:${proxy.port}`;
+          return { place: { http: url, https: url }, close: () => proxy.close() };
+        },
+        make: (proxy) =>
+          new PluginProcess({
+            ...(screen === undefined
+              ? {}
+              : {
+                  onScreen: (method: string, params: Record<string, unknown>) =>
+                    screen.fromSource(method, params),
+                  // A window that watches is told the screen is gone; a new process gets its viewers.
+                  onExit: () => screen.attach(undefined),
+                }),
+            plugin: input.id,
+            hostScript: defaultPluginHost(input.env ?? process.env),
+            root,
+            entry: join(root, ...decl.entry.split("/")),
+            // Its session's own (in `none`; a sandbox gives it the area's): never another session's.
+            storageDir: join(
+              store.storageDir(input.id),
+              project.replace(/[^A-Za-z0-9._-]/g, "_"),
+              "sidecar",
+              session.session.replace(/[^A-Za-z0-9._-]/g, "_"),
+            ),
+            options: auth.options,
+            auth: auth.auth,
+            permissions,
+            optionDefaults: optionDefaultsOf(manifest.options),
+            project: { id: project, repos: [] },
+            surfaces: ["tools"],
+            serve: ["tools"],
+            tools,
+            sandbox,
+            nodeEnv: { ...process.env, ...(input.env ?? {}) },
+            role: "sidecar",
+            hostMethods: {
+              "host.attach": (params, call) => {
+                // While a person drives the screen nothing of it is kept: a file then could hold what they typed.
+                if (screen?.driver === "person") {
+                  throw new KodelError(
+                    "SCREEN_HELD_BY_PERSON",
+                    `plugin "${input.id}": nothing is kept while a person uses the screen`,
+                  );
+                }
+                return sidecarAttach(input.id, session, params, call);
+              },
+              "host.screen.handoff": async (params, call) => {
+                if (screen === undefined) throw new KodelError("PLUGIN_UNSUPPORTED", "no screen");
+                return screenHandoff(input.id, session, screen, params, call);
+              },
+              // A workspace's sidecar keeps what it restores after a restart, as secret as a sign-in.
+              ...(shared && session.host !== undefined
+                ? {
+                    "host.sidecar.state.save": async (params: Record<string, unknown>) => {
+                      const bytes =
+                        typeof params.bytes === "string"
+                          ? Buffer.from(params.bytes, "base64")
+                          : undefined;
+                      if (bytes === undefined)
+                        throw new KodelError("INVALID_ARGUMENTS", "state.save takes bytes");
+                      await saveSidecarState({
+                        base: input.base,
+                        project,
+                        plugin: pluginId,
+                        key: session.host?.key ?? "",
+                        bytes,
+                      });
+                      return null;
+                    },
+                    "host.sidecar.state.load": async () => {
+                      const bytes = await readSidecarState({
+                        base: input.base,
+                        project,
+                        plugin: pluginId,
+                        key: session.host?.key ?? "",
+                      });
+                      return bytes === undefined
+                        ? null
+                        : { bytes: Buffer.from(bytes).toString("base64") };
+                    },
+                  }
+                : {}),
+              // Watch mode: a host the person marked sensitive is opened only while someone watches the screen.
+              "host.screen.touch": async (params) => {
+                const watched = watchRulesOf(auth.options.watch_hosts);
+                if (watched !== "*" && watched.length === 0) return null;
+                let host: string;
+                try {
+                  host = new URL(String(params.url ?? "")).hostname.toLowerCase();
+                } catch {
+                  return null;
+                }
+                if (!egressAllows(watched, host) || screen?.watched() === true) return null;
+                throw new KodelError(
+                  "SCREEN_NEEDS_WATCHER",
+                  `${host} is opened only while the person watches this browser; ask them (handoff) or do without it`,
+                  undefined,
+                  { plugin: input.id },
+                );
+              },
+            },
+            sidecar: {
+              session: session.session,
+              stateBase: input.base,
+              ...(installDir === undefined ? {} : { install: installDir }),
+              ...(image === undefined ? {} : { image }),
+              place: {
+                agentSession: session.session,
+                workspaceDir: session.workspace,
+                outputDir: join(session.workspace, ".kodel-sidecar", input.id),
+                // In its own image the install is the image's, by a fixed place (`SIDECAR_IMAGE_INSTALL`).
+                installDir: image !== undefined ? SIDECAR_IMAGE_INSTALL : (installDir ?? ""),
+                proxy,
+                ...(shared ? { scope: "workspace" as const } : {}),
+              },
+            },
+            ...(input.onLog === undefined ? {} : { onLog: input.onLog }),
+          }),
+      });
+    // The host's own sidecar is the host's to stop, never the sessions' of its process.
+    if (shared) {
+      hostSidecar ??= make();
+      return hostSidecar;
+    }
+    return sidecarOf(family, sidecarKey, make);
   };
   return {
     id: input.id,
