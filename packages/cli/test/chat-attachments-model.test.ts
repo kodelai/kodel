@@ -216,7 +216,7 @@ describe("the files of a message that was sent", () => {
 
 describe("opening a file that was sent", () => {
   const bytes = (text: string) => new TextEncoder().encode(text);
-  test("sent_text_opens_as_text: UTF-8 with no NUL, up to the limit; anything else is saved", () => {
+  test("emjt_sent_text_opens_as_text: UTF-8 with no NUL, up to the limit; anything else is saved", () => {
     expect(textOfFile(bytes("The secret word is PELICAN-7.\n"), "notes.txt")).toBe(
       "The secret word is PELICAN-7.\n",
     );

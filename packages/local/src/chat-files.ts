@@ -347,7 +347,8 @@ export class ChatFileStore {
     for (const draft of await readdir(join(this.root, DRAFTS)).catch(() => [] as string[])) {
       if (!DRAFT_ID.test(draft)) continue;
       const dir = join(this.root, DRAFTS, draft);
-      await this.expire(dir);
+      // its holder reads a sent file at the first turn; the session keeps its own link to it
+      await this.expire(dir, CHAT_FILE_PENDING_TTL_MS);
       await rmdir(dir).catch(() => undefined);
     }
     for (const first of projects) {
@@ -368,7 +369,8 @@ export class ChatFileStore {
     }
   }
 
-  private async expire(dir: string): Promise<void> {
+  /** `sentTtl`: how long a sent file is kept; a session's for a week, a draft's no longer than one that waits. */
+  private async expire(dir: string, sentTtl = CHAT_FILE_SENT_TTL_MS): Promise<void> {
     const names = await readdir(dir).catch(() => [] as string[]);
     const now = this.now();
     for (const entry of names) {
@@ -395,7 +397,7 @@ export class ChatFileStore {
         await this.drop(dir, id);
         continue;
       }
-      const limit = found.sent_at === undefined ? CHAT_FILE_PENDING_TTL_MS : CHAT_FILE_SENT_TTL_MS;
+      const limit = found.sent_at === undefined ? CHAT_FILE_PENDING_TTL_MS : sentTtl;
       if (now - (found.sent_at ?? found.created_at) > limit) await this.drop(dir, id);
     }
   }

@@ -243,7 +243,8 @@ goes only when every chip is ready.
   node copies the files for the agent and its holder gives them to the engine with the first turn, read from the
   draft's originals. Once the session runs, each file is linked under the session (a copy where the file system links
   nothing), so its feed shows, opens and saves them as its own. A draft is never taken for a project by a sweep; it
-  goes with the files that wait, an hour after them, or a week after they were sent. A worker's copies sit under the
+  goes an hour after its files were uploaded, or an hour after they were sent (the holder reads them at the first
+  turn; the session keeps its own link, which `agent rm` removes with the rest). A worker's copies sit under the
   draft's id in `.kodel/chat-files/`; later messages use the session's.
 - **What the agent gets.** Every file is read from the node's original, never from the copy the agent could have
   swapped, and what it is comes from its bytes, never its name (`packages/cli/src/engine-files.ts`):

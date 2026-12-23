@@ -584,7 +584,7 @@ export function SentFiles(props: {
       if (text === undefined) await save(file, blob);
       else setOpened({ kind: "text", id: file.id, name: file.name, text });
     } catch (e) {
-      if (e instanceof ApiError && e.status === 404) setGone(new Set([...gone, file.id]));
+      if (e instanceof ApiError && e.status === 404) setGone((was) => new Set([...was, file.id]));
       else setProblem(`${file.name}: ${messageOf(e)}`);
     } finally {
       setBusy(undefined);

@@ -442,7 +442,7 @@ describe("sdk session records and feed (TASK-FHXB)", () => {
     expect(spec("notes.txt")).toBe("sdk.files is not a list of a message's files");
   });
 
-  test("draft_first_message_files_are_read_from_the_draft", () => {
+  test("emjt_draft_first_message_files_are_read_from_the_draft", () => {
     const sdk = { engine: "claude", permissions: "dontAsk" as const, prompt: "" };
     const draft = "d".repeat(32);
     const file = {

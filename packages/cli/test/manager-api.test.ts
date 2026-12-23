@@ -213,7 +213,7 @@ describe("jegn the managers API of the node (stage 4)", () => {
     expect(old.status).toBe(405);
   });
 
-  test("draft_start_of_a_manager_takes_the_first_message_files", async () => {
+  test("emjt_draft_start_of_a_manager_takes_the_first_message_files", async () => {
     const drafts: string[] = [];
     const { service } = fake({
       start: async (input) => {

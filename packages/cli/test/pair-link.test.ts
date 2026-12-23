@@ -15,7 +15,7 @@ describe("the pairing link", () => {
 });
 
 describe("the link a paired device hands to another one", () => {
-  test("pair_link_is_the_node_address_with_the_code", () => {
+  test("emjt_pair_link_is_the_node_address_with_the_code", () => {
     expect(pairLinkOf("http://127.0.0.1:4401", "AbC_12")).toBe(
       "http://127.0.0.1:4401/#pair=AbC_12",
     );

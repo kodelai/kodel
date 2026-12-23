@@ -993,7 +993,12 @@ function Composer(props: {
   const field = useRef<HTMLTextAreaElement>(null);
   const platform = usePlatform();
   // The first message's files wait in a draft of their own until the session exists (`docs/attachments.md`).
-  const [draft, setDraft] = useState(newDraftId);
+  // Kept for the tab: a start that fails, or a reload, brings the same draft's files back as chips.
+  const [draft, setDraftState] = useState(composerDraftId);
+  const setDraft = (id: string) => {
+    keepDraftId(id);
+    setDraftState(id);
+  };
   const draftOps = useMemo<AttachOps>(
     () => ({
       upload: (file, name, opts) => api.draftAttach(draft, file, name, opts),
@@ -1012,9 +1017,9 @@ function Composer(props: {
   const [workerEngines, workerEngine, setWorkerEngine] = useWorkerEngines(worker ? project : "");
   const filesOn =
     platform.fileUpload !== false &&
-    (worker
-      ? project !== ""
-      : data.managers !== null && engines !== undefined && engines.length > 0);
+    // the first message's files go to a draft the node's manager service keeps, for a worker too
+    data.managers !== null &&
+    (worker ? project !== "" : engines !== undefined && engines.length > 0);
   const attach = useAttachments(draftOps, filesOn, draft);
   const fileIds = readyIds(attach.chips);
   const startFiles: StartFiles | undefined =
@@ -1218,6 +1223,29 @@ function Composer(props: {
 function newDraftId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+const DRAFT_ID_KEY = "kodel.composer.draft";
+
+function keepDraftId(id: string): void {
+  try {
+    sessionStorage.setItem(DRAFT_ID_KEY, id);
+  } catch {
+    // no storage: the draft lasts as long as the field
+  }
+}
+
+/** The draft of this tab's field that starts a session; a sent message's files stop waiting in it, so it is reused. */
+function composerDraftId(): string {
+  try {
+    const kept = sessionStorage.getItem(DRAFT_ID_KEY);
+    if (kept !== null && /^[0-9a-f]{32}$/.test(kept)) return kept;
+  } catch {
+    // no storage: a new one
+  }
+  const made = newDraftId();
+  keepDraftId(made);
+  return made;
 }
 
 /** The files of a new session's first message: its draft and their ids. */
