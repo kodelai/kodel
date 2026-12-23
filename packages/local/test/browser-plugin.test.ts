@@ -602,7 +602,9 @@ describe25("the bundled browser plugin", () => {
       // Its pages come back nobody's: the session takes its own again.
       const back = /- (p\d+) \(free\)[^\n]*whoami/.exec(state)?.[1];
       expect(back).toBeDefined();
-      expect(text(await again.callTool("take_tab", { page: back }, call))).toContain("is yours now");
+      expect(text(await again.callTool("take_tab", { page: back }, call))).toContain(
+        "is yours now",
+      );
       expect(text(await again.callTool("snapshot", {}, call))).toContain("signed in");
     },
     300_000,
