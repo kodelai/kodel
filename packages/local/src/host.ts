@@ -5194,7 +5194,8 @@ export class LocalRun {
       ...(effect.round === undefined ? {} : { round: effect.round }),
       signal,
     });
-    if ("error" in r) return { kind: "broken", reason: r.error };
+    if ("error" in r)
+      return { kind: "broken", reason: r.error, ...(r.env === undefined ? {} : { env: r.env }) };
     if (r.passed) return { kind: "verdict", verdict: { passed: true, reason: "" } };
     return {
       kind: "verdict",

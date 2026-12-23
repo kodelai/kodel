@@ -868,6 +868,11 @@ function baseStep(
   const gateCli = (visit: Visit) => ask("gate", visit.node, gates.length > 1, visit.attempt);
   const resumeCli = (slug: string) => ask("paused", slug, state.pauses.length > 1);
   const pauseText = (slug: string, reason: keyof typeof PAUSE_TEXT) => {
+    const env = state.pauses.find((p) => p.node === slug && p.reason === reason)?.env;
+    if (reason === "environment" && env !== undefined) {
+      // The plugin's own words are its data and stay in the journal; the person is told who and what.
+      return `The run is paused: the plugin ${env.plugin} needs you to fix its environment (${env.code}) ("${slug}").`;
+    }
     const failure = state.nodes[slug]?.lastFailure;
     const detail = failure ? ` Last failure: ${failure.reason}` : "";
     return `The run is paused: ${PAUSE_TEXT[reason]} ("${slug}").${detail}`;

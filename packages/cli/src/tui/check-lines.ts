@@ -12,6 +12,7 @@ export const CHECK_WORD: Record<CheckStatus, string> = {
   passed: "Passed",
   failed: "Failed",
   not_run: "Skipped",
+  paused: "Paused",
   overridden: "Overridden",
   outdated: "Outdated",
 };
@@ -22,6 +23,7 @@ const MARK: Record<CheckStatus, string> = {
   passed: green("✓"),
   failed: red("✗"),
   not_run: dim("–"),
+  paused: yellow("‖"),
   overridden: yellow("!"),
   outdated: yellow("!"),
 };
@@ -49,7 +51,10 @@ export function checkItemLines(items: readonly CheckItem[], width: number): stri
     );
     const open = c.status === "failed" || c.status === "running";
     const indent = "      ";
-    if (c.reason && (open || c.status === "not_run" || c.status === "overridden")) {
+    if (
+      c.reason &&
+      (open || c.status === "not_run" || c.status === "paused" || c.status === "overridden")
+    ) {
       // With the output shown below, the engine's reason (which repeats it) is told by its first line.
       const reason = c.outputTail ? (c.reason.split("\n")[0] ?? c.reason) : c.reason;
       const lines = wrapText(reason, Math.max(20, width - indent.length));

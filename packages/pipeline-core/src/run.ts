@@ -686,6 +686,8 @@ export interface Pause {
   blocked?: BlockedRoute;
   /** The branch that paused, when the node is inside a fork; the other branches go on. */
   fork?: ForkRef;
+  /** `environment`: what the person must fix, by its code, and the plugin that said it (its words are journaled). */
+  env?: { code: string; plugin: string };
 }
 
 export interface RunState {
@@ -2988,16 +2990,25 @@ class Machine {
     ) {
       throw new Repeat();
     }
-    const env = envField(event.env);
-    if (env.env === undefined) throw new Repeat();
+    if (!this.envPause(visit, event.env)) throw new Repeat();
+  }
+
+  /** Pause the run for the person on an error of the environment; false when `env` is not one the journal keeps. */
+  private envPause(visit: Visit, env: CheckEnv | undefined): boolean {
+    const field = envField(env);
+    const kept = field.env as { code: string; plugin: string } | undefined;
+    if (kept === undefined) return false;
+    if (this.s.pauses.some((p) => p.reason === "environment" && p.node === visit.node)) return true;
     this.pause(
       {
         reason: "environment",
-        node: event.node,
+        node: visit.node,
         ...(visit.fork === undefined ? {} : { fork: visit.fork }),
+        env: { code: kept.code, plugin: kept.plugin },
       },
-      env,
+      field,
     );
+    return true;
   }
 
   /** Drop the pause a change or a resume takes care of, and say which it was. */
@@ -3738,6 +3749,13 @@ class Machine {
           ...this.attachmentField(check.kind, event.attachment),
         });
         this.noteTrees(visit, event, true);
+        // A plugin's check broke on its environment (`ENV_*`): not the author's to fix and no round. The run waits for
+        // the person, the check held where it is; their resume runs it again (TASK-RDET part 6).
+        if (event.broken === true && event.env !== undefined) {
+          visit.suspended = true;
+          if (this.envPause(visit, event.env)) return;
+          visit.suspended = false;
+        }
         const rounds = roundsOf(this.registry, check);
         if (rounds !== undefined) {
           this.roundFinished(
@@ -6297,9 +6315,13 @@ class Machine {
       ...sourceMark(source, this.caps),
     });
 
-    // The person fixed the environment: the step goes on where it was, with no budget of attempts touched.
-    if (pause.reason === "environment") return;
-    if (pause.reason === "restarts" || pause.reason === "check_broken") {
+    // The person fixed the environment: the step goes on where it was, with no budget of attempts touched; a check
+    // held by it runs again.
+    if (
+      pause.reason === "restarts" ||
+      pause.reason === "check_broken" ||
+      pause.reason === "environment"
+    ) {
       const visit = this.s.active.find((v) => v.suspended && v.node === pause.node);
       if (visit) {
         visit.suspended = false;

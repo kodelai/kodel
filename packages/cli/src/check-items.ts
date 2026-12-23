@@ -290,6 +290,13 @@ export function stepChecks(input: CheckItemsInput): Map<string, CheckItem[]> {
       if (fact !== undefined) {
         fill(item, fact, input.outputs);
         item.status = fact.passed === true ? "passed" : "failed";
+        const env = rec(fact.env);
+        if (fact.passed !== true && typeof env?.code === "string") {
+          // The environment kept the check from judging: no failure of the attempt, and Resume runs it again. The
+          // plugin's words and its link are the step's block of the environment, not this line.
+          item.status = "paused";
+          item.reason = `${text(env.plugin) ?? "The plugin"} needs you (${env.code})`;
+        }
       }
       if (overridden && fact?.passed !== true) {
         // A person accepted the check as it is: neither a pass nor a failure of the attempt.
