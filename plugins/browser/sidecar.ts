@@ -267,6 +267,10 @@ function scrubLine(line: string, dropped: Set<string>): string {
 }
 
 /** The calls of a context whose arguments or answer hold its sign-ins: cookies and storage. */
+/** The calls whose arguments are what someone typed: their text is never kept in a trace. */
+const TYPED_CALLS =
+  /^(keyboard[A-Z]\w*|fill|type|press|insertText|pressSequentially|setInputFiles)$/;
+
 const SIGN_IN_CALLS = new Set([
   "storageState",
   "addCookies",
@@ -293,6 +297,13 @@ function scrubCall(line: string, signIns: Set<unknown>): string {
   if (typeof event.method === "string" && SIGN_IN_CALLS.has(event.method)) {
     signIns.add(event.callId);
     if (event.params !== undefined) event.params = {};
+  }
+  if (
+    typeof event.method === "string" &&
+    TYPED_CALLS.test(event.method) &&
+    event.params !== undefined
+  ) {
+    event.params = {};
   }
   if (event.result !== undefined && signIns.has(event.callId)) event.result = {};
   const options = event.options as Json | undefined;
@@ -623,6 +634,8 @@ interface WsView {
   client: Promise<McpClient>;
   /** The step's own clean context (`context: fresh`), when it asked for one. */
   fresh?: BrowserContext;
+  /** That context's trace runs now (it stops while the person drives any page). */
+  freshTracing?: boolean;
   /** The folder its answers' files are written in. */
   out: string;
   calls: number;
@@ -654,8 +667,7 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
   const pages: Page[] = [];
   /** A session's view hears of its own pages only. */
   const listeners = new Map<string, Set<(p: Page) => void>>();
-  /** The session whose view makes a page now (`newPage` of its view, or a page restored for it). */
-  let creating: string | undefined;
+
   const views = new Map<string, WsView>();
   /** The sign-ins kept for the project, merged as the steps begin. */
   let logins: { cookies: Json[]; origins: Json[] } | undefined;
@@ -844,28 +856,34 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
     });
     void tellPages().then(recast);
   };
-  /** A page that comes: the session that made it, or the session of the page that opened it; else nobody's. */
+  /** A page becomes a session's: its view is told (its Playwright adds the page to its tabs at once). */
+  const claim = (page: Page, session: string) => {
+    if (owner.has(page)) return;
+    owner.set(page, session);
+    for (const fn of listeners.get(session) ?? []) fn(page);
+    void tellPages();
+  };
+  /**
+   * A page that comes is watched at once. Whose it is: a step's fresh context's pages are that session's; in the shared
+   * one a page a view's `newPage` made is claimed by that view when it answers, a popup by its opener's session, and
+   * anything else (the person's, a restored one) is nobody's.
+   */
   const onPage = (ctx: BrowserContext, by: string | undefined) => (page: Page) => {
-    const who = by ?? creating;
-    if (who !== undefined) {
-      // At once: the session's Playwright looks for the page it made as soon as `newPage` answers.
-      watchPage(page, ctx, who);
-      for (const fn of listeners.get(who) ?? []) fn(page);
-      return;
-    }
+    watchPage(page, ctx, by);
+    if (by !== undefined) return;
     void page
       .opener()
       .catch(() => null)
       .then((from) => {
         const of = from === null ? undefined : owner.get(from);
-        watchPage(page, ctx, of);
-        if (of !== undefined) for (const fn of listeners.get(of) ?? []) fn(page);
+        if (of !== undefined) claim(page, of);
       });
   };
 
   /** The shared context as one session's Playwright sees it: its pages only, and nothing it may close. */
   const viewOf = (real: BrowserContext, session: string): BrowserContext => {
-    const mine = listeners.get(session) ?? new Set<(p: Page) => void>();
+    // One Playwright a session at a time: a new view's listeners replace the old one's.
+    const mine = new Set<(p: Page) => void>();
     listeners.set(session, mine);
     const call = (target: BrowserContext, key: string, args: unknown[]) =>
       (target as unknown as Record<string, (...a: unknown[]) => unknown>)[key]?.(...args);
@@ -875,8 +893,15 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
           return () => target.pages().filter((p) => !p.isClosed() && owner.get(p) === session);
         if (key === "on" || key === "addListener" || key === "once") {
           return (event: string, fn: (p: Page) => void) => {
-            if (event === "page") mine.add(fn);
-            else call(target, key, [event, fn]);
+            if (event !== "page") call(target, key, [event, fn]);
+            else if (key !== "once") mine.add(fn);
+            else {
+              const one = (p: Page) => {
+                mine.delete(one);
+                fn(p);
+              };
+              mine.add(one);
+            }
             return proxy;
           };
         }
@@ -889,12 +914,9 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
         }
         if (key === "newPage") {
           return async () => {
-            creating = session;
-            try {
-              return await target.newPage();
-            } finally {
-              creating = undefined;
-            }
+            const page = await target.newPage();
+            claim(page, session);
+            return page;
           };
         }
         // The workspace's context outlives a session's Playwright.
@@ -968,9 +990,8 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
       let back = 0;
       for (const p of (saved.pages ?? []).slice(0, 16)) {
         if (typeof p.url !== "string" || !/^https?:\/\//i.test(p.url)) continue;
-        creating = typeof p.owner === "string" ? p.owner : undefined;
+        // Nobody's: the session that had it may never come back; one that does takes it again (take_tab).
         const page = await ctx.newPage().catch(() => undefined);
-        creating = undefined;
         if (page === undefined) continue;
         // In the background: a page that hangs (a dialog, a slow site) never holds the step that started the browser.
         void page
@@ -1024,33 +1045,49 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
     });
     ctx.on("page", onPage(ctx, session));
     await guard(ctx);
-    if (held.size === 0) await ctx.tracing.start(traceOptions()).catch(() => undefined);
     const old = view.client;
     view.fresh = ctx;
+    if (held.size === 0) await freshTraceOn(view);
     view.client = connect(session, ctx, true);
     void old.then((c) => c.close()).catch(() => undefined);
     return view;
   };
-  /** The step's fresh browser goes (its trace kept with the step), and the session is back on the shared one. */
-  const endFresh = async (view: WsView, step: WsStep | undefined) => {
+  /** A step's fresh context's trace: on, and off into a part of the step (the person's input is never in one). */
+  const freshTraceOn = async (view: WsView) => {
+    if (view.fresh === undefined || view.freshTracing === true) return;
+    view.freshTracing = await view.fresh.tracing
+      .start(traceOptions())
+      .then(() => true)
+      .catch(() => false);
+  };
+  const freshTraceOff = async (view: WsView) => {
+    const ctx = view.fresh;
+    if (ctx === undefined || view.freshTracing !== true) return;
+    view.freshTracing = false;
+    await mkdir(join(tmp, "trace"), { recursive: true });
+    const path = join(tmp, "trace", `fresh-${++chunk}.zip`);
+    const kept = await ctx.tracing.stop({ path }).then(
+      () => true,
+      () => false,
+    );
+    const step = [...steps.values()].find((s) => s.session === view.session);
+    if (kept && step !== undefined) {
+      partRefs.set(path, 1);
+      step.parts.push(path);
+    } else if (kept) await rm(path, { force: true });
+  };
+  /**
+   * The step's fresh browser goes (its trace kept with the step), and the session is back on the shared one (`back`);
+   * a session that left goes back to nothing.
+   */
+  const endFresh = async (view: WsView, back: boolean) => {
     const ctx = view.fresh;
     if (ctx === undefined) return;
+    await freshTraceOff(view);
     view.fresh = undefined;
     const old = view.client;
-    view.client = connect(view.session, await sharedOf(), false);
+    if (back) view.client = connect(view.session, await sharedOf(), false);
     void old.then((c) => c.close()).catch(() => undefined);
-    if (step !== undefined && held.size === 0) {
-      await mkdir(join(tmp, "trace"), { recursive: true });
-      const path = join(tmp, "trace", `fresh-${++chunk}.zip`);
-      const kept = await ctx.tracing.stop({ path }).then(
-        () => true,
-        () => false,
-      );
-      if (kept) {
-        partRefs.set(path, 1);
-        step.parts.push(path);
-      }
-    }
     await ctx.close().catch(() => undefined);
     void tellPages().then(recast);
   };
@@ -1071,11 +1108,16 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
       void (async () => {
         const ctx = await shared?.catch(() => undefined);
         if (ctx === undefined) return;
-        // Nothing records the browser while the person drives any of it; after them, no snapshot of what they typed.
-        if (was === 0 && held.size > 0) await traceOff(ctx);
+        // Nothing records the browser while the person drives any of it, the steps' fresh contexts included; after
+        // them, no snapshot of what they typed.
+        if (was === 0 && held.size > 0) {
+          await traceOff(ctx);
+          for (const view of views.values()) await freshTraceOff(view);
+        }
         if (was > 0 && held.size === 0) {
           snapshotsOff = true;
           await traceOn(ctx);
+          for (const view of views.values()) await freshTraceOn(view);
         }
       })();
     }) as never);
@@ -1161,9 +1203,9 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
     const step = steps.get(key);
     const ctx = await shared?.catch(() => undefined);
     if (ctx !== undefined) await cut(ctx);
-    steps.delete(key);
     const view = views.get(session);
-    if (view !== undefined) await endFresh(view, step);
+    if (view !== undefined) await endFresh(view, true);
+    steps.delete(key);
     if (step !== undefined) {
       step.attach = ended.attach;
       await keepParts(step);
@@ -1176,7 +1218,7 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
     touches.delete(session);
     listeners.delete(session);
     if (view !== undefined) {
-      await endFresh(view, undefined);
+      await endFresh(view, false);
       void view.client.then((c) => c.close()).catch(() => undefined);
     }
     // Its pages stay (a sign-in may be open there), nobody's now: they go when the browser goes.

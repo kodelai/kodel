@@ -13,7 +13,7 @@
  *   host asks it back for what only that session can do (keep a file with its step, ask its run's question). A window
  *   (through the node) sends what the screen takes and is sent what it shows.
  */
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdir, open, readFile, rm, writeFile } from "node:fs/promises";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
@@ -37,6 +37,86 @@ const MAX_LINE = 4 * 1024 * 1024;
 const START_WAIT_MS = 60_000;
 /** How often the host looks whether anything still keeps it. */
 const KEEP_TICK_MS = 5_000;
+/** A link that says nothing this long is closed; at most this many links at once. */
+const HELLO_MS = 10_000;
+const MAX_LINKS = 64;
+/** How long a host waits for the one before it (stopping) to let go of the workspace. */
+const TAKE_OVER_MS = 30_000;
+
+/** The token a link presents, compared in constant time. */
+const sameToken = (given: unknown, token: string): boolean => {
+  if (typeof given !== "string") return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(token);
+  return a.length === b.length && timingSafeEqual(a, b);
+};
+
+/** The one host of a key holds this file (its pid): a second waits for it or goes. */
+const pidPath = (base: string, key: string) => join(sidecarHostDir(base), `${key}.pid`);
+
+/**
+ * Takes the key for this process: `false` when another host that runs holds it past `TAKE_OVER_MS` (it is not
+ * stopping), so this one goes.
+ */
+async function holdKey(base: string, key: string): Promise<boolean> {
+  const file = pidPath(base, key);
+  const end = Date.now() + TAKE_OVER_MS;
+  while (true) {
+    try {
+      const h = await open(file, "wx", 0o600);
+      await h.writeFile(String(process.pid));
+      await h.close();
+      return true;
+    } catch {
+      const held = Number(await readFile(file, "utf8").catch(() => ""));
+      if (!Number.isInteger(held) || held <= 0 || !alive(held)) {
+        await rm(file, { force: true });
+        continue;
+      }
+      // One that runs and serves keeps it; one that stops (its record gone) lets go soon.
+      if ((await readSidecarHost(base, key)) !== undefined || Date.now() > end) return false;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  }
+}
+
+/**
+ * Starts the host of a key once: whoever takes `<key>.lock` spawns it, the others wait for its record. A session's
+ * first call and the person's Start go through here alike.
+ */
+export async function startSidecarHostOnce(o: {
+  base: string;
+  key: string;
+  spawn: () => void;
+  waitMs?: number;
+}): Promise<boolean> {
+  const dir = sidecarHostDir(o.base);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const running = async () => {
+    const record = await readSidecarHost(o.base, o.key);
+    return record !== undefined && alive(record.pid);
+  };
+  if (await running()) return true;
+  const lock = join(dir, `${o.key}.lock`);
+  const mine = await open(lock, "wx", 0o600)
+    .then(async (h) => {
+      await h.close();
+      return true;
+    })
+    .catch(() => false);
+  if (mine) o.spawn();
+  try {
+    const end = Date.now() + (o.waitMs ?? START_WAIT_MS);
+    while (Date.now() < end) {
+      if (await running()) return true;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return false;
+  } finally {
+    // Ours goes; one left by a process that died while starting goes too, so the next try starts the host itself.
+    await rm(lock, { force: true });
+  }
+}
 
 const currentUid = (): number => (typeof process.getuid === "function" ? process.getuid() : 0);
 
@@ -227,9 +307,14 @@ export class SidecarHostServer {
     }
   }
 
-  async start(): Promise<void> {
+  /** Starts serving; `false` when another host of the key serves it (this one should go). */
+  async start(): Promise<boolean> {
     const dir = sidecarHostDir(this.o.base);
     await mkdir(dir, { recursive: true, mode: 0o700 });
+    if (!(await holdKey(this.o.base, this.o.key))) {
+      this.resolveStopped();
+      return false;
+    }
     const socket = join(dir, `${this.o.key}.sock`);
     await rm(socket, { force: true });
     this.server = createServer((s) => this.accept(s));
@@ -253,6 +338,7 @@ export class SidecarHostServer {
     });
     this.tick = setInterval(() => void this.look(), KEEP_TICK_MS);
     this.tick.unref?.();
+    return true;
   }
 
   /** Whether anything keeps it now, by the plugin's lifetime. */
@@ -283,6 +369,10 @@ export class SidecarHostServer {
     this.stopping ??= (async () => {
       this.o.onLog?.(`the workspace's sidecar stops: ${why}`);
       if (this.tick !== undefined) clearInterval(this.tick);
+      // No new link comes to a host that stops: its record goes first, and the next host waits for the key.
+      const mine = await readSidecarHost(this.o.base, this.o.key);
+      if (mine?.token === this.token)
+        await rm(recordPath(this.o.base, this.o.key), { force: true });
       const made = await this.made?.catch(() => undefined);
       await made?.stop().catch(() => undefined);
       for (const c of this.sessions.values()) c.line.socket.destroy();
@@ -290,10 +380,8 @@ export class SidecarHostServer {
       await new Promise<void>((resolve) =>
         this.server ? this.server.close(() => resolve()) : resolve(),
       );
-      // A newer host of the same key wrote its own record: never take that one away.
-      const record = await readSidecarHost(this.o.base, this.o.key);
-      if (record?.token === this.token)
-        await rm(recordPath(this.o.base, this.o.key), { force: true });
+      const held = await readFile(pidPath(this.o.base, this.o.key), "utf8").catch(() => "");
+      if (held === String(process.pid)) await rm(pidPath(this.o.base, this.o.key), { force: true });
       this.resolveStopped();
     })();
     return this.stopping;
@@ -307,7 +395,21 @@ export class SidecarHostServer {
     return this.made;
   }
 
+  private links = 0;
+
   private accept(socket: Socket): void {
+    if (this.links >= MAX_LINKS) {
+      socket.destroy();
+      return;
+    }
+    this.links += 1;
+    socket.once("close", () => {
+      this.links -= 1;
+    });
+    const hello = setTimeout(() => {
+      if (who === undefined) socket.destroy();
+    }, HELLO_MS);
+    hello.unref?.();
     let who:
       | { kind: "session"; client: SessionClient }
       | { kind: "viewer"; viewer: string }
@@ -317,7 +419,7 @@ export class SidecarHostServer {
       socket,
       (msg) => {
         if (who === undefined) {
-          if (msg.m !== "hello" || msg.token !== this.token) {
+          if (msg.m !== "hello" || !sameToken(msg.token, this.token)) {
             socket.destroy();
             return;
           }
@@ -328,7 +430,10 @@ export class SidecarHostServer {
             this.sessions.set(msg.session, client);
             who = { kind: "session", client };
           } else if (msg.kind === "viewer" && typeof msg.viewer === "string" && msg.viewer !== "") {
+            // A window that links again replaces its old link, which goes quietly: it is still watching.
+            const old = this.viewers.get(msg.viewer);
             this.viewers.set(msg.viewer, line);
+            old?.socket.destroy();
             who = { kind: "viewer", viewer: msg.viewer };
           } else {
             socket.destroy();
@@ -397,6 +502,7 @@ export class SidecarHostServer {
       () => {
         for (const c of calls.values()) c.abort();
         if (who?.kind === "viewer") {
+          if (this.viewers.get(who.viewer) !== line) return;
           this.viewers.delete(who.viewer);
           this.o.screen?.fromWindow(who.viewer, { t: "watch", profile: "off" });
         } else if (who?.kind === "session") {
@@ -524,7 +630,11 @@ export class WorkspaceSidecarClient implements SidecarLike {
       this.waiting.set(id, { resolve, reject }),
     );
     line.send({ id, m: "endStep", run: runId, slug, attempt });
-    await answer.catch(() => undefined);
+    // A host that does not answer never holds the step's checks for longer than this.
+    await Promise.race([
+      answer.catch(() => undefined),
+      new Promise((r) => setTimeout(r, 30_000).unref?.()),
+    ]);
   }
 
   /** The session goes: it leaves the host, which keeps the browser for the workspace. */
@@ -558,28 +668,10 @@ export class WorkspaceSidecarClient implements SidecarLike {
   private async open(): Promise<Line> {
     const first = await this.tryRecord();
     if (first !== undefined) return first;
-    // None runs: this session starts it, unless another session of the workspace is starting it now.
-    const lock = join(sidecarHostDir(this.o.base), `${this.o.key}.lock`);
-    await mkdir(sidecarHostDir(this.o.base), { recursive: true, mode: 0o700 });
-    const mine = await open(lock, "wx", 0o600)
-      .then(async (h) => {
-        await h.close();
-        return true;
-      })
-      .catch(() => false);
-    if (mine) this.o.spawn();
-    try {
-      const end = Date.now() + START_WAIT_MS;
-      while (Date.now() < end) {
-        await new Promise((r) => setTimeout(r, 200));
-        const line = await this.tryRecord();
-        if (line !== undefined) return line;
-      }
-    } finally {
-      if (mine) await rm(lock, { force: true });
-    }
-    // A lock left by a session that died while starting it: taken away, so the next call starts the host itself.
-    if (!mine) await rm(lock, { force: true });
+    // None runs: this session starts it, unless another one (a session, the person's Start) is starting it now.
+    await startSidecarHostOnce({ base: this.o.base, key: this.o.key, spawn: this.o.spawn });
+    const line = await this.tryRecord();
+    if (line !== undefined) return line;
     throw new KodelError(
       "CONNECTOR_UNAVAILABLE",
       `connector "${this.o.plugin}": the workspace's sidecar did not start`,
@@ -596,8 +688,13 @@ export class WorkspaceSidecarClient implements SidecarLike {
       const settle = (line: Line | undefined) => {
         if (done) return;
         done = true;
+        clearTimeout(timer);
         resolve(line);
       };
+      const timer = setTimeout(() => {
+        socket.destroy();
+        settle(undefined);
+      }, HELLO_MS);
       socket.once("error", () => settle(undefined));
       socket.once("connect", () => {
         const line = new Line(

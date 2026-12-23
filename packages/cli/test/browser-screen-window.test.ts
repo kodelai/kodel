@@ -20,7 +20,7 @@ describe("browser the screen opens in a panel", () => {
   });
 
   test("browser_the_status_line_says_who_drives_and_what_waits", () => {
-    expect(screenStatusWords(EMPTY_SCREEN, "closed").word).toBe("Off");
+    expect(screenStatusWords(EMPTY_SCREEN, "closed").word).toBe("Not running");
     const idle = {
       ...EMPTY_SCREEN,
       pages: [{ id: "p1", title: "Sign in", url: "http://127.0.0.1:4601/login" }],

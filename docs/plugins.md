@@ -1073,7 +1073,10 @@ signed in to, the next finds signed in; a person may start it with no session at
   the workspace (the Workspace panel's Browser row) watches it through the node, with no session.
 - **What it restores.** `host.state.save(bytes)` / `host.state.load()` (inside a hook or a call) keep what it needs
   after a restart: kodel writes it in the state base's secrets (`secrets/sidecars/…`, 0600, closed to every sandbox), as
-  secret as a sign-in, since it holds cookies.
+  secret as a sign-in, since it holds cookies. In `none`, where nothing is fenced from the agent, nothing is kept.
+- **One host.** A host holds its key (`<key>.pid`); a second one of the same workspace (a session's first call and the
+  person's Start at once) goes, and one that starts while the last stops waits for it. It runs in its own folder, never
+  the agent's working copy.
 - In the `docker` sandbox a sidecar lives in the network of its agent's container, which is the session's: there a
   workspace's sidecar stays the session's, as before.
 
@@ -1083,12 +1086,14 @@ The browser in a workspace (`builtin:browser`):
   pages: it never selects, closes or acts on another's. A page a session opens (and a popup of it) is its own; a page of
   a session that left, or one the person opened, is nobody's, and a session takes it only with `take_tab`.
 - `state` lists every page with whose it is; after a restart it says so once, with the pages that came back (their
-  addresses and sign-ins; not a form that was being filled in).
+  addresses and sign-ins; not a form that was being filled in). They come back nobody's: a session takes its own again
+  with `take_tab`.
 - A step that needs a clean browser asks for it: the pipeline's `plugins: { browser: { context: fresh } }` on the step,
   or the agent's `fresh`. It gets a context of its own, with the project's kept sign-ins only, closed when the step ends.
 - Its trace is cut in parts at every step's start and end; a step keeps the parts of its time (other sessions' actions
-  in that time included). Nothing is traced while the person drives any page, and after them no snapshot is taken; the
-  calls that read or set cookies and storage are blanked in every trace.
+  in that time included). Nothing is traced while the person drives any page (a step's fresh context neither), and
+  after them no snapshot is taken; in every trace the calls that read or set cookies and storage, and the text of what
+  was typed, are blanked.
 
 ### Options on a step
 

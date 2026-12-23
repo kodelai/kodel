@@ -25,9 +25,6 @@ export interface WorkspaceScreens {
   link(ws: string, plugin: string): Promise<ScreenLink | undefined>;
 }
 
-/** How long a person's Start waits for the host to listen. */
-const START_WAIT_MS = 60_000;
-
 export function workspaceScreens(o: {
   root: string;
   environment: Record<string, string | undefined>;
@@ -118,29 +115,32 @@ export function workspaceScreens(o: {
         };
       }
       const { base, key, workspace } = await keyOf(ws, plugin);
-      if (!(await running(base, key))) {
-        const { spawnSidecarHost } = await import("../sidecar-host");
-        spawnSidecarHost(
-          {
-            root: o.root,
-            connector: plugin,
-            workspace,
-            key,
-            ...(m.sidecar?.lifetime === undefined ? {} : { lifetime: m.sidecar.lifetime }),
-          },
-          o.environment,
-        );
-        const end = Date.now() + START_WAIT_MS;
-        while (!(await running(base, key))) {
-          if (Date.now() > end) {
-            return {
-              ok: false,
-              code: "not_started",
-              message: "The workspace's browser did not start.",
-            };
-          }
-          await new Promise((r) => setTimeout(r, 250));
-        }
+      // Through the same lock as a session's first call: one host, whoever comes first.
+      const [{ startSidecarHostOnce }, { spawnSidecarHost }] = await Promise.all([
+        import("@kodel-ai/local"),
+        import("../sidecar-host"),
+      ]);
+      const up = await startSidecarHostOnce({
+        base,
+        key,
+        spawn: () =>
+          spawnSidecarHost(
+            {
+              root: o.root,
+              connector: plugin,
+              workspace,
+              key,
+              ...(m.sidecar?.lifetime === undefined ? {} : { lifetime: m.sidecar.lifetime }),
+            },
+            o.environment,
+          ),
+      });
+      if (!up) {
+        return {
+          ok: false,
+          code: "not_started",
+          message: "The workspace's browser did not start.",
+        };
       }
       // The host starts its sidecar now, not at an agent's first call: the person opens a page in it.
       const opened = await linkOf(ws, plugin, `start-${process.pid}-${Date.now()}`);

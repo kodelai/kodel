@@ -62,8 +62,11 @@ export class Screen {
   private active = "";
   private dialog: ScreenDialog | null = null;
   private busy: string | null = null;
-  /** The agent's request for the person, with the session it came from (a workspace's browser). */
-  private handoff: { reason: string; session?: string } | null = null;
+  /**
+   * The agents' requests for the person, by the session each came from (one, keyed `""`, on a session's own screen).
+   * The window is shown the latest.
+   */
+  private readonly handoffs = new Map<string, string>();
   /**
    * What the person drives: page ids (a workspace's browser), or `ALL`; each with the session that worked the page
    * when they took it, which gets it back.
@@ -87,8 +90,6 @@ export class Screen {
   onTaken: ((session?: string) => void) | undefined;
   /** Keeps the sign-in of a domain for the project (the sidecar's state of it); absent: none is kept here. */
   onLogin: ((domain: string) => Promise<void>) | undefined;
-  /** The person gave a page back to the session that worked it, with their note (a workspace's browser). */
-  onHandback: ((session: string | undefined, note: string | undefined) => void) | undefined;
 
   constructor(
     readonly plugin: string,
@@ -292,7 +293,7 @@ export class Screen {
     return {
       watched: this.viewers.size > 0,
       held: this.held.size > 0,
-      asked: this.handoff !== null,
+      asked: this.handoffs.size > 0,
     };
   }
 
@@ -326,15 +327,9 @@ export class Screen {
   requested(reason: string, session?: string): void {
     // Whose request it is matters only where sessions share the screen.
     const from = this.o.shared === true ? session : undefined;
-    this.handoff = {
-      reason: reason.slice(0, SCREEN_LIMITS.message),
-      ...(from === undefined ? {} : { session: from }),
-    };
-    this.send({
-      t: "handoff",
-      reason: this.handoff.reason,
-      ...(from === undefined ? {} : { session: from }),
-    });
+    this.handoffs.delete(from ?? "");
+    this.handoffs.set(from ?? "", reason.slice(0, SCREEN_LIMITS.message));
+    this.tellHandoff();
   }
 
   /**
@@ -415,17 +410,13 @@ export class Screen {
     this.held.delete(page);
     const at = page === ALL ? {} : { page };
     // A request of the session that gets its page back is over; another session's still waits.
-    if (this.handoff !== null && (this.o.shared !== true || this.handoff.session === owner)) {
-      this.handoff = null;
-      this.send({ t: "handoff", reason: null });
-    }
+    if (this.handoffs.delete(this.o.shared === true ? (owner ?? "") : "")) this.tellHandoff();
     this.source?.notify("screen.lease", { holder: "agent", ...at });
     this.source?.notify("screen.handback", {
       ...(note === undefined ? {} : { note }),
       ...at,
       ...(owner === undefined ? {} : { session: owner }),
     });
-    this.onHandback?.(owner, note);
     this.send({ t: "pages", list: this.shown(), active: this.active });
     this.send({ t: "lease", holder: this.activeHolder() });
     if (this.held.size === 0) {
@@ -434,6 +425,22 @@ export class Screen {
       this.o.record?.({ plugin: this.plugin, event, hosts: [...this.hosts] });
       this.hosts.clear();
     }
+  }
+
+  /** The latest request that waits: shown to the windows. */
+  private latestHandoff(): { reason: string; session?: string } | undefined {
+    const last = [...this.handoffs].at(-1);
+    if (last === undefined) return undefined;
+    return { reason: last[1], ...(last[0] === "" ? {} : { session: last[0] }) };
+  }
+
+  private tellHandoff(): void {
+    const latest = this.latestHandoff();
+    this.send({
+      t: "handoff",
+      reason: latest?.reason ?? null,
+      ...(latest?.session === undefined ? {} : { session: latest.session }),
+    });
   }
 
   private idleS(): number {
@@ -474,8 +481,10 @@ export class Screen {
       active: this.active,
       dialog: this.dialog,
       busy: this.busy,
-      handoff: this.handoff?.reason ?? null,
-      ...(this.handoff?.session === undefined ? {} : { handoff_session: this.handoff.session }),
+      handoff: this.latestHandoff()?.reason ?? null,
+      ...(this.latestHandoff()?.session === undefined
+        ? {}
+        : { handoff_session: this.latestHandoff()?.session as string }),
       ...(this.o.shared === true ? { shared: true as const } : {}),
     };
   }
@@ -546,7 +555,8 @@ class ScreenHub {
     const early = this.screens.get(plugin);
     if (early !== undefined) {
       this.screens.delete(plugin);
-      for (const [viewer, profile] of early.watching()) relay.fromWindow(viewer, { t: "watch", profile });
+      for (const [viewer, profile] of early.watching())
+        relay.fromWindow(viewer, { t: "watch", profile });
       early.close();
     }
   }
@@ -601,10 +611,10 @@ class ScreenRelay {
     void this.linkOf(viewer).then((l) => l?.send(msg));
   }
 
+  /** Links the windows that have none (their host was not there): a linked window keeps its link, and its lease. */
   relink(): void {
     for (const [viewer, watch] of this.watching) {
-      void this.links.get(viewer)?.then((l) => l?.close());
-      this.links.delete(viewer);
+      if (this.links.has(viewer)) continue;
       void this.linkOf(viewer).then((l) => l?.send(watch));
     }
   }

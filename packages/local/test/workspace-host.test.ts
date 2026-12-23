@@ -249,4 +249,25 @@ describe("wsbr the host of a workspace's sidecar", () => {
     await new Promise((res) => setTimeout(res, 200));
     expect(r.screen.keeps().watched).toBe(false);
   });
+
+  test("wsbr_one_host_serves_a_workspace_a_second_one_goes", async () => {
+    const r = await rig();
+    const second = new SidecarHostServer({
+      base: r.base,
+      key: r.key,
+      connector: "browser",
+      project: "projects/p",
+      workspace: "/work/ws",
+      build: "test",
+      lifetime: { idle_stop_s: 60, keep_while: ["session"] },
+      sidecar: async () => r.fake,
+    });
+    // The first serves: the second does not take its record or its socket.
+    expect(await second.start()).toBe(false);
+    const record = await readSidecarHost(r.base, r.key);
+    expect(record?.pid).toBe(process.pid);
+    const a = r.client("kx-a");
+    expect(await a.call("navigate", {}, call())).toBeDefined();
+    await a.stop();
+  });
 });

@@ -584,16 +584,25 @@ describe25("the bundled browser plugin", () => {
   maybe(
     "wsbr_the_browser_comes_back_signed_in_with_its_pages_after_a_restart",
     async () => {
-      const c = await connect("kx-back", () => noneSandbox);
+      // Not in none: there nothing is fenced from the agent, so no cookie is written for a restart.
+      const disk = createSandbox({
+        settings: { mode: "disk", read_paths: [], write_paths: [] },
+        stateBase: base,
+        env: { ...process.env, KODEL_SANDBOX: "disk" },
+      });
+      const c = await connect("kx-back", () => disk);
       expect(text(await c.callTool("navigate", { url: `${url}signed` }, call))).toContain("ready");
       await c.callTool("navigate", { url: `${url}whoami` }, call);
       // The host goes (a machine's restart); the next call starts it again.
       await stopSidecars();
       await stopHosts();
-      const again = await connect("kx-back", () => noneSandbox);
+      const again = await connect("kx-back", () => disk);
       const state = text(await again.callTool("state", {}, call));
       expect(state).toContain("started again");
-      expect(state).toContain("whoami");
+      // Its pages come back nobody's: the session takes its own again.
+      const back = /- (p\d+) \(free\)[^\n]*whoami/.exec(state)?.[1];
+      expect(back).toBeDefined();
+      expect(text(await again.callTool("take_tab", { page: back }, call))).toContain("is yours now");
       expect(text(await again.callTool("snapshot", {}, call))).toContain("signed in");
     },
     300_000,

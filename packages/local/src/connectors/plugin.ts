@@ -721,7 +721,12 @@ async function connectProcess(
             hostMethods: {
               "host.attach": (params, call) => {
                 // While a person drives the screen nothing of it is kept: a file then could hold what they typed.
-                if (screen?.driver === "person") {
+                // In a workspace's browser: while they drive a page of the call's session.
+                if (
+                  shared
+                    ? screen?.heldFrom(call.agentSession) === true
+                    : screen?.driver === "person"
+                ) {
                   throw new KodelError(
                     "SCREEN_HELD_BY_PERSON",
                     `plugin "${input.id}": nothing is kept while a person uses the screen`,
@@ -737,6 +742,8 @@ async function connectProcess(
               ...(shared && session.host !== undefined
                 ? {
                     "host.sidecar.state.save": async (params: Record<string, unknown>) => {
+                      // In `none` nothing is fenced from the agent: its cookies are not written where it reads.
+                      if (sandbox.mode === "none") return null;
                       const bytes =
                         typeof params.bytes === "string"
                           ? Buffer.from(params.bytes, "base64")
@@ -753,6 +760,7 @@ async function connectProcess(
                       return null;
                     },
                     "host.sidecar.state.load": async () => {
+                      if (sandbox.mode === "none") return null;
                       const bytes = await readSidecarState({
                         base: input.base,
                         project,

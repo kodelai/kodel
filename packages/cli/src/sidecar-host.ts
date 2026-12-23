@@ -62,7 +62,8 @@ export function spawnSidecarHost(
       "--key",
       start.key,
     ],
-    { detached: true, stdio: ["ignore", log, log], env, cwd: start.workspace },
+    // Its own folder, never the agent's working copy: a runtime may read its settings from where it starts.
+    { detached: true, stdio: ["ignore", log, log], env, cwd: dir },
   );
   child.unref();
   if (typeof log === "number") closeSync(log);
@@ -84,8 +85,9 @@ export async function serveSidecarHost(
   build: string,
   log: (line: string) => void,
 ): Promise<void> {
-  const { connectorPlace, readSidecarHost, Screen, SidecarHostServer, sidecarHostKey } =
-    await import("@kodel-ai/local");
+  const { connectorPlace, Screen, SidecarHostServer, sidecarHostKey } = await import(
+    "@kodel-ai/local"
+  );
   const { SIDECAR_LIFETIME_DEFAULT, SIDECAR_LIFETIME_LIMITS } = await import(
     "@kodel-ai/pipeline-core/plugins"
   );
@@ -119,16 +121,6 @@ export async function serveSidecarHost(
   if (sidecarHostKey(place.project, workspace, start.connector) !== start.key) {
     throw new Error("the host's key does not name this workspace and connector");
   }
-  // Another host of the key runs: this one goes.
-  const running = await readSidecarHost(place.base, start.key);
-  if (running !== undefined) {
-    try {
-      process.kill(running.pid, 0);
-      if (running.pid !== process.pid) return;
-    } catch {
-      // a host that died: this one takes its place
-    }
-  }
   const lifetime = lifetimeOf({
     fallback: SIDECAR_LIFETIME_DEFAULT,
     limits: SIDECAR_LIFETIME_LIMITS,
@@ -149,7 +141,8 @@ export async function serveSidecarHost(
         signal: AbortSignal.timeout(60_000),
       }),
   });
-  await server.start();
+  // Another host of the key serves it: this one goes.
+  if (!(await server.start())) return;
   const stop = () => void server?.stop("the host was told to stop");
   process.once("SIGTERM", stop);
   process.once("SIGINT", stop);

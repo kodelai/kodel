@@ -167,8 +167,10 @@ export class Sidecar implements SidecarLike {
   private readonly onScreen = new Map<AbortController, string>();
 
   private cancelScreenCalls(owner?: string): void {
+    // In a workspace's browser the person took one page: only its session's calls touch it (a free page: none's).
+    if (this.o.shared === true && owner === undefined) return;
     for (const [c, session] of this.onScreen) {
-      if (this.o.shared === true && owner !== undefined && session !== owner) continue;
+      if (this.o.shared === true && session !== owner) continue;
       c.abort(new KodelError("SCREEN_HELD_BY_PERSON", "taken"));
     }
   }
