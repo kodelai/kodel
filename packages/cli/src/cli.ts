@@ -1346,10 +1346,13 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     const raw = environment.KODEL_SIDECAR_SESSION;
     if (raw === undefined || raw === "") return undefined;
     try {
-      const parsed = JSON.parse(raw) as { session?: unknown; workspace?: unknown };
+      const parsed = JSON.parse(raw) as { session?: unknown; name?: unknown; workspace?: unknown };
       if (typeof parsed.session !== "string" || typeof parsed.workspace !== "string")
         return undefined;
-      return { session: parsed.session, workspace: parsed.workspace, inRun };
+      // By its name where the holder gave it: the window tells a run's session from one started by hand by it.
+      const session =
+        typeof parsed.name === "string" && parsed.name !== "" ? parsed.name : parsed.session;
+      return { session, workspace: parsed.workspace, inRun };
     } catch {
       return undefined;
     }

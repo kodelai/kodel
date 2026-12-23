@@ -180,6 +180,19 @@ export const MCP_TOKEN_ENV = "KODEL_MCP_TOKEN";
 /** The variable the worker's server finds its session and working copy in: where the plugins' sidecars run. */
 export const SIDECAR_SESSION_ENV = "KODEL_SIDECAR_SESSION";
 
+/** The name of the session whose record is in `dir` (`kx-<wid>`, `kw-<run>`), if it can be read. */
+function sessionNameOf(dir: string): string | undefined {
+  try {
+    const name = (JSON.parse(readFileSync(join(dir, "session.json"), "utf8")) as { name?: unknown })
+      .name;
+    return typeof name === "string" && /^[a-z]{2}-[A-Za-z0-9_-]{1,64}$/.test(name)
+      ? name
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Starts the HTTP endpoint of the worker's MCP server (the CLI's `startMcpBridge`). */
 export type McpBridgeStarter = (input: {
   argv: string[];
@@ -1698,6 +1711,8 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
             // The session and its working copy, where the plugins' sidecars run beside the engine.
             [SIDECAR_SESSION_ENV]: JSON.stringify({
               session: basename(input.dir),
+              // Its name (`kx-<wid>`, `kw-<run>`): a workspace's browser marks each page with the session it is.
+              ...(sessionNameOf(input.dir) === undefined ? {} : { name: sessionNameOf(input.dir) }),
               workspace: area,
             }),
             ...sdk.mcp.env,
