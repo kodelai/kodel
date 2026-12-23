@@ -189,6 +189,11 @@ export type McpBridgeStarter = (input: {
   connect: string;
   /** What the server's screens send, out of what the engine sees. */
   onScreen?: (params: unknown) => void;
+  /**
+   * Another server carries the screens now (the first started, or the one before it stopped): it knows none of the
+   * windows that watch, so they are told to it again.
+   */
+  onScreenServer?: () => void;
 }) => Promise<{
   url: string;
   token: string;
@@ -487,8 +492,8 @@ interface SdkClient {
   native: boolean;
   /** Its name to the screens (`viewer`). */
   vid: string;
-  /** The screens it watches, by plugin. */
-  screens: Set<string>;
+  /** The screens it watches, by plugin, with the profile it asked for. */
+  screens: Map<string, "full" | "preview" | "status">;
   cancelHello: () => void;
   decoder: ReturnType<typeof createFrameDecoder>;
 }
@@ -567,7 +572,7 @@ export class SdkServer {
       state: "new",
       native: false,
       vid: `v${++this.viewers}`,
-      screens: new Set(),
+      screens: new Map(),
       cancelHello: () => {},
       decoder: createFrameDecoder(),
     };
@@ -619,12 +624,26 @@ export class SdkServer {
       return;
     }
     for (const client of [...this.clients]) {
-      if (client.state !== "ready" || !client.screens.has(plugin)) continue;
+      const profile = client.screens.get(plugin);
+      if (client.state !== "ready" || profile === undefined) continue;
       if (to !== undefined && client.vid !== to) continue;
+      // A status line shows no picture: it is sent none.
+      if (msg.t === "frame" && profile === "status") continue;
       // A frame a slow client cannot take is skipped, never queued: the next one shows the screen as it is.
       if (msg.t === "frame" && client.stream.pending() > SCREEN_LAG_BYTES) continue;
       this.deliver(client, frame);
     }
+  }
+
+  /** What every window watches now: told again to a server that starts carrying the screens. */
+  screenWatches(): { plugin: string; viewer: string; msg: ScreenIn }[] {
+    const out: { plugin: string; viewer: string; msg: ScreenIn }[] = [];
+    for (const client of this.clients) {
+      if (client.state !== "ready") continue;
+      for (const [plugin, profile] of client.screens)
+        out.push({ plugin, viewer: client.vid, msg: { t: "watch", profile } });
+    }
+    return out;
   }
 
   end(bye: ByeMessage): void {
@@ -748,9 +767,10 @@ export class SdkServer {
         }
         if (screen.msg.t === "watch") {
           if (screen.msg.profile === "off") client.screens.delete(screen.plugin);
-          else if (!client.screens.has(screen.plugin)) {
-            if (client.screens.size >= SDK_MAX_SCREENS) return;
-            client.screens.add(screen.plugin);
+          else {
+            if (!client.screens.has(screen.plugin) && client.screens.size >= SDK_MAX_SCREENS)
+              return;
+            client.screens.set(screen.plugin, screen.msg.profile);
           }
         } else if (!client.screens.has(screen.plugin)) {
           // Only a window that watches a screen acts on it.
@@ -789,7 +809,7 @@ export class SdkServer {
     if (client.state === "gone") return;
     client.state = "gone";
     // The screens it watched lose a viewer.
-    for (const plugin of client.screens) {
+    for (const plugin of client.screens.keys()) {
       this.options.screenIn?.(plugin, client.vid, { t: "watch", profile: "off" });
     }
     client.screens.clear();
@@ -1657,6 +1677,10 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       try {
         const endpoint = (sandbox ?? noneSandbox).endpoint(area);
         bridge = await parts.mcpBridge({
+          // A window opened before the session's server started watched nothing there: its watch is told again.
+          onScreenServer: () => {
+            for (const w of server.screenWatches()) bridge?.screenSend?.(w);
+          },
           onScreen: (params) => {
             const p = params as { plugin?: unknown; msg?: unknown; to?: unknown } | undefined;
             if (typeof p?.plugin !== "string" || typeof p.msg !== "object" || p.msg === null)

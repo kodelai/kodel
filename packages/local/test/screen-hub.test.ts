@@ -138,4 +138,21 @@ describe("browser the screen of a sidecar", () => {
     expect(r.screen.driver).toBe("agent");
     expect(r.records.at(-1)).toBe("left:");
   });
+
+  test("browser_a_status_line_keeps_the_persons_lease_and_gets_no_picture", () => {
+    const r = rig();
+    r.screen.fromWindow("line", { t: "watch", profile: "status" });
+    r.screen.fromWindow("pane", { t: "watch", profile: "full" });
+    r.frame(1);
+    r.screen.fromWindow("pane", { t: "take" });
+    // The browser's panel is hidden or closed: the window beside the session still shows, so the person still drives.
+    r.screen.fromWindow("pane", { t: "watch", profile: "off" });
+    expect(r.screen.driver).toBe("person");
+    // Its panel opened again gets the picture; the status line never does.
+    r.screen.fromWindow("pane2", { t: "watch", profile: "full" });
+    expect(r.out.filter((o) => o.to === "line").map((o) => o.msg.t)).toEqual(["state"]);
+    r.screen.fromWindow("pane2", { t: "watch", profile: "off" });
+    r.screen.fromWindow("line", { t: "watch", profile: "off" });
+    expect(r.screen.driver).toBe("agent");
+  });
 });

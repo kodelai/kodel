@@ -997,24 +997,29 @@ plugin's own code still imports only its files.
 
 A sidecar with the permission `screen` (consent: "Shows a screen in the window and sees your input in it; it does not
 tell the agent whether anyone watches") gets `host.screen`, and its manifest places it in the window with `builtin:
-"live_screen"` in `run_sections`. The window shows it beside the run's agent (the run's panel) and in a session a person
-started by hand.
+"live_screen"` in `run_sections`. The window shows it as a browser in a panel of its own, right of the centre: the
+pages as tabs (a new one, closing one: the last stays), back, forward, reload and the address, and a menu (Remember sign-in,
+Full window, Reconnect). Beside a running session or run, at the end of the line that says where it works, a short status
+line says who drives and what the agent does or asks, and a press on it opens the panel; the run's panel has the same line
+while the run goes. A view opened from the centre never takes the browser's panel.
 
 - **Frames only while someone watches.** The window opens a WebSocket of the node
   (`/runs/<id>/agent/screen/<plugin>`, `/workers/<wid>/screen/<plugin>`, `docs/web.md`), which goes to the session's
   holder, then to the worker's server, which keeps the screen, then to the sidecar. `screen.on("cast", c)` says what to
   send (`null`: nobody watches); `screen.frame({ jpeg: host.blob(bytes), w, h })` sends one, and `screen.on("frame.ack")`
   says the window showed it: a source that waits for it sends no faster than the link carries. Nothing of a frame is
-  written anywhere.
+  written anywhere. A status line watches with the profile `status`: it is told the screen's state and sent no frame, and
+  asks for no cast. A window that watched before the session's server started is told to the server once it starts.
 - **The pages and what the agent does.** `screen.pages(list, active)`, `screen.dialog(...)` and `screen.busy(text)` say
   what the window shows beside the picture ("Agent: navigate http://…"). The window's text is redacted; a frame cannot be.
 - **One driver.** The person takes the screen (Take control) and gives it back (Give back, with a note). Kept in the
   memory of the session's server only. When they take it, the sidecar is told first (`screen.on("lease", "person")`: stop
   what records the screen), then the calls of tools that touch the screen (`screen`, true by default) are cancelled and new
   ones refused with `SCREEN_HELD_BY_PERSON`: the agent goes on with other work. A tool with `screen: false` passes. The
-  person's input (`screen.on("input")`: clicks, the wheel, keys, text as text, an address, a page) reaches the sidecar only
-  while they drive, and nothing keeps it; `ctx.attach` is refused meanwhile. Without their input for 15 minutes the
-  screen goes back to the agent. The journal of calls keeps who took it and when it went back, with the hosts that were
+  person's input (`screen.on("input")`: clicks, the wheel, keys, text as text, an address, a page, back, forward and
+  reload, a new page and closing one) reaches the sidecar only while they drive, and nothing keeps it; `ctx.attach` is
+  refused meanwhile. Without their input for 15 minutes the screen goes back to the agent, and at once when no window of
+  theirs watches it any more (neither its panel nor a status line). The journal of calls keeps who took it and when it went back, with the hosts that were
   open (no path, no query).
 - **The agent asks for it.** `ctx.screen.handoff({ reason })` in a tool: in a run the step waits for the person as on a
   question (`pipeline_ask`), the window shows the request on the screen, and giving the screen back answers it with the

@@ -38,8 +38,11 @@ export const SCREEN_LIMITS = {
   ack_ms: 1_000,
 } as const;
 
-/** How a viewer is shown frames: the whole screen, or a small preview. */
-export type ScreenProfile = "full" | "preview";
+/**
+ * How a viewer is shown the screen: the whole screen, a small preview, or its state only, with no frame (a status line
+ * beside a session: who drives, what the agent does, its request).
+ */
+export type ScreenProfile = "full" | "preview" | "status";
 
 /** What the source is asked to send, for the viewers there are (`null`: nobody watches). */
 export interface ScreenCast {
@@ -49,14 +52,14 @@ export interface ScreenCast {
 }
 
 /** A profile's frames: JPEG quality and width; a preview at most 2 a second. */
-export const SCREEN_PROFILES: Record<ScreenProfile, ScreenCast> = {
+export const SCREEN_PROFILES: Record<Exclude<ScreenProfile, "status">, ScreenCast> = {
   full: { quality: 60, max_width: 1280 },
   preview: { quality: 40, max_width: 320, max_fps: 2 },
 };
 
 /** What the source sends for a set of viewers: the largest any of them asks, a rate limit only when all preview. */
 export function castFor(profiles: readonly ScreenProfile[]): ScreenCast | null {
-  if (profiles.length === 0) return null;
+  if (!profiles.some((p) => p !== "status")) return null;
   if (profiles.includes("full")) return { ...SCREEN_PROFILES.full };
   return { ...SCREEN_PROFILES.preview };
 }
@@ -100,13 +103,30 @@ export const screenInputSchema = z.discriminatedUnion("kind", [
     })
     .strict(),
   z.object({ kind: z.literal("page"), id: z.string().min(1).max(64) }).strict(),
+  /** The active page's history: back, forward, or load it again. */
+  z.object({ kind: z.literal("history"), go: z.enum(["back", "forward", "reload"]) }).strict(),
+  /** A new page, empty or at an address, which becomes the active one. */
+  z
+    .object({
+      kind: z.literal("new_page"),
+      url: z
+        .string()
+        .max(SCREEN_LIMITS.url)
+        .regex(/^https?:\/\//i, "only an http or https address")
+        .optional(),
+    })
+    .strict(),
+  /** Closes a page; the last one stays. */
+  z.object({ kind: z.literal("close_page"), id: z.string().min(1).max(64) }).strict(),
 ]);
 export type ScreenInputMessage = z.infer<typeof screenInputSchema>;
 
 /** A message from a window. */
 export const screenInSchema = z.discriminatedUnion("t", [
   /** Watch the screen (or change how): `off` stops. */
-  z.object({ t: z.literal("watch"), profile: z.enum(["full", "preview", "off"]) }).strict(),
+  z
+    .object({ t: z.literal("watch"), profile: z.enum(["full", "preview", "status", "off"]) })
+    .strict(),
   /** The window showed this frame. */
   z.object({ t: z.literal("ack"), seq: z.number().int().min(0) }).strict(),
   z.object({ t: z.literal("input"), e: screenInputSchema }).strict(),

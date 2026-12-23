@@ -170,14 +170,15 @@ export class Screen {
           for (const f of [...this.frames.values()]) {
             if (f.waiting.delete(viewer) && f.waiting.size === 0) this.acked(f.seq);
           }
-          // The person's last window went: the screen goes back to the agent rather than wait for the idle time.
-          if (this.holder === "person" && !this.watched()) this.give("left");
+          // The person's last window went: the screen goes back to the agent rather than wait for the idle time. A
+          // status line beside the session still counts: the browser's panel may be hidden or closed and opened again.
+          if (this.holder === "person" && this.viewers.size === 0) this.give("left");
         } else {
           const first = !this.viewers.has(viewer);
           this.viewers.set(viewer, msg.profile);
           if (first) {
             this.send(this.state(), viewer);
-            if (this.last !== undefined) this.send(this.last, viewer);
+            if (this.last !== undefined && msg.profile !== "status") this.send(this.last, viewer);
           }
         }
         this.recast();

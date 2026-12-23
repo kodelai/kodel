@@ -42,6 +42,8 @@ export interface BridgeStart {
   connect: string;
   /** What the server's screens send (`SCREEN_OUT_METHOD`): taken out of what the engine sees, given to the holder. */
   onScreen?: (params: unknown) => void;
+  /** Another server carries the screens now: the holder tells it what the windows watch. */
+  onScreenServer?: () => void;
 }
 
 export interface McpBridge {
@@ -133,11 +135,25 @@ export async function startMcpBridge(input: BridgeStart): Promise<McpBridge> {
 
   /** The server that carries the screens: the oldest pair that is open (a map keeps the order things went in). */
   const screenServer = (): StdioClientTransport | undefined => pairs.values().next().value?.server;
+  let carrier: StdioClientTransport | undefined;
+  /** Tells the holder when the server that carries the screens changed. */
+  const carried = () => {
+    const now = screenServer();
+    if (now === carrier) return;
+    carrier = now;
+    if (now === undefined) return;
+    try {
+      input.onScreenServer?.();
+    } catch {
+      // The holder's own fault.
+    }
+  };
 
   const close = async (id: string): Promise<void> => {
     const pair = pairs.get(id);
     if (pair === undefined) return;
     pairs.delete(id);
+    carried();
     await stopServer(pair.server.pid);
     await Promise.allSettled([pair.http.close(), pair.server.close()]);
   };
@@ -239,6 +255,7 @@ export async function startMcpBridge(input: BridgeStart): Promise<McpBridge> {
       if (oldest === undefined) break;
       await close(oldest);
     }
+    carried();
   };
 
   const httpServer: Server = createServer((req, res) => {

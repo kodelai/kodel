@@ -9,8 +9,7 @@
 import type { NodeClient, RunPluginView } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
-import { LiveScreen } from "./live-screen";
-import { screenPath } from "./live-screen-model";
+import { ScreenStatus } from "./live-screen";
 import { type PullRequestRow, prChips, type SectionView, sectionOf } from "./run-views-model";
 import { RunViewsFeed, runViewsFeed, type ViewsState } from "./run-views-store";
 
@@ -75,12 +74,8 @@ export function RunPluginSections(props: {
 export function RunPanelViews(props: {
   views: RunPluginView[] | undefined;
   error?: string;
-  /** The run, for the screens of its agent (`live_screen`), and what giving the screen back answers. */
-  screen?: {
-    project: string;
-    runId: string;
-    onGiveBack?: (note: string, asked: string | null) => Promise<void>;
-  };
+  /** The run, for the status of the screens of its agent (`live_screen`); the screen itself opens in a panel. */
+  screen?: { project: string; runId: string };
 }) {
   const { error, screen } = props;
   const all = props.views;
@@ -96,10 +91,12 @@ export function RunPanelViews(props: {
             data-view={`${v.plugin}:${v.id}`}
           >
             <h3 title={v.plugin}>{v.title}</h3>
-            <LiveScreen
-              path={screenPath({ project: screen.project, run: screen.runId }, v.plugin)}
-              title={v.title}
-              {...(screen.onGiveBack === undefined ? {} : { onGiveBack: screen.onGiveBack })}
+            <ScreenStatus
+              screen={{
+                where: { project: screen.project, run: screen.runId },
+                plugin: v.plugin,
+                title: v.title,
+              }}
             />
           </section>
         ));

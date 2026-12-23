@@ -302,6 +302,46 @@ describe25("the bundled browser plugin", () => {
         e: { kind: "navigate", url: `${url}#by-person` },
       });
       await new Promise((r) => setTimeout(r, 500));
+      // The toolbar: a new page, back to the first, history, and closing the new one.
+      const pagesNow = () =>
+        [...seen].reverse().find((m) => m.t === "pages") as
+          | { list: { id: string; url?: string }[]; active: string }
+          | undefined;
+      screenHub.fromWindow("browser", "w1", {
+        t: "input",
+        e: { kind: "new_page", url: `${url}#second` },
+      });
+      expect(await until(() => (pagesNow()?.list.length ?? 0) === 2)).toBe(true);
+      const second = pagesNow();
+      expect(second?.list.find((p) => p.id === second.active)?.url).toContain("#second");
+      screenHub.fromWindow("browser", "w1", {
+        t: "input",
+        e: { kind: "navigate", url: `${url}#third` },
+      });
+      expect(
+        await until(() => pagesNow()?.list.some((p) => p.url?.includes("#third")) ?? false),
+      ).toBe(true);
+      screenHub.fromWindow("browser", "w1", { t: "input", e: { kind: "history", go: "back" } });
+      expect(
+        await until(
+          () =>
+            pagesNow()
+              ?.list.find((p) => p.id === pagesNow()?.active)
+              ?.url?.endsWith("#second") ?? false,
+        ),
+      ).toBe(true);
+      screenHub.fromWindow("browser", "w1", {
+        t: "input",
+        e: { kind: "close_page", id: second?.active ?? "" },
+      });
+      expect(await until(() => (pagesNow()?.list.length ?? 0) === 1)).toBe(true);
+      // The last page stays.
+      screenHub.fromWindow("browser", "w1", {
+        t: "input",
+        e: { kind: "close_page", id: pagesNow()?.active ?? "" },
+      });
+      await new Promise((r) => setTimeout(r, 500));
+      expect(pagesNow()?.list.length).toBe(1);
       screenHub.fromWindow("browser", "w1", { t: "give", note: "done" });
       const state = text(await c.callTool("state", {}, call));
       expect(state).toContain("You use the browser");

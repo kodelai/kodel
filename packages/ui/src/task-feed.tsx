@@ -66,6 +66,7 @@ import { PluginHeader, PluginStepFeed } from "./plugin-step-feed";
 const RERUN_POLL_MS = 1500;
 
 import { CheckTitles, checkTitlesOf } from "./check-titles";
+import { ScreenStatus } from "./live-screen";
 import { PipelineChangePin } from "./pipeline-change";
 import { PLAIN_TEXT } from "./prompt";
 import { PromptBox } from "./prompt-box";
@@ -2495,39 +2496,7 @@ export function RunPanel(props: {
       <RunPanelViews
         views={pv.views}
         {...(pv.error === undefined ? {} : { error: pv.error })}
-        screen={{
-          project,
-          runId,
-          // The agent asked for the screen and waits on a question: the person's note answers it.
-          onGiveBack: async (note, asked) => {
-            if (!here) return;
-            const question = questionOfRun(session);
-            // Only the question the agent's request opened (its message names the reason) is answered with the note.
-            if (
-              asked === null ||
-              question === undefined ||
-              !(question.message ?? "").includes(asked)
-            ) {
-              if (note !== "")
-                await api.agentSend(runId, `The person gave the browser back: ${note}`, project);
-              return;
-            }
-            const { flow, result } = await api.checkAnswer(
-              runId,
-              {
-                node: question.node,
-                question: question.id,
-                reply: note === "" ? "Done: the screen is yours again." : note,
-                answers: [],
-              },
-              project,
-            );
-            if (!result.ok) throw new Error(result.message);
-            const outcome = await api.answer(runId, flow, project);
-            if (!outcome.ok) throw new Error(outcome.message);
-            reload();
-          },
-        }}
+        {...(live ? { screen: { project, runId } } : {})}
       />
       <RunSections project={project} runId={runId} />
       <section class="tf-sec">
@@ -3033,7 +3002,28 @@ export function TaskFeedScreen(props: {
     </header>
   );
   // Under the header: where the run works (RWSP), a press opens its Workspace window.
-  const where = <WhereLine project={props.project} ws={runWorkspace(runId)} />;
+  const where = (
+    <WhereLine
+      project={props.project}
+      ws={runWorkspace(runId)}
+      aside={
+        live
+          ? (pv.views ?? [])
+              .filter((v) => v.block === "live_screen")
+              .map((v) => (
+                <ScreenStatus
+                  key={v.plugin}
+                  screen={{
+                    where: { project: props.project, run: runId },
+                    plugin: v.plugin,
+                    title: v.title,
+                  }}
+                />
+              ))
+          : null
+      }
+    />
+  );
 
   if (!run) {
     return (

@@ -20,6 +20,7 @@ import {
   InstalledPluginPanel,
   type InstalledWindowDetail,
 } from "./installed";
+import { SCREEN_WINDOW_EVENT, type ScreenWindowDetail, screenRefOf } from "./live-screen-model";
 import type { NodeData } from "./node-data";
 import type { NodeMenu } from "./node-menu";
 import { NodeSwitchTop } from "./node-switch-top";
@@ -59,6 +60,7 @@ import { PLUGIN_WINDOW_EVENT, PluginPanel, type PluginWindowDetail } from "./plu
 import { isServed, isWaiting } from "./projects";
 import { ReadinessScreen } from "./readiness";
 import { nameOf, RunScreen, StepScreen } from "./run";
+import { ScreenWindow } from "./screen-window";
 import { SessionPlace } from "./session-place";
 import { ProjectSettingsScreen } from "./settings";
 import { projectSection } from "./settings-menu";
@@ -826,6 +828,7 @@ const KIND_WORDS: Record<WinRef["kind"], string> = {
   "pipeline-change": "Pipeline change",
   "installed-plugin": "Plugin",
   "plugin-panel": "Plugin",
+  screen: "Browser",
 };
 
 /** The words of what a panel shows: for its tab, the switcher and the ‹ back. */
@@ -881,6 +884,16 @@ function refWords(data: NodeData, ref: WinRef): RefWords {
       return { kind, title: "Pipeline change", tip: `The change of the pipeline of run ${ref.id}` };
     case "installed-plugin":
       return { kind, title: ref.id, tip: `The plugin ${ref.id} installed on this node` };
+    case "screen": {
+      const sc = screenRefOf(ref.id, project);
+      if (sc === undefined) return { kind, title: ref.id, tip: ref.id };
+      const whose = "run" in sc.where ? sc.where.run : `session ${sc.where.worker}`;
+      return {
+        kind: sc.title,
+        title: whose,
+        tip: `The ${sc.title.toLowerCase()} of the agent of ${"run" in sc.where ? "run " : ""}${whose}`,
+      };
+    }
     case "plugin-panel": {
       const p = panelRefOf(ref.id);
       return {
@@ -936,6 +949,12 @@ function PanelBody(props: {
       <ProjectPipelineChange runId={at.id} project={project} data={data} />
     ) : at.kind === "installed-plugin" ? (
       <InstalledPluginPanel key={at.id} id={at.id} />
+    ) : at.kind === "screen" && screenRefOf(at.id, project) !== undefined ? (
+      <ScreenWindow
+        key={at.id}
+        screen={screenRefOf(at.id, project) as NonNullable<ReturnType<typeof screenRefOf>>}
+        data={data}
+      />
     ) : at.kind === "plugin-panel" && panelRefOf(at.id) !== undefined ? (
       <PluginPanelView
         key={at.id}
@@ -962,7 +981,11 @@ function PanelBody(props: {
   return (
     <>
       {head}
-      <div class={`ws-wbody${wfile ? " ws-wfile-body" : ""}`}>{body}</div>
+      <div
+        class={`ws-wbody${wfile ? " ws-wfile-body" : ""}${at.kind === "screen" ? " ws-screen-body" : ""}`}
+      >
+        {body}
+      </div>
     </>
   );
 }
@@ -1251,6 +1274,17 @@ export function Workspace(props: {
     };
     window.addEventListener(WORKSPACE_WINDOW_EVENT, onWorkspace);
     return () => window.removeEventListener(WORKSPACE_WINDOW_EVENT, onWorkspace);
+  }, []);
+
+  // The browser beside an agent opens in a panel, by where its status line was pressed.
+  useEffect(() => {
+    const onScreen = (e: Event) => {
+      const d = (e as CustomEvent<ScreenWindowDetail>).detail;
+      if (!d) return;
+      openRef({ kind: "screen", id: d.id, project: d.project });
+    };
+    window.addEventListener(SCREEN_WINDOW_EVENT, onScreen);
+    return () => window.removeEventListener(SCREEN_WINDOW_EVENT, onScreen);
   }, []);
 
   // A plugin opens in a panel, by where it was clicked (its screen, part 9 of the plugin api).

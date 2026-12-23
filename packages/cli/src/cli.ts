@@ -1427,7 +1427,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 if (on.step === undefined)
                   throw new Error("a handoff is made on a step of the run");
                 const message = validateMessage(
-                  `The agent asks you to use the ${request.plugin} screen: ${request.reason}\n\nOpen the run's ${request.plugin} section, take control, and give it back with a note when you are done; the note answers this.`,
+                  `The agent asks you to use the ${request.plugin} screen: ${request.reason}\n\nPress ${request.plugin} in the run's line to open it beside the run, take control, and give it back with a note when you are done; the note answers this.`,
                 );
                 const decision = await local.ask({
                   node: on.step,

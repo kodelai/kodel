@@ -152,3 +152,70 @@ export function screenPath(
       : ["v1", "projects", where.project, "workers", where.worker, "screen", plugin];
   return `/${parts.map(encodeURIComponent).join("/")}`;
 }
+
+/** Whose screen: a run's agent, or a session started by hand. */
+export type ScreenWhere = { project: string; run: string } | { project: string; worker: string };
+
+/** A screen's panel (`kind: "screen"` of the panels): whose it is, the plugin, the title it is shown with. */
+export interface ScreenRef {
+  where: ScreenWhere;
+  plugin: string;
+  title: string;
+}
+
+const SCREEN_SEP = "\u001f";
+
+/** The id of a screen's panel: one screen is one panel. */
+export function screenWinId(r: ScreenRef): string {
+  const [kind, id] = "run" in r.where ? ["run", r.where.run] : ["worker", r.where.worker];
+  return [kind, id, r.plugin, r.title].join(SCREEN_SEP);
+}
+
+/** The screen a panel's id names, in its project; none for an id that is not one. */
+export function screenRefOf(id: string, project: string): ScreenRef | undefined {
+  const [kind, of, plugin, title, ...rest] = id.split(SCREEN_SEP);
+  if (!of || !plugin || title === undefined || rest.length > 0) return undefined;
+  if (kind === "run") return { where: { project, run: of }, plugin, title };
+  if (kind === "worker") return { where: { project, worker: of }, plugin, title };
+  return undefined;
+}
+
+/** Opens a screen's panel, or shows the one open (`workspace.tsx` listens). */
+export const SCREEN_WINDOW_EVENT = "kodel:screen-window";
+export interface ScreenWindowDetail {
+  project: string;
+  id: string;
+}
+
+export function openScreenWindow(r: ScreenRef): void {
+  window.dispatchEvent(
+    new CustomEvent<ScreenWindowDetail>(SCREEN_WINDOW_EVENT, {
+      detail: { project: r.where.project, id: screenWinId(r) },
+    }),
+  );
+}
+
+/** The words of a screen's status line: who drives and what happens now. */
+export function screenStatusWords(
+  v: ScreenView,
+  conn: "connecting" | "open" | "closed",
+): { word: string; tone: "off" | "on" | "you" | "ask"; detail?: string } {
+  if (conn !== "open") return { word: conn === "closed" ? "Off" : "Connecting", tone: "off" };
+  if (v.holder === "person") return { word: "You drive", tone: "you" };
+  if (v.handoff !== null) return { word: "Needs you", tone: "ask", detail: v.handoff };
+  if (v.busy !== null) return { word: "Agent", tone: "on", detail: v.busy };
+  const page = v.pages.find((p) => p.id === v.active);
+  const host = page?.url === undefined ? undefined : hostOf(page.url);
+  return host === undefined
+    ? { word: "Idle", tone: "on" }
+    : { word: "Idle", tone: "on", detail: host };
+}
+
+function hostOf(url: string): string | undefined {
+  try {
+    const u = new URL(url);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.host : undefined;
+  } catch {
+    return undefined;
+  }
+}

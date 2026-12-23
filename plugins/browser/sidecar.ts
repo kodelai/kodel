@@ -53,6 +53,10 @@ interface Page {
   isClosed(): boolean;
   bringToFront(): Promise<void>;
   goto(url: string): Promise<unknown>;
+  goBack(): Promise<unknown>;
+  goForward(): Promise<unknown>;
+  reload(): Promise<unknown>;
+  close(): Promise<void>;
   viewportSize(): { width: number; height: number } | null;
   mouse: {
     click(x: number, y: number, o: Json): Promise<void>;
@@ -70,6 +74,7 @@ interface BrowserContext {
   close(): Promise<void>;
   on(event: "page", fn: (page: Page) => void): void;
   pages(): Page[];
+  newPage(): Promise<Page>;
   newCDPSession(page: Page): Promise<CdpSession>;
   route(url: string, fn: (route: Route) => unknown): Promise<void>;
   storageState(): Promise<{ cookies: Json[]; origins: { origin: string }[] }>;
@@ -511,6 +516,35 @@ export default {
           if (found === undefined) return;
           active = found;
           await found.bringToFront().catch(() => undefined);
+          await tellPages();
+          await recast();
+          return;
+        }
+        case "history": {
+          if (e.go === "back") await page.goBack().catch(() => undefined);
+          else if (e.go === "forward") await page.goForward().catch(() => undefined);
+          else await page.reload().catch(() => undefined);
+          return;
+        }
+        case "new_page": {
+          const current = await step?.catch(() => undefined);
+          if (current === undefined) return;
+          const fresh = await current.context.newPage().catch(() => undefined);
+          if (fresh === undefined) return;
+          active = fresh;
+          const url = typeof e.url === "string" ? e.url : "";
+          if (/^https?:\/\//i.test(url)) await fresh.goto(url).catch(() => undefined);
+          await tellPages();
+          await recast();
+          return;
+        }
+        case "close_page": {
+          const pages = await live();
+          const found = pages.find((p) => idOf(p) === e.id);
+          // The last page stays: the agent's browser keeps one to work in.
+          if (found === undefined || pages.length < 2) return;
+          if (active === found) active = pages.find((p) => p !== found);
+          await found.close().catch(() => undefined);
           await tellPages();
           await recast();
           return;

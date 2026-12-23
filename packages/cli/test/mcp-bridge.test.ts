@@ -37,6 +37,7 @@ afterEach(async () => {
 });
 
 let screens: unknown[] = [];
+let carriers = 0;
 const start = async () => {
   const dir = mkdtempSync(join(tmpdir(), "m4ca-bridge-"));
   const script = join(__dirname, `.fake-mcp-${process.pid}.ts`);
@@ -49,6 +50,9 @@ const start = async () => {
     listen: "127.0.0.1",
     connect: "127.0.0.1",
     onScreen: (params) => screens.push(params),
+    onScreenServer: () => {
+      carriers += 1;
+    },
   });
   bridges.push(bridge);
   return bridge;
@@ -184,6 +188,23 @@ describe("TASK-M4CA worker MCP bridge", () => {
     expect(JSON.parse(await said(first, "heard"))).toEqual(["notifications/kodel/screen-in"]);
     expect(JSON.parse(await said(second, "heard"))).toEqual([]);
     await first.close();
+    await second.close();
+  }, 30_000);
+
+  test("browser_the_holder_hears_when_a_server_starts_carrying_the_screens", async () => {
+    carriers = 0;
+    const bridge = await start();
+    expect(carriers).toBe(0);
+    const first = await connect(bridge);
+    // The first server: the windows that watched before it started are told to it again.
+    expect(carriers).toBe(1);
+    const second = await connect(bridge);
+    expect(carriers).toBe(1);
+    // The one that carried them stops: the next carries them, and it is told what the windows watch.
+    await (first.transport as StreamableHTTPClientTransport).terminateSession();
+    await first.close();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(carriers).toBe(2);
     await second.close();
   }, 30_000);
 });

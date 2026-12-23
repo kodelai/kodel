@@ -81,9 +81,26 @@ function NodeName(props: { place: WorkspacePlace }) {
 }
 
 /** The line under a feed's header: where its working copy is. Nothing while it is read or where the node has none. */
-export function WhereLine(props: { project: string; ws: string; open?: boolean }) {
+export function WhereLine(props: {
+  project: string;
+  ws: string;
+  open?: boolean;
+  /** What else works beside it (the browser's status line), at the end of the line. */
+  aside?: ComponentChildren;
+}) {
   const state = useWorkspacePlace(props.project, props.ws);
-  if (state === undefined) return null;
+  const aside =
+    props.aside === undefined || props.aside === null || props.aside === false ? null : (
+      <span class="wh-aside">{props.aside}</span>
+    );
+  if (state === undefined) {
+    return aside === null ? null : (
+      <div class="wh-line" id="wh-line" data-ws={props.ws}>
+        <span class="ws-sp" />
+        {aside}
+      </div>
+    );
+  }
   if ("gone" in state) {
     return (
       <div class="wh-line" id="wh-line" data-ws={props.ws} data-state="gone">
@@ -128,6 +145,7 @@ export function WhereLine(props: { project: string; ws: string; open?: boolean }
           </span>
         ) : null}
       </button>
+      {aside}
     </div>
   );
 }

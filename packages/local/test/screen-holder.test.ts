@@ -98,4 +98,41 @@ describe("browser the holder carries the screen", () => {
       msg: { t: "watch", profile: "off" },
     });
   });
+
+  test("browser_a_window_that_watched_before_the_server_is_told_to_it_again", () => {
+    const server = new SdkServer({
+      timers: new ManualTimers(),
+      welcome: () => ({ seq: 1, capabilities: new FakeEngineAdapter().capabilities }),
+      replay: () => [],
+      send: () => 0,
+      interrupt: () => {},
+      // No server carries the screens yet: what the window sends goes nowhere.
+      screenIn: () => {},
+    });
+    const pair = memoryPair();
+    server.accept(pair.holder);
+    const client = new Client(pair.client);
+    client.write(encodeSdkHello({ from: Number.MAX_SAFE_INTEGER }));
+    client.write(encodeScreenIn("browser", { t: "watch", profile: "full" }));
+    client.write(encodeScreenIn("browser", { t: "watch", profile: "preview" }));
+    client.write(encodeScreenIn("slides", { t: "watch", profile: "full" }));
+    client.write(encodeScreenIn("slides", { t: "watch", profile: "off" }));
+    const watches = server.screenWatches();
+    expect(watches.map((w) => [w.plugin, w.msg])).toEqual([
+      ["browser", { t: "watch", profile: "preview" }],
+    ]);
+    // A status line is told the screen's state, never sent a picture.
+    const status = memoryPair();
+    server.accept(status.holder);
+    const line = new Client(status.client);
+    line.write(encodeSdkHello({ from: Number.MAX_SAFE_INTEGER }));
+    line.write(encodeScreenIn("browser", { t: "watch", profile: "status" }));
+    server.screenOut("browser", { t: "busy", text: "click Export" });
+    server.screenOut("browser", { t: "frame", seq: 1, w: 10, h: 10, jpeg: "AA==" });
+    expect(line.screen.map((m) => m?.msg.t)).toEqual(["busy"]);
+    expect(client.screen.map((m) => m?.msg.t)).toEqual(["busy", "frame"]);
+    pair.client.close();
+    status.client.close();
+    expect(server.screenWatches()).toEqual([]);
+  });
 });

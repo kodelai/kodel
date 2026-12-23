@@ -19,7 +19,7 @@ export const STACK_MAX = 2;
  * runs, the view panel the rest (a file, a step, a workspace). A panel opened with ⌘ is free: only what is opened
  * inside it goes there.
  */
-export type Role = "task" | "run" | "view" | "free";
+export type Role = "task" | "run" | "view" | "screen" | "free";
 
 export interface Tab {
   /** What was opened in the tab, the first at the root; the last is shown, and ‹ goes back one. */
@@ -54,7 +54,14 @@ export const sameRef = (a: WinRef, b: WinRef): boolean =>
   a.kind === b.kind && a.id === b.id && a.project === b.project;
 
 export const roleOf = (ref: WinRef): Role =>
-  ref.kind === "task" ? "task" : ref.kind === "run" ? "run" : "view";
+  ref.kind === "task"
+    ? "task"
+    : ref.kind === "run"
+      ? "run"
+      : // A browser keeps its panel: a file opened from the centre must not replace it while a person drives it.
+        ref.kind === "screen"
+        ? "screen"
+        : "view";
 
 export const panelsOf = (l: Layout): Panel[] => l.cols.flatMap((c) => c.panels);
 
