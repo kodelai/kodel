@@ -959,6 +959,46 @@ function screenEvent(method: string, params: unknown): void {
 
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
+/** The sign-ins a step begins with, by domain (base64 on the wire); none outside `onStepStart`. */
+function loginsOf(
+  wire: unknown,
+): Readonly<{ domains: readonly string[]; get(d: string): Promise<Uint8Array | null> }> {
+  const map: Record<string, string> =
+    wire !== null && typeof wire === "object" ? { ...(wire as Record<string, string>) } : {};
+  const domains = Object.freeze(Object.keys(map).filter((d) => typeof map[d] === "string"));
+  return Object.freeze({
+    domains,
+    get: async (d: string) => {
+      const v = map[String(d)];
+      return typeof v === "string" ? new Uint8Array(Buffer.from(v, "base64")) : null;
+    },
+  });
+}
+
+/** `screen.login.save { domain }`: the person keeps the sign-in of the active page; the sidecar answers its state. */
+async function callLoginSave(id: number, params: unknown): Promise<void> {
+  const fn = screenHandlers.get("login.save")?.[0];
+  if (!screenOn || fn === undefined) {
+    return failure(
+      id,
+      -32601,
+      new Error('this sidecar keeps no sign-in (screen.on("login.save"))'),
+    );
+  }
+  try {
+    const domain = String((params as { domain?: unknown } | undefined)?.domain ?? "");
+    const out = (await fn({ domain } as never)) as unknown;
+    if (!(out instanceof Uint8Array))
+      throw new PluginError("PLUGIN_INVALID", "login.save answers a Uint8Array");
+    const max = typeof limits.login_bytes === "number" ? limits.login_bytes : 1024 * 1024;
+    if (out.length > max)
+      throw new PluginError("PLUGIN_INVALID", `a sign-in is at most ${max} bytes`);
+    send({ id, result: { bytes: toBase64(out) } });
+  } catch (e) {
+    pluginFailure(id, e);
+  }
+}
+
 /**
  * The host a sidecar's `setup` gets: the tools of the plugin's (those it runs beside the agent), its place, and the
  * hooks of a step and of the session's end. No tracker, code host, check or step of its own: those run in the node.
@@ -1018,8 +1058,8 @@ async function callSidecar(id: number, method: string, params: unknown): Promise
           slug: String(given.slug ?? ""),
           attempt: Number(given.attempt ?? 0),
         }),
-        // Saved sign-ins come with a later stage of kodel: no step has one yet.
-        logins: Object.freeze({ get: async () => null }),
+        // The sign-ins the person kept for the project: only when a step begins.
+        logins: loginsOf(method === "sidecar.step.start" ? p.logins : undefined),
         attach: ctx.attach,
         facts: ctx.facts,
       });
@@ -1086,6 +1126,7 @@ async function callRefresh(id: number, params: unknown): Promise<void> {
 
 async function call(id: number, method: string, params: unknown): Promise<void> {
   if (!initialized) return failure(id, -32600, new Error("not initialized"));
+  if (method === "screen.login.save") return callLoginSave(id, params);
   if (method === "tools.call") return callTool(id, params);
   if (method === "checks.run") return callCheck(id, params);
   if (method.startsWith("steps.")) return callStepHook(id, method, params);

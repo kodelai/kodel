@@ -67,6 +67,8 @@ export class Screen {
   private hosts = new Set<string>();
   /** Called when the person takes the screen: the sidecar cancels its calls that touch it. */
   onTaken: (() => void) | undefined;
+  /** Keeps the sign-in of a domain for the project (the sidecar's state of it); absent: none is kept here. */
+  onLogin: ((domain: string) => Promise<void>) | undefined;
 
   constructor(
     readonly plugin: string,
@@ -196,9 +198,43 @@ export class Screen {
       case "take":
         this.take();
         return;
+      case "login":
+        void this.login(viewer);
+        return;
       case "give":
         this.give("given");
         return;
+    }
+  }
+
+  /** Whether a full viewer watches now: a watched host is opened only then (watch mode). */
+  watched(): boolean {
+    return [...this.viewers.values()].some((p) => p === "full");
+  }
+
+  /** The person keeps the sign-in of the active page's domain: only while they drive, never the agent's. */
+  private async login(viewer: string): Promise<void> {
+    const page = this.pages.find((p) => p.id === this.active);
+    const host = screenHostOf(page?.url)?.replace(/:\d+$/, "");
+    const say = (msg: ScreenOut) => this.send(msg, viewer);
+    if (this.holder !== "person") {
+      say({ t: "login", domain: host ?? "", saved: false, reason: "take control first" });
+      return;
+    }
+    if (host === undefined || this.onLogin === undefined) {
+      say({ t: "login", domain: host ?? "", saved: false, reason: "no sign-in can be kept here" });
+      return;
+    }
+    try {
+      await this.onLogin(host);
+      say({ t: "login", domain: host, saved: true });
+    } catch (e) {
+      say({
+        t: "login",
+        domain: host,
+        saved: false,
+        reason: e instanceof Error ? e.message : String(e),
+      });
     }
   }
 

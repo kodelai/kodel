@@ -673,8 +673,11 @@ export interface SidecarStepContext {
   readonly run: RunIdentity;
   /** The step and its attempt: each attempt of a step begins clean. */
   readonly step: { readonly slug: string; readonly attempt: number };
-  /** The saved sign-ins of the domains the step asks for; only in `onStepStart`. */
-  readonly logins: { get(domain: string): Promise<Uint8Array | null> };
+  /** The sign-ins the person kept for the project, by domain; only in `onStepStart`. */
+  readonly logins: {
+    readonly domains: readonly string[];
+    get(domain: string): Promise<Uint8Array | null>;
+  };
   attach(file: AttachInput): Promise<{ id: string }>;
   readonly facts: { set(key: string, value: unknown): void };
 }

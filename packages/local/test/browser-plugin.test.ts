@@ -18,6 +18,7 @@ import {
   inspectToolsPlugin,
   installSidecar,
   keepVerifiedCopy,
+  listSidecarLogins,
   pluginConfigHash,
   type SidecarSession,
   screenHub,
@@ -56,6 +57,13 @@ beforeAll(async () => {
     if (req.url === "/signed") {
       res.writeHead(200, { "content-type": "text/html", "set-cookie": "sid=cookie-secret-xyz" });
       res.end(SIGNED);
+      return;
+    }
+    if (req.url === "/whoami") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(
+        `<title>Who</title><p>${/sid=/.test(req.headers.cookie ?? "") ? "signed in" : "signed out"}</p>`,
+      );
       return;
     }
     res.writeHead(200, { "content-type": "text/html" });
@@ -158,7 +166,8 @@ describe25("the bundled browser plugin", () => {
             : createSandbox({
                 settings: { mode: "disk", read_paths: [], write_paths: [] },
                 stateBase: base,
-                env: process.env,
+                // The test setup pins KODEL_SANDBOX to none: this one is disk for real.
+                env: { ...process.env, KODEL_SANDBOX: "disk" },
               });
         const c = await connect(`kx-${mode}`, () => sandbox);
         expect(text(await c.callTool("navigate", { url }, call))).toContain(
@@ -336,6 +345,73 @@ describe25("the bundled browser plugin", () => {
       );
       expect(refused).toContain("browser example.com:80");
       expect(refused.join(" ")).not.toContain("secret");
+      await stopSidecars();
+    },
+    300_000,
+  );
+
+  maybe(
+    "browser_keeps_a_sign_in_the_person_saved_and_opens_watched_hosts_only_when_watched",
+    async () => {
+      const disk = createSandbox({
+        settings: { mode: "disk", read_paths: [], write_paths: [] },
+        stateBase: base,
+        // The test setup pins KODEL_SANDBOX to none: this one is disk for real.
+        env: { ...process.env, KODEL_SANDBOX: "disk" },
+      });
+      if (entry.transport.kind !== "plugin") throw new Error("not a plugin");
+      const watching: CatalogEntry = {
+        transport: { ...entry.transport, options: { watch_hosts: "localhost" } },
+      };
+      if (watching.transport.kind !== "plugin") throw new Error("not a plugin");
+      const inspected = await inspectToolsPlugin("browser", watching.transport, base);
+      const seen: { t: string; [k: string]: unknown }[] = [];
+      screenHub.connect({ sink: (_p, msg) => seen.push(msg as never) });
+      const c = await connectToolsPlugin({
+        id: "browser",
+        entry: watching,
+        base,
+        approved: pluginConfigHash(watching, inspected),
+        project: "p",
+        sandbox: () => disk,
+        pool: new PluginProcessPool(),
+        sidecar: { session: "kw-login", workspace: work, inRun: true },
+      });
+      const step = (slug: string) => ({ ...call, run: { id: "r_login", attempt: 1, step: slug } });
+      // The page signs the browser in (a cookie of its host).
+      expect(text(await c.callTool("navigate", { url: `${url}signed` }, step("one")))).toContain(
+        "ready",
+      );
+      expect(text(await c.callTool("navigate", { url: `${url}whoami` }, step("one")))).toContain(
+        "signed in",
+      );
+      screenHub.fromWindow("browser", "w9", { t: "watch", profile: "full" });
+      await new Promise((r) => setTimeout(r, 500));
+      // Only the person keeps a sign-in, while they drive.
+      screenHub.fromWindow("browser", "w9", { t: "login" });
+      await new Promise((r) => setTimeout(r, 300));
+      expect(seen.filter((m) => m.t === "login").at(-1)).toMatchObject({ saved: false });
+      screenHub.fromWindow("browser", "w9", { t: "take" });
+      screenHub.fromWindow("browser", "w9", { t: "login" });
+      await new Promise((r) => setTimeout(r, 1_500));
+      expect(seen.filter((m) => m.t === "login").at(-1)).toMatchObject({
+        domain: "127.0.0.1",
+        saved: true,
+      });
+      screenHub.fromWindow("browser", "w9", { t: "give" });
+      const kept = await listSidecarLogins({ base, project: "p", plugin: "browser" });
+      expect(kept.map((k) => k.domain)).toEqual(["127.0.0.1"]);
+      // The next step begins clean but for what the person kept: signed in.
+      expect(text(await c.callTool("navigate", { url: `${url}whoami` }, step("two")))).toContain(
+        "signed in",
+      );
+      // A watched host opens only while someone watches.
+      const watched = `http://localhost:${new URL(url).port}/whoami`;
+      expect(text(await c.callTool("navigate", { url: watched }, step("two")))).toContain("Who");
+      screenHub.fromWindow("browser", "w9", { t: "watch", profile: "off" });
+      const refused = await c.callTool("navigate", { url: watched }, step("two"));
+      expect(refused.isError).toBe(true);
+      expect(text(refused)).toContain("only while the person watches");
       await stopSidecars();
     },
     300_000,

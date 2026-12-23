@@ -39,6 +39,7 @@ export * from "./scaffold";
 export * from "./screen-hub";
 export * from "./sidecar";
 export * from "./sidecar-install";
+export * from "./sidecar-logins";
 export * from "./step-runner";
 export * from "./steps";
 export * from "./store";

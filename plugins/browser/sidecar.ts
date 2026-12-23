@@ -71,6 +71,8 @@ interface BrowserContext {
   on(event: "page", fn: (page: Page) => void): void;
   pages(): Page[];
   newCDPSession(page: Page): Promise<CdpSession>;
+  route(url: string, fn: (route: Route) => unknown): Promise<void>;
+  storageState(): Promise<{ cookies: Json[]; origins: { origin: string }[] }>;
 }
 interface Browser {
   newContext(options: Json): Promise<BrowserContext>;
@@ -89,7 +91,15 @@ interface ScreenHost {
 }
 interface CallCtx {
   signal: AbortSignal;
-  screen?: { handoff(r: { reason: string }): Promise<unknown> };
+  screen?: {
+    handoff(r: { reason: string }): Promise<unknown>;
+    touch(r: { url: string }): Promise<unknown>;
+  };
+}
+interface Route {
+  request(): { isNavigationRequest(): boolean; url(): string };
+  continue(): Promise<void>;
+  abort(code?: string): Promise<void>;
 }
 interface Host {
   place: {
@@ -303,6 +313,10 @@ export default {
       /** Parts of the trace kept while the step went (a person took the screen in between). */
       parts: string[];
     }
+    /** The call going now: a navigation it leads to is checked by watch mode (none while the person drives). */
+    let current: CallCtx | undefined;
+    /** The sign-ins this step begins with (the person kept them for the project). */
+    let logins: { cookies: Json[]; origins: Json[] } | undefined;
     let browser: Promise<Browser> | undefined;
     let step: Promise<Step> | undefined;
     let calls = 0;
@@ -463,6 +477,24 @@ export default {
     };
 
     if (screen !== undefined) {
+      // The person keeps the sign-in of a domain: its cookies and the storage of its pages, nothing of another domain.
+      screen.on("login.save", (async (r: { domain: string }) => {
+        const s = await step?.catch(() => undefined);
+        if (s === undefined) throw new Error("no page is open");
+        const state = await s.context.storageState();
+        const of = (host: string) => host === r.domain || host.endsWith(`.${r.domain}`);
+        const kept = {
+          cookies: state.cookies.filter((c) => of(String(c.domain ?? "").replace(/^\./, ""))),
+          origins: state.origins.filter((o) => {
+            try {
+              return of(new URL(o.origin).hostname);
+            } catch {
+              return false;
+            }
+          }),
+        };
+        return new Uint8Array(Buffer.from(JSON.stringify(kept), "utf8"));
+      }) as never);
       screen.on("cast", ((c: typeof cast) => {
         cast = c;
         void recast();
@@ -532,6 +564,19 @@ export default {
         const context = await b.newContext({
           viewport: { width: 1280, height: 800 },
           serviceWorkers: "block",
+          ...(logins === undefined ? {} : { storageState: logins }),
+        });
+        // Watch mode: a page the agent's call leads to is asked of kodel first (a watched host needs a watcher).
+        await context.route("**/*", async (route) => {
+          const req = route.request();
+          const ctx = current;
+          if (ctx?.screen === undefined || !req.isNavigationRequest()) return route.continue();
+          try {
+            await ctx.screen.touch({ url: req.url() });
+            await route.continue();
+          } catch {
+            await route.abort("blockedbyclient");
+          }
         });
         // A trace that does not start leaves the step without one, never without a browser; none while a person drives.
         const tracing =
@@ -657,7 +702,31 @@ export default {
       if (screen !== undefined) screen.pages([], "");
     };
 
-    host.onStepStart(() => endStep());
+    host.onStepStart(async (begun) => {
+      await endStep();
+      // The sign-ins of the domains kept for the project, merged: the step's first context starts with them.
+      logins = undefined;
+      const list = (
+        begun as unknown as {
+          logins?: { domains: string[]; get(d: string): Promise<Uint8Array | null> };
+        }
+      ).logins;
+      for (const domain of list?.domains ?? []) {
+        const bytes = await list?.get(domain);
+        if (bytes === null || bytes === undefined) continue;
+        try {
+          const state = JSON.parse(Buffer.from(bytes).toString("utf8")) as {
+            cookies?: Json[];
+            origins?: Json[];
+          };
+          logins ??= { cookies: [], origins: [] };
+          logins.cookies.push(...(state.cookies ?? []));
+          logins.origins.push(...(state.origins ?? []));
+        } catch {
+          host.log(`the sign-in of ${domain} cannot be read`);
+        }
+      }
+    });
     host.onStepEnd((ended) => endStep(ended));
     host.onStop(async () => {
       await endStep();
@@ -708,8 +777,17 @@ export default {
             true,
           );
         }
+        // A watched host is opened only while the person watches: asked before the call.
+        if (typeof url === "string" && ctx.screen !== undefined) {
+          try {
+            await ctx.screen.touch({ url });
+          } catch (e) {
+            return text(e instanceof Error ? e.message : String(e), true);
+          }
+        }
         const { client } = await stepOf();
         calls += 1;
+        current = ctx;
         // What the agent does now, on the screen (never what it is told about who watches).
         const what =
           typeof url === "string"
@@ -728,6 +806,7 @@ export default {
           });
         } finally {
           calls -= 1;
+          if (current === ctx) current = undefined;
           if (calls === 0) screen?.busy(null);
           void tellPages();
         }

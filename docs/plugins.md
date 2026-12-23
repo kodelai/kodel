@@ -1022,11 +1022,19 @@ started by hand.
   turn. The agent is never told whether anyone watches.
 - The WebSocket's `Origin` is checked as a write's, and only a paired device opens it; the holder's bridge never passes a
   screen's message between the engine and the server, so an agent cannot speak for a window.
+- **Saved sign-ins.** While they drive, the person may keep the sign-in of the active page for the project (Remember
+  sign-in): kodel asks the sidecar (`screen.on("login.save", { domain })`) for the state of that domain only, at most
+  `limits.login_bytes`, and keeps it in `<state base>/secrets/logins/<project>/<plugin>/<domain>.json` (mode 0600,
+  closed to every agent's sandbox). Each step of the project then begins with them: `step.logins.domains` and
+  `step.logins.get(domain)` in `onStepStart`, and nowhere else. None are kept in the `none` sandbox. `kodel plugin
+  logins ls <plugin>` lists the domains; `kodel plugin logins rm <plugin> <domain>` forgets one (a person's command).
+- **Watch mode.** A sidecar asks `ctx.screen.touch({ url })` before it goes to an address; kodel refuses a host the
+  person marked as watched (the plugin's option `watch_hosts`) with `SCREEN_NEEDS_WATCHER` while nobody watches the
+  screen. It is the one way an agent learns, indirectly, that nobody looks.
 
-Not yet: Kodel Server (unavailable there), limiting the installer's network to its hosts, the hosts a pipeline's step
-asks for (the person's `allowed_hosts` is the one list), writing `place.outputDir` in the working copy, saved sign-ins
-(`step.logins` gives none), watch mode (`ctx.screen.touch` passes everything), the screen of a session in a terminal of its
-own (`worker: terminal`), and keeping the trace of a step whose run is cancelled (the run keeps no attachment once it has
+Not yet: Kodel Server (unavailable there), limiting the installer's network to its hosts, the hosts and sign-ins a
+pipeline's step asks for (the person's `allowed_hosts`, and every sign-in kept for the project, stand for every step),
+writing `place.outputDir` in the working copy, the screen of a session in a terminal of its own (`worker: terminal`), and keeping the trace of a step whose run is cancelled (the run keeps no attachment once it has
 ended).
 
 ### The browser plugin bundled with kodel
@@ -1056,6 +1064,9 @@ shows that it works beside the agent and starts programs there). Its tools: `nav
   of the task; WebRTC sends no UDP around it, and service workers are blocked. In docker it runs from its image
   (`plugins/browser/Dockerfile`), which the person builds and publishes and whose digest the manifest pins; until then
   it is unavailable there.
+- A sign-in the person keeps (Remember sign-in on its screen) is that domain's cookies and the storage of its pages; the
+  next steps begin signed in there. `watch_hosts` names the sites it opens only while you watch (a page an agent's
+  call leads to is checked too).
 - Its screen is the active page, cast over Chromium's screencast. `state` says who uses the browser and its pages;
   `handoff` asks the person to do something in it (sign in). Both pass while the person drives. While they drive, the
   step's trace stops for good (a part is kept) and starts again when they give it back, so what they type is in no trace.

@@ -353,6 +353,22 @@ export function LiveScreen(props: LiveScreenProps) {
         </div>
       ) : null}
       {driving ? (
+        <div class="ls-give-row ls-login">
+          {view.login !== undefined ? (
+            <span class="ls-warn">
+              {view.login.saved
+                ? `Sign-in of ${view.login.domain} kept for this project: the next steps begin signed in.`
+                : `Not kept: ${view.login.reason ?? "unknown"}`}
+            </span>
+          ) : (
+            <span class="ls-warn">Keep this page's sign-in for the project's next steps.</span>
+          )}
+          <button type="button" class="k-btn" onClick={() => send({ t: "login" })}>
+            Remember sign-in
+          </button>
+        </div>
+      ) : null}
+      {driving ? (
         <div class="ls-busy">
           Click the picture and type. The agent's browser calls wait until you give it back
           {view.idle_s !== undefined

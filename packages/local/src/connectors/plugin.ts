@@ -40,13 +40,19 @@ import {
   parseFrom,
   pluginSourceKey,
   processEntry,
+  SIDECAR_LIMITS,
   validateOptions,
 } from "@kodel-ai/pipeline-core/plugins";
 import { runtimeAuthFor } from "../plugins/auth-service";
 import { bundledPluginsDir } from "../plugins/bundled";
 import { preparedVersion } from "../plugins/dev";
 import { type DynamicKey, type DynamicToolsKeeper, dynamicTools } from "../plugins/dynamic-tools";
-import { egressRulesOf, journalEgress, startEgressProxy } from "../plugins/egress-proxy";
+import {
+  egressAllows,
+  egressRulesOf,
+  journalEgress,
+  startEgressProxy,
+} from "../plugins/egress-proxy";
 import { defaultPluginHost } from "../plugins/host-script";
 import { linkPolicyOf, noticeEvent } from "../plugins/notices";
 import { fingerprintOf, PluginProcessPool } from "../plugins/pool";
@@ -69,6 +75,7 @@ import {
   sidecarInstallDir,
   sidecarInstallProblem,
 } from "../plugins/sidecar-install";
+import { readSidecarLogins, saveSidecarLogin } from "../plugins/sidecar-logins";
 import { envOf, toolNamesOf } from "../plugins/step-runner";
 import { PluginStore } from "../plugins/store";
 import { copyTree, hashTree, type InspectedPlugin, inspectPlugin } from "../plugins/tree";
@@ -522,6 +529,23 @@ async function connectProcess(
           plugin: input.id,
           session,
           ...(screen === undefined ? {} : { screen }),
+          // Kept sign-ins, but not in `none`, where nothing is fenced from the agent.
+          ...(screen === undefined || sandbox.mode === "none"
+            ? {}
+            : {
+                logins: {
+                  save: (domain: string, bytes: Uint8Array) =>
+                    saveSidecarLogin({
+                      base: input.base,
+                      project,
+                      plugin: pluginId,
+                      domain,
+                      bytes,
+                      limit: SIDECAR_LIMITS.login_bytes,
+                    }),
+                  all: () => readSidecarLogins({ base: input.base, project, plugin: pluginId }),
+                },
+              }),
           ...(input.onLog === undefined ? {} : { onLog: input.onLog }),
           // Each process has its egress proxy, its one way out (the browser is started with it), closed with it.
           proxy: async () => {
@@ -584,7 +608,24 @@ async function connectProcess(
                   if (screen === undefined) throw new KodelError("PLUGIN_UNSUPPORTED", "no screen");
                   return screenHandoff(input.id, session, screen, params, call);
                 },
-                "host.screen.touch": async () => null,
+                // Watch mode: a host the person marked sensitive is opened only while someone watches the screen.
+                "host.screen.touch": async (params) => {
+                  const watched = egressRulesOf(auth.options.watch_hosts);
+                  if (watched === "*" || screen === undefined) return null;
+                  let host: string;
+                  try {
+                    host = new URL(String(params.url ?? "")).hostname.toLowerCase();
+                  } catch {
+                    return null;
+                  }
+                  if (!egressAllows(watched, host) || screen.watched()) return null;
+                  throw new KodelError(
+                    "SCREEN_NEEDS_WATCHER",
+                    `${host} is opened only while the person watches this browser; ask them (handoff) or do without it`,
+                    undefined,
+                    { plugin: input.id },
+                  );
+                },
               },
               sidecar: {
                 session: session.session,

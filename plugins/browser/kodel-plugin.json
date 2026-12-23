@@ -16,6 +16,11 @@
         "type": "string",
         "title": "Allowed sites",
         "description": "The hosts the browser may open beside the workspace's own dev server, separated by commas (example.com, *.example.com); every public host when empty. Internal addresses are never reached."
+      },
+      "watch_hosts": {
+        "type": "string",
+        "title": "Watched sites",
+        "description": "Hosts the browser opens only while you watch its screen, separated by commas (mail.example.com, *.bank.example); none when empty."
       }
     }
   },

@@ -31,6 +31,7 @@ import {
   installSidecar,
   keepVerifiedCopy,
   listInstalled,
+  listSidecarLogins,
   listVersions,
   NodeSecrets,
   oneInstalled,
@@ -47,6 +48,7 @@ import {
   refuseCatalogRefetch,
   removeInstalled,
   removePluginSource,
+  removeSidecarLogin,
   resolveBase,
   restoreDevPlugin,
   type SourcePolicyView,
@@ -97,6 +99,7 @@ export const PLUGIN_HUMAN_COMMANDS = [
   "plugin disable",
   "plugin uninstall",
   "plugin sidecar install",
+  "plugin logins rm",
   "plugin dev new",
   "plugin dev restore",
 ] as const;
@@ -633,6 +636,41 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
         }),
       );
       ctx.out(`installed: ${dir}\n`);
+    });
+
+  // The sign-ins a person kept for a plugin's sidecar in a project (the screen's "Remember sign-in").
+  const logins = plugin
+    .command("logins")
+    .description(
+      "The sign-ins kept for a plugin's sidecar in this project (a browser's), by domain",
+    );
+  logins
+    .command("ls <id>")
+    .description("List the domains whose sign-in is kept (never the sign-in itself)")
+    .option("--project <dir>", "the project's folder", undefined)
+    .action(async (id: string, opts: { project?: string }) => {
+      const p = await placeAt(opts.project);
+      const kept = await guard(() =>
+        listSidecarLogins({ base: p.base, project: p.project, plugin: id }),
+      );
+      if (kept.length === 0) {
+        ctx.out(`no sign-in is kept for plugin "${id}" in ${p.project}\n`);
+        return;
+      }
+      for (const k of kept) ctx.out(`${k.domain}  saved ${new Date(k.saved_at).toISOString()}\n`);
+    });
+  logins
+    .command("rm <id> <domain>")
+    .description("Forget the sign-in kept for a domain: the next step begins signed out there")
+    .option("--project <dir>", "the project's folder", undefined)
+    .action(async (id: string, domain: string, opts: { project?: string }) => {
+      await human();
+      const p = await placeAt(opts.project);
+      await ctx.mustConfirm(`Forget the sign-in of ${domain} for plugin "${id}" in ${p.project}?`);
+      const gone = await guard(() =>
+        removeSidecarLogin({ base: p.base, project: p.project, plugin: id, domain }),
+      );
+      ctx.out(gone ? `forgot the sign-in of ${domain}\n` : `no sign-in of ${domain} was kept\n`);
     });
 
   plugin

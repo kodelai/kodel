@@ -124,6 +124,8 @@ export const screenInSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("take") }).strict(),
   /** The person gives it back to the agent, with a note for it. */
   z.object({ t: z.literal("give"), note: z.string().max(SCREEN_LIMITS.note).optional() }).strict(),
+  /** The person keeps the sign-in of the active page for the project (its domain's cookies and storage). */
+  z.object({ t: z.literal("login") }).strict(),
 ]);
 export type ScreenIn = z.infer<typeof screenInSchema>;
 
@@ -166,7 +168,9 @@ export type ScreenOut =
       handoff: string | null;
     }
   /** The screen is gone (its sidecar stopped). */
-  | { t: "closed"; reason: string };
+  | { t: "closed"; reason: string }
+  /** The sign-in of a domain was kept for the project (or why not). */
+  | { t: "login"; domain: string; saved: boolean; reason?: string };
 
 /** A window's message, checked; `undefined` for one that does not hold. */
 export function parseScreenIn(raw: unknown): ScreenIn | undefined {

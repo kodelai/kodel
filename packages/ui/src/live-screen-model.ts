@@ -24,6 +24,8 @@ export interface ScreenView {
   idle_s?: number;
   /** The screen went away (its sidecar stopped). */
   closed?: string;
+  /** What the last "Remember sign-in" did. */
+  login?: { domain: string; saved: boolean; reason?: string };
 }
 
 export const EMPTY_SCREEN: ScreenView = {
@@ -65,6 +67,15 @@ export function applyScreenOut(v: ScreenView, msg: ScreenOut): ScreenView {
       return { ...v, handoff: msg.reason };
     case "closed":
       return { ...v, pages: [], active: "", dialog: null, busy: null, closed: msg.reason };
+    case "login":
+      return {
+        ...v,
+        login: {
+          domain: msg.domain,
+          saved: msg.saved,
+          ...(msg.reason === undefined ? {} : { reason: msg.reason }),
+        },
+      };
     default:
       return v;
   }

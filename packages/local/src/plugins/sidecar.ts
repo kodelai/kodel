@@ -91,10 +91,34 @@ export class Sidecar {
       onLog?: (line: string) => void;
       /** Its screen (the permission `screen`): told of each process, and of the person taking it. */
       screen?: Screen;
+      /**
+       * The sign-ins the person keeps for the project (absent in `none`: none are kept there): saved from the screen,
+       * given to each step as it begins.
+       */
+      logins?: {
+        save(domain: string, bytes: Uint8Array): Promise<void>;
+        all(): Promise<Record<string, string>>;
+      };
     },
   ) {
     const screen = o.screen;
-    if (screen !== undefined) screen.onTaken = () => this.cancelScreenCalls();
+    if (screen !== undefined) {
+      screen.onTaken = () => this.cancelScreenCalls();
+      const logins = o.logins;
+      if (logins !== undefined) {
+        screen.onLogin = async (domain) => {
+          const proc = this.process;
+          if (proc === undefined) throw new Error("the screen's process does not run");
+          const answer = (await proc.call(
+            "screen.login.save",
+            { domain },
+            { timeoutMs: SIDECAR_LIMITS.stop_s * 1000 },
+          )) as { bytes?: unknown };
+          if (typeof answer?.bytes !== "string") throw new Error("the sidecar gave no sign-in");
+          await logins.save(domain, Buffer.from(answer.bytes, "base64"));
+        };
+      }
+    }
   }
 
   /** The calls that touch the screen, going now: cancelled when a person takes it. */
@@ -234,9 +258,11 @@ export class Sidecar {
     if (this.step !== undefined && this.begun !== proc) {
       const step = this.step;
       try {
+        // The sign-ins the person kept for the project: given only here, as the step begins.
+        const logins = (await this.o.logins?.all().catch(() => ({}))) ?? {};
         await proc.call(
           "sidecar.step.start",
-          { step: { slug: step.run.step, attempt: step.run.attempt } },
+          { step: { slug: step.run.step, attempt: step.run.attempt }, logins },
           {
             timeoutMs: SIDECAR_LIMITS.step_start_s * 1000,
             run: step.run,
