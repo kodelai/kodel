@@ -3,7 +3,7 @@
  * what was opened inside it. Opening places a panel by the rules below; dragging and resizing change the layout as the
  * person wants, and kodel only shrinks it when the window gets too narrow. Pure, so a test reads it without a browser.
  */
-import type { WinRef } from "./workspace-model";
+import type { WinRef, WsRoute } from "./workspace-model";
 
 /** The narrowest panel, the narrowest centre beside the panels, the lowest panel of a stack. */
 export const PANEL_MIN = 320;
@@ -49,6 +49,107 @@ export interface Layout {
 }
 
 export const EMPTY: Layout = { cols: [], seq: 0 };
+
+/** The panels kept for each page of the centre: a session, a task screen, a project's settings. */
+export type PageLayouts = Record<string, Layout>;
+
+/** The most pages whose panels are kept; the ones left longest are forgotten first. */
+export const PAGES_KEPT = 50;
+
+/** Which page a route is: the screen and what it shows, but not the section of the settings or the step of a run. */
+export function pageKeyOf(route: WsRoute): string {
+  switch (route.kind) {
+    case "home":
+    case "tasks":
+    case "pipelines":
+    case "node-add":
+    case "onboarding":
+      return route.kind;
+    case "run":
+    case "step":
+    case "manager":
+      return `${route.kind}:${route.id}`;
+    case "work":
+      return `work:${route.project}/${route.run}`;
+    case "worker":
+      return `worker:${route.project}/${route.wid}`;
+    case "settings":
+      return `settings:${route.project}`;
+    case "readiness":
+      return "node";
+    case "task-new":
+      return "task-new";
+    case "pipeline":
+    case "proposal":
+      return `${route.kind}:${route.project}/${route.name}`;
+    case "pipeline-new":
+      return "pipeline-new";
+    case "plugins":
+      return "plugins";
+    case "plugin":
+      return `plugin:${route.id}`;
+  }
+}
+
+/** `pages` with `layout` kept for `key` as the latest; a page with no panels is not kept at all. */
+function keep(pages: PageLayouts, key: string, layout: Layout): PageLayouts {
+  const next: PageLayouts = {};
+  for (const [k, v] of Object.entries(pages)) if (k !== key) next[k] = v;
+  if (layout.cols.length > 0) next[key] = layout;
+  const keys = Object.keys(next);
+  for (const k of keys.slice(0, Math.max(0, keys.length - PAGES_KEPT))) delete next[k];
+  return next;
+}
+
+/** The person went from page `from`, showing `layout`, to page `to`: what was shown is kept, `to` gets its own. */
+export function switchPage(
+  pages: PageLayouts,
+  from: string,
+  layout: Layout,
+  to: string,
+): { pages: PageLayouts; layout: Layout } {
+  if (from === to) return { pages, layout };
+  return { pages: keep(pages, from, layout), layout: pages[to] ?? EMPTY };
+}
+
+/**
+ * A session started on the board takes the panels opened there; the board is empty again. Only a start does this: a
+ * person who goes from the board to a session that exists finds that session's own panels (`switchPage`).
+ */
+export function adoptPage(
+  pages: PageLayouts,
+  from: string,
+  layout: Layout,
+  to: string,
+): PageLayouts {
+  return keep(keep(pages, from, EMPTY), to, layout);
+}
+
+const isLayout = (x: unknown): x is Layout => {
+  const l = x as Partial<Layout> | null;
+  return (
+    typeof l === "object" &&
+    l !== null &&
+    Array.isArray(l.cols) &&
+    typeof l.seq === "number" &&
+    l.cols.every((c) => Array.isArray((c as { panels?: unknown }).panels))
+  );
+};
+
+/** What is kept for a node: the panels of each page; nothing when it is not that (another version wrote it). */
+export function decodeLayouts(raw: string | null): PageLayouts {
+  try {
+    const kept = JSON.parse(raw ?? "null") as { v?: unknown; by?: unknown } | null;
+    if (kept?.v !== 2 || typeof kept.by !== "object" || kept.by === null) return {};
+    const pages: PageLayouts = {};
+    for (const [k, v] of Object.entries(kept.by)) if (isLayout(v)) pages[k] = v;
+    return pages;
+  } catch {
+    return {};
+  }
+}
+
+export const encodeLayouts = (pages: PageLayouts): string => JSON.stringify({ v: 2, by: pages });
 
 export const sameRef = (a: WinRef, b: WinRef): boolean =>
   a.kind === b.kind && a.id === b.id && a.project === b.project;

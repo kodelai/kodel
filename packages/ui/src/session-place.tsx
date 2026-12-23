@@ -15,7 +15,13 @@ import { ManagerScreen } from "./manager";
 import type { NodeData } from "./node-data";
 import { useVoiceTalk } from "./voice";
 import { WorkerScreen } from "./worker";
-import { type ProjectFilter, type WsRoute, workerHash } from "./workspace-model";
+import {
+  type ProjectFilter,
+  SESSION_STARTED_EVENT,
+  type SessionStartedDetail,
+  type WsRoute,
+  workerHash,
+} from "./workspace-model";
 
 /** The session started from this place, and the words it was started with. */
 type Started =
@@ -63,6 +69,11 @@ export function SessionPlace(props: {
           return;
         }
         setStarted({ kind: "manager", id: manager.id, text });
+        window.dispatchEvent(
+          new CustomEvent<SessionStartedDetail>(SESSION_STARTED_EVENT, {
+            detail: { route: { kind: "manager", id: manager.id } },
+          }),
+        );
         location.hash = `#/manager/${encodeURIComponent(manager.id)}`;
       })
       .catch((e: unknown) => {
@@ -73,6 +84,11 @@ export function SessionPlace(props: {
   };
   const workerOpened = (project: string, wid: string, text: string) => {
     setStarted({ kind: "worker", project, wid, text });
+    window.dispatchEvent(
+      new CustomEvent<SessionStartedDetail>(SESSION_STARTED_EVENT, {
+        detail: { route: { kind: "worker", project, wid } },
+      }),
+    );
     location.hash = workerHash(project, wid);
   };
 
