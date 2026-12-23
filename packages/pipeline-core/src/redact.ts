@@ -77,16 +77,25 @@ export const BUILTIN_RULES: RedactRule[] = [
     pattern:
       /([A-Za-z0-9_.-]{0,64}(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth(?:orization)?)[A-Za-z0-9_.-]{0,64}["']?\s*[:=]\s*["']?)(?!(?:\d+|null|true|false)(?:[\s"',;&}\]\\]|$))([^\s"',;&]{6,})/gi,
     replace: (match, head: string, value: string) =>
-      value.startsWith("[REDACTED:") ||
-      /^(?:bearer|basic|token)$/i.test(value) ||
-      !namesASecret(head)
+      value.startsWith("[REDACTED:") || /^(?:bearer|basic|token)$/i.test(value)
         ? match
-        : `${head}${tag("assignment")}`,
+        : // An error code of Kodel's before its message names no secret, but its message may still hold one, and this
+          // match took the message's first word: that word is redacted on its own (TASK-RDET).
+          authErrorCode(head)
+          ? `${head}${redactText(value)}`
+          : !namesASecret(head)
+            ? match
+            : `${head}${tag("assignment")}`,
   },
 ];
 
-/** Kodel's error codes of a sign-in that is refused or expired (`ENV_AUTH_EXPIRED`, `TASK_AUTH_FAILED`, …). */
-const AUTH_ERROR_CODE = /^[A-Z][A-Z0-9]*_AUTH_(?:EXPIRED|FAILED)$/;
+/**
+ * Kodel's error code of a sign-in that is refused or expired, before its message (`ENV_AUTH_EXPIRED: GitHub answered
+ * 401…`, `CODE_AUTH_FAILED: …`), as a journal record holds an error: only Kodel's own surfaces, and only with a colon
+ * and a space, so a value assigned to a name of that shape (`SVC_AUTH_FAILED=…`) is still a secret.
+ */
+const AUTH_ERROR_HEAD = /^(?:ENV|CODE|TASK|LLM)_AUTH_(?:EXPIRED|FAILED):\s+$/;
+const authErrorCode = (head: string): boolean => AUTH_ERROR_HEAD.test(head);
 
 const SECRET_WORD =
   /password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth(?:orization)?/gi;
@@ -102,10 +111,6 @@ const FUSED_SECRET_TAIL = /^(?:keys?|values?|ids?)$/i;
  */
 function namesASecret(head: string): boolean {
   const name = /^[A-Za-z0-9_.-]*/.exec(head)?.[0] ?? "";
-  // An error code of Kodel's before its message (`ENV_AUTH_EXPIRED: GitHub answered 401…`, `CODE_AUTH_FAILED: …`)
-  // names no secret: what follows is the message, which a journal record holds (TASK-RDET). Only in that form: a
-  // value assigned to such a name (`SVC_AUTH_FAILED=…`) is still one.
-  if (AUTH_ERROR_CODE.test(name) && /^:\s/.test(head.slice(name.length))) return false;
   for (const m of name.matchAll(SECRET_WORD)) {
     const end = m.index + m[0].length;
     const next = name[end];

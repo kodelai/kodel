@@ -466,5 +466,13 @@ describe("known secrets (TASK-PSBC)", () => {
     // A value assigned to a name of that form is no error's message.
     expect(redactText("SVC_AUTH_FAILED=hunter2-secret")).toContain("[REDACTED:assignment]");
     expect(redactText("SVC_AUTH_FAILED:hunter2-secret")).toContain("[REDACTED:assignment]");
+    expect(redactText("SVC_AUTH_FAILED: hunter2-secret")).toContain("[REDACTED:assignment]");
+    // The message of a code is still redacted, its first word too.
+    expect(redactText("ENV_AUTH_EXPIRED: password=hunter2xyz")).toBe(
+      "ENV_AUTH_EXPIRED: password=[REDACTED:assignment]",
+    );
+    expect(redactText("ENV_AUTH_EXPIRED: https://h.example/x?token=abc123def")).toContain(
+      "token=[REDACTED:assignment]",
+    );
   });
 });
