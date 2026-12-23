@@ -84,7 +84,10 @@ export class Sidecar {
     private readonly o: {
       plugin: string;
       session: SidecarSession;
-      make: () => PluginProcess;
+      /** The process of the sidecar, given its egress proxy (`place.proxy`) when it has one. */
+      make: (proxy: { http: string; https: string } | null) => PluginProcess;
+      /** Starts the egress proxy of a process: its address, and its close when the process ends. */
+      proxy?: () => Promise<{ place: { http: string; https: string }; close(): Promise<void> }>;
       onLog?: (line: string) => void;
       /** Its screen (the permission `screen`): told of each process, and of the person taking it. */
       screen?: Screen;
@@ -251,10 +254,16 @@ export class Sidecar {
 
   private async start(): Promise<PluginProcess> {
     this.starting ??= (async () => {
-      const proc = this.o.make();
+      const proxy = await this.o.proxy?.().catch((e: unknown) => {
+        throw this.unavailable(`its egress proxy did not start: ${messageOf(e)}`);
+      });
+      const proc = this.o.make(proxy?.place ?? null);
+      // The proxy goes with its process, whichever way it ends.
+      void proc.exited.then(() => proxy?.close().catch(() => undefined));
       try {
         await proc.start();
       } catch (e) {
+        await proxy?.close().catch(() => undefined);
         throw this.unavailable(`its process did not start: ${messageOf(e)}`);
       }
       this.proc = proc;

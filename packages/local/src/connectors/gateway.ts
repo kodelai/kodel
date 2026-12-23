@@ -354,6 +354,23 @@ export class ConnectorGateway {
     }).catch(() => undefined);
   }
 
+  /** A plugin's sidecar was refused a host by its egress proxy: one line, `tool` `network`, the host and port. */
+  async recordNetwork(r: {
+    plugin: string;
+    host: string;
+    port: number;
+    reason: string;
+  }): Promise<void> {
+    await this.record({
+      at: (this.input.now?.() ?? new Date()).toISOString(),
+      connector: r.plugin,
+      tool: "network",
+      status: "denied",
+      duration_ms: 0,
+      args: { host: r.host, port: r.port, reason: r.reason },
+    }).catch(() => undefined);
+  }
+
   private async record(input: {
     at: string;
     connector: string;

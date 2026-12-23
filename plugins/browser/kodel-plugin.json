@@ -9,6 +9,16 @@
     "sidecar": true,
     "screen": true
   },
+  "options": {
+    "type": "object",
+    "properties": {
+      "allowed_hosts": {
+        "type": "string",
+        "title": "Allowed sites",
+        "description": "The hosts the browser may open beside the workspace's own dev server, separated by commas (example.com, *.example.com); every public host when empty. Internal addresses are never reached."
+      }
+    }
+  },
   "sidecar": {
     "entry": "sidecar.ts",
     "install": {

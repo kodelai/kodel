@@ -21,6 +21,7 @@ import {
   pluginConfigHash,
   type SidecarSession,
   screenHub,
+  setEgressJournal,
   sidecarInstallProblem,
   stopSidecars,
 } from "../src";
@@ -298,6 +299,43 @@ describe25("the bundled browser plugin", () => {
       expect(state).toContain("#by-person");
       expect(text(await c.callTool("snapshot", {}, call))).toContain("Hello from the dev server");
       screenHub.fromWindow("browser", "w1", { t: "watch", profile: "off" });
+      await stopSidecars();
+    },
+    300_000,
+  );
+
+  maybe(
+    "browser_goes_out_only_through_its_proxy_to_the_hosts_the_person_allows",
+    async () => {
+      const refused: string[] = [];
+      setEgressJournal((r) => refused.push(`${r.plugin} ${r.host}:${r.port}`));
+      if (entry.transport.kind !== "plugin") throw new Error("not a plugin");
+      const limited: CatalogEntry = {
+        transport: { ...entry.transport, options: { allowed_hosts: "docs.example.org" } },
+      };
+      if (limited.transport.kind !== "plugin") throw new Error("not a plugin");
+      const inspected = await inspectToolsPlugin("browser", limited.transport, base);
+      const c = await connectToolsPlugin({
+        id: "browser",
+        entry: limited,
+        base,
+        approved: pluginConfigHash(limited, inspected),
+        project: "p",
+        sandbox: () => noneSandbox,
+        pool: new PluginProcessPool(),
+        sidecar: { session: "kx-egress", workspace: work, inRun: false },
+      });
+      // The workspace's own dev server, on the loopback, goes directly.
+      expect(text(await c.callTool("navigate", { url }, call))).toContain(
+        "Hello from the dev server",
+      );
+      // A host the person did not allow is refused by the proxy, and said in the journal.
+      const out = await c.callTool("navigate", { url: "http://example.com/secret?q=1" }, call);
+      expect(text(out)).toMatch(
+        /ERR_TUNNEL_CONNECTION_FAILED|ERR_HTTP_RESPONSE_CODE_FAILURE|403|ERR_/,
+      );
+      expect(refused).toContain("browser example.com:80");
+      expect(refused.join(" ")).not.toContain("secret");
       await stopSidecars();
     },
     300_000,

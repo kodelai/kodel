@@ -381,6 +381,11 @@ export class PluginProcess {
   private readonly pending = new Map<number, Pending>();
   private ended: string | undefined;
   private hostCalls = 0;
+  private endedNow: () => void = () => {};
+  /** Settled when the process has ended, whichever way. */
+  readonly exited: Promise<void> = new Promise((done) => {
+    this.endedNow = done;
+  });
   /** The calls of the node now going, by the id it issued; a host method acts only for one of these. */
   private readonly bindings = new Map<string, CallBinding & { abort: AbortController }>();
   /** The plugin's own requests to the node in flight that can be cancelled (`host.cancel`), by their id. */
@@ -1295,6 +1300,7 @@ export class PluginProcess {
       void this.releaseArea(this.o.sandbox).catch(() => undefined);
     }
     this.o.onExit?.(reason);
+    this.endedNow();
   }
 }
 

@@ -1507,8 +1507,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           : {}),
       });
       // Who took a plugin's screen and gave it back goes into the same journal of calls.
-      const { screenHub } = await import("@kodel-ai/local");
+      const { screenHub, setEgressJournal } = await import("@kodel-ai/local");
       screenHub.journal((r) => void gateway.recordScreen(r));
+      // A sidecar's egress proxy refused a host: the same journal, the host and port only.
+      setEgressJournal((r) => void gateway.recordNetwork(r));
       const tools = await gateway.tools(AbortSignal.timeout(30_000));
       return {
         gateway,

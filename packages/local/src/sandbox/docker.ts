@@ -402,7 +402,9 @@ class DockerSandbox implements ProcessSandbox {
         gid,
         owner: this.owner,
         settings:
-          sidecar === undefined ? this.opts.settings : { ...this.opts.settings, image: sidecar.image },
+          sidecar === undefined
+            ? this.opts.settings
+            : { ...this.opts.settings, image: sidecar.image },
         mounts,
         cfg,
         ...(sidecar === undefined ? {} : { network: sidecar.network }),
@@ -435,7 +437,9 @@ class DockerSandbox implements ProcessSandbox {
     let cfg = this.cfgOf(policy, git, area);
     if (spec.sidecar !== undefined) {
       assertImageName(spec.sidecar.image);
-      const agent = containerName(canonicalPath(assertSafePath(spec.sidecar.agentArea, "agent area")));
+      const agent = containerName(
+        canonicalPath(assertSafePath(spec.sidecar.agentArea, "agent area")),
+      );
       const seen = this.run(["inspect", "-f", "{{.State.Running}}", agent], 15_000);
       if (seen.code !== 0 || seen.stdout.trim() !== "true") {
         throw new Error(

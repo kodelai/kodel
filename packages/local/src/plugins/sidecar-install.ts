@@ -324,7 +324,8 @@ export async function pullSidecarImage(
       stdio: ["ignore", "pipe", "pipe"],
     });
     const lines = (chunk: Buffer) => {
-      for (const line of chunk.toString("utf8").split(/\r?\n/)) if (line.trim() !== "") onLine(line);
+      for (const line of chunk.toString("utf8").split(/\r?\n/))
+        if (line.trim() !== "") onLine(line);
     };
     child.stdout?.on("data", lines);
     child.stderr?.on("data", lines);

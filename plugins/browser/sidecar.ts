@@ -8,6 +8,8 @@
 //   `browser_<name>`; their arguments come snake_case and go to Playwright camelCase.
 // - A dialog that stays open while a call waits (an alert in a popup, which Playwright MCP does not see) is accepted after
 //   3 s, so the call does not hang until its deadline.
+// - Its network is kodel's egress proxy (`place.proxy`): the hosts the person allows (`allowed_hosts`), never an
+//   internal address; the workspace's own loopback directly. WebRTC sends nothing around it.
 // - Each step is traced (Playwright's trace: actions, snapshots, network). When the step ends the trace is kept with it
 //   for the person (`trace-<step>.zip`), with cookies, authorization headers and request bodies taken out.
 // - The screen (the permission `screen`): while a window watches, the active page is cast over CDP's screencast, each
@@ -90,7 +92,12 @@ interface CallCtx {
   screen?: { handoff(r: { reason: string }): Promise<unknown> };
 }
 interface Host {
-  place: { installDir: string; tmpDir: string };
+  place: {
+    installDir: string;
+    tmpDir: string;
+    /** The egress proxy: the browser's one way out but the area's own loopback. */
+    proxy: { http: string; https: string } | null;
+  };
   tools: {
     handle(name: string, fn: (input: Json, ctx: CallCtx) => unknown): void;
     result(r: { content: unknown[]; isError?: boolean }): unknown;
@@ -497,6 +504,16 @@ export default {
       browser ??= load("playwright-core").then((pw) =>
         (pw as { chromium: { launch(o: Json): Promise<Browser> } }).chromium.launch({
           headless: true,
+          // Everything but the loopback (the workspace's dev server) goes through kodel's proxy; WebRTC sends no UDP
+          // around it.
+          // The loopback is the area's own: never through the proxy (in docker the proxy's would be the node's).
+          ...(host.place.proxy === null
+            ? {}
+            : { proxy: { server: host.place.proxy.http, bypass: "localhost,127.0.0.1,[::1]" } }),
+          args: [
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+          ],
         }),
       );
       return browser;

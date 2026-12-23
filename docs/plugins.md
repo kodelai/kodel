@@ -976,6 +976,19 @@ export default {
   (a manager, the person's own agent), the permission `sidecar` turned off, a sandbox mode the manifest says nothing of,
   no install for this platform or none made yet.
 - A view never calls a sidecar's tool (`PLUGIN_PERMISSION_DENIED`): it acts where the person may be looking.
+- **Its way out: an egress proxy.** Each process of a sidecar gets an HTTP proxy of its own, run by the worker's server
+  (`place.proxy`): `CONNECT` for https and WebSockets, an absolute URL for http. It lets a connection through only to a
+  host the plugin's option `allowed_hosts` names (names separated by commas, `*.domain` for its subdomains; every public
+  host when empty), and never to an internal address, whatever a name resolves to (a public name that resolves to the
+  node's network or the cloud's metadata is refused). The area's own loopback is the workspace's: reached directly
+  (in docker, the agent container's loopback; the proxy never gives the node's own there). Each refusal is a line of the
+  journal of calls (`tool: network`, the host and port only). A sidecar that does not use the proxy is held by its
+  sandbox alone, as an agent is; the proxy does not yet close the network of the whole area.
+- **In docker** a sidecar runs in a container of its own, from the image its manifest pins by digest
+  (`sidecar.sandbox.docker.image`), in the network of the agent's container (its loopback, its dev server), with the
+  agent's working copy mounted and none of the agent's processes or environment. Its install is the image's
+  (`place.installDir` is `/opt/kodel-sidecar`); `kodel plugin sidecar install <id>` pulls the image. It stops with the
+  session.
 
 A sidecar's libraries come from its install: the host lets a module of the install import what it names, while the
 plugin's own code still imports only its files.
@@ -1010,9 +1023,9 @@ started by hand.
 - The WebSocket's `Origin` is checked as a write's, and only a paired device opens it; the holder's bridge never passes a
   screen's message between the engine and the server, so an agent cannot speak for a window.
 
-Not yet: the `docker` sandbox and Kodel Server (unavailable there), limiting the installer's network to its hosts (the
-egress proxy), writing `place.outputDir` in the working copy, saved sign-ins (`step.logins` gives none), the egress proxy
-(`place.proxy` is null), watch mode (`ctx.screen.touch` passes everything), the screen of a session in a terminal of its
+Not yet: Kodel Server (unavailable there), limiting the installer's network to its hosts, the hosts a pipeline's step
+asks for (the person's `allowed_hosts` is the one list), writing `place.outputDir` in the working copy, saved sign-ins
+(`step.logins` gives none), watch mode (`ctx.screen.touch` passes everything), the screen of a session in a terminal of its
 own (`worker: terminal`), and keeping the trace of a step whose run is cancelled (the run keeps no attachment once it has
 ended).
 
@@ -1039,6 +1052,10 @@ shows that it works beside the agent and starts programs there). Its tools: `nav
   the agent takes are kept as `browser-<step>.png`.
 - A dialog that stays open while a call waits (an alert in a popup) is accepted after 3 s, so the call does not hang;
   the window shows it was.
+- Its network is the egress proxy above: set `allowed_hosts` (`kodel plugin options browser`) to keep it to the sites
+  of the task; WebRTC sends no UDP around it, and service workers are blocked. In docker it runs from its image
+  (`plugins/browser/Dockerfile`), which the person builds and publishes and whose digest the manifest pins; until then
+  it is unavailable there.
 - Its screen is the active page, cast over Chromium's screencast. `state` says who uses the browser and its pages;
   `handoff` asks the person to do something in it (sign in). Both pass while the person drives. While they drive, the
   step's trace stops for good (a part is kept) and starts again when they give it back, so what they type is in no trace.

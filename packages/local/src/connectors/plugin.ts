@@ -46,6 +46,7 @@ import { runtimeAuthFor } from "../plugins/auth-service";
 import { bundledPluginsDir } from "../plugins/bundled";
 import { preparedVersion } from "../plugins/dev";
 import { type DynamicKey, type DynamicToolsKeeper, dynamicTools } from "../plugins/dynamic-tools";
+import { egressRulesOf, journalEgress, startEgressProxy } from "../plugins/egress-proxy";
 import { defaultPluginHost } from "../plugins/host-script";
 import { linkPolicyOf, noticeEvent } from "../plugins/notices";
 import { fingerprintOf, PluginProcessPool } from "../plugins/pool";
@@ -522,7 +523,21 @@ async function connectProcess(
           session,
           ...(screen === undefined ? {} : { screen }),
           ...(input.onLog === undefined ? {} : { onLog: input.onLog }),
-          make: () =>
+          // Each process has its egress proxy, its one way out (the browser is started with it), closed with it.
+          proxy: async () => {
+            const endpoint = sandbox.endpoint?.(session.workspace);
+            const proxy = await startEgressProxy({
+              rules: egressRulesOf(auth.options.allowed_hosts),
+              loopback: sandbox.mode !== "docker",
+              listen: sandbox.mode === "docker" ? (endpoint?.listen ?? "127.0.0.1") : "127.0.0.1",
+              onRefused: (r) => journalEgress(input.id, r),
+            });
+            const host =
+              sandbox.mode === "docker" ? (endpoint?.connect ?? "127.0.0.1") : "127.0.0.1";
+            const url = `http://${host}:${proxy.port}`;
+            return { place: { http: url, https: url }, close: () => proxy.close() };
+          },
+          make: (proxy) =>
             new PluginProcess({
               ...(screen === undefined
                 ? {}
@@ -582,7 +597,7 @@ async function connectProcess(
                   outputDir: join(session.workspace, ".kodel-sidecar", input.id),
                   // In its own image the install is the image's, by a fixed place (`SIDECAR_IMAGE_INSTALL`).
                   installDir: image !== undefined ? SIDECAR_IMAGE_INSTALL : (installDir ?? ""),
-                  proxy: null,
+                  proxy,
                 },
               },
               ...(input.onLog === undefined ? {} : { onLog: input.onLog }),

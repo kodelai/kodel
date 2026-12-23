@@ -11,6 +11,7 @@ export * from "./code-host";
 export * from "./dev";
 export * from "./doctor";
 export * from "./dynamic-tools";
+export * from "./egress-proxy";
 export { nodeNetwork, proxyFor } from "./fetch";
 export * from "./git-source";
 export * from "./host-script";
