@@ -14059,20 +14059,49 @@ span.ct-shot {
 }
 .pf-other .pf-by {
   margin-left: 0;
-/* The pairing link of the node's Devices section (readiness.tsx). */
+/* The pairing link of the node's Devices section (readiness.tsx): a field with its copy icon, then Refresh. */
 .ws-pair-row {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin-bottom: 12px;
+  max-width: 640px;
+}
+.ws-pair-field {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 .ws-pair-link {
-  padding: 6px 10px;
+  display: block;
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 40px 0 10px;
+  overflow: hidden;
   border: 1px solid var(--ws-line-2);
   border-radius: 7px;
   background: var(--ws-sunk);
+  font-family: var(--mono);
   font-size: 12.5px;
-  overflow-wrap: anywhere;
+  line-height: 30px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   user-select: all;
+}
+.ws-pair-field .ws-mcp-copy {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  background: transparent;
+}
+.ws-pair-row[data-expired] .ws-pair-link {
+  border-color: var(--ws-fail);
+  color: var(--ws-muted);
+  text-decoration: line-through;
+}
+.ws-pair-when {
+  margin: 6px 0 0;
+  font-size: 12px;
 }
