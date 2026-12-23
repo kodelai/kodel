@@ -147,7 +147,9 @@ for (const inside of [
         !entry.endsWith(".js") ||
         !existsSync(join(plugins, name, entry))
       ) {
-        fail(`the bundled plugin ${name} must ship a JavaScript entry, not ${JSON.stringify(entry)}`);
+        fail(
+          `the bundled plugin ${name} must ship a JavaScript entry, not ${JSON.stringify(entry)}`,
+        );
       }
     }
   }

@@ -39,6 +39,7 @@ the bytes must agree.
 | --- | --- | --- |
 | text | `.md` `.txt` `.json` `.yaml` `.yml` `.csv` `.log` | valid UTF-8 without a NUL byte |
 | image | `.png` `.jpg` `.jpeg` `.gif` `.webp` | bytes that begin as that image type does |
+| file | `.zip` | a zip archive; kept only by a plugin, for the person (below) |
 
 PDF and every other type are refused.
 
@@ -46,9 +47,10 @@ PDF and every other type are refused.
 | --- | --- |
 | one text version, as stored | 256 KB |
 | one image | 2 MB |
+| one file | 24 MB |
 | names in a run | 20 |
 | versions in a run, over all names | 200 |
-| bytes stored in a run | 16 MB |
+| bytes stored in a run | 64 MB |
 
 The limits are never reset, and a refused write spends none of them. A project that tracks `.kodel/runs`
 in git commits these files with the rest of the run.
@@ -88,7 +90,7 @@ own record. A record's file is never replaced.
   away, and a file that is not of the store's making is left alone.
 - **Redaction.** Text is redacted before it is hashed and stored, like everything else that reaches the
   history. The agent's own log and the tool-call previews also hold the first 500 redacted characters of a
-  written text, outside the 16 MB bound.
+  written text, outside the 64 MB bound.
 
 ### The exception to "redact at every write path": images
 
@@ -96,6 +98,18 @@ An image cannot be redacted. A scan of its bytes would find nothing in compresse
 look like protection, so PNG, JPEG, GIF and WebP are stored byte for byte and every one is marked
 `not scanned for secrets`: in its record (`scanned: false`), in every list, at the gate and in the TUI.
 Never put a secret in a screenshot. This is the one exception to principle 3 of `AGENTS.md`.
+
+### Files a plugin keeps
+
+A plugin keeps a file with the step its call is made on through `ctx.attach({ name, mime, bytes })` (a tool's call
+or a sidecar's `onStepEnd`, `docs/plugins.md`). The name's extension says the type, as for an agent: text through
+redaction, an image as it is. A `.zip` (a browser's trace) is the type `file`: kept as it was given, marked
+`not scanned for secrets`, and only for the person. No agent's tool writes one (a `path` or `content` naming a `.zip`
+is refused), and `pipeline_attachment_read` gives its facts only, never its bytes. In a session with no run a sidecar
+has nowhere to keep a file, and `ctx.attach` is refused.
+
+An image a plugin's tool answers on a step (a browser's screenshot) is kept by kodel itself, not left to the agent:
+each one is the next version of `<plugin>-<step>.png` (or `.jpg`).
 
 ### A limit: the journal of an open run can be forged
 

@@ -28,6 +28,18 @@ export interface SidecarSession {
   workspace: string;
   /** The server serves a run: every call of a sidecar's tool is made on one of its steps. */
   inRun: boolean;
+  /**
+   * Keeps a file a sidecar gives (`ctx.attach`) with the step its call is made on: the run's attachments. Absent: the
+   * server keeps none (a session with no run), and `attach` is refused.
+   */
+  attach?: (run: CallRun | undefined, file: SidecarFile) => Promise<{ id: string }>;
+}
+
+/** A file a sidecar keeps, as its `ctx.attach` gave it. */
+export interface SidecarFile {
+  name: string;
+  mime: string;
+  bytes: Uint8Array;
 }
 
 /** A call of a sidecar's tool, as the connection makes it. */
@@ -103,6 +115,23 @@ export class Sidecar {
     }
   }
 
+  /**
+   * The step is handed in: if this sidecar serves it, its calls finish and it ends (`onStepEnd`) before the step's
+   * checks run. A call on it after that begins it again, clean.
+   */
+  async endStep(runId: string, slug: string, attempt: number): Promise<void> {
+    await this.serialized(async () => {
+      const step = this.step;
+      if (step === undefined || this.stopped) return;
+      if (step.run.id !== runId || step.run.step !== slug || step.run.attempt !== attempt) return;
+      await this.drain(step.key);
+      const proc = this.process;
+      if (proc !== undefined) await this.finishStep(proc);
+      this.step = undefined;
+      this.begun = undefined;
+    });
+  }
+
   /** The calls of a step done, or `stop_s` passed: a call that outlives it fails when its step's state goes. */
   private async drain(key: string): Promise<void> {
     if ((this.going.get(key) ?? 0) === 0) return;
@@ -125,7 +154,7 @@ export class Sidecar {
       const proc = this.process;
       if (proc === undefined) return;
       if (this.step !== undefined) await this.drain(this.step.key);
-      await this.endStep(proc);
+      await this.finishStep(proc);
       await proc
         .call("sidecar.stop", {}, { timeoutMs: SIDECAR_LIMITS.stop_s * 1000 })
         .catch((e) => this.log(`onStop failed: ${messageOf(e)}`));
@@ -145,7 +174,7 @@ export class Sidecar {
     if (key !== this.step?.key) {
       if (this.step !== undefined) await this.drain(this.step.key);
       const old = this.process;
-      if (old !== undefined) await this.endStep(old);
+      if (old !== undefined) await this.finishStep(old);
       this.step =
         key === undefined
           ? undefined
@@ -201,7 +230,7 @@ export class Sidecar {
   }
 
   /** `onStepEnd` of the step it serves, in the process that began it; a failure is logged, never the next call's. */
-  private async endStep(proc: PluginProcess): Promise<void> {
+  private async finishStep(proc: PluginProcess): Promise<void> {
     const step = this.step;
     if (step === undefined || this.begun !== proc) return;
     this.begun = undefined;
@@ -262,6 +291,19 @@ export async function sidecarOf(
   const sidecar = make();
   sidecars.set(family, { key, sidecar });
   return sidecar;
+}
+
+/** A step is handed in: every sidecar of this process that serves it ends it, before the step's checks run. */
+export async function endSidecarSteps(step: {
+  run_id: string;
+  node_slug: string;
+  attempt: number;
+}): Promise<void> {
+  await Promise.all(
+    [...sidecars.values()].map((s) =>
+      s.sidecar.endStep(step.run_id, step.node_slug, step.attempt).catch(() => undefined),
+    ),
+  );
 }
 
 /**

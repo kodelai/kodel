@@ -5,7 +5,7 @@
  */
 import { afterAll, beforeAll, expect } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,10 +14,12 @@ import {
   bundledPluginsDir,
   connectToolsPlugin,
   createSandbox,
+  endSidecarSteps,
   inspectToolsPlugin,
   installSidecar,
   keepVerifiedCopy,
   pluginConfigHash,
+  type SidecarSession,
   sidecarInstallProblem,
   stopSidecars,
 } from "../src";
@@ -41,13 +43,21 @@ const PAGE = `<!doctype html><title>Kodel test</title>
 <button onclick="document.getElementById('h').textContent='Clicked'">Press</button>
 <button onclick="const w = window.open('/popup'); ">Popup</button>`;
 const POPUP = `<!doctype html><title>Popup</title><script>alert("stuck?")</script><p>popup</p>`;
+// The secrets are put together in the page's script, so only the request (never the page's own text) holds them whole.
+const SIGNED = `<!doctype html><title>Signed in</title><p id="s">ready</p>
+<button onclick="fetch('/api', { method: 'POST', body: 'body-' + 'secret-xyz', headers: { Authorization: 'Bearer auth-' + 'secret-xyz' } }).then(() => { document.getElementById('s').textContent = 'Sent' })">Send</button>`;
 
 beforeAll(async () => {
   mkdirSync(base, { recursive: true });
   mkdirSync(work, { recursive: true });
   site = createServer((req, res) => {
+    if (req.url === "/signed") {
+      res.writeHead(200, { "content-type": "text/html", "set-cookie": "sid=cookie-secret-xyz" });
+      res.end(SIGNED);
+      return;
+    }
     res.writeHead(200, { "content-type": "text/html" });
-    res.end(req.url === "/popup" ? POPUP : PAGE);
+    res.end(req.url === "/popup" ? POPUP : req.url === "/api" ? "ok" : PAGE);
   });
   await new Promise<void>((done) => site.listen(0, "127.0.0.1", done));
   const address = site.address();
@@ -69,7 +79,11 @@ const text = (r: Answer) =>
     .map((c) => (c as { text?: string }).text ?? `[${(c as { type: string }).type}]`)
     .join("\n");
 
-async function connect(session: string, sandbox: () => ProcessSandbox) {
+async function connect(
+  session: string,
+  sandbox: () => ProcessSandbox,
+  attach?: SidecarSession["attach"],
+) {
   if (entry.transport.kind !== "plugin") throw new Error("not a plugin");
   const inspected = await inspectToolsPlugin("browser", entry.transport, base);
   return connectToolsPlugin({
@@ -80,7 +94,10 @@ async function connect(session: string, sandbox: () => ProcessSandbox) {
     project: "p",
     sandbox,
     pool: new PluginProcessPool(),
-    sidecar: { session, workspace: work, inRun: false },
+    sidecar:
+      attach === undefined
+        ? { session, workspace: work, inRun: false }
+        : { session, workspace: work, inRun: true, attach },
   });
 }
 
@@ -187,4 +204,45 @@ describe25("the bundled browser plugin", () => {
       300_000,
     );
   }
+
+  maybe(
+    "browser_keeps_a_trace_of_the_step_without_its_secrets",
+    async () => {
+      const kept: { name: string; bytes: Uint8Array; step?: string }[] = [];
+      const c = await connect(
+        "kw-trace",
+        () => noneSandbox,
+        async (run, file) => {
+          kept.push({
+            name: file.name,
+            bytes: file.bytes,
+            ...(run?.step === undefined ? {} : { step: run.step }),
+          });
+          return { id: `${file.name}@1` };
+        },
+      );
+      const on = { ...call, run: { id: "r_trace", attempt: 1, step: "check-ui" } };
+      expect(text(await c.callTool("navigate", { url: `${url}signed` }, on))).toContain("ready");
+      const snap = text(await c.callTool("snapshot", {}, on));
+      const send = /button "Send" \[ref=(e\d+)\]/.exec(snap)?.[1];
+      await c.callTool("click", { element: "Send", target: send }, on);
+      await c.callTool("wait_for", { text: "Sent" }, on);
+      // The step is handed in: its trace is kept before its checks.
+      await endSidecarSteps({ run_id: "r_trace", node_slug: "check-ui", attempt: 1 });
+      expect(kept.map((k) => [k.name, k.step])).toEqual([["trace-check-ui.zip", "check-ui"]]);
+      const file = join(top, "trace.zip");
+      writeFileSync(file, kept[0]?.bytes ?? new Uint8Array());
+      if (process.env.KEEP_TRACE)
+        writeFileSync(process.env.KEEP_TRACE, kept[0]?.bytes ?? new Uint8Array());
+      const all = execFileSync("unzip", ["-p", file], { maxBuffer: 256 * 1024 * 1024 }).toString(
+        "latin1",
+      );
+      expect(all).toContain("/api");
+      for (const secret of ["cookie-secret-xyz", "auth-secret-xyz", "body-secret-xyz"]) {
+        expect(all).not.toContain(secret);
+      }
+      await stopSidecars();
+    },
+    300_000,
+  );
 });

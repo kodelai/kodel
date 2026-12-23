@@ -84,6 +84,28 @@ export interface GatewayInput {
    * reads it: a CI log a tool hands back may hold what the project keeps secret.
    */
   redact?: (text: string) => string;
+  /**
+   * The images a plugin's tool answered on a step of the run (a browser's screenshot), as given: kept with the step by
+   * kodel itself, not left to the agent. A failure to keep one is its own; the answer goes to the agent all the same.
+   */
+  onImages?: (
+    on: { connector: string; tool: string; step: string; attempt: number },
+    images: { mime: string; data: string }[],
+  ) => Promise<void>;
+}
+
+/** The images of an answer: its `image` parts with base64 data, in order. */
+export function imagesOf(result: unknown): { mime: string; data: string }[] {
+  const content = (result as { content?: unknown } | undefined)?.content;
+  if (!Array.isArray(content)) return [];
+  const out: { mime: string; data: string }[] = [];
+  for (const part of content) {
+    const p = part as { type?: unknown; data?: unknown; mimeType?: unknown };
+    if (p?.type === "image" && typeof p.data === "string" && typeof p.mimeType === "string") {
+      out.push({ mime: p.mimeType, data: p.data });
+    }
+  }
+  return out;
 }
 
 const o = (signal?: AbortSignal) => ({ signal: signal ?? AbortSignal.timeout(600_000) });
@@ -270,6 +292,26 @@ export class ConnectorGateway {
         throw error;
       }
       if (result.isError === true) status = "error";
+      else if (
+        served.kind === "plugin" &&
+        step !== undefined &&
+        this.input.onImages !== undefined
+      ) {
+        const images = imagesOf(result);
+        if (images.length > 0) {
+          await this.input
+            .onImages(
+              {
+                connector: parsed.connector,
+                tool: parsed.tool,
+                step: step.slug,
+                attempt: step.attempt,
+              },
+              images,
+            )
+            .catch(() => undefined);
+        }
+      }
       return result;
     } catch (error) {
       if (error instanceof KodelError) {

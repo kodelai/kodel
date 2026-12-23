@@ -323,6 +323,48 @@ describe("t45 the type is the host's finding", () => {
   });
 });
 
+describe("browser a file a plugin keeps for the person", () => {
+  const ZIP = Buffer.from([0x50, 0x4b, 0x03, 0x04, 20, 0, 0, 0, 1, 2, 3]);
+
+  test("browser_a_plugin_keeps_a_zip_unscanned_and_never_read_back", async () => {
+    const run = await started({ rules: BUILTIN_RULES });
+    const { attachment } = await run.writeAttachment({
+      node: "plan",
+      attempt: 1,
+      name: "trace-plan.zip",
+      bytes: ZIP,
+    });
+    expect(attachment).toMatchObject({ type: "file", scanned: false, bytes: ZIP.length });
+    const read = await run.readAttachment({ name: "trace-plan.zip" });
+    expect(read.content).toBeUndefined();
+    expect(read.attachment).toMatchObject({ type: "file", state: "ok" });
+  });
+
+  test("browser_an_agent_keeps_no_zip_and_a_zip_must_be_one", async () => {
+    const run = await started();
+    await writeFile(join(dir, "t.zip"), ZIP);
+    const byPath = await refusal(
+      run.writeAttachment({ node: "plan", attempt: 1, name: "t.zip", path: "t.zip" }),
+    );
+    expect(byPath.message).toContain("kept only by a plugin");
+    expect((await refusal(text(run, "t.zip", "PK"))).message).toContain("kept only by a plugin");
+    const notZip = await refusal(
+      run.writeAttachment({ node: "plan", attempt: 1, name: "t.zip", bytes: PNG }),
+    );
+    expect(notZip.message).toContain("not a zip archive");
+    // A plugin's text goes through redaction like an agent's.
+    const { attachment } = await run.writeAttachment({
+      node: "plan",
+      attempt: 1,
+      name: "note.txt",
+      bytes: Buffer.from("token ghp_0123456789abcdefghijklmnopqrstuvwxyzAB\n"),
+    });
+    expect(attachment).toMatchObject({ type: "text", scanned: true });
+    expect((await run.readAttachment({ name: "note.txt" })).content).not.toContain("ghp_0123");
+    expect((await written(run)).map((r) => r.name)).toEqual(["note.txt"]);
+  });
+});
+
 describe("t45 the path an agent names", () => {
   const byPath = (run: LocalRun, path: string, name = "a.txt") =>
     run.writeAttachment({ node: "plan", attempt: 1, name, path });
@@ -427,7 +469,7 @@ describe("t45 the bounds of a run", () => {
     );
     expect(over.message).toContain(String(ATTACHMENT_LIMITS.textBytes));
 
-    // images: exactly 2 MB passes; 8 of them are the 16 MB of a run; one more byte is refused
+    // images: exactly 2 MB passes; enough of them fill a run; one more byte is refused
     const image = (seed: number, size: number = ATTACHMENT_LIMITS.imageBytes) => {
       const bytes = Buffer.alloc(size, seed);
       PNG.copy(bytes, 0, 0, 8);
@@ -439,7 +481,8 @@ describe("t45 the bounds of a run", () => {
     );
     expect(tooBig.message).toContain(String(ATTACHMENT_LIMITS.imageBytes));
     const fresh = await started({}, "another task");
-    for (let i = 1; i <= 8; i++) {
+    const fill = ATTACHMENT_LIMITS.runBytes / ATTACHMENT_LIMITS.imageBytes;
+    for (let i = 1; i <= fill; i++) {
       await writeFile(join(dir, "shot.png"), image(i));
       const { attachment } = await fresh.writeAttachment({
         node: "plan",
@@ -462,7 +505,7 @@ describe("t45 the bounds of a run", () => {
       name: "shot.png",
       path: "shot.png",
     });
-    expect(reused.attachment.version).toBe(9);
+    expect(reused.attachment.version).toBe(fill + 1);
   }, 60_000);
 
   test("t45_limits_of_names_and_versions", async () => {

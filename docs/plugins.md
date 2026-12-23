@@ -955,6 +955,13 @@ export default {
   or the same step at a new attempt, the step it served ends (`onStepEnd`) and the new one begins (`onStepStart`)
   before the call: the plugin starts every step clean. While several steps are open at once (a fork) a call cannot be
   tied to one, and it is refused with `SIDECAR_IN_OTHER_STEP`. A session with no run has no steps and no hooks of a step.
+- **A step handed in ends first.** When the agent hands its step in (`pipeline_complete_step`), the sidecar serving it
+  ends it (`onStepEnd`, after its calls finish) before the step's checks run, so what it keeps is at the gate. A call on
+  the step after that (the hand-in was refused) begins it again, clean.
+- **Files with the step.** `step.attach({ name, mime, bytes })` in `onStepEnd` (and `ctx.attach` in a tool) keeps a
+  file with the step the call is made on, in the run's attachments (`docs/attachments.md`, "Files a plugin keeps"):
+  text through redaction, an image as it is, a `.zip` for the person only. An image a sidecar's tool answers is kept by
+  kodel itself. A session with no run keeps none.
 - **A process that dies** is started again once in a step (and the step begins again in it); a second death leaves the
   step without it, the tool answering `CONNECTOR_UNAVAILABLE`, until the next step.
 - **Its install.** What it needs on the machine (a browser) is `sidecar.install`: a script of the plugin (`["node",
@@ -975,8 +982,8 @@ plugin's own code still imports only its files.
 
 Not yet: the `docker` sandbox and Kodel Server (unavailable there), limiting the installer's network to its hosts (the
 egress proxy), writing `place.outputDir` in the working copy, the screen (`screen`, `host.screen`), saved sign-ins (`step.logins` gives none), the egress proxy
-(`place.proxy` is null), `host.blob`, and calling `onStepEnd` before a step's checks run (it runs when the next step
-begins or the session stops).
+(`place.proxy` is null), `host.blob`, and keeping the trace of a step whose run is cancelled (the run keeps no
+attachment once it has ended).
 
 ### The browser plugin bundled with kodel
 
@@ -995,6 +1002,10 @@ shows that it works beside the agent and starts programs there). Its tools: `nav
 - Only `http`, `https` and `about:blank` pages are opened (never `file:`, `view-source:` or a browser page); the
   arguments of a call are checked against the manifest, so no key it does not name reaches Playwright.
 - Each step's files (snapshots) are kept in a folder of their own, removed when the step ends.
+- Each step is traced (Playwright's trace: actions, page snapshots, network), and the trace is kept with the step when
+  it is handed in, as `trace-<step>.zip`, for the person (open it with `npx playwright show-trace`). Cookies, the
+  `Authorization` and `Proxy-Authorization` headers and the bodies of requests (forms) are taken out first. Screenshots
+  the agent takes are kept as `browser-<step>.png`.
 - A dialog that stays open while a call waits (an alert in a popup) is accepted after 3 s, so the call does not hang.
 - What its install checks: npm installs exactly the packages of the lock file, each against its integrity; Chromium's
   executable and the versions of Playwright are checked by their sha256 (`outputs`). Chromium's other files are taken as

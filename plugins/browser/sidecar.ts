@@ -8,9 +8,11 @@
 //   `browser_<name>`; their arguments come snake_case and go to Playwright camelCase.
 // - A dialog that stays open while a call waits (an alert in a popup, which Playwright MCP does not see) is accepted after
 //   3 s, so the call does not hang until its deadline.
+// - Each step is traced (Playwright's trace: actions, snapshots, network). When the step ends the trace is kept with it
+//   for the person (`trace-<step>.zip`), with cookies, authorization headers and request bodies taken out.
 //
 // Plain erasable TypeScript with no import at run time but `node:` modules: Playwright is loaded from the install.
-import { readFile, rm, stat } from "node:fs/promises";
+import { mkdir, readFile, rm, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -31,7 +33,12 @@ interface Dialog {
 interface Page {
   on(event: "dialog", fn: (dialog: Dialog) => void): void;
 }
+interface Tracing {
+  start(o: Json): Promise<void>;
+  stop(o?: { path?: string }): Promise<void>;
+}
 interface BrowserContext {
+  tracing: Tracing;
   close(): Promise<void>;
   on(event: "page", fn: (page: Page) => void): void;
   pages(): Page[];
@@ -46,10 +53,110 @@ interface Host {
     handle(name: string, fn: (input: Json, ctx: { signal: AbortSignal }) => unknown): void;
     result(r: { content: unknown[]; isError?: boolean }): unknown;
   };
-  onStepStart(fn: () => Promise<void>): void;
-  onStepEnd(fn: () => Promise<void>): void;
+  onStepStart(fn: (step: StepCtx) => Promise<void>): void;
+  onStepEnd(fn: (step: StepCtx) => Promise<void>): void;
   onStop(fn: () => Promise<void>): void;
   log(...args: unknown[]): void;
+}
+
+interface StepCtx {
+  step: { slug: string; attempt: number };
+  attach(file: { name: string; mime: string; bytes: Uint8Array }): Promise<{ id: string }>;
+}
+interface ZipEntry {
+  fileName: string;
+}
+interface ZipFile {
+  on(event: "entry", fn: (e: ZipEntry) => void): void;
+  on(event: "end" | "error", fn: (e?: Error) => void): void;
+  readEntry(): void;
+  openReadStream(e: ZipEntry, fn: (err: Error | null, s: AsyncIterable<Buffer>) => void): void;
+  close(): void;
+}
+interface Zip {
+  yauzl: {
+    fromBuffer(b: Buffer, o: Json, fn: (err: Error | null, z: ZipFile) => void): void;
+  };
+  yazl: {
+    ZipFile: new () => {
+      addBuffer(b: Buffer, name: string): void;
+      end(): void;
+      outputStream: AsyncIterable<Buffer>;
+    };
+  };
+}
+
+/** Headers a trace never keeps: the sign-ins of the pages. */
+const SECRET_HEADERS = new Set(["cookie", "set-cookie", "authorization", "proxy-authorization"]);
+/** A trace larger than this is not kept (the run's limit of a file). */
+const TRACE_BYTES = 24 * 1024 * 1024;
+
+/** One line of a trace's network log with its secrets out; the bodies of requests it drops go into `dropped`. */
+function scrubLine(line: string, dropped: Set<string>): string {
+  if (line.trim() === "") return line;
+  let event: Json;
+  try {
+    event = JSON.parse(line) as Json;
+  } catch {
+    return "";
+  }
+  const snapshot = event.snapshot as Json | undefined;
+  for (const side of ["request", "response"] as const) {
+    const part = snapshot?.[side] as Json | undefined;
+    if (part === undefined) continue;
+    if (Array.isArray(part.headers)) {
+      part.headers = (part.headers as { name?: unknown }[]).filter(
+        (h) => !SECRET_HEADERS.has(String(h.name).toLowerCase()),
+      );
+    }
+    if (Array.isArray(part.cookies)) part.cookies = [];
+    if (side === "request" && part.postData !== undefined) {
+      // The body lies in a file of its own: `_file` (`resources/<sha1>.<ext>`), or `_sha1` in older traces.
+      const body = part.postData as Json;
+      for (const ref of [body._file, body._sha1]) {
+        if (typeof ref === "string") dropped.add(ref.replace(/^resources\//, ""));
+      }
+      delete part.postData;
+    }
+  }
+  return JSON.stringify(event);
+}
+
+/** A trace with what signs a person in taken out: the headers above, cookies, and the bodies of requests (forms). */
+async function scrubTrace(bytes: Buffer, zip: Zip): Promise<Buffer> {
+  const entries = await new Promise<Map<string, Buffer>>((done, fail) => {
+    zip.yauzl.fromBuffer(bytes, { lazyEntries: true }, (err, z) => {
+      if (err) return fail(err);
+      const out = new Map<string, Buffer>();
+      z.on("error", (e) => fail(e));
+      z.on("end", () => done(out));
+      z.on("entry", (entry) => {
+        z.openReadStream(entry, async (e, stream) => {
+          if (e) return fail(e);
+          const parts: Buffer[] = [];
+          for await (const chunk of stream) parts.push(chunk);
+          out.set(entry.fileName, Buffer.concat(parts));
+          z.readEntry();
+        });
+      });
+      z.readEntry();
+    });
+  });
+  const dropped = new Set<string>();
+  for (const [name, body] of entries) {
+    if (!name.endsWith(".network")) continue;
+    const lines = body.toString("utf8").split("\n");
+    entries.set(name, Buffer.from(lines.map((l) => scrubLine(l, dropped)).join("\n"), "utf8"));
+  }
+  const file = new zip.yazl.ZipFile();
+  for (const [name, body] of entries) {
+    if (name.startsWith("resources/") && dropped.has(name.slice("resources/".length))) continue;
+    file.addBuffer(body, name);
+  }
+  file.end();
+  const parts: Buffer[] = [];
+  for await (const chunk of file.outputStream) parts.push(chunk);
+  return Buffer.concat(parts);
 }
 
 /** The tools of the manifest: the sidecar serves these and no other. */
@@ -134,7 +241,7 @@ export default {
     };
 
     let browser: Promise<Browser> | undefined;
-    let step: Promise<{ context: BrowserContext; client: McpClient }> | undefined;
+    let step: Promise<{ context: BrowserContext; client: McpClient; traced: boolean }> | undefined;
     let calls = 0;
 
     const browserOf = (): Promise<Browser> => {
@@ -160,6 +267,14 @@ export default {
           viewport: { width: 1280, height: 800 },
           serviceWorkers: "block",
         });
+        // A trace that does not start leaves the step without one, never without a browser.
+        const traced = await context.tracing
+          .start({ screenshots: true, snapshots: true, sources: false })
+          .then(() => true)
+          .catch((e: unknown) => {
+            host.log("the trace did not start:", e instanceof Error ? e.message : String(e));
+            return false;
+          });
         const watch = (page: Page) =>
           page.on("dialog", (dialog) => {
             setTimeout(() => {
@@ -193,7 +308,7 @@ export default {
           version: "1",
         });
         await client.connect(outer);
-        return { context, client };
+        return { context, client, traced };
       })();
       // A step whose browser did not start is made again at its next call.
       step.catch(() => {
@@ -202,12 +317,41 @@ export default {
       return step;
     };
 
-    const endStep = async () => {
+    /** The step's trace, with its secrets out, kept with the step for the person. */
+    const keepTrace = async (context: BrowserContext, ended: StepCtx): Promise<void> => {
+      const path = join(host.place.tmpDir, "trace", `${steps}.zip`);
+      await mkdir(join(host.place.tmpDir, "trace"), { recursive: true });
+      try {
+        await context.tracing.stop({ path });
+        const raw = await readFile(path);
+        const zip = (await load("playwright-core/lib/utilsBundle")) as unknown as Zip;
+        const clean = await scrubTrace(raw, zip);
+        if (clean.length > TRACE_BYTES) {
+          host.log(`the trace of ${ended.step.slug} is ${clean.length} bytes: too large to keep`);
+          return;
+        }
+        const stem = ended.step.slug
+          .toLowerCase()
+          .replace(/[^a-z0-9._-]/g, "-")
+          .slice(0, 50);
+        await ended.attach({ name: `trace-${stem}.zip`, mime: "application/zip", bytes: clean });
+      } finally {
+        await rm(path, { force: true });
+      }
+    };
+
+    /** The step's browser closes; when the step ended (not a new one begun), its trace is kept first. */
+    const endStep = async (ended?: StepCtx) => {
       const current = step;
       step = undefined;
       if (current === undefined) return;
       try {
-        const { context, client } = await current;
+        const { context, client, traced } = await current;
+        if (traced && ended !== undefined) {
+          await keepTrace(context, ended).catch((e: unknown) =>
+            host.log("keeping the trace:", e instanceof Error ? e.message : String(e)),
+          );
+        }
         await client.close().catch(() => undefined);
         await context.close();
         await rm(out, { recursive: true, force: true });
@@ -216,8 +360,8 @@ export default {
       }
     };
 
-    host.onStepStart(endStep);
-    host.onStepEnd(endStep);
+    host.onStepStart(() => endStep());
+    host.onStepEnd((ended) => endStep(ended));
     host.onStop(async () => {
       await endStep();
       const b = browser;

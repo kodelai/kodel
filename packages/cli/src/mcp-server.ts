@@ -1,4 +1,4 @@
-import { KILL_GRACE_MS, stopSidecars } from "@kodel-ai/local";
+import { endSidecarSteps, KILL_GRACE_MS, stopSidecars } from "@kodel-ai/local";
 import {
   type KodelError,
   type ManagerHost,
@@ -313,6 +313,8 @@ export function createServer(
     ...(options.waitCommand === undefined ? {} : { waitCommand: options.waitCommand }),
     ...(options.hostDrives === true ? { hostDrives: true } : {}),
     ...(options.decideInWindow === true ? { decideInWindow: true } : {}),
+    // A plugin's sidecar on the step ends it (a browser keeps its trace) before the step's checks run.
+    beforeComplete: endSidecarSteps,
   });
   registerPipelineTools(server, service, {
     taskLink,

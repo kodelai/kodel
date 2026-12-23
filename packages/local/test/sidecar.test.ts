@@ -18,6 +18,7 @@ import { join } from "node:path";
 import type { CatalogEntry } from "@kodel-ai/pipeline-core";
 import {
   connectToolsPlugin,
+  endSidecarSteps,
   inspectToolsPlugin,
   pluginConfigHash,
   Sidecar,
@@ -88,7 +89,10 @@ export default {
   setup(host) {
     const mark = (line) => appendFileSync(host.place.tmpDir + "/../../marks.txt", line + "\\n");
     host.onStepStart(async (step) => { count = 0; mark("start " + step.step.slug + "@" + step.step.attempt); });
-    host.onStepEnd(async (step) => { mark("end " + step.step.slug + "@" + step.step.attempt); });
+    host.onStepEnd(async (step) => {
+      mark("end " + step.step.slug + "@" + step.step.attempt);
+      await step.attach({ name: "end.txt", mime: "text/plain", bytes: new TextEncoder().encode("ended " + step.step.slug) }).catch(() => {});
+    });
     host.onStop(async () => { mark("stop"); });
     host.tools.handle("where", async (_input, ctx) => ({
       pid: process.pid,
@@ -345,6 +349,61 @@ describe25("a sidecar's steps", () => {
         "end verify@1",
         "stop",
       ]);
+    },
+    60_000,
+  );
+
+  test25(
+    "sidecar_ends_a_handed_in_step_before_its_checks_and_keeps_its_files_with_it",
+    async () => {
+      const kept: { name: string; text: string; step?: string; attempt?: number }[] = [];
+      const c = await connect("handin", {
+        session: {
+          session: "kw-h",
+          workspace: join(top, "handin", "work"),
+          inRun: true,
+          attach: async (run, file) => {
+            kept.push({
+              name: file.name,
+              text: new TextDecoder().decode(file.bytes),
+              ...(run?.step === undefined ? {} : { step: run.step, attempt: run.attempt }),
+            });
+            return { id: `${file.name}@${kept.length}` };
+          },
+        },
+      });
+      const on = { ...call, run: { id: "r1", attempt: 1, step: "impl" } };
+      expect(dataOf(await c.connection.callTool("bump", {}, on)).count).toBe(1);
+      // Another step is handed in: this one goes on.
+      await endSidecarSteps({ run_id: "r1", node_slug: "verify", attempt: 1 });
+      expect(kept).toEqual([]);
+      await endSidecarSteps({ run_id: "r1", node_slug: "impl", attempt: 1 });
+      expect(kept).toEqual([{ name: "end.txt", text: "ended impl", step: "impl", attempt: 1 }]);
+      // A call on the step after it was handed in (the hand-in was refused) begins it again, clean.
+      expect(dataOf(await c.connection.callTool("bump", {}, on)).count).toBe(1);
+      await stopSidecars();
+      await c.pool.close();
+      expect(kept.map((k) => k.name)).toEqual(["end.txt", "end.txt"]);
+    },
+    60_000,
+  );
+
+  test25(
+    "sidecar_attach_is_refused_in_a_session_with_no_run",
+    async () => {
+      const c = await connect("norun", {
+        session: { session: "kx-n", workspace: join(top, "norun", "work"), inRun: false },
+      });
+      await c.connection.callTool("bump", {}, call);
+      await stopSidecars();
+      await c.pool.close();
+      // The sidecar's attach failed (no run keeps it) and was logged; the stop went on.
+      expect(
+        readFileSync(
+          join(c.base, "plugins", "storage", "acme", "p", "sidecar", "marks.txt"),
+          "utf8",
+        ),
+      ).toBe("stop\n");
     },
     60_000,
   );

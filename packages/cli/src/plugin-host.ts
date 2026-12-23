@@ -488,7 +488,17 @@ function contextOf(call: string, wire: unknown, signal: AbortSignal): Record<str
   ctx.step = Object.freeze({
     status: (text: unknown) => tell("host.step.status", { text }),
   });
-  ctx.attach = (file: unknown) => ask("host.attach", { file });
+  ctx.attach = (file: unknown) => {
+    const f = (file ?? {}) as { name?: unknown; mime?: unknown; bytes?: unknown };
+    // Bytes go over the wire as base64: JSON has no place for a Uint8Array.
+    const bytes =
+      f.bytes instanceof Uint8Array
+        ? { $bytes: toBase64(f.bytes) }
+        : typeof f.bytes === "string"
+          ? { $bytes: toBase64(new TextEncoder().encode(f.bytes)) }
+          : f.bytes;
+    return ask("host.attach", { file: { name: f.name, mime: f.mime, bytes } });
+  };
   if (w.check !== null && typeof w.check === "object") ctx.check = deepFreeze({ ...w.check });
   const run = (wire as { run?: Record<string, unknown> } | undefined)?.run;
   if (run && typeof run === "object") {

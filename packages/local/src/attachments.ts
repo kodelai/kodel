@@ -164,6 +164,13 @@ export function decodeText(bytes: Uint8Array): string | undefined {
  * host's finding, never the agent's word: an image must begin as its type does, a text must be text.
  */
 export function typeProblem(type: AttachmentType, bytes: Uint8Array): string | undefined {
+  if (type === "file") {
+    // A zip begins with a local file header, or is an empty archive (its end record alone).
+    return startsWith(bytes, [0x50, 0x4b, 0x03, 0x04]) ||
+      startsWith(bytes, [0x50, 0x4b, 0x05, 0x06])
+      ? undefined
+      : "the file is not a zip archive, though the name says it is";
+  }
   if (type === "text") {
     return decodeText(bytes) === undefined
       ? "the content is not text (valid UTF-8 without a NUL byte), though the name says it is"

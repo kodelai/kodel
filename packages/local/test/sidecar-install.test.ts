@@ -25,6 +25,7 @@ import {
   DiskSandbox,
   detectDiskBackend,
   exceptBinary,
+  imagesOf,
   inspectPlugin,
   installSidecar,
   isSidecarArea,
@@ -310,6 +311,24 @@ test("binary_parts_of_an_answer_are_given_as_they_are", () => {
     );
     expect(JSON.stringify(redacted)).not.toContain("secret-like");
   }
+});
+
+test("browser_the_images_of_an_answer_are_found_for_the_step", () => {
+  expect(
+    imagesOf({
+      content: [
+        { type: "text", text: "x" },
+        { type: "image", data: "AAAA", mimeType: "image/png" },
+        { type: "image", data: 3, mimeType: "image/png" },
+        { type: "image", data: "BBBB", mimeType: "image/jpeg" },
+      ],
+    }),
+  ).toEqual([
+    { mime: "image/png", data: "AAAA" },
+    { mime: "image/jpeg", data: "BBBB" },
+  ]);
+  expect(imagesOf({})).toEqual([]);
+  expect(imagesOf(undefined)).toEqual([]);
 });
 
 test("sidecar_areas_no_live_process_holds_are_swept", () => {

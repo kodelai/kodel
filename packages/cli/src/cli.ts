@@ -1381,7 +1381,29 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             };
       // A plugin's tool called on the run's open step reaches the run's working copy (`ctx.run`).
       const local = opened instanceof LocalRun ? opened : undefined;
-      const sidecar = sidecarSessionOf(environment, runId !== undefined);
+      const session = sidecarSessionOf(environment, runId !== undefined);
+      // What a sidecar keeps (`ctx.attach`, a browser's trace) goes with the step its call was made on.
+      const sidecar =
+        session === undefined || local === undefined
+          ? session
+          : {
+              ...session,
+              attach: async (
+                on: { step?: string; attempt: number } | undefined,
+                file: { name: string; bytes: Uint8Array },
+              ) => {
+                if (on?.step === undefined) {
+                  throw new Error("ctx.attach is made on a step of the run");
+                }
+                const written = await local.writeAttachment({
+                  node: on.step,
+                  attempt: on.attempt,
+                  name: file.name,
+                  bytes: file.bytes,
+                });
+                return { id: `${written.attachment.name}@${written.attachment.version}` };
+              },
+            };
       const place = await connectorPlace(
         resolved.root,
         environment,
@@ -1422,6 +1444,31 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         scope: place.scope,
         ...(run === undefined ? {} : { run }),
         journalDir: join(place.home.folder, "connector-calls"),
+        // A screenshot a plugin's tool answered is kept with the step by kodel, one name per plugin and step.
+        ...(local === undefined
+          ? {}
+          : {
+              onImages: async (on, images) => {
+                for (const image of images) {
+                  const ext =
+                    image.mime === "image/png"
+                      ? "png"
+                      : image.mime === "image/jpeg"
+                        ? "jpg"
+                        : undefined;
+                  if (ext === undefined) continue;
+                  const stem = `${on.connector}-${on.step}`
+                    .toLowerCase()
+                    .replace(/[^a-z0-9._-]/g, "-");
+                  await local.writeAttachment({
+                    node: on.step,
+                    attempt: on.attempt,
+                    name: `${stem.slice(0, 60)}.${ext}`,
+                    bytes: Buffer.from(image.data, "base64"),
+                  });
+                }
+              },
+            }),
         // The project's own rules too: a tool's answer (a CI log) may hold what the project keeps secret.
         ...("historyRedact" in host
           ? {

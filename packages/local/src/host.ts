@@ -24,6 +24,7 @@ import {
   type AttachmentWriteInput,
   type AttachmentWritten,
   attachmentAnswer,
+  attachmentCap,
   attachmentHistory,
   attachmentInfoOf,
   attachmentLimitProblem,
@@ -7302,17 +7303,28 @@ export class LocalRun {
     }
     const type = attachmentTypeOfName(name);
     if (type === undefined) throw refuse(`"${name}" has no type`);
-    if ((input.content === undefined) === (input.path === undefined)) {
+    const given = [input.content, input.path, input.bytes].filter((v) => v !== undefined).length;
+    if (given !== 1) {
       throw refuse("give exactly one of `content` and `path`");
+    }
+    if (type === "file" && input.bytes === undefined) {
+      throw refuse(
+        `"${name}": a file of this type is kept only by a plugin, for the person; an agent keeps text and images`,
+      );
     }
     // Before any file is read or written: a format with no place for the event, a step that is not open.
     const before = await this.state();
     if (!capabilitiesOf(before.v).attachments) {
       throw cannotHoldError(before.v, "an attachment", this.runId);
     }
-    const cap = type === "text" ? ATTACHMENT_LIMITS.textBytes : ATTACHMENT_LIMITS.imageBytes;
+    const cap = attachmentCap(type);
     let raw: Uint8Array;
-    if (input.content !== undefined) {
+    if (input.bytes !== undefined) {
+      raw = input.bytes;
+      if (raw.length > cap) {
+        throw refuse(`"${name}" is at most ${cap} bytes (this one is ${raw.length})`);
+      }
+    } else if (input.content !== undefined) {
       if (type !== "text") {
         throw refuse(
           "an image is given by `path` (a file in the run's working directory), not by `content`",

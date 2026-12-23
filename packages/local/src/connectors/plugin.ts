@@ -50,6 +50,7 @@ import { defaultPluginHost } from "../plugins/host-script";
 import { linkPolicyOf, noticeEvent } from "../plugins/notices";
 import { fingerprintOf, PluginProcessPool } from "../plugins/pool";
 import {
+  type CallBinding,
   type CallRun,
   PluginCallError,
   type PluginNotice,
@@ -532,6 +533,9 @@ async function connectProcess(
               sandbox,
               nodeEnv: { ...process.env, ...(input.env ?? {}) },
               role: "sidecar",
+              hostMethods: {
+                "host.attach": (params, call) => sidecarAttach(input.id, session, params, call),
+              },
               sidecar: {
                 session: session.session,
                 stateBase: input.base,
@@ -615,7 +619,18 @@ async function connectProcess(
           const result = (await sidecar.call(tool, checked.options, {
             timeoutMs: Math.min(o.timeoutMs, timeouts.get(tool) ?? o.timeoutMs),
             signal: o.signal ?? AbortSignal.timeout(o.timeoutMs),
-            ...(bound === undefined ? {} : { run: bound.run, ctx: bound.ctx }),
+            // The step the gateway names, even where this server reaches no run's working copy.
+            ...(bound === undefined
+              ? o.run === undefined
+                ? {}
+                : {
+                    run: {
+                      id: o.run.id,
+                      attempt: o.run.attempt,
+                      ...(o.run.step === undefined ? {} : { step: o.run.step }),
+                    },
+                  }
+              : { run: bound.run, ctx: bound.ctx }),
             effects,
             ...(b?.onNotice === undefined || b.ref.step === undefined
               ? {}
@@ -999,4 +1014,56 @@ export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult>
   } finally {
     await rm(area, { recursive: true, force: true });
   }
+}
+
+/**
+ * `ctx.attach` of a sidecar: a file with the step its call is made on (the run's attachments, by the name's type: text
+ * through redaction, an image as it is, a zip for the person only). Refused where the server keeps none.
+ */
+async function sidecarAttach(
+  plugin: string,
+  session: SidecarSession,
+  params: Record<string, unknown>,
+  call: CallBinding,
+): Promise<{ id: string }> {
+  const file = (params.file ?? {}) as { name?: unknown; mime?: unknown; bytes?: unknown };
+  if (session.attach === undefined) {
+    throw new KodelError(
+      "PLUGIN_UNSUPPORTED",
+      `plugin "${plugin}": ctx.attach keeps a file with a step of a run; this session works no run`,
+      undefined,
+      { plugin },
+    );
+  }
+  if (call.run?.step === undefined) {
+    throw new KodelError(
+      "PLUGIN_UNSUPPORTED",
+      `plugin "${plugin}": ctx.attach is made on a step of a run, and this call names none`,
+      undefined,
+      { plugin },
+    );
+  }
+  const bytes = bytesOf(file.bytes);
+  if (typeof file.name !== "string" || typeof file.mime !== "string" || bytes === undefined) {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `plugin "${plugin}": ctx.attach takes { name, mime, bytes }`,
+      undefined,
+      { plugin },
+    );
+  }
+  return session.attach(call.run, { name: file.name, mime: file.mime, bytes });
+}
+
+/** The bytes a plugin sent: a `Uint8Array` goes over the wire as base64 (`{ $bytes: "…" }`). */
+function bytesOf(value: unknown): Uint8Array | undefined {
+  if (value instanceof Uint8Array) return value;
+  if (
+    value !== null &&
+    typeof value === "object" &&
+    typeof (value as { $bytes?: unknown }).$bytes === "string"
+  ) {
+    return Buffer.from((value as { $bytes: string }).$bytes, "base64");
+  }
+  return undefined;
 }
