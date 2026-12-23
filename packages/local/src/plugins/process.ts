@@ -257,6 +257,8 @@ export interface PluginProcessOptions {
     stateBase: string;
     /** Its install (`place.installDir`), opened to it read only; absent: it has none. */
     install?: string;
+    /** In the `docker` sandbox: its image, pinned by its digest (`sidecar.sandbox.docker.image`). */
+    image?: string;
     place: {
       agentSession: string;
       workspaceDir: string;
@@ -410,7 +412,11 @@ export class PluginProcess {
 
   async start(): Promise<void> {
     const o = this.o;
-    const node = o.node ?? findNode(o.nodeEnv ?? process.env);
+    // A sidecar in its own image (docker) runs that image's Node: the node's own is not asked for.
+    const inImage = o.sidecar?.image !== undefined && o.sandbox?.mode === "docker";
+    const node: NodeInfo = inImage
+      ? { path: "node", version: "image" }
+      : (o.node ?? findNode(o.nodeEnv ?? process.env));
     if (o.node !== undefined) checkNodeVersion(o.node, MIN_NODE);
     if (o.sandbox === undefined && !o.noPermission) {
       throw new KodelError(
@@ -485,7 +491,12 @@ export class PluginProcess {
           ];
     args.push(`--max-old-space-size=${PLUGIN_RUNTIME_LIMITS.memoryMb}`);
     args.push("--disable-warning=ExperimentalWarning", hostScript, entry, storage);
-    const plain = { argv: [node.path, ...args], cwd: root, env, programs: [program] };
+    const plain = {
+      argv: [inImage ? "node" : node.path, ...args],
+      cwd: root,
+      env,
+      programs: inImage ? [] : [program],
+    };
     const boxed = (sandbox !== undefined && this.area !== undefined) || o.wrap !== undefined;
     let initialized = false;
     let started: { argv: string[]; cwd: string; env: Record<string, string> };
@@ -496,6 +507,15 @@ export class PluginProcess {
               ...plain,
               area: this.area,
               ...(o.sidecar?.install === undefined ? {} : { installs: [real(o.sidecar.install)] }),
+              ...(o.sidecar?.image === undefined || sandbox.mode !== "docker"
+                ? {}
+                : {
+                    sidecar: {
+                      image: o.sidecar.image,
+                      agentArea: o.sidecar.place.workspaceDir,
+                      workspace: o.sidecar.place.workspaceDir,
+                    },
+                  }),
             })
           : o.wrap === undefined
             ? plain

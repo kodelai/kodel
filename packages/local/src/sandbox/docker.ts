@@ -41,6 +41,7 @@ import {
   LABEL_CFG,
   type Mount,
   ownerLabel,
+  shortHash,
 } from "./docker-policy";
 import { engineAccessFor, SANDBOX_ENGINES } from "./engines";
 import { type GitAccess, gitAccessFor, gitGrantFor, mainCheckoutReadOnly } from "./git-paths";
@@ -359,6 +360,7 @@ class DockerSandbox implements ProcessSandbox {
     mounts: Mount[],
     cfg: string,
     alsoAccepted: string[],
+    sidecar?: { image: string; network: string },
   ): string {
     const name = containerName(area);
     const homes = join(this.stateBase, PRIVATE_HOMES);
@@ -399,9 +401,11 @@ class DockerSandbox implements ProcessSandbox {
         uid,
         gid,
         owner: this.owner,
-        settings: this.opts.settings,
+        settings:
+          sidecar === undefined ? this.opts.settings : { ...this.opts.settings, image: sidecar.image },
         mounts,
         cfg,
+        ...(sidecar === undefined ? {} : { network: sidecar.network }),
       }),
       120_000,
     );
@@ -424,13 +428,28 @@ class DockerSandbox implements ProcessSandbox {
       spec.engine === undefined
         ? SANDBOX_ENGINES.map((engine) => this.cfgOf(this.policyOf(area, git, engine), git, area))
         : [];
-    const name = this.ensureContainer(
-      area,
-      policy,
-      this.mounts(policy, area),
-      this.cfgOf(policy, git, area),
-      alsoAccepted,
-    );
+    // A plugin's sidecar: its own image, in the network of the agent's container, which must run (the agent's session
+    // holds it), with the agent's working copy beside its own area.
+    let sidecar: { image: string; network: string } | undefined;
+    let mounts = this.mounts(policy, area);
+    let cfg = this.cfgOf(policy, git, area);
+    if (spec.sidecar !== undefined) {
+      assertImageName(spec.sidecar.image);
+      const agent = containerName(canonicalPath(assertSafePath(spec.sidecar.agentArea, "agent area")));
+      const seen = this.run(["inspect", "-f", "{{.State.Running}}", agent], 15_000);
+      if (seen.code !== 0 || seen.stdout.trim() !== "true") {
+        throw new Error(
+          "sandbox docker: the agent's container does not run, so its sidecar has no network to join",
+        );
+      }
+      const workspace = canonicalPath(assertSafePath(spec.sidecar.workspace, "sidecar workspace"));
+      mounts = [...mounts, { path: workspace, readOnly: false }].sort(
+        (a, b) => a.path.split("/").length - b.path.split("/").length,
+      );
+      sidecar = { image: spec.sidecar.image, network: `container:${agent}` };
+      cfg = shortHash(JSON.stringify([cfg, sidecar, workspace]));
+    }
+    const name = this.ensureContainer(area, policy, mounts, cfg, alsoAccepted, sidecar);
     const execId = randomUUID();
     const engineEnv = engineAccessFor(spec.engine, { stateBase: this.stateBase }).env;
     const env = {

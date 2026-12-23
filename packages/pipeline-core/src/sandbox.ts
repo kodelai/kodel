@@ -56,6 +56,19 @@ export interface SandboxSpawn {
    * base under `plugins/install`. Read only. A sandbox that cannot open one refuses the start.
    */
   installs?: readonly string[];
+  /**
+   * The container of a plugin's sidecar in the `docker` sandbox (`docs/plugins.md`, "A sidecar"): its own image, pinned
+   * by its digest, in the network of the agent's container (`--network container:<the agent's>`, so the agent's loopback
+   * and dev server are its), with the agent's working copy mounted. Its processes and environment stay its own. Other
+   * sandboxes ignore it.
+   */
+  sidecar?: {
+    image: string;
+    /** The area of the agent's session: its container's network is the sidecar's. */
+    agentArea: string;
+    /** The agent's working copy, mounted read-write at its own path. */
+    workspace: string;
+  };
 }
 
 /** What to start in place of the spec. */

@@ -29,6 +29,7 @@ import {
   installedRecordOf,
   installPlugin,
   installSidecar,
+  pullSidecarImage,
   keepVerifiedCopy,
   listInstalled,
   listVersions,
@@ -587,11 +588,24 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
       const code = await guard(() => recordCode(base, record));
       if (!code.ok) ctx.fail(`plugin "${id}": ${code.reason}`);
       const manifest = code.inspected.manifest;
-      const install = manifest.sidecar?.install;
-      if (install === undefined) ctx.fail(`plugin "${id}" has no sidecar to install`);
       if (code.off.includes("sidecar")) {
         ctx.fail(`the permission sidecar of plugin "${id}" is turned off: nothing to install`);
       }
+      // The docker sandbox runs a sidecar from its image: the install is a pull of it, by the digest the manifest pins.
+      const sandbox = commandSandbox({ stateBase: base, env: ctx.environment })();
+      if (sandbox.mode === "docker") {
+        const image = manifest.sidecar?.sandbox.docker?.image;
+        if (image === undefined) {
+          ctx.fail(`plugin "${id}" has no image for the docker sandbox (sidecar.sandbox.docker)`);
+        }
+        ctx.out(`pulls ${image} (the image of the sidecar, pinned by its digest)\n`);
+        await ctx.mustConfirm(`Pull the image of the sidecar of plugin "${id}"?`);
+        await guard(() => pullSidecarImage(image, (line) => ctx.out(`  ${line}\n`)));
+        ctx.out(`pulled: ${image}\n`);
+        return;
+      }
+      const install = manifest.sidecar?.install;
+      if (install === undefined) ctx.fail(`plugin "${id}" has no sidecar to install`);
       const platform = sidecarPlatform();
       if (install.outputs[platform] === undefined) {
         ctx.fail(`plugin "${id}" has no install for this platform (${platform})`);
@@ -613,7 +627,7 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
           code: code.inspected.tree.hash,
           root,
           decl: manifest.sidecar as NonNullable<typeof manifest.sidecar>,
-          sandbox: commandSandbox({ stateBase: base, env: ctx.environment })(),
+          sandbox,
           env: { ...process.env, ...ctx.environment },
           onLine: (line) => ctx.out(`  ${line}\n`),
         }),

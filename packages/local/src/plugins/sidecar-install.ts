@@ -10,7 +10,7 @@
  *   there with its sha256. A marker (`installed.json`) says so; a sidecar runs only with it.
  */
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, realpathSync } from "node:fs";
 import { cp, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -19,6 +19,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { KodelError, type ProcessSandbox } from "@kodel-ai/pipeline-core";
 import type { PluginSidecarDecl } from "@kodel-ai/pipeline-core/plugins";
 import { killTree } from "../command";
+import { dockerClientEnv } from "../sandbox/docker";
 import { findNode } from "./process";
 
 /** This machine's platform as `sidecar.install.outputs` names it. */
@@ -286,5 +287,50 @@ function run(
       if (carry !== "") onLine?.(carry.slice(0, 4000));
       done({ exit: code ?? (signal === null ? 1 : 128), timedOut });
     });
+  });
+}
+
+/** Where a sidecar's image keeps what `sidecar.install` would make on a machine (`place.installDir` in docker). */
+export const SIDECAR_IMAGE_INSTALL = "/opt/kodel-sidecar";
+
+/**
+ * Why a sidecar's image cannot run in the docker sandbox, or `undefined`: the node has it (pulled by the person, `kodel
+ * plugin sidecar install <id>`), by the digest the manifest pins. Nothing is pulled here.
+ */
+export function sidecarImageProblem(
+  plugin: string,
+  image: string,
+  docker = "docker",
+): string | undefined {
+  if (image === "") return "its manifest names no image for the docker sandbox";
+  const seen = spawnSync(docker, ["image", "inspect", "--format", "{{.Id}}", image], {
+    encoding: "utf8",
+    timeout: 15_000,
+    env: dockerClientEnv(process.env),
+  });
+  if (seen.status === 0) return undefined;
+  return `its image is not on this node: the person pulls it (kodel plugin sidecar install ${plugin})`;
+}
+
+/** The person's install of a sidecar in the docker sandbox: the image by its digest, pulled; its lines told as they come. */
+export async function pullSidecarImage(
+  image: string,
+  onLine: (line: string) => void,
+  docker = "docker",
+): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(docker, ["pull", image], {
+      env: dockerClientEnv(process.env),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const lines = (chunk: Buffer) => {
+      for (const line of chunk.toString("utf8").split(/\r?\n/)) if (line.trim() !== "") onLine(line);
+    };
+    child.stdout?.on("data", lines);
+    child.stderr?.on("data", lines);
+    child.on("error", reject);
+    child.on("exit", (code) =>
+      code === 0 ? resolve() : reject(new Error(`docker pull ${image} ended with code ${code}`)),
+    );
   });
 }

@@ -62,7 +62,12 @@ import type { PluginRunContext, PluginRunResolver } from "../plugins/run-context
 import { RunBindings, runHostMethods, runWireOf } from "../plugins/run-host";
 import { type Screen, screenHub } from "../plugins/screen-hub";
 import { Sidecar, type SidecarSession, sidecarOf } from "../plugins/sidecar";
-import { sidecarInstallDir, sidecarInstallProblem } from "../plugins/sidecar-install";
+import {
+  SIDECAR_IMAGE_INSTALL,
+  sidecarImageProblem,
+  sidecarInstallDir,
+  sidecarInstallProblem,
+} from "../plugins/sidecar-install";
 import { envOf, toolNamesOf } from "../plugins/step-runner";
 import { PluginStore } from "../plugins/store";
 import { copyTree, hashTree, type InspectedPlugin, inspectPlugin } from "../plugins/tree";
@@ -473,12 +478,12 @@ async function connectProcess(
           ? "its tool runs beside an agent kodel started, and this server serves no such session"
           : permissions.sidecar !== true
             ? "the person turned its permission sidecar off"
-            : sandbox.mode === "docker"
-              ? "a sidecar does not run in the docker sandbox yet"
-              : decl.sandbox[sandbox.mode] === undefined
-                ? `it says nothing of what its sidecar needs in the ${sandbox.mode} sandbox (sidecar.sandbox.${sandbox.mode})`
-                : code === undefined
-                  ? "its code is not known here"
+            : decl.sandbox[sandbox.mode] === undefined
+              ? `it says nothing of what its sidecar needs in the ${sandbox.mode} sandbox (sidecar.sandbox.${sandbox.mode})`
+              : code === undefined
+                ? "its code is not known here"
+                : sandbox.mode === "docker"
+                  ? sidecarImageProblem(pluginId, decl.sandbox.docker?.image ?? "")
                   : await sidecarInstallProblem({ base: input.base, plugin: pluginId, code, decl });
     if (
       why !== undefined ||
@@ -491,8 +496,12 @@ async function connectProcess(
       });
     }
     const session = input.sidecar;
+    // In docker the image brings what the install would; elsewhere the install is opened to it.
+    const image = sandbox.mode === "docker" ? decl.sandbox.docker?.image : undefined;
     const installDir =
-      decl.install === undefined ? undefined : sidecarInstallDir(input.base, pluginId, code);
+      decl.install === undefined || image !== undefined
+        ? undefined
+        : sidecarInstallDir(input.base, pluginId, code);
     const auth = await runtime();
     const tools = [...inSidecar];
     const family = [input.id, project, session.session].join("\u0000");
@@ -566,11 +575,13 @@ async function connectProcess(
                 session: session.session,
                 stateBase: input.base,
                 ...(installDir === undefined ? {} : { install: installDir }),
+                ...(image === undefined ? {} : { image }),
                 place: {
                   agentSession: session.session,
                   workspaceDir: session.workspace,
                   outputDir: join(session.workspace, ".kodel-sidecar", input.id),
-                  installDir: installDir ?? "",
+                  // In its own image the install is the image's, by a fixed place (`SIDECAR_IMAGE_INSTALL`).
+                  installDir: image !== undefined ? SIDECAR_IMAGE_INSTALL : (installDir ?? ""),
                   proxy: null,
                 },
               },
