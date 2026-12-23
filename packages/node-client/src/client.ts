@@ -366,14 +366,18 @@ export function createNodeClient(options: NodeClientOptions) {
     return data as T;
   }
 
-  /** A picture the node serves at `path` (a file of a chat): its bytes, or the node's refusal. */
-  async function picture(path: string): Promise<Blob> {
+  /**
+   * A file of a chat the node serves at `path`: its bytes (a picture as its own type, any other file as
+   * `application/octet-stream`), or the node's refusal.
+   */
+  async function chatFile(path: string): Promise<Blob> {
     const res = await doFetch(url(path), {
       method: "GET",
       credentials: credentials(),
       headers: authHeaders(),
     });
-    if (res.ok && (res.headers.get("content-type") ?? "").startsWith("image/")) {
+    const type = res.headers.get("content-type") ?? "";
+    if (res.ok && (type.startsWith("image/") || type.startsWith("application/octet-stream"))) {
       return await res.blob();
     }
     let data: { code?: string; message?: string } = {};
@@ -1716,9 +1720,9 @@ export function createNodeClient(options: NodeClientOptions) {
       ),
     managerAttachmentRemove: (id: string, att: string) =>
       call<{ ok: true }>("DELETE", `${managerApi(id)}/attachments/${encodeURIComponent(att)}`),
-    /** A picture the conversation was given, while the node keeps it (7 days after it was sent). */
-    managerAttachmentImage: (id: string, att: string) =>
-      picture(`${managerApi(id)}/attachments/${encodeURIComponent(att)}/content`),
+    /** A file the conversation was given, while the node keeps it (7 days after it was sent). */
+    managerAttachmentContent: (id: string, att: string) =>
+      chatFile(`${managerApi(id)}/attachments/${encodeURIComponent(att)}/content`),
     managerInterrupt: (id: string) => call<{ ok: true }>("POST", `${managerApi(id)}/interrupt`, {}),
     /**
      * The model and the effort of the conversation from its next turn on (one or both); one that sleeps takes them when
@@ -1965,9 +1969,9 @@ export function createNodeClient(options: NodeClientOptions) {
         "DELETE",
         `${worker(wid, project)}/attachments/${encodeURIComponent(att)}`,
       ),
-    /** A picture the session was given, while the node keeps it (7 days after it was sent). */
-    workerAttachmentImage: (wid: string, att: string, project?: string) =>
-      picture(`${worker(wid, project)}/attachments/${encodeURIComponent(att)}/content`),
+    /** A file the session was given, while the node keeps it (7 days after it was sent). */
+    workerAttachmentContent: (wid: string, att: string, project?: string) =>
+      chatFile(`${worker(wid, project)}/attachments/${encodeURIComponent(att)}/content`),
     /** The model of the session from its next turn on; one that sleeps takes it when it is continued. */
     workerModel: (wid: string, model: string, project?: string) =>
       call<{ ok: true }>("POST", `${worker(wid, project)}/model`, { model }),

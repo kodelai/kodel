@@ -17,6 +17,7 @@ pub mod nodes_watch;
 pub mod notify;
 pub mod open_external;
 pub mod pick_folder;
+pub mod save_file;
 pub mod ssh;
 pub mod update;
 pub mod voice;
@@ -47,6 +48,7 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         notify::notify_listen,
         open_external::open_external,
         pick_folder::pick_folder,
+        save_file::save_file,
         ssh::ssh_hosts,
         ssh::ssh_probe,
         ssh::ssh_trust_host,

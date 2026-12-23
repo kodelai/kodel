@@ -75,8 +75,10 @@ pub struct FetchAnswer {
 /// An answer that is a picture: its bytes go to the window as they are, not as text.
 fn is_binary(headers: &[(String, String)]) -> bool {
     headers.iter().any(|(name, value)| {
-        name.eq_ignore_ascii_case("content-type")
-            && value.to_ascii_lowercase().starts_with("image/")
+        name.eq_ignore_ascii_case("content-type") && {
+            let value = value.to_ascii_lowercase();
+            value.starts_with("image/") || value.starts_with("application/octet-stream")
+        }
     })
 }
 
@@ -261,6 +263,10 @@ mod tests {
         assert!(!is_binary(&[(
             "content-type".into(),
             "application/json; charset=utf-8".into()
+        )]));
+        assert!(is_binary(&[(
+            "content-type".into(),
+            "application/octet-stream".into()
         )]));
         assert!(!is_binary(&[]));
     }

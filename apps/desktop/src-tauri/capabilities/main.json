@@ -24,6 +24,7 @@
     "allow-open-external",
     "allow-forward-tunnel",
     "allow-pick-folder",
+    "allow-save-file",
     "allow-ssh-hosts",
     "allow-ssh-probe",
     "allow-ssh-trust-host",

@@ -271,10 +271,32 @@ describe("the upload routes", () => {
     expect(shown.status).toBe(200);
     expect(shown.headers).toMatchObject({
       "content-type": "image/png",
+      "content-disposition": "inline; filename*=UTF-8''shot.png",
       "x-content-type-options": "nosniff",
       "content-security-policy": "default-src 'none'; sandbox",
     });
     expect(Buffer.from(shown.body as Uint8Array)).toEqual(PNG);
+    // any other file comes as bytes to save, under its name spelled so that no quote of it is syntax
+    const page = Buffer.from("<html><script>alert(1)</script></html>");
+    const other = await handler.upload(
+      upload(api, "w00000001", {
+        cookie,
+        "content-type": "application/octet-stream",
+        "x-kodel-filename": encodeURIComponent(`it's "мой" (1).html`),
+      }),
+      watched(page).body,
+      {},
+    );
+    const file = JSON.parse(String(other.body)).attachment as { id: string };
+    const saved = await get(file.id);
+    expect(saved.status).toBe(200);
+    expect(saved.headers).toMatchObject({
+      "content-type": "application/octet-stream",
+      "content-disposition": `attachment; filename*=UTF-8''it%27s%20%22%D0%BC%D0%BE%D0%B9%22%20%281%29.html`,
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; sandbox",
+    });
+    expect(Buffer.from(saved.body as Uint8Array)).toEqual(page);
     // no such picture, and no device
     expect((await get("a".repeat(32))).status).toBe(404);
     expect((await get(made.id, { host: HOST })).status).toBe(401);

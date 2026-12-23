@@ -47,7 +47,7 @@ export function ManagerScreen(props: { id: string | undefined; data: NodeData; s
               upload: (file, name, opts) => api.managerAttach(id, file, name, opts),
               list: () => api.managerAttachments(id),
               remove: (att) => api.managerAttachmentRemove(id, att),
-              image: (att) => api.managerAttachmentImage(id, att),
+              content: (att) => api.managerAttachmentContent(id, att),
             },
             setModel: (model) => api.managerOptions(id, { model }),
             setEffort: (effort) => api.managerOptions(id, { effort }),

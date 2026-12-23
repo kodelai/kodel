@@ -1511,15 +1511,24 @@ type ProjectRoute = (
  * A picture of a chat as the window shows it: the bytes of the node's original, an image by its bytes and its record.
  * The answer cannot be run as a page (`nosniff`, a policy that allows nothing) and is the device's only.
  */
-function imageAnswer(
-  done: { ok: true; mime: string; bytes: Buffer } | { ok: false; code: string; reason: string },
+/** `filename*` of a `content-disposition`: the name as RFC 5987 spells it, so no quote or byte of it is read as syntax. */
+const dispositionName = (name: string): string =>
+  `UTF-8''${encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`;
+
+function contentAnswer(
+  done:
+    | { ok: true; mime: string; name: string; bytes: Buffer }
+    | { ok: false; code: string; reason: string },
   redact: (text: string) => string,
 ): WebResponse {
   if (!done.ok) return attachAnswer(done, redact);
+  const image = done.mime.startsWith("image/");
   return {
     status: 200,
     headers: {
       "content-type": done.mime,
+      // a file that is not a picture is only ever saved, never shown by the browser at the node's address
+      "content-disposition": `${image ? "inline" : "attachment"}; filename*=${dispositionName(redact(done.name))}`,
       "x-content-type-options": "nosniff",
       "content-security-policy": "default-src 'none'; sandbox",
       "cache-control": "private, max-age=3600",
@@ -3035,7 +3044,7 @@ function projectRoutes(
       }
       case "GET /v1/projects/{id}/workers/{wid}/attachments/{att}/content": {
         if (!api.workers) return fail(403, "read_only", "Files cannot be attached here.");
-        return imageAnswer(await api.workers.attach(id).image(wid, params.att ?? ""), redact);
+        return contentAnswer(await api.workers.attach(id).content(wid, params.att ?? ""), redact);
       }
       case "DELETE /v1/projects/{id}/workers/{wid}/attachments/{att}": {
         if (!api.workers) return fail(403, "read_only", "Files cannot be attached here.");
@@ -3787,7 +3796,7 @@ export function createHandler(options: HandlerOptions): Handler {
         case "GET /v1/managers/{manager}/attachments":
           return attachAnswer(await service.attach.list(id), redactText);
         case "GET /v1/managers/{manager}/attachments/{att}/content":
-          return imageAnswer(await service.attach.image(id, params.att ?? ""), redactText);
+          return contentAnswer(await service.attach.content(id, params.att ?? ""), redactText);
         case "DELETE /v1/managers/{manager}/attachments/{att}": {
           const done = await service.attach.remove(id, params.att ?? "");
           if (done.ok)

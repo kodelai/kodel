@@ -84,7 +84,7 @@ const BRIDGE: Bridge = { nodeFetch, nodeFetchCancel, nodeStreamOpen, nodeStreamC
 let calls = 0;
 
 /** The bytes of a blob in base64, a slice at a time (a spread of 20 MB of arguments would not fit a call). */
-async function base64Of(blob: Blob): Promise<string> {
+export async function base64Of(blob: Blob): Promise<string> {
   const bytes = new Uint8Array(await blob.arrayBuffer());
   let text = "";
   for (let at = 0; at < bytes.length; at += 0x8000) {

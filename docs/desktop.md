@@ -615,6 +615,11 @@ header `x-kodel-wait-ms`, which `src/node/ipc-fetch.ts` turns into the call's `t
   unchecked); the app's command takes a title (`PICK_INVALID` for an empty one, one over 120 characters or one with
   a control character) and answers `{ path }`, `null` when the person cancelled. The web UI has no chooser: there
   the folder is typed in.
+- **`save_file(name, bodyBase64)`**: the system's Save dialog, for a file a chat was given (`Download` in the
+  viewer, a click on a sent file that is not shown as text). The app's view does not save a download of its own, so
+  the window sends the name and the bytes (`SAVE_INVALID` for a name with a separator or a control character, over
+  200 characters, or more than 20 MB) and Rust writes them where the person chose; `{ saved: false }` when they
+  cancelled. The window still names no path.
 
 **A click on a notification** does nothing yet. The plugin (2.8.1) does report a click on desktop (`on_action`, the
 action `tap`), but opening a run of a given project from outside needs an entry of the shared `App` that it does not

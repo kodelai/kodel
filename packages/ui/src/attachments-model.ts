@@ -285,3 +285,47 @@ export function fitPlan(
 
 /** The qualities a canvas encode is tried with, from the best, until the result is within the size. */
 export const FIT_QUALITIES: readonly number[] = [0.92, 0.82, 0.7, 0.55];
+
+/** The largest file the viewer shows as text; a larger one is saved. */
+export const TEXT_VIEW_MAX_BYTES = 256 * 1024;
+
+/** Documents that may be plain ASCII inside and are still not texts to read: they are saved, never shown as text. */
+const DOCUMENT_EXTENSIONS = new Set([
+  "pdf",
+  "ps",
+  "eps",
+  "rtf",
+  "doc",
+  "docx",
+  "odt",
+  "xls",
+  "xlsx",
+  "ods",
+  "ppt",
+  "pptx",
+  "odp",
+  "epub",
+  "zip",
+  "gz",
+  "tar",
+  "svg",
+]);
+
+/**
+ * The text of a sent file, when it is one the viewer can show: valid UTF-8, no NUL, at most `TEXT_VIEW_MAX_BYTES`,
+ * and not a document by its name or its first bytes (a PDF can be ASCII from end to end). Anything else is
+ * `undefined`: it is saved instead.
+ */
+export function textOfFile(bytes: Uint8Array, name: string): string | undefined {
+  if (bytes.byteLength > TEXT_VIEW_MAX_BYTES) return undefined;
+  const extension = /\.([A-Za-z0-9]+)$/.exec(name)?.[1]?.toLowerCase();
+  if (extension !== undefined && DOCUMENT_EXTENSIONS.has(extension)) return undefined;
+  if (new TextDecoder().decode(bytes.subarray(0, 5)) === "%PDF-") return undefined;
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return undefined;
+  }
+  return text.includes("\u0000") ? undefined : text.replace(/^﻿/, "");
+}

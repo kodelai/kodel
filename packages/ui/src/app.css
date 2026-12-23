@@ -3210,10 +3210,45 @@ body:has(.ws) {
   border-radius: 8px;
   box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
 }
+.ws-viewer-text {
+  box-sizing: border-box;
+  width: min(900px, 100%);
+  max-height: calc(100% - 60px);
+  margin: 0;
+  padding: 16px 18px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+  font: 12.5px / 1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+}
+.ws-viewer-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
 .ws-viewer-name {
   color: #fff;
   font-size: 13px;
   opacity: 0.8;
+}
+.ws-viewer-save {
+  color: #fff;
+}
+.ws-sent-open {
+  cursor: pointer;
+}
+.ws-sent-open:hover {
+  background: var(--ws-hover);
+}
+.ws-sent-problem {
+  flex-basis: 100%;
+  text-align: right;
+  color: var(--ws-fail);
+  font-size: 12px;
 }
 .ws-viewer-x {
   position: absolute;

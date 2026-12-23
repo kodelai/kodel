@@ -312,6 +312,14 @@ export function pickFolder(title: string): Promise<{ path: string | null }> {
 }
 
 /**
+ * The system's Save dialog for a file a chat was given (`src-tauri/src/commands/save_file.rs`): `saved` is `false` when
+ * the person cancelled. Rejects with `SAVE_INVALID` for a bad name or more than 20 MB, `SAVE_FAILED` otherwise.
+ */
+export function saveFile(name: string, bodyBase64: string): Promise<{ saved: boolean }> {
+  return call<{ saved: boolean }>("save_file", { name, bodyBase64 });
+}
+
+/**
  * Opens a web address in the person's default browser (`src-tauri/src/commands/open_external.rs`). Rejects with
  * `OPEN_INVALID` for anything but an `https:` or `http:` address with a host, `OPEN_FAILED` when the system could
  * not open it.

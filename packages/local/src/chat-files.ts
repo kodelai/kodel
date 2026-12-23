@@ -226,17 +226,19 @@ export class ChatFileStore {
   }
 
   /**
-   * The original of an image of this owner's, waiting or sent, for the window to show while the node keeps it: its
-   * bytes and the type they are of. Not an image (by its record and by its bytes), gone or past its time: none.
+   * The original of a file of this owner's, waiting or sent, for the window to show or save while the node keeps it:
+   * its bytes, its name and the type they are served as. An image is served as its own type only when its record and
+   * its bytes agree; every other file as `application/octet-stream`, so nothing the person sent is ever run by the
+   * window. Gone or past its time: none.
    */
-  async image(
+  async content(
     owner: ChatFileOwner,
     id: string,
-  ): Promise<{ mime: string; bytes: Buffer } | undefined> {
+  ): Promise<{ mime: string; name: string; bytes: Buffer } | undefined> {
     if (!ID.test(id)) return undefined;
     const dir = ownerDir(this.root, owner);
     const found = await this.read(dir, id);
-    if (found === undefined || found.kind !== "image") return undefined;
+    if (found === undefined) return undefined;
     const limit = found.sent_at === undefined ? CHAT_FILE_PENDING_TTL_MS : CHAT_FILE_SENT_TTL_MS;
     if (this.now() - (found.sent_at ?? found.created_at) > limit) return undefined;
     let handle: FileHandle | undefined;
@@ -245,9 +247,11 @@ export class ChatFileStore {
       const info = await handle.stat();
       if (!info.isFile() || info.size > CHAT_FILE_MAX_BYTES) return undefined;
       const bytes = await handle.readFile();
+      if (found.kind !== "image")
+        return { mime: "application/octet-stream", name: found.name, bytes };
       const mime = `image/${sniffImage(bytes)}`;
       return (CHAT_IMAGE_MIMES as readonly string[]).includes(mime) && mime === found.mime
-        ? { mime, bytes }
+        ? { mime, name: found.name, bytes }
         : undefined;
     } catch {
       return undefined;

@@ -329,7 +329,7 @@ export function Conversation<V extends ConversationView>(props: {
               ) : null}
               {l.text}
               {l.files === undefined ? null : (
-                <SentFiles files={l.files} load={ops.attach?.image} scope={`${kind}:${id}`} />
+                <SentFiles files={l.files} load={ops.attach?.content} scope={`${kind}:${id}`} />
               )}
             </div>
           ) : l.kind === "turn" && l.ok !== false ? null : (

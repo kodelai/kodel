@@ -6,7 +6,7 @@
  * of an image and the upload, and tells the model what happened.
  */
 
-import type { ChatFileView, UploadOptions } from "@kodel-ai/node-client";
+import { ApiError, type ChatFileView, type UploadOptions } from "@kodel-ai/node-client";
 import { CLAUDE_IMAGE_FIT } from "@kodel-ai/pipeline-core";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
@@ -20,8 +20,10 @@ import {
   fitLimits,
   sendBlocked,
   type TransferLike,
+  textOfFile,
 } from "./attachments-model";
 import type { PersonFile } from "./chat-model";
+import { usePlatform } from "./context";
 import { prepareImage } from "./image-fit";
 
 /** What a chat needs of the node to carry files: the three calls of one session. */
@@ -29,8 +31,8 @@ export interface AttachOps {
   upload(file: Blob, name: string, opts: UploadOptions): Promise<ChatFileView>;
   list(): Promise<ChatFileView[]>;
   remove(id: string): Promise<unknown>;
-  /** A picture the chat was given, from the node's original (kept 7 days after it was sent). */
-  image?(id: string): Promise<Blob>;
+  /** A file the chat was given, from the node's original (kept 7 days after it was sent). */
+  content?(id: string): Promise<Blob>;
 }
 
 const sizeText = (bytes: number): string =>
@@ -388,8 +390,30 @@ function usePicture(
   return url;
 }
 
-/** A picture at full size over the window: a click anywhere, Escape or the cross closes it. */
-function Viewer(props: { url: string; name: string; onClose: () => void }) {
+const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/** What the viewer shows: a picture, or the text of a file. */
+type Opened =
+  | { kind: "image"; id: string; name: string; url: string }
+  | { kind: "text"; id: string; name: string; text: string };
+
+/** Saves a file from the page: a link to its bytes, followed once. */
+function saveInPage(name: string, file: Blob): Promise<void> {
+  const url = URL.createObjectURL(file);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.rel = "noopener";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  // the browser has taken the bytes once the click returns; the address is freed a little later all the same
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  return Promise.resolve();
+}
+
+/** A file at full size over the window (a picture, or a text): a click outside it, Escape or the cross closes it. */
+function Viewer(props: { opened: Opened; onSave: () => void; onClose: () => void }) {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape") props.onClose();
@@ -397,21 +421,39 @@ function Viewer(props: { url: string; name: string; onClose: () => void }) {
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, [props.onClose]);
+  const { opened } = props;
+  const stay = (e: Event) => e.stopPropagation();
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: Escape closes it, from the listener above
-    // biome-ignore lint/a11y/noStaticElementInteractions: a click anywhere closes the picture
+    // biome-ignore lint/a11y/noStaticElementInteractions: a click outside the file closes it
     <div
       class="ws-viewer"
       role="dialog"
       aria-modal="true"
-      aria-label={props.name}
+      aria-label={opened.name}
       onClick={props.onClose}
     >
       <button type="button" class="ws-viewer-x" aria-label="Close" onClick={props.onClose}>
         ×
       </button>
-      <img class="ws-viewer-img" src={props.url} alt={props.name} />
-      <div class="ws-viewer-name">{props.name}</div>
+      {opened.kind === "image" ? (
+        // biome-ignore lint/a11y/useKeyWithClickEvents: the picture itself is not a control
+        <img class="ws-viewer-img" src={opened.url} alt={opened.name} onClick={stay} />
+      ) : (
+        // biome-ignore lint/a11y/useKeyWithClickEvents: the text itself is not a control
+        // biome-ignore lint/a11y/noStaticElementInteractions: a click on the text keeps it open, to select it
+        <pre class="ws-viewer-text" onClick={stay}>
+          {opened.text}
+        </pre>
+      )}
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: the bar itself is not a control */}
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: a click on the bar keeps the file open */}
+      <div class="ws-viewer-bar" onClick={stay}>
+        <span class="ws-viewer-name">{opened.name}</span>
+        <button type="button" class="ws-btn quiet ws-viewer-save" onClick={props.onSave}>
+          Download
+        </button>
+      </div>
     </div>
   );
 }
@@ -420,7 +462,7 @@ function SentPicture(props: {
   file: PersonFile;
   load: ((id: string) => Promise<Blob>) | undefined;
   scope: string;
-  onOpen: (url: string, name: string) => void;
+  onOpen: (url: string) => void;
 }) {
   const url = usePicture(props.load, props.scope, props.file.id);
   if (url === null) return <span class="ws-sent-img ws-sent-wait" title={props.file.name} />;
@@ -431,30 +473,55 @@ function SentPicture(props: {
       class="ws-sent-img"
       title={props.file.name}
       aria-label={`Open ${props.file.name}`}
-      onClick={() => props.onOpen(url, props.file.name)}
+      onClick={() => props.onOpen(url)}
     >
       <img src={url} alt={props.file.name} />
     </button>
   );
 }
 
-function SentName(props: { file: PersonFile; gone?: boolean }) {
-  return (
-    <span
-      class="ws-fchip ws-sent-file"
-      title={props.gone === true ? `${props.file.name}: no longer kept` : props.file.name}
-    >
+function SentName(props: {
+  file: PersonFile;
+  gone?: boolean;
+  busy?: boolean;
+  onOpen?: () => void;
+}) {
+  const inner = (
+    <>
       <span class="ws-fchip-ico" aria-hidden="true">
         {props.file.kind === "image" ? "▧" : "▤"}
       </span>
       <span class="ws-fchip-name">{props.file.name}</span>
-    </span>
+    </>
+  );
+  if (props.gone === true || props.onOpen === undefined) {
+    return (
+      <span
+        class="ws-fchip ws-sent-file"
+        title={props.gone === true ? `${props.file.name}: no longer kept` : props.file.name}
+      >
+        {inner}
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      class="ws-fchip ws-sent-file ws-sent-open"
+      title={props.file.name}
+      aria-label={`Open ${props.file.name}`}
+      disabled={props.busy === true}
+      onClick={props.onOpen}
+    >
+      {inner}
+    </button>
   );
 }
 
 /**
- * The files of a message the person sent: a picture as a thumbnail that opens at full size, any other file (and a
- * picture the node no longer keeps) by its name.
+ * The files of a message the person sent: a picture as a thumbnail that opens at full size, any other file by its
+ * name; a text opens as text, any other file is saved. The viewer saves what it shows. A file the node no longer
+ * keeps is its name alone.
  */
 export function SentFiles(props: {
   files: readonly PersonFile[];
@@ -462,7 +529,37 @@ export function SentFiles(props: {
   /** Whose chat this is: the cache of pictures is kept apart per chat. */
   scope: string;
 }) {
-  const [open, setOpen] = useState<{ url: string; name: string } | undefined>(undefined);
+  const platform = usePlatform();
+  const [opened, setOpened] = useState<Opened | undefined>(undefined);
+  const [busy, setBusy] = useState<string | undefined>(undefined);
+  const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
+  const [problem, setProblem] = useState<string | undefined>(undefined);
+  const save = async (file: { id: string; name: string }, bytes?: Blob): Promise<void> => {
+    if (props.load === undefined) return;
+    setProblem(undefined);
+    try {
+      const blob = bytes ?? (await props.load(file.id));
+      await (platform.saveFile ?? saveInPage)(file.name, blob);
+    } catch (e) {
+      setProblem(`${file.name}: ${messageOf(e)}`);
+    }
+  };
+  const open = async (file: PersonFile): Promise<void> => {
+    if (props.load === undefined) return;
+    setBusy(file.id);
+    setProblem(undefined);
+    try {
+      const blob = await props.load(file.id);
+      const text = textOfFile(new Uint8Array(await blob.arrayBuffer()), file.name);
+      if (text === undefined) await save(file, blob);
+      else setOpened({ kind: "text", id: file.id, name: file.name, text });
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) setGone(new Set([...gone, file.id]));
+      else setProblem(`${file.name}: ${messageOf(e)}`);
+    } finally {
+      setBusy(undefined);
+    }
+  };
   return (
     <div class="ws-sent">
       {props.files.map((file) =>
@@ -472,14 +569,25 @@ export function SentFiles(props: {
             file={file}
             load={props.load}
             scope={props.scope}
-            onOpen={(url, name) => setOpen({ url, name })}
+            onOpen={(url) => setOpened({ kind: "image", id: file.id, name: file.name, url })}
           />
         ) : (
-          <SentName key={file.id} file={file} />
+          <SentName
+            key={file.id}
+            file={file}
+            gone={gone.has(file.id)}
+            busy={busy === file.id}
+            {...(props.load === undefined ? {} : { onOpen: () => void open(file) })}
+          />
         ),
       )}
-      {open === undefined ? null : (
-        <Viewer url={open.url} name={open.name} onClose={() => setOpen(undefined)} />
+      {problem === undefined ? null : <span class="ws-sent-problem">{problem}</span>}
+      {opened === undefined ? null : (
+        <Viewer
+          opened={opened}
+          onSave={() => void save(opened)}
+          onClose={() => setOpened(undefined)}
+        />
       )}
     </div>
   );

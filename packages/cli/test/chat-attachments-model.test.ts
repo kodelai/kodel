@@ -15,6 +15,8 @@ import {
   fitPlan,
   readyIds,
   sendBlocked,
+  TEXT_VIEW_MAX_BYTES,
+  textOfFile,
 } from "../../ui/src/attachments-model";
 
 const png = (name?: string, size = 1000) => ({
@@ -209,5 +211,23 @@ describe("the files of a message that was sent", () => {
     expect(old?.text).toBe("what is it?\nAttached: shot.png");
     expect(old && "files" in old ? old.files : undefined).toBeUndefined();
     expect(wordsOf("a person's own Attached: words", files)).toBe("a person's own Attached: words");
+  });
+});
+
+describe("opening a file that was sent", () => {
+  const bytes = (text: string) => new TextEncoder().encode(text);
+  test("sent_text_opens_as_text: UTF-8 with no NUL, up to the limit; anything else is saved", () => {
+    expect(textOfFile(bytes("The secret word is PELICAN-7.\n"), "notes.txt")).toBe(
+      "The secret word is PELICAN-7.\n",
+    );
+    expect(textOfFile(bytes("\uFEFFпривет"), "a.md")).toBe("привет");
+    expect(textOfFile(bytes("%PDF-1.4\n\u0000binary"), "a.pdf")).toBeUndefined();
+    expect(textOfFile(new Uint8Array([0xff, 0xfe, 0x41]), "a.txt")).toBeUndefined();
+    expect(textOfFile(new Uint8Array(TEXT_VIEW_MAX_BYTES).fill(0x61), "a.log")).toBeDefined();
+    expect(textOfFile(new Uint8Array(TEXT_VIEW_MAX_BYTES + 1).fill(0x61), "a.log")).toBeUndefined();
+    // a PDF that is ASCII from end to end is saved, by its first bytes or by its name
+    expect(textOfFile(bytes("%PDF-1.4\n1 0 obj\n%%EOF\n"), "code")).toBeUndefined();
+    expect(textOfFile(bytes("plain words"), "Report.PDF")).toBeUndefined();
+    expect(textOfFile(bytes("<svg/>"), "logo.svg")).toBeUndefined();
   });
 });

@@ -79,6 +79,10 @@ pub const DECLINED: &str = "DECLINED";
 pub const PICK_INVALID: &str = "PICK_INVALID";
 /// The system's folder chooser could not be shown, or gave no usable path.
 pub const PICK_FAILED: &str = "PICK_FAILED";
+/// A file to save is not one: a bad name, or bytes that are not base64 or too many.
+pub const SAVE_INVALID: &str = "SAVE_INVALID";
+/// The Save dialog failed, or the file could not be written where the person chose.
+pub const SAVE_FAILED: &str = "SAVE_FAILED";
 /// `open_external` was given an address it does not open (not `https:` or `http:`, no host, credentials in it).
 pub const OPEN_INVALID: &str = "OPEN_INVALID";
 /// The system could not open the address in a browser.

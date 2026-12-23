@@ -255,9 +255,13 @@ goes only when every chip is ready.
 - **What the feed and the window show.** The feed (`message.person`) has the words, the line `Attached: <names>` and
   `files: [{id, name, mime, kind}]`: never a path or the bytes. The window shows a picture as a thumbnail under the
   words, at full size on a click, from `GET …/attachments/{att}/content` while the node keeps the original (7 days
-  after it was sent); another file, and a picture the node no longer keeps, by its name. The route answers only a
-  picture of that chat (an image by its record and by its bytes), with `nosniff` and a policy that allows nothing,
-  so what it serves cannot run as a page. A feed a build from before `files` wrote shows the line of names.
+  after it was sent); another file by its name. A click on that name opens a text (UTF-8, at most 256 KB) in the same
+  viewer and saves any other file (a PDF, an archive); the viewer has `Download` for what it shows. The desktop app
+  saves through the system's Save dialog (`save_file`, `docs/desktop.md`), a browser as a download. A file the node
+  no longer keeps is its name alone. The route answers a file of that chat only: a picture as its own type (an image
+  by its record and by its bytes) and every other file as `application/octet-stream` with `Content-Disposition:
+  attachment`, always with `nosniff` and a policy that allows nothing, so what it serves cannot run as a page. A feed
+  a build from before `files` wrote shows the line of names.
 - **The agent's folder is the agent's.** The node makes its folders one component at a time without following
   links, makes the copy with `O_EXCL` under a name it chose, checks after the copy that nothing was swapped, and
   removes only a regular file at the place it made. A link, a hard link or a swapped folder refuses the copy. Node has
@@ -276,8 +280,8 @@ goes only when every chip is ready.
 - **What the holder reads.** The frame of a message names an original only as `<state>/chat-files/<owner>/<id>.bin`
   (no `..`), and the holder gives it to the engine as an image only when the bytes are of the type the frame says.
 - **The desktop app.** The window reaches these routes through Rust like every other (`docs/desktop.md`): a file
-  goes as bytes in base64 over the IPC, on the two upload routes only (20 MB, five minutes at most), and a picture
-  comes back the same way. The app leaves a drop to the page (`dragDropEnabled: false`), so paste, drop and `+` work
+  goes as bytes in base64 over the IPC, on the two upload routes only (20 MB, five minutes at most), and a file of a
+  chat comes back the same way. The app leaves a drop to the page (`dragDropEnabled: false`), so paste, drop and `+` work
   as in a browser; a chip shows no share while it uploads (the IPC tells none), and its cross cancels the upload in
   Rust (`node_fetch_cancel`).
 - **The routes** (`docs/web.md`): `POST`, `GET` and `DELETE` of `…/attachments`, and `GET …/attachments/{att}/content`,

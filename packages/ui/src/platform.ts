@@ -68,6 +68,11 @@ export interface Platform {
    * channel cannot until it is widened). `false`: the screens show no way to attach a file.
    */
   fileUpload?: boolean;
+  /**
+   * Saves a file a chat was given (the desktop: the system's Save dialog). Without it the page saves it as a browser
+   * does, by a link to its bytes. Resolves once it is saved or the person cancelled.
+   */
+  saveFile?(name: string, file: Blob): Promise<void>;
   /** Starts pairing a node on another machine (the desktop): the screen that adds a project offers it beside its own. */
   addRemoteNode?(): void;
   /**
