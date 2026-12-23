@@ -85,7 +85,8 @@ function fake(count: number, o: { link?: boolean; delayMs?: number } = {}): Fake
     storageDir: "/nonexistent",
     tasks: { provide: (t: PluginTracker) => (tracker = t) },
     code: { provide: () => {} },
-    tools: { handle: () => {} },
+    tools: { handle: () => {}, result: (r: unknown) => r },
+    checks: { handle: () => {} },
     steps: { define: () => {} },
   } as never);
   if (tracker === undefined) throw new Error("the plugin provided no tracker");
