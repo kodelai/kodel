@@ -972,9 +972,11 @@ export function startWebServer(options: WebServerOptions): WebServer {
       say(404, "not_found", "No such plugin.");
       return;
     }
-    const link = key.includes("/workers/")
-      ? await project.api.workers?.screen(params.wid ?? "", plugin).catch(() => undefined)
-      : await project.api.agentScreen?.(params.run ?? "", plugin).catch(() => undefined);
+    const link = key.includes("/workspaces/")
+      ? await project.api.workspaceScreens?.link(params.ws ?? "", plugin).catch(() => undefined)
+      : key.includes("/workers/")
+        ? await project.api.workers?.screen(params.wid ?? "", plugin).catch(() => undefined)
+        : await project.api.agentScreen?.(params.run ?? "", plugin).catch(() => undefined);
     if (link === undefined) {
       say(404, "no_screen", "This agent's session is not running, so it has no screen.");
       return;

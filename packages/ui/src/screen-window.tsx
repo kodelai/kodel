@@ -16,18 +16,24 @@ export function ScreenWindow(props: { screen: ScreenRef; data: NodeData }) {
   const { screen, data } = props;
   const where = screen.where;
   const label = screen.title.toLowerCase();
-  const onGiveBack = async (note: string, asked: string | null) => {
-    if ("worker" in where) {
-      if (asked === null && note === "") return;
-      await api.workerSend(
-        where.worker,
-        `The person gave the ${label} back${note === "" ? "." : `: ${note}`}`,
-        where.project,
-      );
-      return;
-    }
-    const session = data.runs.get(where.project)?.sessions.find((s) => s.id === where.run);
-    await giveBackToRun(api, where, session, label, note, asked);
+  const toWorker = async (worker: string, note: string, asked: string | null) => {
+    if (asked === null && note === "") return;
+    await api.workerSend(
+      worker,
+      `The person gave the ${label} back${note === "" ? "." : `: ${note}`}`,
+      where.project,
+    );
+  };
+  const toRun = async (run: string, note: string, asked: string | null) => {
+    const session = data.runs.get(where.project)?.sessions.find((s) => s.id === run);
+    await giveBackToRun(api, { project: where.project, run }, session, label, note, asked);
+  };
+  const onGiveBack = async (note: string, asked: string | null, to?: string) => {
+    if ("worker" in where) return toWorker(where.worker, note, asked);
+    if ("run" in where) return toRun(where.run, note, asked);
+    // A workspace's screen: back to the session it goes to, by its name (`kw-<run>`, `kx-<wid>`).
+    if (to?.startsWith("kw-") === true) return toRun(to.slice(3), note, asked);
+    if (to?.startsWith("kx-") === true) return toWorker(to.slice(3), note, asked);
   };
   return (
     <LiveScreen key={`${where.project}:${screen.plugin}`} screen={screen} onGiveBack={onGiveBack} />

@@ -174,6 +174,7 @@ import {
 } from "./scope";
 import { TOKEN_PREFIX } from "./tokens";
 import type { WorkerSessions } from "./workers";
+import type { WorkspaceScreens } from "./workspace-screens";
 
 export type { WebDiff, WebDiffRow } from "@kodel-ai/node-client";
 
@@ -446,6 +447,8 @@ export interface WebApi {
    * for one the project does not have; absent where the server reads none (the demo).
    */
   workspaces?: WebWorkspaces;
+  /** The browser a workspace's sessions share: listed, started and watched with no session. */
+  workspaceScreens?: WorkspaceScreens;
   /** The repositories of the project (TASK-WS): read, and a person's adding and taking out. Absent: not served here. */
   repositories?: WebRepositories;
   /** The forwarded ports of its workspaces (TASK-WS): read, and the person's links, closing and sharing. */
@@ -3017,6 +3020,31 @@ function projectRoutes(
         }
         audit(`${whoOf(device)} removed ${what}`);
         return json(200, { ok: true, removed: true });
+      }
+      case "GET /v1/projects/{id}/workspaces/{ws}/screens": {
+        const screens = api.workspaceScreens;
+        if (screens === undefined) return json(200, { ok: true, screens: [] });
+        return json(200, {
+          ok: true,
+          screens: redactAll(await screens.list(params.ws ?? ""), redact),
+        });
+      }
+      case "POST /v1/projects/{id}/workspaces/{ws}/screens/{plugin}/start": {
+        const screens = api.workspaceScreens;
+        if (screens === undefined) return fail(404, "not_found", "No screen is started here.");
+        const plugin = params.plugin ?? "";
+        if (!/^[a-z][a-z0-9-]{0,63}$/.test(plugin))
+          return fail(404, "not_found", "No such plugin.");
+        const started = await screens.start(params.ws ?? "", plugin);
+        if (!started.ok) {
+          return fail(
+            started.code === "unknown" ? 404 : 502,
+            started.code,
+            redact(started.message),
+          );
+        }
+        audit(`${whoOf(device)} started the ${plugin} of workspace ${params.ws ?? ""}`);
+        return json(200, { ok: true });
       }
       case "GET /v1/projects/{id}/workspaces/{ws}":
       case "GET /v1/projects/{id}/workspaces/{ws}/tree":

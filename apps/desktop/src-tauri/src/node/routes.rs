@@ -294,6 +294,11 @@ pub const ROUTES: &[Route] = &[
     json("GET", "/v1/projects/{id}/workspaces/{ws}/changes"),
     json("GET", "/v1/projects/{id}/workspaces/{ws}/log"),
     json("GET", "/v1/projects/{id}/workspaces/{ws}/commits/{sha}"),
+    json("GET", "/v1/projects/{id}/workspaces/{ws}/screens"),
+    json(
+        "POST",
+        "/v1/projects/{id}/workspaces/{ws}/screens/{plugin}/start",
+    ),
     json("GET", "/v1/projects/{id}/workers"),
     json("POST", "/v1/projects/{id}/workers"),
     json("GET", "/v1/projects/{id}/workers/{wid}"),
@@ -676,6 +681,7 @@ mod tests {
         "GET /v1/voice",
         "GET /v1/projects/{id}/runs/{run}/agent/screen/{plugin}",
         "GET /v1/projects/{id}/workers/{wid}/screen/{plugin}",
+        "GET /v1/projects/{id}/workspaces/{ws}/screen/{plugin}",
     ];
 
     #[test]
@@ -796,6 +802,7 @@ mod tests {
                 .replace("{id}", "etude")
                 .replace("{run}", "r1")
                 .replace("{wid}", "w1")
+                .replace("{ws}", "session%3Aw1")
                 .replace("{plugin}", "browser");
             assert!(
                 crate::node::voice::voice_path_ok(&path)

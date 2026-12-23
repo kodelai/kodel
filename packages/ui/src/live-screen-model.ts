@@ -26,6 +26,10 @@ export interface ScreenView {
   closed?: string;
   /** What the last "Remember sign-in" did. */
   login?: { domain: string; saved: boolean; reason?: string };
+  /** A workspace's screen: its sessions share it, one driver a page. */
+  shared?: true;
+  /** The session whose agent asked (`handoff`), in a workspace's screen. */
+  handoffSession?: string;
 }
 
 export const EMPTY_SCREEN: ScreenView = {
@@ -48,6 +52,8 @@ export function applyScreenOut(v: ScreenView, msg: ScreenOut): ScreenView {
         dialog: msg.dialog,
         busy: msg.busy,
         handoff: msg.handoff,
+        ...(msg.shared === true ? { shared: true as const } : {}),
+        ...(msg.handoff_session === undefined ? {} : { handoffSession: msg.handoff_session }),
       };
     case "pages": {
       const { closed: _closed, ...rest } = v;
@@ -63,8 +69,12 @@ export function applyScreenOut(v: ScreenView, msg: ScreenOut): ScreenView {
         ? { ...rest, holder: msg.holder }
         : { ...rest, holder: msg.holder, idle_s: msg.idle_s };
     }
-    case "handoff":
-      return { ...v, handoff: msg.reason };
+    case "handoff": {
+      const { handoffSession: _was, ...rest } = v;
+      return msg.reason !== null && msg.session !== undefined
+        ? { ...rest, handoff: msg.reason, handoffSession: msg.session }
+        : { ...rest, handoff: msg.reason };
+    }
     case "closed":
       return { ...v, pages: [], active: "", dialog: null, busy: null, closed: msg.reason };
     case "login":
@@ -142,19 +152,24 @@ export function keyOf(e: {
 }
 
 /** The path of the screen of a run's agent, or of a session started by hand, on the node. */
-export function screenPath(
-  where: { project: string; run: string } | { project: string; worker: string },
-  plugin: string,
-): string {
+export function screenPath(where: ScreenWhere, plugin: string): string {
   const parts =
     "run" in where
       ? ["v1", "projects", where.project, "runs", where.run, "agent", "screen", plugin]
-      : ["v1", "projects", where.project, "workers", where.worker, "screen", plugin];
+      : "worker" in where
+        ? ["v1", "projects", where.project, "workers", where.worker, "screen", plugin]
+        : ["v1", "projects", where.project, "workspaces", where.workspace, "screen", plugin];
   return `/${parts.map(encodeURIComponent).join("/")}`;
 }
 
-/** Whose screen: a run's agent, or a session started by hand. */
-export type ScreenWhere = { project: string; run: string } | { project: string; worker: string };
+/**
+ * Whose screen: a run's agent, a session started by hand, or a workspace (`run:<id>`, `session:<wid>`), whose browser
+ * its sessions share and which runs without any.
+ */
+export type ScreenWhere =
+  | { project: string; run: string }
+  | { project: string; worker: string }
+  | { project: string; workspace: string };
 
 /** A screen's panel (`kind: "screen"` of the panels): whose it is, the plugin, the title it is shown with. */
 export interface ScreenRef {
@@ -167,7 +182,12 @@ const SCREEN_SEP = "\u001f";
 
 /** The id of a screen's panel: one screen is one panel. */
 export function screenWinId(r: ScreenRef): string {
-  const [kind, id] = "run" in r.where ? ["run", r.where.run] : ["worker", r.where.worker];
+  const [kind, id] =
+    "run" in r.where
+      ? ["run", r.where.run]
+      : "worker" in r.where
+        ? ["worker", r.where.worker]
+        : ["workspace", r.where.workspace];
   return [kind, id, r.plugin, r.title].join(SCREEN_SEP);
 }
 
@@ -177,6 +197,7 @@ export function screenRefOf(id: string, project: string): ScreenRef | undefined 
   if (!of || !plugin || title === undefined || rest.length > 0) return undefined;
   if (kind === "run") return { where: { project, run: of }, plugin, title };
   if (kind === "worker") return { where: { project, worker: of }, plugin, title };
+  if (kind === "workspace") return { where: { project, workspace: of }, plugin, title };
   return undefined;
 }
 
@@ -200,7 +221,8 @@ export function screenStatusWords(
   v: ScreenView,
   conn: "connecting" | "open" | "closed",
 ): { word: string; tone: "off" | "on" | "you" | "ask"; detail?: string } {
-  if (conn !== "open") return { word: conn === "closed" ? "Off" : "Connecting", tone: "off" };
+  if (conn !== "open")
+    return { word: conn === "closed" ? "Not running" : "Connecting", tone: "off" };
   if (v.holder === "person") return { word: "You drive", tone: "you" };
   if (v.handoff !== null) return { word: "Needs you", tone: "ask", detail: v.handoff };
   if (v.busy !== null) return { word: "Agent", tone: "on", detail: v.busy };

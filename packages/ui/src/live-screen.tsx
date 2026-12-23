@@ -118,7 +118,7 @@ export interface LiveScreenProps {
    * Called when the person gives the screen back, with their note and whether the agent had asked for it (a run answers
    * the agent's request with the note).
    */
-  onGiveBack?: (note: string, asked: string | null) => Promise<void>;
+  onGiveBack?: (note: string, asked: string | null, to?: string) => Promise<void>;
 }
 
 export function LiveScreen(props: LiveScreenProps) {
@@ -201,7 +201,8 @@ export function LiveScreen(props: LiveScreenProps) {
     setGiving(undefined);
     if (props.onGiveBack !== undefined) {
       try {
-        await props.onGiveBack(note, asked);
+        // In a workspace's screen: the session that asked, else the one whose page goes back.
+        await props.onGiveBack(note, asked, view.handoffSession ?? active?.owner);
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       }
@@ -233,6 +234,11 @@ export function LiveScreen(props: LiveScreenProps) {
                 onClick={() => input({ kind: "page", id: p.id })}
               >
                 {p.title || (blank(p.url) ? "New page" : p.url)}
+                {view.shared === true ? (
+                  <span class="ls-owner" title={ownerTip(p.owner, p.held)}>
+                    {ownerWord(p.owner, p.held)}
+                  </span>
+                ) : null}
               </button>
               {driving && view.pages.length > 1 ? (
                 <button
@@ -322,14 +328,18 @@ export function LiveScreen(props: LiveScreenProps) {
             e.preventDefault();
             const raw = address.trim();
             const url = /^https?:\/\//i.test(raw) ? raw : raw === "" ? "" : `https://${raw}`;
-            if (url !== "") input({ kind: "navigate", url });
+            if (url === "") return;
+            // A workspace's browser with no page yet (started from the window): the address opens its first.
+            if (view.shared === true && view.pages.length === 0)
+              send({ t: "input", e: { kind: "new_page", url } });
+            else input({ kind: "navigate", url });
           }}
         >
           <input
             class="k-input"
             aria-label="Address"
             value={address}
-            readOnly={!driving}
+            readOnly={!driving && !(view.shared === true && view.pages.length === 0 && open)}
             title={needsYou}
             onInput={(e) => setAddress((e.currentTarget as HTMLInputElement).value)}
           />
@@ -498,6 +508,28 @@ export function LiveScreen(props: LiveScreenProps) {
   );
 }
 
+/** Whose a page of a workspace's browser is, in a word: the person's, a session's, a run's, or nobody's. */
+function ownerWord(owner: string | undefined, held: true | undefined): string {
+  if (held === true) return "you";
+  if (owner === undefined) return "free";
+  if (owner.startsWith("kw-")) return "run";
+  return "agent";
+}
+function ownerTip(owner: string | undefined, held: true | undefined): string {
+  if (held === true) return "You drive this page";
+  if (owner === undefined) return "Nobody's page: an agent takes it only by asking";
+  return owner.startsWith("kw-")
+    ? `The page of run ${owner.slice(3)}`
+    : `The page of session ${owner.slice(3)}`;
+}
+
+/** A workspace's browser opens as the workspace's: it stays when the session ends. */
+function sharedRef(ref: ScreenRef, shared: boolean): ScreenRef {
+  if (!shared || "workspace" in ref.where) return ref;
+  const ws = "run" in ref.where ? `run:${ref.where.run}` : `session:${ref.where.worker}`;
+  return { ...ref, where: { project: ref.where.project, workspace: ws } };
+}
+
 /** The short line of a screen beside a session or a run; a press opens the browser in a panel. */
 export function ScreenStatus(props: { screen: ScreenRef }) {
   const { view, conn } = useScreen(screenPath(props.screen.where, props.screen.plugin), "status");
@@ -513,7 +545,7 @@ export function ScreenStatus(props: { screen: ScreenRef }) {
           ? `Open the ${props.screen.title.toLowerCase()}`
           : `${s.detail}. Open the ${props.screen.title.toLowerCase()}`
       }
-      onClick={() => openScreenWindow(props.screen)}
+      onClick={() => openScreenWindow(sharedRef(props.screen, view.shared === true))}
     >
       <Icon name="globe" size={13} />
       <b>{props.screen.title}</b>

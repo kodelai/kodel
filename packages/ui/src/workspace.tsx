@@ -887,11 +887,16 @@ function refWords(data: NodeData, ref: WinRef): RefWords {
     case "screen": {
       const sc = screenRefOf(ref.id, project);
       if (sc === undefined) return { kind, title: ref.id, tip: ref.id };
-      const whose = "run" in sc.where ? sc.where.run : `session ${sc.where.worker}`;
+      const w = sc.where;
+      const whose =
+        "run" in w ? w.run : "worker" in w ? `session ${w.worker}` : workspaceTitle(w.workspace);
       return {
         kind: sc.title,
         title: whose,
-        tip: `The ${sc.title.toLowerCase()} of the agent of ${"run" in sc.where ? "run " : ""}${whose}`,
+        tip:
+          "workspace" in w
+            ? `The ${sc.title.toLowerCase()} of ${whose}, which its sessions share`
+            : `The ${sc.title.toLowerCase()} of the agent of ${"run" in w ? "run " : ""}${whose}`,
       };
     }
     case "plugin-panel": {

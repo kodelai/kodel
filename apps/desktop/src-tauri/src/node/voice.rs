@@ -87,16 +87,26 @@ pub fn screen_path_ok(path: &str) -> bool {
         return false;
     };
     let parts: Vec<&str> = rest.split('/').collect();
+    let plugin_ok = |plugin: &str| {
+        !plugin.is_empty()
+            && plugin.len() <= 64
+            && plugin
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    // A workspace by the window's id of it: `run:<id>`, `session:<wid>` or `ws:<id>`, its colon encoded.
+    let workspace_ok = |ws: &str| {
+        ["run%3A", "session%3A", "ws%3A"]
+            .iter()
+            .any(|kind| ws.strip_prefix(kind).is_some_and(id_ok))
+    };
     match parts.as_slice() {
         [project, "runs", run, "agent", "screen", plugin]
         | [project, "workers", run, "screen", plugin] => {
-            id_ok(project)
-                && id_ok(run)
-                && !plugin.is_empty()
-                && plugin.len() <= 64
-                && plugin
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            id_ok(project) && id_ok(run) && plugin_ok(plugin)
+        }
+        [project, "workspaces", ws, "screen", plugin] => {
+            id_ok(project) && workspace_ok(ws) && plugin_ok(plugin)
         }
         _ => false,
     }
@@ -647,6 +657,12 @@ mod tests {
         assert!(screen_path_ok(
             "/v1/projects/etude/workers/w-abc/screen/browser"
         ));
+        assert!(screen_path_ok(
+            "/v1/projects/etude/workspaces/session%3Aw-abc/screen/browser"
+        ));
+        assert!(screen_path_ok(
+            "/v1/projects/etude/workspaces/run%3Ar_0mx6bhhdd_2nvi/screen/browser"
+        ));
         for path in [
             "/v1/projects/etude/runs/r1/agent/screen/",
             "/v1/projects/etude/runs/r1/agent/screen/Browser",
@@ -656,6 +672,9 @@ mod tests {
             "/v1/projects/etude/workers/w1/screen/browser?x=1",
             "/v1/projects/etude/forwards/y/tunnel",
             "/v1/projects//runs/r1/agent/screen/browser",
+            "/v1/projects/etude/workspaces/main/screen/browser",
+            "/v1/projects/etude/workspaces/session%3A../screen/browser",
+            "/v1/projects/etude/workspaces/session:w1/screen/browser",
         ] {
             assert!(!screen_path_ok(path), "{path}");
         }

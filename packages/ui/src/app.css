@@ -14518,6 +14518,28 @@ span.ct-shot {
   background: var(--wait);
   color: #fff;
 }
+.ls-owner {
+  flex: none;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--band);
+  color: var(--ws-muted, var(--muted));
+  font-size: 11px;
+}
+.ls-tab.on .ls-owner {
+  background: var(--ws-sunk, var(--band));
+}
+.wh-screen {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  border-top: 1px solid var(--ws-line, var(--line));
+}
+.wh-screen .ws-faint {
+  flex: 1;
+}
 .tf-ls .ls-chip {
   display: flex;
   width: 100%;

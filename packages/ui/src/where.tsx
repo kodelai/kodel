@@ -9,6 +9,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { useClient, usePlatform } from "./context";
 import { Icon } from "./icons";
+import { openScreenWindow } from "./live-screen-model";
 import { PortsSection } from "./ports";
 import {
   aheadWords,
@@ -255,6 +256,7 @@ export function WorkspacePanel(props: { project: string; ws: string }) {
         );
       })}
       <PortsSection project={props.project} workspace={place.workspace} />
+      <BrowserSection project={props.project} ws={props.ws} />
       {place.capabilities.files || place.capabilities.git ? (
         <div class="wh-open">
           {place.capabilities.files ? (
@@ -293,6 +295,74 @@ export function WorkspacePanel(props: { project: string; ws: string }) {
           This node serves where it works only: no files or history to read here.
         </p>
       )}
+    </div>
+  );
+}
+
+/**
+ * The browser the workspace's sessions share (a plugin's `sidecar.scope: "workspace"`): whether it runs, and Open, or
+ * Start for a person who wants it with no session (to sign in before a run, say).
+ */
+function BrowserSection(props: { project: string; ws: string }) {
+  const api = useClient();
+  const [screens, setScreens] = useState<{ plugin: string; title: string; running: boolean }[]>();
+  const [starting, setStarting] = useState<string | undefined>();
+  const [error, setError] = useState<string | undefined>();
+  const load = () =>
+    api
+      .workspaceScreens(props.ws, props.project)
+      .then(setScreens)
+      .catch(() => setScreens([]));
+  useEffect(() => {
+    void load();
+  }, [props.project, props.ws]);
+  if (screens === undefined || screens.length === 0) return null;
+  const open = (s: { plugin: string; title: string }) =>
+    openScreenWindow({
+      where: { project: props.project, workspace: props.ws },
+      plugin: s.plugin,
+      title: s.title,
+    });
+  const start = async (s: { plugin: string; title: string }) => {
+    setStarting(s.plugin);
+    setError(undefined);
+    try {
+      await api.startWorkspaceScreen(props.ws, s.plugin, props.project);
+      open(s);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setStarting(undefined);
+    }
+  };
+  return (
+    <div class="wh-screens" id="wh-screens">
+      {screens.map((s) => (
+        <div class="wh-screen" key={s.plugin} data-plugin={s.plugin}>
+          <Icon name="globe" size={15} />
+          <b>{s.title}</b>
+          <span class={`ls-state t-${s.running ? "on" : "off"}`}>
+            {s.running ? "Running" : "Not running"}
+          </span>
+          <span class="ws-faint">Shared by this workspace's sessions</span>
+          {s.running ? (
+            <button type="button" class="ws-chip" onClick={() => open(s)}>
+              Open
+            </button>
+          ) : (
+            <button
+              type="button"
+              class="ws-chip"
+              disabled={starting !== undefined}
+              onClick={() => void start(s)}
+            >
+              {starting === s.plugin ? "Starting…" : "Start"}
+            </button>
+          )}
+        </div>
+      ))}
+      {error !== undefined ? <div class="warn-line">{error}</div> : null}
     </div>
   );
 }

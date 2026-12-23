@@ -2210,6 +2210,18 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           platform: env.platform ?? process.platform,
         }),
       };
+      const { workspaceScreens } = await import("./web/workspace-screens");
+      const places = api.workspaces;
+      if (places !== undefined) {
+        api = {
+          ...api,
+          workspaceScreens: workspaceScreens({
+            root,
+            environment: env.environment ?? process.env,
+            folder: async (ws) => (await places.place(ws)).root,
+          }),
+        };
+      }
     }
     // The answer to a question a step asks (TASK-F8Y4): the same engine call as `kodel answer`.
     {

@@ -7,10 +7,10 @@ import {
   type ConnectorCallRun,
   type PipelineSpec,
   type ProcessSandbox,
+  pluginsOfStep,
   type RichText,
   type RunEvent,
   type RunStatus,
-  pluginsOfStep,
   stepAllowsPush,
 } from "@kodel-ai/pipeline-core";
 import type { CallEffects } from "@kodel-ai/pipeline-core/plugins";

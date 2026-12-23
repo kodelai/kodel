@@ -1909,6 +1909,19 @@ export function createNodeClient(options: NodeClientOptions) {
         })}`,
         {},
       ).then((r) => r.removed),
+    /** The browser (and any screen) a workspace's sessions share: whether each runs now. */
+    workspaceScreens: (ws: string, project?: string) =>
+      call<{ screens: { plugin: string; title: string; running: boolean }[] }>(
+        "GET",
+        `${projectApi(project)}/workspaces/${encodeURIComponent(ws)}/screens`,
+      ).then((r) => r.screens),
+    /** Starts a workspace's browser for the person, with no session. */
+    startWorkspaceScreen: (ws: string, plugin: string, project?: string) =>
+      call<{ ok: true }>(
+        "POST",
+        `${projectApi(project)}/workspaces/${encodeURIComponent(ws)}/screens/${encodeURIComponent(plugin)}/start`,
+        {},
+      ).then(() => undefined),
     workspace: (ws: string, project?: string) =>
       call<{ workspace: WorkspacePlace }>(
         "GET",

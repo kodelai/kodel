@@ -285,6 +285,14 @@ export class Sidecar implements SidecarLike {
     });
   }
 
+  /** Its process starts now (a person starts a workspace's browser from the window, before any agent calls it). */
+  async warm(): Promise<void> {
+    if (this.stopped) throw this.unavailable("it stopped");
+    await this.serialized(async () => {
+      if (this.process === undefined) await this.start();
+    });
+  }
+
   /** The calls of a step done, or `stop_s` passed: a call that outlives it fails when its step's state goes. */
   private async drain(key: string): Promise<void> {
     if ((this.going.get(key) ?? 0) === 0) return;

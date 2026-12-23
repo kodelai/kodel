@@ -54,6 +54,10 @@ class FakeSidecar {
     }
     return { content: [{ type: "text", text: `${tool} for ${c.session}` }] };
   }
+  warmed = 0;
+  async warm(): Promise<void> {
+    this.warmed += 1;
+  }
   async endStep(): Promise<void> {}
   async endSession(session: string): Promise<void> {
     this.ended.push(session);
@@ -179,6 +183,10 @@ describe("wsbr the host of a workspace's sidecar", () => {
     link?.send({ t: "watch", profile: "full" });
     await new Promise((res) => setTimeout(res, 200));
     expect(seen[0]).toMatchObject({ t: "state", shared: true });
+    // A person starts the browser from the window, with no session.
+    link?.start();
+    await new Promise((res) => setTimeout(res, 200));
+    expect(r.fake.warmed).toBe(1);
     link?.close();
     // A link with another token never reaches the screen.
     const record = await readSidecarHost(r.base, r.key);

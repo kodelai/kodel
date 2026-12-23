@@ -10,7 +10,7 @@
  * the manager by its grant of that name; the record's masks hold everywhere. Its code is read again and checked
  * against the record before it is served.
  */
-import type { Sidecar } from "../plugins/sidecar";
+
 import {
   type CallOptions,
   type CatalogEntry,
@@ -43,7 +43,7 @@ import {
   recordStamp,
 } from "../plugins/record-code";
 import type { PluginRunResolver } from "../plugins/run-context";
-import type { SidecarSession } from "../plugins/sidecar";
+import type { Sidecar, SidecarSession } from "../plugins/sidecar";
 import { sidecarInstallProblem } from "../plugins/sidecar-install";
 import type { ProjectSecrets } from "../project-secrets";
 import { noneSandbox } from "../sandbox";
@@ -446,7 +446,12 @@ export class LocalConnectorSource implements ConnectorSource {
   async workspaceSidecar(id: string, scope: ConnectorScope, o: CallOptions): Promise<Sidecar> {
     const item = await this.itemOf(id, scope);
     const [facts] = await this.facts([id], scope, o);
-    if (item === undefined || facts === undefined || facts.grant === undefined || facts.state !== "ready") {
+    if (
+      item === undefined ||
+      facts === undefined ||
+      facts.grant === undefined ||
+      facts.state !== "ready"
+    ) {
       throw new KodelError("CONNECTOR_UNAVAILABLE", `connector "${id}" is not ready here`);
     }
     const values = await this.secretValues(scope, await this.secretNames(id, item));

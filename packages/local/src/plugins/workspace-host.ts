@@ -167,7 +167,11 @@ export interface SidecarHostServerOptions {
   build: string;
   /** The workspace's sidecar, made once a session connects. */
   sidecar: () => Promise<
-    SidecarLike & { endSession(session: string): Promise<void>; readonly calling: number }
+    SidecarLike & {
+      endSession(session: string): Promise<void>;
+      warm(): Promise<void>;
+      readonly calling: number;
+    }
   >;
   screen?: Screen;
   lifetime: { idle_stop_s: number; keep_while: readonly SidecarKeep[] };
@@ -344,6 +348,11 @@ export class SidecarHostServer {
           } else if (msg.m === "stop") {
             line.send({ id: msg.id, ok: true });
             void this.stop("the person stopped it");
+          } else if (msg.m === "start") {
+            // A person starts the browser from the window, with no session: its process starts now.
+            void this.sidecar()
+              .then((s) => s.warm())
+              .catch((e) => this.o.onLog?.(`the sidecar did not start: ${errorOf(e).message}`));
           }
           return;
         }
@@ -676,7 +685,7 @@ export async function connectSidecarHostScreen(o: {
   viewer: string;
   onMessage: (msg: ScreenOut) => void;
   onClose: () => void;
-}): Promise<{ send(msg: ScreenIn): void; stop(): void; close(): void } | undefined> {
+}): Promise<{ send(msg: ScreenIn): void; start(): void; stop(): void; close(): void } | undefined> {
   const record = await readSidecarHost(o.base, o.key);
   if (record === undefined || !alive(record.pid)) return undefined;
   return new Promise((resolve) => {
@@ -695,6 +704,7 @@ export async function connectSidecarHostScreen(o: {
               ready
                 ? {
                     send: (m) => line.send({ m: "screen-in", msg: m }),
+                    start: () => line.send({ id: 2, m: "start" }),
                     stop: () => line.send({ id: 1, m: "stop" }),
                     close: () => socket.end(),
                   }

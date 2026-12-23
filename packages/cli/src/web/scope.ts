@@ -293,6 +293,10 @@ export const SCOPE = [
   { method: "GET", path: `${P}/workspaces/{ws}/changes`, auth: "device" },
   { method: "GET", path: `${P}/workspaces/{ws}/log`, auth: "device" },
   { method: "GET", path: `${P}/workspaces/{ws}/commits/{sha}`, auth: "device" },
+  // The browser a workspace's sessions share (`sidecar.scope: "workspace"`): seen and started with no session.
+  { method: "GET", path: `${P}/workspaces/{ws}/screens`, auth: "device" },
+  { method: "POST", path: `${P}/workspaces/{ws}/screens/{plugin}/start`, auth: "device" },
+  { method: "GET", path: `${P}/workspaces/{ws}/screen/{plugin}`, auth: "device" },
   { method: "GET", path: `${P}/workers`, auth: "device" },
   { method: "POST", path: `${P}/workers`, auth: "device" },
   { method: "GET", path: W, auth: "device" },
@@ -379,11 +383,13 @@ export const UPGRADE_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/voice",
   "GET /v1/projects/{id}/runs/{run}/agent/screen/{plugin}",
   "GET /v1/projects/{id}/workers/{wid}/screen/{plugin}",
+  "GET /v1/projects/{id}/workspaces/{ws}/screen/{plugin}",
 ]);
 /** The WebSockets of a plugin's screen (`server.ts`, `screenUpgrade`): the rest of `UPGRADE_ROUTES` is the voice's. */
 export const SCREEN_UPGRADES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/projects/{id}/runs/{run}/agent/screen/{plugin}",
   "GET /v1/projects/{id}/workers/{wid}/screen/{plugin}",
+  "GET /v1/projects/{id}/workspaces/{ws}/screen/{plugin}",
 ]);
 /** The routes of the voice: answered by the node's voice (`voice/node-voice.ts`, `voice/talks.ts`). */
 export const VOICE_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([

@@ -144,7 +144,10 @@ export async function readSidecarState(o: {
   key: string;
 }): Promise<Uint8Array | undefined> {
   try {
-    return Buffer.from(await readFile(stateFileOf(o.base, o.project, o.plugin, o.key), "utf8"), "base64");
+    return Buffer.from(
+      await readFile(stateFileOf(o.base, o.project, o.plugin, o.key), "utf8"),
+      "base64",
+    );
   } catch {
     return undefined;
   }
