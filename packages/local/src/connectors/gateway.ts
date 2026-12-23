@@ -248,14 +248,15 @@ export class ConnectorGateway {
           served.kind === "plugin" && this.input.run !== undefined && step !== undefined
             ? { id: this.input.run.id, attempt: step.attempt, step: step.slug }
             : undefined;
-        result = redactDeep(
+        result = exceptBinary(
           await channel.call(parsed.tool, args, {
             ...o(signal),
             ...(run === undefined ? {} : { run }),
           }),
+          (v) => redactDeep(v),
         );
         const own = this.input.redact;
-        if (own !== undefined) result = mapTexts(result, own);
+        if (own !== undefined) result = exceptBinary(result, (v) => mapTexts(v, own));
       } catch (error) {
         // A connector that went away (its process ended, its server is gone) is closed and opened again at the next
         // call; a tool that is not served is a refusal of that tool, and the channel stays.
@@ -351,6 +352,41 @@ export class ConnectorGateway {
 }
 
 /** Every string of a value through `fn`, its shape kept. */
+/**
+ * An answer's binary parts (an image, a sound: MCP's `{ type, data, mimeType }`) carry base64, not text: redaction
+ * would break it (a rule that matches inside it). Their `data` is given as it is, like an image kept with a run
+ * (docs/attachments.md: an image is not scanned for secrets); everything else goes through `fn`.
+ */
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+
+export function exceptBinary<T>(result: T, fn: <V>(value: V) => V): T {
+  const content = (result as { content?: unknown } | null)?.content;
+  if (!Array.isArray(content)) return fn(result);
+  const binary = content.map((part) => {
+    const p = part as { type?: unknown; data?: unknown; mimeType?: unknown } | null;
+    // Only what is binary indeed: base64 of an image or a sound, as its type says; anything else is redacted as text.
+    return (p?.type === "image" || p?.type === "audio") &&
+      typeof p.data === "string" &&
+      typeof p.mimeType === "string" &&
+      p.mimeType.startsWith(`${p.type}/`) &&
+      BASE64.test(p.data)
+      ? p.data
+      : undefined;
+  });
+  const redacted = fn({
+    ...(result as object),
+    content: content.map((part, i) =>
+      binary[i] === undefined ? part : { ...(part as object), data: "" },
+    ),
+  }) as T & { content: unknown[] };
+  return {
+    ...redacted,
+    content: redacted.content.map((part, i) =>
+      binary[i] === undefined ? part : { ...(part as object), data: binary[i] },
+    ),
+  } as T;
+}
+
 function mapTexts<T>(value: T, fn: (text: string) => string): T {
   if (typeof value === "string") return fn(value) as T;
   if (Array.isArray(value)) return value.map((v) => mapTexts(v, fn)) as T;

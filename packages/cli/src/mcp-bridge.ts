@@ -48,6 +48,30 @@ interface Pair {
   server: StdioClientTransport;
 }
 
+/**
+ * How long the server is given to end on its own once told to (SIGTERM): it stops the plugins' sidecars, each with
+ * its hooks' deadlines (`onStepEnd`, then `onStop`), and cleans their folders. The SDK's own close then follows.
+ */
+const SERVER_STOP_MS = 25_000;
+
+async function stopServer(pid: number | null): Promise<void> {
+  if (pid === null) return;
+  try {
+    process.kill(pid, "SIGTERM");
+  } catch {
+    return;
+  }
+  const until = Date.now() + SERVER_STOP_MS;
+  while (Date.now() < until) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
 const sameToken = (given: string | undefined, token: string): boolean => {
   if (given === undefined) return false;
   const a = Buffer.from(given);
@@ -97,6 +121,7 @@ export async function startMcpBridge(input: BridgeStart): Promise<McpBridge> {
     const pair = pairs.get(id);
     if (pair === undefined) return;
     pairs.delete(id);
+    await stopServer(pair.server.pid);
     await Promise.allSettled([pair.http.close(), pair.server.close()]);
   };
 

@@ -21,7 +21,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   AGENT_SESSION_PATTERN,
   ATTACH_PROTOCOL_VERSION,
@@ -170,6 +170,9 @@ export type EngineWrap = (request: {
 
 /** The variable the engine finds the token of kodel's MCP endpoint in (TASK-M4CA). */
 export const MCP_TOKEN_ENV = "KODEL_MCP_TOKEN";
+
+/** The variable the worker's server finds its session and working copy in: where the plugins' sidecars run. */
+export const SIDECAR_SESSION_ENV = "KODEL_SIDECAR_SESSION";
 
 /** Starts the HTTP endpoint of the worker's MCP server (the CLI's `startMcpBridge`). */
 export type McpBridgeStarter = (input: {
@@ -1519,7 +1522,16 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
         const endpoint = (sandbox ?? noneSandbox).endpoint(area);
         bridge = await parts.mcpBridge({
           argv: sdk.mcp.argv,
-          env: { ...input.env, KODEL_ENGINE: "1", ...sdk.mcp.env },
+          env: {
+            ...input.env,
+            KODEL_ENGINE: "1",
+            // The session and its working copy, where the plugins' sidecars run beside the engine.
+            [SIDECAR_SESSION_ENV]: JSON.stringify({
+              session: basename(input.dir),
+              workspace: area,
+            }),
+            ...sdk.mcp.env,
+          },
           cwd: input.cwd,
           listen: endpoint.listen,
           connect: endpoint.connect,

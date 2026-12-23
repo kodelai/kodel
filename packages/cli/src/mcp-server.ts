@@ -1,4 +1,4 @@
-import { KILL_GRACE_MS } from "@kodel-ai/local";
+import { KILL_GRACE_MS, stopSidecars } from "@kodel-ai/local";
 import {
   type KodelError,
   type ManagerHost,
@@ -417,7 +417,9 @@ export async function serveStdio(
   await server.connect(new StdioServerTransport());
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.once(signal, () => {
-      void stopAndWait(host).then(() => process.exit(0));
+      void Promise.all([stopAndWait(host), stopSidecars({ final: true })]).then(() =>
+        process.exit(0),
+      );
     });
   }
   await new Promise<void>((resolve) => {
@@ -427,7 +429,8 @@ export async function serveStdio(
     process.stdin.once("end", resolve);
     process.stdin.once("close", resolve);
   });
-  await stopAndWait(host);
+  // The plugins' sidecars live as long as the session this server serves.
+  await Promise.all([stopAndWait(host), stopSidecars({ final: true })]);
 }
 
 /** The instructions of a server that serves no tools inside an engine step's session (T-42). */

@@ -73,6 +73,8 @@ A holder or a node that dies leaves things behind. The node sweeps them every te
 and says in its log what it removed:
 
 - a private home whose area is gone (a home with no marker yet is left alone for an hour: it may be being made);
+- the area of a plugin's sidecar that no live process holds (a worker's server killed before it stopped its sidecar;
+  also swept when a new sidecar area is made);
 - a container of this node that no live session holds and that runs nothing but its sleep loop, or that stopped (a
   running one whose processes cannot be read is kept; a lease of a holder that is gone does not count);
 - an env file of `docker exec` older than a minute (it holds the engine's tokens).
@@ -184,6 +186,17 @@ person's home rather than several. That folder may be an area, and it is the onl
 Why it holds: what the session writes there is only ever a candidate. Nothing in it runs outside the sandbox until a
 person accepted it as a version, and the acceptance pins the exact tree it was shown. kodel's git never reads a
 `.git` from the folder (the repository is kept apart), so nothing written there runs with the node's rights.
+
+## The area of a plugin's sidecar
+
+A second exception: the sidecar of a plugin (`docs/plugins.md`, "A sidecar", a browser beside the agent) works in an
+area of its own in the state base, `<state base>/sidecars/kodel-plugins/<plugin>-<hash>`, one per agent session. Every
+agent's sandbox closes the state base, so what the sidecar keeps there (a browser's profile, and later what a person
+types in its screen) is never an agent's to read; in the temporary folder it would be, on macOS. Only that exact
+folder may be an area; the rest of the state base stays closed to it.
+
+Its install (`<state base>/plugins/install/<plugin>/…`, Chromium) is opened read only to the sidecar's start
+(`SandboxSpawn.installs`), and only a folder there: a start that names another path of the state base is refused.
 
 ## kodel's server outside the sandbox
 

@@ -1320,6 +1320,26 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
    * The connectors a worker's server serves (TASK-YX58): of its run's steps, or of the project's grants. A catalog or a
    * run that cannot be read leaves the server without them, said on stderr; the rest of the server is served.
    */
+  /**
+   * The agent's session the session's holder serves this server for (`KODEL_SIDECAR_SESSION`), where the plugins'
+   * sidecars run; none for a server the person started themselves.
+   */
+  function sidecarSessionOf(
+    environment: Record<string, string | undefined>,
+    inRun: boolean,
+  ): { session: string; workspace: string; inRun: boolean } | undefined {
+    const raw = environment.KODEL_SIDECAR_SESSION;
+    if (raw === undefined || raw === "") return undefined;
+    try {
+      const parsed = JSON.parse(raw) as { session?: unknown; workspace?: unknown };
+      if (typeof parsed.session !== "string" || typeof parsed.workspace !== "string")
+        return undefined;
+      return { session: parsed.session, workspace: parsed.workspace, inRun };
+    } catch {
+      return undefined;
+    }
+  }
+
   async function serverConnectors(
     resolved: ProjectRoot,
     host: PipelineHost,
@@ -1361,12 +1381,16 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             };
       // A plugin's tool called on the run's open step reaches the run's working copy (`ctx.run`).
       const local = opened instanceof LocalRun ? opened : undefined;
+      const sidecar = sidecarSessionOf(environment, runId !== undefined);
       const place = await connectorPlace(
         resolved.root,
         environment,
         local === undefined || run === undefined
-          ? {}
+          ? sidecar === undefined
+            ? {}
+            : { sidecar }
           : {
+              ...(sidecar === undefined ? {} : { sidecar }),
               pluginRuns: (base) =>
                 localPluginRuns({
                   run: local,

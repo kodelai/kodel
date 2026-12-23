@@ -51,6 +51,11 @@ export interface SandboxSpawn {
    * program kodel or the person chose, never a path an agent or a plugin names.
    */
   programs?: readonly string[];
+  /**
+   * Folders kodel made that this start reads and nothing else does: a plugin sidecar's install (Chromium), in the state
+   * base under `plugins/install`. Read only. A sandbox that cannot open one refuses the start.
+   */
+  installs?: readonly string[];
 }
 
 /** What to start in place of the spec. */

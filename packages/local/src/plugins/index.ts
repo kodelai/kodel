@@ -35,6 +35,8 @@ export * from "./run-fs";
 export * from "./run-host";
 export * from "./run-views";
 export * from "./scaffold";
+export * from "./sidecar";
+export * from "./sidecar-install";
 export * from "./step-runner";
 export * from "./steps";
 export * from "./store";

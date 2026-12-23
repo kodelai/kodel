@@ -1,0 +1,190 @@
+/**
+ * The bundled browser plugin (docs/plans/browser_design.md, stage 1): its sidecar installed for real (Playwright MCP and
+ * a headless Chromium, from the network), then driven by an agent's calls against a local site, in the `none` and the
+ * `disk` sandbox. Slow and online: runs only with KODEL_TEST_BROWSER=1 (and a Node 25+), skipped otherwise.
+ */
+import { afterAll, beforeAll, expect } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { CatalogEntry, ProcessSandbox } from "@kodel-ai/pipeline-core";
+import {
+  bundledPluginsDir,
+  connectToolsPlugin,
+  createSandbox,
+  inspectToolsPlugin,
+  installSidecar,
+  keepVerifiedCopy,
+  pluginConfigHash,
+  sidecarInstallProblem,
+  stopSidecars,
+} from "../src";
+import { PluginProcessPool } from "../src/plugins/pool";
+import { noneSandbox } from "../src/sandbox";
+import { describe25, NODE25, test25 } from "./helpers/node25";
+
+const ON = process.env.KODEL_TEST_BROWSER === "1" && NODE25 !== undefined;
+if (!ON)
+  console.log("skipped: the browser plugin's tests download a browser (KODEL_TEST_BROWSER=1)");
+const maybe = ON ? test25 : test25.skip;
+
+const top = realpathSync(mkdtempSync(join(tmpdir(), "browser-plugin-")));
+const base = join(top, "state");
+const work = join(top, "work");
+let site: Server;
+let url = "";
+
+const PAGE = `<!doctype html><title>Kodel test</title>
+<h1 id="h">Hello from the dev server</h1>
+<button onclick="document.getElementById('h').textContent='Clicked'">Press</button>
+<button onclick="const w = window.open('/popup'); ">Popup</button>`;
+const POPUP = `<!doctype html><title>Popup</title><script>alert("stuck?")</script><p>popup</p>`;
+
+beforeAll(async () => {
+  mkdirSync(base, { recursive: true });
+  mkdirSync(work, { recursive: true });
+  site = createServer((req, res) => {
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end(req.url === "/popup" ? POPUP : PAGE);
+  });
+  await new Promise<void>((done) => site.listen(0, "127.0.0.1", done));
+  const address = site.address();
+  url = `http://127.0.0.1:${typeof address === "object" && address !== null ? address.port : 0}/`;
+});
+afterAll(async () => {
+  await stopSidecars();
+  site?.close();
+  rmSync(top, { recursive: true, force: true });
+});
+
+const entry: CatalogEntry = {
+  transport: { kind: "plugin", from: join(bundledPluginsDir(), "browser"), options: {} },
+};
+const call = { signal: new AbortController().signal, timeoutMs: 120_000 };
+type Answer = { content?: unknown[]; isError?: boolean };
+const text = (r: Answer) =>
+  (r.content ?? [])
+    .map((c) => (c as { text?: string }).text ?? `[${(c as { type: string }).type}]`)
+    .join("\n");
+
+async function connect(session: string, sandbox: () => ProcessSandbox) {
+  if (entry.transport.kind !== "plugin") throw new Error("not a plugin");
+  const inspected = await inspectToolsPlugin("browser", entry.transport, base);
+  return connectToolsPlugin({
+    id: "browser",
+    entry,
+    base,
+    approved: pluginConfigHash(entry, inspected),
+    project: "p",
+    sandbox,
+    pool: new PluginProcessPool(),
+    sidecar: { session, workspace: work, inRun: false },
+  });
+}
+
+/** The Chromium processes of the install, with their arguments. */
+const chromiums = (): string[] =>
+  execFileSync("ps", ["-axo", "args="], { encoding: "utf8" })
+    .split("\n")
+    .filter((line) => line.includes(join(base, "plugins", "install")) && line.includes("headless"));
+
+describe25("the bundled browser plugin", () => {
+  maybe(
+    "browser_is_unavailable_until_the_person_installs_it",
+    async () => {
+      const c = await connect("kx-none0", () => noneSandbox);
+      const r = await c.callTool("navigate", { url }, call);
+      expect(r.isError).toBe(true);
+      expect(text(r)).toMatch(
+        /not installed: the person installs it \(kodel plugin sidecar install browser\)/,
+      );
+    },
+    60_000,
+  );
+
+  maybe(
+    "browser_install_is_checked_by_sha256",
+    async () => {
+      if (entry.transport.kind !== "plugin") throw new Error("not a plugin");
+      const inspected = await inspectToolsPlugin("browser", entry.transport, base);
+      const root = await keepVerifiedCopy(base, inspected);
+      const decl = inspected.manifest.sidecar;
+      if (decl === undefined) throw new Error("no sidecar");
+      const lines: string[] = [];
+      await installSidecar({
+        base,
+        plugin: "browser",
+        code: inspected.tree.hash,
+        root,
+        decl,
+        sandbox: noneSandbox,
+        onLine: (l) => lines.push(l),
+      });
+      expect(
+        await sidecarInstallProblem({ base, plugin: "browser", code: inspected.tree.hash, decl }),
+      ).toBeUndefined();
+    },
+    900_000,
+  );
+
+  for (const mode of ["none", "disk"] as const) {
+    maybe(
+      `browser_drives_a_page_in_the_${mode}_sandbox`,
+      async () => {
+        const sandbox =
+          mode === "none"
+            ? noneSandbox
+            : createSandbox({
+                settings: { mode: "disk", read_paths: [], write_paths: [] },
+                stateBase: base,
+                env: process.env,
+              });
+        const c = await connect(`kx-${mode}`, () => sandbox);
+        expect(text(await c.callTool("navigate", { url }, call))).toContain(
+          "Hello from the dev server",
+        );
+        const snap = text(await c.callTool("snapshot", {}, call));
+        const ref = /button "Press" \[ref=(e\d+)\]/.exec(snap)?.[1];
+        expect(ref).toBeDefined();
+        await c.callTool("click", { element: "Press", target: ref }, call);
+        expect(text(await c.callTool("snapshot", {}, call))).toContain("Clicked");
+        const shot = await c.callTool("take_screenshot", { type: "png" }, call);
+        expect((shot.content ?? []).some((p) => (p as { type: string }).type === "image")).toBe(
+          true,
+        );
+        // A popup that opens with an alert does not hold the call to its deadline.
+        const popup = /button "Popup" \[ref=(e\d+)\]/.exec(snap)?.[1];
+        const started = Date.now();
+        await c.callTool("click", { element: "Popup", target: popup }, call);
+        expect(Date.now() - started).toBeLessThan(30_000);
+        // Only a site: never a file of the machine, also not through view-source.
+        for (const bad of [
+          "file:///etc/passwd",
+          "view-source:file:///etc/passwd",
+          "chrome://version",
+        ]) {
+          const r = await c.callTool("navigate", { url: bad }, call);
+          expect(r.isError).toBe(true);
+          expect(text(r)).toContain("Only http and https pages");
+        }
+        // Code in the page is never served, nor a tool the manifest does not list.
+        const evaluate = await c
+          .callTool("evaluate", { function: "() => document.cookie" }, call)
+          .catch((e: Error) => ({ isError: true, content: [{ type: "text", text: e.message }] }));
+        expect(evaluate.isError).toBe(true);
+        // Chromium is driven over a pipe: no debugging port.
+        const running = chromiums();
+        expect(running.length).toBeGreaterThan(0);
+        expect(running.some((a) => a.includes("--remote-debugging-pipe"))).toBe(true);
+        expect(running.some((a) => /--remote-debugging-port(?!=0\b)/.test(a))).toBe(false);
+        await stopSidecars();
+        // Stopped with the session.
+        await new Promise((r) => setTimeout(r, 1_000));
+        expect(chromiums()).toEqual([]);
+      },
+      300_000,
+    );
+  }
+});

@@ -59,6 +59,8 @@ import {
 import { runInfoOf } from "../plugins/run-access";
 import type { PluginRunContext, PluginRunResolver } from "../plugins/run-context";
 import { RunBindings, runHostMethods, runWireOf } from "../plugins/run-host";
+import { Sidecar, type SidecarSession, sidecarOf } from "../plugins/sidecar";
+import { sidecarInstallDir, sidecarInstallProblem } from "../plugins/sidecar-install";
 import { envOf, toolNamesOf } from "../plugins/step-runner";
 import { PluginStore } from "../plugins/store";
 import { copyTree, hashTree, type InspectedPlugin, inspectPlugin } from "../plugins/tree";
@@ -190,6 +192,11 @@ export interface PluginConnectInput {
   violations?: ReadOnlyViolations;
   /** The views lane's limits, shared by the node's connections; the module's own by default. */
   limiter?: ViewsLimiter;
+  /**
+   * The agent's session this connection serves, where its sidecar runs (`runs_in: "sidecar"`). Absent: the server
+   * serves no session kodel started (a manager, the person's own agent), and a sidecar's tool is unavailable.
+   */
+  sidecar?: SidecarSession;
 }
 
 /** A connection that serves the pages of a plugin: its `read_only` tools, called as a view. */
@@ -266,7 +273,7 @@ export async function connectToolsPlugin(input: PluginConnectInput): Promise<Mcp
       Math.min((tool.timeout_s ?? 60) * 1000, PLUGIN_RUNTIME_LIMITS.toolMaxMs),
     ]),
   );
-  return connectProcess(input, manifest, root, checked.options, timeouts);
+  return connectProcess(input, manifest, root, checked.options, timeouts, inspected.tree.hash);
 }
 
 /**
@@ -279,6 +286,8 @@ async function connectProcess(
   root: string,
   options: Record<string, unknown>,
   timeouts: Map<string, number>,
+  /** The hash of the plugin's code: its sidecar's install is of it. */
+  code?: string,
 ): Promise<PluginViewsConnection> {
   // No project id starts with "@": a connection that names no project never shares a project's process.
   const project = input.project ?? "@manager";
@@ -297,7 +306,13 @@ async function connectProcess(
   const pool = input.pool ?? pluginPool;
   const keeper = input.dynamic ?? dynamicTools;
   const dynamic = manifest.dynamic_tools === true;
-  const fixed = (manifest.tools ?? []).map((tool) => tool.name);
+  // The tools that run beside the agent are the sidecar's: the plugin's own process neither serves nor knows them.
+  const inSidecar = new Set(
+    (manifest.tools ?? []).filter((tool) => tool.runs_in === "sidecar").map((tool) => tool.name),
+  );
+  const fixed = (manifest.tools ?? [])
+    .map((tool) => tool.name)
+    .filter((name) => !inSidecar.has(name));
   // A tool's answer is kept in the run's journal only for a plugin whose view of the run shows pull requests.
   const showsPullRequests = [...(manifest.run_sections ?? []), ...(manifest.step_cards ?? [])].some(
     (v) => v.builtin === "pull_request" && v.disabled === undefined,
@@ -441,6 +456,99 @@ async function connectProcess(
       );
     }
   };
+  /**
+   * The sidecar of this plugin for the agent's session: one per session, started at its first call in the session's
+   * area of the node's sandbox. Unavailable, with the reason, where it cannot run.
+   */
+  const sidecarFor = async (runtime: typeof runtimeOf): Promise<Sidecar> => {
+    const decl = manifest.sidecar;
+    // Its install is the plugin's (`kodel plugin sidecar install <plugin>`), whatever the connector is named.
+    const pluginId = input.record?.plugin ?? input.id;
+    const why =
+      decl === undefined
+        ? "it declares no sidecar"
+        : input.sidecar === undefined
+          ? "its tool runs beside an agent kodel started, and this server serves no such session"
+          : permissions.sidecar !== true
+            ? "the person turned its permission sidecar off"
+            : sandbox.mode === "docker"
+              ? "a sidecar does not run in the docker sandbox yet"
+              : decl.sandbox[sandbox.mode] === undefined
+                ? `it says nothing of what its sidecar needs in the ${sandbox.mode} sandbox (sidecar.sandbox.${sandbox.mode})`
+                : code === undefined
+                  ? "its code is not known here"
+                  : await sidecarInstallProblem({ base: input.base, plugin: pluginId, code, decl });
+    if (
+      why !== undefined ||
+      decl === undefined ||
+      input.sidecar === undefined ||
+      code === undefined
+    ) {
+      throw new KodelError("CONNECTOR_UNAVAILABLE", `connector "${input.id}": ${why}`, undefined, {
+        plugin: input.id,
+      });
+    }
+    const session = input.sidecar;
+    const installDir =
+      decl.install === undefined ? undefined : sidecarInstallDir(input.base, pluginId, code);
+    const auth = await runtime();
+    const tools = [...inSidecar];
+    const family = [input.id, project, session.session].join("\u0000");
+    const sidecarKey = fingerprintOf({
+      root,
+      options: auth.options,
+      permissions,
+      mode: sandbox.mode,
+    });
+    return sidecarOf(
+      family,
+      sidecarKey,
+      () =>
+        new Sidecar({
+          plugin: input.id,
+          session,
+          ...(input.onLog === undefined ? {} : { onLog: input.onLog }),
+          make: () =>
+            new PluginProcess({
+              plugin: input.id,
+              hostScript: defaultPluginHost(input.env ?? process.env),
+              root,
+              entry: join(root, ...decl.entry.split("/")),
+              // Its session's own (in `none`; a sandbox gives it the area's): never another session's.
+              storageDir: join(
+                store.storageDir(input.id),
+                project.replace(/[^A-Za-z0-9._-]/g, "_"),
+                "sidecar",
+                session.session.replace(/[^A-Za-z0-9._-]/g, "_"),
+              ),
+              options: auth.options,
+              auth: auth.auth,
+              permissions,
+              optionDefaults: optionDefaultsOf(manifest.options),
+              project: { id: project, repos: [] },
+              surfaces: ["tools"],
+              serve: ["tools"],
+              tools,
+              sandbox,
+              nodeEnv: { ...process.env, ...(input.env ?? {}) },
+              role: "sidecar",
+              sidecar: {
+                session: session.session,
+                stateBase: input.base,
+                ...(installDir === undefined ? {} : { install: installDir }),
+                place: {
+                  agentSession: session.session,
+                  workspaceDir: session.workspace,
+                  outputDir: join(session.workspace, ".kodel-sidecar", input.id),
+                  installDir: installDir ?? "",
+                  proxy: null,
+                },
+              },
+              ...(input.onLog === undefined ? {} : { onLog: input.onLog }),
+            }),
+        }),
+    );
+  };
   return {
     id: input.id,
     async listTools() {
@@ -492,6 +600,46 @@ async function connectProcess(
             : { run: bound.run, ctx: bound.ctx }),
           effects,
         };
+        if (inSidecar.has(tool)) {
+          // What the agent sends is checked against the tool's input before it reaches the sidecar: a key the manifest
+          // does not name (a file name Playwright would write to) never gets there.
+          const decl = (manifest.tools ?? []).find((t) => t.name === tool);
+          const checked = decl === undefined ? undefined : validateOptions(decl.input, args);
+          if (checked === undefined || !checked.ok) {
+            throw new PluginCallError(
+              "INVALID_ARGUMENTS",
+              `the arguments do not fit ${tool}: ${checked?.ok === false ? checked.issues.join("; ") : "no such tool"}`,
+            );
+          }
+          const sidecar = await sidecarFor(runtimeOf);
+          const result = (await sidecar.call(tool, checked.options, {
+            timeoutMs: Math.min(o.timeoutMs, timeouts.get(tool) ?? o.timeoutMs),
+            signal: o.signal ?? AbortSignal.timeout(o.timeoutMs),
+            ...(bound === undefined ? {} : { run: bound.run, ctx: bound.ctx }),
+            effects,
+            ...(b?.onNotice === undefined || b.ref.step === undefined
+              ? {}
+              : {
+                  onNotice: (n: PluginNotice) => {
+                    const event = noticeEvent(n, {
+                      node: b.ref.step as string,
+                      attempt: b.ref.attempt,
+                      plugin: input.id,
+                      from: "sidecar",
+                      call: tool,
+                      policy,
+                      ...(input.onLog === undefined ? {} : { log: input.onLog }),
+                    });
+                    if (event !== undefined) void b.onNotice?.(event).catch(() => undefined);
+                  },
+                }),
+          })) as ConnectorCallResult;
+          ok = result?.isError !== true;
+          return {
+            content: Array.isArray(result?.content) ? result.content : [],
+            ...(result?.isError === true ? { isError: true } : {}),
+          };
+        }
         const start = await startOf();
         const result = (await pool.use(start.key, start.make, async (proc) => {
           if (!dynamic || timeouts.has(tool)) {

@@ -14,6 +14,7 @@ import {
   CatalogStore,
   checkInstalledUpdate,
   checkPluginUpdate,
+  commandSandbox,
   connectorPluginOf,
   createDevPlugin,
   createPluginAuth,
@@ -23,9 +24,12 @@ import {
   enableInstalled,
   hashTree,
   hasSourceLine,
+  InstalledPlugins,
   type InstalledView,
   installedRecordOf,
   installPlugin,
+  installSidecar,
+  keepVerifiedCopy,
   listInstalled,
   listVersions,
   NodeSecrets,
@@ -38,6 +42,7 @@ import {
   pluginProjectKey,
   pluginStatuses,
   readProjectSettings,
+  recordCode,
   refuseCatalogRefetch,
   removeInstalled,
   removePluginSource,
@@ -46,6 +51,7 @@ import {
   type SourcePolicyView,
   setPluginPermissions,
   setTaskSourcePolicies,
+  sidecarPlatform,
   snapshotDevPlugin,
   sourcePolicyViews,
   trustedManifestOf,
@@ -89,6 +95,7 @@ export const PLUGIN_HUMAN_COMMANDS = [
   "plugin enable",
   "plugin disable",
   "plugin uninstall",
+  "plugin sidecar install",
   "plugin dev new",
   "plugin dev restore",
 ] as const;
@@ -558,6 +565,63 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
     });
 
   plugin
+    .command("sidecar")
+    .description("The sidecar of an installed plugin: what it runs beside the agents (a browser)")
+    .command("install <id>")
+    .description(
+      "Install what the plugin's sidecar needs on this machine (sidecar.install), in the node's sandbox, checked by its sha256",
+    )
+    .action(async (id: string) => {
+      await human();
+      const base = resolveBase(ctx.environment);
+      const record = await guard(async () => {
+        const found = await new InstalledPlugins(base).read(id);
+        if (found === undefined) {
+          throw new KodelError(
+            "PLUGIN_NOT_FOUND",
+            `no plugin "${id}" is installed on this node (kodel plugin install)`,
+          );
+        }
+        return found;
+      });
+      const code = await guard(() => recordCode(base, record));
+      if (!code.ok) ctx.fail(`plugin "${id}": ${code.reason}`);
+      const manifest = code.inspected.manifest;
+      const install = manifest.sidecar?.install;
+      if (install === undefined) ctx.fail(`plugin "${id}" has no sidecar to install`);
+      if (code.off.includes("sidecar")) {
+        ctx.fail(`the permission sidecar of plugin "${id}" is turned off: nothing to install`);
+      }
+      const platform = sidecarPlatform();
+      if (install.outputs[platform] === undefined) {
+        ctx.fail(`plugin "${id}" has no install for this platform (${platform})`);
+      }
+      ctx.out(`${install.label}\n`);
+      ctx.out(
+        `  runs: ${install.command.join(" ")} (the plugin's script, in the node's sandbox)\n`,
+      );
+      ctx.out(`  downloads from: ${install.network.join(", ")}\n`);
+      ctx.out(
+        `  checks ${install.outputs[platform]?.length ?? 0} files of ${platform} by their sha256\n`,
+      );
+      await ctx.mustConfirm(`Install the sidecar of plugin "${id}"?`);
+      const root = await guard(() => keepVerifiedCopy(base, code.inspected));
+      const dir = await guard(() =>
+        installSidecar({
+          base,
+          plugin: id,
+          code: code.inspected.tree.hash,
+          root,
+          decl: manifest.sidecar as NonNullable<typeof manifest.sidecar>,
+          sandbox: commandSandbox({ stateBase: base, env: ctx.environment })(),
+          env: { ...process.env, ...ctx.environment },
+          onLine: (line) => ctx.out(`  ${line}\n`),
+        }),
+      );
+      ctx.out(`installed: ${dir}\n`);
+    });
+
+  plugin
     .command("enable <id>")
     .description("Turn parts of an installed plugin on in this project (or the one at --project)")
     .option(
@@ -574,6 +638,14 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
       const here = v.projects.find((x) => x.project === p.project);
       const config = here?.config ?? "";
       if (v.summary !== undefined) ctx.out(summaryText(v.summary));
+      // What it may do, its red lines first-hand: a bundled plugin (the browser, which runs programs beside the agents)
+      // is trusted by kodel, so this is where the person reads them.
+      if (v.permissions !== undefined && v.permissions.length > 0) {
+        const cut = new Set(v.off);
+        ctx.out(
+          `  may do\n${permissionText(v.permissions.map((l) => ({ ...l, off: cut.has(l.key) })))}`,
+        );
+      }
       if (here?.own_network === true) {
         ctx.out(`  this project has settings of its own: ${JSON.stringify(here.options ?? {})}\n`);
       }

@@ -1,0 +1,290 @@
+/**
+ * The install of a plugin's sidecar (`sidecar.install` in the manifest): what the sidecar needs on the node's machine
+ * in the `none` and `disk` sandboxes (a browser), installed by the person (`kodel plugin sidecar install <id>`), never
+ * by an agent and never at a call.
+ *
+ * - It goes to `<state base>/plugins/install/<plugin>/<code>-<platform>`: one install per version of the plugin's code
+ *   and platform, in the state base, which no agent's sandbox opens; the sidecar's own sandbox opens it read only.
+ * - The installer runs in the node's sandbox, in a fresh folder of its own under the temporary folder, with a copy of
+ *   the plugin's files; what it leaves is moved into place only when every file of `outputs` for this platform is
+ *   there with its sha256. A marker (`installed.json`) says so; a sidecar runs only with it.
+ */
+
+import { spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream, realpathSync } from "node:fs";
+import { cp, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { KodelError, type ProcessSandbox } from "@kodel-ai/pipeline-core";
+import type { PluginSidecarDecl } from "@kodel-ai/pipeline-core/plugins";
+import { killTree } from "../command";
+import { findNode } from "./process";
+
+/** This machine's platform as `sidecar.install.outputs` names it. */
+export const sidecarPlatform = (): string => `${process.platform}-${process.arch}`;
+
+/** The install folder of a plugin's code on this platform. */
+export const sidecarInstallDir = (
+  base: string,
+  plugin: string,
+  code: string,
+  platform: string = sidecarPlatform(),
+): string => join(base, "plugins", "install", plugin, `${code.slice(0, 16)}-${platform}`);
+
+const MARKER = "installed.json";
+const MARKER_V = 1;
+/** How long an installer may run. */
+export const SIDECAR_INSTALL_TIMEOUT_MS = 20 * 60_000;
+
+interface Marker {
+  v: number;
+  plugin: string;
+  code: string;
+  platform: string;
+  outputs: { path: string; sha256: string; size: number }[];
+  at: string;
+}
+
+const outputsOf = (decl: PluginSidecarDecl, platform: string) => decl.install?.outputs[platform];
+
+/** Why a plugin's sidecar cannot run here for lack of its install; undefined when it has one (or needs none). */
+export async function sidecarInstallProblem(input: {
+  base: string;
+  plugin: string;
+  code: string;
+  decl: PluginSidecarDecl;
+  platform?: string;
+}): Promise<string | undefined> {
+  const platform = input.platform ?? sidecarPlatform();
+  if (input.decl.install === undefined) return undefined;
+  const outputs = outputsOf(input.decl, platform);
+  if (outputs === undefined) return `it has no install for this platform (${platform})`;
+  const dir = sidecarInstallDir(input.base, input.plugin, input.code, platform);
+  let marker: Marker;
+  try {
+    marker = JSON.parse(await readFile(join(dir, MARKER), "utf8")) as Marker;
+  } catch {
+    return `it is not installed: the person installs it (kodel plugin sidecar install ${input.plugin})`;
+  }
+  if (marker.v !== MARKER_V || marker.code !== input.code || marker.platform !== platform) {
+    return `its install is of another version: the person installs it again (kodel plugin sidecar install ${input.plugin})`;
+  }
+  // The files were hashed when installed; a file whose size changed since is a broken install.
+  for (const want of outputs) {
+    const kept = marker.outputs.find((o) => o.path === want.path && o.sha256 === want.sha256);
+    const st = await lstat(join(dir, want.path)).catch(() => undefined);
+    if (kept === undefined || st === undefined || !st.isFile() || st.size !== kept.size) {
+      return `its install is broken (${want.path}): the person installs it again (kodel plugin sidecar install ${input.plugin})`;
+    }
+  }
+  return undefined;
+}
+
+const sha256Of = (path: string): Promise<string> =>
+  new Promise((done, fail) => {
+    const hash = createHash("sha256");
+    createReadStream(path)
+      .on("data", (chunk) => hash.update(chunk))
+      .on("error", fail)
+      .on("end", () => done(hash.digest("hex")));
+  });
+
+/** A path of `outputs`, inside the folder: never `..`, never absolute. */
+function inside(dir: string, path: string): string {
+  const full = resolve(dir, path);
+  const rel = relative(dir, full);
+  if (rel === "" || rel.startsWith(`..${sep}`) || rel === ".." || isAbsolute(rel)) {
+    throw new KodelError(
+      "PLUGIN_INVALID",
+      `sidecar.install.outputs: ${path} is not inside the install folder`,
+    );
+  }
+  return full;
+}
+
+/** Each file of `outputs` with its size, or the first that is missing or differs. */
+async function checkOutputs(
+  dir: string,
+  outputs: { path: string; sha256: string }[],
+): Promise<{ ok: true; files: Marker["outputs"] } | { ok: false; problem: string }> {
+  const files: Marker["outputs"] = [];
+  for (const want of outputs) {
+    const full = inside(dir, want.path);
+    const st = await lstat(full).catch(() => undefined);
+    if (st === undefined || !st.isFile())
+      return { ok: false, problem: `${want.path} is not there` };
+    const got = await sha256Of(full);
+    if (got !== want.sha256) {
+      return {
+        ok: false,
+        problem: `${want.path} is not the file the plugin names (sha256 ${got})`,
+      };
+    }
+    files.push({ path: want.path, sha256: want.sha256, size: st.size });
+  }
+  return { ok: true, files };
+}
+
+export interface SidecarInstallInput {
+  base: string;
+  plugin: string;
+  /** The hash of the plugin's code: the install is of it. */
+  code: string;
+  /** The plugin's files (its verified copy): the installer reads a copy of them. */
+  root: string;
+  decl: PluginSidecarDecl;
+  /** The node's sandbox the installer runs in. */
+  sandbox: ProcessSandbox;
+  env?: NodeJS.ProcessEnv;
+  /** Each line the installer prints. */
+  onLine?: (line: string) => void;
+  timeoutMs?: number;
+  platform?: string;
+}
+
+/** Install a plugin's sidecar for this platform. Returns the install folder; throws with what went wrong. */
+export async function installSidecar(input: SidecarInstallInput): Promise<string> {
+  const platform = input.platform ?? sidecarPlatform();
+  const install = input.decl.install;
+  if (install === undefined) {
+    throw new KodelError(
+      "PLUGIN_INVALID",
+      `plugin "${input.plugin}" has nothing to install (sidecar.install)`,
+    );
+  }
+  const outputs = outputsOf(input.decl, platform);
+  if (outputs === undefined) {
+    throw new KodelError(
+      "PLUGIN_UNSUPPORTED",
+      `plugin "${input.plugin}" has no install for this platform (${platform})`,
+    );
+  }
+  const [program, ...args] = install.command;
+  // The installer is a script of the plugin run by the Node of the plugins: never a program a plugin names.
+  if (program !== "node" || args[0] === undefined) {
+    throw new KodelError(
+      "PLUGIN_INVALID",
+      'sidecar.install.command must be ["node", "<script of the plugin>", ...]',
+    );
+  }
+  const env = input.env ?? process.env;
+  const node = findNode(env);
+  // A folder made for this install alone (0700, ours): never one another user of the machine could have made first.
+  const work = await mkdtemp(
+    join(realpathSync(tmpdir()), `kodel-sidecar-install-${input.plugin}-`),
+  );
+  const area = join(work, "install");
+  const pluginCopy = join(work, "install", ".kodel-plugin");
+  try {
+    await mkdir(area, { recursive: true, mode: 0o700 });
+    await cp(input.root, pluginCopy, { recursive: true, verbatimSymlinks: true });
+    inside(pluginCopy, args[0]);
+    const base = {
+      PATH: env.PATH ?? "/usr/bin:/bin",
+      ...(env.LANG === undefined ? {} : { LANG: env.LANG }),
+      KODEL_INSTALL_DIR: area,
+      KODEL_PLUGIN_DIR: pluginCopy,
+    };
+    const started = input.sandbox.wrap({
+      argv: [node.path, join(pluginCopy, args[0]), ...args.slice(1)],
+      cwd: area,
+      env: { HOME: area, TMPDIR: join(area, ".tmp"), ...base },
+      area,
+      programs: [node.path],
+    });
+    await mkdir(join(area, ".tmp"), { recursive: true });
+    const result = await run(started, input.timeoutMs ?? SIDECAR_INSTALL_TIMEOUT_MS, input.onLine);
+    if (result.exit !== 0) {
+      throw new KodelError(
+        "PLUGIN_FAILED",
+        `the installer of plugin "${input.plugin}" ${result.timedOut ? "ran out of time" : `exited with code ${result.exit}`}`,
+        undefined,
+        { plugin: input.plugin },
+      );
+    }
+    await rm(pluginCopy, { recursive: true, force: true });
+    await rm(join(area, ".tmp"), { recursive: true, force: true });
+    const checked = await checkOutputs(area, outputs);
+    if (!checked.ok) {
+      throw new KodelError(
+        "PLUGIN_FAILED",
+        `the install of plugin "${input.plugin}": ${checked.problem}`,
+        undefined,
+        {
+          plugin: input.plugin,
+        },
+      );
+    }
+    // Into place: the old install of this version goes, the new one comes, then it is checked where it lies.
+    const dir = sidecarInstallDir(input.base, input.plugin, input.code, platform);
+    await mkdir(dirname(dir), { recursive: true, mode: 0o700 });
+    const old = `${dir}.old-${randomUUID()}`;
+    await rename(dir, old).catch(() => undefined);
+    try {
+      await rename(area, dir);
+    } catch {
+      await cp(area, dir, { recursive: true, verbatimSymlinks: true });
+    }
+    await rm(old, { recursive: true, force: true });
+    const placed = await checkOutputs(dir, outputs);
+    if (!placed.ok) {
+      await rm(dir, { recursive: true, force: true });
+      throw new KodelError(
+        "PLUGIN_FAILED",
+        `the install of plugin "${input.plugin}": ${placed.problem}`,
+      );
+    }
+    const marker: Marker = {
+      v: MARKER_V,
+      plugin: input.plugin,
+      code: input.code,
+      platform,
+      outputs: placed.files,
+      at: new Date().toISOString(),
+    };
+    await writeFile(join(dir, MARKER), `${JSON.stringify(marker, null, 2)}\n`, { mode: 0o600 });
+    return dir;
+  } finally {
+    await rm(work, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+/** The installer, its output line by line; past its deadline its process group is killed. */
+function run(
+  started: { argv: string[]; cwd: string; env: Record<string, string> },
+  timeoutMs: number,
+  onLine?: (line: string) => void,
+): Promise<{ exit: number; timedOut: boolean }> {
+  return new Promise((done) => {
+    const child = spawn(started.argv[0] as string, started.argv.slice(1), {
+      cwd: started.cwd,
+      env: started.env,
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: process.platform !== "win32",
+    });
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killTree(child);
+    }, timeoutMs);
+    let carry = "";
+    const take = (chunk: Buffer) => {
+      const text = carry + chunk.toString("utf8");
+      const lines = text.split(/\r?\n|\r/);
+      carry = lines.pop() ?? "";
+      for (const line of lines) if (line !== "") onLine?.(line.slice(0, 4000));
+    };
+    child.stdout?.on("data", take);
+    child.stderr?.on("data", take);
+    child.on("error", () => {
+      clearTimeout(timer);
+      done({ exit: 127, timedOut });
+    });
+    child.on("close", (code, signal) => {
+      clearTimeout(timer);
+      if (carry !== "") onLine?.(carry.slice(0, 4000));
+      done({ exit: code ?? (signal === null ? 1 : 128), timedOut });
+    });
+  });
+}

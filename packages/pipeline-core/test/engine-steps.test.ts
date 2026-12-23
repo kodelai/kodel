@@ -670,6 +670,7 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       "PLUGIN_RESPONSE_TOO_LARGE",
       "PLUGIN_TIMEOUT",
       "PLUGIN_CANCELLED",
+      "SIDECAR_IN_OTHER_STEP",
       "ENV_AUTH_EXPIRED",
       "ENV_NO_ACCESS",
       "ENV_UNAVAILABLE",
