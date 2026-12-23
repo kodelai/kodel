@@ -14067,6 +14067,8 @@ span.ct-shot {
 }
 .pf-other .pf-by {
   margin-left: 0;
+}
+
 /* The pairing link of the node's Devices section (readiness.tsx): a field with its copy icon, then Refresh. */
 .ws-pair-row {
   display: flex;
