@@ -463,7 +463,6 @@ describe("jegn the node's /v1 API", () => {
       "GET /icon.svg none",
       "GET /healthz none",
       "GET /frame.html none",
-      "GET /frame-host.js none",
       "POST /v1/pair none",
       "POST /v1/pair/code device",
       "GET /v1/node device",

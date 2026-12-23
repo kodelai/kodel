@@ -130,7 +130,7 @@ import {
 import { connectorPutBody, entryOfPutBody, type NodeConnectors } from "./connectors";
 import type { Device, DeviceStore } from "./devices";
 import { ForwardRefusal, type WebForwards } from "./forwards-api";
-import { FRAME_CSP, FRAME_HOST_JS, FRAME_HTML } from "./frame-host";
+import { FRAME_CSP, FRAME_HTML } from "./frame-host";
 import {
   catalogInstallBody,
   installBody,
@@ -3567,8 +3567,6 @@ export function createHandler(options: HandlerOptions): Handler {
           },
           body: FRAME_HTML,
         };
-      case "GET /frame-host.js":
-        return respond(200, "text/javascript; charset=utf-8", FRAME_HOST_JS, cache);
       default:
         return undefined;
     }

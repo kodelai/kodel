@@ -478,6 +478,20 @@ channels: a new page in it, or the window closing, ends them; a window other tha
 main one hides to the tray, below). The capability grants `main` and `node-*` the same commands, and nothing to any
 other window. There is no Dock menu: Tauri 2.12 has no API for it.
 
+## Pages of plugins
+
+A plugin's page in a place of the window (`docs/plugins.md`, "Pages in the window") runs in a frame sandboxed to
+`allow-scripts` of the app's own frame host: Rust serves `kodel-frame://localhost/frame.html` (`src-tauri/src/frame.rs`),
+the node's host (`packages/cli/src/web/frame-host.ts`) under a policy that lets only the window (`tauri://localhost`)
+frame it. Its files in `src-tauri/frame/` are written by `bun apps/desktop/scripts/frame-host.ts` and committed; a test
+fails when they differ from the source. The window's policy frames that host only (`frame-src`).
+
+The page has an opaque origin: it cannot read the window, so it never sees Tauri's globals or the invoke key of the
+window's script. That key is what keeps it from the app's commands: WebKit shows the webview's message handlers to every
+frame, and Tauri refuses a message there without the key (`__TAURI_INVOKE_KEY__ expected … but received …` on the app's
+stderr). `frames.e2e.ts` runs a probe page in the frame that looks for every way to the commands and sends `notify` by
+each, and checks that it reached none and that no notification left, while the window's own `notify` does.
+
 ## Notifications and the tray
 
 The desktop tells the person when something waits for them (a gate, a pause) or a run failed, on any node it is

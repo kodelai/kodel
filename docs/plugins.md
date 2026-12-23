@@ -805,7 +805,9 @@ A plugin (`docs/plans/plugin_api_design.md` until the guide is written) runs so:
   `app.theme`. A step's card shows the pages of the plugin that owns the step; a run's side panel its sections; a panel
   opens from a `kodel://plugins/<id>/panels/<name>?…` link. Frames load when they come into sight (12 at most), on
   WebKit only when opened; one that floods its messages is unloaded; the person can turn pages off on a device. The
-  desktop app shows no pages yet.
+  host's script is inline in its page (WebKit runs no script of a sandboxed document's own origin) and asks the window
+  for the page until it comes. The desktop app serves the same host on a scheme of its own,
+  `kodel-frame://localhost/frame.html` (`docs/desktop.md`, "Pages of plugins").
 - **A check that waits** answers `{ pending: true, retry_after_s?, waiting?, facts? }` ("too early"; `passed` beside it
   is no answer): the engine asks again in `retry_after_s` (5 to 600 s; 5 when it is no positive number) until the
   check's `wait_s` (45 minutes, at most 6 hours), and the agent's round is not spent. `ctx.check` gives the check
