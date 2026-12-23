@@ -24,6 +24,7 @@ import {
 } from "./attachments-model";
 import type { PersonFile } from "./chat-model";
 import { usePlatform } from "./context";
+import { Icon } from "./icons";
 import { prepareImage } from "./image-fit";
 
 /** What a chat needs of the node to carry files: the three calls of one session. */
@@ -273,10 +274,24 @@ export function ChipRow(props: { attach: Attachments; pre: string }) {
   );
 }
 
-/** The `+` of the composer: one entry, "Add files or photos", which opens the system's chooser. */
+/** A touch screen (a phone, a tablet): the menu offers the camera beside the chooser. */
+const isTouch = (): boolean =>
+  typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+
+/**
+ * The `+` of the composer: "Add files or photos", which opens the system's chooser (on a phone it offers the photo
+ * library and the camera too), and on a touch screen "Take a photo", which opens the camera at once.
+ */
 export function AttachButton(props: { attach: Attachments; pre: string; disabled: boolean }) {
   const [open, setOpen] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  const camera = useRef<HTMLInputElement>(null);
+  const touch = useMemo(isTouch, []);
+  const take = (e: Event) => {
+    const el = e.target as HTMLInputElement;
+    props.attach.add(Array.from(el.files ?? []));
+    el.value = "";
+  };
   const menu = useMemo(() => `${props.pre}-plus-menu`, [props.pre]);
   useEffect(() => {
     if (!open) return;
@@ -320,22 +335,37 @@ export function AttachButton(props: { attach: Attachments; pre: string; disabled
               input.current?.click();
             }}
           >
+            <Icon name="attach" size={16} />
             Add files or photos
           </button>
+          {touch ? (
+            <button
+              type="button"
+              role="menuitem"
+              id={`${props.pre}-camera-item`}
+              onClick={() => {
+                setOpen(false);
+                camera.current?.click();
+              }}
+            >
+              <Icon name="camera" size={16} />
+              Take a photo
+            </button>
+          ) : null}
         </div>
       ) : null}
-      <input
-        ref={input}
-        type="file"
-        multiple
-        hidden
-        id={`${props.pre}-file`}
-        onChange={(e) => {
-          const el = e.target as HTMLInputElement;
-          props.attach.add(Array.from(el.files ?? []));
-          el.value = "";
-        }}
-      />
+      <input ref={input} type="file" multiple hidden id={`${props.pre}-file`} onChange={take} />
+      {touch ? (
+        <input
+          ref={camera}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          hidden
+          id={`${props.pre}-camera`}
+          onChange={take}
+        />
+      ) : null}
     </span>
   );
 }

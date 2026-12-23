@@ -3142,6 +3142,9 @@ body:has(.ws) {
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
 }
 .ws-plus-menu button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
   width: 100%;
   text-align: left;
   border: 0;
@@ -3154,6 +3157,10 @@ body:has(.ws) {
 }
 .ws-plus-menu button:hover {
   background: var(--ws-sunk);
+}
+.ws-plus-menu button svg {
+  flex: none;
+  color: var(--ws-muted);
 }
 /* A view or a composer a file is dragged over (not .ws-drop: that is the board's drop zones). */
 .ws-filedrop {
