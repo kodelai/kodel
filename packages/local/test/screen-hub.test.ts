@@ -114,4 +114,19 @@ describe("browser the screen of a sidecar", () => {
       ["screen.lease", { holder: "person" }],
     ]);
   });
+
+  test("browser_a_viewer_that_comes_gets_the_picture_of_a_still_page", () => {
+    const r = rig();
+    r.screen.fromWindow("a", { t: "watch", profile: "full" });
+    r.frame(1);
+    r.screen.fromWindow("a", { t: "ack", seq: 1 });
+    // A still page sends no new frame: the second window is given the last one.
+    r.screen.fromWindow("b", { t: "watch", profile: "full" });
+    expect(r.out.filter((o) => o.to === "b").map((o) => o.msg.t)).toEqual(["state", "frame"]);
+    // Nobody watches: the picture is not kept.
+    r.screen.fromWindow("a", { t: "watch", profile: "off" });
+    r.screen.fromWindow("b", { t: "watch", profile: "off" });
+    r.screen.fromWindow("c", { t: "watch", profile: "full" });
+    expect(r.out.filter((o) => o.to === "c").map((o) => o.msg.t)).toEqual(["state"]);
+  });
 });

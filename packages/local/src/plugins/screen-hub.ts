@@ -62,6 +62,11 @@ export class Screen {
   private busy: string | null = null;
   private handoff: string | null = null;
   private readonly frames = new Map<number, Frame>();
+  /**
+   * The last frame, in memory only, for a viewer that comes: a still page sends no new one. Dropped when the screen
+   * goes and when nobody watches.
+   */
+  private last: Extract<ScreenOut, { t: "frame" }> | undefined;
   private idle: ReturnType<typeof setTimeout> | undefined;
   /** Hosts the pages had while the person drove: the journal keeps these, never a path. */
   private hosts = new Set<string>();
@@ -90,6 +95,7 @@ export class Screen {
     this.source = source;
     for (const f of this.frames.values()) clearTimeout(f.timer);
     this.frames.clear();
+    this.last = undefined;
     if (source === undefined) {
       this.pages = [];
       this.active = "";
@@ -119,7 +125,8 @@ export class Screen {
           return;
         }
         const full = [...this.viewers].filter(([, p]) => p === "full").map(([id]) => id);
-        this.send({ t: "frame", seq, w, h, jpeg });
+        this.last = { t: "frame", seq, w, h, jpeg };
+        this.send(this.last);
         if (full.length === 0) {
           this.source?.notify("screen.frame.ack", { seq });
           return;
@@ -166,7 +173,10 @@ export class Screen {
         } else {
           const first = !this.viewers.has(viewer);
           this.viewers.set(viewer, msg.profile);
-          if (first) this.send(this.state(), viewer);
+          if (first) {
+            this.send(this.state(), viewer);
+            if (this.last !== undefined) this.send(this.last, viewer);
+          }
         }
         this.recast();
         return;
@@ -314,6 +324,7 @@ export class Screen {
 
   private recast(): void {
     const next = castFor([...this.viewers.values()]);
+    if (next === null) this.last = undefined;
     if (JSON.stringify(next) === JSON.stringify(this.cast)) return;
     this.cast = next;
     this.source?.notify("screen.cast", next);
