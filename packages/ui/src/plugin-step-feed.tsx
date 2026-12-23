@@ -1,3 +1,4 @@
+/** @jsxImportSource preact */
 /**
  * What plugins show of a step in its card (TASK-RDET part 8): the owner's status in the header (one line, also when the
  * card is folded), its tools' rows, its checks' verdicts between the attempts, the line of what a check waits for, an

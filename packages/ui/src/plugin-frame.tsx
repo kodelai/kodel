@@ -1,3 +1,4 @@
+/** @jsxImportSource preact */
 /**
  * A plugin's page in a place of the window (TASK-RDET part 3). The frame is sandboxed (`allow-scripts` only: an opaque
  * origin) and loads the node's frame host, never the page by address; the page comes through the API and is handed

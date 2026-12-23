@@ -1,3 +1,4 @@
+/** @jsxImportSource preact */
 /**
  * Draws narrow rich text (`rich-text-model.ts`) with the window's own elements. A link to a page outside opens only
  * after the person confirms its whole address; a `kodel://` link is handed to `onKodelLink` (navigation inside the

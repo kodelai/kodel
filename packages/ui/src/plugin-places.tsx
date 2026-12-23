@@ -1,3 +1,4 @@
+/** @jsxImportSource preact */
 /**
  * The places of plugins in a run (TASK-RDET part 3): the pages of a run's sections in its side panel and of a step's
  * card at the bottom of the card. A place drawn by a component of Kodel (`builtin`) is drawn where that component
