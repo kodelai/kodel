@@ -2,6 +2,17 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { JournalRecord } from "@kodel-ai/pipeline-core";
+import { ENV_ERROR_CODES, TOOL_ICONS } from "@kodel-ai/plugin-api";
+import type { PluginStepView } from "@kodel-ai/run-feed";
+import {
+  ENV_WORDS,
+  envAdvice,
+  envLinkHost,
+  FEED_ICONS,
+  feedLines,
+  iconOf,
+  othersOf,
+} from "../../ui/src/plugin-step-feed-model";
 import { pluginViewOf } from "../src/web/run-feed";
 
 const RUN = "r_0mxzbmfga_bvnc";
@@ -90,5 +101,76 @@ describe("rdet the feed of a plugin's step", () => {
     expect(v?.env).toMatchObject({ code: "ENV_AUTH_EXPIRED", link: "https://github.com/x" });
     const resumed = [...j, rec(3, "run_resumed", { node: "pr", reason: "environment" })];
     expect(pluginViewOf(resumed, "pr", 1, "gh.pr", false).plugin_view?.env).toBeUndefined();
+  });
+});
+
+describe("rdet the words of a plugin's step in its card", () => {
+  const rich = (text: string) => ({ text });
+
+  test("rdet_every_icon_and_env_code_of_the_api_has_its_words_and_nothing_else", () => {
+    expect(Object.keys(FEED_ICONS).sort()).toEqual([...TOOL_ICONS].sort());
+    expect(Object.keys(ENV_WORDS).sort()).toEqual([...ENV_ERROR_CODES].sort());
+    for (const name of [undefined, "", "rocket", "constructor", "__proto__", "toString"])
+      expect([name, iconOf(name)]).toEqual([name, ""]);
+    expect(iconOf("git-merge")).toBe("⑃");
+    expect(envAdvice("ENV_FUTURE")).toBe("Fix it, then resume.");
+    expect(envAdvice("constructor")).toBe("Fix it, then resume.");
+  });
+
+  test("rdet_an_env_link_the_window_cannot_open_shows_no_link_and_never_throws", () => {
+    expect(envLinkHost("https://github.com/login")).toBe("github.com");
+    for (const link of [
+      undefined,
+      "https://",
+      "https:// x",
+      "https://%20x/",
+      "https://a b.com",
+      "https://-bad.com",
+      "https://[::1]/",
+      "https://[bad",
+      "http://github.com",
+      "javascript:alert(1)",
+      "https:github.com",
+      "",
+    ]) {
+      expect([link, envLinkHost(link)]).toEqual([
+        link,
+        link === "https:github.com" ? "github.com" : undefined,
+      ]);
+    }
+  });
+
+  test("rdet_rows_and_verdicts_go_by_time_and_two_alike_keep_their_own_keys", () => {
+    const view: PluginStepView = {
+      plugin: "hub",
+      rows: [
+        { tool: "pr_open", ok: true, at: "2026-12-23T10:00:02Z", display: rich("b") },
+        { tool: "pr_open", ok: true, at: "2026-12-23T10:00:02Z", display: rich("b again") },
+        { tool: "push", ok: false, at: "2026-12-23T10:00:00Z", display: rich("a") },
+      ],
+      verdicts: [
+        { check: "ci", passed: false, at: "2026-12-23T10:00:01Z" },
+        { check: "ci", passed: true, at: "2026-12-23T10:00:02Z" },
+      ],
+    } as PluginStepView;
+    const lines = feedLines(view);
+    expect(
+      lines.map((l) => (l.kind === "row" ? l.row.display.text : `${l.verdict.passed}`)),
+    ).toEqual(["a", "false", "b", "b again", "true"]);
+    expect(new Set(lines.map((l) => l.key)).size).toBe(lines.length);
+    expect(feedLines({ plugin: "hub" } as PluginStepView)).toEqual([]);
+  });
+
+  test("rdet_at_most_three_other_plugins_have_rows_the_rest_are_counted", () => {
+    const others = (n: number) =>
+      ({
+        plugin: "hub",
+        others: Array.from({ length: n }, (_, i) => ({ plugin: `p${i}`, status: rich("s") })),
+      }) as PluginStepView;
+    expect(othersOf({ plugin: "hub" } as PluginStepView)).toEqual({ shown: [], more: 0 });
+    expect(othersOf(others(3))).toMatchObject({ more: 0 });
+    expect(othersOf(others(3)).shown).toHaveLength(3);
+    expect(othersOf(others(5)).shown.map((o) => o.plugin)).toEqual(["p0", "p1", "p2"]);
+    expect(othersOf(others(5)).more).toBe(2);
   });
 });

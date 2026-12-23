@@ -5,42 +5,9 @@
  * a verdict (✓ / ✗) is the window's, drawn from `passed`; the plugin's words stand beside it, signed with its name.
  */
 import type { PluginStepView } from "@kodel-ai/run-feed";
+import { envAdvice, envLinkHost, feedLines, iconOf, othersOf } from "./plugin-step-feed-model";
 import { RichText } from "./rich-text";
 import { confirmLinkText } from "./rich-text-model";
-
-/** The icons of a tool's row the window draws (`host.tools.result({ icon })`); another name draws none. */
-const ICONS: Record<string, string> = {
-  alert: "⚠",
-  check: "✓",
-  clock: "◷",
-  download: "↓",
-  edit: "✎",
-  eye: "◉",
-  "file-text": "≡",
-  "git-branch": "⑂",
-  "git-commit": "●",
-  "git-merge": "⑃",
-  "git-pull-request": "⇅",
-  globe: "◎",
-  link: "↗",
-  play: "▶",
-  refresh: "↻",
-  search: "⌕",
-  terminal: "›",
-  upload: "↑",
-  x: "✕",
-};
-
-/** What the person can do about an error of the environment, by its code. */
-const ENV_WORDS: Record<string, string> = {
-  ENV_AUTH_EXPIRED: "The sign-in expired: sign in again in the node's settings, then resume.",
-  ENV_NO_ACCESS: "No access: give it access, then resume.",
-  ENV_UNAVAILABLE: "The service is down: resume when it is back.",
-  ENV_REJECTED:
-    "The service refused by its rules: change what it refused (the pipeline, the settings), then resume.",
-  ENV_NOT_FOUND: "Something the step needs is missing: create it, then resume.",
-  ENV_RATE_LIMITED: "A rate limit: resume when it lifts.",
-};
 
 /** The owner's status for the card's header. */
 export function PluginHeader(props: { view: PluginStepView | undefined }) {
@@ -61,32 +28,27 @@ export function PluginStepFeed(props: {
   const v = props.view;
   if (v === undefined) return null;
   const k = props.onKodelLink === undefined ? {} : { onKodelLink: props.onKodelLink };
-  const lines = [
-    ...(v.rows ?? []).map((r) => ({
-      at: r.at,
-      key: `row-${r.at}-${r.tool}`,
-      el: (
-        <div class={`pf-row${r.ok ? "" : " pf-row--bad"}`}>
-          <span class="pf-icon">
-            {r.display.icon === undefined ? "" : (ICONS[r.display.icon] ?? "")}
-          </span>
-          <RichText value={r.display} plugin={v.plugin} {...k} />
+  const lines = feedLines(v).map((l) => ({
+    key: l.key,
+    el:
+      l.kind === "row" ? (
+        <div class={`pf-row${l.row.ok ? "" : " pf-row--bad"}`}>
+          <span class="pf-icon">{iconOf(l.row.display.icon)}</span>
+          <RichText value={l.row.display} plugin={v.plugin} {...k} />
         </div>
-      ),
-    })),
-    ...(v.verdicts ?? []).map((d) => ({
-      at: d.at,
-      key: `v-${d.at}-${d.check}`,
-      el: (
-        <div class={`pf-verdict pf-verdict--${d.passed ? "ok" : "bad"}`}>
-          <span class="pf-mark">{d.passed ? "✓" : "✗"}</span>
-          <span class="pf-check">{d.check}</span>
-          {d.summary === undefined ? null : <RichText value={d.summary} plugin={v.plugin} {...k} />}
+      ) : (
+        <div class={`pf-verdict pf-verdict--${l.verdict.passed ? "ok" : "bad"}`}>
+          <span class="pf-mark">{l.verdict.passed ? "✓" : "✗"}</span>
+          <span class="pf-check">{l.verdict.check}</span>
+          {l.verdict.summary === undefined ? null : (
+            <RichText value={l.verdict.summary} plugin={v.plugin} {...k} />
+          )}
           <span class="pf-by">{v.plugin}</span>
         </div>
       ),
-    })),
-  ].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  }));
+  const linkHost = envLinkHost(v.env?.link);
+  const others = othersOf(v);
   return (
     <div class="pf-feed">
       {lines.map((l) => (
@@ -112,8 +74,8 @@ export function PluginStepFeed(props: {
             <b>{v.env.plugin}</b> needs you: <code>{v.env.code}</code>
           </div>
           <div class="pf-env-msg">{v.env.message}</div>
-          <div class="pf-env-do">{ENV_WORDS[v.env.code] ?? "Fix it, then resume."}</div>
-          {v.env.link === undefined ? null : (
+          <div class="pf-env-do">{envAdvice(v.env.code)}</div>
+          {v.env.link === undefined || linkHost === undefined ? null : (
             <a
               class="rt-link"
               href={v.env.link}
@@ -123,20 +85,18 @@ export function PluginStepFeed(props: {
                 if (!confirm(confirmLinkText(v.env?.link ?? ""))) e.preventDefault();
               }}
             >
-              Open {new URL(v.env.link).hostname} ↗
+              Open {linkHost} ↗
             </a>
           )}
         </div>
       )}
-      {(v.others ?? []).slice(0, 3).map((o) => (
+      {others.shown.map((o) => (
         <div class="pf-other" key={o.plugin}>
           <span class="pf-by">{o.plugin}</span>
           <RichText value={o.status} plugin={o.plugin} />
         </div>
       ))}
-      {(v.others?.length ?? 0) > 3 ? (
-        <div class="pf-other pf-by">{(v.others?.length ?? 0) - 3} more plugins</div>
-      ) : null}
+      {others.more > 0 ? <div class="pf-other pf-by">{others.more} more plugins</div> : null}
     </div>
   );
 }
