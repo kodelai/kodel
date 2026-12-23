@@ -249,4 +249,165 @@ describe("rdet place routes", () => {
     expect(calls).toHaveLength(1);
     await rm(dir, { recursive: true, force: true });
   });
+
+  test("rdet_a_place_or_plugin_that_is_a_path_or_unknown_never_reaches_the_plugins", async () => {
+    const reached: string[] = [];
+    const base = await demoApi(Date.now());
+    const { call, dir } = await placeRoutes({
+      ...base,
+      placePage: async (_r, ...a) => {
+        reached.push(`page ${a.join(" ")}`);
+        return undefined;
+      },
+      placeData: async (_r, ...a) => {
+        reached.push(`data ${a.join(" ")}`);
+        return undefined;
+      },
+      placeCall: async (_r, plugin) => {
+        reached.push(`call ${plugin}`);
+        return { data: {} };
+      },
+    });
+    const run = "r_0mwwhh8jl_abcd";
+    const bad: [string, string, string][] = [
+      ["..", "run_sections", "prs"],
+      ["../gh", "run_sections", "prs"],
+      ["gh/../gh", "run_sections", "prs"],
+      ["GH", "run_sections", "prs"],
+      ["g", "run_sections", "prs"],
+      ["gh", "ui", "prs"],
+      ["gh", "Run_Sections", "prs"],
+      ["gh", "run_sections", "../prs"],
+      ["gh", "run_sections", "a__b"],
+      ["gh", "run_sections", "Prs"],
+      ["gh", "run_sections", "x".repeat(33)],
+      ["gh", "run_sections", ""],
+    ];
+    for (const [plugin, place, name] of bad) {
+      const path = `/runs/${run}/places/${encodeURIComponent(plugin)}/${encodeURIComponent(place)}/${encodeURIComponent(name)}`;
+      expect([path, (await call("GET", path)).status]).toEqual([path, 404]);
+      expect([path, (await call("GET", `${path}/data`)).status]).toEqual([path, 404]);
+    }
+    for (const plugin of ["..", "../gh", "GH", "g", "a".repeat(32)]) {
+      const path = `/runs/${run}/places/${encodeURIComponent(plugin)}/call`;
+      const answer = await call("POST", path, { tool: "x", args: {}, frame: "f1" });
+      expect([plugin, answer.status]).toEqual([plugin, 404]);
+    }
+    expect(reached).toEqual([]);
+    // A known shape the plugin does not have reaches it and is not found there.
+    expect((await call("GET", `/runs/${run}/places/gh/panels/prs`)).status).toBe(404);
+    expect(reached).toEqual(["page gh panels prs"]);
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  test("rdet_a_call_of_a_page_is_refused_when_its_body_is_not_the_contract", async () => {
+    const calls: unknown[] = [];
+    const base = await demoApi(Date.now());
+    const { call, dir } = await placeRoutes({
+      ...base,
+      placeCall: async (_r, _p, body) => {
+        calls.push(body);
+        return { data: {} };
+      },
+    });
+    const path = "/runs/r_0mwwhh8jl_abcd/places/gh/call";
+    const bodies: unknown[] = [
+      { tool: "x", args: {} },
+      { tool: "x", frame: "f1" },
+      { args: {}, frame: "f1" },
+      { tool: "x", args: {}, frame: "f1", extra: 1 },
+      { tool: "x", args: [], frame: "f1" },
+      { tool: "X", args: {}, frame: "f1" },
+      { tool: "x".repeat(65), args: {}, frame: "f1" },
+      { tool: "x", args: {}, frame: "f 1" },
+      { tool: "x", args: {}, frame: "f".repeat(65) },
+      { tool: "x", args: {}, frame: "f1", step: "s".repeat(129) },
+      "not an object",
+    ];
+    for (const body of bodies) {
+      expect([body, (await call("POST", path, body)).status]).toEqual([body, 400]);
+    }
+    expect(calls).toEqual([]);
+    expect(
+      (await call("POST", path, { tool: "x", args: {}, frame: "f1", step: "build" })).status,
+    ).toBe(200);
+    expect(calls).toHaveLength(1);
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  test("rdet_place_routes_need_a_paired_device_and_a_node_that_offers_calls", async () => {
+    const base = await demoApi(Date.now());
+    const { call, anonymous, dir } = await placeRoutes({ ...base, placeCall: undefined });
+    const run = "r_0mwwhh8jl_abcd";
+    expect((await anonymous("GET", `/runs/${run}/places`)).status).toBe(401);
+    expect((await anonymous("GET", `/runs/${run}/places/gh/run_sections/prs/data`)).status).toBe(
+      401,
+    );
+    expect(
+      (await anonymous("POST", `/runs/${run}/places/gh/call`, { tool: "x", args: {}, frame: "f1" }))
+        .status,
+    ).toBe(401);
+    const refused = await call("POST", `/runs/${run}/places/gh/call`, {
+      tool: "x",
+      args: {},
+      frame: "f1",
+    });
+    expect(refused.status).toBe(403);
+    expect(refused.body.code).toBe("read_only");
+    // A node that keeps no places lists none and serves no page.
+    const none = await placeRoutes({
+      ...base,
+      runPlaces: undefined,
+      placePage: undefined,
+      placeData: undefined,
+    });
+    expect((await none.call("GET", `/runs/${run}/places`)).body.places).toEqual([]);
+    expect((await none.call("GET", `/runs/${run}/places/gh/run_sections/prs`)).status).toBe(404);
+    expect((await none.call("GET", `/runs/${run}/places/gh/run_sections/prs/data`)).status).toBe(
+      404,
+    );
+    await rm(dir, { recursive: true, force: true });
+    await rm(none.dir, { recursive: true, force: true });
+  });
 });
+
+/** A node serving `api` to one paired device; `anonymous` asks without its cookie. */
+async function placeRoutes(api: WebApi) {
+  const dir = await mkdtemp(join(tmpdir(), "rdet-routes-"));
+  const devices = new DeviceStore(join(dir, "web"));
+  const web = createHandler({
+    source: sourceOf([{ api, redact: (t) => t }]),
+    devices,
+    assets: { html: "", js: "", css: "" },
+    secureCookie: false,
+    audit: () => {},
+  });
+  const HOST = "127.0.0.1:4317";
+  const { code } = await devices.createPairing();
+  const paired = await web.handle({
+    method: "POST",
+    path: "/v1/pair",
+    query: new URLSearchParams(),
+    headers: { host: HOST, origin: `http://${HOST}`, "content-type": "application/json" },
+    body: JSON.stringify({ code, name: "phone" }),
+    ip: "127.0.0.1",
+  });
+  const cookie = (paired.headers["set-cookie"] ?? "").split(";")[0] ?? "";
+  const ask = (withCookie: boolean) => async (method: string, path: string, body?: unknown) => {
+    const r = await web.handle({
+      method,
+      path: at(api.project, path),
+      query: new URLSearchParams(path.includes("?") ? path.slice(path.indexOf("?") + 1) : ""),
+      headers: {
+        host: HOST,
+        origin: `http://${HOST}`,
+        ...(withCookie ? { cookie } : {}),
+        "content-type": "application/json",
+      },
+      body: body === undefined ? "" : JSON.stringify(body),
+      ip: "127.0.0.1",
+    });
+    return { status: r.status, body: JSON.parse(String(r.body)) as Record<string, unknown> };
+  };
+  return { call: ask(true), anonymous: ask(false), dir };
+}
