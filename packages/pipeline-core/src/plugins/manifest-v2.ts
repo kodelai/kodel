@@ -1302,7 +1302,9 @@ function readLifetime(r: Reading, value: unknown): PluginSidecarLifetime | undef
       k.some((x) => !(SIDECAR_KEEPS as readonly unknown[]).includes(x)) ||
       new Set(k).size !== k.length
     ) {
-      r.issues.push(`sidecar.lifetime.keep_while must list some of ${SIDECAR_KEEPS.join(", ")}, once each`);
+      r.issues.push(
+        `sidecar.lifetime.keep_while must list some of ${SIDECAR_KEEPS.join(", ")}, once each`,
+      );
     } else out.keep_while = k as SidecarKeep[];
   }
   return out;

@@ -954,7 +954,12 @@ function screenEvent(method: string, params: unknown): void {
   const event = method.slice("screen.".length);
   const list = screenHandlers.get(event);
   if (list === undefined || event === "login.save") return;
-  const p = (params ?? {}) as { seq?: unknown; holder?: unknown; page?: unknown; session?: unknown };
+  const p = (params ?? {}) as {
+    seq?: unknown;
+    holder?: unknown;
+    page?: unknown;
+    session?: unknown;
+  };
   // The lease names the page the person takes in a workspace's sidecar; the handback, the page and its session. The
   // person's note is the agent's, never the plugin's.
   const args: unknown[] =

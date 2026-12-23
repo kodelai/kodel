@@ -267,7 +267,11 @@ export class Screen {
 
   /** Whether anything keeps a workspace's browser running: a watcher, the person driving it, a request waiting. */
   keeps(): { watched: boolean; held: boolean; asked: boolean } {
-    return { watched: this.viewers.size > 0, held: this.held.size > 0, asked: this.handoff !== null };
+    return {
+      watched: this.viewers.size > 0,
+      held: this.held.size > 0,
+      asked: this.handoff !== null,
+    };
   }
 
   /** The person keeps the sign-in of the active page's domain: only while they drive it, never the agent's. */
@@ -355,7 +359,10 @@ export class Screen {
       if (host !== undefined) this.hosts.add(host);
     }
     // The sidecar first: it stops what records the screen before the person's first key.
-    this.source?.notify("screen.lease", { holder: "person", ...(what === ALL ? {} : { page: what }) });
+    this.source?.notify("screen.lease", {
+      holder: "person",
+      ...(what === ALL ? {} : { page: what }),
+    });
     this.onTaken?.(owner);
     this.touch();
     this.send({ t: "pages", list: this.shown(), active: this.active });
@@ -495,11 +502,106 @@ class ScreenHub {
 
   /** A window's message to a plugin's screen; one with no screen yet gets one, so it is there when the sidecar is. */
   fromWindow(plugin: string, viewer: string, msg: ScreenIn): void {
+    const relay = this.relays.get(plugin);
+    if (relay !== undefined) {
+      relay.fromWindow(viewer, msg);
+      return;
+    }
     this.of(plugin).fromWindow(viewer, msg);
+  }
+
+  private readonly relays = new Map<string, ScreenRelay>();
+
+  /**
+   * A workspace's screen (`sidecar.scope: "workspace"`): the session's windows watch it through its host. Each window is
+   * a viewer of its own there; what the host shows it comes back to that window only.
+   */
+  relay(plugin: string, open: ScreenRelayOpen): void {
+    if (this.relays.has(plugin)) return;
+    this.relays.set(plugin, new ScreenRelay(open, (msg, to) => this.sink(plugin, msg, to)));
+  }
+
+  /** The host of a workspace's screen started (or came back): the windows that watch link to it again. */
+  relink(plugin: string): void {
+    this.relays.get(plugin)?.relink();
   }
 
   close(): void {
     for (const s of this.screens.values()) s.close();
+    for (const r of this.relays.values()) r.close();
+  }
+}
+
+/** Opens one window's link to a workspace's screen; `undefined` while its host does not run. */
+export type ScreenRelayOpen = (
+  viewer: string,
+  onMessage: (msg: ScreenOut) => void,
+  onClose: () => void,
+) => Promise<{ send(msg: ScreenIn): void; close(): void } | undefined>;
+
+/** The windows of this session that watch a workspace's screen, each linked to its host. */
+class ScreenRelay {
+  private readonly links = new Map<
+    string,
+    Promise<{ send(msg: ScreenIn): void; close(): void } | undefined>
+  >();
+  /** How each window watches: told again to a host that starts after it. */
+  private readonly watching = new Map<string, ScreenIn>();
+
+  constructor(
+    private readonly open: ScreenRelayOpen,
+    private readonly sink: (msg: ScreenOut, to: string) => void,
+  ) {}
+
+  fromWindow(viewer: string, msg: ScreenIn): void {
+    if (msg.t === "watch") {
+      if (msg.profile === "off") {
+        this.watching.delete(viewer);
+        const link = this.links.get(viewer);
+        this.links.delete(viewer);
+        void link?.then((l) => {
+          l?.send(msg);
+          l?.close();
+        });
+        return;
+      }
+      this.watching.set(viewer, msg);
+    }
+    if (!this.watching.has(viewer)) return;
+    void this.linkOf(viewer).then((l) => l?.send(msg));
+  }
+
+  relink(): void {
+    for (const [viewer, watch] of this.watching) {
+      void this.links.get(viewer)?.then((l) => l?.close());
+      this.links.delete(viewer);
+      void this.linkOf(viewer).then((l) => l?.send(watch));
+    }
+  }
+
+  close(): void {
+    for (const link of this.links.values()) void link.then((l) => l?.close());
+    this.links.clear();
+    this.watching.clear();
+  }
+
+  private linkOf(viewer: string) {
+    let link = this.links.get(viewer);
+    if (link === undefined) {
+      link = this.open(
+        viewer,
+        (msg) => this.sink(msg, viewer),
+        () => {
+          if (this.links.get(viewer) === link) this.links.delete(viewer);
+        },
+      ).catch(() => undefined);
+      // No host yet: asked again with the next message, or when the host starts.
+      void link.then((l) => {
+        if (l === undefined && this.links.get(viewer) === link) this.links.delete(viewer);
+      });
+      this.links.set(viewer, link);
+    }
+    return link;
   }
 }
 

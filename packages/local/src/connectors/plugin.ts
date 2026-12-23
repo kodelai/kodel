@@ -70,7 +70,6 @@ import type { PluginRunContext, PluginRunResolver } from "../plugins/run-context
 import { RunBindings, runHostMethods, runWireOf } from "../plugins/run-host";
 import { type Screen, screenHub } from "../plugins/screen-hub";
 import { Sidecar, type SidecarLike, type SidecarSession, sidecarOf } from "../plugins/sidecar";
-import { sidecarHostKey, WorkspaceSidecarClient } from "../plugins/workspace-host";
 import {
   SIDECAR_IMAGE_INSTALL,
   sidecarImageProblem,
@@ -92,6 +91,11 @@ import {
   type ViewCallAnswer,
   ViewsLimiter,
 } from "../plugins/views-lane";
+import {
+  connectSidecarHostScreen,
+  sidecarHostKey,
+  WorkspaceSidecarClient,
+} from "../plugins/workspace-host";
 import { realPath } from "../real-path";
 import { noneSandbox } from "../sandbox";
 import type { McpConnection } from "./client";
@@ -364,6 +368,27 @@ async function connectProcess(
   const keeper = input.dynamic ?? dynamicTools;
   const dynamic = manifest.dynamic_tools === true;
   // The tools that run beside the agent are the sidecar's: the plugin's own process neither serves nor knows them.
+  // A workspace's screen: this session's windows watch it through the workspace's host, whether or not a call of
+  // this session started it.
+  const relayScreen =
+    manifest.sidecar?.scope === "workspace" &&
+    sandbox.mode !== "docker" &&
+    permissions.screen === true &&
+    input.sidecar !== undefined &&
+    input.sidecar.host === undefined;
+  if (relayScreen && input.sidecar !== undefined) {
+    const session = input.sidecar;
+    const key = sidecarHostKey(project, session.workspace, input.id);
+    screenHub.relay(input.id, (viewer, onMessage, onClose) =>
+      connectSidecarHostScreen({
+        base: input.base,
+        key,
+        viewer: `${session.session}/${viewer}`,
+        onMessage,
+        onClose,
+      }),
+    );
+  }
   const inSidecar = new Set(
     (manifest.tools ?? []).filter((tool) => tool.runs_in === "sidecar").map((tool) => tool.name),
   );
@@ -494,7 +519,9 @@ async function connectProcess(
         // `ctx.tool`: the names the run's agent sees the plugin's tools by, as a step's hooks and checks are told (e2e F28).
         tools: toolNamesOf(manifest, engine),
         // What the step sets for the plugin, checked here: a pipeline cannot hand it a value its schema does not hold.
-        ...(step?.slug === undefined ? {} : { step_options: stepOptionsOf(input.id, manifest, step.plugins) }),
+        ...(step?.slug === undefined
+          ? {}
+          : { step_options: stepOptionsOf(input.id, manifest, step.plugins) }),
       };
       return {
         run: { id: ref.id, attempt: ref.attempt, step: ref.step },
@@ -592,6 +619,8 @@ async function connectProcess(
             inRun: session.inRun,
             plugin: input.id,
             spawn: () => spawn(input.id, key, decl.lifetime),
+            // The windows that waited for the host link to it now.
+            onLinked: () => screenHub.relink(input.id),
             ...(attach === undefined ? {} : { attach: (run, file) => attach(run, file) }),
             ...(ask === undefined ? {} : { ask: (run, request) => ask(run, request) }),
           }),
@@ -784,7 +813,10 @@ async function connectProcess(
     async workspaceSidecar() {
       const sidecar = await sidecarFor(runtimeOf);
       if (!(sidecar instanceof Sidecar)) {
-        throw new KodelError("CONNECTOR_UNAVAILABLE", `connector "${input.id}": its sidecar is not this process's`);
+        throw new KodelError(
+          "CONNECTOR_UNAVAILABLE",
+          `connector "${input.id}": its sidecar is not this process's`,
+        );
       }
       return sidecar;
     },

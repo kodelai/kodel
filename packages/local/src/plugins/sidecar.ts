@@ -256,7 +256,8 @@ export class Sidecar implements SidecarLike {
     await this.serialized(async () => {
       if (this.stopped) return;
       for (const [session, step] of this.steps) {
-        if (step.run.id !== runId || step.run.step !== slug || step.run.attempt !== attempt) continue;
+        if (step.run.id !== runId || step.run.step !== slug || step.run.attempt !== attempt)
+          continue;
         await this.drain(`${session}\u0000${step.key}`);
         const proc = this.process;
         if (proc !== undefined) await this.finishStep(proc, session);
@@ -346,7 +347,9 @@ export class Sidecar implements SidecarLike {
     let proc = this.process;
     if (proc === undefined) {
       if (this.starts >= 2) {
-        throw this.unavailable("its process ended twice in a row; it starts again with the next step");
+        throw this.unavailable(
+          "its process ended twice in a row; it starts again with the next step",
+        );
       }
       this.starts += 1;
       proc = await this.start();

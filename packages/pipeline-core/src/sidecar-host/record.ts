@@ -46,7 +46,11 @@ export function decodeSidecarHostRecord(raw: unknown): SidecarHostRecordDecode {
     return { ok: false, code: "CANNOT_READ", why: "no v" };
   }
   if (v > SIDECAR_HOST_RECORD_VERSION) {
-    return { ok: false, code: "NEWER_FORMAT", why: `v ${v}: written by a newer kodel, upgrade kodel` };
+    return {
+      ok: false,
+      code: "NEWER_FORMAT",
+      why: `v ${v}: written by a newer kodel, upgrade kodel`,
+    };
   }
   const known = Object.keys(sidecarHostRecordSchema.shape);
   const candidate = Object.fromEntries(

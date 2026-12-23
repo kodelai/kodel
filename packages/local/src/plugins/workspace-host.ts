@@ -59,7 +59,9 @@ export async function readSidecarHost(
   key: string,
 ): Promise<SidecarHostRecord | undefined> {
   try {
-    const decoded = decodeSidecarHostRecord(JSON.parse(await readFile(recordPath(base, key), "utf8")));
+    const decoded = decodeSidecarHostRecord(
+      JSON.parse(await readFile(recordPath(base, key), "utf8")),
+    );
     return decoded.ok ? decoded.record : undefined;
   } catch {
     return undefined;
@@ -127,7 +129,8 @@ class Line {
 const errorOf = (e: unknown): { code: string; message: string } => {
   const code = (e as { code?: unknown })?.code;
   return {
-    code: typeof code === "string" && /^[A-Z][A-Z0-9_]+$/.test(code) ? code : "CONNECTOR_UNAVAILABLE",
+    code:
+      typeof code === "string" && /^[A-Z][A-Z0-9_]+$/.test(code) ? code : "CONNECTOR_UNAVAILABLE",
     message: e instanceof Error ? e.message : String(e),
   };
 };
@@ -163,7 +166,9 @@ export interface SidecarHostServerOptions {
   workspace: string;
   build: string;
   /** The workspace's sidecar, made once a session connects. */
-  sidecar: () => Promise<SidecarLike & { endSession(session: string): Promise<void>; readonly calling: number }>;
+  sidecar: () => Promise<
+    SidecarLike & { endSession(session: string): Promise<void>; readonly calling: number }
+  >;
   screen?: Screen;
   lifetime: { idle_stop_s: number; keep_while: readonly SidecarKeep[] };
   onLog?: (line: string) => void;
@@ -278,10 +283,13 @@ export class SidecarHostServer {
       await made?.stop().catch(() => undefined);
       for (const c of this.sessions.values()) c.line.socket.destroy();
       for (const l of this.viewers.values()) l.socket.destroy();
-      await new Promise<void>((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()));
+      await new Promise<void>((resolve) =>
+        this.server ? this.server.close(() => resolve()) : resolve(),
+      );
       // A newer host of the same key wrote its own record: never take that one away.
       const record = await readSidecarHost(this.o.base, this.o.key);
-      if (record?.token === this.token) await rm(recordPath(this.o.base, this.o.key), { force: true });
+      if (record?.token === this.token)
+        await rm(recordPath(this.o.base, this.o.key), { force: true });
       this.resolveStopped();
     })();
     return this.stopping;
@@ -296,7 +304,10 @@ export class SidecarHostServer {
   }
 
   private accept(socket: Socket): void {
-    let who: { kind: "session"; client: SessionClient } | { kind: "viewer"; viewer: string } | undefined;
+    let who:
+      | { kind: "session"; client: SessionClient }
+      | { kind: "viewer"; viewer: string }
+      | undefined;
     const calls = new Map<number, AbortController>();
     const line = new Line(
       socket,
@@ -410,7 +421,11 @@ export class SidecarHostServer {
       ...(msg.ctx !== null && typeof msg.ctx === "object" ? { ctx: msg.ctx as CallCtxWire } : {}),
       onNotice: (notice: PluginNotice) => client.line.send({ m: "notice", of: msg.id, notice }),
     };
-    const result = await sidecar.call(String(msg.tool), (msg.args ?? {}) as Record<string, unknown>, c);
+    const result = await sidecar.call(
+      String(msg.tool),
+      (msg.args ?? {}) as Record<string, unknown>,
+      c,
+    );
     return { result, effects };
   }
 }
@@ -429,6 +444,8 @@ export interface WorkspaceSidecarClientOptions {
   attach?: (run: CallRun | undefined, file: SidecarFile) => Promise<{ id: string }>;
   ask?: (run: CallRun, request: { plugin: string; reason: string }) => Promise<void>;
   plugin: string;
+  /** Told each time the session links to the host (the first time, and after the host came back). */
+  onLinked?: () => void;
 }
 
 /** The workspace's sidecar as a session's connection calls it: through its host, which it starts when none runs. */
@@ -448,7 +465,11 @@ export class WorkspaceSidecarClient implements SidecarLike {
     this.seq += 1;
     const id = this.seq;
     const answer = new Promise<Wire>((resolve, reject) => {
-      this.waiting.set(id, { resolve, reject, ...(c.onNotice === undefined ? {} : { onNotice: c.onNotice }) });
+      this.waiting.set(id, {
+        resolve,
+        reject,
+        ...(c.onNotice === undefined ? {} : { onNotice: c.onNotice }),
+      });
     });
     const onAbort = () => {
       line.send({ m: "cancel", of: id });
@@ -473,7 +494,8 @@ export class WorkspaceSidecarClient implements SidecarLike {
       if (msg.ok !== true) throw failure(msg.error as never);
       const effects = msg.effects as CallEffects | undefined;
       if (effects !== undefined && c.effects !== undefined) {
-        for (const m of effects.methods ?? []) if (!c.effects.methods.includes(m)) c.effects.methods.push(m);
+        for (const m of effects.methods ?? [])
+          if (!c.effects.methods.includes(m)) c.effects.methods.push(m);
         c.effects.wrote ||= effects.wrote === true;
         c.effects.pushed ||= effects.pushed === true;
       }
@@ -489,7 +511,9 @@ export class WorkspaceSidecarClient implements SidecarLike {
     if (line === undefined) return;
     this.seq += 1;
     const id = this.seq;
-    const answer = new Promise<Wire>((resolve, reject) => this.waiting.set(id, { resolve, reject }));
+    const answer = new Promise<Wire>((resolve, reject) =>
+      this.waiting.set(id, { resolve, reject }),
+    );
     line.send({ id, m: "endStep", run: runId, slug, attempt });
     await answer.catch(() => undefined);
   }
@@ -505,11 +529,20 @@ export class WorkspaceSidecarClient implements SidecarLike {
   }
 
   private connected(): Promise<Line> {
-    if (this.closed) return Promise.reject(new KodelError("CONNECTOR_UNAVAILABLE" as never, "the session stopped"));
-    this.link ??= this.open().catch((e) => {
-      this.link = undefined;
-      throw e;
-    });
+    if (this.closed)
+      return Promise.reject(
+        new KodelError("CONNECTOR_UNAVAILABLE" as never, "the session stopped"),
+      );
+    this.link ??= this.open().then(
+      (line) => {
+        this.o.onLinked?.();
+        return line;
+      },
+      (e) => {
+        this.link = undefined;
+        throw e;
+      },
+    );
     return this.link;
   }
 
@@ -574,11 +607,23 @@ export class WorkspaceSidecarClient implements SidecarLike {
           () => {
             settle(undefined);
             this.link = undefined;
-            for (const w of this.waiting.values()) w.reject(new KodelError("CONNECTOR_UNAVAILABLE" as never, "the workspace's sidecar went away"));
+            for (const w of this.waiting.values())
+              w.reject(
+                new KodelError(
+                  "CONNECTOR_UNAVAILABLE" as never,
+                  "the workspace's sidecar went away",
+                ),
+              );
             this.waiting.clear();
           },
         );
-        line.send({ id: 0, m: "hello", token: record.token, kind: "session", session: this.o.session });
+        line.send({
+          id: 0,
+          m: "hello",
+          token: record.token,
+          kind: "session",
+          session: this.o.session,
+        });
       });
     });
   }
@@ -599,7 +644,8 @@ export class WorkspaceSidecarClient implements SidecarLike {
     try {
       let result: unknown = null;
       if (msg.m === "attach") {
-        if (this.o.attach === undefined) throw new KodelError("PLUGIN_UNSUPPORTED", "this session keeps no file");
+        if (this.o.attach === undefined)
+          throw new KodelError("PLUGIN_UNSUPPORTED", "this session keeps no file");
         const f = msg.file as { name?: unknown; mime?: unknown; bytes?: unknown } | undefined;
         result = await this.o.attach(runOf(msg.run), {
           name: String(f?.name ?? ""),
@@ -612,7 +658,8 @@ export class WorkspaceSidecarClient implements SidecarLike {
           throw new KodelError("PLUGIN_UNSUPPORTED", "this session has no question to ask");
         const r = msg.request as { plugin?: unknown; reason?: unknown } | undefined;
         await this.o.ask(run, { plugin: String(r?.plugin ?? ""), reason: String(r?.reason ?? "") });
-      } else throw new KodelError("PLUGIN_UNSUPPORTED", `${String(msg.m)} is not asked of a session`);
+      } else
+        throw new KodelError("PLUGIN_UNSUPPORTED", `${String(msg.m)} is not asked of a session`);
       line.send({ id, ok: true, result });
     } catch (e) {
       line.send({ id, ok: false, error: errorOf(e) });

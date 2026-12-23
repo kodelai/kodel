@@ -66,13 +66,8 @@ export async function serveSidecarHost(
   build: string,
   log: (line: string) => void,
 ): Promise<void> {
-  const {
-    connectorPlace,
-    readSidecarHost,
-    Screen,
-    SidecarHostServer,
-    sidecarHostKey,
-  } = await import("@kodel-ai/local");
+  const { connectorPlace, readSidecarHost, Screen, SidecarHostServer, sidecarHostKey } =
+    await import("@kodel-ai/local");
   const { SIDECAR_LIFETIME_DEFAULT, SIDECAR_LIFETIME_LIMITS } = await import(
     "@kodel-ai/pipeline-core/plugins"
   );
@@ -92,7 +87,11 @@ export async function serveSidecarHost(
       attach: async (run, file, from) =>
         (await server?.askSession(from, "attach", {
           run,
-          file: { name: file.name, mime: file.mime, bytes: Buffer.from(file.bytes).toString("base64") },
+          file: {
+            name: file.name,
+            mime: file.mime,
+            bytes: Buffer.from(file.bytes).toString("base64"),
+          },
         })) as { id: string },
       ask: async (run, request, from) => {
         await server?.askSession(from, "ask", { run, request });

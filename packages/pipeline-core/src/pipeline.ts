@@ -159,7 +159,9 @@ export type PluginStepOptions = Record<string, Record<string, unknown>>;
 
 const pluginStepOptionsSchema = z
   .record(
-    z.string().regex(/^[a-z][a-z0-9-]{1,30}$/, "a plugin's id: lowercase letters, digits and dashes"),
+    z
+      .string()
+      .regex(/^[a-z][a-z0-9-]{1,30}$/, "a plugin's id: lowercase letters, digits and dashes"),
     z.record(z.unknown()),
   )
   .refine((o) => Object.keys(o).length <= 16, "at most 16 plugins");
@@ -181,7 +183,10 @@ export function pluginOptionsOfStep(
 export function pluginsOfStep(spec: PipelineSpec, slug: string): PluginStepOptions {
   const node = spec.nodes.find((n) => n.slug === slug);
   const out: PluginStepOptions = {};
-  for (const id of new Set([...Object.keys(spec.plugins ?? {}), ...Object.keys(node?.plugins ?? {})]))
+  for (const id of new Set([
+    ...Object.keys(spec.plugins ?? {}),
+    ...Object.keys(node?.plugins ?? {}),
+  ]))
     out[id] = pluginOptionsOfStep(spec, slug, id);
   return out;
 }
