@@ -51,16 +51,24 @@ interface Frame {
   timer: ReturnType<typeof setTimeout>;
 }
 
+/** The whole screen, when the person holds it all (a session's screen, or a window that named no page). */
+const ALL = "*";
+
 export class Screen {
   private source: ScreenSource | undefined;
   private readonly viewers = new Map<string, ScreenProfile>();
   private cast: ScreenCast | null = null;
-  private holder: ScreenHolder = "agent";
   private pages: ScreenPage[] = [];
   private active = "";
   private dialog: ScreenDialog | null = null;
   private busy: string | null = null;
-  private handoff: string | null = null;
+  /** The agent's request for the person, with the session it came from (a workspace's browser). */
+  private handoff: { reason: string; session?: string } | null = null;
+  /**
+   * What the person drives: page ids (a workspace's browser), or `ALL`; each with the session that worked the page
+   * when they took it, which gets it back.
+   */
+  private readonly held = new Map<string, string | undefined>();
   private readonly frames = new Map<number, Frame>();
   /**
    * The last frame, in memory only, for a viewer that comes: a still page sends no new one. Dropped when the screen
@@ -70,10 +78,15 @@ export class Screen {
   private idle: ReturnType<typeof setTimeout> | undefined;
   /** Hosts the pages had while the person drove: the journal keeps these, never a path. */
   private hosts = new Set<string>();
-  /** Called when the person takes the screen: the sidecar cancels its calls that touch it. */
-  onTaken: (() => void) | undefined;
+  /**
+   * Called when the person takes the screen: the sidecar cancels its calls that touch it (of the page's session only,
+   * in a workspace's browser).
+   */
+  onTaken: ((session?: string) => void) | undefined;
   /** Keeps the sign-in of a domain for the project (the sidecar's state of it); absent: none is kept here. */
   onLogin: ((domain: string) => Promise<void>) | undefined;
+  /** The person gave a page back to the session that worked it, with their note (a workspace's browser). */
+  onHandback: ((session: string | undefined, note: string | undefined) => void) | undefined;
 
   constructor(
     readonly plugin: string,
@@ -82,12 +95,19 @@ export class Screen {
       record?: (r: ScreenLeaseRecord) => void;
       idleMs?: number;
       ackMs?: number;
+      /** A workspace's browser: its sessions share it, and the person takes one page at a time. */
+      shared?: boolean;
     },
   ) {}
 
-  /** Who drives now. */
+  /** Whether the person drives any of it now. */
   get driver(): ScreenHolder {
-    return this.holder;
+    return this.held.size > 0 ? "person" : "agent";
+  }
+
+  /** Who drives the active page. */
+  private activeHolder(): ScreenHolder {
+    return this.held.has(ALL) || this.held.has(this.active) ? "person" : "agent";
   }
 
   /** The sidecar's process serving the screen now; `undefined`: it stopped (a new one gets the same viewers). */
@@ -107,7 +127,9 @@ export class Screen {
     // A new process knows nothing yet: what it is asked for, and who drives.
     this.cast = null;
     this.recast();
-    if (this.holder === "person") source.notify("screen.lease", { holder: "person" });
+    for (const page of this.held.keys()) {
+      source.notify("screen.lease", { holder: "person", ...(page === ALL ? {} : { page }) });
+    }
   }
 
   /** What the sidecar reported (a notification `host.screen.*`). */
@@ -138,13 +160,19 @@ export class Screen {
       case "host.screen.pages": {
         this.pages = screenPagesOf(params.list);
         this.active = typeof params.active === "string" ? params.active.slice(0, 64) : "";
-        if (this.holder === "person") {
+        // A page that went away is no longer held; one the person holds keeps the session it goes back to.
+        for (const page of [...this.held.keys()]) {
+          if (page !== ALL && !this.pages.some((p) => p.id === page)) this.release(page, "given");
+        }
+        if (this.held.size > 0) {
           for (const p of this.pages) {
+            if (!this.held.has(ALL) && !this.held.has(p.id)) continue;
             const host = screenHostOf(p.url);
             if (host !== undefined) this.hosts.add(host);
           }
         }
-        this.send({ t: "pages", list: this.pages, active: this.active });
+        this.send({ t: "pages", list: this.shown(), active: this.active });
+        this.send({ t: "lease", holder: this.activeHolder() });
         return;
       }
       case "host.screen.dialog": {
@@ -161,6 +189,13 @@ export class Screen {
     }
   }
 
+  /** The pages as a window lists them: with the ones the person holds marked. */
+  private shown(): ScreenPage[] {
+    return this.pages.map((p) =>
+      this.held.has(ALL) || this.held.has(p.id) ? { ...p, held: true as const } : p,
+    );
+  }
+
   /** A window's message (checked already), from the viewer `viewer`. */
   fromWindow(viewer: string, msg: ScreenIn): void {
     switch (msg.t) {
@@ -172,7 +207,7 @@ export class Screen {
           }
           // The person's last window went: the screen goes back to the agent rather than wait for the idle time. A
           // status line beside the session still counts: the browser's panel may be hidden or closed and opened again.
-          if (this.holder === "person" && this.viewers.size === 0) this.give("left");
+          if (this.held.size > 0 && this.viewers.size === 0) this.giveAll("left");
         } else {
           const first = !this.viewers.has(viewer);
           this.viewers.set(viewer, msg.profile);
@@ -192,14 +227,19 @@ export class Screen {
         return;
       }
       case "input": {
-        // The person's input reaches the screen only while they drive it.
-        if (this.holder !== "person") return;
+        // In a workspace's browser any watcher may switch the page shown: the agents work in pages of their own, so
+        // this moves nobody's page. Everything else reaches the screen only while the person drives the page shown.
+        if (msg.e.kind === "page" && this.o.shared === true) {
+          this.source?.notify("screen.input", msg.e);
+          return;
+        }
+        if (this.activeHolder() !== "person") return;
         this.touch();
         this.source?.notify("screen.input", msg.e);
         return;
       }
       case "dialog": {
-        if (this.holder !== "person") return;
+        if (this.activeHolder() !== "person") return;
         this.touch();
         this.source?.notify("screen.dialog.answer", {
           id: msg.id,
@@ -209,13 +249,13 @@ export class Screen {
         return;
       }
       case "take":
-        this.take();
+        this.take(msg.page);
         return;
       case "login":
         void this.login(viewer);
         return;
       case "give":
-        this.give("given", msg.note);
+        this.give(msg.page, msg.note);
         return;
     }
   }
@@ -225,12 +265,17 @@ export class Screen {
     return [...this.viewers.values()].some((p) => p === "full");
   }
 
-  /** The person keeps the sign-in of the active page's domain: only while they drive, never the agent's. */
+  /** Whether anything keeps a workspace's browser running: a watcher, the person driving it, a request waiting. */
+  keeps(): { watched: boolean; held: boolean; asked: boolean } {
+    return { watched: this.viewers.size > 0, held: this.held.size > 0, asked: this.handoff !== null };
+  }
+
+  /** The person keeps the sign-in of the active page's domain: only while they drive it, never the agent's. */
   private async login(viewer: string): Promise<void> {
     const page = this.pages.find((p) => p.id === this.active);
     const host = screenHostOf(page?.url)?.replace(/:\d+$/, "");
     const say = (msg: ScreenOut) => this.send(msg, viewer);
-    if (this.holder !== "person") {
+    if (this.activeHolder() !== "person") {
       say({ t: "login", domain: host ?? "", saved: false, reason: "take control first" });
       return;
     }
@@ -251,58 +296,115 @@ export class Screen {
     }
   }
 
-  /** The agent asked the person for the screen (`ctx.screen.handoff`). */
-  requested(reason: string): void {
-    this.handoff = reason.slice(0, SCREEN_LIMITS.message);
-    this.send({ t: "handoff", reason: this.handoff });
+  /** The agent asked the person for the screen (`ctx.screen.handoff`), from its session in a workspace's browser. */
+  requested(reason: string, session?: string): void {
+    // Whose request it is matters only where sessions share the screen.
+    const from = this.o.shared === true ? session : undefined;
+    this.handoff = {
+      reason: reason.slice(0, SCREEN_LIMITS.message),
+      ...(from === undefined ? {} : { session: from }),
+    };
+    this.send({
+      t: "handoff",
+      reason: this.handoff.reason,
+      ...(from === undefined ? {} : { session: from }),
+    });
   }
 
-  /** Refuses a call that touches the screen while the person drives it. */
-  assertAgentDrives(tool: string): void {
-    if (this.holder !== "person") return;
+  /**
+   * Refuses a call that touches the screen while the person drives it: in a workspace's browser, a call of a session
+   * whose page they hold (another session's call goes on).
+   */
+  assertAgentDrives(tool: string, session?: string): void {
+    if (!this.heldFrom(session)) return;
     throw new KodelError(
       "SCREEN_HELD_BY_PERSON",
-      `a person is using the screen of "${this.plugin}" now, so ${tool} is not run. End your turn, or go on with work that does not need the screen; you are told when it is given back.`,
+      `a person is using ${this.o.shared === true ? "your page of" : "the screen of"} "${this.plugin}" now, so ${tool} is not run. End your turn, or go on with work that does not need the screen; you are told when it is given back.`,
       undefined,
       { plugin: this.plugin, tool },
     );
   }
 
+  /** Whether the person holds what a call of `session` works on. */
+  heldFrom(session?: string): boolean {
+    if (this.held.has(ALL)) return true;
+    if (this.o.shared !== true || session === undefined) return this.held.size > 0;
+    return [...this.held.values()].some((owner) => owner === session);
+  }
+
   /** Every viewer is gone and the screen goes back to the agent: the session's end. */
   close(): void {
-    this.give("left");
+    this.giveAll("left");
     if (this.idle !== undefined) clearTimeout(this.idle);
     for (const f of this.frames.values()) clearTimeout(f.timer);
     this.frames.clear();
     this.viewers.clear();
   }
 
-  private take(): void {
-    if (this.holder === "person") return;
-    this.holder = "person";
-    this.hosts = new Set(
-      this.pages.map((p) => screenHostOf(p.url)).filter((h): h is string => h !== undefined),
-    );
+  private take(page?: string): void {
+    // A session's screen is one page to the person: they take all of it.
+    const what = this.o.shared === true ? (page ?? this.active) : ALL;
+    if (what === "" || this.held.has(what) || this.held.has(ALL)) return;
+    const owner = what === ALL ? undefined : this.pages.find((p) => p.id === what)?.owner;
+    const first = this.held.size === 0;
+    this.held.set(what, owner);
+    if (first) this.hosts = new Set();
+    for (const p of this.pages) {
+      if (what !== ALL && p.id !== what) continue;
+      const host = screenHostOf(p.url);
+      if (host !== undefined) this.hosts.add(host);
+    }
     // The sidecar first: it stops what records the screen before the person's first key.
-    this.source?.notify("screen.lease", { holder: "person" });
-    this.onTaken?.();
+    this.source?.notify("screen.lease", { holder: "person", ...(what === ALL ? {} : { page: what }) });
+    this.onTaken?.(owner);
     this.touch();
-    this.send({ t: "lease", holder: "person", idle_s: this.idleS() });
-    this.o.record?.({ plugin: this.plugin, event: "taken", hosts: [...this.hosts] });
+    this.send({ t: "pages", list: this.shown(), active: this.active });
+    this.send({ t: "lease", holder: this.activeHolder(), idle_s: this.idleS() });
+    if (first) this.o.record?.({ plugin: this.plugin, event: "taken", hosts: [...this.hosts] });
   }
 
-  private give(event: "given" | "timed_out" | "left", note?: string): void {
-    if (this.holder === "agent") return;
-    if (this.idle !== undefined) clearTimeout(this.idle);
-    this.idle = undefined;
-    this.holder = "agent";
-    this.handoff = null;
-    this.source?.notify("screen.lease", { holder: "agent" });
-    this.source?.notify("screen.handback", note === undefined ? {} : { note });
-    this.send({ t: "lease", holder: "agent" });
-    this.send({ t: "handoff", reason: null });
-    this.o.record?.({ plugin: this.plugin, event, hosts: [...this.hosts] });
-    this.hosts.clear();
+  /** The person gives back a page (or, naming none, everything they hold), with a note. */
+  private give(page: string | undefined, note?: string): void {
+    if (this.held.size === 0) return;
+    const what = page !== undefined && this.held.has(page) ? page : undefined;
+    if (what === undefined) {
+      this.giveAll("given", note);
+      return;
+    }
+    this.release(what, "given", note);
+  }
+
+  private giveAll(event: "given" | "timed_out" | "left", note?: string): void {
+    const all = [...this.held.keys()];
+    for (const page of all) this.release(page, event, note);
+  }
+
+  /** One page (or the whole screen) back to its session. */
+  private release(page: string, event: "given" | "timed_out" | "left", note?: string): void {
+    if (!this.held.has(page)) return;
+    const owner = this.held.get(page);
+    this.held.delete(page);
+    const at = page === ALL ? {} : { page };
+    // A request of the session that gets its page back is over; another session's still waits.
+    if (this.handoff !== null && (this.o.shared !== true || this.handoff.session === owner)) {
+      this.handoff = null;
+      this.send({ t: "handoff", reason: null });
+    }
+    this.source?.notify("screen.lease", { holder: "agent", ...at });
+    this.source?.notify("screen.handback", {
+      ...(note === undefined ? {} : { note }),
+      ...at,
+      ...(owner === undefined ? {} : { session: owner }),
+    });
+    this.onHandback?.(owner, note);
+    this.send({ t: "pages", list: this.shown(), active: this.active });
+    this.send({ t: "lease", holder: this.activeHolder() });
+    if (this.held.size === 0) {
+      if (this.idle !== undefined) clearTimeout(this.idle);
+      this.idle = undefined;
+      this.o.record?.({ plugin: this.plugin, event, hosts: [...this.hosts] });
+      this.hosts.clear();
+    }
   }
 
   private idleS(): number {
@@ -312,7 +414,7 @@ export class Screen {
   private touch(): void {
     if (this.idle !== undefined) clearTimeout(this.idle);
     this.idle = setTimeout(
-      () => this.give("timed_out"),
+      () => this.giveAll("timed_out"),
       this.o.idleMs ?? SCREEN_LIMITS.idle_s * 1000,
     );
     this.idle.unref?.();
@@ -338,12 +440,14 @@ export class Screen {
     return {
       t: "state",
       plugin: this.plugin,
-      holder: this.holder,
-      pages: this.pages,
+      holder: this.activeHolder(),
+      pages: this.shown(),
       active: this.active,
       dialog: this.dialog,
       busy: this.busy,
-      handoff: this.handoff,
+      handoff: this.handoff?.reason ?? null,
+      ...(this.handoff?.session === undefined ? {} : { handoff_session: this.handoff.session }),
+      ...(this.o.shared === true ? { shared: true as const } : {}),
     };
   }
 

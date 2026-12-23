@@ -76,7 +76,14 @@ export interface RunBinding {
   /** The person's narrowing of them at the trust, where trust keeps one. */
   narrowed?: NarrowedPermissions;
   /** The step the call is made on: `push: true` there lets the plugin push (the pipeline author's yes). */
-  step?: { slug?: string; push?: boolean; kind?: string; settings?: Record<string, unknown> };
+  step?: {
+    slug?: string;
+    push?: boolean;
+    kind?: string;
+    settings?: Record<string, unknown>;
+    /** What the step sets for plugins (`plugins`, over the pipeline's `defaults.plugins`), by plugin id. */
+    plugins?: Record<string, Record<string, unknown>>;
+  };
   /** The sandbox of the run's workspace (the one its `command` steps run in); throws when it cannot be had. */
   sandbox: () => ProcessSandbox;
   /** Whether the run is still going: an ended run answers `PLUGIN_NO_RUN`. */

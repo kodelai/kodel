@@ -396,6 +396,8 @@ let sidecarPlace: Readonly<Record<string, unknown>> = Object.freeze({});
 const sidecarHooks = {
   stepStart: [] as Handler[],
   stepEnd: [] as Handler[],
+  /** A session of a workspace's sidecar left. */
+  sessionEnd: [] as Handler[],
   stop: [] as Handler[],
 };
 let stopping: Promise<void> | undefined;
@@ -446,7 +448,20 @@ function contextOf(call: string, wire: unknown, signal: AbortSignal): Record<str
     // `code.getPr` asked for the review summary as well (`CallOptions.reviews`).
     ...((wire as { reviews?: unknown } | undefined)?.reviews === true ? { reviews: true } : {}),
   };
-  const w = (wire ?? {}) as { caller?: unknown; facts?: unknown; check?: unknown };
+  const w = (wire ?? {}) as {
+    caller?: unknown;
+    facts?: unknown;
+    check?: unknown;
+    agent_session?: unknown;
+    step_options?: unknown;
+  };
+  if (processRole === "sidecar") {
+    // Whose call it is (a workspace's sidecar serves several sessions) and what its step set for the plugin.
+    ctx.session = typeof w.agent_session === "string" ? w.agent_session : "";
+    ctx.stepOptions = deepFreeze(
+      w.step_options !== null && typeof w.step_options === "object" ? { ...w.step_options } : {},
+    );
+  }
   ctx.caller =
     typeof w.caller === "string"
       ? w.caller
@@ -939,17 +954,25 @@ function screenEvent(method: string, params: unknown): void {
   const event = method.slice("screen.".length);
   const list = screenHandlers.get(event);
   if (list === undefined || event === "login.save") return;
-  const arg =
+  const p = (params ?? {}) as { seq?: unknown; holder?: unknown; page?: unknown; session?: unknown };
+  // The lease names the page the person takes in a workspace's sidecar; the handback, the page and its session. The
+  // person's note is the agent's, never the plugin's.
+  const args: unknown[] =
     event === "frame.ack"
-      ? Number((params as { seq?: unknown } | undefined)?.seq)
+      ? [Number(p.seq)]
       : event === "lease"
-        ? (params as { holder?: unknown } | undefined)?.holder
+        ? [p.holder, ...(typeof p.page === "string" ? [p.page] : [])]
         : event === "handback"
-          ? undefined
-          : params;
+          ? [
+              Object.freeze({
+                ...(typeof p.page === "string" ? { page: p.page } : {}),
+                ...(typeof p.session === "string" ? { session: p.session } : {}),
+              }),
+            ]
+          : [params];
   for (const fn of list) {
     try {
-      const out = fn(arg) as unknown;
+      const out = fn(...args) as unknown;
       if (out instanceof Promise) out.catch((e) => toErr(`screen.${event}:`, messageOf(e)));
     } catch (e) {
       toErr(`screen.${event}:`, messageOf(e));
@@ -999,6 +1022,19 @@ async function callLoginSave(id: number, params: unknown): Promise<void> {
   }
 }
 
+/** A request of the node made inside the call (a hook, a tool) that runs now: the node binds it to that call. */
+function askInCall(method: string, params: Record<string, unknown>): Promise<unknown> {
+  const call = currentCall.getStore()?.call;
+  if (call === undefined) {
+    return Promise.reject(
+      Object.assign(new Error(`${method} is made inside a hook or a tool's call`), {
+        code: "PLUGIN_INVALID",
+      }),
+    );
+  }
+  return askKodel(method, { call, ...params });
+}
+
 /**
  * The host a sidecar's `setup` gets: the tools of the plugin's (those it runs beside the agent), its place, and the
  * hooks of a step and of the session's end. No tracker, code host, check or step of its own: those run in the node.
@@ -1015,7 +1051,31 @@ function sidecarHostOf(base: Record<string, unknown>): Record<string, unknown> {
     place: sidecarPlace,
     onStepStart: hook(sidecarHooks.stepStart, "onStepStart"),
     onStepEnd: hook(sidecarHooks.stepEnd, "onStepEnd"),
+    onSessionEnd: hook(sidecarHooks.sessionEnd, "onSessionEnd"),
     onStop: hook(sidecarHooks.stop, "onStop"),
+    // `session`: one per agent session; `workspace`: one for the workspace, shared by its sessions (`sidecar.scope`).
+    scope: sidecarPlace.scope === "workspace" ? "workspace" : "session",
+    // A workspace's sidecar keeps what it restores after a restart (its pages, its sign-in): kept by kodel, 0600.
+    ...(sidecarPlace.scope === "workspace"
+      ? {
+          state: Object.freeze({
+            load: async () => {
+              const got = (await askInCall("host.sidecar.state.load", {})) as {
+                bytes?: unknown;
+              } | null;
+              return typeof got?.bytes === "string" ? Buffer.from(got.bytes, "base64") : null;
+            },
+            save: (bytes: unknown) => {
+              if (!(bytes instanceof Uint8Array)) {
+                throw Object.assign(new Error("host.state.save takes a Uint8Array"), {
+                  code: "PLUGIN_INVALID",
+                });
+              }
+              return askInCall("host.sidecar.state.save", { bytes: toBase64(bytes) });
+            },
+          }),
+        }
+      : {}),
     blob: blobOf,
     ...(screenOn ? { screen: screenHost } : {}),
     role: processRole,
@@ -1036,6 +1096,9 @@ async function callSidecar(id: number, method: string, params: unknown): Promise
   try {
     if (method === "sidecar.stop") {
       await stopSidecar();
+    } else if (method === "sidecar.session.end") {
+      const session = String(p.session ?? "");
+      for (const fn of sidecarHooks.sessionEnd) await fn(session);
     } else {
       const fns =
         method === "sidecar.step.start"
@@ -1052,11 +1115,20 @@ async function callSidecar(id: number, method: string, params: unknown): Promise
         facts: unknown;
       };
       const given = (p.step ?? {}) as { slug?: unknown; attempt?: unknown };
+      const wireCtx = (p.ctx ?? {}) as { step_options?: unknown };
       const step = Object.freeze({
         run: ctx.run === undefined ? undefined : Object.freeze({ ...ctx.run }),
+        // The agent's session the step is worked in (a workspace's sidecar serves several).
+        session: String(p.session ?? ""),
         step: Object.freeze({
           slug: String(given.slug ?? ""),
           attempt: Number(given.attempt ?? 0),
+          // What the step set for the plugin (`plugins.<id>` of the pipeline, with the schema's defaults).
+          options: deepFreeze(
+            wireCtx.step_options !== null && typeof wireCtx.step_options === "object"
+              ? { ...wireCtx.step_options }
+              : {},
+          ),
         }),
         // The sign-ins the person kept for the project: only when a step begins.
         logins: loginsOf(method === "sidecar.step.start" ? p.logins : undefined),

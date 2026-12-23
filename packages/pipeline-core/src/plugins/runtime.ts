@@ -112,6 +112,13 @@ export interface CallCtxWire {
   reviews?: true;
   /** Who made the call (`ctx.caller`); the role's own caller when absent. */
   caller?: Caller;
+  /**
+   * What the call's step sets for this plugin (`plugins.<id>` of the pipeline), checked against its `step_options` with
+   * their defaults filled in (`ctx.step.options`). Absent: the call is made on no step.
+   */
+  step_options?: Record<string, unknown>;
+  /** The agent's session the call is made for (`ctx.session`): a workspace's sidecar serves several. */
+  agent_session?: string;
   /** This plugin's facts of the step, as the call begins (`ctx.facts`). */
   facts?: Record<string, unknown>;
   /** A check's memory between its asks (`ctx.check`). */
@@ -157,6 +164,8 @@ export interface SidecarPlaceWire {
   installDir: string;
   proxy: { http: string; https: string } | null;
   pluginDir: string;
+  /** `workspace`: one sidecar for the workspace, shared by its sessions (`sidecar.scope`); a session's own when absent. */
+  scope?: "workspace";
 }
 
 /** A request of the plugin's `fetch`, as the host script sends it. */

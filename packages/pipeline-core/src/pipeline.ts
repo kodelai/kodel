@@ -73,6 +73,11 @@ export interface NodeSpec {
   tools?: ToolList;
   /** The pipeline's author lets a plugin push the run's branch from this step (`push: true`); never elsewhere. */
   push?: true;
+  /**
+   * What the step sets for plugins (`plugins: { <plugin>: { … } }`), on top of the pipeline's `defaults.plugins`: each
+   * checked against the plugin's `step_options` when the step calls it, given to it as `ctx.step.options`.
+   */
+  plugins?: PluginStepOptions;
   /** The `id` of the stage the step belongs to (`stages`); set on every node when the pipeline has stages. */
   stage?: string;
   /**
@@ -108,6 +113,8 @@ export interface PipelineSpec {
   edges: EdgeSpec[];
   /** The tools every agent step is given, before its own (`docs/connectors.md`). */
   tools?: ToolList;
+  /** What every step sets for plugins (`defaults.plugins`), under a step's own `plugins`. */
+  plugins?: PluginStepOptions;
   /** The roles that own the pipeline: its structure, and every step no stage or node owner names. */
   owner?: string[];
   /** The stages, in the order they are shown; absent: the whole pipeline is one stage (`main`). */
@@ -147,6 +154,38 @@ export const PLACEHOLDERS = [
   "run.base_branch",
 ] as const;
 
+/** What a pipeline sets for plugins on its steps: by plugin id, the values of its `step_options`. */
+export type PluginStepOptions = Record<string, Record<string, unknown>>;
+
+const pluginStepOptionsSchema = z
+  .record(
+    z.string().regex(/^[a-z][a-z0-9-]{1,30}$/, "a plugin's id: lowercase letters, digits and dashes"),
+    z.record(z.unknown()),
+  )
+  .refine((o) => Object.keys(o).length <= 16, "at most 16 plugins");
+
+/**
+ * What a step sets for one plugin: the pipeline's `defaults.plugins`, then the step's own `plugins`, key by key. The
+ * plugin's own defaults (its `step_options` schema) come under both, where the call is checked.
+ */
+export function pluginOptionsOfStep(
+  spec: PipelineSpec,
+  slug: string | undefined,
+  plugin: string,
+): Record<string, unknown> {
+  const node = slug === undefined ? undefined : spec.nodes.find((n) => n.slug === slug);
+  return { ...(spec.plugins?.[plugin] ?? {}), ...(node?.plugins?.[plugin] ?? {}) };
+}
+
+/** What a step sets for every plugin it names, the pipeline's defaults under its own. */
+export function pluginsOfStep(spec: PipelineSpec, slug: string): PluginStepOptions {
+  const node = spec.nodes.find((n) => n.slug === slug);
+  const out: PluginStepOptions = {};
+  for (const id of new Set([...Object.keys(spec.plugins ?? {}), ...Object.keys(node?.plugins ?? {})]))
+    out[id] = pluginOptionsOfStep(spec, slug, id);
+  return out;
+}
+
 const DEFAULT_ON_FAIL = "failed";
 export const DEFAULT_MAX_CONSECUTIVE_FAILURES = 3;
 export const DEFAULT_MAX_ATTEMPTS = 10;
@@ -164,6 +203,7 @@ const GENERIC_NODE_FIELDS = new Set([
   "join",
   "tools",
   "push",
+  "plugins",
   "stage",
   "owner",
 ]);
@@ -217,11 +257,16 @@ export const topSchema = z
         timeout: positiveInt.optional(),
         max_consecutive_failures: positiveInt.optional(),
         max_attempts: positiveInt.optional(),
+        plugins: pluginStepOptionsSchema
+          .optional()
+          .describe(
+            "What every step sets for plugins: { <plugin>: { <option>: value } }, checked against the plugin's step_options.",
+          ),
       })
       .strict()
       .optional()
       .describe(
-        "Values for timeout, max_consecutive_failures and max_attempts that a node does not set.",
+        "Values for timeout, max_consecutive_failures, max_attempts and plugins that a node does not set.",
       ),
     tools: toolListSchema
       .optional()
@@ -288,6 +333,11 @@ export const commonNodeShape = {
       'Agent steps only. Added to the pipeline\'s tools in order; "!*" first: only its own.',
     ),
   push: z.boolean().optional().describe("true: a plugin may push the run's branch from this step."),
+  plugins: pluginStepOptionsSchema
+    .optional()
+    .describe(
+      "What this step sets for plugins, over defaults.plugins: { browser: { context: fresh } }. Whether the step may call a plugin is its tools, not this.",
+    ),
   stage: nonEmpty.optional().describe("The step's stage; on every node when there are stages."),
   owner: ownerSchema.optional().describe("The roles that own this step instead of its stage's."),
 };
@@ -708,6 +758,7 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
     if (expected !== undefined) node.expected_duration = expected;
     if (data.join !== undefined) node.join = data.join as "all";
     if (data.push === true) node.push = true;
+    if (data.plugins !== undefined) node.plugins = data.plugins as PluginStepOptions;
     if (data.owner !== undefined) node.owner = rolesOf(data.owner as string | string[]);
     if (data.stage !== undefined) {
       const stage = data.stage as string;
@@ -806,6 +857,7 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
   const spec: PipelineSpec = { version, name, entry: first.slug, nodes, edges };
   if (description !== undefined) spec.description = description;
   if (pipelineTools !== undefined) spec.tools = pipelineTools;
+  if (defaults?.plugins !== undefined) spec.plugins = defaults.plugins;
   if (pipelineOwner !== undefined) spec.owner = rolesOf(pipelineOwner);
   if (stages !== undefined) spec.stages = stages;
   if (options.firstDuplicateEdgeWins) spec.firstDuplicateEdgeWins = true;

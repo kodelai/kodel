@@ -100,3 +100,62 @@ export async function removeSidecarLogin(o: {
   await rm(file, { force: true });
   return there;
 }
+
+/** What a workspace's sidecar keeps to restore after a restart (its pages, its sign-in), at most. */
+export const SIDECAR_STATE_BYTES = 4 * 1024 * 1024;
+
+const stateFileOf = (base: string, project: string, plugin: string, key: string): string =>
+  join(
+    base,
+    "secrets",
+    "sidecars",
+    project.replace(/[^A-Za-z0-9._-]/g, "_"),
+    plugin.replace(/[^A-Za-z0-9._-]/g, "_"),
+    `${key.replace(/[^A-Za-z0-9]/g, "")}.json`,
+  );
+
+/**
+ * Keeps what a workspace's sidecar restores after a restart (`host.state.save`): cookies and pages, as secret as a
+ * sign-in, so in the secrets of the state base (mode 0600), which every sandbox closes.
+ */
+export async function saveSidecarState(o: {
+  base: string;
+  project: string;
+  plugin: string;
+  key: string;
+  bytes: Uint8Array;
+}): Promise<void> {
+  if (o.bytes.length > SIDECAR_STATE_BYTES) {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `a sidecar's state is at most ${SIDECAR_STATE_BYTES} bytes (this one is ${o.bytes.length})`,
+    );
+  }
+  const file = stateFileOf(o.base, o.project, o.plugin, o.key);
+  await mkdir(join(file, ".."), { recursive: true, mode: 0o700 });
+  await writeAtomic(file, Buffer.from(o.bytes).toString("base64"), 0o600);
+}
+
+/** What a workspace's sidecar kept, if anything. */
+export async function readSidecarState(o: {
+  base: string;
+  project: string;
+  plugin: string;
+  key: string;
+}): Promise<Uint8Array | undefined> {
+  try {
+    return Buffer.from(await readFile(stateFileOf(o.base, o.project, o.plugin, o.key), "utf8"), "base64");
+  } catch {
+    return undefined;
+  }
+}
+
+/** The workspace went: what its sidecar kept goes with it. */
+export async function removeSidecarState(o: {
+  base: string;
+  project: string;
+  plugin: string;
+  key: string;
+}): Promise<void> {
+  await rm(stateFileOf(o.base, o.project, o.plugin, o.key), { force: true });
+}

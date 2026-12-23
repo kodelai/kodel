@@ -138,10 +138,19 @@ export const screenInSchema = z.discriminatedUnion("t", [
       text: z.string().max(SCREEN_LIMITS.text).optional(),
     })
     .strict(),
-  /** The person takes the screen. */
-  z.object({ t: z.literal("take") }).strict(),
-  /** The person gives it back to the agent, with a note for it. */
-  z.object({ t: z.literal("give"), note: z.string().max(SCREEN_LIMITS.note).optional() }).strict(),
+  /**
+   * The person takes the screen: in a workspace's browser one page (`page`, the active one when absent), else all of
+   * it.
+   */
+  z.object({ t: z.literal("take"), page: z.string().min(1).max(64).optional() }).strict(),
+  /** The person gives it back (a page, or all they hold), with a note for the agent it goes back to. */
+  z
+    .object({
+      t: z.literal("give"),
+      page: z.string().min(1).max(64).optional(),
+      note: z.string().max(SCREEN_LIMITS.note).optional(),
+    })
+    .strict(),
   /** The person keeps the sign-in of the active page for the project (its domain's cookies and storage). */
   z.object({ t: z.literal("login") }).strict(),
 ]);
@@ -152,6 +161,13 @@ export interface ScreenPage {
   id: string;
   title: string;
   url?: string;
+  /**
+   * In a workspace's browser: the agent's session the page is worked in (`kx-…`, `kw-…`); absent: nobody's (a page
+   * the person opened, or one a session left).
+   */
+  owner?: string;
+  /** The person drives this page now. */
+  held?: true;
 }
 
 /** An open dialog of the screen. */
@@ -170,10 +186,13 @@ export type ScreenOut =
   | { t: "pages"; list: ScreenPage[]; active: string }
   | { t: "dialog"; dialog: ScreenDialog | null }
   | { t: "busy"; text: string | null }
-  /** Who drives; `idle_s`: how long the person's lease lasts without input. */
+  /**
+   * Who drives the active page (or the whole screen); `idle_s`: how long the person's lease lasts without input. The
+   * pages that follow say which pages the person holds.
+   */
   | { t: "lease"; holder: ScreenHolder; idle_s?: number }
-  /** The agent asked the person for the screen (`reason`), or that request is over (`null`). */
-  | { t: "handoff"; reason: string | null }
+  /** An agent asked the person for the screen (`reason`, from its `session`), or that request is over (`null`). */
+  | { t: "handoff"; reason: string | null; session?: string }
   /** Everything at once, to a window that comes. */
   | {
       t: "state";
@@ -184,6 +203,10 @@ export type ScreenOut =
       dialog: ScreenDialog | null;
       busy: string | null;
       handoff: string | null;
+      /** The session whose agent asked (a workspace's browser). */
+      handoff_session?: string;
+      /** A workspace's browser: its sessions share it, one driver a page. */
+      shared?: true;
     }
   /** The screen is gone (its sidecar stopped). */
   | { t: "closed"; reason: string }
@@ -204,12 +227,13 @@ export function screenPagesOf(list: unknown): ScreenPage[] {
   if (!Array.isArray(list)) return [];
   const out: ScreenPage[] = [];
   for (const item of list.slice(0, SCREEN_LIMITS.pages)) {
-    const p = item as { id?: unknown; title?: unknown; url?: unknown };
+    const p = item as { id?: unknown; title?: unknown; url?: unknown; owner?: unknown };
     if (typeof p?.id !== "string" || p.id === "") continue;
     out.push({
       id: p.id.slice(0, 64),
       title: clip(p.title, SCREEN_LIMITS.label),
       ...(typeof p.url === "string" ? { url: p.url.slice(0, SCREEN_LIMITS.url) } : {}),
+      ...(typeof p.owner === "string" && p.owner !== "" ? { owner: p.owner.slice(0, 64) } : {}),
     });
   }
   return out;

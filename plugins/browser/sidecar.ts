@@ -52,7 +52,8 @@ interface Page {
   title(): Promise<string>;
   isClosed(): boolean;
   bringToFront(): Promise<void>;
-  goto(url: string): Promise<unknown>;
+  goto(url: string, o?: Json): Promise<unknown>;
+  opener(): Promise<Page | null>;
   goBack(): Promise<unknown>;
   goForward(): Promise<unknown>;
   reload(): Promise<unknown>;
@@ -68,6 +69,8 @@ interface Page {
 interface Tracing {
   start(o: Json): Promise<void>;
   stop(o?: { path?: string }): Promise<void>;
+  startChunk(): Promise<void>;
+  stopChunk(o?: { path?: string }): Promise<void>;
 }
 interface BrowserContext {
   tracing: Tracing;
@@ -78,6 +81,7 @@ interface BrowserContext {
   newCDPSession(page: Page): Promise<CdpSession>;
   route(url: string, fn: (route: Route) => unknown): Promise<void>;
   storageState(): Promise<{ cookies: Json[]; origins: { origin: string }[] }>;
+  addCookies(cookies: Json[]): Promise<void>;
 }
 interface Browser {
   newContext(options: Json): Promise<BrowserContext>;
@@ -96,13 +100,21 @@ interface ScreenHost {
 }
 interface CallCtx {
   signal: AbortSignal;
+  /** The agent's session that calls (a workspace's sidecar). */
+  session?: string;
+  /** What the call's step sets for the plugin (`plugins.browser`). */
+  stepOptions?: Json;
   screen?: {
     handoff(r: { reason: string }): Promise<unknown>;
     touch(r: { url: string }): Promise<unknown>;
   };
 }
 interface Route {
-  request(): { isNavigationRequest(): boolean; url(): string };
+  request(): {
+    isNavigationRequest(): boolean;
+    url(): string;
+    frame(): { page(): Page };
+  };
   continue(): Promise<void>;
   abort(code?: string): Promise<void>;
 }
@@ -123,10 +135,15 @@ interface Host {
   onStepEnd(fn: (step: StepCtx) => Promise<void>): void;
   onStop(fn: () => Promise<void>): void;
   log(...args: unknown[]): void;
+  /** `workspace`: one browser for the workspace, shared by its sessions. */
+  scope?: "session" | "workspace";
+  onSessionEnd?(fn: (session: string) => Promise<void>): void;
+  state?: { load(): Promise<Uint8Array | null>; save(bytes: Uint8Array): Promise<void> };
 }
 
 interface StepCtx {
-  step: { slug: string; attempt: number };
+  session?: string;
+  step: { slug: string; attempt: number; options?: Json };
   attach(file: { name: string; mime: string; bytes: Uint8Array }): Promise<{ id: string }>;
 }
 interface ZipEntry {
@@ -449,36 +466,7 @@ export default {
       const cdp = await current.context.newCDPSession(page).catch(() => undefined);
       if (cdp === undefined) return;
       caster = { page, cdp };
-      const wish = cast;
-      cdp.on("Page.screencastFrame", (e) => {
-        const meta = (e.metadata ?? {}) as { deviceWidth?: number; deviceHeight?: number };
-        const view = page.viewportSize();
-        const w = Math.round(meta.deviceWidth ?? view?.width ?? 0);
-        const h = Math.round(meta.deviceHeight ?? view?.height ?? 0);
-        try {
-          const seq = screen.frame({
-            jpeg: host.blob(Buffer.from(String(e.data ?? ""), "base64")),
-            w,
-            h,
-          });
-          pending.set(seq, { cdp, id: Number(e.sessionId) });
-        } catch (err) {
-          host.log("a frame was not sent:", err instanceof Error ? err.message : String(err));
-          void cdp.send("Page.screencastFrameAck", { sessionId: e.sessionId }).catch(() => {});
-        }
-      });
-      const size = page.viewportSize();
-      await cdp
-        .send("Page.startScreencast", {
-          format: "jpeg",
-          quality: wish.quality,
-          maxWidth: wish.max_width,
-          maxHeight: Math.round(
-            (wish.max_width * (size?.height ?? 800)) / Math.max(1, size?.width ?? 1280),
-          ),
-          everyNthFrame: 1,
-        })
-        .catch(() => undefined);
+      startCast(cdp, page, cast, host, pending);
     };
 
     /** The person's input on the active page (only while they drive). */
@@ -487,30 +475,6 @@ export default {
       const page = active;
       if (page === undefined || page.isClosed()) return;
       switch (e.kind) {
-        case "click":
-          await page.mouse.click(Number(e.x), Number(e.y), {
-            button: e.button === "right" ? "right" : e.button === "middle" ? "middle" : "left",
-            clickCount: Number(e.count) || 1,
-          });
-          return;
-        case "wheel":
-          await page.mouse.move(Number(e.x), Number(e.y));
-          await page.mouse.wheel(0, Number(e.dy) || 0);
-          return;
-        case "key": {
-          const mods = Array.isArray(e.mods) ? (e.mods as string[]) : [];
-          const combo = [...mods.map((m) => MODS[m] ?? ""), String(e.key)].filter((k) => k !== "");
-          await page.keyboard.press(combo.join("+"));
-          return;
-        }
-        case "text":
-          await page.keyboard.insertText(String(e.text));
-          return;
-        case "navigate": {
-          const url = String(e.url);
-          if (/^https?:\/\//i.test(url)) await page.goto(url).catch(() => undefined);
-          return;
-        }
         case "page": {
           const found = (await live()).find((p) => idOf(p) === e.id);
           if (found === undefined) return;
@@ -518,12 +482,6 @@ export default {
           await found.bringToFront().catch(() => undefined);
           await tellPages();
           await recast();
-          return;
-        }
-        case "history": {
-          if (e.go === "back") await page.goBack().catch(() => undefined);
-          else if (e.go === "forward") await page.goForward().catch(() => undefined);
-          else await page.reload().catch(() => undefined);
           return;
         }
         case "new_page": {
@@ -549,6 +507,8 @@ export default {
           await recast();
           return;
         }
+        default:
+          await personInput(page, e);
       }
     };
 

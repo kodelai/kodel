@@ -62,6 +62,7 @@ export * from "./run-task";
 export * from "./sandbox";
 export * from "./schedule";
 export * from "./screen";
+export * from "./sidecar-host/record";
 export * from "./secret-fields";
 export * from "./service";
 export * from "./session";

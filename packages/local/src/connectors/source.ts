@@ -10,6 +10,7 @@
  * the manager by its grant of that name; the record's masks hold everywhere. Its code is read again and checked
  * against the record before it is served.
  */
+import type { Sidecar } from "../plugins/sidecar";
 import {
   type CallOptions,
   type CatalogEntry,
@@ -438,6 +439,26 @@ export class LocalConnectorSource implements ConnectorSource {
    * A connection for one scope: refused (`CONNECTOR_UNAVAILABLE`) unless the connector is ready and granted. The
    * tools it serves are those of `tools` whose definition the server gives now as it did at the approval.
    */
+  /**
+   * The sidecar of a plugin connector that the host of a workspace runs (`scope: "workspace"`), with the checks of
+   * `open`: granted here, ready, approved.
+   */
+  async workspaceSidecar(id: string, scope: ConnectorScope, o: CallOptions): Promise<Sidecar> {
+    const item = await this.itemOf(id, scope);
+    const [facts] = await this.facts([id], scope, o);
+    if (item === undefined || facts === undefined || facts.grant === undefined || facts.state !== "ready") {
+      throw new KodelError("CONNECTOR_UNAVAILABLE", `connector "${id}" is not ready here`);
+    }
+    const values = await this.secretValues(scope, await this.secretNames(id, item));
+    const connection = (await this.connection(id, item, scope, values)) as Partial<{
+      workspaceSidecar(): Promise<Sidecar>;
+    }>;
+    if (connection.workspaceSidecar === undefined) {
+      throw new KodelError("CONNECTOR_UNAVAILABLE", `connector "${id}" has no sidecar`);
+    }
+    return connection.workspaceSidecar();
+  }
+
   async open(id: string, scope: ConnectorScope, o: CallOptions): Promise<ConnectorChannel> {
     const item = await this.itemOf(id, scope);
     const [facts] = await this.facts([id], scope, o);

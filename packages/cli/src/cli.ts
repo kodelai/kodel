@@ -1396,7 +1396,31 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             };
       // A plugin's tool called on the run's open step reaches the run's working copy (`ctx.run`).
       const local = opened instanceof LocalRun ? opened : undefined;
-      const session = sidecarSessionOf(environment, runId !== undefined);
+      const found = sidecarSessionOf(environment, runId !== undefined);
+      const { spawnSidecarHost, workspaceOf } = await import("./sidecar-host");
+      // A workspace's sidecar is reached through its host, started from here when none runs (detached).
+      const session =
+        found === undefined
+          ? undefined
+          : {
+              ...found,
+              workspace: workspaceOf(found.workspace),
+              spawnHost: (
+                connector: string,
+                key: string,
+                lifetime?: { idle_stop_s: number; keep_while: readonly string[] },
+              ) =>
+                spawnSidecarHost(
+                  {
+                    root: resolved.root,
+                    connector,
+                    workspace: workspaceOf(found.workspace),
+                    key,
+                    ...(lifetime === undefined ? {} : { lifetime }),
+                  },
+                  environment,
+                ),
+            };
       // What a sidecar keeps (`ctx.attach`, a browser's trace) goes with the step its call was made on.
       const sidecar =
         session === undefined || local === undefined
@@ -2477,6 +2501,22 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     }
     env.out(`${JSON.stringify({ v: 1, signs })}\n`);
   }
+
+  program
+    .command("sidecar-host", { hidden: true })
+    .description(
+      "The host of a plugin's sidecar for a workspace (sidecar.scope: workspace): started by a session's server",
+    )
+    .requiredOption("--root <path>", "the project's checkout")
+    .requiredOption("--connector <id>", "the plugin's connector")
+    .requiredOption("--workspace <path>", "the workspace's working copy")
+    .requiredOption("--key <key>", "the host's key")
+    .action(async (o: { root: string; connector: string; workspace: string; key: string }) => {
+      const { serveSidecarHost } = await import("./sidecar-host");
+      await serveSidecarHost(o, env.environment ?? process.env, BUILD_TEXT, (line) =>
+        env.err(`kodel sidecar-host: ${plain(line)}\n`),
+      );
+    });
 
   program
     .command("manager-children", { hidden: true })

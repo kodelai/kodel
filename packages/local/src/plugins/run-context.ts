@@ -10,6 +10,7 @@ import {
   type RichText,
   type RunEvent,
   type RunStatus,
+  pluginsOfStep,
   stepAllowsPush,
 } from "@kodel-ai/pipeline-core";
 import type { CallEffects } from "@kodel-ai/pipeline-core/plugins";
@@ -125,6 +126,7 @@ export function localPluginRuns(input: LocalPluginRunsInput): PluginRunResolver 
         slug: ref.step,
         push: stepAllowsPush(spec, ref.step),
         ...stepOf(spec, ref.step),
+        plugins: pluginsOfStep(spec, ref.step),
       },
       sandbox: () => sandboxOf(where.cwd),
       ...(state.driverEngine === undefined ? {} : { engine: state.driverEngine }),

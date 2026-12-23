@@ -265,6 +265,7 @@ export interface PluginProcessOptions {
       outputDir: string;
       installDir: string;
       proxy: { http: string; https: string } | null;
+      scope?: "workspace";
     };
   };
   /** Host methods of later parts, by name (`host.run.read`, `host.tools.changed`). */
@@ -634,6 +635,8 @@ export class PluginProcess {
       effects?: CallEffects;
       /** Told what the call sets while it goes (`CallBinding.onNotice`). */
       onNotice?: (notice: PluginNotice) => void;
+      /** The agent's session the call is made for (a workspace's sidecar serves several). */
+      agentSession?: string;
     },
   ): Promise<unknown> {
     await this.turn(o.signal);
@@ -649,6 +652,7 @@ export class PluginProcess {
       ...(o.run === undefined ? {} : { run: o.run }),
       ...(o.effects === undefined ? {} : { effects: o.effects }),
       ...(o.onNotice === undefined ? {} : { onNotice: o.onNotice }),
+      ...(o.agentSession === undefined ? {} : { agentSession: o.agentSession }),
       given: new Set<string>(),
       signal: abort.signal,
       abort,
