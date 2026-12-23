@@ -42,6 +42,7 @@ import {
   recordStamp,
 } from "../plugins/record-code";
 import type { PluginRunResolver } from "../plugins/run-context";
+import type { SidecarSession } from "../plugins/sidecar";
 import type { ProjectSecrets } from "../project-secrets";
 import { connectMcp, type McpConnection, scrubSecrets } from "./client";
 import {
@@ -70,6 +71,8 @@ export interface LocalConnectorSourceInput {
   dynamic?: DynamicToolsKeeper;
   /** The run of a plugin's call made on a run's step (its `ctx.run`); absent where no run is served. */
   pluginRuns?: PluginRunResolver;
+  /** The agent's session the server serves, where the plugins' sidecars run; absent where it serves none. */
+  sidecar?: SidecarSession;
 }
 
 /** How long a plugin that could not give its first dynamic list is left before it is started again to ask. */
@@ -472,6 +475,7 @@ export class LocalConnectorSource implements ConnectorSource {
         ...(this.input.sandbox === undefined ? {} : { sandbox: this.input.sandbox }),
         ...(this.input.env === undefined ? {} : { env: this.input.env }),
         ...(this.input.pluginRuns === undefined ? {} : { runs: this.input.pluginRuns }),
+        ...(this.input.sidecar === undefined ? {} : { sidecar: this.input.sidecar }),
       };
       const code = item.record?.code;
       if (code !== undefined) {

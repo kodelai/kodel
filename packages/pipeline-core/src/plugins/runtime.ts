@@ -43,6 +43,27 @@ export const PLUGIN_RUNTIME_LIMITS = {
 
 export type PluginRuntimeLimits = typeof PLUGIN_RUNTIME_LIMITS;
 
+/**
+ * The limits of a plugin's sidecar (`sidecar` in the manifest), the process beside an agent's session: it lives as long
+ * as the session, so it has no idle stop, and its start and its stop have deadlines of their own.
+ */
+export const SIDECAR_LIMITS = {
+  /** The cold start (`setup`), apart from the deadline of the call that started it, in s. */
+  start_s: 60,
+  /** How long `onStop` and `onStepEnd` may take before the process group is killed, in s. */
+  stop_s: 10,
+  /** `onStepStart`, in s. */
+  step_start_s: 30,
+  /** One frame of the screen, in bytes (stage 3). */
+  frame_bytes: 512 * 1024,
+  /** Frames sent and not acknowledged yet (stage 3). */
+  frames_in_flight: 2,
+  /** One saved sign-in, in bytes (stage 7). */
+  login_bytes: 1024 * 1024,
+} as const;
+
+export type SidecarRuntimeLimits = typeof SIDECAR_LIMITS;
+
 /** The host methods of the protocol (plugin → node). Others are answered `methodNotFound`. */
 export const RUNTIME_HOST_METHODS = [
   "host.fetch",
@@ -108,7 +129,8 @@ export interface InitializeParams {
   kodel: string;
   /** The role of the process (`host.role`). */
   role: ProcessRole;
-  limits: PluginRuntimeLimits;
+  /** A sidecar gets the limits of a sidecar besides. */
+  limits: PluginRuntimeLimits | (PluginRuntimeLimits & SidecarRuntimeLimits);
   options: Record<string, unknown>;
   surfaces: string[];
   serve?: string[];
@@ -120,6 +142,19 @@ export interface InitializeParams {
   steps_off?: string[];
   project: ProjectWire;
   prefix?: string;
+  /** A sidecar's `host.place`: where it works. */
+  place?: SidecarPlaceWire;
+}
+
+/** Where a sidecar works (`host.place`). */
+export interface SidecarPlaceWire {
+  agentSession: string;
+  workspaceDir: string;
+  tmpDir: string;
+  outputDir: string;
+  installDir: string;
+  proxy: { http: string; https: string } | null;
+  pluginDir: string;
 }
 
 /** A request of the plugin's `fetch`, as the host script sends it. */

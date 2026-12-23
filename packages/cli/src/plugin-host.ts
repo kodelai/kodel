@@ -11,6 +11,10 @@
  * carries the call id the node issued, `globalThis.fetch` is replaced before the plugin's code is imported and asks the
  * node (`host.fetch`), and the import of `@kodel-ai/plugin-api` is answered by this host.
  *
+ * A sidecar (`sidecar` in the manifest, role `sidecar`) runs in this same host beside an agent's session: its `setup`
+ * gets a `SidecarHost` (its tools, its `place`, the hooks of a step and of the end), and kodel tells it when a step
+ * begins and ends (`sidecar.step.start`, `sidecar.step.end`) and when the session stops (`sidecar.stop`).
+ *
  * argv: <entry file> <storage dir>
  */
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -365,6 +369,15 @@ let limits: Record<string, number> = {};
 let processOptions: Readonly<Record<string, unknown>> = Object.freeze({});
 let processProject: Readonly<Record<string, unknown>> = Object.freeze({ id: "", repos: [] });
 let processPrefix: string | undefined;
+/** A sidecar's place (`host.place`), as kodel gave it in `initialize`. */
+let sidecarPlace: Readonly<Record<string, unknown>> = Object.freeze({});
+/** A sidecar's hooks: a step begins, a step ends, the session stops. */
+const sidecarHooks = {
+  stepStart: [] as Handler[],
+  stepEnd: [] as Handler[],
+  stop: [] as Handler[],
+};
+let stopping: Promise<void> | undefined;
 
 const RUN_METHODS = [
   "read",
@@ -536,6 +549,10 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
   processOptions = deepFreeze({ ...options }) as Readonly<Record<string, unknown>>;
   processProject = deepFreeze(projectOf(params.project)) as Readonly<Record<string, unknown>>;
   processPrefix = typeof params.prefix === "string" ? params.prefix : undefined;
+  if (processRole === "sidecar")
+    sidecarPlace = deepFreeze({ ...((params.place ?? {}) as object) }) as Readonly<
+      Record<string, unknown>
+    >;
   await installImports();
   if (typeof params.inline_bytes === "number") fetchInline = params.inline_bytes;
   // Before the plugin's code runs: a client it builds at import time keeps this fetch, never the real one.
@@ -572,7 +589,10 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
         if (typeof fn === "function") into.set(name, (fn as Handler).bind(impl));
       }
     };
-  const host = hostOf(declared, surfaces, provider);
+  const host =
+    processRole === "sidecar"
+      ? sidecarHostOf(hostOf(declared, surfaces, provider))
+      : hostOf(declared, surfaces, provider);
   await plugin.setup(host);
   checkProvided(surfaces);
   initialized = true;
@@ -791,6 +811,95 @@ function hostOf(
 }
 
 /**
+ * The host a sidecar's `setup` gets: the tools of the plugin's (those it runs beside the agent), its place, and the
+ * hooks of a step and of the session's end. No tracker, code host, check or step of its own: those run in the node.
+ */
+function sidecarHostOf(base: Record<string, unknown>): Record<string, unknown> {
+  const hook = (into: Handler[], name: string) => (fn: unknown) => {
+    if (typeof fn !== "function") {
+      throw Object.assign(new Error(`host.${name} takes a function`), { code: "PLUGIN_INVALID" });
+    }
+    into.push(fn as Handler);
+  };
+  return Object.freeze({
+    tools: base.tools,
+    place: sidecarPlace,
+    onStepStart: hook(sidecarHooks.stepStart, "onStepStart"),
+    onStepEnd: hook(sidecarHooks.stepEnd, "onStepEnd"),
+    onStop: hook(sidecarHooks.stop, "onStop"),
+    blob(): never {
+      throw new PluginError("PLUGIN_UNSUPPORTED", "host.blob is not offered by this kodel yet");
+    },
+    role: processRole,
+    limits,
+    log: base.log,
+  });
+}
+
+/**
+ * `sidecar.step.start|end { call, ctx }`: every hook of that kind, one after the other, with the step's context (its
+ * run, the sign-ins of the domains it asks for, `attach`, `facts`). `sidecar.stop`: every `onStop`. A hook that throws
+ * fails the call with its error: kodel decides what that means for the step.
+ */
+async function callSidecar(id: number, method: string, params: unknown): Promise<void> {
+  const p = (params ?? {}) as Record<string, unknown>;
+  const controller = new AbortController();
+  calls.set(id, controller);
+  try {
+    if (method === "sidecar.stop") {
+      await stopSidecar();
+    } else {
+      const fns =
+        method === "sidecar.step.start"
+          ? sidecarHooks.stepStart
+          : method === "sidecar.step.end"
+            ? sidecarHooks.stepEnd
+            : undefined;
+      if (fns === undefined)
+        return failure(id, -32601, new Error(`${method} is not a method of a sidecar`));
+      const call = String(p.call ?? "");
+      const ctx = contextOf(call, p.ctx, controller.signal) as {
+        run?: Record<string, unknown>;
+        attach: unknown;
+        facts: unknown;
+      };
+      const given = (p.step ?? {}) as { slug?: unknown; attempt?: unknown };
+      const step = Object.freeze({
+        run: ctx.run === undefined ? undefined : Object.freeze({ ...ctx.run }),
+        step: Object.freeze({
+          slug: String(given.slug ?? ""),
+          attempt: Number(given.attempt ?? 0),
+        }),
+        // Saved sign-ins come with a later stage of kodel: no step has one yet.
+        logins: Object.freeze({ get: async () => null }),
+        attach: ctx.attach,
+        facts: ctx.facts,
+      });
+      for (const fn of fns) await currentCall.run({ call }, () => fn(step));
+    }
+    send({ id, result: null });
+  } catch (e) {
+    pluginFailure(id, e);
+  } finally {
+    calls.delete(id);
+  }
+}
+
+/** Every `onStop` once, however many times kodel or the end of the input asks. */
+function stopSidecar(): Promise<void> {
+  stopping ??= (async () => {
+    for (const fn of sidecarHooks.stop) {
+      try {
+        await fn();
+      } catch (e) {
+        toErr("onStop:", e instanceof Error ? e.message : String(e));
+      }
+    }
+  })();
+  return stopping;
+}
+
+/**
  * `refresh.run { call, ctx }`: every `host.refresh` whose facts the step has (`ctx.facts`), one after the other; the
  * answer is `{ facts }`, what they returned merged (a fact of this plugin's only), or `{ facts: null }` when each said
  * "do not ask again until the screen is opened again". Only the views process has any.
@@ -835,6 +944,11 @@ async function call(id: number, method: string, params: unknown): Promise<void> 
   if (method === "tools.dynamic.list") return listDynamic(id, params);
   if (method === "tools.dynamic.call") return callTool(id, params, dynamicCalls);
   if (method === "refresh.run") return callRefresh(id, params);
+  if (method.startsWith("sidecar.")) {
+    if (processRole !== "sidecar")
+      return failure(id, -32601, new Error(`${method} is for a sidecar`));
+    return callSidecar(id, method, params);
+  }
   const fn = method.startsWith("tasks.")
     ? tasks.get(method.slice("tasks.".length))
     : method.startsWith("code.")
@@ -1084,7 +1198,13 @@ lines.on("line", (line) => {
   }
   void call(id, msg.method, msg.params);
 });
-lines.on("close", () => process.exit(0));
+lines.on("close", () => {
+  // A sidecar whose kodel went away still stops what it started (a browser), within its deadline.
+  if (processRole !== "sidecar" || !initialized) process.exit(0);
+  const deadline = (typeof limits.stop_s === "number" ? limits.stop_s : 10) * 1000;
+  setTimeout(() => process.exit(0), deadline).unref();
+  void stopSidecar().finally(() => process.exit(0));
+});
 
 process.on("uncaughtException", (e) => {
   toErr("kodel-plugin-host: uncaught", e instanceof Error ? (e.stack ?? e.message) : String(e));

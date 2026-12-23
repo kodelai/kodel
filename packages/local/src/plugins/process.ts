@@ -41,6 +41,7 @@ import {
   RUNTIME_HOST_METHODS,
   roleRights,
   runMethodAllowed,
+  SIDECAR_LIMITS,
 } from "@kodel-ai/pipeline-core/plugins";
 import { killTree } from "../command";
 import { resolveProgram } from "../sandbox/programs";
@@ -239,6 +240,23 @@ export interface PluginProcessOptions {
   role?: ProcessRole;
   /** The node's sign-ins (part 2); without them a sign-in is refused (`PLUGIN_UNSUPPORTED`). */
   auth?: PluginAuth;
+  /**
+   * A sidecar (role `sidecar`): the process beside an agent's session. Its area is its own for that session (never the
+   * agent's working copy), it runs without Node's `--permission` (it starts programs, a browser; the sandbox is its
+   * fence), with the limits of a sidecar, and `host.place` tells it where things are: `tmpDir` is made here, private to
+   * it and removed when it ends.
+   */
+  sidecar?: {
+    /** The agent's session it serves: one area and one process per session. */
+    session: string;
+    place: {
+      agentSession: string;
+      workspaceDir: string;
+      outputDir: string;
+      installDir: string;
+      proxy: { http: string; https: string } | null;
+    };
+  };
   /** Host methods of later parts, by name (`host.run.read`, `host.tools.changed`). */
   hostMethods?: Readonly<Record<string, HostMethodHandler>>;
   /** For tests of the network: a resolver, the node's ports and addresses, a proxy's environment, a test CA. */
@@ -362,6 +380,8 @@ export class PluginProcess {
   /** The area of a sandboxed process, released when it ends. */
   private area: string | undefined;
   private releaseArea: ((sandbox: ProcessSandbox) => Promise<void>) | undefined;
+  /** A sidecar's private folder (`place.tmpDir`), removed when it ends. */
+  private tmpDir: string | undefined;
   provides: InitializeResult["provides"] = {};
 
   constructor(private readonly o: PluginProcessOptions) {}
@@ -415,7 +435,11 @@ export class PluginProcess {
     if (sandbox !== undefined) {
       const area = await pluginArea({
         plugin: o.plugin,
-        project: o.project?.id ?? "",
+        // A sidecar's area is its session's: two sessions of one project never share a browser's profile.
+        project:
+          o.sidecar === undefined
+            ? (o.project?.id ?? "")
+            : `${o.project?.id ?? ""}#sidecar:${o.sidecar.session}`,
         root,
         hostScript,
       });
@@ -428,15 +452,23 @@ export class PluginProcess {
     } else {
       await trimStorage(storage);
     }
-    const args = o.noPermission
-      ? []
-      : [
-          "--permission",
-          `--allow-fs-read=${root}`,
-          `--allow-fs-read=${hostScript}`,
-          `--allow-fs-read=${storage}`,
-          `--allow-fs-write=${storage}`,
-        ];
+    let tmpDir: string | undefined;
+    if (o.sidecar !== undefined) {
+      tmpDir = join(storage, `sidecar-${randomUUID()}`);
+      await mkdir(tmpDir, { recursive: true, mode: 0o700 });
+      this.tmpDir = tmpDir;
+    }
+    // A sidecar starts programs (a browser), which `--permission` would refuse: the sandbox around it is its fence.
+    const args =
+      o.noPermission || o.sidecar !== undefined
+        ? []
+        : [
+            "--permission",
+            `--allow-fs-read=${root}`,
+            `--allow-fs-read=${hostScript}`,
+            `--allow-fs-read=${storage}`,
+            `--allow-fs-write=${storage}`,
+          ];
     args.push(`--max-old-space-size=${PLUGIN_RUNTIME_LIMITS.memoryMb}`);
     args.push("--disable-warning=ExperimentalWarning", hostScript, entry, storage);
     const plain = { argv: [node.path, ...args], cwd: root, env, programs: [program] };
@@ -492,7 +524,10 @@ export class PluginProcess {
       api: PLUGIN_API,
       kodel: o.kodel ?? "0.0.0",
       role: o.role ?? "tools",
-      limits: PLUGIN_RUNTIME_LIMITS,
+      limits:
+        o.sidecar === undefined
+          ? PLUGIN_RUNTIME_LIMITS
+          : { ...PLUGIN_RUNTIME_LIMITS, ...SIDECAR_LIMITS },
       options: o.options,
       surfaces: o.surfaces,
       ...(o.serve === undefined ? {} : { serve: o.serve }),
@@ -503,12 +538,18 @@ export class PluginProcess {
       project: o.project ?? { id: "", repos: [] },
       inline_bytes: PLUGIN_FETCH_LIMITS.inlineBytes,
       ...(o.prefix === undefined ? {} : { prefix: o.prefix }),
+      ...(o.sidecar === undefined
+        ? {}
+        : { place: { ...o.sidecar.place, tmpDir: tmpDir as string, pluginDir: root } }),
     };
     try {
       result = (await this.request(
         "initialize",
         params,
-        o.startTimeoutMs ?? PLUGIN_RUNTIME_LIMITS.setupMs + PROTOCOL_LIMITS.startMs,
+        o.startTimeoutMs ??
+          (o.sidecar === undefined
+            ? PLUGIN_RUNTIME_LIMITS.setupMs
+            : SIDECAR_LIMITS.start_s * 1000) + PROTOCOL_LIMITS.startMs,
       )) as InitializeResult | undefined;
       initialized = true;
     } catch (error) {
@@ -1190,6 +1231,8 @@ export class PluginProcess {
     for (const a of this.hostAborts.values()) a.abort();
     this.blobs.clear();
     for (const go of this.queue.splice(0)) go();
+    if (this.tmpDir !== undefined)
+      void rm(this.tmpDir, { recursive: true, force: true }).catch(() => undefined);
     if (this.releaseArea !== undefined && this.o.sandbox !== undefined) {
       void this.releaseArea(this.o.sandbox).catch(() => undefined);
     }

@@ -1,0 +1,226 @@
+/**
+ * The sidecar of a plugin (`sidecar` in the manifest, docs/plugins.md, "A sidecar"): the process that runs a plugin's
+ * tools beside an agent's session (a browser), instead of in the node.
+ *
+ * - One process per plugin and agent session, started at the first call of one of its tools and kept until the session
+ *   stops: the worker's MCP server, which the session's holder runs outside the sandbox and stops with the session,
+ *   stops it (`stopSidecars`), `onStop` first.
+ * - It serves one step of a run at a time. A call is made on the one step an agent works now (the gateway names it);
+ *   when that is another step (or another attempt) than the one the sidecar serves, the old step ends (`onStepEnd`)
+ *   and the new one begins (`onStepStart`) before the call: the plugin starts each step clean. With several steps open
+ *   at once (a fork) the gateway names none, and the call is refused (`SIDECAR_IN_OTHER_STEP`).
+ * - A process that dies is started again once in a step; a second death leaves the step without it
+ *   (`CONNECTOR_UNAVAILABLE`) until the next step.
+ */
+import { KodelError } from "@kodel-ai/pipeline-core";
+import {
+  type CallCtxWire,
+  type CallEffects,
+  SIDECAR_LIMITS,
+} from "@kodel-ai/pipeline-core/plugins";
+import type { CallRun, PluginNotice, PluginProcess } from "./process";
+
+/** The agent's session a worker's server serves, as the session's holder told it (`KODEL_SIDECAR_SESSION`). */
+export interface SidecarSession {
+  /** The session's name (`kw-…`, `kx-…`). */
+  session: string;
+  /** The agent's working copy. */
+  workspace: string;
+  /** The server serves a run: every call of a sidecar's tool is made on one of its steps. */
+  inRun: boolean;
+}
+
+/** A call of a sidecar's tool, as the connection makes it. */
+export interface SidecarCall {
+  timeoutMs: number;
+  signal: AbortSignal;
+  run?: CallRun;
+  ctx?: CallCtxWire;
+  effects?: CallEffects;
+  onNotice?: (notice: PluginNotice) => void;
+}
+
+/** The step a sidecar serves: a run's step at one attempt. */
+const stepKey = (run: CallRun | undefined): string | undefined =>
+  run?.step === undefined ? undefined : `${run.id}\u0000${run.step}\u0000${run.attempt}`;
+
+export class Sidecar {
+  private proc: PluginProcess | undefined;
+  private starting: Promise<PluginProcess> | undefined;
+  /** The step it serves now, with the context its hooks are given. */
+  private step: { key: string; run: CallRun; ctx?: CallCtxWire } | undefined;
+  /** Whether `onStepStart` of the step it serves ran in the process that runs now. */
+  private begun: PluginProcess | undefined;
+  /** Starts in the step it serves now: the first and one more. */
+  private starts = 0;
+  /** Step changes and starts one at a time. */
+  private lock: Promise<unknown> = Promise.resolve();
+  private stopped = false;
+
+  constructor(
+    private readonly o: {
+      plugin: string;
+      session: SidecarSession;
+      make: () => PluginProcess;
+      onLog?: (line: string) => void;
+    },
+  ) {}
+
+  /** The process serving now, if any (tests). */
+  get process(): PluginProcess | undefined {
+    return this.proc?.alive === true ? this.proc : undefined;
+  }
+
+  /** A tool of the sidecar: on its step, in its process. */
+  async call(tool: string, args: Record<string, unknown>, c: SidecarCall): Promise<unknown> {
+    if (this.stopped) throw this.unavailable("the agent's session stopped");
+    if (this.o.session.inRun && c.run?.step === undefined) {
+      throw new KodelError(
+        "SIDECAR_IN_OTHER_STEP",
+        `the tools of plugin "${this.o.plugin}" run beside the agent and serve one step of a run at a time: call them while one step is being worked, not while several are`,
+        undefined,
+        { plugin: this.o.plugin, tool },
+      );
+    }
+    const proc = await this.serialized(() => this.ready(c));
+    return proc.call("tools.call", { name: tool, args }, c);
+  }
+
+  /** The session stops: the step it serves ends, then `onStop`; past `stop_s` each, its process group is killed. */
+  async stop(): Promise<void> {
+    if (this.stopped) return;
+    this.stopped = true;
+    await this.serialized(async () => {
+      const proc = this.process;
+      if (proc === undefined) return;
+      await this.endStep(proc);
+      await proc
+        .call("sidecar.stop", {}, { timeoutMs: SIDECAR_LIMITS.stop_s * 1000 })
+        .catch((e) => this.log(`onStop failed: ${messageOf(e)}`));
+      await proc.stop(1_000);
+    });
+  }
+
+  private serialized<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.lock.then(fn, fn);
+    this.lock = next.catch(() => undefined);
+    return next;
+  }
+
+  /** The process, started if it must be, with the call's step begun in it. */
+  private async ready(c: SidecarCall): Promise<PluginProcess> {
+    const key = stepKey(c.run);
+    if (key !== this.step?.key) {
+      const old = this.process;
+      if (old !== undefined) await this.endStep(old);
+      this.step =
+        key === undefined
+          ? undefined
+          : { key, run: c.run as CallRun, ...(c.ctx === undefined ? {} : { ctx: c.ctx }) };
+      this.begun = undefined;
+      this.starts = 0;
+    }
+    let proc = this.process;
+    if (proc === undefined) {
+      if (this.starts >= 2) {
+        throw this.unavailable(
+          "its process ended twice in this step; it starts again with the next step",
+        );
+      }
+      this.starts += 1;
+      proc = await this.start();
+    }
+    if (this.step !== undefined && this.begun !== proc) {
+      const step = this.step;
+      try {
+        await proc.call(
+          "sidecar.step.start",
+          { step: { slug: step.run.step, attempt: step.run.attempt } },
+          {
+            timeoutMs: SIDECAR_LIMITS.step_start_s * 1000,
+            run: step.run,
+            ...(step.ctx === undefined ? {} : { ctx: step.ctx }),
+            ...(c.onNotice === undefined ? {} : { onNotice: c.onNotice }),
+          },
+        );
+      } catch (e) {
+        throw this.unavailable(`its onStepStart failed: ${messageOf(e)}`);
+      }
+      this.begun = proc;
+    }
+    return proc;
+  }
+
+  private async start(): Promise<PluginProcess> {
+    this.starting ??= (async () => {
+      const proc = this.o.make();
+      try {
+        await proc.start();
+      } catch (e) {
+        throw this.unavailable(`its process did not start: ${messageOf(e)}`);
+      }
+      this.proc = proc;
+      return proc;
+    })().finally(() => {
+      this.starting = undefined;
+    });
+    return this.starting;
+  }
+
+  /** `onStepEnd` of the step it serves, in the process that began it; a failure is logged, never the next call's. */
+  private async endStep(proc: PluginProcess): Promise<void> {
+    const step = this.step;
+    if (step === undefined || this.begun !== proc) return;
+    this.begun = undefined;
+    try {
+      await proc.call(
+        "sidecar.step.end",
+        { step: { slug: step.run.step, attempt: step.run.attempt } },
+        {
+          timeoutMs: SIDECAR_LIMITS.stop_s * 1000,
+          run: step.run,
+          ...(step.ctx === undefined ? {} : { ctx: step.ctx }),
+        },
+      );
+    } catch (e) {
+      this.log(`onStepEnd of ${step.run.step ?? "the step"} failed: ${messageOf(e)}`);
+    }
+  }
+
+  private unavailable(why: string): KodelError {
+    return new KodelError(
+      "CONNECTOR_UNAVAILABLE",
+      `connector "${this.o.plugin}": its sidecar ${why}`,
+      undefined,
+      { plugin: this.o.plugin },
+    );
+  }
+
+  private log(line: string): void {
+    this.o.onLog?.(`sidecar: ${line}`);
+  }
+}
+
+const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/**
+ * The sidecars of this process, by plugin, project and what they were started with: a connection that is closed and
+ * opened again (a connector that went away) finds its session's sidecar, never a second one.
+ */
+const sidecars = new Map<string, Sidecar>();
+
+export function sidecarOf(key: string, make: () => Sidecar): Sidecar {
+  let found = sidecars.get(key);
+  if (found === undefined) {
+    found = make();
+    sidecars.set(key, found);
+  }
+  return found;
+}
+
+/** Stops every sidecar of this process: the worker's server ends with its session. */
+export async function stopSidecars(): Promise<void> {
+  const all = [...sidecars.values()];
+  sidecars.clear();
+  await Promise.all(all.map((s) => s.stop().catch(() => undefined)));
+}

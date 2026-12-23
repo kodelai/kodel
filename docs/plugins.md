@@ -913,6 +913,56 @@ cannot be read until the plugin's connector is added again, and says so (never "
   check ran fails unless `no_ci: pass`. Neither runs yet in a workspace of several repositories, and a node with no
   code host stops the run for the person.
 
+### A sidecar
+
+Some tools cannot run in the node: a browser the agent drives must run where the agent's dev server is. A plugin
+declares such tools with `"runs_in": "sidecar"` and the process that runs them in `sidecar` (its `entry`, and in
+`sandbox` what it needs in each sandbox mode); it needs the permission `sidecar`, which the person grants with the rest.
+
+```json
+{
+  "permissions": { "sidecar": true },
+  "tools": [
+    { "name": "shot", "description": "…", "runs_in": "sidecar", "screen": false, "input": { "type": "object", "properties": {} } }
+  ],
+  "sidecar": { "entry": "sidecar.mjs", "sandbox": { "none": {}, "disk": {} } }
+}
+```
+
+```js
+// sidecar.mjs
+export default {
+  setup(host) {
+    host.onStepStart(async (step) => { /* begin clean: step.run, step.step.slug, step.step.attempt */ });
+    host.onStepEnd(async (step) => { /* keep what the step left */ });
+    host.onStop(async () => { /* stop what you started */ });
+    host.tools.handle("shot", async (input, ctx) => ({ at: host.place.workspaceDir }));
+  },
+};
+```
+
+- **One process per agent session.** The worker's MCP server of a session kodel started (a run's agent, a session
+  started from the window) starts it at the first call of one of its tools, in the node's sandbox, in an area of its own
+  for that session, and stops it when the session stops: the step it serves ends, then `onStop`, each within
+  `limits.stop_s` (10 s), after which its process group is killed. Its cold start has `limits.start_s` (60 s).
+- **It runs programs.** Unlike the plugin's own process it runs without Node's `--permission` (a browser is a program
+  it starts); the sandbox is its fence. `host.place` says where it works: `agentSession`, `workspaceDir` (the agent's
+  working copy), `tmpDir` (private to it, removed when it ends), `pluginDir`.
+- **One step at a time.** In a run, each call is made on the one step an agent works now. When that is another step,
+  or the same step at a new attempt, the step it served ends (`onStepEnd`) and the new one begins (`onStepStart`)
+  before the call: the plugin starts every step clean. While several steps are open at once (a fork) a call cannot be
+  tied to one, and it is refused with `SIDECAR_IN_OTHER_STEP`. A session with no run has no steps and no hooks of a step.
+- **A process that dies** is started again once in a step (and the step begins again in it); a second death leaves the
+  step without it, the tool answering `CONNECTOR_UNAVAILABLE`, until the next step.
+- **Unavailable**, with the reason the agent reads, where it cannot run: a server that serves no session kodel started
+  (a manager, the person's own agent), the permission `sidecar` turned off, a sandbox mode the manifest says nothing of.
+- A view never calls a sidecar's tool (`PLUGIN_PERMISSION_DENIED`): it acts where the person may be looking.
+
+Not yet: the `docker` sandbox and Kodel Server (unavailable there), `sidecar.install`, writing `place.outputDir` in the
+working copy, the screen (`screen`, `host.screen`), saved sign-ins (`step.logins` gives none), the egress proxy
+(`place.proxy` is null), `host.blob`, and calling `onStepEnd` before a step's checks run (it runs when the next step
+begins or the session stops).
+
 ## The author's tools
 
 The plugin api (`"api": 1` in the manifest: `permissions`, options with `secret: true`, `ctx` in every handler) comes
@@ -973,6 +1023,7 @@ with these tools of an author.
 | `PLUGIN_RESPONSE_TOO_LARGE` | a body of `fetch` over 10 MB (a response after it is decompressed) |
 | `PLUGIN_TIMEOUT` | a call or a request passed its deadline |
 | `PLUGIN_CANCELLED` | a call was cancelled, or a request names a call that ended |
+| `SIDECAR_IN_OTHER_STEP` | a tool of a sidecar called while several steps of the run are open: it serves one step at a time |
 | `ENV_AUTH_EXPIRED`, `ENV_NO_ACCESS`, `ENV_UNAVAILABLE`, `ENV_REJECTED`, `ENV_NOT_FOUND`, `ENV_RATE_LIMITED` | thrown by a plugin: the environment of its step needs the person (`details.link`, `details.retry_at`). A check that throws one is not asked again three times: the step waits for the person (`check_finished.env`), the agent's attempt not spent; a rate limit that lifts within the hour is waited out by the engine. A tool of the plugin that owns the step pauses the run (`run_paused` with `reason: environment`): its step is not handed out until the person resumes it, and the agent is told to end its turn. A tool of another plugin and a view's call never pause a run. A plugin never returns a code of the node (`PLUGIN_*`) unless the node gave it that error in the same call: it reaches Kodel as `PLUGIN_FAILED`. |
 | `CODE_AUTH_FAILED` | the code host refused the sign-in, or the node is not signed in |
 | `CODE_RATE_LIMITED` | the code host's rate limit is used up (`details.retry_after_s`) |
