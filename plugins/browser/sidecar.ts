@@ -1312,6 +1312,9 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
         });
       } finally {
         view.calls -= 1;
+        // Watch mode checks what an agent's call leads to: once its calls are done, the check of the last one goes
+        // (a person's own navigation is never asked; they watch it).
+        if (view.calls === 0) touches.delete(session);
         if ([...views.values()].every((v) => v.calls === 0)) screen?.busy(null);
         void tellPages();
         // Inside the call, which kodel binds the save to.

@@ -277,6 +277,11 @@ export class Screen {
     }
   }
 
+  /** The windows that watch, with how. */
+  watching(): [string, ScreenProfile][] {
+    return [...this.viewers];
+  }
+
   /** Whether a full viewer watches now: a watched host is opened only then (watch mode). */
   watched(): boolean {
     return [...this.viewers.values()].some((p) => p === "full");
@@ -535,7 +540,15 @@ class ScreenHub {
    */
   relay(plugin: string, open: ScreenRelayOpen): void {
     if (this.relays.has(plugin)) return;
-    this.relays.set(plugin, new ScreenRelay(open, (msg, to) => this.sink(plugin, msg, to)));
+    const relay = new ScreenRelay(open, (msg, to) => this.sink(plugin, msg, to));
+    this.relays.set(plugin, relay);
+    // Windows that began to watch before this session's server knew the screen was the workspace's go to it now.
+    const early = this.screens.get(plugin);
+    if (early !== undefined) {
+      this.screens.delete(plugin);
+      for (const [viewer, profile] of early.watching()) relay.fromWindow(viewer, { t: "watch", profile });
+      early.close();
+    }
   }
 
   /** The host of a workspace's screen started (or came back): the windows that watch link to it again. */
