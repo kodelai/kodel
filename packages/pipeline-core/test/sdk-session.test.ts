@@ -419,6 +419,53 @@ describe("sdk session records and feed (TASK-FHXB)", () => {
     ]);
   });
 
+  test("send_attachments_first_turn_files_are_originals_of_the_store", () => {
+    const sdk = { engine: "claude", permissions: "dontAsk" as const, prompt: "" };
+    const file = {
+      id: "a".repeat(32),
+      name: "notes.txt",
+      mime: "text/plain",
+      kind: "file" as const,
+      path: `a_000000001_0000/${"a".repeat(32)}/notes.txt`,
+      source: `/state/chat-files/managers/a_000000001_0000/${"a".repeat(32)}.bin`,
+    };
+    const spec = (files: unknown) =>
+      validateSpec({ argv: ["claude"], cwd: "/x", mode: "sdk", sdk: { ...sdk, files } as never });
+    expect(spec([file])).toBeUndefined();
+    // an original out of the node's store, or a copy that leaves its folder, is no file of a message
+    expect(spec([{ ...file, source: "/etc/passwd" }])).toBe(
+      "sdk.files is not a list of a message's files",
+    );
+    expect(spec([{ ...file, path: "../../x" }])).toBe(
+      "sdk.files is not a list of a message's files",
+    );
+    expect(spec("notes.txt")).toBe("sdk.files is not a list of a message's files");
+  });
+
+  test("emjt_draft_first_message_files_are_read_from_the_draft", () => {
+    const sdk = { engine: "claude", permissions: "dontAsk" as const, prompt: "" };
+    const draft = "d".repeat(32);
+    const file = {
+      id: "a".repeat(32),
+      name: "shot.png",
+      mime: "image/png",
+      kind: "image" as const,
+      path: `${draft}/${"a".repeat(32)}/shot.png`,
+      source: `/state/chat-files/.drafts/${draft}/${"a".repeat(32)}.bin`,
+    };
+    const spec = (files: unknown) =>
+      validateSpec({ argv: ["claude"], cwd: "/x", mode: "sdk", sdk: { ...sdk, files } as never });
+    expect(spec([file])).toBeUndefined();
+    // a draft is 32 hex digits, and no other hidden folder of the store is one
+    const refused = "sdk.files is not a list of a message's files";
+    expect(spec([{ ...file, source: `/state/chat-files/.drafts/x/${"a".repeat(32)}.bin` }])).toBe(
+      refused,
+    );
+    expect(
+      spec([{ ...file, source: `/state/chat-files/.git/${draft}/${"a".repeat(32)}.bin` }]),
+    ).toBe(refused);
+  });
+
   test("fhxb_sdk_mode_in_the_spec_and_the_record", () => {
     const sdk = { engine: "claude", permissions: "dontAsk" as const, prompt: "go" };
     expect(validateSpec({ argv: ["claude"], cwd: "/x", mode: "sdk", sdk })).toBeUndefined();

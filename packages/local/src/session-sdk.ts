@@ -26,6 +26,7 @@ import {
   AGENT_SESSION_PATTERN,
   ATTACH_PROTOCOL_VERSION,
   type AttachStream,
+  attachedLine,
   type ByeMessage,
   CARD_NOTE_BATCH_MS,
   type CardNote,
@@ -70,6 +71,7 @@ import {
   type SdkCapabilities,
   type SdkPermissions,
   SESSION_EVENT_VERSION,
+  type SessionAttachment,
   SessionError,
   type SessionEvent,
   type SessionEventOf,
@@ -206,20 +208,31 @@ export interface EngineReady {
   models?: ModelChoice[];
 }
 
+/** A file of a person's message as an engine gets it: what to show, where the original is, where the copy is. */
+export interface EngineAttachment {
+  name: string;
+  kind: "image" | "file";
+  mime: string;
+  /** The node's original; an image is read from here. */
+  source: string;
+  /** The agent's copy, absolute. */
+  copy: string;
+}
+
 export interface EngineSession {
   /** The engine's process; it leads a process group of its own (`spawnEngine`). */
   readonly pid: number;
   /** The engine answered and its conversation is known; a rejection ends the session. */
   readonly ready: Promise<EngineReady>;
-  /** Begins a turn with this text. The holder calls it only between turns. */
-  send(text: string): void;
+  /** Begins a turn with this text (and files, where the adapter takes them). The holder calls it only between turns. */
+  send(text: string, files?: readonly EngineAttachment[]): void;
   /** Ends the turn that runs; the adapter then reports `turn.completed` with `interrupted`. */
   interrupt(): void;
   /**
    * Gives this text to the turn that runs (only where the adapter declares `steer`). Resolves `false` when the
    * engine did not take it (the turn had just ended): the holder then gives it as a turn of its own.
    */
-  steer?(text: string): Promise<boolean>;
+  steer?(text: string, files?: readonly EngineAttachment[]): Promise<boolean>;
   /**
    * How a person's own program of the engine joins the session beside the holder (only where the adapter declares
    * `nativeAttach: "live"`): the arguments after the program's name and the variables it needs; nothing while the
@@ -261,6 +274,8 @@ export interface EngineAdapter {
   readonly engine: string;
   /** All ten keys (`sdkCapabilities`). */
   readonly capabilities: SdkCapabilities;
+  /** The engine takes a person's files with a message (images as images). Told to clients in the welcome. */
+  readonly attachments?: boolean;
   /** Whether a raw event carries a finished value (the native channel releases no other). */
   isWhole(raw: Record<string, unknown>): boolean;
   /** Whether a tool's name is a call of a kodel tool (the watcher's `lastCall`). */
@@ -484,7 +499,7 @@ export interface SdkServerOptions {
   helloTimeoutMs?: number;
   lagBytes?: number;
   /** The last `seq` and the capabilities, for a `WELCOME`. */
-  welcome(): { seq: number; capabilities: SdkCapabilities };
+  welcome(): { seq: number; capabilities: SdkCapabilities; attachments?: boolean };
   /** The feed after `from`, then the text the open streams have released (one delta each). */
   replay(from: number): SessionEvent[];
   /**
@@ -492,7 +507,12 @@ export interface SdkServerOptions {
    * `shown`: what the feed shows as the person's words when the engine gets more (a question at a gate).
    * Returns the bytes taken (0: not taken).
    */
-  send(text: string, host?: boolean, shown?: string): number;
+  send(
+    text: string,
+    host?: boolean,
+    shown?: string,
+    attachments?: readonly SessionAttachment[],
+  ): number;
   interrupt(): void;
   /** A person's choice of model (`SET_MODEL`). */
   setModel?(model: string): void;
@@ -652,7 +672,12 @@ export class SdkServer {
           this.drop(client, { reason: "protocol", text: "the send cannot be read" });
           return;
         }
-        const bytes = this.options.send(message.text, message.host === true, message.shown);
+        const bytes = this.options.send(
+          message.text,
+          message.host === true,
+          message.shown,
+          message.attachments,
+        );
         if (client.state === "ready") client.stream.write(encodeSent(bytes));
         return;
       }
@@ -858,7 +883,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
   let inTurn: { origin: "start" | "person" | "wake" | "engine"; calledKodel: boolean } | undefined;
   /** The background work the engine said it started and has not said ended (`task.started`). */
   const openTasks = new Set<string>();
-  const queue: { text: string; shown?: string }[] = [];
+  const queue: { text: string; shown?: string; files?: readonly SessionAttachment[] }[] = [];
   /**
    * Notes of the person's decisions through this session's cards: gathered for `CARD_NOTE_BATCH_MS`, then told after
    * the turn that runs, as a turn of their own when the session is idle (`docs/plans/agent_cards.md`).
@@ -1133,9 +1158,35 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
 
   // ── turns
   /** A person's message into the feed, through the one rule of redaction: the readers show what was sent. */
-  const personSaid = (text: string): void => {
-    out({ ...head(), type: "message.person", turn, ...done(text) });
+  const personSaid = (text: string, files?: readonly SessionAttachment[]): void => {
+    const line = attachedLine((files ?? []).map((f) => f.name));
+    out({
+      ...head(),
+      type: "message.person",
+      turn,
+      ...done(line === "" ? text : text === "" ? line : `${text}\n${line}`),
+      // what the window shows of each file: no path, no bytes; the name through the same redaction as the words
+      ...(files === undefined || files.length === 0
+        ? {}
+        : {
+            files: files.map((f) => ({
+              id: f.id,
+              name: label(f.name),
+              mime: f.mime,
+              kind: f.kind,
+            })),
+          }),
+    });
   };
+  /** The files as the engine gets them: the copy by its absolute path, the original for an image to be read. */
+  const engineFiles = (files: readonly SessionAttachment[] | undefined): EngineAttachment[] =>
+    (files ?? []).map((f) => ({
+      name: f.name,
+      kind: f.kind,
+      mime: f.mime,
+      source: f.source,
+      copy: join(input.cwd, ".kodel", "chat-files", f.path),
+    }));
   // ── the end of an idle session (`sdk.idle_stop_ms`): the next message continues it in a new session
   let idleCancel: (() => void) | undefined;
   const clearIdle = (): void => {
@@ -1172,6 +1223,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     origin: "start" | "person" | "wake",
     shown?: string,
     kodel?: string,
+    files?: readonly SessionAttachment[],
   ): void => {
     if (over || engine === undefined) return;
     clearIdle();
@@ -1179,12 +1231,13 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     inTurn = { origin, calledKodel: false };
     out({ ...head(), type: "turn.started", turn, origin });
     if (kodel !== undefined) out({ ...head(), type: "message.kodel", turn, ...done(kodel) });
-    if (origin === "person") personSaid(shown ?? text);
+    if (origin === "person") personSaid(shown ?? text, files);
     // A manager's first turn carries its rules and a recap; what the person said is what the feed shows of it.
-    else if (origin === "start" && sdk.personText !== undefined) personSaid(sdk.personText);
+    else if (origin === "start" && sdk.personText !== undefined) personSaid(sdk.personText, files);
     out({ ...head(), type: "session.status", status: "working" });
     try {
-      engine.send(text);
+      if (files !== undefined && files.length > 0) engine.send(text, engineFiles(files));
+      else engine.send(text);
     } catch (error) {
       release({
         type: "error",
@@ -1226,7 +1279,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     }
     if (tellNotes()) return;
     const next = queue.shift();
-    if (next !== undefined) beginTurn(next.text, "person", next.shown);
+    if (next !== undefined) beginTurn(next.text, "person", next.shown, undefined, next.files);
     else {
       watcher?.idle();
       managerWatcher?.idle();
@@ -1244,7 +1297,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     notesDue = false;
     const next = queue.shift();
     if (next !== undefined)
-      beginTurn(`${text}\n\n${next.text}`, "person", next.shown ?? next.text, text);
+      beginTurn(`${text}\n\n${next.text}`, "person", next.shown ?? next.text, text, next.files);
     else beginTurn(text, "wake", undefined, text);
     return true;
   };
@@ -1264,7 +1317,11 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
   const server = new SdkServer({
     ...(parts.timers ? { timers: parts.timers } : {}),
     screenIn: (plugin, viewer, msg) => bridge?.screenSend?.({ plugin, viewer, msg }),
-    welcome: () => ({ seq, capabilities: adapter.capabilities }),
+    welcome: () => ({
+      seq,
+      capabilities: adapter.capabilities,
+      ...(adapter.attachments === true ? { attachments: true } : {}),
+    }),
     replay: (from) => {
       const kept = feed.filter((f) => f.seq > from).map((f) => f.event);
       const open: SessionEvent[] = [];
@@ -1286,7 +1343,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       }
       return [...kept, ...open];
     },
-    send: (text, host, shown) => {
+    send: (text, host, shown, files) => {
       if (host) {
         // The host's turn (decision V13): only into an idle session, never queued behind a person's message
         // nor steered into a turn that runs; the host asks again at its next look.
@@ -1294,20 +1351,26 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
         beginTurn(text, "wake");
         return Buffer.byteLength(text);
       }
-      const queued = shown === undefined ? { text } : { text, shown };
-      if (inTurn === undefined && started && !over) beginTurn(text, "person", shown);
-      else if (
+      const kept = files !== undefined && files.length > 0 ? files : undefined;
+      const queued = {
+        text,
+        ...(shown === undefined ? {} : { shown }),
+        ...(kept === undefined ? {} : { files: kept }),
+      };
+      if (inTurn === undefined && started && !over) {
+        beginTurn(text, "person", shown, undefined, kept);
+      } else if (
         inTurn !== undefined &&
         !over &&
         adapter.capabilities.steer &&
         engine?.steer !== undefined
       ) {
         // The engine takes it into the turn that runs; one it did not take waits for the turn's end.
-        engine.steer(text).then(
+        engine.steer(text, kept === undefined ? undefined : engineFiles(kept)).then(
           (taken) => {
-            if (taken && !over) personSaid(shown ?? text);
+            if (taken && !over) personSaid(shown ?? text, kept);
             if (taken || over) return;
-            if (inTurn === undefined && started) beginTurn(text, "person", shown);
+            if (inTurn === undefined && started) beginTurn(text, "person", shown, undefined, kept);
             else queue.push(queued);
           },
           () => {
@@ -1315,7 +1378,8 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
           },
         );
       } else if (!over) queue.push(queued);
-      return Buffer.byteLength(text);
+      // A message of files alone has no bytes of text, and 0 would say it was not taken.
+      return kept === undefined ? Buffer.byteLength(text) : Math.max(1, Buffer.byteLength(text));
     },
     native: () => {
       if (adapter.capabilities.nativeAttach !== "live") {
@@ -1822,16 +1886,18 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
             : {}),
         });
         started = true;
-        if (sdk.prompt !== "")
+        // A first turn of files alone (a continued conversation) is a turn all the same.
+        if (sdk.prompt !== "" || (sdk.files?.length ?? 0) > 0)
           beginTurn(
             sdk.prompt,
             sdk.person_first === true ? "person" : "start",
             sdk.person_first === true ? sdk.personText : undefined,
             sdk.kodelText,
+            sdk.files,
           );
         else {
           const next = queue.shift();
-          if (next !== undefined) beginTurn(next.text, "person", next.shown);
+          if (next !== undefined) beginTurn(next.text, "person", next.shown, undefined, next.files);
         }
         watcher?.start();
         managerWatcher?.start();

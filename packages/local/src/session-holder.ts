@@ -16,6 +16,7 @@ import {
   encodeRecord,
   IDLE_STOP_LIMITS,
   MAX_SESSION_TIMEOUT_MS,
+  parseAttachments,
   type RedactRule,
   redactCutPrivateKey,
   redactText,
@@ -71,6 +72,22 @@ const holderInputSchema = z.object({
       personText: z.string().optional(),
       /** Kodel's words that come first in the prompt (notes of a manager's cards): shown as kodel's. */
       kodelText: z.string().optional(),
+      /** The person's files of the first turn: an original out of the node's store is no file of a message. */
+      files: z
+        .array(z.unknown())
+        .optional()
+        .transform((value, ctx) => {
+          if (value === undefined) return undefined;
+          const files = parseAttachments(value);
+          if (files === undefined) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              message: "not a list of a message's files",
+            });
+            return z.NEVER;
+          }
+          return files;
+        }),
       session: z.string().regex(AGENT_SESSION_PATTERN).optional(),
       resume: z.string().regex(AGENT_SESSION_PATTERN).optional(),
       wake: z

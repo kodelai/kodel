@@ -149,6 +149,70 @@ export function sniffImage(bytes: Uint8Array): AttachmentImageType | undefined {
   return undefined;
 }
 
+/**
+ * The width and height an image's header gives, or `undefined` when the type is none we read or the header is cut
+ * short. Only the header is read: it is what an engine's limit on a picture's sides is judged by.
+ */
+export function imageSize(bytes: Uint8Array): { width: number; height: number } | undefined {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const type = sniffImage(bytes);
+  if (type === "png") {
+    if (bytes.length < 24) return undefined;
+    return { width: view.getUint32(16), height: view.getUint32(20) };
+  }
+  if (type === "gif") {
+    if (bytes.length < 10) return undefined;
+    return { width: view.getUint16(6, true), height: view.getUint16(8, true) };
+  }
+  if (type === "webp") {
+    if (bytes.length < 30) return undefined;
+    const kind = String.fromCharCode(
+      bytes[12] ?? 0,
+      bytes[13] ?? 0,
+      bytes[14] ?? 0,
+      bytes[15] ?? 0,
+    );
+    if (kind === "VP8X") {
+      const at = (i: number) =>
+        (bytes[i] ?? 0) | ((bytes[i + 1] ?? 0) << 8) | ((bytes[i + 2] ?? 0) << 16);
+      return { width: at(24) + 1, height: at(27) + 1 };
+    }
+    if (kind === "VP8L") {
+      const bits = view.getUint32(21, true);
+      return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
+    }
+    if (kind === "VP8 ") {
+      return {
+        width: view.getUint16(26, true) & 0x3fff,
+        height: view.getUint16(28, true) & 0x3fff,
+      };
+    }
+    return undefined;
+  }
+  if (type === "jpeg") {
+    let at = 2;
+    while (at + 9 < bytes.length) {
+      if (bytes[at] !== 0xff) return undefined;
+      const marker = bytes[at + 1] ?? 0;
+      if (marker === 0xff) {
+        at += 1;
+        continue;
+      }
+      // Start of frame (not the table markers 0xc4, 0xc8 and 0xcc between them).
+      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+        return { width: view.getUint16(at + 7), height: view.getUint16(at + 5) };
+      }
+      if (marker === 0xd8 || (marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) {
+        at += 2;
+        continue;
+      }
+      at += 2 + view.getUint16(at + 2);
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
 /** The text of some bytes, if they are valid UTF-8 without a NUL; `undefined` otherwise. */
 export function decodeText(bytes: Uint8Array): string | undefined {
   if (bytes.includes(0)) return undefined;

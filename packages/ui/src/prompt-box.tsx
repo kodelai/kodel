@@ -38,6 +38,12 @@ export function PromptBox(props: {
   tools?: ComponentChildren;
   /** What the message goes with, at the left of the bar under the field: a manager's engine, model and effort. */
   options?: ComponentChildren;
+  /** First on the bar under the field, before `options`: the button that attaches files. */
+  lead?: ComponentChildren;
+  /** A paste into the field (files from the clipboard). */
+  onPaste?: (event: ClipboardEvent) => void;
+  /** The send button's tooltip when it is not the keys (why it cannot send now). */
+  sendTitle?: string;
   /** Whose field this is, when the box is reused for another one (a manager, a worker): a dictation ends with it. */
   scope?: string;
 }) {
@@ -85,6 +91,7 @@ export function PromptBox(props: {
         {...PLAIN_TEXT}
         onInput={(e) => props.onInput((e.target as HTMLTextAreaElement).value)}
         onKeyDown={sendOnEnter(send)}
+        {...(props.onPaste === undefined ? {} : { onPaste: props.onPaste })}
       />
       <div class="ws-cbar">
         {recording ? (
@@ -104,6 +111,7 @@ export function PromptBox(props: {
           </>
         ) : (
           <>
+            {props.lead}
             {props.options}
             {props.hint === undefined ? (
               <span class="ws-sp" />
@@ -127,7 +135,7 @@ export function PromptBox(props: {
           id={props.sendId}
           class="ws-send"
           aria-label={recording ? "Send now" : (props.sendLabel ?? "Send")}
-          title={recording ? "Stop dictation and send" : SEND_KEYS}
+          title={recording ? "Stop dictation and send" : (props.sendTitle ?? SEND_KEYS)}
           disabled={dictation.working || (!props.canSend && !recording)}
           onClick={send}
         >

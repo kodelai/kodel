@@ -40,6 +40,7 @@ import {
   STREAM_ROUTES,
   TUNNEL_ROUTES,
   UPGRADE_ROUTES,
+  UPLOAD_ROUTES,
 } from "./scope";
 import type { McpToken, TokenStore } from "./tokens";
 import { acceptWebSocket, refuseUpgrade, type WsConnection, websocketKey } from "./websocket";
@@ -79,6 +80,12 @@ export interface WebServerOptions {
    * cannot know its names (it listens on an outside address with no `--url`).
    */
   hostAllowed?: (host: string | undefined) => boolean;
+  /** How long a JSON body may take to arrive (60 s unless a test says less). */
+  bodyMs?: number;
+  /** How long an upload may stand still (30 s unless a test says less). */
+  uploadIdleMs?: number;
+  /** How long an upload may take whole (10 minutes unless a test says less). */
+  uploadTotalMs?: number;
 }
 
 export interface WebServer {
@@ -104,10 +111,42 @@ function headersOf(req: IncomingMessage): WebRequest["headers"] {
   return out;
 }
 
-function readBody(req: IncomingMessage): Promise<string | undefined> {
+/** How long a JSON request may take to arrive; the server's own limit is wider, for the upload of a file. */
+const BODY_MS = 60_000;
+/** The most an upload may take whole, and the longest it may stand still. */
+const UPLOAD_TOTAL_MS = 10 * 60_000;
+const UPLOAD_IDLE_MS = 30_000;
+
+/**
+ * The bytes of a request as a stream, read only when something asks for them: the handler decides who may send
+ * before the first one is read. A client that sends nothing for `idleMs` ends the stream with an error; only the wait
+ * for the network counts, never the time the reader takes to keep a chunk. Leaving the loop early (a refusal) does not
+ * destroy the request, so the answer can still reach the client before the connection ends.
+ */
+async function* bodyChunks(req: IncomingMessage, idleMs: number): AsyncGenerator<Uint8Array> {
+  const chunks = req.iterator({ destroyOnReturn: false });
+  for (;;) {
+    const timer = setTimeout(() => req.destroy(new Error("the upload stood still")), idleMs);
+    let next: IteratorResult<unknown>;
+    try {
+      next = await chunks.next();
+    } finally {
+      clearTimeout(timer);
+    }
+    if (next.done === true) return;
+    yield next.value as Uint8Array;
+  }
+}
+
+function readBody(req: IncomingMessage, limitMs: number): Promise<string | undefined> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
+    const timer = setTimeout(() => {
+      reject(new Error("too slow"));
+      req.destroy();
+    }, limitMs);
+    req.once("close", () => clearTimeout(timer));
     req.on("data", (chunk: Buffer) => {
       size += chunk.length;
       if (size > MAX_BODY) {
@@ -175,6 +214,8 @@ export function startWebServer(options: WebServerOptions): WebServer {
   const { handler, source } = options;
   const pollMs = options.pollMs ?? 2_000;
   const keepAliveMs = options.keepAliveMs ?? 25_000;
+  const bodyMs = options.bodyMs ?? BODY_MS;
+  const uploadIdleMs = options.uploadIdleMs ?? UPLOAD_IDLE_MS;
   /** Each open stream of the node's events, with the headers that opened it and whether it came by the socket: the device is checked again at every tick. */
   const streams = new Map<ServerResponse, { headers: WebRequest["headers"]; local: boolean }>();
   /**
@@ -718,9 +759,37 @@ export function startWebServer(options: WebServerOptions): WebServer {
       }
       inflight.add(res);
       res.once("close", () => inflight.delete(res));
+      if (match.found && UPLOAD_ROUTES.has(match.key)) {
+        // A file: the handler asks who may send before it reads a byte, and reads the rest as a stream.
+        const ended = new AbortController();
+        req.once("close", () => {
+          if (!req.complete) ended.abort();
+        });
+        const declared = Number(req.headers["content-length"]);
+        const answer = await handler.upload(
+          requestOf(req, url, local),
+          bodyChunks(req, uploadIdleMs),
+          {
+            ...(Number.isFinite(declared) ? { declared } : {}),
+            signal: ended.signal,
+          },
+        );
+        if (res.writableEnded || res.destroyed) return;
+        // An answer before the body was read (refused, too large): the connection ends with it.
+        const unread = !req.complete;
+        res.writeHead(
+          answer.status,
+          unread ? { ...answer.headers, connection: "close" } : answer.headers,
+        );
+        res.end(answer.body, () => {
+          if (unread) req.destroy();
+        });
+        return;
+      }
       let body: string | undefined;
       try {
-        body = req.method === "GET" || req.method === "HEAD" ? undefined : await readBody(req);
+        body =
+          req.method === "GET" || req.method === "HEAD" ? undefined : await readBody(req, bodyMs);
       } catch {
         if (!res.headersSent) res.writeHead(413).end();
         return;
@@ -975,7 +1044,8 @@ export function startWebServer(options: WebServerOptions): WebServer {
       socket.once("close", () => sockets.delete(socket));
     });
     one.headersTimeout = 20_000;
-    one.requestTimeout = 60_000;
+    // Wide, for the upload of a file; a request with a JSON body has its own, shorter, limit (`readBody`).
+    one.requestTimeout = options.uploadTotalMs ?? UPLOAD_TOTAL_MS;
     return one;
   };
   const server = made(false);

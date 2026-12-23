@@ -19,6 +19,7 @@ import {
   type ScreenOut,
   type SdkCapabilities,
   type SessionAdapter,
+  type SessionAttachment,
   SessionError,
   type SessionEvent,
   type SessionEventOf,
@@ -112,7 +113,11 @@ export interface WebAgent {
     opts: { from?: AgentCursor; native: boolean },
   ): Promise<AgentStream | undefined>;
   agentInterrupt(runId: string): Promise<AgentAct>;
-  agentSend(runId: string, text: string): Promise<AgentAct>;
+  agentSend(
+    runId: string,
+    text: string,
+    opts?: { attachments?: SessionAttachment[] },
+  ): Promise<AgentAct>;
   /** The screen of a plugin's sidecar in the agent's live session; nothing for a session that is not running. */
   agentScreen(key: string, plugin: string): Promise<ScreenLink | undefined>;
 }
@@ -276,12 +281,16 @@ export function agentOver(
         await link.adapter.interrupt(id);
       }),
 
-    agentSend: (runId, text) =>
+    agentSend: (runId, text, opts) =>
       act(runId, async (id) => {
         if (link.adapter.send === undefined) {
           throw new SessionError("NOT_RUNNING", "this build cannot send to the agent");
         }
-        await link.adapter.send(id, text);
+        await link.adapter.send(
+          id,
+          text,
+          opts?.attachments === undefined ? undefined : { attachments: opts.attachments },
+        );
       }),
   };
 }

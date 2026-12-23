@@ -36,6 +36,8 @@ pub const BAD_NODE_SOCKET: &str = "BAD_NODE_SOCKET";
 pub const NODE_UNREACHABLE: &str = "NODE_UNREACHABLE";
 /// The node did not answer in time.
 pub const NODE_TIMEOUT: &str = "NODE_TIMEOUT";
+/// The window cancelled the call (`node_fetch_cancel`) before the node answered.
+pub const NODE_CANCELLED: &str = "NODE_CANCELLED";
 /// The node's answer was not HTTP, broke off, or was too large.
 pub const NODE_BAD_ANSWER: &str = "NODE_BAD_ANSWER";
 /// The window asked for a path or a method the allow-list does not hold (`src/node/routes.rs`).
@@ -77,6 +79,10 @@ pub const DECLINED: &str = "DECLINED";
 pub const PICK_INVALID: &str = "PICK_INVALID";
 /// The system's folder chooser could not be shown, or gave no usable path.
 pub const PICK_FAILED: &str = "PICK_FAILED";
+/// A file to save is not one: a bad name, or bytes that are not base64 or too many.
+pub const SAVE_INVALID: &str = "SAVE_INVALID";
+/// The Save dialog failed, or the file could not be written where the person chose.
+pub const SAVE_FAILED: &str = "SAVE_FAILED";
 /// `open_external` was given an address it does not open (not `https:` or `http:`, no host, credentials in it).
 pub const OPEN_INVALID: &str = "OPEN_INVALID";
 /// The system could not open the address in a browser.

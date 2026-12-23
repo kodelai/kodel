@@ -753,6 +753,21 @@ export interface AgentView {
    * no longer runs, and one whose record names no build.
    */
   outdated?: string;
+  /**
+   * The chat takes files with a message (the engine reads them and this node keeps them): said by the node from the
+   * session's record, so a sleeping session has it too. Absent: it does not.
+   */
+  attachments?: boolean;
+}
+
+/** A file a person attached to a message, as the node keeps it until the message is sent. */
+export interface ChatFileView {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  kind: "image" | "file";
+  created_at?: number;
 }
 
 // A session a person started by hand, with no run (the web UI's Worker mode).
@@ -840,6 +855,9 @@ export interface StartWorkerBody {
   flow?: number;
   /** Makes a repeat of the request return the same session. */
   request_id?: string;
+  /** The draft the first message's files were uploaded to (`draftAttach`), and their ids. */
+  draft?: string;
+  attachments?: string[];
 }
 
 /** The session, or the confirmation the person must give first (the settings that would be used, against the commit). */

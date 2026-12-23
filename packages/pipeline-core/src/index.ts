@@ -10,6 +10,7 @@ export * from "./backend";
 export * from "./canonical";
 export * from "./cards";
 export * from "./changes";
+export * from "./chat-files";
 export * from "./checks";
 export * from "./code";
 export * from "./code-checks";
