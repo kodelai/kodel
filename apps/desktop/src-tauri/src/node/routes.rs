@@ -342,6 +342,10 @@ pub const ROUTES: &[Route] = &[
     json("GET", "/v1/managers/{manager}/attachments"),
     json("DELETE", "/v1/managers/{manager}/attachments/{att}"),
     json("GET", "/v1/managers/{manager}/attachments/{att}/content"),
+    // The files of a new session's first message, by the draft the window made (docs/attachments.md).
+    json("POST", "/v1/drafts/{draft}/attachments"),
+    json("GET", "/v1/drafts/{draft}/attachments"),
+    json("DELETE", "/v1/drafts/{draft}/attachments/{att}"),
     json("POST", "/v1/managers/{manager}/interrupt"),
     json("POST", "/v1/managers/{manager}/options"),
     json("GET", "/v1/node/manager"),
@@ -378,6 +382,7 @@ pub enum Refusal {
 pub const UPLOADS: &[&str] = &[
     "POST /v1/projects/{id}/workers/{wid}/attachments",
     "POST /v1/managers/{manager}/attachments",
+    "POST /v1/drafts/{draft}/attachments",
 ];
 
 /// Whether `method target` is an upload of a file to a chat.

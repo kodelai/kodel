@@ -236,6 +236,15 @@ goes only when every chip is ready.
   there. When the message is sent the node puts a copy in the agent's working folder, `.kodel/chat-files/<owner>/<id>/<name>`,
   which has a `.gitignore` of its own (`*`): `git status`, the gate and the snapshot do not see it. For a manager the
   folder is its own folder (`manager-home`), under the conversation's name.
+- **The first message.** The field that starts a session (New session, a manager or a worker) takes files too. A
+  session that is not started has no files of its own yet, so the window makes a draft id (32 hex digits) and uploads
+  to `POST /v1/drafts/{draft}/attachments`; the node keeps them in `<state base>/chat-files/.drafts/<draft>/` under
+  the same limits. `POST /v1/managers` and `POST /v1/projects/<project>/workers` take `draft` and `attachments`: the
+  node copies the files for the agent and its holder gives them to the engine with the first turn, read from the
+  draft's originals. Once the session runs, each file is linked under the session (a copy where the file system links
+  nothing), so its feed shows, opens and saves them as its own. A draft is never taken for a project by a sweep; it
+  goes with the files that wait, an hour after them, or a week after they were sent. A worker's copies sit under the
+  draft's id in `.kodel/chat-files/`; later messages use the session's.
 - **What the agent gets.** Every file is read from the node's original, never from the copy the agent could have
   swapped, and what it is comes from its bytes, never its name (`packages/cli/src/engine-files.ts`):
 
@@ -278,7 +287,7 @@ goes only when every chip is ready.
   by the sweep alone, and the copies in the manager's own folder go with it once they are a week old. Every removal
   of a copy checks, right before it, that the folders are the same ones (device and inode) the node made.
 - **What the holder reads.** The frame of a message names an original only as `<state>/chat-files/<owner>/<id>.bin`
-  (no `..`), and the holder gives it to the engine as an image only when the bytes are of the type the frame says.
+  or a draft's, `<state>/chat-files/.drafts/<draft>/<id>.bin` (no `..`), and the holder gives it to the engine as an image only when the bytes are of the type the frame says.
 - **The desktop app.** The window reaches these routes through Rust like every other (`docs/desktop.md`): a file
   goes as bytes in base64 over the IPC, on the two upload routes only (20 MB, five minutes at most), and a file of a
   chat comes back the same way. The app leaves a drop to the page (`dragDropEnabled: false`), so paste, drop and `+` work

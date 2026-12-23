@@ -179,6 +179,39 @@ describe("the files of a chat, shown or saved", () => {
   });
 });
 
+describe("the first message of a session not started yet", () => {
+  const draft: ChatFileOwner = { kind: "draft", draft: "d".repeat(32) };
+  test("draft_files_are_shared_with_the_session_they_start", async () => {
+    const made = await store.upload(draft, "shot.png", chunks(PNG));
+    expect((await store.list(draft)).map((f) => f.id)).toEqual([made.id]);
+    // the holder reads the draft's original; the session's own is the same file under its name
+    const pending = await store.resolve(draft, [made.id]);
+    expect(pending[0]?.source).toBe(
+      join(dir, "state", ".drafts", "d".repeat(32), `${made.id}.bin`),
+    );
+    await store.markSent(draft, [made.id]);
+    const session: ChatFileOwner = { kind: "manager", conversation: "a_0000000001_0000" };
+    await store.share(draft, session, [made.id]);
+    expect((await store.content(session, made.id))?.bytes).toEqual(PNG);
+    expect(existsSync(pending[0]?.source ?? "")).toBe(true);
+    // an id the draft does not hold is refused before anything is made
+    expect(await code(store.share(draft, session, ["e".repeat(32)]))).toBe("not_found");
+  });
+
+  test("draft_is_a_hex_id_and_goes_with_the_sweep", async () => {
+    expect(await code(store.upload({ kind: "draft", draft: "../x" }, "a.txt", chunks(PNG)))).toBe(
+      "not_found",
+    );
+    const waiting = await store.upload(draft, "a.txt", chunks(Buffer.from("hi")));
+    // a folder of drafts is never taken for a project's: a sweep that knows no session keeps it
+    await store.sweep(() => false);
+    expect((await store.list(draft)).map((f) => f.id)).toEqual([waiting.id]);
+    clock += CHAT_FILE_PENDING_TTL_MS + 1;
+    await store.sweep(() => false);
+    expect(existsSync(join(dir, "state", ".drafts", "d".repeat(32)))).toBe(false);
+  });
+});
+
 describe("what goes with a session or a project", () => {
   test("session_removal_deletes_attachments", async () => {
     const other: ChatFileOwner = { kind: "worker", project: "p1", wid: "kw-2" };

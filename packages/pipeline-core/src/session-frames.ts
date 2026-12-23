@@ -374,9 +374,12 @@ export const parseSend = (payload: Uint8Array): SendMessage | undefined => {
   };
 };
 
-/** An original of the node's store: `<state>/chat-files/<project>/<session>/<id>.bin`, or `…/managers/<conversation>/…`. */
+/**
+ * An original of the node's store: `<state>/chat-files/<project>/<session>/<id>.bin`, `…/managers/<conversation>/…`,
+ * or the first message's of a session not started yet, `…/.drafts/<draft>/…`.
+ */
 const CHAT_FILE_SOURCE =
-  /^\/(?:[^/\0]+\/)*chat-files\/[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*\/[0-9a-f]{32}\.bin$/;
+  /^\/(?:[^/\0]+\/)*chat-files\/(?:[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*|\.drafts\/[0-9a-f]{32})\/[0-9a-f]{32}\.bin$/;
 
 /** `undefined` for a list that is not attachments of a message: a path that leaves its folder is one of those. */
 export const parseAttachments = (value: unknown): SessionAttachment[] | undefined => {

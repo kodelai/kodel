@@ -262,7 +262,7 @@ export function Conversation<V extends ConversationView>(props: {
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: a drop target for files; the + button is the keyboard way
     <div
-      class={`ws-view ws-home ws-mgr ws-conv-${kind}${dropping ? " ws-drop" : ""}`}
+      class={`ws-view ws-home ws-mgr ws-conv-${kind}${dropping ? " ws-filedrop" : ""}`}
       id={pre}
       data-session={id}
       onDragOver={(e) => {

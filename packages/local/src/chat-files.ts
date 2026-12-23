@@ -10,7 +10,9 @@
 import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import {
+  copyFile,
   type FileHandle,
+  link,
   lstat,
   mkdir,
   open,
@@ -44,7 +46,14 @@ import { realPath } from "./real-path";
 /** Whose files these are: a worker session of a project, or a conversation with a manager. */
 export type ChatFileOwner =
   | { kind: "worker"; project: string; wid: string }
-  | { kind: "manager"; conversation: string };
+  | { kind: "manager"; conversation: string }
+  /** The first message of a session that is not started yet: a random id the window made (`DRAFT_ID`). */
+  | { kind: "draft"; draft: string };
+
+/** A draft's id: 32 hex digits, made by the window for the composer of a new session. */
+export const DRAFT_ID = /^[0-9a-f]{32}$/;
+/** The folder of the drafts: a name no project id can have, so a sweep never takes it for one. */
+const DRAFTS = ".drafts";
 
 export type ChatFileCode =
   | "too_large"
@@ -80,12 +89,23 @@ const part = (value: string): string => {
 
 /** The folder of an owner's name inside the agent's folder for copies, and in the node's. */
 export const ownerFolder = (owner: ChatFileOwner): string =>
-  owner.kind === "worker" ? part(owner.wid) : part(owner.conversation);
+  owner.kind === "worker"
+    ? part(owner.wid)
+    : owner.kind === "manager"
+      ? part(owner.conversation)
+      : draftPart(owner.draft);
+
+const draftPart = (draft: string): string => {
+  if (!DRAFT_ID.test(draft)) throw new ChatFileError("not_found", "there is no such draft");
+  return draft;
+};
 
 const ownerDir = (root: string, owner: ChatFileOwner): string =>
   owner.kind === "worker"
     ? join(root, part(owner.project), part(owner.wid))
-    : join(root, "managers", part(owner.conversation));
+    : owner.kind === "manager"
+      ? join(root, "managers", part(owner.conversation))
+      : join(root, DRAFTS, draftPart(owner.draft));
 
 export interface PendingFile {
   descriptor: ChatFileDescriptor;
@@ -269,6 +289,35 @@ export class ChatFileStore {
     }
   }
 
+  /**
+   * The files of a draft, given to the session its message started (`from` the draft, `to` the new session): each
+   * file is linked under the new owner with its record, so the window shows and saves it there, while the draft's own
+   * stays where the session's holder reads it and goes with the draft's sweep. A file system that links nothing gets
+   * a copy. Refused, before anything is made, when one of them is not the draft's.
+   */
+  async share(from: ChatFileOwner, to: ChatFileOwner, ids: readonly string[]): Promise<void> {
+    const source = ownerDir(this.root, from);
+    const target = ownerDir(this.root, to);
+    const found: ChatFileDescriptor[] = [];
+    for (const id of ids) {
+      const descriptor = ID.test(id) ? await this.read(source, id) : undefined;
+      if (descriptor === undefined) {
+        throw new ChatFileError("not_found", "an attached file is gone");
+      }
+      found.push(descriptor);
+    }
+    await mkdir(target, { recursive: true, mode: 0o700 });
+    for (const descriptor of found) {
+      const bin = `${descriptor.id}.bin`;
+      await rm(join(target, bin), { force: true });
+      await link(join(source, bin), join(target, bin)).catch(() =>
+        copyFile(join(source, bin), join(target, bin)),
+      );
+      // the bytes first: a record never names a file that is not beside it
+      await this.writeDescriptor(target, descriptor);
+    }
+  }
+
   /** Everything of an owner: its session or conversation is gone. */
   async removeOwner(owner: ChatFileOwner): Promise<void> {
     await rm(ownerDir(this.root, owner), { recursive: true, force: true });
@@ -294,6 +343,13 @@ export class ChatFileStore {
    */
   async sweep(alive?: (owner: ChatFileOwner) => boolean | Promise<boolean>): Promise<void> {
     const projects = await readdir(this.root).catch(() => [] as string[]);
+    // a draft lives an hour, as a file that waits does: nothing else keeps it
+    for (const draft of await readdir(join(this.root, DRAFTS)).catch(() => [] as string[])) {
+      if (!DRAFT_ID.test(draft)) continue;
+      const dir = join(this.root, DRAFTS, draft);
+      await this.expire(dir);
+      await rmdir(dir).catch(() => undefined);
+    }
     for (const first of projects) {
       const base = join(this.root, first);
       const owners = await readdir(base).catch(() => [] as string[]);

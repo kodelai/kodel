@@ -71,6 +71,11 @@ export interface StartWorkerInput {
   parent?: string;
   /** Who started it; a person at the page when absent. */
   startedBy?: Started;
+  /**
+   * Files of the first message, uploaded to a draft the window made (`docs/attachments.md`, "The first message"): they
+   * go to the engine with the first turn and are the session's own after it.
+   */
+  files?: { project: string; draft: string; ids: string[] };
 }
 
 /**
@@ -627,7 +632,18 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
         branch: workdir.branch,
         shared: workdir.shared,
       };
+      const draft =
+        input.files === undefined || input.files.ids.length === 0
+          ? undefined
+          : ({ kind: "draft", draft: input.files.draft } as const);
+      let prepared: Awaited<ReturnType<typeof prepareFiles>> | undefined;
       try {
+        if (draft !== undefined && input.files !== undefined) {
+          if (!ATTACHMENT_ENGINES.has(checked.engine)) {
+            throw new Error(`${checked.engine} takes no attached files yet`);
+          }
+          prepared = await prepareFiles(chatStore(), draft, workdir.path, input.files.ids);
+        }
         await deps.startSession({
           wid,
           workdir: workdir.path,
@@ -635,10 +651,12 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
           engine: checked.engine,
           settings: checked.settings,
           worker,
+          ...(prepared === undefined ? {} : { files: prepared.attachments }),
           ...(input.parent === undefined ? {} : { parent: input.parent }),
           ...(input.startedBy === undefined ? {} : { startedBy: input.startedBy }),
         });
       } catch (error) {
+        await prepared?.undo();
         let note = "";
         if (workdir.created) {
           // Taken away only while the record of the session is not there: a record is what points at the folder.
@@ -656,6 +674,13 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
           code: "refused",
           message: `${plain(deps.redact(messageOf(error)))}${note}`,
         };
+      }
+      if (prepared !== undefined && draft !== undefined && input.files !== undefined) {
+        await prepared.done().catch(() => undefined);
+        // the session shows and saves its first files as its own; the holder reads the draft's
+        await chatStore()
+          .share(draft, { kind: "worker", project: input.files.project, wid }, input.files.ids)
+          .catch(() => undefined);
       }
       const view = await get(wid);
       if (view === undefined) {

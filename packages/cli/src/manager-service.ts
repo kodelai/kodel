@@ -7,7 +7,12 @@
  * Nothing here decides anything for the person: a manager acts only through its own tools and the rights of the
  * project (`manager-node-server.ts`). The text of a person is the only thing that starts or continues a conversation.
  */
-import type { ChatFileStore, StartOptions } from "@kodel-ai/local";
+import {
+  type ChatFileOwner,
+  type ChatFileStore,
+  DRAFT_ID,
+  type StartOptions,
+} from "@kodel-ai/local";
 import {
   type CardNote,
   cardNamesProposal,
@@ -263,6 +268,8 @@ export interface ManagerService {
     engine?: string;
     model?: string;
     effort?: Effort;
+    /** Files of the first message, uploaded to a draft (`drafts`): its id and theirs. */
+    draft?: { id: string; attachments: string[] };
   }): Promise<ManagerViewData>;
   /** `attachments`: ids of files uploaded for this conversation; the text may then be empty. */
   send(
@@ -271,6 +278,11 @@ export interface ManagerService {
   ): Promise<void>;
   /** The files this conversation's chat takes: upload, list, remove. */
   attach: ChatAttach;
+  /**
+   * The files of the first message of a session not started yet, by the draft's id (`docs/attachments.md`, "The first
+   * message"): upload, list, remove. A manager's start and a worker's take them by that id.
+   */
+  drafts: ChatAttach;
   /**
    * The model of the conversation from its next turn on: told to its session when one runs, else kept for the session
    * that continues it. `bad_request` for a name that is not a model's, `not_supported` for an engine that cannot.
@@ -1075,15 +1087,36 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
         const problem = effortProblem(engine, model, effort);
         if (problem !== undefined) throw new ManagerError("bad_request", problem);
       }
+      const draft = input.draft;
+      let prepared: PreparedFiles | undefined;
+      const draftOwner: ChatFileOwner | undefined =
+        draft === undefined || draft.attachments.length === 0
+          ? undefined
+          : { kind: "draft", draft: draft.id };
+      if (draft !== undefined && draftOwner !== undefined) {
+        if (!ATTACHMENT_ENGINES.has(engine.name) || deps.chatFiles === undefined) {
+          throw new ManagerError("bad_request", `${engine.name} takes no files here`);
+        }
+        try {
+          prepared = await prepareFiles(deps.chatFiles, draftOwner, deps.home, draft.attachments);
+        } catch (error) {
+          throw new ManagerError(
+            "bad_request",
+            error instanceof Error ? deps.redact(error.message) : String(error),
+          );
+        }
+      }
       let started: StartResult;
       try {
         started = await launch({
           engine,
           text,
+          ...(prepared === undefined ? {} : { files: prepared.attachments }),
           ...(model === undefined ? {} : { model }),
           ...(effort === undefined ? {} : { effort }),
         });
       } catch (error) {
+        await prepared?.undo();
         if (error instanceof SessionError) {
           throw new ManagerError(
             "no_manager_engine",
@@ -1097,8 +1130,23 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
           `${engine.name} could not start: ${error instanceof Error ? deps.redact(error.message) : String(error)}`,
         );
       }
+      if (prepared !== undefined && draft !== undefined && draftOwner !== undefined) {
+        await prepared.done().catch(() => undefined);
+        // the conversation shows and saves its first files as its own; the holder reads the draft's
+        await (deps.chatFiles as ChatFileStore)
+          .share(draftOwner, { kind: "manager", conversation: started.id }, draft.attachments)
+          .catch(() => undefined);
+      }
       return viewOf(await chainOf(started.id));
     },
+
+    drafts: chatAttach(
+      () => deps.chatFiles,
+      async (id) =>
+        DRAFT_ID.test(id)
+          ? ({ ok: true, owner: { kind: "draft", draft: id } } as const)
+          : ({ ok: false, code: "not_found", reason: "there is no such draft" } as const),
+    ),
 
     attach: chatAttach(
       () => deps.chatFiles,

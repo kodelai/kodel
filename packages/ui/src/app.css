@@ -3155,7 +3155,8 @@ body:has(.ws) {
 .ws-plus-menu button:hover {
   background: var(--ws-sunk);
 }
-.ws-drop {
+/* A view or a composer a file is dragged over (not .ws-drop: that is the board's drop zones). */
+.ws-filedrop {
   outline: 2px dashed var(--ws-muted);
   outline-offset: -6px;
 }

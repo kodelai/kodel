@@ -61,6 +61,10 @@ export const SCOPE = [
   { method: "POST", path: "/v1/managers/{manager}/attachments", auth: "device" },
   { method: "DELETE", path: "/v1/managers/{manager}/attachments/{att}", auth: "device" },
   { method: "GET", path: "/v1/managers/{manager}/attachments/{att}/content", auth: "device" },
+  // The files of the first message of a session not started yet, by the draft's id the window made.
+  { method: "GET", path: "/v1/drafts/{draft}/attachments", auth: "device" },
+  { method: "POST", path: "/v1/drafts/{draft}/attachments", auth: "device" },
+  { method: "DELETE", path: "/v1/drafts/{draft}/attachments/{att}", auth: "device" },
   { method: "POST", path: "/v1/managers/{manager}/interrupt", auth: "device" },
   { method: "POST", path: "/v1/managers/{manager}/options", auth: "device" },
   { method: "GET", path: "/v1/node/manager", auth: "device" },
@@ -528,6 +532,7 @@ export const QUEUE_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
 export const UPLOAD_ROUTES: ReadonlySet<RouteKey> = new Set([
   `POST ${W}/attachments`,
   "POST /v1/managers/{manager}/attachments",
+  "POST /v1/drafts/{draft}/attachments",
 ]);
 export const isMcpRoute = (key: RouteKey): boolean => key.endsWith(" /v1/node/mcp");
 /** The routes of the node's MCP access: answered by `web/mcp-access.ts`. */

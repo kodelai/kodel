@@ -907,18 +907,25 @@ const managerRefs = z
   .array(z.object({ project: z.string().min(1).max(100), task: z.string().min(1).max(100) }))
   .max(20)
   .optional();
+/** The ids of files uploaded for a message (`docs/attachments.md`): at most five, each an id the node made. */
+const attachmentIds = z
+  .array(z.string().regex(/^[0-9a-f]{32}$/))
+  .max(5)
+  .optional();
+/** The id of a draft the window made for the first message of a new session, and the files uploaded to it. */
+const draftId = z
+  .string()
+  .regex(/^[0-9a-f]{32}$/)
+  .optional();
 const managerStartBody = z.object({
   text: z.string().max(AGENT_TEXT_LIMIT * 4),
   refs: managerRefs,
   engine: z.string().min(1).max(100).optional(),
   model: z.string().min(1).max(128).optional(),
   effort: effortSchema.optional(),
+  draft: draftId,
+  attachments: attachmentIds,
 });
-/** The ids of files uploaded for a message (`docs/attachments.md`): at most five, each an id the node made. */
-const attachmentIds = z
-  .array(z.string().regex(/^[0-9a-f]{32}$/))
-  .max(5)
-  .optional();
 const managerSendBody = z.object({
   text: z.string().max(AGENT_TEXT_LIMIT * 4),
   refs: managerRefs,
@@ -934,6 +941,8 @@ const startWorkerBody = z.object({
   branch: z.enum(["same", "own"]).optional(),
   flow: z.number().int().min(1).optional(),
   request_id: z.string().min(1).max(64).optional(),
+  draft: draftId,
+  attachments: attachmentIds,
 });
 /** The text goes to the engine as the person wrote it; the stream shows it only through the holder's release. */
 const agentSendBody = z.object({ text: z.string().max(AGENT_TEXT_LIMIT) });
@@ -1679,15 +1688,31 @@ function projectRoutes(
       );
     }
     if (body.text.trim() === "") return fail(400, "bad_request", "The message is empty.");
+    const ids = body.attachments ?? [];
+    if (ids.length > 0 && body.draft === undefined) {
+      return fail(400, "bad_request", "Files of a first message come with their draft.");
+    }
     const input = {
       text: body.text,
       ...(body.task === undefined ? {} : { task: body.task }),
       ...(body.engine === undefined ? {} : { engine: body.engine }),
       branch: body.branch ?? ("own" as const),
+      ...(body.draft === undefined || ids.length === 0
+        ? {}
+        : { files: { project: id, draft: body.draft, ids } }),
     };
     // What was asked for, without the `flow` that confirms it and the id that repeats it.
     const hash = createHash("sha256")
-      .update(JSON.stringify([input.text, input.task ?? null, input.engine ?? null, input.branch]))
+      .update(
+        JSON.stringify([
+          input.text,
+          input.task ?? null,
+          input.engine ?? null,
+          input.branch,
+          body.draft ?? null,
+          ids,
+        ]),
+      )
       .digest("hex");
     const stale = () =>
       fail(409, "flow_stale", "Nothing was asked for this start, or it is too old; look again.");
@@ -1742,7 +1767,7 @@ function projectRoutes(
       }
       // The words stay out of the log: who, which session, for which task, and how long.
       audit(
-        `device ${device.id} started the session ${result.worker.name}${input.task === undefined ? "" : ` for task ${input.task}`} (${input.text.length} characters)`,
+        `device ${device.id} started the session ${result.worker.name}${input.task === undefined ? "" : ` for task ${input.task}`} (${input.text.length} characters${ids.length === 0 ? "" : `, ${ids.length} files`})`,
       );
       return {
         response: json(200, { ok: true, worker: redactAll(result.worker, redact) }),
@@ -3737,7 +3762,12 @@ export function createHandler(options: HandlerOptions): Handler {
     device: Device,
     params: Record<string, string>,
   ): Promise<WebResponse | undefined> => {
-    if (!key.includes(" /v1/managers") && !key.endsWith(" /v1/node/manager")) return undefined;
+    if (
+      !key.includes(" /v1/managers") &&
+      !key.includes(" /v1/drafts/") &&
+      !key.endsWith(" /v1/node/manager")
+    )
+      return undefined;
     const service: ManagerService | undefined = source.managers?.();
     const id = params.manager ?? "";
     const clean = <T>(value: T): T => redactAll(value, redactText);
@@ -3765,15 +3795,22 @@ export function createHandler(options: HandlerOptions): Handler {
         case "POST /v1/managers": {
           const body = parse(managerStartBody, request.body);
           if (!body) return fail(400, "bad_request", "The request is not understood.");
+          const files = body.attachments ?? [];
+          if (files.length > 0 && body.draft === undefined) {
+            return fail(400, "bad_request", "Files of a first message come with their draft.");
+          }
           const manager = await service.start({
             text: body.text,
             ...(body.refs === undefined ? {} : { refs: body.refs }),
             ...(body.engine === undefined ? {} : { engine: body.engine }),
             ...(body.model === undefined ? {} : { model: body.model }),
             ...(body.effort === undefined ? {} : { effort: body.effort }),
+            ...(body.draft === undefined || files.length === 0
+              ? {}
+              : { draft: { id: body.draft, attachments: files } }),
           });
           options.audit(
-            `device ${device.id} started a conversation with a manager (${body.text.length} characters)`,
+            `device ${device.id} started a conversation with a manager (${body.text.length} characters${files.length === 0 ? "" : `, ${files.length} files`})`,
           );
           return json(200, { ok: true, manager: clean(manager) });
         }
@@ -3793,6 +3830,13 @@ export function createHandler(options: HandlerOptions): Handler {
           );
           return json(200, { ok: true });
         }
+        case "GET /v1/drafts/{draft}/attachments":
+          return attachAnswer(await service.drafts.list(params.draft ?? ""), redactText);
+        case "DELETE /v1/drafts/{draft}/attachments/{att}":
+          return attachAnswer(
+            await service.drafts.remove(params.draft ?? "", params.att ?? ""),
+            redactText,
+          );
         case "GET /v1/managers/{manager}/attachments":
           return attachAnswer(await service.attach.list(id), redactText);
         case "GET /v1/managers/{manager}/attachments/{att}/content":
@@ -5588,6 +5632,17 @@ export function createHandler(options: HandlerOptions): Handler {
       if (!UPLOAD_ROUTES.has(key) || !device) return fail(404, "not_found", "No such thing.");
       const name = request.headers["x-kodel-filename"] ?? "";
       const shown = (text: string) => redactText(text).slice(0, 100);
+      if (key === "POST /v1/drafts/{draft}/attachments") {
+        const service: ManagerService | undefined = source.managers?.();
+        if (service === undefined) return fail(404, "not_found", "No such thing.");
+        const done = await service.drafts.upload(params.draft ?? "", name, body, opts);
+        if (done.ok) {
+          options.audit(
+            `device ${device.id} attached a file to a new session's first message (${shown(done.attachment.name)}, ${done.attachment.size} bytes)`,
+          );
+        }
+        return attachAnswer(done, redactText);
+      }
       if (key === "POST /v1/managers/{manager}/attachments") {
         const service: ManagerService | undefined = source.managers?.();
         if (service === undefined) return fail(404, "not_found", "No such thing.");

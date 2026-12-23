@@ -1687,6 +1687,8 @@ export function createNodeClient(options: NodeClientOptions) {
       engine?: string,
       model?: string,
       effort?: Effort,
+      /** Files of the first message: the draft they were uploaded to (`draftAttach`) and their ids. */
+      files?: { draft: string; attachments: string[] },
     ) =>
       call<{ manager: ManagerView }>("POST", "/v1/managers", {
         text,
@@ -1694,7 +1696,26 @@ export function createNodeClient(options: NodeClientOptions) {
         ...(engine === undefined ? {} : { engine }),
         ...(model === undefined ? {} : { model }),
         ...(effort === undefined ? {} : { effort }),
+        ...(files === undefined || files.attachments.length === 0
+          ? {}
+          : { draft: files.draft, attachments: files.attachments }),
       }).then((r) => r.manager),
+    /**
+     * A file for the first message of a session not started yet, under a draft id the window made (32 hex digits);
+     * `startManager` and `startWorker` name the draft and the files' ids.
+     */
+    draftAttach: (draft: string, file: Blob, name: string, opts: UploadOptions = {}) =>
+      upload(`/v1/drafts/${encodeURIComponent(draft)}/attachments`, file, name, opts),
+    draftAttachments: (draft: string) =>
+      call<{ attachments: ChatFileView[] }>(
+        "GET",
+        `/v1/drafts/${encodeURIComponent(draft)}/attachments`,
+      ).then((r) => r.attachments),
+    draftAttachmentRemove: (draft: string, att: string) =>
+      call<{ ok: true }>(
+        "DELETE",
+        `/v1/drafts/${encodeURIComponent(draft)}/attachments/${encodeURIComponent(att)}`,
+      ),
     manager: (id: string) =>
       call<{ manager: ManagerView }>("GET", managerApi(id)).then((r) => r.manager),
     /** The person's settings of the node's manager conversations. */

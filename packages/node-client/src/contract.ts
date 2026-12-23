@@ -850,6 +850,9 @@ export interface StartWorkerBody {
   flow?: number;
   /** Makes a repeat of the request return the same session. */
   request_id?: string;
+  /** The draft the first message's files were uploaded to (`draftAttach`), and their ids. */
+  draft?: string;
+  attachments?: string[];
 }
 
 /** The session, or the confirmation the person must give first (the settings that would be used, against the commit). */

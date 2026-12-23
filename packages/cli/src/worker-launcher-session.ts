@@ -1071,6 +1071,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       name: workerSessionNameOf(input.wid),
       workdir: input.workdir,
       prompt: input.text,
+      ...(input.files === undefined ? {} : { files: input.files }),
       mechanism,
       settings: input.settings,
       allowed,
