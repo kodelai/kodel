@@ -14059,4 +14059,20 @@ span.ct-shot {
 }
 .pf-other .pf-by {
   margin-left: 0;
+/* The pairing link of the node's Devices section (readiness.tsx). */
+.ws-pair-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.ws-pair-link {
+  padding: 6px 10px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 7px;
+  background: var(--ws-sunk);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+  user-select: all;
 }

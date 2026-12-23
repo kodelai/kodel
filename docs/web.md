@@ -594,7 +594,8 @@ sends back), and `event: node` with the projects when they change; a page that c
 entry with its `project`. Every answer of a project goes through that project's redaction; a reason why a project
 cannot be served is the node's own words, redacted as well. No path adds or removes a device or a token: those are a
 person's commands at a terminal. A paired device may make a pairing code for another device (`POST /v1/pair/code`,
-below). A project is added, removed or set up only by the calls of "Projects of this machine" below.
+below): the node's settings, Devices, show it as a link (`<address>/#pair=<code>`, with a copy button) that a
+browser opens and the desktop app takes pasted whole, and Refresh makes a new one. A project is added, removed or set up only by the calls of "Projects of this machine" below.
 
 `/v1/projects` says for each project whether the node starts its ready tasks on its own, and why not (TASK-ZDXQ,
 `docs/daemon.md`, "Autostart and the pause"): `autostart` is `{on, setting, node_paused?, paused?, why?, queue?,

@@ -9,10 +9,12 @@
 import type { ReadinessGroup, ReadinessItem, ReadinessState } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { useClient, usePlatform } from "./context";
+import { CopyButton } from "./github-sign-in";
 import { ManagerSettingsSection } from "./manager-settings";
 import { McpAccessSection } from "./mcp-access";
 import { NodeSettingsSection } from "./node-settings";
 import { NodeUpdateSection } from "./node-update";
+import { pairLinkOf } from "./pair-link";
 import { NodePluginsSection } from "./plugin-settings";
 import {
   checkingText,
@@ -240,9 +242,10 @@ function ReadinessSection() {
   );
 }
 
-/** A one-time code for another device (TASK-PSBC): any paired device may bring in another one, for five minutes. */
+/** A one-time link for another device (TASK-PSBC): any paired device may bring in another one, for five minutes. */
 function PairDevice() {
   const api = useClient();
+  const platform = usePlatform();
   const [code, setCode] = useState<{ code: string; expiresAt: number } | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
@@ -257,25 +260,30 @@ function PairDevice() {
       setBusy(false);
     }
   };
+  // the node this page shows: the desktop names one on another machine, a browser is at its address
+  const link =
+    code === undefined ? undefined : pairLinkOf(platform.remoteNode ?? location.origin, code.code);
+  const shown = link ?? code?.code;
   return (
     <section id="ws-pair-device">
       <SectionHead
         title="Devices"
-        lead="A code pairs one more device with this node: the desktop app (Connect a remote node) or a browser at the node's address. It works once, for five minutes."
+        lead="Pair another browser or the desktop app with this node: open the link in a browser, or paste it into Add a node › Connect a remote node in the app. One use, valid for 5 minutes."
       />
-      {code !== undefined ? (
-        <p>
-          <code id="ws-pair-code" class="ws-mono">
-            {code.code}
-          </code>{" "}
+      {shown !== undefined && code !== undefined ? (
+        <div class="ws-pair-row">
+          <code id="ws-pair-code" class="ws-mono ws-pair-link">
+            {shown}
+          </code>
+          <CopyButton text={shown} id="ws-pair-copy" />
           <span class="ws-faint">
-            until {new Date(code.expiresAt).toLocaleTimeString([], { timeStyle: "short" })}
+            Expires {new Date(code.expiresAt).toLocaleTimeString([], { timeStyle: "short" })}
           </span>
-        </p>
+        </div>
       ) : null}
       {error !== undefined ? <p class="ws-bad">{error}</p> : null}
       <button type="button" class="ws-btn" id="ws-pair-issue" disabled={busy} onClick={issue}>
-        {code === undefined ? "Make a pairing code" : "Make another"}
+        {code === undefined ? "Create link" : "Refresh"}
       </button>
     </section>
   );
