@@ -2,11 +2,13 @@
  * `/v1/managers*` on the handler, with no port (TASK-JEGN stage 4): the routes, the codes, the device-only gate and
  * the redaction of the node. The service behind them is tested on its own (`manager-service.test.ts`).
  */
+
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sdkCapabilities } from "@kodel-ai/pipeline-core";
+import { NO_ATTACH } from "../src/chat-files-send";
 import { ManagerError, type ManagerService, type ManagerViewData } from "../src/manager-service";
 import { DeviceStore } from "../src/web/devices";
 import { COOKIE, createHandler, type WebRequest } from "../src/web/handler";
@@ -96,6 +98,8 @@ const fake = (over: Partial<ManagerService> = {}): { service: ManagerService; ca
       throw new ManagerError("not_running", "not running");
     },
     stop: async (id) => void calls.push(`stop ${id}`),
+    attach: NO_ATTACH,
+    drafts: NO_ATTACH,
     note: async () => "unknown",
     events: async () => {
       throw new Error("not used");
@@ -207,6 +211,57 @@ describe("jegn the managers API of the node (stage 4)", () => {
     // Changed through the settings of the node (TASK-9W9E, `POST /v1/settings`): this route only reads them.
     const old = await handler.handle(request("POST", "/v1/node/manager", cookie, { wake: false }));
     expect(old.status).toBe(405);
+  });
+
+  test("emjt_draft_start_of_a_manager_takes_the_first_message_files", async () => {
+    const drafts: string[] = [];
+    const { service } = fake({
+      start: async (input) => {
+        drafts.push(`${input.draft?.id ?? "-"} ${(input.draft?.attachments ?? []).join(",")}`);
+        return view();
+      },
+      drafts: {
+        ...NO_ATTACH,
+        list: async (id) => {
+          drafts.push(`list ${id}`);
+          return { ok: true, attachments: [] };
+        },
+      },
+    });
+    const { handler, cookie, audit } = await node(service);
+    const draft = "d".repeat(32);
+    const file = "a".repeat(32);
+    const listed = await handler.handle(request("GET", `/v1/drafts/${draft}/attachments`, cookie));
+    expect(listed.status).toBe(200);
+    const started = await handler.handle(
+      request("POST", "/v1/managers", cookie, { text: "what is it?", draft, attachments: [file] }),
+    );
+    expect(started.status).toBe(200);
+    expect(drafts).toEqual([`list ${draft}`, `${draft} ${file}`]);
+    expect(audit.at(-1)).toContain("1 files");
+    // files with no draft, or a draft that is not an id, are not understood
+    expect(
+      (
+        await handler.handle(
+          request("POST", "/v1/managers", cookie, { text: "x", attachments: [file] }),
+        )
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await handler.handle(
+          request("POST", "/v1/managers", cookie, {
+            text: "x",
+            draft: "../x",
+            attachments: [file],
+          }),
+        )
+      ).status,
+    ).toBe(400);
+    // a draft is a device's: none without one
+    expect((await handler.handle(request("GET", `/v1/drafts/${draft}/attachments`))).status).toBe(
+      401,
+    );
   });
 
   test("jegn_managers_api_codes", async () => {

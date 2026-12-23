@@ -84,23 +84,37 @@ export interface NodeFetchRequest {
   path: string;
   headers?: HeaderPair[];
   body?: string;
+  /** The bytes of a file, in base64: an upload to a chat only (`routes::UPLOADS`). */
+  bodyBase64?: string;
   timeoutMs?: number;
+  /** A number of the window's for the call, to cancel it with `nodeFetchCancel`. */
+  call?: number;
 }
 
 export interface NodeFetchAnswer {
   status: number;
   headers: HeaderPair[];
+  /** The answer as text; empty when it is a picture (`bodyBase64`). */
   body: string;
+  bodyBase64?: string;
 }
 
 /**
  * One call to a node: this machine's over its unix socket, a remote one over HTTPS with the app's credential there,
  * which Rust adds (`src-tauri/src/commands/node_fetch.rs`). The node's own refusals (401, 404) are answers; the
- * command rejects with `NODE_UNREACHABLE`, `NODE_TIMEOUT`, `NODE_BAD_ANSWER`, `NODE_PATH_REFUSED`,
+ * command rejects with `NODE_UNREACHABLE`, `NODE_TIMEOUT`, `NODE_CANCELLED`, `NODE_BAD_ANSWER`, `NODE_PATH_REFUSED`,
  * `NODE_REQUEST_INVALID`, `BAD_NODE_SOCKET`, `NODE_UNKNOWN`, `NODE_NOT_PAIRED` or a `SECRET_*` code of the keychain.
  */
 export function nodeFetch(request: NodeFetchRequest): Promise<NodeFetchAnswer> {
   return call<NodeFetchAnswer>("node_fetch", { request });
+}
+
+/**
+ * Cancels the call `number` of this window, if it still runs: Rust drops its request, and `nodeFetch` rejects with
+ * `NODE_CANCELLED`; an answer that came first is the answer.
+ */
+export function nodeFetchCancel(number: number): Promise<void> {
+  return call<void>("node_fetch_cancel", { call: number });
 }
 
 /** What the body of a stream sends on its channel (`src-tauri/src/commands/node_stream.rs`). */
@@ -295,6 +309,14 @@ export function notifyListen(channel: Channel<NoteTarget>): Promise<void> {
  */
 export function pickFolder(title: string): Promise<{ path: string | null }> {
   return call<{ path: string | null }>("pick_folder", { title });
+}
+
+/**
+ * The system's Save dialog for a file a chat was given (`src-tauri/src/commands/save_file.rs`): `saved` is `false` when
+ * the person cancelled. Rejects with `SAVE_INVALID` for a bad name or more than 20 MB, `SAVE_FAILED` otherwise.
+ */
+export function saveFile(name: string, bodyBase64: string): Promise<{ saved: boolean }> {
+  return call<{ saved: boolean }>("save_file", { name, bodyBase64 });
 }
 
 /**

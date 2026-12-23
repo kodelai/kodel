@@ -4,7 +4,13 @@
  */
 
 import type { AgentView } from "@kodel-ai/node-client";
-import type { Effort, ModelChoice, SdkCapabilities, SessionEvent } from "@kodel-ai/pipeline-core";
+import {
+  attachedLine,
+  type Effort,
+  type ModelChoice,
+  type SdkCapabilities,
+  type SessionEvent,
+} from "@kodel-ai/pipeline-core";
 
 export interface ChatControls {
   /** The "Interrupt" button: the engine can end a turn, and the page may write. */
@@ -40,6 +46,24 @@ export interface TextLine {
   ok?: boolean;
   /** A tool line: the turn and the tool's name, so the card a `show_*` call drew takes its place. */
   call?: { turn: number; name: string };
+  /** A person's message: the files that went with it, shown under the words (a picture from the node). */
+  files?: PersonFile[];
+}
+
+/** A file of a person's message as the feed names it: never a path or the bytes. */
+export interface PersonFile {
+  id: string;
+  name: string;
+  mime: string;
+  kind: "image" | "file";
+}
+
+/** The words of a person's message without the line that names its files, when they are shown as files. */
+export function wordsOf(text: string, files: readonly PersonFile[]): string {
+  if (files.length === 0) return text;
+  const line = attachedLine(files.map((f) => f.name));
+  if (text === line) return "";
+  return text.endsWith(`\n${line}`) ? text.slice(0, -line.length - 1) : text;
 }
 
 /**
@@ -143,7 +167,8 @@ export function chatReduce(state: ChatState, e: SessionEvent): ChatState {
       return add({
         key,
         kind: "person",
-        text: `${e.text}${e.truncated ? "\n\n[the message was cut]" : ""}`,
+        text: `${wordsOf(e.text, e.files ?? [])}${e.truncated ? "\n\n[the message was cut]" : ""}`,
+        ...(e.files === undefined || e.files.length === 0 ? {} : { files: e.files }),
       });
     case "message.kodel":
       // Kodel's words to the agent (what the person did through a card): a quiet line of kodel's, never the person's.

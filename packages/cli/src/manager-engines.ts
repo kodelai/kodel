@@ -3,13 +3,16 @@
  * engine is listed only when its profile says `managerReady` (a manager closure and a recorded real run exist for
  * it, `docs/engines.md`), its program is on the PATH of the node, and its sign-in is not known to be missing.
  */
+import { join } from "node:path";
 import {
+  ChatFileStore,
   ensureManagerHome,
   nodeProjectFolder,
   openTaskService,
   type PipesSessionAdapter,
   setManagerSettings,
   startManagerSession,
+  sweepCopies,
 } from "@kodel-ai/local";
 import {
   ENGINE_EFFORTS,
@@ -424,8 +427,20 @@ export function createNodeManagers(deps: NodeManagersDeps): ManagerService {
   const claude = claudeManagerEngine(deps);
   const codex = codexManagerEngine(deps);
   const opencode = opencodeManagerEngine(deps);
+  const chatFiles = new ChatFileStore({ root: join(deps.base, "chat-files") });
+  // At the node's start and then every hour: files that waited past their hour, and sent originals past their week,
+  // go, whether their session is still there or not.
+  // The copies in the manager's own folder go with the originals' week: no session's end takes that folder away.
+  const sweepFiles = () =>
+    void chatFiles
+      .sweep()
+      .then(() => sweepCopies(home, Date.now()))
+      .catch(() => undefined);
+  sweepFiles();
+  setInterval(sweepFiles, 60 * 60 * 1000).unref();
   const service = createManagerService({
     sessions: deps.sessions,
+    chatFiles,
     home,
     engines: [claude, codex, opencode],
     startNew: (sessions, spec) => startManagerSession(sessions, spec),

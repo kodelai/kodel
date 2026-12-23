@@ -19,6 +19,7 @@
 import type { ChildProcess } from "node:child_process";
 import {
   type EngineAdapter,
+  type EngineAttachment,
   type EngineEvent,
   type EngineListener,
   type EngineReady,
@@ -35,6 +36,7 @@ import {
   sdkCapabilities,
 } from "@kodel-ai/pipeline-core";
 import { type ClaudeItem, parseClaudeLine, toolArgument } from "./claude-stream";
+import { engineFileLine, readEngineFile } from "./engine-files";
 
 export const CLAUDE_ENGINE = "claude";
 
@@ -104,6 +106,61 @@ export const claudeUserMessage = (text: string, sessionId: string): Record<strin
   parent_tool_use_id: null,
   session_id: sessionId,
 });
+
+/**
+ * A turn with a person's files: each image as an image block, a PDF or a text file as a document block, any other file
+ * (and an image claude does not take as one) as a line naming the copy the agent may read. No empty text block when
+ * there are no words.
+ */
+export const claudeUserMessageWithFiles = async (
+  text: string,
+  sessionId: string,
+  files: readonly EngineAttachment[],
+): Promise<Record<string, unknown>> => {
+  const images: Record<string, unknown>[] = [];
+  const documents: Record<string, unknown>[] = [];
+  const lines: string[] = [];
+  for (const file of files) {
+    const content = await readEngineFile(file);
+    if (content.kind === "image") {
+      images.push({
+        type: "image",
+        source: {
+          type: "base64",
+          media_type: content.mime,
+          data: content.bytes.toString("base64"),
+        },
+      });
+    } else if (content.kind === "pdf") {
+      documents.push({
+        type: "document",
+        source: {
+          type: "base64",
+          media_type: "application/pdf",
+          data: content.bytes.toString("base64"),
+        },
+        title: file.name,
+      });
+    } else if (content.kind === "text") {
+      documents.push({
+        type: "document",
+        source: { type: "text", media_type: "text/plain", data: content.text },
+        title: file.name,
+      });
+    }
+    lines.push(engineFileLine(file, content));
+  }
+  const words = [text, ...lines].filter((part) => part !== "").join("\n\n");
+  return {
+    type: "user",
+    message: {
+      role: "user",
+      content: [...images, ...documents, ...(words === "" ? [] : [{ type: "text", text: words }])],
+    },
+    parent_tool_use_id: null,
+    session_id: sessionId,
+  };
+};
 
 export const claudeControlRequest = (
   requestId: string,
@@ -369,6 +426,7 @@ const STDERR_KEEP = 2048;
 export class ClaudeSdkAdapter implements EngineAdapter {
   readonly engine = CLAUDE_ENGINE;
   readonly capabilities = CLAUDE_CAPABILITIES;
+  readonly attachments = true;
 
   constructor(private readonly options: { initializeMs?: number } = {}) {}
 
@@ -397,6 +455,8 @@ export class ClaudeSdkAdapter implements EngineAdapter {
     }
     let gone = false;
     let requests = 0;
+    // The turns are begun one at a time, but a read of an image is not instant: later writes wait behind it.
+    let queueWrite: Promise<void> = Promise.resolve();
     const write = (message: Record<string, unknown>): void => {
       if (gone || stdin.destroyed || stdin.writableEnded) return;
       stdin.write(`${JSON.stringify(message)}\n`);
@@ -471,7 +531,17 @@ export class ClaudeSdkAdapter implements EngineAdapter {
     return {
       pid: child.pid as number,
       ready,
-      send: (text) => write(claudeUserMessage(text, conversation)),
+      send: (text, files) => {
+        if (files === undefined || files.length === 0) {
+          write(claudeUserMessage(text, conversation));
+          return;
+        }
+        // The images are read first; the message is written when they are, in the order they were given.
+        queueWrite = queueWrite
+          .then(async () => write(await claudeUserMessageWithFiles(text, conversation, files)))
+          // A turn that could not be written must not stop the ones after it.
+          .catch(() => undefined);
+      },
       interrupt: () => {
         reader.interrupting();
         write(claudeControlRequest(`kodel-${++requests}`, "interrupt"));

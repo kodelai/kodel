@@ -57,6 +57,7 @@ import {
   STREAM_ROUTES,
   TUNNEL_ROUTES,
   UPGRADE_ROUTES,
+  UPLOAD_ROUTES,
 } from "../src/web/scope";
 import { TokenStore } from "../src/web/tokens";
 import { at, daemonRunRefused, type FakeProject, sourceOf } from "./web-source";
@@ -425,7 +426,10 @@ describe("jegn the node's /v1 API", () => {
     const reader = (await tokens.add({ name: "phone", rights: ["see"], projects: "all" })).token;
     const pathOf = (pattern: string) =>
       pattern.replace("{id}", "a").replace("{run}", "r_1").replace("{key}", "T-1");
-    const writes = SCOPE.filter((r) => r.method !== "GET" && r.auth === "device");
+    // The two uploads take bytes, not JSON: `chat-files-web.test.ts` holds them to the same rule with their own type.
+    const writes = SCOPE.filter(
+      (r) => r.method !== "GET" && r.auth === "device" && !UPLOAD_ROUTES.has(routeKey(r)),
+    );
     expect(writes.length).toBeGreaterThan(10);
     for (const route of writes) {
       const path = pathOf(route.path);
@@ -478,6 +482,13 @@ describe("jegn the node's /v1 API", () => {
       "GET /v1/managers/{manager} device",
       "GET /v1/managers/{manager}/events device",
       "POST /v1/managers/{manager}/send device",
+      "GET /v1/managers/{manager}/attachments device",
+      "POST /v1/managers/{manager}/attachments device",
+      "DELETE /v1/managers/{manager}/attachments/{att} device",
+      "GET /v1/managers/{manager}/attachments/{att}/content device",
+      "GET /v1/drafts/{draft}/attachments device",
+      "POST /v1/drafts/{draft}/attachments device",
+      "DELETE /v1/drafts/{draft}/attachments/{att} device",
       "POST /v1/managers/{manager}/interrupt device",
       "POST /v1/managers/{manager}/options device",
       "GET /v1/node/manager device",
@@ -661,6 +672,10 @@ describe("jegn the node's /v1 API", () => {
       "GET /v1/projects/{id}/workers/{wid} device",
       "GET /v1/projects/{id}/workers/{wid}/events device",
       "POST /v1/projects/{id}/workers/{wid}/send device",
+      "GET /v1/projects/{id}/workers/{wid}/attachments device",
+      "POST /v1/projects/{id}/workers/{wid}/attachments device",
+      "DELETE /v1/projects/{id}/workers/{wid}/attachments/{att} device",
+      "GET /v1/projects/{id}/workers/{wid}/attachments/{att}/content device",
       "POST /v1/projects/{id}/workers/{wid}/interrupt device",
       "POST /v1/projects/{id}/workers/{wid}/model device",
       "POST /v1/projects/{id}/workers/{wid}/stop device",
@@ -703,7 +718,7 @@ describe("jegn the node's /v1 API", () => {
       "DELETE /v1/node/mcp token",
     ];
     expect(SCOPE.map((r) => `${r.method} ${r.path} ${r.auth}`)).toEqual(PINNED);
-    // Every route is served by the handler, a stream, an MCP endpoint or a tunnel, and nothing else is.
+    // Every route is served by the handler, a stream, an MCP endpoint, a tunnel or an upload, and nothing else is.
     for (const route of SCOPE) {
       const key = routeKey(route);
       const served = [
@@ -712,6 +727,7 @@ describe("jegn the node's /v1 API", () => {
         isMcpRoute(key),
         TUNNEL_ROUTES.has(key),
         UPGRADE_ROUTES.has(key),
+        UPLOAD_ROUTES.has(key),
       ];
       expect([key, served.filter(Boolean).length]).toEqual([key, 1]);
     }

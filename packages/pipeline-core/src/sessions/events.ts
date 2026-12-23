@@ -171,7 +171,28 @@ const shapes = {
   /** `engine`: the engine began a turn by itself (claude, when background work it started ends). */
   "turn.started": { turn, origin: z.enum(["start", "person", "wake", "engine"]) },
   /** What a person sent, as the engine was given it (redacted and cut like every completed text); a steer has no turn of its own. */
-  "message.person": { turn, text, truncated: z.literal(true).optional() },
+  "message.person": {
+    turn,
+    text,
+    truncated: z.literal(true).optional(),
+    /**
+     * The files that went with it, as the window shows them (a picture from the node's original, by `id`): never a
+     * path or the bytes. Absent from a message with none, and from one a build from before it wrote.
+     */
+    files: z
+      .array(
+        z
+          .object({
+            id: z.string().regex(/^[0-9a-f]{32}$/),
+            name: label,
+            mime: label,
+            kind: z.enum(["image", "file"]),
+          })
+          .strict(),
+      )
+      .max(5)
+      .optional(),
+  },
   /**
    * A message of kodel's to the agent, shown as kodel's and never as the person's: what the person did through a card
    * the agent showed (`docs/plans/agent_cards.md`). Built by kodel from the node's records.

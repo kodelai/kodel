@@ -25,8 +25,14 @@ export function WorkerScreen(props: {
     () => ({
       events: (handlers) => api.workerEvents(wid, handlers, false, project),
       get: () => api.worker(wid, project),
-      send: async (text) => {
-        await api.workerSend(wid, text, project);
+      attach: {
+        upload: (file, name, opts) => api.workerAttach(wid, file, name, opts, project),
+        list: () => api.workerAttachments(wid, project),
+        remove: (att) => api.workerAttachmentRemove(wid, att, project),
+        content: (att) => api.workerAttachmentContent(wid, att, project),
+      },
+      send: async (text, attachments) => {
+        await api.workerSend(wid, text, project, attachments);
         // A session that was over is continued in a new one: the list learns its state again.
         data.refreshWorkers(project);
       },

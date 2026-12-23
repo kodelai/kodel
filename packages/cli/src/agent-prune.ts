@@ -6,9 +6,11 @@
  * says so when a record that goes holds a conversation `kodel agent start --resume` could continue.
  */
 import { existsSync } from "node:fs";
+import { resolveBase } from "@kodel-ai/local";
 import { isTerminalState, SessionError, type SessionListEntry } from "@kodel-ai/pipeline-core";
 import type { AgentContext, AgentProject, AgentSessions } from "./agent-commands";
 import { resumeProblem, stateLabel } from "./agent-commands";
+import { forgetSessionFiles } from "./chat-files-send";
 import { plain } from "./plain";
 import { startedOf } from "./worker-launcher-session";
 
@@ -155,6 +157,17 @@ export async function runAgentPrune(
     }
     try {
       await sessions.remove(entry.id);
+      // Only a session started by hand has files of its own: the others cost no second listing.
+      const left = again.name?.startsWith("kx-")
+        ? await sessions.list().catch(() => undefined)
+        : undefined;
+      if (left !== undefined) {
+        await forgetSessionFiles(
+          resolveBase(ctx.environment),
+          again,
+          left.filter((r) => r.id !== entry.id),
+        );
+      }
       removed += 1;
     } catch (error) {
       if (!(error instanceof SessionError)) throw error;

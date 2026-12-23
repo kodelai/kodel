@@ -56,6 +56,15 @@ export const SCOPE = [
   { method: "GET", path: "/v1/managers/{manager}", auth: "device" },
   { method: "GET", path: "/v1/managers/{manager}/events", auth: "device" },
   { method: "POST", path: "/v1/managers/{manager}/send", auth: "device" },
+  // Files attached to a message (`docs/attachments.md`): the body is the file's bytes, not JSON.
+  { method: "GET", path: "/v1/managers/{manager}/attachments", auth: "device" },
+  { method: "POST", path: "/v1/managers/{manager}/attachments", auth: "device" },
+  { method: "DELETE", path: "/v1/managers/{manager}/attachments/{att}", auth: "device" },
+  { method: "GET", path: "/v1/managers/{manager}/attachments/{att}/content", auth: "device" },
+  // The files of the first message of a session not started yet, by the draft's id the window made.
+  { method: "GET", path: "/v1/drafts/{draft}/attachments", auth: "device" },
+  { method: "POST", path: "/v1/drafts/{draft}/attachments", auth: "device" },
+  { method: "DELETE", path: "/v1/drafts/{draft}/attachments/{att}", auth: "device" },
   { method: "POST", path: "/v1/managers/{manager}/interrupt", auth: "device" },
   { method: "POST", path: "/v1/managers/{manager}/options", auth: "device" },
   { method: "GET", path: "/v1/node/manager", auth: "device" },
@@ -287,6 +296,10 @@ export const SCOPE = [
   { method: "GET", path: W, auth: "device" },
   { method: "GET", path: `${W}/events`, auth: "device" },
   { method: "POST", path: `${W}/send`, auth: "device" },
+  { method: "GET", path: `${W}/attachments`, auth: "device" },
+  { method: "POST", path: `${W}/attachments`, auth: "device" },
+  { method: "DELETE", path: `${W}/attachments/{att}`, auth: "device" },
+  { method: "GET", path: `${W}/attachments/{att}/content`, auth: "device" },
   { method: "POST", path: `${W}/interrupt`, auth: "device" },
   { method: "POST", path: `${W}/model`, auth: "device" },
   { method: "POST", path: `${W}/stop`, auth: "device" },
@@ -511,6 +524,15 @@ export const CATALOG_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
 export const QUEUE_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   `GET ${P}/queue`,
   `POST ${P}/queue`,
+]);
+/**
+ * The two routes whose body is a file's bytes: the one exception to "a write is JSON". The server asks the handler
+ * before it reads the body, and the handler reads it as a stream.
+ */
+export const UPLOAD_ROUTES: ReadonlySet<RouteKey> = new Set([
+  `POST ${W}/attachments`,
+  "POST /v1/managers/{manager}/attachments",
+  "POST /v1/drafts/{draft}/attachments",
 ]);
 export const isMcpRoute = (key: RouteKey): boolean => key.endsWith(" /v1/node/mcp");
 /** The routes of the node's MCP access: answered by `web/mcp-access.ts`. */

@@ -107,7 +107,11 @@ IPC. `src-tauri/src/node/` speaks HTTP/1.1 over the socket (`hyper`'s client, a 
 commands carry the window's calls:
 
 - `node_fetch { method, path, headers, body, timeoutMs }` answers `{ status, headers, body }` as the node gave
-  them (a 401 or a 404 is an answer, not an error), without `Set-Cookie`. 30 s by default, 120 s at most.
+  them (a 401 or a 404 is an answer, not an error), without `Set-Cookie`. 30 s by default, 120 s at most. A file
+  to a chat (the two upload routes of `routes::UPLOADS`, `UPLOAD_ROUTES` of `scope.ts`) goes as `bodyBase64`, with
+  its name in `x-kodel-filename` (sent on those routes only), 20 MB and 300 s at most; a picture comes back as
+  `bodyBase64`. A call numbered with `call` is cancelled by `node_fetch_cancel { call }`: its request is dropped,
+  and it rejects with `NODE_CANCELLED` (an answer that came first is the answer).
 - `node_stream_open { path, headers, channel }` opens a stream (`GET /v1/events`, a run's `agent/events`) and
   answers `{ id, status, headers }` once the node sent the head; the body follows on the `tauri::ipc::Channel` as
   `chunk` messages (text, a character never cut in two), then one `end` or one `error`. Messages may come before
@@ -123,7 +127,8 @@ outside it, or one that is not a plain request target (no leading `/`, a fragmen
 `NODE_PATH_REFUSED` and never reaches the node. Only `accept`, `content-type` and `last-event-id` are sent on; a
 cookie and `Authorization` are dropped, whatever the window passes. The other errors: `NODE_UNREACHABLE` (nothing
 listens on the socket), `NODE_TIMEOUT`, `NODE_BAD_ANSWER` (not HTTP, broken off, larger than 32 MiB),
-`NODE_REQUEST_INVALID` (a body over 4 MiB, a header that is not one), `NODE_TOO_MANY_STREAMS`.
+`NODE_REQUEST_INVALID` (a body over 4 MiB, or 20 MiB on an upload, bytes anywhere else, a header that is not one),
+`NODE_CANCELLED`, `NODE_TOO_MANY_STREAMS`.
 
 **The frontend** gives `@kodel-ai/node-client` the `fetch` of `src/node/ipc-fetch.ts` and the way in `{ kind:
 "transport" }` (the `fetch` is the way in: no header, no cookie, streams read over that `fetch`). That `fetch`
@@ -610,6 +615,11 @@ header `x-kodel-wait-ms`, which `src/node/ipc-fetch.ts` turns into the call's `t
   unchecked); the app's command takes a title (`PICK_INVALID` for an empty one, one over 120 characters or one with
   a control character) and answers `{ path }`, `null` when the person cancelled. The web UI has no chooser: there
   the folder is typed in.
+- **`save_file(name, bodyBase64)`**: the system's Save dialog, for a file a chat was given (`Download` in the
+  viewer, a click on a sent file that is not shown as text). The app's view does not save a download of its own, so
+  the window sends the name and the bytes (`SAVE_INVALID` for a name with a separator or a control character, over
+  200 characters, or more than 20 MB) and Rust writes them where the person chose; `{ saved: false }` when they
+  cancelled. The window still names no path.
 
 **A click on a notification** does nothing yet. The plugin (2.8.1) does report a click on desktop (`on_action`, the
 action `tap`), but opening a run of a given project from outside needs an entry of the shared `App` that it does not

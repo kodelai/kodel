@@ -299,6 +299,17 @@ pub const ROUTES: &[Route] = &[
     json("GET", "/v1/projects/{id}/workers/{wid}"),
     stream("/v1/projects/{id}/workers/{wid}/events"),
     json("POST", "/v1/projects/{id}/workers/{wid}/send"),
+    // The files of a message (`docs/attachments.md`): an upload sends the file's bytes, a picture comes back as bytes.
+    json("POST", "/v1/projects/{id}/workers/{wid}/attachments"),
+    json("GET", "/v1/projects/{id}/workers/{wid}/attachments"),
+    json(
+        "DELETE",
+        "/v1/projects/{id}/workers/{wid}/attachments/{att}",
+    ),
+    json(
+        "GET",
+        "/v1/projects/{id}/workers/{wid}/attachments/{att}/content",
+    ),
     json("POST", "/v1/projects/{id}/workers/{wid}/interrupt"),
     json("POST", "/v1/projects/{id}/workers/{wid}/model"),
     json("POST", "/v1/projects/{id}/workers/{wid}/stop"),
@@ -327,6 +338,14 @@ pub const ROUTES: &[Route] = &[
     json("GET", "/v1/managers/{manager}"),
     stream("/v1/managers/{manager}/events"),
     json("POST", "/v1/managers/{manager}/send"),
+    json("POST", "/v1/managers/{manager}/attachments"),
+    json("GET", "/v1/managers/{manager}/attachments"),
+    json("DELETE", "/v1/managers/{manager}/attachments/{att}"),
+    json("GET", "/v1/managers/{manager}/attachments/{att}/content"),
+    // The files of a new session's first message, by the draft the window made (docs/attachments.md).
+    json("POST", "/v1/drafts/{draft}/attachments"),
+    json("GET", "/v1/drafts/{draft}/attachments"),
+    json("DELETE", "/v1/drafts/{draft}/attachments/{att}"),
     json("POST", "/v1/managers/{manager}/interrupt"),
     json("POST", "/v1/managers/{manager}/options"),
     json("GET", "/v1/node/manager"),
@@ -359,6 +378,20 @@ pub enum Refusal {
 }
 
 /// The route a request is for. `target` is the path with its query, as it goes on the request line.
+/// The routes whose body is a file's bytes (`UPLOAD_ROUTES` of scope.ts): a larger body, the file's name, a longer wait.
+pub const UPLOADS: &[&str] = &[
+    "POST /v1/projects/{id}/workers/{wid}/attachments",
+    "POST /v1/managers/{manager}/attachments",
+    "POST /v1/drafts/{draft}/attachments",
+];
+
+/// Whether `method target` is an upload of a file to a chat.
+pub fn is_upload(method: &str, target: &str) -> bool {
+    check(method, target)
+        .map(|route| UPLOADS.contains(&format!("{} {}", route.method, route.path).as_str()))
+        .unwrap_or(false)
+}
+
 pub fn check(method: &str, target: &str) -> Result<&'static Route, Refusal> {
     if !target.starts_with('/') {
         return Err(Refusal::Malformed("it does not start with /"));
@@ -474,6 +507,47 @@ mod tests {
             check("POST", "/v1/managers/km-1/send").unwrap().path,
             "/v1/managers/{manager}/send"
         );
+    }
+
+    #[test]
+    fn the_uploads_are_the_upload_routes_of_the_node() {
+        assert!(is_upload(
+            "POST",
+            "/v1/projects/etude/workers/w1/attachments"
+        ));
+        assert!(is_upload(
+            "POST",
+            "/v1/managers/a_0mxz6shad_o5bm/attachments"
+        ));
+        assert!(!is_upload(
+            "GET",
+            "/v1/managers/a_0mxz6shad_o5bm/attachments"
+        ));
+        assert!(!is_upload("POST", "/v1/managers/a_0mxz6shad_o5bm/send"));
+        assert!(!is_upload(
+            "POST",
+            "/v1/projects/etude/workers/w1/attachments/../send"
+        ));
+        let scope =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages/cli/src/web/scope.ts");
+        let text = std::fs::read_to_string(scope).expect("scope.ts is readable from the checkout");
+        let block = text
+            .split_once("export const UPLOAD_ROUTES")
+            .and_then(|(_, rest)| rest.split_once("]);"))
+            .map(|(block, _)| block.to_owned())
+            .expect("scope.ts has UPLOAD_ROUTES");
+        let named: BTreeSet<String> = block
+            .lines()
+            .filter_map(|l| {
+                let l = l.trim().trim_end_matches(',');
+                (l.starts_with('"') || l.starts_with('`')).then(|| {
+                    l.trim_matches(|c| c == '"' || c == '`')
+                        .replace("${W}", "/v1/projects/{id}/workers/{wid}")
+                })
+            })
+            .collect();
+        let ours: BTreeSet<String> = UPLOADS.iter().map(|s| (*s).to_owned()).collect();
+        assert_eq!(ours, named, "UPLOADS and UPLOAD_ROUTES part");
     }
 
     #[test]

@@ -21,6 +21,7 @@ import {
   registryText,
 } from "@kodel-ai/pipeline-core/node";
 import { parse } from "yaml";
+import { ChatFileStore } from "../chat-files";
 import { CONFIG_FILE } from "../config";
 import { nodeProjectFolder, writeRoots } from "../node-roots";
 import { processIdentity } from "../process-table";
@@ -360,6 +361,10 @@ export async function removeProject(base: string, id: string): Promise<RegistryE
     if (removed === undefined) throw unknownId(id);
     return { ...registry, projects: registry.projects.filter((entry) => entry.id !== id) };
   });
+  // The files a person attached in the project's chats go with it (a copy in a working folder goes with the folder).
+  await new ChatFileStore({ root: join(base, "chat-files") })
+    .removeProject(id)
+    .catch(() => undefined);
   return removed as RegistryEntry;
 }
 

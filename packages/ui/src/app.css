@@ -3024,6 +3024,258 @@ body:has(.ws) {
   cursor: default;
 }
 
+/* Files attached to a message (attachments.tsx). */
+.ws-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ws-fchip {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 260px;
+  padding: 4px 6px 4px 4px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-sunk);
+  font-size: 12.5px;
+  overflow: hidden;
+}
+.ws-fchip.st-error {
+  border-color: var(--ws-bad, #c0392b);
+}
+.ws-fchip-img,
+.ws-fchip-ico {
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+  object-fit: cover;
+  display: grid;
+  place-items: center;
+  background: var(--ws-bg);
+  color: var(--ws-muted);
+  flex: none;
+}
+.ws-fchip-main {
+  display: grid;
+  min-width: 0;
+}
+.ws-fchip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ws-ink);
+}
+.ws-fchip-meta {
+  color: var(--ws-muted);
+  font-size: 12px;
+}
+.ws-fchip.st-error .ws-fchip-meta {
+  color: var(--ws-bad, #c0392b);
+}
+.ws-fchip-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--ws-line-2);
+}
+.ws-fchip-bar i {
+  display: block;
+  height: 100%;
+  background: var(--ws-ink);
+}
+.ws-fchip-btn,
+.ws-fchip-x {
+  border: 0;
+  background: none;
+  color: var(--ws-ink);
+  font: inherit;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+.ws-fchip-x {
+  font-size: 16px;
+  line-height: 1;
+}
+.ws-fchip-btn:hover,
+.ws-fchip-x:hover {
+  background: var(--ws-bg);
+}
+.ws-chips-note {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 12.5px;
+}
+.ws-plus {
+  position: relative;
+}
+.ws-plus-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid var(--ws-line-2);
+  background: none;
+  color: var(--ws-ink);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ws-plus-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.ws-plus-menu {
+  position: absolute;
+  left: 0;
+  bottom: 36px;
+  z-index: 5;
+  min-width: 190px;
+  padding: 4px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-bg);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+}
+.ws-plus-menu button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: none;
+  color: var(--ws-ink);
+  font: inherit;
+  padding: 7px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.ws-plus-menu button:hover {
+  background: var(--ws-sunk);
+}
+.ws-plus-menu button svg {
+  flex: none;
+  color: var(--ws-muted);
+}
+/* A view or a composer a file is dragged over (not .ws-drop: that is the board's drop zones). */
+.ws-filedrop {
+  outline: 2px dashed var(--ws-muted);
+  outline-offset: -6px;
+}
+/* The files of a message that was sent: thumbnails that open at full size (attachments.tsx, SentFiles). */
+.ws-sent {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 8px;
+}
+.ws-sent-img {
+  display: block;
+  width: 96px;
+  height: 96px;
+  padding: 0;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--ws-sunk);
+  cursor: zoom-in;
+}
+.ws-sent-img img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.ws-sent-wait {
+  cursor: default;
+}
+.ws-sent-file {
+  max-width: 220px;
+}
+.ws-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 32px;
+  background: rgba(0, 0, 0, 0.82);
+  cursor: zoom-out;
+}
+.ws-viewer-img {
+  max-width: 100%;
+  max-height: calc(100% - 40px);
+  object-fit: contain;
+  border-radius: 8px;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+}
+.ws-viewer-text {
+  box-sizing: border-box;
+  width: min(900px, 100%);
+  max-height: calc(100% - 60px);
+  margin: 0;
+  padding: 16px 18px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+  font: 12.5px / 1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+}
+.ws-viewer-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ws-viewer-name {
+  color: #fff;
+  font-size: 13px;
+  opacity: 0.8;
+}
+.ws-viewer-save {
+  color: #fff;
+}
+.ws-sent-open {
+  cursor: pointer;
+}
+.ws-sent-open:hover {
+  background: var(--ws-hover);
+}
+.ws-sent-problem {
+  flex-basis: 100%;
+  text-align: right;
+  color: var(--ws-fail);
+  font-size: 12px;
+}
+.ws-viewer-x {
+  position: absolute;
+  top: 14px;
+  right: 18px;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ws-viewer-x:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
 /* The card of a task in a window (task-panel.tsx). */
 .ws-tp {
   display: grid;
@@ -13815,4 +14067,51 @@ span.ct-shot {
 }
 .pf-other .pf-by {
   margin-left: 0;
+}
+
+/* The pairing link of the node's Devices section (readiness.tsx): a field with its copy icon, then Refresh. */
+.ws-pair-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 640px;
+}
+.ws-pair-field {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.ws-pair-link {
+  display: block;
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 40px 0 10px;
+  overflow: hidden;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 7px;
+  background: var(--ws-sunk);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 30px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  user-select: all;
+}
+.ws-pair-field .ws-mcp-copy {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  background: transparent;
+}
+.ws-pair-row[data-expired] .ws-pair-link {
+  border-color: var(--ws-fail);
+  color: var(--ws-muted);
+  text-decoration: line-through;
+}
+.ws-pair-when {
+  margin: 6px 0 0;
+  font-size: 12px;
 }
