@@ -286,15 +286,35 @@ describe("s8rk a repository that git no longer sees", () => {
   });
 
   test("s8rk_a_run_that_never_had_git_stays_no_repo", async () => {
-    await rm(join(dir, ".git"), { recursive: true, force: true });
-    const host = new LocalHost(STEP_THEN_GATE, { root: dir, heartbeatMs: 0 });
-    const { run } = await host.start("t", {
-      history: { ...defaultHistory(), changes: { enabled: false, exclude: [], max_kb: 512 } },
-    });
-    started.push(run);
-    expect((await run.completeStep("write", 1)).ok).toBe(true);
-    await run.waitForRest(20_000);
-    expect((await run.freshness()).state).toBe("no_repo");
+    // A folder of its own that git never touched: one whose `.git` was removed can still get files from git's own
+    // background work (maintenance, a file monitor) after the removal.
+    const plain = await mkdtemp(join(tmpdir(), "kodel-s8rk-plain-"));
+    try {
+      const found = (() => {
+        try {
+          return execFileSync("git", ["rev-parse", "--show-toplevel"], {
+            cwd: plain,
+            stdio: ["ignore", "pipe", "ignore"],
+          })
+            .toString()
+            .trim();
+        } catch {
+          return undefined;
+        }
+      })();
+      expect(found, "git must see no repository around the folder").toBeUndefined();
+      const host = new LocalHost(STEP_THEN_GATE, { root: plain, heartbeatMs: 0 });
+      const { run } = await host.start("t", {
+        history: { ...defaultHistory(), changes: { enabled: false, exclude: [], max_kb: 512 } },
+      });
+      started.push(run);
+      expect((await run.completeStep("write", 1)).ok).toBe(true);
+      await run.waitForRest(20_000);
+      expect((await run.freshness()).state).toBe("no_repo");
+      await run.settle();
+    } finally {
+      await rm(plain, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   });
 });
 
