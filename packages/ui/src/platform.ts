@@ -25,10 +25,14 @@ export interface VoiceSocket {
 
 export interface Platform {
   /**
-   * The window can show a plugin's page in a sandboxed frame (the web page of a node). Where it cannot (the desktop
-   * app until its own frame host is proven to keep the frame from its IPC), a place with a page stays empty.
+   * The window can show a plugin's page in a sandboxed frame. Where it cannot, a place with a page stays empty.
    */
   pluginFrames?: boolean;
+  /**
+   * Where the frame host is: the node's own `/frame.html` (the default), or the desktop's scheme of its own
+   * (`kodel-frame://localhost/frame.html`, `apps/desktop/src-tauri/src/frame.rs`), outside the window's origin.
+   */
+  frameUrl?: string;
   /** Tells the person something waits, outside the page (a system notification). */
   notify?(note: { title: string; body: string; runId?: string }): void;
   /** The system's folder chooser: the folder's absolute path, or `undefined` when the person cancelled. */

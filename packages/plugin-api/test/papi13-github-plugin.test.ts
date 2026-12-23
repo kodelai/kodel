@@ -301,6 +301,46 @@ describe("papi13 review fixes", () => {
   });
 });
 
+describe("the GitHub plugin's tools a page may call (TASK-RDET)", () => {
+  test("rdet_github_read_only_tools_only_read_github", async () => {
+    // A page calls only `read_only` tools (the views lane), and one that sends a request that changes (`POST`, say,
+    // a GraphQL query) is turned off for views until the person trusts the plugin again: every request of each is a
+    // `GET`, on a pull request with reviews and failed checks whose logs sit behind a redirect.
+    const readOnly = (
+      JSON.parse(MANIFEST) as { tools: { name: string; read_only?: boolean }[] }
+    ).tools
+      .filter((t) => t.read_only === true)
+      .map((t) => t.name);
+    expect(readOnly.sort()).toEqual(["ci_logs", "ci_status", "pr_get"]);
+    const h = await open();
+    await h.callTool("pr_open", { title: "T", body: "B" });
+    const pr = fake.state.pulls[0];
+    if (pr === undefined) throw new Error("no pull request");
+    fake.state.reviews[pr.number] = [{ user: { login: "ann" }, state: "CHANGES_REQUESTED" }];
+    fake.state.logRedirect = true;
+    fake.state.checkRuns[HEAD] = [
+      {
+        id: 41,
+        name: "test",
+        status: "completed",
+        conclusion: "failure",
+        app: { slug: "github-actions" },
+      },
+    ];
+    fake.state.jobLogs["41"] = "FAIL a.test";
+    for (const tool of readOnly) {
+      const from = h.requests.length;
+      await h.callTool(tool, {});
+      const sent = h.requests.slice(from);
+      expect(sent.length, tool).toBeGreaterThan(0);
+      expect(
+        sent.filter((q) => q.method !== "GET").map((q) => `${q.method} ${q.url}`),
+        tool,
+      ).toEqual([]);
+    }
+  });
+});
+
 describe("papi13 sign-in", () => {
   test("papi13_the_token_goes_to_github_only_and_never_to_the_plugin", async () => {
     const h = await open();

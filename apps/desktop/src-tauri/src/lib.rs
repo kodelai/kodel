@@ -4,6 +4,7 @@
 pub mod cli_link;
 pub mod commands;
 pub mod error;
+pub mod frame;
 pub mod kodel;
 pub mod node;
 pub mod secrets;
@@ -66,6 +67,7 @@ pub fn configure_with<R: Runtime>(
         .manage(AppUpdates::new(updates))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
+        .register_uri_scheme_protocol(frame::SCHEME, |_ctx, request| frame::respond(&request))
         .invoke_handler(commands::handler())
         .on_page_load(page_loaded)
         .on_window_event(window_event);

@@ -111,6 +111,56 @@ export interface FakeTask {
   updatedAt?: string;
 }
 
+/**
+ * The probe page of a plugin (`frames.e2e.ts`): from inside its frame it looks for the app's IPC (Tauri's globals,
+ * the `ipc:` scheme, the window above it) and writes in its title what it reached: `ipc: none` when nothing answered.
+ * WebKit shows the webview's message handlers to every frame; Tauri takes a message there only with the invoke key of
+ * the window's own script, which a frame cannot read. So the probe sends `notify` through them with every key it can
+ * think of, and the spec checks that no notification left (`KODEL_DESKTOP_E2E_NOTIFY_LOG`).
+ */
+export const FAKE_PROBE_TITLE = "probe-from-frame";
+export const FAKE_PLACE_PAGE_SCRIPT = `
+const app = await kodel.connect({ kit: 1 });
+const reached = [];
+const g = globalThis;
+for (const name of ["__TAURI_INTERNALS__", "__TAURI__", "__TAURI_IPC__", "__TAURI_INVOKE_KEY__"]) if (g[name] !== undefined) reached.push(name);
+const call = (p) => Promise.race([p.then(() => true, () => false), new Promise((r) => setTimeout(() => r(false), 1500))]);
+if (g.__TAURI_INTERNALS__?.invoke && (await call(g.__TAURI_INTERNALS__.invoke("kodel_version")))) reached.push("invoke");
+const notify = (key) => JSON.stringify({ cmd: "notify", callback: 1, error: 2, payload: { title: "${FAKE_PROBE_TITLE}", body: "x" }, options: null, __TAURI_INVOKE_KEY__: key });
+const handlers = g.webkit?.messageHandlers;
+for (const name of ["ipc", "__TAURI__", "tauri"]) {
+  for (const key of ["", "0", "undefined", "null"]) {
+    try { handlers?.[name]?.postMessage(notify(key)); } catch {}
+  }
+}
+try { g.ipc?.postMessage?.(notify("")); } catch {}
+for (const url of ["ipc://localhost/notify", "http://ipc.localhost/notify"]) {
+  if (await call(fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "Tauri-Callback": "1", "Tauri-Error": "2", "Tauri-Invoke-Key": "" }, body: JSON.stringify({ title: "${FAKE_PROBE_TITLE}", body: "x" }) }))) reached.push("fetch:" + url);
+}
+try { if (window.parent.__TAURI_INTERNALS__ !== undefined) reached.push("parent"); } catch {}
+try { if (window.top.document !== undefined) reached.push("top.document"); } catch {}
+app.setTitle("ipc: " + (reached.length === 0 ? "none" : reached.join(" ")));
+`;
+
+const FAKE_PLACE = {
+  plugin: "probe",
+  plugin_title: "Probe",
+  place: "run_sections",
+  name: "ipc",
+  title: "IPC probe",
+  page: { kit: 1 },
+};
+
+const FAKE_PLACE_PAGE = {
+  html: `<!doctype html><html><head></head><body><p>probe</p><script type="module">${FAKE_PLACE_PAGE_SCRIPT}</script></body></html>`,
+  links: [],
+  link_options: {},
+  kit: 1,
+  version: "1.0.0",
+  title: "IPC probe",
+  plugin_title: "Probe",
+};
+
 /** A manager session of the fake node: its view and the events of its feed. */
 interface FakeManager {
   view: {
@@ -1390,6 +1440,28 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
           const file = url.searchParams.get("path");
           if (!file) return fail(400, "bad_request", "Which file?");
           return json(200, { ok: true, diff: fakeRunDiff(file) });
+        }
+        // A plugin's page in the run's sections (TASK-RDET): the probe of `frames.e2e.ts`, which tries every way to
+        // the app's commands from inside the frame and says in its title what it reached.
+        if (what === "places" && req.method === "GET") {
+          return json(200, {
+            ok: true,
+            places: runId === "r-feed" ? [FAKE_PLACE] : [],
+          });
+        }
+        if (
+          what === `places/probe/run_sections/ipc` &&
+          req.method === "GET" &&
+          runId === "r-feed"
+        ) {
+          return json(200, { ok: true, page: FAKE_PLACE_PAGE });
+        }
+        if (
+          what === `places/probe/run_sections/ipc/data` &&
+          req.method === "GET" &&
+          runId === "r-feed"
+        ) {
+          return json(200, { ok: true, data: { run: { id: runId } } });
         }
         if (what === "feed" && req.method === "GET") return json(200, feed.answer);
         if (what === "feed/events" && req.method === "GET") {

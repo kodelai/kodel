@@ -19,7 +19,7 @@ import {
 } from "../../ui/src/frames-model";
 import { demoApi } from "../src/web/command";
 import { DeviceStore } from "../src/web/devices";
-import { FRAME_CSP, FRAME_HOST_JS } from "../src/web/frame-host";
+import { FRAME_CSP, FRAME_HOST_JS, FRAME_HTML } from "../src/web/frame-host";
 import { createHandler, type WebApi } from "../src/web/handler";
 import { at, sourceOf } from "./web-source";
 
@@ -57,8 +57,12 @@ describe("rdet the frame host", () => {
     const page = await get("/");
     expect(page.headers["content-security-policy"]).toContain("frame-src 'self'");
     expect(page.headers["x-frame-options"]).toBe("DENY");
-    const host = await get("/frame-host.js");
-    expect(String(host.body)).toBe(FRAME_HOST_JS);
+    // The host's script is inline (WebKit runs no script of a sandboxed document's own origin) and nothing else is.
+    expect(String(frame.body)).toBe(FRAME_HTML);
+    expect(FRAME_HTML).toContain(`<script>${FRAME_HOST_JS}</script>`);
+    expect(FRAME_HTML).not.toContain("src=");
+    expect(FRAME_CSP).toContain("script-src 'unsafe-inline';");
+    expect((await get("/frame-host.js")).status).not.toBe(200);
     // The host takes the page from its parent once, and never by address.
     expect(FRAME_HOST_JS).toContain("e.source !== window.parent");
     expect(FRAME_HOST_JS).not.toMatch(/fetch\(|XMLHttpRequest|src=/);

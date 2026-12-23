@@ -1409,7 +1409,8 @@ class CodeHost {
     if (r.status === 404) return undefined;
     const pr = this.pr(r.body as Json);
     // The summary is asked for by the run's card only (`o.reviews`): the threads cost a GraphQL query, which a merge,
-    // a push or a watch of merges does not wait for. They change only while the pull request is open.
+    // a push or a watch of merges does not wait for. They change only while the pull request is open. `pr_get` never
+    // asks: a page calls it in the views lane, where a `POST` turns the tool off (rdet_github_read_only_tools_only_read_github).
     const summarize = o.reviews === true;
     const [review, threads] = await Promise.all([
       this.review(repo, number, r.body as Json, o).catch(() => undefined),

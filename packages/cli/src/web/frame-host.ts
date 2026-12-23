@@ -14,13 +14,17 @@
  * shape, its pace).
  */
 
-/** The policy of the frame: what a plugin's page may do. */
-export const FRAME_CSP =
-  "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src data: blob:; font-src data:; media-src 'none'; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts";
+/**
+ * The policy of the frame: what a plugin's page may do. `ancestors` is who may frame it: the node's own page
+ * (`'self'`), or the desktop's window, which serves the host on a scheme of its own (`apps/desktop/src-tauri/frame/`).
+ */
+export const frameCsp = (ancestors: string): string =>
+  `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src 'none'; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors ${ancestors}; sandbox allow-scripts`;
 
-export const FRAME_HTML = `<!doctype html>
-<html><head><meta charset="utf-8"><script src="/frame-host.js"></script></head><body></body></html>
-`;
+export const FRAME_CSP = frameCsp("'self'");
+
+/** The desktop window's origin on macOS and Linux (Tauri's `tauri://localhost`): the one ancestor of its frames. */
+export const DESKTOP_FRAME_CSP = frameCsp("tauri://localhost");
 
 /** The styles a page may use (`kit: 1`): the window's look in the frame, by classes. */
 export const KIT_CSS = `
@@ -93,7 +97,8 @@ const BRIDGE = `(() => {
 })();`;
 
 /**
- * The host: waits for the page from the window (once), and writes it with the kit and the bridge in its head. What
+ * The host: asks the window for the page (again every 200 ms for 10 s, until it comes), takes it once, and writes it
+ * with the kit and the bridge in its head. What
  * it writes runs under this document's policy (`FRAME_CSP`), which a `<meta>` of the page can only narrow.
  */
 export const FRAME_HOST_JS = `(() => {
@@ -102,6 +107,7 @@ export const FRAME_HOST_JS = `(() => {
     if (done || e.source !== window.parent || typeof e.data !== "object" || e.data === null) return;
     if (e.data.t !== "page" || typeof e.data.html !== "string") return;
     done = true;
+    clearInterval(ask);
     const head = "<style>" + ${JSON.stringify(KIT_CSS)} + "</style><script>" + ${JSON.stringify(BRIDGE)} + "<\\/script>";
     const html = e.data.html;
     const m = /<head[^>]*>/i.exec(html);
@@ -110,5 +116,18 @@ export const FRAME_HOST_JS = `(() => {
     document.write(page);
     document.close();
   });
-  window.parent.postMessage({ t: "host" }, "*");
+  // Asked again until the page comes: the window may not listen yet when this runs (the script is inline). It takes
+  // the first ask only.
+  const hello = () => window.parent.postMessage({ t: "host" }, "*");
+  let tries = 0;
+  const ask = setInterval(() => (++tries > 50 ? clearInterval(ask) : hello()), 200);
+  hello();
 })();`;
+
+/**
+ * The host's document: its script inline, as nothing else may run in it. WebKit takes `'self'` of a sandboxed
+ * document for its opaque origin, so a script loaded by address from the host itself would not run there.
+ */
+export const FRAME_HTML = `<!doctype html>
+<html><head><meta charset="utf-8"><script>${FRAME_HOST_JS}</script></head><body></body></html>
+`;

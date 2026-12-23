@@ -36,7 +36,6 @@ export const SCOPE = [
   { method: "GET", path: "/healthz", auth: "none" },
   // The host of a plugin's page in a sandboxed frame (TASK-RDET part 3): static, the page itself never by address.
   { method: "GET", path: "/frame.html", auth: "none" },
-  { method: "GET", path: "/frame-host.js", auth: "none" },
   { method: "POST", path: "/v1/pair", auth: "none" },
   // A paired device brings another one in from the window (TASK-PSBC): a one-time code, shown once.
   { method: "POST", path: "/v1/pair/code", auth: "device" },

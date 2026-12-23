@@ -52,6 +52,9 @@ export function tell(
   );
 }
 
+/** The frame host of the app (macOS and Linux spell a scheme's address `<scheme>://localhost`). */
+export const FRAME_URL = "kodel-frame://localhost/frame.html";
+
 export function desktopPlatform(warn: Warn = (m) => console.warn(m)): Platform {
   return {
     // The screens do not know which node they show, so what they send opens no run; the shell's own notes do
@@ -68,6 +71,10 @@ export function desktopPlatform(warn: Warn = (m) => console.warn(m)): Platform {
         return undefined;
       }
     },
+    // A plugin's page runs in a sandboxed frame of the app's own frame host, on a scheme outside the window's origin
+    // (`src-tauri/src/frame.rs`), which the window's grants do not name: the frame reaches none of its commands.
+    pluginFrames: true,
+    frameUrl: FRAME_URL,
     // The voice of a manager: Rust opens the node's WebSocket and carries it (`src-tauri/src/node/voice.rs`).
     voiceSocket: (path) => new IpcVoiceSocket(path),
     micHelp: {

@@ -38,6 +38,7 @@
         "object-src": "'none'",
         "base-uri": "'none'",
         "form-action": "'none'",
+        "frame-src": "kodel-frame://localhost",
         "frame-ancestors": "'none'"
       },
       "freezePrototype": false,
