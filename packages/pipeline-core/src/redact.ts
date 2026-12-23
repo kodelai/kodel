@@ -102,9 +102,10 @@ const FUSED_SECRET_TAIL = /^(?:keys?|values?|ids?)$/i;
  */
 function namesASecret(head: string): boolean {
   const name = /^[A-Za-z0-9_.-]*/.exec(head)?.[0] ?? "";
-  // An error code of Kodel's (`ENV_AUTH_EXPIRED: GitHub answered 401…`, `CODE_AUTH_FAILED: …`) names no secret: what
-  // follows it is the error's message, which a journal record holds (TASK-RDET).
-  if (AUTH_ERROR_CODE.test(name)) return false;
+  // An error code of Kodel's before its message (`ENV_AUTH_EXPIRED: GitHub answered 401…`, `CODE_AUTH_FAILED: …`)
+  // names no secret: what follows is the message, which a journal record holds (TASK-RDET). Only in that form: a
+  // value assigned to such a name (`SVC_AUTH_FAILED=…`) is still one.
+  if (AUTH_ERROR_CODE.test(name) && /^:\s/.test(head.slice(name.length))) return false;
   for (const m of name.matchAll(SECRET_WORD)) {
     const end = m.index + m[0].length;
     const next = name[end];

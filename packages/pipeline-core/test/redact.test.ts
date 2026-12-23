@@ -463,5 +463,8 @@ describe("known secrets (TASK-PSBC)", () => {
     // A name that only looks like one still names a secret.
     expect(redactText("GITHUB_AUTH: abcdef123456")).toContain("[REDACTED:assignment]");
     expect(redactText("MY_AUTH_FAILED_TOKEN=abcdef123456")).toContain("[REDACTED:assignment]");
+    // A value assigned to a name of that form is no error's message.
+    expect(redactText("SVC_AUTH_FAILED=hunter2-secret")).toContain("[REDACTED:assignment]");
+    expect(redactText("SVC_AUTH_FAILED:hunter2-secret")).toContain("[REDACTED:assignment]");
   });
 });

@@ -645,6 +645,26 @@ describe("the GitHub plugin on the plugin api core (TASK-RDET)", () => {
     await h.callCheck("ci", {}, { run: onStep() });
     expect((await h.callCheck("ci", {}, { run: onStep() })).passed).toBe(true);
     expect((await h.callCheck("ci", { require: "all" }, { run: onStep() })).passed).toBe(false);
+    // The tool's row counts as the step does: a red check that does not count is not drawn as a failure.
+    const row = await h.callTool("ci_status", {}, { run: onStep() });
+    expect(isToolResult(row) && row.icon).toBe("check");
+    expect(isToolResult(row) && textOf(row.display)).toBe(
+      "CI on aaaaaaa: 1 passed, 0 failed, 0 running (1 optional check not counted)",
+    );
+  });
+
+  test("rdet_github_ci_check_settles_on_every_name_past_the_kept_ones", async () => {
+    const h = await open({ run: onStep() });
+    await openPr(h);
+    const many = Array.from({ length: 61 }, (_, i) =>
+      run(`c${String(i).padStart(2, "0")}`, "completed", "success"),
+    );
+    fake.state.checkRuns[HEAD] = many;
+    expect((await h.callCheck("ci", {}, { run: onStep() })).pending).toBe(true);
+    // A check whose name sorts past the 60 names a fact keeps still unsettles the verdict.
+    fake.state.checkRuns[HEAD] = [...many, run("zz-late", "completed", "success")];
+    expect((await h.callCheck("ci", {}, { run: onStep() })).pending).toBe(true);
+    expect((await h.callCheck("ci", {}, { run: onStep() })).passed).toBe(true);
   });
 
   test("rdet_github_ci_check_waits_for_a_first_check_then_no_ci_decides", async () => {
@@ -657,6 +677,13 @@ describe("the GitHub plugin on the plugin api core (TASK-RDET)", () => {
     const failed = await h.callCheck("ci", {}, late);
     expect(failed).toMatchObject({ passed: false, reason: "no check ran on aaaaaaa" });
     expect((await h.callCheck("ci", { no_ci: "pass" }, late)).passed).toBe(true);
+    // No check ran: there are no logs to read, so the agent is not sent to them.
+    const s = await h.callStep("pr", {
+      settings: {},
+      failures: [{ kind: "github.ci", reason: failed.reason ?? "", facts: failed.facts }],
+    });
+    expect(s.onFail).not.toContain("github__ci_logs");
+    expect(s.onFail).toContain("github__pr_get");
   });
 
   test("rdet_github_ci_check_says_a_conflict_with_the_base_first", async () => {

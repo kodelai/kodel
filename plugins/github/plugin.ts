@@ -1877,8 +1877,10 @@ interface CiFact {
   total: number;
   done: number;
   failed: string[];
-  /** The names of every check on the commit, sorted: the same names twice in a row settle a green verdict. */
+  /** The names of every check on the commit, sorted, and how many there are: the same twice in a row settle a green
+   * verdict (`names` keeps the first 60, `all` counts them all). */
   names: string[];
+  all: number;
 }
 
 /** At most this many names in a fact (a fact is at most 16 KB). */
@@ -1924,6 +1926,7 @@ function ciFact(
   const counted = checks.filter((c) => (narrowed ? c.required : true));
   const done = counted.filter((c) => c.status === "completed");
   const failed = done.filter((c) => !GREEN.has(c.conclusion ?? ""));
+  const names = [...new Set(checks.map((c) => factName(c.name)))].sort();
   const state: CiFact["state"] =
     checks.length === 0
       ? "none"
@@ -1939,7 +1942,8 @@ function ciFact(
       total: counted.length,
       done: done.length,
       failed: failed.slice(0, FACT_NAMES).map((c) => factName(c.name)),
-      names: [...new Set(checks.map((c) => factName(c.name)))].sort().slice(0, FACT_NAMES),
+      names: names.slice(0, FACT_NAMES),
+      all: names.length,
     },
     counted,
   };
@@ -2050,7 +2054,7 @@ const prLink = (v: unknown): RichNode => {
 };
 
 /** The rows of the plugin's tools in the step's feed, from what each answered. */
-const ROWS: Record<string, (r: Json) => Row> = {
+const ROWS: Record<string, (r: Json, ctx: CallContext) => Row> = {
   pr_get: (r) => ({
     display:
       r.pull_request === null
@@ -2092,8 +2096,14 @@ const ROWS: Record<string, (r: Json) => Row> = {
           ),
     icon: "git-merge",
   }),
-  ci_status: (r) => {
-    const checks = Array.isArray(r.checks) ? (r.checks as Json[]) : [];
+  ci_status: (r, ctx) => {
+    const all = Array.isArray(r.checks) ? (r.checks as Json[]) : [];
+    // The checks that count, as the step's status and `github.ci` count them (`ciFact`).
+    const narrowed =
+      ctx.run?.step?.settings.ci_require !== "all" &&
+      r.required_known === true &&
+      all.some((c) => c.required === true);
+    const checks = narrowed ? all.filter((c) => c.required === true) : all;
     const failed = checks.filter(
       (c) => c.status === "completed" && !GREEN.has(String(c.conclusion ?? "")),
     ).length;
@@ -2106,7 +2116,7 @@ const ROWS: Record<string, (r: Json) => Row> = {
           checks.length === 0
             ? "no checks"
             : `${checks.length - failed - going} passed, ${failed} failed, ${going} running`
-        }`,
+        }${narrowed && all.length > checks.length ? ` (${count(all.length - checks.length, "optional check", "optional checks")} not counted)` : ""}`,
       ),
       icon: failed > 0 ? "x" : going > 0 ? "clock" : "check",
     };
@@ -2396,7 +2406,6 @@ class RunPullRequests {
       return r;
     };
     if (ci.state === "none") {
-      // A shorter wait of the check bounds the wait for a first check too, so `no_ci` is reachable.
       if (waited < CI_NO_CHECKS_S) {
         return said({
           pending: true,
@@ -2442,6 +2451,7 @@ class RunPullRequests {
     const settled =
       before !== undefined &&
       before.head === head &&
+      before.all === ci.all &&
       JSON.stringify(before.names) === JSON.stringify(ci.names);
     if (!settled) {
       return said({
@@ -2614,7 +2624,16 @@ function prOnFail(ctx: StepFailContext<PrSettings>): string {
     ...ctx.failures.filter((f) => !conflicted(f.facts)),
   ];
   const lines = ordered.map((f) => `- ${f.kind}: ${f.reason}`);
-  const ci = ctx.failures.some((f) => f.kind === "github.ci" || f.kind === "ci_green");
+  // Red checks only: `github.ci` also fails with no pull request, one on another head, or no check at all, and then
+  // there are no logs to read.
+  const ci = ctx.failures.some(
+    (f) =>
+      f.kind === "ci_green" ||
+      (f.kind === "github.ci" &&
+        isRecord(f.facts) &&
+        isRecord(f.facts.ci) &&
+        f.facts.ci.state === "failed"),
+  );
   lines.push(
     conflict
       ? `The pull request conflicts with its base, and no CI runs on it until it merges: there are no CI logs to read. Call ${ctx.tool("pr_sync_base")} (it fetches the base for you), merge the commit it names, resolve the conflicts, commit, push with ${ctx.tool("pr_push")} and complete the step again.`
@@ -2707,7 +2726,7 @@ export default {
         if ("pull_request" in r) {
           noteStep(ctx, { pr: r.pull_request === null ? null : prFactOfView(r.pull_request) });
         }
-        const row = ROWS[name]?.(r);
+        const row = ROWS[name]?.(r, ctx);
         return host.tools.result({
           content: [{ type: "text", text: JSON.stringify(r) }],
           data: r,
