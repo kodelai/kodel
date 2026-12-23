@@ -5,7 +5,7 @@
   "entry": "plugin.ts",
   "title": "GitHub",
   "description": "Connects Kodel to GitHub: issues become tasks, runs end in pull requests, and agents work with pull requests and CI.",
-  "categories": ["tasks", "tools", "steps", "ui"],
+  "categories": ["tasks", "tools", "steps", "checks", "ui"],
   "auth": [{ "name": "github", "provider": "github", "title": "GitHub" }],
   "permissions": {
     "network": [
@@ -14,7 +14,8 @@
       "*.actions.githubusercontent.com",
       "*.blob.core.windows.net"
     ],
-    "push": true
+    "push": true,
+    "links": [{ "host": "github.com", "any_path": true }, { "option": "web_host" }]
   },
   "options": {
     "type": "object",
@@ -129,12 +130,37 @@
       "input": { "type": "object", "properties": {} }
     }
   ],
+  "checks": [
+    {
+      "name": "ci",
+      "description": "CI on the run's HEAD, which its pull request must point at: waits while the checks that count run, passes when they are green.",
+      "timeout_s": 120,
+      "params": {
+        "type": "object",
+        "properties": {
+          "require": {
+            "type": "string",
+            "title": "Green means",
+            "description": "required: the checks the branch requires, when it requires some; all: every check.",
+            "enum": ["required", "all"],
+            "default": "required"
+          },
+          "no_ci": {
+            "type": "string",
+            "title": "A commit with no checks",
+            "enum": ["pass", "fail"],
+            "default": "fail"
+          }
+        }
+      }
+    }
+  ],
   "steps": [
     {
       "name": "pr",
       "base": "agent",
       "title": "Pull request",
-      "description": "The agent opens or updates the pull request of the run; the engine checks it points at the run's HEAD and waits for its CI.",
+      "description": "The agent opens or updates the pull request of the run; the engine checks it points at the run's HEAD, and the check github.ci waits for its CI.",
       "settings": {
         "type": "object",
         "properties": {

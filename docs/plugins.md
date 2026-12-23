@@ -110,10 +110,18 @@ Its policies (who creates tasks there, who moves them, which start on their own)
   step, not to every step).
   They work on the run's branch of its first working copy only: no merge, no close, no change of base, labels or
   reviewers. `pr_open` and `pr_push` push a clean working copy only; `ci_rerun` runs the failed checks of one commit
-  twice at most. The step is closed by the engine's own checks, `pr_current` (the pull request is open into the base
-  and points at the run's `HEAD`) and, with `wait_ci`, `ci_green` (CI is green on that commit, with `max_fix_rounds`
-  rounds to fix it), never by the agent's word. Settings: `base`, `draft`, `wait_ci`, `max_fix_rounds`, `ci_require`
-  (`required` or `all`), `no_ci` (`pass` or `fail`), `language` (of the pull request's text).
+  twice at most. The step is closed by its checks, never by the agent's word: the engine's own `pr_current` (the pull
+  request is open into the base and points at the run's `HEAD`) and, with `wait_ci`, the plugin's `github.ci` (CI is
+  green on that commit, with `max_fix_rounds` rounds to fix it). Settings: `base`, `draft`, `wait_ci`,
+  `max_fix_rounds`, `ci_require` (`required` or `all`), `no_ci` (`pass` or `fail`), `language` (of the pull request's
+  text).
+
+  `github.ci` (TASK-RDET) judges CI as the engine's `ci_green` does (the checks the branch requires, or all of them;
+  a head with no check after 3 minutes is `no_ci`; green counts only when the same checks were there at the ask
+  before), but it waits as "a check that waits" (below): while the checks run it answers `pending`, so the wait is in
+  the run's journal (`check_progress`), the step's card says what it waits for ("1 of 2 checks done on `a1b2c3d`;
+  running: test"), a restart of the run's host goes on from where it was, and the agent's round is not spent. It
+  waits 45 minutes in all and sends only `GET` requests.
 
   A pull request that conflicts with its base gets no `pull_request` CI on GitHub, and GitHub says whether it merges
   only some time after a push. Both checks wait for that answer (60 s at most) and, when it does not merge, fail with
@@ -125,6 +133,19 @@ Its policies (who creates tasks there, who moves them, which start on their own)
   copy changes. The tool answers the base's tip, how far behind the branch is and the files a merge will conflict in
   (`git merge-tree`); the agent merges that commit (`git merge --signoff --no-edit <tip>`), resolves the conflicts,
   commits and pushes with `pr_push`.
+- **In the step's card** (TASK-RDET): the step `github.pr` says where its pull request stands in its header ("PR #12"
+  and a badge: draft, CI 3/7, CI failed with the checks, CI green, conflicts with its base, merged), from its facts
+  `pr` (number, link, state, draft, base, head, whether it merges) and `ci` (the commit, pending, passed, failed or
+  none, how many of the checks that count are done, the names of those that failed). Its tools and `github.ci` set
+  them; a tool called on another step sets nothing there. Each tool has its row in the step's feed ("Opened PR #12
+  into main", "Pushed a1b2c3d to PR #12", "CI on a1b2c3d: 3 passed, 1 failed, 0 running"); its texts link to
+  `github.com`, or to the `web_host` of a GitHub Enterprise source (`permissions.links`).
+- **Errors the person must fix** are errors of the step's environment: a tool or `github.ci` that finds the node's
+  GitHub sign-in missing or refused says `ENV_AUTH_EXPIRED`, a used-up rate limit `ENV_RATE_LIMITED` (with when it
+  lifts), and a refusal that is no rate limit (403) `ENV_NO_ACCESS` (with the repository's link). The tool pauses the run
+  for the person and the agent ends its turn; the check waits for the person, or for the rate limit to lift within
+  the hour, and the agent's attempt is not spent. The tracker and the code host keep their own codes (`TASK_*`,
+  `CODE_*`).
 - **In the run's card**: the plugin's section `pr` (`run_sections`, `builtin: pull_request`) shows the
   pull requests its tools opened in the run, each with its state (draft, open, merged, closed), its review and its CI
   (passing, running, failing with the failing checks), and links to GitHub. The node reads them from the run's journal

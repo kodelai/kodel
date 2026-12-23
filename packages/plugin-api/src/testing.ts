@@ -29,6 +29,7 @@ import type {
   CheckContext,
   CheckFailure,
   CheckSpec,
+  CheckState,
   DynamicTool,
   ExecResult,
   FetchedBase,
@@ -203,7 +204,8 @@ export interface TestHost {
   callCheck(
     name: string,
     params?: Record<string, unknown>,
-    o?: { run?: TestRun },
+    /** `check`: what the engine kept between its asks (`ctx.check`), for a check asked again; the first ask by default. */
+    o?: { run?: TestRun; check?: Partial<CheckState> },
   ): Promise<CheckOutcome>;
   callStep(
     name: string,
@@ -961,6 +963,7 @@ export async function createTestHost(
               waited_s: 0,
               poll: 1,
               previous_facts: Object.freeze({ ...stepFacts }),
+              ...co.check,
             }),
           });
           return fn(Object.freeze(p.options), ctx);
