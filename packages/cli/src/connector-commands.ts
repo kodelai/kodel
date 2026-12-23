@@ -382,14 +382,11 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
       ctx.out(`${id}${entry.title ? `  ${entry.title}` : ""}  ${entry.transport.kind}\n`);
       for (const line of transportLines(entry)) ctx.out(`${line}\n`);
       if (inspected !== undefined) {
-        // What the plugin's code may read and where it says it talks: the person approves that too.
+        // Where the plugin's code says it talks and what it may do: the person approves that too.
         const m = inspected.manifest;
-        ctx.out(
-          `  reads      ${m.env.length === 0 ? "no variable" : `${m.env.join(", ")} (secrets of the project or the node)`}\n`,
-        );
         const hosts = networkHosts(m);
         ctx.out(`  talks to   ${hosts.length === 0 ? "no host" : hosts.join(", ")}\n`);
-        // Api 2: what it may do besides, line by line, as `kodel plugin trust` shows it.
+        // What it may do besides, line by line, as `kodel plugin trust` shows it.
         if (m.permissions !== undefined) ctx.out(`  may do\n${permissionText(permissionLines(m))}`);
       }
       if (before !== undefined && before.config !== config) {

@@ -458,7 +458,7 @@ describe("e2e F28 an agent's tool call on the step reaches the base", () => {
       JSON.stringify({
         id: "hub",
         version: "0.1.0",
-        api: 2,
+        api: 1,
         entry: "plugin.mjs",
         permissions: { read: ["**"], push: { workflows: false } },
         tools: [{ name: "sync", description: "Sync.", input: { type: "object", properties: {} } }],
@@ -490,6 +490,8 @@ describe("e2e F28 an agent's tool call on the step reaches the base", () => {
                   {
                     id: "c_1",
                     plugin: "hub",
+                    role: "tools",
+                    readOnly: false,
                     project: "p",
                     run: opts.run,
                     signal: new AbortController().signal,
@@ -524,7 +526,6 @@ describe("e2e F28 an agent's tool call on the step reaches the base", () => {
       entry,
       base: stateBase,
       approved: pluginConfigHash(entry, inspected),
-      secrets: async () => ({}),
       project: "p",
       sandbox: () => box,
       pool,

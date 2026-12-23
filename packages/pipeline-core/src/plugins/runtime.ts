@@ -1,9 +1,9 @@
 /**
- * The runtime of plugin api 2 (part 3): the private protocol 2 between the node and a plugin process, its limits and
+ * The runtime of a plugin (part 3 of the plugin api): the private protocol between the node and a plugin process, its limits and
  * the error form. Pure shapes and helpers; the process (`@kodel-ai/local`, `plugins/process.ts`) and the host script
  * (`packages/cli/src/plugin-host.ts`) speak it.
  *
- * - `initialize` carries `{ protocol, api, kodel, features, limits, options, project, … }`; the answer names the
+ * - `initialize` carries `{ protocol, api, kodel, role, limits, options, project, … }`; the answer names the
  *   protocol the host speaks.
  * - Every call of the node carries a call id the node issued (`c_<uuid>`) and bound to the plugin, the project and,
  *   inside a run, the run and its attempt; a host method the plugin calls names that id, and an id that is not live (its
@@ -11,9 +11,10 @@
  * - Errors both ways: a JSON-RPC error whose `data` is `{ code, details?, retryable? }`.
  */
 import { ERROR_CODES } from "../errors";
+import type { Caller, ProcessRole } from "./roles";
 
-/** The protocol of api 2 plugins. Protocol 1 is api 1's (`PLUGIN_PROTOCOL_SUPPORTED` covers both). */
-export const PLUGIN_PROTOCOL_V2 = 2;
+/** The version of the private protocol between the node and a plugin process; the plugin's author never sees it. */
+export const PLUGIN_PROTOCOL = 2;
 
 /** The limits a node keeps for a plugin process; given to the plugin as `host.limits` (they only ever grow). */
 export const PLUGIN_RUNTIME_LIMITS = {
@@ -42,14 +43,7 @@ export const PLUGIN_RUNTIME_LIMITS = {
 
 export type PluginRuntimeLimits = typeof PLUGIN_RUNTIME_LIMITS;
 
-/**
- * What a node of this kodel can do for a plugin, by name (`host.supports`). A part that brings a feature adds its
- * name where the node turns it on (`PluginProcessOptions.features`): `auth` (part 2), `run.read`, `run.exec`, … (part 6),
- * `tools.changed` (part 8).
- */
-export const PLUGIN_BASE_FEATURES = ["fetch", "permissions.check"] as const;
-
-/** The host methods of protocol 2 (plugin → node). Others are answered `methodNotFound`. */
+/** The host methods of the protocol (plugin → node). Others are answered `methodNotFound`. */
 export const RUNTIME_HOST_METHODS = [
   "host.fetch",
   "host.blob.put",
@@ -78,6 +72,8 @@ export interface ProjectWire {
 /** The run of a call (part 6 fills it): `ctx.run` exists only when the call's ctx has it. */
 export interface RunWire {
   id: string;
+  /** False: the call may not act on the working copy (a finished run, a view on a step that does not list the plugin). */
+  workspace?: false;
   attempt: number;
   round?: number;
   task?: string;
@@ -93,13 +89,25 @@ export interface CallCtxWire {
   tools?: Record<string, string>;
   /** The call asks for the review summary of a pull request as well (`CallOptions.reviews`, `code.getPr`). */
   reviews?: true;
+  /** Who made the call (`ctx.caller`); the role's own caller when absent. */
+  caller?: Caller;
+  /** This plugin's facts of the step, as the call begins (`ctx.facts`). */
+  facts?: Record<string, unknown>;
+  /** A check's memory between its asks (`ctx.check`). */
+  check?: {
+    started_at: string;
+    waited_s: number;
+    poll: number;
+    previous_facts?: Record<string, unknown>;
+  };
 }
 
-export interface InitializeV2Params {
+export interface InitializeParams {
   protocol: number;
-  api: 2;
+  api: number;
   kodel: string;
-  features: string[];
+  /** The role of the process (`host.role`). */
+  role: ProcessRole;
   limits: PluginRuntimeLimits;
   options: Record<string, unknown>;
   surfaces: string[];

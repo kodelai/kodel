@@ -9,7 +9,7 @@
 
 export interface ScalarSchema {
   type: "string" | "number" | "integer" | "boolean";
-  /** The label of the field in the form (plugin api 2). */
+  /** The label of the field in the form. */
   title?: string;
   description?: string;
   enum?: (string | number)[];
@@ -20,13 +20,13 @@ export interface ScalarSchema {
   maximum?: number;
   default?: string | number | boolean;
   /**
-   * How the form shows and checks a string. Api 1 knows `env-name` (a secret's variable name) and `url`; in api 2 the
-   * list is open (`url`, `email`, `multiline`, ...): a format this kodel does not know is a plain field.
+   * How the form shows and checks a string. The list is open (`url`, `email`, `multiline`, ...): a format this kodel
+   * does not know is a plain field.
    */
   format?: string;
-  /** Api 2, options only: the value is a secret, kept in the node's store of secrets, never shown again. */
+  /** Options only: the value is a secret, kept in the node's store of secrets, never shown again. */
   secret?: boolean;
-  /** Api 2, options only: one value for the node (the default) or one for each project. */
+  /** Options only: one value for the node (the default) or one for each project. */
   scope?: OptionScope;
 }
 
@@ -78,23 +78,20 @@ const SCALAR_KEYS = new Set([
 const ARRAY_KEYS = new Set(["type", "description", "items", "minItems", "maxItems", "default"]);
 const OBJECT_KEYS = new Set(["type", "description", "properties", "required"]);
 
-/** The formats api 2 knows how to show and check; any other is a plain field. */
+/** The formats this kodel knows how to show and check; any other is a plain field. */
 export const KNOWN_FORMATS = ["url", "email", "multiline"] as const;
 
 /**
- * How a schema is read. Api 1 reads the subset it always did. Api 2 adds `title`, opens `format` and refuses
- * `env-name`; `secret` and `scope` belong to the plugin's own `options` only (`role: "options"`), never to the input
- * of a tool, the settings of a step or the params of a check.
+ * How a schema is read: `secret` and `scope` belong to the plugin's own `options` only (`role: "options"`), never to
+ * the input of a tool, the settings of a step or the params of a check.
  */
 export interface SchemaReading {
-  api?: number;
   role?: "options" | "schema";
   /** The name of the schema in issues; `options` when absent. */
   at?: string;
 }
 
 const keysOf = (base: Set<string>, r: Required<SchemaReading>): Set<string> => {
-  if (r.api < 2) return base;
   const out = new Set([...base, "title"]);
   if (r.role === "options") {
     out.add("scope");
@@ -104,7 +101,6 @@ const keysOf = (base: Set<string>, r: Required<SchemaReading>): Set<string> => {
 };
 
 const reading = (r: SchemaReading | undefined): Required<SchemaReading> => ({
-  api: r?.api ?? 1,
   role: r?.role ?? "options",
   at: r?.at ?? "options",
 });
@@ -126,13 +122,7 @@ function unknownKeys(
   }
 }
 
-function checkApi2Keys(
-  at: string,
-  value: Record<string, unknown>,
-  r: Required<SchemaReading>,
-  issues: string[],
-): void {
-  if (r.api < 2) return;
+function checkFormKeys(at: string, value: Record<string, unknown>, issues: string[]): void {
   if (value.title !== undefined && (typeof value.title !== "string" || value.title.length > 200)) {
     issues.push(`${at}: title must be text of at most 200 characters`);
   }
@@ -157,7 +147,7 @@ function checkScalar(
   r: Required<SchemaReading>,
 ): void {
   unknownKeys(at, value, keysOf(SCALAR_KEYS, r), issues);
-  checkApi2Keys(at, value, r, issues);
+  checkFormKeys(at, value, issues);
   const type = value.type;
   if (type !== "string" && type !== "number" && type !== "integer" && type !== "boolean") {
     issues.push(`${at}: type must be string, number, integer, boolean or array`);
@@ -200,16 +190,12 @@ function checkScalar(
   }
   if (value.format !== undefined) {
     if (type !== "string") issues.push(`${at}: format is for strings only`);
-    else if (r.api >= 2) {
-      if (value.format === "env-name") {
-        issues.push(
-          `${at}: format env-name is plugin api 1; in api 2 declare the field itself with "secret": true`,
-        );
-      } else if (typeof value.format !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(value.format)) {
-        issues.push(`${at}: format must be the name of a format (url, email, multiline, ...)`);
-      }
-    } else if (value.format !== "env-name" && value.format !== "url") {
-      issues.push(`${at}: format must be env-name or url`);
+    else if (value.format === "env-name") {
+      issues.push(
+        `${at}: format env-name is not a format: declare the field itself with "secret": true`,
+      );
+    } else if (typeof value.format !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(value.format)) {
+      issues.push(`${at}: format must be the name of a format (url, email, multiline, ...)`);
     }
   }
   if (value.default !== undefined) {
@@ -233,7 +219,7 @@ function checkProperty(
     return;
   }
   unknownKeys(at, value, keysOf(ARRAY_KEYS, r), issues);
-  checkApi2Keys(at, value, r, issues);
+  checkFormKeys(at, value, issues);
   let items: Record<string, unknown> | undefined;
   if (!isRecord(value.items)) {
     issues.push(`${at}: items must be a schema of a string, number, integer or boolean`);
@@ -286,7 +272,7 @@ export function checkOptionsSchema(value: unknown, how?: SchemaReading): string[
   if (!isRecord(value) || value.type !== "object") {
     return [`${at}: the schema must be an object schema (type: object)`];
   }
-  unknownKeys(at, value, r.api >= 2 ? new Set([...OBJECT_KEYS, "title"]) : OBJECT_KEYS, issues);
+  unknownKeys(at, value, new Set([...OBJECT_KEYS, "title"]), issues);
   if (!isRecord(value.properties)) {
     issues.push(`${at}: properties must be an object`);
     return issues;
@@ -311,7 +297,7 @@ export function checkOptionsSchema(value: unknown, how?: SchemaReading): string[
   return issues;
 }
 
-/** The names of the fields of an options schema that are secrets (`"secret": true`, api 2). */
+/** The names of the fields of an options schema that are secrets (`"secret": true`). */
 export const secretFields = (schema: ObjectSchema | undefined): string[] =>
   Object.entries(schema?.properties ?? {})
     .filter(([, p]) => p.type !== "array" && p.secret === true)
@@ -325,9 +311,6 @@ function checkValue(schema: ScalarSchema, value: unknown): string | undefined {
       if (schema.minLength !== undefined && value.length < schema.minLength) return "is too short";
       if (schema.pattern !== undefined && !new RegExp(schema.pattern, "u").test(value)) {
         return "does not match its pattern";
-      }
-      if (schema.format === "env-name" && !/^[A-Z_][A-Z0-9_]{0,127}$/.test(value)) {
-        return "must be the name of an environment variable (capital letters, digits and _)";
       }
       if (schema.format === "url" && !/^https?:\/\/[^\s]+$/.test(value))
         return "must be an http(s) URL";

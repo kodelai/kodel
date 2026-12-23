@@ -70,7 +70,14 @@ import {
   PROJECT_ID_PATTERN,
   type StoredSelection,
 } from "@kodel-ai/pipeline-core/node";
-import type { RunPluginView } from "@kodel-ai/pipeline-core/plugins";
+import type {
+  PlaceCallBody,
+  PlacePage,
+  RunPlaceView,
+  RunPluginView,
+  ViewCallAnswer,
+  ViewData,
+} from "@kodel-ai/pipeline-core/plugins";
 import { AUTH_NAME } from "@kodel-ai/pipeline-core/plugins";
 import { QUEUE_OPS } from "@kodel-ai/pipeline-core/queue";
 import { resolveSetting } from "@kodel-ai/pipeline-core/settings";
@@ -123,6 +130,7 @@ import {
 import { connectorPutBody, entryOfPutBody, type NodeConnectors } from "./connectors";
 import type { Device, DeviceStore } from "./devices";
 import { ForwardRefusal, type WebForwards } from "./forwards-api";
+import { FRAME_CSP, FRAME_HOST_JS, FRAME_HTML } from "./frame-host";
 import {
   catalogInstallBody,
   installBody,
@@ -229,6 +237,25 @@ export interface WebApi {
    * plugin is read (the demo).
    */
   runViews?(runId: string): Promise<RunPluginView[]>;
+  /** The places of plugins a run shows (TASK-RDET part 3). */
+  runPlaces?(runId: string): Promise<RunPlaceView[]>;
+  /** A page of a place, for the frame host; undefined when the run shows no such page. */
+  placePage?(
+    runId: string,
+    plugin: string,
+    place: string,
+    name: string,
+  ): Promise<PlacePage | undefined>;
+  /** What a page gets (`onData`); undefined when the run shows no such place. */
+  placeData?(
+    runId: string,
+    plugin: string,
+    place: string,
+    name: string,
+    step: string | undefined,
+  ): Promise<ViewData | undefined>;
+  /** A page's call of its plugin's read-only tool (the views lane). */
+  placeCall?(runId: string, plugin: string, body: PlaceCallBody): Promise<ViewCallAnswer>;
   addComment?(runId: string, node: string, attempt: number, comment: Comment): Promise<void>;
   deleteComment?(runId: string, node: string, attempt: number, index: number): Promise<void>;
   check?(runId: string, request: DecisionRequest): Promise<CheckResult>;
@@ -1029,7 +1056,7 @@ const selectionBody = z
 const updatePluginBody = z.object({ ref: z.string().min(1).max(200).optional() }).strict();
 /** A permission key of a plugin (`grants.ts`): what the person turns off or allows. */
 const permissionKey = z.string().min(1).max(600);
-/** The person's update of a plugin to the version the node offers (plugin api 2, part 4). */
+/** The person's update of a plugin to the version the node offers (part 4 of the plugin api). */
 const updateToBody = z
   .object({
     version: z.string().min(1).max(64),
@@ -1038,7 +1065,7 @@ const updateToBody = z
     allow: z.array(permissionKey).max(512),
   })
   .strict();
-/** Which permissions of a plugin are off now (plugin api 2, part 4). */
+/** Which permissions of a plugin are off now (part 4 of the plugin api). */
 const permissionsBody = z.object({ off: z.array(permissionKey).max(512) }).strict();
 const optionsBody = z.object({ options: z.record(z.unknown()) }).strict();
 /** A secret of a project (TASK-PSBC): a new value, or what is known about it; the value is never sent back. */
@@ -1052,7 +1079,7 @@ const secretBody = z
   })
   .strict();
 const SECRET_NAME = /^[A-Z_][A-Z0-9_]{0,127}$/;
-/** A secret field of a plugin of api 2 (docs/plans/plugin_api_design.md, section 5): its value is never sent back. */
+/** A secret field of a plugin (docs/plans/plugin_api_design.md, section 5): its value is never sent back. */
 const pluginSecretBody = z
   .object({
     field: z.string().regex(AUTH_NAME),
@@ -1070,7 +1097,7 @@ const hash64 = z.string().regex(/^[0-9a-f]{64}$/);
 const trustBody = z
   .object({
     hashes: z.object({ tree: hash64, manifest: hash64, config: hash64 }).strict(),
-    /** Api 2: the permissions the person turns off as they trust it. */
+    /** the permissions the person turns off as they trust it. */
     off: z.array(z.string().min(1).max(600)).max(512).optional(),
   })
   .strict();
@@ -1239,12 +1266,28 @@ const serveStartBody = z
   })
   .strict();
 
+/** The names of a place's address: a plugin's id, a place, an entry's name; never a path. */
+const placeParams = (p: Record<string, string | undefined>): boolean =>
+  /^[a-z][a-z0-9-]{1,30}$/.test(p.plugin ?? "") &&
+  /^(step_cards|run_sections|panels)$/.test(p.place ?? "") &&
+  /^[a-z](?:[a-z0-9]|_(?!_)){0,31}$/.test(p.name ?? "");
+
+/** A page's call: a tool of its plugin, its arguments (at most 64 KB), the frame and the step it shows. */
+const placeCallBody = z
+  .object({
+    tool: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
+    args: z.record(z.unknown()).refine((a) => JSON.stringify(a).length <= 64 * 1024),
+    frame: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+    step: z.string().max(128).optional(),
+  })
+  .strict();
+
 // ── helpers ─────────────────────────────────────────────────────────────────
 
 /** The page may load only what this server serves, and nothing may frame it. */
 const SECURITY_HEADERS: Record<string, string> = {
   "content-security-policy":
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
   "x-frame-options": "DENY",
@@ -2018,6 +2061,52 @@ function projectRoutes(
           ok: true,
           diff: diffRows(path, await api.diff(runId, path, options), redact),
         });
+      }
+      case "GET /v1/projects/{id}/runs/{run}/places": {
+        const places = api.runPlaces === undefined ? [] : await api.runPlaces(runId);
+        return json(200, { ok: true, places: redactAll(places, redact) });
+      }
+      case "GET /v1/projects/{id}/runs/{run}/places/{plugin}/{place}/{name}": {
+        if (!placeParams(params)) return fail(404, "not_found", "The run shows no such page.");
+        const page =
+          api.placePage === undefined
+            ? undefined
+            : await api.placePage(
+                runId,
+                params.plugin ?? "",
+                params.place ?? "",
+                params.name ?? "",
+              );
+        if (page === undefined) return fail(404, "not_found", "The run shows no such page.");
+        // The plugin's own file, pinned by the person's trust: the frame host writes it as it is.
+        return json(200, { ok: true, page });
+      }
+      case "GET /v1/projects/{id}/runs/{run}/places/{plugin}/{place}/{name}/data": {
+        if (!placeParams(params)) return fail(404, "not_found", "The run shows no such place.");
+        const step = request.query.get("step") ?? undefined;
+        const data =
+          api.placeData === undefined
+            ? undefined
+            : await api.placeData(
+                runId,
+                params.plugin ?? "",
+                params.place ?? "",
+                params.name ?? "",
+                step,
+              );
+        if (data === undefined) return fail(404, "not_found", "The run shows no such place.");
+        return json(200, { ok: true, data: redactAll(data, redact) });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/places/{plugin}/call": {
+        // A plugin's id only: a name that is a path never reaches the plugins.
+        if (!/^[a-z][a-z0-9-]{1,30}$/.test(params.plugin ?? ""))
+          return fail(404, "not_found", "No such plugin.");
+        if (api.placeCall === undefined)
+          return fail(403, "read_only", "Plugin pages cannot call here.");
+        const body = parse(placeCallBody, request.body);
+        if (!body) return fail(400, "bad_request", "The call is not understood.");
+        const answer = await api.placeCall(runId, params.plugin ?? "", body);
+        return json(200, { ok: true, answer: redactAll(answer, redact) });
       }
       case "GET /v1/projects/{id}/runs/{run}/views": {
         // Read only, and redacted like the rest of the run: a title or a check's name came from outside.
@@ -3464,6 +3553,22 @@ export function createHandler(options: HandlerOptions): Handler {
         return respond(200, "image/svg+xml", ICON, cache);
       case "GET /healthz":
         return respond(200, "text/plain; charset=utf-8", "ok\n", { "cache-control": "no-store" });
+      // The frame host of a plugin's page: its own policy, framed by this page only.
+      case "GET /frame.html":
+        return {
+          status: 200,
+          headers: {
+            ...SECURITY_HEADERS,
+            ...API_VERSION,
+            "content-type": "text/html; charset=utf-8",
+            "content-security-policy": FRAME_CSP,
+            "x-frame-options": "SAMEORIGIN",
+            ...cache,
+          },
+          body: FRAME_HTML,
+        };
+      case "GET /frame-host.js":
+        return respond(200, "text/javascript; charset=utf-8", FRAME_HOST_JS, cache);
       default:
         return undefined;
     }

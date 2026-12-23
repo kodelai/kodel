@@ -1,5 +1,5 @@
 /**
- * The one pattern grammar of a plugin's `permissions` (plugin api 2, docs/plans/plugin_api_design.md, section 7) and
+ * The one pattern grammar of a plugin's `permissions` (docs/plans/plugin_api_design.md, section 7) and
  * the pure check of a request against them. The same code answers `kodel plugin permissions`, `host.permissions.check`,
  * `checkPermission` of `@kodel-ai/plugin-api` and every call the node makes for a plugin, so what an author is told
  * is what the node does.
@@ -14,9 +14,11 @@
  */
 
 /** The signs a pattern may not hold yet: each may get a meaning later without a new plugin api. */
+import { checkHttpsLink } from "../rich-text";
+
 export const RESERVED_PATTERN_SIGNS = ["!", "?", "[", "]", "{", "}", "\\"] as const;
 
-export const PERMISSION_LIMITS = { network: 20, read: 50, write: 50, exec: 50 } as const;
+export const PERMISSION_LIMITS = { network: 20, read: 50, write: 50, exec: 50, links: 20 } as const;
 
 /** Never readable or writable by a plugin, by any pattern, at any depth. */
 const NEVER = [".git", ".kodel"] as const;
@@ -43,6 +45,15 @@ export interface ExecRule {
 
 export type NetworkRule = { host: string } | { option: string };
 
+/**
+ * Where the links of a plugin's texts and its views' `openLink` may lead (`permissions.links`): a host and a path prefix,
+ * a whole host said so explicitly, or the host (and path) an option names. https only, an exact host name.
+ */
+export type LinkRule =
+  | { host: string; path: string }
+  | { host: string; any_path: true }
+  | { option: string };
+
 /** `permissions` of a manifest, as parsed: every entry in its object form. */
 export interface PluginPermissions {
   network?: NetworkRule[];
@@ -50,6 +61,11 @@ export interface PluginPermissions {
   write?: PathRule[];
   exec?: ExecRule[];
   push?: { workflows: boolean };
+  links?: LinkRule[];
+  /** It runs a process beside the agent, which starts programs (`sidecar` in the manifest). */
+  sidecar?: true;
+  /** Its sidecar shows a screen in the window and sees the person's input there. */
+  screen?: true;
 }
 
 const reservedIn = (text: string): string | undefined =>
@@ -353,6 +369,8 @@ export interface PermissionRequest {
   /** argv, or one line split as a shell splits words, without a shell. */
   exec?: string | readonly string[] | { command: string | readonly string[]; repo?: string };
   push?: true | { workflows?: boolean };
+  /** An https address a link of the plugin's text or `openLink` would lead to. */
+  links?: string;
 }
 
 export interface PermissionDecision {
@@ -557,6 +575,18 @@ export function checkPermission(
     decisions.push(checkPathRequest("write", p.write, request.write));
   if (request.exec !== undefined) decisions.push(checkExecRequest(p.exec, request.exec));
   if (request.push !== undefined) decisions.push(checkPushRequest(p.push, request.push));
+  if (request.links !== undefined) {
+    const r = checkHttpsLink(request.links, {
+      plugin: "",
+      ...(p.links === undefined ? {} : { links: p.links }),
+      ...(context.options === undefined ? {} : { options: context.options }),
+    });
+    decisions.push(
+      "problem" in r
+        ? { kind: "links", allowed: false, reason: `links ${request.links}: ${r.problem}` }
+        : { kind: "links", allowed: true, reason: `links ${r.href}: by permissions.links` },
+    );
+  }
   if (decisions.length === 0) {
     return { allowed: false, reason: "the request asks for nothing", decisions };
   }

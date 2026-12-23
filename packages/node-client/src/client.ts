@@ -78,6 +78,8 @@ import type {
   PipelineProposalView,
   PipelineSaveAnswer,
   PipelineView,
+  PlaceCallBody,
+  PlacePage,
   PluginAuthView,
   PluginDoctorView,
   PluginPartName,
@@ -114,6 +116,7 @@ import type {
   RunLinkView,
   RunOverrideCheckView,
   RunOverrideView,
+  RunPlaceView,
   RunPluginView,
   RunSkipCheckView,
   RunSkipMarkCheckView,
@@ -141,6 +144,8 @@ import type {
   TaskLinkInput,
   TasksLoad,
   TreeData,
+  ViewCallAnswer,
+  ViewData,
   VoiceProviderPatch,
   VoiceSettingsView,
   VoiceTalkLine,
@@ -881,7 +886,7 @@ export function createNodeClient(options: NodeClientOptions) {
         {},
       ),
     /**
-     * The secrets and sign-ins of a plugin of api 2: whether each secret is set (never its value), whether the person
+     * The secrets and sign-ins of a plugin: whether each secret is set (never its value), whether the person
      * signed in, the sign-in under way, and what keeps the plugin from starting.
      */
     pluginAuth: (id: string, plugin: string) =>
@@ -925,7 +930,7 @@ export function createNodeClient(options: NodeClientOptions) {
       ).then((r) => r.sign_in),
     /**
      * Update a plugin to a version the node offers (`PluginView.update`), allowing the added permissions named in
-     * `allow`: the person's trust in that version (plugin api 2, part 4).
+     * `allow`: the person's trust in that version (part 4 of the plugin api).
      */
     updatePluginTo: (id: string, plugin: string, input: PluginUpdateInput) =>
       call<{ plugin: PluginView }>("POST", `${pluginPath(id, plugin)}/update`, input).then(
@@ -1293,6 +1298,35 @@ export function createNodeClient(options: NodeClientOptions) {
      */
     runViews: (id: string, project?: string) =>
       call<{ views: RunPluginView[] }>("GET", `${run(id, project)}/views`).then((r) => r.views),
+    /** The places of plugins a run shows (TASK-RDET part 3): step cards and sections, pages or components. */
+    runPlaces: (id: string, project?: string) =>
+      call<{ places: RunPlaceView[] }>("GET", `${run(id, project)}/places`).then((r) => r.places),
+    /** A page of a place, for the frame host (never loaded by address). */
+    placePage: (id: string, plugin: string, place: string, name: string, project?: string) =>
+      call<{ page: PlacePage }>(
+        "GET",
+        `${run(id, project)}/places/${encodeURIComponent(plugin)}/${encodeURIComponent(place)}/${encodeURIComponent(name)}`,
+      ).then((r) => r.page),
+    /** What a page gets (`onData`). */
+    placeData: (
+      id: string,
+      plugin: string,
+      place: string,
+      name: string,
+      step?: string,
+      project?: string,
+    ) =>
+      call<{ data: ViewData }>(
+        "GET",
+        `${run(id, project)}/places/${encodeURIComponent(plugin)}/${encodeURIComponent(place)}/${encodeURIComponent(name)}/data${step === undefined ? "" : `?step=${encodeURIComponent(step)}`}`,
+      ).then((r) => r.data),
+    /** A page's call of its plugin's read-only tool. */
+    placeCall: (id: string, plugin: string, body: PlaceCallBody, project?: string) =>
+      call<{ answer: ViewCallAnswer }>(
+        "POST",
+        `${run(id, project)}/places/${encodeURIComponent(plugin)}/call`,
+        body,
+      ).then((r) => r.answer),
     addComment: (id: string, node: string, attempt: number, c: Comment, project?: string) =>
       call<{ ok: true }>("POST", `${run(id, project)}/comments`, { node, attempt, ...c }),
     deleteComment: (id: string, node: string, attempt: number, index: number, project?: string) =>

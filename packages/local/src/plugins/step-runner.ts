@@ -1,5 +1,5 @@
 /**
- * How the node works a plugin's step and its checks (plugin api 2, part 7), apart from the run's host so that the
+ * How the node works a plugin's step and its checks (part 7 of the plugin api), apart from the run's host so that the
  * rules can be tested without one:
  *
  * - `prepareStep`: at the start of an attempt the step's hooks give its prompt and its checks; both are read strictly
@@ -14,21 +14,28 @@
  * Every call of the plugin is journaled with what it did outside (`plugin_call`); every answer of a check with its
  * facts and the fields this kodel passed over (`plugin_check`).
  */
+
 import {
+  checkRich,
+  type EnvErrorCode,
+  isEnvCode,
   type JournalRecord,
   KodelError,
   type Registry,
   type RunEvent,
+  stableJson,
 } from "@kodel-ai/pipeline-core";
 import {
   agentToolName,
   type CallEffects,
   checkParams,
+  checkWaitOf,
   emptyEffects,
   isAction,
   PLUGIN_STEP_LIMITS,
   PluginAnswerError,
   type PluginManifest,
+  paramsHashOf,
   pluginFactsText,
   pluginOfKind,
   pluginText,
@@ -39,6 +46,8 @@ import {
   stepKindOf,
   stepSettings,
 } from "@kodel-ai/pipeline-core/plugins";
+import { checkFactsEvent, linkPolicyOf, noticeEvent } from "./notices";
+import type { PluginNotice } from "./process";
 import type { RunBinding } from "./run-access";
 import type { PluginSteps } from "./steps";
 
@@ -49,6 +58,8 @@ export interface StepRunnerDeps {
   engine?: string;
   /** Journal an event that only records (`plugin_*`). */
   note(event: RunEvent): Promise<void>;
+  /** Journal what a plugin set while a call of it went (a status, facts): kept only when it changed. */
+  notice?(event: RunEvent): Promise<void>;
   journal(): Promise<JournalRecord[]>;
   /** The run's binding for a call of `plugin` on the attempt (part 6): what `ctx.run` reaches. */
   binding(plugin: string, attempt: number): Promise<RunBinding>;
@@ -133,12 +144,60 @@ const codeOf = (e: unknown): string =>
       ? String((e as { code: string }).code)
       : "PLUGIN_FAILED";
 
+/** A rate limit that lifts within this long is waited out by the engine; a later one waits for the person. */
+export const ENV_WAIT_MAX_MS = 60 * 60_000;
+
+/** What the person is shown of an error of the environment: its code, the plugin's words, a link, when it lifts. */
+export interface EnvBroken {
+  code: EnvErrorCode;
+  plugin: string;
+  message: string;
+  link?: string;
+  retry_at?: string;
+}
+
+/** An error of the environment a plugin threw (`ENV_*`), or undefined for any other error. */
+export function envOf(e: unknown, plugin: string): EnvBroken | undefined {
+  const code = codeOf(e);
+  if (!isEnvCode(code)) return undefined;
+  const details = (e as { details?: Record<string, unknown> }).details ?? {};
+  const retry = details.retry_at;
+  const at =
+    typeof retry === "string" && Number.isFinite(Date.parse(retry))
+      ? new Date(Date.parse(retry)).toISOString()
+      : undefined;
+  const link =
+    typeof details.link === "string" && /^https:\/\//.test(details.link)
+      ? details.link.slice(0, 2048)
+      : undefined;
+  return {
+    code,
+    plugin,
+    message: (e instanceof Error ? e.message : String(e)).slice(0, MESSAGE_CHARS),
+    ...(link === undefined ? {} : { link }),
+    ...(at === undefined ? {} : { retry_at: at }),
+  };
+}
+
 /** One call of the plugin, journaled with how it ended and what it did outside. */
 async function journaled<T>(
   deps: StepRunnerDeps,
   c: { plugin: string; call: "check" | "hook"; name: string; node: string; attempt: number },
-  work: (effects: CallEffects) => Promise<T>,
+  work: (effects: CallEffects, onNotice: (n: PluginNotice) => void) => Promise<T>,
 ): Promise<T> {
+  const manifest = deps.steps.manifest(c.plugin);
+  const onNotice = (n: PluginNotice) => {
+    if (manifest === undefined) return;
+    const event = noticeEvent(n, {
+      node: c.node,
+      attempt: c.attempt,
+      plugin: c.plugin,
+      from: c.call,
+      call: c.name,
+      policy: linkPolicyOf(manifest, deps.steps.optionsOf?.(c.plugin)),
+    });
+    if (event !== undefined) void (deps.notice ?? deps.note)(event).catch(() => undefined);
+  };
   const effects = emptyEffects();
   const started = deps.now();
   const record = (ok: boolean, code?: string) =>
@@ -160,7 +219,7 @@ async function journaled<T>(
       })
       .catch(() => undefined);
   try {
-    const out = await work(effects);
+    const out = await work(effects, onNotice);
     await record(true);
     return out;
   } catch (error) {
@@ -192,7 +251,7 @@ async function hook(
       node: c.node,
       attempt: c.attempt,
     },
-    (effects) =>
+    (effects, onNotice) =>
       deps.steps.call(
         manifest.id,
         `steps.${c.hook}`,
@@ -203,6 +262,7 @@ async function hook(
           run: binding,
           tools: toolNamesOf(manifest, deps.engine),
           effects,
+          onNotice,
         },
       ),
   );
@@ -318,7 +378,7 @@ export async function prepareStep(
 export type PluginCheckOutcome =
   | { passed: true }
   | { passed: false; reason: string; facts?: unknown }
-  | { error: string };
+  | { error: string; env?: EnvBroken };
 
 /** One check of a plugin on an attempt of a step: waited for while it asks to be asked again, retried on errors. */
 export async function runPluginCheck(
@@ -352,16 +412,46 @@ export async function runPluginCheck(
       c.timeout_s ?? decl.timeout_s ?? PLUGIN_STEP_LIMITS.checkTimeoutS.default,
       PLUGIN_STEP_LIMITS.checkTimeoutS.max,
     ) * 1000;
-  const started = deps.now();
+  // The wait of the check (part 5): from the journal, so a restart of this host goes on from where it was; a new
+  // attempt or other params start it again.
+  const paramsHash = paramsHashOf(params);
+  const waitKey = {
+    node: c.node,
+    attempt: c.attempt,
+    plugin,
+    check: decl.name,
+    params_hash: paramsHash,
+  };
+  const kept = checkWaitOf(await deps.journal(), waitKey);
+  let startedAt = kept?.started_at;
+  let poll = kept?.poll ?? 0;
+  let previous = kept?.facts;
+  let lastWritten = kept?.at;
+  let progressBytes = kept?.bytes ?? 0;
+  let lastProgress: string | undefined;
+  const waitS = Math.min(
+    decl.wait_s ?? PLUGIN_STEP_LIMITS.checkWaitS,
+    PLUGIN_STEP_LIMITS.checkWaitMaxS,
+  );
+  const policy = linkPolicyOf(manifest, deps.steps.optionsOf?.(plugin));
   let errors = 0;
   for (;;) {
+    poll += 1;
+    const now = deps.now();
+    const check = {
+      started_at: startedAt ?? new Date(now).toISOString(),
+      waited_s:
+        startedAt === undefined ? 0 : Math.max(0, Math.round((now - Date.parse(startedAt)) / 1000)),
+      poll,
+      ...(previous === undefined ? {} : { previous_facts: previous }),
+    };
     const binding = await deps.binding(plugin, c.attempt);
     let answer: ReturnType<typeof readCheckAnswer>;
     try {
       const raw = await journaled(
         deps,
         { plugin, call: "check", name: decl.name, node: c.node, attempt: c.attempt },
-        (effects) =>
+        (effects, onNotice) =>
           deps.steps.call(
             plugin,
             "checks.run",
@@ -372,12 +462,38 @@ export async function runPluginCheck(
               run: binding,
               tools: toolNamesOf(manifest, deps.engine),
               effects,
+              onNotice,
+              ctx: { check },
             },
           ),
       );
       answer = readCheckAnswer(plugin, raw);
     } catch (error) {
       if (c.signal.aborted) throw error;
+      const env = envOf(error, plugin);
+      if (env !== undefined) {
+        // The environment, not the check: never asked again three times. A rate limit that lifts within the hour is
+        // waited out by the engine; anything else waits for the person, the agent's attempt not spent.
+        const wait = env.retry_at === undefined ? undefined : Date.parse(env.retry_at) - deps.now();
+        await deps.note({
+          type: "plugin_check",
+          node: c.node,
+          attempt: c.attempt,
+          plugin,
+          kind: c.kind,
+          passed: false,
+          error: `${env.code}: ${env.message}`,
+          ...(c.round === undefined ? {} : { round: c.round }),
+        });
+        if (env.code === "ENV_RATE_LIMITED" && wait !== undefined && wait <= ENV_WAIT_MAX_MS) {
+          await deps.sleep(Math.max(wait, 1_000), c.signal);
+          continue;
+        }
+        return {
+          error: `${env.code}: ${pluginText(plugin, env.message, MESSAGE_CHARS)}`,
+          env,
+        };
+      }
       errors += 1;
       await deps.note({
         type: "plugin_check",
@@ -398,15 +514,83 @@ export async function runPluginCheck(
       continue;
     }
     errors = 0;
-    const waited = (deps.now() - started) / 1000;
-    if (
-      !answer.passed &&
-      answer.retry_after_s !== undefined &&
-      waited + answer.retry_after_s <= PLUGIN_STEP_LIMITS.checkWaitS
-    ) {
-      await deps.sleep(answer.retry_after_s * 1000, c.signal);
-      continue;
+    if (answer.pending === true) {
+      // "Too early": the engine asks again; the facts of the answer are the step's, what it waits for is journaled.
+      const factsEvent = checkFactsEvent(answer.facts, {
+        node: c.node,
+        attempt: c.attempt,
+        plugin,
+        call: decl.name,
+      });
+      if (factsEvent !== undefined)
+        await (deps.notice ?? deps.note)(factsEvent).catch(() => undefined);
+      const waiting =
+        answer.waiting === undefined ? undefined : checkRich(answer.waiting, policy).rich;
+      const facts = factsEvent?.type === "plugin_facts" ? factsEvent.set : undefined;
+      startedAt ??= check.started_at;
+      const progress = stableJson({ waiting: waiting ?? null, facts: facts ?? null });
+      const at = deps.now();
+      const first = lastWritten === undefined;
+      const due = at - (lastWritten ?? 0) >= PLUGIN_STEP_LIMITS.progressEveryS * 1000;
+      if (first || (progress !== lastProgress && due)) {
+        const event: RunEvent = {
+          type: "check_progress",
+          node: c.node,
+          attempt: c.attempt,
+          plugin,
+          check: decl.name,
+          params_hash: paramsHash,
+          poll,
+          started_at: startedAt,
+          ...(waiting === undefined ? {} : { waiting }),
+          ...(facts === undefined ? {} : { facts }),
+        };
+        progressBytes += new TextEncoder().encode(JSON.stringify(event)).length;
+        if (progressBytes > PLUGIN_STEP_LIMITS.progressBytes) {
+          // Never green on old facts: the check waits for the person (`check progress budget`).
+          return {
+            error: `the check ${c.kind} waited past its check progress budget (${PLUGIN_STEP_LIMITS.progressBytes / 1024 / 1024} MB of records on this attempt)`,
+          };
+        }
+        await deps.note(event);
+        lastWritten = at;
+        lastProgress = progress;
+      }
+      if (facts !== undefined) previous = facts;
+      const waited = (at - Date.parse(startedAt)) / 1000;
+      const retry = answer.retry_after_s ?? PLUGIN_STEP_LIMITS.retryAfterMinS;
+      if (waited + retry <= waitS) {
+        await deps.sleep(retry * 1000, c.signal);
+        continue;
+      }
+      await deps.note({
+        type: "plugin_check",
+        node: c.node,
+        attempt: c.attempt,
+        plugin,
+        kind: c.kind,
+        passed: false,
+        reason: `still waiting after ${Math.round(waited)} s`,
+        ...(c.round === undefined ? {} : { round: c.round }),
+      });
+      return {
+        passed: false,
+        reason: `the check ${c.kind} still waited after ${Math.round(waited)} s${waiting === undefined ? "" : `: ${waiting.text}`}`,
+      };
     }
+    // The facts of the answer are the step's facts by key (part 4); its summary is checked narrow rich text.
+    const factsEvent = checkFactsEvent(answer.facts, {
+      node: c.node,
+      attempt: c.attempt,
+      plugin,
+      call: decl.name,
+    });
+    if (factsEvent !== undefined)
+      await (deps.notice ?? deps.note)(factsEvent).catch(() => undefined);
+    const summary =
+      answer.summary === undefined
+        ? undefined
+        : checkRich(answer.summary, linkPolicyOf(manifest, deps.steps.optionsOf?.(plugin))).rich;
     await deps.note({
       type: "plugin_check",
       node: c.node,
@@ -414,6 +598,7 @@ export async function runPluginCheck(
       plugin,
       kind: c.kind,
       passed: answer.passed,
+      ...(summary === undefined ? {} : { summary }),
       ...(answer.reason === undefined ? {} : { reason: answer.reason }),
       ...(answer.facts === undefined ? {} : { facts: answer.facts }),
       ...(answer.details === undefined ? {} : { details: answer.details }),
@@ -421,10 +606,7 @@ export async function runPluginCheck(
       ...(c.round === undefined ? {} : { round: c.round }),
     });
     if (answer.passed) return { passed: true };
-    const reason =
-      answer.retry_after_s !== undefined
-        ? `${answer.reason ?? "the check did not pass"} (still not passing after ${Math.round(waited)} s of waiting)`
-        : (answer.reason ?? "the check did not pass");
+    const reason = answer.reason ?? "the check did not pass";
     return {
       passed: false,
       reason,
@@ -482,7 +664,7 @@ export function notGiven(plugin: string, why: string | undefined): string {
 export type StepChecksOutcome =
   | { passed: true }
   | { passed: false; reason: string }
-  | { broken: string };
+  | { broken: string; env?: EnvBroken };
 
 /**
  * The engine's check of a plugin's step (`plugin_step`) on an attempt: the attempt's checks in order; the first that
@@ -538,7 +720,7 @@ export async function runStepChecks(
         ...(c.round === undefined ? {} : { round: c.round }),
         signal: c.signal,
       });
-      if ("error" in r) return { broken: r.error };
+      if ("error" in r) return { broken: r.error, ...(r.env === undefined ? {} : { env: r.env }) };
       if (r.passed) continue;
       failures.push({
         kind: check.kind,

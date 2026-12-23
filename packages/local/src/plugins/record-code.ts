@@ -27,17 +27,15 @@ import { type InspectedPlugin, inspectPlugin } from "./tree";
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 
 /**
- * The hash of the config a record pins for a source and its options: for api 2 where its code comes from and the
- * options its network links to (`canonicalConfigV3`); for api 1, which has no `scope`, every option.
+ * The hash of the config a record pins for a source and its options: where its code comes from and the options its
+ * network links to (`canonicalConfigV3`).
  */
 export function recordConfigHash(
   from: PluginFrom,
   options: Record<string, unknown>,
   manifest: PluginManifest,
 ): string {
-  return manifest.api === 2
-    ? sha256(canonicalConfigV3(from, options, manifest))
-    : sha256(stableJson({ from: pluginSourceKey(from), options }));
+  return sha256(canonicalConfigV3(from, options, manifest));
 }
 
 /** Where the code of a record's source is on this node. */

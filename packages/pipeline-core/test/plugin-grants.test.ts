@@ -26,7 +26,7 @@ const manifest = (extra: Record<string, unknown> = {}): PluginManifest =>
     JSON.stringify({
       id: "weather",
       version: "1.0.0",
-      api: 2,
+      api: 1,
       entry: "plugin.ts",
       permissions: {
         network: ["api.weather.example.com", "**", { option: "api_url" }],

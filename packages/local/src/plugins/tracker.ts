@@ -34,9 +34,7 @@ import {
   PLUGIN_TASK_CODES,
   pluginKind,
 } from "@kodel-ai/pipeline-core/plugins";
-import { githubToken } from "../github-credential";
 import { projectBoundRepos } from "../project-remote";
-import type { ProjectSecrets } from "../project-secrets";
 import { runtimeAuthOf } from "./auth-service";
 import { GITHUB_API_ENV } from "./bundled";
 import { hostEntryOf, PluginCallError, PluginProcess, permissionsOf } from "./process";
@@ -52,8 +50,6 @@ export interface PluginTrackerOptions {
   project: string;
   entry: PluginEntry;
   store: PluginStore;
-  /** The project's secrets: the plugin reads the names of its manifest's `env` from there (TASK-PSBC). */
-  secrets: ProjectSecrets;
   hostScript: string;
   /** The project's checkout: its git remotes are the plugin's `host.project.repos`. */
   projectRoot?: string;
@@ -61,16 +57,13 @@ export interface PluginTrackerOptions {
   timeoutMs?: number;
   /** The project's redaction rules, besides the built-in ones. */
   rules?: RedactRule[];
-  /** The node's environment, for the declared variables the secret store does not hold. */
+  /** The node's environment (`KODEL_NODE`, the fake GitHub API of kodel's own tests). */
   env?: NodeJS.ProcessEnv;
-  /**
-   * The node's sign-in of a name the manifest declares in `credentials`, read at each call. By default the node's own
-   * GitHub sign-in in the state base (`github-credential.ts`).
-   */
+  /** For tests: the node's GitHub sign-in, in place of its own in the state base (`github-credential.ts`). */
   credential?: (name: string) => Promise<string | undefined>;
   /** For tests: run without `--permission`. */
   noPermission?: boolean;
-  /** The node's sandbox: a plugin of api 2 runs only in it. */
+  /** The node's sandbox: a plugin runs only in it. */
   sandbox?: () => ProcessSandbox;
   /**
    * Who may create and move tasks here, as the node keeps it (`policies.ts`); the entry's own values without it.
@@ -229,13 +222,11 @@ class PluginTrackerAdapter implements TaskAdapter {
     if (this.starting) return this.starting;
     this.starting = (async () => {
       checkApi(this.p.manifest);
-      const env = await this.o.secrets.valuesFor(this.p.manifest.env, this.o.env);
-      this.secretValues = Object.values(env);
+      this.secretValues = [];
       // The bundled GitHub plugin may be pointed at another API (a fake one in tests); a url, never a secret.
       const api = (this.o.env ?? process.env)[GITHUB_API_ENV];
-      if (this.p.bundled && api) env[GITHUB_API_ENV] = api;
+      const env: Record<string, string> = this.p.bundled && api ? { [GITHUB_API_ENV]: api } : {};
       const extra = this.p.bundled ? hostEntryOf(api) : undefined;
-      const v2 = this.p.manifest.api === 2;
       // The repository the node knows (the catalog, else the pinned origin), never the checkout's remotes as they are now:
       // a run's agent shares `.git/config` with the main checkout and may have re-pointed `origin` (F18).
       const repos = this.o.projectRoot
@@ -244,71 +235,51 @@ class PluginTrackerAdapter implements TaskAdapter {
       const given = (value: string) => {
         if (!this.secretValues.includes(value)) this.secretValues = [...this.secretValues, value];
       };
-      // Api 2: its secrets and sign-ins, kept by the node; it does not start while a required one is missing.
-      const runtime = v2
-        ? await runtimeAuthOf({
-            store: this.o.store,
-            id: this.o.id,
-            project: this.o.project,
-            entry: this.o.entry,
-            manifest: this.p.manifest,
-            options: this.p.options,
-            given,
-            // A test's sign-in and fake GitHub (`credential`, `KODEL_GITHUB_API`): the bundled plugin's only.
-            ...(this.o.credential === undefined
-              ? {}
-              : {
-                  github: {
-                    token: () =>
-                      (this.o.credential as (n: string) => Promise<string | undefined>)("github"),
-                  },
-                }),
-            ...(this.p.bundled && api ? { githubApi: api } : {}),
-          })
-        : undefined;
+      // Its secrets and sign-ins, kept by the node; it does not start while a required one is missing.
+      const runtime = await runtimeAuthOf({
+        store: this.o.store,
+        id: this.o.id,
+        project: this.o.project,
+        entry: this.o.entry,
+        manifest: this.p.manifest,
+        options: this.p.options,
+        given,
+        // A test's sign-in and fake GitHub (`credential`, `KODEL_GITHUB_API`): the bundled plugin's only.
+        ...(this.o.credential === undefined
+          ? {}
+          : {
+              github: {
+                token: () =>
+                  (this.o.credential as (n: string) => Promise<string | undefined>)("github"),
+              },
+            }),
+        ...(this.p.bundled && api ? { githubApi: api } : {}),
+      });
       const proc = new PluginProcess({
         plugin: this.o.id,
         permissions: permissionsOf(this.p.manifest, extra === undefined ? [] : [extra]),
         optionDefaults: optionDefaultsOf(this.p.manifest.options),
-        ...(v2
-          ? {
-              api: 2 as const,
-              project: {
-                id: this.o.project,
-                repos: [{ name: "main", remotes: repos.map((r) => r.url) }],
-              },
-              ...(this.o.sandbox === undefined ? {} : { sandbox: this.o.sandbox() }),
-              nodeEnv: { ...process.env, ...(this.o.env ?? {}) },
-              ...(runtime === undefined ? {} : { auth: runtime.auth, features: ["auth"] }),
-              // Its setup handles its tools and defines its steps too: they are named so that it may, and served by
-              // the processes of its connector (`connectors/plugin.ts`, `steps.ts`).
-              tools: (this.p.manifest.tools ?? []).map((t) => t.name),
-              checks: (this.p.manifest.checks ?? []).map((c) => c.name),
-              steps: (this.p.manifest.steps ?? []).map((x) => x.name),
-            }
-          : {}),
+        project: {
+          id: this.o.project,
+          repos: [{ name: "main", remotes: repos.map((r) => r.url) }],
+        },
+        ...(this.o.sandbox === undefined ? {} : { sandbox: this.o.sandbox() }),
+        nodeEnv: { ...process.env, ...(this.o.env ?? {}) },
+        auth: runtime.auth,
+        role: "tasks",
+        // Its setup handles its tools and defines its steps too: they are named so that it may, and served by the
+        // processes of its connector (`connectors/plugin.ts`, `steps.ts`).
+        tools: (this.p.manifest.tools ?? []).map((t) => t.name),
+        checks: (this.p.manifest.checks ?? []).map((c) => c.name),
+        steps: (this.p.manifest.steps ?? []).map((x) => x.name),
         hostScript: this.o.hostScript,
         root: this.p.root,
         entry: this.p.entry,
         storageDir: this.p.storageDir,
         env,
-        options: runtime?.options ?? this.p.options,
+        options: runtime.options,
         surfaces: manifestSurfaces(this.p.manifest),
         serve: ["tasks"],
-        repos,
-        credentials: this.p.manifest.credentials,
-        credential: async (name) => {
-          const token = await (this.o.credential
-            ? this.o.credential(name)
-            : name === "github"
-              ? githubToken(this.o.store.base)
-              : Promise.resolve(undefined));
-          // What the plugin is given is redacted from what it logs, like its variables.
-          if (token !== undefined && !this.secretValues.includes(token)) {
-            this.secretValues = [...this.secretValues, token];
-          }
-          return token;
-        },
         ...(() => {
           const prefix = prefixOf(this.o.entry);
           return prefix === undefined ? {} : { prefix };
@@ -353,18 +324,15 @@ class PluginTrackerAdapter implements TaskAdapter {
     }
     try {
       const timeoutMs = this.o.timeoutMs ?? 30_000;
-      const result =
-        this.p.manifest.api === 2
-          ? await proc
-              .call(
-                `tasks.${method}`,
-                { args },
-                { timeoutMs, ...(opts.signal ? { signal: opts.signal } : {}) },
-              )
-              .catch((e) => {
-                throw surfaceError(e, PLUGIN_TASK_CODES, "TASK_ADAPTER_FAILED", this.o.id);
-              })
-          : await proc.request(`tasks.${method}`, { args }, timeoutMs, opts.signal);
+      const result = await proc
+        .call(
+          `tasks.${method}`,
+          { args },
+          { timeoutMs, ...(opts.signal ? { signal: opts.signal } : {}) },
+        )
+        .catch((e) => {
+          throw surfaceError(e, PLUGIN_TASK_CODES, "TASK_ADAPTER_FAILED", this.o.id);
+        });
       this.crashes = 0;
       return result;
     } catch (e) {
@@ -465,7 +433,7 @@ class PluginTrackerAdapter implements TaskAdapter {
 }
 
 /**
- * A failure a plugin of api 2 answered a call of a surface with, as the surface's contract says: a code of the surface
+ * A failure a plugin answered a call of a surface with, as the surface's contract says: a code of the surface
  * passes (`TASK_RATE_LIMITED`), anything else is the adapter's failure with the plugin's code kept.
  */
 export function surfaceError(

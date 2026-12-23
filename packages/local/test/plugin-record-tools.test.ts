@@ -34,6 +34,8 @@ import {
   trustPluginSource,
 } from "../src";
 import { loadPluginSteps } from "../src/plugins/steps";
+import { noneSandbox } from "../src/sandbox";
+import { describe25 } from "./helpers/node25";
 import { writePlugin } from "./helpers/plugins";
 
 const FIXTURE = join(import.meta.dir, "fixtures", "connector", "tools-plugin");
@@ -111,10 +113,9 @@ const approve = async (id: string) => {
   );
 };
 
-describe("y5r7 tools from the record", () => {
+describe25("y5r7 tools from the record", () => {
   test("y5r7_record_tools_served_by_its_tools_part", async () => {
     await write(await trustedRecord({ tools: { on: true, allow: ["add", "greet"] } }));
-    await place.projectSecrets.set("MYTOOLS_TOKEN", { value: "abcdefghij", by: "local", at: 1 });
     const [facts] = await place.source.facts(["mytools"], place.scope, o());
     // trusted with the plugin, no approval of its own; the part's masks are the grant
     expect(facts?.state).toBe("ready");
@@ -127,7 +128,7 @@ describe("y5r7 tools from the record", () => {
     const channel = await place.source.open("mytools", place.scope, o());
     try {
       expect((await channel.call("greet", { name: "Ann" }, o())).content).toEqual([
-        { type: "text", text: "Hi, Ann (10)" },
+        { type: "text", text: "Hi, Ann" },
       ]);
       await expect(channel.call("fail", {}, o())).rejects.toThrow("not served");
     } finally {
@@ -174,7 +175,6 @@ describe("y5r7 tools from the record", () => {
     // the manager is granted the name; its process runs with the record's node options (the connector's before)
     await write(await trustedRecord(undefined, { greeting: "Hello from GHE" }));
     const nodeSecrets = new NodeSecrets(state);
-    await nodeSecrets.set("MYTOOLS_TOKEN", { value: "abc", by: "local", at: 1 });
     const manager: ConnectorScope = { kind: "manager" };
     const source = new LocalConnectorSource({
       store: place.store,
@@ -182,13 +182,14 @@ describe("y5r7 tools from the record", () => {
         scope.kind === "manager" ? { mytools: {} } : {},
       secrets: () => [nodeSecrets],
       env: env(),
+      sandbox: () => noneSandbox,
     });
     const [facts] = await source.facts(["mytools"], manager, o());
     expect(facts?.state).toBe("ready");
     const channel = await source.open("mytools", manager, o());
     try {
       expect((await channel.call("greet", { name: "Ann" }, o())).content).toEqual([
-        { type: "text", text: "Hello from GHE, Ann (3)" },
+        { type: "text", text: "Hello from GHE, Ann" },
       ]);
     } finally {
       await channel.close();

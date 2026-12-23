@@ -11952,7 +11952,7 @@ body:has(.ws.phone) {
   background: var(--ws-hover);
 }
 
-/* ── the screen of one plugin (plugin api 2, part 9): a panel beside the centre ───────────── */
+/* ── the screen of one plugin (part 9 of the plugin api): a panel beside the centre ───────────── */
 .pp-body {
   padding: 14px 16px 40px;
   font-size: 13px;
@@ -13649,4 +13649,170 @@ span.ct-shot {
 .ct-install-error {
   margin: 8px 0 0;
   white-space: pre-wrap;
+}
+
+/* narrow rich text of a plugin (rich-text.tsx): its badges are outlined, unlike Kodel's own filled verdicts */
+.rt-b {
+  font-weight: 600;
+}
+.rt-i {
+  font-style: italic;
+}
+.rt-code,
+.rt-mono {
+  font-family: var(--mono);
+  font-size: 0.92em;
+}
+.rt-code {
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--band);
+}
+.rt-muted {
+  color: var(--muted);
+}
+.rt-link {
+  color: var(--run);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.rt-badge {
+  display: inline-block;
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-radius: 9px;
+  font-size: 0.85em;
+  line-height: 1.5;
+}
+.rt-badge--ok {
+  color: var(--ok);
+}
+.rt-badge--bad {
+  color: var(--bad);
+}
+.rt-badge--wait {
+  color: var(--wait);
+}
+.rt-badge--run {
+  color: var(--run);
+}
+.rt-badge--off {
+  color: var(--muted);
+}
+.rt-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+/* a plugin's page in a place (plugin-frame.tsx): signed with the plugin's name, held in its height */
+.pf {
+  margin-top: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.pf-hidden {
+  display: none;
+}
+.pf-cap {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 4px 10px;
+  background: var(--band);
+  font-size: 12px;
+}
+.pf-title {
+  font-weight: 600;
+}
+.pf-by {
+  margin-left: auto;
+  color: var(--muted);
+}
+.pf-frame {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+}
+.pf-note,
+.pf-open {
+  padding: 8px 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.pf-open {
+  width: 100%;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+
+/* what plugins show of a step in its card (plugin-step-feed.tsx) */
+.tf-pstat {
+  margin-left: 8px;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 50%;
+}
+.pf-feed {
+  margin-top: 6px;
+  font-size: 13px;
+}
+.pf-row,
+.pf-verdict,
+.pf-wait-line,
+.pf-other {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  padding: 2px 0;
+}
+.pf-row--bad {
+  color: var(--bad);
+}
+.pf-icon {
+  width: 14px;
+  color: var(--muted);
+  text-align: center;
+}
+.pf-mark {
+  font-weight: 700;
+}
+.pf-verdict--ok .pf-mark {
+  color: var(--ok);
+}
+.pf-verdict--bad .pf-mark {
+  color: var(--bad);
+}
+.pf-check {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+}
+.pf-wait-line .pf-spin {
+  color: var(--wait);
+}
+.pf-env {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--wait);
+  border-radius: 8px;
+}
+.pf-env-msg {
+  margin: 4px 0;
+}
+.pf-env-do {
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+.pf-other .pf-by {
+  margin-left: 0;
 }

@@ -14,7 +14,6 @@ import { KodelError } from "@kodel-ai/pipeline-core";
 import {
   diffWithHidden,
   isRunMethod,
-  RUN_FEATURES,
   RUN_METHODS,
   type RunInfo,
   type RunWire,
@@ -25,9 +24,6 @@ import { projectRemote } from "../project-remote";
 import type { CallBinding, HostMethodHandler } from "./process";
 import { callRun, type RunBinding, type RunRepoBinding } from "./run-access";
 import { gitIn } from "./run-git";
-
-/** What `host.supports` answers for the working copy, for `PluginProcessOptions.features`. */
-export const RUN_HOST_FEATURES: readonly string[] = RUN_FEATURES;
 
 const keyOf = (k: {
   plugin: string;

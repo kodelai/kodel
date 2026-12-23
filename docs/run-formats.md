@@ -561,6 +561,27 @@ What a host that keeps runs as values needs:
 - `RecordStamp.project` (`EngineOptions.stamp`) is an opaque id of the host's project: the node writes its project
   id, a server may write the uuid of its project; the engine only writes it down and compares it.
 
+## What a plugin shows of a step (TASK-RDET, part 4)
+
+Format 3 holds, without a new number (it was not released), what a plugin sets while its calls go on a step and what
+its window reads (`fixtures/formats/v3-plugin-views/`):
+
+- `step_status { node, attempt, plugin, of?: "run", tree?, text }`: the status a plugin set (`ctx.step.status`,
+  `ctx.run.status` with `of: "run"`), narrow rich text (`pipeline-core/src/rich-text.ts`). Written only while the
+  step's attempt is the current one and the run goes, only when it differs from the last one of its step and plugin,
+  at most once in 5 s (the latest of the window is written when it closes), within 256 KB per `(run, plugin)`.
+- `step_facts { node, attempt, plugin, set: { key: value | null }, from: tool | check | hook | sidecar, call? }`: facts
+  of a step by `(plugin, key)`, only the keys whose value changed in the step's visit (`null` removes one), 16 keys of
+  16 KB, 1 MB per `(run, plugin)`. A check's `facts` by key are written here as well (`from: check`).
+- `check_progress { node, attempt, plugin, check, poll, started_at, waiting?, facts? }`: what a check that answered
+  "too early" waits for (part 5 writes it).
+- `plugin_call.display { tree?, text, icon? }`: a tool's row in the step's feed; `plugin_check.summary { tree?, text }`:
+  a check's verdict for the person.
+
+The tree `{ v: 1, nodes }` has a version of its own: a tree of another `v` reads as its `text`. Redaction runs on the
+plain text of each of these fields (`FileStore.appendJournal`); when it changes anything, the tree is not written. All
+of them are display data: `NOT_A_SIGN_OF_LIFE` lists them, and no decision of the engine reads them.
+
 ## When the formats change again
 
 Until the first release a format may change in place or get a new `v`; a reader of an older format is not kept, and

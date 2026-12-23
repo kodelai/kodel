@@ -1359,7 +1359,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 }));
               },
             };
-      // A plugin's tool called on the run's open step reaches the run's working copy (`ctx.run`, plugin api 2).
+      // A plugin's tool called on the run's open step reaches the run's working copy (`ctx.run`).
       const local = opened instanceof LocalRun ? opened : undefined;
       const place = await connectorPlace(
         resolved.root,
@@ -1386,7 +1386,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                       effects: call.effects,
                       readOnly: call.readOnly,
                       ...(call.result === undefined ? {} : { result: call.result }),
+                      ...(call.display === undefined ? {} : { display: call.display }),
                     }),
+                  // What a call set while it went: a status, facts (TASK-RDET part 4).
+                  onNotice: (_ref, event) => local.notePluginEvent(event),
                 }),
             },
       );
@@ -1830,6 +1833,187 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         journal,
       });
     };
+    // The live layer of the pages of this project's runs (part 7): in memory, never journaled.
+    let liveLayer: import("@kodel-ai/local").LiveLayer | undefined;
+    // The places of plugins in a run (TASK-RDET part 3): pages in frames, their data and their read-only calls.
+    const placesOf = async (runId: string) => {
+      const { loadPluginSteps } = await import("@kodel-ai/local");
+      const { runPlaces, stepFactsOf } = await import("@kodel-ai/pipeline-core/plugins");
+      const run = await h.open(runId);
+      if (run === undefined) return undefined;
+      const environment = env.environment ?? process.env;
+      const [pinned, steps, state, journal] = await Promise.all([
+        run.pinnedPipeline().catch(() => undefined),
+        loadPluginSteps({ root, env: environment }),
+        run.state().catch(() => undefined),
+        run.journal().catch(() => []),
+      ]);
+      const nodes = (pinned?.spec.nodes ?? []).map((n) => ({ slug: n.slug, kind: n.kind }));
+      // A step's facts are its plugin's, folded over its visit (part 4): `when.facts` and the page's data read them.
+      const facts = (step: string, plugin: string) => stepFactsOf(journal, step, plugin);
+      const places = runPlaces(steps?.manifests ?? [], nodes, facts);
+      return { run, steps, state, nodes, places, journal, facts };
+    };
+    api.runPlaces = async (runId) => (await placesOf(runId))?.places ?? [];
+    api.placePage = async (runId, plugin, place, name) => {
+      const { placeOf } = await import("@kodel-ai/pipeline-core/plugins");
+      const o = await placesOf(runId);
+      const m = o?.steps?.manifest(plugin);
+      const e = m === undefined ? undefined : placeOf(m, place, name);
+      if (o === undefined || m === undefined || e?.html === undefined) return undefined;
+      // A panel is opened by a link of the plugin's text; a card or a section only where the run shows it.
+      const shown =
+        place === "panels" ||
+        o.places.some((p) => p.plugin === plugin && p.place === place && p.name === name);
+      if (!shown) return undefined;
+      const html = await o.steps?.page?.(plugin, e.html);
+      if (html === undefined) return undefined;
+      const links = m.permissions?.links ?? [];
+      const values = o.steps?.optionsOf?.(plugin) ?? {};
+      const link_options: Record<string, string> = {};
+      for (const r of links) {
+        if ("option" in r && typeof values[r.option] === "string")
+          link_options[r.option] = values[r.option] as string;
+      }
+      return {
+        html,
+        links,
+        link_options,
+        kit: e.kit ?? 1,
+        version: m.version,
+        title: e.title ?? m.title ?? m.id,
+        plugin_title: m.title ?? m.id,
+      };
+    };
+    api.placeData = async (runId, plugin, place, name, stepSlug) => {
+      // The page of a step is open: its plugin's `refresh` keeps the live layer fresh (part 7), in the background.
+      const liveOf = async (step: { slug: string; kind: string }) => {
+        const { LiveLayer } = await import("@kodel-ai/local");
+        liveLayer ??= new LiveLayer();
+        const o = await placesOf(runId);
+        if (o?.steps?.refreshView === undefined) return undefined;
+        const facts = o.facts(step.slug, plugin);
+        if (Object.keys(facts).length === 0) return undefined;
+        const repos = await o.run.pluginRun().then(
+          (r) =>
+            r.repos.map((x) => ({
+              name: x.name,
+              branch: x.branch ?? "",
+              base: x.baseBranch ?? "",
+              head: "",
+            })),
+          () => [],
+        );
+        const refresh = o.steps.refreshView.bind(o.steps);
+        return liveLayer.read(`${runId}\u0000${step.slug}\u0000${plugin}`, () =>
+          refresh(plugin, { run: { id: runId, attempt: 1, repos }, facts }).catch(() => undefined),
+        );
+      };
+      const { boundViewData, placeOf, secretFields } = await import(
+        "@kodel-ai/pipeline-core/plugins"
+      );
+      const o = await placesOf(runId);
+      const m = o?.steps?.manifest(plugin);
+      if (o === undefined || m === undefined || placeOf(m, place, name) === undefined)
+        return undefined;
+      const step = stepSlug === undefined ? undefined : o.nodes.find((n) => n.slug === stepSlug);
+      if (stepSlug !== undefined && step === undefined) return undefined;
+      const repos = await o.run.pluginRun().then(
+        (r) =>
+          r.repos.map((x) => ({
+            name: x.name,
+            ...(x.branch === undefined ? {} : { branch: x.branch }),
+            ...(x.baseBranch === undefined ? {} : { base: x.baseBranch }),
+          })),
+        () => [],
+      );
+      const secrets = new Set(secretFields(m.options));
+      const options = Object.fromEntries(
+        Object.entries(o.steps?.optionsOf?.(plugin) ?? {}).filter(([k]) => !secrets.has(k)),
+      );
+      return boundViewData({
+        plugin: { id: m.id, version: m.version },
+        run: { id: runId, status: String(o.state?.status ?? "unknown"), repos },
+        // A step of another plugin's kind: only what it is, never that plugin's facts or answers.
+        ...(step === undefined ? {} : { step: { slug: step.slug, kind: step.kind } }),
+        facts: step === undefined ? {} : o.facts(step.slug, plugin),
+        visit:
+          step === undefined
+            ? []
+            : o.journal
+                .filter(
+                  (r) => r.event === "plugin_check" && r.node === step.slug && r.plugin === plugin,
+                )
+                .slice(-10)
+                .map((r) => ({
+                  attempt: r.attempt,
+                  check: r.kind,
+                  passed: r.passed,
+                  ...(r.summary === undefined ? {} : { summary: r.summary }),
+                  ...(r.facts === undefined ? {} : { facts: r.facts }),
+                })),
+        options,
+        ...(await (async () => {
+          if (step === undefined) return {};
+          const live = await liveOf(step);
+          return live === undefined
+            ? {}
+            : { live: { facts: live.facts, at: new Date(live.at).toISOString() } };
+        })()),
+        tools:
+          step === undefined
+            ? []
+            : o.journal
+                .filter(
+                  (r) =>
+                    r.event === "plugin_call" &&
+                    r.call === "tool" &&
+                    r.node === step.slug &&
+                    r.plugin === plugin,
+                )
+                .slice(-10)
+                .map((r) => ({
+                  tool: r.name,
+                  ok: r.ok,
+                  ...(r.result === undefined ? {} : { result: r.result }),
+                  ...(r.display === undefined ? {} : { display: r.display }),
+                })),
+      });
+    };
+    api.placeCall = async (runId, plugin, body) => {
+      const o = await placesOf(runId);
+      if (o?.steps?.callView === undefined) {
+        return {
+          code: "PLUGIN_UNTRUSTED",
+          message: `plugin "${plugin}" is not given to this project`,
+        };
+      }
+      const shown =
+        o.places.some((p) => p.plugin === plugin && p.page !== undefined) ||
+        (o.steps.manifest(plugin)?.panels?.length ?? 0) > 0;
+      if (!shown)
+        return {
+          code: "PLUGIN_PERMISSION_DENIED",
+          message: `the run shows no page of plugin "${plugin}"`,
+        };
+      const repos = await o.run.pluginRun().then(
+        (r) => r.repos,
+        () => [],
+      );
+      return o.steps.callView(plugin, body.tool, body.args, {
+        frame: body.frame,
+        run: {
+          id: runId,
+          attempt: 1,
+          repos: repos.map((x) => ({
+            name: x.name,
+            branch: x.branch ?? "",
+            base: x.baseBranch ?? "",
+            head: "",
+          })),
+        },
+      });
+    };
     // Start and Stop agent: through the same functions as the terminal's `s`; no key is read.
     const { webActing } = await import("./web/acting");
     const opened = await openTasks().catch(() => undefined);
@@ -2208,7 +2392,6 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             next: `v${snap.next}`,
             last: snap.last === undefined ? null : `v${snap.last.version}`,
             changes: snap.changes,
-            reads: snap.summary.reads,
             talks_to: snap.summary.talks_to,
             surfaces: snap.summary.surfaces,
             tools: (snap.inspected.manifest.tools ?? []).map((t) => t.name),
@@ -3371,7 +3554,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 io.out(`${new Date().toISOString()} ${plain(githubRefusedLine(why))}\n`),
               );
             }
-            // And so is a plugin's secret or token written by a process of a plugin of api 2 (a renewal).
+            // And so is a plugin's secret or token written by a process of a plugin (a renewal).
             (await import("@kodel-ai/local")).onPluginAuthChanged(() =>
               refreshWithheldVariables(base, environment),
             );

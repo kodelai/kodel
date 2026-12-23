@@ -205,7 +205,7 @@ export class LocalConnectorSource implements ConnectorSource {
     if (item.entry.transport.kind !== "plugin") return false;
     const code = item.record?.code;
     if (code?.ok === true) {
-      return code.inspected.manifest.api === 2 && code.inspected.manifest.dynamic_tools === true;
+      return code.inspected.manifest.dynamic_tools === true;
     }
     const known = this.dynamicByConfig.get(approval.config);
     if (known !== undefined) return known;
@@ -217,15 +217,14 @@ export class LocalConnectorSource implements ConnectorSource {
       this.dynamicByConfig.set(approval.config, false);
       return false;
     }
-    const dynamic = inspected.manifest.api === 2 && inspected.manifest.dynamic_tools === true;
+    const dynamic = inspected.manifest.dynamic_tools === true;
     this.dynamicByConfig.set(approval.config, dynamic);
     return dynamic;
   }
 
-  /** The secrets an item reads, by name: a record's plugin's variables, else the entry's. */
+  /** The secrets an item reads, by name: the entry's (a plugin's secrets are options the node keeps, not these). */
   private async secretNames(id: string, item: Item): Promise<string[]> {
-    const code = item.record?.code;
-    if (code?.ok === true) return [...code.inspected.manifest.env].sort();
+    if (item.record?.code?.ok === true) return [];
     return this.input.store.secretNames(id, item.entry);
   }
 
@@ -468,7 +467,6 @@ export class LocalConnectorSource implements ConnectorSource {
         entry,
         dynamic: this.keeper,
         base: this.base,
-        secrets: async (names: readonly string[]) => this.secretValues(scope, names),
         // No project id starts with "@": the manager never shares a project's process.
         project: processProject(scope),
         ...(this.input.sandbox === undefined ? {} : { sandbox: this.input.sandbox }),

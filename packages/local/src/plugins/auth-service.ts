@@ -1,5 +1,5 @@
 /**
- * The secrets and sign-ins of the plugins of api 2 on the node (docs/plans/plugin_api_design.md, sections 5, 6 and
+ * The secrets and sign-ins of the plugins on the node (docs/plans/plugin_api_design.md, sections 5, 6 and
  * 17): what the plugin runtime asks while a plugin works (`header`, `status`, `token`, `options`, `waits`), and what a
  * person does from the window or a terminal (set a secret, sign in, sign out, their own OAuth app).
  *
@@ -376,12 +376,6 @@ export function createPluginAuth(o: PluginAuthOptions): NodePluginAuth {
     const p = await o.manifestOf(plugin, project);
     if (p === undefined) {
       throw new KodelError("PLUGIN_NOT_FOUND", `the project has no plugin "${plugin}"`);
-    }
-    if (p.manifest.api < 2) {
-      throw new KodelError(
-        "PLUGIN_INVALID",
-        `plugin "${plugin}" is of api 1: its secrets are the project's secrets by the names of its env`,
-      );
     }
     return p;
   };
@@ -1026,9 +1020,7 @@ export async function trustedManifestOf(
     );
   }
   const source = view.entry;
-  const c = await place.store.inspect(place.project, plugin, source, {
-    api: "any",
-  });
+  const c = await place.store.inspect(place.project, plugin, source);
   const trusted = c.bundled || c.accepted !== undefined || c.record !== undefined;
   if (!trusted || c.changed.length > 0) {
     throw new KodelError(
@@ -1051,7 +1043,7 @@ export function authSourceOf(store: PluginStore, plugin: string, entry: PluginEn
   );
 }
 
-/** What the process of a plugin of api 2 gets of its secrets and sign-ins. */
+/** What the process of a plugin gets of its secrets and sign-ins. */
 export interface RuntimeAuth {
   /** `ctx.options`: the stored options with the secret fields of the project. */
   options: Record<string, unknown>;
@@ -1060,7 +1052,7 @@ export interface RuntimeAuth {
 }
 
 /**
- * The secrets and sign-ins of a task source's plugin of api 2 as its process starts (`manifest` is what
+ * The secrets and sign-ins of a task source's plugin as its process starts (`manifest` is what
  * `PluginStore.prepare` checked against the trust). Throws, before anything starts, when a required secret is not set
  * or a required sign-in is not signed in to (`details.waits`). `given` is told of every value handed to the plugin,
  * which its log redacts.
@@ -1093,7 +1085,7 @@ export async function runtimeAuthOf(o: {
 }
 
 /**
- * The secrets and sign-ins of a plugin of api 2 as its process starts, wherever it is used: a task source of a project
+ * The secrets and sign-ins of a plugin as its process starts, wherever it is used: a task source of a project
  * (`runtimeAuthOf`) or a connector of the node (`connectors/plugin.ts`). `project` is the key of its secrets (the
  * project's id in the registry; `@manager` for the manager's), `source` the key of where its code comes from.
  */

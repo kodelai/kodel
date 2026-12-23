@@ -54,6 +54,7 @@ import {
   type StepWindowDetail,
 } from "./pipelines";
 import { PluginScreen, PluginsScreen, usePluginProposalCount } from "./plugin-dev";
+import { PLUGIN_PANEL_EVENT, type PluginPanelDetail, PluginPanelView } from "./plugin-places";
 import { PLUGIN_WINDOW_EVENT, PluginPanel, type PluginWindowDetail } from "./plugin-screen";
 import { isServed, isWaiting } from "./projects";
 import { ReadinessScreen } from "./readiness";
@@ -93,6 +94,7 @@ import {
   leftColumnOf,
   leftCurrentOf,
   type ProjectFilter,
+  panelRefOf,
   projectOfRun,
   runStateText,
   settingsHash,
@@ -823,6 +825,7 @@ const KIND_WORDS: Record<WinRef["kind"], string> = {
   "catalog-plugin": "Plugin",
   "pipeline-change": "Pipeline change",
   "installed-plugin": "Plugin",
+  "plugin-panel": "Plugin",
 };
 
 /** The words of what a panel shows: for its tab, the switcher and the ‹ back. */
@@ -878,6 +881,14 @@ function refWords(data: NodeData, ref: WinRef): RefWords {
       return { kind, title: "Pipeline change", tip: `The change of the pipeline of run ${ref.id}` };
     case "installed-plugin":
       return { kind, title: ref.id, tip: `The plugin ${ref.id} installed on this node` };
+    case "plugin-panel": {
+      const p = panelRefOf(ref.id);
+      return {
+        kind,
+        title: p?.name ?? ref.id,
+        tip: p ? `${p.plugin}: ${p.name} of run ${p.run}` : ref.id,
+      };
+    }
   }
 }
 
@@ -925,6 +936,12 @@ function PanelBody(props: {
       <ProjectPipelineChange runId={at.id} project={project} data={data} />
     ) : at.kind === "installed-plugin" ? (
       <InstalledPluginPanel key={at.id} id={at.id} />
+    ) : at.kind === "plugin-panel" && panelRefOf(at.id) !== undefined ? (
+      <PluginPanelView
+        key={at.id}
+        project={project}
+        {...(panelRefOf(at.id) as NonNullable<ReturnType<typeof panelRefOf>>)}
+      />
     ) : step ? (
       <StepWindow project={project} pipeline={step.pipeline} slug={step.slug} />
     ) : at.kind === "run" ? (
@@ -1236,7 +1253,7 @@ export function Workspace(props: {
     return () => window.removeEventListener(WORKSPACE_WINDOW_EVENT, onWorkspace);
   }, []);
 
-  // A plugin opens in a panel, by where it was clicked (its screen, plugin api 2 part 9).
+  // A plugin opens in a panel, by where it was clicked (its screen, part 9 of the plugin api).
   useEffect(() => {
     const onPlugin = (e: Event) => {
       const d = (e as CustomEvent<PluginWindowDetail>).detail;
@@ -1267,6 +1284,17 @@ export function Workspace(props: {
     };
     window.addEventListener(CATALOG_WINDOW_EVENT, onCatalog);
     return () => window.removeEventListener(CATALOG_WINDOW_EVENT, onCatalog);
+  }, []);
+
+  // A plugin's panel, opened by a `kodel://` link of its page or text (TASK-RDET part 3).
+  useEffect(() => {
+    const onPanel = (e: Event) => {
+      const d = (e as CustomEvent<PluginPanelDetail>).detail;
+      if (!d) return;
+      openRef({ kind: "plugin-panel", id: d.id, project: d.project });
+    };
+    window.addEventListener(PLUGIN_PANEL_EVENT, onPanel);
+    return () => window.removeEventListener(PLUGIN_PANEL_EVENT, onPanel);
   }, []);
 
   // A plugin of Installed opens in a panel the same way: its record, all its projects (TASK-Y5R7, task 5).

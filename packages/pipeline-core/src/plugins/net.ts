@@ -1,5 +1,5 @@
 /**
- * The checks of a plugin's `fetch` (plugin api 2, part 3): what the node decides before it connects, on the address it
+ * The checks of a plugin's `fetch` (part 3 of the plugin api): what the node decides before it connects, on the address it
  * resolved, and at every redirect. Pure: the node (`@kodel-ai/local`, `plugins/fetch.ts`) resolves, connects and reads;
  * every decision about what a plugin may reach is made here, against `permissions.network` (`checkPermission`).
  *
@@ -318,22 +318,4 @@ export function redirectHeaders(
       return true;
     })
     .map(([k, v]) => [k, v]);
-}
-
-/**
- * The rules of `network` of a plugin of api 1 on a Node that closes the net (`--permission` on Node 25+): its
- * top-level `network` (shown at trust, enforced from here on) and the host of each option of `format: url` (the
- * server the person points it at, like GitHub Enterprise's `api_url`).
- */
-export function apiOneNetwork(
-  network: readonly string[],
-  optionsSchema: unknown,
-): PluginPermissions {
-  const rules: NonNullable<PluginPermissions["network"]> = network.map((host) => ({ host }));
-  const props = (optionsSchema as { properties?: Record<string, { format?: unknown }> } | undefined)
-    ?.properties;
-  for (const [name, schema] of Object.entries(props ?? {})) {
-    if (schema?.format === "url") rules.push({ option: name });
-  }
-  return { network: rules };
 }

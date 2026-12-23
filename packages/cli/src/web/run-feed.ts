@@ -32,7 +32,9 @@ import {
   detailToRunView,
   type FeedChangeWindow,
   type FeedEvent,
+  type FeedRich,
   type FeedTurn,
+  type PluginStepView,
   type RunDetail,
   type RunFeedAnswer,
   type RunFeedChanges,
@@ -933,7 +935,121 @@ function rowOf(
     metrics,
     ...(params.length ? { params } : {}),
     ...(checkList?.length ? { checks: checkList } : {}),
+    ...pluginViewOf(input.journal, a.node, a.attempt, kind, a.finishedAt !== undefined),
   };
+}
+
+/** Narrow rich text of a record: `{ tree?, text }`, or undefined. */
+const richOfRecord = (v: unknown): FeedRich | undefined => {
+  if (typeof v !== "object" || v === null || typeof (v as { text?: unknown }).text !== "string")
+    return undefined;
+  const r = v as { tree?: unknown; text: string };
+  return r.tree === undefined ? { text: r.text } : { tree: r.tree, text: r.text };
+};
+
+/**
+ * What plugins showed of an attempt (TASK-RDET part 8), from the journal: the owner's latest status (the card's
+ * header), its tools' rows, its verdicts, what a check waits for while the attempt is open, an error of the
+ * environment, and the other plugins' statuses, by id. Only the owner of the step's kind sets the header.
+ */
+export function pluginViewOf(
+  journal: readonly JournalRecord[],
+  node: string,
+  attempt: number,
+  kind: string,
+  finished: boolean,
+): { plugin_view?: PluginStepView } {
+  const dot = kind.indexOf(".");
+  const owner = dot > 0 ? kind.slice(0, dot) : undefined;
+  const mine = journal.filter((r) => r.node === node && r.attempt === attempt);
+  const view: PluginStepView = { plugin: owner ?? "" };
+  const others = new Map<string, FeedRich>();
+  for (const r of mine) {
+    const plugin = typeof r.plugin === "string" ? r.plugin : undefined;
+    if (r.event === "step_status" && plugin !== undefined && r.of !== "run") {
+      const rich = richOfRecord(r);
+      if (rich === undefined) continue;
+      if (plugin === owner) view.status = rich;
+      else others.set(plugin, rich);
+    }
+    if (plugin !== owner) continue;
+    if (r.event === "plugin_call" && r.call === "tool") {
+      const display = richOfRecord(r.display);
+      if (display === undefined) continue;
+      const icon = (r.display as { icon?: unknown }).icon;
+      view.rows = view.rows ?? [];
+      view.rows.push({
+        tool: String(r.name),
+        ok: r.ok === true,
+        at: iso(r.ts),
+        display: { ...display, ...(typeof icon === "string" ? { icon } : {}) },
+      });
+    }
+    if (r.event === "plugin_check" && typeof r.kind === "string") {
+      const summary = richOfRecord(r.summary);
+      view.verdicts = view.verdicts ?? [];
+      view.verdicts.push({
+        check: r.kind,
+        passed: r.passed === true,
+        at: iso(r.ts),
+        ...(summary === undefined ? {} : { summary }),
+        ...(typeof r.reason === "string" ? { reason: r.reason.slice(0, 1_000) } : {}),
+      });
+      delete view.waiting;
+    }
+    if (r.event === "check_progress" && !finished) {
+      const text = richOfRecord(r.waiting);
+      view.waiting = {
+        check: String(r.check),
+        at: iso(r.ts),
+        poll: typeof r.poll === "number" ? r.poll : 1,
+        since: typeof r.started_at === "string" ? r.started_at : iso(r.ts),
+        ...(text === undefined ? {} : { text }),
+      };
+    }
+    if (r.event === "check_finished" && typeof r.env === "object" && r.env !== null) {
+      const env = r.env as Record<string, unknown>;
+      if (typeof env.code === "string" && typeof env.message === "string")
+        view.env = {
+          code: env.code,
+          plugin: String(env.plugin ?? owner),
+          message: env.message,
+          ...(typeof env.link === "string" ? { link: env.link } : {}),
+          ...(typeof env.retry_at === "string" ? { retry_at: env.retry_at } : {}),
+        };
+    }
+  }
+  // An error of the environment from a tool pauses the run (`run_paused` with `env`): the same block.
+  for (const r of journal) {
+    if (
+      r.event === "run_paused" &&
+      r.node === node &&
+      r.reason === "environment" &&
+      typeof r.env === "object"
+    ) {
+      const env = r.env as Record<string, unknown>;
+      if (typeof env.code === "string" && typeof env.message === "string")
+        view.env = {
+          code: env.code,
+          plugin: String(env.plugin ?? owner),
+          message: env.message,
+          ...(typeof env.link === "string" ? { link: env.link } : {}),
+        };
+    }
+    if (r.event === "run_resumed" && r.node === node) delete view.env;
+  }
+  if (others.size > 0)
+    view.others = [...others.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([plugin, status]) => ({ plugin, status }));
+  const empty =
+    view.status === undefined &&
+    view.rows === undefined &&
+    view.verdicts === undefined &&
+    view.waiting === undefined &&
+    view.env === undefined &&
+    view.others === undefined;
+  return empty ? {} : { plugin_view: view };
 }
 
 /** An attachment not scanned for secrets (an image) says so wherever it is listed. */

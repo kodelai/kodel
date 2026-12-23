@@ -95,7 +95,7 @@ async function projectRepositories(o: RunViewsInput): Promise<Set<string>> {
 /** The views of a run's card, each with its data. */
 export async function runPluginViews(o: RunViewsInput): Promise<RunPluginView[]> {
   const shown = runSectionViews(o.manifests, o.kinds).filter(
-    (v) => v.view.block === "pull_request",
+    (v) => v.view.builtin === "pull_request",
   );
   if (shown.length === 0) return [];
   const ours = o.repositories ?? (await projectRepositories(o));
@@ -124,7 +124,7 @@ export async function runPluginViews(o: RunViewsInput): Promise<RunPluginView[]>
       const cards = journaledPullRequests(o.journal, plugin);
       views.push({
         plugin,
-        id: view.id,
+        id: view.name,
         placement: "run.section",
         title: view.title ?? plugin,
         block: "pull_request",

@@ -233,7 +233,7 @@ export async function installedView(
   view.parts = manifestParts(m);
   view.shown = hashes;
   if (m.options !== undefined) view.options_schema = m.options;
-  if (m.api === 2) view.permissions = permissionLines(m, record.off ?? []);
+  view.permissions = permissionLines(m, record.off ?? []);
   const checked = validateOptions(m.options, record.options ?? {});
   view.summary = trustSummary({
     manifest: m,
@@ -250,9 +250,8 @@ export async function installedView(
 
 /** The cuts an update keeps: those of the record still asked for, and every permission the new version adds. */
 function updateCuts(old: PluginManifest | undefined, next: PluginManifest, off: readonly string[]) {
-  if (next.api !== 2) return [];
   const kept = carriedOff(next, off);
-  const before = new Set(old?.api === 2 ? permissionLines(old).map((l) => l.key) : []);
+  const before = new Set(old === undefined ? [] : permissionLines(old).map((l) => l.key));
   const added = permissionLines(next)
     .filter((l) => !before.has(l.key))
     .map((l) => l.key);
@@ -301,7 +300,7 @@ async function offerView(
         files: moved.inspected.tree.files.length,
         bytes: moved.inspected.tree.bytes,
       }),
-      ...(m.api === 2 ? { permissions: permissionLines(m, off) } : {}),
+      permissions: permissionLines(m, off),
       off,
     };
   } catch (error) {
@@ -497,7 +496,7 @@ export async function trustInstalled(
       { plugin: id },
     );
   }
-  const cut = m.api === 2 ? checkOffKeys(m, input.off ?? record.off ?? []) : [];
+  const cut = checkOffKeys(m, input.off ?? record.off ?? []);
   if (read.from.kind !== "builtin") {
     await new PluginStore(base).keepVerified(read.inspected);
   }
@@ -930,7 +929,7 @@ export async function checkInstalledUpdate(
     return refuse(notTheCatalogs(id, target.version));
   }
   const m = inspected.manifest;
-  if (m.api !== 2 || m.id !== id) return refuse(notTheCatalogs(id, target.version));
+  if (m.id !== id) return refuse(notTheCatalogs(id, target.version));
   const lines = permissionLines(m);
   if (shownKey(lines) !== shownKey(target.permissions)) return refuse(asksForMore(id, lines));
   // Written under the records' lock, against the record as it is now: an update or a removal while the code was
@@ -1042,7 +1041,7 @@ function checkCatalogOffer(
   }
   if (read.inspected.tree.hash !== v.tree) throw notTheCatalogs(id, v.version);
   const m = read.inspected.manifest;
-  if (m.api !== 2 || m.version !== v.version) throw notTheCatalogs(id, v.version);
+  if (m.version !== v.version) throw notTheCatalogs(id, v.version);
   const lines = permissionLines(m);
   if (shownKey(lines) !== shownKey(v.permissions)) throw asksForMore(id, lines);
   if (current === undefined || (compareSemver(v.version, current) ?? 0) <= 0) {
@@ -1112,12 +1111,10 @@ export async function updateInstalled(
       );
     }
     const old = new Set(
-      before?.inspected.manifest.api === 2
-        ? permissionLines(before.inspected.manifest).map((l) => l.key)
-        : [],
+      before === undefined ? [] : permissionLines(before.inspected.manifest).map((l) => l.key),
     );
     const added = new Set(
-      (m.api === 2 ? permissionLines(m) : [])
+      permissionLines(m)
         .map((l) => l.key)
         // A permission the person cut stays theirs to turn on again, never by an update's Allow.
         .filter((k) => !old.has(k) && !(record.off ?? []).includes(k)),
@@ -1368,11 +1365,6 @@ export async function installFromCatalog(
     );
   }
   const m = inspected.manifest;
-  if (m.api !== 2) {
-    throw new KodelError("PLUGIN_INVALID", `plugin "${id}" is not of plugin api 2`, undefined, {
-      plugin: id,
-    });
-  }
   const lines = permissionLines(m);
   if (shownKey(lines) !== input.shown) {
     throw new KodelError(

@@ -123,7 +123,7 @@ describe("plugin api 2: checkPermission", () => {
     JSON.stringify({
       id: "analyzer",
       version: "1.0.0",
-      api: 2,
+      api: 1,
       entry: "plugin.ts",
       checks: [{ name: "clean" }],
       options: { type: "object", properties: { api_url: { type: "string", format: "url" } } },

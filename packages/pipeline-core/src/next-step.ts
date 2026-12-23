@@ -359,6 +359,8 @@ const PAUSE_TEXT = {
   stop: "it was asked to stop after its step",
   check_broken:
     "the reviewer of a check could not judge (it is missing, timed out or said nothing usable)",
+  environment:
+    "a plugin of the step needs the person to fix its environment (a sign-in, access, a service)",
 } as const;
 
 const TELL_STOPPED =
@@ -943,11 +945,20 @@ function baseStep(
     }
   }
 
+  // A step whose plugin waits for the person to fix its environment is held, its agent's turn over: the step is not
+  // handed out (to its own worker or to the coordinator) until the person resumes it (TASK-RDET part 6).
+  const held = state.pauses.find(
+    (p) =>
+      p.reason === "environment" &&
+      state.active.some((v) => v.node === p.node) &&
+      (options.nodeSlug === undefined || options.nodeSlug === p.node),
+  );
   // `paused` means nothing can move; a pause of one branch while another goes on is not this.
   const pause =
-    state.status === "paused"
+    held ??
+    (state.status === "paused"
       ? (state.pauses.find((p) => p.reason !== "stop") ?? state.pauses[0])
-      : undefined;
+      : undefined);
   if (pause) {
     const also = alsoWaiting(pause.node);
     return {

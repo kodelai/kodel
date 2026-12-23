@@ -74,7 +74,6 @@ describe("plugins in the window", () => {
         from: "git:x#y",
         surfaces: ["tasks"],
         capabilities: ["comments"],
-        reads: ["ACME_TOKEN"],
         talks_to: ["tracker.example.com"],
         receives: ["run ids"],
         options: { space: "ENG" },
@@ -84,7 +83,7 @@ describe("plugins in the window", () => {
         bytes: 2048,
       }),
     );
-    expect(lines.Reads).toBe("ACME_TOKEN");
+    expect(lines.Reads).toBeUndefined();
     expect(lines["Talks to"]).toBe("tracker.example.com");
     expect(lines.Source).toBe("prefix: ACM · create: off");
   });

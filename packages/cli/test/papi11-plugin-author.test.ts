@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pluginTypesText } from "@kodel-ai/local";
 import { parseManifest } from "@kodel-ai/pipeline-core/plugins";
+import { describe25, NODE25, test25 } from "../../local/test/helpers/node25";
 import { runCli } from "../src/cli";
 
 let dir: string;
@@ -40,6 +41,7 @@ async function cli(args: string[]) {
       PATH: process.env.PATH ?? "",
       HOME: process.env.HOME ?? "",
       TMPDIR: process.env.TMPDIR ?? "",
+      ...(NODE25 === undefined ? {} : { KODEL_NODE: NODE25 }),
     },
     confirm: async () => true,
     select: async () => [],
@@ -55,7 +57,7 @@ const write = async (folder: string, files: Record<string, string | object>) => 
 };
 
 describe("papi11 kodel plugin new and types", () => {
-  test("papi11_new_writes_an_api2_plugin_that_tests_green", async () => {
+  test25("papi11_new_writes_a_plugin_that_tests_green", async () => {
     const made = await cli(["plugin", "new", "weather", "--tools"]);
     expect(made.code, made.err).toBe(0);
     const folder = join(dir, "weather");
@@ -73,7 +75,7 @@ describe("papi11 kodel plugin new and types", () => {
       expect(existsSync(join(folder, f)), f).toBe(true);
     const text = await readFile(join(folder, "kodel-plugin.json"), "utf8");
     const m = parseManifest(text);
-    expect(m.api).toBe(2);
+    expect(m.api).toBe(1);
     expect(m.permissions?.network).toEqual([{ host: "api.example.com" }]);
     expect(m.options?.properties.token).toMatchObject({ type: "string", secret: true });
     expect(await readFile(join(folder, "plugin.ts"), "utf8")).toContain("ctx.options.token");
@@ -142,7 +144,7 @@ describe("papi11 kodel plugin permissions", () => {
       "kodel-plugin.json": {
         id: "analyzer",
         version: "1.0.0",
-        api: 2,
+        api: 1,
         entry: "plugin.ts",
         permissions: {
           network: ["api.analyzer.example.com", "*.cdn.example.com"],
@@ -186,7 +188,7 @@ describe("papi11 kodel plugin permissions", () => {
 const analyzerManifest = {
   id: "analyzer",
   version: "1.0.0",
-  api: 2,
+  api: 1,
   entry: "plugin.ts",
   permissions: { read: ["**"], write: ["docs/**"], exec: ["git status **", "git --version"] },
   checks: [
@@ -216,7 +218,7 @@ const analyzerCode = `import { agentStep } from "@kodel-ai/plugin-api";
 export default {
   setup(host) {
     host.tools.handle("act", async (_a, ctx) => {
-      const r = ctx.run;
+      const r = ctx.run.workspace;
       const out = {};
       out.read = await r.read("src/a.ts");
       await r.write("docs/report.md", "written");
@@ -228,7 +230,7 @@ export default {
       return out;
     });
     host.checks.handle("clean", async ({ word }, ctx) => {
-      const diff = await ctx.run.diff();
+      const diff = await ctx.run.workspace.diff();
       return diff.includes(word) ? { passed: false, reason: "found " + word, facts: { word } } : { passed: true, reason: "clean" };
     });
     host.steps.define("fix", agentStep({
@@ -259,7 +261,7 @@ async function gitRepo(at: string) {
   await writeFile(join(at, "src/a.ts"), "export const a = 1; // TODO\n");
 }
 
-describe("papi11 kodel plugin test", () => {
+describe25("papi11 kodel plugin test", () => {
   test("papi11_test_runs_checks_steps_and_run_actions_on_a_temp_copy", async () => {
     const folder = join(dir, "analyzer");
     await write(folder, { "kodel-plugin.json": analyzerManifest, "plugin.ts": analyzerCode });
@@ -347,7 +349,7 @@ describe("papi11 kodel plugin test", () => {
       "kodel-plugin.json": {
         id: "net",
         version: "0.1.0",
-        api: 2,
+        api: 1,
         entry: "plugin.ts",
         permissions: { network: ["api.example.com"] },
         options: { type: "object", properties: { url: { type: "string" } } },
@@ -402,7 +404,7 @@ describe("papi11 kodel plugin test", () => {
       "kodel-plugin.json": {
         id: "escape",
         version: "0.1.0",
-        api: 2,
+        api: 1,
         entry: "plugin.ts",
         tools: [{ name: "go", description: "Try.", input: { type: "object", properties: {} } }],
       },
@@ -430,7 +432,7 @@ export default { setup(host) { host.tools.handle("go", async () => {
       "kodel-plugin.json": {
         id: "yt",
         version: "0.1.0",
-        api: 2,
+        api: 1,
         entry: "plugin.ts",
         tasks: { capabilities: { subtasks: false } },
         dynamic_tools: true,
@@ -487,6 +489,6 @@ export default { setup(host) {
     ]);
     expect(dev.code).not.toBe(0);
     expect(dev.out).toContain("(dev) weather.hello");
-    expect(dev.err).toContain("needs the api 2 runtime on the node");
+    expect(dev.err).toContain("needs the plugin runtime on the node");
   });
 });

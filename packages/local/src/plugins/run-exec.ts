@@ -1,5 +1,5 @@
 /**
- * `ctx.run.exec` (plugin api 2, docs/plans/plugin_api_design.md, section 7 "exec", decision 10): a plugin's command runs
+ * `ctx.run.exec` (docs/plans/plugin_api_design.md, section 7 "exec", decision 10): a plugin's command runs
  * in the run's workspace with its sandbox, like a `command` step, but on a copy of the working copy, so nothing it does
  * reaches the run unchecked.
  *

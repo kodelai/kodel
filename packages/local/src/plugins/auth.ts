@@ -1,5 +1,5 @@
 /**
- * The sign-ins of a plugin of api 2 as the runtime asks for them (part 3 calls, part 2 implements): the header a
+ * The sign-ins of a plugin as the runtime asks for them (part 3 calls, part 2 implements): the header a
  * `fetch(url, { auth })` carries, and `ctx.auth.status` / `ctx.auth.token`. The plugin never sees a token of the node's
  * own sign-ins (`provider: github`): the node sets the header itself, and only for that provider's hosts.
  *

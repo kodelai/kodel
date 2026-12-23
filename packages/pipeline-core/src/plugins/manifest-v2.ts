@@ -1,16 +1,16 @@
 /**
- * The body of a plugin manifest of `"api": 2` (docs/plans/plugin_api_design.md, sections 3-12 and 17). The envelope
+ * The body of a plugin manifest (docs/plans/plugin_api_design.md, sections 3-12 and 17). The envelope
  * (`id`, `api`, `requires`) is read before this by `parseManifest`.
  *
  * Two zones. The strict zone is everything that allows or turns something on (`permissions`, `options`, `auth`,
- * `tools`, `dynamic_tools`, `tasks`, `code`, `steps`, `checks`) and the top level itself: an unknown key there refuses
- * the manifest, with every issue at once. The display zone (the inside of `ui`, `author`, the capabilities of a
- * tracker) passes an unknown key over and says so in `warnings`, for `kodel plugin doctor`.
+ * `tools`, `dynamic_tools`, `tasks`, `code`, `steps`, `checks`, `sidecar`) and the top level itself: an unknown key
+ * there refuses the manifest, with every issue at once. The display zone (the entries of the places `step_cards`,
+ * `run_sections` and `panels`, `author`, the capabilities of a tracker) passes an unknown key over and says so in
+ * `warnings`, for `kodel plugin doctor`; an entry of a place with a key it does not know is turned off.
  *
- * Open enumerations (`auth[].provider`, `steps[].base`, `ui.views[].placement`, `ui.views[].block`, `categories`) turn
- * off only their own element when this kodel does not know the value: the element is kept with `disabled` saying
- * why, so a plugin written for a later kodel still works here with what this one knows. Inside `permissions` an
- * unknown value is always an error: a permission cannot be understood "roughly".
+ * Open enumerations (`auth[].provider`, `steps[].base`, `builtin` of a place, `categories`) turn off only their own
+ * element when this kodel does not know the value: the element is kept with `disabled` saying why. Inside
+ * `permissions` an unknown value is always an error: a permission cannot be understood "roughly".
  */
 import type { TaskAdapterCapabilities } from "../tasks";
 import type { PluginManifest, PluginToolDecl } from "./manifest";
@@ -20,6 +20,7 @@ import {
   checkExecPattern,
   checkPathPattern,
   type ExecRule,
+  type LinkRule,
   type NetworkRule,
   type PathRule,
   PERMISSION_LIMITS,
@@ -76,7 +77,12 @@ export const MANIFEST_V2_LIMITS = {
   outcomes: 16,
   auth: 8,
   scopes: 50,
-  views: 16,
+  /** The entries of `step_cards`, `run_sections` and `panels` together. */
+  places: 16,
+  /** How long a check may wait for something outside (`wait_s`): 6 hours. */
+  checkWaitS: 21_600,
+  /** `sidecar.install.outputs`: files of one platform. */
+  installOutputs: 64,
   keywords: 20,
   screenshots: 10,
   text: 500,
@@ -97,9 +103,23 @@ const UNSAFE_TEXT = /[\u0000-\u001f\u007f-\u009f؜‎‏‪-‮⁦-⁩]/;
 export const AUTH_PROVIDERS = ["oauth2", "github"] as const;
 export const AUTH_FLOWS = ["device"] as const;
 export const STEP_BASES = ["agent"] as const;
-export const UI_PLACEMENTS = ["run.section", "step.card"] as const;
-export const UI_BLOCKS = ["pull_request"] as const;
+/** The places of the window a plugin may draw in: top-level lists of the manifest. */
+export const PLACE_KINDS = ["step_cards", "run_sections", "panels"] as const;
+export type PlaceKind = (typeof PLACE_KINDS)[number];
+/** The components of Kodel a place may name (`builtin`): the plugin gives only data. */
+export const PLACE_BUILTINS = ["pull_request", "live_screen"] as const;
+/** The newest version of the styles and the bridge a page (`html`) may be written for. */
 export const UI_KIT_SUPPORTED = 1;
+/** The kinds of sandbox a sidecar may say what it needs for. */
+export const SIDECAR_SANDBOXES = ["none", "disk", "docker", "server"] as const;
+/** The platforms `sidecar.install.outputs` may name. */
+export const SIDECAR_PLATFORMS = [
+  "linux-x64",
+  "linux-arm64",
+  "darwin-x64",
+  "darwin-arm64",
+  "win32-x64",
+] as const;
 export const PLUGIN_CATEGORIES = ["tools", "tasks", "steps", "checks", "ui"] as const;
 
 /** A sign-in of a plugin (`auth[]`, section 6). */
@@ -150,24 +170,54 @@ export interface PluginCheckDecl {
   params?: ObjectSchema;
   /** How long one run of the check may take; 120 s when absent. */
   timeout_s?: number;
+  /** How long the check may answer "too early" (`pending`) in all; 45 minutes when absent, at most 6 hours. */
+  wait_s?: number;
 }
 
-/** A view of the plugin in the window (`ui.views[]`, section 12). */
-export interface PluginUiView {
-  id: string;
-  placement: string;
+/**
+ * One entry of a place of the window (`step_cards[]`, `run_sections[]`, `panels[]`): the plugin's page in a frame
+ * (`html` with its `kit`) or a component of Kodel fed with the plugin's data (`builtin`).
+ */
+export interface PluginPlace {
+  /** Unique within its list: it is part of the address (`kodel://plugins/<id>/panels/<name>`). */
+  name: string;
+  /** Its caption; the plugin's title when absent. */
   title?: string;
-  when?: { step_kinds?: string[] };
+  /** A rough filter the host applies itself: kinds of steps (`agent` is the built-in one), facts of this plugin. */
+  when?: { step_kinds?: string[]; facts?: string[] };
   html?: string;
-  block?: string;
-  /** Set when this kodel does not show the view (a placement, block, `when` key or kit it does not know): why. */
+  /** The version of the styles and the bridge the page is written for; with `html` only. */
+  kit?: number;
+  builtin?: string;
+  /** Set when this kodel does not show the entry (a key, `when` key, kit or component it does not know): why. */
   disabled?: string;
 }
 
-export interface PluginUi {
-  /** The version of the styles and the bridge the HTML is written for; not the plugin api. */
-  kit: number;
-  views: PluginUiView[];
+/** The image a sidecar runs in for a sandbox kind that needs one: always pinned by its digest. */
+export interface PluginSidecarImage {
+  image: string;
+}
+
+/** The process a plugin runs beside the agent (`sidecar`). */
+export interface PluginSidecarDecl {
+  /** Its own module, relative to the plugin's folder. */
+  entry: string;
+  /** What the person installs from the plugin's card before the sidecar can run in `none` and `disk`. */
+  install?: {
+    label: string;
+    command: string[];
+    /** The hosts the installer may reach (shown when the person agrees). */
+    network: string[];
+    /** The files it must leave in the install folder, by platform, with their sha256. */
+    outputs: Record<string, { path: string; sha256: string }[]>;
+  };
+  /** What each kind of sandbox needs; a kind not named here makes the sidecar unavailable there. */
+  sandbox: {
+    none?: Record<string, never>;
+    disk?: Record<string, never>;
+    docker?: PluginSidecarImage;
+    server?: PluginSidecarImage;
+  };
 }
 
 /** For people and the catalog: changes nothing in how the plugin works. */
@@ -199,7 +249,10 @@ const TOP_KEYS = new Set([
   "code",
   "steps",
   "checks",
-  "ui",
+  "step_cards",
+  "run_sections",
+  "panels",
+  "sidecar",
   "author",
   "homepage",
   "repository",
@@ -210,16 +263,26 @@ const TOP_KEYS = new Set([
   "screenshots",
 ]);
 
-/** Keys of api 1 that api 2 replaces, each with what to write instead. */
-const API1_KEYS: Record<string, string> = {
-  env: 'env is plugin api 1: declare each secret as an option field with "secret": true',
-  network: "network is plugin api 1: move the hosts to permissions.network",
+/** Keys a plugin manifest does not have, each with what to write instead. */
+const REPLACED_KEYS: Record<string, string> = {
+  env: 'env is not a key of a plugin manifest: declare each secret as an option field with "secret": true',
+  network: "network is not a key of a plugin manifest: put the hosts in permissions.network",
   credentials:
-    'credentials is plugin api 1: declare the sign-in in auth, e.g. [{ "name": "github", "provider": "github" }]',
-  fs: "fs is plugin api 1: a run's working copy is read with permissions.read",
+    'credentials is not a key of a plugin manifest: declare the sign-in in auth, e.g. [{ "name": "github", "provider": "github" }]',
+  fs: "fs is not a key of a plugin manifest: a run's working copy is read with permissions.read",
 };
 
-const SURFACES_V2 = ["tasks", "code", "tools", "dynamic_tools", "steps", "checks", "ui"] as const;
+const SURFACES_V2 = [
+  "tasks",
+  "code",
+  "tools",
+  "dynamic_tools",
+  "steps",
+  "checks",
+  "step_cards",
+  "run_sections",
+  "panels",
+] as const;
 
 /** What the reader of the body collects: problems refuse the manifest, warnings are for `doctor`. */
 interface Reading {
@@ -319,7 +382,7 @@ function displayKeys(r: Reading, at: string, value: Record<string, unknown>, kno
 
 function schema(r: Reading, at: string, value: unknown, role: "options" | "schema") {
   if (value === undefined) return undefined;
-  const problems = checkOptionsSchema(value, { api: 2, role, at });
+  const problems = checkOptionsSchema(value, { role, at });
   r.issues.push(...problems);
   return problems.length === 0 ? (value as unknown as ObjectSchema) : undefined;
 }
@@ -353,10 +416,11 @@ function readPermissions(
     r.issues.push("permissions must be an object");
     return undefined;
   }
+  const kinds = ["network", "read", "write", "exec", "push", "links", "sidecar", "screen"];
   for (const key of Object.keys(value)) {
-    if (!["network", "read", "write", "exec", "push"].includes(key)) {
+    if (!kinds.includes(key)) {
       r.issues.push(
-        `permissions.${key} is not a permission (network, read, write, exec, push); an unknown permission is never guessed`,
+        `permissions.${key} is not a permission (${kinds.join(", ")}); an unknown permission is never guessed`,
       );
     }
   }
@@ -473,7 +537,84 @@ function readPermissions(
   } else if (push !== undefined && push !== false) {
     r.issues.push('permissions.push must be true or { "workflows": true }');
   }
+  if (value.links !== undefined) out.links = readLinks(r, value.links, options);
+  for (const kind of ["sidecar", "screen"] as const) {
+    const v = value[kind];
+    if (v === true) out[kind] = true;
+    else if (v !== undefined && v !== false) r.issues.push(`permissions.${kind} must be true`);
+  }
   return out;
+}
+
+const LINK_PATH = /^\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]{0,511}$/;
+
+/** `permissions.links`: objects, as `network` has them; a host is exact, https, with no port. */
+function readLinks(r: Reading, value: unknown, options: ObjectSchema | undefined): LinkRule[] {
+  const rules: LinkRule[] = [];
+  list(r, "permissions.links", value, PERMISSION_LIMITS.links).forEach((e, i) => {
+    const at = `permissions.links[${i}]`;
+    if (typeof e === "string") {
+      r.issues.push(
+        `${at}: a link entry is an object: { "host": "${e}", "any_path": true } for the whole host, { "host": "${e}", "path": "/owner/" } for a part of it`,
+      );
+      return;
+    }
+    if (!isRecord(e)) {
+      r.issues.push(`${at} must be an object`);
+      return;
+    }
+    for (const key of Object.keys(e)) {
+      if (!["host", "path", "any_path", "option"].includes(key))
+        r.issues.push(`${at}.${key} is not a key of a link entry`);
+    }
+    if (e.option !== undefined) {
+      if (e.host !== undefined || e.path !== undefined || e.any_path !== undefined) {
+        r.issues.push(`${at} names either an option or a host`);
+        return;
+      }
+      const name = e.option;
+      const prop = typeof name === "string" ? options?.properties[name] : undefined;
+      if (typeof name !== "string" || prop === undefined)
+        r.issues.push(`${at}: option ${JSON.stringify(name)} is not an option of this plugin`);
+      else if (prop.type !== "string") r.issues.push(`${at}: option ${name} must be a string`);
+      else if (prop.secret)
+        r.issues.push(`${at}: option ${name} is a secret; a link is never a secret`);
+      else rules.push({ option: name });
+      return;
+    }
+    const host = e.host;
+    const parsed = typeof host === "string" ? parseHostPattern(host) : { problem: "is not text" };
+    if ("problem" in parsed) {
+      r.issues.push(`${at}.host: ${parsed.problem}`);
+      return;
+    }
+    if (
+      host === "**" ||
+      parsed.host.startsWith("*") ||
+      parsed.scheme !== "https" ||
+      parsed.port !== 443 ||
+      host !== parsed.host
+    ) {
+      r.issues.push(`${at}.host must be one exact host name (no *, scheme or port): github.com`);
+      return;
+    }
+    const anyPath = e.any_path;
+    if ((e.path === undefined) === (anyPath === undefined)) {
+      r.issues.push(`${at} has either path (a prefix: "/owner/") or "any_path": true`);
+      return;
+    }
+    if (anyPath !== undefined) {
+      if (anyPath !== true) r.issues.push(`${at}.any_path must be true`);
+      else rules.push({ host: parsed.host, any_path: true });
+      return;
+    }
+    if (typeof e.path !== "string" || !LINK_PATH.test(e.path) || e.path.split("/").includes("..")) {
+      r.issues.push(`${at}.path must be a path that starts with /, without .. ("/kodelai/")`);
+      return;
+    }
+    rules.push({ host: parsed.host, path: e.path });
+  });
+  return rules;
 }
 
 // ------------------------------------------------------------------------------------------ auth
@@ -598,6 +739,8 @@ function readTools(r: Reading, value: unknown): PluginToolDecl[] {
       "explicit",
       "per_attempt",
       "audience",
+      "runs_in",
+      "screen",
     ]);
     const name = uniqueName(r, at, e.name, seen, PLUGIN_NAME_V2);
     if (name !== undefined && r.id !== undefined) {
@@ -637,6 +780,13 @@ function readTools(r: Reading, value: unknown): PluginToolDecl[] {
       1,
       MANIFEST_V2_LIMITS.perAttempt,
     );
+    if (e.runs_in !== undefined && e.runs_in !== "sidecar") {
+      r.issues.push(`${at}.runs_in must be "sidecar" (or left out: the plugin's own process)`);
+    }
+    const screen = flag(r, `${at}.screen`, e.screen);
+    if (screen !== undefined && e.runs_in !== "sidecar") {
+      r.issues.push(`${at}.screen is for a tool that runs in the sidecar ("runs_in": "sidecar")`);
+    }
     if (
       name === undefined ||
       input === undefined ||
@@ -652,6 +802,8 @@ function readTools(r: Reading, value: unknown): PluginToolDecl[] {
       ...(timeout === undefined ? {} : { timeout_s: timeout }),
       ...(explicit === undefined ? {} : { explicit }),
       ...(perAttempt === undefined ? {} : { per_attempt: perAttempt }),
+      ...(e.runs_in === "sidecar" ? { runs_in: "sidecar" as const } : {}),
+      ...(screen === undefined ? {} : { screen }),
     });
   });
   return out;
@@ -670,7 +822,7 @@ const CAPABILITY_FLAGS = [
   "query",
 ] as const;
 
-/** Api 2 reads a tracker's capabilities openly: every one is optional, an unknown one is passed over. */
+/** A tracker's capabilities are read openly: every one is optional, an unknown one is passed over. */
 function readCapabilities(r: Reading, value: unknown): TaskAdapterCapabilities | undefined {
   if (value === undefined) value = {};
   if (!isRecord(value)) {
@@ -790,7 +942,7 @@ function readChecks(r: Reading, value: unknown): PluginCheckDecl[] {
       r.issues.push(`${at} must be an object`);
       return;
     }
-    strictKeys(r, at, e, ["name", "description", "params", "timeout_s"]);
+    strictKeys(r, at, e, ["name", "description", "params", "timeout_s", "wait_s"]);
     const name = uniqueName(r, at, e.name, seen);
     const description = humanText(r, `${at}.description`, e.description, MANIFEST_V2_LIMITS.text);
     const params = schema(r, `${at}.params`, e.params, "schema");
@@ -801,12 +953,14 @@ function readChecks(r: Reading, value: unknown): PluginCheckDecl[] {
       1,
       MANIFEST_V2_LIMITS.checkTimeoutS,
     );
+    const wait = wholeNumber(r, `${at}.wait_s`, e.wait_s, 1, MANIFEST_V2_LIMITS.checkWaitS);
     if (name === undefined) return;
     out.push({
       name,
       ...(description === undefined ? {} : { description }),
       ...(params === undefined ? {} : { params }),
       ...(timeout === undefined ? {} : { timeout_s: timeout }),
+      ...(wait === undefined ? {} : { wait_s: wait }),
     });
   });
   return out;
@@ -816,44 +970,50 @@ function readChecks(r: Reading, value: unknown): PluginCheckDecl[] {
 
 const STEP_KIND = /^[a-z][a-z0-9-]{1,30}\.[a-z](?:[a-z0-9]|_(?!_)){0,31}$/;
 
-function readUi(r: Reading, value: unknown): PluginUi | undefined {
-  if (!isRecord(value)) {
-    r.issues.push("ui must be an object");
-    return undefined;
-  }
-  displayKeys(r, "ui", value, ["kit", "views"]);
-  const kit =
-    value.kit === undefined ? UI_KIT_SUPPORTED : wholeNumber(r, "ui.kit", value.kit, 1, 1_000);
-  const views: PluginUiView[] = [];
-  const seen = new Set<string>();
-  list(r, "ui.views", value.views ?? [], MANIFEST_V2_LIMITS.views).forEach((e, i) => {
-    const at = `ui.views[${i}]`;
+const FACT_KEY = /^[a-z][a-z0-9_]{0,31}$/;
+const PLACE_KEYS = ["name", "title", "when", "html", "kit", "builtin"];
+
+/**
+ * A place of the window (`step_cards`, `run_sections`, `panels`). An entry is the display zone: a key or a `when` key
+ * this kodel does not know, a kit newer than its own or a component it does not have turns that entry off (a warning),
+ * never the manifest. What would make it unsafe or ambiguous (a bad name, `html` with `builtin`, a page outside the
+ * folder, `live_screen` without the permission `screen`) refuses the manifest.
+ */
+function readPlaces(
+  r: Reading,
+  kind: PlaceKind,
+  value: unknown,
+  permissions: PluginPermissions | undefined,
+): PluginPlace[] {
+  const out: PluginPlace[] = [];
+  const seen = new Map<string, true>();
+  list(r, kind, value, MANIFEST_V2_LIMITS.places).forEach((e, i) => {
+    const at = `${kind}[${i}]`;
     if (!isRecord(e)) {
       r.issues.push(`${at} must be an object`);
       return;
     }
-    displayKeys(r, at, e, ["id", "placement", "title", "when", "html", "block"]);
-    if (typeof e.id !== "string" || !SHORT_NAME.test(e.id)) {
+    const name = e.name;
+    if (typeof name !== "string" || !SHORT_NAME.test(name)) {
       r.issues.push(
-        `${at}.id must be lowercase letters, digits and single _, starting with a letter`,
+        `${at}.name must be lowercase letters, digits and single _, starting with a letter`,
       );
       return;
     }
-    if (seen.has(e.id)) r.issues.push(`${at}.id: "${e.id}" is declared twice`);
-    seen.add(e.id);
-    if (typeof e.placement !== "string" || !/^[a-z][a-z0-9._-]{0,63}$/.test(e.placement)) {
-      r.issues.push(`${at}.placement must name where the view stands (run.section, step.card)`);
-      return;
-    }
-    const view: PluginUiView = { id: e.id, placement: e.placement };
+    // A Map, not an object: `constructor` and `__proto__` are names like any other.
+    if (seen.has(name)) r.issues.push(`${at}.name: "${name}" is declared twice in ${kind}`);
+    seen.set(name, true);
+    const place: PluginPlace = { name };
     const title = humanText(r, `${at}.title`, e.title, MANIFEST_V2_LIMITS.title);
-    if (title !== undefined) view.title = title;
+    if (title !== undefined) place.title = title;
     const off: string[] = [];
-    if (!(UI_PLACEMENTS as readonly string[]).includes(e.placement)) {
-      off.push(`the placement "${e.placement}" comes in a later version of kodel`);
+    for (const key of Object.keys(e)) {
+      if (!PLACE_KEYS.includes(key)) off.push(`${key} is not known to this kodel`);
     }
-    if ((e.html === undefined) === (e.block === undefined)) {
-      r.issues.push(`${at} has either html or block`);
+    if ((e.html === undefined) === (e.builtin === undefined)) {
+      r.issues.push(
+        `${at} has either html (a page of the plugin) or builtin (a component of Kodel)`,
+      );
       return;
     }
     if (e.html !== undefined) {
@@ -861,18 +1021,31 @@ function readUi(r: Reading, value: unknown): PluginUi | undefined {
         r.issues.push(`${at}.html must be an .html file inside the plugin's folder`);
         return;
       }
-      view.html = e.html;
-      if (kit !== undefined && kit > UI_KIT_SUPPORTED) {
+      place.html = e.html;
+      const kit = wholeNumber(r, `${at}.kit`, e.kit, 1, 1_000);
+      if (e.kit === undefined)
+        r.issues.push(
+          `${at}.kit is required with html: the version of the styles and the bridge the page is written for`,
+        );
+      if (kit === undefined) return;
+      place.kit = kit;
+      if (kit > UI_KIT_SUPPORTED) {
         off.push(`it is written for ui kit ${kit}; this kodel has kit ${UI_KIT_SUPPORTED}`);
       }
     } else {
-      if (typeof e.block !== "string" || !/^[a-z][a-z0-9_-]{0,63}$/.test(e.block)) {
-        r.issues.push(`${at}.block must name a block of the window (pull_request)`);
+      if (e.kit !== undefined) r.issues.push(`${at}.kit goes with html only`);
+      if (typeof e.builtin !== "string" || !/^[a-z][a-z0-9_]{0,63}$/.test(e.builtin)) {
+        r.issues.push(
+          `${at}.builtin must name a component of Kodel (${PLACE_BUILTINS.join(", ")})`,
+        );
         return;
       }
-      view.block = e.block;
-      if (!(UI_BLOCKS as readonly string[]).includes(e.block)) {
-        off.push(`the block "${e.block}" comes in a later version of kodel`);
+      place.builtin = e.builtin;
+      if (!(PLACE_BUILTINS as readonly string[]).includes(e.builtin)) {
+        off.push(`the component "${e.builtin}" comes in a later version of kodel`);
+      } else if (e.builtin === "live_screen" && permissions?.screen !== true) {
+        r.issues.push(`${at}: live_screen shows a screen: it needs the permission screen`);
+        return;
       }
     }
     if (e.when !== undefined) {
@@ -880,36 +1053,179 @@ function readUi(r: Reading, value: unknown): PluginUi | undefined {
         r.issues.push(`${at}.when must be an object`);
         return;
       }
-      const when: { step_kinds?: string[] } = {};
+      const when: NonNullable<PluginPlace["when"]> = {};
       for (const key of Object.keys(e.when)) {
         // Better not shown than shown in the wrong place.
-        if (key !== "step_kinds") off.push(`when.${key} is not known to this kodel`);
+        if (key !== "step_kinds" && key !== "facts")
+          off.push(`when.${key} is not known to this kodel`);
       }
       if (e.when.step_kinds !== undefined) {
-        const kinds = list(
+        when.step_kinds = [];
+        for (const k of list(
           r,
           `${at}.when.step_kinds`,
           e.when.step_kinds,
           MANIFEST_V2_LIMITS.steps * 4,
-        );
-        when.step_kinds = [];
-        for (const k of kinds) {
-          if (typeof k !== "string" || !STEP_KIND.test(k)) {
+        )) {
+          if (typeof k !== "string" || (k !== "agent" && !STEP_KIND.test(k))) {
             r.issues.push(
-              `${at}.when.step_kinds: ${JSON.stringify(k)} is not a kind of step (<plugin>.<step>)`,
+              `${at}.when.step_kinds: ${JSON.stringify(k)} is not a kind of step (agent, or <plugin>.<step>)`,
             );
           } else when.step_kinds.push(k.startsWith("self.") && r.id ? `${r.id}.${k.slice(5)}` : k);
         }
       }
-      view.when = when;
+      if (e.when.facts !== undefined) {
+        when.facts = [];
+        for (const f of list(r, `${at}.when.facts`, e.when.facts, 16)) {
+          if (typeof f !== "string" || !FACT_KEY.test(f) || f === "set")
+            r.issues.push(`${at}.when.facts: ${JSON.stringify(f)} is not a key of a fact`);
+          else when.facts.push(f);
+        }
+      }
+      place.when = when;
     }
     if (off.length > 0) {
-      view.disabled = off.join("; ");
-      r.warnings.push(`${at} is not shown: ${view.disabled}`);
+      place.disabled = off.join("; ");
+      r.warnings.push(`${at} is not shown: ${place.disabled}`);
     }
-    views.push(view);
+    out.push(place);
   });
-  return kit === undefined ? undefined : { kit, views };
+  return out;
+}
+
+const SHA256 = /^[0-9a-f]{64}$/;
+/** An image pinned by its digest: `registry/name@sha256:<64 hex>`, a tag beside it allowed. */
+const IMAGE_BY_DIGEST = /^[a-z0-9][a-z0-9._\-/:]{0,254}@sha256:[0-9a-f]{64}$/;
+
+/** `sidecar`: the process beside the agent. It needs the permission `sidecar`. */
+function readSidecar(
+  r: Reading,
+  value: unknown,
+  permissions: PluginPermissions | undefined,
+): PluginSidecarDecl | undefined {
+  if (!isRecord(value)) {
+    r.issues.push("sidecar must be an object");
+    return undefined;
+  }
+  strictKeys(r, "sidecar", value, ["entry", "install", "sandbox"]);
+  if (permissions?.sidecar !== true) {
+    r.issues.push("sidecar runs programs beside the agent: it needs the permission sidecar");
+  }
+  const entry = value.entry;
+  if (typeof entry !== "string" || !isInsidePath(entry) || !/\.(m?js|ts|mts)$/.test(entry)) {
+    r.issues.push("sidecar.entry must be a .js, .mjs, .ts or .mts file inside the plugin's folder");
+  }
+  const sandbox: PluginSidecarDecl["sandbox"] = {};
+  if (!isRecord(value.sandbox)) {
+    r.issues.push(
+      `sidecar.sandbox must say what each kind of sandbox needs (${SIDECAR_SANDBOXES.join(", ")})`,
+    );
+  } else {
+    strictKeys(r, "sidecar.sandbox", value.sandbox, [...SIDECAR_SANDBOXES]);
+    for (const kind of ["none", "disk"] as const) {
+      const v = value.sandbox[kind];
+      if (v === undefined) continue;
+      if (!isRecord(v)) r.issues.push(`sidecar.sandbox.${kind} must be an object`);
+      else {
+        strictKeys(r, `sidecar.sandbox.${kind}`, v, []);
+        sandbox[kind] = {};
+      }
+    }
+    for (const kind of ["docker", "server"] as const) {
+      const v = value.sandbox[kind];
+      if (v === undefined) continue;
+      if (!isRecord(v)) {
+        r.issues.push(`sidecar.sandbox.${kind} must be an object: { "image": "…@sha256:…" }`);
+        continue;
+      }
+      strictKeys(r, `sidecar.sandbox.${kind}`, v, ["image"]);
+      if (typeof v.image !== "string" || !IMAGE_BY_DIGEST.test(v.image)) {
+        r.issues.push(
+          `sidecar.sandbox.${kind}.image must be pinned by its digest: ghcr.io/owner/name@sha256:<64 hex>`,
+        );
+      } else sandbox[kind] = { image: v.image };
+    }
+    if (Object.keys(value.sandbox).length === 0)
+      r.issues.push("sidecar.sandbox names no kind of sandbox: the sidecar would run nowhere");
+  }
+  const out: PluginSidecarDecl = { entry: entry as string, sandbox };
+  if (value.install !== undefined) {
+    const install = value.install;
+    if (!isRecord(install)) {
+      r.issues.push("sidecar.install must be an object");
+      return out;
+    }
+    strictKeys(r, "sidecar.install", install, ["label", "command", "network", "outputs"]);
+    const label = humanText(
+      r,
+      "sidecar.install.label",
+      install.label,
+      MANIFEST_V2_LIMITS.title,
+      true,
+    );
+    const command = Array.isArray(install.command) ? install.command : [];
+    if (
+      command.length === 0 ||
+      command.length > 32 ||
+      !command.every(
+        (a) => typeof a === "string" && a !== "" && a.length <= 1_000 && !UNSAFE_TEXT.test(a),
+      )
+    ) {
+      r.issues.push('sidecar.install.command must be a list of arguments: ["node", "install.mjs"]');
+    }
+    const network: string[] = [];
+    if (install.network !== undefined) {
+      list(r, "sidecar.install.network", install.network, PERMISSION_LIMITS.network).forEach(
+        (h, i) => {
+          const parsed = typeof h === "string" ? parseHostPattern(h) : { problem: "is not text" };
+          if ("problem" in parsed || h === "**")
+            r.issues.push(
+              `sidecar.install.network[${i}]: ${"problem" in parsed ? parsed.problem : "name the hosts"}`,
+            );
+          else network.push(h as string);
+        },
+      );
+    }
+    const outputs: Record<string, { path: string; sha256: string }[]> = {};
+    if (!isRecord(install.outputs)) {
+      r.issues.push(
+        "sidecar.install.outputs must name, by platform, the files the installer leaves and their sha256",
+      );
+    } else {
+      for (const [platform, files] of Object.entries(install.outputs)) {
+        if (!(SIDECAR_PLATFORMS as readonly string[]).includes(platform)) {
+          r.issues.push(
+            `sidecar.install.outputs.${platform} is not a platform (${SIDECAR_PLATFORMS.join(", ")})`,
+          );
+          continue;
+        }
+        const ok: { path: string; sha256: string }[] = [];
+        list(
+          r,
+          `sidecar.install.outputs.${platform}`,
+          files,
+          MANIFEST_V2_LIMITS.installOutputs,
+        ).forEach((f, i) => {
+          const fat = `sidecar.install.outputs.${platform}[${i}]`;
+          if (!isRecord(f)) {
+            r.issues.push(`${fat} must be { "path", "sha256" }`);
+            return;
+          }
+          strictKeys(r, fat, f, ["path", "sha256"]);
+          if (typeof f.path !== "string" || !isInsidePath(f.path))
+            r.issues.push(`${fat}.path must be a path inside the install folder`);
+          else if (typeof f.sha256 !== "string" || !SHA256.test(f.sha256))
+            r.issues.push(`${fat}.sha256 must be 64 lower-case hex digits`);
+          else ok.push({ path: f.path, sha256: f.sha256 });
+        });
+        outputs[platform] = ok;
+      }
+    }
+    if (label !== undefined) {
+      out.install = { label, command: command as string[], network, outputs };
+    }
+  }
+  return out;
 }
 
 const IMAGE = /\.(png|jpe?g|webp|gif)$/i;
@@ -971,13 +1287,13 @@ function readMeta(r: Reading, raw: Record<string, unknown>): PluginMeta {
 
 // ------------------------------------------------------------------------------------------ the body
 
-/** Whether an `id` is taken by Kodel (api 2). */
+/** Whether an `id` is taken by Kodel. */
 export const isReservedPluginId = (id: string): boolean =>
   (RESERVED_PLUGIN_IDS as readonly string[]).includes(id) ||
   RESERVED_PLUGIN_ID_PREFIXES.some((p) => id.startsWith(p));
 
 /**
- * Read the body of an api 2 manifest whose envelope was read. Problems go to `issues` (the caller refuses the manifest
+ * Read the body of a manifest whose envelope was read. Problems go to `issues` (the caller refuses the manifest
  * when there is one), notes for `doctor` to `warnings`.
  */
 export function readManifestV2(
@@ -994,10 +1310,14 @@ export function readManifestV2(
     );
   }
   for (const key of Object.keys(raw)) {
-    if (API1_KEYS[key]) issues.push(API1_KEYS[key] as string);
-    else if (!TOP_KEYS.has(key)) {
+    if (REPLACED_KEYS[key]) issues.push(REPLACED_KEYS[key] as string);
+    else if (key === "ui") {
       issues.push(
-        `"${key}" is not a key of a plugin manifest (api 2); a plugin that needs a later kodel says so in requires.kodel`,
+        "ui is replaced by the top-level lists step_cards, run_sections and panels: { name, html, kit } or { name, builtin }",
+      );
+    } else if (!TOP_KEYS.has(key)) {
+      issues.push(
+        `"${key}" is not a key of a plugin manifest; a plugin that needs a later kodel says so in requires.kodel`,
       );
     }
   }
@@ -1015,7 +1335,10 @@ export function readManifestV2(
     );
   }
   const entry = raw.entry;
-  if (typeof entry !== "string" || !isInsidePath(entry) || !/\.(m?js|ts|mts)$/.test(entry)) {
+  if (
+    entry !== undefined &&
+    (typeof entry !== "string" || !isInsidePath(entry) || !/\.(m?js|ts|mts)$/.test(entry))
+  ) {
     issues.push("entry must be a .js, .mjs, .ts or .mts file inside the plugin's folder");
   }
   const title = humanText(r, "title", raw.title, MANIFEST_V2_LIMITS.title);
@@ -1023,10 +1346,7 @@ export function readManifestV2(
   const options = schema(r, "options", raw.options, "options");
   const out: Omit<PluginManifest, "id" | "api"> = {
     version: version as string,
-    entry: entry as string,
-    env: [],
-    network: [],
-    credentials: [],
+    ...(typeof entry === "string" ? { entry } : {}),
   };
   if (title !== undefined) out.title = title;
   if (description !== undefined) out.description = description;
@@ -1067,9 +1387,47 @@ export function readManifestV2(
   }
   if (raw.steps !== undefined) out.steps = readSteps(r, raw.steps, tools);
   if (raw.checks !== undefined) out.checks = readChecks(r, raw.checks);
-  if (raw.ui !== undefined) {
-    const ui = readUi(r, raw.ui);
-    if (ui) out.ui = ui;
+  for (const kind of PLACE_KINDS) {
+    if (raw[kind] !== undefined) out[kind] = readPlaces(r, kind, raw[kind], out.permissions);
+  }
+  const places = PLACE_KINDS.reduce((n, kind) => n + (out[kind]?.length ?? 0), 0);
+  if (places > MANIFEST_V2_LIMITS.places) {
+    issues.push(
+      `step_cards, run_sections and panels hold ${places} entries together: at most ${MANIFEST_V2_LIMITS.places}`,
+    );
+  }
+  if (raw.sidecar !== undefined) {
+    const sidecar = readSidecar(r, raw.sidecar, out.permissions);
+    if (sidecar) out.sidecar = sidecar;
+  }
+  if (out.permissions?.screen === true && raw.sidecar === undefined) {
+    issues.push("permissions.screen is a screen of the sidecar: the manifest declares no sidecar");
+  }
+  if (out.permissions?.sidecar === true && raw.sidecar === undefined) {
+    issues.push("permissions.sidecar asks to run a sidecar: the manifest declares none (sidecar)");
+  }
+  const inSidecar = tools.filter((t) => t.runs_in === "sidecar");
+  if (inSidecar.length > 0 && raw.sidecar === undefined) {
+    issues.push(
+      `the tools ${inSidecar.map((t) => t.name).join(", ")} run in the sidecar ("runs_in": "sidecar"): the manifest declares no sidecar`,
+    );
+  }
+  if (entry === undefined) {
+    // The plugin's own process runs `entry`: without one, nothing may need that process.
+    const needs = [
+      ...(["checks", "steps", "tasks", "code", "dynamic_tools"] as const).filter(
+        (k) => raw[k] !== undefined,
+      ),
+      ...(tools.length > inSidecar.length ? ["tools that do not run in the sidecar"] : []),
+      ...(PLACE_KINDS.some((k) => (out[k] ?? []).some((p) => p.html !== undefined))
+        ? ["pages (html)"]
+        : []),
+    ];
+    if (needs.length > 0 || raw.sidecar === undefined) {
+      issues.push(
+        `entry is required: the plugin's own process serves ${needs.length > 0 ? needs.join(", ") : "it"}`,
+      );
+    }
   }
   const meta = readMeta(r, raw);
   if (Object.keys(meta).length > 0) out.meta = meta;

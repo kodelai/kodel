@@ -1,5 +1,5 @@
 /**
- * The dynamic tools a node keeps (plugin api 2, part 8): the last list each plugin's process gave for a project, read
+ * The dynamic tools a node keeps (part 8 of the plugin api): the last list each plugin's process gave for a project, read
  * and checked by `readDynamicTools`. A list is asked
  *
  * - when a process starts (a call finds that the process it runs on is not the one that gave the list: the process

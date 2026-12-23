@@ -1,5 +1,5 @@
 /**
- * Where the node keeps the secrets and sign-ins of a plugin of api 2 (docs/plans/plugin_api_design.md, sections 5
+ * Where the node keeps the secrets and sign-ins of a plugin (docs/plans/plugin_api_design.md, sections 5
  * and 6): `<base>/secrets/plugins/<plugin>/<source hash>/options.json` (the option fields with `"secret": true`, by
  * scope) and `.../sign-ins.json` (the tokens of its `oauth2` sign-ins and the person's own OAuth apps), mode 0600 in a folder of
  * 0700, beside the projects' secrets and outside every repository and the history base. Each file is changed under a
@@ -146,7 +146,7 @@ export class PluginAuthStore {
   }
 }
 
-/** Every secret and token value the node keeps for plugins of api 2: what it redacts. Unreadable files give none. */
+/** Every secret and token value the node keeps for plugins: what it redacts. Unreadable files give none. */
 export async function pluginAuthValues(base: string): Promise<string[]> {
   const folders = async (dir: string, name: RegExp): Promise<string[]> => {
     try {

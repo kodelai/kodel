@@ -336,7 +336,11 @@ describe("jvar the analyzer after review", () => {
   });
 
   test("jvar_due_task_analyzed_by_a_request_is_not_paid_twice", async () => {
+    // Released before or after the first analysis has begun, whichever comes first under load.
     let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     let first = true;
     const w = world(3, () => done("ok"));
     const calls: string[] = [];
@@ -359,9 +363,7 @@ describe("jvar the analyzer after review", () => {
         calls.push(input.task.key);
         if (first) {
           first = false;
-          return new Promise((resolve) => {
-            release = () => resolve(done("ok"));
-          });
+          return held.then(() => done("ok"));
         }
         return Promise.resolve(done("ok"));
       },

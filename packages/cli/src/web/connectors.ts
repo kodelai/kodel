@@ -103,7 +103,7 @@ export interface ConnectorProbeView {
   /** The hash the window sends back with the approval: what the person saw. */
   tools_hash: string;
   diff?: ToolsDiff;
-  /** A plugin's: where it talks, and with api 2 what else it may do, as `kodel connector approve` shows them. */
+  /** A plugin's: where it talks, and what else it may do, as `kodel connector approve` shows them. */
   plugin?: { talks_to: string[]; permissions?: PermissionLine[] };
 }
 

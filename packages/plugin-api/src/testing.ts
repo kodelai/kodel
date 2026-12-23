@@ -23,7 +23,10 @@ import type { PermissionDecision } from "./permissions";
 import { isAgentStep, isToolResult, toolResult } from "./step";
 import type {
   AgentStep,
+  AttachInput,
   CallContext,
+  Caller,
+  CheckContext,
   CheckFailure,
   CheckSpec,
   DynamicTool,
@@ -32,10 +35,16 @@ import type {
   KodelPlugin,
   Limits,
   ProjectContext,
+  RefreshContext,
+  RefreshOptions,
+  RefreshResult,
+  RichInput,
   RunCallOptions,
   RunContext,
   RunRepo,
+  RunWorkspace,
   StepContext,
+  StepFacts,
   ToolResult,
   TrackerContext,
 } from "./types";
@@ -65,28 +74,6 @@ export const LIMITS: Limits = Object.freeze({
   dynamic_tools: 128,
   tool_name: 48,
 });
-
-/** What this host implements, for `host.supports`. */
-export const TEST_HOST_FEATURES = [
-  "tools",
-  "tools.dynamic",
-  "tools.result",
-  "checks",
-  "steps",
-  "steps.agent",
-  "tasks",
-  "permissions.check",
-  "auth",
-  "run.read",
-  "run.files",
-  "run.diff",
-  "run.exec",
-  "run.write",
-  "run.apply",
-  "run.push",
-  "run.head",
-  "run.fetchBase",
-] as const;
 
 /** The tracker's methods, the contract's names. */
 const TRACKER_METHODS = [
@@ -127,6 +114,8 @@ export interface TestRun {
   step?: { slug?: string; kind?: string; settings?: Record<string, unknown> };
   /** Files are read from this folder (never written: writes stay in `host.writes`). */
   workdir?: string;
+  /** `false`: the run has no working copy (a finished run): `ctx.run.workspace` is absent. */
+  workspace?: false;
   /** Files of the working copy, by path; written files land here too. */
   files?: Record<string, string>;
   /** What `ctx.run.diff()` answers. */
@@ -172,7 +161,11 @@ export interface CheckOutcome {
   reason?: string;
   facts?: unknown;
   details?: unknown;
+  /** "Too early": Kodel asks again in `retry_after_s` (5 to 600 s). */
+  pending?: true;
   retry_after_s?: number;
+  waiting?: unknown;
+  summary?: unknown;
   /** Fields Kodel does not read: passed over. */
   ignored: string[];
   /** What makes the answer not count: it is not an object, `facts` too large, ... */
@@ -241,6 +234,14 @@ export interface TestHost {
   readonly pushes: string[];
   /** How many times the plugin called `host.tools.changed()`. */
   readonly changed: number;
+  /** This plugin's facts of the step, as its calls set them (`ctx.facts.set`, a check's `facts`). */
+  readonly facts: Readonly<Record<string, unknown>>;
+  /** Every status the plugin set, in order. */
+  readonly statuses: readonly { of: "step" | "run"; text: RichInput }[];
+  /** Every file the plugin kept with the run (`ctx.attach`). */
+  readonly attachments: readonly AttachInput[];
+  /** Run the plugin's `host.refresh` for the step's facts now, as the node does while a run's screen is open. */
+  refresh(o?: { run?: TestRun }): Promise<(RefreshResult | undefined)[]>;
   close(): void;
 }
 
@@ -361,9 +362,6 @@ export async function createTestHost(
     typeof o.manifest === "string" ? o.manifest : JSON.stringify(o.manifest),
     { bundled: o.bundled === true },
   );
-  if (manifest.api !== 2) {
-    throw invalid(`createTestHost runs plugins of api 2; this manifest is api ${manifest.api}`);
-  }
   const checked = validateOptions(manifest.options, o.options ?? {});
   if (!checked.ok) throw invalid("the options do not fit the manifest", checked.issues);
   // A node keeps a required secret and waits for the person; a test host has no one to wait for, so it is given here.
@@ -392,6 +390,10 @@ export async function createTestHost(
   const patches: string[] = [];
   const pushes: string[] = [];
   let changed = 0;
+  const stepFacts: Record<string, unknown> = {};
+  const statuses: { of: "step" | "run"; text: RichInput }[] = [];
+  const attachments: AttachInput[] = [];
+  const refreshes: { opts: RefreshOptions; fn: (ctx: RefreshContext) => unknown }[] = [];
 
   const toolHandlers = new Map<string, (input: unknown, ctx: CallContext) => unknown>();
   const checkHandlers = new Map<string, (params: unknown, ctx: CallContext) => unknown>();
@@ -590,22 +592,7 @@ export async function createTestHost(
       const repo = repoOf(opts);
       return repos.length > 1 && repo !== undefined ? { path, repo } : path;
     };
-    return Object.freeze({
-      id: run.id ?? "r_test",
-      attempt: run.attempt ?? 1,
-      round: run.round ?? 1,
-      ...(run.task === undefined ? {} : { task: run.task }),
-      // As the node gives it: only a step of one of this plugin's own kinds.
-      ...(run.step?.slug !== undefined && run.step.kind?.startsWith(`${id}.`) === true
-        ? {
-            step: Object.freeze({
-              slug: run.step.slug,
-              kind: run.step.kind,
-              settings: Object.freeze({ ...(run.step.settings ?? {}) }),
-            }),
-          }
-        : {}),
-      repos,
+    const workspace: RunWorkspace = Object.freeze({
       async read(path: string, opts?: RunCallOptions) {
         must({ read: withRepo(path, opts) }, `read ${path}`);
         return await ops.read(path, opts ?? {});
@@ -689,15 +676,67 @@ export async function createTestHost(
         return await ops.fetchBase(opts ?? {});
       },
     });
+    return Object.freeze({
+      id: run.id ?? "r_test",
+      attempt: run.attempt ?? 1,
+      round: run.round ?? 1,
+      ...(run.task === undefined ? {} : { task: run.task }),
+      // As the node gives it: only a step of one of this plugin's own kinds.
+      ...(run.step?.slug !== undefined && run.step.kind?.startsWith(`${id}.`) === true
+        ? {
+            step: Object.freeze({
+              slug: run.step.slug,
+              kind: run.step.kind,
+              settings: Object.freeze({ ...(run.step.settings ?? {}) }),
+            }),
+          }
+        : {}),
+      repos,
+      ...(run.workspace === false ? {} : { workspace }),
+      status(text: RichInput) {
+        statuses.push({ of: "run", text });
+      },
+    });
+  };
+
+  /** `ctx.facts` of a call: this plugin's facts as the call began, and `set`. */
+  const factsOf = (): StepFacts => {
+    const view: Record<string, unknown> = { ...stepFacts };
+    Object.defineProperty(view, "set", {
+      enumerable: false,
+      value(key: string, value: unknown) {
+        if (typeof key !== "string" || !/^[a-z][a-z0-9_]{0,31}$/.test(key) || key === "set")
+          throw invalid(`facts.set: ${JSON.stringify(key)} is not a key of a fact`);
+        if (value === null) delete stepFacts[key];
+        else {
+          const text = JSON.stringify(value);
+          if (text === undefined || text.length > 16 * 1024)
+            throw invalid(`facts.set("${key}"): the value is not JSON of at most 16 KB`);
+          stepFacts[key] = JSON.parse(text);
+        }
+      },
+    });
+    return Object.freeze(view) as StepFacts;
   };
 
   const projectCtx = (signal: AbortSignal): ProjectContext =>
     Object.freeze({ options, project, signal, auth });
-  const callCtx = (signal: AbortSignal, run?: TestRun): CallContext => {
+  const callCtx = (signal: AbortSignal, run?: TestRun, caller: Caller = "agent"): CallContext => {
     const r = runOf(run);
     return Object.freeze({
       ...projectCtx(signal),
       ...(r === undefined ? {} : { run: r }),
+      caller,
+      facts: factsOf(),
+      step: Object.freeze({
+        status(text: RichInput) {
+          statuses.push({ of: "step", text });
+        },
+      }),
+      async attach(file: AttachInput) {
+        attachments.push(file);
+        return { id: `a_${attachments.length}` };
+      },
       tool: (name: string) => `${id}__${name}`,
     });
   };
@@ -775,7 +814,16 @@ export async function createTestHost(
         };
       },
     },
-    supports: (feature: string) => (TEST_HOST_FEATURES as readonly string[]).includes(feature),
+    refresh(opts: RefreshOptions, fn: unknown) {
+      if (setupDone) throw invalid("host.refresh is called in setup");
+      if (typeof fn !== "function") throw invalid("host.refresh takes a function");
+      if (!Number.isFinite(opts?.every_s) || opts.every_s < 30)
+        throw invalid("host.refresh: every_s is at least 30");
+      if (!Array.isArray(opts.facts) || opts.facts.length === 0)
+        throw invalid("host.refresh: facts names the facts a step must have to be refreshed");
+      refreshes.push({ opts, fn: fn as (ctx: RefreshContext) => unknown });
+    },
+    role: "tools" as const,
     limits: LIMITS,
     log(...args: unknown[]) {
       const line = args
@@ -905,9 +953,22 @@ export async function createTestHost(
       const raw = await call(
         (decl.timeout_s ?? LIMITS.check_timeout_s) * 1000,
         `check ${name}`,
-        (signal) => fn(Object.freeze(p.options), callCtx(signal, co.run)),
+        (signal) => {
+          const ctx: CheckContext = Object.freeze({
+            ...callCtx(signal, co.run, "engine"),
+            check: Object.freeze({
+              started_at: new Date().toISOString(),
+              waited_s: 0,
+              poll: 1,
+              previous_facts: Object.freeze({ ...stepFacts }),
+            }),
+          });
+          return fn(Object.freeze(p.options), ctx);
+        },
       );
-      return readCheckResult(raw);
+      const outcome = readCheckResult(raw);
+      if (isRecord(outcome.facts)) Object.assign(stepFacts, outcome.facts);
+      return outcome;
     },
     async callStep(name, so = {}) {
       const decl = manifest.steps?.find((s) => s.name === name);
@@ -925,7 +986,10 @@ export async function createTestHost(
       const out: StepOutcome = { ok: true, problems };
       const ms = LIMITS.step_hook_s * 1000;
       const stepCtx = (signal: AbortSignal): StepContext =>
-        Object.freeze({ ...callCtx(signal, so.run), settings: Object.freeze(s.options) });
+        Object.freeze({
+          ...callCtx(signal, so.run, "engine"),
+          settings: Object.freeze(s.options),
+        });
       const text = (hook: string, v: unknown): string | undefined => {
         const t =
           typeof v === "string"
@@ -1016,7 +1080,6 @@ export async function createTestHost(
                     : typeof t.call !== "function"
                       ? "has no call"
                       : checkOptionsSchema(t.input, {
-                          api: 2,
                           role: "schema",
                           at: `${name}.input`,
                         }).join("; ") || undefined;
@@ -1078,6 +1141,35 @@ export async function createTestHost(
     permissions: traced,
     writes,
     patches,
+    facts: stepFacts,
+    statuses,
+    attachments,
+    async refresh(ro = {}) {
+      const r = runOf(ro.run);
+      const out: (RefreshResult | undefined)[] = [];
+      for (const { opts, fn } of refreshes) {
+        if (!opts.facts.some((k) => Object.hasOwn(stepFacts, k))) {
+          out.push(undefined);
+          continue;
+        }
+        const result = await call(15_000, "refresh", (signal) => {
+          const ctx: RefreshContext = Object.freeze({
+            ...projectCtx(signal),
+            caller: "refresh" as const,
+            run: Object.freeze({
+              id: r?.id ?? "r_test",
+              attempt: r?.attempt ?? 1,
+              round: r?.round ?? 1,
+              repos: r?.repos ?? [],
+            }),
+            facts: Object.freeze({ ...stepFacts }),
+          });
+          return fn(ctx);
+        });
+        out.push(result === null ? null : isRecord(result) ? result : undefined);
+      }
+      return out;
+    },
     pushes,
     get changed() {
       return changed;
@@ -1092,9 +1184,19 @@ export function readCheckResult(raw: unknown): CheckOutcome {
   if (!isRecord(raw)) {
     return { passed: false, ignored: [], problems: ["the check answered no object"], raw };
   }
-  const out: CheckOutcome = { passed: raw.passed === true, ignored: [], problems, raw };
-  if (raw.passed !== true && raw.passed !== false)
-    problems.push(`passed is ${JSON.stringify(raw.passed)}: only true passes`);
+  const pending = raw.pending === true;
+  const out: CheckOutcome = { passed: raw.passed === true && !pending, ignored: [], problems, raw };
+  if (pending) {
+    out.pending = true;
+    if (raw.passed !== undefined)
+      problems.push("a pending answer has no passed: it is no verdict yet");
+    const r = raw.retry_after_s;
+    out.retry_after_s =
+      typeof r === "number" && Number.isFinite(r) && r > 0 ? Math.min(Math.max(r, 5), 600) : 5;
+    if (raw.waiting !== undefined) out.waiting = raw.waiting;
+  } else if (raw.passed !== true && raw.passed !== false) {
+    problems.push(`passed is ${JSON.stringify(raw.passed)}: only true passes, or pending: true`);
+  }
   if (raw.reason !== undefined) {
     if (typeof raw.reason === "string") out.reason = raw.reason;
     else problems.push("reason is not text");
@@ -1107,13 +1209,11 @@ export function readCheckResult(raw: unknown): CheckOutcome {
     } else out.facts = raw.facts;
   }
   if (raw.details !== undefined) out.details = raw.details;
-  if (raw.retry_after_s !== undefined) {
-    if (typeof raw.retry_after_s === "number" && raw.retry_after_s > 0)
-      out.retry_after_s = raw.retry_after_s;
-    else problems.push("retry_after_s is not a positive number");
-  }
-  for (const k of Object.keys(raw))
-    if (!["passed", "reason", "facts", "details", "retry_after_s"].includes(k)) out.ignored.push(k);
+  if (raw.summary !== undefined && !pending) out.summary = raw.summary;
+  const known = pending
+    ? ["pending", "retry_after_s", "waiting", "facts", "reason", "details"]
+    : ["passed", "reason", "facts", "details", "summary"];
+  for (const k of Object.keys(raw)) if (!known.includes(k)) out.ignored.push(k);
   return out;
 }
 

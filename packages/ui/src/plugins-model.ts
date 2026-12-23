@@ -77,21 +77,6 @@ export function summaryLines(s: PluginSummaryView): [string, string][] {
       "Provides",
       `${s.surfaces.join(", ")}${s.capabilities?.length ? ` (${s.capabilities.join(", ")})` : ""}`,
     ],
-    ["Reads", s.reads.join(", ") || "no variable"],
-    ...(s.credentials?.length
-      ? [
-          [
-            "Signs in",
-            s.credentials
-              .map((n) =>
-                n === "github"
-                  ? "the node's GitHub sign-in (every repository that account reaches)"
-                  : n,
-              )
-              .join(", "),
-          ] as [string, string],
-        ]
-      : []),
     ["Talks to", s.talks_to.join(", ") || "no host declared"],
     ["Receives", s.receives.join("; ") || "-"],
     [
@@ -189,7 +174,7 @@ export type BadgeTone = "ok" | "wait" | "bad";
 export function sourceBadge(
   plugin: PluginView | undefined,
   doctor: PluginDoctorEntryView | undefined,
-  /** What keeps a plugin of api 2 from starting (its screen's secrets and sign-ins); none when unread. */
+  /** What keeps a plugin from starting (its screen's secrets and sign-ins); none when unread. */
   waits?: readonly PluginAuthWaitView[],
 ): { text: string; tone: BadgeTone } {
   if (plugin === undefined) return { text: "Working", tone: "ok" };

@@ -59,6 +59,29 @@ export interface RunNodeArtifact {
 }
 
 /** One attempt of a node. */
+
+/** Narrow rich text as the source keeps it (`{ tree?, text }`): the window checks the tree again and draws it. */
+export interface FeedRich {
+  tree?: unknown;
+  text: string;
+}
+
+/**
+ * What plugins showed of an attempt of a step (TASK-RDET part 8): the owner's status (the card's header), its tools'
+ * rows, its checks' verdicts for the person, what a check waits for, an error of the environment, and the statuses of
+ * other plugins on the step (their own sections, by plugin id).
+ */
+export interface PluginStepView {
+  /** The plugin that owns the step's kind. */
+  plugin: string;
+  status?: FeedRich;
+  rows?: { tool: string; ok: boolean; at: string; display: FeedRich & { icon?: string } }[];
+  verdicts?: { check: string; passed: boolean; at: string; summary?: FeedRich; reason?: string }[];
+  waiting?: { check: string; at: string; poll: number; since: string; text?: FeedRich };
+  env?: { code: string; plugin: string; message: string; link?: string; retry_at?: string };
+  others?: { plugin: string; status: FeedRich }[];
+}
+
 export interface RunNode {
   node_slug: string;
   type: RunNodeType;
@@ -86,6 +109,8 @@ export interface RunNode {
   metrics?: RunNodeMetrics | null;
   /** The checks of the attempt as the source tells them; absent: only a command step's own command is known. */
   checks?: CheckItem[] | null;
+  /** What plugins showed of the attempt (TASK-RDET part 8). */
+  plugin_view?: PluginStepView;
 }
 
 /** A node as the spec declares it. Free beyond the known keys. */
@@ -473,6 +498,7 @@ function rowToStep(
   const artifacts = toArtifacts(row);
   if (artifacts) step.artifacts = artifacts;
   if (row.params?.length) step.params = row.params;
+  if (row.plugin_view !== undefined) step.plugin = row.plugin_view;
   const sent = commentsOf(row);
   if (sent) step.comments = sent;
   // A failed check gives only a code: its output is shown with the command, not repeated in the error.

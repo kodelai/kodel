@@ -158,6 +158,9 @@ describe("the serve block of the config (T-44)", () => {
       "plugin_step_prepared",
       "plugin_call",
       "plugin_check",
+      "step_status",
+      "step_facts",
+      "check_progress",
     ]);
   });
 });

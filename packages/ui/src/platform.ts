@@ -24,6 +24,11 @@ export interface VoiceSocket {
 }
 
 export interface Platform {
+  /**
+   * The window can show a plugin's page in a sandboxed frame (the web page of a node). Where it cannot (the desktop
+   * app until its own frame host is proven to keep the frame from its IPC), a place with a page stays empty.
+   */
+  pluginFrames?: boolean;
   /** Tells the person something waits, outside the page (a system notification). */
   notify?(note: { title: string; body: string; runId?: string }): void;
   /** The system's folder chooser: the folder's absolute path, or `undefined` when the person cancelled. */
@@ -77,6 +82,8 @@ export interface Platform {
 
 /** The web UI's platform: the browser itself, and a WebSocket to the page's own node. */
 export const WEB_PLATFORM: Platform = {
+  // A plugin's page runs in a sandboxed frame of the node's own frame host (`/frame.html`).
+  pluginFrames: true,
   // A browser's WebSocket is a `VoiceSocket`; its handlers take the wider events (a `MessageEvent` has `data`, a
   // `CloseEvent` has `code`), which strict function types cannot see.
   voiceSocket: (path) =>

@@ -59,6 +59,8 @@ import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
 import { defaultRerun, OutdatedChecksPin, outdatedKeyOf, type RerunPick } from "./outdated-pin";
 import { OverrideFlow, OverridesBlock } from "./override-flow";
+import { RunSections, StepPlaces } from "./plugin-places";
+import { PluginHeader, PluginStepFeed } from "./plugin-step-feed";
 
 /** How often a gate's detail is read again while checks run again there. */
 const RERUN_POLL_MS = 1500;
@@ -1159,6 +1161,7 @@ function CardView(props: {
           {stopped ? "✕" : step.agentStopped !== undefined ? "!" : statusMark(step)}
         </span>
         <span class="tf-name">{stepLabel(step)}</span>
+        <PluginHeader view={step.plugin} />
         <span class="tf-holder">{label}</span>
         {showAttempt(step) ? <span class="tf-att">attempt {step.attempt}</span> : null}
         <span class="tf-meta">
@@ -1169,7 +1172,13 @@ function CardView(props: {
           ))}
         </span>
       </button>
-      {props.open ? <div class={`tf-cb${running ? " chat" : ""}`}>{body}</div> : null}
+      {props.open ? (
+        <div class={`tf-cb${running ? " chat" : ""}`}>
+          {body}
+          <PluginStepFeed view={step.plugin} />
+          <StepPlaces project={props.project} runId={runId} step={step.slug} />
+        </div>
+      ) : null}
     </section>
   );
 }
@@ -2484,6 +2493,7 @@ export function RunPanel(props: {
         />
       </section>
       <RunPanelViews views={pv.views} {...(pv.error === undefined ? {} : { error: pv.error })} />
+      <RunSections project={project} runId={runId} />
       <section class="tf-sec">
         <h3>Changes</h3>
         <ChangedFiles at={{ project, runId }} changes={changes} id="tf-files" />

@@ -66,6 +66,14 @@ export const ERROR_CODES = [
   "PLUGIN_RESPONSE_TOO_LARGE",
   "PLUGIN_TIMEOUT",
   "PLUGIN_CANCELLED",
+  // The environment of a plugin's step (TASK-RDET part 6): thrown by a plugin, never by the node. The step waits for
+  // the person; the agent's attempt is not spent.
+  "ENV_AUTH_EXPIRED",
+  "ENV_NO_ACCESS",
+  "ENV_UNAVAILABLE",
+  "ENV_REJECTED",
+  "ENV_NOT_FOUND",
+  "ENV_RATE_LIMITED",
   "GATE_COMMENTS_UNDECIDED",
   "GATE_OUTDATED",
   "GATE_RERUN_RUNNING",
@@ -140,3 +148,16 @@ export class KodelError extends Error {
     return error;
   }
 }
+
+/** The codes of the environment a plugin throws (`ENV_*`): the step waits for the person. */
+export const ENV_ERROR_CODES = [
+  "ENV_AUTH_EXPIRED",
+  "ENV_NO_ACCESS",
+  "ENV_UNAVAILABLE",
+  "ENV_REJECTED",
+  "ENV_NOT_FOUND",
+  "ENV_RATE_LIMITED",
+] as const;
+export type EnvErrorCode = (typeof ENV_ERROR_CODES)[number];
+export const isEnvCode = (code: unknown): code is EnvErrorCode =>
+  typeof code === "string" && (ENV_ERROR_CODES as readonly string[]).includes(code);

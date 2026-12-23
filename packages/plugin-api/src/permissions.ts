@@ -8,7 +8,7 @@ import {
 
 /** One decision of a check: what was asked, whether it is allowed, by which rule or why not. */
 export interface PermissionDecision {
-  kind: "network" | "read" | "write" | "exec" | "push";
+  kind: "network" | "read" | "write" | "exec" | "push" | "links";
   allowed: boolean;
   reason: string;
   rule?: string;
@@ -27,6 +27,8 @@ export interface PermissionCheckRequest {
   write?: string | { path: string; repo?: string };
   exec?: string | readonly string[] | { command: string | readonly string[]; repo?: string };
   push?: true | { workflows?: boolean };
+  /** An https address a link would lead to (`permissions.links`). */
+  links?: string;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -50,7 +52,10 @@ export function checkPermission(
   }
   if (schema === undefined) {
     // Without the manifest's schema, each option `network` names stands for a plain text field.
-    const named = isRecord(block) && Array.isArray(block.network) ? block.network : [];
+    const named = [
+      ...(isRecord(block) && Array.isArray(block.network) ? block.network : []),
+      ...(isRecord(block) && Array.isArray(block.links) ? block.links : []),
+    ];
     const names = new Set(Object.keys(context.options ?? {}));
     for (const e of named) if (isRecord(e) && typeof e.option === "string") names.add(e.option);
     schema = {

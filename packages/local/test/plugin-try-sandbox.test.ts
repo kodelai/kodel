@@ -4,7 +4,7 @@
  * opening the node's socket) runs on the real backend; skipped with the reason where it does not work,
  * `KODEL_REQUIRE_SANDBOX=1` makes that a failure.
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -24,6 +24,7 @@ import {
   type SandboxSpawn,
 } from "@kodel-ai/pipeline-core";
 import { DiskSandbox, detectDiskBackend, tryPluginTool } from "../src";
+import { describe25 } from "./helpers/node25";
 
 const backend = detectDiskBackend();
 const skip = backend.ok ? undefined : `the disk sandbox does not work here: ${backend.reason}`;
@@ -44,8 +45,6 @@ function writeTools(folder: string, id: string, body: string): void {
       version: "0.1.0",
       api: 1,
       entry: "plugin.mjs",
-      env: [],
-      network: [],
       tools: [{ name: "go", description: "g", input: { type: "object", properties: {} } }],
     }),
   );
@@ -84,7 +83,7 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(top, { recursive: true, force: true }));
 
-describe("review a try of a plugin's tool", () => {
+describe25("review a try of a plugin's tool", () => {
   test("review_plugin_try_runs_a_private_copy_in_the_sandbox_it_is_given", async () => {
     const folder = join(top, "plugin");
     writeTools(folder, "review-try-a", 'return "pong " + process.cwd();');
@@ -94,17 +93,22 @@ describe("review a try of a plugin's tool", () => {
     expect(tried.ok).toBe(true);
     expect(sandbox.wrapped).toHaveLength(1);
     const spec = sandbox.wrapped[0] as SandboxSpawn;
-    // The area is the try's own folder, outside the plugin's folder; the process starts in the copy there.
-    expect(spec.area.startsWith(join(realpathSync(tmpdir()), "kodel-try-review-try-a-"))).toBe(
-      true,
-    );
-    expect(spec.cwd).toBe(join(spec.area, "plugin"));
+    // The area is the plugin's own, outside the plugin's folder; the process starts in a copy there.
+    expect(
+      spec.area.startsWith(join(realpathSync(tmpdir()), "kodel-plugins", "review-try-a-")),
+    ).toBe(true);
+    expect(spec.cwd.startsWith(`${spec.area}/`)).toBe(true);
     expect(spec.argv.some((a) => a.startsWith(folder))).toBe(false);
-    expect(JSON.stringify(tried.result)).toContain(`pong ${join(spec.area, "plugin")}`);
-    // Nothing is left behind, and the sandbox lets go of the area.
-    expect(existsSync(spec.area)).toBe(false);
+    expect(JSON.stringify(tried.result)).toContain(`pong ${spec.cwd}`);
+    // The copy that ran is gone and the sandbox lets go of the area; only the plugin's storage stays in it.
+    expect(existsSync(spec.cwd)).toBe(false);
+    // The process lets go of the area as it ends.
+    for (let i = 0; i < 50 && sandbox.released.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
     expect(sandbox.released).toEqual([spec.area]);
     expect(tries()).toEqual(before);
+    rmSync(spec.area, { recursive: true, force: true });
   }, 30_000);
 
   test("review_plugin_try_that_does_not_start_leaves_no_folder", async () => {
@@ -119,7 +123,7 @@ describe("review a try of a plugin's tool", () => {
   }, 30_000);
 });
 
-describe("review a try of a plugin's tool on the real sandbox", () => {
+describe25("review a try of a plugin's tool on the real sandbox", () => {
   let server: Server | undefined;
   afterEach(() => server?.close());
 

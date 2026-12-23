@@ -100,7 +100,7 @@ const META = {
 function jira(dir: string, version: string, extra: Record<string, unknown> = {}) {
   writePlugin(dir, "jira", trackerSource("return { tasks: [], truncated: false, problems: [] };"), {
     version,
-    api: 2,
+    api: 1,
     title: "Jira",
     permissions: { network: [{ option: "url" }] },
     options: {
@@ -127,7 +127,7 @@ function linter(dir: string, version: string) {
     trackerSource("return { tasks: [], truncated: false, problems: [] };"),
     {
       version,
-      api: 2,
+      api: 1,
       title: "Linter",
       author: { name: "Someone" },
       permissions: { exec: ["make lint"] },
@@ -149,7 +149,7 @@ function sums(dir: string) {
     JSON.stringify({
       id: "sums",
       version: "1.0.0",
-      api: 2,
+      api: 1,
       entry: "plugin.mjs",
       title: "Sums",
       ...META,

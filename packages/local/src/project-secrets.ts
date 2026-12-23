@@ -3,7 +3,7 @@
  * base and every repository. Written by the person (the window's Secrets screen, `kodel secret set`); a secret is
  * one project's and is used by name, never copied:
  *
- * - a plugin of the project reads the names of its manifest's `env` from here (else the node's environment);
+ * - a connector of the project reads the variables it names from here (else the node's environment);
  * - the project's agents and the command steps of its runs get the secrets marked `agents` (`session-env.ts`);
  * - the node redacts every value it keeps, as a literal, from everything it writes.
  *
@@ -17,7 +17,6 @@ import { randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { KodelError } from "@kodel-ai/pipeline-core";
-import { ENV_NAME } from "@kodel-ai/pipeline-core/plugins";
 import { withDirLock } from "./dir-lock";
 import { githubToken } from "./github-credential";
 import { writeAtomic } from "./pipeline-store";
@@ -25,6 +24,7 @@ import { writeAtomic } from "./pipeline-store";
 export const SECRETS_VERSION = 1;
 const MAX_VALUE = 16 * 1024;
 const MAX_SECRETS = 200;
+const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,127}$/;
 
 /** What a secret may stand for in place of a value: the node's own sign-in of that name. */
 export type SecretLink = "github";

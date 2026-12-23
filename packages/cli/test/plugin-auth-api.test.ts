@@ -1,5 +1,5 @@
 /**
- * The secrets and sign-ins of a plugin of api 2 from the window and from a terminal (docs/plans/plugin_api_design.md,
+ * The secrets and sign-ins of a plugin from the window and from a terminal (docs/plans/plugin_api_design.md,
  * sections 5 and 6): `/v1/projects/{id}/plugins/{plugin}/auth|secrets|sign-ins/…` and `kodel plugin options`.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -41,7 +41,7 @@ beforeEach(async () => {
     JSON.stringify({
       id: "weather",
       version: "0.1.0",
-      api: 2,
+      api: 1,
       entry: "plugin.ts",
       permissions: { network: ["api.weather.example.com"] },
       options: {
@@ -66,7 +66,7 @@ beforeEach(async () => {
       tasks: { capabilities: {} },
     }),
   );
-  // An api 2 plugin cannot be added through `plugin add` before its runtime lands: the source is written as it would be.
+  // A plugin cannot be added through `plugin add` before its runtime lands: the source is written as it would be.
   const place = await pluginPlace(root, env());
   await updateProjectSettings(place.home, (s) => ({
     ...s,
@@ -87,7 +87,7 @@ beforeEach(async () => {
 });
 /**
  * The person's trust of the plugin as it is now, written into this test's own state base: `kodel plugin trust` refuses
- * a plugin of api 2 until its runtime lands, and the secrets and sign-ins are only ever a trusted plugin's.
+ * a plugin until its runtime lands, and the secrets and sign-ins are only ever a trusted plugin's.
  */
 async function trustAsThePerson(): Promise<void> {
   const place = await pluginPlace(root, env());
@@ -95,7 +95,7 @@ async function trustAsThePerson(): Promise<void> {
     (e) => e.id === "weather",
   );
   if (source === undefined) throw new Error("no source");
-  const c = await place.store.inspect(place.project, "weather", source.entry, { api: "any" });
+  const c = await place.store.inspect(place.project, "weather", source.entry);
   const file = place.store.trustFile(place.project, "weather");
   await mkdir(join(file, ".."), { recursive: true });
   await writeFile(

@@ -82,7 +82,8 @@ export function overrideTargetOf(
   state: RunState,
   spec: PipelineSpec,
 ): OverrideTarget | undefined {
-  if (pause.reason === "restarts") return undefined;
+  // No check failed: a restart, or the environment of a plugin's step (TASK-RDET part 6).
+  if (pause.reason === "restarts" || pause.reason === "environment") return undefined;
   if (pause.reason === "check_broken") {
     const visit = state.active.find((v) => v.node === pause.node && v.suspended === true);
     const node = spec.nodes.find((n) => n.slug === pause.node);

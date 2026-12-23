@@ -5,12 +5,10 @@
  * before saying yes.
  */
 import { z } from "zod/v3";
-import { stableJson } from "../canonical";
 import { KodelError } from "../errors";
 import { MAX_OFF_KEYS, networkHosts } from "./grants";
 import type { PluginManifest } from "./manifest";
 import { manifestSurfaces } from "./manifest";
-import { POLICY_KEYS } from "./policies";
 
 export const TRUST_RECORD_VERSION = 1;
 
@@ -147,7 +145,7 @@ export const trustRecordSchema = z
     version: z.string().max(64),
     from: z.string().max(2_000),
     /**
-     * Plugin api 2 (part 4): the keys of the permissions the person turned off (`grants.ts`); they behave as if the
+     * Part 4 of the plugin api: the keys of the permissions the person turned off (`grants.ts`); they behave as if the
      * manifest had not asked for them. Absent: every permission is granted.
      */
     off: z.array(z.string().min(1).max(600)).max(MAX_OFF_KEYS).optional(),
@@ -181,28 +179,6 @@ export function parseTrustRecord(text: string): TrustRecord {
   return parsed.data;
 }
 
-/**
- * The text whose hash pins a plugin's config: for a tracker, the source entry without its policies (`create`,
- * `transition`, `autostart`). The policies are kept by the node and changed only by a person, so a change of one
- * never turns the plugin off (T-48 as revised on 2026-12-07, `policies.ts`). The selection (`select`, which open
- * tasks the source brings) is left out too: it is data for the plugin, not its code or setup (TASK-NXKZ).
- */
-const UNPINNED_KEYS: readonly string[] = [...POLICY_KEYS, "select"];
-
-export const canonicalConfig = (entry: Record<string, unknown>): string => {
-  const pinned: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(entry)) {
-    if (!UNPINNED_KEYS.includes(k)) pinned[k] = v;
-  }
-  return stableJson(pinned);
-};
-
-/**
- * The text a trust record written before the policies left the hash pinned: the whole entry. A record that matches it
- * is still a person's yes to this entry, the policies of the settings file included, so they stay in force.
- */
-export const legacyCanonicalConfig = (entry: Record<string, unknown>): string => stableJson(entry);
-
 export interface TrustHashes {
   tree: string;
   manifest: string;
@@ -229,17 +205,14 @@ export interface TrustSummary {
   /** The manifest's own words: its title and the one line that says what it is for. */
   title?: string;
   description?: string;
-  /** The names of its tools (api 2), for the window's description; the connector's grant says which a project gets. */
+  /** The names of its tools, for the window's description; the connector's grant says which a project gets. */
   tools?: string[];
-  /** Its kinds of steps (api 2), with the manifest's title and description of each. */
+  /** Its kinds of steps, with the manifest's title and description of each. */
   steps?: { name: string; title?: string; description?: string }[];
   /** What the tracker can do, as a person reads it. */
   capabilities?: string[];
   /** The hosts of the remotes its code host serves (`github.com`). */
   code_hosts?: string[];
-  reads: string[];
-  /** The node's sign-ins it gets at run time, live (`github`: the node's GitHub token, every repository it reaches). */
-  credentials: string[];
   talks_to: string[];
   receives: string[];
   options: Record<string, unknown>;
@@ -268,8 +241,6 @@ export function trustSummary(input: {
     version: m.version,
     from: input.from,
     surfaces: manifestSurfaces(m),
-    reads: [...m.env],
-    credentials: [...m.credentials],
     talks_to: networkHosts(m),
     receives: [],
     options: input.options,
@@ -385,7 +356,7 @@ export function parseTrustAudit(text: string): TrustAuditLine[] {
 export const PLUGIN_OFFER_VERSION = 1;
 
 /**
- * A newer version of a git plugin the node fetched for a project (api 2, part 4): kept until the person updates to it
+ * A newer version of a git plugin the node fetched for a project (part 4 of the plugin api): kept until the person updates to it
  * (the update is their trust in it) or it is gone. The code is on the node already; nothing of it runs.
  */
 export const pluginOfferSchema = z
@@ -435,7 +406,7 @@ export function parsePluginOffer(text: string): PluginOffer {
 export const PLUGIN_REF_VERSION = 1;
 
 /**
- * The ref a git plugin of a project follows (api 2, part 4): the branch or the tag the person added it with, or updated
+ * The ref a git plugin of a project follows (part 4 of the plugin api): the branch or the tag the person added it with, or updated
  * it to. A tag is followed by its newer semver tags; a branch by its newest commit. Written by kodel, never by a person.
  */
 export const pluginRefSchema = z

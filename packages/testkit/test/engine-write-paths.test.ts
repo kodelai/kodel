@@ -109,6 +109,9 @@ async function runAtEngineStep(
   const done = await run.completeStep("plan", 1, "planned");
   if (!done.ok) throw done.error;
   await until(async () => (await run.state()).engineSession?.id !== undefined);
+  // The state is written before the journal's line: wait for the line too, or it lands after the files were looked at.
+  const journal = join((h as LocalHost).store.runDir(run.runId), "journal.jsonl");
+  await until(async () => (await readFile(journal, "utf8")).includes('"engine_session_started"'));
   // the server that waited leaves; the session goes on
   run.stop();
   return run;

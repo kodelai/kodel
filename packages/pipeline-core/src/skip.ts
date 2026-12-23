@@ -24,6 +24,7 @@ export function skipTargetOf(pause: Pause): string | undefined {
     case "consecutive":
     case "restarts":
     case "check_broken":
+    case "environment":
       return pause.node;
     case "total":
       return pause.blocked === undefined || pause.blocked.join !== undefined

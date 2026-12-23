@@ -1,6 +1,6 @@
 /** @jsxImportSource preact */
 /**
- * The card of one plugin (plugin api 2, part 9; docs/plans/plugin_api_design.md, section 13), opened beside the centre
+ * The card of one plugin (part 9 of the plugin api; docs/plans/plugin_api_design.md, section 13), opened beside the centre
  * like a task or a run (docs/ui.md, "Panels"). From the top: its name and state, with the one action that fixes it,
  * Settings, Project settings and Remove; trust and update; its Description; its Permissions; its Version. Its settings,
  * secrets and sign-ins are drawn in the node's settings (Plugins, `PluginNodeSettings`), its parts in a project in that
@@ -134,8 +134,8 @@ function usePlugin(project: string, plugin: string) {
   const [done, setDone] = useState<string | undefined>(undefined);
 
   const readAuth = (view: PluginView) => {
-    // The node keeps secrets and sign-ins for a plugin of api 2 it trusts; there is nothing to read before.
-    if ((view.api ?? 1) < 2 || view.state !== "trusted") {
+    // The node keeps secrets and sign-ins for a plugin it trusts; there is nothing to read before.
+    if (view.state !== "trusted") {
       setAuth(undefined);
       setAuthError(undefined);
       return Promise.resolve();
@@ -145,7 +145,7 @@ function usePlugin(project: string, plugin: string) {
         setAuth(a);
         setAuthError(undefined);
       },
-      // A node without the secrets and sign-ins of plugins (before plugin api 2, part 2) has nothing to show here.
+      // A node without the secrets and sign-ins of plugins (part 2 of the plugin api) has nothing to show here.
       (e) => setAuthError(e instanceof ApiError && e.status === 404 ? undefined : messageOf(e)),
     );
   };
@@ -556,29 +556,22 @@ export function PluginNodeSettings(props: {
 /**
  * The secrets and sign-ins of a plugin, read through a project where it is on. `node`: what the node keeps for every
  * project (secrets of `scope: node`, the sign-ins), drawn in the node's settings; `project`: what is this project's
- * own (secrets of `scope: project`, the variables of api 1 in its secrets), drawn on its row in the project's settings
+ * own (secrets of `scope: project`), drawn on its row in the project's settings
  * and nothing when it has none; without `scope`, all of it (a plugin the node keeps no record of, on its card).
  */
 export function PluginAuth(props: { project: string; plugin: string; scope?: "node" | "project" }) {
   const api = useClient();
   const { project, plugin, scope } = props;
   const [auth, setAuth] = useState<PluginAuthView | undefined>(undefined);
-  // The variables of api 1 the plugin reads from the project's secrets: only a task source of the project has them.
-  const [env, setEnv] = useState<[string, boolean][]>([]);
   const [error, setError] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<string | undefined>(undefined);
   const load = async () => {
     try {
-      const [a, view] = await Promise.all([
-        api.pluginAuth(project, plugin),
-        scope === "node" ? Promise.resolve(undefined) : api.plugins(project).catch(() => undefined),
-      ]);
-      setAuth(a);
-      setEnv(Object.entries(panelPluginOf(view?.plugins ?? [], plugin)?.secrets ?? {}));
+      setAuth(await api.pluginAuth(project, plugin));
       setError(undefined);
     } catch (e) {
-      // A node without the secrets and sign-ins of plugins (before plugin api 2, part 2) has nothing to show here.
+      // A node without the secrets and sign-ins of plugins (part 2 of the plugin api) has nothing to show here.
       setError(e instanceof ApiError && e.status === 404 ? undefined : messageOf(e));
     }
   };
@@ -612,7 +605,7 @@ export function PluginAuth(props: { project: string; plugin: string; scope?: "no
   if (auth === undefined) return error !== undefined ? <p class="ws-bad">{error}</p> : null;
   const secrets = auth.secrets.filter((s) => scope === undefined || s.scope === scope);
   const signIns = scope !== "project";
-  if (!signIns && secrets.length === 0 && env.length === 0) return null;
+  if (!signIns && secrets.length === 0) return null;
   return (
     <div class="pn-auth" data-auth={scope ?? "all"}>
       {secrets.map((s) => (
@@ -630,23 +623,6 @@ export function PluginAuth(props: { project: string; plugin: string; scope?: "no
           onRemove={() => act(() => api.removePluginSecret(project, plugin, s.field))}
         />
       ))}
-      {env.length > 0 ? (
-        <div class="pp-field">
-          <span class="pp-flabel">Secrets it reads</span>
-          {env.map(([name, set]) => (
-            <div class="pp-line" key={name} data-secret={name} data-set={set}>
-              <i />
-              <span class="pp-lt">
-                <code>{name}</code>{" "}
-                <span class={set ? "pp-sub" : "ws-bad"}>{set ? "set" : "not set"}</span>
-              </span>
-            </div>
-          ))}
-          <a class="ws-btn" href={settingsHash(project, "secrets")}>
-            Open the project's secrets
-          </a>
-        </div>
-      ) : null}
       {signIns ? (
         <SignIns
           plugin={plugin}
@@ -688,7 +664,7 @@ function ProjectScopedSettings(props: {
           full={p.options_schema}
           options={p.options ?? {}}
           busy={props.busy}
-          warnTrust={(p.api ?? 1) < 2 && !builtin}
+          warnTrust={false}
           onSave={(options) =>
             props.act(() => api.setPluginOptions(project, p.id, options), "Settings saved.")
           }

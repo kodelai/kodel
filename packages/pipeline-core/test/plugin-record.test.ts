@@ -150,7 +150,7 @@ const manifest = (): PluginManifest =>
     JSON.stringify({
       id: "jira",
       version: "1.0.0",
-      api: 2,
+      api: 1,
       entry: "plugin.ts",
       permissions: { network: [{ option: "url" }] },
       tools: [{ name: "search", description: "Search", input: { type: "object", properties: {} } }],

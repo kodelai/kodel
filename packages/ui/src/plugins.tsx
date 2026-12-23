@@ -4,7 +4,7 @@
  * the local tracker and each tracker plugin, with whether it works and what is common to the tasks of every source
  * (the agent's rights, autostart, the filters and order of the selection); and adding a source in steps, GitHub
  * (bundled with kodel) first. What belongs to the plugin itself (its address, space, token, sign-ins, trust and
- * updates) is on the plugin's screen, which "Plugin" opens beside (plugin api 2, part 9; decision 7).
+ * updates) is on the plugin's screen, which "Plugin" opens beside (part 9 of the plugin api; decision 7).
  */
 import type {
   AddPluginInput,
@@ -80,7 +80,7 @@ export function PluginsSection(props: { project: string }) {
   const [adding, setAdding] = useState(false);
   const [picked, setPicked] = useState<string | undefined>(undefined);
 
-  /** What keeps each trusted plugin of api 2 from starting: its token or sign-in, set on its screen. */
+  /** What keeps each trusted plugin from starting: its token or sign-in, set on its screen. */
   const [waits, setWaits] = useState<Record<string, PluginAuthWaitView[]>>({});
   const load = () => {
     api.pluginDoctor(project).then(setDoctor, () => setDoctor(undefined));
@@ -88,9 +88,9 @@ export function PluginsSection(props: { project: string }) {
       (v) => {
         setView(v);
         setError(undefined);
-        const api2 = v.plugins.filter((p) => (p.api ?? 1) >= 2 && p.state === "trusted");
+        const trusted = v.plugins.filter((p) => p.state === "trusted");
         void Promise.all(
-          api2.map((p) =>
+          trusted.map((p) =>
             api.pluginAuth(project, p.id).then(
               (a) => [p.id, a.waits] as const,
               () => [p.id, []] as const,

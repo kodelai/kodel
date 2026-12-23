@@ -1,5 +1,5 @@
 /**
- * Plugin api 2, part 8: kodel's server and dynamic tools. The server declares `tools.listChanged`, adds and removes a
+ * Part 8 of the plugin api: kodel's server and dynamic tools. The server declares `tools.listChanged`, adds and removes a
  * plugin's tools when its list changes and tells the client; the engines' allow lists name such a plugin whole.
  */
 import { describe, expect, test } from "bun:test";

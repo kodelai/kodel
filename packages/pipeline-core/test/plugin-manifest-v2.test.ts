@@ -15,7 +15,7 @@ import {
 const weather = {
   id: "weather",
   version: "0.1.0",
-  api: 2,
+  api: 1,
   entry: "plugin.ts",
   description: "Weather forecasts for the agent.",
   permissions: { network: ["api.weather.example.com"] },
@@ -46,7 +46,7 @@ const weather = {
 const analyzer = {
   id: "analyzer",
   version: "2.0.0-beta.1",
-  api: 2,
+  api: 1,
   entry: "plugin.ts",
   title: "Analyzer",
   requires: { kodel: "0.4" },
@@ -118,19 +118,16 @@ const analyzer = {
       tools: ["self.findings"],
     },
   ],
-  ui: {
-    kit: 1,
-    views: [
-      {
-        id: "analyzer",
-        placement: "run.section",
-        title: "Analyzer",
-        when: { step_kinds: ["analyzer.fix"] },
-        html: "ui/section.html",
-      },
-      { id: "pr", placement: "run.section", title: "Pull request", block: "pull_request" },
-    ],
-  },
+  run_sections: [
+    {
+      name: "analyzer",
+      title: "Analyzer",
+      when: { step_kinds: ["analyzer.fix"] },
+      html: "ui/section.html",
+      kit: 1,
+    },
+    { name: "pr", title: "Pull request", builtin: "pull_request" },
+  ],
   author: { name: "Acme", url: "https://acme.dev" },
   homepage: "https://acme.dev/kodel-analyzer",
   repository: "https://github.com/acme/kodel-analyzer",
@@ -144,6 +141,7 @@ const analyzer = {
 const tracker1 = {
   id: "acme-tracker",
   version: "0.1.0",
+  api: 1,
   entry: "plugin.ts",
   tasks: {
     capabilities: {
@@ -181,41 +179,28 @@ const with2 = (extra: Record<string, unknown>, base: Record<string, unknown> = w
   ...extra,
 });
 
-describe("plugin api 2: the envelope", () => {
-  test("papi2_manifest_without_api_reads_as_api_1", () => {
+describe("the plugin api: the envelope", () => {
+  test("papi2_manifest_without_api_is_refused", () => {
     const m = parse(tracker1);
     expect(m.api).toBe(1);
     expect(m.tasks?.capabilities.runs).toBe("attach");
     expect(m.warnings).toBeUndefined();
-  });
-
-  test("papi2_api_1_manifest_with_api_2_keys_gets_one_error_add_api_2", () => {
-    const issues = issuesOf(() =>
-      parse({ ...tracker1, permissions: { network: ["x.example.com"] }, auth: [], network: 5 }),
-    );
-    expect(issues).toEqual(['this manifest uses "api": 2 keys (permissions, auth): add "api": 2']);
-    expect(issuesOf(() => parse({ ...tracker1, api: 1, steps: [] }))).toEqual([
-      'this manifest uses "api": 2 keys (steps): set "api": 2',
-    ]);
-    const nested = issuesOf(() =>
-      parse({
-        ...tracker1,
-        options: { type: "object", properties: { t: { type: "string", secret: true } } },
-        tools: [{ name: "a", explicit: true }],
-      }),
-    );
-    expect(nested).toEqual([
-      'this manifest uses "api": 2 keys (tools[].explicit, options.secret): add "api": 2',
-    ]);
+    const { api: _, ...without } = tracker1;
+    const e = refusal(() => parse(without));
+    expect(e.code).toBe("PLUGIN_INVALID");
+    has(e.details?.issues as string[], 'api must be a whole number: "api": 1');
   });
 
   test("papi2_newer_api_is_unsupported_before_the_rest_is_read", () => {
     const e = refusal(() => parse({ id: "future", api: 3, whatever: { a: 1 } }));
     expect(e.code).toBe("PLUGIN_API_UNSUPPORTED");
     expect(e.message).toBe(
-      'plugin "future" is written for plugin api 3; this kodel supports 1-2: update kodel',
+      'plugin "future" is written for plugin api 3; this kodel reads plugin api 1',
     );
-    for (const api of [0, -1, 1.5, "2"]) {
+    for (const api of [0, -1, 2]) {
+      expect(refusal(() => parse({ ...weather, api })).code).toBe("PLUGIN_API_UNSUPPORTED");
+    }
+    for (const api of [1.5, "1", null]) {
       expect(refusal(() => parse({ ...weather, api })).code).toBe("PLUGIN_INVALID");
     }
   });
@@ -249,23 +234,20 @@ describe("plugin api 2: the envelope", () => {
     expect(compareKodelVersions("x", "0.4")).toBeUndefined();
   });
 
-  test("papi3_api_2_is_run_by_the_runtime_of_part_3", () => {
+  test("papi3_the_api_is_run_by_the_runtime_of_part_3", () => {
     const m = parse(weather);
-    expect(m.api).toBe(2);
+    expect(m.api).toBe(1);
     expect(() => checkApi(m)).not.toThrow();
     expect(() => checkApi(parse(tracker1))).not.toThrow();
     const e = refusal(() => checkApi({ ...m, api: 3 }));
     expect(e.code).toBe("PLUGIN_API_UNSUPPORTED");
-    expect(e.message).toContain("runs plugin api 1-2 so far");
+    expect(e.message).toContain("runs plugin api 1");
   });
 });
 
-describe("plugin api 2: the body", () => {
+describe("the plugin api: the body", () => {
   test("papi2_full_manifest_parses_into_its_object_forms", () => {
     const m: PluginManifest = parse(analyzer);
-    expect(m.env).toEqual([]);
-    expect(m.network).toEqual([]);
-    expect(m.credentials).toEqual([]);
     expect(m.title).toBe("Analyzer");
     expect(m.permissions).toEqual({
       network: [
@@ -290,7 +272,7 @@ describe("plugin api 2: the body", () => {
       tools: ["analyzer.findings"],
     });
     expect(m.checks?.[0]).toMatchObject({ name: "clean", timeout_s: 120 });
-    expect(m.ui?.views.map((v) => [v.id, v.disabled])).toEqual([
+    expect(m.run_sections?.map((v) => [v.name, v.disabled])).toEqual([
       ["analyzer", undefined],
       ["pr", undefined],
     ]);
@@ -306,7 +288,7 @@ describe("plugin api 2: the body", () => {
     expect(m.steps?.[0]?.outcomes).toEqual([{ name: "done" }]);
   });
 
-  test("papi2_api_1_keys_refused_with_a_hint", () => {
+  test("papi2_old_keys_refused_with_a_hint", () => {
     const issues = issuesOf(() =>
       parse(
         with2({
@@ -318,14 +300,14 @@ describe("plugin api 2: the body", () => {
         }),
       ),
     );
-    has(issues, 'env is plugin api 1: declare each secret as an option field with "secret": true');
-    has(issues, "network is plugin api 1: move the hosts to permissions.network");
-    has(issues, "credentials is plugin api 1: declare the sign-in in auth");
-    has(issues, "fs is plugin api 1");
     has(
       issues,
-      'format env-name is plugin api 1; in api 2 declare the field itself with "secret": true',
+      'env is not a key of a plugin manifest: declare each secret as an option field with "secret": true',
     );
+    has(issues, "network is not a key of a plugin manifest: put the hosts in permissions.network");
+    has(issues, "credentials is not a key of a plugin manifest: declare the sign-in in auth");
+    has(issues, "fs is not a key of a plugin manifest");
+    has(issues, 'format env-name is not a format: declare the field itself with "secret": true');
   });
 
   test("papi2_unknown_key_of_the_strict_zone_refuses_with_every_issue", () => {
@@ -344,7 +326,7 @@ describe("plugin api 2: the body", () => {
     );
     expect(e.code).toBe("PLUGIN_INVALID");
     const issues = e.details?.issues as string[];
-    has(issues, '"hooks" is not a key of a plugin manifest (api 2)');
+    has(issues, '"hooks" is not a key of a plugin manifest; a plugin that needs a later kodel');
     has(issues, "permissions.fs is not a permission");
     has(issues, "tools[0].cache is not a key");
     has(issues, "checks[0].if is not a key");
@@ -360,20 +342,16 @@ describe("plugin api 2: the body", () => {
       ...analyzer,
       author: { name: "Acme", avatar: "a.png" },
       tasks: { capabilities: { query: true, sorting: true } },
-      ui: {
-        kit: 1,
-        theme: "dark",
-        views: [{ id: "a", placement: "run.section", html: "ui/a.html", icon: "x" }],
-      },
+      run_sections: [{ name: "a", html: "ui/a.html", kit: 1, icon: "x" }],
     });
     expect(m.warnings).toEqual([
       "tasks.capabilities.sorting is not known to this kodel: passed over",
-      "ui.theme is not known to this kodel: passed over",
-      "ui.views[0].icon is not known to this kodel: passed over",
+      "run_sections[0] is not shown: icon is not known to this kodel",
       "author.avatar is not known to this kodel: passed over",
     ]);
     expect(m.tasks?.capabilities).toMatchObject({ query: true, runs: "none", subtasks: false });
-    expect(m.ui?.views[0]?.disabled).toBeUndefined();
+    // An entry of a place with a key it does not know is turned off: better not shown than shown wrong.
+    expect(m.run_sections?.[0]?.disabled).toContain("icon");
   });
 
   test("papi2_unknown_value_of_an_open_enumeration_turns_off_only_its_element", () => {
@@ -390,14 +368,11 @@ describe("plugin api 2: the body", () => {
         },
       ],
       steps: [...analyzer.steps, { name: "script", base: "code", run: "x" }],
-      ui: {
-        views: [
-          { id: "a", placement: "sidebar.top", html: "ui/a.html" },
-          { id: "b", placement: "run.section", block: "deployments" },
-          { id: "c", placement: "run.section", html: "ui/c.html", when: { branch: "main" } },
-          { id: "d", placement: "step.card", html: "ui/d.html" },
-        ],
-      },
+      run_sections: [
+        { name: "b", builtin: "deployments" },
+        { name: "c", html: "ui/c.html", kit: 1, when: { branch: "main" } },
+      ],
+      step_cards: [{ name: "d", html: "ui/d.html", kit: 1 }],
       categories: ["steps", "robots"],
     });
     expect(m.auth?.find((a) => a.name === "lab")?.disabled).toContain(
@@ -407,22 +382,20 @@ describe("plugin api 2: the body", () => {
     expect(m.auth?.find((a) => a.name === "magic")?.flows).toEqual(["magic-link"]);
     expect(m.steps?.find((s) => s.name === "script")?.disabled).toContain('"code"');
     expect(m.steps?.find((s) => s.name === "fix")?.disabled).toBeUndefined();
-    expect(m.ui?.views.map((v) => v.disabled === undefined)).toEqual([false, false, false, true]);
-    expect(m.ui?.views[2]?.disabled).toContain("when.branch");
+    expect(m.run_sections?.map((v) => v.disabled === undefined)).toEqual([false, false]);
+    expect(m.step_cards?.[0]?.disabled).toBeUndefined();
+    expect(m.run_sections?.[1]?.disabled).toContain("when.branch");
     expect(m.meta?.categories).toEqual(["steps"]);
     expect(m.warnings?.length).toBeGreaterThanOrEqual(6);
     // An unknown kit turns off the views written in HTML, not the window's own blocks.
     const k = parse({
       ...analyzer,
-      ui: {
-        kit: 2,
-        views: [
-          { id: "a", placement: "run.section", html: "ui/a.html" },
-          { id: "b", placement: "run.section", block: "pull_request" },
-        ],
-      },
+      run_sections: [
+        { name: "a", html: "ui/a.html", kit: 2 },
+        { name: "b", builtin: "pull_request" },
+      ],
     });
-    expect(k.ui?.views.map((v) => v.disabled === undefined)).toEqual([false, true]);
+    expect(k.run_sections?.map((v) => v.disabled === undefined)).toEqual([false, true]);
     // Unknown formats are plain fields.
     expect(
       parse(
@@ -473,8 +446,10 @@ describe("plugin api 2: the body", () => {
         "is taken by kodel",
       );
     }
-    // Api 1 reads as it always did: the bundled GitHub plugin is `github`.
-    expect(parse({ ...tracker1, id: "github", api: 1 }).id).toBe("github");
+    // The bundled GitHub plugin is `github`.
+    expect(parseManifest(JSON.stringify({ ...tracker1, id: "github" }), { bundled: true }).id).toBe(
+      "github",
+    );
   });
 
   test("papi2_tool_name_is_id__name_at_most_48_without_a_double_underscore", () => {
@@ -658,7 +633,7 @@ describe("plugin api 2: the body", () => {
 
   test("papi2_options_secret_scope_and_title", () => {
     const opts = (p: Record<string, unknown>) => ({ type: "object", properties: { f: p } });
-    const of = (p: Record<string, unknown>) => checkOptionsSchema(opts(p), { api: 2 });
+    const of = (p: Record<string, unknown>) => checkOptionsSchema(opts(p));
     expect(of({ type: "string", secret: true, scope: "project", title: "Token" })).toEqual([]);
     has(of({ type: "integer", secret: true }), "only a string can be a secret");
     has(of({ type: "string", secret: true, default: "x" }), "a secret has no default");
@@ -672,19 +647,9 @@ describe("plugin api 2: the body", () => {
       of({ type: "array", items: { type: "string", secret: true } }),
       '"secret" is not in the supported subset',
     );
-    // Api 1 reads its subset as before.
-    has(
-      checkOptionsSchema(opts({ type: "string", secret: true })),
-      '"secret" is not in the supported',
-    );
-    has(
-      checkOptionsSchema(opts({ type: "string", format: "email" })),
-      "format must be env-name or url",
-    );
     // A step's settings and a check's params take a title, never a secret or a scope.
     has(
       checkOptionsSchema(opts({ type: "string", scope: "project" }), {
-        api: 2,
         role: "schema",
         at: "settings",
       }),
@@ -782,22 +747,18 @@ describe("plugin api 2: the body", () => {
       "without a user",
     );
     has(
-      issuesOf(() =>
-        parse(with2({ ui: { views: [{ id: "a", placement: "run.section", html: "../x.html" }] } })),
-      ),
+      issuesOf(() => parse(with2({ panels: [{ name: "a", html: "../x.html", kit: 1 }] }))),
       "html must be an .html file inside",
     );
     has(
       issuesOf(() =>
         parse(
           with2({
-            ui: {
-              views: [{ id: "a", placement: "run.section", html: "a.html", block: "pull_request" }],
-            },
+            panels: [{ name: "a", html: "a.html", kit: 1, builtin: "pull_request" }],
           }),
         ),
       ),
-      "has either html or block",
+      "has either html (a page of the plugin) or builtin",
     );
   });
 });

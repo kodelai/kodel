@@ -132,13 +132,11 @@ export interface PluginStatus {
   changed?: ("code" | "manifest" | "config")[];
   problem?: { code: string; message: string };
   summary?: TrustSummary;
-  /** The plugin api of its manifest: 2 needs Node 25+ (`kodel plugin doctor` says so). */
+  /** The plugin api of its manifest. */
   api?: number;
-  /** It uses the node's GitHub sign-in (`credentials: github`, or a sign-in of `provider: github`). */
+  /** It uses the node's GitHub sign-in (a sign-in of `provider: github`). */
   github_sign_in?: boolean;
   record?: TrustRecord;
-  /** For each variable the manifest declares: whether the node's secret store holds it. */
-  secrets?: Record<string, boolean>;
   /** The manifest's schema of the options, for the form of the window; read even when the options do not fit it. */
   options_schema?: ObjectSchema;
   /** The options as the person's settings hold them. */
@@ -149,12 +147,9 @@ export interface PluginStatus {
   labels?: boolean;
   /** Whether its tracker filters and orders (a selection, TASK-NXKZ); absent when unread. */
   query?: boolean;
-  /**
-   * Api 2 (part 4): what it may do, one line per permission, as the person granted it (`off` for one turned off).
-   * Absent for a plugin of api 1, whose lines are read from `summary`.
-   */
+  /** What it may do, one line per permission, as the person granted it (`off` for one turned off; part 4). */
   permissions?: PermissionLine[];
-  /** Api 2 (part 4): a newer version the node found, which the person may update to. */
+  /** A newer version the node found, which the person may update to. */
   update?: PluginUpdate;
 }
 
@@ -245,16 +240,12 @@ export async function pluginStatuses(place: PluginPlace): Promise<PluginStatus[]
       const from = parseFrom(source.from ?? "");
       const manifest = (await inspectPlugin(place.store.sourceDir(id, from), id)).manifest;
       status.api = manifest.api;
-      if (
-        manifest.credentials.includes("github") ||
-        (manifest.auth ?? []).some((a) => a.provider === "github")
-      ) {
+      if ((manifest.auth ?? []).some((a) => a.provider === "github")) {
         status.github_sign_in = true;
       }
       if (manifest.options) status.options_schema = manifest.options;
       status.labels = manifest.tasks?.capabilities.labels === true;
       status.query = manifest.tasks?.capabilities.query === true;
-      status.secrets = await place.secrets.status(manifest.env);
     } catch {
       // said below, by the full inspection
     }
@@ -279,13 +270,10 @@ export async function pluginStatuses(place: PluginPlace): Promise<PluginStatus[]
           message: `off in this project: ${part?.reason ?? "not turned on here"}`,
         };
       }
-      status.secrets = await place.secrets.status(c.manifest.env);
-      if (c.manifest.api === 2) {
-        status.permissions = permissionLines(c.manifest, c.record?.off ?? []);
-        if (status.state === "trusted" && c.record !== undefined) {
-          const update = await updateOf(place, id, c.manifest).catch(() => undefined);
-          if (update !== undefined) status.update = update;
-        }
+      status.permissions = permissionLines(c.manifest, c.record?.off ?? []);
+      if (status.state === "trusted" && c.record !== undefined) {
+        const update = await updateOf(place, id, c.manifest).catch(() => undefined);
+        if (update !== undefined) status.update = update;
       }
     } catch (e) {
       if (!(e instanceof KodelError)) throw e;
@@ -778,7 +766,7 @@ export async function trustPluginSource(
   via: TrustVia,
   now: Date,
   shown?: TrustHashes,
-  /** Api 2: the permissions the person turns off as they trust it; those off before, when absent. */
+  /** the permissions the person turns off as they trust it; those off before, when absent. */
   off?: readonly string[],
 ): Promise<TrustRecord> {
   const source = await sourceOf(place, id);
@@ -961,7 +949,7 @@ export const actorOf = (via: TrustVia): PolicyActor =>
   via.kind === "device" ? `device ${via.device}` : via.kind;
 
 /**
- * A person's choice of which permissions of a trusted plugin of api 2 are off (`off` names every key that is off now;
+ * A person's choice of which permissions of a trusted plugin are off (`off` names every key that is off now;
  * the others are granted). Takes effect at once: the processes started under the old trust stop (`stillTrusted`).
  */
 export async function setPluginPermissions(
@@ -1007,8 +995,8 @@ async function updateOf(
   const update: PluginUpdate = {
     version: next.version,
     commit: offer.commit,
-    changes: next.api === 2 ? manifestChanges(current, next) : [],
-    grown: next.api === 2 ? grownLines(current, next) : [],
+    changes: manifestChanges(current, next),
+    grown: grownLines(current, next),
   };
   if (current.version === next.version) {
     update.changes.unshift("The code changed without a new version");
@@ -1026,7 +1014,7 @@ async function updateOf(
 }
 
 /**
- * Look for a newer version of a trusted git plugin of api 2 (`kodel plugin update`, Update in the window): a plugin
+ * Look for a newer version of a trusted git plugin (`kodel plugin update`, Update in the window): a plugin
  * that follows tags (a semver tag names the commit in use) is offered the newest tag above its version; one that
  * follows a branch, the branch's newest commit (`ref`, else the remote's default branch). The new code is fetched and
  * kept as an offer; nothing of it runs until the person updates to it. A tag of the version in use that names another
@@ -1048,7 +1036,7 @@ export async function checkPluginUpdate(
       `plugin "${id}" does not come from git; a change of its folder is trusted again as it is`,
     );
   }
-  const c = await place.store.inspect(place.project, id, entryOf(source), { api: "any" });
+  const c = await place.store.inspect(place.project, id, entryOf(source));
   if (c.record === undefined || c.changed.length > 0) {
     throw new KodelError(
       "PLUGIN_UNTRUSTED",
@@ -1290,7 +1278,7 @@ export async function applyPluginUpdate(
     await place.store.removeOffer(place.project, id);
     return statusOf(place, id);
   }
-  const c = await place.store.inspect(place.project, id, entryOf(source), { api: "any" });
+  const c = await place.store.inspect(place.project, id, entryOf(source));
   if (c.record === undefined || c.changed.length > 0) {
     throw new KodelError(
       "PLUGIN_UNTRUSTED",
@@ -1305,14 +1293,6 @@ export async function applyPluginUpdate(
     throw new KodelError(
       "PLUGIN_UNTRUSTED",
       `the code of the update of "${id}" changed; look again`,
-    );
-  }
-  if (c.manifest.api !== 2 || next.api !== 2) {
-    throw new KodelError(
-      "INVALID_ARGUMENTS",
-      `plugin "${id}" is of plugin api 1: move it to the new commit and trust it again`,
-      undefined,
-      { plugin: id },
     );
   }
   const grown = grownLines(c.manifest, next).map((l) => l.key);
@@ -1373,32 +1353,6 @@ export async function applyPluginUpdate(
     withheld,
   });
   return statusOf(place, id);
-}
-
-/**
- * The variables of the trusted plugins of these projects and where each is passed on: what the node withholds from
- * every agent it starts (`setWithheldVariables`). A name the project gives its agents (a secret marked `agents`,
- * TASK-PSBC) is passed under the project's root.
- */
-export async function withheldRulesOf(
-  places: PluginPlace[],
-): Promise<{ name: string; passUnder: string[] }[]> {
-  const rules: { name: string; passUnder: string[] }[] = [];
-  for (const place of places) {
-    let statuses: PluginStatus[];
-    try {
-      statuses = await pluginStatuses(place);
-    } catch {
-      continue;
-    }
-    const passed = await place.secrets.forAgents().catch(() => ({}) as Record<string, string>);
-    for (const s of statuses) {
-      for (const name of s.summary?.reads ?? []) {
-        rules.push({ name, passUnder: name in passed ? [place.root] : [] });
-      }
-    }
-  }
-  return rules;
 }
 
 /**

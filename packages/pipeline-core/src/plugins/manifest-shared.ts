@@ -1,4 +1,4 @@
-/** What both readers of a manifest (api 1 and api 2) share. */
+/** What the readers of a manifest share. */
 import { KodelError } from "../errors";
 
 export const MANIFEST_FILE = "kodel-plugin.json";

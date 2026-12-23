@@ -6,8 +6,8 @@
  *   <base>/plugins/git/<id>/<commit>/     git sources, fetched by the node
  *   <base>/plugins/storage/<id>/          each plugin's own writable folder
  *   <base>/trust/<project>/<id>.json      a person's trust, per project and plugin
- *   <base>/trust/<project>/<id>.offer.json a newer version the node found (api 2, part 4): an update to show
- *   <base>/trust/<project>/<id>.ref.json  the branch or tag a git plugin follows (api 2, part 4)
+ *   <base>/trust/<project>/<id>.offer.json a newer version the node found (part 4 of the plugin api): an update to show
+ *   <base>/trust/<project>/<id>.ref.json  the branch or tag a git plugin follows (part 4 of the plugin api)
  *   <base>/trust/<project>/audit.jsonl    every trust decision of the project's plugins (part 4)
  *   <base>/verified/<tree hash>/          the copy that runs, written at trust
  *   <base>/secrets/projects/<project>.json the project's secrets (../project-secrets.ts)
@@ -25,21 +25,19 @@
  *
  * Nothing here runs plugin code; `prepare` says what may run and from where.
  */
+
 import { createHash, randomBytes } from "node:crypto";
 import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { KodelError } from "@kodel-ai/pipeline-core";
 import {
-  canonicalConfig,
   canonicalConfigV2,
   carriedOff,
   changedParts,
-  checkApi,
   checkOffKeys,
   formatFrom,
   grantedManifest,
-  legacyCanonicalConfig,
   type PluginFrom,
   type PluginManifest,
   type PluginOffer,
@@ -52,6 +50,7 @@ import {
   parsePluginRef,
   parseTrustAudit,
   parseTrustRecord,
+  processEntry,
   TRUST_AUDIT_VERSION,
   TRUST_RECORD_VERSION,
   type TrustAuditLine,
@@ -67,6 +66,7 @@ import { preparedVersion, versionDir } from "./dev";
 import { forgetOldTrust, InstalledPlugins } from "./installed-store";
 import { recordCode, recordConfigHash, recordStamp } from "./record-code";
 import { copyTree, hashTree, type InspectedPlugin, inspectPlugin } from "./tree";
+import { ReadOnlyViolations } from "./views-lane";
 
 const sha256 = (data: string): string => createHash("sha256").update(data).digest("hex");
 
@@ -106,11 +106,6 @@ export interface PluginCandidate extends InspectedPlugin {
   bundled?: true;
   /** A version of a plugin developed on the node (`plugin:<id>@v<N>`): trusted by its acceptance. */
   accepted?: PluginVersionRecord;
-  /**
-   * The record was written before the policies left the trust hash and pins the whole entry: the policies of the
-   * settings file are then a person's, kept in force until the node keeps its own (`policies.ts`).
-   */
-  legacy?: true;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -136,7 +131,7 @@ export class PluginStore {
   trustFile(project: string, id: string): string {
     return join(this.base, "trust", ...project.split("/"), `${id}.json`);
   }
-  /** A newer version of a plugin the node found for the project (api 2): what the person may update to. */
+  /** A newer version of a plugin the node found for the project (part 4 of the plugin api): what the person may update to. */
   offerFile(project: string, id: string): string {
     return join(this.base, "trust", ...project.split("/"), `${id}.offer.json`);
   }
@@ -333,9 +328,7 @@ export class PluginStore {
     project: string,
     id: string,
     entry: PluginEntry,
-    /** `any`: a plugin of an api this kodel does not run yet is read too (its manifest as data, nothing runs). */
     opts: {
-      api?: "runnable" | "any";
       /** Read against the project's own trust file, as before the plugin's record: what the migration checks. */
       projectTrust?: boolean;
     } = {},
@@ -355,7 +348,6 @@ export class PluginStore {
     }
     const dir = this.sourceDir(id, from);
     const inspected = await inspectPlugin(dir, id);
-    if (opts.api !== "any") checkApi(inspected.manifest);
     const checked = validateOptions(inspected.manifest.options, entry.options);
     if (!checked.ok) {
       throw new KodelError(
@@ -368,12 +360,8 @@ export class PluginStore {
     const hashes: TrustHashes = {
       tree: inspected.tree.hash,
       manifest: sha256(inspected.manifestText),
-      // Api 2: the options are set before or after the trust without touching it, but those the network links to.
-      config: sha256(
-        inspected.manifest.api === 2
-          ? canonicalConfigV2(entry, inspected.manifest)
-          : canonicalConfig(entry),
-      ),
+      // The options are set before or after the trust without touching it, but those the network links to.
+      config: sha256(canonicalConfigV2(entry, inspected.manifest)),
     };
     const bundled = from.kind === "builtin";
     const bundledWithOptions = bundled && Object.keys(entry.options ?? {}).length > 0;
@@ -394,7 +382,7 @@ export class PluginStore {
     }
     const record =
       (bundled && !bundledWithOptions) || accepted ? undefined : await this.readTrust(project, id);
-    let changed: ("code" | "manifest" | "config")[] = bundled
+    const changed: ("code" | "manifest" | "config")[] = bundled
       ? // kodel's own code and manifest change with kodel; only the source the person trusted is pinned.
         bundledWithOptions && record?.hashes.config !== hashes.config
         ? ["config"]
@@ -404,13 +392,6 @@ export class PluginStore {
         : record
           ? changedParts(record, hashes)
           : ["code", "manifest", "config"];
-    const legacy =
-      !bundled &&
-      inspected.manifest.api !== 2 &&
-      record !== undefined &&
-      changed.includes("config") &&
-      record.hashes.config === sha256(legacyCanonicalConfig(entry));
-    if (legacy) changed = changed.filter((part) => part !== "config");
     const source: Record<string, unknown> = {};
     // The policies are not part of what is trusted: the person reads them apart (`PluginStatus.policies`).
     for (const [k, v] of Object.entries(entry)) {
@@ -435,7 +416,6 @@ export class PluginStore {
       changed,
       ...(bundled ? { bundled: true as const } : {}),
       ...(accepted ? { accepted } : {}),
-      ...(legacy ? { legacy: true as const } : {}),
     };
   }
 
@@ -443,7 +423,14 @@ export class PluginStore {
    * Record a person's trust of exactly what `inspect` showed. `shown` are the hashes the person saw:
    * when the plugin changed in between, nothing is recorded. Writes the verified copy first.
    */
-  async trust(
+  async trust(...args: Parameters<PluginStore["trustOnce"]>): Promise<TrustRecord> {
+    const record = await this.trustOnce(...args);
+    // Trust given again lifts what the views lane marked: the person saw the plugin anew (TASK-RDET part 2).
+    await new ReadOnlyViolations(this.base).clear(args[1]).catch(() => undefined);
+    return record;
+  }
+
+  private async trustOnce(
     project: string,
     id: string,
     entry: PluginEntry,
@@ -451,7 +438,7 @@ export class PluginStore {
     now: Date,
     shown?: TrustHashes,
     /**
-     * Api 2: the keys of the permissions the person turned off. Absent: those off in the record before, which still
+     * the keys of the permissions the person turned off. Absent: those off in the record before, which still
      * name a permission (a person's cuts carry over to a new version).
      */
     off?: readonly string[],
@@ -490,24 +477,13 @@ export class PluginStore {
       );
     }
     // A bundled plugin runs from kodel's own folder: its record pins the source, and there is no copy to keep.
-    const cut =
-      c.manifest.api !== 2
-        ? []
-        : // The person's earlier cuts always carry over; `off` adds to them (`setOff` takes one back).
-          checkOffKeys(
-            c.manifest,
-            o.exact === true && off !== undefined
-              ? off
-              : [...carriedOff(c.manifest, c.record?.off ?? []), ...(off ?? [])],
-          );
-    if (c.manifest.api !== 2 && off !== undefined && off.length > 0) {
-      throw new KodelError(
-        "INVALID_ARGUMENTS",
-        `plugin "${id}" is of plugin api 1: its permissions cannot be turned off one by one`,
-        undefined,
-        { plugin: id },
-      );
-    }
+    // The person's earlier cuts always carry over; `off` adds to them (`setOff` takes one back).
+    const cut = checkOffKeys(
+      c.manifest,
+      o.exact === true && off !== undefined
+        ? off
+        : [...carriedOff(c.manifest, c.record?.off ?? []), ...(off ?? [])],
+    );
     if (!c.bundled) await copyTree(c.root, c.tree, this.verifiedDir(c.hashes.tree));
     if (kept !== undefined) return this.trustRecord(project, id, c, via, now, cut);
     return this.writeRecord(project, {
@@ -524,7 +500,7 @@ export class PluginStore {
   }
 
   /**
-   * A person's change of which permissions of a trusted plugin of api 2 are off; the code, the manifest and the config
+   * A person's change of which permissions of a trusted plugin are off; the code, the manifest and the config
    * must be what the record pins. The record is written anew, so every process started under the old one stops.
    */
   async setOff(
@@ -535,15 +511,7 @@ export class PluginStore {
     via: TrustVia,
     now: Date,
   ): Promise<TrustRecord> {
-    const c = await this.inspect(project, id, entry, { api: "any" });
-    if (c.manifest.api !== 2) {
-      throw new KodelError(
-        "INVALID_ARGUMENTS",
-        `plugin "${id}" is of plugin api 1: its permissions cannot be turned off one by one`,
-        undefined,
-        { plugin: id },
-      );
-    }
+    const c = await this.inspect(project, id, entry);
     if (c.record === undefined || c.changed.length > 0) {
       throw new KodelError(
         "PLUGIN_UNTRUSTED",
@@ -745,7 +713,7 @@ export class PluginStore {
         manifest: grantedManifest(c.manifest, cuts),
         options: c.options,
         root: c.root,
-        entry: join(c.root, ...c.manifest.entry.split("/")),
+        entry: join(c.root, ...processEntry(c.manifest).split("/")),
         storageDir,
         ...(c.bundled ? { bundled: true as const } : {}),
         ...(c.accepted ? { accepted: c.accepted } : {}),
@@ -777,7 +745,7 @@ export class PluginStore {
       manifest: grantedManifest(c.manifest, c.record.off ?? []),
       options: c.options,
       root,
-      entry: join(root, ...c.manifest.entry.split("/")),
+      entry: join(root, ...processEntry(c.manifest).split("/")),
       storageDir,
       record: c.record,
     };
@@ -832,7 +800,7 @@ export class PluginStore {
       manifest: grantedManifest(inspected.manifest, code.off),
       options: code.options,
       root,
-      entry: join(root, ...inspected.manifest.entry.split("/")),
+      entry: join(root, ...processEntry(inspected.manifest).split("/")),
       storageDir,
       record: held,
       ...(code.from.kind === "builtin" ? { bundled: true as const } : {}),

@@ -1,12 +1,12 @@
 /**
- * `kodel-plugin-test-runner`: the process `kodel plugin test` runs a plugin of api 2 in (section 14 of the plugin
+ * `kodel-plugin-test-runner`: the process `kodel plugin test` runs a plugin in (section 14 of the plugin
  * guide). Kodel starts it on Node under `--permission` (it reads its own folder only, writes the plugin's scratch
  * folder, has no network, child process or worker), and it loads the plugin through `createTestHost` of
  * `@kodel-ai/plugin-api/testing`. The network and the working copy are Kodel's: each request and each action of
  * `ctx.run` goes to the parent over stdout, one JSON message per line, and comes back on stdin.
  *
  * It imports nothing but `node:` modules and uses only erasable TypeScript, so Node runs this file as it is in
- * development and the build bundles it as `dist/kodel-plugin-test-runner.js`. Replaced by the api 2 runtime when it
+ * development and the build bundles it as `dist/kodel-plugin-test-runner.js`. Replaced by the node's runtime when it
  * comes (part 3 of the plugin API).
  */
 import { createInterface } from "node:readline";

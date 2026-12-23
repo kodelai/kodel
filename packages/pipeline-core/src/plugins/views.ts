@@ -1,13 +1,13 @@
 /**
- * The views of plugins in the window (`ui.views`, plugin api part 10), as far as this kodel shows them: a section of a
- * run's card (`placement: run.section`) drawn by a block of the window itself (`block: pull_request`). A view of a
- * placement, block or `when` this kodel does not know is not shown (the manifest marks it `disabled`), and a view with
- * `html` waits for the sandboxed frame of part 10. Pure: the node gathers the run's journal and asks the code host.
+ * The places of plugins in the window, as far as this kodel shows them: a section of a run (`run_sections`) drawn by a
+ * component of the window itself (`builtin: pull_request`). An entry this kodel does not know is not shown (the
+ * manifest marks it `disabled`), and a page (`html`) waits for the plugin's frames. Pure: the node gathers the run's
+ * journal and asks the code host.
  */
 import type { CheckRun, PullRequest, RepoRef, ReviewDecision, ReviewSummary } from "../code";
 import { GREEN_CONCLUSIONS } from "../code-checks";
 import type { PluginManifest } from "./manifest";
-import type { PluginUiView } from "./manifest-v2";
+import type { PluginPlace } from "./manifest-v2";
 
 /** The placements and blocks the window draws today: the rest of `ui.views` waits for part 10. */
 export const SHOWN_PLACEMENTS = ["run.section"] as const;
@@ -84,19 +84,18 @@ export interface RunPluginView {
 }
 
 /**
- * The views of the plugins a run shows: a `run.section` with a block this kodel draws, of a plugin whose kinds of steps
- * the run's pipeline uses (`when.step_kinds`), or of any plugin the run has when the view names no `when`.
+ * The sections of the plugins a run shows: a `run_sections` entry with a component this kodel draws, of a plugin whose
+ * kinds of steps the run's pipeline uses (`when.step_kinds`), or of any plugin the run has when it names no `when`.
  */
 export function runSectionViews(
   manifests: readonly PluginManifest[],
   kinds: readonly string[],
-): { plugin: string; view: PluginUiView }[] {
-  const out: { plugin: string; view: PluginUiView }[] = [];
+): { plugin: string; view: PluginPlace }[] {
+  const out: { plugin: string; view: PluginPlace }[] = [];
   for (const m of manifests) {
-    for (const view of m.ui?.views ?? []) {
+    for (const view of m.run_sections ?? []) {
       if (view.disabled !== undefined) continue;
-      if (!(SHOWN_PLACEMENTS as readonly string[]).includes(view.placement)) continue;
-      if (view.block === undefined || !(SHOWN_BLOCKS as readonly string[]).includes(view.block))
+      if (view.builtin === undefined || !(SHOWN_BLOCKS as readonly string[]).includes(view.builtin))
         continue;
       const wanted = view.when?.step_kinds;
       const used =

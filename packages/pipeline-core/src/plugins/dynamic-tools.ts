@@ -1,5 +1,5 @@
 /**
- * Dynamic tools (plugin api 2, part 8): the list a plugin's `host.tools.dynamic(fn)` gives, as the node takes it. The
+ * Dynamic tools (part 8 of the plugin api): the list a plugin's `host.tools.dynamic(fn)` gives, as the node takes it. The
  * list is the plugin's word, so it is read here as untrusted data: every name is brought to the rules of a tool's name
  * (`getUserById` → `get_user_by_id`), and a tool whose name collides, runs too long or does not fit, or whose
  * description or input is not what a manifest's tool would need, is not given; it is listed apart with the reason,
@@ -144,7 +144,7 @@ function reasonOf(
     return `has no description of at most ${MANIFEST_V2_LIMITS.toolDescription} characters`;
   if (UNSAFE_TEXT.test(description)) return "its description has control or direction characters";
   if (t.call !== true) return "has no call";
-  const problems = checkOptionsSchema(t.input, { api: 2, role: "schema", at: `${name}.input` });
+  const problems = checkOptionsSchema(t.input, { role: "schema", at: `${name}.input` });
   if (problems.length > 0) return plainDynamicText(problems.slice(0, 3).join("; "), 500);
   if (JSON.stringify(t.input).length > DYNAMIC_TOOLS_LIMITS.inputChars)
     return `its input is over ${DYNAMIC_TOOLS_LIMITS.inputChars} characters`;

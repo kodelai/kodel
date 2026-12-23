@@ -283,14 +283,10 @@ export class ConnectorStore {
     }
   }
 
-  /** The secrets an entry reads, by name: its `${secret:…}`, or the variables its plugin's manifest declares. */
-  async secretNames(id: string, entry: CatalogEntry): Promise<string[]> {
+  /** The secrets an entry reads, by name: its `${secret:…}` (a plugin's secrets are options the node keeps). */
+  async secretNames(_id: string, entry: CatalogEntry): Promise<string[]> {
     if (entry.transport.kind !== "plugin") return secretRefsOf(entry);
-    try {
-      return [...(await inspectToolsPlugin(id, entry.transport, this.base)).manifest.env].sort();
-    } catch {
-      return [];
-    }
+    return [];
   }
 
   /** Withdraw the approval: the connector stays in the catalog and serves nothing. */

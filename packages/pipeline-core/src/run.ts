@@ -17,7 +17,7 @@
 
 import type { GroupApproval } from "./approvals";
 import { type AttachmentClaim, type AttachmentType, attachmentRecordOf } from "./attachments";
-import type { ReviewUsage } from "./backend";
+import type { CheckEnv, ReviewUsage } from "./backend";
 import { canonicalNode, checkIdOf, type NodeForms, stableJson } from "./canonical";
 import { type ChangesRef, changesField, isTreeId, MAX_CHANGES_ERROR } from "./changes";
 import {
@@ -82,6 +82,7 @@ import {
   routeLabel,
 } from "./registry";
 import { renderContextOf, renderDeep, renderTemplate } from "./render";
+import { type RichText, readRich } from "./rich-text";
 import { type ActorRoles, checkRoles, type RoleGrant } from "./roles";
 import { planSkip, planSkipMark, skipEdgeOf, skipReason } from "./skip";
 import { runSlug } from "./slug";
@@ -142,6 +143,7 @@ export const JOURNAL_EVENTS = [
   "check_finished",
   "check_overridden",
   "check_passed_over",
+  "check_progress",
   "check_round",
   "checks_rerun",
   "checks_settled",
@@ -187,7 +189,9 @@ export const JOURNAL_EVENTS = [
   "skip_marked",
   "step_claim_conflict",
   "step_claimed",
+  "step_facts",
   "step_served",
+  "step_status",
   "stop_cleared",
   "stop_marked",
   "task_link",
@@ -676,7 +680,7 @@ export interface Pause {
    * `stop`: the run was marked to stop after its current step (`RunState.stopAfterStep`); `blocked` is
    * the route the step would have taken, or absent for an open agent step set aside at the mark.
    */
-  reason: "consecutive" | "total" | "restarts" | "stop" | "check_broken";
+  reason: "consecutive" | "total" | "restarts" | "stop" | "check_broken" | "environment";
   /** The node whose limit was hit (the one `resume` gives a fresh budget). */
   node: string;
   blocked?: BlockedRoute;
@@ -1217,6 +1221,8 @@ export type RunEvent =
       findings?: string[];
       /** The check could not judge (its reviewer is missing, timed out or said nothing usable): no round. */
       broken?: boolean;
+      /** A plugin's check broke on its environment (`ENV_*`): what the person must fix. */
+      env?: CheckEnv;
       /** For a check judged in rounds: what its reviewer used in this round, as far as its engine says. */
       usage?: ReviewUsage;
       /**
@@ -1671,7 +1677,7 @@ export type RunEvent =
    */
   | { type: "repo_requested"; name: string; workspace: string; base_branch?: string }
   /**
-   * What a plugin's step was given at the start of an attempt (plugin api 2): the prompt and the checks its hooks
+   * What a plugin's step was given at the start of an attempt: the prompt and the checks its hooks
    * answered, or why they could not be used (`error`). Only journaled; the node reads it back to run the checks.
    */
   | {
@@ -1711,6 +1717,8 @@ export type RunEvent =
        * of the run shows (`tools` of its data, plugin api part 10). Redacted on the way in like the rest of the journal.
        */
       result?: unknown;
+      /** The tool's row in the step's feed (`host.tools.result({ display, icon })`): narrow rich text. */
+      display?: RichText & { icon?: string };
     }
   /**
    * What a check of a plugin answered on a step (beyond the verdict the check event keeps): its facts and details,
@@ -1730,6 +1738,56 @@ export type RunEvent =
       details?: unknown;
       ignored?: string[];
       round?: number;
+      /** The verdict for the person, in the step's feed (narrow rich text, checked by the node). */
+      summary?: RichText;
+    }
+  /**
+   * A plugin set the status of a step it works on, or of the run (`ctx.step.status`, `ctx.run.status`): narrow rich
+   * text, checked by the node. Journaled as `step_status` only while the step is open and the run going.
+   */
+  | {
+      type: "plugin_status";
+      node: string;
+      attempt: number;
+      plugin: string;
+      of: "step" | "run";
+      status: RichText;
+    }
+  /**
+   * A plugin set facts of a step (`ctx.facts.set`, a check's `facts`, a hook's): by key, `null` removes one. Journaled
+   * as `step_facts`, only the keys whose value changed.
+   */
+  | {
+      type: "plugin_facts";
+      node: string;
+      attempt: number;
+      plugin: string;
+      set: Record<string, unknown>;
+      from: "tool" | "check" | "hook" | "sidecar";
+      /** The tool or check whose call set them. */
+      call?: string;
+    }
+  /** A tool of the plugin that owns a step met an environment only the person can fix: the run waits. */
+  | {
+      type: "plugin_env_pause";
+      node: string;
+      attempt: number;
+      plugin: string;
+      env: CheckEnv;
+    }
+  /** A check of a plugin answered "too early" (`pending`): what it waits for, how often it was asked. */
+  | {
+      type: "check_progress";
+      node: string;
+      attempt: number;
+      plugin: string;
+      check: string;
+      /** The check's params, hashed: a change of them starts the wait again. */
+      params_hash: string;
+      poll: number;
+      started_at: string;
+      waiting?: RichText;
+      facts?: Record<string, unknown>;
     }
   | {
       type: "manager_command";
@@ -1760,6 +1818,60 @@ export const PLUGIN_RESULT_MAX = 64 * 1024;
 /** The most bytes of facts or details a `plugin_check` event keeps. */
 const PLUGIN_FACTS_MAX = 256 * 1024;
 const PLUGIN_NAME = /^[a-z][a-z0-9-]{1,30}$/;
+/** A key of a step's facts, and how many and how large they are (`ctx.facts.set`). */
+const FACT_KEY = /^[a-z][a-z0-9_]{0,31}$/;
+export const STEP_FACTS_LIMITS = { keys: 16, valueBytes: 16 * 1024 } as const;
+
+/** Facts as a record may hold them: keys of the form, at most 16, each value JSON of at most 16 KB or `null`. */
+function factsSet(value: Record<string, unknown>): Record<string, unknown> | undefined {
+  const keys = Object.keys(value);
+  if (keys.length > STEP_FACTS_LIMITS.keys) return undefined;
+  const out: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (!FACT_KEY.test(key) || key === "set") return undefined;
+    const v = value[key];
+    if (v !== null && !fitsIn(v, STEP_FACTS_LIMITS.valueBytes)) return undefined;
+    out[key] = v;
+  }
+  return out;
+}
+
+/** The environment of a broken check as the journal keeps it: a code of the set, bounded texts, an https link. */
+function envField(env: CheckEnv | undefined): Record<string, unknown> {
+  if (env === undefined || !/^ENV_[A-Z_]{1,32}$/.test(env.code) || !PLUGIN_NAME.test(env.plugin))
+    return {};
+  return {
+    env: {
+      code: env.code,
+      plugin: env.plugin,
+      message: String(env.message).slice(0, PLUGIN_TEXT_MAX),
+      ...(typeof env.link === "string" && /^https:\/\//.test(env.link)
+        ? { link: env.link.slice(0, 2048) }
+        : {}),
+      ...(typeof env.retry_at === "string" ? { retry_at: env.retry_at.slice(0, 40) } : {}),
+    },
+  };
+}
+
+/** A field of narrow rich text as the journal keeps it: `{ tree?, text }`, or nothing when it is no rich text. */
+function richField(name: string, value: unknown, plugin: string): Record<string, unknown> {
+  const r = readRich(value, plugin);
+  return r === undefined ? {} : { [name]: r.tree === undefined ? { text: r.text } : r };
+}
+
+/** A tool's row: its rich text and a known icon. */
+function displayOf(value: unknown, plugin: string): Record<string, unknown> {
+  const r = readRich(value, plugin);
+  if (r === undefined) return {};
+  const icon = (value as { icon?: unknown }).icon;
+  return {
+    display: {
+      ...(r.tree === undefined ? {} : { tree: r.tree }),
+      text: r.text,
+      ...(typeof icon === "string" && /^[a-z][a-z0-9-]{0,31}$/.test(icon) ? { icon } : {}),
+    },
+  };
+}
 /** Whether a value is JSON of at most `max` bytes. */
 const fitsIn = (value: unknown, max: number): boolean => {
   try {
@@ -2848,13 +2960,44 @@ class Machine {
     this.enter(route.to, route.rework, route.feedback, route.fork, route.feedbacks);
   }
 
-  private pause(pause: Pause) {
+  private pause(pause: Pause, extra: Record<string, unknown> = {}) {
     this.s.pauses.push(pause);
     this.log("run_paused", {
       reason: pause.reason,
       node: pause.node,
       ...this.forkFields(pause.fork),
+      ...extra,
     });
+  }
+
+  /**
+   * A tool of the plugin that owns the step met an environment only the person can fix (`ENV_*`): the run waits for
+   * them, the step's attempt not spent. A tool of another plugin never pauses the run, nor a view's call.
+   */
+  private pluginEnvPause(event: Extract<RunEvent, { type: "plugin_env_pause" }>) {
+    const visit = this.s.active.find((v) => v.node === event.node);
+    const node = this.spec.nodes.find((n) => n.slug === event.node);
+    if (
+      this.ended ||
+      visit === undefined ||
+      visit.attempt !== event.attempt ||
+      node === undefined ||
+      typeof event.plugin !== "string" ||
+      !node.kind.startsWith(`${event.plugin}.`) ||
+      this.s.pauses.some((p) => p.reason === "environment" && p.node === event.node)
+    ) {
+      throw new Repeat();
+    }
+    const env = envField(event.env);
+    if (env.env === undefined) throw new Repeat();
+    this.pause(
+      {
+        reason: "environment",
+        node: event.node,
+        ...(visit.fork === undefined ? {} : { fork: visit.fork }),
+      },
+      env,
+    );
   }
 
   /** Drop the pause a change or a resume takes care of, and say which it was. */
@@ -3277,6 +3420,10 @@ class Machine {
     if (event.type === "plugin_step_prepared") return this.pluginStepPrepared(event);
     if (event.type === "plugin_call") return this.pluginCall(event);
     if (event.type === "plugin_check") return this.pluginCheck(event);
+    if (event.type === "plugin_status") return this.pluginStatus(event);
+    if (event.type === "plugin_env_pause") return this.pluginEnvPause(event);
+    if (event.type === "plugin_facts") return this.pluginFacts(event);
+    if (event.type === "check_progress") return this.checkProgress(event);
     if (event.type === "repo_added") return this.repoAdded(event);
     if (event.type === "repo_requested") return this.repoRequested(event);
     if (event.type === "usage_recorded") return this.usageRecorded(event);
@@ -3586,6 +3733,7 @@ class Machine {
           ...(event.output_error === undefined ? {} : { output_error: event.output_error }),
           ...this.reviewerUsage(event),
           ...(event.passed ? {} : { reason: event.reason }),
+          ...envField(event.env),
           ...treeFields(event),
           ...this.attachmentField(check.kind, event.attachment),
         });
@@ -4288,6 +4436,7 @@ class Machine {
       fitsIn(event.result, PLUGIN_RESULT_MAX)
         ? { result: event.result }
         : {}),
+      ...(event.call === "tool" ? displayOf(event.display, event.plugin) : {}),
     });
   }
 
@@ -4335,6 +4484,90 @@ class Machine {
               .map((k) => k.slice(0, 64)),
           }),
       ...(Number.isInteger(event.round) ? { round: event.round } : {}),
+      ...richField("summary", event.summary, event.plugin),
+    });
+  }
+
+  /** Journal a status a plugin set; a run that ended, a step not open or a malformed event is a no-op. */
+  private pluginStatus(event: Extract<RunEvent, { type: "plugin_status" }>) {
+    const status = readRich(event.status, event.plugin);
+    if (
+      this.ended ||
+      typeof event.node !== "string" ||
+      !Number.isInteger(event.attempt) ||
+      typeof event.plugin !== "string" ||
+      !PLUGIN_NAME.test(event.plugin) ||
+      (event.of !== "step" && event.of !== "run") ||
+      status === undefined ||
+      // Only while the step is open: a status after the step finished would rewrite what the person saw.
+      this.s.nodes[event.node]?.attempt !== event.attempt
+    ) {
+      throw new Repeat();
+    }
+    this.log("step_status", {
+      node: event.node,
+      attempt: event.attempt,
+      plugin: event.plugin,
+      ...(event.of === "run" ? { of: "run" } : {}),
+      ...(status.tree === undefined ? {} : { tree: status.tree }),
+      text: status.text,
+    });
+  }
+
+  /** Journal facts a plugin set on a step: keys of the form, JSON values of at most 16 KB each. */
+  private pluginFacts(event: Extract<RunEvent, { type: "plugin_facts" }>) {
+    if (
+      this.ended ||
+      typeof event.node !== "string" ||
+      !Number.isInteger(event.attempt) ||
+      typeof event.plugin !== "string" ||
+      !PLUGIN_NAME.test(event.plugin) ||
+      !["tool", "check", "hook", "sidecar"].includes(event.from) ||
+      typeof event.set !== "object" ||
+      event.set === null
+    ) {
+      throw new Repeat();
+    }
+    const set = factsSet(event.set);
+    if (set === undefined) throw new Repeat();
+    this.log("step_facts", {
+      node: event.node,
+      attempt: event.attempt,
+      plugin: event.plugin,
+      set,
+      from: event.from,
+      ...(typeof event.call === "string" ? { call: event.call.slice(0, 128) } : {}),
+    });
+  }
+
+  /** Journal what a check that answered "too early" waits for. */
+  private checkProgress(event: Extract<RunEvent, { type: "check_progress" }>) {
+    if (
+      this.ended ||
+      typeof event.node !== "string" ||
+      !Number.isInteger(event.attempt) ||
+      typeof event.plugin !== "string" ||
+      !PLUGIN_NAME.test(event.plugin) ||
+      typeof event.check !== "string" ||
+      typeof event.params_hash !== "string" ||
+      !/^[0-9a-f]{8,64}$/.test(event.params_hash) ||
+      !Number.isInteger(event.poll) ||
+      event.poll < 1 ||
+      typeof event.started_at !== "string"
+    ) {
+      throw new Repeat();
+    }
+    const facts = event.facts === undefined ? undefined : factsSet(event.facts);
+    this.log("check_progress", {
+      node: event.node,
+      attempt: event.attempt,
+      plugin: event.plugin,
+      check: event.check.slice(0, 128),
+      params_hash: event.params_hash,
+      poll: event.poll,
+      started_at: event.started_at.slice(0, 40),
+      ...richField("waiting", event.waiting, event.plugin),
+      ...(facts === undefined ? {} : { facts }),
     });
   }
 
@@ -6064,6 +6297,8 @@ class Machine {
       ...sourceMark(source, this.caps),
     });
 
+    // The person fixed the environment: the step goes on where it was, with no budget of attempts touched.
+    if (pause.reason === "environment") return;
     if (pause.reason === "restarts" || pause.reason === "check_broken") {
       const visit = this.s.active.find((v) => v.suspended && v.node === pause.node);
       if (visit) {

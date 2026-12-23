@@ -536,18 +536,4 @@ describe("plugin api 2: what a server or a plugin sends cannot break the node", 
     await new Promise((r) => setTimeout(r, 50));
     expect(rawSeen.slice(before)).toEqual([]);
   });
-
-  test("papi3_fetch_of_api_1_follows_a_redirect_beyond_its_hosts", async () => {
-    const other = `http://127.0.0.1:${port}`;
-    const p: PluginPermissions = { network: [{ host: other }] };
-    const to = encodeURIComponent(`${local()}/plain`);
-    const strict = await refusal(nodeFetch(get(`${other}/a?to=${to}`), deps(p)));
-    expect(strict.code).toBe("PLUGIN_NETWORK_DENIED");
-    const res = await nodeFetch(
-      get(`${other}/a?to=${to}`),
-      deps(p, { redirectPermissions: { network: [{ host: other }, { host: local() }] } }),
-    );
-    expect(res.status).toBe(200);
-    expect(res.body.toString()).toBe("plain");
-  });
 });

@@ -1,5 +1,5 @@
 /**
- * What the screen of one plugin works out without drawing (plugin api 2, part 9; docs/plans/plugin_api_design.md,
+ * What the screen of one plugin works out without drawing (part 9 of the plugin api; docs/plans/plugin_api_design.md,
  * section 13): its state in a word and the one action that fixes it, what it can do, what it may do, its settings
  * without the secret fields, its secrets and sign-ins as words. Pure, so a test reads it without a browser.
  *
@@ -100,13 +100,6 @@ export function pluginState(
       ...(wait.reason === undefined
         ? { action: { kind: "sign_in", label: `Sign in to ${wait.title}`, name: wait.name } }
         : {}),
-    };
-  const missing = Object.entries(p.secrets ?? {}).filter(([, set]) => !set);
-  if (missing.length > 0)
-    return {
-      word: "Needs a token",
-      tone: "wait",
-      note: `It reads ${missing.map(([n]) => n).join(", ")}, which the project's secrets do not hold.`,
     };
   if (p.update !== undefined && p.update.retagged !== true)
     return {
@@ -242,23 +235,6 @@ export function permissionLines(p: HasPermissions): PluginPermissionView[] {
       kind: "network",
       text: host === "**" ? "Talks to any public host" : `Talks to ${host}`,
       risk: host === "**" ? "high" : "normal",
-    });
-  for (const name of s.reads)
-    lines.push({
-      key: `secret:${name}`,
-      kind: "secret",
-      text: `Reads the secret ${name}`,
-      risk: "normal",
-    });
-  for (const c of s.credentials ?? [])
-    lines.push({
-      key: `sign_in:${c}`,
-      kind: "sign_in",
-      text:
-        c === "github"
-          ? "Sends requests to GitHub as the node's sign-in"
-          : `Uses the node's sign-in ${c}`,
-      risk: c === "github" ? "high" : "normal",
     });
   if (s.receives.length > 0)
     lines.push({

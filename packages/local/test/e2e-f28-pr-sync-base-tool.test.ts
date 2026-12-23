@@ -119,7 +119,6 @@ describe25("e2e F28 pr_sync_base called by the agent on the step", () => {
         entry,
         base: state,
         approved: pluginConfigHash(entry, inspected),
-        secrets: async () => ({}),
         project: "p",
         sandbox: () => commandSandbox({ stateBase: state, env })(top),
         env,

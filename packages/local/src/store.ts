@@ -51,9 +51,11 @@ import {
   type RecordVersion,
   type RedactRule,
   type ResultReport,
+  type RichTree,
   type RunState,
   readRunState,
   redactDeep,
+  redactRich,
   redactText,
   type TaskMoveStore,
 } from "@kodel-ai/pipeline-core";
@@ -355,6 +357,43 @@ export function placeProblem(
     `the history in the home folder cannot be used (<home> is ~/.kodel, or KODEL_STATE_DIR when it is set): ${scrubHome((error as Error).message, place)}`,
   );
 }
+
+/** The fields of a record that hold narrow rich text (`{ tree?, text }`), by event; `.` is the record itself. */
+const RICH_FIELDS: Record<string, string[]> = {
+  step_status: ["."],
+  plugin_call: ["display"],
+  plugin_check: ["summary"],
+  check_progress: ["waiting"],
+};
+
+function richOf(
+  original: Record<string, unknown>,
+  redacted: Record<string, unknown>,
+  redact: (text: string) => string,
+): void {
+  const fields = typeof original.event === "string" ? RICH_FIELDS[original.event] : undefined;
+  for (const field of fields ?? []) {
+    const value = (field === "." ? original : original[field]) as
+      | { tree?: unknown; text?: unknown }
+      | undefined;
+    if (value === undefined || typeof value.text !== "string") continue;
+    const kept = redactRich(
+      { text: value.text, ...(isRichTree(value.tree) ? { tree: value.tree } : {}) },
+      redact,
+    );
+    if (field !== "." && typeof redacted[field] !== "object") redacted[field] = {};
+    const into = (field === "." ? redacted : redacted[field]) as Record<string, unknown>;
+    into.text = kept.text;
+    if (kept.tree === undefined) delete into.tree;
+    else into.tree = kept.tree;
+  }
+}
+
+const isRichTree = (v: unknown): v is RichTree =>
+  typeof v === "object" &&
+  v !== null &&
+  (v as { v?: unknown }).v === 1 &&
+  Array.isArray((v as { nodes?: unknown }).nodes);
 
 export class FileStore {
   private readonly rules: RedactRule[];
@@ -1166,6 +1205,9 @@ export class FileStore {
     const lines = records
       .map((r) => {
         const redacted = this.redact(r) as Record<string, unknown>;
+        // Narrow rich text is redacted on its plain text, where a secret split across marks is whole again: if that
+        // changes anything, only the text is kept (TASK-RDET, Г4).
+        richOf(r, redacted, (t) => redactText(t, this.rules));
         // A tree id carries no secret, and a project rule such as `[0-9a-f]{32,}` would make the
         // chain of patches unreadable from the second hand-in on.
         if (isTreeId(r.tree)) redacted.tree = r.tree;

@@ -1,5 +1,5 @@
 /**
- * `kodel plugin test` for a plugin of api 2 (section 14 of the plugin guide): one tool, the list of tools, a check, the
+ * `kodel plugin test` for a plugin (section 14 of the plugin guide): one tool, the list of tools, a check, the
  * hooks of a kind of step or the tracker's reads, without an agent and without installing anything.
  *
  * The folder is copied (without `node_modules` and `.git`) into a temporary area with the node's own copy of
@@ -10,7 +10,7 @@
  *   `--allow-net` (after the plugin's `permissions.network` allowed it, as in the runtime);
  * - `ctx.run.*` act on a temporary copy of `--workdir`; a command runs only with `--allow-exec`; nothing is pushed.
  *
- * Nothing is trusted, installed or recorded. The api 2 runtime of the node replaces the runner when it comes.
+ * Nothing is trusted, installed or recorded. The plugin runtime of the node replaces the runner when it comes.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -20,9 +20,14 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { KodelError } from "@kodel-ai/pipeline-core";
-import { MANIFEST_FILE, normalizePath, parseManifest } from "@kodel-ai/pipeline-core/plugins";
+import {
+  MANIFEST_FILE,
+  normalizePath,
+  parseManifest,
+  processEntry,
+} from "@kodel-ai/pipeline-core/plugins";
 import { realPath } from "../real-path";
-import { BASE_ENV, findNode } from "./process";
+import { BASE_ENV, findNode, MIN_NODE_TEST } from "./process";
 
 /** What the test does. */
 export type PluginTestMode =
@@ -458,7 +463,7 @@ export async function runPluginTest(input: PluginTestInput): Promise<PluginTestR
       },
     };
 
-    const node = findNode(env as NodeJS.ProcessEnv);
+    const node = findNode(env as NodeJS.ProcessEnv, MIN_NODE_TEST);
     const childEnv: Record<string, string> = {};
     for (const n of BASE_ENV) if (env[n] !== undefined) childEnv[n] = env[n] as string;
     child = spawn(
@@ -550,7 +555,7 @@ export async function runPluginTest(input: PluginTestInput): Promise<PluginTestR
       );
       send({
         testing: join(pkg, "testing.mjs"),
-        entry: join(root, ...manifest.entry.split("/")),
+        entry: join(root, ...processEntry(manifest).split("/")),
         manifest: manifestText,
         options: input.options ?? {},
         storage,

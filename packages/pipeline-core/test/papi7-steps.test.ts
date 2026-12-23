@@ -38,7 +38,7 @@ const analyzer = parseManifest(
   JSON.stringify({
     id: "analyzer",
     version: "1.2.0",
-    api: 2,
+    api: 1,
     entry: "plugin.mjs",
     permissions: { network: ["api.analyzer.example.com"], read: ["**"], exec: ["semgrep scan **"] },
     tools: [
@@ -215,10 +215,12 @@ describe("papi7 answers of a plugin are read strictly", () => {
   test("papi7_facts_over_the_limit_and_bad_retry_are_refused", () => {
     const big = { blob: "x".repeat(256 * 1024 + 10) };
     expect(() => readCheckAnswer("analyzer", { passed: true, facts: big })).toThrow(/facts are/);
-    expect(() => readCheckAnswer("analyzer", { passed: false, retry_after_s: -1 })).toThrow(
-      /retry_after_s/,
-    );
-    expect(readCheckAnswer("analyzer", { passed: false, retry_after_s: 1e9 }).retry_after_s).toBe(
+    // "Too early" is its own form now: a retry beside a verdict is passed over, not waited for.
+    expect(readCheckAnswer("analyzer", { passed: false, retry_after_s: 30 })).toMatchObject({
+      passed: false,
+      ignored: ["retry_after_s"],
+    });
+    expect(readCheckAnswer("analyzer", { pending: true, retry_after_s: 1e9 }).retry_after_s).toBe(
       600,
     );
   });

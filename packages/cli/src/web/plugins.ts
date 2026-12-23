@@ -45,14 +45,12 @@ import {
   setSourceSelection,
   setSuppliedVariables,
   setTaskSourcePolicies,
-  setWithheldVariables,
   sourcePolicyViews,
   suppliedValuesOf,
   trustedManifestOf,
   trustPluginSource,
   untrustPluginSource,
   VoiceSecrets,
-  withheldRulesOf,
   writeMigration,
 } from "@kodel-ai/local";
 import {
@@ -175,7 +173,7 @@ export interface NodePlugins {
     by: string,
   ): Promise<AdminResult<{ secret: ProjectSecretView }>>;
   removeSecret(project: string, name: string): Promise<AdminResult<{ removed: boolean }>>;
-  /** `local`: the call comes from this machine. `off`: api 2, the permissions the person turns off as they trust it. */
+  /** `local`: the call comes from this machine. `off`: the permissions the person turns off as they trust it. */
   trust(
     project: string,
     plugin: string,
@@ -188,14 +186,14 @@ export interface NodePlugins {
     plugin: string,
     caller?: Caller,
   ): Promise<AdminResult<Record<never, never>>>;
-  /** Api 2 (part 4): which permissions of a trusted plugin are off; `off` names every key that is off now. */
+  /** Part 4 of the plugin api: which permissions of a trusted plugin are off; `off` names every key that is off now. */
   permissions(
     project: string,
     plugin: string,
     off: string[],
     caller: Caller,
   ): Promise<AdminResult<{ plugin: PluginStatus }>>;
-  /** Api 2 (part 4): update to the version the node offers, with the added permissions the person allows. */
+  /** Part 4 of the plugin api: update to the version the node offers, with the added permissions the person allows. */
   updateTo(
     project: string,
     plugin: string,
@@ -236,7 +234,7 @@ export interface NodePlugins {
     selection: StoredSelection | undefined,
   ): Promise<AdminResult<{ source: SourcePolicyView }>>;
   /**
-   * The secrets and sign-ins of the plugins of api 2 (docs/plans/plugin_api_design.md, sections 5 and 6): the
+   * The secrets and sign-ins of the plugins (docs/plans/plugin_api_design.md, sections 5 and 6): the
    * person's calls (`view`, `setSecret`, `signIn`, …) and what the runtime asks while a plugin works.
    */
   auth: NodePluginAuth;
@@ -288,9 +286,8 @@ export interface NodePluginsOptions {
 }
 
 /**
- * The variables of the trusted plugins of every project of the node, withheld from every agent it starts (decision
- * 3); the secrets each project gives its agents; and every secret value, which the node redacts from all it writes
- * (TASK-PSBC). Called when the node starts and after every change of a plugin or a secret.
+ * The secrets each project of the node gives its agents, and every secret value, which the node redacts from all it
+ * writes (TASK-PSBC). Called when the node starts and after every change of a plugin or a secret.
  */
 export async function refreshWithheldVariables(
   base: string,
@@ -305,7 +302,6 @@ export async function refreshWithheldVariables(
       // a project whose settings cannot be read has no plugin to withhold
     }
   }
-  setWithheldVariables(await withheldRulesOf(places));
   setSuppliedVariables(await suppliedValuesOf(places));
   // The node's own GitHub token is redacted like every secret of a project.
   const github = await readGitHubCredential(base).catch(() => undefined);
@@ -320,20 +316,14 @@ export async function refreshWithheldVariables(
     ...(github === undefined ? [] : [github.token]),
     // And the passwords of the node's sign-ins to image registries (TASK-8K3T).
     ...(await registryPasswords(base)),
-    // And the secrets and tokens of the plugins of api 2.
+    // And the secrets and tokens of the plugins.
     ...(await pluginAuthValues(base)),
   ]);
 }
 
-/** The secrets of a project with who uses each: set ones, and names a plugin reads that are not set. */
+/** The secrets of a project with who uses each. */
 async function secretViews(p: PluginPlace): Promise<ProjectSecretView[]> {
   const stored = await p.secrets.list();
-  const readers = new Map<string, string[]>();
-  for (const s of await pluginStatuses(p)) {
-    for (const name of Object.keys(s.secrets ?? {})) {
-      readers.set(name, [...(readers.get(name) ?? []), `plugin:${s.id}`]);
-    }
-  }
   const views: ProjectSecretView[] = stored.map((s: SecretView) => ({
     name: s.name,
     set: true,
@@ -342,13 +332,8 @@ async function secretViews(p: PluginPlace): Promise<ProjectSecretView[]> {
     set_at: s.set_at,
     ...(s.expires_at === undefined ? {} : { expires_at: s.expires_at }),
     agents: s.agents,
-    used_by: [...(readers.get(s.name) ?? []), ...(s.agents ? ["agents"] : [])],
+    used_by: s.agents ? ["agents"] : [],
   }));
-  for (const [name, by] of readers) {
-    if (!stored.some((s) => s.name === name)) {
-      views.push({ name, set: false, agents: false, used_by: by });
-    }
-  }
   return views.sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -546,9 +531,9 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
       guarded(project, async (p) => {
         await moved(false);
         const s = await status(p, id);
-        // A trusted plugin of api 2 is updated by the person's choice (part 4): the node fetches what is newer and
+        // A trusted plugin is updated by the person's choice (part 4): the node fetches what is newer and
         // offers it; nothing changes until the person updates to it.
-        if (s.api === 2 && s.state === "trusted" && parseFromSafe(s.from)?.kind === "git") {
+        if (s.state === "trusted" && parseFromSafe(s.from)?.kind === "git") {
           return {
             ok: true,
             plugin: await checkPluginUpdate(p, id, ref, o.now?.() ?? new Date(), o.kodel),

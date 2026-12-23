@@ -37,9 +37,7 @@ import {
   parseFrom,
   parseManifest,
 } from "@kodel-ai/pipeline-core/plugins";
-import { githubToken } from "../github-credential";
 import { projectBoundRepos } from "../project-remote";
-import { ProjectSecrets } from "../project-secrets";
 import { projectHome, readProjectSettings } from "../project-settings";
 import { commandSandbox } from "../sandbox";
 import { runtimeAuthOf } from "./auth-service";
@@ -57,7 +55,6 @@ export interface PluginCodeHostOptions {
   project: string;
   entry: PluginEntry;
   store: PluginStore;
-  secrets: ProjectSecrets;
   hostScript: string;
   /** The project's checkout: its git remotes are the plugin's `host.project.repos`. */
   projectRoot?: string;
@@ -65,11 +62,11 @@ export interface PluginCodeHostOptions {
   timeoutMs?: number;
   rules?: RedactRule[];
   env?: NodeJS.ProcessEnv;
-  /** The node's sign-in of a name the manifest declares, read at each call; the node's GitHub sign-in by default. */
+  /** For tests: the node's GitHub sign-in, in place of its own in the state base. */
   credential?: (name: string) => Promise<string | undefined>;
   /** For tests: run without `--permission`. */
   noPermission?: boolean;
-  /** The node's sandbox: a plugin of api 2 runs only in it. */
+  /** The node's sandbox: a plugin runs only in it. */
   sandbox?: () => ProcessSandbox;
 }
 
@@ -129,12 +126,10 @@ class PluginCodeHostAdapter implements OpenedCodeHost {
     if (this.starting) return this.starting;
     this.starting = (async () => {
       checkApi(this.p.manifest);
-      const env = await this.o.secrets.valuesFor(this.p.manifest.env, this.o.env);
-      this.secretValues = Object.values(env);
+      this.secretValues = [];
       const api = (this.o.env ?? process.env)[GITHUB_API_ENV];
-      if (this.p.bundled && api) env[GITHUB_API_ENV] = api;
+      const env: Record<string, string> = this.p.bundled && api ? { [GITHUB_API_ENV]: api } : {};
       const extra = this.p.bundled ? hostEntryOf(api) : undefined;
-      const v2 = this.p.manifest.api === 2;
       // The repository the node knows (the catalog, else the pinned origin), never the checkout's remotes as they are now:
       // a run's agent shares `.git/config` with the main checkout and may have re-pointed `origin` (F18).
       const repos = this.o.projectRoot
@@ -143,70 +138,51 @@ class PluginCodeHostAdapter implements OpenedCodeHost {
       const given = (value: string) => {
         if (!this.secretValues.includes(value)) this.secretValues = [...this.secretValues, value];
       };
-      // Api 2: its secrets and sign-ins, kept by the node; it does not start while a required one is missing.
-      const runtime = v2
-        ? await runtimeAuthOf({
-            store: this.o.store,
-            id: this.o.id,
-            project: this.o.project,
-            entry: this.o.entry,
-            manifest: this.p.manifest,
-            options: this.p.options,
-            given,
-            // A test's sign-in and fake GitHub (`credential`, `KODEL_GITHUB_API`): the bundled plugin's only.
-            ...(this.o.credential === undefined
-              ? {}
-              : {
-                  github: {
-                    token: () =>
-                      (this.o.credential as (n: string) => Promise<string | undefined>)("github"),
-                  },
-                }),
-            ...(this.p.bundled && api ? { githubApi: api } : {}),
-          })
-        : undefined;
+      // Its secrets and sign-ins, kept by the node; it does not start while a required one is missing.
+      const runtime = await runtimeAuthOf({
+        store: this.o.store,
+        id: this.o.id,
+        project: this.o.project,
+        entry: this.o.entry,
+        manifest: this.p.manifest,
+        options: this.p.options,
+        given,
+        // A test's sign-in and fake GitHub (`credential`, `KODEL_GITHUB_API`): the bundled plugin's only.
+        ...(this.o.credential === undefined
+          ? {}
+          : {
+              github: {
+                token: () =>
+                  (this.o.credential as (n: string) => Promise<string | undefined>)("github"),
+              },
+            }),
+        ...(this.p.bundled && api ? { githubApi: api } : {}),
+      });
       const proc = new PluginProcess({
         plugin: this.o.id,
         permissions: permissionsOf(this.p.manifest, extra === undefined ? [] : [extra]),
         optionDefaults: optionDefaultsOf(this.p.manifest.options),
-        ...(v2
-          ? {
-              api: 2 as const,
-              project: {
-                id: this.o.project,
-                repos: [{ name: "main", remotes: repos.map((r) => r.url) }],
-              },
-              ...(this.o.sandbox === undefined ? {} : { sandbox: this.o.sandbox() }),
-              nodeEnv: { ...process.env, ...(this.o.env ?? {}) },
-              ...(runtime === undefined ? {} : { auth: runtime.auth, features: ["auth"] }),
-              // Its setup handles its tools and defines its steps too: they are named so that it may, and served by
-              // the processes of its connector (`connectors/plugin.ts`, `steps.ts`).
-              tools: (this.p.manifest.tools ?? []).map((t) => t.name),
-              checks: (this.p.manifest.checks ?? []).map((c) => c.name),
-              steps: (this.p.manifest.steps ?? []).map((x) => x.name),
-            }
-          : {}),
+        project: {
+          id: this.o.project,
+          repos: [{ name: "main", remotes: repos.map((r) => r.url) }],
+        },
+        ...(this.o.sandbox === undefined ? {} : { sandbox: this.o.sandbox() }),
+        nodeEnv: { ...process.env, ...(this.o.env ?? {}) },
+        auth: runtime.auth,
+        role: "code",
+        // Its setup handles its tools and defines its steps too: they are named so that it may, and served by the
+        // processes of its connector (`connectors/plugin.ts`, `steps.ts`).
+        tools: (this.p.manifest.tools ?? []).map((t) => t.name),
+        checks: (this.p.manifest.checks ?? []).map((c) => c.name),
+        steps: (this.p.manifest.steps ?? []).map((x) => x.name),
         hostScript: this.o.hostScript,
         root: this.p.root,
         entry: this.p.entry,
         storageDir: this.p.storageDir,
         env,
-        options: runtime?.options ?? this.p.options,
+        options: runtime.options,
         surfaces: manifestSurfaces(this.p.manifest),
         serve: ["code"],
-        repos,
-        credentials: this.p.manifest.credentials,
-        credential: async (name) => {
-          const token = await (this.o.credential
-            ? this.o.credential(name)
-            : name === "github"
-              ? githubToken(this.o.store.base)
-              : Promise.resolve(undefined));
-          if (token !== undefined && !this.secretValues.includes(token)) {
-            this.secretValues = [...this.secretValues, token];
-          }
-          return token;
-        },
         onLog: (line) => this.log(line),
         onExit: (reason) => {
           if (reason === "closed") return;
@@ -238,8 +214,6 @@ class PluginCodeHostAdapter implements OpenedCodeHost {
     });
     const proc = await this.process();
     const timeoutMs = this.o.timeoutMs ?? 60_000;
-    if (this.p.manifest.api !== 2)
-      return proc.request(`code.${method}`, { args }, timeoutMs, opts.signal);
     return proc
       .call(
         `code.${method}`,
@@ -381,7 +355,6 @@ export async function openCodeHost(o: OpenCodeHostOptions): Promise<OpenedCodeHo
   const common = {
     project,
     store,
-    secrets: new ProjectSecrets(o.base, project),
     hostScript: o.hostScript ?? defaultPluginHost(env),
     projectRoot: home.root,
     env,

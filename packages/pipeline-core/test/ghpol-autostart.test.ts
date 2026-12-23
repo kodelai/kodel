@@ -15,11 +15,10 @@ import {
   validateFilter,
 } from "../src";
 import {
-  canonicalConfig,
+  canonicalConfigV2,
   decodeSourcePolicies,
   effectivePolicies,
   encodeSourcePolicies,
-  legacyCanonicalConfig,
   parseManifest,
   SOURCE_POLICIES_VERSION,
 } from "../src/plugins";
@@ -201,16 +200,24 @@ describe("ghpol the node's record of the policies", () => {
   });
 
   test("ghpol_trust_hash_leaves_the_policies_out", () => {
+    const m = parseManifest(
+      JSON.stringify({
+        id: "gh",
+        version: "1.0.0",
+        api: 1,
+        entry: "plugin.ts",
+        tasks: { capabilities: {} },
+      }),
+    );
     const entry = { kind: "plugin:gh", prefix: "GH", options: { a: 1 }, from: "/x" };
-    const pinned = canonicalConfig(entry);
+    const pinned = canonicalConfigV2(entry, m);
     for (const policy of [
       { create: "agent" },
       { transition: "off" },
       { autostart: { labels: ["k"], match: "any" } },
     ]) {
-      expect(canonicalConfig({ ...entry, ...policy })).toBe(pinned);
-      expect(legacyCanonicalConfig({ ...entry, ...policy })).not.toBe(pinned);
+      expect(canonicalConfigV2({ ...entry, ...policy }, m)).toBe(pinned);
     }
-    expect(canonicalConfig({ ...entry, prefix: "X" })).not.toBe(pinned);
+    expect(canonicalConfigV2({ ...entry, prefix: "X" }, m)).not.toBe(pinned);
   });
 });

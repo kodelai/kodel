@@ -4,6 +4,7 @@ import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { NODE25, test25 } from "../../local/test/helpers/node25";
 import { trackerSource, writePlugin } from "../../local/test/helpers/plugins";
 import { runCli } from "../src/cli";
 import { readHiddenLine } from "../src/secret-prompt";
@@ -21,7 +22,7 @@ beforeEach(async () => {
     "acme",
     trackerSource("return { tasks: [], truncated: false, problems: [] };"),
     {
-      env: ["ACME_TOKEN"],
+      options: { type: "object", properties: { token: { type: "string", secret: true } } },
     },
   );
 });
@@ -55,6 +56,7 @@ async function cli(
       KODEL_STATE_DIR: state,
       PATH: process.env.PATH ?? "",
       HOME: process.env.HOME ?? "",
+      ...(NODE25 === undefined ? {} : { KODEL_NODE: NODE25 }),
       ...o.env,
     },
     confirm: async () => true,
@@ -140,13 +142,12 @@ describe("kodel plugin", () => {
     expect(r.err).toContain("for a person");
   });
 
-  test("pc62_add_secret_trust_ls_as_the_person", async () => {
+  test25("pc62_add_secret_trust_ls_as_the_person", async () => {
     const added = await cli(["plugin", "add", plugin, "--prefix", "ACM"], { interactive: true });
     expect(added.code).toBe(0);
     expect(added.out).toContain("kodel plugin trust acme");
-    expect(added.out).toContain("reads      ACME_TOKEN");
     const listed = await cli(["plugin", "ls"]);
-    expect(listed.out).toContain("acme  0.1.0  untrusted  secrets not set: ACME_TOKEN");
+    expect(listed.out).toContain("acme  0.1.0  untrusted\n");
     expect(
       (
         await cli(["secret", "set", "ACME_TOKEN", "--agents", "--expires", "2099-01-31"], {

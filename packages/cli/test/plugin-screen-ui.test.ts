@@ -1,5 +1,5 @@
 /**
- * Plugin api 2, part 9: the screen of one plugin works out its state, its lines and its settings without drawing
+ * Part 9 of the plugin api: the screen of one plugin works out its state, its lines and its settings without drawing
  * (`packages/ui/src/plugin-screen-model.ts`), and the client asks the node for secrets and sign-ins at the addresses
  * of part 2 (docs/plans/plugin_api_design.md, sections 5, 6 and 13).
  */
@@ -36,14 +36,13 @@ const plugin = (over: Partial<PluginView> = {}): PluginView => ({
   source: "gitlab",
   from: `git:https://example.com/kodel-gitlab.git#${"1".repeat(40)}`,
   state: "trusted",
-  api: 2,
+  api: 1,
   summary: {
     plugin: "gitlab",
     version: "1.4.2",
     from: "git:https://example.com/kodel-gitlab.git",
     surfaces: ["tasks"],
     capabilities: ["labels", "query"],
-    reads: [],
     talks_to: ["gitlab.example.com"],
     receives: ["run ids"],
     options: {},
@@ -76,7 +75,7 @@ const signIn = (over: Partial<PluginSignInView> = {}): PluginSignInView => ({
   ...over,
 });
 
-describe("plugin api 2, part 9: the plugin's screen", () => {
+describe("part 9 of the plugin api: the plugin's screen", () => {
   test("papi9_state_names_what_blocks_the_plugin_most_urgent_first", () => {
     expect(pluginState(plugin({ state: "broken" }), undefined, undefined).word).toBe("Error");
     const untrusted = pluginState(plugin({ state: "untrusted" }), undefined, undefined);
@@ -174,21 +173,17 @@ describe("plugin api 2, part 9: the plugin's screen", () => {
     );
   });
 
-  test("papi9_permission_lines_fall_back_to_the_trust_summary_and_github_is_red", () => {
+  test("papi9_permission_lines_fall_back_to_the_trust_summary", () => {
     const lines = permissionLines(
       plugin({
         summary: {
           ...(plugin().summary as NonNullable<PluginView["summary"]>),
           talks_to: ["**"],
-          credentials: ["github"],
-          reads: ["GITLAB_TOKEN"],
         },
       }),
     );
     expect(lines.map((l) => [l.text, l.risk])).toEqual([
       ["Talks to any public host", "high"],
-      ["Reads the secret GITLAB_TOKEN", "normal"],
-      ["Sends requests to GitHub as the node's sign-in", "high"],
       ["Receives run ids", "normal"],
     ]);
     expect(permissionsEditable(plugin())).toBe(false);
@@ -280,7 +275,7 @@ describe("plugin api 2, part 9: the plugin's screen", () => {
   });
 });
 
-describe("plugin api 2, part 9: the client of the plugin's screen", () => {
+describe("part 9 of the plugin api: the client of the plugin's screen", () => {
   const recorder = () => {
     const calls: { method: string; path: string; body: unknown }[] = [];
     const client = createNodeClient({
