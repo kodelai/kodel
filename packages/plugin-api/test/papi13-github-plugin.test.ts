@@ -612,7 +612,7 @@ describe("the GitHub plugin on the plugin api core (TASK-RDET)", () => {
     // The same checks, green, as at the ask before (the engine gives the facts it kept).
     const settled = await h.callCheck("ci", {}, { run: onStep() });
     expect(settled.passed).toBe(true);
-    expect(textOf(settled.summary)).toBe("CI green on aaaaaaa: 2 checks");
+    expect(textOf(settled.summary)).toBe("2 checks green on aaaaaaa");
     expect(lastStatus(h)).toBe("PR #1 CI green");
   });
 

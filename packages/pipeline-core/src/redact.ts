@@ -85,6 +85,9 @@ export const BUILTIN_RULES: RedactRule[] = [
   },
 ];
 
+/** Kodel's error codes of a sign-in that is refused or expired (`ENV_AUTH_EXPIRED`, `TASK_AUTH_FAILED`, …). */
+const AUTH_ERROR_CODE = /^[A-Z][A-Z0-9]*_AUTH_(?:EXPIRED|FAILED)$/;
+
 const SECRET_WORD =
   /password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth(?:orization)?/gi;
 
@@ -99,6 +102,9 @@ const FUSED_SECRET_TAIL = /^(?:keys?|values?|ids?)$/i;
  */
 function namesASecret(head: string): boolean {
   const name = /^[A-Za-z0-9_.-]*/.exec(head)?.[0] ?? "";
+  // An error code of Kodel's (`ENV_AUTH_EXPIRED: GitHub answered 401…`, `CODE_AUTH_FAILED: …`) names no secret: what
+  // follows it is the error's message, which a journal record holds (TASK-RDET).
+  if (AUTH_ERROR_CODE.test(name)) return false;
   for (const m of name.matchAll(SECRET_WORD)) {
     const end = m.index + m[0].length;
     const next = name[end];

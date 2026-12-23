@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  assertNoSecrets,
   COMPLETED_TEXT_LIMIT,
   compileRules,
   entropy,
@@ -442,5 +443,25 @@ describe("known secrets (TASK-PSBC)", () => {
       setKnownSecrets([]);
     }
     expect(redactText("plain-value/with+signs-1")).toBe("plain-value/with+signs-1");
+  });
+
+  test("rdet_an_auth_error_code_is_no_secret_assignment", () => {
+    // An error of the environment journaled as `<code>: <message>` (a check's `plugin_check`) keeps its message.
+    const text =
+      "ENV_AUTH_EXPIRED: GitHub answered 401 to GET /repos/acme/app/pulls: Bad credentials";
+    expect(redactText(text)).toBe(text);
+    expect(redactText("CODE_AUTH_FAILED: GitHub answered 401")).toBe(
+      "CODE_AUTH_FAILED: GitHub answered 401",
+    );
+    // The journal stores such a record (it refused it with SECRET_IN_RECORD, and the step failed instead of waiting).
+    expect(() =>
+      assertNoSecrets(
+        { type: "plugin_check", error: `${text}; connect GitHub again` },
+        "plugin_check",
+      ),
+    ).not.toThrow();
+    // A name that only looks like one still names a secret.
+    expect(redactText("GITHUB_AUTH: abcdef123456")).toContain("[REDACTED:assignment]");
+    expect(redactText("MY_AUTH_FAILED_TOKEN=abcdef123456")).toContain("[REDACTED:assignment]");
   });
 });

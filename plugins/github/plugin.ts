@@ -2434,12 +2434,7 @@ class RunPullRequests {
           .filter((c) => c.status === "completed" && !GREEN.has(c.conclusion ?? ""))
           .map((c) => `${c.name} (${c.conclusion ?? "?"})`)
           .join(", ")}`,
-        summary: rich(
-          badge("bad", "CI failed"),
-          " on ",
-          code(shortSha(head)),
-          `: ${ci.failed.slice(0, 5).join(", ")}`,
-        ),
+        summary: rich(`Failed: ${ci.failed.slice(0, 5).join(", ")} on `, code(shortSha(head))),
         facts,
       });
     }
@@ -2462,7 +2457,7 @@ class RunPullRequests {
     }
     return said({
       passed: true,
-      summary: rich(badge("ok", "CI green"), " on ", code(shortSha(head)), `: ${ci.total} checks`),
+      summary: rich(count(ci.total, "check", "checks"), " green on ", code(shortSha(head))),
       facts,
     });
   }
@@ -2473,7 +2468,7 @@ class RunPullRequests {
     return {
       passed: false,
       reason: `pull request #${pr.number} does not merge into ${pr.base}: it conflicts with it, and no CI runs on it until it does`,
-      summary: rich(badge("bad", "Conflicts"), " with ", code(pr.base)),
+      summary: rich("Conflicts with ", code(pr.base)),
       facts: { pr },
     };
   }
