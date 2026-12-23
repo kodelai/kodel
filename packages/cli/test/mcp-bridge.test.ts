@@ -162,4 +162,28 @@ describe("TASK-M4CA worker MCP bridge", () => {
     expect(JSON.parse(await said("heard"))).toEqual(["notifications/kodel/screen-in"]);
     await client.close();
   }, 30_000);
+
+  test("browser_a_second_server_an_agent_opens_gets_no_screen", async () => {
+    screens = [];
+    const bridge = await start();
+    const first = await connect(bridge);
+    const second = await connect(bridge);
+    const said = async (client: Client, tool: string) =>
+      ((await client.callTool({ name: tool, arguments: {} })).content as { text: string }[])[0]
+        ?.text ?? "";
+    // The second server's screen is not the holder's: what it sends goes nowhere.
+    await said(second, "emit");
+    await new Promise((r) => setTimeout(r, 200));
+    expect(screens).toEqual([]);
+    await said(first, "emit");
+    await new Promise((r) => setTimeout(r, 200));
+    expect(screens).toHaveLength(1);
+    // A window's message (the person's keys) reaches the first server only.
+    bridge.screenSend({ plugin: "browser", viewer: "v1", msg: { t: "take" } });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(JSON.parse(await said(first, "heard"))).toEqual(["notifications/kodel/screen-in"]);
+    expect(JSON.parse(await said(second, "heard"))).toEqual([]);
+    await first.close();
+    await second.close();
+  }, 30_000);
 });

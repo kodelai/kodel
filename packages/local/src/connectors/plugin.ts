@@ -9,7 +9,7 @@
  * - It runs in a plugin process (`kodel-plugin-host`) under Node's `--permission`: it reads its verified copy and
  *   writes its own storage folder; its secrets are options, which the node keeps (`auth-service.ts`).
  */
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -52,6 +52,7 @@ import {
   egressRulesOf,
   journalEgress,
   startEgressProxy,
+  watchRulesOf,
 } from "../plugins/egress-proxy";
 import { defaultPluginHost } from "../plugins/host-script";
 import { linkPolicyOf, noticeEvent } from "../plugins/notices";
@@ -491,7 +492,7 @@ async function connectProcess(
               : code === undefined
                 ? "its code is not known here"
                 : sandbox.mode === "docker"
-                  ? sidecarImageProblem(pluginId, decl.sandbox.docker?.image ?? "")
+                  ? await sidecarImageProblem(pluginId, decl.sandbox.docker?.image ?? "")
                   : await sidecarInstallProblem({ base: input.base, plugin: pluginId, code, decl });
     if (
       why !== undefined ||
@@ -550,15 +551,29 @@ async function connectProcess(
           // Each process has its egress proxy, its one way out (the browser is started with it), closed with it.
           proxy: async () => {
             const endpoint = sandbox.endpoint?.(session.workspace);
+            // In docker the proxy listens where other containers reach it too: it takes only its process's credential.
+            const credential =
+              sandbox.mode === "docker"
+                ? { user: "kodel", password: randomBytes(24).toString("base64url") }
+                : undefined;
             const proxy = await startEgressProxy({
               rules: egressRulesOf(auth.options.allowed_hosts),
+              // Watch mode for everything the browser opens; with no screen nobody can watch, and a watched host stays shut.
+              watch: {
+                hosts: watchRulesOf(auth.options.watch_hosts),
+                watched: () => screen?.watched() ?? false,
+              },
+              ...(credential === undefined ? {} : { credential }),
               loopback: sandbox.mode !== "docker",
               listen: sandbox.mode === "docker" ? (endpoint?.listen ?? "127.0.0.1") : "127.0.0.1",
               onRefused: (r) => journalEgress(input.id, r),
             });
             const host =
               sandbox.mode === "docker" ? (endpoint?.connect ?? "127.0.0.1") : "127.0.0.1";
-            const url = `http://${host}:${proxy.port}`;
+            const url =
+              credential === undefined
+                ? `http://${host}:${proxy.port}`
+                : `http://${credential.user}:${credential.password}@${host}:${proxy.port}`;
             return { place: { http: url, https: url }, close: () => proxy.close() };
           },
           make: (proxy) =>
@@ -610,15 +625,15 @@ async function connectProcess(
                 },
                 // Watch mode: a host the person marked sensitive is opened only while someone watches the screen.
                 "host.screen.touch": async (params) => {
-                  const watched = egressRulesOf(auth.options.watch_hosts);
-                  if (watched === "*" || screen === undefined) return null;
+                  const watched = watchRulesOf(auth.options.watch_hosts);
+                  if (watched !== "*" && watched.length === 0) return null;
                   let host: string;
                   try {
                     host = new URL(String(params.url ?? "")).hostname.toLowerCase();
                   } catch {
                     return null;
                   }
-                  if (!egressAllows(watched, host) || screen.watched()) return null;
+                  if (!egressAllows(watched, host) || screen?.watched() === true) return null;
                   throw new KodelError(
                     "SCREEN_NEEDS_WATCHER",
                     `${host} is opened only while the person watches this browser; ask them (handoff) or do without it`,
@@ -1180,9 +1195,10 @@ async function screenHandoff(
   if (reason === "") {
     throw new KodelError("INVALID_ARGUMENTS", "screen.handoff takes a reason for the person");
   }
-  screen.requested(reason);
   if (session.ask !== undefined && call.run?.step !== undefined) {
+    // The window shows the request once the step waits for the person, not before.
     await session.ask(call.run, { plugin, reason });
+    screen.requested(reason);
     return {
       content: [
         {
@@ -1192,6 +1208,7 @@ async function screenHandoff(
       ],
     };
   }
+  screen.requested(reason);
   return {
     content: [
       {

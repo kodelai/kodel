@@ -187,6 +187,11 @@ export function startWebServer(options: WebServerOptions): WebServer {
   >();
   /** The voices of manager conversations that are open, with what opened them: a stop or a revoke ends them. */
   const voices = new Map<WsConnection, { headers: WebRequest["headers"]; local: boolean }>();
+  /** The screens of plugins' sidecars that are open, with their project: a stop, a revoke or a project's end ends them. */
+  const screens = new Map<
+    WsConnection,
+    { headers: WebRequest["headers"]; local: boolean; project: string }
+  >();
   /**
    * The last list of runs each project's pages were sent: what is compared (`runsChangeKey`) and the text as sent. How
    * long a quiet agent has been quiet is not a change: it grows at every tick and would send the list every 2 s.
@@ -361,7 +366,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
         .catch(() => undefined)
         .then((still) => (still ? res.write(": ping\n\n") : endAgent(res)));
     }
-    for (const [ws, open] of [...voices]) {
+    for (const [ws, open] of [...voices, ...screens]) {
       // The same for a talk: a revoked device neither hears the voice nor reads through its tools any more.
       void handler
         .authenticate(open.headers, open.local)
@@ -860,6 +865,8 @@ export function startWebServer(options: WebServerOptions): WebServer {
       ...(recorder === undefined ? {} : { recorder }),
     });
   };
+  /** A window with this much unread skips the screen's frames. */
+  const SCREEN_LAG_BYTES = 2 * 1024 * 1024;
   /**
    * The live screen of a plugin's sidecar beside an agent (`docs/plugins.md`, "The screen"): a WebSocket relayed to the
    * session's holder. What the window sends is checked before it goes; what comes back is redacted but for a frame's
@@ -909,9 +916,13 @@ export function startWebServer(options: WebServerOptions): WebServer {
       return;
     }
     const ws = acceptWebSocket(socket, wsKey, head);
+    const request = requestOf(req, url, local);
+    screens.set(ws, { headers: request.headers, local, project: project.id });
     const { redact } = project;
     link.onMessage((msg) => {
       if (!ws.open) return;
+      // A window that does not read skips frames rather than fill the node's memory: the next shows the screen as it is.
+      if (msg.t === "frame" && (ws.buffered ?? 0) > SCREEN_LAG_BYTES) return;
       const out = msg.t === "frame" ? msg : (redactDeep(msg, redact) as typeof msg);
       ws.sendText(JSON.stringify(out));
     });
@@ -927,7 +938,10 @@ export function startWebServer(options: WebServerOptions): WebServer {
       const msg = parseScreenIn(raw);
       if (msg !== undefined) link.send(msg);
     });
-    ws.onClose(() => link.close());
+    ws.onClose(() => {
+      screens.delete(ws);
+      link.close();
+    });
   };
   const upgradeOf = (local: boolean) => (req: IncomingMessage, socket: Socket, head: Buffer) => {
     if (closing) {
@@ -1070,6 +1084,9 @@ export function startWebServer(options: WebServerOptions): WebServer {
     last.delete(id);
     lastWorkers.delete(id);
     for (const [res, open] of [...agentStreams]) if (open.project === id) endAgent(res);
+    for (const [ws, open] of [...screens]) {
+      if (open.project === id) ws.close(1001, "the project is no longer served");
+    }
     // The node's MCP sessions stay: a project gone from the registry is refused at their next call.
     void drainMs;
   };
@@ -1094,7 +1111,8 @@ export function startWebServer(options: WebServerOptions): WebServer {
       const localClosed = new Promise<void>((resolve) => localServer.close(() => resolve()));
       for (const res of streams.keys()) res.end();
       streams.clear();
-      for (const ws of [...voices.keys()]) ws.close(1001, "the node is stopping");
+      for (const ws of [...voices.keys(), ...screens.keys()])
+        ws.close(1001, "the node is stopping");
       for (const res of [...agentStreams.keys()]) endAgent(res);
       const until = Date.now() + drainMs;
       const drained = (async () => {

@@ -148,7 +148,7 @@ function WorkerScreens(props: { project: string; wid: string; state: string | un
             path={screenPath({ project, worker: wid }, s.plugin)}
             title={s.title}
             onGiveBack={async (note, asked) => {
-              if (!asked && note === "") return;
+              if (asked === null && note === "") return;
               await api.workerSend(
                 wid,
                 `The person gave the ${s.title.toLowerCase()} back${note === "" ? "." : `: ${note}`}`,

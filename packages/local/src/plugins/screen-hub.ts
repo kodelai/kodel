@@ -41,7 +41,7 @@ export interface ScreenSource {
 /** A line of the journal of calls: who took the screen and when it went back. */
 export interface ScreenLeaseRecord {
   plugin: string;
-  event: "taken" | "given" | "timed_out";
+  event: "taken" | "given" | "timed_out" | "left";
   hosts: string[];
 }
 
@@ -170,6 +170,8 @@ export class Screen {
           for (const f of [...this.frames.values()]) {
             if (f.waiting.delete(viewer) && f.waiting.size === 0) this.acked(f.seq);
           }
+          // The person's last window went: the screen goes back to the agent rather than wait for the idle time.
+          if (this.holder === "person" && !this.watched()) this.give("left");
         } else {
           const first = !this.viewers.has(viewer);
           this.viewers.set(viewer, msg.profile);
@@ -212,7 +214,7 @@ export class Screen {
         void this.login(viewer);
         return;
       case "give":
-        this.give("given");
+        this.give("given", msg.note);
         return;
     }
   }
@@ -267,6 +269,7 @@ export class Screen {
 
   /** Every viewer is gone and the screen goes back to the agent: the session's end. */
   close(): void {
+    this.give("left");
     if (this.idle !== undefined) clearTimeout(this.idle);
     for (const f of this.frames.values()) clearTimeout(f.timer);
     this.frames.clear();
@@ -287,14 +290,14 @@ export class Screen {
     this.o.record?.({ plugin: this.plugin, event: "taken", hosts: [...this.hosts] });
   }
 
-  private give(event: "given" | "timed_out"): void {
+  private give(event: "given" | "timed_out" | "left", note?: string): void {
     if (this.holder === "agent") return;
     if (this.idle !== undefined) clearTimeout(this.idle);
     this.idle = undefined;
     this.holder = "agent";
     this.handoff = null;
     this.source?.notify("screen.lease", { holder: "agent" });
-    this.source?.notify("screen.handback", {});
+    this.source?.notify("screen.handback", note === undefined ? {} : { note });
     this.send({ t: "lease", holder: "agent" });
     this.send({ t: "handoff", reason: null });
     this.o.record?.({ plugin: this.plugin, event, hosts: [...this.hosts] });

@@ -29,6 +29,16 @@ export interface EgressProxyOptions {
   listen?: string;
   /** A refusal, for the journal: the host and port asked for and why. */
   onRefused?: (r: { host: string; port: number; reason: string }) => void;
+  /**
+   * Watch mode: hosts opened only while someone watches the screen (`watch_hosts`), whatever leads there (the agent's
+   * call, a redirect, a page's own script or request). Absent: none is watched.
+   */
+  watch?: { hosts: EgressRules; watched: () => boolean };
+  /**
+   * The proxy's own credential (`Proxy-Authorization: Basic`): only its process may use it. Absent: none is asked (the
+   * loopback of `none` and `disk`, which only that machine reaches).
+   */
+  credential?: { user: string; password: string };
   /** For tests: the resolver. */
   lookup?: (host: string) => Promise<{ address: string }[]>;
 }
@@ -47,6 +57,31 @@ function isLoopback(host: string): boolean {
 }
 
 const NAME = /^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)*$/;
+
+/** Addresses `isInternalHost` lets through that are not the public internet's. */
+function alsoInternal(address: string): boolean {
+  const a = address.toLowerCase().replace(/^\[|\]$/g, "");
+  if (a.includes(":")) {
+    // Only global unicast (2000::/3), and not what wraps an IPv4 inside it: 6to4 and NAT64.
+    const first = Number.parseInt(a.split(":")[0] || "0", 16);
+    if ((first & 0xe000) !== 0x2000) return true;
+    if (first === 0x2002) return true;
+    return a.startsWith("64:ff9b:");
+  }
+  const parts = a.split(".").map(Number);
+  const [p0 = 0, p1 = 0] = parts;
+  // Benchmarking (198.18/15), and the reserved and multicast blocks.
+  return (p0 === 198 && (p1 === 18 || p1 === 19)) || p0 >= 224;
+}
+
+const internal = (address: string): boolean =>
+  isInternalHost(address) || (isIP(address) !== 0 && alsoInternal(address));
+
+/** The watched hosts of a plugin's option: none when empty, every host for `*`. */
+export function watchRulesOf(option: unknown): EgressRules {
+  if (typeof option !== "string" || option.trim() === "") return [];
+  return egressRulesOf(option);
+}
 
 /** Whether a host name fits the rules (a name, or `*.domain` for its subdomains). Addresses are never named. */
 export function egressAllows(rules: EgressRules, host: string): boolean {
@@ -103,7 +138,10 @@ export async function startEgressProxy(o: EgressProxyOptions): Promise<EgressPro
         : { address: host === "localhost" ? "127.0.0.1" : host };
     }
     if (isIP(host) !== 0) {
-      return isInternalHost(host)
+      if (o.watch?.hosts === "*" && !o.watch.watched()) {
+        return { refused: "a watched host, and nobody watches the screen" };
+      }
+      return internal(host)
         ? { refused: "an internal address" }
         : o.rules === "*"
           ? { address: host }
@@ -112,6 +150,9 @@ export async function startEgressProxy(o: EgressProxyOptions): Promise<EgressPro
     if (!NAME.test(host)) return { refused: "not a host name" };
     if (isInternalHost(host)) return { refused: "an internal name" };
     if (!egressAllows(o.rules, host)) return { refused: "not among the hosts the person allows" };
+    if (o.watch !== undefined && egressAllows(o.watch.hosts, host) && !o.watch.watched()) {
+      return { refused: "a watched host, and nobody watches the screen" };
+    }
     let addresses: { address: string }[];
     try {
       addresses = await lookup(host);
@@ -119,7 +160,7 @@ export async function startEgressProxy(o: EgressProxyOptions): Promise<EgressPro
       return { refused: "its name does not resolve" };
     }
     if (addresses.length === 0) return { refused: "its name does not resolve" };
-    if (addresses.some((a) => isInternalHost(a.address))) {
+    if (addresses.some((a) => internal(a.address))) {
       return { refused: "its name resolves to an internal address" };
     }
     return { address: (addresses[0] as { address: string }).address };
@@ -133,7 +174,18 @@ export async function startEgressProxy(o: EgressProxyOptions): Promise<EgressPro
     }
   };
 
+  const expected =
+    o.credential === undefined
+      ? undefined
+      : `Basic ${Buffer.from(`${o.credential.user}:${o.credential.password}`).toString("base64")}`;
+  const authorized = (req: IncomingMessage): boolean =>
+    expected === undefined || req.headers["proxy-authorization"] === expected;
+
   const server: Server = createServer((req, res) => {
+    if (!authorized(req)) {
+      res.writeHead(407, { "proxy-authenticate": 'Basic realm="kodel"' }).end();
+      return;
+    }
     const target = targetOf(req);
     if (target === undefined) {
       res.writeHead(400).end();
@@ -175,12 +227,20 @@ export async function startEgressProxy(o: EgressProxyOptions): Promise<EgressPro
     sockets.add(client);
     client.on("close", () => sockets.delete(client));
     client.on("error", () => client.destroy());
+    if (!authorized(req)) {
+      client.end(
+        'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="kodel"\r\n\r\n',
+      );
+      return;
+    }
     const target = targetOf(req);
     if (target === undefined) {
       client.end("HTTP/1.1 400 Bad Request\r\n\r\n");
       return;
     }
     void resolve(target.host, target.port).then((r) => {
+      // The browser gave up while the name was resolved: nothing is opened for nobody.
+      if (client.destroyed) return;
       if ("refused" in r) {
         refuse(target, r.refused);
         client.end("HTTP/1.1 403 Forbidden\r\n\r\n");

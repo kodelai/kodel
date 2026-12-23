@@ -5,7 +5,12 @@
 import { describe, expect, test } from "bun:test";
 import { request } from "node:http";
 import { connect } from "node:net";
-import { egressAllows, egressRulesOf, startEgressProxy } from "../src/plugins/egress-proxy";
+import {
+  egressAllows,
+  egressRulesOf,
+  startEgressProxy,
+  watchRulesOf,
+} from "../src/plugins/egress-proxy";
 
 const PUBLIC = "93.184.215.14";
 
@@ -116,6 +121,58 @@ describe("browser the egress proxy of a sidecar", () => {
       expect(await connectThrough(proxy.port, "localhost:4317")).toBe("HTTP/1.1 403 Forbidden");
     } finally {
       await proxy.close();
+    }
+  });
+
+  test("browser_egress_shuts_a_watched_host_while_nobody_watches_whatever_leads_there", async () => {
+    expect(watchRulesOf("")).toEqual([]);
+    expect(watchRulesOf("*")).toBe("*");
+    let watched = false;
+    const refused: string[] = [];
+    const proxy = await startEgressProxy({
+      rules: "*",
+      watch: { hosts: watchRulesOf("mail.example"), watched: () => watched },
+      // The watched name resolves nowhere once watched: past the watch, nothing is opened in a test.
+      lookup: async () => (watched ? [] : [{ address: PUBLIC }]),
+      onRefused: (r) => refused.push(r.reason),
+    });
+    try {
+      // A redirect, a script, a subresource: each is a request through here.
+      expect(await connectThrough(proxy.port, "mail.example:443")).toBe("HTTP/1.1 403 Forbidden");
+      watched = true;
+      await connectThrough(proxy.port, "mail.example:443");
+      expect(refused).toEqual([
+        "a watched host, and nobody watches the screen",
+        "its name does not resolve",
+      ]);
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  test("browser_egress_takes_only_its_credential_and_no_disguised_internal_address", async () => {
+    const proxy = await startEgressProxy({
+      rules: "*",
+      credential: { user: "kodel", password: "s3" },
+    });
+    try {
+      expect(await connectThrough(proxy.port, "x.example:443")).toContain("407");
+    } finally {
+      await proxy.close();
+    }
+    const open = await startEgressProxy({ rules: "*" });
+    try {
+      for (const target of [
+        "[64:ff9b::a9fe:a9fe]:80",
+        "[2002:7f00:1::]:80",
+        "[fec0::1]:80",
+        "198.18.0.1:80",
+        "[::7f00:1]:80",
+      ]) {
+        expect(await connectThrough(open.port, target), target).toBe("HTTP/1.1 403 Forbidden");
+      }
+    } finally {
+      await open.close();
     }
   });
 });

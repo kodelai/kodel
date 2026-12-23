@@ -115,7 +115,10 @@ export class Sidecar {
             { timeoutMs: SIDECAR_LIMITS.stop_s * 1000 },
           )) as { bytes?: unknown };
           if (typeof answer?.bytes !== "string") throw new Error("the sidecar gave no sign-in");
-          await logins.save(domain, Buffer.from(answer.bytes, "base64"));
+          const bytes = Buffer.from(answer.bytes, "base64");
+          const problem = loginProblem(domain, bytes);
+          if (problem !== undefined) throw new Error(problem);
+          await logins.save(domain, bytes);
         };
       }
     }
@@ -148,12 +151,23 @@ export class Sidecar {
     const screen = this.o.screen;
     const touches = c.screen !== false && screen !== undefined;
     if (touches) screen.assertAgentDrives(tool);
-    const proc = await this.serialized(() => this.ready(c));
-    this.going.set(key, (this.going.get(key) ?? 0) + 1);
     // A call that touches the screen ends when a person takes it, and what it answers then never reaches the agent:
-    // the action may have happened, and the page is theirs now.
+    // the action may have happened, and the page is theirs now. Counted from here: a take while the process starts
+    // cancels it too.
     const taken = new AbortController();
     if (touches) this.onScreen.add(taken);
+    let proc: PluginProcess;
+    try {
+      proc = await this.serialized(() => this.ready(c));
+    } catch (e) {
+      this.onScreen.delete(taken);
+      throw e;
+    }
+    if (touches && (taken.signal.aborted || screen.driver === "person")) {
+      this.onScreen.delete(taken);
+      screen.assertAgentDrives(tool);
+    }
+    this.going.set(key, (this.going.get(key) ?? 0) + 1);
     try {
       const answer = await proc.call(
         "tools.call",
@@ -336,6 +350,39 @@ export class Sidecar {
 }
 
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/**
+ * Why a sign-in the sidecar gave is not one of `domain`, or `undefined`: a state of Playwright's shape, with cookies
+ * the page of that domain sends and storage of its own origins only. kodel keeps nothing of another domain.
+ */
+export function loginProblem(domain: string, bytes: Uint8Array): string | undefined {
+  let state: { cookies?: unknown; origins?: unknown };
+  try {
+    state = JSON.parse(Buffer.from(bytes).toString("utf8")) as typeof state;
+  } catch {
+    return "the sign-in is not JSON";
+  }
+  const of = (host: string) => host === domain || host.endsWith(`.${domain}`);
+  const sent = (d: string) => of(d) || domain.endsWith(`.${d}`);
+  if (!Array.isArray(state.cookies) || !Array.isArray(state.origins)) {
+    return "the sign-in is not a state of cookies and origins";
+  }
+  for (const c of state.cookies as { domain?: unknown }[]) {
+    if (typeof c?.domain !== "string" || !sent(c.domain.replace(/^\./, "").toLowerCase())) {
+      return `the sign-in holds a cookie of another domain than ${domain}`;
+    }
+  }
+  for (const o of state.origins as { origin?: unknown }[]) {
+    let host: string;
+    try {
+      host = new URL(String(o?.origin)).hostname.toLowerCase();
+    } catch {
+      return "the sign-in holds an origin that is not an address";
+    }
+    if (!of(host)) return `the sign-in holds the storage of another domain than ${domain}`;
+  }
+  return undefined;
+}
 
 /**
  * The sidecars of this process, by plugin, project and session (`family`) and what they were started with (`key`): a

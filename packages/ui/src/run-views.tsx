@@ -79,7 +79,7 @@ export function RunPanelViews(props: {
   screen?: {
     project: string;
     runId: string;
-    onGiveBack?: (note: string, asked: boolean) => Promise<void>;
+    onGiveBack?: (note: string, asked: string | null) => Promise<void>;
   };
 }) {
   const { error, screen } = props;

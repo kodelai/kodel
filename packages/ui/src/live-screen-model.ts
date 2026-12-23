@@ -146,8 +146,9 @@ export function screenPath(
   where: { project: string; run: string } | { project: string; worker: string },
   plugin: string,
 ): string {
-  const p = encodeURIComponent(where.project);
-  return "run" in where
-    ? `/v1/projects/${p}/runs/${encodeURIComponent(where.run)}/agent/screen/${encodeURIComponent(plugin)}`
-    : `/v1/projects/${p}/workers/${encodeURIComponent(where.worker)}/screen/${encodeURIComponent(plugin)}`;
+  const parts =
+    "run" in where
+      ? ["v1", "projects", where.project, "runs", where.run, "agent", "screen", plugin]
+      : ["v1", "projects", where.project, "workers", where.worker, "screen", plugin];
+  return `/${parts.map(encodeURIComponent).join("/")}`;
 }

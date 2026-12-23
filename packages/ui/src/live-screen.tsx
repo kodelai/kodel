@@ -33,7 +33,7 @@ export interface LiveScreenProps {
    * Called when the person gives the screen back, with their note and whether the agent had asked for it (a run answers
    * the agent's request with the note).
    */
-  onGiveBack?: (note: string, asked: boolean) => Promise<void>;
+  onGiveBack?: (note: string, asked: string | null) => Promise<void>;
 }
 
 export function LiveScreen(props: LiveScreenProps) {
@@ -143,7 +143,7 @@ export function LiveScreen(props: LiveScreenProps) {
 
   const giveBack = async () => {
     const note = (giving ?? "").trim();
-    const asked = view.handoff !== null;
+    const asked = view.handoff;
     setError(undefined);
     send({ t: "give", ...(note === "" ? {} : { note }) });
     setGiving(undefined);
@@ -317,7 +317,9 @@ export function LiveScreen(props: LiveScreenProps) {
       </div>
       {view.dialog !== null ? (
         <div class="ls-dialog" role="dialog" aria-label="The page's dialog">
-          <p>{view.dialog.message || "The page opened a dialog."}</p>
+          <p>
+            <strong>The page says:</strong> {view.dialog.message || "(nothing)"}
+          </p>
           {view.dialog.auto ? (
             <p class="ws-faint tf-small">Accepted automatically: it held the agent's call.</p>
           ) : driving ? (

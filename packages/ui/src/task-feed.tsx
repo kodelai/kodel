@@ -2500,8 +2500,18 @@ export function RunPanel(props: {
           runId,
           // The agent asked for the screen and waits on a question: the person's note answers it.
           onGiveBack: async (note, asked) => {
+            if (!here) return;
             const question = questionOfRun(session);
-            if (!asked || question === undefined || !here) return;
+            // Only the question the agent's request opened (its message names the reason) is answered with the note.
+            if (
+              asked === null ||
+              question === undefined ||
+              !(question.message ?? "").includes(asked)
+            ) {
+              if (note !== "")
+                await api.agentSend(runId, `The person gave the browser back: ${note}`, project);
+              return;
+            }
             const { flow, result } = await api.checkAnswer(
               runId,
               {

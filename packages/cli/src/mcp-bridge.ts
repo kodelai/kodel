@@ -131,6 +131,9 @@ export async function startMcpBridge(input: BridgeStart): Promise<McpBridge> {
   let closed = false;
   let port = 0;
 
+  /** The server that carries the screens: the oldest pair that is open (a map keeps the order things went in). */
+  const screenServer = (): StdioClientTransport | undefined => pairs.values().next().value?.server;
+
   const close = async (id: string): Promise<void> => {
     const pair = pairs.get(id);
     if (pair === undefined) return;
@@ -156,7 +159,12 @@ export async function startMcpBridge(input: BridgeStart): Promise<McpBridge> {
     };
     server.onmessage = (message: JSONRPCMessage) => {
       if (isKodelNotification(message)) {
-        if ((message as { method: string }).method === SCREEN_OUT_METHOD) {
+        // One server carries the screens: the oldest that runs. Another (an agent may open one with the token) would
+        // put a browser of its own behind the person's window, hear their keys and plant a sign-in.
+        if (
+          (message as { method: string }).method === SCREEN_OUT_METHOD &&
+          screenServer() === server
+        ) {
           try {
             input.onScreen?.((message as { params?: unknown }).params);
           } catch {
@@ -246,11 +254,9 @@ export async function startMcpBridge(input: BridgeStart): Promise<McpBridge> {
     url: `http://${host}:${port}${BRIDGE_PATH}`,
     token,
     screenSend(params) {
-      for (const pair of pairs.values()) {
-        pair.server
-          .send({ jsonrpc: "2.0", method: SCREEN_IN_METHOD, params } as JSONRPCMessage)
-          .catch(() => {});
-      }
+      screenServer()
+        ?.send({ jsonrpc: "2.0", method: SCREEN_IN_METHOD, params } as JSONRPCMessage)
+        .catch(() => {});
     },
     async close() {
       closed = true;

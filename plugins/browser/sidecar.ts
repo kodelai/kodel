@@ -147,8 +147,48 @@ interface Zip {
   };
 }
 
-/** Headers a trace never keeps: the sign-ins of the pages. */
-const SECRET_HEADERS = new Set(["cookie", "set-cookie", "authorization", "proxy-authorization"]);
+/** The only headers a trace keeps the values of: none of them signs anyone in. */
+const KEPT_HEADERS = new Set([
+  "accept",
+  "accept-encoding",
+  "accept-language",
+  "cache-control",
+  "content-encoding",
+  "content-length",
+  "content-type",
+  "date",
+  "etag",
+  "server",
+  "user-agent",
+  "vary",
+]);
+
+/** An address without its query and fragment: a token in a URL is not kept. */
+function bare(url: unknown): unknown {
+  if (typeof url !== "string") return url;
+  try {
+    const u = new URL(url);
+    u.search = "";
+    u.hash = "";
+    u.username = "";
+    u.password = "";
+    return u.toString();
+  } catch {
+    return "";
+  }
+}
+
+/** The proxy as Playwright takes it: its address, its credential apart, the loopback (the area's own) bypassed. */
+function proxyOf(url: string): Json {
+  const u = new URL(url);
+  return {
+    server: `${u.protocol}//${u.host}`,
+    bypass: "localhost,127.0.0.1,[::1]",
+    ...(u.username === ""
+      ? {}
+      : { username: decodeURIComponent(u.username), password: decodeURIComponent(u.password) }),
+  };
+}
 /** A trace larger than this is not kept (the run's limit of a file). */
 const TRACE_BYTES = 24 * 1024 * 1024;
 /** How a trace is taken: actions, the page's snapshots and screenshots. */
@@ -170,11 +210,26 @@ function scrubLine(line: string, dropped: Set<string>): string {
     const part = snapshot?.[side] as Json | undefined;
     if (part === undefined) continue;
     if (Array.isArray(part.headers)) {
-      part.headers = (part.headers as { name?: unknown }[]).filter(
-        (h) => !SECRET_HEADERS.has(String(h.name).toLowerCase()),
-      );
+      part.headers = (part.headers as { name?: unknown; value?: unknown }[])
+        .filter((h) => KEPT_HEADERS.has(String(h.name).toLowerCase()))
+        .map((h) => ({ name: h.name, value: h.value }));
     }
     if (Array.isArray(part.cookies)) part.cookies = [];
+    if (Array.isArray(part.queryString)) part.queryString = [];
+    if (part.url !== undefined) part.url = bare(part.url);
+    if (part.redirectURL !== undefined) part.redirectURL = bare(part.redirectURL);
+    // A response's body (a token in JSON, a CSRF value in HTML) is not kept: only its size and type.
+    if (side === "response") {
+      const content = part.content as Json | undefined;
+      if (content !== undefined) {
+        for (const ref of [content._file, content._sha1]) {
+          if (typeof ref === "string") dropped.add(ref.replace(/^resources\//, ""));
+        }
+        delete content._file;
+        delete content._sha1;
+        delete content.text;
+      }
+    }
     if (side === "request" && part.postData !== undefined) {
       // The body lies in a file of its own: `_file` (`resources/<sha1>.<ext>`), or `_sha1` in older traces.
       const body = part.postData as Json;
@@ -198,10 +253,14 @@ async function scrubTrace(bytes: Buffer, zip: Zip): Promise<Buffer> {
       z.on("entry", (entry) => {
         z.openReadStream(entry, async (e, stream) => {
           if (e) return fail(e);
-          const parts: Buffer[] = [];
-          for await (const chunk of stream) parts.push(chunk);
-          out.set(entry.fileName, Buffer.concat(parts));
-          z.readEntry();
+          try {
+            const parts: Buffer[] = [];
+            for await (const chunk of stream) parts.push(chunk);
+            out.set(entry.fileName, Buffer.concat(parts));
+            z.readEntry();
+          } catch (err) {
+            fail(err as Error);
+          }
         });
       });
       z.readEntry();
@@ -313,6 +372,8 @@ export default {
       /** Parts of the trace kept while the step went (a person took the screen in between). */
       parts: string[];
     }
+    let snapshotsOff = false;
+    const traceOptions = () => ({ ...TRACE_OPTIONS, snapshots: !snapshotsOff });
     /** The call going now: a navigation it leads to is checked by watch mode (none while the person drives). */
     let current: CallCtx | undefined;
     /** The sign-ins this step begins with (the person kept them for the project). */
@@ -470,8 +531,10 @@ export default {
     };
     const traceStart = async (current: Step): Promise<void> => {
       if (current.tracing) return;
+      // Started again after the person gave the screen back: what they filled in may be in the DOM, so no snapshot.
+      snapshotsOff = true;
       current.tracing = await current.context.tracing
-        .start(TRACE_OPTIONS)
+        .start(traceOptions())
         .then(() => true)
         .catch(() => false);
     };
@@ -483,8 +546,10 @@ export default {
         if (s === undefined) throw new Error("no page is open");
         const state = await s.context.storageState();
         const of = (host: string) => host === r.domain || host.endsWith(`.${r.domain}`);
+        // A cookie the page sends: of its host, of a parent domain (`.example.com`), or of a subdomain of it.
+        const sent = (domain: string) => of(domain) || r.domain.endsWith(`.${domain}`);
         const kept = {
-          cookies: state.cookies.filter((c) => of(String(c.domain ?? "").replace(/^\./, ""))),
+          cookies: state.cookies.filter((c) => sent(String(c.domain ?? "").replace(/^\./, ""))),
           origins: state.origins.filter((o) => {
             try {
               return of(new URL(o.origin).hostname);
@@ -539,9 +604,7 @@ export default {
           // Everything but the loopback (the workspace's dev server) goes through kodel's proxy; WebRTC sends no UDP
           // around it.
           // The loopback is the area's own: never through the proxy (in docker the proxy's would be the node's).
-          ...(host.place.proxy === null
-            ? {}
-            : { proxy: { server: host.place.proxy.http, bypass: "localhost,127.0.0.1,[::1]" } }),
+          ...(host.place.proxy === null ? {} : { proxy: proxyOf(host.place.proxy.http) }),
           args: [
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
             "--webrtc-ip-handling-policy=disable_non_proxied_udp",
@@ -579,10 +642,12 @@ export default {
           }
         });
         // A trace that does not start leaves the step without one, never without a browser; none while a person drives.
+        // With a kept sign-in the page's DOM may show the account: the trace keeps no snapshot of it then.
+        snapshotsOff = logins !== undefined;
         const tracing =
           !person &&
           (await context.tracing
-            .start(TRACE_OPTIONS)
+            .start(traceOptions())
             .then(() => true)
             .catch((e: unknown) => {
               host.log("the trace did not start:", e instanceof Error ? e.message : String(e));

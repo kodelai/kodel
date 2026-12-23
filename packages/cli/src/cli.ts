@@ -1334,6 +1334,9 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
    * The agent's session the session's holder serves this server for (`KODEL_SIDECAR_SESSION`), where the plugins'
    * sidecars run; none for a server the person started themselves.
    */
+  /** The screenshots kodel keeps of a plugin's answers, per plugin and step. */
+  const AUTO_SCREENSHOTS = 10;
+
   function sidecarSessionOf(
     environment: Record<string, string | undefined>,
     inRun: boolean,
@@ -1468,6 +1471,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 }),
             },
       );
+      const autoShots = new Map<string, number>();
       const gateway = new ConnectorGateway({
         source: place.source,
         scope: place.scope,
@@ -1478,7 +1482,12 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           ? {}
           : {
               onImages: async (on, images) => {
+                // A few per plugin and step: the run's budget of attachments is the agent's too.
+                const key = `${on.connector}\u0000${on.step}\u0000${on.attempt}`;
                 for (const image of images) {
+                  const kept = autoShots.get(key) ?? 0;
+                  if (kept >= AUTO_SCREENSHOTS) return;
+                  autoShots.set(key, kept + 1);
                   const ext =
                     image.mime === "image/png"
                       ? "png"

@@ -129,4 +129,13 @@ describe("browser the screen of a sidecar", () => {
     r.screen.fromWindow("c", { t: "watch", profile: "full" });
     expect(r.out.filter((o) => o.to === "c").map((o) => o.msg.t)).toEqual(["state"]);
   });
+
+  test("browser_the_screen_goes_back_when_the_persons_last_window_leaves", () => {
+    const r = rig();
+    r.screen.fromWindow("v", { t: "watch", profile: "full" });
+    r.screen.fromWindow("v", { t: "take" });
+    r.screen.fromWindow("v", { t: "watch", profile: "off" });
+    expect(r.screen.driver).toBe("agent");
+    expect(r.records.at(-1)).toBe("left:");
+  });
 });

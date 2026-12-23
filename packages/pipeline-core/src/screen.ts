@@ -36,8 +36,6 @@ export const SCREEN_LIMITS = {
   idle_s: 15 * 60,
   /** A frame not acknowledged by every viewer within this is acknowledged to the source all the same. */
   ack_ms: 1_000,
-  /** Calls that touch the screen are given this long to end when the person takes it, in ms. */
-  cancel_ms: 3_000,
 } as const;
 
 /** How a viewer is shown frames: the whole screen, or a small preview. */

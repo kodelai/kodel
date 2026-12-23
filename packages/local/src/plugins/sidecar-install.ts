@@ -10,7 +10,7 @@
  *   there with its sha256. A marker (`installed.json`) says so; a sidecar runs only with it.
  */
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, realpathSync } from "node:fs";
 import { cp, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -297,18 +297,26 @@ export const SIDECAR_IMAGE_INSTALL = "/opt/kodel-sidecar";
  * Why a sidecar's image cannot run in the docker sandbox, or `undefined`: the node has it (pulled by the person, `kodel
  * plugin sidecar install <id>`), by the digest the manifest pins. Nothing is pulled here.
  */
-export function sidecarImageProblem(
+export async function sidecarImageProblem(
   plugin: string,
   image: string,
   docker = "docker",
-): string | undefined {
+): Promise<string | undefined> {
   if (image === "") return "its manifest names no image for the docker sandbox";
-  const seen = spawnSync(docker, ["image", "inspect", "--format", "{{.Id}}", image], {
-    encoding: "utf8",
-    timeout: 15_000,
-    env: dockerClientEnv(process.env),
+  // Asked without holding the server's loop: a slow daemon must not stop its calls and frames.
+  const status = await new Promise<number | null>((done) => {
+    const child = spawn(docker, ["image", "inspect", "--format", "{{.Id}}", image], {
+      env: dockerClientEnv(process.env),
+      stdio: "ignore",
+    });
+    const timer = setTimeout(() => child.kill(), 15_000);
+    child.on("error", () => done(null));
+    child.on("exit", (code) => {
+      clearTimeout(timer);
+      done(code);
+    });
   });
-  if (seen.status === 0) return undefined;
+  if (status === 0) return undefined;
   return `its image is not on this node: the person pulls it (kodel plugin sidecar install ${plugin})`;
 }
 
