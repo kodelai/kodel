@@ -1,0 +1,352 @@
+/**
+ * The screens of this worker's server (docs/plugins.md, "The screen"): one per plugin whose sidecar has the permission
+ * `screen`, between its sidecar and the windows that watch it (through the session's holder and the node).
+ *
+ * - Frames are asked for only while someone watches (`cast`), at the size the largest viewer needs; a frame is
+ *   acknowledged to the source once every full viewer showed it (or after `ack_ms`), so a slow link slows the source
+ *   instead of filling a queue.
+ * - The screen has one driver, the agent or a person (`lease`), kept here only, in the memory of the session. When the
+ *   person takes it the sidecar is told first (it stops what records the screen), then the calls that touch the screen
+ *   are cancelled and new ones refused (`SCREEN_HELD_BY_PERSON`); their answers never reach the agent. Without the
+ *   person's input for `idle_s` the screen goes back to the agent.
+ * - Nothing here is written down: frames and the person's input pass through and are gone. What the journal of calls
+ *   keeps is who took the screen and when it went back, with the hosts that were open (no path, no query).
+ * - Never tell the agent about watchers: nothing here reaches an answer of a tool, but the refusal while a person
+ *   drives.
+ */
+import {
+  castFor,
+  KodelError,
+  SCREEN_LIMITS,
+  type ScreenCast,
+  type ScreenDialog,
+  type ScreenHolder,
+  type ScreenIn,
+  type ScreenOut,
+  type ScreenPage,
+  type ScreenProfile,
+  screenDialogOf,
+  screenHostOf,
+  screenPagesOf,
+} from "@kodel-ai/pipeline-core";
+
+/** Where a screen's messages go: to every window that watches, or to one (`to`). */
+export type ScreenSink = (plugin: string, msg: ScreenOut, to?: string) => void;
+
+/** What the screen asks of its sidecar's process (notifications, nothing awaited). */
+export interface ScreenSource {
+  notify(method: string, params: unknown): void;
+}
+
+/** A line of the journal of calls: who took the screen and when it went back. */
+export interface ScreenLeaseRecord {
+  plugin: string;
+  event: "taken" | "given" | "timed_out";
+  hosts: string[];
+}
+
+interface Frame {
+  seq: number;
+  waiting: Set<string>;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+export class Screen {
+  private source: ScreenSource | undefined;
+  private readonly viewers = new Map<string, ScreenProfile>();
+  private cast: ScreenCast | null = null;
+  private holder: ScreenHolder = "agent";
+  private pages: ScreenPage[] = [];
+  private active = "";
+  private dialog: ScreenDialog | null = null;
+  private busy: string | null = null;
+  private handoff: string | null = null;
+  private readonly frames = new Map<number, Frame>();
+  private idle: ReturnType<typeof setTimeout> | undefined;
+  /** Hosts the pages had while the person drove: the journal keeps these, never a path. */
+  private hosts = new Set<string>();
+  /** Called when the person takes the screen: the sidecar cancels its calls that touch it. */
+  onTaken: (() => void) | undefined;
+
+  constructor(
+    readonly plugin: string,
+    private readonly o: {
+      sink: ScreenSink;
+      record?: (r: ScreenLeaseRecord) => void;
+      idleMs?: number;
+      ackMs?: number;
+    },
+  ) {}
+
+  /** Who drives now. */
+  get driver(): ScreenHolder {
+    return this.holder;
+  }
+
+  /** The sidecar's process serving the screen now; `undefined`: it stopped (a new one gets the same viewers). */
+  attach(source: ScreenSource | undefined): void {
+    this.source = source;
+    for (const f of this.frames.values()) clearTimeout(f.timer);
+    this.frames.clear();
+    if (source === undefined) {
+      this.pages = [];
+      this.active = "";
+      this.dialog = null;
+      this.busy = null;
+      this.send({ t: "closed", reason: "the screen's process stopped" });
+      return;
+    }
+    // A new process knows nothing yet: what it is asked for, and who drives.
+    this.cast = null;
+    this.recast();
+    if (this.holder === "person") source.notify("screen.lease", { holder: "person" });
+  }
+
+  /** What the sidecar reported (a notification `host.screen.*`). */
+  fromSource(method: string, params: Record<string, unknown>): void {
+    switch (method) {
+      case "host.screen.frame": {
+        const seq = Number(params.seq);
+        const jpeg = params.jpeg;
+        const w = Number(params.w);
+        const h = Number(params.h);
+        if (!Number.isSafeInteger(seq) || typeof jpeg !== "string") return;
+        if (this.cast === null) {
+          // Nobody watches: the frame goes nowhere, and the source may send the next.
+          this.source?.notify("screen.frame.ack", { seq });
+          return;
+        }
+        const full = [...this.viewers].filter(([, p]) => p === "full").map(([id]) => id);
+        this.send({ t: "frame", seq, w, h, jpeg });
+        if (full.length === 0) {
+          this.source?.notify("screen.frame.ack", { seq });
+          return;
+        }
+        const timer = setTimeout(() => this.acked(seq), this.o.ackMs ?? SCREEN_LIMITS.ack_ms);
+        this.frames.set(seq, { seq, waiting: new Set(full), timer });
+        return;
+      }
+      case "host.screen.pages": {
+        this.pages = screenPagesOf(params.list);
+        this.active = typeof params.active === "string" ? params.active.slice(0, 64) : "";
+        if (this.holder === "person") {
+          for (const p of this.pages) {
+            const host = screenHostOf(p.url);
+            if (host !== undefined) this.hosts.add(host);
+          }
+        }
+        this.send({ t: "pages", list: this.pages, active: this.active });
+        return;
+      }
+      case "host.screen.dialog": {
+        this.dialog = screenDialogOf(params.dialog);
+        this.send({ t: "dialog", dialog: this.dialog });
+        return;
+      }
+      case "host.screen.busy": {
+        const text = params.text;
+        this.busy = typeof text === "string" ? text.slice(0, SCREEN_LIMITS.label) : null;
+        this.send({ t: "busy", text: this.busy });
+        return;
+      }
+    }
+  }
+
+  /** A window's message (checked already), from the viewer `viewer`. */
+  fromWindow(viewer: string, msg: ScreenIn): void {
+    switch (msg.t) {
+      case "watch": {
+        if (msg.profile === "off") {
+          this.viewers.delete(viewer);
+          for (const f of [...this.frames.values()]) {
+            if (f.waiting.delete(viewer) && f.waiting.size === 0) this.acked(f.seq);
+          }
+        } else {
+          const first = !this.viewers.has(viewer);
+          this.viewers.set(viewer, msg.profile);
+          if (first) this.send(this.state(), viewer);
+        }
+        this.recast();
+        return;
+      }
+      case "ack": {
+        const f = this.frames.get(msg.seq);
+        if (f === undefined) return;
+        f.waiting.delete(viewer);
+        if (f.waiting.size === 0) this.acked(msg.seq);
+        return;
+      }
+      case "input": {
+        // The person's input reaches the screen only while they drive it.
+        if (this.holder !== "person") return;
+        this.touch();
+        this.source?.notify("screen.input", msg.e);
+        return;
+      }
+      case "dialog": {
+        if (this.holder !== "person") return;
+        this.touch();
+        this.source?.notify("screen.dialog.answer", {
+          id: msg.id,
+          accept: msg.accept,
+          ...(msg.text === undefined ? {} : { text: msg.text }),
+        });
+        return;
+      }
+      case "take":
+        this.take();
+        return;
+      case "give":
+        this.give("given");
+        return;
+    }
+  }
+
+  /** The agent asked the person for the screen (`ctx.screen.handoff`). */
+  requested(reason: string): void {
+    this.handoff = reason.slice(0, SCREEN_LIMITS.message);
+    this.send({ t: "handoff", reason: this.handoff });
+  }
+
+  /** Refuses a call that touches the screen while the person drives it. */
+  assertAgentDrives(tool: string): void {
+    if (this.holder !== "person") return;
+    throw new KodelError(
+      "SCREEN_HELD_BY_PERSON",
+      `a person is using the screen of "${this.plugin}" now, so ${tool} is not run. End your turn, or go on with work that does not need the screen; you are told when it is given back.`,
+      undefined,
+      { plugin: this.plugin, tool },
+    );
+  }
+
+  /** Every viewer is gone and the screen goes back to the agent: the session's end. */
+  close(): void {
+    if (this.idle !== undefined) clearTimeout(this.idle);
+    for (const f of this.frames.values()) clearTimeout(f.timer);
+    this.frames.clear();
+    this.viewers.clear();
+  }
+
+  private take(): void {
+    if (this.holder === "person") return;
+    this.holder = "person";
+    this.hosts = new Set(
+      this.pages.map((p) => screenHostOf(p.url)).filter((h): h is string => h !== undefined),
+    );
+    // The sidecar first: it stops what records the screen before the person's first key.
+    this.source?.notify("screen.lease", { holder: "person" });
+    this.onTaken?.();
+    this.touch();
+    this.send({ t: "lease", holder: "person", idle_s: this.idleS() });
+    this.o.record?.({ plugin: this.plugin, event: "taken", hosts: [...this.hosts] });
+  }
+
+  private give(event: "given" | "timed_out"): void {
+    if (this.holder === "agent") return;
+    if (this.idle !== undefined) clearTimeout(this.idle);
+    this.idle = undefined;
+    this.holder = "agent";
+    this.handoff = null;
+    this.source?.notify("screen.lease", { holder: "agent" });
+    this.source?.notify("screen.handback", {});
+    this.send({ t: "lease", holder: "agent" });
+    this.send({ t: "handoff", reason: null });
+    this.o.record?.({ plugin: this.plugin, event, hosts: [...this.hosts] });
+    this.hosts.clear();
+  }
+
+  private idleS(): number {
+    return Math.round((this.o.idleMs ?? SCREEN_LIMITS.idle_s * 1000) / 1000);
+  }
+
+  private touch(): void {
+    if (this.idle !== undefined) clearTimeout(this.idle);
+    this.idle = setTimeout(
+      () => this.give("timed_out"),
+      this.o.idleMs ?? SCREEN_LIMITS.idle_s * 1000,
+    );
+    this.idle.unref?.();
+  }
+
+  private acked(seq: number): void {
+    const f = this.frames.get(seq);
+    if (f === undefined) return;
+    clearTimeout(f.timer);
+    this.frames.delete(seq);
+    this.source?.notify("screen.frame.ack", { seq });
+  }
+
+  private recast(): void {
+    const next = castFor([...this.viewers.values()]);
+    if (JSON.stringify(next) === JSON.stringify(this.cast)) return;
+    this.cast = next;
+    this.source?.notify("screen.cast", next);
+  }
+
+  private state(): ScreenOut {
+    return {
+      t: "state",
+      plugin: this.plugin,
+      holder: this.holder,
+      pages: this.pages,
+      active: this.active,
+      dialog: this.dialog,
+      busy: this.busy,
+      handoff: this.handoff,
+    };
+  }
+
+  private send(msg: ScreenOut, to?: string): void {
+    try {
+      this.o.sink(this.plugin, msg, to);
+    } catch {
+      // A window that went away is the holder's to forget.
+    }
+  }
+}
+
+/**
+ * The screens of this process, by plugin. The worker's server sets the sink (to the session's holder) and the journal;
+ * a server with neither keeps screens nobody sees.
+ */
+class ScreenHub {
+  private readonly screens = new Map<string, Screen>();
+  private sink: ScreenSink = () => {};
+  private record: ((r: ScreenLeaseRecord) => void) | undefined;
+
+  /** Where the screens' messages go (the session's holder). */
+  connect(o: { sink: ScreenSink; record?: (r: ScreenLeaseRecord) => void }): void {
+    this.sink = o.sink;
+    if (o.record !== undefined) this.record = o.record;
+  }
+
+  /** Where who took a screen and when it went back is journaled (the journal of calls of the session's server). */
+  journal(record: (r: ScreenLeaseRecord) => void): void {
+    this.record = record;
+  }
+
+  /** The screen of a plugin in this session, made at its first use. */
+  of(plugin: string): Screen {
+    let screen = this.screens.get(plugin);
+    if (screen === undefined) {
+      screen = new Screen(plugin, {
+        sink: (p, msg, to) => this.sink(p, msg, to),
+        record: (r) => this.record?.(r),
+      });
+      this.screens.set(plugin, screen);
+    }
+    return screen;
+  }
+
+  /** A window's message to a plugin's screen; one with no screen yet gets one, so it is there when the sidecar is. */
+  fromWindow(plugin: string, viewer: string, msg: ScreenIn): void {
+    this.of(plugin).fromWindow(viewer, msg);
+  }
+
+  close(): void {
+    for (const s of this.screens.values()) s.close();
+  }
+}
+
+/** The screens of this worker's server: one session, one hub. */
+export const screenHub = new ScreenHub();

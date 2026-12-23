@@ -671,6 +671,8 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       "PLUGIN_TIMEOUT",
       "PLUGIN_CANCELLED",
       "SIDECAR_IN_OTHER_STEP",
+      "SCREEN_HELD_BY_PERSON",
+      "SCREEN_NEEDS_WATCHER",
       "ENV_AUTH_EXPIRED",
       "ENV_NO_ACCESS",
       "ENV_UNAVAILABLE",

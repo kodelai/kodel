@@ -46,7 +46,14 @@ import {
   workerSessionWidOf,
 } from "../worker-launcher";
 import { startedOf } from "../worker-launcher-session";
-import { type AgentLink, type AgentTarget, agentOver, redactDeep, type WebAgent } from "./agent";
+import {
+  type AgentLink,
+  type AgentTarget,
+  agentOver,
+  redactDeep,
+  type ScreenLink,
+  type WebAgent,
+} from "./agent";
 
 export type { EngineDiff, WorkerEngine, WorkerView } from "@kodel-ai/node-client";
 
@@ -115,6 +122,8 @@ export interface WorkerSessions {
   ) => Promise<(Awaited<ReturnType<WebAgent["agentEvents"]>> & { agent: WorkerView }) | undefined>;
   interrupt(wid: string): Promise<WorkerAct>;
   send(wid: string, text: string): Promise<WorkerAct>;
+  /** The live screen of a plugin's sidecar in the session; nothing for a session that is not running. */
+  screen(wid: string, plugin: string): Promise<ScreenLink | undefined>;
   /** The model from the next turn on; a session that is over takes it when it is continued. */
   setModel(
     wid: string,
@@ -188,6 +197,8 @@ export interface WorkerSessionsDeps {
   };
   /** The project's redaction. */
   redact: (text: string) => string;
+  /** The plugins with a screen beside a session (`live_screen`); absent: none. */
+  screens?(): Promise<{ plugin: string; title: string }[]>;
   /** A new id; random unless a test gives one. */
   newWid?: () => string;
 }
@@ -417,7 +428,12 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
       };
     },
 
-    get,
+    async get(wid) {
+      const view = await get(wid);
+      if (view === undefined || deps.screens === undefined) return view;
+      const screens = await deps.screens().catch(() => []);
+      return screens.length === 0 ? view : { ...view, screens };
+    },
 
     async engines() {
       let found: EnginesAgainstHead;
@@ -582,6 +598,8 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
       }
       return { ok: true, worker: view };
     },
+
+    screen: (wid, plugin) => chat.agentScreen(wid, plugin),
 
     async events(wid, opts) {
       const chain = await chainOf(wid);

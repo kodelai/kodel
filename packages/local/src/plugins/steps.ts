@@ -282,6 +282,36 @@ async function resolveRecord(
   }
 }
 
+/**
+ * The plugins with a screen in the project at `root` (`docs/plugins.md`, "The screen"): a record whose tools the
+ * project has on, whose code is what the record trusts, with the permission `screen` left on and a `live_screen` among
+ * its sections of a run. The window opens their screens beside a run's agent; nothing here starts a process.
+ */
+export async function loadScreenPlugins(input: {
+  root: string;
+  env?: Record<string, string | undefined>;
+}): Promise<PluginManifest[]> {
+  let place: Place;
+  try {
+    place = await connectorPlace(input.root, input.env ?? process.env);
+  } catch {
+    return [];
+  }
+  const out: PluginManifest[] = [];
+  for (const record of await recordsOf(place.base)) {
+    if (record.projects[place.project]?.parts.tools === undefined) continue;
+    const code = await recordCode(place.base, record, { project: place.project, part: "tools" });
+    if (!code.ok) continue;
+    const manifest = code.inspected?.manifest;
+    if (manifest === undefined) continue;
+    const granted = grantedManifest(manifest, code.off);
+    if (granted.permissions?.screen !== true) continue;
+    if (!(granted.run_sections ?? []).some((v) => v.builtin === "live_screen")) continue;
+    out.push(granted);
+  }
+  return out;
+}
+
 /** The records of the node; none when they cannot be read (said where the plugins are listed). */
 const recordsOf = async (base: string): Promise<PluginRecord[]> =>
   new InstalledPlugins(base).list().catch(() => []);

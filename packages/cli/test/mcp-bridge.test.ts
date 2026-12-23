@@ -15,6 +15,16 @@ const server = new McpServer({ name: "fake", version: "1" });
 server.registerTool("whoami", { description: "pid" }, async () => ({
   content: [{ type: "text", text: JSON.stringify({ pid: process.pid, mark: process.env.MARK ?? null }) }],
 }));
+// The screens' side channel: what the server heard from the holder, and a frame it sends.
+const heard = [];
+server.server.fallbackNotificationHandler = async (n) => { heard.push(n.method); };
+server.registerTool("heard", { description: "what came" }, async () => ({
+  content: [{ type: "text", text: JSON.stringify(heard) }],
+}));
+server.registerTool("emit", { description: "a frame" }, async () => {
+  await server.server.notification({ method: "notifications/kodel/screen", params: { plugin: "browser", msg: { t: "busy", text: "x" } } });
+  return { content: [{ type: "text", text: "sent" }] };
+});
 await server.connect(new StdioServerTransport());
 `;
 
@@ -26,6 +36,7 @@ afterEach(async () => {
   for (const file of scripts.splice(0)) rmSync(file, { force: true });
 });
 
+let screens: unknown[] = [];
 const start = async () => {
   const dir = mkdtempSync(join(tmpdir(), "m4ca-bridge-"));
   const script = join(__dirname, `.fake-mcp-${process.pid}.ts`);
@@ -37,6 +48,7 @@ const start = async () => {
     cwd: dir,
     listen: "127.0.0.1",
     connect: "127.0.0.1",
+    onScreen: (params) => screens.push(params),
   });
   bridges.push(bridge);
   return bridge;
@@ -58,7 +70,7 @@ describe("TASK-M4CA worker MCP bridge", () => {
     expect(bridge.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
     const client = await connect(bridge);
     const tools = await client.listTools();
-    expect(tools.tools.map((t) => t.name)).toEqual(["whoami"]);
+    expect(tools.tools.map((t) => t.name)).toEqual(["whoami", "heard", "emit"]);
     const answer = await client.callTool({ name: "whoami", arguments: {} });
     const text = (answer.content as { text: string }[])[0]?.text ?? "";
     expect(JSON.parse(text).mark).toBe("outside");
@@ -120,5 +132,34 @@ describe("TASK-M4CA worker MCP bridge", () => {
     expect(await pidOf(a)).not.toBe(await pidOf(b));
     await a.close();
     await b.close();
+  }, 30_000);
+
+  test("browser_the_screens_go_between_server_and_holder_never_through_the_engine", async () => {
+    screens = [];
+    const bridge = await start();
+    const client = await connect(bridge);
+    const toEngine: string[] = [];
+    client.fallbackNotificationHandler = async (n) => {
+      toEngine.push(n.method);
+    };
+    const said = async (tool: string) =>
+      ((await client.callTool({ name: tool, arguments: {} })).content as { text: string }[])[0]
+        ?.text ?? "";
+    await said("emit");
+    await new Promise((r) => setTimeout(r, 200));
+    expect(screens).toEqual([{ plugin: "browser", msg: { t: "busy", text: "x" } }]);
+    expect(toEngine).toEqual([]);
+    // The engine (a process of the agent, with the token) cannot speak for a person's window.
+    await client.notification({
+      method: "notifications/kodel/screen-in",
+      params: { plugin: "browser", viewer: "v1", msg: { t: "give" } },
+    });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(JSON.parse(await said("heard"))).toEqual([]);
+    // The holder can.
+    bridge.screenSend({ plugin: "browser", viewer: "v1", msg: { t: "take" } });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(JSON.parse(await said("heard"))).toEqual(["notifications/kodel/screen-in"]);
+    await client.close();
   }, 30_000);
 });

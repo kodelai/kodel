@@ -4,9 +4,11 @@
  * of the workspace (`conversation.tsx`). It works in a worktree of its own, or in the one of its task's open run.
  */
 import type { WorkerView } from "@kodel-ai/node-client";
-import { useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { Conversation, type ConversationOps } from "./conversation";
+import { LiveScreen } from "./live-screen";
+import { screenPath } from "./live-screen-model";
 import type { NodeData } from "./node-data";
 import { TaskLinkDialog, type TaskLinkOps } from "./task-link";
 import { WhereLine } from "./where";
@@ -67,7 +69,16 @@ export function WorkerScreen(props: {
         data={data}
         fallback="Session"
         {...(props.seed === undefined ? {} : { seed: props.seed })}
-        under={<WhereLine project={project} ws={sessionWorkspace(wid)} />}
+        under={
+          <>
+            <WhereLine project={project} ws={sessionWorkspace(wid)} />
+            <WorkerScreens
+              project={project}
+              wid={wid}
+              state={data.workers.get(project)?.find((w) => w.wid === wid)?.state}
+            />
+          </>
+        }
         whom="the agent"
         extra={(view) => (
           <span class="ws-faint" id="ws-worker-where">
@@ -105,5 +116,48 @@ export function WorkerScreen(props: {
         )}
       />
     </>
+  );
+}
+
+/**
+ * The screens beside a live session (the browser of its sidecar): each opened while the session runs. Giving one back
+ * tells the agent, with the person's note: a session with no run has no question to answer.
+ */
+function WorkerScreens(props: { project: string; wid: string; state: string | undefined }) {
+  const api = useClient();
+  const { project, wid, state } = props;
+  const [screens, setScreens] = useState<{ plugin: string; title: string }[]>([]);
+  useEffect(() => {
+    let gone = false;
+    void api
+      .worker(wid, project)
+      .then((view) => {
+        if (!gone) setScreens(view.screens ?? []);
+      })
+      .catch(() => undefined);
+    return () => {
+      gone = true;
+    };
+  }, [api, project, wid, state]);
+  if (state !== "running" || screens.length === 0) return null;
+  return (
+    <div class="ws-screens">
+      {screens.map((s) => (
+        <section class="tf-sec tf-ls" key={s.plugin} data-view={s.plugin}>
+          <LiveScreen
+            path={screenPath({ project, worker: wid }, s.plugin)}
+            title={s.title}
+            onGiveBack={async (note, asked) => {
+              if (!asked && note === "") return;
+              await api.workerSend(
+                wid,
+                `The person gave the ${s.title.toLowerCase()} back${note === "" ? "." : `: ${note}`}`,
+                project,
+              );
+            }}
+          />
+        </section>
+      ))}
+    </div>
   );
 }

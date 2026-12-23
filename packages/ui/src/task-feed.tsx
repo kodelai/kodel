@@ -2492,7 +2492,33 @@ export function RunPanel(props: {
             : {})}
         />
       </section>
-      <RunPanelViews views={pv.views} {...(pv.error === undefined ? {} : { error: pv.error })} />
+      <RunPanelViews
+        views={pv.views}
+        {...(pv.error === undefined ? {} : { error: pv.error })}
+        screen={{
+          project,
+          runId,
+          // The agent asked for the screen and waits on a question: the person's note answers it.
+          onGiveBack: async (note, asked) => {
+            const question = questionOfRun(session);
+            if (!asked || question === undefined || !here) return;
+            const { flow, result } = await api.checkAnswer(
+              runId,
+              {
+                node: question.node,
+                question: question.id,
+                reply: note === "" ? "Done: the screen is yours again." : note,
+                answers: [],
+              },
+              project,
+            );
+            if (!result.ok) throw new Error(result.message);
+            const outcome = await api.answer(runId, flow, project);
+            if (!outcome.ok) throw new Error(outcome.message);
+            reload();
+          },
+        }}
+      />
       <RunSections project={project} runId={runId} />
       <section class="tf-sec">
         <h3>Changes</h3>

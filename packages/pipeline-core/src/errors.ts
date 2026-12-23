@@ -68,6 +68,9 @@ export const ERROR_CODES = [
   "PLUGIN_CANCELLED",
   // The sidecar of a plugin (TASK browser, stage 1) serves one step of a run at a time.
   "SIDECAR_IN_OTHER_STEP",
+  // The screen of a sidecar (stage 4, 7): a person drives it now; a watched host is opened only while someone looks.
+  "SCREEN_HELD_BY_PERSON",
+  "SCREEN_NEEDS_WATCHER",
   // The environment of a plugin's step (TASK-RDET part 6): thrown by a plugin, never by the node. The step waits for
   // the person; the agent's attempt is not spent.
   "ENV_AUTH_EXPIRED",

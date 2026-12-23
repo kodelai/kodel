@@ -103,6 +103,7 @@ import {
   type TaskSummary,
   type ToolResult,
   toolsOfStep,
+  validateMessage,
   type WorkspaceRecord,
   workspaceUserLabel,
 } from "@kodel-ai/pipeline-core";
@@ -1308,6 +1309,15 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         });
       },
       redact: (text) => h.historyRedact(text),
+      screens: async () => {
+        const { loadScreenPlugins } = await import("@kodel-ai/local");
+        return (await loadScreenPlugins({ root, env: environment })).flatMap((m) =>
+          (m.run_sections ?? [])
+            .filter((v) => v.builtin === "live_screen")
+            .slice(0, 1)
+            .map((v) => ({ plugin: m.id, title: v.title ?? m.title ?? m.id })),
+        );
+      },
     });
   }
 
@@ -1403,6 +1413,25 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 });
                 return { id: `${written.attachment.name}@${written.attachment.version}` };
               },
+              // The agent asks the person for the screen (`ctx.screen.handoff`): the step waits for them as on a
+              // question, answered in words when they give the screen back.
+              ask: async (
+                on: { step?: string; attempt: number },
+                request: { plugin: string; reason: string },
+              ) => {
+                if (on.step === undefined)
+                  throw new Error("a handoff is made on a step of the run");
+                const message = validateMessage(
+                  `The agent asks you to use the ${request.plugin} screen: ${request.reason}\n\nOpen the run's ${request.plugin} section, take control, and give it back with a note when you are done; the note answers this.`,
+                );
+                const decision = await local.ask({
+                  node: on.step,
+                  attempt: on.attempt,
+                  message,
+                  questions: [],
+                });
+                if (!decision.ok) throw decision.error;
+              },
             };
       const place = await connectorPlace(
         resolved.root,
@@ -1477,6 +1506,9 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             }
           : {}),
       });
+      // Who took a plugin's screen and gave it back goes into the same journal of calls.
+      const { screenHub } = await import("@kodel-ai/local");
+      screenHub.journal((r) => void gateway.recordScreen(r));
       const tools = await gateway.tools(AbortSignal.timeout(30_000));
       return {
         gateway,
@@ -1886,20 +1918,25 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     let api = projectApi(h, root, tools, asker, taskReaders, scope.cancelPorts);
     // The views plugins add to a run's card (plugin api part 10): the pull requests the GitHub plugin's tools opened.
     api.runViews = async (runId) => {
-      const { loadPluginSteps, runPluginViews } = await import("@kodel-ai/local");
+      const { loadPluginSteps, loadScreenPlugins, runPluginViews } = await import(
+        "@kodel-ai/local"
+      );
       const run = await h.open(runId);
       if (run === undefined) return [];
       const environment = env.environment ?? process.env;
-      const [journal, pinned, steps] = await Promise.all([
+      const [journal, pinned, steps, screens] = await Promise.all([
         run.journal(),
         run.pinnedPipeline().catch(() => undefined),
         loadPluginSteps({ root, env: environment }),
+        // A plugin's screen beside the run's agent (the browser): shown whatever kinds of steps the run has.
+        loadScreenPlugins({ root, env: environment }).catch(() => []),
       ]);
+      const seen = new Set((steps?.manifests ?? []).map((m) => m.id));
       return runPluginViews({
         root,
         base: opts.base,
         env: environment,
-        manifests: steps?.manifests ?? [],
+        manifests: [...(steps?.manifests ?? []), ...screens.filter((m) => !seen.has(m.id))],
         kinds: (pinned?.spec.nodes ?? []).map((n) => n.kind),
         journal,
       });

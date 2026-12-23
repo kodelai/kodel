@@ -10,6 +10,10 @@
 //   3 s, so the call does not hang until its deadline.
 // - Each step is traced (Playwright's trace: actions, snapshots, network). When the step ends the trace is kept with it
 //   for the person (`trace-<step>.zip`), with cookies, authorization headers and request bodies taken out.
+// - The screen (the permission `screen`): while a window watches, the active page is cast over CDP's screencast, each
+//   frame acknowledged to Chromium only once the window showed it. A person who takes the screen drives the page with
+//   the mouse and keys; the trace stops for good before their first key (a part is kept, a new one starts when they
+//   give it back), and nothing they type is written anywhere.
 //
 // Plain erasable TypeScript with no import at run time but `node:` modules: Playwright is loaded from the install.
 import { mkdir, readFile, rm, stat } from "node:fs/promises";
@@ -28,10 +32,32 @@ interface McpClient {
   close(): Promise<void>;
 }
 interface Dialog {
-  accept(): Promise<void>;
+  accept(text?: string): Promise<void>;
+  dismiss(): Promise<void>;
+  type(): string;
+  message(): string;
+  defaultValue(): string;
+}
+interface CdpSession {
+  send(method: string, params?: Json): Promise<unknown>;
+  on(event: string, fn: (e: Json) => void): void;
+  detach(): Promise<void>;
 }
 interface Page {
   on(event: "dialog", fn: (dialog: Dialog) => void): void;
+  on(event: "close" | "framenavigated" | "load", fn: () => void): void;
+  url(): string;
+  title(): Promise<string>;
+  isClosed(): boolean;
+  bringToFront(): Promise<void>;
+  goto(url: string): Promise<unknown>;
+  viewportSize(): { width: number; height: number } | null;
+  mouse: {
+    click(x: number, y: number, o: Json): Promise<void>;
+    move(x: number, y: number): Promise<void>;
+    wheel(dx: number, dy: number): Promise<void>;
+  };
+  keyboard: { press(key: string): Promise<void>; insertText(text: string): Promise<void> };
 }
 interface Tracing {
   start(o: Json): Promise<void>;
@@ -42,17 +68,35 @@ interface BrowserContext {
   close(): Promise<void>;
   on(event: "page", fn: (page: Page) => void): void;
   pages(): Page[];
+  newCDPSession(page: Page): Promise<CdpSession>;
 }
 interface Browser {
   newContext(options: Json): Promise<BrowserContext>;
   close(): Promise<void>;
 }
+interface ScreenHost {
+  frame(f: { jpeg: { blob: string }; w: number; h: number }): number;
+  pages(list: { id: string; title: string; url?: string }[], active: string): void;
+  dialog(
+    d:
+      | { id: string; kind: string; message: string; default?: string; auto?: true }
+      | { id: string; closed: true },
+  ): void;
+  busy(text: string | null): void;
+  on(event: string, fn: (arg: never) => unknown): void;
+}
+interface CallCtx {
+  signal: AbortSignal;
+  screen?: { handoff(r: { reason: string }): Promise<unknown> };
+}
 interface Host {
   place: { installDir: string; tmpDir: string };
   tools: {
-    handle(name: string, fn: (input: Json, ctx: { signal: AbortSignal }) => unknown): void;
+    handle(name: string, fn: (input: Json, ctx: CallCtx) => unknown): void;
     result(r: { content: unknown[]; isError?: boolean }): unknown;
   };
+  screen?: ScreenHost;
+  blob(bytes: Uint8Array): { blob: string };
   onStepStart(fn: (step: StepCtx) => Promise<void>): void;
   onStepEnd(fn: (step: StepCtx) => Promise<void>): void;
   onStop(fn: () => Promise<void>): void;
@@ -90,6 +134,10 @@ interface Zip {
 const SECRET_HEADERS = new Set(["cookie", "set-cookie", "authorization", "proxy-authorization"]);
 /** A trace larger than this is not kept (the run's limit of a file). */
 const TRACE_BYTES = 24 * 1024 * 1024;
+/** How a trace is taken: actions, the page's snapshots and screenshots. */
+const TRACE_OPTIONS = { screenshots: true, snapshots: true, sources: false };
+/** Keys the window names (`KeyboardEvent.key`) as Playwright names them. */
+const MODS: Record<string, string> = { alt: "Alt", ctrl: "Control", meta: "Meta", shift: "Shift" };
 
 /** One line of a trace's network log with its secrets out; the bodies of requests it drops go into `dropped`. */
 function scrubLine(line: string, dropped: Set<string>): string {
@@ -240,9 +288,210 @@ export default {
       return { ...t, text };
     };
 
+    interface Step {
+      context: BrowserContext;
+      client: McpClient;
+      /** The trace runs now (it stops while a person drives). */
+      tracing: boolean;
+      /** Parts of the trace kept while the step went (a person took the screen in between). */
+      parts: string[];
+    }
     let browser: Promise<Browser> | undefined;
-    let step: Promise<{ context: BrowserContext; client: McpClient; traced: boolean }> | undefined;
+    let step: Promise<Step> | undefined;
     let calls = 0;
+
+    // ── the screen ────────────────────────────────────────────────────────────────────────────────────────────────
+    const screen = host.screen;
+    /** The window's wish (`null`: nobody watches). */
+    let cast: { quality: number; max_width: number; max_fps?: number } | null = null;
+    let person = false;
+    const ids = new WeakMap<Page, string>();
+    let pageCount = 0;
+    let active: Page | undefined;
+    /** The screencast of the active page, and the frames the window has not shown yet (seq → CDP's session id). */
+    let caster: { page: Page; cdp: CdpSession } | undefined;
+    const pending = new Map<number, { cdp: CdpSession; id: number }>();
+    const dialogs = new Map<string, Dialog>();
+    let dialogCount = 0;
+
+    const idOf = (page: Page): string => {
+      let id = ids.get(page);
+      if (id === undefined) {
+        id = `p${++pageCount}`;
+        ids.set(page, id);
+      }
+      return id;
+    };
+    const live = async (): Promise<Page[]> => {
+      const current = step === undefined ? undefined : await step.catch(() => undefined);
+      return (current?.context.pages() ?? []).filter((p) => !p.isClosed());
+    };
+    const tellPages = async () => {
+      if (screen === undefined) return;
+      const pages = await live();
+      if (active === undefined || active.isClosed()) active = pages[pages.length - 1];
+      const list = await Promise.all(
+        pages.map(async (p) => ({
+          id: idOf(p),
+          title: await p.title().catch(() => ""),
+          url: p.url(),
+        })),
+      );
+      screen.pages(list, active === undefined ? "" : idOf(active));
+    };
+    const stopCast = async () => {
+      const c = caster;
+      caster = undefined;
+      pending.clear();
+      if (c === undefined) return;
+      await c.cdp.send("Page.stopScreencast").catch(() => undefined);
+      await c.cdp.detach().catch(() => undefined);
+    };
+    /** Casts the active page while someone watches; nothing at all while nobody does. */
+    const recast = async () => {
+      if (screen === undefined) return;
+      const page = active;
+      if (cast === null || page === undefined || page.isClosed()) {
+        await stopCast();
+        return;
+      }
+      const current = await step?.catch(() => undefined);
+      if (current === undefined) return;
+      if (caster?.page === page) return;
+      await stopCast();
+      const cdp = await current.context.newCDPSession(page).catch(() => undefined);
+      if (cdp === undefined) return;
+      caster = { page, cdp };
+      const wish = cast;
+      cdp.on("Page.screencastFrame", (e) => {
+        const meta = (e.metadata ?? {}) as { deviceWidth?: number; deviceHeight?: number };
+        const view = page.viewportSize();
+        const w = Math.round(meta.deviceWidth ?? view?.width ?? 0);
+        const h = Math.round(meta.deviceHeight ?? view?.height ?? 0);
+        try {
+          const seq = screen.frame({
+            jpeg: host.blob(Buffer.from(String(e.data ?? ""), "base64")),
+            w,
+            h,
+          });
+          pending.set(seq, { cdp, id: Number(e.sessionId) });
+        } catch (err) {
+          host.log("a frame was not sent:", err instanceof Error ? err.message : String(err));
+          void cdp.send("Page.screencastFrameAck", { sessionId: e.sessionId }).catch(() => {});
+        }
+      });
+      const size = page.viewportSize();
+      await cdp
+        .send("Page.startScreencast", {
+          format: "jpeg",
+          quality: wish.quality,
+          maxWidth: wish.max_width,
+          maxHeight: Math.round(
+            (wish.max_width * (size?.height ?? 800)) / Math.max(1, size?.width ?? 1280),
+          ),
+          everyNthFrame: 1,
+        })
+        .catch(() => undefined);
+    };
+
+    /** The person's input on the active page (only while they drive). */
+    const onInput = async (e: Json) => {
+      if (!person) return;
+      const page = active;
+      if (page === undefined || page.isClosed()) return;
+      switch (e.kind) {
+        case "click":
+          await page.mouse.click(Number(e.x), Number(e.y), {
+            button: e.button === "right" ? "right" : e.button === "middle" ? "middle" : "left",
+            clickCount: Number(e.count) || 1,
+          });
+          return;
+        case "wheel":
+          await page.mouse.move(Number(e.x), Number(e.y));
+          await page.mouse.wheel(0, Number(e.dy) || 0);
+          return;
+        case "key": {
+          const mods = Array.isArray(e.mods) ? (e.mods as string[]) : [];
+          const combo = [...mods.map((m) => MODS[m] ?? ""), String(e.key)].filter((k) => k !== "");
+          await page.keyboard.press(combo.join("+"));
+          return;
+        }
+        case "text":
+          await page.keyboard.insertText(String(e.text));
+          return;
+        case "navigate": {
+          const url = String(e.url);
+          if (/^https?:\/\//i.test(url)) await page.goto(url).catch(() => undefined);
+          return;
+        }
+        case "page": {
+          const found = (await live()).find((p) => idOf(p) === e.id);
+          if (found === undefined) return;
+          active = found;
+          await found.bringToFront().catch(() => undefined);
+          await tellPages();
+          await recast();
+          return;
+        }
+      }
+    };
+
+    /** The trace of the step stops for good while a person drives: kept as a part, never paused (a pause leaks). */
+    const traceStop = async (current: Step): Promise<void> => {
+      if (!current.tracing) return;
+      current.tracing = false;
+      await mkdir(join(host.place.tmpDir, "trace"), { recursive: true });
+      const path = join(host.place.tmpDir, "trace", `${steps}-${current.parts.length + 1}.zip`);
+      await current.context.tracing
+        .stop({ path })
+        .then(() => current.parts.push(path))
+        .catch(() => undefined);
+    };
+    const traceStart = async (current: Step): Promise<void> => {
+      if (current.tracing) return;
+      current.tracing = await current.context.tracing
+        .start(TRACE_OPTIONS)
+        .then(() => true)
+        .catch(() => false);
+    };
+
+    if (screen !== undefined) {
+      screen.on("cast", ((c: typeof cast) => {
+        cast = c;
+        void recast();
+      }) as never);
+      screen.on("frame.ack", ((seq: number) => {
+        const p = pending.get(seq);
+        if (p === undefined) return;
+        pending.delete(seq);
+        const ack = () =>
+          void p.cdp.send("Page.screencastFrameAck", { sessionId: p.id }).catch(() => {});
+        // A preview wants few frames: Chromium sends the next only after this one is acknowledged.
+        if (cast?.max_fps !== undefined) setTimeout(ack, Math.round(1000 / cast.max_fps));
+        else ack();
+      }) as never);
+      screen.on("input", ((e: Json) => {
+        void onInput(e).catch((err: unknown) =>
+          host.log("input:", err instanceof Error ? err.message : String(err)),
+        );
+      }) as never);
+      screen.on("dialog.answer", ((a: { id: string; accept: boolean; text?: string }) => {
+        const d = dialogs.get(a.id);
+        if (d === undefined || !person) return;
+        dialogs.delete(a.id);
+        void (a.accept ? d.accept(a.text) : d.dismiss()).catch(() => undefined);
+        screen.dialog({ id: a.id, closed: true });
+      }) as never);
+      screen.on("lease", ((holder: string) => {
+        person = holder === "person";
+        void (async () => {
+          const current = await step?.catch(() => undefined);
+          if (current === undefined) return;
+          if (person) await traceStop(current);
+          else await traceStart(current);
+        })();
+      }) as never);
+    }
 
     const browserOf = (): Promise<Browser> => {
       browser ??= load("playwright-core").then((pw) =>
@@ -267,20 +516,48 @@ export default {
           viewport: { width: 1280, height: 800 },
           serviceWorkers: "block",
         });
-        // A trace that does not start leaves the step without one, never without a browser.
-        const traced = await context.tracing
-          .start({ screenshots: true, snapshots: true, sources: false })
-          .then(() => true)
-          .catch((e: unknown) => {
-            host.log("the trace did not start:", e instanceof Error ? e.message : String(e));
-            return false;
-          });
-        const watch = (page: Page) =>
+        // A trace that does not start leaves the step without one, never without a browser; none while a person drives.
+        const tracing =
+          !person &&
+          (await context.tracing
+            .start(TRACE_OPTIONS)
+            .then(() => true)
+            .catch((e: unknown) => {
+              host.log("the trace did not start:", e instanceof Error ? e.message : String(e));
+              return false;
+            }));
+        const watch = (page: Page) => {
+          active = page;
           page.on("dialog", (dialog) => {
+            const id = `d${++dialogCount}`;
+            dialogs.set(id, dialog);
+            screen?.dialog({
+              id,
+              kind: dialog.type(),
+              message: dialog.message(),
+              ...(dialog.type() === "prompt" ? { default: dialog.defaultValue() } : {}),
+            });
             setTimeout(() => {
-              if (calls > 0) dialog.accept().catch(() => undefined);
+              if (calls > 0 && !person && dialogs.has(id)) {
+                dialogs.delete(id);
+                dialog.accept().catch(() => undefined);
+                screen?.dialog({
+                  id,
+                  kind: dialog.type(),
+                  message: dialog.message(),
+                  auto: true,
+                });
+              }
             }, DIALOG_GRACE_MS);
           });
+          page.on("load", () => void tellPages());
+          page.on("framenavigated", () => void tellPages());
+          page.on("close", () => {
+            if (active === page) active = undefined;
+            void tellPages().then(recast);
+          });
+          void tellPages().then(recast);
+        };
         context.on("page", watch);
         for (const page of context.pages()) watch(page);
         const server = await (
@@ -308,7 +585,7 @@ export default {
           version: "1",
         });
         await client.connect(outer);
-        return { context, client, traced };
+        return { context, client, tracing, parts: [] };
       })();
       // A step whose browser did not start is made again at its next call.
       step.catch(() => {
@@ -317,26 +594,25 @@ export default {
       return step;
     };
 
-    /** The step's trace, with its secrets out, kept with the step for the person. */
-    const keepTrace = async (context: BrowserContext, ended: StepCtx): Promise<void> => {
-      const path = join(host.place.tmpDir, "trace", `${steps}.zip`);
-      await mkdir(join(host.place.tmpDir, "trace"), { recursive: true });
-      try {
-        await context.tracing.stop({ path });
-        const raw = await readFile(path);
-        const zip = (await load("playwright-core/lib/utilsBundle")) as unknown as Zip;
-        const clean = await scrubTrace(raw, zip);
-        if (clean.length > TRACE_BYTES) {
-          host.log(`the trace of ${ended.step.slug} is ${clean.length} bytes: too large to keep`);
-          return;
+    /** The step's trace, each part with its secrets out, kept with the step for the person. */
+    const keepTrace = async (current: Step, ended: StepCtx): Promise<void> => {
+      await traceStop(current);
+      const zip = (await load("playwright-core/lib/utilsBundle")) as unknown as Zip;
+      const stem = ended.step.slug
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]/g, "-")
+        .slice(0, 50);
+      for (const path of current.parts) {
+        try {
+          const clean = await scrubTrace(await readFile(path), zip);
+          if (clean.length > TRACE_BYTES) {
+            host.log(`a trace of ${ended.step.slug} is ${clean.length} bytes: too large to keep`);
+            continue;
+          }
+          await ended.attach({ name: `trace-${stem}.zip`, mime: "application/zip", bytes: clean });
+        } finally {
+          await rm(path, { force: true });
         }
-        const stem = ended.step.slug
-          .toLowerCase()
-          .replace(/[^a-z0-9._-]/g, "-")
-          .slice(0, 50);
-        await ended.attach({ name: `trace-${stem}.zip`, mime: "application/zip", bytes: clean });
-      } finally {
-        await rm(path, { force: true });
       }
     };
 
@@ -345,19 +621,23 @@ export default {
       const current = step;
       step = undefined;
       if (current === undefined) return;
+      await stopCast();
+      active = undefined;
       try {
-        const { context, client, traced } = await current;
-        if (traced && ended !== undefined) {
-          await keepTrace(context, ended).catch((e: unknown) =>
+        const s = await current;
+        if (ended !== undefined && !person) {
+          await keepTrace(s, ended).catch((e: unknown) =>
             host.log("keeping the trace:", e instanceof Error ? e.message : String(e)),
           );
         }
-        await client.close().catch(() => undefined);
-        await context.close();
+        for (const path of s.parts) await rm(path, { force: true });
+        await s.client.close().catch(() => undefined);
+        await s.context.close();
         await rm(out, { recursive: true, force: true });
       } catch (e) {
         host.log("closing the step's browser:", e instanceof Error ? e.message : String(e));
       }
+      if (screen !== undefined) screen.pages([], "");
     };
 
     host.onStepStart(() => endStep());
@@ -369,22 +649,56 @@ export default {
       if (b !== undefined) await (await b.catch(() => undefined))?.close().catch(() => undefined);
     });
 
+    const text = (t: string, isError = false) =>
+      host.tools.result({ content: [{ type: "text", text: t }], ...(isError ? { isError } : {}) });
+
+    // Who drives, and the pages: nothing of the page itself, so it passes while a person drives.
+    host.tools.handle("state", async () => {
+      const pages = await live();
+      const lines = await Promise.all(
+        pages.map(
+          async (p) =>
+            `- ${p === active ? "(current) " : ""}${await p.title().catch(() => "")} ${p.url()}`,
+        ),
+      );
+      return text(
+        [
+          person
+            ? "The person is using the browser now: wait for them to give it back."
+            : "You use the browser.",
+          pages.length === 0 ? "No page is open." : `Pages:\n${lines.join("\n")}`,
+        ].join("\n"),
+      );
+    });
+    host.tools.handle("handoff", async (input, ctx) => {
+      const reason = String((input as { reason?: unknown }).reason ?? "").trim();
+      if (reason === "") return text("Say what the person is to do (`reason`).", true);
+      if (ctx.screen === undefined) {
+        return text(
+          "This browser has no screen a person can open: the person turned it off.",
+          true,
+        );
+      }
+      return ctx.screen.handoff({ reason });
+    });
+
     for (const name of TOOLS) {
       host.tools.handle(name, async (input, ctx) => {
         const url = (input as { url?: unknown }).url;
         if (url !== undefined && (typeof url !== "string" || !PAGE_URL.test(url))) {
-          return host.tools.result({
-            content: [
-              {
-                type: "text",
-                text: `Only http and https pages can be opened here, not ${String(url).slice(0, 200)}`,
-              },
-            ],
-            isError: true,
-          });
+          return text(
+            `Only http and https pages can be opened here, not ${String(url).slice(0, 200)}`,
+            true,
+          );
         }
         const { client } = await stepOf();
         calls += 1;
+        // What the agent does now, on the screen (never what it is told about who watches).
+        const what =
+          typeof url === "string"
+            ? `${name} ${url}`
+            : String((input as { element?: unknown }).element ?? name);
+        screen?.busy(what.slice(0, 200));
         try {
           const r = await client.callTool(
             { name: `browser_${name}`, arguments: camelKeys(input) as Json },
@@ -397,6 +711,8 @@ export default {
           });
         } finally {
           calls -= 1;
+          if (calls === 0) screen?.busy(null);
+          void tellPages();
         }
       });
     }

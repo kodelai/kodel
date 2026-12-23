@@ -20,6 +20,7 @@ import {
   keepVerifiedCopy,
   pluginConfigHash,
   type SidecarSession,
+  screenHub,
   sidecarInstallProblem,
   stopSidecars,
 } from "../src";
@@ -241,6 +242,62 @@ describe25("the bundled browser plugin", () => {
       for (const secret of ["cookie-secret-xyz", "auth-secret-xyz", "body-secret-xyz"]) {
         expect(all).not.toContain(secret);
       }
+      await stopSidecars();
+    },
+    300_000,
+  );
+
+  maybe(
+    "browser_a_person_watches_takes_and_gives_back_the_screen",
+    async () => {
+      const seen: { t: string; [k: string]: unknown }[] = [];
+      screenHub.connect({ sink: (_plugin, msg) => seen.push(msg as never) });
+      const c = await connect("kx-screen", () => noneSandbox);
+      expect(text(await c.callTool("navigate", { url }, call))).toContain(
+        "Hello from the dev server",
+      );
+      const until = async (what: (m: { t: string }) => boolean, ms = 15_000) => {
+        const end = Date.now() + ms;
+        while (Date.now() < end) {
+          if (seen.some(what)) return true;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        return false;
+      };
+      // Nothing is cast before a window watches.
+      expect(seen.some((m) => m.t === "frame")).toBe(false);
+      screenHub.fromWindow("browser", "w1", { t: "watch", profile: "full" });
+      expect(await until((m) => m.t === "frame")).toBe(true);
+      const frame = seen.find((m) => m.t === "frame") as unknown as {
+        jpeg: string;
+        w: number;
+        seq: number;
+      };
+      expect(Buffer.from(frame.jpeg, "base64").subarray(0, 3)).toEqual(
+        Buffer.from([0xff, 0xd8, 0xff]),
+      );
+      expect(frame.w).toBe(1280);
+      screenHub.fromWindow("browser", "w1", { t: "ack", seq: frame.seq });
+      expect(await until((m) => m.t === "pages")).toBe(true);
+      // The person takes it: the agent's calls that touch it are refused, the rest pass.
+      screenHub.fromWindow("browser", "w1", { t: "take" });
+      const refused = await c.callTool("navigate", { url }, call);
+      expect(refused.isError).toBe(true);
+      expect(text(refused)).toContain("SCREEN_HELD_BY_PERSON");
+      expect(text(await c.callTool("state", {}, call))).toContain(
+        "The person is using the browser",
+      );
+      screenHub.fromWindow("browser", "w1", {
+        t: "input",
+        e: { kind: "navigate", url: `${url}#by-person` },
+      });
+      await new Promise((r) => setTimeout(r, 500));
+      screenHub.fromWindow("browser", "w1", { t: "give", note: "done" });
+      const state = text(await c.callTool("state", {}, call));
+      expect(state).toContain("You use the browser");
+      expect(state).toContain("#by-person");
+      expect(text(await c.callTool("snapshot", {}, call))).toContain("Hello from the dev server");
+      screenHub.fromWindow("browser", "w1", { t: "watch", profile: "off" });
       await stopSidecars();
     },
     300_000,

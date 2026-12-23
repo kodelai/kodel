@@ -339,6 +339,21 @@ export class ConnectorGateway {
     }
   }
 
+  /**
+   * A person took a plugin's screen or gave it back (`screen-hub.ts`): one line of the journal of calls, with the hosts
+   * that were open (no path, no query) and nothing of what they did. `tool` is `screen`, `args.event` says which.
+   */
+  async recordScreen(r: { plugin: string; event: string; hosts: string[] }): Promise<void> {
+    await this.record({
+      at: (this.input.now?.() ?? new Date()).toISOString(),
+      connector: r.plugin,
+      tool: "screen",
+      status: "ok",
+      duration_ms: 0,
+      args: { event: r.event, hosts: r.hosts },
+    }).catch(() => undefined);
+  }
+
   private async record(input: {
     at: string;
     connector: string;

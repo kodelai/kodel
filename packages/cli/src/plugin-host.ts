@@ -488,6 +488,16 @@ function contextOf(call: string, wire: unknown, signal: AbortSignal): Record<str
   ctx.step = Object.freeze({
     status: (text: unknown) => tell("host.step.status", { text }),
   });
+  if (processRole === "sidecar" && screenOn) {
+    ctx.screen = Object.freeze({
+      /** Ask the person to do something on the screen: answers at once, the step waits for them. */
+      handoff: (r: unknown) =>
+        ask("host.screen.handoff", { reason: String((r as { reason?: unknown })?.reason ?? "") }),
+      /** Before going to `url` (watch mode): refused for a watched host nobody looks at. */
+      touch: (r: unknown) =>
+        ask("host.screen.touch", { url: String((r as { url?: unknown })?.url ?? "") }),
+    });
+  }
   ctx.attach = (file: unknown) => {
     const f = (file ?? {}) as { name?: unknown; mime?: unknown; bytes?: unknown };
     // Bytes go over the wire as base64: JSON has no place for a Uint8Array.
@@ -580,6 +590,7 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
   processOptions = deepFreeze({ ...options }) as Readonly<Record<string, unknown>>;
   processProject = deepFreeze(projectOf(params.project)) as Readonly<Record<string, unknown>>;
   processPrefix = typeof params.prefix === "string" ? params.prefix : undefined;
+  screenOn = processRole === "sidecar" && params.screen === true;
   if (processRole === "sidecar")
     sidecarPlace = deepFreeze({ ...((params.place ?? {}) as object) }) as Readonly<
       Record<string, unknown>
@@ -841,6 +852,113 @@ function hostOf(
   });
 }
 
+// ---------------------------------------------------------------------------------------------- the screen
+
+/** A sidecar with the permission `screen` (initialize's `screen`): it gets `host.screen`. */
+let screenOn = false;
+/** Bytes a sidecar handed over (`host.blob`), until a frame uses them; the oldest go first. */
+const blobs = new Map<string, Uint8Array>();
+let blobCount = 0;
+const MAX_BLOBS = 8;
+let frameSeq = 0;
+const SCREEN_EVENTS = [
+  "cast",
+  "frame.ack",
+  "input",
+  "dialog.answer",
+  "lease",
+  "handback",
+  "login.save",
+] as const;
+const screenHandlers = new Map<string, Handler[]>(SCREEN_EVENTS.map((e) => [e, []]));
+
+function blobOf(bytes: unknown): Readonly<{ blob: string }> {
+  if (!(bytes instanceof Uint8Array)) {
+    throw new PluginError("PLUGIN_INVALID", "host.blob takes a Uint8Array");
+  }
+  const id = `b${++blobCount}`;
+  blobs.set(id, bytes);
+  while (blobs.size > MAX_BLOBS) blobs.delete(blobs.keys().next().value as string);
+  return Object.freeze({ blob: id });
+}
+
+const textOf = (value: unknown, max: number): string | null =>
+  value === null || value === undefined ? null : String(value).slice(0, max);
+
+/** `host.screen`: frames and what the screen shows out, the person's input and the lease in (`screen.*`). */
+const screenHost = Object.freeze({
+  frame(f: unknown): number {
+    const given = (f ?? {}) as { jpeg?: { blob?: unknown }; w?: unknown; h?: unknown };
+    const id = given.jpeg?.blob;
+    const bytes = typeof id === "string" ? blobs.get(id) : undefined;
+    if (bytes === undefined) {
+      throw new PluginError(
+        "PLUGIN_INVALID",
+        "screen.frame takes { jpeg: host.blob(bytes), w, h }",
+      );
+    }
+    blobs.delete(id as string);
+    const max = typeof limits.frame_bytes === "number" ? limits.frame_bytes : 512 * 1024;
+    if (bytes.length > max) {
+      throw new PluginError(
+        "PLUGIN_INVALID",
+        `a frame is at most ${max} bytes (this one is ${bytes.length})`,
+      );
+    }
+    const seq = ++frameSeq;
+    send({
+      method: "host.screen.frame",
+      params: { seq, w: Number(given.w) || 0, h: Number(given.h) || 0, jpeg: toBase64(bytes) },
+    });
+    return seq;
+  },
+  pages(list: unknown, active: unknown): void {
+    send({ method: "host.screen.pages", params: { list, active } });
+  },
+  dialog(d: unknown): void {
+    send({ method: "host.screen.dialog", params: { dialog: d } });
+  },
+  busy(text: unknown): void {
+    send({ method: "host.screen.busy", params: { text: textOf(text, 500) } });
+  },
+  on(event: unknown, fn: unknown): void {
+    const list = typeof event === "string" ? screenHandlers.get(event) : undefined;
+    if (list === undefined || typeof fn !== "function") {
+      throw new PluginError(
+        "PLUGIN_INVALID",
+        `screen.on takes one of ${SCREEN_EVENTS.join(", ")} and a function`,
+      );
+    }
+    list.push(fn as Handler);
+  },
+});
+
+/** A notification of kodel to the screen (`screen.<event>`): each handler of the event, in order; a throw is logged. */
+function screenEvent(method: string, params: unknown): void {
+  if (!screenOn) return;
+  const event = method.slice("screen.".length);
+  const list = screenHandlers.get(event);
+  if (list === undefined || event === "login.save") return;
+  const arg =
+    event === "frame.ack"
+      ? Number((params as { seq?: unknown } | undefined)?.seq)
+      : event === "lease"
+        ? (params as { holder?: unknown } | undefined)?.holder
+        : event === "handback"
+          ? undefined
+          : params;
+  for (const fn of list) {
+    try {
+      const out = fn(arg) as unknown;
+      if (out instanceof Promise) out.catch((e) => toErr(`screen.${event}:`, messageOf(e)));
+    } catch (e) {
+      toErr(`screen.${event}:`, messageOf(e));
+    }
+  }
+}
+
+const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
 /**
  * The host a sidecar's `setup` gets: the tools of the plugin's (those it runs beside the agent), its place, and the
  * hooks of a step and of the session's end. No tracker, code host, check or step of its own: those run in the node.
@@ -858,9 +976,8 @@ function sidecarHostOf(base: Record<string, unknown>): Record<string, unknown> {
     onStepStart: hook(sidecarHooks.stepStart, "onStepStart"),
     onStepEnd: hook(sidecarHooks.stepEnd, "onStepEnd"),
     onStop: hook(sidecarHooks.stop, "onStop"),
-    blob(): never {
-      throw new PluginError("PLUGIN_UNSUPPORTED", "host.blob is not offered by this kodel yet");
-    },
+    blob: blobOf,
+    ...(screenOn ? { screen: screenHost } : {}),
     role: processRole,
     limits,
     log: base.log,
@@ -1217,6 +1334,10 @@ lines.on("line", (line) => {
   if (msg.method === "$/cancel") {
     const target = (msg.params as { id?: unknown } | undefined)?.id;
     if (typeof target === "number") calls.get(target)?.abort();
+    return;
+  }
+  if (msg.id === undefined && typeof msg.method === "string" && msg.method.startsWith("screen.")) {
+    screenEvent(msg.method, msg.params);
     return;
   }
   if (typeof msg.id !== "number" || typeof msg.method !== "string") return;

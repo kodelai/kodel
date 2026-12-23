@@ -60,6 +60,7 @@ import {
 import { runInfoOf } from "../plugins/run-access";
 import type { PluginRunContext, PluginRunResolver } from "../plugins/run-context";
 import { RunBindings, runHostMethods, runWireOf } from "../plugins/run-host";
+import { type Screen, screenHub } from "../plugins/screen-hub";
 import { Sidecar, type SidecarSession, sidecarOf } from "../plugins/sidecar";
 import { sidecarInstallDir, sidecarInstallProblem } from "../plugins/sidecar-install";
 import { envOf, toolNamesOf } from "../plugins/step-runner";
@@ -501,6 +502,8 @@ async function connectProcess(
       permissions,
       mode: sandbox.mode,
     });
+    // Its screen, when the person left the permission on: one per plugin in the session, kept across its processes.
+    const screen = permissions.screen === true ? screenHub.of(input.id) : undefined;
     return sidecarOf(
       family,
       sidecarKey,
@@ -508,9 +511,18 @@ async function connectProcess(
         new Sidecar({
           plugin: input.id,
           session,
+          ...(screen === undefined ? {} : { screen }),
           ...(input.onLog === undefined ? {} : { onLog: input.onLog }),
           make: () =>
             new PluginProcess({
+              ...(screen === undefined
+                ? {}
+                : {
+                    onScreen: (method: string, params: Record<string, unknown>) =>
+                      screen.fromSource(method, params),
+                    // A window that watches is told the screen is gone; a new process gets its viewers.
+                    onExit: () => screen.attach(undefined),
+                  }),
               plugin: input.id,
               hostScript: defaultPluginHost(input.env ?? process.env),
               root,
@@ -534,7 +546,21 @@ async function connectProcess(
               nodeEnv: { ...process.env, ...(input.env ?? {}) },
               role: "sidecar",
               hostMethods: {
-                "host.attach": (params, call) => sidecarAttach(input.id, session, params, call),
+                "host.attach": (params, call) => {
+                  // While a person drives the screen nothing of it is kept: a file then could hold what they typed.
+                  if (screen?.driver === "person") {
+                    throw new KodelError(
+                      "SCREEN_HELD_BY_PERSON",
+                      `plugin "${input.id}": nothing is kept while a person uses the screen`,
+                    );
+                  }
+                  return sidecarAttach(input.id, session, params, call);
+                },
+                "host.screen.handoff": async (params, call) => {
+                  if (screen === undefined) throw new KodelError("PLUGIN_UNSUPPORTED", "no screen");
+                  return screenHandoff(input.id, session, screen, params, call);
+                },
+                "host.screen.touch": async () => null,
               },
               sidecar: {
                 session: session.session,
@@ -617,6 +643,7 @@ async function connectProcess(
           }
           const sidecar = await sidecarFor(runtimeOf);
           const result = (await sidecar.call(tool, checked.options, {
+            screen: decl?.screen !== false,
             timeoutMs: Math.min(o.timeoutMs, timeouts.get(tool) ?? o.timeoutMs),
             signal: o.signal ?? AbortSignal.timeout(o.timeoutMs),
             // The step the gateway names, even where this server reaches no run's working copy.
@@ -1066,4 +1093,44 @@ function bytesOf(value: unknown): Uint8Array | undefined {
     return Buffer.from((value as { $bytes: string }).$bytes, "base64");
   }
   return undefined;
+}
+
+/**
+ * `ctx.screen.handoff({ reason })`: the agent asks the person to do something on the screen. The step waits for them
+ * as on a question (the session's `ask`), the window shows the request beside the screen, and the tool answers at once:
+ * the agent ends its turn and is woken when the person answers (they give the screen back).
+ */
+async function screenHandoff(
+  plugin: string,
+  session: SidecarSession,
+  screen: Screen,
+  params: Record<string, unknown>,
+  call: CallBinding,
+): Promise<unknown> {
+  const reason = String(params.reason ?? "")
+    .trim()
+    .slice(0, 1_000);
+  if (reason === "") {
+    throw new KodelError("INVALID_ARGUMENTS", "screen.handoff takes a reason for the person");
+  }
+  screen.requested(reason);
+  if (session.ask !== undefined && call.run?.step !== undefined) {
+    await session.ask(call.run, { plugin, reason });
+    return {
+      content: [
+        {
+          type: "text",
+          text: `The person is asked to: ${reason}. The step waits for them. End your turn now; you are woken with their note when they give the screen back.`,
+        },
+      ],
+    };
+  }
+  return {
+    content: [
+      {
+        type: "text",
+        text: `The person is asked to: ${reason}. End your turn now; you are told when they give the screen back.`,
+      },
+    ],
+  };
 }

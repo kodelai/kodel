@@ -267,6 +267,11 @@ export interface PluginProcessOptions {
   };
   /** Host methods of later parts, by name (`host.run.read`, `host.tools.changed`). */
   hostMethods?: Readonly<Record<string, HostMethodHandler>>;
+  /**
+   * What a sidecar's screen reports (`host.screen.frame`, `pages`, `dialog`, `busy`): notifications of the process, not
+   * of a call. Only a sidecar with the permission `screen` has a screen (`host.screen`).
+   */
+  onScreen?: (method: string, params: Record<string, unknown>) => void;
   /** For tests of the network: a resolver, the node's ports and addresses, a proxy's environment, a test CA. */
   network?: Partial<Pick<NodeFetchDeps, "lookup" | "nodePorts" | "localAddresses" | "env" | "ca">>;
   /**
@@ -554,6 +559,7 @@ export class PluginProcess {
       ...(o.sidecar === undefined
         ? {}
         : { place: { ...o.sidecar.place, tmpDir: tmpDir as string, pluginDir: root } }),
+      ...(this.screenOn() ? { screen: true } : {}),
     };
     try {
       result = (await this.request(
@@ -815,6 +821,17 @@ export class PluginProcess {
     for (const h of this.handles()) h?.unref?.();
   }
 
+  /** Whether the process serves a screen: a sidecar whose permission `screen` the person left on. */
+  screenOn(): boolean {
+    return this.o.role === "sidecar" && this.o.permissions?.screen === true;
+  }
+
+  /** A notification to the screen of a sidecar (`screen.cast`, `screen.input`, …); nothing for one with none. */
+  screenNotify(method: string, params: unknown): void {
+    if (!this.screenOn() || !method.startsWith("screen.")) return;
+    this.notify(method, params);
+  }
+
   private notify(method: string, params: unknown): void {
     if (this.ended !== undefined) return;
     this.child?.stdin?.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
@@ -834,6 +851,14 @@ export class PluginProcess {
       }
       // `host.tools.changed()` may come at any time, outside a call too (a timer of the plugin): a notification.
       if (msg.method === "host.tools.changed") this.o.onToolsChanged?.();
+      if (msg.method.startsWith("host.screen.") && this.screenOn()) {
+        try {
+          this.o.onScreen?.(msg.method, (msg.params ?? {}) as Record<string, unknown>);
+        } catch {
+          // The screen's own fault; the process goes on.
+        }
+        return;
+      }
       // What a call sets: only for a call the node made and that still goes.
       const notice = NOTICES[msg.method];
       if (notice !== undefined) {

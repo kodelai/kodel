@@ -244,6 +244,8 @@ export const SCOPE = [
   { method: "POST", path: `${R}/task`, auth: "device" },
   { method: "GET", path: `${R}/agent`, auth: "device" },
   { method: "GET", path: `${R}/agent/events`, auth: "device" },
+  // The live screen of a plugin's sidecar beside the agent (`docs/plugins.md`, "The screen"): a WebSocket.
+  { method: "GET", path: `${R}/agent/screen/{plugin}`, auth: "device" },
   { method: "POST", path: `${R}/agent/stop`, auth: "device" },
   { method: "POST", path: `${R}/agent/restart`, auth: "device" },
   { method: "POST", path: `${R}/agent/interrupt`, auth: "device" },
@@ -286,6 +288,7 @@ export const SCOPE = [
   { method: "POST", path: `${P}/workers`, auth: "device" },
   { method: "GET", path: W, auth: "device" },
   { method: "GET", path: `${W}/events`, auth: "device" },
+  { method: "GET", path: `${W}/screen/{plugin}`, auth: "device" },
   { method: "POST", path: `${W}/send`, auth: "device" },
   { method: "POST", path: `${W}/interrupt`, auth: "device" },
   { method: "POST", path: `${W}/model`, auth: "device" },
@@ -361,6 +364,13 @@ export const STREAM_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
 export const UPGRADE_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/managers/{manager}/voice",
   "GET /v1/voice",
+  "GET /v1/projects/{id}/runs/{run}/agent/screen/{plugin}",
+  "GET /v1/projects/{id}/workers/{wid}/screen/{plugin}",
+]);
+/** The WebSockets of a plugin's screen (`server.ts`, `screenUpgrade`): the rest of `UPGRADE_ROUTES` is the voice's. */
+export const SCREEN_UPGRADES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  "GET /v1/projects/{id}/runs/{run}/agent/screen/{plugin}",
+  "GET /v1/projects/{id}/workers/{wid}/screen/{plugin}",
 ]);
 /** The routes of the voice: answered by the node's voice (`voice/node-voice.ts`, `voice/talks.ts`). */
 export const VOICE_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([

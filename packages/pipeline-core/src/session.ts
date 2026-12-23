@@ -786,6 +786,11 @@ export interface SessionAdapter {
    * session's holder; `NOT_ATTACHABLE` when the session does not run, has no terminal or cannot be reached.
    */
   attach?(id: string): Promise<AttachStream>;
+  /**
+   * Only with `capabilities().sdk`, for an sdk session that runs: the byte stream of its holder's socket, for a client
+   * that speaks the sdk frames itself (the screen of a plugin's sidecar, `screen.ts`). It says its own hello.
+   */
+  sdkStream?(id: string): Promise<AttachStream>;
   /** Whether `attach` would connect now, with the reason when not. Never throws for a session that exists. */
   attachable?(id: string): Promise<Attachable>;
   /** Only with `capabilities().sdk`, for an sdk session: ends the turn that runs (nothing when none does). */

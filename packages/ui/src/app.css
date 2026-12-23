@@ -13816,3 +13816,192 @@ span.ct-shot {
 .pf-other .pf-by {
   margin-left: 0;
 }
+
+/* ── The live screen of a plugin's sidecar (`live-screen.tsx`) ─────────────────────────────────────────────────── */
+.ls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.ls.ls-big {
+  position: fixed;
+  inset: 24px;
+  z-index: 60;
+  padding: 12px;
+  background: var(--ws-bg, var(--bg));
+  border: 1px solid var(--ws-line, var(--line));
+  border-radius: 10px;
+  box-shadow: 0 12px 48px rgba(0, 0, 0, 0.28);
+  overflow: auto;
+}
+.ls-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ls-title {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ls-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--band);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.ls-state::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+.ls-state.t-on::before {
+  background: var(--ok);
+}
+.ls-state.t-you::before {
+  background: var(--wait);
+}
+.ls-expand {
+  min-width: 32px;
+  padding-left: 8px;
+  padding-right: 8px;
+}
+.ls-ask {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--wait) 14%, transparent);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.ls-give {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ls-give textarea {
+  width: 100%;
+  resize: vertical;
+}
+.ls-give-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.ls-warn {
+  flex: 1;
+  font-size: 13px;
+  color: var(--text);
+}
+.ls-tabs {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+}
+.ls-tab {
+  max-width: 180px;
+  padding: 3px 10px;
+  border: 1px solid var(--ws-line, var(--line));
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.ls-tab.on {
+  background: var(--band);
+  font-weight: 500;
+}
+.ls-tab:disabled {
+  cursor: default;
+}
+.ls-address input {
+  width: 100%;
+  font-family: var(--mono);
+  font-size: 13px;
+}
+.ls-address input:read-only {
+  color: var(--muted);
+}
+.ls-frame {
+  position: relative;
+  border: 1px solid var(--ws-line, var(--line));
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--band);
+  line-height: 0;
+}
+.ls[data-holder="person"] .ls-frame {
+  outline: 2px solid var(--wait);
+  outline-offset: -1px;
+  cursor: default;
+}
+.ls-frame img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 420px;
+  object-fit: contain;
+  user-select: none;
+}
+.ls-big .ls-frame img {
+  max-height: calc(100vh - 220px);
+  object-fit: contain;
+}
+.ls-empty {
+  padding: 32px 16px;
+  line-height: 1.4;
+  color: var(--muted);
+  text-align: center;
+}
+.ls-typing {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  border: 0;
+  padding: 0;
+  resize: none;
+}
+.ls-dialog {
+  padding: 10px 12px;
+  border: 1px solid var(--ws-line, var(--line));
+  border-radius: 8px;
+  background: var(--raised);
+  overflow-wrap: anywhere;
+}
+.ls-dialog p {
+  margin: 0 0 8px;
+}
+.ls-busy {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.ls-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--run);
+  flex: none;
+}

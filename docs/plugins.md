@@ -980,10 +980,41 @@ export default {
 A sidecar's libraries come from its install: the host lets a module of the install import what it names, while the
 plugin's own code still imports only its files.
 
+### The screen
+
+A sidecar with the permission `screen` (consent: "Shows a screen in the window and sees your input in it; it does not
+tell the agent whether anyone watches") gets `host.screen`, and its manifest places it in the window with `builtin:
+"live_screen"` in `run_sections`. The window shows it beside the run's agent (the run's panel) and in a session a person
+started by hand.
+
+- **Frames only while someone watches.** The window opens a WebSocket of the node
+  (`/runs/<id>/agent/screen/<plugin>`, `/workers/<wid>/screen/<plugin>`, `docs/web.md`), which goes to the session's
+  holder, then to the worker's server, which keeps the screen, then to the sidecar. `screen.on("cast", c)` says what to
+  send (`null`: nobody watches); `screen.frame({ jpeg: host.blob(bytes), w, h })` sends one, and `screen.on("frame.ack")`
+  says the window showed it: a source that waits for it sends no faster than the link carries. Nothing of a frame is
+  written anywhere.
+- **The pages and what the agent does.** `screen.pages(list, active)`, `screen.dialog(...)` and `screen.busy(text)` say
+  what the window shows beside the picture ("Agent: navigate http://…"). The window's text is redacted; a frame cannot be.
+- **One driver.** The person takes the screen (Take control) and gives it back (Give back, with a note). Kept in the
+  memory of the session's server only. When they take it, the sidecar is told first (`screen.on("lease", "person")`: stop
+  what records the screen), then the calls of tools that touch the screen (`screen`, true by default) are cancelled and new
+  ones refused with `SCREEN_HELD_BY_PERSON`: the agent goes on with other work. A tool with `screen: false` passes. The
+  person's input (`screen.on("input")`: clicks, the wheel, keys, text as text, an address, a page) reaches the sidecar only
+  while they drive, and nothing keeps it; `ctx.attach` is refused meanwhile. Without their input for 15 minutes the
+  screen goes back to the agent. The journal of calls keeps who took it and when it went back, with the hosts that were
+  open (no path, no query).
+- **The agent asks for it.** `ctx.screen.handoff({ reason })` in a tool: in a run the step waits for the person as on a
+  question (`pipeline_ask`), the window shows the request on the screen, and giving the screen back answers it with the
+  note; in a session with no run the note is sent to the agent as a message. The tool answers at once: the agent ends its
+  turn. The agent is never told whether anyone watches.
+- The WebSocket's `Origin` is checked as a write's, and only a paired device opens it; the holder's bridge never passes a
+  screen's message between the engine and the server, so an agent cannot speak for a window.
+
 Not yet: the `docker` sandbox and Kodel Server (unavailable there), limiting the installer's network to its hosts (the
-egress proxy), writing `place.outputDir` in the working copy, the screen (`screen`, `host.screen`), saved sign-ins (`step.logins` gives none), the egress proxy
-(`place.proxy` is null), `host.blob`, and keeping the trace of a step whose run is cancelled (the run keeps no
-attachment once it has ended).
+egress proxy), writing `place.outputDir` in the working copy, saved sign-ins (`step.logins` gives none), the egress proxy
+(`place.proxy` is null), watch mode (`ctx.screen.touch` passes everything), the screen of a session in a terminal of its
+own (`worker: terminal`), and keeping the trace of a step whose run is cancelled (the run keeps no attachment once it has
+ended).
 
 ### The browser plugin bundled with kodel
 
@@ -992,7 +1023,7 @@ dev server of the agent's working copy. A person installs it on the node (`kodel
 `kodel plugin sidecar install browser`, about 270 MB) and turns it on in a project (`kodel plugin enable browser`, which
 shows that it works beside the agent and starts programs there). Its tools: `navigate`, `navigate_back`, `snapshot`,
 `take_screenshot`, `click`, `type`, `press_key`, `hover`, `select_option`, `drag`, `handle_dialog`, `wait_for`, `tabs`,
-`resize`, `console_messages`, `find`.
+`resize`, `console_messages`, `find`, and its own `state` and `handoff`.
 
 - Each step of a run begins in a new browser context (no cookie or page of the step before); Chromium is driven over a
   pipe, with no debugging port.
@@ -1006,7 +1037,11 @@ shows that it works beside the agent and starts programs there). Its tools: `nav
   it is handed in, as `trace-<step>.zip`, for the person (open it with `npx playwright show-trace`). Cookies, the
   `Authorization` and `Proxy-Authorization` headers and the bodies of requests (forms) are taken out first. Screenshots
   the agent takes are kept as `browser-<step>.png`.
-- A dialog that stays open while a call waits (an alert in a popup) is accepted after 3 s, so the call does not hang.
+- A dialog that stays open while a call waits (an alert in a popup) is accepted after 3 s, so the call does not hang;
+  the window shows it was.
+- Its screen is the active page, cast over Chromium's screencast. `state` says who uses the browser and its pages;
+  `handoff` asks the person to do something in it (sign in). Both pass while the person drives. While they drive, the
+  step's trace stops for good (a part is kept) and starts again when they give it back, so what they type is in no trace.
 - What its install checks: npm installs exactly the packages of the lock file, each against its integrity; Chromium's
   executable and the versions of Playwright are checked by their sha256 (`outputs`). Chromium's other files are taken as
   Playwright downloads them, over https.
@@ -1074,6 +1109,8 @@ with these tools of an author.
 | `PLUGIN_TIMEOUT` | a call or a request passed its deadline |
 | `PLUGIN_CANCELLED` | a call was cancelled, or a request names a call that ended |
 | `SIDECAR_IN_OTHER_STEP` | a tool of a sidecar called while several steps of the run are open: it serves one step at a time |
+| `SCREEN_HELD_BY_PERSON` | a tool that touches a sidecar's screen, called while a person drives it; it spends no attempt |
+| `SCREEN_NEEDS_WATCHER` | a watched host opened while nobody looks at the screen |
 | `ENV_AUTH_EXPIRED`, `ENV_NO_ACCESS`, `ENV_UNAVAILABLE`, `ENV_REJECTED`, `ENV_NOT_FOUND`, `ENV_RATE_LIMITED` | thrown by a plugin: the environment of its step needs the person (`details.link`, `details.retry_at`). A check that throws one is not asked again three times: the step waits for the person (`check_finished.env`), the agent's attempt not spent; a rate limit that lifts within the hour is waited out by the engine. A tool of the plugin that owns the step pauses the run (`run_paused` with `reason: environment`): its step is not handed out until the person resumes it, and the agent is told to end its turn. A tool of another plugin and a view's call never pause a run. A plugin never returns a code of the node (`PLUGIN_*`) unless the node gave it that error in the same call: it reaches Kodel as `PLUGIN_FAILED`. |
 | `CODE_AUTH_FAILED` | the code host refused the sign-in, or the node is not signed in |
 | `CODE_RATE_LIMITED` | the code host's rate limit is used up (`details.retry_after_s`) |

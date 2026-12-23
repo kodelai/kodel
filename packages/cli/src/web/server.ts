@@ -14,12 +14,12 @@ import {
   STATUS_CODES,
 } from "node:http";
 import type { Socket } from "node:net";
-import { redactText } from "@kodel-ai/pipeline-core";
+import { parseScreenIn, redactText } from "@kodel-ai/pipeline-core";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ManagerService } from "../manager-service";
 import type { VoiceQuestion } from "../voice/relay";
 import { clientAddress } from "./address";
-import { type AgentStream, parseCursor } from "./agent";
+import { type AgentStream, parseCursor, redactDeep } from "./agent";
 import { type ForwardProxy, forwardIdOfHost } from "./forwards";
 import {
   API_VERSION,
@@ -32,7 +32,15 @@ import {
 } from "./handler";
 import { createMcpEndpoint, type McpEndpoint } from "./mcp-http";
 import type { NodeWebSource } from "./node-web";
-import { isMcpRoute, matchRoute, STREAM_ROUTES, TUNNEL_ROUTES, UPGRADE_ROUTES } from "./scope";
+import {
+  isMcpRoute,
+  matchRoute,
+  type RouteKey,
+  SCREEN_UPGRADES,
+  STREAM_ROUTES,
+  TUNNEL_ROUTES,
+  UPGRADE_ROUTES,
+} from "./scope";
 import type { McpToken, TokenStore } from "./tokens";
 import { acceptWebSocket, refuseUpgrade, type WsConnection, websocketKey } from "./websocket";
 
@@ -852,9 +860,83 @@ export function startWebServer(options: WebServerOptions): WebServer {
       ...(recorder === undefined ? {} : { recorder }),
     });
   };
+  /**
+   * The live screen of a plugin's sidecar beside an agent (`docs/plugins.md`, "The screen"): a WebSocket relayed to the
+   * session's holder. What the window sends is checked before it goes; what comes back is redacted but for a frame's
+   * picture, which cannot be.
+   */
+  const screenUpgrade = async (
+    req: IncomingMessage,
+    socket: Socket,
+    head: Buffer,
+    local: boolean,
+    key: RouteKey,
+  ) => {
+    const url = new URL(req.url ?? "/", "http://local");
+    const say = (status: number, code: string, message: string) =>
+      refuseUpgrade(socket, status, JSON.stringify({ ok: false, code, message }));
+    const wsKey = websocketKey(req);
+    if (wsKey === undefined) {
+      say(426, "upgrade_required", "This path is served as a WebSocket.");
+      return;
+    }
+    const passed = await handler.gate(requestOf(req, url, local));
+    if (socket.destroyed) return;
+    if (!passed.ok) {
+      refuseUpgrade(socket, passed.response.status, String(passed.response.body));
+      return;
+    }
+    const { project, params } = passed;
+    if (!project) {
+      say(404, "unknown_project", "No project is served under this id.");
+      return;
+    }
+    const plugin = params.plugin ?? "";
+    if (!/^[a-z][a-z0-9-]{0,63}$/.test(plugin)) {
+      say(404, "not_found", "No such plugin.");
+      return;
+    }
+    const link = key.includes("/workers/")
+      ? await project.api.workers?.screen(params.wid ?? "", plugin).catch(() => undefined)
+      : await project.api.agentScreen?.(params.run ?? "", plugin).catch(() => undefined);
+    if (link === undefined) {
+      say(404, "no_screen", "This agent's session is not running, so it has no screen.");
+      return;
+    }
+    if (socket.destroyed || closing) {
+      link.close();
+      socket.destroy();
+      return;
+    }
+    const ws = acceptWebSocket(socket, wsKey, head);
+    const { redact } = project;
+    link.onMessage((msg) => {
+      if (!ws.open) return;
+      const out = msg.t === "frame" ? msg : (redactDeep(msg, redact) as typeof msg);
+      ws.sendText(JSON.stringify(out));
+    });
+    link.onEnd(() => ws.close(1000, "the session ended"));
+    ws.onMessage((message) => {
+      if (message.kind !== "text") return;
+      let raw: unknown;
+      try {
+        raw = JSON.parse(message.text);
+      } catch {
+        return;
+      }
+      const msg = parseScreenIn(raw);
+      if (msg !== undefined) link.send(msg);
+    });
+    ws.onClose(() => link.close());
+  };
   const upgradeOf = (local: boolean) => (req: IncomingMessage, socket: Socket, head: Buffer) => {
     if (closing) {
       socket.destroy();
+      return;
+    }
+    const match = matchRoute("GET", new URL(req.url ?? "/", "http://local").pathname);
+    if (match.found && SCREEN_UPGRADES.has(match.key)) {
+      void screenUpgrade(req, socket, head, local, match.key).catch(() => socket.destroy());
       return;
     }
     void voiceUpgrade(req, socket, head, local).catch(() => socket.destroy());

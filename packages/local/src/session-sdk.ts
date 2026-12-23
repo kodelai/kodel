@@ -42,6 +42,7 @@ import {
   encodeNative,
   encodeNoted,
   encodeRecord,
+  encodeScreenOut,
   encodeSdkWelcome,
   encodeSent,
   encodeUiShown,
@@ -55,6 +56,7 @@ import {
   type ProcessSandbox,
   parseCardNote,
   parseHello,
+  parseScreenInFrame,
   parseSend,
   parseSetEffort,
   parseSetModel,
@@ -62,6 +64,8 @@ import {
   type RedactRule,
   redactCompleted,
   redactNativeEvent,
+  type ScreenIn,
+  type ScreenOut,
   SDK_TERMINAL_HELLO_BYE,
   type SdkCapabilities,
   type SdkPermissions,
@@ -181,7 +185,15 @@ export type McpBridgeStarter = (input: {
   cwd: string;
   listen: string;
   connect: string;
-}) => Promise<{ url: string; token: string; close(): Promise<void> }>;
+  /** What the server's screens send, out of what the engine sees. */
+  onScreen?: (params: unknown) => void;
+}) => Promise<{
+  url: string;
+  token: string;
+  /** A window's message to the server's screens. */
+  screenSend?(params: unknown): void;
+  close(): Promise<void>;
+}>;
 
 export interface EngineReady {
   /** The id of the engine's conversation. */
@@ -446,6 +458,10 @@ const pieces = (text: string): string[] => {
 // ── the socket ──────────────────────────────────────────────────────────────
 
 export const SDK_MAX_CLIENTS = 8;
+/** The screens one client may watch at once. */
+export const SDK_MAX_SCREENS = 4;
+/** A client with this much unread skips frames of the screen (the feed's events still queue). */
+export const SCREEN_LAG_BYTES = 2 * 1024 * 1024;
 export const SDK_HELLO_TIMEOUT_MS = 5_000;
 /** What one client may leave unread before it is dropped. */
 export const SDK_LAG_BYTES = 4 * 1024 * 1024;
@@ -454,6 +470,10 @@ interface SdkClient {
   stream: AttachStream;
   state: "new" | "ready" | "gone";
   native: boolean;
+  /** Its name to the screens (`viewer`). */
+  vid: string;
+  /** The screens it watches, by plugin. */
+  screens: Set<string>;
   cancelHello: () => void;
   decoder: ReturnType<typeof createFrameDecoder>;
 }
@@ -490,12 +510,18 @@ export interface SdkServerOptions {
    * be told to the agent, or why not. A session without it takes no notes.
    */
   note?(note: CardNote): true | { refused: string };
+  /**
+   * A window's message to the screen of a plugin's sidecar (`SCREEN_IN`), from the client `viewer`: to the worker's
+   * server. A session without it has no screen, and the message is dropped.
+   */
+  screenIn?(plugin: string, viewer: string, msg: ScreenIn): void;
 }
 
 /** The holder's side of the socket of an sdk session: its clients, over `AttachStream`s. */
 export class SdkServer {
   private readonly clients = new Set<SdkClient>();
   private ended: ByeMessage | undefined;
+  private viewers = 0;
   private readonly timers: AttachTimers;
 
   constructor(private readonly options: SdkServerOptions) {
@@ -520,6 +546,8 @@ export class SdkServer {
       stream,
       state: "new",
       native: false,
+      vid: `v${++this.viewers}`,
+      screens: new Set(),
       cancelHello: () => {},
       decoder: createFrameDecoder(),
     };
@@ -558,6 +586,23 @@ export class SdkServer {
     for (const client of [...this.clients]) {
       if (client.state !== "ready") continue;
       if (event.type === "native" && !client.native) continue;
+      this.deliver(client, frame);
+    }
+  }
+
+  /** A message of a plugin's screen: to the one viewer it names, or to every client that watches that screen. */
+  screenOut(plugin: string, msg: ScreenOut, to?: string): void {
+    let frame: Uint8Array;
+    try {
+      frame = encodeScreenOut(plugin, msg);
+    } catch {
+      return;
+    }
+    for (const client of [...this.clients]) {
+      if (client.state !== "ready" || !client.screens.has(plugin)) continue;
+      if (to !== undefined && client.vid !== to) continue;
+      // A frame a slow client cannot take is skipped, never queued: the next one shows the screen as it is.
+      if (msg.t === "frame" && client.stream.pending() > SCREEN_LAG_BYTES) continue;
       this.deliver(client, frame);
     }
   }
@@ -670,6 +715,25 @@ export class SdkServer {
         if (client.state === "ready") client.stream.write(encodeNoted());
         return;
       }
+      case FRAME.SCREEN_IN: {
+        const screen = parseScreenInFrame(frame.payload);
+        if (screen === undefined) {
+          this.drop(client, { reason: "protocol", text: "the screen message cannot be read" });
+          return;
+        }
+        if (screen.msg.t === "watch") {
+          if (screen.msg.profile === "off") client.screens.delete(screen.plugin);
+          else if (!client.screens.has(screen.plugin)) {
+            if (client.screens.size >= SDK_MAX_SCREENS) return;
+            client.screens.add(screen.plugin);
+          }
+        } else if (!client.screens.has(screen.plugin)) {
+          // Only a window that watches a screen acts on it.
+          return;
+        }
+        this.options.screenIn?.(screen.plugin, client.vid, screen.msg);
+        return;
+      }
       default:
         this.drop(client, { reason: "protocol", text: "a client may not send this frame" });
     }
@@ -699,6 +763,11 @@ export class SdkServer {
   private forget(client: SdkClient): void {
     if (client.state === "gone") return;
     client.state = "gone";
+    // The screens it watched lose a viewer.
+    for (const plugin of client.screens) {
+      this.options.screenIn?.(plugin, client.vid, { t: "watch", profile: "off" });
+    }
+    client.screens.clear();
     client.cancelHello();
     this.clients.delete(client);
   }
@@ -1194,6 +1263,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
 
   const server = new SdkServer({
     ...(parts.timers ? { timers: parts.timers } : {}),
+    screenIn: (plugin, viewer, msg) => bridge?.screenSend?.({ plugin, viewer, msg }),
     welcome: () => ({ seq, capabilities: adapter.capabilities }),
     replay: (from) => {
       const kept = feed.filter((f) => f.seq > from).map((f) => f.event);
@@ -1327,7 +1397,9 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
 
   // ── the end
   const cleanups: (() => void)[] = [];
-  let bridge: { url: string; token: string; close(): Promise<void> } | undefined;
+  let bridge:
+    | { url: string; token: string; screenSend?(params: unknown): void; close(): Promise<void> }
+    | undefined;
   // The session's hold of its area's container (TASK-M4CA), released at the end.
   let heldArea: { release(): Promise<void> } | undefined;
   const forwards: { close(): void }[] = [];
@@ -1521,6 +1593,16 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       try {
         const endpoint = (sandbox ?? noneSandbox).endpoint(area);
         bridge = await parts.mcpBridge({
+          onScreen: (params) => {
+            const p = params as { plugin?: unknown; msg?: unknown; to?: unknown } | undefined;
+            if (typeof p?.plugin !== "string" || typeof p.msg !== "object" || p.msg === null)
+              return;
+            server.screenOut(
+              p.plugin,
+              p.msg as ScreenOut,
+              typeof p.to === "string" ? p.to : undefined,
+            );
+          },
           argv: sdk.mcp.argv,
           env: {
             ...input.env,

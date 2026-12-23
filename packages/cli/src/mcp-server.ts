@@ -1,13 +1,16 @@
-import { endSidecarSteps, KILL_GRACE_MS, stopSidecars } from "@kodel-ai/local";
+import { endSidecarSteps, KILL_GRACE_MS, screenHub, stopSidecars } from "@kodel-ai/local";
 import {
   type KodelError,
   type ManagerHost,
   type PipelineHost,
   PipelineService,
+  parseScreenIn,
   type ResolvedToolSet,
   type RoleOverrides,
   type RunTaskLink,
   resolveToolSet,
+  SCREEN_IN_METHOD,
+  SCREEN_OUT_METHOD,
   type ServerRole,
   servedUnderKeys,
   type TaskService,
@@ -35,6 +38,7 @@ import {
 import { HOST_DRIVES_INSTRUCTION } from "@kodel-ai/pipeline-core/serve";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod/v3";
 import { createAgentDecider } from "./agent-decisions";
 import type { CancelInput, CancelResult } from "./cancel-run";
 import {
@@ -416,6 +420,8 @@ export async function serveStdio(
   options: ServerOptions = {},
 ): Promise<void> {
   const server = createServer(host, version, tasks, runLink, options);
+  // The screens of the plugins' sidecars go to the session's holder beside MCP, only where a holder serves this server.
+  if ((process.env.KODEL_SIDECAR_SESSION ?? "") !== "") connectScreens(server);
   await server.connect(new StdioServerTransport());
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.once(signal, () => {
@@ -433,6 +439,35 @@ export async function serveStdio(
   });
   // The plugins' sidecars live as long as the session this server serves.
   await Promise.all([stopAndWait(host), stopSidecars({ final: true })]);
+}
+
+/**
+ * The screens of this session (`screenHub`) and the session's holder: what a screen shows goes out as a notification,
+ * which the holder's bridge keeps from the engine; what a window sends comes in as one, which the bridge never takes from
+ * the engine. A message that does not hold is dropped.
+ */
+function connectScreens(server: McpServer): void {
+  screenHub.connect({
+    sink: (plugin, msg, to) => {
+      void server.server
+        .notification({
+          method: SCREEN_OUT_METHOD,
+          params: { plugin, msg, ...(to === undefined ? {} : { to }) },
+        })
+        .catch(() => undefined);
+    },
+  });
+  server.server.setNotificationHandler(
+    z.object({
+      method: z.literal(SCREEN_IN_METHOD),
+      params: z.object({ plugin: z.string(), viewer: z.string(), msg: z.unknown() }).passthrough(),
+    }),
+    (n) => {
+      const msg = parseScreenIn(n.params.msg);
+      if (msg === undefined || !/^[a-z][a-z0-9-]{0,63}$/.test(n.params.plugin)) return;
+      screenHub.fromWindow(n.params.plugin, n.params.viewer.slice(0, 64), msg);
+    },
+  );
 }
 
 /** The instructions of a server that serves no tools inside an engine step's session (T-42). */

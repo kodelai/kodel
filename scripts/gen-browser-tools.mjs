@@ -120,9 +120,41 @@ for (const name of ALLOWED) {
   });
 }
 
+/** The sidecar's own tools beside Playwright MCP's: they do not touch the page, so they pass while a person drives. */
+const OWN = [
+  {
+    name: "state",
+    description:
+      "Who uses the browser now (you, or the person) and its pages with their addresses. Use it after the person gave the browser back: the references of an earlier snapshot are gone, so take a new one before you click.",
+    runs_in: "sidecar",
+    screen: false,
+    read_only: true,
+    input: { type: "object", properties: {} },
+  },
+  {
+    name: "handoff",
+    description:
+      "Ask the person to do something in this browser that you cannot (sign in, solve a check, choose an account). Say what in `reason`. The step waits for them; end your turn after this call. You are woken with their note when they give the browser back.",
+    runs_in: "sidecar",
+    screen: false,
+    input: {
+      type: "object",
+      properties: {
+        reason: {
+          type: "string",
+          description: "What the person is asked to do, in one or two sentences.",
+        },
+      },
+      required: ["reason"],
+    },
+  },
+];
+
 const file = new URL("../plugins/browser/kodel-plugin.json", import.meta.url);
 const manifest = JSON.parse(readFileSync(file, "utf8"));
-manifest.tools = served;
+manifest.tools = [...served, ...OWN];
 writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`);
-console.log(`${served.length} tools written: ${served.map((t) => t.name).join(", ")}`);
+console.log(
+  `${manifest.tools.length} tools written: ${manifest.tools.map((t) => t.name).join(", ")}`,
+);
 process.exit(0);

@@ -19,6 +19,7 @@ import {
   SIDECAR_LIMITS,
 } from "@kodel-ai/pipeline-core/plugins";
 import type { CallRun, PluginNotice, PluginProcess } from "./process";
+import type { Screen } from "./screen-hub";
 
 /** The agent's session a worker's server serves, as the session's holder told it (`KODEL_SIDECAR_SESSION`). */
 export interface SidecarSession {
@@ -33,6 +34,11 @@ export interface SidecarSession {
    * server keeps none (a session with no run), and `attach` is refused.
    */
   attach?: (run: CallRun | undefined, file: SidecarFile) => Promise<{ id: string }>;
+  /**
+   * Opens the question that asks the person for the screen (`ctx.screen.handoff`) on the call's step: the step waits
+   * for them as on any question. Absent: a session with no run, which has no question to wait on.
+   */
+  ask?: (run: CallRun, request: { plugin: string; reason: string }) => Promise<void>;
 }
 
 /** A file a sidecar keeps, as its `ctx.attach` gave it. */
@@ -44,6 +50,8 @@ export interface SidecarFile {
 
 /** A call of a sidecar's tool, as the connection makes it. */
 export interface SidecarCall {
+  /** The tool touches the screen (`screen` of the manifest, true by default): refused while a person drives it. */
+  screen?: boolean;
   timeoutMs: number;
   signal: AbortSignal;
   run?: CallRun;
@@ -78,8 +86,20 @@ export class Sidecar {
       session: SidecarSession;
       make: () => PluginProcess;
       onLog?: (line: string) => void;
+      /** Its screen (the permission `screen`): told of each process, and of the person taking it. */
+      screen?: Screen;
     },
-  ) {}
+  ) {
+    const screen = o.screen;
+    if (screen !== undefined) screen.onTaken = () => this.cancelScreenCalls();
+  }
+
+  /** The calls that touch the screen, going now: cancelled when a person takes it. */
+  private readonly onScreen = new Set<AbortController>();
+
+  private cancelScreenCalls(): void {
+    for (const c of this.onScreen) c.abort(new KodelError("SCREEN_HELD_BY_PERSON", "taken"));
+  }
 
   /** The process serving now, if any (tests). */
   get process(): PluginProcess | undefined {
@@ -98,14 +118,30 @@ export class Sidecar {
       );
     }
     const key = stepKey(c.run) ?? "";
+    const screen = this.o.screen;
+    const touches = c.screen !== false && screen !== undefined;
+    if (touches) screen.assertAgentDrives(tool);
     const proc = await this.serialized(() => this.ready(c));
     this.going.set(key, (this.going.get(key) ?? 0) + 1);
+    // A call that touches the screen ends when a person takes it, and what it answers then never reaches the agent:
+    // the action may have happened, and the page is theirs now.
+    const taken = new AbortController();
+    if (touches) this.onScreen.add(taken);
     try {
-      const answer = await proc.call("tools.call", { name: tool, args }, c);
+      const answer = await proc.call(
+        "tools.call",
+        { name: tool, args },
+        touches ? { ...c, signal: AbortSignal.any([c.signal, taken.signal]) } : c,
+      );
+      if (taken.signal.aborted) screen?.assertAgentDrives(tool);
       // A session with no run has no next step to start it again in: a call that works gives it its starts back.
       if (c.run?.step === undefined) this.starts = 1;
       return answer;
+    } catch (e) {
+      if (taken.signal.aborted && screen !== undefined) screen.assertAgentDrives(tool);
+      throw e;
     } finally {
+      this.onScreen.delete(taken);
       const left = (this.going.get(key) ?? 1) - 1;
       if (left > 0) this.going.set(key, left);
       else {
@@ -222,6 +258,7 @@ export class Sidecar {
         throw this.unavailable(`its process did not start: ${messageOf(e)}`);
       }
       this.proc = proc;
+      this.o.screen?.attach({ notify: (method, params) => proc.screenNotify(method, params) });
       return proc;
     })().finally(() => {
       this.starting = undefined;

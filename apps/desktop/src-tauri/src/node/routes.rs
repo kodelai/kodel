@@ -597,7 +597,12 @@ mod tests {
 
     /// The WebSockets of the node (`UPGRADE_ROUTES` in scope.ts): not the window's HTTP requests, which carry none, but
     /// the voice Rust opens for the window (`voice_open`), whose own check is [`crate::node::voice::voice_path_ok`].
-    const UPGRADES: &[&str] = &["GET /v1/managers/{manager}/voice", "GET /v1/voice"];
+    const UPGRADES: &[&str] = &[
+        "GET /v1/managers/{manager}/voice",
+        "GET /v1/voice",
+        "GET /v1/projects/{id}/runs/{run}/agent/screen/{plugin}",
+        "GET /v1/projects/{id}/workers/{wid}/screen/{plugin}",
+    ];
 
     #[test]
     fn psbc_a_remote_node_is_asked_what_this_machine_s_node_is() {
@@ -713,8 +718,16 @@ mod tests {
             let path = upgrade
                 .strip_prefix("GET ")
                 .unwrap()
-                .replace("{manager}", "km-1");
-            assert!(crate::node::voice::voice_path_ok(&path), "{path}");
+                .replace("{manager}", "km-1")
+                .replace("{id}", "etude")
+                .replace("{run}", "r1")
+                .replace("{wid}", "w1")
+                .replace("{plugin}", "browser");
+            assert!(
+                crate::node::voice::voice_path_ok(&path)
+                    || crate::node::voice::screen_path_ok(&path),
+                "{path}"
+            );
             // and the window's HTTP never asks for it
             assert_eq!(check("GET", &path), Err(Refusal::NotAllowed), "{path}");
         }

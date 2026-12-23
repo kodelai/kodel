@@ -24,8 +24,8 @@ use crate::node::remote::{describe, http};
 
 /// The largest message taken from the node, as the node takes from a client.
 pub const MAX_MESSAGE: usize = 1024 * 1024;
-/// How many voices the window may hold open at once: one talk, and one that is ending.
-pub const MAX_VOICES: usize = 2;
+/// How many sockets the window may hold open at once: a talk and one that is ending, and two screens.
+pub const MAX_VOICES: usize = 4;
 /// How long the upgrade may take.
 pub const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 /// The largest head of the node's answer to the upgrade.
@@ -68,6 +68,38 @@ pub fn voice_path_ok(path: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The live screen of a plugin's sidecar in an agent's session (`docs/plugins.md`, "The screen"): a run's agent
+/// (`/v1/projects/{id}/runs/{run}/agent/screen/{plugin}`) or a session started by hand
+/// (`/v1/projects/{id}/workers/{wid}/screen/{plugin}`). Nothing else of the node is opened this way.
+pub fn screen_path_ok(path: &str) -> bool {
+    let id_ok = |id: &str| {
+        !id.is_empty()
+            && id.len() <= 128
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+            && id != "."
+            && id != ".."
+    };
+    let Some(rest) = path.strip_prefix("/v1/projects/") else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    match parts.as_slice() {
+        [project, "runs", run, "agent", "screen", plugin]
+        | [project, "workers", run, "screen", plugin] => {
+            id_ok(project)
+                && id_ok(run)
+                && !plugin.is_empty()
+                && plugin.len() <= 64
+                && plugin
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        }
+        _ => false,
+    }
 }
 
 /// Bytes no one can guess ahead, for the key of the upgrade and the masks of the frames. RFC 6455 asks only that a
@@ -207,10 +239,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 
 /// The upgrade of the voice's path: over this machine's socket, or to a remote node with the device's credential.
 pub async fn connect(target: &Target, path: &str) -> Result<Box<dyn Io>, CommandError> {
-    if !voice_path_ok(path) {
+    if !voice_path_ok(path) && !screen_path_ok(path) {
         return Err(CommandError::new(
             NODE_REQUEST_INVALID,
-            "not a path of the node's voice",
+            "not a path of the node's voice or of a screen",
         ));
     }
     let key = base64_encode(&random_bytes::<16>());
@@ -604,6 +636,28 @@ mod tests {
             "/v1/node/voice",
         ] {
             assert!(!voice_path_ok(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn browser_only_the_paths_of_a_screen_are_opened() {
+        assert!(screen_path_ok(
+            "/v1/projects/etude/runs/r_0mx6bhhdd_2nvi/agent/screen/browser"
+        ));
+        assert!(screen_path_ok(
+            "/v1/projects/etude/workers/w-abc/screen/browser"
+        ));
+        for path in [
+            "/v1/projects/etude/runs/r1/agent/screen/",
+            "/v1/projects/etude/runs/r1/agent/screen/Browser",
+            "/v1/projects/etude/runs/../agent/screen/browser",
+            "/v1/projects/etude/runs/r1/agent/screen/browser/x",
+            "/v1/projects/etude/runs/r1/agent/screen/a%2Fb",
+            "/v1/projects/etude/workers/w1/screen/browser?x=1",
+            "/v1/projects/etude/forwards/y/tunnel",
+            "/v1/projects//runs/r1/agent/screen/browser",
+        ] {
+            assert!(!screen_path_ok(path), "{path}");
         }
     }
 

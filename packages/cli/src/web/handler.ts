@@ -409,6 +409,8 @@ export interface WebApi {
    */
   agentSession?: WebAgent["agentSession"];
   agentEvents?: WebAgent["agentEvents"];
+  /** The live screen of a plugin's sidecar beside that agent (served by `server.ts` as a WebSocket). */
+  agentScreen?: WebAgent["agentScreen"];
   /** A message to that agent and an interrupt of its turn (D-9: no flag, no confirmation); absent where nothing is written. */
   agentInterrupt?: WebAgent["agentInterrupt"];
   agentSend?: WebAgent["agentSend"];

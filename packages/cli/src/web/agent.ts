@@ -9,6 +9,14 @@
  */
 import type { AgentView } from "@kodel-ai/node-client";
 import {
+  type AttachStream,
+  createFrameDecoder,
+  encodeScreenIn,
+  encodeSdkHello,
+  FRAME,
+  parseScreenOutFrame,
+  type ScreenIn,
+  type ScreenOut,
   type SdkCapabilities,
   type SessionAdapter,
   SessionError,
@@ -44,7 +52,7 @@ export type AgentAct = { ok: true } | { ok: false; reason: string };
 export interface AgentLink {
   /** The launcher's reading of the records (`WorkerLauncher.statuses`): the latest record of a run. */
   statuses(runIds: readonly string[]): Promise<Map<string, WorkerStatus>>;
-  adapter: Pick<SessionAdapter, "subscribe" | "interrupt" | "send" | "feed"> & {
+  adapter: Pick<SessionAdapter, "subscribe" | "interrupt" | "send" | "feed" | "sdkStream"> & {
     /** The feed's `session.started` event alone, read without the rest of the feed; `feed` is read without it. */
     started?(id: string): Promise<SessionEventOf<"session.started"> | undefined>;
   };
@@ -105,6 +113,20 @@ export interface WebAgent {
   ): Promise<AgentStream | undefined>;
   agentInterrupt(runId: string): Promise<AgentAct>;
   agentSend(runId: string, text: string): Promise<AgentAct>;
+  /** The screen of a plugin's sidecar in the agent's live session; nothing for a session that is not running. */
+  agentScreen(key: string, plugin: string): Promise<ScreenLink | undefined>;
+}
+
+/**
+ * One window's link to the screen of a plugin's sidecar: through the session's holder, which passes it to the worker's
+ * server. What the window sends is checked there; what comes back is the screen's (a frame's JPEG as base64).
+ */
+export interface ScreenLink {
+  send(msg: ScreenIn): void;
+  onMessage(listener: (msg: ScreenOut) => void): void;
+  /** Called once, when the session ends or the link is closed. */
+  onEnd(listener: () => void): void;
+  close(): void;
 }
 
 /** The chat with the agent of a run (`kw-<run>`): its latest record, found by the run's id. */
@@ -231,6 +253,21 @@ export function agentOver(
       };
     },
 
+    async agentScreen(key, plugin) {
+      const s = await latest(key);
+      if (s === undefined || s.state !== "running" || link.adapter.sdkStream === undefined) {
+        return undefined;
+      }
+      let stream: AttachStream;
+      try {
+        stream = await link.adapter.sdkStream(s.id);
+      } catch (error) {
+        if (notRunning(error)) return undefined;
+        throw error;
+      }
+      return screenLinkOver(stream, plugin);
+    },
+
     agentInterrupt: (runId) =>
       act(runId, async (id) => {
         if (link.adapter.interrupt === undefined) {
@@ -246,5 +283,67 @@ export function agentOver(
         }
         await link.adapter.send(id, text);
       }),
+  };
+}
+
+/**
+ * A screen over the attach stream of an sdk session: a hello that asks for no feed, then the screen's frames both ways;
+ * every other frame of the holder is passed over. The holder's bye ends it.
+ */
+export function screenLinkOver(stream: AttachStream, plugin: string): ScreenLink {
+  const listeners: ((msg: ScreenOut) => void)[] = [];
+  const enders: (() => void)[] = [];
+  let ended = false;
+  const end = () => {
+    if (ended) return;
+    ended = true;
+    for (const fn of enders.splice(0)) fn();
+  };
+  const decoder = createFrameDecoder();
+  stream.onData((data) => {
+    const { frames, problem } = decoder.push(data);
+    for (const frame of frames) {
+      if (frame.type === FRAME.BYE) {
+        end();
+        stream.close();
+        return;
+      }
+      if (frame.type !== FRAME.SCREEN_OUT) continue;
+      const out = parseScreenOutFrame(frame.payload);
+      if (out === undefined || out.plugin !== plugin) continue;
+      for (const fn of listeners) fn(out.msg);
+    }
+    if (problem !== undefined) {
+      end();
+      stream.close();
+    }
+  });
+  stream.onClose(() => end());
+  // The feed is not this link's: it starts past every event the session can have.
+  stream.write(encodeSdkHello({ from: Number.MAX_SAFE_INTEGER }));
+  return {
+    send(msg) {
+      if (ended) return;
+      try {
+        stream.write(encodeScreenIn(plugin, msg));
+      } catch {
+        end();
+      }
+    },
+    onMessage: (fn) => void listeners.push(fn),
+    onEnd: (fn) => {
+      if (ended) fn();
+      else enders.push(fn);
+    },
+    close() {
+      if (ended) return;
+      try {
+        stream.write(encodeScreenIn(plugin, { t: "watch", profile: "off" }));
+      } catch {
+        // gone
+      }
+      end();
+      stream.close();
+    },
   };
 }

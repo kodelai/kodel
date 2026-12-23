@@ -144,6 +144,8 @@ export interface InitializeParams {
   prefix?: string;
   /** A sidecar's `host.place`: where it works. */
   place?: SidecarPlaceWire;
+  /** A sidecar with the permission `screen`: it gets `host.screen`. */
+  screen?: true;
 }
 
 /** Where a sidecar works (`host.place`). */

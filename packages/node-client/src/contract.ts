@@ -774,6 +774,11 @@ export interface WorkerView extends AgentView {
   started_at: number;
   /** When the session last did anything: the time of its last output, else of its last state. */
   last_at: number;
+  /**
+   * The screens of plugins' sidecars beside it (`live_screen`, the browser), by plugin: the window opens each as a
+   * WebSocket (`/workers/<wid>/screen/<plugin>`). Only on the view of one session.
+   */
+  screens?: { plugin: string; title: string }[];
 }
 
 /**

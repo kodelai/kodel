@@ -9,6 +9,8 @@
 import type { NodeClient, RunPluginView } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
+import { LiveScreen } from "./live-screen";
+import { screenPath } from "./live-screen-model";
 import { type PullRequestRow, prChips, type SectionView, sectionOf } from "./run-views-model";
 import { RunViewsFeed, runViewsFeed, type ViewsState } from "./run-views-store";
 
@@ -55,10 +57,11 @@ export function RunPluginSections(props: {
   if (error !== undefined && views === undefined) {
     return <div class="warn-line">The sections of the run's plugins can't be read: {error}</div>;
   }
-  if (views === undefined || views.length === 0) return null;
+  const shown = (views ?? []).filter((v) => v.block === "pull_request");
+  if (shown.length === 0) return null;
   return (
     <>
-      {views.map((v) => (
+      {shown.map((v) => (
         <PluginSection key={`${v.plugin}:${v.id}`} section={sectionOf(v)} />
       ))}
     </>
@@ -69,9 +72,39 @@ export function RunPluginSections(props: {
  * The pull requests of a run in its panel: one section per plugin view, between its steps and its changes, each pull
  * request with its title, `repo #n`, its state, review and CI, and the checks that failed.
  */
-export function RunPanelViews(props: { views: RunPluginView[] | undefined; error?: string }) {
-  const { views, error } = props;
+export function RunPanelViews(props: {
+  views: RunPluginView[] | undefined;
+  error?: string;
+  /** The run, for the screens of its agent (`live_screen`), and what giving the screen back answers. */
+  screen?: {
+    project: string;
+    runId: string;
+    onGiveBack?: (note: string, asked: boolean) => Promise<void>;
+  };
+}) {
+  const { error, screen } = props;
+  const all = props.views;
+  const screens = (all ?? []).filter((v) => v.block === "live_screen");
+  const views = all?.filter((v) => v.block !== "live_screen");
+  const live =
+    screen === undefined
+      ? null
+      : screens.map((v) => (
+          <section
+            class="tf-sec tf-ls"
+            key={`${v.plugin}:${v.id}`}
+            data-view={`${v.plugin}:${v.id}`}
+          >
+            <h3 title={v.plugin}>{v.title}</h3>
+            <LiveScreen
+              path={screenPath({ project: screen.project, run: screen.runId }, v.plugin)}
+              title={v.title}
+              {...(screen.onGiveBack === undefined ? {} : { onGiveBack: screen.onGiveBack })}
+            />
+          </section>
+        ));
   if (views === undefined || views.length === 0) {
+    if (live !== null && live.length > 0) return <>{live}</>;
     return error === undefined ? null : (
       <section class="tf-sec tf-pv">
         <h3>Pull requests</h3>
@@ -81,6 +114,7 @@ export function RunPanelViews(props: { views: RunPluginView[] | undefined; error
   }
   return (
     <>
+      {live}
       {views.map((v) => {
         const s = sectionOf(v);
         return (

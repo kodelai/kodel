@@ -1464,6 +1464,12 @@ export class PipesSessionAdapter implements SessionAdapter {
     return reached.stream;
   }
 
+  async sdkStream(id: string): Promise<AttachStream> {
+    const reached = await this.reach(id, "sdk");
+    if (!reached.ok) throw new SessionError("NOT_RUNNING", reached.reason);
+    return reached.stream;
+  }
+
   async remove(id: string): Promise<void> {
     const stored = this.storedSock(id);
     await this.removeNow(id);
