@@ -3,7 +3,7 @@
  * `github.pr` and its code host, run in this process (`createTestHost`) against the fake GitHub. The node's GitHub
  * sign-in reaches GitHub's hosts only, and the plugin never holds the token.
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { checkRich, type KodelError } from "@kodel-ai/pipeline-core";
 import { parseManifest, runPlaces } from "@kodel-ai/pipeline-core/plugins";
@@ -78,6 +78,12 @@ async function open(
 /** A tool's answer as data: the plugin answers with its row in the step's feed (`host.tools.result`). */
 async function call(h: TestHost, name: string, args?: Record<string, unknown>): Promise<unknown> {
   const r = await h.callTool(name, args);
+  return isToolResult(r) ? r.data : r;
+}
+
+/** A call of the plugin's page (the views lane), as data. */
+async function page(h: TestHost, name: string, args: Record<string, unknown>): Promise<unknown> {
+  const r = await h.callTool(name, args, { caller: "view" });
   return isToolResult(r) ? r.data : r;
 }
 
@@ -550,6 +556,90 @@ describe("the GitHub plugin's page in the card of its step (TASK-RDET)", () => {
     expect(got.head).toBe(HEAD);
     expect(got.checks.map((c) => c.name)).toEqual(["test"]);
     for (const r of h.requests) expect(r.method).toBe("GET");
+  });
+
+  test("rdet_github_a_page_takes_what_the_plugin_read_before", async () => {
+    // A page is drawn each time a step opens: CI that ended, read once, serves the pages that come.
+    fake.state.pulls.push(pull());
+    fake.state.checkRuns[HEAD] = [
+      {
+        id: 61,
+        name: "test",
+        status: "completed",
+        conclusion: "success",
+        app: { slug: "github-actions" },
+      },
+    ];
+    fake.state.jobLogs["61"] = "ok\n";
+    const h = await open();
+    const first = await page(h, "ci_status", { max_age_s: 3600 });
+    await page(h, "pr_get", { max_age_s: 300 });
+    await page(h, "ci_logs", { check: "test", tail: 80, max_age_s: 3600 });
+    const read = fake.state.requests.length;
+    expect(await page(h, "ci_status", { max_age_s: 3600 })).toEqual(first);
+    await page(h, "pr_get", { max_age_s: 300 });
+    await page(h, "ci_logs", { check: "test", tail: 80, max_age_s: 3600 });
+    expect(fake.state.requests.length).toBe(read);
+    // An agent always reads GitHub, whatever it passes.
+    await call(h, "ci_status", { max_age_s: 3600 });
+    expect(fake.state.requests.length).toBeGreaterThan(read);
+  });
+
+  test("rdet_github_a_page_that_takes_no_old_answer_reads_again_after_ten_seconds", async () => {
+    fake.state.pulls.push(pull());
+    fake.state.checkRuns[HEAD] = [
+      {
+        id: 62,
+        name: "test",
+        status: "completed",
+        conclusion: "success",
+        app: { slug: "github-actions" },
+      },
+    ];
+    const h = await open();
+    await page(h, "ci_status", { max_age_s: 0 });
+    const read = fake.state.requests.length;
+    // Within 10 s the same read is not made twice, whatever the page says.
+    await page(h, "ci_status", { max_age_s: 0 });
+    expect(fake.state.requests.length).toBe(read);
+    const now = Date.now();
+    const spy = spyOn(Date, "now").mockReturnValue(now + 11_000);
+    try {
+      await page(h, "ci_status", { max_age_s: 0 });
+      expect(fake.state.requests.length).toBeGreaterThan(read);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test("rdet_github_ci_that_runs_is_kept_for_a_page_no_longer_than_ten_seconds", async () => {
+    fake.state.pulls.push(pull());
+    fake.state.checkRuns[HEAD] = [
+      { id: 63, name: "test", status: "in_progress", app: { slug: "github-actions" } },
+    ];
+    const h = await open();
+    await page(h, "ci_status", { max_age_s: 3600 });
+    const read = fake.state.requests.length;
+    const now = Date.now();
+    const spy = spyOn(Date, "now").mockReturnValue(now + 11_000);
+    try {
+      fake.state.checkRuns[HEAD] = [
+        {
+          id: 63,
+          name: "test",
+          status: "completed",
+          conclusion: "failure",
+          app: { slug: "github-actions" },
+        },
+      ];
+      const got = (await page(h, "ci_status", { max_age_s: 3600 })) as {
+        checks: { status: string }[];
+      };
+      expect(fake.state.requests.length).toBeGreaterThan(read);
+      expect(got.checks[0]?.status).toBe("completed");
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   test("rdet_github_a_page_of_a_run_without_a_head_has_no_ci", async () => {

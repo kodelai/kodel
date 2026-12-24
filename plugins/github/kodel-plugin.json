@@ -52,7 +52,12 @@
       "explicit": true,
       "read_only": true,
       "description": "The pull request of your run's branch: number, link, title, state, base, draft, whether it merges, its size (additions, deletions, changed_files, commits) and whether its head is your HEAD. No pull request yet: { pull_request: null }.",
-      "input": { "type": "object", "properties": {} }
+      "input": {
+        "type": "object",
+        "properties": {
+          "max_age_s": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "For the plugin's pages: how old an answer kept from an earlier read may be. An agent's call always reads GitHub." }
+        }
+      }
     },
     {
       "name": "pr_open",
@@ -110,7 +115,12 @@
       "explicit": true,
       "read_only": true,
       "description": "The checks of the code host on your HEAD: name, status, conclusion, whether the branch requires it, when it started and ended, its one line. Answers at once, without waiting.",
-      "input": { "type": "object", "properties": {} }
+      "input": {
+        "type": "object",
+        "properties": {
+          "max_age_s": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "For the plugin's pages: how old an answer kept from an earlier read may be. An agent's call always reads GitHub." }
+        }
+      }
     },
     {
       "name": "ci_logs",
@@ -122,7 +132,8 @@
         "type": "object",
         "properties": {
           "check": { "type": "string", "minLength": 1, "maxLength": 255 },
-          "tail": { "type": "integer", "minimum": 1, "maximum": 500 }
+          "tail": { "type": "integer", "minimum": 1, "maximum": 500 },
+          "max_age_s": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "For the plugin's pages: how old an answer kept from an earlier read may be. An agent's call always reads GitHub." }
         }
       }
     },

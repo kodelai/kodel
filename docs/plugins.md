@@ -152,6 +152,12 @@ Its policies (who creates tasks there, who moves them, which start on their own)
   (each tool's answer is kept with its call, `plugin_call.result`) and asks the code host for their state now, kept
   half a minute (`GET /v1/projects/{id}/runs/{run}/views`). A pull request the host cannot be asked about is shown as the
   run last saw it, and says so.
+- **The `pr` step's card** has the plugin's page (`step_cards`, `ui/pr.html`): the pull request and its CI, check by
+  check, with a check's log on a click. A page is drawn each time the step opens, so the `views` process keeps what it
+  read for the pages that come (`max_age_s` of `pr_get`, `ci_status` and `ci_logs`, which an agent's call ignores): a
+  finished run's page takes CI read within the hour and its pull request within 5 minutes, a running one's within a
+  minute, and a page that saw its step change reads again. The same read is never made twice in 10 s, and CI that
+  still runs is kept no longer than that.
 
 ## The code host surface
 
@@ -821,7 +827,9 @@ A plugin (`docs/plans/plugin_api_design.md` until the guide is written) runs so:
   through the API and the host writes it with the kit's styles and the bridge, under a policy of its own (no network,
   no forms, no `<base>`, framed only by the window). A page is one self-contained HTML file: `const app = await
   kodel.connect({ kit: 1 })`, then `app.onData`, `app.callTool` (the views lane), `app.openLink` (https by
-  `permissions.links`, after the person confirms the whole address; `kodel://` inside the window), `app.setTitle`
+  `permissions.links`, which the person granted with the plugin, so it asks nothing; only on the person's click in the
+  page, and where the browser cannot tell a click, after the person read the whole address; `kodel://` inside the
+  window), `app.setTitle`
   (60 signs, beside the plugin's name), `app.hide`/`show`, `app.resize`, `app.args` (a panel's arguments) and
   `app.theme`. A step's card shows the pages of the plugin that owns the step; a run's side panel its sections; a panel
   opens from a `kodel://plugins/<id>/panels/<name>?…` link. Frames load when they come into sight (12 at most), on
@@ -864,8 +872,8 @@ A plugin (`docs/plans/plugin_api_design.md` until the guide is written) runs so:
   (`pipeline-core/src/rich-text.ts`): no control, bidi or invisible signs, 300 graphemes, 8 links, 4 KB of tree,
   https links only to `permissions.links`, `kodel://` only to `changes`, `files/<path>`, `checks/<id>`, `steps/<slug>`
   and the plugin's own `plugins/<id>/panels/<name>`. Secrets are redacted on the plain text; if that changes it, only
-  the text is kept. The window draws the tree with its own elements and asks the person before it opens a page
-  outside; terminals and agents get the text.
+  the text is kept. The window draws the tree with its own elements and opens its links with no question (they lead
+  only where the person granted); terminals and agents get the text.
 - **The manifest's places**: `step_cards`, `run_sections` and `panels` are lists of `{ name, title?, when?, html, kit }`
   (a page of the plugin, in a frame) or `{ name, title?, when?, builtin }` (a component of Kodel fed with the plugin's
   data: `pull_request`, `live_screen`). `name` is unique within its list, 16 entries in all; `when` filters by

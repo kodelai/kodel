@@ -155,11 +155,18 @@ export function PluginFrame(props: {
           case "kodel_link":
             latest.current.onKodelLink?.(step.href);
             break;
-          case "confirm_open":
-            // The person reads the whole address before a page outside opens.
-            if (confirm(confirmLinkText(step.href)))
+          case "open_link": {
+            // The address is one the person granted the plugin (`permissions.links`): no question. A click in the frame
+            // activates this window too, so a page opens a link only on the person's click; where the browser cannot
+            // say, the person reads the whole address first.
+            const activation = (navigator as { userActivation?: { isActive: boolean } })
+              .userActivation;
+            if (
+              activation === undefined ? confirm(confirmLinkText(step.href)) : activation.isActive
+            )
               window.open(step.href, "_blank", "noopener,noreferrer");
             break;
+          }
           case "title":
             setTitle(step.text);
             break;

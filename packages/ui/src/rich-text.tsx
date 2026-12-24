@@ -6,7 +6,7 @@
  */
 import type { RichText as Kept } from "@kodel-ai/pipeline-core";
 import type { JSX } from "preact";
-import { confirmLinkText, type RichPart, richParts } from "./rich-text-model";
+import { type RichPart, richParts } from "./rich-text-model";
 
 export function RichText(props: {
   /** As kept: the tree is checked again here (a source may be older or newer than this window). */
@@ -65,9 +65,9 @@ function part(p: RichPart, key: number, onKodel?: (href: string) => void): JSX.E
         rel="noopener noreferrer"
         title={p.title ?? href}
         onClick={(e) => {
-          // A link inside a card's header is no click on the header: it does not fold the card.
+          // A link inside a card's header is no click on the header: it does not fold the card. Its address is one the
+          // person granted the plugin (`permissions.links`, checked when the text was read): it opens with no question.
           e.stopPropagation();
-          if (!confirm(confirmLinkText(href))) e.preventDefault();
         }}
       >
         {inner}

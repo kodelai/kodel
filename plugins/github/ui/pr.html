@@ -138,6 +138,7 @@ body { padding: 0; }
   let lastKey = "";
   let lastRead = 0;
   let reading;
+  let ciAge = 0;       // the max_age_s of the last read of CI: a log opened from it is as old
   let ciTimer;
   const opened = new Map();   // check name -> { log, error, loading, timer }
   const offered = new Set();  // failed checks opened by default once: after that, open and closed are the person's
@@ -157,13 +158,29 @@ body { padding: 0; }
   }
 
   // ── reading GitHub: on a change of the step's data, and again while CI runs ──
-  async function read(force) {
+  /**
+   * How old an answer the plugin may give from what it read before: GitHub is read with the node's sign-in, which the
+   * runs use too, and a page is drawn again each time a step opens. A finished run's page takes an old one (a rerun on
+   * the same commit shows within the hour); a page that saw its step change, or follows CI that runs, takes none.
+   */
+  function ages(fresh) {
+    if (fresh) return { pr: 0, ci: 0 };
+    const ended = ["completed", "failed", "canceled"].includes(data?.run?.status);
+    return ended ? { pr: 300, ci: 3600 } : { pr: 60, ci: 60 };
+  }
+
+  async function read(force, fresh) {
     if (reading) return reading;
     const now = Date.now();
     if (!force && now - lastRead < 5000) return;
     lastRead = now;
+    const age = ages(fresh);
+    ciAge = age.ci;
     reading = (async () => {
-      const [p, c] = await Promise.all([call("pr_get"), call("ci_status")]);
+      const [p, c] = await Promise.all([
+        call("pr_get", { max_age_s: age.pr }),
+        call("ci_status", { max_age_s: age.ci }),
+      ]);
       if (p.error) prError = p.error;
       else {
         prError = undefined;
@@ -194,7 +211,7 @@ body { padding: 0; }
     // At most one read in 30 s, none while the window does not show the page: the node's GitHub sign-in is shared
     // with the run's own work, which a page must never starve.
     if (going && (!pr || pr.state === "open"))
-      ciTimer = setTimeout(() => (document.hidden ? schedule() : read(true)), 30000);
+      ciTimer = setTimeout(() => (document.hidden ? schedule() : read(true, true)), 30000);
   }
 
   app.onData((d) => {
@@ -212,8 +229,10 @@ body { padding: 0; }
     const key = JSON.stringify([f.pr, f.ci, d.step?.status, d.step?.attempt]);
     render();
     if (key !== lastKey) {
+      // The first data is the page opening: what the plugin read before will do. A change after it is news.
+      const opening = lastKey === "";
       lastKey = key;
-      read(true);
+      read(true, !opening);
     }
   });
   app.onTheme(() => render());
@@ -274,7 +293,7 @@ body { padding: 0; }
     opened.set(c.name, o);
     o.loading = o.log === undefined;
     render();
-    const r = await call("ci_logs", { check: c.name, tail: 80 });
+    const r = await call("ci_logs", { check: c.name, tail: 80, max_age_s: ciAge });
     // Closed, or closed and opened again, while it was read: this answer is no longer the open one's.
     if (opened.get(c.name) !== o) return;
     if (r.error) o.error = r.error;

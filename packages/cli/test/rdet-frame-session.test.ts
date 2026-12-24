@@ -83,7 +83,7 @@ describe("what the window does with a frame's messages (TASK-RDET part 3)", () =
     expect(s.receive({ t: "open", url: "https://github.com/kodelai/kodel/pull/1" })).toEqual([]);
     s.pageLoaded(page());
     expect(s.receive({ t: "open", url: "https://github.com/kodelai/kodel/pull/1" })).toEqual([
-      { do: "confirm_open", href: "https://github.com/kodelai/kodel/pull/1" },
+      { do: "open_link", href: "https://github.com/kodelai/kodel/pull/1" },
     ]);
     for (const url of [
       "https://github.com/other/repo/pull/1",

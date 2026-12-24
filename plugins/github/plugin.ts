@@ -2267,6 +2267,71 @@ interface RunPlace extends ReadPlace {
 /** A call of a page (the views lane) or of `refresh`: it reads, and leaves the step's facts and status as they are. */
 const byPage = (ctx: CallContext): boolean => ctx.caller === "view" || ctx.caller === "refresh";
 
+/**
+ * What a page read of GitHub, kept in the `views` process for the pages that come next: a page is drawn again each time
+ * the person opens a step, and each draw would read GitHub again, with the node's sign-in that the runs use too. Only a
+ * page's call is served from here (an agent always reads GitHub); the page says how old an answer it takes
+ * (`max_age_s`): a finished run's page takes an old one, a page that saw its step change takes none. Whatever it says,
+ * the same read is not made twice in `PAGE_FLOOR_MS`, and an answer that is still moving (a check that runs) is kept
+ * no longer than that.
+ */
+const PAGE_FLOOR_MS = 10_000;
+/** The longest a page may keep an answer: a rerun of CI on the same commit is seen after this at the latest. */
+const PAGE_MAX_AGE_S = 3600;
+/** How many answers the process keeps (a log's tail is 64 KB at most). */
+const PAGE_KEPT = 200;
+
+class PageReads {
+  private kept = new Map<string, { at: number; value: Json; settled: boolean }>();
+  private reading = new Map<string, Promise<{ value: Json; settled: boolean }>>();
+
+  /**
+   * The answer of `load` under `key`: the one kept when it is young enough, else a new read (one at a time per key).
+   * `settled` says whether an answer stays as it is (a check that ended); one that does not is kept `PAGE_FLOOR_MS`.
+   */
+  async read(
+    key: string,
+    maxAgeS: number | undefined,
+    load: () => Promise<{ value: Json; settled: boolean }>,
+  ): Promise<Json> {
+    const now = Date.now();
+    const asked = Math.min(Math.max(maxAgeS ?? 0, 0), PAGE_MAX_AGE_S) * 1000;
+    const hit = this.kept.get(key);
+    if (hit !== undefined) {
+      const limit = Math.max(hit.settled ? asked : Math.min(asked, PAGE_FLOOR_MS), PAGE_FLOOR_MS);
+      if (now - hit.at < limit) return hit.value;
+    }
+    let under = this.reading.get(key);
+    if (under === undefined) {
+      under = load();
+      this.reading.set(key, under);
+      const done = () => {
+        if (this.reading.get(key) === under) this.reading.delete(key);
+      };
+      under.then((r) => {
+        done();
+        this.kept.delete(key);
+        this.kept.set(key, { at: Date.now(), ...r });
+        while (this.kept.size > PAGE_KEPT) {
+          const oldest = this.kept.keys().next().value;
+          if (oldest === undefined) break;
+          this.kept.delete(oldest);
+        }
+      }, done);
+    }
+    return (await under).value;
+  }
+}
+
+const repoKey = (r: RepoRef): string => `${r.owner}/${r.name}`.toLowerCase();
+
+/** How old an answer a page takes (`max_age_s`); an agent's call takes none. */
+const pageAge = (input: unknown, ctx: CallContext): number | undefined => {
+  if (!byPage(ctx)) return undefined;
+  const v = isRecord(input) ? input.max_age_s : undefined;
+  return typeof v === "number" && Number.isFinite(v) ? v : 0;
+};
+
 /** The most a log's tail by lines (`ci_logs` `tail`) keeps: a page's call answers at most 64 KB. */
 const TAIL_MAX = 16 * 1024;
 
@@ -2281,6 +2346,7 @@ class RunPullRequests {
   private readonly gh: GitHub;
   private readonly code: CodeHost;
   private readonly storage: string;
+  private readonly pages = new PageReads();
 
   constructor(gh: GitHub, code: CodeHost, storage: string) {
     this.gh = gh;
@@ -2355,29 +2421,52 @@ class RunPullRequests {
   private async readHead(
     p: ReadPlace,
     ctx: CallContext,
+    maxAgeS?: number,
   ): Promise<{ head: string; clean?: boolean }> {
     if (p.workspace !== undefined)
       return p.workspace.head({ repo: p.repoName, signal: ctx.signal });
     if (p.head !== undefined) return { head: p.head };
-    // A page of an ended run: the node keeps no commit of the branch, its pull request does.
-    const pr = await this.code.latestPr(p.repo, p.branch, ctx);
-    if (pr === undefined || pr.head_sha === "") {
-      throw new PluginError("NO_HEAD", "the run keeps no commit of its branch yet");
-    }
-    return { head: pr.head_sha };
+    // A page of an ended run: the node keeps no commit of the branch, its pull request does. A push to it after the
+    // run is seen within a minute, whatever the page takes.
+    const load = async () => {
+      const pr = await this.code.latestPr(p.repo, p.branch, ctx);
+      if (pr === undefined || pr.head_sha === "") {
+        throw new PluginError("NO_HEAD", "the run keeps no commit of its branch yet");
+      }
+      return { value: { head: pr.head_sha }, settled: true };
+    };
+    if (maxAgeS === undefined) return (await load()).value;
+    const got = await this.pages.read(
+      `head|${repoKey(p.repo)}|${p.branch}`,
+      Math.min(maxAgeS, 60),
+      load,
+    );
+    return { head: String(got.head) };
   }
 
   private find(p: ReadPlace, ctx: CallContext): Promise<PullRequest | undefined> {
     return this.code.findPr(p.repo, p.branch, ctx);
   }
 
-  async get(ctx: CallContext): Promise<Json> {
+  async get(ctx: CallContext, maxAgeS?: number): Promise<Json> {
     const p = this.where(ctx);
+    if (maxAgeS === undefined) return this.readPr(p, ctx);
+    return this.pages.read(
+      `pr|${repoKey(p.repo)}|${p.branch}|${p.head ?? ""}`,
+      maxAgeS,
+      async () => {
+        const value = await this.readPr(p, ctx, maxAgeS);
+        return { value, settled: value.pull_request !== null };
+      },
+    );
+  }
+
+  private async readPr(p: ReadPlace, ctx: CallContext, maxAgeS?: number): Promise<Json> {
     const [open, at] = await Promise.all([
       this.find(p, ctx),
       // A page of an ended run may find no commit to read: the agent's working copy must say what is wrong.
       p.workspace === undefined
-        ? this.readHead(p, ctx).catch(() => undefined)
+        ? this.readHead(p, ctx, maxAgeS).catch(() => undefined)
         : this.readHead(p, ctx),
     ]);
     // Without the working copy (a page, a finished run) the pull request may be merged or closed by now: the newest
@@ -2505,9 +2594,21 @@ class RunPullRequests {
     };
   }
 
-  async ciStatus(ctx: CallContext): Promise<Json> {
+  async ciStatus(ctx: CallContext, maxAgeS?: number): Promise<Json> {
     const p = this.where(ctx);
-    const { head } = await this.readHead(p, ctx);
+    const { head } = await this.readHead(p, ctx, maxAgeS);
+    if (maxAgeS === undefined) return this.readCi(p, head, ctx);
+    return this.pages.read(`ci|${repoKey(p.repo)}|${head}`, maxAgeS, async () => {
+      const value = await this.readCi(p, head, ctx);
+      const checks = Array.isArray(value.checks) ? value.checks : [];
+      // CI that ended stays as it is until a rerun: one that runs, or has not started, moves.
+      const settled =
+        checks.length > 0 && checks.every((c) => isRecord(c) && c.status === "completed");
+      return { value, settled };
+    });
+  }
+
+  private async readCi(p: ReadPlace, head: string, ctx: CallContext): Promise<Json> {
     const answer = await this.code.checks(p.repo, head, ctx);
     const { checks, required_known } = answer;
     if (!byPage(ctx)) {
@@ -2663,9 +2764,31 @@ class RunPullRequests {
     };
   }
 
-  async ciLogs(input: { check?: string; tail?: number }, ctx: CallContext): Promise<Json> {
+  async ciLogs(
+    input: { check?: string; tail?: number },
+    ctx: CallContext,
+    maxAgeS?: number,
+  ): Promise<Json> {
     const p = this.where(ctx);
-    const { head } = await this.readHead(p, ctx);
+    const { head } = await this.readHead(p, ctx, maxAgeS);
+    if (maxAgeS === undefined) return this.readLogs(p, head, input, ctx);
+    const key = `log|${repoKey(p.repo)}|${head}|${input.check ?? ""}|${input.tail ?? ""}`;
+    return this.pages.read(key, maxAgeS, async () => {
+      const value = await this.readLogs(p, head, input, ctx);
+      const logs = Array.isArray(value.logs) ? value.logs : [];
+      // The log of a check that ended is whole; one that runs grows.
+      const settled =
+        input.check !== undefined && logs.every((l) => isRecord(l) && l.status === "completed");
+      return { value, settled };
+    });
+  }
+
+  private async readLogs(
+    p: ReadPlace,
+    head: string,
+    input: { check?: string; tail?: number },
+    ctx: CallContext,
+  ): Promise<Json> {
     const cut = (log: string) => tailOf(log, input.tail);
     if (input.check !== undefined) {
       // One check by its name, whatever its state: a page opens a passed or a running one too.
@@ -2930,13 +3053,13 @@ export default {
           ...(row === undefined ? {} : row),
         });
       });
-    tool("pr_get", (_input, ctx) => prs.get(ctx));
+    tool("pr_get", (input, ctx) => prs.get(ctx, pageAge(input, ctx)));
     tool("pr_open", (input, ctx) => prs.open(input as never, ctx));
     tool("pr_update", (input, ctx) => prs.update(input as never, ctx));
     tool("pr_push", (_input, ctx) => prs.pushHead(ctx));
     tool("pr_sync_base", (_input, ctx) => prs.syncBase(ctx));
-    tool("ci_status", (_input, ctx) => prs.ciStatus(ctx));
-    tool("ci_logs", (input, ctx) => prs.ciLogs(input as never, ctx));
+    tool("ci_status", (input, ctx) => prs.ciStatus(ctx, pageAge(input, ctx)));
+    tool("ci_logs", (input, ctx) => prs.ciLogs(input as never, ctx, pageAge(input, ctx)));
     tool("ci_rerun", (_input, ctx) => prs.ciRerun(ctx));
     host.checks.handle("ci", (params, ctx) => prs.ciCheck(params as CiParams, ctx));
     host.steps.define(
