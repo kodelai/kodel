@@ -420,11 +420,18 @@ function usePicture(
   return url;
 }
 
+/** The type a recording is played as, by its name; another file is not a video. */
+function videoType(name: string): string | undefined {
+  const ext = name.toLowerCase().split(".").pop();
+  return ext === "webm" ? "video/webm" : ext === "mp4" ? "video/mp4" : undefined;
+}
+
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-/** What the viewer shows: a picture, or the text of a file. */
+/** What the viewer shows: a picture, a video, or the text of a file. */
 type Opened =
   | { kind: "image"; id: string; name: string; url: string }
+  | { kind: "video"; id: string; name: string; url: string; bytes: Blob }
   | { kind: "text"; id: string; name: string; text: string };
 
 /** Saves a file from the page: a link to its bytes, followed once. */
@@ -469,6 +476,9 @@ function Viewer(props: { opened: Opened; onSave: () => void; onClose: () => void
       {opened.kind === "image" ? (
         // biome-ignore lint/a11y/useKeyWithClickEvents: the picture itself is not a control
         <img class="ws-viewer-img" src={opened.url} alt={opened.name} onClick={stay} />
+      ) : opened.kind === "video" ? (
+        // biome-ignore lint/a11y/useMediaCaption: a recording of a browser has no captions
+        <video class="ws-viewer-video" src={opened.url} controls autoPlay onClick={stay} />
       ) : (
         // biome-ignore lint/a11y/useKeyWithClickEvents: the text itself is not a control
         // biome-ignore lint/a11y/noStaticElementInteractions: a click on the text keeps it open, to select it
@@ -519,7 +529,7 @@ function SentName(props: {
   const inner = (
     <>
       <span class="ws-fchip-ico" aria-hidden="true">
-        {props.file.kind === "image" ? "▧" : "▤"}
+        {props.file.kind === "image" ? "▧" : videoType(props.file.name) !== undefined ? "▶" : "▤"}
       </span>
       <span class="ws-fchip-name">{props.file.name}</span>
     </>
@@ -580,6 +590,18 @@ export function SentFiles(props: {
     setProblem(undefined);
     try {
       const blob = await props.load(file.id);
+      const video = videoType(file.name);
+      if (video !== undefined) {
+        const bytes = new Blob([blob], { type: video });
+        setOpened({
+          kind: "video",
+          id: file.id,
+          name: file.name,
+          url: URL.createObjectURL(bytes),
+          bytes,
+        });
+        return;
+      }
       const text = textOfFile(new Uint8Array(await blob.arrayBuffer()), file.name);
       if (text === undefined) await save(file, blob);
       else setOpened({ kind: "text", id: file.id, name: file.name, text });
@@ -615,8 +637,11 @@ export function SentFiles(props: {
       {opened === undefined ? null : (
         <Viewer
           opened={opened}
-          onSave={() => void save(opened)}
-          onClose={() => setOpened(undefined)}
+          onSave={() => void save(opened, opened.kind === "video" ? opened.bytes : undefined)}
+          onClose={() => {
+            if (opened.kind === "video") URL.revokeObjectURL(opened.url);
+            setOpened(undefined);
+          }}
         />
       )}
     </div>

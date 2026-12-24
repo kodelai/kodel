@@ -3222,6 +3222,13 @@ body:has(.ws) {
   border-radius: 8px;
   box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
 }
+.ws-viewer-video {
+  max-width: 100%;
+  max-height: calc(100% - 40px);
+  border-radius: 8px;
+  background: #000;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+}
 .ws-viewer-text {
   box-sizing: border-box;
   width: min(900px, 100%);

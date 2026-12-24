@@ -817,22 +817,44 @@ function startCast(
 /** A page's size when nobody's window lays it out: what the agents' browser starts with. */
 const VIEWPORT = { width: 1280, height: 800 };
 
+/** The width a page's content takes (its own minimum), or 0 when it cannot be read. */
+async function contentWidth(page: Page): Promise<number> {
+  const main = page.frames()[0];
+  if (main === undefined) return 0;
+  const width = await Promise.race([
+    main.evaluate(() => document.documentElement.scrollWidth).catch(() => 0),
+    new Promise<number>((done) => setTimeout(() => done(0), 1000)),
+  ]);
+  return Number.isFinite(width) ? width : 0;
+}
+
 /**
  * Lays a page out at the window's size (`size`), or back at its own when it is no longer the person's (only a page this
- * did lay out: an agent's own `resize` stays). Whether it changed: the picture is cast again at the new size.
+ * did lay out: an agent's own `resize` stays). A page whose content is wider than the window is laid out at that width
+ * (up to an agent's) with the window's proportions, so the picture is shrunk to the window instead of cut off. `again`
+ * measures it anew (a new document). Whether its size changed: the picture is cast again at the new size.
  */
 async function fitPage(
   page: Page,
   size: { width: number; height: number } | undefined,
-  fitted: WeakSet<Page>,
+  fitted: WeakMap<Page, { width: number; height: number }>,
+  again = false,
 ): Promise<boolean> {
   if (page.isClosed()) return false;
   const now = page.viewportSize();
   if (size !== undefined) {
-    if (now?.width === size.width && now.height === size.height) return false;
-    fitted.add(page);
-    await page.setViewportSize(size).catch(() => undefined);
-    return true;
+    const was = fitted.get(page);
+    if (!again && was?.width === size.width && was.height === size.height) return false;
+    fitted.set(page, size);
+    if (now?.width !== size.width || now.height !== size.height)
+      await page.setViewportSize(size).catch(() => undefined);
+    const wide = Math.min(await contentWidth(page), Math.max(size.width, VIEWPORT.width));
+    if (wide > size.width) {
+      const height = Math.round((size.height * wide) / size.width);
+      await page.setViewportSize({ width: wide, height }).catch(() => undefined);
+    }
+    const after = page.viewportSize();
+    return after?.width !== now?.width || after?.height !== now?.height;
   }
   if (!fitted.has(page)) return false;
   fitted.delete(page);
@@ -1183,7 +1205,11 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
         }
       }, DIALOG_GRACE_MS);
     });
-    page.on("load", () => void tellPages());
+    page.on("load", () => {
+      void tellPages();
+      // a new document may need more width than the window
+      if (fitted.has(page)) void fit(page, true);
+    });
     page.on("framenavigated", () => void tellPages());
     page.on("close", () => {
       if (active === page) active = undefined;
@@ -1193,11 +1219,11 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
   };
   /** The window's size, which the person's pages (held, or nobody's) are laid out at; the pages laid out at it. */
   let wanted: { width: number; height: number } | undefined;
-  const fitted = new WeakSet<Page>();
+  const fitted = new WeakMap<Page, { width: number; height: number }>();
   const personal = (p: Page) => held.has(idOf(p)) || owner.get(p) === undefined;
-  const fit = async (page: Page | undefined = active) => {
+  const fit = async (page: Page | undefined = active, again = false) => {
     if (page === undefined) return;
-    if (await fitPage(page, personal(page) ? wanted : undefined, fitted)) {
+    if (await fitPage(page, personal(page) ? wanted : undefined, fitted, again)) {
       if (page === active) {
         await stopCast();
         await recast();
@@ -1928,11 +1954,11 @@ export default {
     let filming: { typed: boolean } | undefined;
     /** The window's size, which the page is laid out at while the person drives it. */
     let wanted: { width: number; height: number } | undefined;
-    const fitted = new WeakSet<Page>();
-    const fit = async () => {
+    const fitted = new WeakMap<Page, { width: number; height: number }>();
+    const fit = async (again = false) => {
       const page = active;
       if (page === undefined) return;
-      if (await fitPage(page, person ? wanted : undefined, fitted)) {
+      if (await fitPage(page, person ? wanted : undefined, fitted, again)) {
         await stopCast();
         await recast();
       }
@@ -2112,7 +2138,10 @@ export default {
               }
             }, DIALOG_GRACE_MS);
           });
-          page.on("load", () => void tellPages());
+          page.on("load", () => {
+            void tellPages();
+            if (page === active && fitted.has(page)) void fit(true);
+          });
           page.on("framenavigated", () => void tellPages());
           page.on("close", () => {
             if (active === page) active = undefined;

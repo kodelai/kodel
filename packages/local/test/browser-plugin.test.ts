@@ -47,6 +47,7 @@ const PAGE = `<!doctype html><title>Kodel test</title>
 <h1 id="h">Hello from the dev server</h1>
 <button onclick="document.getElementById('h').textContent='Clicked'">Press</button>
 <button onclick="const w = window.open('/popup'); ">Popup</button>`;
+const WIDE = `<!doctype html><title>Wide</title><body style="margin:0"><div style="width:1000px">wide</div>`;
 const POPUP = `<!doctype html><title>Popup</title><script>alert("stuck?")</script><p>popup</p>`;
 // The secrets are put together in the page's script, so only the request (never the page's own text) holds them whole.
 const SIGNED = `<!doctype html><title>Signed in</title><p id="s">ready</p>
@@ -76,7 +77,15 @@ beforeAll(async () => {
       return;
     }
     res.writeHead(200, { "content-type": "text/html" });
-    res.end(req.url === "/popup" ? POPUP : req.url === "/api" ? "real api" : PAGE);
+    res.end(
+      req.url === "/popup"
+        ? POPUP
+        : req.url === "/api"
+          ? "real api"
+          : req.url === "/wide"
+            ? WIDE
+            : PAGE,
+    );
   });
   await new Promise<void>((done) => site.listen(0, "127.0.0.1", done));
   const address = site.address();
@@ -389,6 +398,18 @@ describe25("the bundled browser plugin", () => {
         }
         return false;
       };
+      screenHub.fromWindow("browser", "w1", { t: "input", e: { kind: "size", w: 900, h: 700 } });
+      expect(await frameOf(900)).toBe(true);
+      // A page wider than the window is laid out at its width with the window's proportions: shrunk, not cut off.
+      screenHub.fromWindow("browser", "w1", { t: "input", e: { kind: "size", w: 400, h: 700 } });
+      expect(await frameOf(400)).toBe(true);
+      screenHub.fromWindow("browser", "w1", {
+        t: "input",
+        e: { kind: "navigate", url: new URL("/wide", url).href },
+      });
+      expect(await frameOf(1000)).toBe(true);
+      expect(seen.some((m) => m.t === "frame" && m.w === 1000 && m.h === 1750)).toBe(true);
+      screenHub.fromWindow("browser", "w1", { t: "input", e: { kind: "navigate", url } });
       screenHub.fromWindow("browser", "w1", { t: "input", e: { kind: "size", w: 900, h: 700 } });
       expect(await frameOf(900)).toBe(true);
       const refused = await c.callTool("navigate", { url }, call);

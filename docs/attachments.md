@@ -280,7 +280,8 @@ goes only when every chip is ready.
   `files: [{id, name, mime, kind}]`: never a path or the bytes. The window shows a picture as a thumbnail under the
   words, at full size on a click, from `GET …/attachments/{att}/content` while the node keeps the original (7 days
   after it was sent); another file by its name. A click on that name opens a text (UTF-8, at most 256 KB) in the same
-  viewer and saves any other file (a PDF, an archive); the viewer has `Download` for what it shows. The desktop app
+  viewer, plays a video (`.webm`, `.mp4`) there (the page allows `media-src blob:`) and saves any other file (a PDF,
+  an archive); the viewer has `Download` for what it shows. The desktop app
   saves through the system's Save dialog (`save_file`, `docs/desktop.md`), a browser as a download. A file the node
   no longer keeps is its name alone. The route answers a file of that chat only: a picture as its own type (an image
   by its record and by its bytes) and every other file as `application/octet-stream` with `Content-Disposition:
