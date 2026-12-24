@@ -181,8 +181,10 @@ export function TasksTab(props: {
           <>
             <div class="bar-title">
               <h1>Tasks</h1>
-              <span class="bar-sub">{props.me.project}</span>
-              <Refreshing on={refreshing} />
+              <span class="bar-sub">
+                {props.me.project}
+                <Refreshing on={refreshing} />
+              </span>
             </div>
             {props.me.canCreateTask && load?.status === "ready" ? (
               <button
