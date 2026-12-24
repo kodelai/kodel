@@ -1594,8 +1594,9 @@ function setupWorkspace(host: Host, load: (name: string) => Promise<Json>): void
         }
         if (e.kind === "close_page") {
           const found = pageById(e.id);
-          // The person closes a page they drive or a free one, never an agent's; the last page stays.
-          if (found === undefined || live().length < 2) return;
+          // The person closes a page they drive or a free one, never an agent's; the last one too: the shared browser
+          // waits for an address with no page, as it starts.
+          if (found === undefined) return;
           if (owner.get(found) !== undefined && !held.has(idOf(found))) return;
           if (active === found) active = live().find((p) => p !== found);
           await found.close().catch(() => undefined);
