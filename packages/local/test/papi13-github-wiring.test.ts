@@ -194,7 +194,7 @@ describe25("papi13 its processes on Node 25", () => {
     )) as { value: unknown };
     expect(checks.value).toEqual([
       { kind: "pr_current", params: { base: "alpha" } },
-      { kind: "github.ci", params: { require: "required", no_ci: "fail" }, max_rounds: 3 },
+      { kind: "github.ci", params: { require: "required", no_ci: "fail" }, max_rounds: 4 },
     ]);
   }, 60_000);
 

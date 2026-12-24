@@ -1321,6 +1321,26 @@ const CONCLUSIONS = new Set([
   "stale",
 ]);
 
+/** How big a pull request is, as GitHub says it on the pull request itself (never on a list of them). */
+interface PrSize {
+  additions: number;
+  deletions: number;
+  changed_files: number;
+  commits: number;
+}
+
+/** A pull request of GitHub: the contract's fields, and its size when GitHub said it. */
+type GhPullRequest = PullRequest & { size?: PrSize };
+
+/** A check of GitHub: the contract's fields, and when it ran and its one line, for the step's page. */
+type GhCheck = CheckRun & { started_at?: string; completed_at?: string; detail?: string };
+
+/** The one line of a check a page shows under its name: the title of its output, or the status's description. */
+const detailOf = (text: string | undefined): string | undefined => {
+  const line = text?.split("\n")[0]?.trim();
+  return line ? line.slice(0, 200) : undefined;
+};
+
 class CodeHost {
   private readonly gh: GitHub;
 
@@ -1335,11 +1355,11 @@ class CodeHost {
     return `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
   }
 
-  private pr(p: Json): PullRequest {
+  private pr(p: Json): GhPullRequest {
     const head = isRecord(p.head) ? p.head : {};
     const base = isRecord(p.base) ? p.base : {};
     const merged = p.merged === true || typeof p.merged_at === "string";
-    const pr: PullRequest = {
+    const pr: GhPullRequest = {
       number: p.number as number,
       url: str(p.html_url) ?? "",
       head_sha: str(head.sha) ?? "",
@@ -1353,6 +1373,15 @@ class CodeHost {
     if (title !== undefined) pr.title = title;
     const sha = str(p.merge_commit_sha);
     if (merged && sha) pr.merged_sha = sha;
+    const { additions, deletions, changed_files, commits } = p;
+    if (
+      typeof additions === "number" &&
+      typeof deletions === "number" &&
+      typeof changed_files === "number" &&
+      typeof commits === "number"
+    ) {
+      pr.size = { additions, deletions, changed_files, commits };
+    }
     return pr;
   }
 
@@ -1373,6 +1402,22 @@ class CodeHost {
       "CODE",
       "GET",
       `${this.base(repo)}/pulls?state=open&head=${head}`,
+      o,
+    );
+    const first = Array.isArray(r.body) ? r.body.find(isRecord) : undefined;
+    return first ? this.pr(first) : undefined;
+  }
+
+  /**
+   * The newest pull request of a branch, open or not: what a page of a run shows after the run, when its pull request
+   * was merged or closed. Not of the code host contract, which knows only the open one.
+   */
+  async latestPr(repo: RepoRef, headRef: string, o: CallOptions): Promise<PullRequest | undefined> {
+    const head = encodeURIComponent(`${repo.owner}:${headRef}`);
+    const r = await this.gh.call(
+      "CODE",
+      "GET",
+      `${this.base(repo)}/pulls?state=all&head=${head}&sort=created&direction=desc&per_page=1`,
       o,
     );
     const first = Array.isArray(r.body) ? r.body.find(isRecord) : undefined;
@@ -1407,7 +1452,7 @@ class CodeHost {
     return this.pr(r.body as Json);
   }
 
-  async getPr(repo: RepoRef, number: number, o: CallOptions): Promise<PullRequest | undefined> {
+  async getPr(repo: RepoRef, number: number, o: CallOptions): Promise<GhPullRequest | undefined> {
     const r = await this.gh.call(
       "CODE",
       "GET",
@@ -1610,7 +1655,7 @@ class CodeHost {
   async checks(repo: RepoRef, sha: string, o: CallOptions) {
     checkSha(sha);
     const required = await this.required(repo, await this.branchOf(repo, sha, o), o);
-    const checks: CheckRun[] = [];
+    const checks: GhCheck[] = [];
     for (const run of await this.runs(repo, sha, o)) {
       const name = str(run.name) ?? "";
       const status =
@@ -1619,12 +1664,18 @@ class CodeHost {
           : run.status === "in_progress"
             ? "in_progress"
             : "queued";
-      const c: CheckRun = {
+      const c: GhCheck = {
         id: `run:${String(run.id)}`,
         name,
         status,
         required: required?.has(name) ?? false,
       };
+      const started = str(run.started_at);
+      if (started) c.started_at = started;
+      const completed = str(run.completed_at);
+      if (completed && status === "completed") c.completed_at = completed;
+      const detail = detailOf(isRecord(run.output) ? str(run.output.title) : undefined);
+      if (detail) c.detail = detail;
       const conclusion = str(run.conclusion);
       if (status === "completed" && conclusion && CONCLUSIONS.has(conclusion)) {
         c.conclusion = conclusion as CheckRun["conclusion"];
@@ -1636,12 +1687,18 @@ class CodeHost {
     for (const s of await this.statuses(repo, sha, o)) {
       const name = str(s.context) ?? "";
       const state = str(s.state);
-      const c: CheckRun = {
+      const c: GhCheck = {
         id: `status:${String(s.id)}`,
         name,
         status: state === "pending" ? "in_progress" : "completed",
         required: required?.has(name) ?? false,
       };
+      const started = str(s.created_at);
+      if (started) c.started_at = started;
+      const updated = str(s.updated_at);
+      if (updated && state !== "pending") c.completed_at = updated;
+      const detail = detailOf(str(s.description));
+      if (detail) c.detail = detail;
       if (state === "success") c.conclusion = "success";
       else if (state === "failure" || state === "error") c.conclusion = "failure";
       const url = str(s.target_url);
@@ -1657,6 +1714,26 @@ class CodeHost {
     return { checks, required_known: required !== undefined };
   }
 
+  /** The tail of a check run's log: its job's log when it is one of Actions, else the check's own output. */
+  private async runLog(repo: RepoRef, run: Json, o: CallOptions): Promise<string> {
+    let log = "";
+    const app = isRecord(run.app) ? str(run.app.slug) : undefined;
+    if (app === "github-actions") {
+      // A check run of Actions is its job: the job's log is plain text behind a redirect to GitHub's log storage
+      // (`permissions.network`), where the node goes on without the sign-in. A log that cannot be read (a job that
+      // still runs has none yet) leaves the check's own output.
+      const r = await this.gh
+        .request("CODE", "GET", `${this.base(repo)}/actions/jobs/${String(run.id)}/logs`, o)
+        .catch(() => undefined);
+      if (r?.status === 200 && typeof r.body === "string") log = r.body;
+    }
+    if (log === "") {
+      const output = isRecord(run.output) ? run.output : {};
+      log = [str(output.title), str(output.summary), str(output.text)].filter(Boolean).join("\n\n");
+    }
+    return log.length > LOG_TAIL ? log.slice(-LOG_TAIL) : log;
+  }
+
   async failedLogs(repo: RepoRef, sha: string, o: CallOptions) {
     checkSha(sha);
     const out: { name: string; url?: string; log: string }[] = [];
@@ -1665,24 +1742,7 @@ class CodeHost {
       if (run.conclusion !== "failure" && run.conclusion !== "timed_out") continue;
       const name = str(run.name) ?? "";
       const url = str(run.html_url);
-      let log = "";
-      const app = isRecord(run.app) ? str(run.app.slug) : undefined;
-      if (app === "github-actions") {
-        // A check run of Actions is its job: the job's log is plain text behind a redirect to GitHub's log storage
-        // (`permissions.network`), where the node goes on without the sign-in. A log that cannot be read leaves the
-        // check's own output.
-        const r = await this.gh
-          .request("CODE", "GET", `${this.base(repo)}/actions/jobs/${String(run.id)}/logs`, o)
-          .catch(() => undefined);
-        if (r?.status === 200 && typeof r.body === "string") log = r.body;
-      }
-      if (log === "") {
-        const output = isRecord(run.output) ? run.output : {};
-        log = [str(output.title), str(output.summary), str(output.text)]
-          .filter(Boolean)
-          .join("\n\n");
-      }
-      if (log.length > LOG_TAIL) log = log.slice(-LOG_TAIL);
+      const log = await this.runLog(repo, run, o);
       out.push(url ? { name, url, log } : { name, log });
     }
     for (const s of await this.statuses(repo, sha, o)) {
@@ -1695,6 +1755,32 @@ class CodeHost {
       );
     }
     return out;
+  }
+
+  /**
+   * The log of one check of a commit by its name, whatever its state: what a page shows when the person opens the check
+   * (a check that still runs may have only its output so far). Not of the code host contract.
+   */
+  async checkLog(
+    repo: RepoRef,
+    sha: string,
+    name: string,
+    o: CallOptions,
+  ): Promise<{ name: string; url?: string; status: string; log: string } | undefined> {
+    checkSha(sha);
+    const run = (await this.runs(repo, sha, o)).find((r) => r.name === name);
+    if (run !== undefined) {
+      const url = str(run.html_url);
+      const status = run.status === "completed" ? "completed" : (str(run.status) ?? "queued");
+      const log = run.status === "queued" ? "" : await this.runLog(repo, run, o);
+      return url ? { name, url, status, log } : { name, status, log };
+    }
+    const s = (await this.statuses(repo, sha, o)).find((x) => x.context === name);
+    if (s === undefined) return undefined;
+    const url = str(s.target_url);
+    const status = s.state === "pending" ? "in_progress" : "completed";
+    const log = str(s.description) ?? "";
+    return url ? { name, url, status, log } : { name, status, log };
   }
 
   async rerunFailed(repo: RepoRef, sha: string, o: CallOptions) {
@@ -1836,7 +1922,7 @@ const CI_NO_CHECKS_S = 180;
 /** How many times `ci_rerun` runs the failed checks of one commit of a run. */
 const CI_RERUN_LIMIT = 2;
 /** A pull request as a tool answers it, and as the run's card shows it. */
-function prView(pr: PullRequest, repo: RepoRef, head?: string): Json {
+function prView(pr: GhPullRequest, repo: RepoRef, head?: string): Json {
   return {
     repo: `${repo.owner}/${repo.name}`,
     host: repo.host,
@@ -1849,6 +1935,7 @@ function prView(pr: PullRequest, repo: RepoRef, head?: string): Json {
     branch: pr.head_ref,
     head_sha: pr.head_sha,
     mergeable: pr.mergeable,
+    ...(pr.size === undefined ? {} : { ...pr.size }),
     ...(pr.review === undefined ? {} : { review: pr.review }),
     ...(pr.reviews === undefined ? {} : { reviews: { ...pr.reviews } }),
     ...(head === undefined ? {} : { head_is_yours: pr.head_sha === head }),
@@ -1973,37 +2060,35 @@ const badge = (tone: "ok" | "bad" | "wait" | "run" | "off", text: string): RichN
 });
 
 /**
- * The status line of `github.pr`: its pull request as one badge that links to it, toned by where the pull request and
- * its CI stand. The words are its title (a hover), the colour says it at a glance.
+ * The status line of `github.pr`: the pull request's number (a link to it), its head, and one badge of where it and
+ * its CI stand. CI counts the checks that passed of those that count, toned by its state; the words are the badge's
+ * hover.
  */
 function prStatus(pr: PrFact | undefined, ci: CiFact | undefined): Rich | undefined {
   if (pr === undefined) return undefined;
   const ciNow = ci !== undefined && ci.head === pr.head_sha ? ci : undefined;
-  const [tone, state]: [Parameters<typeof badge>[0], string] =
+  const passed = ciNow === undefined ? 0 : ciNow.done - ciNow.failed.length;
+  const of = ciNow === undefined ? "" : `CI ${passed}/${ciNow.total}`;
+  const said: [Parameters<typeof badge>[0], string, string] | undefined =
     pr.state === "merged"
-      ? ["ok", "merged"]
+      ? ["ok", "merged", "merged"]
       : pr.state === "closed"
-        ? ["off", "closed"]
+        ? ["off", "closed", "closed"]
         : pr.mergeable === false
-          ? ["bad", "conflicts with its base"]
-          : ciNow === undefined
+          ? ["bad", "conflicts", "conflicts with its base"]
+          : ciNow === undefined || ciNow.state === "none"
             ? pr.draft
-              ? ["off", "draft"]
-              : ["wait", "open"]
+              ? ["off", "draft", ciNow === undefined ? "draft" : "draft, no CI yet"]
+              : undefined
             : ciNow.state === "pending"
-              ? ["run", `CI ${ciNow.done}/${ciNow.total}`]
+              ? ["run", of, `CI running: ${ciNow.done} of ${ciNow.total} done`]
               : ciNow.state === "failed"
-                ? ["bad", `CI failed: ${ciNow.failed.slice(0, 3).join(", ")}`]
-                : ciNow.state === "passed"
-                  ? ["ok", "CI green"]
-                  : ["off", "no CI yet"];
-  const title = `PR #${pr.number}: ${state}`;
-  return rich({
-    k: "link",
-    href: pr.url,
-    title,
-    c: [{ k: "badge", tone, title, c: [`PR #${pr.number}`] }],
-  });
+                ? ["bad", of, `CI failed: ${ciNow.failed.slice(0, 3).join(", ")}`]
+                : ["ok", of, "CI green"];
+  const head: RichNode[] = [link(pr.url, `#${pr.number}`), " ", code(shortSha(pr.head_sha))];
+  if (said === undefined) return rich(...head);
+  const [tone, text, title] = said;
+  return rich(...head, " ", { k: "badge", tone, title, c: [text] });
 }
 
 /**
@@ -2147,14 +2232,36 @@ const ROWS: Record<string, (r: Json, ctx: CallContext) => Row> = {
   }),
 };
 
-/** The run's working copy a tool acts on: the one the call names, else the run's first. */
-interface RunPlace {
+/**
+ * The run's repository a tool reads: its first working copy. A page's call (the views lane) and a finished run have no
+ * working copy: their head is the one the run's journal keeps.
+ */
+interface ReadPlace {
   run: NonNullable<CallContext["run"]>;
-  /** The run's working copy: the tools that push and fetch act on it. */
-  workspace: NonNullable<NonNullable<CallContext["run"]>["workspace"]>;
+  workspace?: NonNullable<NonNullable<CallContext["run"]>["workspace"]>;
   repoName: string;
   repo: RepoRef;
   branch: string;
+  /** The head the run's journal keeps. */
+  head?: string;
+}
+
+/** The run's working copy a tool acts on: the tools that push and fetch act on it. */
+interface RunPlace extends ReadPlace {
+  workspace: NonNullable<NonNullable<CallContext["run"]>["workspace"]>;
+}
+
+/** A call of a page (the views lane) or of `refresh`: it reads, and leaves the step's facts and status as they are. */
+const byPage = (ctx: CallContext): boolean => ctx.caller === "view" || ctx.caller === "refresh";
+
+/** The most a log's tail by lines (`ci_logs` `tail`) keeps: a page's call answers at most 64 KB. */
+const TAIL_MAX = 16 * 1024;
+
+/** The last `lines` lines of a log, at most `TAIL_MAX`; the whole kept tail when no number is given. */
+function tailOf(log: string, lines: number | undefined): string {
+  if (lines === undefined) return log;
+  const kept = log.replace(/\n+$/, "").split("\n").slice(-lines).join("\n");
+  return kept.length > TAIL_MAX ? kept.slice(-TAIL_MAX) : kept;
 }
 
 class RunPullRequests {
@@ -2169,6 +2276,15 @@ class RunPullRequests {
   }
 
   place(ctx: CallContext): RunPlace {
+    const p = this.where(ctx);
+    if (p.workspace === undefined) {
+      throw new PluginError("NO_RUN", "the run has no working copy to act on (it has ended)");
+    }
+    return { ...p, workspace: p.workspace };
+  }
+
+  /** Where a read only tool reads: the run's repository and branch, with or without its working copy. */
+  where(ctx: CallContext): ReadPlace {
     this.gh.configure(ctx.options);
     const run = ctx.run;
     if (run === undefined) {
@@ -2195,10 +2311,14 @@ class RunPullRequests {
         "the run works in the repository root, not on a branch of its own: there is no pull request to open",
       );
     }
-    if (run.workspace === undefined) {
-      throw new PluginError("NO_RUN", "the run has no working copy to act on (it has ended)");
-    }
-    return { run, workspace: run.workspace, repoName: first.name, repo, branch: first.branch };
+    return {
+      run,
+      ...(run.workspace === undefined ? {} : { workspace: run.workspace }),
+      repoName: first.name,
+      repo,
+      branch: first.branch,
+      ...(first.head ? { head: first.head } : {}),
+    };
   }
 
   /** The repository of the run's first working copy, when it is one on GitHub: for the link of an error. */
@@ -2218,16 +2338,42 @@ class RunPullRequests {
     return p.workspace.head({ repo: p.repoName, signal: ctx.signal });
   }
 
-  private find(p: RunPlace, ctx: CallContext): Promise<PullRequest | undefined> {
+  /** The head a read only tool reads at: the working copy's, else the one the run's journal keeps. */
+  private async readHead(
+    p: ReadPlace,
+    ctx: CallContext,
+  ): Promise<{ head: string; clean?: boolean }> {
+    if (p.workspace !== undefined)
+      return p.workspace.head({ repo: p.repoName, signal: ctx.signal });
+    if (p.head === undefined) {
+      throw new PluginError("NO_HEAD", "the run keeps no commit of its branch yet");
+    }
+    return { head: p.head };
+  }
+
+  private find(p: ReadPlace, ctx: CallContext): Promise<PullRequest | undefined> {
     return this.code.findPr(p.repo, p.branch, ctx);
   }
 
   async get(ctx: CallContext): Promise<Json> {
-    const p = this.place(ctx);
-    const [pr, { head, clean }] = await Promise.all([this.find(p, ctx), this.head(p, ctx)]);
-    if (pr === undefined) return { pull_request: null, branch: p.branch, head, clean };
+    const p = this.where(ctx);
+    const [open, at] = await Promise.all([
+      this.find(p, ctx),
+      this.readHead(p, ctx).catch(() => undefined),
+    ]);
+    // Without the working copy (a page, a finished run) the pull request may be merged or closed by now: the newest
+    // of the branch is the run's. An agent is told only of an open one: it opens a new one otherwise.
+    const pr =
+      open ??
+      (p.workspace === undefined ? await this.code.latestPr(p.repo, p.branch, ctx) : undefined);
+    const where = {
+      branch: p.branch,
+      ...(at === undefined ? {} : { head: at.head }),
+      ...(at?.clean === undefined ? {} : { clean: at.clean }),
+    };
+    if (pr === undefined) return { pull_request: null, ...where };
     const full = (await this.code.getPr(p.repo, pr.number, ctx)) ?? pr;
-    return { pull_request: prView(full, p.repo, head), branch: p.branch, head, clean };
+    return { pull_request: prView(full, p.repo, at?.head), ...where };
   }
 
   async open(
@@ -2341,11 +2487,13 @@ class RunPullRequests {
   }
 
   async ciStatus(ctx: CallContext): Promise<Json> {
-    const p = this.place(ctx);
-    const { head } = await this.head(p, ctx);
+    const p = this.where(ctx);
+    const { head } = await this.readHead(p, ctx);
     const answer = await this.code.checks(p.repo, head, ctx);
     const { checks, required_known } = answer;
-    noteStep(ctx, { ci: ciFact(head, answer, ctx.run?.step?.settings.ci_require).fact });
+    if (!byPage(ctx)) {
+      noteStep(ctx, { ci: ciFact(head, answer, ctx.run?.step?.settings.ci_require).fact });
+    }
     return {
       head,
       required_known,
@@ -2355,6 +2503,9 @@ class RunPullRequests {
         ...(c.conclusion === undefined ? {} : { conclusion: c.conclusion }),
         required: c.required,
         ...(c.url === undefined ? {} : { url: c.url }),
+        ...(c.started_at === undefined ? {} : { started_at: c.started_at }),
+        ...(c.completed_at === undefined ? {} : { completed_at: c.completed_at }),
+        ...(c.detail === undefined ? {} : { detail: c.detail }),
       })),
     };
   }
@@ -2493,24 +2644,41 @@ class RunPullRequests {
     };
   }
 
-  async ciLogs(input: { check?: string }, ctx: CallContext): Promise<Json> {
-    const p = this.place(ctx);
-    const { head } = await this.head(p, ctx);
-    const logs = await this.code.failedLogs(p.repo, head, ctx);
-    const picked = input.check === undefined ? logs : logs.filter((l) => l.name === input.check);
-    if (input.check !== undefined && picked.length === 0) {
-      throw new PluginError(
-        "NO_SUCH_CHECK",
-        `no failed check named ${JSON.stringify(input.check)} on ${head.slice(0, 12)}: ${logs.map((l) => l.name).join(", ") || "none failed"}`,
-      );
+  async ciLogs(input: { check?: string; tail?: number }, ctx: CallContext): Promise<Json> {
+    const p = this.where(ctx);
+    const { head } = await this.readHead(p, ctx);
+    const cut = (log: string) => tailOf(log, input.tail);
+    if (input.check !== undefined) {
+      // One check by its name, whatever its state: a page opens a passed or a running one too.
+      const one = await this.code.checkLog(p.repo, head, input.check, ctx);
+      if (one === undefined) {
+        const failed = await this.code.failedLogs(p.repo, head, ctx);
+        throw new PluginError(
+          "NO_SUCH_CHECK",
+          `no check named ${JSON.stringify(input.check)} on ${head.slice(0, 12)}; failed: ${failed.map((l) => l.name).join(", ") || "none"}`,
+        );
+      }
+      return {
+        head,
+        note: CI_TEXT_NOTE,
+        logs: [
+          {
+            name: one.name,
+            ...(one.url === undefined ? {} : { url: one.url }),
+            status: one.status,
+            log: framed(one.name, cut(one.log)),
+          },
+        ],
+      };
     }
+    const logs = await this.code.failedLogs(p.repo, head, ctx);
     return {
       head,
       note: CI_TEXT_NOTE,
-      logs: picked.map((l) => ({
+      logs: logs.map((l) => ({
         name: l.name,
         ...(l.url === undefined ? {} : { url: l.url }),
-        log: framed(l.name, l.log),
+        log: framed(l.name, cut(l.log)),
       })),
     };
   }
@@ -2608,7 +2776,8 @@ function prChecks(ctx: StepContext<PrSettings>): CheckSpec[] {
     checks.push({
       kind: "github.ci",
       params: { require: s.ci_require ?? "required", no_ci: s.no_ci ?? "fail" },
-      max_rounds: s.max_fix_rounds ?? 3,
+      // The first round is the step's own try: each fix round comes after it.
+      max_rounds: (s.max_fix_rounds ?? 3) + 1,
     });
   }
   return checks;
@@ -2733,7 +2902,7 @@ export default {
         } catch (e) {
           throw envOf(e, ctx.run === undefined ? undefined : prs.repoOf(ctx));
         }
-        if ("pull_request" in r) {
+        if ("pull_request" in r && !byPage(ctx)) {
           noteStep(ctx, { pr: r.pull_request === null ? null : prFactOfView(r.pull_request) });
         }
         const row = ROWS[name]?.(r, ctx);

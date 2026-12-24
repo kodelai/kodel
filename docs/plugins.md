@@ -112,7 +112,7 @@ Its policies (who creates tasks there, who moves them, which start on their own)
   reviewers. `pr_open` and `pr_push` push a clean working copy only; `ci_rerun` runs the failed checks of one commit
   twice at most. The step is closed by its checks, never by the agent's word: the engine's own `pr_current` (the pull
   request is open into the base and points at the run's `HEAD`) and, with `wait_ci`, the plugin's `github.ci` (CI is
-  green on that commit, with `max_fix_rounds` rounds to fix it). Settings: `base`, `draft`, `wait_ci`,
+  green on that commit, with `max_fix_rounds` rounds to fix it after the first try, 1 to 8). Settings: `base`, `draft`, `wait_ci`,
   `max_fix_rounds`, `ci_require` (`required` or `all`), `no_ci` (`pass` or `fail`), `language` (of the pull request's
   text).
 

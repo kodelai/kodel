@@ -51,7 +51,7 @@
       "name": "pr_get",
       "explicit": true,
       "read_only": true,
-      "description": "The pull request of your run's branch: number, link, state, base, draft, whether it merges, and whether its head is your HEAD. No pull request yet: { pull_request: null }.",
+      "description": "The pull request of your run's branch: number, link, title, state, base, draft, whether it merges, its size (additions, deletions, changed_files, commits) and whether its head is your HEAD. No pull request yet: { pull_request: null }.",
       "input": { "type": "object", "properties": {} }
     },
     {
@@ -109,7 +109,7 @@
       "name": "ci_status",
       "explicit": true,
       "read_only": true,
-      "description": "The checks of the code host on your HEAD: name, status, conclusion, whether the branch requires it. Answers at once, without waiting.",
+      "description": "The checks of the code host on your HEAD: name, status, conclusion, whether the branch requires it, when it started and ended, its one line. Answers at once, without waiting.",
       "input": { "type": "object", "properties": {} }
     },
     {
@@ -117,10 +117,13 @@
       "explicit": true,
       "read_only": true,
       "timeout_s": 120,
-      "description": "The tails of the logs of the failed checks on your HEAD (at most 64 KB each); one check by its name.",
+      "description": "The tails of the logs of the failed checks on your HEAD (at most 64 KB each); with check, the log of that one check, whatever its state; with tail, only the last lines of each.",
       "input": {
         "type": "object",
-        "properties": { "check": { "type": "string", "minLength": 1, "maxLength": 255 } }
+        "properties": {
+          "check": { "type": "string", "minLength": 1, "maxLength": 255 },
+          "tail": { "type": "integer", "minimum": 1, "maximum": 500 }
+        }
       }
     },
     {
@@ -184,7 +187,7 @@
             "type": "integer",
             "title": "Rounds to fix CI",
             "minimum": 1,
-            "maximum": 10,
+            "maximum": 8,
             "default": 3
           },
           "ci_require": {
@@ -216,6 +219,15 @@
         "self.ci_logs",
         "self.ci_rerun"
       ]
+    }
+  ],
+  "step_cards": [
+    {
+      "name": "pr",
+      "title": "Pull request",
+      "html": "ui/pr.html",
+      "kit": 1,
+      "when": { "step_kinds": ["github.pr"] }
     }
   ],
   "run_sections": [

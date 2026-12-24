@@ -20,6 +20,7 @@ import {
   showAttempt,
   stepLabel,
 } from "@kodel-ai/run-feed";
+import { sameVisit } from "./plugin-step-feed-model";
 
 /** The id of a step's card in the feed, as `runCards` of `@kodel-ai/run-feed` names it. */
 export const cardIdOf = (runId: string, step: Pick<RunStep, "slug" | "attempt">): string =>
@@ -50,8 +51,24 @@ export interface TaskAsk {
 export type FeedItem =
   | { kind: "ask"; ask: TaskAsk }
   | { kind: "entry"; entry: FeedEntry }
-  | { kind: "card"; card: StepCard; log: FeedEntry[] }
+  | {
+      kind: "card";
+      /** The card's attempt: for a visit, its latest. */
+      card: StepCard;
+      log: FeedEntry[];
+      /**
+       * The attempts of one visit of a plugin's step, in order, when it has more than one: they are one card, which
+       * keeps the id of the first so its place and its open state stay when the next attempt comes.
+       */
+      visit?: VisitAttempt[];
+    }
   | { kind: "system"; line: SystemLine };
+
+/** One attempt of a visit's card. */
+export interface VisitAttempt {
+  card: StepCard;
+  log: FeedEntry[];
+}
 
 const ACTIVE = new Set(["running", "waiting"]);
 const isActive = (s: RunStep) => ACTIVE.has(s.status);
@@ -243,8 +260,72 @@ export function feedItems(run: RunView, start: RunStartInfo | null, view: FeedVi
     }
     return { kind: "entry", entry };
   });
-  return [...top, ...rest];
+  return [...top, ...visits(rest)];
 }
+
+/**
+ * The attempts of one visit of a plugin's step as one card (`sameVisit`): a later attempt joins the card of the first,
+ * which stays where it stood.
+ */
+export function visits(items: FeedItem[]): FeedItem[] {
+  const out: FeedItem[] = [];
+  const open = new Map<string, Extract<FeedItem, { kind: "card" }>>();
+  for (const item of items) {
+    if (item.kind !== "card") {
+      out.push(item);
+      continue;
+    }
+    const at = `${item.card.runId}:${item.card.step.slug}`;
+    const prev = open.get(at);
+    if (prev !== undefined && sameVisit(prev.card.step, item.card.step)) {
+      prev.visit = [
+        ...(prev.visit ?? [{ card: prev.card, log: prev.log }]),
+        { card: item.card, log: item.log },
+      ];
+      prev.card = item.card;
+      prev.log = item.log;
+      continue;
+    }
+    const own = { ...item };
+    open.set(at, own);
+    out.push(own);
+  }
+  return out;
+}
+
+/**
+ * The latest attempt of a visit as its header counts it: from the first attempt's start, with the time, tokens and
+ * cost of all its attempts.
+ */
+export function visitStep(steps: readonly RunStep[]): RunStep | undefined {
+  const first = steps[0];
+  const last = steps.at(-1);
+  if (first === undefined || last === undefined || steps.length === 1) return last;
+  const sum = (pick: (m: NonNullable<RunStep["metrics"]>) => number | undefined) => {
+    const all = steps.map((s) => (s.metrics === undefined ? undefined : pick(s.metrics)));
+    return all.every((n) => n === undefined)
+      ? undefined
+      : all.reduce<number>((a, n) => a + (n ?? 0), 0);
+  };
+  const metrics = { ...last.metrics };
+  for (const [key, v] of [
+    ["durationMs", sum((m) => m.durationMs)],
+    ["tokens", sum((m) => m.tokens)],
+    ["costUsd", sum((m) => m.costUsd)],
+  ] as const) {
+    if (v === undefined) delete metrics[key];
+    else metrics[key] = v;
+  }
+  return {
+    ...last,
+    ...(first.startedAt === undefined ? {} : { startedAt: first.startedAt }),
+    ...(last.metrics === undefined && Object.keys(metrics).length === 0 ? {} : { metrics }),
+  };
+}
+
+/** The id of a feed item's card: a visit keeps the id of its first attempt. */
+export const visitIdOf = (item: Extract<FeedItem, { kind: "card" }>): string =>
+  item.visit?.[0]?.card.entry.id ?? item.card.entry.id;
 
 // Words and numbers.
 

@@ -13761,18 +13761,252 @@ span.ct-shot {
 }
 
 /* what plugins show of a step in its card (plugin-step-feed.tsx) */
-.tf-ch:has(> .tf-pstat) > .tf-name {
-  align-self: baseline;
+/* The plugin's status stands in the header's meta, before the fix and the time, on one baseline with them. */
+.tf-meta:has(> .tf-pstat),
+.tf-card.prc .tf-meta {
+  align-items: baseline;
 }
 .tf-pstat {
-  margin-left: 8px;
-  font-size: 12px;
-  /* The step's name sets the line: the status sits on its baseline, not on a centre of its own. */
-  align-self: baseline;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 50%;
+  color: var(--ws-muted);
+}
+.tf-pstat .rt-code {
+  color: var(--ws-ink);
+  background: none;
+  padding: 0;
+}
+/* In the header a badge is filled, as the window's own state badges are. */
+.tf-pstat .rt-badge {
+  border: 0;
+  border-radius: 999px;
+  padding: 0 7px;
+  font-size: 11.5px;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.tf-pstat .rt-badge--ok {
+  color: var(--ws-done);
+}
+.tf-pstat .rt-badge--bad {
+  color: var(--ws-fail);
+}
+.tf-pstat .rt-badge--wait {
+  color: var(--ws-wait);
+}
+.tf-pstat .rt-badge--run {
+  color: var(--ws-run);
+}
+.prc-fix {
+  font-size: 11px;
+  padding: 0 7px;
+  border-radius: 999px;
+  color: var(--ws-wait);
+  background: var(--ws-wait-soft);
+  white-space: nowrap;
+}
+.prc-fix--done {
+  color: var(--ws-done);
+  background: var(--tf-done-soft);
+}
+/* the card's feed: the agent's words, the plugin's rows, Kodel's verdicts */
+.prc-feed {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+.prc-say {
+  font-size: 13.5px;
+  line-height: 1.5;
+  min-width: 0;
+}
+.prc-say > :first-child {
+  margin-top: 0;
+}
+.prc-say > :last-child {
+  margin-bottom: 0;
+}
+.prc-tool {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 10px;
+  border: 1px solid var(--ws-line);
+  border-radius: 8px;
+  background: var(--ws-side);
+  font-size: 13px;
+  min-width: 0;
+}
+.prc-tool .ic {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  background: var(--ws-sunk);
+  color: var(--ws-muted);
+}
+.prc-tool .tx {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.prc-tool .by {
+  font-size: 11px;
+  color: var(--ws-faint);
+  white-space: nowrap;
+}
+.prc-tool--live .ic {
+  background: var(--ws-run-soft);
+  color: var(--ws-run);
+}
+.prc-tool--bad {
+  border-color: color-mix(in srgb, var(--ws-fail) 40%, var(--ws-line));
+  color: var(--ws-fail);
+}
+.prc-tool--bad .ic {
+  background: var(--tf-fail-soft);
+  color: var(--ws-fail);
+}
+.prc-verdict {
+  border: 1px dashed var(--ws-line-2);
+  border-radius: 8px;
+  font-size: 13px;
+  min-width: 0;
+}
+.prc-verdict > .prc-vh,
+.prc-verdict:not(.prc-verdict--reason) {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: start;
+  padding: 7px 10px;
+}
+.prc-vh {
+  width: 100%;
+  background: none;
+  border: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 8px;
+}
+.prc-vh:hover {
+  background: var(--ws-hover);
+}
+.prc-verdict .vi {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  font-weight: 700;
+  margin-top: 2px;
+}
+.prc-verdict--bad .vi {
+  background: var(--tf-fail-soft);
+  color: var(--ws-fail);
+}
+.prc-verdict--ok .vi {
+  background: var(--tf-done-soft);
+  color: var(--ws-done);
+}
+.prc-verdict .vt {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.prc-verdict .vt b {
+  color: var(--ws-ink);
+  font-weight: 600;
+}
+.prc-verdict .vt small {
+  display: block;
+  color: var(--ws-muted);
+  font-size: 12px;
+}
+.prc-verdict .who {
+  font-size: 11px;
+  color: var(--ws-faint);
+  white-space: nowrap;
+}
+.prc-reason {
+  margin: 0 10px 8px 34px;
+  padding: 8px 10px;
+  background: var(--ws-side);
+  border: 1px solid var(--ws-line);
+  border-radius: 6px;
+  font: 11.5px / 1.45 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 220px;
+  overflow: auto;
+}
+.prc-wait-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--ws-run-soft);
+  min-width: 0;
+}
+.prc-wait-line--wait {
+  background: var(--ws-wait-soft);
+}
+.prc-wait-line .wt {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.prc-wait-line .spin,
+.prc-spin {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--ws-run) 30%, transparent);
+  border-top-color: var(--ws-run);
+  animation: ck-spin 0.9s linear infinite;
+  flex: none;
+  display: inline-block;
+}
+.prc-wait-line--wait .spin {
+  border-color: color-mix(in srgb, var(--ws-wait) 30%, transparent);
+  border-top-color: var(--ws-wait);
+}
+.prc-wait-line .free {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--ws-muted);
+  white-space: nowrap;
+}
+.prc-ask {
+  border: 1px solid color-mix(in srgb, var(--ws-fail) 60%, transparent);
+  background: var(--tf-fail-soft);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.prc-ask .h {
+  font-weight: 600;
+}
+.prc-ask .do {
+  color: var(--ws-muted);
+}
+.prc-ask .acts {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.prc-ask .acts .ws-btn {
+  text-decoration: none;
 }
 .pf-feed {
   margin-top: 6px;
