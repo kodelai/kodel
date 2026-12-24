@@ -30,8 +30,10 @@ import { PROJECT_ID_PATTERN } from "@kodel-ai/pipeline-core/node";
 import type { PluginPart, TrustVia } from "@kodel-ai/pipeline-core/plugins";
 import type { CatalogIndex } from "@kodel-ai/pipeline-core/registry";
 import { z } from "zod/v3";
+import type { SidecarState } from "../sidecar-setup";
 import type { AdminResult } from "./admin";
 import type { Caller } from "./plugins";
+import { type SidecarJobView, sidecarJobs, type sidecarStartBody } from "./sidecar-jobs";
 
 const hash = z.string().regex(/^[0-9a-f]{64}$/);
 const shownBody = z.object({ tree: hash, manifest: hash, config: hash }).strict();
@@ -137,6 +139,15 @@ export interface NodeInstalled {
     caller: Caller,
   ): Promise<AdminResult<{ plugin: InstalledView }>>;
   remove(id: string, caller: Caller): Promise<AdminResult<{ removed: true }>>;
+  /** What the install of its sidecar does here, whether the node has it, and the install the window started. */
+  sidecar(id: string): Promise<AdminResult<{ sidecar: SidecarState; job?: SidecarJobView }>>;
+  /** The window's Download: the plan as shown, sent back; it runs in the background. */
+  sidecarStart(
+    id: string,
+    body: z.infer<typeof sidecarStartBody>,
+    caller: Caller,
+  ): Promise<AdminResult<{ job: SidecarJobView }>>;
+  sidecarCancel(id: string): Promise<AdminResult<{ cancelled: boolean }>>;
   /** Install a plugin of the catalog, trusted and turned on in the projects ticked. */
   fromCatalog(
     id: string,
@@ -157,12 +168,15 @@ export interface NodeInstalledOptions {
   kodel?: string;
   /** The node's copy of the plugin catalog; absent where the node keeps none. */
   catalog?: () => Promise<CatalogIndex | undefined>;
+  /** The journal of the node: the end of an install the window started (its start is the route's line). */
+  audit?: (line: string) => void;
 }
 
 const STATUS: Partial<Record<string, number>> = {
   PLUGIN_NOT_FOUND: 404,
   PLUGIN_INVALID: 422,
   PLUGIN_UNTRUSTED: 409,
+  PLUGIN_UNSUPPORTED: 404,
   CONFIG_INVALID: 422,
   INVALID_ARGUMENTS: 400,
   UNSUPPORTED_FORMAT: 422,
@@ -233,6 +247,7 @@ const viaOf = (caller: Caller): TrustVia =>
 
 export function nodeInstalled(o: NodeInstalledOptions): NodeInstalled {
   const now = () => o.now?.() ?? new Date();
+  const jobs = sidecarJobs({ base: o.base, env: o.env, ...(o.audit ? { audit: o.audit } : {}) });
   const unknownProject = {
     ok: false as const,
     status: 404,
@@ -443,5 +458,21 @@ export function nodeInstalled(o: NodeInstalledOptions): NodeInstalled {
         },
         true,
       ),
+    sidecar: (id) => guarded(async () => ({ ok: true as const, ...(await jobs.view(id)) })),
+    sidecarStart: (id, body, caller) =>
+      guarded<{ job: SidecarJobView }>(async () => {
+        const by = caller.device === "local" ? "local" : `device ${caller.device}`;
+        const r = await jobs.start(id, body.plan, by);
+        if (!r.ok) {
+          return {
+            ok: false as const,
+            status: 409,
+            code: "install_running",
+            message: `The install of plugin ${id} runs already.`,
+          };
+        }
+        return { ok: true as const, job: r.job };
+      }),
+    sidecarCancel: (id) => guarded(async () => ({ ok: true as const, cancelled: jobs.cancel(id) })),
   };
 }

@@ -117,6 +117,14 @@ const holderInputSchema = z.object({
         })
         .strict()
         .optional(),
+      /** Where the files the agent's tools show the person are kept (`SessionSdk.agent_files`). */
+      agent_files: z
+        .object({
+          root: z.string().startsWith("/"),
+          wid: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/),
+        })
+        .strict()
+        .optional(),
     })
     .strict()
     .optional(),

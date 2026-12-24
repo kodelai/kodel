@@ -81,6 +81,11 @@ export interface PluginManifest {
    */
   warnings?: string[];
   options?: ObjectSchema;
+  /**
+   * What a pipeline sets for the plugin on its steps (`defaults.plugins.<id>`, a step's `plugins.<id>`), checked against
+   * this schema when the pipeline is read with the plugin, and given to the plugin as `ctx.step.options`.
+   */
+  step_options?: ObjectSchema;
   tasks?: { capabilities: TaskAdapterCapabilities };
   /** A code host (`CodeHost`): the host names of the remotes it serves (`github.com`). */
   code?: { hosts: string[] };

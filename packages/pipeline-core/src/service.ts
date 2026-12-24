@@ -556,6 +556,12 @@ export interface ServiceOptions {
    * agent to point at the gate's buttons, not to give the person a command.
    */
   decideInWindow?: boolean;
+  /**
+   * Called before a step is handed in, before its checks: what works beside the agent on that step (a plugin's
+   * sidecar) ends it and keeps what it has (a browser's trace). A failure is its own: the step is handed in all the
+   * same.
+   */
+  beforeComplete?: (step: { run_id: string; node_slug: string; attempt: number }) => Promise<void>;
 }
 
 /**
@@ -616,7 +622,10 @@ export class PipelineService {
     this.waitCommand = options.waitCommand;
     this.hostDrives = options.hostDrives === true;
     this.decideInWindow = options.decideInWindow === true;
+    this.beforeComplete = options.beforeComplete;
   }
+
+  private readonly beforeComplete: ServiceOptions["beforeComplete"];
 
   /** What a request for an answer carries when this connection has a wait command of its own. */
   private waitMark(): { waitCommand?: string } {
@@ -1179,6 +1188,27 @@ export class PipelineService {
     return guarded(async () => {
       const run = await this.run(input.run_id);
       this.worked.add(run.runId);
+      // Only for the step an agent works now at this attempt (no question open): a hand-in the engine refuses at once
+      // must not end what works beside the agent on it.
+      if (this.beforeComplete !== undefined) {
+        const state = (await run.state().catch(() => undefined)) as
+          | { active?: { node: string; attempt: number; phase: string; suspended?: boolean }[] }
+          | undefined;
+        const open = state?.active?.some(
+          (v) =>
+            v.node === input.node_slug &&
+            v.attempt === input.attempt &&
+            v.phase === "agent" &&
+            v.suspended !== true,
+        );
+        if (open === true) {
+          await this.beforeComplete({
+            run_id: input.run_id,
+            node_slug: input.node_slug,
+            attempt: input.attempt,
+          }).catch(() => undefined);
+        }
+      }
       const rounds =
         input.recheck === undefined && input.replies === undefined
           ? undefined

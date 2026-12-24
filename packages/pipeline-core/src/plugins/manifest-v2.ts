@@ -72,7 +72,7 @@ export const MANIFEST_V2_LIMITS = {
   title: 60,
   description: 200,
   version: 64,
-  tools: 32,
+  tools: 64,
   toolDescription: 1_000,
   /** `<id>__<tool>`: what an agent sees before its engine's own prefix, the same for every engine. */
   toolFullName: 48,
@@ -238,7 +238,39 @@ export interface PluginSidecarDecl {
     docker?: PluginSidecarImage;
     server?: PluginSidecarImage;
   };
+  /**
+   * Whose it is: `session` (one process per agent session, gone with it; the default) or `workspace` (one process per
+   * workspace, shared by its sessions and runs, started and stopped by `lifetime`).
+   */
+  scope?: "session" | "workspace";
+  /** When a workspace's sidecar starts and stops (`scope: "workspace"`); the node clamps it to its limits. */
+  lifetime?: PluginSidecarLifetime;
 }
+
+/** What keeps a workspace's sidecar running, apart from its idle time. */
+export const SIDECAR_KEEPS = ["session", "watched", "held", "asked"] as const;
+export type SidecarKeep = (typeof SIDECAR_KEEPS)[number];
+
+/** The lifetime of a workspace's sidecar. */
+export interface PluginSidecarLifetime {
+  /** `on_call`: at the first call of one of its tools; a person may also start it from the window. */
+  start: "on_call";
+  /** How long it runs with nothing that keeps it. */
+  idle_stop_s: number;
+  /**
+   * What keeps it: a session that is connected, a window that watches its screen, a person that drives it, an agent's
+   * request that waits for the person.
+   */
+  keep_while: SidecarKeep[];
+}
+
+/** A lifetime's bounds, and what a manifest that names none gets. */
+export const SIDECAR_LIFETIME_LIMITS = { idle_min_s: 60, idle_max_s: 7 * 24 * 3600 } as const;
+export const SIDECAR_LIFETIME_DEFAULT: PluginSidecarLifetime = {
+  start: "on_call",
+  idle_stop_s: 30 * 60,
+  keep_while: ["session", "watched", "held", "asked"],
+};
 
 /** For people and the catalog: changes nothing in how the plugin works. */
 export interface PluginMeta {
@@ -262,6 +294,7 @@ const TOP_KEYS = new Set([
   "description",
   "permissions",
   "options",
+  "step_options",
   "auth",
   "tools",
   "dynamic_tools",
@@ -1223,7 +1256,7 @@ function readSidecar(
     r.issues.push("sidecar must be an object");
     return undefined;
   }
-  strictKeys(r, "sidecar", value, ["entry", "install", "sandbox"]);
+  strictKeys(r, "sidecar", value, ["entry", "install", "sandbox", "scope", "lifetime"]);
   if (permissions?.sidecar !== true) {
     r.issues.push("sidecar runs programs beside the agent: it needs the permission sidecar");
   }
@@ -1265,6 +1298,17 @@ function readSidecar(
       r.issues.push("sidecar.sandbox names no kind of sandbox: the sidecar would run nowhere");
   }
   const out: PluginSidecarDecl = { entry: entry as string, sandbox };
+  if (value.scope !== undefined) {
+    if (value.scope !== "session" && value.scope !== "workspace")
+      r.issues.push('sidecar.scope must be "session" or "workspace"');
+    else out.scope = value.scope;
+  }
+  if (value.lifetime !== undefined) {
+    const life = readLifetime(r, value.lifetime);
+    if (out.scope !== "workspace")
+      r.issues.push('sidecar.lifetime is for a workspace\'s sidecar ("scope": "workspace")');
+    else if (life !== undefined) out.lifetime = life;
+  }
   if (value.install !== undefined) {
     const install = value.install;
     if (!isRecord(install)) {
@@ -1340,6 +1384,44 @@ function readSidecar(
     if (label !== undefined) {
       out.install = { label, command: command as string[], network, outputs };
     }
+  }
+  return out;
+}
+
+function readLifetime(r: Reading, value: unknown): PluginSidecarLifetime | undefined {
+  if (!isRecord(value)) {
+    r.issues.push("sidecar.lifetime must be an object: { start, idle_stop_s, keep_while }");
+    return undefined;
+  }
+  strictKeys(r, "sidecar.lifetime", value, ["start", "idle_stop_s", "keep_while"]);
+  const out: PluginSidecarLifetime = { ...SIDECAR_LIFETIME_DEFAULT };
+  if (value.start !== undefined) {
+    if (value.start !== "on_call") r.issues.push('sidecar.lifetime.start must be "on_call"');
+  }
+  if (value.idle_stop_s !== undefined) {
+    const s = value.idle_stop_s;
+    if (
+      typeof s !== "number" ||
+      !Number.isInteger(s) ||
+      s < SIDECAR_LIFETIME_LIMITS.idle_min_s ||
+      s > SIDECAR_LIFETIME_LIMITS.idle_max_s
+    ) {
+      r.issues.push(
+        `sidecar.lifetime.idle_stop_s must be whole seconds from ${SIDECAR_LIFETIME_LIMITS.idle_min_s} to ${SIDECAR_LIFETIME_LIMITS.idle_max_s}`,
+      );
+    } else out.idle_stop_s = s;
+  }
+  if (value.keep_while !== undefined) {
+    const k = value.keep_while;
+    if (
+      !Array.isArray(k) ||
+      k.some((x) => !(SIDECAR_KEEPS as readonly unknown[]).includes(x)) ||
+      new Set(k).size !== k.length
+    ) {
+      r.issues.push(
+        `sidecar.lifetime.keep_while must list some of ${SIDECAR_KEEPS.join(", ")}, once each`,
+      );
+    } else out.keep_while = k as SidecarKeep[];
   }
   return out;
 }
@@ -1467,6 +1549,9 @@ export function readManifestV2(
   if (title !== undefined) out.title = title;
   if (description !== undefined) out.description = description;
   if (options) out.options = options;
+  // What a pipeline's step may set for the plugin (`plugins: { <id>: … }`): no secret, no scope, only plain values.
+  const stepOptions = schema(r, "step_options", raw.step_options, "schema");
+  if (stepOptions) out.step_options = stepOptions;
   if (raw.permissions !== undefined) {
     // A reference to an option needs the options; with a broken options schema it reads as unknown, which the
     // options' own issues already explain.

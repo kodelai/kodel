@@ -780,6 +780,8 @@ describe("review cli-web: every route's refusals, whatever its parameters say", 
       (r) =>
         r.auth === "device" &&
         !STREAM_ROUTES.has(routeKey(r)) &&
+        // A WebSocket is answered by the server, never by the handler (its name is checked there).
+        !UPGRADE_ROUTES.has(routeKey(r)) &&
         (checked.some((p) => r.path.includes(p)) || r.path.endsWith("/secrets/{name}")),
     );
     expect(routes.length).toBeGreaterThan(30);

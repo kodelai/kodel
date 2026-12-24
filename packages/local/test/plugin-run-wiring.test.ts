@@ -210,13 +210,14 @@ describe("papi6 a plugin's tool on a run's step gets its run", () => {
       },
     });
     const impl = await runs({ id: "r-1", attempt: 1, step: "impl" });
-    expect(impl?.step).toEqual({ slug: "impl", push: true });
+    expect(impl?.step).toMatchObject({ slug: "impl", push: true, plugins: {} });
     // A change is told with the step of its call, for the run's journal.
     await impl?.onAction?.({ plugin: "lint", kind: "write", repo: "app", paths: ["docs/a.md"] });
     expect(told).toEqual([["impl", "write"]]);
-    expect((await runs({ id: "r-1", attempt: 1, step: "plan" }))?.step).toEqual({
+    expect((await runs({ id: "r-1", attempt: 1, step: "plan" }))?.step).toMatchObject({
       slug: "plan",
       push: false,
+      plugins: {},
     });
   });
 

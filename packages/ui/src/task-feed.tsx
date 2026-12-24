@@ -66,6 +66,7 @@ import { PluginHeader, PluginStepFeed } from "./plugin-step-feed";
 const RERUN_POLL_MS = 1500;
 
 import { CheckTitles, checkTitlesOf } from "./check-titles";
+import { ScreenStatus } from "./live-screen";
 import { PipelineChangePin } from "./pipeline-change";
 import { PLAIN_TEXT } from "./prompt";
 import { PromptBox } from "./prompt-box";
@@ -2511,7 +2512,11 @@ export function RunPanel(props: {
             : {})}
         />
       </section>
-      <RunPanelViews views={pv.views} {...(pv.error === undefined ? {} : { error: pv.error })} />
+      <RunPanelViews
+        views={pv.views}
+        {...(pv.error === undefined ? {} : { error: pv.error })}
+        {...(live ? { screen: { project, runId } } : {})}
+      />
       <RunSections project={project} runId={runId} />
       <section class="tf-sec">
         <h3>Changes</h3>
@@ -3016,7 +3021,28 @@ export function TaskFeedScreen(props: {
     </header>
   );
   // Under the header: where the run works (RWSP), a press opens its Workspace window.
-  const where = <WhereLine project={props.project} ws={runWorkspace(runId)} />;
+  const where = (
+    <WhereLine
+      project={props.project}
+      ws={runWorkspace(runId)}
+      aside={
+        live
+          ? (pv.views ?? [])
+              .filter((v) => v.block === "live_screen")
+              .map((v) => (
+                <ScreenStatus
+                  key={v.plugin}
+                  screen={{
+                    where: { project: props.project, run: runId },
+                    plugin: v.plugin,
+                    title: v.title,
+                  }}
+                />
+              ))
+          : null
+      }
+    />
+  );
 
   if (!run) {
     return (

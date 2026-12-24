@@ -137,13 +137,20 @@ for (const inside of [
 {
   const plugins = join(root, "packages/cli/dist/plugins");
   for (const name of readdirSync(plugins)) {
-    const { entry } = JSON.parse(readFileSync(join(plugins, name, "kodel-plugin.json"), "utf8"));
-    if (
-      typeof entry !== "string" ||
-      !entry.endsWith(".js") ||
-      !existsSync(join(plugins, name, entry))
-    ) {
-      fail(`the bundled plugin ${name} must ship a JavaScript entry, not ${JSON.stringify(entry)}`);
+    const manifest = JSON.parse(readFileSync(join(plugins, name, "kodel-plugin.json"), "utf8"));
+    // Its entry and its sidecar's (a plugin that runs only beside the agent has the second alone): JavaScript both.
+    const entries = [manifest.entry, manifest.sidecar?.entry].filter((e) => e !== undefined);
+    if (entries.length === 0) fail(`the bundled plugin ${name} ships no entry`);
+    for (const entry of entries) {
+      if (
+        typeof entry !== "string" ||
+        !entry.endsWith(".js") ||
+        !existsSync(join(plugins, name, entry))
+      ) {
+        fail(
+          `the bundled plugin ${name} must ship a JavaScript entry, not ${JSON.stringify(entry)}`,
+        );
+      }
     }
   }
 }

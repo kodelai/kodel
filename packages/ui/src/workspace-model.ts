@@ -462,7 +462,9 @@ export interface WinRef {
     /** A skill of the project or the node in its form (`docs/skills.md`): `new`, or its ref (`project.x`, `node.x`). */
     | "skill"
     /** A skill an agent proposed (`docs/skills.md`, "Proposals"), by its id: the node's, no project. */
-    | "skill-proposal";
+    | "skill-proposal"
+    /** The live screen of a plugin's sidecar (the browser beside an agent), by `screenWinId`. */
+    | "screen";
   id: string;
   project?: string;
 }

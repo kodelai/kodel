@@ -929,6 +929,302 @@ says who is offered it; `explicit` keeps it out of every implicit grant. A skill
 (`["self.fix-findings"]`). A plugin of skills alone has no `entry` and runs no process. Skills are text, never run: the
 trust of the plugin's code covers them, and its trust summary names them.
 
+### A sidecar
+
+Some tools cannot run in the node: a browser the agent drives must run where the agent's dev server is. A plugin
+declares such tools with `"runs_in": "sidecar"` and the process that runs them in `sidecar` (its `entry`, and in
+`sandbox` what it needs in each sandbox mode); it needs the permission `sidecar`, which the person grants with the rest.
+
+```json
+{
+  "permissions": { "sidecar": true },
+  "tools": [
+    { "name": "shot", "description": "…", "runs_in": "sidecar", "screen": false, "input": { "type": "object", "properties": {} } }
+  ],
+  "sidecar": { "entry": "sidecar.mjs", "sandbox": { "none": {}, "disk": {} } }
+}
+```
+
+```js
+// sidecar.mjs
+export default {
+  setup(host) {
+    host.onStepStart(async (step) => { /* begin clean: step.run, step.step.slug, step.step.attempt */ });
+    host.onStepEnd(async (step) => { /* keep what the step left */ });
+    host.onStop(async () => { /* stop what you started */ });
+    host.tools.handle("shot", async (input, ctx) => ({ at: host.place.workspaceDir }));
+  },
+};
+```
+
+- **One process per agent session.** The worker's MCP server of a session kodel started (a run's agent, a session
+  started from the window) starts it at the first call of one of its tools, in the node's sandbox, in an area of its own
+  for that session, and stops it when the session stops. The area lies in the state base (`sidecars/kodel-plugins/`),
+  which every agent's sandbox closes: what the sidecar keeps (a browser's profile) is never an agent's to read. At the
+  stop the step it serves ends, then `onStop`, each within
+  `limits.stop_s` (10 s), after which its process group is killed. Its cold start has `limits.start_s` (60 s).
+- **It runs programs.** Unlike the plugin's own process it runs without Node's `--permission` (a browser is a program
+  it starts); the sandbox is its fence. In the `none` sandbox there is none: like the agents there, it has the node's
+  rights, so turn a sidecar on only for a plugin you trust as much as an agent. `host.place` says where it works: `agentSession`, `workspaceDir` (the agent's
+  working copy), `tmpDir` (private to it, removed when it ends), `pluginDir`.
+- **One step at a time.** In a run, each call is made on the one step an agent works now. When that is another step,
+  or the same step at a new attempt, the step it served ends (`onStepEnd`) and the new one begins (`onStepStart`)
+  before the call: the plugin starts every step clean. While several steps are open at once (a fork) a call cannot be
+  tied to one, and it is refused with `SIDECAR_IN_OTHER_STEP`. A session with no run has no steps and no hooks of a step.
+- **A step handed in ends first.** When the agent hands its step in (`pipeline_complete_step`), the sidecar serving it
+  ends it (`onStepEnd`, after its calls finish) before the step's checks run, so what it keeps is at the gate. A call on
+  the step after that (the hand-in was refused) begins it again, clean.
+- **Files with the step.** `step.attach({ name, mime, bytes })` in `onStepEnd` (and `ctx.attach` in a tool) keeps a
+  file with the step the call is made on, in the run's attachments (`docs/attachments.md`, "Files a plugin keeps"):
+  text through redaction, an image as it is, a `.zip` for the person only. An image a sidecar's tool answers is kept by
+  kodel itself. A session with no run keeps none.
+- **A process that dies** is started again once in a step (and the step begins again in it); a second death leaves the
+  step without it, the tool answering `CONNECTOR_UNAVAILABLE`, until the next step.
+- **Its install.** What it needs on the machine (a browser) is `sidecar.install`: a script of the plugin (`["node",
+  "install.mjs"]`), the hosts it downloads from, and by platform the files it must leave with their sha256. The person
+  installs it, `kodel plugin sidecar install <id>` (it shows the label, the script and the hosts, and asks), or with
+  Download in the plugin's window (`/v1/node/plugins/installed/{plugin}/sidecar`: the same plan shown first and sent
+  back, checked against what would run now; the node runs it in the background, one at a time, with its last lines
+  and Cancel, which keeps nothing; its start and end go to the node's journal): the script
+  runs in the node's sandbox in a fresh folder with a copy of the plugin, its way out an egress proxy of its own that
+  reaches only the hosts `sidecar.install.network` names and never an internal address (`HTTPS_PROXY`, npm's and
+  Node's own proxy settings point at it; each refusal is a line of its output; as for a sidecar, a program that ignores
+  the proxy is held by the sandbox alone), and a folder a cut-off install left (a node killed mid-download) is removed
+  as the node exits or by the next install; what it left is kept only when every file
+  of this platform has its sha256, in `<state base>/plugins/install/<plugin>/<code>-<platform>`, one per version of the
+  plugin's code. The sidecar's sandbox opens that folder read only (`place.installDir`); no agent's opens it. Until it
+  is installed, a plugin whose tools all run in its sidecar is `unavailable` (with the command in its detail), so a run
+  that needs it does not start.
+- **Unavailable**, with the reason the agent reads, where it cannot run: a server that serves no session kodel started
+  (a manager, the person's own agent), the permission `sidecar` turned off, a sandbox mode the manifest says nothing of,
+  no install for this platform or none made yet.
+- A view never calls a sidecar's tool (`PLUGIN_PERMISSION_DENIED`): it acts where the person may be looking.
+- **Its way out: an egress proxy.** Each process of a sidecar gets an HTTP proxy of its own, run by the worker's server
+  (`place.proxy`): `CONNECT` for https and WebSockets, an absolute URL for http. It lets a connection through only to a
+  host the plugin's option `allowed_hosts` names (names separated by commas, `*.domain` for its subdomains; every public
+  host when empty), and never to an internal address, whatever a name resolves to (a public name that resolves to the
+  node's network or the cloud's metadata is refused). The area's own loopback is the workspace's: reached directly
+  (in docker, the agent container's loopback; the proxy never gives the node's own there). Each refusal is a line of the
+  journal of calls (`tool: network`, the host and port only). A sidecar that does not use the proxy is held by its
+  sandbox alone, as an agent is; the proxy does not yet close the network of the whole area.
+- **In docker** a sidecar runs in a container of its own, from the image its manifest pins by digest
+  (`sidecar.sandbox.docker.image`), in the network of the agent's container (its loopback, its dev server), with the
+  agent's working copy mounted and none of the agent's processes or environment. Its install is the image's
+  (`place.installDir` is `/opt/kodel-sidecar`); `kodel plugin sidecar install <id>` pulls the image. It stops with the
+  session.
+
+A sidecar's libraries come from its install: the host lets a module of the install import what it names, while the
+plugin's own code still imports only its files.
+
+### The screen
+
+A sidecar with the permission `screen` (consent: "Shows a screen in the window and sees your input in it; it does not
+tell the agent whether anyone watches") gets `host.screen`, and its manifest places it in the window with `builtin:
+"live_screen"` in `run_sections`. The window shows it as a browser in a panel of its own, right of the centre: the
+pages as tabs (a new one, closing one: the last stays), back, forward, reload and the address, and a menu (Remember sign-in,
+Full window, Reconnect). Beside a running session or run, at the end of the line that says where it works, a short status
+line says who drives and what the agent does or asks, and a press on it opens the panel; the run's panel has the same line
+while the run goes. A view opened from the centre never takes the browser's panel.
+
+- **Frames only while someone watches.** The window opens a WebSocket of the node
+  (`/runs/<id>/agent/screen/<plugin>`, `/workers/<wid>/screen/<plugin>`, `docs/web.md`), which goes to the session's
+  holder, then to the worker's server, which keeps the screen, then to the sidecar. `screen.on("cast", c)` says what to
+  send (`null`: nobody watches); `screen.frame({ jpeg: host.blob(bytes), w, h })` sends one, and `screen.on("frame.ack")`
+  says the window showed it: a source that waits for it sends no faster than the link carries. Nothing of a frame is
+  written anywhere. A status line watches with the profile `status`: it is told the screen's state and sent no frame, and
+  asks for no cast. A window that watched before the session's server started is told to the server once it starts.
+- **The pages and what the agent does.** `screen.pages(list, active)`, `screen.dialog(...)` and `screen.busy(text)` say
+  what the window shows beside the picture ("Agent: navigate http://…"). The window's text is redacted; a frame cannot be.
+- **One driver.** The person takes the screen (Take control) and gives it back (Give back, one press). Kept in the
+  memory of the session's server only. When they take it, the sidecar is told first (`screen.on("lease", "person")`: stop
+  what records the screen), then the calls of tools that touch the screen (`screen`, true by default) are cancelled and new
+  ones refused with `SCREEN_HELD_BY_PERSON`: the agent goes on with other work. A tool with `screen: false` passes. The
+  person's input (`screen.on("input")`: clicks, the wheel, keys, text as text, an address, a page, back, forward and
+  reload, a new page and closing one) reaches the sidecar only while they drive, and nothing keeps it; `ctx.attach` is
+  refused meanwhile. Without their input for 15 minutes the screen goes back to the agent, and at once when no window of
+  theirs watches it any more (neither its panel nor a status line). The journal of calls keeps who took it and when it went back, with the hosts that were
+  open (no path, no query).
+- **The agent asks for it.** `ctx.screen.handoff({ reason })` in a tool: in a run the step waits for the person as on a
+  question (`pipeline_ask`), the window shows the request on the screen, and giving the screen back answers it with the
+  note; in a session with no run the note is sent to the agent as a message. The tool answers at once: the agent ends its
+  turn. The agent is never told whether anyone watches.
+- The WebSocket's `Origin` is checked as a write's, and only a paired device opens it; the holder's bridge never passes a
+  screen's message between the engine and the server, so an agent cannot speak for a window.
+- **Saved sign-ins.** While they drive, the person may keep the sign-in of the active page for the project (Remember
+  sign-in): kodel asks the sidecar (`screen.on("login.save", { domain })`) for the state of that domain only, at most
+  `limits.login_bytes`, and keeps it in `<state base>/secrets/logins/<project>/<plugin>/<domain>.json` (mode 0600,
+  closed to every agent's sandbox). Each step of the project then begins with them: `step.logins.domains` and
+  `step.logins.get(domain)` in `onStepStart`, and nowhere else. None are kept in the `none` sandbox. `kodel plugin
+  logins ls <plugin>` lists the domains; `kodel plugin logins rm <plugin> <domain>` forgets one (a person's command).
+- **Watch mode.** A sidecar asks `ctx.screen.touch({ url })` before it goes to an address; kodel refuses a host the
+  person marked as watched (the plugin's option `watch_hosts`) with `SCREEN_NEEDS_WATCHER` while nobody watches the
+  screen. It is the one way an agent learns, indirectly, that nobody looks.
+
+Not yet: Kodel Server (unavailable there), the hosts and sign-ins a
+pipeline's step asks for (the person's `allowed_hosts`, and every sign-in kept for the project, stand for every step),
+writing `place.outputDir` in the working copy, the screen of a session in a terminal of its own (`worker: terminal`), and keeping the trace of a step whose run is cancelled (the run keeps no attachment once it has
+ended).
+
+### A workspace's sidecar
+
+A sidecar may belong to the workspace instead of one session (`"scope": "workspace"`): one process for the workspace,
+which every session and run of it shares, and which outlives each of them. The bundled browser is one: what a session
+signed in to, the next finds signed in; a person may start it with no session at all.
+
+```json
+"sidecar": {
+  "entry": "sidecar.ts",
+  "scope": "workspace",
+  "lifetime": { "idle_stop_s": 1800, "keep_while": ["session", "watched", "held", "asked"] },
+  "sandbox": { "none": {}, "disk": {} }
+}
+```
+
+- **Its host.** `kodel sidecar-host`, a process of its own per plugin and workspace, started by the first session
+  that calls one of its tools (or by the person's Start in the window). Its record (`<state base>/run/<uid>/sidecars/
+  <key>.json`, 0600) names its socket and a token; the folder is closed to every sandbox, so only kodel's own processes
+  reach it: a session's server (in its holder, outside the sandbox) and the node. What it says goes to `<key>.log`
+  beside it.
+- **Its lifetime.** It stops when nothing in `keep_while` kept it for `idle_stop_s` (`session`: a session connected;
+  `watched`: a window watches its screen; `held`: the person drives it; `asked`: an agent's request waits for the
+  person). `KODEL_SIDECAR_IDLE_MAX_S` in the node's environment caps `idle_stop_s`. A session that ends leaves it.
+- **Several sessions.** Each call carries its session (`ctx.session`, `kx-<wid>` or `kw-<run>`), and so do the hooks
+  (`step.session`); `host.onSessionEnd(fn)` is told when a session left. The steps of different sessions go on at once.
+- **The screen** is the workspace's: each page names its session (`owner`) or nobody's. The person takes an agent's
+  page over (Take control) and gives it back; a page of nobody's, or none yet, they use at once and let go (Release). A
+  call of a session whose page they hold is refused (`SCREEN_HELD_BY_PERSON`), another session's goes on. A page the
+  person opens is theirs. A session's windows watch it through the session's server; the workspace's (the Browser tile
+  of the Workspace panel, with a dot for whether it runs) watches it through the node, with no session, and starts a
+  stopped one; a start that fails says why (the sidecar not installed, say) and leaves it stopped. The window sends its
+  size (`size`): a page the person uses (one they drive, or nobody's) is laid out at it and fills the panel (a page
+  whose content is wider, up to 1280, is laid out at that width with the panel's proportions and shrunk to fit,
+  measured again at each load); an agent's page keeps its own size (1280×800) and is scaled, so nothing moves under an agent's work.
+- **What it restores.** `host.state.save(bytes)` / `host.state.load()` (inside a hook or a call) keep what it needs
+  after a restart: kodel writes it in the state base's secrets (`secrets/sidecars/…`, 0600, closed to every sandbox), as
+  secret as a sign-in, since it holds cookies. In `none`, where nothing is fenced from the agent, nothing is kept.
+- **One host.** A host holds its key (`<key>.pid`); a second one of the same workspace (a session's first call and the
+  person's Start at once) goes, and one that starts while the last stops waits for it. It runs in its own folder, never
+  the agent's working copy.
+- In the `docker` sandbox a sidecar lives in the network of its agent's container, which is the session's: there a
+  workspace's sidecar stays the session's, as before.
+
+The browser in a workspace (`builtin:browser`):
+
+- One browser and one context for the workspace. Each session's Playwright sees the context through a view of its own
+  pages: it never selects, closes or acts on another's. A page a session opens (and a popup of it) is its own; a page of
+  a session that left, or one the person opened, is nobody's, and a session takes it only with `take_tab`.
+- `state` lists every page with whose it is; after a restart it says so once, with the pages that came back (their
+  addresses and sign-ins; not a form that was being filled in). They come back nobody's: a session takes its own again
+  with `take_tab`.
+- A step that needs a clean browser asks for it: the pipeline's `plugins: { browser: { context: fresh } }` on the step,
+  or the agent's `fresh`. It gets a context of its own, with the project's kept sign-ins only, closed when the step ends.
+- Its trace is cut in parts at every step's start and end; a step keeps the parts of its time (other sessions' actions
+  in that time included). Nothing is traced while the person drives any page (a step's fresh context neither), and
+  after them no snapshot is taken; in every trace the calls that read or set cookies and storage, and the text of what
+  was typed, are blanked.
+
+### Options on a step
+
+A plugin may take options from a pipeline's step (`step_options` in its manifest, an object schema of plain values,
+no secret). The pipeline sets them in `defaults.plugins` (every step) and a step's `plugins` (over them):
+
+```yaml
+defaults:
+  plugins:
+    browser: { context: shared }
+nodes:
+  - slug: login-from-scratch
+    kind: agent
+    tools: ["browser.*"]
+    plugins:
+      browser: { context: fresh }
+```
+
+They are checked against the schema, with its defaults filled in, when the step calls the plugin: a value that does
+not fit refuses the call (`CONFIG_INVALID`, naming `plugins.<id>.<option>`). The plugin reads them as `ctx.stepOptions`
+in a call and `step.step.options` in its hooks. Whether a step may call the plugin at all is its `tools`, not this
+(`tools: ["*", "!browser.*"]` takes the browser away), and an option of a step widens nothing the person set.
+
+### The browser plugin bundled with kodel
+
+`builtin:browser` gives the agents a browser: Playwright MCP on a headless Chromium, in the sidecar, so it reaches the
+dev server of the agent's working copy. A person installs it on the node (`kodel plugin install builtin:browser`, or Install on
+its card in Plugins › Browse, among By Kodel), downloads what it runs (`kodel plugin sidecar install browser`, or Download
+in its window, about 270 MB) and turns its tools on in a project (Tools in the project's Plugins settings). Every
+workspace shows its Browser tile all along: `Not installed` or `Off here` until then: the panel's Install installs it and opens
+its window, Download opens that window, and `Turn on in <project>` turns its tools on in the workspace's project in one
+press (where the project has network settings of its own, the window asks first) and turns it on in a project (`kodel plugin enable browser`, which
+shows that it works beside the agent and starts programs there). Its tools (45; a manifest holds 64 at most):
+
+- the page: `navigate`, `navigate_back`, `snapshot`, `take_screenshot`, `click`, `type`, `press_key`, `hover`,
+  `select_option`, `drag`, `handle_dialog`, `wait_for`, `tabs`, `resize`, `find`, `pdf_save`, `emulate_media` (dark
+  mode, print), `highlight`, `hide_highlight`;
+- the mouse by coordinates (a canvas, a map): `mouse_click_xy`, `mouse_move_xy`, `mouse_drag_xy`, `mouse_down`,
+  `mouse_up`, `mouse_wheel`;
+- checks of a test: `verify_element_visible`, `verify_text_visible`, `verify_list_visible`, `verify_value`,
+  `generate_locator`;
+- logs: `console_messages`, `network_requests`, `network_request` (one request with its headers and body);
+- the network mocked: `route`, `route_list`, `unroute`, `network_state_set` (offline);
+- recordings: `start_video`, `stop_video`; `start_recording`, `stop_recording` (what is done in the page, as Playwright
+  code: the person shows the agent a way through, say);
+- its own: `state`, `handoff`, `take_tab`, `fresh`.
+
+Shown to the person: `take_screenshot`, `pdf_save`, `stop_video`, `console_messages`, `network_requests` and
+`network_request` take `attach: true` ("only when they asked to see it"). The file (a picture, a PDF, the video, the log
+as a text file) goes to the session's chat, where the person opens and saves it (`docs/attachments.md`, "Files in a
+chat"); in a run it is kept with the step. A file goes to kodel in parts, by reference, and 10 MB at most (a longer video
+is refused, with its size); a session's chat keeps 200 shown files and 500 MB at most. Without `attach` a picture, a
+PDF or a video is only named in the answer: no file of the sidecar's folder but a snapshot or a log is ever given to
+the agent as text.
+
+- Each step of a run begins in a new browser context (no cookie or page of the step before); Chromium is driven over a
+  pipe, with no debugging port.
+- Closed: code in the page and in the sidecar (`evaluate`, `run_code_unsafe`), the sign-ins (`cookie_*`,
+  `localstorage_*`, `sessionstorage_*`, `storage_state`, `set_storage_state`), the files of the sidecar's own folder
+  (`file_upload`, `drop`), closing the browser, its config, Playwright's own windows (`annotate`, `resume`) and its own
+  trace (the sidecar keeps one per step); `route` takes no `upstream` or `allow_origin` (the sidecar would fetch a page
+  itself, with the context's cookies) and no `body_file`. No tool takes a file name, and a snapshot comes in the answer,
+  not as a path.
+- A mocked answer (`route` with a body) is for the dev server's pages only (`localhost`, `127.0.0.1`, `[::1]`,
+  `*.localhost`): on another site a page made up by the agent would run in that site's origin, with its cookies and
+  storage. Elsewhere a route may block a request or change its headers. A navigation is checked by watch mode before
+  any route of the agent's sees it.
+- What no answer holds: the values of the headers that sign someone in (`Authorization`, `Cookie`, `Set-Cookie`,
+  `X-Api-Key`, `X-Auth-Token`, `X-CSRF-Token`, ...) in the network log, and of the fields of a body that look like it
+  (`password`, `token`, `secret`, `session`, `auth`, `code`, ...); a request's body at all (what a form sent:
+  `part: "request-body"` is refused); the text typed in a recording (`fill('<typed>')`); and what a password field of
+  the session's pages holds, in its shadow roots too (a snapshot shows a field's value: a password the person typed and
+  gave back unsent would reach the agent), replaced with `[hidden]` in every answer, as typed, URL-encoded and in JSON
+  (a value under 4 characters is not hunted for: it would cut every word).
+- In a workspace's browser a session's `route` handles the requests of its own pages only (another session's go on past
+  it); `network_state_set` and `start_recording` work in a clean browser of a run's step only (both are the whole
+  context's: offline for every session, a recording of every page). A video is never given to the agent, and one that
+  ran while the person drove a page is not shown either (it holds what they typed in plain fields).
+- Only `http`, `https` and `about:blank` pages are opened (never `file:`, `view-source:` or a browser page); the
+  arguments of a call are checked against the manifest, so no key it does not name reaches Playwright.
+- Each step's files (snapshots) are kept in a folder of their own, removed when the step ends.
+- Each step is traced (Playwright's trace: actions, page snapshots, network), and the trace is kept with the step when
+  it is handed in, as `trace-<step>.zip`, for the person (open it with `npx playwright show-trace`). Cookies, the
+  `Authorization` and `Proxy-Authorization` headers and the bodies of requests (forms) are taken out first. Screenshots
+  the agent takes are kept as `browser-<step>.png`.
+- A dialog that stays open while a call waits (an alert in a popup) is accepted after 3 s, so the call does not hang;
+  the window shows it was.
+- Its network is the egress proxy above: set `allowed_hosts` (`kodel plugin options browser`) to keep it to the sites
+  of the task; WebRTC sends no UDP around it, and service workers are blocked. In docker it runs from its image
+  (`plugins/browser/Dockerfile`), which the person builds and publishes and whose digest the manifest pins; until then
+  it is unavailable there.
+- A sign-in the person keeps (Remember sign-in on its screen) is that domain's cookies and the storage of its pages; the
+  next steps begin signed in there. `watch_hosts` names the sites it opens only while you watch (a page an agent's
+  call leads to is checked too).
+- Its screen is the active page, cast over Chromium's screencast. `state` says who uses the browser and its pages;
+  `handoff` asks the person to do something in it (sign in). Both pass while the person drives. While they drive, the
+  step's trace stops for good (a part is kept) and starts again when they give it back, so what they type is in no trace.
+- What its install checks: npm installs exactly the packages of the lock file, each against its integrity; Chromium's
+  executable and the versions of Playwright are checked by their sha256 (`outputs`). Chromium's other files are taken as
+  Playwright downloads them, over https.
+- The tools are generated from the Playwright MCP the lock file pins: `node scripts/gen-browser-tools.mjs <install
+  folder>`, after a change of `plugins/browser/package-lock.json` (and new sha256 in `outputs`).
+
 ## The author's tools
 
 The plugin api (`"api": 1` in the manifest: `permissions`, options with `secret: true`, `ctx` in every handler) comes
@@ -989,6 +1285,9 @@ with these tools of an author.
 | `PLUGIN_RESPONSE_TOO_LARGE` | a body of `fetch` over 10 MB (a response after it is decompressed) |
 | `PLUGIN_TIMEOUT` | a call or a request passed its deadline |
 | `PLUGIN_CANCELLED` | a call was cancelled, or a request names a call that ended |
+| `SIDECAR_IN_OTHER_STEP` | a tool of a sidecar called while several steps of the run are open: it serves one step at a time |
+| `SCREEN_HELD_BY_PERSON` | a tool that touches a sidecar's screen, called while a person drives it; it spends no attempt |
+| `SCREEN_NEEDS_WATCHER` | a watched host opened while nobody looks at the screen |
 | `ENV_AUTH_EXPIRED`, `ENV_NO_ACCESS`, `ENV_UNAVAILABLE`, `ENV_REJECTED`, `ENV_NOT_FOUND`, `ENV_RATE_LIMITED` | thrown by a plugin: the environment of its step needs the person (`details.link`, `details.retry_at`). A check that throws one is not asked again three times: the step waits for the person (`check_finished.env`), the agent's attempt not spent; a rate limit that lifts within the hour is waited out by the engine. A tool of the plugin that owns the step pauses the run (`run_paused` with `reason: environment`): its step is not handed out until the person resumes it, and the agent is told to end its turn. A tool of another plugin and a view's call never pause a run. A plugin never returns a code of the node (`PLUGIN_*`) unless the node gave it that error in the same call: it reaches Kodel as `PLUGIN_FAILED`. |
 | `CODE_AUTH_FAILED` | the code host refused the sign-in, or the node is not signed in |
 | `CODE_RATE_LIMITED` | the code host's rate limit is used up (`details.retry_after_s`) |

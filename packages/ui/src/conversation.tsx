@@ -341,6 +341,13 @@ export function Conversation<V extends ConversationView>(props: {
                 <SentFiles files={l.files} load={ops.attach?.content} scope={`${kind}:${id}`} />
               )}
             </div>
+          ) : l.kind === "shared" ? (
+            <div key={l.key} class="ws-msg ws-msg-agent ws-msg-shared">
+              <span class="ws-msg-from">{l.text}</span>
+              {l.files === undefined ? null : (
+                <SentFiles files={l.files} load={ops.attach?.content} scope={`${kind}:${id}`} />
+              )}
+            </div>
           ) : l.kind === "turn" && l.ok !== false ? null : (
             <div key={l.key} class={`ws-feedline${l.ok === false ? " ws-bad" : ""}`}>
               {l.text}

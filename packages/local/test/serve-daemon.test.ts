@@ -42,6 +42,7 @@ import {
   FileStore,
   LocalPipelineHost,
   openTaskService,
+  pacedServeTasks,
   processIdentity,
   projectHome,
   RELAUNCH_ATTEMPTS,
@@ -3204,6 +3205,28 @@ describe("nbwq the daemon with a Queue (TASK-NBWQ)", () => {
     await w.daemon.cycle();
     expect((await w.task(b)).runs).toHaveLength(1);
     expect((await w.task(a)).runs).toHaveLength(0);
+  });
+
+  test("t44_a_task_put_in_the_queue_is_not_taken_out_by_a_kept_list", async () => {
+    await project({
+      serve: ["serve:", "  max_workers: 2", "  max_runs: 2", "  start:", "    - pipeline: gated"],
+    });
+    const service = await openTasks();
+    // A remote tracker read once for the whole test: only a drop reads it again.
+    const paced = pacedServeTasks(serveTasksOf(service), { now: () => 0, remote: () => true });
+    const queue = memoryQueue({ enabled: false });
+    const w = await world({ deps: { queue, tasks: paced.tasks, dropTasks: paced.drop } });
+    await w.make("Task A");
+    await w.daemon.cycle();
+    // Made in the tracker itself, after the cycle kept its list; a person puts it in the Queue.
+    const b = await w.make("Task B");
+    queue.set(applyQueueOp(queue.record(), "add", [b], { by: "person", at: t }));
+    tick();
+    await w.daemon.cycle();
+    expect(queue.record().entries.map((e) => e.key)).toEqual([b]);
+    tick();
+    await w.daemon.cycle();
+    expect((await w.task(b)).runs).toHaveLength(1);
   });
 
   test("t44_f25_the_queue_view_names_the_kind_of_each_hold_beside_its_words", async () => {

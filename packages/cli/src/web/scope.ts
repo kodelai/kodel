@@ -153,6 +153,9 @@ export const SCOPE = [
   { method: "POST", path: "/v1/node/plugins/installed/{plugin}/untrust", auth: "device" },
   { method: "POST", path: "/v1/node/plugins/installed/{plugin}/permissions", auth: "device" },
   { method: "POST", path: "/v1/node/plugins/installed/{plugin}/options", auth: "device" },
+  { method: "GET", path: "/v1/node/plugins/installed/{plugin}/sidecar", auth: "device" },
+  { method: "POST", path: "/v1/node/plugins/installed/{plugin}/sidecar", auth: "device" },
+  { method: "POST", path: "/v1/node/plugins/installed/{plugin}/sidecar/cancel", auth: "device" },
   { method: "POST", path: "/v1/node/plugins/installed/{plugin}/update", auth: "device" },
   // biome-ignore format: one route a line, as the desktop's route table reads them (routes.rs)
   { method: "POST", path: "/v1/node/plugins/installed/{plugin}/projects/{project}", auth: "device" },
@@ -254,6 +257,8 @@ export const SCOPE = [
   { method: "POST", path: `${R}/task`, auth: "device" },
   { method: "GET", path: `${R}/agent`, auth: "device" },
   { method: "GET", path: `${R}/agent/events`, auth: "device" },
+  // The live screen of a plugin's sidecar beside the agent (`docs/plugins.md`, "The screen"): a WebSocket.
+  { method: "GET", path: `${R}/agent/screen/{plugin}`, auth: "device" },
   { method: "POST", path: `${R}/agent/stop`, auth: "device" },
   { method: "POST", path: `${R}/agent/restart`, auth: "device" },
   { method: "POST", path: `${R}/agent/interrupt`, auth: "device" },
@@ -292,10 +297,15 @@ export const SCOPE = [
   { method: "GET", path: `${P}/workspaces/{ws}/changes`, auth: "device" },
   { method: "GET", path: `${P}/workspaces/{ws}/log`, auth: "device" },
   { method: "GET", path: `${P}/workspaces/{ws}/commits/{sha}`, auth: "device" },
+  // The browser a workspace's sessions share (`sidecar.scope: "workspace"`): seen and started with no session.
+  { method: "GET", path: `${P}/workspaces/{ws}/screens`, auth: "device" },
+  { method: "POST", path: `${P}/workspaces/{ws}/screens/{plugin}/start`, auth: "device" },
+  { method: "GET", path: `${P}/workspaces/{ws}/screen/{plugin}`, auth: "device" },
   { method: "GET", path: `${P}/workers`, auth: "device" },
   { method: "POST", path: `${P}/workers`, auth: "device" },
   { method: "GET", path: W, auth: "device" },
   { method: "GET", path: `${W}/events`, auth: "device" },
+  { method: "GET", path: `${W}/screen/{plugin}`, auth: "device" },
   { method: "POST", path: `${W}/send`, auth: "device" },
   { method: "GET", path: `${W}/attachments`, auth: "device" },
   { method: "POST", path: `${W}/attachments`, auth: "device" },
@@ -385,6 +395,15 @@ export const STREAM_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
 export const UPGRADE_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/managers/{manager}/voice",
   "GET /v1/voice",
+  "GET /v1/projects/{id}/runs/{run}/agent/screen/{plugin}",
+  "GET /v1/projects/{id}/workers/{wid}/screen/{plugin}",
+  "GET /v1/projects/{id}/workspaces/{ws}/screen/{plugin}",
+]);
+/** The WebSockets of a plugin's screen (`server.ts`, `screenUpgrade`): the rest of `UPGRADE_ROUTES` is the voice's. */
+export const SCREEN_UPGRADES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  "GET /v1/projects/{id}/runs/{run}/agent/screen/{plugin}",
+  "GET /v1/projects/{id}/workers/{wid}/screen/{plugin}",
+  "GET /v1/projects/{id}/workspaces/{ws}/screen/{plugin}",
 ]);
 /** The routes of the voice: answered by the node's voice (`voice/node-voice.ts`, `voice/talks.ts`). */
 export const VOICE_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
@@ -496,6 +515,9 @@ export const INSTALLED_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "POST /v1/node/plugins/installed/{plugin}/permissions",
   "POST /v1/node/plugins/installed/{plugin}/options",
   "POST /v1/node/plugins/installed/{plugin}/update",
+  "GET /v1/node/plugins/installed/{plugin}/sidecar",
+  "POST /v1/node/plugins/installed/{plugin}/sidecar",
+  "POST /v1/node/plugins/installed/{plugin}/sidecar/cancel",
   "POST /v1/node/plugins/installed/{plugin}/projects/{project}",
   "DELETE /v1/node/plugins/installed/{plugin}/projects/{project}",
   "POST /v1/node/catalog/{plugin}/install",

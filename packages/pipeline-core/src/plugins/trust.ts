@@ -28,7 +28,7 @@ export type PluginFrom =
 export const PLUGIN_VERSION_REF = /^plugin:([a-z][a-z0-9-]{1,30})@v([1-9][0-9]{0,5})$/;
 
 /** The plugins that ship inside kodel, by the name `builtin:<name>` gives. */
-export const BUILTIN_PLUGINS = ["github"] as const;
+export const BUILTIN_PLUGINS = ["github", "browser"] as const;
 
 /**
  * Parse the `from` of a source entry: `builtin:<name>`, `plugin:<id>@v<N>`, `git:<url>[//<subdir>]#<commit>`, or a folder path (absolute,

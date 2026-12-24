@@ -14,12 +14,12 @@ import {
   STATUS_CODES,
 } from "node:http";
 import type { Socket } from "node:net";
-import { redactText } from "@kodel-ai/pipeline-core";
+import { parseScreenIn, redactText } from "@kodel-ai/pipeline-core";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ManagerService } from "../manager-service";
 import type { VoiceQuestion } from "../voice/relay";
 import { clientAddress } from "./address";
-import { type AgentStream, parseCursor } from "./agent";
+import { type AgentStream, parseCursor, redactDeep } from "./agent";
 import { type ForwardProxy, forwardIdOfHost } from "./forwards";
 import {
   API_VERSION,
@@ -35,6 +35,8 @@ import type { NodeWebSource } from "./node-web";
 import {
   isMcpRoute,
   matchRoute,
+  type RouteKey,
+  SCREEN_UPGRADES,
   STREAM_ROUTES,
   TUNNEL_ROUTES,
   UPGRADE_ROUTES,
@@ -226,6 +228,11 @@ export function startWebServer(options: WebServerOptions): WebServer {
   >();
   /** The voices of manager conversations that are open, with what opened them: a stop or a revoke ends them. */
   const voices = new Map<WsConnection, { headers: WebRequest["headers"]; local: boolean }>();
+  /** The screens of plugins' sidecars that are open, with their project: a stop, a revoke or a project's end ends them. */
+  const screens = new Map<
+    WsConnection,
+    { headers: WebRequest["headers"]; local: boolean; project: string }
+  >();
   /**
    * The last list of runs each project's pages were sent: what is compared (`runsChangeKey`) and the text as sent. How
    * long a quiet agent has been quiet is not a change: it grows at every tick and would send the list every 2 s.
@@ -400,7 +407,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
         .catch(() => undefined)
         .then((still) => (still ? res.write(": ping\n\n") : endAgent(res)));
     }
-    for (const [ws, open] of [...voices]) {
+    for (const [ws, open] of [...voices, ...screens]) {
       // The same for a talk: a revoked device neither hears the voice nor reads through its tools any more.
       void handler
         .authenticate(open.headers, open.local)
@@ -927,9 +934,94 @@ export function startWebServer(options: WebServerOptions): WebServer {
       ...(recorder === undefined ? {} : { recorder }),
     });
   };
+  /** A window with this much unread skips the screen's frames. */
+  const SCREEN_LAG_BYTES = 2 * 1024 * 1024;
+  /**
+   * The live screen of a plugin's sidecar beside an agent (`docs/plugins.md`, "The screen"): a WebSocket relayed to the
+   * session's holder. What the window sends is checked before it goes; what comes back is redacted but for a frame's
+   * picture, which cannot be.
+   */
+  const screenUpgrade = async (
+    req: IncomingMessage,
+    socket: Socket,
+    head: Buffer,
+    local: boolean,
+    key: RouteKey,
+  ) => {
+    const url = new URL(req.url ?? "/", "http://local");
+    const say = (status: number, code: string, message: string) =>
+      refuseUpgrade(socket, status, JSON.stringify({ ok: false, code, message }));
+    const wsKey = websocketKey(req);
+    if (wsKey === undefined) {
+      say(426, "upgrade_required", "This path is served as a WebSocket.");
+      return;
+    }
+    const passed = await handler.gate(requestOf(req, url, local));
+    if (socket.destroyed) return;
+    if (!passed.ok) {
+      refuseUpgrade(socket, passed.response.status, String(passed.response.body));
+      return;
+    }
+    const { project, params } = passed;
+    if (!project) {
+      say(404, "unknown_project", "No project is served under this id.");
+      return;
+    }
+    const plugin = params.plugin ?? "";
+    if (!/^[a-z][a-z0-9-]{0,63}$/.test(plugin)) {
+      say(404, "not_found", "No such plugin.");
+      return;
+    }
+    const link = key.includes("/workspaces/")
+      ? await project.api.workspaceScreens?.link(params.ws ?? "", plugin).catch(() => undefined)
+      : key.includes("/workers/")
+        ? await project.api.workers?.screen(params.wid ?? "", plugin).catch(() => undefined)
+        : await project.api.agentScreen?.(params.run ?? "", plugin).catch(() => undefined);
+    if (link === undefined) {
+      say(404, "no_screen", "This agent's session is not running, so it has no screen.");
+      return;
+    }
+    if (socket.destroyed || closing) {
+      link.close();
+      socket.destroy();
+      return;
+    }
+    const ws = acceptWebSocket(socket, wsKey, head);
+    const request = requestOf(req, url, local);
+    screens.set(ws, { headers: request.headers, local, project: project.id });
+    const { redact } = project;
+    link.onMessage((msg) => {
+      if (!ws.open) return;
+      // A window that does not read skips frames rather than fill the node's memory: the next shows the screen as it is.
+      if (msg.t === "frame" && (ws.buffered ?? 0) > SCREEN_LAG_BYTES) return;
+      const out = msg.t === "frame" ? msg : (redactDeep(msg, redact) as typeof msg);
+      ws.sendText(JSON.stringify(out));
+    });
+    link.onEnd(() => ws.close(1000, "the session ended"));
+    ws.onMessage((message) => {
+      if (message.kind !== "text") return;
+      let raw: unknown;
+      try {
+        raw = JSON.parse(message.text);
+      } catch {
+        return;
+      }
+      const msg = parseScreenIn(raw);
+      if (msg !== undefined) link.send(msg);
+    });
+    ws.onClose(() => {
+      screens.delete(ws);
+      link.close();
+    });
+  };
   const upgradeOf = (local: boolean) => (req: IncomingMessage, socket: Socket, head: Buffer) => {
     if (closing) {
       socket.destroy();
+      return;
+    }
+    const match = matchRoute("GET", new URL(req.url ?? "/", "http://local").pathname);
+    if (match.found && SCREEN_UPGRADES.has(match.key)) {
+      void screenUpgrade(req, socket, head, local, match.key).catch(() => socket.destroy());
       return;
     }
     void voiceUpgrade(req, socket, head, local).catch(() => socket.destroy());
@@ -1064,6 +1156,9 @@ export function startWebServer(options: WebServerOptions): WebServer {
     last.delete(id);
     lastWorkers.delete(id);
     for (const [res, open] of [...agentStreams]) if (open.project === id) endAgent(res);
+    for (const [ws, open] of [...screens]) {
+      if (open.project === id) ws.close(1001, "the project is no longer served");
+    }
     // The node's MCP sessions stay: a project gone from the registry is refused at their next call.
     void drainMs;
   };
@@ -1088,7 +1183,8 @@ export function startWebServer(options: WebServerOptions): WebServer {
       const localClosed = new Promise<void>((resolve) => localServer.close(() => resolve()));
       for (const res of streams.keys()) res.end();
       streams.clear();
-      for (const ws of [...voices.keys()]) ws.close(1001, "the node is stopping");
+      for (const ws of [...voices.keys(), ...screens.keys()])
+        ws.close(1001, "the node is stopping");
       for (const res of [...agentStreams.keys()]) endAgent(res);
       const until = Date.now() + drainMs;
       const drained = (async () => {

@@ -11,6 +11,7 @@ import { shownKey } from "@kodel-ai/pipeline-core/registry";
 import {
   appearsIn,
   authorOf,
+  BUILTIN_BROWSER_CARD,
   BUILTIN_GITHUB_CARD,
   browseList,
   canLines,
@@ -217,6 +218,9 @@ describe("y5r7 browse", () => {
       disabled: "Open a project first",
     });
     expect(cardAction(BUILTIN_GITHUB_CARD, { ...ctx, installed: {} }).kind).toBe("installed");
+    // The browser is installed on the node from its card, with no project open and offline alike.
+    expect(cardAction(BUILTIN_BROWSER_CARD, ctx)).toEqual({ kind: "install", text: "Install" });
+    expect(cardAction(BUILTIN_BROWSER_CARD, { ...ctx, installed: {} }).kind).toBe("installed");
   });
 
   test("y5r7_needs_newer_kodel_by_compare", () => {
@@ -272,8 +276,8 @@ describe("y5r7 browse", () => {
     ];
     const all = browseList(cards, { query: "", group: "all" });
     expect(all.grouped).toBe(true);
-    // GitHub comes first among By Kodel, the rest by title.
-    expect(all.kodel.map((c) => c.id)).toEqual(["github", "jira", "sentry"]);
+    // What comes with Kodel first among By Kodel (GitHub, then the browser), the rest by title.
+    expect(all.kodel.map((c) => c.id)).toEqual(["github", "browser", "jira", "sentry"]);
     expect(all.community.map((c) => c.id)).toEqual(["semgrep"]);
     expect(browseList(cards, { query: "", group: "community" }).all.map((c) => c.id)).toEqual([
       "semgrep",

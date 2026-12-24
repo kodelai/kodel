@@ -242,6 +242,11 @@ export interface SessionSdk {
    * reads the folder itself during the session takes only what the record names.
    */
   skills?: { dir: string; personal: boolean; record?: string };
+  /**
+   * Where the files the agent's tools show the person are kept (`files.shared`): the node's store of chat files
+   * (`<state base>/chat-files`) and the session's id there. Absent: a session with no chat (a run's) shows none.
+   */
+  agent_files?: { root: string; wid: string };
 }
 
 /** The sandbox a session's engine runs in (TASK-M4CA). An input of the holder, never stored. */
@@ -278,6 +283,7 @@ const sdkProblem = (sdk: unknown): string | undefined => {
     idle_stop_ms,
     mcp,
     skills,
+    agent_files,
     ...rest
   } = sdk as Record<string, unknown>;
   const unknown = Object.keys(rest)[0];
@@ -336,6 +342,21 @@ const sdkProblem = (sdk: unknown): string | undefined => {
       return "sdk.skills.record is not a file";
     }
     if (Object.keys(more).length > 0) return `sdk.skills.${Object.keys(more)[0]} is not known`;
+  }
+  if (agent_files !== undefined) {
+    const { root, wid, ...more } = (
+      typeof agent_files === "object" && agent_files !== null ? agent_files : {}
+    ) as Record<string, unknown>;
+    if (
+      typeof root !== "string" ||
+      !root.startsWith("/") ||
+      typeof wid !== "string" ||
+      !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(wid) ||
+      wid.includes("..") ||
+      Object.keys(more).length > 0
+    ) {
+      return "sdk.agent_files is not valid";
+    }
   }
   if (mcp !== undefined) {
     const { argv, env } = (typeof mcp === "object" && mcp !== null ? mcp : {}) as {
@@ -821,6 +842,11 @@ export interface SessionAdapter {
    * session's holder; `NOT_ATTACHABLE` when the session does not run, has no terminal or cannot be reached.
    */
   attach?(id: string): Promise<AttachStream>;
+  /**
+   * Only with `capabilities().sdk`, for an sdk session that runs: the byte stream of its holder's socket, for a client
+   * that speaks the sdk frames itself (the screen of a plugin's sidecar, `screen.ts`). It says its own hello.
+   */
+  sdkStream?(id: string): Promise<AttachStream>;
   /** Whether `attach` would connect now, with the reason when not. Never throws for a session that exists. */
   attachable?(id: string): Promise<Attachable>;
   /** Only with `capabilities().sdk`, for an sdk session: ends the turn that runs (nothing when none does). */

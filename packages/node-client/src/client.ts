@@ -131,6 +131,9 @@ import type {
   SettingsApplied,
   SettingsChangeBody,
   SetupTryView,
+  SidecarJobView,
+  SidecarPlanView,
+  SidecarSetupView,
   SkillEditView,
   SkillProposalView,
   SkillSaveBody,
@@ -1205,6 +1208,22 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ plugin: InstalledPluginView }>("POST", `${installedApi(id)}/options`, {
         options,
       }).then((r) => r.plugin),
+    /** What the install of the plugin's sidecar does here (a browser), whether the node has it, and its Download. */
+    sidecarSetup: (id: string) =>
+      call<{ sidecar: SidecarSetupView; job?: SidecarJobView }>(
+        "GET",
+        `${installedApi(id)}/sidecar`,
+      ),
+    /** Download: the plan as it was shown, confirmed by the person; it runs in the background on the node. */
+    startSidecarSetup: (id: string, plan: SidecarPlanView) =>
+      call<{ job: SidecarJobView }>("POST", `${installedApi(id)}/sidecar`, {
+        plan,
+        confirmed: true,
+      }).then((r) => r.job),
+    cancelSidecarSetup: (id: string) =>
+      call<{ cancelled: boolean }>("POST", `${installedApi(id)}/sidecar/cancel`, {}).then(
+        (r) => r.cancelled,
+      ),
     untrustInstalled: (id: string) =>
       call<{ plugin: InstalledPluginView }>("POST", `${installedApi(id)}/untrust`, {}).then(
         (r) => r.plugin,
@@ -1929,6 +1948,26 @@ export function createNodeClient(options: NodeClientOptions) {
         })}`,
         {},
       ).then((r) => r.removed),
+    /** The browser (and any screen) a workspace's sessions share: whether each runs now. */
+    workspaceScreens: (ws: string, project?: string) =>
+      call<{
+        screens: {
+          plugin: string;
+          title: string;
+          running: boolean;
+          missing?: string;
+          need?: "install" | "turn_on" | "download" | "settings";
+        }[];
+      }>("GET", `${projectApi(project)}/workspaces/${encodeURIComponent(ws)}/screens`).then(
+        (r) => r.screens,
+      ),
+    /** Starts a workspace's browser for the person, with no session. */
+    startWorkspaceScreen: (ws: string, plugin: string, project?: string) =>
+      call<{ ok: true }>(
+        "POST",
+        `${projectApi(project)}/workspaces/${encodeURIComponent(ws)}/screens/${encodeURIComponent(plugin)}/start`,
+        {},
+      ).then(() => undefined),
     workspace: (ws: string, project?: string) =>
       call<{ workspace: WorkspacePlace }>(
         "GET",

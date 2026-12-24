@@ -9,7 +9,7 @@
  * - It runs in a plugin process (`kodel-plugin-host`) under Node's `--permission`: it reads its verified copy and
  *   writes its own storage folder; its secrets are options, which the node keeps (`auth-service.ts`).
  */
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,16 +40,25 @@ import {
   parseFrom,
   pluginSourceKey,
   processEntry,
+  SIDECAR_LIMITS,
   validateOptions,
 } from "@kodel-ai/pipeline-core/plugins";
 import { runtimeAuthFor } from "../plugins/auth-service";
 import { bundledPluginsDir } from "../plugins/bundled";
 import { preparedVersion } from "../plugins/dev";
 import { type DynamicKey, type DynamicToolsKeeper, dynamicTools } from "../plugins/dynamic-tools";
+import {
+  egressAllows,
+  egressRulesOf,
+  journalEgress,
+  startEgressProxy,
+  watchRulesOf,
+} from "../plugins/egress-proxy";
 import { defaultPluginHost } from "../plugins/host-script";
 import { linkPolicyOf, noticeEvent } from "../plugins/notices";
 import { fingerprintOf, PluginProcessPool } from "../plugins/pool";
 import {
+  type CallBinding,
   type CallRun,
   PluginCallError,
   type PluginNotice,
@@ -59,6 +68,20 @@ import {
 import { runInfoOf } from "../plugins/run-access";
 import type { PluginRunContext, PluginRunResolver } from "../plugins/run-context";
 import { RunBindings, runHostMethods, runWireOf } from "../plugins/run-host";
+import { type Screen, screenHub } from "../plugins/screen-hub";
+import { Sidecar, type SidecarLike, type SidecarSession, sidecarOf } from "../plugins/sidecar";
+import {
+  SIDECAR_IMAGE_INSTALL,
+  sidecarImageProblem,
+  sidecarInstallDir,
+  sidecarInstallProblem,
+} from "../plugins/sidecar-install";
+import {
+  readSidecarLogins,
+  readSidecarState,
+  saveSidecarLogin,
+  saveSidecarState,
+} from "../plugins/sidecar-logins";
 import { envOf, toolNamesOf } from "../plugins/step-runner";
 import { PluginStore } from "../plugins/store";
 import { copyTree, hashTree, type InspectedPlugin, inspectPlugin } from "../plugins/tree";
@@ -68,6 +91,11 @@ import {
   type ViewCallAnswer,
   ViewsLimiter,
 } from "../plugins/views-lane";
+import {
+  connectSidecarHostScreen,
+  sidecarHostKey,
+  WorkspaceSidecarClient,
+} from "../plugins/workspace-host";
 import { realPath } from "../real-path";
 import { noneSandbox } from "../sandbox";
 import type { McpConnection } from "./client";
@@ -190,10 +218,17 @@ export interface PluginConnectInput {
   violations?: ReadOnlyViolations;
   /** The views lane's limits, shared by the node's connections; the module's own by default. */
   limiter?: ViewsLimiter;
+  /**
+   * The agent's session this connection serves, where its sidecar runs (`runs_in: "sidecar"`). Absent: the server
+   * serves no session kodel started (a manager, the person's own agent), and a sidecar's tool is unavailable.
+   */
+  sidecar?: SidecarSession;
 }
 
 /** A connection that serves the pages of a plugin: its `read_only` tools, called as a view. */
 export interface PluginViewsConnection extends McpConnection {
+  /** The host of a workspace's sidecar: the sidecar it runs for the workspace's sessions. */
+  workspaceSidecar(): Promise<Sidecar>;
   callView(
     tool: string,
     args: Record<string, unknown>,
@@ -215,6 +250,39 @@ export const pluginPool = new PluginProcessPool();
 
 /** The runs the calls of `pluginPool`'s processes are made for: a `host.run.*` method finds its call's run here. */
 export const pluginRunBindings = new RunBindings();
+
+/**
+ * What a step sets for a plugin (its `plugins.<id>`), checked against the plugin's `step_options` with their defaults;
+ * a value that does not fit refuses the call, naming the step's field.
+ */
+export function stepOptionsOf(
+  id: string,
+  manifest: PluginManifest,
+  plugins: Record<string, Record<string, unknown>> | undefined,
+): Record<string, unknown> {
+  const given = plugins?.[id];
+  if (manifest.step_options === undefined) {
+    if (given !== undefined && Object.keys(given).length > 0) {
+      throw new KodelError(
+        "CONFIG_INVALID",
+        `the step sets plugins.${id}, but plugin "${id}" takes no options on a step`,
+        undefined,
+        { plugin: id },
+      );
+    }
+    return {};
+  }
+  const checked = validateOptions(manifest.step_options, given ?? {});
+  if (!checked.ok) {
+    throw new KodelError(
+      "CONFIG_INVALID",
+      `the step's plugins.${id} does not fit the plugin: ${checked.issues.map((i) => i.replace(/^options\./, `plugins.${id}.`)).join("; ")}`,
+      undefined,
+      { plugin: id },
+    );
+  }
+  return checked.options;
+}
 
 /** A tool's answer for a failure the plugin answered: its code and message, as the agent reads them. */
 const callFailure = (error: PluginCallError | KodelError) => ({
@@ -266,7 +334,7 @@ export async function connectToolsPlugin(input: PluginConnectInput): Promise<Mcp
       Math.min((tool.timeout_s ?? 60) * 1000, PLUGIN_RUNTIME_LIMITS.toolMaxMs),
     ]),
   );
-  return connectProcess(input, manifest, root, checked.options, timeouts);
+  return connectProcess(input, manifest, root, checked.options, timeouts, inspected.tree.hash);
 }
 
 /**
@@ -279,6 +347,8 @@ async function connectProcess(
   root: string,
   options: Record<string, unknown>,
   timeouts: Map<string, number>,
+  /** The hash of the plugin's code: its sidecar's install is of it. */
+  code?: string,
 ): Promise<PluginViewsConnection> {
   // No project id starts with "@": a connection that names no project never shares a project's process.
   const project = input.project ?? "@manager";
@@ -297,7 +367,34 @@ async function connectProcess(
   const pool = input.pool ?? pluginPool;
   const keeper = input.dynamic ?? dynamicTools;
   const dynamic = manifest.dynamic_tools === true;
-  const fixed = (manifest.tools ?? []).map((tool) => tool.name);
+  // The tools that run beside the agent are the sidecar's: the plugin's own process neither serves nor knows them.
+  // A workspace's screen: this session's windows watch it through the workspace's host, whether or not a call of
+  // this session started it.
+  const relayScreen =
+    manifest.sidecar?.scope === "workspace" &&
+    sandbox.mode !== "docker" &&
+    permissions.screen === true &&
+    input.sidecar !== undefined &&
+    input.sidecar.host === undefined;
+  if (relayScreen && input.sidecar !== undefined) {
+    const session = input.sidecar;
+    const key = sidecarHostKey(project, session.workspace, input.id);
+    screenHub.relay(input.id, (viewer, onMessage, onClose) =>
+      connectSidecarHostScreen({
+        base: input.base,
+        key,
+        viewer: `${session.session}/${viewer}`,
+        onMessage,
+        onClose,
+      }),
+    );
+  }
+  const inSidecar = new Set(
+    (manifest.tools ?? []).filter((tool) => tool.runs_in === "sidecar").map((tool) => tool.name),
+  );
+  const fixed = (manifest.tools ?? [])
+    .map((tool) => tool.name)
+    .filter((name) => !inSidecar.has(name));
   // A tool's answer is kept in the run's journal only for a plugin whose view of the run shows pull requests.
   const showsPullRequests = [...(manifest.run_sections ?? []), ...(manifest.step_cards ?? [])].some(
     (v) => v.builtin === "pull_request" && v.disabled === undefined,
@@ -421,6 +518,10 @@ async function connectProcess(
             : wire,
         // `ctx.tool`: the names the run's agent sees the plugin's tools by, as a step's hooks and checks are told (e2e F28).
         tools: toolNamesOf(manifest, engine),
+        // What the step sets for the plugin, checked here: a pipeline cannot hand it a value its schema does not hold.
+        ...(step?.slug === undefined
+          ? {}
+          : { step_options: stepOptionsOf(input.id, manifest, step.plugins) }),
       };
       return {
         run: { id: ref.id, attempt: ref.attempt, step: ref.step },
@@ -433,6 +534,7 @@ async function connectProcess(
       };
     } catch (error) {
       release?.();
+      if (error instanceof KodelError && error.code === "CONFIG_INVALID") throw error;
       throw new KodelError(
         "PLUGIN_NO_RUN",
         `the working copy of run ${ref.id} could not be read: ${error instanceof Error ? error.message : String(error)}`,
@@ -441,8 +543,293 @@ async function connectProcess(
       );
     }
   };
+  /**
+   * The sidecar of this plugin for the agent's session: one per session, started at its first call in the session's
+   * area of the node's sandbox. Unavailable, with the reason, where it cannot run.
+   */
+  let hostSidecar: Sidecar | undefined;
+  const sidecarFor = async (runtime: typeof runtimeOf): Promise<SidecarLike> => {
+    const decl = manifest.sidecar;
+    // Its install is the plugin's (`kodel plugin sidecar install <plugin>`), whatever the connector is named.
+    const pluginId = input.record?.plugin ?? input.id;
+    const why =
+      decl === undefined
+        ? "it declares no sidecar"
+        : input.sidecar === undefined
+          ? "its tool runs beside an agent kodel started, and this server serves no such session"
+          : permissions.sidecar !== true
+            ? "the person turned its permission sidecar off"
+            : decl.sandbox[sandbox.mode] === undefined
+              ? `it says nothing of what its sidecar needs in the ${sandbox.mode} sandbox (sidecar.sandbox.${sandbox.mode})`
+              : code === undefined
+                ? "its code is not known here"
+                : sandbox.mode === "docker"
+                  ? await sidecarImageProblem(pluginId, decl.sandbox.docker?.image ?? "")
+                  : await sidecarInstallProblem({ base: input.base, plugin: pluginId, code, decl });
+    if (
+      why !== undefined ||
+      decl === undefined ||
+      input.sidecar === undefined ||
+      code === undefined
+    ) {
+      throw new KodelError("CONNECTOR_UNAVAILABLE", `connector "${input.id}": ${why}`, undefined, {
+        plugin: input.id,
+      });
+    }
+    const session = input.sidecar;
+    // In docker the image brings what the install would; elsewhere the install is opened to it.
+    const image = sandbox.mode === "docker" ? decl.sandbox.docker?.image : undefined;
+    const installDir =
+      decl.install === undefined || image !== undefined
+        ? undefined
+        : sidecarInstallDir(input.base, pluginId, code);
+    const auth = await runtime();
+    const tools = [...inSidecar];
+    const family = [input.id, project, session.session].join("\u0000");
+    const sidecarKey = fingerprintOf({
+      root,
+      options: auth.options,
+      permissions,
+      mode: sandbox.mode,
+    });
+    // A workspace's sidecar: a session reaches it through its host, which this session starts when none runs.
+    // In docker a sidecar lives in the network of its agent's container, which is the session's: there it stays the
+    // session's, as before.
+    const shared = decl.scope === "workspace" && sandbox.mode !== "docker";
+    if (shared && session.host === undefined) {
+      const spawn = session.spawnHost;
+      if (spawn === undefined) {
+        throw new KodelError(
+          "CONNECTOR_UNAVAILABLE",
+          `connector "${input.id}": its sidecar is the workspace's, and this server cannot start its host`,
+          undefined,
+          { plugin: input.id },
+        );
+      }
+      const key = sidecarHostKey(project, session.workspace, input.id);
+      const attach = session.attach;
+      const ask = session.ask;
+      return sidecarOf(
+        family,
+        sidecarKey,
+        () =>
+          new WorkspaceSidecarClient({
+            base: input.base,
+            key,
+            session: session.session,
+            inRun: session.inRun,
+            plugin: input.id,
+            spawn: () => spawn(input.id, key, decl.lifetime),
+            // The windows that waited for the host link to it now.
+            onLinked: () => screenHub.relink(input.id),
+            ...(attach === undefined ? {} : { attach: (run, file) => attach(run, file) }),
+            ...(ask === undefined ? {} : { ask: (run, request) => ask(run, request) }),
+          }),
+      );
+    }
+    // Its screen, when the person left the permission on: one per plugin in the session, kept across its processes; a
+    // workspace's host has its own, shared by the sessions.
+    const screen =
+      permissions.screen !== true
+        ? undefined
+        : shared
+          ? session.host?.screen
+          : screenHub.of(input.id);
+    const make = () =>
+      new Sidecar({
+        plugin: input.id,
+        session,
+        ...(shared ? { shared: true } : {}),
+        ...(screen === undefined ? {} : { screen }),
+        // Kept sign-ins, but not in `none`, where nothing is fenced from the agent.
+        ...(screen === undefined || sandbox.mode === "none"
+          ? {}
+          : {
+              logins: {
+                save: (domain: string, bytes: Uint8Array) =>
+                  saveSidecarLogin({
+                    base: input.base,
+                    project,
+                    plugin: pluginId,
+                    domain,
+                    bytes,
+                    limit: SIDECAR_LIMITS.login_bytes,
+                  }),
+                all: () => readSidecarLogins({ base: input.base, project, plugin: pluginId }),
+              },
+            }),
+        ...(input.onLog === undefined ? {} : { onLog: input.onLog }),
+        // Each process has its egress proxy, its one way out (the browser is started with it), closed with it.
+        proxy: async () => {
+          const endpoint = sandbox.endpoint?.(session.workspace);
+          // In docker the proxy listens where other containers reach it too: it takes only its process's credential.
+          const credential =
+            sandbox.mode === "docker"
+              ? { user: "kodel", password: randomBytes(24).toString("base64url") }
+              : undefined;
+          const proxy = await startEgressProxy({
+            rules: egressRulesOf(auth.options.allowed_hosts),
+            // Watch mode for everything the browser opens; with no screen nobody can watch, and a watched host stays shut.
+            watch: {
+              hosts: watchRulesOf(auth.options.watch_hosts),
+              watched: () => screen?.watched() ?? false,
+            },
+            ...(credential === undefined ? {} : { credential }),
+            loopback: sandbox.mode !== "docker",
+            listen: sandbox.mode === "docker" ? (endpoint?.listen ?? "127.0.0.1") : "127.0.0.1",
+            onRefused: (r) => journalEgress(input.id, r),
+          });
+          const host = sandbox.mode === "docker" ? (endpoint?.connect ?? "127.0.0.1") : "127.0.0.1";
+          const url =
+            credential === undefined
+              ? `http://${host}:${proxy.port}`
+              : `http://${credential.user}:${credential.password}@${host}:${proxy.port}`;
+          return { place: { http: url, https: url }, close: () => proxy.close() };
+        },
+        make: (proxy) =>
+          new PluginProcess({
+            ...(screen === undefined
+              ? {}
+              : {
+                  onScreen: (method: string, params: Record<string, unknown>) =>
+                    screen.fromSource(method, params),
+                  // A window that watches is told the screen is gone; a new process gets its viewers.
+                  onExit: () => screen.attach(undefined),
+                }),
+            plugin: input.id,
+            hostScript: defaultPluginHost(input.env ?? process.env),
+            root,
+            entry: join(root, ...decl.entry.split("/")),
+            // Its session's own (in `none`; a sandbox gives it the area's): never another session's.
+            storageDir: join(
+              store.storageDir(input.id),
+              project.replace(/[^A-Za-z0-9._-]/g, "_"),
+              "sidecar",
+              session.session.replace(/[^A-Za-z0-9._-]/g, "_"),
+            ),
+            options: auth.options,
+            auth: auth.auth,
+            permissions,
+            optionDefaults: optionDefaultsOf(manifest.options),
+            project: { id: project, repos: [] },
+            surfaces: ["tools"],
+            serve: ["tools"],
+            tools,
+            sandbox,
+            nodeEnv: { ...process.env, ...(input.env ?? {}) },
+            role: "sidecar",
+            hostMethods: {
+              "host.attach": (params, call) => {
+                // While a person drives the screen nothing of it is kept: a file then could hold what they typed.
+                // In a workspace's browser: while they drive a page of the call's session.
+                if (
+                  shared
+                    ? screen?.heldFrom(call.agentSession) === true
+                    : screen?.driver === "person"
+                ) {
+                  throw new KodelError(
+                    "SCREEN_HELD_BY_PERSON",
+                    `plugin "${input.id}": nothing is kept while a person uses the screen`,
+                  );
+                }
+                return sidecarAttach(input.id, session, params, call);
+              },
+              "host.screen.handoff": async (params, call) => {
+                if (screen === undefined) throw new KodelError("PLUGIN_UNSUPPORTED", "no screen");
+                return screenHandoff(input.id, session, screen, params, call);
+              },
+              // A workspace's sidecar keeps what it restores after a restart, as secret as a sign-in.
+              ...(shared && session.host !== undefined
+                ? {
+                    "host.sidecar.state.save": async (params: Record<string, unknown>) => {
+                      // In `none` nothing is fenced from the agent: its cookies are not written where it reads.
+                      if (sandbox.mode === "none") return null;
+                      const bytes =
+                        typeof params.bytes === "string"
+                          ? Buffer.from(params.bytes, "base64")
+                          : undefined;
+                      if (bytes === undefined)
+                        throw new KodelError("INVALID_ARGUMENTS", "state.save takes bytes");
+                      await saveSidecarState({
+                        base: input.base,
+                        project,
+                        plugin: pluginId,
+                        key: session.host?.key ?? "",
+                        bytes,
+                      });
+                      return null;
+                    },
+                    "host.sidecar.state.load": async () => {
+                      if (sandbox.mode === "none") return null;
+                      const bytes = await readSidecarState({
+                        base: input.base,
+                        project,
+                        plugin: pluginId,
+                        key: session.host?.key ?? "",
+                      });
+                      return bytes === undefined
+                        ? null
+                        : { bytes: Buffer.from(bytes).toString("base64") };
+                    },
+                  }
+                : {}),
+              // Watch mode: a host the person marked sensitive is opened only while someone watches the screen.
+              "host.screen.touch": async (params) => {
+                const watched = watchRulesOf(auth.options.watch_hosts);
+                if (watched !== "*" && watched.length === 0) return null;
+                let host: string;
+                try {
+                  host = new URL(String(params.url ?? "")).hostname.toLowerCase();
+                } catch {
+                  return null;
+                }
+                if (!egressAllows(watched, host) || screen?.watched() === true) return null;
+                throw new KodelError(
+                  "SCREEN_NEEDS_WATCHER",
+                  `${host} is opened only while the person watches this browser; ask them (handoff) or do without it`,
+                  undefined,
+                  { plugin: input.id },
+                );
+              },
+            },
+            sidecar: {
+              session: session.session,
+              stateBase: input.base,
+              ...(installDir === undefined ? {} : { install: installDir }),
+              ...(image === undefined ? {} : { image }),
+              place: {
+                agentSession: session.session,
+                workspaceDir: session.workspace,
+                outputDir: join(session.workspace, ".kodel-sidecar", input.id),
+                // In its own image the install is the image's, by a fixed place (`SIDECAR_IMAGE_INSTALL`).
+                installDir: image !== undefined ? SIDECAR_IMAGE_INSTALL : (installDir ?? ""),
+                proxy,
+                ...(shared ? { scope: "workspace" as const } : {}),
+              },
+            },
+            ...(input.onLog === undefined ? {} : { onLog: input.onLog }),
+          }),
+      });
+    // The host's own sidecar is the host's to stop, never the sessions' of its process.
+    if (shared) {
+      hostSidecar ??= make();
+      return hostSidecar;
+    }
+    return sidecarOf(family, sidecarKey, make);
+  };
   return {
     id: input.id,
+    // The host of a workspace's sidecar runs it itself, for every session of the workspace.
+    async workspaceSidecar() {
+      const sidecar = await sidecarFor(runtimeOf);
+      if (!(sidecar instanceof Sidecar)) {
+        throw new KodelError(
+          "CONNECTOR_UNAVAILABLE",
+          `connector "${input.id}": its sidecar is not this process's`,
+        );
+      }
+      return sidecar;
+    },
     async listTools() {
       if (!dynamic) return pluginTools(manifest);
       // The static tools stay served when the list cannot be read: the list's fault is its own.
@@ -492,6 +879,58 @@ async function connectProcess(
             : { run: bound.run, ctx: bound.ctx }),
           effects,
         };
+        if (inSidecar.has(tool)) {
+          // What the agent sends is checked against the tool's input before it reaches the sidecar: a key the manifest
+          // does not name (a file name Playwright would write to) never gets there.
+          const decl = (manifest.tools ?? []).find((t) => t.name === tool);
+          const checked = decl === undefined ? undefined : validateOptions(decl.input, args);
+          if (checked === undefined || !checked.ok) {
+            throw new PluginCallError(
+              "INVALID_ARGUMENTS",
+              `the arguments do not fit ${tool}: ${checked?.ok === false ? checked.issues.join("; ") : "no such tool"}`,
+            );
+          }
+          const sidecar = await sidecarFor(runtimeOf);
+          const result = (await sidecar.call(tool, checked.options, {
+            screen: decl?.screen !== false,
+            timeoutMs: Math.min(o.timeoutMs, timeouts.get(tool) ?? o.timeoutMs),
+            signal: o.signal ?? AbortSignal.timeout(o.timeoutMs),
+            // The step the gateway names, even where this server reaches no run's working copy.
+            ...(bound === undefined
+              ? o.run === undefined
+                ? {}
+                : {
+                    run: {
+                      id: o.run.id,
+                      attempt: o.run.attempt,
+                      ...(o.run.step === undefined ? {} : { step: o.run.step }),
+                    },
+                  }
+              : { run: bound.run, ctx: bound.ctx }),
+            effects,
+            ...(b?.onNotice === undefined || b.ref.step === undefined
+              ? {}
+              : {
+                  onNotice: (n: PluginNotice) => {
+                    const event = noticeEvent(n, {
+                      node: b.ref.step as string,
+                      attempt: b.ref.attempt,
+                      plugin: input.id,
+                      from: "sidecar",
+                      call: tool,
+                      policy,
+                      ...(input.onLog === undefined ? {} : { log: input.onLog }),
+                    });
+                    if (event !== undefined) void b.onNotice?.(event).catch(() => undefined);
+                  },
+                }),
+          })) as ConnectorCallResult;
+          ok = result?.isError !== true;
+          return {
+            content: Array.isArray(result?.content) ? result.content : [],
+            ...(result?.isError === true ? { isError: true } : {}),
+          };
+        }
         const start = await startOf();
         const result = (await pool.use(start.key, start.make, async (proc) => {
           if (!dynamic || timeouts.has(tool)) {
@@ -851,4 +1290,103 @@ export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult>
   } finally {
     await rm(area, { recursive: true, force: true });
   }
+}
+
+/**
+ * `ctx.attach` of a sidecar: a file with the step its call is made on (the run's attachments, by the name's type: text
+ * through redaction, an image as it is, a zip for the person only). Refused where the server keeps none.
+ */
+async function sidecarAttach(
+  plugin: string,
+  session: SidecarSession,
+  params: Record<string, unknown>,
+  call: CallBinding,
+): Promise<{ id: string }> {
+  const file = (params.file ?? {}) as { name?: unknown; mime?: unknown; bytes?: unknown };
+  if (session.attach === undefined) {
+    throw new KodelError(
+      "PLUGIN_UNSUPPORTED",
+      `plugin "${plugin}": ctx.attach keeps a file with a step of a run or shows it in a session's chat; this server has neither`,
+      undefined,
+      { plugin },
+    );
+  }
+  // A server of a run keeps a file with the call's step: a call that names none keeps nothing.
+  if (session.inRun && call.run?.step === undefined) {
+    throw new KodelError(
+      "PLUGIN_UNSUPPORTED",
+      `plugin "${plugin}": ctx.attach is made on a step of a run, and this call names none`,
+      undefined,
+      { plugin },
+    );
+  }
+  const bytes = bytesOf(file.bytes);
+  if (typeof file.name !== "string" || typeof file.mime !== "string" || bytes === undefined) {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `plugin "${plugin}": ctx.attach takes { name, mime, bytes }`,
+      undefined,
+      { plugin },
+    );
+  }
+  return session.attach(
+    call.run,
+    { name: file.name, mime: file.mime, bytes, plugin },
+    call.agentSession,
+  );
+}
+
+/** The bytes a plugin sent: a `Uint8Array` goes over the wire as base64 (`{ $bytes: "…" }`). */
+function bytesOf(value: unknown): Uint8Array | undefined {
+  if (value instanceof Uint8Array) return value;
+  if (
+    value !== null &&
+    typeof value === "object" &&
+    typeof (value as { $bytes?: unknown }).$bytes === "string"
+  ) {
+    return Buffer.from((value as { $bytes: string }).$bytes, "base64");
+  }
+  return undefined;
+}
+
+/**
+ * `ctx.screen.handoff({ reason })`: the agent asks the person to do something on the screen. The step waits for them
+ * as on a question (the session's `ask`), the window shows the request beside the screen, and the tool answers at once:
+ * the agent ends its turn and is woken when the person answers (they give the screen back).
+ */
+async function screenHandoff(
+  plugin: string,
+  session: SidecarSession,
+  screen: Screen,
+  params: Record<string, unknown>,
+  call: CallBinding,
+): Promise<unknown> {
+  const reason = String(params.reason ?? "")
+    .trim()
+    .slice(0, 1_000);
+  if (reason === "") {
+    throw new KodelError("INVALID_ARGUMENTS", "screen.handoff takes a reason for the person");
+  }
+  if (session.ask !== undefined && call.run?.step !== undefined) {
+    // The window shows the request once the step waits for the person, not before.
+    await session.ask(call.run, { plugin, reason }, call.agentSession);
+    screen.requested(reason, call.agentSession);
+    return {
+      content: [
+        {
+          type: "text",
+          text: `The person is asked to: ${reason}. The step waits for them. End your turn now; you are woken with their note when they give the screen back.`,
+        },
+      ],
+    };
+  }
+  screen.requested(reason, call.agentSession);
+  return {
+    content: [
+      {
+        type: "text",
+        text: `The person is asked to: ${reason}. End your turn now; you are told when they give the screen back.`,
+      },
+    ],
+  };
 }

@@ -14,6 +14,7 @@ import {
 } from "@kodel-ai/pipeline-core";
 import { readRegistry } from "../node/registry-file";
 import type { PluginRunResolver } from "../plugins/run-context";
+import type { SidecarSession } from "../plugins/sidecar";
 import { PluginStore } from "../plugins/store";
 import { ProjectSecrets } from "../project-secrets";
 import { projectHome, readProjectSettings, updateProjectSettings } from "../project-settings";
@@ -41,6 +42,8 @@ export async function connectorPlace(
   o: {
     /** The run a plugin's call on a run's step is made in (`ctx.run`), for the node's state base. */
     pluginRuns?: (base: string) => PluginRunResolver;
+    /** The agent's session the server serves, where the plugins' sidecars run. */
+    sidecar?: SidecarSession;
   } = {},
 ): Promise<ConnectorPlace> {
   const base = resolveBase(env);
@@ -57,6 +60,7 @@ export async function connectorPlace(
     env,
     sandbox: commandSandbox({ stateBase: base, env }),
     ...(o.pluginRuns === undefined ? {} : { pluginRuns: o.pluginRuns(base) }),
+    ...(o.sidecar === undefined ? {} : { sidecar: o.sidecar }),
   });
   return {
     base,

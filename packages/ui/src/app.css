@@ -3283,6 +3283,10 @@ body:has(.ws) {
   gap: 6px;
   margin-top: 8px;
 }
+/* What a tool of the agent's showed the person: on the agent's side. */
+.ws-msg-shared .ws-sent {
+  justify-content: flex-start;
+}
 .ws-sent-img {
   display: block;
   width: 96px;
@@ -3326,6 +3330,13 @@ body:has(.ws) {
   border-radius: 8px;
   box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
 }
+.ws-viewer-video {
+  max-width: 100%;
+  max-height: calc(100% - 40px);
+  border-radius: 8px;
+  background: #000;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+}
 .ws-viewer-text {
   box-sizing: border-box;
   width: min(900px, 100%);
@@ -3340,6 +3351,9 @@ body:has(.ws) {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+}
+.ws-viewer-bar {
+  padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
 }
 .ws-viewer-bar {
   display: flex;
@@ -11110,6 +11124,55 @@ body:has(.ws.phone) {
   border-left: 0;
   box-shadow: none;
 }
+.ws-phonepanels {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  background: none;
+  color: var(--ws-ink);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.ws-phonepanels + .ws-phonenew {
+  margin-left: 8px;
+}
+.ws-phonepanels.on {
+  border-color: var(--ws-ink);
+  background: var(--ws-ink);
+  color: var(--ws-bg);
+}
+/* A phone's panels slide in from the right, and away to it when put aside: they stay open there. */
+.ws.phone .ws-right {
+  transition:
+    transform 200ms ease,
+    visibility 0s linear 0s;
+  animation: ws-panels-in 200ms ease;
+}
+.ws.phone.aside .ws-right {
+  transform: translateX(100%);
+  visibility: hidden;
+  transition:
+    transform 200ms ease,
+    visibility 0s linear 200ms;
+}
+@keyframes ws-panels-in {
+  from {
+    transform: translateX(100%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ws.phone .ws-right,
+  .ws.phone.aside .ws-right {
+    transition: none;
+    animation: none;
+  }
+}
 .ws.phone .ws-pcol {
   flex: 1;
   width: 100%;
@@ -12659,6 +12722,24 @@ body:has(.ws.phone) {
   border: 1px solid color-mix(in srgb, var(--ws-run) 45%, var(--ws-line-2));
   border-radius: 10px;
   background: color-mix(in srgb, var(--ws-run) 6%, var(--ws-bg));
+}
+.ip-sidecar-plan {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--ws-muted);
+  font-size: 13px;
+}
+.ip-sidecar-log {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 6.5em;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--ws-side);
+  color: var(--ws-muted);
+  font: 11.5px / 1.45 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .ip-upd h3 {
   margin: 0;
@@ -14343,4 +14424,427 @@ span.ct-shot {
   flex-wrap: wrap;
   align-items: baseline;
   gap: 4px 12px;
+}
+
+/* ── The live screen of a plugin's sidecar (`live-screen.tsx`): a browser in a panel, and its status line ───────── */
+.ls {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--ws-bg, var(--bg));
+}
+.ls-pane {
+  height: 100%;
+}
+.ws-screen-body {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.ls.ls-big {
+  position: fixed;
+  inset: 24px;
+  z-index: 60;
+  height: auto;
+  border: 1px solid var(--ws-line, var(--line));
+  border-radius: 10px;
+  box-shadow: 0 12px 48px rgba(0, 0, 0, 0.28);
+  overflow: hidden;
+}
+/* The pages as tabs, who drives, and Take control on the right. */
+.ls-strip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px 0;
+  background: var(--ws-side, var(--band));
+  border-bottom: 1px solid var(--ws-line, var(--line));
+}
+.ls-tabs {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ls-tab {
+  flex: 0 1 180px;
+  min-width: 64px;
+  display: flex;
+  align-items: center;
+  height: 30px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 7px 7px 0 0;
+  color: var(--ws-muted, var(--muted));
+  font-size: 12.5px;
+}
+.ls-tab.on {
+  background: var(--ws-bg, var(--bg));
+  border-color: var(--ws-line, var(--line));
+  color: var(--text);
+  margin-bottom: -1px;
+  height: 31px;
+}
+.ls-tab-none {
+  padding: 0 10px;
+  font-style: normal;
+}
+.ls-tab-go {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 4px 0 10px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.ls-tab-go:disabled {
+  cursor: default;
+}
+.ls-tab-x {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-right: 4px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--ws-muted, var(--muted));
+  cursor: pointer;
+}
+.ls-tab-x:hover {
+  background: var(--ws-hover, var(--band));
+  color: var(--text);
+}
+.ls-strip .ls-state,
+.ls-strip .ls-drive {
+  flex: none;
+  margin-bottom: 6px;
+}
+.ls-drive {
+  padding-top: 4px;
+  padding-bottom: 4px;
+  font-size: 13px;
+}
+/* Back, forward, reload, the address, and the menu. */
+.ls-tools {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--ws-line, var(--line));
+}
+.ls-icon {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  cursor: pointer;
+}
+.ls-icon:hover:not(:disabled) {
+  background: var(--ws-hover, var(--band));
+}
+.ls-icon:disabled {
+  color: var(--faint);
+  cursor: default;
+}
+.ls-address {
+  flex: 1;
+  min-width: 0;
+  margin: 0 4px;
+}
+.ls-address input {
+  width: 100%;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--ws-sunk, var(--band));
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+.ls-address input:read-only {
+  color: var(--muted);
+}
+.ls-menu-at {
+  position: relative;
+}
+.ls-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 20;
+  min-width: 200px;
+  padding: 4px;
+  border: 1px solid var(--ws-line, var(--line));
+  border-radius: 8px;
+  background: var(--raised);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
+}
+.ls-menu button {
+  display: block;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.ls-menu button:hover:not(:disabled) {
+  background: var(--ws-hover, var(--band));
+}
+.ls-menu button:disabled {
+  color: var(--faint);
+  cursor: default;
+}
+.ls-menu hr {
+  margin: 4px 0;
+  border: 0;
+  border-top: 1px solid var(--ws-line, var(--line));
+}
+.ls-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--band);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.ls-state::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+.ls-state.t-on::before {
+  background: var(--ok);
+}
+.ls-state.t-you::before,
+.ls-state.t-warn::before,
+.ls-state.t-ask::before {
+  background: var(--wait);
+}
+.ls-state.t-ask {
+  background: color-mix(in srgb, var(--wait) 16%, transparent);
+}
+.ls-ask,
+.ls-note,
+.ls > .warn-line {
+  flex: none;
+  margin: 8px 8px 0;
+}
+.ls-ask {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--wait) 14%, transparent);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.ls-give-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.ls-note {
+  font-size: 13px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+/* The picture fills what is left, scaled to fit. */
+.ls-frame {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 auto;
+  min-height: 200px;
+  margin: 8px;
+  border: 1px solid var(--ws-line, var(--line));
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--band);
+  line-height: 0;
+}
+.ls[data-holder="person"] .ls-frame {
+  outline: 2px solid var(--wait);
+  outline-offset: -1px;
+  cursor: default;
+}
+/* What the person may use now: a finger on the picture scrolls the page in it, not the window. */
+.ls[data-use="yes"] .ls-frame {
+  touch-action: none;
+}
+.ls-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  user-select: none;
+}
+.ls-pane {
+  overflow: hidden;
+}
+.ls-pane > :not(.ls-frame) {
+  flex: none;
+}
+.ls-empty {
+  width: 100%;
+  padding: 32px 16px;
+  line-height: 1.4;
+  color: var(--muted);
+  text-align: center;
+}
+.ls-empty p {
+  margin: 0 0 12px;
+}
+.ls-typing {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  border: 0;
+  padding: 0;
+  resize: none;
+}
+.ls-dialog {
+  flex: none;
+  margin: 0 8px 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--ws-line, var(--line));
+  border-radius: 8px;
+  background: var(--raised);
+  overflow-wrap: anywhere;
+}
+.ls-dialog p {
+  margin: 0 0 8px;
+}
+.ls-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 18px;
+  padding: 0 10px 8px;
+  font-size: 12.5px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.ls-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--run);
+  flex: none;
+}
+/* The status line of a screen beside a session or a run: a press opens the panel. */
+.wh-aside {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  min-width: 0;
+}
+.ls-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px 4px 3px 9px;
+  border: 1px solid var(--ws-line, var(--line));
+  border-radius: 999px;
+  background: var(--ws-bg, var(--bg));
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.ls-chip > * {
+  flex: none;
+  white-space: nowrap;
+}
+.ls-chip > .ls-chip-detail {
+  flex: 0 1 auto;
+}
+.ls-chip:hover {
+  background: var(--ws-hover, var(--band));
+}
+.ls-chip.t-ask {
+  border-color: color-mix(in srgb, var(--wait) 55%, transparent);
+}
+.ls-chip .ls-state {
+  padding: 0 7px;
+  font-size: 12px;
+}
+.ls-chip-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ws-muted, var(--muted));
+}
+.ls-chip-open {
+  flex: none;
+  padding: 1px 9px;
+  border-radius: 999px;
+  background: var(--band);
+  font-weight: 500;
+}
+.ls-chip.t-ask .ls-chip-open {
+  background: var(--wait);
+  color: #fff;
+}
+.ls-owner {
+  flex: none;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--band);
+  color: var(--ws-muted, var(--muted));
+  font-size: 11px;
+}
+.ls-tab.on .ls-owner {
+  background: var(--ws-sunk, var(--band));
+}
+.wh-big .ls-state {
+  padding: 0;
+  background: none;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--ws-muted, var(--muted));
+}
+.tf-ls .ls-chip {
+  display: flex;
+  width: 100%;
 }

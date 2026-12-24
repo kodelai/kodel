@@ -198,6 +198,29 @@ const shapes = {
    * the agent showed (`docs/plans/agent_cards.md`). Built by kodel from the node's records.
    */
   "message.kodel": { turn, text, truncated: z.literal(true).optional() },
+  /**
+   * Files a tool of the agent's showed the person in the chat (a plugin's `ctx.attach` in a session with no run: a
+   * browser's screenshot, its video, its logs): kept by the node beside the person's, shown and saved the same way.
+   * `from` is the plugin; `text` what it says of them. Never a path or the bytes.
+   */
+  "files.shared": {
+    turn,
+    from: label,
+    text: text.optional(),
+    files: z
+      .array(
+        z
+          .object({
+            id: z.string().regex(/^[0-9a-f]{32}$/),
+            name: label,
+            mime: label,
+            kind: z.enum(["image", "file"]),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(5),
+  },
   "message.delta": { turn, text },
   "message.completed": { turn, text, truncated: z.literal(true).optional() },
   "tool.started": { turn, tool: label, name: label, summary: text.optional() },
@@ -498,6 +521,8 @@ export function eventText(event: SessionEvent): string | undefined {
       return `[person] ${event.text}${event.truncated ? "\n[the message was cut]" : ""}`;
     case "message.kodel":
       return `[kodel] ${event.text}${event.truncated ? "\n[the message was cut]" : ""}`;
+    case "files.shared":
+      return `[${event.from}] ${event.files.map((f) => f.name).join(", ")}${event.text ? `: ${oneLine(event.text)}` : ""}`;
     case "message.completed":
       return `${event.text}${event.truncated ? "\n[the message was cut]" : ""}`;
     case "tool.started":
