@@ -14203,6 +14203,9 @@ span.ct-shot {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.ws-skill-card > .ws-linkish {
+  justify-self: start;
+}
 .ws-skill-acts {
   display: flex;
   justify-content: flex-end;

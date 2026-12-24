@@ -1802,7 +1802,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
         // A first turn of files alone (a continued conversation) is a turn all the same.
         if (sdk.prompt !== "" || (sdk.files?.length ?? 0) > 0)
           beginTurn(
-            sdk.prompt,
+            firstTurnWithSkill(sdk.prompt, sdk.personText, sdk.skills),
             sdk.person_first === true ? "person" : "start",
             sdk.person_first === true ? sdk.personText : undefined,
             sdk.kodelText,
@@ -1899,4 +1899,32 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     // folders. A private home of `disk` stays: the engine's conversation is kept there for the next session to resume.
     await heldArea?.release().catch(() => {});
   }
+}
+
+/**
+ * The first turn of a session whose person's words call one of its skills (`/<name> words`) behind kodel's own text (a
+ * manager's rules): an engine calls a skill only from the start of a message, so the call is written out there, as the
+ * skill's text and the words (`docs/skills.md`, "Sessions"). A turn that is the person's words alone is left to the
+ * engine. Read from the folder kodel filled for the session just before its start.
+ */
+export function firstTurnWithSkill(
+  prompt: string,
+  personText: string | undefined,
+  skills: { dir: string } | undefined,
+): string {
+  if (skills === undefined || personText === undefined || prompt === personText) return prompt;
+  const match = /^\/([a-z][a-z0-9-]{0,63})(?:[ \t]+([\s\S]*))?$/.exec(personText.trimStart());
+  if (match === null) return prompt;
+  const name = match[1] ?? "";
+  let text: string;
+  try {
+    text = readFileSync(join(skills.dir, ".claude", "skills", name, "SKILL.md"), "utf8");
+  } catch {
+    return prompt;
+  }
+  const at = prompt.lastIndexOf(personText);
+  if (at < 0) return prompt;
+  const rest = (match[2] ?? "").trim();
+  const written = `Follow the skill "${name}" below for this request.\n\n<skill name="${name}">\n${text.trim()}\n</skill>${rest === "" ? "" : `\n\n${rest}`}`;
+  return prompt.slice(0, at) + written + prompt.slice(at + personText.length);
 }

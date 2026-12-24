@@ -9,13 +9,16 @@ import { useClient } from "./context";
 /** Whose skills: the node's manager, or a worker of a project. */
 export type SkillsOf = { kind: "manager" } | { kind: "worker"; project: string };
 
-const cache = new Map<string, Promise<readonly SkillView[]>>();
+/** A list read is kept this long: a skill accepted since shows up at the next look. */
+const KEEP_MS = 30_000;
+const cache = new Map<string, { at: number; list: Promise<readonly SkillView[]> }>();
 
 const keyOf = (of: SkillsOf) => (of.kind === "manager" ? "manager" : `worker:${of.project}`);
 
 function read(api: NodeClient, of: SkillsOf): Promise<readonly SkillView[]> {
   const key = keyOf(of);
-  let found = cache.get(key);
+  const kept = cache.get(key);
+  let found = kept !== undefined && Date.now() - kept.at < KEEP_MS ? kept.list : undefined;
   if (found === undefined) {
     // A node without the route (an older kodel) has no menu: nothing is shown, nothing breaks.
     found = (of.kind === "manager" ? api.managerSkills() : api.projectSkills("worker", of.project))
@@ -24,7 +27,7 @@ function read(api: NodeClient, of: SkillsOf): Promise<readonly SkillView[]> {
         cache.delete(key);
         return [];
       });
-    cache.set(key, found);
+    cache.set(key, { at: Date.now(), list: found });
   }
   return found;
 }

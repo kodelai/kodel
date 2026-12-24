@@ -43,8 +43,8 @@ export function SettingsProposalsSection() {
         ) : null
       ) : list.length === 0 ? (
         <p class="ws-faint">
-          No proposal waits. Ask the manager about your settings, and it proposes changes here and
-          in the chat.
+          No settings proposal waits. Ask the manager about your settings, and it proposes changes
+          here and in the chat.
         </p>
       ) : (
         <div class="uc-proposals">

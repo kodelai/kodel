@@ -25,6 +25,7 @@ import {
   acceptSkillProposal,
   currentSkillVersion,
   discardSkillProposal,
+  firstTurnWithSkill,
   LocalPipelineHost,
   LocalSkills,
   listSkillProposals,
@@ -416,5 +417,30 @@ describe("skl3 a proposal never replaces a skill unseen", () => {
     expect(refused.message).toContain("not a folder of its own");
     expect(await readdir(elsewhere)).toEqual([]);
     await rm(elsewhere, { recursive: true, force: true });
+  });
+});
+
+describe("skl1b a skill called behind kodel's text", () => {
+  test("skl1b_the_first_turn_writes_out_a_call_the_engine_would_not_see", async () => {
+    const folder = join(dir, "catalog");
+    await mkdir(join(folder, ".claude", "skills", "triage"), { recursive: true });
+    await writeFile(
+      join(folder, ".claude", "skills", "triage", "SKILL.md"),
+      md("triage", "Sort by risk."),
+    );
+    const rules = "Kodel manager session rules.\n\n";
+    const out = firstTurnWithSkill(`${rules}/triage stand-app`, "/triage stand-app", {
+      dir: folder,
+    });
+    expect(out.startsWith(rules)).toBe(true);
+    expect(out).toContain('<skill name="triage">');
+    expect(out).toContain("Sort by risk.");
+    expect(out.endsWith("stand-app")).toBe(true);
+    // The person's words alone: the engine calls the skill itself.
+    expect(firstTurnWithSkill("/triage x", "/triage x", { dir: folder })).toBe("/triage x");
+    // Not a skill of the session: left as it is.
+    expect(firstTurnWithSkill(`${rules}/other x`, "/other x", { dir: folder })).toBe(
+      `${rules}/other x`,
+    );
   });
 });
