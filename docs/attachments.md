@@ -39,6 +39,7 @@ the bytes must agree.
 | --- | --- | --- |
 | text | `.md` `.txt` `.json` `.yaml` `.yml` `.csv` `.log` | valid UTF-8 without a NUL byte |
 | image | `.png` `.jpg` `.jpeg` `.gif` `.webp` | bytes that begin as that image type does |
+| file | `.zip` | a zip archive; kept only by a plugin, for the person (below) |
 
 PDF and every other type are refused.
 
@@ -46,9 +47,10 @@ PDF and every other type are refused.
 | --- | --- |
 | one text version, as stored | 256 KB |
 | one image | 2 MB |
+| one file | 24 MB |
 | names in a run | 20 |
 | versions in a run, over all names | 200 |
-| bytes stored in a run | 16 MB |
+| bytes stored in a run | 64 MB |
 
 The limits are never reset, and a refused write spends none of them. A project that tracks `.kodel/runs`
 in git commits these files with the rest of the run.
@@ -88,7 +90,7 @@ own record. A record's file is never replaced.
   away, and a file that is not of the store's making is left alone.
 - **Redaction.** Text is redacted before it is hashed and stored, like everything else that reaches the
   history. The agent's own log and the tool-call previews also hold the first 500 redacted characters of a
-  written text, outside the 16 MB bound.
+  written text, outside the 64 MB bound.
 
 ### The exception to "redact at every write path": images
 
@@ -96,6 +98,18 @@ An image cannot be redacted. A scan of its bytes would find nothing in compresse
 look like protection, so PNG, JPEG, GIF and WebP are stored byte for byte and every one is marked
 `not scanned for secrets`: in its record (`scanned: false`), in every list, at the gate and in the TUI.
 Never put a secret in a screenshot. This is the one exception to principle 3 of `AGENTS.md`.
+
+### Files a plugin keeps
+
+A plugin keeps a file with the step its call is made on through `ctx.attach({ name, mime, bytes })` (a tool's call
+or a sidecar's `onStepEnd`, `docs/plugins.md`). The name's extension says the type, as for an agent: text through
+redaction, an image as it is. A `.zip` (a browser's trace) is the type `file`: kept as it was given, marked
+`not scanned for secrets`, and only for the person. No agent's tool writes one (a `path` or `content` naming a `.zip`
+is refused), and `pipeline_attachment_read` gives its facts only, never its bytes. In a session with no run a sidecar
+has nowhere to keep a file, and `ctx.attach` is refused.
+
+An image a plugin's tool answers on a step (a browser's screenshot) is kept by kodel itself, not left to the agent:
+each one is the next version of `<plugin>-<step>.png` (or `.jpg`).
 
 ### A limit: the journal of an open run can be forged
 
@@ -266,7 +280,8 @@ goes only when every chip is ready.
   `files: [{id, name, mime, kind}]`: never a path or the bytes. The window shows a picture as a thumbnail under the
   words, at full size on a click, from `GET …/attachments/{att}/content` while the node keeps the original (7 days
   after it was sent); another file by its name. A click on that name opens a text (UTF-8, at most 256 KB) in the same
-  viewer and saves any other file (a PDF, an archive); the viewer has `Download` for what it shows. The desktop app
+  viewer, plays a video (`.webm`, `.mp4`) there (the page allows `media-src blob:`) and saves any other file (a PDF,
+  an archive); the viewer has `Download` for what it shows. The desktop app
   saves through the system's Save dialog (`save_file`, `docs/desktop.md`), a browser as a download. A file the node
   no longer keeps is its name alone. The route answers a file of that chat only: a picture as its own type (an image
   by its record and by its bytes) and every other file as `application/octet-stream` with `Content-Disposition:
@@ -294,6 +309,14 @@ goes only when every chip is ready.
   chat comes back the same way. The app leaves a drop to the page (`dragDropEnabled: false`), so paste, drop and `+` work
   as in a browser; a chip shows no share while it uploads (the IPC tells none), and its cross cancels the upload in
   Rust (`node_fetch_cancel`).
+- **What the agent's tools show the person.** In a session started by hand, a plugin's `ctx.attach` (a browser's
+  screenshot, video, PDF or log, `docs/plugins.md`) shows the file in the chat instead of keeping it with a run: the
+  worker's server hands it to the session's holder (`notifications/kodel/file`, which the bridge takes from the
+  engine's way both ways), the holder keeps it in `<state base>/chat-files/.agents/<wid>/` (as sent: it never waits
+  for a message, and goes after 7 days or with the session; 200 files and 500 MB a session at most) and writes `files.shared` in the feed (`from`, the plugin;
+  the files as `message.person` names them). The window shows it on the agent's side with the same thumbnail, viewer
+  and Download, from the same route, which serves a worker's file of either folder. Like a person's, its content is
+  not scanned: the browser takes out what signs someone in before (see its tools).
 - **The routes** (`docs/web.md`): `POST`, `GET` and `DELETE` of `…/attachments`, and `GET …/attachments/{att}/content`,
   for a worker and for a manager.
   The body of the upload is the file's bytes; the node checks the device, the Origin and the session before it reads a

@@ -18,6 +18,8 @@ import {
   appearsIn,
   authorOf,
   type BrowseCard,
+  BUILTIN_BROWSER,
+  BUILTIN_BROWSER_CARD,
   browseList,
   type CardAction,
   type CatalogGroup,
@@ -39,6 +41,7 @@ import {
   versionDate,
 } from "./catalog-model";
 import { useClient } from "./context";
+import { Icon } from "./icons";
 import { INSTALLED_CHANGED_EVENT, openInstalledWindow } from "./installed";
 import { Markdown } from "./md";
 import { openPluginWindow } from "./plugin-screen";
@@ -173,6 +176,30 @@ function ActionButton(props: { action: CardAction; onClick(): void }) {
   );
 }
 
+/**
+ * What the node has under the browser's id: nothing, the browser that comes with Kodel, another plugin of that id, or
+ * unknown while the list cannot be read (then Install waits: it would be refused or wrong).
+ */
+type BrowserOnNode = "unknown" | "none" | "builtin" | "other";
+function useBrowserOnNode(): BrowserOnNode {
+  const api = useClient();
+  const [has, setHas] = useState<BrowserOnNode>("unknown");
+  useEffect(() => {
+    const read = () =>
+      api.installedPlugins().then(
+        (list) => {
+          const p = list.find((x) => x.plugin === BUILTIN_BROWSER_CARD.id);
+          setHas(p === undefined ? "none" : p.from === BUILTIN_BROWSER ? "builtin" : "other");
+        },
+        () => setHas("unknown"),
+      );
+    void read();
+    window.addEventListener(INSTALLED_CHANGED_EVENT, read);
+    return () => window.removeEventListener(INSTALLED_CHANGED_EVENT, read);
+  }, []);
+  return has;
+}
+
 /** Whether GitHub's task source is in the open project: its card then says Installed. */
 function useGithubInProject(project: string | undefined): boolean {
   const api = useClient();
@@ -199,6 +226,25 @@ export function BrowseTab(props: { project?: string; selected?: string }) {
   const [query, setQuery] = useState("");
   const [group, setGroup] = useState<CatalogGroup>("all");
   const github = useGithubInProject(props.project);
+  const browserOnNode = useBrowserOnNode();
+  const browser = browserOnNode === "builtin";
+  const [installing, setInstalling] = useState(false);
+  // The browser installed on the node from its card, as `kodel plugin install builtin:browser`; its window goes on.
+  const installBrowser = async () => {
+    setInstalling(true);
+    setError(undefined);
+    try {
+      await api.installPlugin({ folder: BUILTIN_BROWSER });
+      window.dispatchEvent(new CustomEvent(INSTALLED_CHANGED_EVENT));
+      openInstalledWindow(BUILTIN_BROWSER_CARD.id);
+    } catch (e) {
+      setError(messageOf(e));
+    } finally {
+      setInstalling(false);
+    }
+  };
+  const isBrowser = (card: BrowseCard) =>
+    card.builtin === true && card.id === BUILTIN_BROWSER_CARD.id;
   useEffect(() => {
     const load = () => api.catalog().then(setList, (e) => setError(messageOf(e)));
     void load();
@@ -209,6 +255,10 @@ export function BrowseTab(props: { project?: string; selected?: string }) {
   const banner = list === undefined ? undefined : catalogBanner(list, now);
   const shown = browseList(list?.plugins ?? [], { query, group });
   const open = (card: BrowseCard) => {
+    if (isBrowser(card)) {
+      if (browser) openInstalledWindow(card.id);
+      return;
+    }
     if (card.builtin) {
       if (props.project !== undefined) openPluginWindow(props.project, "github");
       return;
@@ -216,21 +266,34 @@ export function BrowseTab(props: { project?: string; selected?: string }) {
     openCatalogWindow(card.id);
   };
   const act = (card: BrowseCard, action: CardAction) => {
-    if (action.kind === "add" && props.project !== undefined) addSource(props.project, "github");
+    if (isBrowser(card) && action.kind === "install") void installBrowser();
+    else if (action.kind === "add" && props.project !== undefined)
+      addSource(props.project, "github");
     else if (action.kind === "update") openInstalledWindow(card.id, "update");
     else open(card);
   };
   const Card = (c: BrowseCard) => {
-    const action = cardAction(c, {
+    const given = cardAction(c, {
       kodel: list?.kodel ?? "",
       state: list?.state ?? "none",
       ...(list?.copy_at === undefined ? {} : { copyAt: list.copy_at }),
       now,
-      ...((c.builtin && github) || installedFromCatalog(c.installed)
+      ...((isBrowser(c) ? browser : c.builtin && github) || installedFromCatalog(c.installed)
         ? { installed: c.installed?.update === undefined ? {} : { update: true } }
         : {}),
       ...(props.project === undefined ? {} : { project: props.project }),
     });
+    const action: CardAction = !isBrowser(c)
+      ? given
+      : browserOnNode === "other"
+        ? { kind: "needs", text: "Another plugin is installed as browser" }
+        : given.kind !== "install"
+          ? given
+          : installing
+            ? { ...given, disabled: "Installing…" }
+            : browserOnNode === "unknown"
+              ? { ...given, disabled: "The installed plugins cannot be read now" }
+              : given;
     const author = authorOf(c);
     return (
       // biome-ignore lint/a11y/useSemanticElements: a card holds links and a button, which a button may not.
@@ -246,7 +309,11 @@ export function BrowseTab(props: { project?: string; selected?: string }) {
         }}
       >
         <div class="ct-top">
-          {c.builtin ? (
+          {isBrowser(c) ? (
+            <span class="ct-icon ct-letter ct-gh" aria-hidden="true">
+              <Icon name="globe" size={20} />
+            </span>
+          ) : c.builtin ? (
             <span class="ct-icon ct-letter ct-gh" aria-hidden="true">
               <svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true">
                 <path fill="currentColor" d={GH_PATH} />

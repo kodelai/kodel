@@ -53,6 +53,7 @@ import { recordCode, recordProjectKey, recordSourceKey, recordStamp } from "./re
 import type { RunBinding } from "./run-access";
 import { runInfoOf } from "./run-access";
 import { RunBindings, runHostMethods, runWireOf } from "./run-host";
+import { sidecarInstallProblem } from "./sidecar-install";
 import { PluginStore } from "./store";
 import { callViewTool, ReadOnlyViolations, type ViewCallAnswer, ViewsLimiter } from "./views-lane";
 
@@ -280,6 +281,76 @@ async function resolveRecord(
     onProblem?.(`plugin "${id}": ${error instanceof Error ? error.message : String(error)}`);
     return undefined;
   }
+}
+
+/**
+ * The plugins with a screen in the project at `root` (`docs/plugins.md`, "The screen"): a record whose tools the
+ * project has on, whose code is what the record trusts, with the permission `screen` left on and a `live_screen` among
+ * its sections of a run. The window opens their screens beside a run's agent; nothing here starts a process.
+ */
+export async function loadScreenPlugins(input: {
+  root: string;
+  env?: Record<string, string | undefined>;
+}): Promise<PluginManifest[]> {
+  let place: Place;
+  try {
+    place = await connectorPlace(input.root, input.env ?? process.env);
+  } catch {
+    return [];
+  }
+  const out: PluginManifest[] = [];
+  for (const record of await recordsOf(place.base)) {
+    if (record.projects[place.project]?.parts.tools === undefined) continue;
+    const code = await recordCode(place.base, record, { project: place.project, part: "tools" });
+    if (!code.ok) continue;
+    const manifest = code.inspected?.manifest;
+    if (manifest === undefined) continue;
+    const granted = grantedManifest(manifest, code.off);
+    if (granted.permissions?.screen !== true) continue;
+    if (!(granted.run_sections ?? []).some((v) => v.builtin === "live_screen")) continue;
+    out.push(granted);
+  }
+  return out;
+}
+
+/**
+ * The plugins of `loadScreenPlugins`, each with why its sidecar cannot run here for lack of its install (`missing`),
+ * so the window offers the install before a Start that would fail.
+ */
+export async function loadScreenPluginInstalls(input: {
+  root: string;
+  env?: Record<string, string | undefined>;
+}): Promise<{ id: string; missing?: string }[]> {
+  let place: Place;
+  try {
+    place = await connectorPlace(input.root, input.env ?? process.env);
+  } catch {
+    return [];
+  }
+  const out: { id: string; missing?: string }[] = [];
+  for (const record of await recordsOf(place.base)) {
+    if (record.projects[place.project]?.parts.tools === undefined) continue;
+    const code = await recordCode(place.base, record, { project: place.project, part: "tools" });
+    if (!code.ok) continue;
+    const decl = code.inspected?.manifest.sidecar;
+    // a sidecar turned off, or one of the docker sandbox (an image, not this install), says nothing here
+    if (decl === undefined || code.off.includes("sidecar")) continue;
+    let mode: string;
+    try {
+      mode = commandSandbox({ stateBase: place.base, env: input.env ?? process.env })().mode;
+    } catch {
+      continue;
+    }
+    if (mode === "docker") continue;
+    const missing = await sidecarInstallProblem({
+      base: place.base,
+      plugin: record.plugin,
+      code: code.inspected.tree.hash,
+      decl,
+    });
+    out.push({ id: record.plugin, ...(missing === undefined ? {} : { missing }) });
+  }
+  return out;
 }
 
 /** The records of the node; none when they cannot be read (said where the plugins are listed). */

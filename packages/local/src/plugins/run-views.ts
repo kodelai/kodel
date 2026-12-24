@@ -94,10 +94,20 @@ async function projectRepositories(o: RunViewsInput): Promise<Set<string>> {
 
 /** The views of a run's card, each with its data. */
 export async function runPluginViews(o: RunViewsInput): Promise<RunPluginView[]> {
-  const shown = runSectionViews(o.manifests, o.kinds).filter(
-    (v) => v.view.builtin === "pull_request",
-  );
-  if (shown.length === 0) return [];
+  const all = runSectionViews(o.manifests, o.kinds);
+  // A screen needs nothing read: the window opens it itself, beside the run's agent.
+  const screens: RunPluginView[] = all
+    .filter((v) => v.view.builtin === "live_screen")
+    .map(({ plugin, view }) => ({
+      plugin,
+      id: view.name,
+      placement: "run.section",
+      title: view.title ?? plugin,
+      block: "live_screen",
+      data: { pull_requests: [] },
+    }));
+  const shown = all.filter((v) => v.view.builtin === "pull_request");
+  if (shown.length === 0) return screens;
   const ours = o.repositories ?? (await projectRepositories(o));
   // One code host for each repository of this read: its process is started once, not once per pull request.
   const hosts = new Map<string, Promise<OpenedCodeHost | undefined>>();
@@ -131,7 +141,7 @@ export async function runPluginViews(o: RunViewsInput): Promise<RunPluginView[]>
         data: { pull_requests: await Promise.all(cards.map((c) => fresh(o, c, ours, hostOf))) },
       });
     }
-    return views;
+    return [...views, ...screens];
   } finally {
     for (const h of hosts.values()) await (await h)?.close().catch(() => undefined);
   }

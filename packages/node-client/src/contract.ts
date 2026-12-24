@@ -789,6 +789,11 @@ export interface WorkerView extends AgentView {
   started_at: number;
   /** When the session last did anything: the time of its last output, else of its last state. */
   last_at: number;
+  /**
+   * The screens of plugins' sidecars beside it (`live_screen`, the browser), by plugin: the window opens each as a
+   * WebSocket (`/workers/<wid>/screen/<plugin>`). Only on the view of one session.
+   */
+  screens?: { plugin: string; title: string }[];
 }
 
 /**
@@ -1663,6 +1668,36 @@ export interface InstalledProjectView {
   config: string;
   /** Its settings here pin hosts other than the node's: shown before a part is turned on. */
   own_network: boolean;
+}
+
+/** What the install of a plugin's sidecar does on the node, as the person reads it before Download. */
+export type SidecarPlanView =
+  | {
+      kind: "install";
+      plugin: string;
+      label: string;
+      command: string[];
+      hosts: string[];
+      platform: string;
+      files: number;
+      code: string;
+    }
+  | { kind: "pull"; plugin: string; image: string };
+
+export interface SidecarSetupView {
+  plan: SidecarPlanView;
+  installed: boolean;
+  problem?: string;
+}
+
+/** A Download the window started: its state and last lines. */
+export interface SidecarJobView {
+  state: "running" | "done" | "failed" | "cancelled";
+  started_at: string;
+  ended_at?: string;
+  by: string;
+  lines: string[];
+  message?: string;
 }
 
 /** A plugin installed on the node, its one record (`GET /v1/node/plugins/installed`, TASK-Y5R7). */

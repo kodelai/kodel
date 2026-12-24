@@ -84,6 +84,28 @@ export interface GatewayInput {
    * reads it: a CI log a tool hands back may hold what the project keeps secret.
    */
   redact?: (text: string) => string;
+  /**
+   * The images a plugin's tool answered on a step of the run (a browser's screenshot), as given: kept with the step by
+   * kodel itself, not left to the agent. A failure to keep one is its own; the answer goes to the agent all the same.
+   */
+  onImages?: (
+    on: { connector: string; tool: string; step: string; attempt: number },
+    images: { mime: string; data: string }[],
+  ) => Promise<void>;
+}
+
+/** The images of an answer: its `image` parts with base64 data, in order. */
+export function imagesOf(result: unknown): { mime: string; data: string }[] {
+  const content = (result as { content?: unknown } | undefined)?.content;
+  if (!Array.isArray(content)) return [];
+  const out: { mime: string; data: string }[] = [];
+  for (const part of content) {
+    const p = part as { type?: unknown; data?: unknown; mimeType?: unknown };
+    if (p?.type === "image" && typeof p.data === "string" && typeof p.mimeType === "string") {
+      out.push({ mime: p.mimeType, data: p.data });
+    }
+  }
+  return out;
 }
 
 const o = (signal?: AbortSignal) => ({ signal: signal ?? AbortSignal.timeout(600_000) });
@@ -248,14 +270,15 @@ export class ConnectorGateway {
           served.kind === "plugin" && this.input.run !== undefined && step !== undefined
             ? { id: this.input.run.id, attempt: step.attempt, step: step.slug }
             : undefined;
-        result = redactDeep(
+        result = exceptBinary(
           await channel.call(parsed.tool, args, {
             ...o(signal),
             ...(run === undefined ? {} : { run }),
           }),
+          (v) => redactDeep(v),
         );
         const own = this.input.redact;
-        if (own !== undefined) result = mapTexts(result, own);
+        if (own !== undefined) result = exceptBinary(result, (v) => mapTexts(v, own));
       } catch (error) {
         // A connector that went away (its process ended, its server is gone) is closed and opened again at the next
         // call; a tool that is not served is a refusal of that tool, and the channel stays.
@@ -269,6 +292,26 @@ export class ConnectorGateway {
         throw error;
       }
       if (result.isError === true) status = "error";
+      else if (
+        served.kind === "plugin" &&
+        step !== undefined &&
+        this.input.onImages !== undefined
+      ) {
+        const images = imagesOf(result);
+        if (images.length > 0) {
+          await this.input
+            .onImages(
+              {
+                connector: parsed.connector,
+                tool: parsed.tool,
+                step: step.slug,
+                attempt: step.attempt,
+              },
+              images,
+            )
+            .catch(() => undefined);
+        }
+      }
       return result;
     } catch (error) {
       if (error instanceof KodelError) {
@@ -294,6 +337,38 @@ export class ConnectorGateway {
         ...(result === undefined ? {} : { result }),
       }).catch(() => undefined);
     }
+  }
+
+  /**
+   * A person took a plugin's screen or gave it back (`screen-hub.ts`): one line of the journal of calls, with the hosts
+   * that were open (no path, no query) and nothing of what they did. `tool` is `screen`, `args.event` says which.
+   */
+  async recordScreen(r: { plugin: string; event: string; hosts: string[] }): Promise<void> {
+    await this.record({
+      at: (this.input.now?.() ?? new Date()).toISOString(),
+      connector: r.plugin,
+      tool: "screen",
+      status: "ok",
+      duration_ms: 0,
+      args: { event: r.event, hosts: r.hosts },
+    }).catch(() => undefined);
+  }
+
+  /** A plugin's sidecar was refused a host by its egress proxy: one line, `tool` `network`, the host and port. */
+  async recordNetwork(r: {
+    plugin: string;
+    host: string;
+    port: number;
+    reason: string;
+  }): Promise<void> {
+    await this.record({
+      at: (this.input.now?.() ?? new Date()).toISOString(),
+      connector: r.plugin,
+      tool: "network",
+      status: "denied",
+      duration_ms: 0,
+      args: { host: r.host, port: r.port, reason: r.reason },
+    }).catch(() => undefined);
   }
 
   private async record(input: {
@@ -351,6 +426,41 @@ export class ConnectorGateway {
 }
 
 /** Every string of a value through `fn`, its shape kept. */
+/**
+ * An answer's binary parts (an image, a sound: MCP's `{ type, data, mimeType }`) carry base64, not text: redaction
+ * would break it (a rule that matches inside it). Their `data` is given as it is, like an image kept with a run
+ * (docs/attachments.md: an image is not scanned for secrets); everything else goes through `fn`.
+ */
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+
+export function exceptBinary<T>(result: T, fn: <V>(value: V) => V): T {
+  const content = (result as { content?: unknown } | null)?.content;
+  if (!Array.isArray(content)) return fn(result);
+  const binary = content.map((part) => {
+    const p = part as { type?: unknown; data?: unknown; mimeType?: unknown } | null;
+    // Only what is binary indeed: base64 of an image or a sound, as its type says; anything else is redacted as text.
+    return (p?.type === "image" || p?.type === "audio") &&
+      typeof p.data === "string" &&
+      typeof p.mimeType === "string" &&
+      p.mimeType.startsWith(`${p.type}/`) &&
+      BASE64.test(p.data)
+      ? p.data
+      : undefined;
+  });
+  const redacted = fn({
+    ...(result as object),
+    content: content.map((part, i) =>
+      binary[i] === undefined ? part : { ...(part as object), data: "" },
+    ),
+  }) as T & { content: unknown[] };
+  return {
+    ...redacted,
+    content: redacted.content.map((part, i) =>
+      binary[i] === undefined ? part : { ...(part as object), data: binary[i] },
+    ),
+  } as T;
+}
+
 function mapTexts<T>(value: T, fn: (text: string) => string): T {
   if (typeof value === "string") return fn(value) as T;
   if (Array.isArray(value)) return value.map((v) => mapTexts(v, fn)) as T;

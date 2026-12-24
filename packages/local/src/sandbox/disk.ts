@@ -142,7 +142,12 @@ export class DiskSandbox implements ProcessSandbox {
     );
   }
 
-  private policyInput(area: string, engine?: string, programs: readonly string[] = []) {
+  private policyInput(
+    area: string,
+    engine?: string,
+    programs: readonly string[] = [],
+    installs: readonly string[] = [],
+  ) {
     const platform = this.opts.backend.platform;
     const git = gitAccessFor(this.stateBase, area);
     const grant = gitGrantFor(git, platform);
@@ -157,12 +162,18 @@ export class DiskSandbox implements ProcessSandbox {
       readPaths: this.opts.readPaths ?? [],
       writePaths: this.opts.writePaths ?? [],
       programPaths: [...new Set([...this.programs, ...programs])],
+      installPaths: installs,
       readOnly: [...mainCheckoutReadOnly(area, git), ...grant.readOnly],
       engine: engineAccessFor(engine, { stateBase: this.stateBase }),
     };
   }
 
-  private entryFor(area: string, engine?: string, programs?: readonly string[]): AreaEntry {
+  private entryFor(
+    area: string,
+    engine?: string,
+    programs?: readonly string[],
+    installs: readonly string[] = [],
+  ): AreaEntry {
     const opened =
       programs === undefined
         ? []
@@ -170,12 +181,20 @@ export class DiskSandbox implements ProcessSandbox {
             home: this.homeDir,
             platform: this.opts.backend.platform,
           });
-    const input = this.policyInput(area, engine, opened);
+    const input = this.policyInput(area, engine, opened, installs);
     // What git opens and keeps closed is part of the key: a workspace of clones that gains a repository, or a
     // branch folder that gains another run's branch, gets a new policy; so are the programs a start opens.
-    const key = [area, engine ?? "", ...input.gitWrite, "", ...input.readOnly, "", ...opened].join(
-      "\0",
-    );
+    const key = [
+      area,
+      engine ?? "",
+      ...input.gitWrite,
+      "",
+      ...input.readOnly,
+      "",
+      ...opened,
+      "",
+      ...installs,
+    ].join("\0");
     const hit = this.areas.get(key);
     if (hit) return hit;
     const policy = buildDiskPolicy(input);
@@ -195,7 +214,7 @@ export class DiskSandbox implements ProcessSandbox {
   }
 
   wrap(spec: SandboxSpawn): SandboxedSpawn {
-    const entry = this.entryFor(spec.area, spec.engine, spec.programs);
+    const entry = this.entryFor(spec.area, spec.engine, spec.programs, spec.installs);
     const policy = entry.policy;
     // The process must start inside its area or its private home: else its own folder would be closed to it, and a
     // refusal here is clearer than a strange error under the sandbox.

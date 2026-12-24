@@ -10,6 +10,7 @@
  * the manager by its grant of that name; the record's masks hold everywhere. Its code is read again and checked
  * against the record before it is served.
  */
+
 import {
   type CallOptions,
   type CatalogEntry,
@@ -42,7 +43,10 @@ import {
   recordStamp,
 } from "../plugins/record-code";
 import type { PluginRunResolver } from "../plugins/run-context";
+import type { Sidecar, SidecarSession } from "../plugins/sidecar";
+import { sidecarInstallProblem } from "../plugins/sidecar-install";
 import type { ProjectSecrets } from "../project-secrets";
+import { noneSandbox } from "../sandbox";
 import { connectMcp, type McpConnection, scrubSecrets } from "./client";
 import {
   connectToolsPlugin,
@@ -70,6 +74,8 @@ export interface LocalConnectorSourceInput {
   dynamic?: DynamicToolsKeeper;
   /** The run of a plugin's call made on a run's step (its `ctx.run`); absent where no run is served. */
   pluginRuns?: PluginRunResolver;
+  /** The agent's session the server serves, where the plugins' sidecars run; absent where it serves none. */
+  sidecar?: SidecarSession;
 }
 
 /** How long a plugin that could not give its first dynamic list is left before it is started again to ask. */
@@ -200,6 +206,39 @@ export class LocalConnectorSource implements ConnectorSource {
     return grants;
   }
 
+  /**
+   * Why an installed plugin whose tools all run in its sidecar cannot run it on this node: the sandbox mode it says
+   * nothing of (or `docker`, not supported yet), or its install missing. Undefined when it can, or when it is not such
+   * a plugin.
+   */
+  private async sidecarProblem(id: string, item: Item): Promise<string | undefined> {
+    const code = item.record?.code;
+    if (code?.ok !== true) return undefined;
+    const manifest = code.inspected.manifest;
+    const decl = manifest.sidecar;
+    const tools = manifest.tools ?? [];
+    if (decl === undefined || tools.length === 0 || tools.some((t) => t.runs_in !== "sidecar")) {
+      return undefined;
+    }
+    if (code.off.includes("sidecar")) return "its permission sidecar is turned off (Plugins)";
+    let mode: string;
+    try {
+      mode = (this.input.sandbox?.() ?? noneSandbox).mode;
+    } catch (error) {
+      return `the node's sandbox is not available: ${error instanceof Error ? error.message : String(error)}`;
+    }
+    if (mode === "docker") return "its sidecar does not run in the docker sandbox yet";
+    if (decl.sandbox[mode as "none" | "disk"] === undefined) {
+      return `its sidecar says nothing of the ${mode} sandbox`;
+    }
+    return sidecarInstallProblem({
+      base: this.base,
+      plugin: code.record.plugin,
+      code: code.inspected.tree.hash,
+      decl,
+    });
+  }
+
   /** Whether a plugin connector, as approved, gives dynamic tools. */
   private async isDynamic(id: string, item: Item, approval: ConnectorApproval): Promise<boolean> {
     if (item.entry.transport.kind !== "plugin") return false;
@@ -317,6 +356,12 @@ export class LocalConnectorSource implements ConnectorSource {
         ...more,
       };
     }
+    // A plugin whose tools all run beside the agent cannot serve one until its sidecar can run on this node: a run that
+    // needs it does not start (`CONNECTOR_UNAVAILABLE`), and the person reads what to do.
+    const sidecar = await this.sidecarProblem(id, item);
+    if (sidecar !== undefined) {
+      return { id, state: "unavailable", tools, grant: granted, detail: sidecar, ...more };
+    }
     // Dynamic tools (part 8) are not approved one by one: trusting the plugin agreed to them. A scope it is not granted
     // to never starts it to list them.
     if (await this.isDynamic(id, item, approval)) {
@@ -394,6 +439,37 @@ export class LocalConnectorSource implements ConnectorSource {
    * A connection for one scope: refused (`CONNECTOR_UNAVAILABLE`) unless the connector is ready and granted. The
    * tools it serves are those of `tools` whose definition the server gives now as it did at the approval.
    */
+  /**
+   * The sidecar of a plugin connector that the host of a workspace runs (`scope: "workspace"`), with the checks of
+   * `open`: granted here, ready, approved.
+   */
+  async workspaceSidecar(id: string, scope: ConnectorScope, o: CallOptions): Promise<Sidecar> {
+    const item = await this.itemOf(id, scope);
+    const [facts] = await this.facts([id], scope, o);
+    if (item === undefined || facts === undefined) {
+      throw new KodelError(
+        "CONNECTOR_UNAVAILABLE",
+        `connector "${id}" is not in the node's catalog`,
+      );
+    }
+    if (facts.grant === undefined || facts.state !== "ready") {
+      const why =
+        facts.grant === undefined ? "is not granted here" : `is ${facts.state.replace("_", " ")}`;
+      throw new KodelError(
+        "CONNECTOR_UNAVAILABLE",
+        `connector "${id}" ${why}${facts.detail === undefined ? "" : ` (${facts.detail})`}`,
+      );
+    }
+    const values = await this.secretValues(scope, await this.secretNames(id, item));
+    const connection = (await this.connection(id, item, scope, values)) as Partial<{
+      workspaceSidecar(): Promise<Sidecar>;
+    }>;
+    if (connection.workspaceSidecar === undefined) {
+      throw new KodelError("CONNECTOR_UNAVAILABLE", `connector "${id}" has no sidecar`);
+    }
+    return connection.workspaceSidecar();
+  }
+
   async open(id: string, scope: ConnectorScope, o: CallOptions): Promise<ConnectorChannel> {
     const item = await this.itemOf(id, scope);
     const [facts] = await this.facts([id], scope, o);
@@ -472,6 +548,7 @@ export class LocalConnectorSource implements ConnectorSource {
         ...(this.input.sandbox === undefined ? {} : { sandbox: this.input.sandbox }),
         ...(this.input.env === undefined ? {} : { env: this.input.env }),
         ...(this.input.pluginRuns === undefined ? {} : { runs: this.input.pluginRuns }),
+        ...(this.input.sidecar === undefined ? {} : { sidecar: this.input.sidecar }),
       };
       const code = item.record?.code;
       if (code !== undefined) {

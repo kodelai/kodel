@@ -809,6 +809,16 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
                   : { files: input.files }),
                 // kodel's server runs in the holder, outside the engine and its sandbox (TASK-M4CA).
                 mcp: workerMcpServerOf(mcpConfig),
+                // A session started by hand has a chat: what its plugins show the person is kept with it.
+                ...(input.runId === undefined &&
+                /^kx-[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(input.name)
+                  ? {
+                      agent_files: {
+                        root: join(deps.stateBase, "chat-files"),
+                        wid: input.name.slice(3),
+                      },
+                    }
+                  : {}),
                 // A session with no run waits for a person: idle, it frees its process, and a message continues it.
                 ...(input.runId === undefined
                   ? { idle_stop_ms: sessionIdleStopMs(deps.environment) }

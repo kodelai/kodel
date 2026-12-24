@@ -104,6 +104,7 @@ import {
   type TaskSummary,
   type ToolResult,
   toolsOfStep,
+  validateMessage,
   type WorkspaceRecord,
   workspaceUserLabel,
 } from "@kodel-ai/pipeline-core";
@@ -1310,6 +1311,15 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         });
       },
       redact: (text) => h.historyRedact(text),
+      screens: async () => {
+        const { loadScreenPlugins } = await import("@kodel-ai/local");
+        return (await loadScreenPlugins({ root, env: environment })).flatMap((m) =>
+          (m.run_sections ?? [])
+            .filter((v) => v.builtin === "live_screen")
+            .slice(0, 1)
+            .map((v) => ({ plugin: m.id, title: v.title ?? m.title ?? m.id })),
+        );
+      },
     });
   }
 
@@ -1322,6 +1332,32 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
    * The connectors a worker's server serves (TASK-YX58): of its run's steps, or of the project's grants. A catalog or a
    * run that cannot be read leaves the server without them, said on stderr; the rest of the server is served.
    */
+  /**
+   * The agent's session the session's holder serves this server for (`KODEL_SIDECAR_SESSION`), where the plugins'
+   * sidecars run; none for a server the person started themselves.
+   */
+  /** The screenshots kodel keeps of a plugin's answers, per plugin and step. */
+  const AUTO_SCREENSHOTS = 10;
+
+  function sidecarSessionOf(
+    environment: Record<string, string | undefined>,
+    inRun: boolean,
+  ): { session: string; workspace: string; inRun: boolean } | undefined {
+    const raw = environment.KODEL_SIDECAR_SESSION;
+    if (raw === undefined || raw === "") return undefined;
+    try {
+      const parsed = JSON.parse(raw) as { session?: unknown; name?: unknown; workspace?: unknown };
+      if (typeof parsed.session !== "string" || typeof parsed.workspace !== "string")
+        return undefined;
+      // By its name where the holder gave it: the window tells a run's session from one started by hand by it.
+      const session =
+        typeof parsed.name === "string" && parsed.name !== "" ? parsed.name : parsed.session;
+      return { session, workspace: parsed.workspace, inRun };
+    } catch {
+      return undefined;
+    }
+  }
+
   async function serverConnectors(
     resolved: ProjectRoot,
     host: PipelineHost,
@@ -1363,12 +1399,100 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             };
       // A plugin's tool called on the run's open step reaches the run's working copy (`ctx.run`).
       const local = opened instanceof LocalRun ? opened : undefined;
+      const found = sidecarSessionOf(environment, runId !== undefined);
+      const { spawnSidecarHost, workspaceOf } = await import("./sidecar-host");
+      // A workspace's sidecar is reached through its host, started from here when none runs (detached).
+      const session =
+        found === undefined
+          ? undefined
+          : {
+              ...found,
+              workspace: workspaceOf(found.workspace),
+              spawnHost: (
+                connector: string,
+                key: string,
+                lifetime?: { idle_stop_s: number; keep_while: readonly string[] },
+              ) =>
+                spawnSidecarHost(
+                  {
+                    root: resolved.root,
+                    connector,
+                    workspace: workspaceOf(found.workspace),
+                    key,
+                    ...(lifetime === undefined ? {} : { lifetime }),
+                  },
+                  environment,
+                ),
+            };
+      // What a sidecar keeps (`ctx.attach`, a browser's trace) goes with the step its call was made on; with no run,
+      // what it shows the person goes to the session's chat, through its holder.
+      const { shownFiles } = await import("@kodel-ai/local");
+      const sidecar =
+        session === undefined
+          ? session
+          : local === undefined
+            ? runId === undefined
+              ? {
+                  ...session,
+                  attach: async (
+                    _on: unknown,
+                    file: { name: string; bytes: Uint8Array; plugin?: string },
+                  ) => {
+                    shownFiles.send({
+                      plugin: file.plugin ?? "plugin",
+                      name: file.name,
+                      bytes: file.bytes,
+                    });
+                    return { id: `shown:${file.name}` };
+                  },
+                }
+              : session
+            : {
+                ...session,
+                attach: async (
+                  on: { step?: string; attempt: number } | undefined,
+                  file: { name: string; bytes: Uint8Array },
+                ) => {
+                  if (on?.step === undefined) {
+                    throw new Error("ctx.attach is made on a step of the run");
+                  }
+                  const written = await local.writeAttachment({
+                    node: on.step,
+                    attempt: on.attempt,
+                    name: file.name,
+                    bytes: file.bytes,
+                  });
+                  return { id: `${written.attachment.name}@${written.attachment.version}` };
+                },
+                // The agent asks the person for the screen (`ctx.screen.handoff`): the step waits for them as on a
+                // question, answered in words when they give the screen back.
+                ask: async (
+                  on: { step?: string; attempt: number },
+                  request: { plugin: string; reason: string },
+                ) => {
+                  if (on.step === undefined)
+                    throw new Error("a handoff is made on a step of the run");
+                  const message = validateMessage(
+                    `The agent asks you to use the ${request.plugin} screen: ${request.reason}\n\nPress ${request.plugin} in the run's line to open it beside the run, take control, and give it back with a note when you are done; the note answers this.`,
+                  );
+                  const decision = await local.ask({
+                    node: on.step,
+                    attempt: on.attempt,
+                    message,
+                    questions: [],
+                  });
+                  if (!decision.ok) throw decision.error;
+                },
+              };
       const place = await connectorPlace(
         resolved.root,
         environment,
         local === undefined || run === undefined
-          ? {}
+          ? sidecar === undefined
+            ? {}
+            : { sidecar }
           : {
+              ...(sidecar === undefined ? {} : { sidecar }),
               pluginRuns: (base) =>
                 localPluginRuns({
                   run: local,
@@ -1395,11 +1519,42 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 }),
             },
       );
+      const autoShots = new Map<string, number>();
       const gateway = new ConnectorGateway({
         source: place.source,
         scope: place.scope,
         ...(run === undefined ? {} : { run }),
         journalDir: join(place.home.folder, "connector-calls"),
+        // A screenshot a plugin's tool answered is kept with the step by kodel, one name per plugin and step.
+        ...(local === undefined
+          ? {}
+          : {
+              onImages: async (on, images) => {
+                // A few per plugin and step: the run's budget of attachments is the agent's too.
+                const key = `${on.connector}\u0000${on.step}\u0000${on.attempt}`;
+                for (const image of images) {
+                  const kept = autoShots.get(key) ?? 0;
+                  if (kept >= AUTO_SCREENSHOTS) return;
+                  autoShots.set(key, kept + 1);
+                  const ext =
+                    image.mime === "image/png"
+                      ? "png"
+                      : image.mime === "image/jpeg"
+                        ? "jpg"
+                        : undefined;
+                  if (ext === undefined) continue;
+                  const stem = `${on.connector}-${on.step}`
+                    .toLowerCase()
+                    .replace(/[^a-z0-9._-]/g, "-");
+                  await local.writeAttachment({
+                    node: on.step,
+                    attempt: on.attempt,
+                    name: `${stem.slice(0, 60)}.${ext}`,
+                    bytes: Buffer.from(image.data, "base64"),
+                  });
+                }
+              },
+            }),
         // The project's own rules too: a tool's answer (a CI log) may hold what the project keeps secret.
         ...("historyRedact" in host
           ? {
@@ -1408,6 +1563,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             }
           : {}),
       });
+      // Who took a plugin's screen and gave it back goes into the same journal of calls.
+      const { screenHub, setEgressJournal } = await import("@kodel-ai/local");
+      screenHub.journal((r) => void gateway.recordScreen(r));
+      // A sidecar's egress proxy refused a host: the same journal, the host and port only.
+      setEgressJournal((r) => void gateway.recordNetwork(r));
       const tools = await gateway.tools(AbortSignal.timeout(30_000));
       return {
         gateway,
@@ -1817,20 +1977,25 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     let api = projectApi(h, root, tools, asker, taskReaders, scope.cancelPorts);
     // The views plugins add to a run's card (plugin api part 10): the pull requests the GitHub plugin's tools opened.
     api.runViews = async (runId) => {
-      const { loadPluginSteps, runPluginViews } = await import("@kodel-ai/local");
+      const { loadPluginSteps, loadScreenPlugins, runPluginViews } = await import(
+        "@kodel-ai/local"
+      );
       const run = await h.open(runId);
       if (run === undefined) return [];
       const environment = env.environment ?? process.env;
-      const [journal, pinned, steps] = await Promise.all([
+      const [journal, pinned, steps, screens] = await Promise.all([
         run.journal(),
         run.pinnedPipeline().catch(() => undefined),
         loadPluginSteps({ root, env: environment }),
+        // A plugin's screen beside the run's agent (the browser): shown whatever kinds of steps the run has.
+        loadScreenPlugins({ root, env: environment }).catch(() => []),
       ]);
+      const seen = new Set((steps?.manifests ?? []).map((m) => m.id));
       return runPluginViews({
         root,
         base: opts.base,
         env: environment,
-        manifests: steps?.manifests ?? [],
+        manifests: [...(steps?.manifests ?? []), ...screens.filter((m) => !seen.has(m.id))],
         kinds: (pinned?.spec.nodes ?? []).map((n) => n.kind),
         journal,
       });
@@ -2067,6 +2232,18 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           platform: env.platform ?? process.platform,
         }),
       };
+      const { workspaceScreens } = await import("./web/workspace-screens");
+      const places = api.workspaces;
+      if (places !== undefined) {
+        api = {
+          ...api,
+          workspaceScreens: workspaceScreens({
+            root,
+            environment: env.environment ?? process.env,
+            folder: async (ws) => (await places.place(ws)).root,
+          }),
+        };
+      }
     }
     // The answer to a question a step asks (TASK-F8Y4): the same engine call as `kodel answer`.
     {
@@ -2358,6 +2535,28 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     }
     env.out(`${JSON.stringify({ v: 1, signs })}\n`);
   }
+
+  program
+    .command("sidecar-host", { hidden: true })
+    .description(
+      "The host of a plugin's sidecar for a workspace (sidecar.scope: workspace): started by a session's server",
+    )
+    .requiredOption("--checkout <path>", "the project's checkout")
+    .requiredOption("--connector <id>", "the plugin's connector")
+    .requiredOption("--workspace <path>", "the workspace's working copy")
+    .requiredOption("--key <key>", "the host's key")
+    .action(async (o: { checkout: string; connector: string; workspace: string; key: string }) => {
+      const { serveSidecarHost } = await import("./sidecar-host");
+      const start = {
+        root: o.checkout,
+        connector: o.connector,
+        workspace: o.workspace,
+        key: o.key,
+      };
+      await serveSidecarHost(start, env.environment ?? process.env, BUILD_TEXT, (line) =>
+        env.err(`kodel sidecar-host: ${plain(line)}\n`),
+      );
+    });
 
   program
     .command("manager-children", { hidden: true })
@@ -3711,6 +3910,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
               installed: nodeInstalled({
                 base,
                 env: environment,
+                audit,
                 kodel: BUILD.version,
                 catalog: async () => (await nodeCatalog.store.read()).index,
                 rootOf: async (id) =>

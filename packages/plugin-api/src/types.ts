@@ -621,7 +621,11 @@ export type ScreenInput =
 export interface ScreenHost {
   /** A frame; answers its `seq`. A frame larger than `limits.frame_bytes` throws. */
   frame(f: { jpeg: BlobRef; w: number; h: number }): number;
-  pages(list: readonly { id: string; title: string; url?: string }[], active: string): void;
+  /** The pages; in a workspace's sidecar each names the session that works it (`owner`), or none (a free page). */
+  pages(
+    list: readonly { id: string; title: string; url?: string; owner?: string }[],
+    active: string,
+  ): void;
   dialog(
     d:
       | {
@@ -643,10 +647,10 @@ export interface ScreenHost {
   on(event: "frame.ack", fn: (seq: number) => void): void;
   on(event: "input", fn: (e: ScreenInput) => void): void;
   on(event: "dialog.answer", fn: (a: { id: string; accept: boolean; text?: string }) => void): void;
-  /** `person`: stop everything that records the screen. */
-  on(event: "lease", fn: (holder: LeaseHolder) => void): void;
-  /** The person gave the screen back (their note goes to the agent, not here). */
-  on(event: "handback", fn: () => void): void;
+  /** `person`: stop everything that records the screen. `page`: the page the person takes (a workspace's sidecar). */
+  on(event: "lease", fn: (holder: LeaseHolder, page?: string) => void): void;
+  /** The person gave the screen (or `page`) back to `session` (their note goes to the agent, not here). */
+  on(event: "handback", fn: (r: { page?: string; session?: string }) => void): void;
   /** The person asked to keep the sign-in of the active page: answer its saved state. */
   on(event: "login.save", fn: (r: { domain: string }) => Promise<Uint8Array>): void;
 }
@@ -671,8 +675,22 @@ export interface SidecarPlace {
 /** The step a sidecar works on, in `onStepStart` and `onStepEnd`. */
 export interface SidecarStepContext {
   readonly run: RunIdentity;
-  /** The saved sign-ins of the domains the step asks for; only in `onStepStart`. */
-  readonly logins: { get(domain: string): Promise<Uint8Array | null> };
+  /** The agent's session the step is worked in (a workspace's sidecar serves several). */
+  readonly session: string;
+  /**
+   * The step and its attempt, and what the pipeline sets for the plugin on it (`plugins.<id>`, with the defaults of the
+   * manifest's `step_options`).
+   */
+  readonly step: {
+    readonly slug: string;
+    readonly attempt: number;
+    readonly options: Readonly<Record<string, unknown>>;
+  };
+  /** The sign-ins the person kept for the project, by domain; only in `onStepStart`. */
+  readonly logins: {
+    readonly domains: readonly string[];
+    get(domain: string): Promise<Uint8Array | null>;
+  };
   attach(file: AttachInput): Promise<{ id: string }>;
   readonly facts: { set(key: string, value: unknown): void };
 }
@@ -685,6 +703,10 @@ export interface SidecarCallContext<O = Options, A extends string = string> {
   readonly signal: AbortSignal;
   readonly caller: "agent";
   readonly run?: RunIdentity;
+  /** The agent's session that calls (`kx-…`, `kw-…`): a workspace's sidecar gives each one pages of its own. */
+  readonly session: string;
+  /** What the call's step sets for the plugin (`plugins.<id>` of the pipeline, with the schema's defaults). */
+  readonly stepOptions: Readonly<Record<string, unknown>>;
   readonly facts: { set(key: string, value: unknown): void };
   readonly step: StepHandle;
   attach(file: AttachInput): Promise<{ id: string }>;
@@ -724,8 +746,20 @@ export interface SidecarHost<M = ManifestShape> {
   onStepStart(fn: (step: SidecarStepContext) => Promise<void>): void;
   /** The step ends (completed, cancelled, paused), before its checks run: `attach` works here. */
   onStepEnd(fn: (step: SidecarStepContext) => Promise<void>): void;
-  /** The session ends; `limits.stop_s`, then the process group is killed. */
+  /** A session of a workspace's sidecar left (its server stopped); the sidecar goes on for the others. */
+  onSessionEnd(fn: (session: string) => Promise<void>): void;
+  /** The sidecar stops; `limits.stop_s`, then the process group is killed. */
   onStop(fn: () => Promise<void>): void;
+  /** `session`: one per agent session, gone with it; `workspace`: one for the workspace, shared by its sessions. */
+  readonly scope: "session" | "workspace";
+  /**
+   * A workspace's sidecar: what it restores after a restart (its pages, its sign-in), kept by kodel with the person's
+   * secrets. Called inside a hook or a tool's call.
+   */
+  readonly state?: {
+    load(): Promise<Uint8Array | null>;
+    save(bytes: Uint8Array): Promise<void>;
+  };
   blob(bytes: Uint8Array): BlobRef;
   log(...args: unknown[]): void;
   readonly limits: SidecarLimits;

@@ -95,6 +95,8 @@ export interface RunArgsInput {
   mounts: readonly Mount[];
   /** The label of the settings (`LABEL_CFG`); the hash of the settings and every mount by default. */
   cfg?: string;
+  /** A sidecar's container: in the network of another container (`container:<name>`), with no host alias of its own. */
+  network?: string;
 }
 
 /**
@@ -151,9 +153,11 @@ export function buildRunArgs(i: RunArgsInput): string[] {
     `${LABEL_AREA}=${shortHash(i.area)}`,
     "--label",
     `${LABEL_CFG}=${i.cfg ?? configHash(i.settings, i.uid, i.gid, i.mounts)}`,
-    // The host as the container sees it (Linux: through `host-gateway`; Docker Desktop and OrbStack have the name).
-    "--add-host",
-    `${HOST_ALIAS}:host-gateway`,
+    // The host as the container sees it (Linux: through `host-gateway`; Docker Desktop and OrbStack have the name). A
+    // container in another's network has that one's names, and takes none of its own.
+    ...(i.network === undefined
+      ? ["--add-host", `${HOST_ALIAS}:host-gateway`]
+      : ["--network", assertNetwork(i.network)]),
     "-e",
     "HOME=/tmp",
     "--entrypoint",
@@ -163,6 +167,14 @@ export function buildRunArgs(i: RunArgsInput): string[] {
     SLEEP_SCRIPT,
   );
   return args;
+}
+
+/** Only the network of another container (`container:<name>`), never the host's or a named one. */
+function assertNetwork(network: string): string {
+  if (!/^container:[a-z0-9][a-z0-9_.-]{0,127}$/.test(network)) {
+    throw new Error(`sandbox docker: ${JSON.stringify(network)} is not the network of a container`);
+  }
+  return network;
 }
 
 /** Variables of the host that mean nothing in a container (host paths). */

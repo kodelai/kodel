@@ -147,7 +147,12 @@ export function chatAttach(
       if (store === undefined) return none;
       const found = await check(id);
       if (!found.ok) return found;
-      const file = await store.content(found.owner, att);
+      // A worker's chat shows the person's files and what the agent's tools showed them (`files.shared`).
+      const file =
+        (await store.content(found.owner, att)) ??
+        (found.owner.kind === "worker"
+          ? await store.content({ kind: "agent", wid: found.owner.wid }, att)
+          : undefined);
       return file === undefined
         ? { ok: false, code: "not_found", reason: "the node keeps no such file any more" }
         : { ok: true, ...file };

@@ -172,8 +172,10 @@ import {
   UPLOAD_ROUTES,
   VOICE_ROUTES,
 } from "./scope";
+import { sidecarStartBody } from "./sidecar-jobs";
 import { TOKEN_PREFIX } from "./tokens";
 import type { WorkerSessions } from "./workers";
+import type { WorkspaceScreens } from "./workspace-screens";
 
 export type { WebDiff, WebDiffRow } from "@kodel-ai/node-client";
 
@@ -410,6 +412,8 @@ export interface WebApi {
    */
   agentSession?: WebAgent["agentSession"];
   agentEvents?: WebAgent["agentEvents"];
+  /** The live screen of a plugin's sidecar beside that agent (served by `server.ts` as a WebSocket). */
+  agentScreen?: WebAgent["agentScreen"];
   /** A message to that agent and an interrupt of its turn (D-9: no flag, no confirmation); absent where nothing is written. */
   agentInterrupt?: WebAgent["agentInterrupt"];
   agentSend?: WebAgent["agentSend"];
@@ -444,6 +448,8 @@ export interface WebApi {
    * for one the project does not have; absent where the server reads none (the demo).
    */
   workspaces?: WebWorkspaces;
+  /** The browser a workspace's sessions share: listed, started and watched with no session. */
+  workspaceScreens?: WorkspaceScreens;
   /** The repositories of the project (TASK-WS): read, and a person's adding and taking out. Absent: not served here. */
   repositories?: WebRepositories;
   /** The forwarded ports of its workspaces (TASK-WS): read, and the person's links, closing and sharing. */
@@ -1307,7 +1313,7 @@ const placeCallBody = z
 /** The page may load only what this server serves, and nothing may frame it. */
 const SECURITY_HEADERS: Record<string, string> = {
   "content-security-policy":
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src blob:; connect-src 'self'; manifest-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
   "x-frame-options": "DENY",
@@ -3016,6 +3022,31 @@ function projectRoutes(
         audit(`${whoOf(device)} removed ${what}`);
         return json(200, { ok: true, removed: true });
       }
+      case "GET /v1/projects/{id}/workspaces/{ws}/screens": {
+        const screens = api.workspaceScreens;
+        if (screens === undefined) return json(200, { ok: true, screens: [] });
+        return json(200, {
+          ok: true,
+          screens: redactAll(await screens.list(params.ws ?? ""), redact),
+        });
+      }
+      case "POST /v1/projects/{id}/workspaces/{ws}/screens/{plugin}/start": {
+        const screens = api.workspaceScreens;
+        if (screens === undefined) return fail(404, "not_found", "No screen is started here.");
+        const plugin = params.plugin ?? "";
+        if (!/^[a-z][a-z0-9-]{0,63}$/.test(plugin))
+          return fail(404, "not_found", "No such plugin.");
+        const started = await screens.start(params.ws ?? "", plugin);
+        if (!started.ok) {
+          return fail(
+            started.code === "unknown" ? 404 : 502,
+            started.code,
+            redact(started.message),
+          );
+        }
+        audit(`${whoOf(device)} started the ${plugin} of workspace ${params.ws ?? ""}`);
+        return json(200, { ok: true });
+      }
       case "GET /v1/projects/{id}/workspaces/{ws}":
       case "GET /v1/projects/{id}/workspaces/{ws}/tree":
       case "GET /v1/projects/{id}/workspaces/{ws}/view":
@@ -4608,6 +4639,17 @@ export function createHandler(options: HandlerOptions): Handler {
           `updated plugin ${plugin} (code ${body.shown.tree.slice(0, 12)})`,
         );
       }
+      case "GET /v1/node/plugins/installed/{plugin}/sidecar":
+        return answer(await installed.sidecar(plugin));
+      case "POST /v1/node/plugins/installed/{plugin}/sidecar": {
+        const body = parseStrict(sidecarStartBody, request.body);
+        if (!body) return bad();
+        // the install says itself in the journal as it starts and ends, with who started it
+        return answer(await installed.sidecarStart(plugin, body, caller));
+      }
+      case "POST /v1/node/plugins/installed/{plugin}/sidecar/cancel":
+        // the install says in the journal that it was cancelled, once it has stopped
+        return answer(await installed.sidecarCancel(plugin));
       case "POST /v1/node/plugins/installed/{plugin}/projects/{project}": {
         const body = parseStrict(installedEnableBody, request.body);
         if (!body) return bad();
