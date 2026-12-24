@@ -277,7 +277,13 @@ export function visits(items: FeedItem[]): FeedItem[] {
     }
     const at = `${item.card.runId}:${item.card.step.slug}`;
     const prev = open.get(at);
-    if (prev !== undefined && sameVisit(prev.card.step, item.card.step)) {
+    // Only the card of a plugin's step an agent works draws a visit: another holder keeps a card of its own.
+    if (
+      prev !== undefined &&
+      sameVisit(prev.card.step, item.card.step) &&
+      holderLabel(prev.card.step) === "agent" &&
+      holderLabel(item.card.step) === "agent"
+    ) {
       prev.visit = [
         ...(prev.visit ?? [{ card: prev.card, log: prev.log }]),
         { card: item.card, log: item.log },

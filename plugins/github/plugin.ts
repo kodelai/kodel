@@ -1768,7 +1768,10 @@ class CodeHost {
     o: CallOptions,
   ): Promise<{ name: string; url?: string; status: string; log: string } | undefined> {
     checkSha(sha);
-    const run = (await this.runs(repo, sha, o)).find((r) => r.name === name);
+    // A rerun or a matrix leaves several runs of one name: the newest is the one CI stands on.
+    const run = (await this.runs(repo, sha, o))
+      .filter((r) => r.name === name)
+      .sort((a, b) => String(b.started_at ?? "").localeCompare(String(a.started_at ?? "")))[0];
     if (run !== undefined) {
       const url = str(run.html_url);
       const status = run.status === "completed" ? "completed" : (str(run.status) ?? "queued");
@@ -1963,6 +1966,8 @@ interface CiFact {
   /** The checks that count, how many of them finished, and the names of those that failed. */
   total: number;
   done: number;
+  /** How many of them passed: `failed` keeps at most 60 names. */
+  passed: number;
   failed: string[];
   /** The names of every check on the commit, sorted, and how many there are: the same twice in a row settle a green
    * verdict (`names` keeps the first 60, `all` counts them all). */
@@ -2028,6 +2033,7 @@ function ciFact(
       state,
       total: counted.length,
       done: done.length,
+      passed: done.length - failed.length,
       failed: failed.slice(0, FACT_NAMES).map((c) => factName(c.name)),
       names: names.slice(0, FACT_NAMES),
       all: names.length,
@@ -2067,7 +2073,7 @@ const badge = (tone: "ok" | "bad" | "wait" | "run" | "off", text: string): RichN
 function prStatus(pr: PrFact | undefined, ci: CiFact | undefined): Rich | undefined {
   if (pr === undefined) return undefined;
   const ciNow = ci !== undefined && ci.head === pr.head_sha ? ci : undefined;
-  const passed = ciNow === undefined ? 0 : ciNow.done - ciNow.failed.length;
+  const passed = ciNow?.passed ?? 0;
   const of = ciNow === undefined ? "" : `CI ${passed}/${ciNow.total}`;
   const said: [Parameters<typeof badge>[0], string, string] | undefined =
     pr.state === "merged"
@@ -2216,12 +2222,19 @@ const ROWS: Record<string, (r: Json, ctx: CallContext) => Row> = {
       icon: failed > 0 ? "x" : going > 0 ? "clock" : "check",
     };
   },
-  ci_logs: (r) => ({
-    display: rich(
-      `Read the logs of ${count(Array.isArray(r.logs) ? r.logs.length : 0, "failed check", "failed checks")}`,
-    ),
-    icon: "file-text",
-  }),
+  ci_logs: (r) => {
+    const logs = Array.isArray(r.logs) ? r.logs : [];
+    // One check asked by its name may be of any state; without a name the tool reads the failed ones.
+    const one = logs.length === 1 && isRecord(logs[0]) && typeof logs[0].status === "string";
+    return {
+      display: rich(
+        one
+          ? `Read the log of ${String((logs[0] as Record<string, unknown>).name ?? "a check")}`
+          : `Read the logs of ${count(logs.length, "failed check", "failed checks")}`,
+      ),
+      icon: "file-text",
+    };
+  },
   ci_rerun: (r) => ({
     display: rich(
       `Ran ${count(Number(r.rerun ?? 0), "failed check", "failed checks")} again on `,
@@ -2345,10 +2358,13 @@ class RunPullRequests {
   ): Promise<{ head: string; clean?: boolean }> {
     if (p.workspace !== undefined)
       return p.workspace.head({ repo: p.repoName, signal: ctx.signal });
-    if (p.head === undefined) {
+    if (p.head !== undefined) return { head: p.head };
+    // A page of an ended run: the node keeps no commit of the branch, its pull request does.
+    const pr = await this.code.latestPr(p.repo, p.branch, ctx);
+    if (pr === undefined || pr.head_sha === "") {
       throw new PluginError("NO_HEAD", "the run keeps no commit of its branch yet");
     }
-    return { head: p.head };
+    return { head: pr.head_sha };
   }
 
   private find(p: ReadPlace, ctx: CallContext): Promise<PullRequest | undefined> {
@@ -2359,7 +2375,10 @@ class RunPullRequests {
     const p = this.where(ctx);
     const [open, at] = await Promise.all([
       this.find(p, ctx),
-      this.readHead(p, ctx).catch(() => undefined),
+      // A page of an ended run may find no commit to read: the agent's working copy must say what is wrong.
+      p.workspace === undefined
+        ? this.readHead(p, ctx).catch(() => undefined)
+        : this.readHead(p, ctx),
     ]);
     // Without the working copy (a page, a finished run) the pull request may be merged or closed by now: the newest
     // of the branch is the run's. An agent is told only of an open one: it opens a new one otherwise.
@@ -2776,8 +2795,7 @@ function prChecks(ctx: StepContext<PrSettings>): CheckSpec[] {
     checks.push({
       kind: "github.ci",
       params: { require: s.ci_require ?? "required", no_ci: s.no_ci ?? "fail" },
-      // The first round is the step's own try: each fix round comes after it.
-      max_rounds: (s.max_fix_rounds ?? 3) + 1,
+      max_rounds: s.max_fix_rounds ?? 3,
     });
   }
   return checks;

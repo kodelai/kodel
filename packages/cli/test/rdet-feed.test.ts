@@ -242,6 +242,9 @@ describe("rdet one card per visit of a plugin's step", () => {
     expect(visits([card(agent(a1)), card(agent(a2))])).toHaveLength(2);
     expect(visits([card({ ...a1, retried: false }), card(a2)])).toHaveLength(2);
     expect(visits([card(a1), card(step(3))])).toHaveLength(2);
+    // An attempt no agent works draws a card of its own: a visit would drop its log.
+    const byPerson = { ...a2, holder: { kind: "human" } } as RunStep;
+    expect(visits([card(a1), card(byPerson)])).toHaveLength(2);
     // One attempt alone is no visit list.
     expect((visits([card(a2)])[0] as Extract<FeedItem, { kind: "card" }>).visit).toBeUndefined();
   });

@@ -2010,6 +2010,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             branch: x.branch ?? "",
             base: x.baseBranch ?? "",
             head: "",
+            // The remote as the node knows it (never the working copy's own configuration): a page reads GitHub by it.
+            ...(x.remote === undefined ? {} : { remote: x.remote }),
           })),
         },
       });
