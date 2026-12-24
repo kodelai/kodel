@@ -12,7 +12,7 @@
  * `input`), so a paste, a password manager and any keyboard layout reach it; keys that edit go as keys. Give back
  * returns it to the agent, with a note; where the agent asked for the screen, the note answers it.
  */
-import { useEffect, useId, useRef, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { useClient, usePlatform } from "./context";
 import { Icon } from "./icons";
 import {
@@ -130,14 +130,12 @@ export function LiveScreen(props: LiveScreenProps) {
   );
   const [big, setBig] = useState(false);
   const [menu, setMenu] = useState(false);
-  const [giving, setGiving] = useState<string | undefined>();
   const [error, setError] = useState<string | undefined>();
   const typing = useRef<HTMLTextAreaElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const [address, setAddress] = useState("");
   const [starting, setStarting] = useState(false);
-  const noteId = useId();
   const api = useClient();
   const where = props.screen.where;
 
@@ -242,16 +240,15 @@ export function LiveScreen(props: LiveScreenProps) {
     if (usable && text !== "") input({ kind: "text", text });
   };
 
+  /** One press: the page goes back to its agent, which is told when it asked for the person. */
   const giveBack = async () => {
-    const note = (giving ?? "").trim();
     const asked = view.handoff;
     setError(undefined);
-    send({ t: "give", ...(note === "" ? {} : { note }) });
-    setGiving(undefined);
+    send({ t: "give", ...(shared && active !== undefined ? { page: active.id } : {}) });
     if (props.onGiveBack !== undefined) {
       try {
         // In a workspace's screen: the session that asked, else the one whose page goes back.
-        await props.onGiveBack(note, asked, view.handoffSession ?? active?.owner);
+        await props.onGiveBack("", asked, view.handoffSession ?? active?.owner);
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       }
@@ -339,10 +336,11 @@ export function LiveScreen(props: LiveScreenProps) {
           ) : driving ? (
             <button
               type="button"
-              class={`ws-btn ls-drive${giving === undefined ? " primary" : ""}`}
-              onClick={() => setGiving(giving === undefined ? "" : undefined)}
+              class="ws-btn ls-drive primary"
+              title="The agent works on in this browser and sees what the page shows"
+              onClick={() => void giveBack()}
             >
-              {giving === undefined ? "Give back" : "Cancel"}
+              Give back
             </button>
           ) : free ? null : (
             <button
@@ -449,29 +447,6 @@ export function LiveScreen(props: LiveScreenProps) {
       {view.handoff !== null && !driving ? (
         <div class="ls-ask" role="alert">
           <strong>The agent asks:</strong> {view.handoff}
-        </div>
-      ) : null}
-      {giving !== undefined ? (
-        <div class="ls-give">
-          <label class="k-label" for={noteId}>
-            Note for the agent
-          </label>
-          <textarea
-            id={noteId}
-            class="k-input"
-            rows={2}
-            value={giving}
-            placeholder="Signed in as admin; the export page is open"
-            onInput={(e) => setGiving((e.currentTarget as HTMLTextAreaElement).value)}
-          />
-          <div class="ls-give-row">
-            <span class="ls-warn">
-              The agent works on in this browser and sees what the page shows.
-            </span>
-            <button type="button" class="ws-btn primary" onClick={() => void giveBack()}>
-              Give back
-            </button>
-          </div>
         </div>
       ) : null}
       {view.login !== undefined && driving ? (

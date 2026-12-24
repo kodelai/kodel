@@ -1012,7 +1012,7 @@ while the run goes. A view opened from the centre never takes the browser's pane
   asks for no cast. A window that watched before the session's server started is told to the server once it starts.
 - **The pages and what the agent does.** `screen.pages(list, active)`, `screen.dialog(...)` and `screen.busy(text)` say
   what the window shows beside the picture ("Agent: navigate http://…"). The window's text is redacted; a frame cannot be.
-- **One driver.** The person takes the screen (Take control) and gives it back (Give back, with a note). Kept in the
+- **One driver.** The person takes the screen (Take control) and gives it back (Give back, one press). Kept in the
   memory of the session's server only. When they take it, the sidecar is told first (`screen.on("lease", "person")`: stop
   what records the screen), then the calls of tools that touch the screen (`screen`, true by default) are cancelled and new
   ones refused with `SCREEN_HELD_BY_PERSON`: the agent goes on with other work. A tool with `screen: false` passes. The

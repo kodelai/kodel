@@ -14345,7 +14345,6 @@ span.ct-shot {
   background: color-mix(in srgb, var(--wait) 16%, transparent);
 }
 .ls-ask,
-.ls-give,
 .ls-note,
 .ls > .warn-line {
   flex: none;
@@ -14358,25 +14357,11 @@ span.ct-shot {
   color: var(--text);
   overflow-wrap: anywhere;
 }
-.ls-give {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.ls-give textarea {
-  width: 100%;
-  resize: vertical;
-}
 .ls-give-row {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-}
-.ls-warn {
-  flex: 1;
-  font-size: 13px;
-  color: var(--text);
 }
 .ls-note {
   font-size: 13px;
