@@ -42,6 +42,8 @@ export function Panels(props: {
   room: number;
   /** A phone: one panel at a time over the whole screen, the others in the switcher; nothing to drag. */
   phone?: boolean;
+  /** A phone's ‹ Chat: the panels give the screen back to the centre and stay open. */
+  onHide?: () => void;
   onLayout: (l: Layout) => void;
   words: (ref: WinRef) => RefWords;
   /** What a panel shows; `head` draws the line above it, with the ‹ back when the tab went `deep`er. */
@@ -252,6 +254,18 @@ export function Panels(props: {
             }}
           />
         );
+        const chat =
+          props.phone && props.onHide !== undefined ? (
+            <button
+              type="button"
+              class="ws-pchat"
+              id="ws-panels-hide"
+              title="Back to the chat; the panels stay open"
+              onClick={props.onHide}
+            >
+              ‹ Chat
+            </button>
+          ) : null;
         if (c.panels.length > (props.phone ? 1 : STACK_MAX)) {
           const shown = shownIn(c);
           return (
@@ -263,6 +277,7 @@ export function Panels(props: {
             >
               {grip}
               <div class="ws-pswitch" role="tablist" aria-label="Panels of this column">
+                {chat}
                 {c.panels.map((p) => {
                   const w = props.words(hereOf(p));
                   // A panel is named by its kind; two of one kind (two runs) by their titles as well.
@@ -296,6 +311,7 @@ export function Panels(props: {
             key={c.panels[0]?.id}
           >
             {grip}
+            {chat === null ? null : <div class="ws-pswitch">{chat}</div>}
             {c.panels.map((p, i) => [
               i > 0 ? (
                 <button

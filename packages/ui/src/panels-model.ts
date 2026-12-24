@@ -46,6 +46,8 @@ export interface Column {
 export interface Layout {
   cols: Column[];
   seq: number;
+  /** A phone's panels put aside for the centre, still open: they come back as they were. */
+  hidden?: boolean;
 }
 
 export const EMPTY: Layout = { cols: [], seq: 0 };
@@ -135,6 +137,8 @@ export function openFromMain(
   room: number,
 ): Layout {
   const l = copy(layout);
+  // what opens from the centre is shown, with the panels put aside
+  delete l.hidden;
   for (const p of panelsOf(l)) {
     const i = p.tabs.findIndex(
       (t) => t.trail.length === 1 && t.trail[0] && sameRef(t.trail[0], ref),
@@ -234,6 +238,18 @@ export function showPanel(layout: Layout, panel: number): Layout {
   show(l, panel);
   return l;
 }
+
+/** A phone's panels give the screen to the centre (`true`), or take it back, as they were. */
+export function hidePanels(layout: Layout, hidden: boolean): Layout {
+  const l = copy(layout);
+  if (hidden && l.cols.length > 0) l.hidden = true;
+  else delete l.hidden;
+  return l;
+}
+
+/** How many panels are open. */
+export const panelCount = (layout: Layout): number =>
+  layout.cols.reduce((n, c) => n + c.panels.length, 0);
 
 /** Closes what shows this: the tab whose trail ends with it goes back, or closes when it is all the tab held. */
 export function closeRef(layout: Layout, ref: WinRef): Layout {

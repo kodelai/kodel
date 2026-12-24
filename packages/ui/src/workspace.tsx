@@ -30,10 +30,12 @@ import {
   closeRef,
   EMPTY,
   fit,
+  hidePanels,
   type Layout,
   openFromMain,
   openInside,
   PANEL_MIN,
+  panelCount,
   panelsOf,
   roomForPanel,
   shownAnywhere,
@@ -1042,6 +1044,8 @@ function PhoneBar(props: {
   menu: boolean;
   onMenu: () => void;
   waiting: number;
+  /** The panels put aside: how many, and how to bring them back. */
+  panels?: { count: number; show: () => void } | undefined;
 }) {
   const { data } = props;
   return (
@@ -1066,6 +1070,19 @@ function PhoneBar(props: {
           {data === undefined ? "connecting" : data.live ? "live" : "offline"}
         </span>
       </a>
+      {props.panels !== undefined && !props.menu ? (
+        <button
+          type="button"
+          class="ws-phonepanels"
+          id="ws-panels-show"
+          aria-label={`Show the panels (${props.panels.count})`}
+          title="Show the panels"
+          onClick={props.panels.show}
+        >
+          <span aria-hidden="true">▤</span>
+          <span class="ws-phonepanels-n">{props.panels.count}</span>
+        </button>
+      ) : null}
       {data?.me?.canCreateTask && !props.menu ? (
         <a
           class="ws-phonenew"
@@ -1184,6 +1201,8 @@ export function Workspace(props: {
   routeRef.current = route;
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
+  // A phone's panels put aside stay open; a wider screen shows them all the same.
+  const aside = phone && layout.hidden === true && layout.cols.length > 0;
 
   // A narrower window, or a wider left column, shrinks the panels; they never grow back by themselves.
   const [room, setRoom] = useState(roomNow);
@@ -1392,10 +1411,14 @@ export function Workspace(props: {
     if (route.kind !== "work") return { state: "closed", flip: () => undefined };
     const win: WinRef = { kind: "run", id: route.run, project: route.project };
     return {
-      state: shownAnywhere(layout, win) ? "open" : "closed",
+      state: shownAnywhere(layout, win) && !aside ? "open" : "closed",
       flip: () =>
         setLayout((l) =>
-          shownAnywhere(l, win) ? closeRef(l, win) : openFromMain(l, win, {}, roomNow()),
+          aside
+            ? openFromMain(l, win, {}, roomNow())
+            : shownAnywhere(l, win)
+              ? closeRef(l, win)
+              : openFromMain(l, win, {}, roomNow()),
         ),
     };
   })();
@@ -1420,7 +1443,7 @@ export function Workspace(props: {
     document.title = waiting > 0 ? `(${waiting}) Kodel` : "Kodel";
   }, [waiting]);
 
-  const right = data !== undefined && layout.cols.length > 0;
+  const right = data !== undefined && layout.cols.length > 0 && !aside;
   return (
     <div
       class={`ws${right ? "" : " no-right"}${phone ? " phone" : ""}${menu ? " menu" : ""}`}
@@ -1435,6 +1458,11 @@ export function Workspace(props: {
           menu={menu}
           onMenu={() => setMenu(!menu)}
           waiting={waiting}
+          panels={
+            aside
+              ? { count: panelCount(layout), show: () => setLayout((l) => hidePanels(l, false)) }
+              : undefined
+          }
         />
       ) : null}
       <Left data={data} node={props.node} route={route} filter={filter} onFilter={setFilter} />
@@ -1467,6 +1495,7 @@ export function Workspace(props: {
           layout={layout}
           room={room}
           phone={phone}
+          onHide={() => setLayout((l) => hidePanels(l, true))}
           onLayout={setLayout}
           words={(ref) => refWords(data, ref)}
           body={(at, head, deep) => (

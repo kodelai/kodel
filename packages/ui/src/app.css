@@ -2540,6 +2540,11 @@ body.ws-moving * {
   white-space: nowrap;
   cursor: pointer;
 }
+.ws-pswitch button.ws-pchat {
+  border-color: transparent;
+  color: var(--ws-ink);
+  padding-left: 4px;
+}
 .ws-pswitch button.on {
   color: var(--ws-ink);
   background: var(--ws-hover);
@@ -11012,6 +11017,24 @@ body:has(.ws.phone) {
   z-index: 30;
   border-left: 0;
   box-shadow: none;
+}
+.ws-phonepanels {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  background: none;
+  color: var(--ws-ink);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.ws-phonepanels + .ws-phonenew {
+  margin-left: 8px;
 }
 .ws.phone .ws-pcol {
   flex: 1;
