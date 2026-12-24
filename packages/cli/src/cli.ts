@@ -187,7 +187,7 @@ import { checkOverride, overrideCheckOf, overrideLine } from "./override-run";
 import { plain, UNSAFE_CODES } from "./plain";
 import { registerPluginCommands } from "./plugin-commands";
 import { registerQueueCommands } from "./queue-command";
-import { projectSkills } from "./skills";
+import { projectSkills, refreshSessionSkills } from "./skills";
 import { checkSkip, checkSkipMark, dependentLines, markSkipStep, skipStep } from "./skip-run";
 import { stopRefusal, stopRunAfterStep } from "./stop-run";
 import { formatTable } from "./table";
@@ -2070,10 +2070,14 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           ...api,
           skills: {
             list: (role) => skillsAnswer(skills, role),
-            accept: (name, version) => skills.acceptCommitted(name, version),
+            accept: async (name, version) => {
+              const done = await skills.acceptCommitted(name, version);
+              await refreshSessionSkills(env.environment ?? process.env);
+              return done;
+            },
             editable: (scope, name) => readEditableSkill(skills.stateBase(), scope, name, skills),
-            save: (body) =>
-              saveSkill(
+            save: async (body) => {
+              const done = await saveSkill(
                 skills.stateBase(),
                 {
                   ...body,
@@ -2081,7 +2085,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                   ...(body.version === undefined ? {} : { version: body.version }),
                 },
                 skills,
-              ),
+              );
+              // A running session gets the skill now, not at its next start.
+              await refreshSessionSkills(env.environment ?? process.env);
+              return done;
+            },
           },
         };
       }
@@ -3815,6 +3823,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                       id,
                       proposal === undefined ? undefined : await skillsOf(proposal),
                     );
+                    await refreshSessionSkills({ ...environment, KODEL_STATE_DIR: base });
                     return {
                       ref: done.ref,
                       ...(done.commit === undefined ? {} : { commit: done.commit }),
@@ -5711,6 +5720,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         if (error instanceof KodelError) throw new UserError(plain(error.message));
         throw error;
       });
+      await refreshSessionSkills({ ...(env.environment ?? process.env), KODEL_STATE_DIR: base });
       env.out(
         done.commit === undefined
           ? `accepted: ${plain(done.ref)}\n`
@@ -5742,6 +5752,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         if (error instanceof KodelError) throw new UserError(plain(error.message));
         throw error;
       });
+      await refreshSessionSkills(env.environment ?? process.env);
       env.out(`accepted: ${plain(done.ref)}, version ${done.hash.slice(0, 12)}\n`);
     });
 

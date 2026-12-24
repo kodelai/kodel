@@ -15,6 +15,7 @@ import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { PLAIN_TEXT } from "./prompt";
 import { InfoTip } from "./settings-frame";
+import { SKILL_SAVED_EVENT } from "./skills";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -205,8 +206,7 @@ export function openSkillWindow(id: string, project: string) {
     new CustomEvent<SkillWindowDetail>(SKILL_WINDOW_EVENT, { detail: { id, project } }),
   );
 }
-/** A skill was saved in its panel: the lists of skills read again. */
-export const SKILL_SAVED_EVENT = "kodel:skill-saved";
+export { SKILL_SAVED_EVENT };
 
 /** The panel of a skill: its form, then what became of the save. */
 export function SkillPanel(props: { project: string; id: string }) {
@@ -296,6 +296,7 @@ export function SkillProposalsList(props: { project?: string; onAccepted?: () =>
             : `Accepted: written to ${done.commit}. Agents get it once you commit it.`,
         );
         props.onAccepted?.();
+        window.dispatchEvent(new Event(SKILL_SAVED_EVENT));
       } else {
         await api.discardSkillProposal(p.id);
         setNotice(`Dropped: ${p.name}.`);

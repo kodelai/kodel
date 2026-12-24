@@ -1490,6 +1490,8 @@ async function sessionSkills(
       input.name,
       "worker",
       (plugin, tool) => agentToolName(engine, plugin, tool),
+      false,
+      engine,
     );
     return { dir, personal: (await skills.settings()).personal };
   } catch {

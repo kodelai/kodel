@@ -130,6 +130,13 @@ engine gets it its way:
 | codex | `skills/extraRoots/set` | a turn of the input `{ type: "skill", name, path }` and the words |
 | opencode | takes no folder from kodel | the message is the skill's text, then the words |
 
+A skill a person changes while a session runs (a proposal accepted, a skill saved in the window, a committed version
+accepted, in the window or the terminal) is written into the folder of every running session as well: kodel keeps
+where each folder is under `<state base>/skills/live/` (a record is dropped when its folder is gone or a week old),
+and writes the role's catalog there again, every folder on the way checked once more. Claude watches the folder and
+offers the skill in the same conversation; the window's `/` menu reads the list again. Codex and opencode keep the
+texts they were started with, so there the skill is given at the session's next start.
+
 A turn that begins with `/<name>` of one of the session's skills calls it. The window's field opens a menu at `/`
 (`GET /v1/projects/{id}/skills?role=worker`, `GET /v1/managers/skills`): the skills come in groups by source (project,
 node, plugins, kodel), a word after `/` finds them by any part of the name or by their description, and with nothing typed

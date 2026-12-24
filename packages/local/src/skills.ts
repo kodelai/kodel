@@ -26,6 +26,7 @@ import {
   SKILL_FILE,
   SKILL_MAX_BYTES,
   SKILL_MAX_FILES,
+  SKILL_ROLES,
   type SkillCatalog,
   type SkillEntry,
   type SkillFile,
@@ -581,6 +582,8 @@ export class LocalSkills {
     toolName?: (plugin: string, tool: string) => string,
     /** Several conversations share the home (the node's manager): the others' folders stay until a week old. */
     shared = false,
+    /** The engine whose names a plugin's tools take (`toolName`), kept so a later refill names them the same. */
+    engine?: string,
   ): Promise<{ dir: string; names: string[] }> {
     // The home is the session's: its agent can write there. The folder is made new at every start, every part of
     // its way checked to be a folder and no link, so a link an agent left cannot send a write or a removal elsewhere.
@@ -594,33 +597,66 @@ export class LocalSkills {
       // `rm` removes a link itself and never what it names; the folder above was checked.
       await rm(join(parent, old), { recursive: true, force: true });
     }
-    const dir = await safeFolder(parent, [
-      `${session}.${randomUUID().slice(0, 8)}`,
-      ".claude",
-      "skills",
-    ]);
+    const folder = `${session}.${randomUUID().slice(0, 8)}`;
+    const dir = await safeFolder(parent, [folder, ".claude", "skills"]);
+    const names = await this.fillCatalog(dir, role, toolName);
+    // Kept while the session lives: a skill a person accepts later is written into it (`refreshLiveCatalogs`).
+    await writeLiveCatalog(this.base, {
+      v: LIVE_CATALOG_VERSION,
+      home,
+      folder,
+      role,
+      ...(this.options.root === undefined ? {} : { root: this.options.root }),
+      ...(engine === undefined ? {} : { engine }),
+    }).catch(() => undefined);
+    return { dir: join(dir, "..", ".."), names };
+  }
+
+  /** The catalog of a role written into a session's folder of skills, in place of what kodel wrote there before. */
+  async fillCatalog(
+    dir: string,
+    role: SkillRole,
+    toolName?: (plugin: string, tool: string) => string,
+  ): Promise<string[]> {
     const catalog = await this.catalog(role);
     const { listed } = await this.list();
     const names: string[] = [];
+    const wanted = new Map<string, SkillFile[]>();
     for (const skill of catalog.skills.slice(0, MAX_CATALOG_SKILLS)) {
       const files = await listed.find((l) => skillEntryRef(l.entry) === skill.ref)?.files();
       if (files === undefined) continue;
-      const rendered = files.map((f) =>
-        f.path === SKILL_FILE
-          ? {
-              ...f,
-              text: renderSkillText(f.text, skill.agent_name, (tool) =>
-                skill.plugin === undefined || toolName === undefined
-                  ? undefined
-                  : toolName(skill.plugin, tool),
-              ),
-            }
-          : f,
+      wanted.set(
+        skill.agent_name,
+        files.map((f) =>
+          f.path === SKILL_FILE
+            ? {
+                ...f,
+                text: renderSkillText(f.text, skill.agent_name, (tool) =>
+                  skill.plugin === undefined || toolName === undefined
+                    ? undefined
+                    : toolName(skill.plugin, tool),
+                ),
+              }
+            : f,
+        ),
       );
-      await writeSkillDir(join(dir, skill.agent_name), rendered);
-      names.push(skill.agent_name);
     }
-    return { dir: join(dir, "..", ".."), names };
+    // A skill that is no longer given leaves; `rm` removes a link itself and never what it names.
+    for (const old of await readdir(dir).catch(() => [] as string[])) {
+      if (!wanted.has(old)) await rm(join(dir, old), { recursive: true, force: true });
+    }
+    for (const [name, files] of wanted) {
+      const now = await readSkillDir(join(dir, name)).catch(() => undefined);
+      // Rewritten only when it differs: an engine that watches the folder sees a change only where there is one.
+      if (now !== undefined && "files" in now && skillHash(now.files) === skillHash(files)) {
+        names.push(name);
+        continue;
+      }
+      await rm(join(dir, name), { recursive: true, force: true });
+      await writeSkillDir(join(dir, name), files);
+      names.push(name);
+    }
+    return names;
   }
 
   /** A pinned version's files from the store. */
@@ -651,6 +687,111 @@ export const MAX_CATALOG_SKILLS = 200;
  * `<base>/<parts...>`, each part made where it is missing and checked: a folder of its own, no link, and the path is
  * where it says (its real path is the real base's, part by part). A link in the way is refused, never followed.
  */
+// ── the catalogs of live sessions ───────────────────────────────────────────
+
+export const LIVE_CATALOG_VERSION = 1;
+/** A record past this age is dropped: no session keeps its folder longer. */
+const LIVE_CATALOG_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** A session's folder of skills, kept by kodel under the state base so a skill accepted later reaches it. */
+export interface LiveCatalog {
+  v: typeof LIVE_CATALOG_VERSION;
+  /** The session's home, and the folder kodel made in its `kodel-skills`. */
+  home: string;
+  folder: string;
+  role: SkillRole;
+  /** The project, for a worker's catalog. */
+  root?: string;
+  engine?: string;
+}
+
+const liveDir = (base: string) => join(base, "skills", "live");
+const liveFile = (base: string, c: Pick<LiveCatalog, "home" | "folder">) =>
+  join(
+    liveDir(base),
+    `${createHash("sha256").update(`${c.home}\u0000${c.folder}`).digest("hex").slice(0, 32)}.json`,
+  );
+
+async function writeLiveCatalog(base: string, record: LiveCatalog): Promise<void> {
+  await mkdir(liveDir(base), { recursive: true, mode: 0o700 });
+  await writeFile(liveFile(base, record), `${JSON.stringify(record)}\n`, { mode: 0o600 });
+}
+
+function liveCatalogOf(raw: unknown): LiveCatalog | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const r = raw as Record<string, unknown>;
+  const str = (k: string) =>
+    typeof r[k] === "string" && r[k] !== "" ? (r[k] as string) : undefined;
+  const home = str("home");
+  const folder = str("folder");
+  const role = str("role");
+  if (r.v !== LIVE_CATALOG_VERSION || home === undefined || folder === undefined) return undefined;
+  if (!(SKILL_ROLES as readonly string[]).includes(role ?? "")) return undefined;
+  if (folder.includes("/") || folder.includes("\\") || folder.startsWith(".")) return undefined;
+  const root = str("root");
+  const engine = str("engine");
+  return {
+    v: LIVE_CATALOG_VERSION,
+    home,
+    folder,
+    role: role as SkillRole,
+    ...(root === undefined ? {} : { root }),
+    ...(engine === undefined ? {} : { engine }),
+  };
+}
+
+/**
+ * Write the catalog again into the folder of every session that still has one, after a person changed a skill: an
+ * engine that watches its folder (claude) is given the change in the running session. A record whose folder is gone,
+ * or that is a week old, is dropped. `open` gives the skills of a catalog's project (none: the node's manager).
+ */
+export async function refreshLiveCatalogs(
+  base: string,
+  open: (
+    catalog: LiveCatalog,
+  ) => { skills: LocalSkills; toolName?: (plugin: string, tool: string) => string } | undefined,
+  now = Date.now(),
+): Promise<number> {
+  let refreshed = 0;
+  for (const name of await readdir(liveDir(base)).catch(() => [] as string[])) {
+    if (!name.endsWith(".json")) continue;
+    const file = join(liveDir(base), name);
+    const info = await lstat(file).catch(() => undefined);
+    const record = liveCatalogOf(
+      await readFile(file, "utf8").then(
+        (t) => JSON.parse(t) as unknown,
+        () => undefined,
+      ),
+    );
+    const session =
+      record === undefined ? undefined : join(record.home, "kodel-skills", record.folder);
+    const there = session === undefined ? undefined : await lstat(session).catch(() => undefined);
+    if (
+      record === undefined ||
+      info === undefined ||
+      now - info.mtimeMs > LIVE_CATALOG_KEEP_MS ||
+      there === undefined ||
+      there.isSymbolicLink() ||
+      !there.isDirectory()
+    ) {
+      await rm(file, { force: true });
+      continue;
+    }
+    try {
+      const opened = open(record);
+      if (opened === undefined) continue;
+      // Every part of the way checked again: the home is the agent's, it may have planted a link since.
+      const parent = await safeFolder(record.home, ["kodel-skills"]);
+      const dir = await safeFolder(parent, [record.folder, ".claude", "skills"]);
+      await opened.skills.fillCatalog(dir, record.role, opened.toolName);
+      refreshed += 1;
+    } catch {
+      // One session's folder that cannot be written keeps what it had; the others are written.
+    }
+  }
+  return refreshed;
+}
+
 export async function safeFolder(base: string, parts: readonly string[]): Promise<string> {
   await mkdir(base, { recursive: true, mode: 0o700 });
   let real = await realPath(base);

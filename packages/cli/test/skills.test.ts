@@ -1,11 +1,26 @@
 /** Skills of the CLI (`docs/skills.md`): kodel's own, the folder of a session's skills and how each engine gets it. */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { EngineStart } from "@kodel-ai/local";
 import { claudeWithSkills } from "../src/claude-sdk";
-import { BUILTIN_SKILLS, builtinSkills, projectSkills, skillOfButton } from "../src/skills";
+import {
+  BUILTIN_SKILLS,
+  builtinSkills,
+  projectSkills,
+  refreshSessionSkills,
+  skillOfButton,
+} from "../src/skills";
 import {
   loadSessionSkills,
   sessionSkillCall,
@@ -75,6 +90,35 @@ describe("skl1b the skills of a session", () => {
       "utf8",
     );
     expect(text).toContain("name: kodel-design\n");
+  });
+
+  test("skl1b_a_skill_accepted_later_reaches_the_folder_of_a_running_session", async () => {
+    const env = { ...process.env, KODEL_STATE_DIR: state };
+    const skills = projectSkills({ env });
+    const made = await skills?.writeSessionCatalog(dir, "m1", "manager", undefined, true);
+    const root = sessionSkillsRoot(made?.dir ?? "");
+    expect(made?.names).not.toContain("changelog");
+    // A person writes a node skill while the session runs.
+    const node = join(state, "skills", "node", "changelog");
+    await mkdir(node, { recursive: true });
+    await writeFile(
+      join(node, "SKILL.md"),
+      "---\nname: changelog\ndescription: Use for a changelog\nroles: [manager]\n---\n\n1. Read.\n",
+    );
+    await refreshSessionSkills(env);
+    expect(await readFile(join(root, "changelog", "SKILL.md"), "utf8")).toContain("1. Read.");
+    // Removed, it leaves the folder too; kodel's own skills stay.
+    await rm(node, { recursive: true, force: true });
+    await refreshSessionSkills(env);
+    expect(await readdir(root)).not.toContain("changelog");
+    expect(await readdir(root)).toContain("kodel-design");
+    // A link the agent planted in place of the folder is never written through.
+    const elsewhere = await realpath(await mkdtemp(join(tmpdir(), "kodel-cli-skills-away-")));
+    await rm(join(made?.dir ?? "", ".claude"), { recursive: true, force: true });
+    await symlink(elsewhere, join(made?.dir ?? "", ".claude"));
+    await refreshSessionSkills(env);
+    expect(await readdir(elsewhere)).toEqual([]);
+    await rm(elsewhere, { recursive: true, force: true });
   });
 
   test("skl1b_a_turn_that_begins_with_a_skill_name_calls_it", async () => {
